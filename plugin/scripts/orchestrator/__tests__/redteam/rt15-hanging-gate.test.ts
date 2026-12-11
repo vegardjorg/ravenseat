@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cleanEnv } from '../helpers/runNode';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
-import { FIXTURE_CAP_MS, killTree, leftovers, ownTree, project, queueSpace, SCRIPTS, stillAlive, tmp } from './project';
+import { FIXTURE_CAP_MS, killTree, ownTree, pidsStillAlive, project, queueSpace, SCRIPTS, tmp } from './project';
 import { merge } from './merge';
 
 /**
@@ -34,16 +34,22 @@ import { merge } from './merge';
  */
 function hangingGate(everywhere = false) {
   const file = path.join(tmp('rt15-gate-'), 'gate.cjs');
-  const hang = `{ setInterval(() => {}, 1000); setTimeout(() => process.exit(1), ${FIXTURE_CAP_MS}); }`;
+  // A hanging run appends its pid (the leak check is process.kill(pid, 0), not a PowerShell process list; test audit
+  // 11.12). The gate is the leaf of its tree, so its own pid is the one that must be gone.
+  const pids = JSON.stringify(path.join(path.dirname(file), 'pids'));
+  const hang = `{ require('fs').appendFileSync(${pids}, process.pid + '\\n'); setInterval(() => {}, 1000); setTimeout(() => process.exit(1), ${FIXTURE_CAP_MS}); }`;
   fs.writeFileSync(file, everywhere ? `${hang}\n` : `if (!/[\\\\/]worktrees[\\\\/]/.test(process.cwd())) ${hang}\n`);
   return `node "${file}"`;
 }
 
-/** The gate's own folder name: unique (mkdtemp), so it marks the gate's processes and nothing else. */
-const folderOf = (command: string) => path.basename(path.dirname(command.replace(/^node "|"$/g, '')));
+/** The gate's pid file, beside its script. */
+const pidFileOf = (command: string) => path.join(path.dirname(command.replace(/^node "|"$/g, '')), 'pids');
 
-/** The command lines of the gate's processes still alive a moment after the run (a kill can take a moment to land). */
-const gateLeftovers = async (command: string) => (await stillAlive(folderOf(command))).map((p) => p.command);
+/** The gate's processes still alive a moment after the run (a kill can take a moment to land); [] when none. */
+const gateLeftovers = async (command: string) => {
+  expect(fs.existsSync(pidFileOf(command)), 'the hanging gate ran').toBe(true);
+  return pidsStillAlive(pidFileOf(command));
+};
 
 const BUDGET = { baseGate: { enabled: false, timeoutSec: 5 } };
 
@@ -103,17 +109,17 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
 
 const posix = process.platform !== 'win32';
 
-/** A command that writes its marker file and then hangs (up to FIXTURE_CAP_MS). Its folder name marks its processes. */
+/** A command that writes its pid to its marker file and then hangs (up to FIXTURE_CAP_MS). */
 function hangingCommand() {
   const dir = tmp('og-gate-');
   const started = path.join(dir, 'started');
   const file = path.join(dir, 'gate.cjs');
   fs.writeFileSync(
     file,
-    `require('fs').writeFileSync(${JSON.stringify(started)}, 'x');\n` +
+    `require('fs').writeFileSync(${JSON.stringify(started)}, String(process.pid));\n` +
       `setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(1), ${FIXTURE_CAP_MS});\n`,
   );
-  return { file, command: `node "${file}"`, started, mark: path.basename(dir) };
+  return { file, command: `node "${file}"`, started };
 }
 
 async function waitFor(file: string, ms = 60_000) {
@@ -124,16 +130,6 @@ async function waitFor(file: string, ms = 60_000) {
   }
 }
 
-/** The processes with `mark` in their command line, once none are left or `ms` has passed. */
-async function aliveAfter(mark: string, ms: number) {
-  const until = Date.now() + ms;
-  let left = leftovers(mark);
-  while (left.length && Date.now() < until) {
-    await new Promise((r) => setTimeout(r, 500));
-    left = leftovers(mark);
-  }
-  return left;
-}
 
 /** Kills the parent without warning: only it, or (POSIX, `group`) its whole process group. No handler runs. */
 function killParent(pid: number, group: boolean) {
@@ -154,10 +150,11 @@ async function crash(args: string[], gate: ReturnType<typeof hangingCommand>, { 
   }
   killParent(parent.pid!, group);
   await exited;
-  // The guard looks every second; a tree kill and the process listing take a moment more on Windows.
-  const left = await aliveAfter(gate.mark, 15_000);
-  for (const p of left) killTree(p.pid); // a red run: the leftover guard would end them anyway
-  return left.map((p) => p.command);
+  // The guard looks every second; a tree kill takes a moment more on Windows. The hanging command is the leaf and wrote
+  // its pid, so process.kill(pid, 0) answers (no PowerShell process list; test audit 11.12).
+  const left = await pidsStillAlive(gate.started, 15_000);
+  for (const pid of left) killTree(pid); // a red run: the leftover guard would end them anyway
+  return left.map((pid) => `pid ${pid} (${gate.command})`);
 }
 
 const kills = posix ? [false, true] : [false];

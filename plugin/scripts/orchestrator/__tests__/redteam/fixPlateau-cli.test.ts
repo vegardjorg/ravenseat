@@ -339,7 +339,9 @@ describe('RCV-1 fix round 1 (M3): a gate run that did not complete', () => {
     const { p, A } = setup({}, [`node "${fail}"`, `node "${steal}"`]);
     const root = heavyQueue(p);
     // The second command takes the run's slot over (as a waiter does with a holder that looks silent) and hangs: at its
-    // next beat (30 s) gates.mjs sees the slot is no longer its own and ends NOT COMPLETED (LH-15 lostHold).
+    // next beat (1 s here through QUEUE_GATE_BEAT_MS; 30 s by default) gates.mjs sees the slot is no longer its own and ends
+    // NOT COMPLETED (LH-15 lostHold).
+    p.env.QUEUE_GATE_BEAT_MS = '1000';
     fs.writeFileSync(
       steal,
       [

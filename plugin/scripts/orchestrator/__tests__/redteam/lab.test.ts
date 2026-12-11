@@ -23,8 +23,32 @@ const tmp = (prefix: string) => {
 };
 const ID = ['-c', 'user.email=t@example.com', '-c', 'user.name=Test', '-c', 'commit.gpgsign=false'];
 
-/** A repo with an origin, a queue folder with two tasks, and the user's mess (dirty, untracked, staged, stash, branch). */
+/**
+ * A repo with an origin, a queue folder with two tasks, and the user's mess (dirty, untracked, staged, stash, branch).
+ * Built once (labTemplate) and copied per case: each case built it again from git init, about 670 git calls for the
+ * file (test audit 11.12: 66 s). The copy points origin at its own copy and refreshes the index stat data (copied
+ * files get new ctimes) before the snapshot, so the case starts from the same state as a fresh build.
+ */
+let template: { origin: string; repo: string; folder: string } | null = null;
 function lab() {
+  if (!template) template = labTemplate();
+  const origin = tmp('rt-lab-origin-');
+  const repo = tmp('rt-lab-repo-');
+  const folder = tmp('rt-lab-folder-');
+  fs.cpSync(template.origin, origin, { recursive: true, preserveTimestamps: true });
+  fs.cpSync(template.repo, repo, { recursive: true, preserveTimestamps: true });
+  fs.cpSync(template.folder, folder, { recursive: true, preserveTimestamps: true });
+  const g = (...args: string[]) =>
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  g('remote', 'set-url', 'origin', origin);
+  // error-ignored: --refresh exits 1 when files differ from the index (the user's dirty file does, on purpose)
+  spawnSync('git', ['-C', repo, 'update-index', '-q', '--refresh'], { stdio: 'ignore' });
+  const queue = (tasks: object[]) => fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks }));
+  return { repo, folder, g, queue, before: snapshot(repo, folder) };
+}
+
+/** The lab as it was built for every case before: once per file now, then copied (lab). */
+function labTemplate() {
   const origin = tmp('rt-lab-origin-');
   const repo = tmp('rt-lab-repo-');
   const folder = tmp('rt-lab-folder-');
@@ -44,7 +68,7 @@ function lab() {
     { id: 'B', status: 'waiting' },
   ]);
   userMess(repo, { staged: true });
-  return { repo, folder, g, queue, before: snapshot(repo, folder) };
+  return { origin, repo, folder };
 }
 
 /** A commit on main made the way a merge would, without touching the user's working tree or index. */

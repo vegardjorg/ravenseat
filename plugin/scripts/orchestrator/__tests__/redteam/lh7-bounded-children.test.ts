@@ -13,15 +13,17 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FIXTURE_CAP_MS, project, stillAlive, task, tmp } from './project';
+import { FIXTURE_CAP_MS, pidStillAlive, project, task, tmp } from './project';
 import { merge } from './merge';
 
-/** A command that hangs (up to FIXTURE_CAP_MS). Its folder name marks its processes. */
+/** A command that hangs (up to FIXTURE_CAP_MS). It writes its pid to pidFile at start. */
 function hanging() {
   const dir = tmp('lh7-hang-');
   const file = path.join(dir, 'hang.cjs');
-  fs.writeFileSync(file, `setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(1), ${FIXTURE_CAP_MS});\n`);
-  return { command: `node "${file}"`, mark: path.basename(dir) };
+  const pidFile = path.join(dir, 'pid');
+  // The fixture writes its own pid: the leak check is process.kill(pid, 0), not a PowerShell process list.
+  fs.writeFileSync(file, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.exit(1), ${FIXTURE_CAP_MS});\n`);
+  return { command: `node "${file}"`, pidFile };
 }
 
 describe('LH-7: a migration push that hangs stops at its cap and leaves a resumable merge', () => {
@@ -45,7 +47,8 @@ describe('LH-7: a migration push that hangs stops at its cap and leaves a resuma
     const state = JSON.parse(fs.readFileSync(path.join(p.folder, 'merge-state-A.json'), 'utf8'));
     expect(state.stopped?.step, 'the merge state is kept for --resume').toBe('migr-push');
     // The whole tree of the push is ended (lib/treeRun.js runBounded), not only the shell.
-    expect((await stillAlive(push.mark)).map((x) => x.command), 'the hanging push outlived its cap').toEqual([]);
+    expect(fs.existsSync(push.pidFile), 'the push fixture ran').toBe(true);
+    expect(await pidStillAlive(push.pidFile), 'the hanging push outlived its cap').toBe(false);
 
     // The cause is fixed: the push works now. --resume runs what is left.
     const cfg = JSON.parse(fs.readFileSync(p.configFile, 'utf8'));
@@ -64,6 +67,7 @@ describe('LH-16: machine --measure gives its gate runs a time budget', () => {
     const m = p.run('machine', '--measure');
     expect(m.ms, `machine --measure must end within the budget:\n${m.out}`).toBeLessThan(60_000);
     expect(m.code).not.toBe(0);
-    expect((await stillAlive(gate.mark)).map((x) => x.command), 'the hanging gate outlived the budget').toEqual([]);
+    expect(fs.existsSync(gate.pidFile), 'the gate fixture ran').toBe(true);
+    expect(await pidStillAlive(gate.pidFile), 'the hanging gate outlived the budget').toBe(false);
   }, 240_000);
 });

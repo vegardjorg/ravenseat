@@ -119,6 +119,50 @@ export async function stillAlive(mark: string) {
   return left;
 }
 
+/**
+ * Is the process whose pid a fixture wrote to `pidFile` still running, after up to 2 s for a kill to land? A fixture
+ * that is itself the leaf of the tree writes its pid at start; process.kill(pid, 0) is well under a millisecond, where
+ * leftovers() asks PowerShell CIM (3-5 s a call on Windows; test audit 11.12). No file: it never started (false).
+ */
+export async function pidStillAlive(pidFile: string): Promise<boolean> {
+  return (await pidsStillAlive(pidFile)).length > 0;
+}
+
+/** Is this pid running? (EPERM: it runs, under another user.) */
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * The pids in `pidFile` (one per line: a fixture that may run more than once appends its pid) still running after
+ * `waitMs` for a kill to land. No file: none.
+ */
+export async function pidsStillAlive(pidFile: string, waitMs = 2000): Promise<number[]> {
+  let pids: number[] = [];
+  try {
+    pids = fs
+      .readFileSync(pidFile, 'utf8')
+      .split(/\r?\n/)
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0);
+  } catch {
+    // error-ignored: no pid file means the fixture never ran
+    return [];
+  }
+  const until = Date.now() + waitMs;
+  let left = pids.filter(pidAlive);
+  while (left.length && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 250));
+    left = left.filter(pidAlive);
+  }
+  return left;
+}
+
 /** The error a leak check throws: how many, and each one's pid and command line with the mark shortened. */
 const leakError = (left: { pid: number; command: string }[], mark: string, where = 'this run') =>
   new Error(
