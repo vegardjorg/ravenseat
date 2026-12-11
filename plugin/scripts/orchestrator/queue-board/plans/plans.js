@@ -39,6 +39,9 @@
 // (window.QueuePlanOverview). The keyboard (j, k, Enter, /, 1 to 4, c, x), Ctrl+K, multi select with the action bar,
 // the row menu and "changed by session" live in plans/work.js (window.QueuePlanWork). Here is only the wiring, and the
 // live update: a call to /api/plans with wait=1 that the server holds until the register changes.
+//
+// "Clean up plans" (PC-2) in the Plan entries toolbar opens the verdict panel drawn by plans/cleanup.js
+// (window.QueuePlanCleanup, GET /api/plan-cleanup; Close, Keep and Add as task after a dry preview).
 // =============================================================
 'use strict';
 
@@ -79,6 +82,9 @@
     capture: { open: false, title: '', text: '', busy: false, error: null },
     // P7: the Inbox proposals (plans/triage.js): the open Edit form or Decline panel, the row that is saving, the error.
     triage: { edit: null, decline: null, busy: null, error: null },
+    // PC-2: the "Clean up plans" panel (plans/cleanup.js): open, the verdicts, reading, the selected rows, the dry preview
+    // waiting for Confirm, a write on its way, the last error and whether the "no action" rows show.
+    cleanup: { open: false, data: null, loading: false, selected: new Set(), preview: null, busy: false, error: null, showAll: false },
     closed: new Set(readList(CLOSED_STORAGE)), // closed document groups (open by default)
     roadmap: readObject(ROADMAP_STORAGE), // the viewer's Roadmap choices
     roadmapOpen: new Set(), // the Roadmap sections opened past the fold (this visit only)
@@ -520,6 +526,8 @@
       surfaceOptionEl(d),
       docSurface ? null : entriesToolbarEl(d, match, { sort: sortable }),
       docSurface ? null : (window.QueuePlanCapture?.form(captureHelp) ?? null),
+      // PC-2: the "Clean up plans" panel, under the toolbar while it is open.
+      docSurface ? null : (window.QueuePlanCleanup?.panel(cleanupHelp) ?? null),
       docSurface || !window.QueuePlanMap
         ? null
         : window.QueuePlanMap.deadlineBand(mapHelp, d, pickedOut ? match.map((p) => p.id) : null),
@@ -927,6 +935,29 @@
     refresh: captureHelp.refresh,
   };
 
+  /**
+   * The helpers plans/cleanup.js gets (PC-2), like captureHelp: the panel's state lives in `s.cleanup`, so a live redraw
+   * keeps the verdicts, the selection and an open preview; the reading and writing live in cleanup.js. `addTask` is the
+   * "Add to queue" form (PC-3, window.QueuePlanToTask.open) when it is loaded, else null (cleanup.js opens the entry).
+   */
+  const cleanupHelp = {
+    el,
+    cliChip,
+    featureOn: () => featureOn('plans'),
+    cleanup: () => s.cleanup,
+    setCleanup: (change, { redraw = true, focus = null } = {}) => {
+      Object.assign(s.cleanup, change);
+      if (redraw && isPlans()) draw({ focus });
+    },
+    message,
+    undoToast: captureHelp.undoToast,
+    refresh: captureHelp.refresh,
+    selectEntry: (id) => useState({ ...s.state, surface: 'entries', entry: id, tab: 'summary' }, { scroll: true }),
+    get addTask() {
+      return typeof window.QueuePlanToTask?.open === 'function' ? (id) => window.QueuePlanToTask.open(id) : null;
+    },
+  };
+
   // The Roadmap's layout follows the width (columns from 1200 px, always a list below 700 px): redraw when the window
   // crosses one of those widths, not on every pixel.
   if (typeof window.matchMedia === 'function')
@@ -1196,6 +1227,8 @@
       window.QueuePlanFilter ? window.QueuePlanFilter.controls(filterHelp, d, { sort }) : null,
       // P6: "+ New plan" (plans/capture.js) is in this toolbar too, so `n` works on Plan entries as well.
       window.QueuePlanCapture?.button(captureHelp) ?? null,
+      // PC-2: "Clean up plans" (plans/cleanup.js) opens the verdict panel under the toolbar.
+      window.QueuePlanCleanup?.button(cleanupHelp) ?? null,
       el('p', {
         class: 'plans-match',
         role: 'status',

@@ -2,8 +2,8 @@
 // queue-board/api/plans.mjs: the Plans room reads and the register writes.
 //
 // The Plans room reads and the register writes: GET /api/plans (with the wait=1 live update), /api/plan-search,
-// /api/doc and /api/plan-check (with its cache); POST /api/plan-prioritize (the priority map), /api/plan-new and
-// /api/plan-source (the Unregistered box). planWriteAnswer and expectValid are shared with planEdits.mjs.
+// /api/doc, /api/plan-check (with its cache) and /api/plan-cleanup (Clean up plans, PC-2); POST /api/plan-prioritize
+// (the priority map), /api/plan-new and /api/plan-source (the Unregistered box) and /api/plan-keep (Keep at cleanup). planWriteAnswer and expectValid are shared with planEdits.mjs.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -226,6 +226,195 @@ async function planCheck(ctx) {
   return answer;
 }
 
+// ---- Clean up plans (PC-2, owner 10.12) ---------------------------------------------------------------
+// GET /api/plan-cleanup is `queue.mjs plan cleanup --json` (lib/planCleanup.js, read only): one computed verdict per plan
+// entry with one line of evidence. It reads git and the plan check, so the answer is cached until plans.json or
+// queue.json changes or one minute has passed. POST /api/plan-keep is the Keep button: `plan verify <id> --findings`
+// with the owner option, which resets the entry's age (dry = preview; otherwise with --expect-changed, all or nothing).
+// Close goes through the existing POST /api/plan-bulk (priority drop with a reason), Undo through /api/plan-undo.
+const CLEANUP_VERDICTS = Object.freeze([
+  'in-queue',
+  'built-close',
+  'maybe-fixed',
+  'dead-path',
+  'anchor-miss',
+  'duplicate',
+  'add-task',
+  'stale',
+  'ok',
+]);
+const CLEANUP_ACTIONS = Object.freeze(['close', 'keep', 'add-task', 'edit', 'combine']);
+const ENTRY_ID = /^PL-[A-Za-z0-9ÆØÅæøå-]{1,60}$/;
+const KEEP_MAX = 100;
+/** What `plan verify` records for Keep: the owner looked at the entry at cleanup and kept it. */
+const KEEP_FINDINGS = 'Kept at plan cleanup on the board: the owner reviewed the entry and keeps it open.';
+
+const short = (x, max) => String(x ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
+
+/**
+ * The rows the board shows, cleaned: only the known verdicts and fields, text cut to a sane length, so a register with
+ * odd content cannot send the client anything but short strings. Pure (exported for the test).
+ */
+function cleanupRows(rows) {
+  const out = [];
+  for (const x of Array.isArray(rows) ? rows : []) {
+    if (!x || typeof x.id !== 'string' || !ENTRY_ID.test(x.id) || !CLEANUP_VERDICTS.includes(x.verdict)) continue;
+    out.push({
+      id: x.id,
+      title: short(x.title, 200),
+      priority: typeof x.priority === 'string' ? short(x.priority, 20) : null,
+      maturity: typeof x.maturity === 'string' ? short(x.maturity, 20) : null,
+      verdict: x.verdict,
+      label: short(x.label, 60),
+      evidence: short(x.evidence, 400),
+      action: CLEANUP_ACTIONS.includes(x.action) ? x.action : null,
+      signals: (Array.isArray(x.signals) ? x.signals : [])
+        .filter((g) => g && CLEANUP_VERDICTS.includes(g.verdict))
+        .slice(0, 10)
+        .map((g) => ({ verdict: g.verdict, evidence: short(g.evidence, 400) })),
+    });
+  }
+  return out;
+}
+
+let cleanupCache = null;
+async function planCleanup(ctx) {
+  const { queueJson } = ctx;
+  const mtime = (f) => {
+    try {
+      return f ? fs.statSync(f).mtimeMs : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const key = `${mtime(ctx.PLAN_FILE)}|${mtime(ctx.FILE)}|${Math.floor(Date.now() / 60_000)}`;
+  if (cleanupCache?.key === key) return cleanupCache.answer;
+  const r = await queueJson(['plan', 'cleanup', '--json']);
+  if (!(r.ok && r.data?.ok === true))
+    return { ok: false, message: errorText(r, 'ravenseat plan cleanup failed') };
+  const counts = {};
+  for (const v of CLEANUP_VERDICTS) counts[v] = Number.isInteger(r.data.counts?.[v]) ? r.data.counts[v] : 0;
+  const answer = {
+    ok: true,
+    changed: r.data.changed ?? null,
+    rows: cleanupRows(r.data.rows),
+    counts,
+    dropped: Number.isInteger(r.data.dropped) ? r.data.dropped : 0,
+    staleDays: Number.isFinite(r.data.staleDays) ? r.data.staleDays : null,
+  };
+  cleanupCache = { key, answer };
+  return answer;
+}
+
+async function getPlanCleanup(ctx, req, res) {
+  const { json } = ctx;
+  const r = await planCleanup(ctx);
+  return json(res, r.ok ? 200 : 503, r);
+}
+
+/**
+ * The `plan verify` calls for Keep, checked: at most KEEP_MAX valid, unique entry ids, the owner option and --by theBoard.
+ * Pure (exported for the test). @returns {{ error: string[], call: string[][] }}
+ */
+function keepCall(ids) {
+  const l = Array.isArray(ids) ? ids.map(String) : [];
+  if (!l.length) return { error: ['no entries selected'], call: [] };
+  if (l.length > KEEP_MAX) return { error: [`too many entries (at most ${KEEP_MAX})`], call: [] };
+  if (l.some((id) => !ENTRY_ID.test(id)) || new Set(l).size !== l.length)
+    return { error: ['invalid or duplicate entry ids'], call: [] };
+  return {
+    error: [],
+    call: l.map((id) => [
+      'plan',
+      'verify',
+      id,
+      '--findings',
+      KEEP_FINDINGS,
+      '--set-by',
+      'owner',
+      '--by',
+      'theBoard',
+      '--json',
+    ]),
+  };
+}
+
+/**
+ * POST /api/plan-keep { ids, dry, expect }. dry: every call with --dry, the changes summed. Otherwise the calls one after
+ * the other with --expect-changed (from the preview, then from the previous call); when one fails the written ones are
+ * undone newest first, so Keep is all or nothing. The answer's `log` (changelog numbers) is what Undo sends to
+ * /api/plan-undo.
+ */
+async function planKeep(ctx, b) {
+  const { queueJson } = ctx;
+  const no = (message) => ({ status: 400, answer: { ok: false, message } });
+  const { error, call } = keepCall(b?.ids);
+  if (error.length) return no(error.join('\n'));
+  if (!expectValid(b.expect)) return no('invalid expect');
+  const clock = () => new Date().toLocaleTimeString('en-GB');
+  if (b.dry === true) {
+    const changes = [];
+    const warnings = [];
+    const errorOut = [];
+    let changed = null;
+    for (const args of call) {
+      const r = await queueJson([...args, '--dry']);
+      if (r.data?.ok === true) {
+        changes.push(...(r.data.changes ?? []));
+        warnings.push(...(r.data.warnings ?? []));
+        if (changed == null) changed = r.data.changed ?? null;
+      } else errorOut.push(errorText(r, `ravenseat plan verify ${args[2]} failed`));
+    }
+    return {
+      status: 200,
+      answer: { ok: true, dry: true, changed, changes, warnings, error: errorOut, can: !errorOut.length },
+    };
+  }
+  const written = [];
+  let version = b.expect == null ? null : String(b.expect);
+  for (const args of call) {
+    const r = await queueJson([...args, ...(version ? ['--expect-changed', version] : [])]);
+    if (r.ok && r.data?.ok === true) {
+      if (r.data.log != null) written.push(r.data.log);
+      version = r.data.changed ?? version;
+      continue;
+    }
+    const outdated = r.code === 6 || r.data?.outdated === true;
+    const notUndone = [];
+    for (const nr of [...written].reverse()) {
+      const a = await queueJson(['plan', 'undo', '--nr', String(nr), '--json', '--by', 'theBoard']);
+      if (!(a.ok && a.data?.ok === true)) {
+        notUndone.push(nr);
+        break;
+      }
+    }
+    console.log(`${clock()} plan keep (theBoard, ${call.length} call): failed`);
+    const reason = outdated
+      ? 'The plan register has changed since the preview. Review and preview again.'
+      : errorText(r, `ravenseat plan verify ${args[2]} failed`);
+    return {
+      status: 409,
+      answer: {
+        ok: false,
+        outdated,
+        message: notUndone.length
+          ? `${reason}\nSomething was saved and could not be undone automatically (changelog no. ${written.join(', ')}). Use ravenseat plan undo.`
+          : reason,
+      },
+    };
+  }
+  console.log(`${clock()} plan keep (theBoard, ${call.length} call): ok`);
+  cleanupCache = null;
+  return {
+    status: 200,
+    answer: {
+      ok: true,
+      log: written,
+      message: `Kept ${call.length === 1 ? call[0][2] : `${call.length} entries`} (verified today, the age starts again).`,
+    },
+  };
+}
+
 // The Plans space (read only). "unchanged" when nothing is new since the version the client has.
 async function getPlans(ctx, req, res, url) {
   const { json, plans, waitOnPlans } = ctx;
@@ -288,6 +477,7 @@ async function getPlanCheck(ctx, req, res) {
 /** resetCaches in queue-board.mjs (demo mode on or off): the plans.json behind the cache has changed. */
 function resetPlanCheck() {
   checkCache = null;
+  cleanupCache = null;
 }
 
 /** The handlers bound to the server's context (queue-board.mjs builds ctx once and calls them with the old arguments). */
@@ -300,7 +490,9 @@ export function planRoutes(ctx) {
     getPlanSearch: (...args) => getPlanSearch(ctx, ...args),
     getDoc: (...args) => getDoc(ctx, ...args),
     getPlanCheck: (...args) => getPlanCheck(ctx, ...args),
+    getPlanCleanup: (...args) => getPlanCleanup(ctx, ...args),
+    planKeep: (...args) => planKeep(ctx, ...args),
   };
 }
 
-export { planWriteAnswer, expectValid, resetPlanCheck };
+export { planWriteAnswer, expectValid, resetPlanCheck, cleanupRows, keepCall, planKeep, planCleanup, KEEP_FINDINGS };
