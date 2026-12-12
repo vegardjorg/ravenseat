@@ -40,7 +40,10 @@ function validate(o, existing = [], register) {
   if (o.value != null && !(num(o.value) && o.value >= 1 && o.value <= 10)) error.push('value must be 1–10');
   for (const field of ['content_min', 'migr_tens', 'priority_bonus'])
     if (o[field] != null && !num(o[field])) error.push(`${field} must be a number`);
-  if (o.content_min != null && num(o.content_min) && o.content_min <= 0) error.push('content_min must be above 0');
+  // An external row (logic/external.js, status external) is a record, not work, and carries content_min 0 on purpose.
+  const externalRow = o.external === true && o.status === 'external';
+  if (o.content_min != null && num(o.content_min) && o.content_min <= 0 && !externalRow)
+    error.push('content_min must be above 0');
   // hotspot_patch is checked by lib/hotspots.js.
   for (const field of ['depends_on', 'waiting_on', 'merge_waiting_on', 'owned_files', 'owner_db', 'shared_patch', 'reads'])
     if (Array.isArray(o[field]) && o[field].some((x) => typeof x !== 'string'))
