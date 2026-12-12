@@ -18,6 +18,17 @@ describe('reviewIdleItems', () => {
     expect(reviewIdleItems(q, { now: NOW })).toEqual([expect.stringMatching(/^RESUME A \(untouched 5 h\).*resume A --reason context/)]);
   });
 
+  it('nothing for a task whose round is reserved or running: a RESUME or IDLE would start a second agent (audit P0-1)', () => {
+    const reserved = { id: 'a2', state: 'reserved', round: 2, reserved: OLD };
+    const running = { id: 'a2', state: 'running', round: 2, reserved: OLD, started: OLD };
+    for (const x of [reserved, running]) {
+      const q = { resolved: ['A-1'], tasks: [task('A', { blocks: [qBlock(['A-1'])], attempts: [x] }), task('B', { attempts: [x] })] };
+      expect(reviewIdleItems(q, { now: NOW })).toEqual([]);
+    }
+    const ended = { id: 'a2', state: 'ended', round: 2, reserved: OLD, started: OLD, ended: OLD };
+    expect(reviewIdleItems({ tasks: [task('B', { attempts: [ended] })] }, { now: NOW })).toEqual([expect.stringMatching(/^IDLE B /)]);
+  });
+
   it('RESUME at once after the answer, also inside idleMin', () => {
     const q = { resolved: ['A-1'], tasks: [task('A', { review_at: '2026-12-11T14:55:00Z', blocks: [qBlock(['A-1'])] })] };
     expect(reviewIdleItems(q, { now: NOW, idleMin: 60 })).toEqual([expect.stringMatching(/^RESUME A /)]);

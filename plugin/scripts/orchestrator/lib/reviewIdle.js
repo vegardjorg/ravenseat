@@ -10,14 +10,15 @@
 
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
 const RH = require('./logic/reviewHold.js');
+const AT = require('./logic/attempt.js');
 
 function lastTouch(o) {
-  const times = [o.review_at, o.report_received, o.started];
+  const times = [o.review_at, o.report_received, o.started, o.resumed];
   for (const b of Array.isArray(o.blocks) ? o.blocks : []) times.push(b.from, b.to);
   // A remark is a string that starts with its ISO time ("2026-12-11T12:52:52.935Z merged ..."); an object keeps .time.
   for (const r of Array.isArray(o.remarks) ? o.remarks.slice(-3) : [])
     times.push(typeof r === 'string' ? r.split(' ', 1)[0] : r?.time);
-  for (const x of Array.isArray(o.attempts) ? o.attempts.slice(-1) : []) times.push(x?.started, x?.ended);
+  for (const x of Array.isArray(o.attempts) ? o.attempts.slice(-1) : []) times.push(x?.reserved, x?.started, x?.ended);
   let best = 0;
   for (const t of times) {
     const ms = typeof t === 'number' ? t : Date.parse(t ?? '');
@@ -62,6 +63,9 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     if (o.status !== 'review' || o.picked_by) continue;
     // Held in review (park): set aside on purpose until its time ends or someone continues it.
     if (RH.heldInReview(o, now)) continue;
+    // A round that is reserved or running is not idle: RESUME or IDLE for it would start a second agent on the same
+    // task (recent-commits audit P0-1, 12.12).
+    if (AT.hasOpen(o.attempts)) continue;
     const open = openBlock(o);
     const block = open ?? answeredClosedBlock(o, resolved);
     const reg = Array.isArray(block?.registered) ? block.registered : [];

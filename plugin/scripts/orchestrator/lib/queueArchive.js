@@ -115,10 +115,15 @@ function dueTimes(queue, { days, now = Date.now() }) {
   if (!Number.isInteger(days) || days < 0) return [];
   const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
   const held = new Set();
+  const open = new Set();
   for (const o of tasks) {
     if (!isObject(o) || TERMINAL.has(o.status)) continue;
+    if (o.id != null) open.add(String(o.id));
     for (const id of [...listOf(o.depends_on), ...listOf(o.fixes), ...listOf(o.qa_original)]) held.add(id);
   }
+  // A part folded into a host stays while the host is open: the host's start, receive and close read its parts
+  // (logic/foldParts.js partsOf), so archiving one would drop its mission and checks silently (audit P0-3, 12.12).
+  for (const o of tasks) if (isObject(o) && o.id != null && o.folded_into != null && open.has(String(o.folded_into))) held.add(String(o.id));
   const byLog = lastTouchedByLog(queue);
   const since = isObject(queue?.terminal_since) ? queue.terminal_since : {};
   const out = [];

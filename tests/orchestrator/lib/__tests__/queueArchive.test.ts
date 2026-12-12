@@ -65,6 +65,14 @@ describe('candidates', () => {
     expect(QA.candidates(q, { days: 30, now: NOW }).map((t: any) => t.id)).toEqual(['FREE']);
   });
 
+  it('a part folded into an open host stays; once the host is done it can move (audit P0-3)', () => {
+    const part = task('PART', { status: 'cancelled', done: undefined, folded_into: 'HOST' });
+    const open = queueOf([part, task('HOST', { status: 'waiting', done: undefined })]);
+    expect(QA.candidates(open, { days: 1, now: NOW }).map((t: any) => t.id)).toEqual([]);
+    const closed = queueOf([part, task('HOST')]);
+    expect(QA.candidates(closed, { days: 1, now: NOW }).map((t: any) => t.id).sort()).toEqual(['HOST', 'PART']);
+  });
+
   it('gate and kickstart tasks stay (their readers look up what the owner declined), and a task without a time too', () => {
     const q = queueOf([
       task('GATE-1', { status: 'cancelled', labels: ['gate'] }),

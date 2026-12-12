@@ -28,7 +28,9 @@ const SHAPES = [
     kind: 'inline script that writes files',
     test: (c) =>
       /\b(node|python3?|perl|ruby)\b[^|;&]*\s-(e|c|-eval|-input-type=module\s+-e)\b/.test(c) &&
-      /\b(writeFile|appendFile|renameSync|unlinkSync|rmSync|mkdirSync|copyFileSync|open\([^)]*['"]w|\.write\(|-i\b)/.test(c),
+      // stdout.write and stderr.write print, they write no file; in-place `-i` counts for perl and ruby only (a `grep -i`
+      // elsewhere in the line writes nothing), and needs a space before it, so it sits outside the \b group (audit P0-4, 12.12).
+      /\b(writeFile|appendFile|renameSync|unlinkSync|rmSync|mkdirSync|copyFileSync|open\([^)]*['"]w)|(?<!std(?:out|err))\.write\(|\b(perl|ruby)\b[^|;&]*\s-i\b/.test(c),
     fix: 'make the change with the Edit or Write tool; a read-only inline script is fine',
   },
   {
