@@ -174,17 +174,20 @@ function heartbeatState(folder, now = Date.now()) {
  * checkpoint whose stage is not done left out), so the line and the board never disagree.
  * Friction: one line in the output of pulse and receive, only while a question is open; it stops nothing and costs no
  * tokens beyond the line itself, so it has no setting. Default: on, since a decision nobody is reminded of holds tasks.
- * Past `max` ids the rest is a count, so the line stays one line.
+ * Past `max` ids the rest is a count.
  *
  * The reminder ladder (IN-20 FL-1): a question is shown in full once (again after compaction, on new facts or when the
- * owner asks); later rounds give only this line. When every open question has a recommendation, the line ends with
- * the answer the owner can type: `, I recommend "<recommendation>"` for one, `, I recommend "as recommended"` for
- * several. `reminder` is ownerQuestions.reminder: ladder (default) and full print the line (full only changes what the
+ * owner asks); later rounds give only this reminder. Under the first line comes a numbered item per shown id
+ * (OQ-LINE-REC): `  <n>. <id> <short title>: Recommend: <X>`, or `: no recommendation, see ravenseat decide` for one
+ * without, so each item carries its own recommendation. The numbers belong to this reminder only; `ravenseat decide`
+ * numbers its own list (most impact first), so answers by position go through decide's list. When every open question
+ * has a recommendation, the first line ends with the answer the owner can type: `, I recommend "as recommended"`. `reminder` is ownerQuestions.reminder: ladder (default) and full print the line (full only changes what the
  * orchestrator repeats in the chat, a rule in CLAUDE.queue.md), off gives null. Friction: none; one line, no tokens
  * beyond it, and it never stops work, so the default is on.
  */
 const REMINDERS = ['ladder', 'full', 'off'];
-const RECOMMEND_MAX = 40;
+const RECOMMEND_MAX = 80;
+const TITLE_MAX = 60;
 /**
  * @param {object} queue
  * @param {{ max?: number, reminder?: string, quiet?: QuietOptions|null }} [o]  quiet: print only when the open set
@@ -200,13 +203,40 @@ function waitingOnYouLine(queue, { max = 10, reminder = 'ladder', quiet = null }
   // The quiet check sees the empty set too, so the line comes again when questions open after none were open.
   if (quiet && reminder !== 'full' && !quietSays(ids, quiet)) return null;
   if (!ids.length) return null;
-  const shown = ids.slice(0, max).join(', ');
-  const line = `${ids.length} waiting on you: ${shown}${ids.length > max ? ` (+${ids.length - max} more)` : ''}`;
-  // The recommendation only when every open one has one; otherwise the owner must look, so ids only.
-  const recs = ids.map((id) => String(queue?.question?.[id]?.recommendation ?? '').replace(/\s+/g, ' ').trim());
-  if (recs.some((r) => !r)) return line;
-  const answer = ids.length > 1 ? 'as recommended' : recs[0].length > RECOMMEND_MAX ? `${recs[0].slice(0, RECOMMEND_MAX - 1)}…` : recs[0];
-  return `${line}, I recommend "${answer}"`;
+  const shownIds = ids.slice(0, max);
+  const line = `${ids.length} waiting on you: ${shownIds.join(', ')}${ids.length > max ? ` (+${ids.length - max} more)` : ''}`;
+  const recs = ids.map((id) => oneLine(queue?.question?.[id]?.recommendation));
+  // The typed answer only when every open one has a recommendation; otherwise the owner must look at the one without.
+  const head = recs.every(Boolean) ? `${line}, I recommend "as recommended"` : line;
+  // OQ-LINE-REC (HMS chat style review): one numbered item per shown id, with its own recommendation or a plain "none".
+  const items = shownIds.map((id, i) => {
+    const title = cut(questionTitle(queue, id), TITLE_MAX);
+    const rec = recs[i] ? `Recommend: ${cut(recs[i], RECOMMEND_MAX)}` : 'no recommendation, see ravenseat decide';
+    return `  ${i + 1}. ${id}${title ? ` ${title}` : ''}: ${rec}`;
+  });
+  return [head, ...items].join('\n');
+}
+
+/** Whitespace folded to single spaces, trimmed; '' for null. */
+function oneLine(s) {
+  return String(s ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** `s` cut to `n` characters with an ellipsis. */
+function cut(s, n) {
+  return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+}
+
+/**
+ * The short title of an open item: the question's title, else its text, else the title of the first open task that
+ * waits on it (a waiting_on id without a question row), else ''.
+ */
+function questionTitle(queue, id) {
+  const q = queue?.question?.[id];
+  const own = oneLine(q?.title) || oneLine(q?.text);
+  if (own) return own;
+  const t = (queue?.tasks ?? []).find((x) => x && x.status !== 'done' && x.status !== 'cancelled' && (x.waiting_on ?? []).includes(id));
+  return oneLine(t?.title);
 }
 
 // ---- The quiet reminder (OQ-QUIET) ---------------------------------------------------------------------------------
