@@ -29,7 +29,6 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { renameWithRetry } = require('./stateFile.js');
 
 /** The tools whose success counts as an edit. */
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -85,9 +84,7 @@ function noteEdit(agent) {
   fs.mkdirSync(stateDir(), { recursive: true });
   // A new agent (no file yet) is rare enough to pay for one look at the folder.
   if (!fs.existsSync(fileOf(agent))) pruneStale();
-  const tmp = `${fileOf(agent)}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ edits: edits(agent) + 1 }));
-  renameWithRetry(tmp, fileOf(agent));
+  require('./store/fileBackend.js').writeText(fileOf(agent), JSON.stringify({ edits: edits(agent) + 1 }), { mkdir: false });
 }
 
 /**

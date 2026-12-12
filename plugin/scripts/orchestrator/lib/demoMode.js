@@ -28,7 +28,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 
 const SNAPSHOT_FILE = path.join(__dirname, '..', 'demo-data', 'pebble.json');
@@ -66,9 +65,11 @@ function readOffer(dataFolder) {
 function writeDismissed(dataFolder, { now = Date.now() } = {}) {
   const file = path.join(dataFolder, OFFER_FILE);
   try {
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ dismissed: true, at: new Date(now).toISOString() }, null, 2)}\n`);
-    renameWithRetry(tmp, file);
+    require('./store/fileBackend.js').writeText(
+      file,
+      `${JSON.stringify({ dismissed: true, at: new Date(now).toISOString() }, null, 2)}\n`,
+      { mkdir: false },
+    );
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e?.code ?? 'write failed') };

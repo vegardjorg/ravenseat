@@ -22,7 +22,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { renameWithRetry } = require('./stateFile.js');
 
 const SEEN_FILE = 'decide-seen.json';
 
@@ -123,17 +122,11 @@ function hideSeen(inbox, seen, DEC, { now = Date.now() } = {}) {
 
 function writeSeen(folder, marks) {
   const file = path.join(folder, SEEN_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(marks, null, 2)}\n`);
-    renameWithRetry(tmp, file);
+    // A unique tmp name, renameWithRetry, the tmp removed on a failure (GL-3).
+    require('./store/fileBackend.js').writeText(file, `${JSON.stringify(marks, null, 2)}\n`, { mkdir: false });
     return { ok: true };
   } catch (e) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      /* nothing to clean */
-    }
     return { ok: false, error: e?.code ?? 'could not write' };
   }
 }

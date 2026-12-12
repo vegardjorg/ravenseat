@@ -60,7 +60,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const DC = require('./doneCheck.js');
 const GE = require('./gateEvidence.js');
 
@@ -139,9 +138,7 @@ function readState(file) {
 
 /** Writes the state atomically (a temporary file and a rename), so a reader never sees half a file. */
 function writeState(file, state) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-  renameWithRetry(tmp, file);
+  require('./store/fileBackend.js').writeText(file, `${JSON.stringify(state, null, 2)}\n`, { mkdir: false });
 }
 
 /** The state with `entry` as the current record and appended to the history (the oldest dropped). Pure. */

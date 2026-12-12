@@ -517,17 +517,11 @@ function writeAwayLoop(folder, state) {
 
 /** Writes JSON atomically (tmp + renameWithRetry). False when it could not be written; the tmp file is then removed. */
 function writeJsonFile(file, state) {
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n');
-    require('./stateFile.js').renameWithRetry(tmp, file);
+    // lib/store/fileBackend.js writeText: a unique tmp name, removed on a failure (GL-3).
+    require('./store/fileBackend.js').writeText(file, JSON.stringify(state, null, 2) + '\n', { mkdir: false });
     return true;
   } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // error-ignored: a leftover tmp file is listed by doctor and swept by the store's tmp cleanup
-    }
     return false;
   }
 }

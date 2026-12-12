@@ -14,7 +14,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const { spawn } = require('node:child_process');
 
 const argv = process.argv.slice(2);
@@ -24,10 +23,9 @@ const childArgv = argv.slice(sep + 1);
 const hardSec = Number(hardText) || 0;
 
 function writeDone(value) {
-  const tmp = `${doneFile}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ ...value, endedAt: new Date().toISOString() }));
-    renameWithRetry(tmp, doneFile);
+    // A unique tmp name, renameWithRetry, the tmp removed on a failure (GL-3).
+    require('./store/fileBackend.js').writeText(doneFile, JSON.stringify({ ...value, endedAt: new Date().toISOString() }), { mkdir: false });
   } catch {
     try {
       fs.writeFileSync(doneFile, JSON.stringify({ ...value, endedAt: new Date().toISOString() }));

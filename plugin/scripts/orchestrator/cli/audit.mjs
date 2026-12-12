@@ -104,15 +104,12 @@ function readJson(file) {
 
 /** Write via a temporary file and a rename, so a reader never sees half a file. */
 function writeJson(file, value) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
-  require('../lib/stateFile.js').renameWithRetry(tmp, file);
+  writeText(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+/** lib/store/fileBackend.js writeText: a unique tmp name, renameWithRetry, the tmp removed on a failure (GL-3). */
 function writeText(file, text) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text);
-  require('../lib/stateFile.js').renameWithRetry(tmp, file);
+  require('../lib/store/fileBackend.js').writeText(file, text, { mkdir: false });
 }
 
 // ---------------------------------------------------------------- checklist

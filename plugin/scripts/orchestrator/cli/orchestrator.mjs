@@ -171,9 +171,7 @@ function readFollow() {
 }
 function writeFollow(reg) {
   reg.changed = new Date().toISOString();
-  const tmp = `${FOLLOW_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(reg, null, 2) + '\n');
-  require('./lib/stateFile.js').renameWithRetry(tmp, FOLLOW_FILE);
+  require('./lib/store/fileBackend.js').writeText(FOLLOW_FILE, JSON.stringify(reg, null, 2) + '\n', { mkdir: false });
 }
 /**
  * Changes the follow-up register under the queue's lock, ALL OR NOTHING: `fn(reg, today)` gives { error, entry }; an error
@@ -206,9 +204,7 @@ function followReportPath(id) {
 function writeFollowReport(p) {
   fs.mkdirSync(FOLLOW_REPORTS, { recursive: true });
   const file = path.join(FOLLOW_REPORTS, `${p.id}-report.md`);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, F.reportText(p, { now: new Date().toISOString() }));
-  require('./lib/stateFile.js').renameWithRetry(tmp, file);
+  require('./lib/store/fileBackend.js').writeText(file, F.reportText(p, { now: new Date().toISOString() }), { mkdir: false });
   return file;
 }
 /** `follow [add|log|show|report|close|extend]`; the rules live in lib/queueFollow.js. */

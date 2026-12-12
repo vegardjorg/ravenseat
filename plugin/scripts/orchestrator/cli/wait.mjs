@@ -249,9 +249,11 @@ export function cmdWait() {
   const base = W.snapshot(queue, { since });
   const beat = () => {
     try {
-      const tmp = `${HEARTBEAT}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, startedAt, beatAt: new Date().toISOString() }) + '\n');
-      require('./lib/stateFile.js').renameWithRetry(tmp, HEARTBEAT);
+      require('./lib/store/fileBackend.js').writeText(
+        HEARTBEAT,
+        JSON.stringify({ pid: process.pid, startedAt, beatAt: new Date().toISOString() }) + '\n',
+        { mkdir: false },
+      );
     } catch {
       /* the board then says the answers are picked up later; waiting goes on */
     }
@@ -381,9 +383,11 @@ export function cmdWait() {
     }
     try {
       // Every pulse: the current keys (an item that went away may wake it again) and the time, which shows the pulse runs.
-      const tmp = `${PULSE_SEEN}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, `${JSON.stringify({ at: new Date().toISOString(), keys: found.keys })}\n`);
-      require('./lib/stateFile.js').renameWithRetry(tmp, PULSE_SEEN);
+      require('./lib/store/fileBackend.js').writeText(
+        PULSE_SEEN,
+        `${JSON.stringify({ at: new Date().toISOString(), keys: found.keys })}\n`,
+        { mkdir: false },
+      );
     } catch {
       /* then it may wake once more; waiting goes on */
     }

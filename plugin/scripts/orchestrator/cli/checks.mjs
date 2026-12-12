@@ -432,9 +432,7 @@ function projectFs() {
 function saveReport(report) {
   if (!fs.existsSync(FILE)) return;
   const file = path.join(KK.dataFolder(), REPORT_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(report, null, 2)}\n`);
-  require('./lib/stateFile.js').renameWithRetry(tmp, file);
+  require('./lib/store/fileBackend.js').writeText(file, `${JSON.stringify(report, null, 2)}\n`, { mkdir: false });
 }
 
 const WHERE = { ci: 'CI', gate: 'gate', script: 'script', hook: 'git hook', config: 'config' };

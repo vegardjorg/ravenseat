@@ -30,7 +30,6 @@
 // =============================================================
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 
 /**
@@ -255,9 +254,7 @@ function cachedCompactions(cacheFile, transcriptPath, o = {}) {
       .sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))
       .slice(0, COUNT_CACHE_MAX);
     try {
-      const tmp = `${cacheFile}.${process.pid}.tmp`;
-      f.writeFileSync(tmp, JSON.stringify(Object.fromEntries(keep)) + '\n');
-      renameWithRetry(tmp, cacheFile, { fs: f });
+      require('./store/fileBackend.js').writeText(cacheFile, JSON.stringify(Object.fromEntries(keep)) + '\n', { mkdir: false, fs: f });
     } catch {
       // error-ignored: without the cache the next call counts from the start (slower, same result)
     }

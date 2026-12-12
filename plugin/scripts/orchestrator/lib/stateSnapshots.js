@@ -107,9 +107,7 @@ function roll(file, tiers, o = {}) {
       JSON.parse(text);
       ensureFolder();
       const target = copyPath(file, tiers[0].name);
-      const tmp = `${target}.${process.pid}.tmp`;
-      f.writeFileSync(tmp, text);
-      renameWithRetry(tmp, target, { fs: f });
+      require('./store/fileBackend.js').writeText(target, text, { mkdir: false, fs: f });
       changed.push(tiers[0].name);
     }
   } catch {
