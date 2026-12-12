@@ -101,6 +101,32 @@ describe('the main session posts: the approval dialog asks', () => {
   });
 });
 
+// GH1-F (roadmap follow-up to gh1): a GitHub write as the first command of a $( ) or backtick body is still a command,
+// in the bash and the PowerShell readings, so the main session's gh-write ask sees it. A read there stays free.
+describe('a gh write at the start of a substitution body (main session)', () => {
+  const main = { baseBranch: 'main', mainSession: true };
+  const WRITES = [
+    'x=$(gh issue create --title t --body b)',
+    'echo "$(gh pr comment 1 -b hi)"',
+    'x=`gh issue create --title t --body b`',
+    'echo "`gh pr comment 1 -b hi`"',
+    '$x = $(gh issue create --title t --body b)',
+    'Write-Output "$(gh pr comment 1 -b hi)"',
+    'x=$( gh issue create --title t --body b ); echo $x',
+    'x="$(echo a; gh issue create --title t --body b)"',
+  ];
+  it.each(WRITES)('%s asks with the rule gh-write', (command) => {
+    const a = PG.assess(command, main);
+    expect(a?.decision, command).toBe('ask');
+    expect(a?.rule, command).toBe('gh-write');
+  });
+
+  it.each(['x=$(gh issue list)', 'echo "$(gh pr view 1)"', 'x=`gh issue list`', '$x = $(gh issue list)'])('%s (a read) stays free', (command) => {
+    const a = PG.assess(command, main);
+    expect(a?.decision === 'ask' && a?.rule === 'gh-write', command).toBe(false);
+  });
+});
+
 describe('a secret-looking value in a task title', () => {
   it('blocks that issue comment: gh never sees it and the output never shows it', () => {
     const p = setup({ issues: { onPush: 'comment' } });

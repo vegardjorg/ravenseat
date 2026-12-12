@@ -170,6 +170,66 @@ describe('queueHandover: archive', () => {
   });
 });
 
+// RULED-OUT (owner 04.12: on by default, short and factual): a track's handover.md can carry "Ruled out: tried X, failed
+// because Y" lines, and the next round's prompt shows them under their own heading, so the next agent does not try the
+// same failed path again. At most 5; more are cut with a count. A handover without them adds nothing.
+describe('queueHandover: Ruled out lines for the next round', () => {
+  const RO = HO as unknown as {
+    ruledOut: (t: string) => { lines: string[]; cut: number };
+    ruledOutBlock: (t: string) => string[];
+    ruledOutFromFile: (file: string | null) => string[];
+  };
+  const HANDOVER = [
+    '# Handover',
+    'Done: the parser.',
+    '- Ruled out: tried a regex on the whole line, failed because quotes span pieces',
+    'Ruled out: tried QUEUE_X=1 in the test env, failed because vitest.config.mjs removes QUEUE_ names',
+    'Remaining: the CLI part.',
+    'Next command: npx vitest run a.test.ts',
+  ].join('\n');
+
+  it('two Ruled out lines both show in the next round text, under their own heading', () => {
+    const block = RO.ruledOutBlock(HANDOVER).join('\n');
+    expect(block).toMatch(/^\*\*Ruled out/);
+    expect(block).toContain('tried a regex on the whole line, failed because quotes span pieces');
+    expect(block).toContain('tried QUEUE_X=1 in the test env, failed because vitest.config.mjs removes QUEUE_ names');
+    expect(block).not.toContain('Remaining');
+    expect(RO.ruledOut(HANDOVER)).toMatchObject({ cut: 0 });
+    expect(RO.ruledOut(HANDOVER).lines).toHaveLength(2);
+  });
+
+  it('more than 5 are cut, with a count', () => {
+    const text = Array.from({ length: 8 }, (_, i) => `Ruled out: tried path ${i + 1}, failed because ${i + 1}`).join('\n');
+    const r = RO.ruledOut(text);
+    expect(r.lines).toHaveLength(5);
+    expect(r.cut).toBe(3);
+    const block = RO.ruledOutBlock(text).join('\n');
+    expect(block).toContain('tried path 5');
+    expect(block).not.toContain('tried path 6');
+    expect(block).toMatch(/3 more cut/);
+  });
+
+  it('a handover without them adds nothing; a missing or unreadable file neither', () => {
+    expect(RO.ruledOutBlock('# Handover\nDone: x.\nRemaining: y.')).toEqual([]);
+    expect(RO.ruledOutBlock('Ruled out:')).toEqual([]); // empty line: nothing to carry
+    expect(RO.ruledOutFromFile(null)).toEqual([]);
+    expect(RO.ruledOutFromFile(join(tmpdir(), 'no-such-handover-ruled-out.md'))).toEqual([]);
+  });
+
+  it('reads the file, and a very long line is cut to one short line', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ho-ruled-'));
+    try {
+      const file = join(dir, 'handover.md');
+      writeFileSync(file, `Ruled out: tried ${'x'.repeat(600)}\r\nRuled out: tried y, failed because z\r\n`);
+      const block = RO.ruledOutFromFile(file);
+      expect(block.join('\n')).toContain('tried y, failed because z');
+      for (const l of block) expect(l.length).toBeLessThanOrEqual(320);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('rateLimits: the calibration point from the status line', () => {
   const T = Date.UTC(2026, 9, 30, 9, 0);
   const input = { rate_limits: { five_hour: { used_percentage: 23 }, seven_day: { used_percentage: 41, resets_at: T / 1000 + 86_400 } } };

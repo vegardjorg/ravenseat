@@ -24,6 +24,7 @@
 //     heading. Entries without any time stay (never guessing).
 //   - Idempotent: what has been moved is gone from the note, so a new run moves nothing.
 // All dates are local time (the machine's time zone), as the orchestrator writes them.
+// Also (RULED-OUT): the "Ruled out:" lines of a track's handover.md for the next round's prompt (ruledOutBlock).
 // =============================================================
 'use strict';
 
@@ -285,9 +286,53 @@ function archiveAddition(text, now = new Date()) {
   return `\n<!-- archived ${localStamp(now)} from handover-ongoing.md (ravenseat handover archive) -->\n${text}`;
 }
 
+// RULED-OUT (owner 04.12: on by default, short and factual, not a diary): a track's handover.md may carry lines
+// "Ruled out: tried X, failed because Y", one per abandoned path. The next round's prompt (lib/logic/resume.js
+// resumeBlock) shows them under their own heading, so the next agent does not spend a round on the same failed path.
+const RULED_OUT_MAX = 5;
+const RULED_OUT_CHARS = 300;
+const RE_RULED_OUT = /^\s*(?:[-*]\s+)?(?:\*\*)?ruled out(?:\*\*)?\s*:(?:\*\*)?\s*(.*)$/i;
+
+/** The "Ruled out:" lines of a handover text: at most RULED_OUT_MAX, each cut to one short line; `cut` counts the rest. */
+function ruledOut(text) {
+  const all = [];
+  for (const line of String(text ?? '').replace(/\r\n/g, '\n').split('\n')) {
+    const m = RE_RULED_OUT.exec(line);
+    const body = m ? m[1].trim() : '';
+    if (!body) continue;
+    all.push(body.length > RULED_OUT_CHARS ? `${body.slice(0, RULED_OUT_CHARS - 1)}…` : body);
+  }
+  return { lines: all.slice(0, RULED_OUT_MAX), cut: Math.max(0, all.length - RULED_OUT_MAX) };
+}
+
+/** The next round's lines for them (a heading and one bullet each), or [] when the handover has none. */
+function ruledOutBlock(text) {
+  const { lines, cut } = ruledOut(text);
+  if (!lines.length) return [];
+  return [
+    '**Ruled out by the previous round (paths already tried; do not try them again without a new reason):**',
+    ...lines.map((l) => `- Ruled out: ${l}`),
+    ...(cut ? [`- (${cut} more cut; the handover has them all)`] : []),
+  ];
+}
+
+/** ruledOutBlock of a handover file; [] when there is no path or the file cannot be read. */
+function ruledOutFromFile(file, fsx = require('node:fs')) {
+  if (!file) return [];
+  try {
+    return ruledOutBlock(fsx.readFileSync(file, 'utf8'));
+  } catch {
+    return []; // missing, or a file lock while the track writes: the round goes on without them
+  }
+}
+
 module.exports = {
   NOW_MAX_LINES,
   AGE_MS,
+  RULED_OUT_MAX,
+  ruledOut,
+  ruledOutBlock,
+  ruledOutFromFile,
   parseDate,
   lastDate,
   split,

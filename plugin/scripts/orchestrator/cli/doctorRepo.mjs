@@ -13,7 +13,8 @@
 //             what the task stores: the merge commit (merge_commit, set by `ravenseat merge`; merge_sha as an older name) when it resolves, otherwise the branch
 //             (o.branch, or the branch prefix + id) when it exists. A task with neither is counted as "not checked".
 //             A squash merge also shows up here (its branch is not an ancestor); the hint says so.
-//   permission-hook  INFO when the project's .claude/settings.json or settings.local.json has a PermissionRequest hook
+//   permission-hook  INFO when a settings file (the same four as hooks-off, each named with its scope: project local,
+//             project, user, managed; DH-1) has a PermissionRequest hook
 //             whose matcher takes Bash, PowerShell, Write or Edit (none, "*" or a pattern that matches one): such a hook
 //             can answer the guards' approval questions (approvals.ask, push.ownerAsk) without you. Only named, never
 //             changed: the hook may be yours on purpose (lib/approvalAsk.js permissionHookFindings).
@@ -76,14 +77,25 @@ export function checkMergeHead() {
   ];
 }
 
-/** The Claude Code settings files that can hold disableAllHooks, most specific first. */
-export function settingsFiles({ root = MAIN_TREE, claude = require('./lib/clients/claude/folder.js').claudeDir(), platform = process.platform } = {}) {
-  const managed =
-    platform === 'win32'
-      ? path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'ClaudeCode', 'managed-settings.json')
-      : platform === 'darwin'
-        ? '/Library/Application Support/ClaudeCode/managed-settings.json'
-        : '/etc/claude-code/managed-settings.json';
+/** The managed settings file for the platform (Claude Code settings docs). */
+export function managedSettingsFile(platform = process.platform, env = process.env) {
+  return platform === 'win32'
+    ? path.join(env.ProgramFiles ?? 'C:\\Program Files', 'ClaudeCode', 'managed-settings.json')
+    : platform === 'darwin'
+      ? '/Library/Application Support/ClaudeCode/managed-settings.json'
+      : '/etc/claude-code/managed-settings.json';
+}
+
+/** The scope of each settingsFiles() entry, in the same order. */
+export const SETTINGS_SCOPES = ['project local', 'project', 'user', 'managed'];
+
+/** The Claude Code settings files that can hold disableAllHooks or hooks, most specific first (scopes: SETTINGS_SCOPES). */
+export function settingsFiles({
+  root = MAIN_TREE,
+  claude = require('./lib/clients/claude/folder.js').claudeDir(),
+  platform = process.platform,
+  managed = managedSettingsFile(platform),
+} = {}) {
   return [
     path.join(root, '.claude', 'settings.local.json'),
     path.join(root, '.claude', 'settings.json'),
@@ -115,17 +127,21 @@ export function checkDisableAllHooks() {
   ];
 }
 
-/** permission-hook: a PermissionRequest hook in the project's settings that can answer the guards' questions. */
-export function checkPermissionHooks({ root = MAIN_TREE } = {}) {
-  const files = [path.join(root, '.claude', 'settings.local.json'), path.join(root, '.claude', 'settings.json')].map((file) => {
+/**
+ * permission-hook: a PermissionRequest hook in a Claude Code settings file (project, project local, user or managed;
+ * DH-1) that can answer the guards' questions. `files` are settingsFiles() paths, in its order (SETTINGS_SCOPES).
+ */
+export function checkPermissionHooks({ root = MAIN_TREE, files = settingsFiles({ root }) } = {}) {
+  const read = files.map((f, i) => {
+    const file = `${SETTINGS_SCOPES[i] ?? 'other'} settings ${f}`;
     try {
-      return { file, settings: JSON.parse(fs.readFileSync(file, 'utf8')) };
+      return { file, settings: JSON.parse(fs.readFileSync(f, 'utf8')) };
     } catch {
       return { file, settings: null }; // missing or unparsable: nothing to say here
     }
   });
-  const found = require('./lib/approvalAsk.js').permissionHookFindings(files);
-  if (!found.length) return [ok('permission-hook', 'no PermissionRequest hook in the project settings answers for Bash, PowerShell, Write or Edit')];
+  const found = require('./lib/approvalAsk.js').permissionHookFindings(read);
+  if (!found.length) return [ok('permission-hook', 'no PermissionRequest hook in the project, user or managed settings answers for Bash, PowerShell, Write or Edit')];
   return [
     info(
       'permission-hook',
