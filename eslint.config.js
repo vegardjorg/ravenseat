@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const js = require('@eslint/js');
 const globals = require('globals');
+const local = require('./eslint-rules/index.js');
 
 const BOARD = 'plugin/scripts/orchestrator/queue-board';
 
@@ -56,5 +57,25 @@ module.exports = [
       'no-redeclare': ['error', { builtinGlobals: false }],
       'no-unused-vars': ['error', { ...UNUSED, vars: 'local' }],
     },
+  },
+  // GATE-LINT-1: rules from bugs fixed on main (each rule file names its bug, eslint-rules/). A rule with hits in the
+  // existing code is 'warn' until those sites are fixed (counts in GATE-LINT-1's report), never mass disables; a rule
+  // with none is 'error'. The board's browser client is left out.
+  {
+    files: ['plugin/scripts/orchestrator/**/*.{js,mjs,cjs}'],
+    ignores: [`${BOARD}/**/*.js`],
+    plugins: { local },
+    rules: {
+      'local/no-rm-lock-takeover': 'error',
+      'local/no-unchecked-run-out': 'warn', // 7 sites on 12.12, spawnSync(...).stdout with no status read
+      'local/archive-aware-stats': 'warn', // 2 sites on 12.12, forecast({ queue }) in cli/cost.mjs and cli/schedule.mjs
+      'local/date-parse-nan-guard': 'warn', // 70 sites on 12.12
+    },
+  },
+  // A hook answers with one JSON object on stdout and the pulse with its lines: no child writes into them.
+  {
+    files: ['plugin/scripts/orchestrator/hook-*.mjs', 'plugin/scripts/orchestrator/cli/pulseCheck.mjs'],
+    plugins: { local },
+    rules: { 'local/no-inherit-stdout': 'error' },
   },
 ];
