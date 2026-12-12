@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The permission rule generator refuses an allow or gate command that starts with `VAR=val` or names a forbidden program by its path (RV-SMALL).
 
 ### Changed
+- Setup no longer copies the plugin docs into the project, only the mission template; an old copy is left alone (SETUP-SRC-2).
 - The `N waiting on you` line in pulse and receive comes only when the set of open owner questions changed, again after compaction; `ownerQuestions.reminder full` keeps it every round (OQ-QUIET).
 - A quick gate run through a wrapper script that declares its file flag (`// gate-file-rerun: --files`, as scripts/test-changed.mjs) reruns only its red test files through the wrapper, and `test-changed --gate --files a b` runs only those files (QUICK-FAIL-2).
 - approvals.ask is off by default: the main session's overrides and control file writes no longer open a dialog unless you turn it on (settings set approvals.ask on); queue agents stay denied, and GitHub writes and owner-mode pushes still ask.

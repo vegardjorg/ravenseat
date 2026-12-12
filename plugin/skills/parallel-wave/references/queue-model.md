@@ -10,7 +10,7 @@ MAIN tree (gitignored) and survives compaction and new sessions. Read it with `r
 Main commands: `init`, `add --file|--json`, `show`, `next`, `start <id>`, `set <id> <status>`, `edit <id>`,
 `resolve <question> [--answer "…"]`, `resolutions`, `question`, `wait`, `state` (exit 3 = empty), `fill`, `receive`,
 `merge`, `cost`, `batch`, `projects`, `pick`, `deliver`, `release`, `qa`, `external`, `orchestrator`, `plan …`. Full
-reference: `docs/queue/queue.md`.
+reference: `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
 
 ## A task
 
@@ -24,7 +24,7 @@ bonus; `priority_bonus` overrides.
 
 K (client/UI/ordinary code) 90-120 min of content; D (database/RPC/contract changes) about 40; D+ (new tables,
 retention, unauthenticated endpoints, shared-function patches) 25-30, never merged with other work; U (investigation)
-about 60. Fixed overhead per track is large (see `docs/queue/orchestration.md`), so small tasks go in the batch queue
+about 60. Fixed overhead per track is large (see `${CLAUDE_PLUGIN_ROOT}/docs/orchestration.md`), so small tasks go in the batch queue
 (`"batched": true`) and are packed into right-sized tracks with `ravenseat batch pack`.
 
 ## Limits
@@ -45,4 +45,4 @@ about 60. Fixed overhead per track is large (see `docs/queue/orchestration.md`),
   `ravenseat qa evidence <id> <type>[=<ref>]`); `ravenseat qa auto --run` closes the entries whose evidence type is
   automatic (default `test`) when `qa.autoCommand` is green.
 - **The board:** `ravenseat board` (local, 127.0.0.1, link with a key) shows the queue as kanban, statistics,
-  dependencies, plans and "Waiting on you". It writes only through `ravenseat`. See `docs/queue/board.md`.
+  dependencies, plans and "Waiting on you". It writes only through `ravenseat`. See `${CLAUDE_PLUGIN_ROOT}/docs/board.md`.

@@ -10,7 +10,7 @@ Argument: **$ARGUMENTS**. The form is `<id|project|module>`, optionally with an 
 `/plans jur <J-id>` and `/plans owner <Q-id>` go straight to a legal point or an owner question. Empty argument: run
 `ravenseat plan show` and ask what the owner wants to work on.
 
-Background: `docs/queue/plan-register.md`. The register lives in the main tree's `<dataFolder>/plans.json` and is written
+Background: `${CLAUDE_PLUGIN_ROOT}/docs/plan-register.md`. The register lives in the main tree's `<dataFolder>/plans.json` and is written
 ONLY through `ravenseat plan …` (same lock, atomic writes, change log and `plan undo` as the
 queue). Never `node -e` or Write against `plans.json` or `queue.json`.
 `<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.

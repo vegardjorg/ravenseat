@@ -48,7 +48,7 @@ The owner need not type commands. Read requests in any language as queue actions
 - "build X" when X is bigger than one track → `add-to-queue`, which may first offer to shape it.
 - "what's in the queue", "what is next" → `ravenseat show`; "start the queue", "take over" → `queue`.
 - "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
-- "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in `docs/queue/queue.md`.
+- "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
 - "what about plan X", "update the plan" → `plans`.
 - "add this as a helper agent", "legg til denne som hjelpeagent", "review the helper agent X" → `add-helper`.
 - A task planned and agreed in this chat: offer to queue it in the same turn, add it on yes; if

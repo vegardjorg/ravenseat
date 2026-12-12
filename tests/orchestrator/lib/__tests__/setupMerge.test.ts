@@ -196,8 +196,9 @@ describe('setup --update in a project', () => {
     const SETUP = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'setup.mjs');
     const env = { ...process.env } as NodeJS.ProcessEnv;
     delete env.QUEUE_FOLDER;
-    const queueMd = path.join(target, 'docs', 'queue', 'queue.md');
-    const queueBase = path.join(target, 'scripts', '.queue', 'setup-base', 'docs', 'queue', 'queue.md');
+    // SETUP-SRC-2: the mission template is the one doc setup still copies; it stands in for the edited copy.
+    const queueMd = path.join(target, 'docs', 'queue', 'mission-template.md');
+    const queueBase = path.join(target, 'scripts', '.queue', 'setup-base', 'docs', 'queue', 'mission-template.md');
     for (const args of [['--dry'], ['--record']]) {
       fs.writeFileSync(copy(), 'old text\n');
       fs.writeFileSync(base(), 'old text\n');
@@ -205,7 +206,7 @@ describe('setup --update in a project', () => {
       fs.writeFileSync(queueMd, 'old queue\nmine\n');
       const r = spawnSync(process.execPath, [SETUP, ...args, '--target', target], { encoding: 'utf8', env });
       expect(r.stdout).toMatch(/updated CLAUDE\.queue\.md \(you had not edited it/);
-      expect(r.stdout).toContain('docs/queue/queue.md');
+      expect(r.stdout).toContain('docs/queue/mission-template.md');
       expect(r.stdout).toContain('ravenseat setup --update --dry');
       expect(fs.readFileSync(queueMd, 'utf8')).toBe('old queue\nmine\n');
     }
