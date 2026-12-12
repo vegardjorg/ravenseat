@@ -13,8 +13,7 @@
 // Pure apart from reading the config (cfg) and the install mode (lib/projectRoot.js agentRef: ravenseat:track in a plugin
 // install, track in a vendored one).
 // Used by clients/claude/index.js (the adapter) and lib/logic/agents.js (re-exports for the queueLogic.js facade).
-// Tested in lib/__tests__/queueOrchestrator.test.ts, queueModels.test.ts (through queueLogic.js),
-// clientContract.test.ts and claudeDispatchCompat.test.ts.
+// Tested in lib/__tests__/queueOrchestrator.test.ts, clientContract.test.ts and claudeDispatchCompat.test.ts.
 // =============================================================
 'use strict';
 

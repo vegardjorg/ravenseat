@@ -543,7 +543,7 @@ started with `cd` (678 of them into the project root, which is already the worki
 a heredoc and 213 a file redirect. So almost every call was an owner click, and in auto mode the same shapes give the
 guard's `unread-push` and `override-unread` asks: a call in another shape matches no allow rule, so it is an owner
 click, and the guard cannot read it. The rules stand in `CLAUDE.queue.md` (loaded in every session) and in the queue
-skill, and `shellShapeRules.test.ts` keeps them there:
+skill:
 
 - One command per Bash or PowerShell call: no `&&`, `;` or pipes except into `head`, `tail`, `grep`, `wc`. Why: each
   part needs its own rule, and filters such as `cut`, `sed`, `sort` match none (the tool already truncates output).

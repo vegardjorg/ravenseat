@@ -15,7 +15,7 @@
 //   trimTemplate(text)       the mission template text without the door and blast radius sentence
 //   OFF_TRACK, OFF_REVIEWER  the one line each agent gets while off
 //
-// Pure: no files, no git. Tested in lib/__tests__/doorShow.test.ts.
+// Pure: no files, no git.
 // =============================================================
 'use strict';
 

@@ -55,6 +55,23 @@ describe('wait mode setup', () => {
     expect(line).toMatch(/^RUNNING: ravenseat gates --quick \(run gates-abc\), started .*10:00:00.*\. Next: ravenseat gates --wait gates-abc \(Bash timeout \d+\)$/);
   });
 
+  // Salvaged from hard2ProcessKeys.test.ts (TC-1c): a new commit on the track must never attach to the old receive run.
+  it('the run key of receive and merge includes the track tips; other commands keep the old key', () => {
+    const crypto = require('node:crypto');
+    const dir = require('node:os').tmpdir();
+    const sha = 'a'.repeat(40);
+    const folder = process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+    const old = (command: string, args: string[]) =>
+      crypto.createHash('sha256').update(JSON.stringify([command, args, folder, sha])).digest('hex').slice(0, 24);
+    expect(W.runKey({ command: 'gates', args: ['--quick'], cwd: dir, sha })).toBe(old('gates', ['--quick']));
+    expect(W.runKey({ command: 'receive', args: ['A'], cwd: dir, sha, trackTips: [] })).toBe(old('receive', ['A']));
+    const tipOne = W.runKey({ command: 'receive', args: ['A'], cwd: dir, sha, trackTips: ['b'.repeat(40)] });
+    const tipTwo = W.runKey({ command: 'receive', args: ['A'], cwd: dir, sha, trackTips: ['c'.repeat(40)] });
+    expect(tipOne).not.toBe(old('receive', ['A']));
+    expect(tipOne).not.toBe(tipTwo);
+    expect(W.runKey({ command: 'merge', args: ['A'], cwd: dir, sha, trackTips: [sha] })).not.toBe(old('merge', ['A']));
+  });
+
   it('is an Advanced setting under gates', () => {
     const row = REG.rowFor('wait.blockSec');
     expect(row).toMatchObject({ level: 'advanced', category: 'gates', type: 'integer' });

@@ -429,3 +429,26 @@ describe('a real guard run', () => {
     expect(Number(r.stdout.trim())).toBe(os.getPriority());
   }, CEILING_MS + 30_000);
 });
+
+// Salvaged from hard2ProcessKeys.test.ts (TC-1c): taskkill never hangs the caller, and a stuck one falls back.
+describe('killTree on Windows (HARD-2)', () => {
+  const TR = require('../../../../plugin/scripts/orchestrator/lib/treeRun.js') as {
+    TASKKILL_TIMEOUT_MS: number;
+    killTree: (pid: number, platform: string, run: (cmd: string, args: string[], opts: Record<string, unknown>) => unknown) => void;
+  };
+  it('passes a bounded timeout to taskkill', () => {
+    const calls: Array<{ cmd: string; args: string[]; opts: Record<string, unknown> }> = [];
+    TR.killTree(999_999_999, 'win32', (cmd, args, opts) => (calls.push({ cmd, args, opts }), { status: 0 }));
+    expect(calls).toEqual([{ cmd: 'taskkill', args: ['/pid', '999999999', '/T', '/F'], opts: expect.objectContaining({ timeout: TR.TASKKILL_TIMEOUT_MS }) }]);
+    expect(TR.TASKKILL_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(TR.TASKKILL_TIMEOUT_MS).toBeLessThanOrEqual(60_000);
+  });
+
+  it('a taskkill that timed out falls back to killing the process itself', async () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', env: cleanEnv() });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    const err = Object.assign(new Error('spawnSync taskkill ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    TR.killTree(child.pid as number, 'win32', () => ({ status: null, error: err }));
+    await expect(Promise.race([exited.then(() => 'gone'), new Promise((r) => setTimeout(() => r('alive'), 10_000))])).resolves.toBe('gone');
+  });
+});

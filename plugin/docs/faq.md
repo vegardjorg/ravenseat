@@ -73,8 +73,7 @@ file, say) is written as a wiring item, and the task is not done until each item
 (`ravenseat wiring`).
 
 **Verified by:** [`queueNoAgent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueNoAgent.test.ts),
-[`queueSilent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSilent.test.ts),
-[`explain`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/explain.test.ts).
+[`queueSilent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSilent.test.ts).
 
 ### Can an agent fake a green result?
 
@@ -158,8 +157,7 @@ command per call and uses the Read, Write and Edit tools for files ("Shell shape
   writes the shared `.claude/settings.json`, so review what it added before you commit, and `ravenseat doctor` flags a
   rule there that is broader than it should be.
 
-**Verified by:** [`shellShapeRules`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/shellShapeRules.test.ts),
-[`broadPermissions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/broadPermissions.test.ts),
+**Verified by:** [`broadPermissions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/broadPermissions.test.ts),
 [`pushGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/pushGuard.test.ts).
 
 ### Can .mcp.json leak a key?

@@ -8,8 +8,7 @@
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
 // Used by: queue.mjs (dispatch).
-// Tested in: lib/__tests__/queueNoAgent.test.ts, queueSilent.test.ts, queueAnswer.test.ts, queueFocus.test.ts, queueBoard.test.ts,
-//   cliHelp.test.ts.
+// Tested in: lib/__tests__/queueNoAgent.test.ts, queueSilent.test.ts, queueAnswer.test.ts, queueFocus.test.ts, queueBoard.test.ts.
 // =============================================================
 
 import fs from 'node:fs';

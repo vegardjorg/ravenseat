@@ -194,6 +194,20 @@ describe('rulesFor: forbidden allows', () => {
     for (const good of ['Bash(ravenseat show *)', 'PowerShell(git commit *)', 'Bash(npm test)'])
       expect(safeAllow(good), good).toBe(true);
   });
+
+  // Salvaged from reviewFixesS12.test.ts (TC-1c, RV-SMALL C4): a VAR=val prefix or an interpreter named by its path
+  // cannot pass FORBIDDEN, neither as a rule nor through a gate command.
+  it('an interpreter by its path, a leading VAR=val and the env command are refused; such gate commands give no allow', () => {
+    for (const body of ['/usr/bin/node x.mjs', '/usr/local/bin/npx vitest', 'C:/tools/node.exe a.js', '"C:/Program Files/nodejs/node.exe" a.js',
+      '& "C:/Program Files/nodejs/node.exe" a.js', './bash run.sh', 'NODE_OPTIONS=--require=./x.js npm run lint', 'A=1 B=2 node x', 'env node x', 'FOO=bar'])
+      expect(safeAllow(`Bash(${body})`), body).toBe(false);
+    expect(safeAllow('Bash(scripts/check-docs.sh)')).toBe(true);
+    const r = rulesFor({
+      switches: { enabled: true, tests: true },
+      gates: { quick: ['npm run lint', '/usr/bin/node scripts/test-phases.mjs', 'NODE_OPTIONS=--inspect npm test', '/usr/local/bin/npx vitest run'], full: [] },
+    } as never);
+    expect(r.allow).toEqual(['Bash(npm run lint)', 'PowerShell(npm run lint)']);
+  });
 });
 
 describe('rulesFor: every allow passes findBroad', () => {

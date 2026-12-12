@@ -8,6 +8,7 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -120,5 +121,25 @@ describe('queue.config.example.json leaves the mode- and platform-dependent sett
     const k = QC.resolveOwn(QC.merge(QC.STANDARD, example), example);
     expect(k.loadGuard.minFreeMemoryPct).toBe(QC.STANDARD.loadGuard.minFreeMemoryPct);
     expect(k.loadGuard.allSlotsFreeMemoryPct).toBe(QC.STANDARD.loadGuard.allSlotsFreeMemoryPct);
+  });
+
+  // Salvaged from timeLogFollows.test.ts (TC-1c, IN-5 item 4): the time rows must not split over two files.
+  it('pins no timeLog, so it follows dataFolder; an explicit timeLog still wins', () => {
+    expect(example).not.toHaveProperty('timeLog');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'timelog-follows-'));
+    const saved = process.env.QUEUE_CONFIG;
+    delete process.env.QUEUE_CONFIG;
+    try {
+      const at = (own: object) => {
+        fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(own));
+        return QC.config({ root }).timeLog;
+      };
+      expect(at({ dataFolder: '.ravenseat/data' })).toBe('.ravenseat/data/times.jsonl');
+      expect(at({})).toBe('scripts/.queue/times.jsonl');
+      expect(at({ dataFolder: '.ravenseat/data', timeLog: 'logs/t.jsonl' })).toBe('logs/t.jsonl');
+    } finally {
+      if (saved !== undefined) process.env.QUEUE_CONFIG = saved;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

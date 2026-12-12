@@ -6,7 +6,7 @@
 //
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
 // Used by queueLogic.js (the facade) only.
-// Tested in lib/__tests__/queueOrchestrator.test.ts, queueNoAgent.test.ts and queueModels.test.ts (through
+// Tested in lib/__tests__/queueOrchestrator.test.ts and queueNoAgent.test.ts (through
 // queueLogic.js).
 // =============================================================
 

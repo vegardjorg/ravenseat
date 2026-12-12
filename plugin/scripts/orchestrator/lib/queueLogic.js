@@ -36,7 +36,7 @@
 // Layout: this file is a facade. The code lives in lib/logic/, one module per area (each has a header with what it
 // holds and where it is tested), listed here bottom layer first. A module requires only modules listed before it,
 // so there are no require cycles. This file re-exports exactly the names it always had, so every require of it
-// keeps working; lib/__tests__/queueLogicFacade.test.ts asserts that the export names stay the same.
+// keeps working.
 //   base.js       the shared base of the queue logic: config, vocabulary, estimates and small task helpers.
 //   projects.js   project and feature of a task, the project register, and the fast index.
 //   evidence.js   evidence in the QA entry (the `qa` config, parsing, validation, warnings and the auto outcome).

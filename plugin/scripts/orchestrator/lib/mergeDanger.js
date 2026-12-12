@@ -19,7 +19,7 @@
 //   prFields(task)                  { door, blast, reviewerDoor } for the PR body (lib/ghOutbound.js prBody)
 //
 // The board's words for it live in lib/queueDecisions.js (it also runs in the browser). Pure: no git, no files.
-// Tested in lib/__tests__/mergeDanger.test.ts and mergeDangerCards.test.ts.
+// Tested in lib/__tests__/mergeDanger.test.ts.
 // =============================================================
 'use strict';
 

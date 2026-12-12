@@ -16,6 +16,10 @@ const TF = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js');
 const V = require('../../../../plugin/scripts/orchestrator/lib/logic/validate.js');
 const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js');
 const OL = require('../../../../plugin/scripts/orchestrator/lib/ownerLog.js');
+const MH = require('../../../../plugin/scripts/orchestrator/lib/mergeHooks.js');
+const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
+const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
+const D = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
@@ -82,6 +86,35 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
     const added = Q.ownerAnswerBonus(queue, ['Q-SEC'], 'Approved for release', '2026-12-08T10:00:00Z');
     expect(added).toEqual([{ id: 'T1', sp: 'Q-SEC' }]);
     expect((queue.tasks[0] as { bonus?: { text: string }[] }).bonus?.[0]?.text).toContain('OWNER_ANSWER Q-SEC');
+  });
+
+  // Salvaged from seamFixes.test.ts (TC-1c): merge-hook holds block a push, unattended merges wait, the field is locked.
+  it('an open merge-hook hold blocks the push batch; an unattended merge waits on any open question; merge_waiting_on is locked', () => {
+    expect(MH.holdQuestionId('MW1', 'preGate')).toBe('MW1.merge-hold-pre');
+    expect(MH.holdQuestionId('MW1', 'postGate')).toBe('MW1.merge-hold-post');
+    expect(MH.holdQuestionText('\u001b[31mNeeds review\u001b[0m\u0007 now', {})).toBe('Needs review now');
+    const held = {
+      tasks: [
+        { id: 'A', status: 'review', merge_waiting_on: ['A.merge-hold-post', 'Q-OTHER'] },
+        { id: 'B', status: 'review', merge_waiting_on: ['B.merge-hold-pre'] },
+        { id: 'C', status: 'done', merge_waiting_on: ['C.merge-hold-post'] },
+      ],
+      resolved: ['B.merge-hold-pre'],
+    };
+    expect(PB.openMergeHolds(held)).toEqual(['A.merge-hold-post']);
+    const blocked = PB.blockedTexts({ mergeHolds: PB.openMergeHolds(held) });
+    const verdict = PB.batchVerdict({ batch: { firstParent: 1, tasks: 1, oldest: Date.now() }, setup: PB.pushSetup({}), fullGate: 'green', blocked });
+    expect(verdict.verdict).toBe('BLOCKED');
+    const waits = {
+      tasks: [
+        { id: 'A', status: 'review', waiting_on: ['Q1'] },
+        { id: 'B', status: 'review', waiting_on: ['Q2'] },
+        { id: 'C', status: 'review' },
+      ],
+      resolved: ['Q2'],
+    };
+    expect(SUP.findReadyToMerge(waits)).toEqual(['B', 'C']);
+    expect(D.LOCKED_FIELDS).toContain('merge_waiting_on');
   });
 });
 

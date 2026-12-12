@@ -3,7 +3,7 @@
 //
 // WHY: the guards recognise the queue's own CLI and agents by name. A name they do not know is a hole: an agent could run
 // `<new name> merge X-1` straight past the push guard. So every guard asks this file, and a test
-// (lib/__tests__/productNames.test.ts) fails when plugin/bin/ or plugin.json holds a name that is not listed here.
+// (lib/__tests__/agentGuard.test.ts) fails when plugin/bin/ or plugin.json holds a name that is not listed here.
 //
 // No dependencies: the hooks load this first.
 // =============================================================

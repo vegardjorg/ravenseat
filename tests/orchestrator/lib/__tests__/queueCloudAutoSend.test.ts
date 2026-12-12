@@ -266,3 +266,26 @@ describe('cloud.send setup rows and weakened-guard registration', () => {
     expect(row.changes).toBeTruthy();
   });
 });
+
+// Salvaged from ghIssuesReviewFixes.test.ts (TC-1c, #8 review): auto-send holds back what a local start holds back.
+describe('auto-send leaves out parked tasks, paused projects and everything while review is full', () => {
+  const NOW = Date.parse('2026-12-08T12:00:00.000Z');
+  const task = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, title: `Task ${id}`, domain: 'app', class: 'K', status: 'waiting', mission: `Mission for ${id}.`, value: 5,
+    content_min: 30, depends_on: [], waiting_on: [], owned_files: [`lib/${id}.ts`], project: 'app', ...extra,
+  });
+  const assess = (q: { tasks: unknown[] }, o: { id: string; mission: string }) => ({
+    suitability: CL.cloudSuitable(q, o.id, { pushedHead: 'abc1234', changed: [], missionText: o.mission }),
+  });
+  const pick = (queue: object) =>
+    CAS.pickAutoCloudCandidates(queue, { cfg: { cloud: { sendClasses: ['K', 'U'] } }, L: LM, assess, now: NOW, max: 5 }).map((c: { o: { id: string } }) => c.o.id);
+
+  it('parked and paused are held back; a full review column sends nothing', () => {
+    expect(pick({ tasks: [task('A'), task('B', { parked: { reason: 'later' } })], resolved: [], projects: {} })).toEqual(['A']);
+    expect(pick({ tasks: [task('A')], resolved: [], projects: { app: { pause: true } } })).toEqual([]);
+    const review = Array.from({ length: 12 }, (_, i) => task(`R${i}`, { status: 'review', owned_files: [`r/${i}.ts`] }));
+    const full = { tasks: [...review, task('A')], resolved: [], projects: {}, limits: { maxReview: 2 } };
+    expect(spaceUse(full).reviewFull).toBeTruthy();
+    expect(pick(full)).toEqual([]);
+  });
+});

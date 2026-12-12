@@ -5,7 +5,7 @@
 // command printed one line with every command. Now `ravenseat help` prints a short hand-written list in groups, `ravenseat help all`
 // the full list, `ravenseat help <command>` the lines for one command, and a typo gets a suggestion.
 //
-// Everything here is pure (strings in, strings out), so it is unit tested in lib/__tests__/cliHelp.test.ts. ravenseat.mjs and
+// Everything here is pure (strings in, strings out); QUEUE_COMMANDS is checked in __tests__/queueDispatch.test.ts. ravenseat.mjs and
 // queue.mjs do the reading of files and the printing.
 // =============================================================
 'use strict';

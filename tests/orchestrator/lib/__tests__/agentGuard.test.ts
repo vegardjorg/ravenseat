@@ -272,3 +272,19 @@ describe('B3: the setting', () => {
     expect(two.map((r: { message: string }) => r.message).join('\n')).toMatch(/general-purpose[\s\S]*my-helper/);
   });
 });
+
+// Salvaged from productNames.test.ts (TC-1c): the guards know the CLI by the names in lib/productNames.js, so a command
+// in plugin/bin/ or a plugin name not listed there would walk past the push guard.
+describe('every shipped CLI and plugin name is known to the guards', () => {
+  const N = require('../../../../plugin/scripts/orchestrator/lib/productNames.js');
+  const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+  it('plugin/bin/ and plugin.json hold only listed names, and an agent is refused every written form of a queue call', () => {
+    for (const f of fs.readdirSync(path.join(PLUGIN, 'bin'))) expect(N.CLI_NAMES).toContain(f.replace(/\.cmd$/, ''));
+    expect(JSON.parse(fs.readFileSync(path.join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8')).name).toBe(N.PLUGIN_NAME);
+    for (const name of N.CLI_NAMES) {
+      for (const command of [`${name} merge X-1`, `${name}.cmd merge X-1`, `node scripts/orchestrator/${name}.mjs merge X-1`]) {
+        expect(decision(command, { agentType: 'track' }), command).toBe('deny');
+      }
+    }
+  });
+});

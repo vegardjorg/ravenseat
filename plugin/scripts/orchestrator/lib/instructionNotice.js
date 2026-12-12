@@ -15,7 +15,7 @@
 // queue lock on the owner's prompts. lib/instructionSize.js uses only node built-ins, so requiring it is cheap; the cost
 // guarded here is reading the files.
 //
-// Tested in lib/__tests__/instructionNotice.test.ts and lib/__tests__/contextGuard.test.ts (the hook process).
+// Tested in lib/__tests__/contextGuard.test.ts (the hook process).
 // =============================================================
 'use strict';
 

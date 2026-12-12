@@ -11,8 +11,7 @@
 // planEditRoutes(ctx) binds them, so queue-board.mjs calls them with the old arguments.
 //
 // Used by: queue-board.mjs (write()).
-// Tested in: lib/__tests__/boardUiPlans.test.ts, queuePlanWork.test.ts,
-// queuePlanLegal.test.ts and queueBoardPlanToTask.test.ts.
+// Tested in: lib/__tests__/boardUiPlans.test.ts, queuePlanWork.test.ts and queueBoardPlanToTask.test.ts.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';

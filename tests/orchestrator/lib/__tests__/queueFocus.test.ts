@@ -515,7 +515,7 @@ describe('setFocus and parseStep', () => {
     expect(L.setFocus(queue, { order: [] }, ISO).error[0]).toMatch(/at least one step/);
   });
 
-  // The rest default is focus.restDefault, fill unless the project chose wait (B22, queueFocusB22.test.ts).
+  // The rest default is focus.restDefault, fill unless the project chose wait (B22).
   it('the default is rest fill and drag along; warns about pause, an empty stage and zero ready ones', () => {
     const queue = reasonQueue();
     queue.projects!.warehouse.pause = true;

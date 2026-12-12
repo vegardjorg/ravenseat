@@ -245,6 +245,54 @@ describe('setup hash, writer and legacy entries', () => {
     expect(GE.readStore(file2).entries.map((x) => x.time)).toEqual(['run']);
     expect(GE.recordRun({ file: file2, before: null, entry: null })).toEqual({ recorded: false, tampered: false });
   });
+
+  // Salvaged from hfBatchEntry.test.ts (TC-1c, HF-1 part 1): the setup hash is kept per gate list.
+  it('a quick entry is voided only by a quick change, a full entry only by a full change', () => {
+    const quick = ['npm run lint', 'npm test'];
+    const full = ['npm run lint', 'npm run all'];
+    const now = GE.setupHash({ quick, full });
+    const fullChanged = GE.setupHash({ quick, full: [...full, 'npm run redteam'] });
+    const quickChanged = GE.setupHash({ quick: [...quick, 'npm run typecheck'], full });
+    const q = [e({ gates: quick, setupHash: now })];
+    expect(GE.verdict(q, { sha: A, commands: quick, setupHash: fullChanged, legacy: false })).toBe('green');
+    expect(GE.verdict(q, { sha: A, commands: quick, setupHash: quickChanged, legacy: false })).toBe('missing');
+    const f = [e({ kind: 'full', gates: full, setupHash: now })];
+    expect(GE.verdict(f, { sha: A, kinds: ['full'], commands: full, setupHash: quickChanged, legacy: false } as never)).toBe('green');
+    expect(GE.verdict(f, { sha: A, kinds: ['full'], commands: full, setupHash: fullChanged, legacy: false } as never)).toBe('missing');
+  });
+});
+
+// Salvaged from hfBatchEntry.test.ts (TC-1c, HF-1 part 2): green evidence under an older setup enters a batch as
+// 'stale' (the batch's full gate is the verdict), capped per batch; proven red still refuses.
+describe('batch entry with evidence under an older setup (HF-1)', () => {
+  const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+  const quick = ['npm run lint', 'npm test'];
+  const commands = [...quick, 'npm run typecheck'];
+  const now = GE.setupHash({ quick: commands, full: ['npm run all'] });
+  const older = GE.setupHash({ quick, full: ['npm run all'] });
+  const o = { id: 'X', status: 'review', class: 'K' };
+  const ev = (x: Record<string, unknown>) => e({ gates: commands, ...x });
+
+  it('tipGate: green now, stale under an older setup, red when proven red, missing without evidence or from another writer', () => {
+    expect(BM.tipGate(o, A, [ev({ setupHash: now })], { commands, setupHash: now })).toBe('green');
+    expect(BM.tipGate(o, A, [ev({ setupHash: older })], { commands, setupHash: now })).toBe('stale');
+    expect(BM.tipGate(o, A, [ev({ setupHash: older, exit: 1 })], { commands, setupHash: now })).toBe('red');
+    expect(BM.tipGate(o, A, [ev({ setupHash: older }), ev({ setupHash: now, exit: 1 })], { commands, setupHash: now })).toBe('red');
+    expect(BM.tipGate(o, A, [], { commands, setupHash: now })).toBe('missing');
+    expect(BM.tipGate(o, B, [ev({ setupHash: older })], { commands, setupHash: now })).toBe('missing');
+    expect(BM.tipGate(o, A, [{ ...ev({ setupHash: older }), writer: 'track' }], { commands, setupHash: now })).toBe('missing');
+    expect(BM.tipGate(o, A, [e({ gates: [], setupHash: older })], { commands, setupHash: now })).toBe('missing');
+  });
+
+  it("eligibility takes 'stale' and refuses red; at most mergeBatch.maxStale (default 4) per batch", () => {
+    const ok = { tip: A, ahead: 1, done: 'off' };
+    expect(BM.eligibility(o, { ...ok, gate: 'stale' })).toEqual({ ok: true, reason: null });
+    expect(BM.eligibility(o, { ...ok, gate: 'red' }).ok).toBe(false);
+    expect(BM.setupOf({}).maxStale).toBe(4);
+    expect(BM.setupOf({ mergeBatch: { maxStale: -1 } }).maxStale).toBe(4);
+    expect(BM.staleCap('stale', 3, 4)).toBeNull();
+    expect(BM.staleCap('stale', 4, 4)).toMatch(/receive it first/);
+  });
 });
 
 describe('DP-2: the newest proven ancestor (newestGreenFull)', () => {

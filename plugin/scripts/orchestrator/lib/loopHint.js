@@ -23,8 +23,7 @@
 // gives the line when the entry's hinted equals its at (the failure that crossed the threshold).
 //
 // Settings: loopHint.enabled (on) and loopHint.repeats (3), lib/settings/guards.js.
-// Used by: lib/toolTrouble.js, hook-tool-trouble.mjs, hook-track-context.mjs. Tested in lib/__tests__/loopHint.test.ts.
-// =============================================================
+// Used by: lib/toolTrouble.js, hook-tool-trouble.mjs, hook-track-context.mjs.// =============================================================
 'use strict';
 
 const fs = require('node:fs');

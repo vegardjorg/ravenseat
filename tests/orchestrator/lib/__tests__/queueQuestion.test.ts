@@ -313,7 +313,7 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     writeFileSync(join(folder, 'queue.json'), JSON.stringify(queue));
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
-  // A new plain question carries the card fields (queueQuestionCard.test.ts tests the rule itself).
+  // A new plain question carries the card fields.
   const CARD = { category: 'product', context: 'The pilot customer keeps its books in one system.', if_yes: 'We build the export for it.', if_no: 'We wait.' };
   const CARD_ARGS = ['--category', CARD.category, '--context', CARD.context, '--if-yes', CARD.if_yes, '--if-no', CARD.if_no];
 

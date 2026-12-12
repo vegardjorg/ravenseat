@@ -12,8 +12,7 @@
 // blocks. usageSource() turns the files back into the comment form lib/cliHelp.js usageBlocks/fullHelp read, so
 // `help all` keeps its format.
 //
-// Used by: ravenseat.mjs (help), queue.mjs (the line for a missing command). Tested in lib/__tests__/cliHelp.test.ts.
-// =============================================================
+// Used by: ravenseat.mjs (help), queue.mjs (the line for a missing command).// =============================================================
 'use strict';
 
 const fs = require('node:fs');

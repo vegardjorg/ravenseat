@@ -6,7 +6,7 @@
 // does not export, or an async command that is not awaited, would only show up when someone runs that one command.
 // This test reads the dispatch chain (no spawn, nothing runs): each `command === '<word>'` branch loads its module with
 // `(await import('./cli/<module>.mjs')).<function>()`, and that module exports the function. An async command function
-// must be called with await. The words themselves are kept in step with QUEUE_COMMANDS in lib/__tests__/cliHelp.test.ts.
+// must be called with await. Every QUEUE_COMMANDS word (lib/cliHelp.js) needs a branch here.
 // The modules are loaded per branch (not at the top), so `ravenseat mode` does not load all ~28 of them. Since a module
 // is then the first cli/ module to load, each one dispatched is loaded on its own in a fresh process: an import cycle
 // that only worked in the old fixed order would fail here, not when someone runs that command.
