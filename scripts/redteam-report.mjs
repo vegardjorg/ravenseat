@@ -95,7 +95,7 @@ function main() {
   const files = json.testResults
     .map((f) => {
       const tests = f.assertionResults ?? [];
-      // The top describe titles of the file, in order, once each (flows.test.ts has three, lab.test.ts two).
+      // The top describe titles of the file, in order, once each (flows.test.ts has three).
       const describe = [...new Set(tests.map((t) => t.ancestorTitles?.[0]).filter(Boolean))].join('; ');
       const ms = tests.reduce((s, t) => s + (t.duration ?? 0), 0);
       return { stem: path.basename(f.name).replace(/\.test\.ts$/, ''), describe, tests, ms };

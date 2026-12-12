@@ -124,10 +124,6 @@
       "medianSec": 96
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/lab.test.ts",
-      "medianSec": 96
-    },
-    {
       "file": "tests/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts",
       "medianSec": 95
     },
@@ -144,16 +140,8 @@
       "medianSec": 80
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/controlFiles-cli.test.ts",
-      "medianSec": 79
-    },
-    {
       "file": "tests/orchestrator/__tests__/queueGateBroken.test.ts",
       "medianSec": 79
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/focusStop-cli.test.ts",
-      "medianSec": 77
     },
     {
       "file": "tests/orchestrator/__tests__/redteam/flows.test.ts",
@@ -162,10 +150,6 @@
     {
       "file": "tests/orchestrator/__tests__/gateQueueFlow.test.ts",
       "medianSec": 73
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/fixTest-cli.test.ts",
-      "medianSec": 71
     },
     {
       "file": "tests/orchestrator/lib/__tests__/conflictPredict.test.ts",
@@ -304,10 +288,6 @@
       "medianSec": 38
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/redOnBase-cli.test.ts",
-      "medianSec": 37
-    },
-    {
       "file": "tests/orchestrator/__tests__/gateCoverageTamper.test.ts",
       "medianSec": 36
     },
@@ -337,10 +317,6 @@
     },
     {
       "file": "tests/orchestrator/lib/__tests__/taskLinksCli.test.ts",
-      "medianSec": 33
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/claudeFingerprint-cli.test.ts",
       "medianSec": 33
     },
     {

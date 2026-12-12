@@ -1,6 +1,6 @@
 // =============================================================
-// ghWriteFixture.ts: the temporary queue, git repo and fake gh (QUEUE_GH) that __tests__/ghWrite.test.ts and
-// __tests__/redteam/ghWrite.test.ts share. A repo with a GitHub-looking origin whose remote refs are set by hand (no
+// ghWriteFixture.ts: the temporary queue, git repo and fake gh (QUEUE_GH) that __tests__/ghWrite.test.ts
+// uses. A repo with a GitHub-looking origin whose remote refs are set by hand (no
 // real push), a queue folder, and a gh module that answers from a JSON file and logs every call. Never the real gh.
 // =============================================================
 import { afterAll } from 'vitest';

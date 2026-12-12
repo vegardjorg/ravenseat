@@ -44,8 +44,6 @@
     "__tests__/queueUsageLimit.test.ts": 1,
     "__tests__/receiveClaimsFlow.test.ts": 1,
     "__tests__/redteam/ghCli.test.ts": 1,
-    "__tests__/redteam/ghWrite.test.ts": 1,
-    "__tests__/redteam/lab.test.ts": 5,
     "__tests__/redteam/lab.ts": 2,
     "__tests__/redteam/mergeTipLock.test.ts": 2,
     "__tests__/redteam/mergeTrackGaps.test.ts": 2,

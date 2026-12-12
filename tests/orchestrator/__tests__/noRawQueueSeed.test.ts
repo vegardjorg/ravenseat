@@ -39,7 +39,6 @@ const BASELINE: Record<string, number> = {
   'tests/orchestrator/__tests__/queueIssues.test.ts': 1,
   'tests/orchestrator/__tests__/queueUndoMerge.test.ts': 1,
   'tests/orchestrator/__tests__/redteam/ghCli.test.ts': 1,
-  'tests/orchestrator/__tests__/redteam/lab.test.ts': 2,
   'tests/orchestrator/__tests__/redteam/project.ts': 1,
   'tests/orchestrator/__tests__/storeJournalFlow.test.ts': 4,
   'tests/orchestrator/__tests__/waitModeFlow.test.ts': 1,

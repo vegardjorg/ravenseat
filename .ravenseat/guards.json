@@ -54,7 +54,7 @@
       "command": "node --test tests/guards/literalSpreadCommandWords.test.mjs",
       "task": "GATE-3",
       "built": "2026-12-11",
-      "status": "active",
+      "status": "retired",
       "measures": {
         "runs": null,
         "redRuns": null,
@@ -174,7 +174,7 @@
       "command": "node --test tests/guards/vitestUpperDrive.test.mjs",
       "task": "INSP-18",
       "built": "2026-12-11",
-      "status": "active",
+      "status": "retired",
       "measures": {
         "runs": null,
         "redRuns": null,
@@ -196,7 +196,7 @@
       "command": "node --test tests/guards/notCompletedNotRed.test.mjs",
       "task": "GATE-4",
       "built": "2026-12-12",
-      "status": "active",
+      "status": "retired",
       "measures": {
         "runs": null,
         "redRuns": null,

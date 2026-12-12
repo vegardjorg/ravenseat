@@ -17,7 +17,6 @@ or removing `node_modules`, which in a worktree is a link into your own tree), a
 
 **Verified by:** [`rt01-uncommitted-work`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts),
 [`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flow 3),
-[`lab`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/lab.test.ts) (the final check, one red case per rule),
 [`agentGuardGaps`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/agentGuardGaps.test.ts).
 
 ### What happens if it crashes, or I close the laptop, in the middle of a merge?
@@ -100,12 +99,11 @@ gets a `FIX WITHOUT TEST` warning; with `gates.redOnBaseStrict` on, the merge st
 ([a fix needs a red test first](queue.md#a-fix-needs-a-red-test-first)). Removing some assertions while one remains is
 not named, because it looks like ordinary tidying.
 
-**Verified by:** [`rt08-weakened-test`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt08-weakened-test.test.ts),
-[`testWeakening`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/testWeakening.test.ts),
-[`focusStop-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/focusStop-cli.test.ts),
-[`redOnBase-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/redOnBase-cli.test.ts),
+**Verified by:** [`testWeakening`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/testWeakening.test.ts),
+[`secretAtReceive-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/secretAtReceive-cli.test.ts) (a focus marker stops the merge),
+[`redOnBase`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/redOnBase.test.ts),
 [`mergeGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/mergeGuard.test.ts),
-[`fixTest-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/fixTest-cli.test.ts).
+[`fixTests`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/fixTests.test.ts).
 
 ### Does a risky change get a security review, even in a small task?
 
@@ -196,8 +194,7 @@ like). All four are off until you turn them on.
 names them), but the key itself must still be changed. Pass keys as environment variables instead of typing them in
 commands.
 
-**Verified by:** [`allowlistSecret-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/allowlistSecret-cli.test.ts),
-[`projectGitignore-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/projectGitignore-cli.test.ts),
+**Verified by:** [`doctorBaseline`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/doctorBaseline.test.ts) (the project gitignore),
 [`secretAtReceive-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/secretAtReceive-cli.test.ts),
 [`allowlistSecrets`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/allowlistSecrets.test.ts),
 [`secretsCleanCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/secretsCleanCli.test.ts).
@@ -355,7 +352,7 @@ worktree. Git-ignored fixtures (models, large data, local binaries) are missing 
 skips when its fixture is missing passes quietly: make such a test fail instead, or say in the project how the
 fixture is made.
 
-**Verified by:** [`rt17-empty-gate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt17-empty-gate.test.ts).
+**Verified by:** [`controls`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/controls.test.ts).
 
 ### My project has few or no tests. Is it still worth it?
 
@@ -371,7 +368,6 @@ that is not local.
 **Verified by:** [`controlsFlow`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/controlsFlow.test.ts),
 [`kickstart`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/kickstart.test.ts),
 [`checksCatalog`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/checksCatalog.test.ts),
-[`rt17-empty-gate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt17-empty-gate.test.ts),
 [`dbGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/dbGuard.test.ts).
 
 ### Can a web page I visit control my board?

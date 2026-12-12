@@ -273,3 +273,31 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
     }
   }, 60_000);
 });
+
+// Salvaged from ghWrite.test.ts (TC-1d). The CLI side (queue branch refusal, a secret in a title) is in
+// lib/__tests__/ghOutbound.test.ts and __tests__/ghWrite.test.ts.
+describe('Ravenseat\'s own GitHub posts and gh writes inside a substitution', () => {
+  const R = 'raven' + 'seat';
+  it.each([`${R} issues report --post`, `${R} pr --post`, `${R} release-notes --github --tag v2.0.0 --post`, `bash -c "${R} pr --post"`, 'node plugin/scripts/orchestrator/queue.mjs issues report --post'])(
+    'a queue agent is denied %s',
+    (command) => expect(decision(command), command).toBe('deny'),
+  );
+  // GH1-F: a GitHub write as the first command of a $( ) or backtick body is still a command (bash and PowerShell).
+  const main = { baseBranch: 'main', mainSession: true };
+  it.each([
+    'x=$(gh issue create --title t --body b)',
+    'echo "$(gh pr comment 1 -b hi)"',
+    'x=`gh issue create --title t --body b`',
+    '$x = $(gh issue create --title t --body b)',
+    'x="$(echo a; gh issue create --title t --body b)"',
+  ])('the main session is asked for %s (gh-write)', (command) => {
+    const a = assessed(command, main);
+    expect(`${a?.decision} ${a?.rule}`, command).toBe('ask gh-write');
+  });
+  it('a read in a substitution stays free', () => {
+    for (const k of ['x=$(gh issue list)', 'echo "$(gh pr view 1)"', 'x=`gh issue list`', '$x = $(gh issue list)']) {
+      const a = assessed(k, main);
+      expect(a?.decision === 'ask' && a?.rule === 'gh-write', k).toBe(false);
+    }
+  });
+});
