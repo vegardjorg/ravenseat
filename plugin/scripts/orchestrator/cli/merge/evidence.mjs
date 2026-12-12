@@ -380,7 +380,7 @@ export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }) {
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
   const green = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: o.review_sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
   if (!green) return null;
-  return spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8' }).status === 0 ? o.review_sha : null;
+  return spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).status === 0 ? o.review_sha : null;
 }
 
 /** trackPlan per task, tip, review_sha, place and config (TEST-EFF-2). */
@@ -407,7 +407,7 @@ export function trackPlan(o, { tip, cwd = null }) {
   const reviewed = pick.commands.length ? reviewedBase(o, { tip, commands: pick.commands, cwd: at }) : null;
   // gates.mjs asks git in the track's worktree, where HEAD is the tip; here HEAD is read as the tip wherever git runs.
   const g = (...args) => {
-    const r = spawnSync('git', ['-C', at, ...args.map((x) => (x === 'HEAD' ? tip : x))], { encoding: 'utf8' });
+    const r = spawnSync('git', ['-C', at, ...args.map((x) => (x === 'HEAD' ? tip : x))], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
     return r.status === 0 ? r.stdout : null;
   };
   const base = tip ? TD.gateBase({ git: g, trackBase: reviewed ?? undefined, head: tip, baseBranch: BASE, remote: CONFIG.remote ?? null }) : null;
