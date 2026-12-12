@@ -13,7 +13,7 @@
 //
 // Usage: npm run docs:checks        (writes checks.md)
 //        npm run docs:checks -- --check   (writes nothing; exit 1 and the reasons when checks.md is out of date)
-// Tested in: scripts/__tests__/checksDocTable.test.mjs (the table in checks.md must match the card files).
+// Its test (checksDocTable.test.mjs) was deleted in TC-0 (owner 12.12); --check is the way to see drift.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';

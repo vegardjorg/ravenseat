@@ -137,6 +137,12 @@ const ROWS = Object.freeze([
       whyNot: 'Many red files at once is rarely flakiness; a higher cap lets a real break pass if its files happen to pass alone.',
       changes: 'Full runs with more red test files than the standard cap are rerun file by file and may count as flaky-green.',
     }),
+  // TC-0 (lib/gateRun.js). Friction: none added; it only skips work after a run is already red (a 15 s red suite no
+  // longer runs a 10-18 min red-team step after it). Off by default for users: every command runs and reports, as before.
+  // On, the run stays red and gets no flaky rerun, so it weakens nothing. In the load group: gates is at its 25-row cap.
+  row('gates.failFast', 'load', 'onoff', 'Stop a full gate at its first red command',
+    'On: a `gates --full` run starts no command after the first red or timed-out one; each skipped command gets a ' +
+    'SKIPPED line, the run stays red and gets no flaky rerun. Off (the default): every command runs.'),
   row('gates.quarantine', 'load', 'choice', 'Flaky-test quarantine', 'report: a gate red only in test files the owner listed in quarantine.json in the queue data folder (reason, owner, expiry) ends green with a note naming them, and a vitest worker RPC timeout with no failing test is a load note. An expired entry counts as red and pulse names it. off: every red blocks.', { choices: ['off', 'report'], weakens: (v, std) => v === 'report' && std !== 'report', protects: 'A gate red on a quarantined test passing as green while the entry lives.', whyNot: 'Only the owner lists tests, each with a reason and an expiry; any red outside the list stays red.', changes: 'Gate runs whose only red is quarantined test files or an RPC timeout count as green with a note.' }),
   // Friction: it stops a fix round, but only one that could never help (the gate's own program is missing on this
   // machine, on the tip and on the base), and replaces it with one owner question. On by default for that reason; the

@@ -107,6 +107,9 @@ const STANDARD = Object.freeze({
     // tokens. false = a red full run stays red. flakyRerunMaxFiles: above this many red files, no rerun (the red stands).
     flakyRerunFiles: true,
     flakyRerunMaxFiles: 10,
+    // Stop a --full run at its first red command (lib/gateRun.js): the later commands are not started, the run is red
+    // and no file rerun can turn it green. Off by default (every command runs, as before); true = stop at the first red.
+    failFast: false,
     quarantine: 'off', // FLAKY-Q (lib/quarantine.js): 'report' = a red only in test files listed in <dataFolder>/quarantine.json (reason, added_by, expires) is green with a note, an RPC-timeout-only vitest red is a load note; expired entries count as red. 'off' = today's behaviour.
     // "The gate cannot run" (lib/gateBroken.js): a red quick gate at receive whose own first program is missing here,
     // and the same on the base, gives one owner question tied to the gates setup hash instead of a fix round. On by

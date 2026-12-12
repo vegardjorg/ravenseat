@@ -73,14 +73,24 @@ function ciMaxWorkers(env) {
 //   - e2e: everything else, in forks with isolation, as before.
 //   - the heavy red-team files (they build a whole project: ./project, ./merge or ./lab) run only with
 //     RAVENSEAT_REDTEAM=1 (npm run redteam, the CI redteam job, and test:changed when it picks one), not in a local
-//     npm test (variant A). docs.test.ts and the light red-team files stay in every run.
+//     npm test (variant A). The light red-team files stay in every run.
 const ROOT_DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const LIB_TESTS = 'tests/orchestrator/lib/__tests__';
 const RED_TESTS = 'tests/orchestrator/__tests__/redteam';
-const UNIT_SIGNS =
-  /child_process|spawn|execFile|jsdom|JSDOM|runNode|helpers\/|fixtures\/|redteam|cliRun|runCli|startServer|\bhttp\b|\bnet\b|Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(/;
+// TC-0: real use only, never a word in a comment or a string ("safety net", 'http://localhost:3000', 'tokio::spawn', jsdom
+// in a comment sent pure files to the e2e forks): an import of a process, network or DOM module, a call of a spawn, exec,
+// CLI or server helper, an import from a shared helper or fixture folder or the red-team rig, or a vitest directive.
+const UNIT_SIGNS = new RegExp(
+  [
+    String.raw`['"](?:node:)?(?:child_process|http|https|net|tls|dgram|worker_threads|cluster)['"]`,
+    String.raw`['"](?:jsdom|happy-dom)['"]|@vitest-environment\s+(?:jsdom|happy-dom)|\bnew JSDOM\(`,
+    // A plain call, never a method of something else (re.exec(...), cp.spawnSync is caught by its import above).
+    String.raw`(?<![\w.$])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|runNode|cliRun|runCli|startServer)\s*\(`,
+    String.raw`(?:from\s+|require\(\s*|import\(\s*)['"][^'"]*(?:\/helpers\/|\/fixtures\/|redteam)`,
+    String.raw`\bnew Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(`,
+  ].join('|'),
+);
 const RED_HEAVY_SIGNS = /from '\.\/(project|merge|lab)'/;
-const RED_ALWAYS = new Set(['docs.test.ts']);
 function testFilesIn(dir, test = () => true) {
   try {
     return fs
@@ -94,7 +104,7 @@ function testFilesIn(dir, test = () => true) {
   }
 }
 const UNIT_FILES = testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text));
-const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => !RED_ALWAYS.has(f) && RED_HEAVY_SIGNS.test(text));
+const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => RED_HEAVY_SIGNS.test(text));
 // LOAD-4 (owner 11.12): the e2e files that run several tests at once (vi.setConfig maxConcurrency, each test a
 // queue.mjs/gates.mjs process tree) run in a group of their own, after unit and before the other e2e files, so they
 // never overlap the ordinary files. Found by reading the files, like UNIT_FILES.

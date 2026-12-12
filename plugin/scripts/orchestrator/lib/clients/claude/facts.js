@@ -13,7 +13,6 @@
 //
 // Pure data, no I/O. The readers are file paths relative to plugin/scripts/orchestrator; line numbers are left out on
 // purpose (they drift), the W1 report has them. No transcript content and no personal paths belong in this file.
-// Used by lib/__tests__/clientCouplingGate.test.ts (every file on its allowlist must be a reader of some fact here).
 // =============================================================
 'use strict';
 
