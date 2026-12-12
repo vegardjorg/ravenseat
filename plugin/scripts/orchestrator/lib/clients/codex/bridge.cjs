@@ -16,6 +16,10 @@
 // handle) gives exit 2 with no answer at the deadline, never exit 0 with an empty answer and never a process that lives on.
 // Hardened over the prototype: the deadline (the prototype waited for stdin and the policy without one), and the policy
 // module must be a .js/.cjs file inside the orchestrator's own scripts folder (the prototype loaded any absolute path).
+// CX-INT-1b (review L1): the policy is judged by its real path (fs.realpathSync, so a junction or symlink that leads
+// outside the folder is refused) and must be named as a policy host (POLICY_HOST). A bridge that itself runs from a
+// worktree trusts files the worker can write; the bridge cannot see that, so ./setupPlan.js refuses to register a
+// bridge or policy path inside a worktree.
 //
 // NOT VERIFIED (build plan A3, B6): what Codex does with exit code 2, a timeout or a crash (fail closed or open).
 // INERT: no hook registers this file and no setup writes it anywhere (./setupPlan.js only returns data).
@@ -24,6 +28,7 @@
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const hooks = require('./hooks.js');
 
@@ -31,6 +36,8 @@ const MAX_BYTES = 1024 * 1024;
 const DEADLINE_MS = 4000;
 /** The folder a trusted policy module must live in: plugin/scripts/orchestrator. */
 const TRUSTED_ROOT = path.resolve(__dirname, '..', '..', '..');
+/** The naming rule for a policy host: policy.js, policyHost.cjs, policyDeny.cjs (the fixtures). */
+const POLICY_HOST = /^policy[A-Za-z0-9]*\.c?js$/;
 
 /**
  * Settle with the promise, or reject after ms (calling onTimeout first). The timer is NOT unref'd: it keeps the process
@@ -88,12 +95,35 @@ async function run({ input, output, error, policyModule, timeoutMs = DEADLINE_MS
   }
 }
 
-/** The policy path when it is an absolute .js/.cjs file inside root, else null. */
+/**
+ * The real path of file, following every link; a file that does not exist yet keeps its name under its folder's real
+ * path (requiring it fails anyway, so the bridge exits 2). Null when neither can be resolved.
+ */
+function realPath(file) {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    try {
+      return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * The real path of the policy module when it is a policy host (POLICY_HOST) whose REAL path is inside the real root,
+ * else null. CX-INT-1b (review L1): a link inside the root that leads outside is judged by where it leads, and a module
+ * in the root that is not named as a policy host (a CLI or a lib file with side effects on load) is never loaded.
+ */
 function trustedPolicyPath(file, root = TRUSTED_ROOT) {
-  if (typeof file !== 'string' || !path.isAbsolute(file) || !/\.c?js$/.test(file)) return null;
-  const rel = path.relative(root, path.resolve(file));
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  return path.resolve(file);
+  if (typeof file !== 'string' || !path.isAbsolute(file) || !POLICY_HOST.test(path.basename(file))) return null;
+  const real = realPath(path.resolve(file));
+  const realRoot = realPath(path.resolve(root));
+  if (!real || !realRoot || !POLICY_HOST.test(path.basename(real))) return null;
+  const rel = path.relative(realRoot, real);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  return real;
 }
 
 /** How long the exit waits for stdout and stderr to flush before it exits anyway. */
@@ -133,4 +163,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(() => exitWith(2));
-module.exports = { run, readBounded, withDeadline, trustedPolicyPath, MAX_BYTES, DEADLINE_MS, TRUSTED_ROOT };
+module.exports = { run, readBounded, withDeadline, trustedPolicyPath, MAX_BYTES, DEADLINE_MS, TRUSTED_ROOT, POLICY_HOST };
