@@ -214,19 +214,27 @@ function alive(pid) {
   }
 }
 
+/** A register row's pid with its start (the boot rule); a pid without a row (the starter): the pid alone. */
+function rowAlive(pid, row) {
+  if (!row) return alive(pid);
+  return require('./pidIdentity.js').holderAlive({ pid, started: row.startedAt });
+}
+
 /**
  * Sorts the register: `gone` (files of dead pids, to remove), `left` (alive, and the starter is gone or it is over its
  * max time plus SLACK_MS; `why` says which) and `untagged` (alive heavy runs without a track over UNTAGGED_LONG_MS,
- * not already in left). Pure: `alive` is passed in.
+ * not already in left). Pure: `alive` is passed in. GL-2: the default judges the row's own pid with its start
+ * (lib/pidIdentity.js holderAlive, as the lock tokens are), so a row written before the last boot is gone even when its
+ * pid now belongs to another process; before, such a row stayed for hours as a live run.
  */
-function classify(entries, { now = Date.now(), alive: isAlive = alive } = {}) {
+function classify(entries, { now = Date.now(), alive: isAlive = rowAlive } = {}) {
   const gone = [];
   const left = [];
   const untagged = [];
   for (const e of entries ?? []) {
     const started = Date.parse(e.startedAt ?? '');
     const ageMs = Number.isFinite(started) ? Math.max(0, now - started) : 0;
-    if (!isAlive(e.pid)) {
+    if (!isAlive(e.pid, e)) {
       if (e.file && !(Number.isFinite(e.mtimeMs) && now - e.mtimeMs < FRESH_MS)) gone.push(e.file);
       continue;
     }

@@ -101,6 +101,31 @@ describe('delivered: receive started once', () => {
   });
 });
 
+// GL-2 (12.12): one sweep started three receives within 0.1 s, and one beside the orchestrator's own receive.
+describe('delivered: at most one receive per sweep, never beside a live one (GL-2)', () => {
+  const three = ['A', 'B', 'C'].map((id) => ({ id, status: 'DONE', mtimeMs: NOW - 30 * MIN }));
+
+  it('three deliveries: one receive now, the others wait for the next sweep (not marked done)', () => {
+    const f = fakeDeps();
+    const first = sweep({ deliveries: three }, { deps: f.deps });
+    expect(f.calls).toEqual([['run', 'receive', 'A']]);
+    expect(first.lines.filter((l: string) => /Left for the next sweep/.test(l))).toHaveLength(2);
+    sweep({ deliveries: three }, { deps: f.deps, memory: first.memory });
+    expect(f.calls).toEqual([['run', 'receive', 'A'], ['run', 'receive', 'B']]);
+  });
+
+  it('a task with a live receive run gets no second one', () => {
+    const f = fakeDeps();
+    const runs = [
+      { id: 'receive-x', running: true, command: 'receive', track: 'A', args: ['A', '--scratchpad', '/s'] },
+      { id: 'receive-y', running: true, command: 'receive', track: null, args: ['t12'] },
+    ];
+    const deliveries = [...three.slice(0, 2), { id: 't12', status: 'DONE', mtimeMs: NOW - 30 * MIN }];
+    sweep({ deliveries, runs }, { deps: f.deps });
+    expect(f.calls).toEqual([['run', 'receive', 'B']]);
+  });
+});
+
 describe('partialGates: PARTIAL only because the gates never ran', () => {
   it('reads the RESULT line and the report', () => {
     expect(SW.partialOnlyGates(RES('PARTIAL', '-'))).toBe(true);

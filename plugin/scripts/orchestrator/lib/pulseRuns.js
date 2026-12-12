@@ -150,7 +150,7 @@ function runFacts(dataFolder, now) {
     const last = Math.max(mtime(path.join(folder, n)), mtime(path.join(folder, `${id}.out`)), mtime(path.join(folder, `${id}.err`)));
     const started = Date.parse(s.meta?.startedAt ?? '');
     const track = (s.meta?.args ?? []).find((x) => /^[A-Z][A-Z0-9]*-[A-Za-z0-9-]+$/.test(String(x))) ?? null;
-    out.push({ id, running: true, quietMs: now - last, ageMs: Number.isFinite(started) ? now - started : null, command: s.meta?.command, what: s.meta?.what, track });
+    out.push({ id, running: true, quietMs: now - last, ageMs: Number.isFinite(started) ? now - started : null, command: s.meta?.command, what: s.meta?.what, track, args: Array.isArray(s.meta?.args) ? s.meta.args : [] });
   }
   return out;
 }

@@ -68,6 +68,10 @@ This release is mostly about the internal development tests and the safety aroun
 - `merge.autoAgreed` (default on): a PARTIAL delivery of agreed work merges its finished part as partial-auto and stays in review, a track may add its own test files and the files its mission names by folder and name (never the grant, guard or config modules), and a track's small technical question is its own to decide; push still needs the owner (AUTO-MERGE-1).
 
 ### Fixed
+- `receive` and `merge` with and without `--scratchpad` now attach to one run instead of starting a second that waits on the first (GL-2).
+- The stuck sweep starts at most one receive per sweep and none for a task that already has a live receive (GL-2).
+- Finished wait-mode runs are kept 12 hours instead of 3 days, and the run folder is swept at most every 15 minutes (GL-2).
+- A process register row written before the last boot is cleared even when its pid has been reused (GL-2).
 - The example config no longer pins `agentGuard.enabled true`, so a new project gets the Q-U2 default (V1).
 - OWNER-FIRST no longer drops a second queued owner message when the first one comes in mid-turn, and it finds the queue from a linked worktree (V1).
 - When the configured board port is taken, every port tried is checked for a board of this queue, so a second board no longer starts beside the first, and the scan ends at port 65535 with a message instead of a crash (V4).

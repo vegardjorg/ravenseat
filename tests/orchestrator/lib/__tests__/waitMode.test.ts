@@ -72,6 +72,51 @@ describe('wait mode setup', () => {
     expect(W.runKey({ command: 'merge', args: ['A'], cwd: dir, sha, trackTips: [sha] })).not.toBe(old('merge', ['A']));
   });
 
+  // GL-2 (12.12): the stuck sweep's `receive A` and the orchestrator's `receive A --scratchpad C:\...` started two runs.
+  it('receive and merge key on the task id, without --scratchpad or path words; gates keeps its arguments', () => {
+    const dir = require('node:os').tmpdir();
+    const sha = 'a'.repeat(40);
+    const key = (command: string, args: string[]) => W.runKey({ command, args, cwd: dir, sha, trackTips: [] });
+    const bare = key('receive', ['HOOK-READ-1']);
+    expect(key('receive', ['HOOK-READ-1', '--scratchpad', 'C:\\Users\\x\\scratchpad'])).toBe(bare);
+    expect(key('receive', ['--scratchpad', '/tmp/s', 'HOOK-READ-1'])).toBe(bare);
+    expect(key('receive', ['HOOK-READ-1', '--scratchpad=/tmp/s'])).toBe(bare);
+    expect(key('merge', ['A', '--scratchpad', 'D:/s'])).toBe(key('merge', ['A']));
+    expect(key('receive', ['OQ-LINE-REC'])).not.toBe(bare);
+    expect(key('merge', ['A', '--resume'])).not.toBe(key('merge', ['A']));
+    expect(key('gates', ['--cwd', 'C:\\w'])).not.toBe(key('gates', []));
+  });
+
+  it('the sweep of old runs keeps 12 h and reads the folder at most every 15 min', () => {
+    const os = require('node:os');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wait-sweep-'));
+    const HOUR = 3_600_000;
+    const now = Date.now();
+    const plant = (id: string, ageMs: number) => {
+      for (const ext of ['json', 'out', 'done.json']) {
+        const f = path.join(folder, `${id}.${ext}`);
+        fs.writeFileSync(f, ext.endsWith('json') ? JSON.stringify({ startedAt: new Date(now - ageMs).toISOString(), exit: 0 }) : 'x');
+        fs.utimesSync(f, (now - ageMs) / 1000, (now - ageMs) / 1000);
+      }
+    };
+    try {
+      expect(W.KEEP_MS).toBe(12 * HOUR);
+      plant('gates-old', 13 * HOUR);
+      plant('gates-new', 1 * HOUR);
+      expect(W.sweep(folder, { now })).toBe(true);
+      expect(fs.existsSync(path.join(folder, 'gates-old.json'))).toBe(false);
+      expect(fs.existsSync(path.join(folder, 'gates-new.json'))).toBe(true);
+      // Within 15 min the next start does not read the folder: a run that has aged out stays until the next sweep.
+      plant('gates-later', 13 * HOUR);
+      expect(W.sweep(folder, { now: now + 10 * 60_000 })).toBe(false);
+      expect(fs.existsSync(path.join(folder, 'gates-later.json'))).toBe(true);
+      expect(W.sweep(folder, { now: now + 16 * 60_000 })).toBe(true);
+      expect(fs.existsSync(path.join(folder, 'gates-later.json'))).toBe(false);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it('is an Advanced setting under gates', () => {
     const row = REG.rowFor('wait.blockSec');
     expect(row).toMatchObject({ level: 'advanced', category: 'gates', type: 'integer' });

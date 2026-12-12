@@ -13,6 +13,7 @@
 // calls did not show, and blocks again for at most wait.blockSec. The run goes on while nobody waits.
 //   - The same command with the same arguments in the same folder on the same commit is never started twice while one
 //     runs: a second call says so and waits for the first run (a pointer file per key, under a lib/queueLock.js lock).
+//     For receive and merge the --scratchpad and path words do not count (GL-2, keyArgs).
 //   - A hard cap (hardSec, generous over the gate budgets; QUEUE_WAIT_HARD_SEC overrides) ends a run that hangs; the
 //     runner reports it red as timed out, as gates.mjs reports a gate over its budget. A run past the cap plus 10 min,
 //     or whose runner started before the last boot, is lost (frees its key) even when its pid now belongs to another
@@ -43,8 +44,15 @@ const RUNNING_EXIT = 75;
 const COMMANDS = Object.freeze(['gates', 'receive', 'merge']);
 /** How often a waiter looks for new output and the result. */
 const POLL_MS = 200;
-/** Finished runs older than this are removed when a new run starts. */
-const KEEP_MS = 3 * 24 * 60 * 60 * 1000;
+/**
+ * Finished runs older than this are removed when a new run starts. GL-2: 12 h (was 3 days, which left about 1,000 runs
+ * and 7,000 files to stat on every start). 12 h is far past the longest run (the hard cap, about 2 h, plus the lost
+ * margin) and still covers a night: the morning `--wait <id>` and a read of what the night's runs printed.
+ */
+const KEEP_MS = 12 * 60 * 60 * 1000;
+/** GL-2: the sweep of old runs reads the folder at most this often (a marker file's mtime says when it last did). */
+const SWEEP_EVERY_MS = 15 * 60 * 1000;
+const SWEEP_MARKER = '.swept';
 /** A run whose runner has not written its pid yet counts as starting for this long. */
 const STARTING_MS = 30_000;
 /**
@@ -128,17 +136,44 @@ function trackTipsOf({ command, args, cwd }) {
     });
 }
 
+/** A word that is a file path (a drive, a slash or a backslash): where a caller keeps its files, not what the run does. */
+const PATH_WORD = /^[A-Za-z]:|[\\/]/;
+
+/**
+ * GL-2: the arguments of a receive or merge as the key sees them: without --scratchpad and its value and without path
+ * words, so `receive A` (the stuck sweep) and `receive A --scratchpad C:\...` (the orchestrator) are one run. Before,
+ * the two got two keys, two runs started, and the second waited in the receive gate queue on the first (12.12,
+ * HOOK-READ-1 and OQ-LINE-REC). Other commands: the arguments as they are.
+ */
+function keyArgs(command, args) {
+  const list = Array.isArray(args) ? args : [];
+  if (!TRACK_COMMANDS.has(command)) return list;
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const a = String(list[i]);
+    if (a === '--scratchpad') {
+      if (list[i + 1] != null && !String(list[i + 1]).startsWith('--')) i++;
+      continue;
+    }
+    if (a.startsWith('--scratchpad=') || PATH_WORD.test(a)) continue;
+    out.push(list[i]);
+  }
+  return out;
+}
+
 /**
  * The key of a run: the same command, arguments, folder and commit is the same run. HARD-2: for receive and merge the
  * tips of the named track branches count too, so a second `receive <id>` after the track committed again starts a run
  * on the new tip instead of attaching to the run on the old one (the main HEAD alone did not move). `trackTips`: the
- * tips when the caller has them (the tests: [] or a list); otherwise read with git (trackTipsOf).
+ * tips when the caller has them (the tests: [] or a list); otherwise read with git (trackTipsOf). GL-2: receive and
+ * merge key on keyArgs (the task id and the flags that change the run, never the scratchpad).
  */
 function runKey({ command, args, cwd, sha, trackTips }) {
   const folder = process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
-  const tips = trackTips ?? trackTipsOf({ command, args, cwd });
+  const keyed = keyArgs(command, args);
+  const tips = trackTips ?? trackTipsOf({ command, args: keyed, cwd });
   // Commands without a track branch keep the key they always had.
-  const parts = tips.length ? [command, args, folder, sha ?? null, tips] : [command, args, folder, sha ?? null];
+  const parts = tips.length ? [command, keyed, folder, sha ?? null, tips] : [command, keyed, folder, sha ?? null];
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
 }
 
@@ -201,13 +236,28 @@ function readText(file) {
   }
 }
 
-/** Removes finished (or lost) runs older than KEEP_MS. Housekeeping: errors are ignored. */
+/**
+ * Removes finished (or lost) runs older than KEEP_MS. Housekeeping: errors are ignored. GL-2: at most once per
+ * SWEEP_EVERY_MS (the marker's mtime), so a start does not read and stat the whole folder each time. True when it swept.
+ */
 function sweep(folder, { now = Date.now() } = {}) {
+  const marker = path.join(folder, SWEEP_MARKER);
+  try {
+    if (now - fs.statSync(marker).mtimeMs < SWEEP_EVERY_MS) return false;
+  } catch {
+    // no marker yet: sweep now
+  }
+  try {
+    fs.writeFileSync(marker, '');
+    fs.utimesSync(marker, now / 1000, now / 1000);
+  } catch {
+    // error-ignored: housekeeping; the next start sweeps again
+  }
   let names = [];
   try {
     names = fs.readdirSync(folder);
   } catch {
-    return;
+    return false;
   }
   for (const n of names) {
     const m = /^([a-z]+-[a-z0-9]+)\.json$/.exec(n);
@@ -221,6 +271,7 @@ function sweep(folder, { now = Date.now() } = {}) {
       // error-ignored: housekeeping
     }
   }
+  return true;
 }
 
 /**
@@ -441,8 +492,12 @@ module.exports = {
   wanted,
   runningLine,
   runsFolder,
+  KEEP_MS,
+  SWEEP_EVERY_MS,
+  keyArgs,
   runKey,
   runState,
+  sweep,
   startOrAttach,
   waitFor,
   main,
