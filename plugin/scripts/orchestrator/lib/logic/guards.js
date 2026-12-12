@@ -40,8 +40,24 @@ function maxReviewFor(g) {
 const BUSY_TTL_MS = 2_000;
 let busyCache = null;
 
-/** A word from a receive or merge command line that can be a task id (no option, path, space or punctuation). */
-const idWord = (w) => typeof w === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(w);
+/**
+ * A word from a receive or merge command line that can be a task id (no option, path separator or space). Dots are
+ * allowed, as in the ids lib/waitMode.js keys on (fix round 3, external review 4).
+ */
+const idWord = (w) => typeof w === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(w);
+
+/** A read error that means "nothing there" (no folder or file yet), not a failed reading. */
+const absent = (e) => e?.code === 'ENOENT' || e?.code === 'ENOTDIR';
+
+/**
+ * Fix round 3, L1: the one line for the read errors of the last liveBusyIds reading, or null. A failed reading counts
+ * nobody as busy, so a task under receive or merge there may be set aside; the line says so.
+ */
+function busyErrorLine() {
+  const e = busyCache?.errors ?? [];
+  if (!e.length) return null;
+  return `BUSY CHECK: could not read ${e.join('; ')}; a task being received or merged there may be shown as set aside.`;
+}
 
 /**
  * SLOT-FREE-1 (review fix M1): the ids of the tasks being received or merged right now, so they keep their run slot.
@@ -63,6 +79,10 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
   }
   if (!fresh && busyCache && busyCache.dir === dir && Math.abs(now - busyCache.at) < BUSY_TTL_MS) return busyCache.ids;
   const ids = new Set();
+  const errors = [];
+  const failed = (what, e) => {
+    if (!absent(e)) errors.push(`${what} (${e?.code ?? e?.message ?? e})`);
+  };
   const fs = require('node:fs');
   const path = require('node:path');
   try {
@@ -75,8 +95,8 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
       if (!s.running || !['receive', 'merge'].includes(s.meta?.command)) continue;
       for (const a of Array.isArray(s.meta.args) ? s.meta.args : []) if (idWord(a)) ids.add(a);
     }
-  } catch {
-    // error-ignored: no runs folder (no wait-mode run yet)
+  } catch (e) {
+    failed('the wait-mode runs', e); // no runs folder yet is no error
   }
   try {
     const QL = require('../queueLock.js');
@@ -87,21 +107,28 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
       const here = o.hostname === require('node:os').hostname();
       if (!here || QL.tokenAlive(o.pid, o)) ids.add(o.task);
     }
-  } catch {
-    // error-ignored: no merge lock
+  } catch (e) {
+    failed('the merge lock', e);
   }
+  let c = null;
   try {
-    const c = cfg();
-    const GQ = require('../gateQueue.js');
-    const setup = GQ.setupFrom(c);
-    const project = c.projectName ?? (c.root ? path.basename(c.root) : null);
-    const mine = (h) => idWord(h?.track) && (!project || !h.project || h.project === project);
-    for (const h of GQ.heldBy(setup.root, setup.slots)) if (mine(h)) ids.add(h.track);
-    for (const t of GQ.readLine(setup.root, { prune: false })) if (mine(t)) ids.add(t.track);
+    c = cfg();
   } catch {
-    // error-ignored: no config or no gate queue folder
+    c = null; // no config: no gate queue to read
   }
-  busyCache = { dir, at: now, ids };
+  if (c) {
+    try {
+      const GQ = require('../gateQueue.js');
+      const setup = GQ.setupFrom(c);
+      const project = c.projectName ?? (c.root ? path.basename(c.root) : null);
+      const mine = (h) => idWord(h?.track) && (!project || !h.project || h.project === project);
+      for (const h of GQ.heldBy(setup.root, setup.slots)) if (mine(h)) ids.add(h.track);
+      for (const t of GQ.readLine(setup.root, { prune: false })) if (mine(t)) ids.add(t.track);
+    } catch (e) {
+      failed('the gate queue', e);
+    }
+  }
+  busyCache = { dir, at: now, ids, errors };
   return ids;
 }
 
@@ -137,12 +164,15 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const asideOpt = { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue) };
   let setAside = takesSlot ? RH.setAsideList(tasks, { ...asideOpt, busy: busy ?? null }) : [];
   // Review fix M1: a task under receive or merge keeps its slot. Read only when something would be set aside.
+  let busyNote = null;
   if (setAside.length && busy === undefined) {
     const live = liveBusyIds({ now });
+    busyNote = busyErrorLine();
     if (setAside.some((x) => live.has(x.id))) setAside = setAside.filter((x) => !live.has(x.id));
   }
   const asideIds = new Set(setAside.map((x) => x.id));
   const reviewSlots = takesSlot ? inReview.filter((id) => !asideIds.has(id)).length : 0;
+  const usedSlots = agents.length + reviewSlots;
   return {
     limits: g,
     agents: agents.length,
@@ -152,8 +182,17 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
     // waits is set aside by itself (SLOT-FREE-1, owner 12.12: something that waits must never hold a slot).
     available: g.maxConcurrent - agents.length - reviewSlots,
     reviewSlots,
+    // The tasks that take a run slot now (fix round 3, external review 3): agents, and review work not set aside.
+    slotHolderIds: [
+      ...agents.map((o) => o.id),
+      ...(takesSlot ? inReview.filter((id) => !asideIds.has(id)) : []),
+    ],
+    // Fix round 3, M1: the one line when live work is over maxConcurrent (a resume or a receive of a set-aside task when
+    // the slots were full). Only said, never a stop.
+    overLine:
+      usedSlots > g.maxConcurrent ? `Over the slot limit: ${usedSlots} of ${g.maxConcurrent} slots in use (limit maxConcurrent).` : null,
     setAside,
-    setAsideLines: RH.setAsideLines(setAside),
+    setAsideLines: [...RH.setAsideLines(setAside), ...(busyNote ? [busyNote] : [])],
     dPlus: agents.filter((o) => o.class === 'D+').length,
     db: owners.filter(hasMigr).length,
     perDomain,
@@ -623,6 +662,7 @@ const LIMIT_EXTRA = [
   'noAgentMin',
   'spinMin',
   'maxReview',
+  'reviewTakesSlot',
 ];
 
 /** The review WIP limit's name (JAM-3, `ravenseat limit maxReview <n>`); parsed by parseLimit, read by maxReviewFor. */
@@ -630,8 +670,8 @@ const LIMIT_REVIEW = 'maxReview';
 
 /**
  * Whether a review task that is being worked on takes a run slot (REVIEW-PILE; default on, "off" = the JAM-3 split).
- * SLOT-FREE-1: settable with `ravenseat limit reviewTakesSlot on|off`. Kept apart from LIMIT_EXTRA until its settings
- * row (settings/project.js) and its line in docs/queue/configuration.md land together (settingsRegistry.test needs both).
+ * SLOT-FREE-1: settable with `ravenseat limit reviewTakesSlot on|off`; in LIMIT_EXTRA, with its row limits.reviewTakesSlot
+ * in settings/project.js.
  */
 const LIMIT_REVIEW_SLOT = 'reviewTakesSlot';
 
@@ -659,8 +699,8 @@ function parseLimit(name, raw, current) {
     if (!/^\d+$/.test(s)) return { error: `${name} must be an integer ≥ 0 or "off"` };
     return { val: Number(s) };
   }
-  if (!LIMIT_NAME.includes(name) && !LIMIT_EXTRA.includes(name) && name !== LIMIT_REVIEW_SLOT)
-    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA, LIMIT_REVIEW_SLOT].join(', ')})` };
+  if (!LIMIT_NAME.includes(name) && !LIMIT_EXTRA.includes(name))
+    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA].join(', ')})` };
   if (name === LIMIT_REVIEW_SLOT) {
     const x = String(raw ?? '').trim().toLowerCase();
     if (['on', 'yes', 'true'].includes(x)) return { val: true };
@@ -715,6 +755,7 @@ module.exports = {
   drainGuard,
   spaceUse,
   liveBusyIds,
+  busyErrorLine,
   maxReviewFor,
   unblocks,
   fixesRedBase,

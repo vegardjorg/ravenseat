@@ -165,6 +165,35 @@ const OWNER_WAIT_CODES = Object.freeze(['owner-question', 'track-question', 'mer
 const BASE_WAIT_CODES = Object.freeze(['merge-conflict']);
 /** Used when the queue gives no spinMin (lib/trackSpin.js SPIN_DEFAULT_MIN). */
 const SPIN_FALLBACK_MIN = 15;
+/**
+ * Fix round 3, M2: right after receive the reviewers run (receive wrote the review package; no review item is recorded
+ * yet). The task keeps its slot for up to this many minutes after review_at.
+ */
+const REVIEWERS_RUN_MIN = 30;
+
+const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
+
+/**
+ * Is a round of the task being worked on now (fix round 3, H1)? The last attempt is open (running, or a reservation
+ * not past its bound), or the last `resumed` entry (a fix round or continuation, also one that continues the same
+ * agent and so opens no attempt) is within spinMin. Then the task keeps its slot whatever block it has.
+ */
+function roundLive(o, { now, spinMin }) {
+  const AT = require('./attempt.js');
+  const x = AT.current(o);
+  if (x && (x.state === 'running' || (x.state === 'reserved' && !AT.isExpired(x, { now })))) return true;
+  const r = Array.isArray(o.resumed) ? o.resumed[o.resumed.length - 1] : null;
+  const t = msOf(r?.time);
+  const min = Number(spinMin) > 0 ? Number(spinMin) : SPIN_FALLBACK_MIN;
+  return Number.isFinite(t) && now - t <= min * 60_000;
+}
+
+/** Fix round 3, M2: the reviewers of the last receive still run (a review package, no review item, review_at < 30 min). */
+function reviewersRun(o, now) {
+  if (!o.review_package || (Array.isArray(o.review_items) && o.review_items.length)) return false;
+  const t = msOf(o.review_at);
+  return Number.isFinite(t) && now - t <= REVIEWERS_RUN_MIN * 60_000;
+}
 
 function resolvedSetOf(resolved) {
   if (resolved instanceof Set) return resolved;
@@ -174,9 +203,9 @@ function resolvedSetOf(resolved) {
 
 /**
  * Why a review task waits now (so it takes no run slot), or null when it is worked on, is held (park; counted apart)
- * or is not a review task. In order: `busy` (the ids being received or merged now, gates running) holds the slot;
- * an open owner block (owner-question, track-question, merge-hold, merge-guard); an open merge-conflict block (the
- * base); an unanswered owner card (merge_waiting_on or waiting_on not in resolved); no activity for more than spinMin
+ * or is not a review task. In order: `busy` (the ids being received or merged now, gates running), a live round
+ * (roundLive) and running reviewers (reviewersRun) keep the slot; then ANY open block sets it aside (the owner and base
+ * lists only pick the wording); an unanswered owner card (merge_waiting_on or waiting_on not in resolved); no activity for more than spinMin
  * minutes (reviewIdle.js lastTouch; spinMin 0 = off; a task with no known time is not called idle). Pure.
  * @param {object} o the task
  * @param {{ now?: number, resolved?: string[]|Set<string>|object, spinMin?: number, busy?: Set<string>|null }} [opt]
@@ -185,12 +214,17 @@ function resolvedSetOf(resolved) {
 function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null } = {}) {
   if (!o || !reviewHolder(o) || heldInReview(o, now)) return null;
   if (busy?.has?.(o.id)) return null;
+  // A live round (fix round 3, H1) or reviewers still running after receive (M2): worked on, so the slot stays.
+  if (roundLive(o, { now, spinMin }) || reviewersRun(o, now)) return null;
   // The shared open-block reader (base.js openBlockOf; a task has at most one open block, monitor.js openBlock).
   const b = openBlockOf(o);
   // Loaded here: reviewIdle.js requires this file (its lastTouch is reused, not copied).
   const RI = require('../reviewIdle.js');
+  // Fix round 3 addendum (owner's external review): ANY open block sets the task aside (gate-red, gate-broken,
+  // merge-stopped and every future code), unless an exception above kept the slot. The two lists only pick the wording.
   if (b && OWNER_WAIT_CODES.includes(b.code)) return `waits on the owner (open block ${b.code})`;
   if (b && BASE_WAIT_CODES.includes(b.code)) return `waits on a conflict with the base (open block ${b.code})`;
+  if (b) return `waits on an open block (${b.code ?? '?'})`;
   const rs = resolvedSetOf(resolved);
   const cards = [...new Set([...(o.merge_waiting_on ?? []), ...(o.waiting_on ?? [])])].filter((id) => !rs.has(id));
   if (cards.length) return `waits on an owner card (${cards.join(', ')})`;
@@ -225,6 +259,7 @@ function setAsideLines(list) {
 module.exports = {
   OWNER_WAIT_CODES,
   BASE_WAIT_CODES,
+  REVIEWERS_RUN_MIN,
   reviewWaitReason,
   setAsideList,
   setAsideLines,

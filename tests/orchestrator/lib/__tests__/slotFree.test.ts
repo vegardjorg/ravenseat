@@ -95,12 +95,78 @@ describe('a review task that waits takes no run slot', () => {
   });
 });
 
+describe('fix round 3: live rounds and running reviewers keep the slot; red gates free it', () => {
+  const old = iso(now - 40 * MIN);
+  const opt = { now, spinMin: 15 };
+
+  it('H1: a continue-mode fix round 1 min old keeps the slot, though review_at is 40 min old', () => {
+    const o = task('C', { status: 'review', review_at: old, resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: iso(now - MIN) }] });
+    expect(RH.reviewWaitReason(o, opt)).toBe(null);
+    // Without the round it is idle.
+    expect(RH.reviewWaitReason({ ...o, resumed: [] }, opt)).toMatch(/no activity/);
+  });
+
+  it('H1: a merge-conflict block with a running attempt (the fix round) keeps the slot', () => {
+    const o = task('M', {
+      status: 'review',
+      review_at: old,
+      blocks: [{ code: 'merge-conflict', from: old }],
+      attempts: [{ id: 'a1', state: 'ended' }, { id: 'a2', state: 'running', started: old }],
+    });
+    expect(RH.reviewWaitReason(o, opt)).toBe(null);
+    expect(RH.reviewWaitReason({ ...o, attempts: [{ id: 'a1', state: 'ended' }] }, opt)).toMatch(/conflict with the base/);
+  });
+
+  it('H1: a new-agent fix round started 20 min ago keeps the slot while its attempt runs', () => {
+    const o = task('N', {
+      status: 'review',
+      review_at: old,
+      resumed: [{ round: 1, reason: 'fix', mode: 'new', time: iso(now - 20 * MIN) }],
+      attempts: [{ id: 'a2', state: 'running', started: iso(now - 20 * MIN) }],
+    });
+    expect(RH.reviewWaitReason(o, opt)).toBe(null);
+    expect(GU.spaceUse(queueOf([o], { maxConcurrent: 1, spinMin: 15 }), { busy: null }).available).toBe(0);
+  });
+
+  it('M2: right after receive, while the reviewers run, the task keeps its slot for up to 30 min', () => {
+    const o = task('V', {
+      status: 'review',
+      review_at: iso(now - 20 * MIN),
+      review_package: 'scratch/V-review',
+      blocks: [{ code: 'track-question', from: iso(now - 20 * MIN) }],
+    });
+    expect(RH.reviewWaitReason(o, opt)).toBe(null);
+    // Past 30 min, or once the review items are recorded, it waits like any other.
+    expect(RH.reviewWaitReason({ ...o, review_at: iso(now - 31 * MIN) }, opt)).toMatch(/waits on the owner/);
+    expect(RH.reviewWaitReason({ ...o, review_items: [{ id: 'i1' }] }, opt)).toMatch(/waits on the owner/);
+  });
+
+  it('addendum: ANY open block frees the slot (gate-red, gate-broken, merge-stopped, a future code) unless busy', () => {
+    for (const code of ['gate-red', 'gate-broken', 'merge-stopped', 'some-future-code']) {
+      const o = task('G', { status: 'review', review_at: iso(now), blocks: [{ code, from: iso(now) }] });
+      expect(RH.reviewWaitReason(o, opt)).toBe(`waits on an open block (${code})`);
+      expect(RH.reviewWaitReason(o, { ...opt, busy: new Set(['G']) })).toBe(null);
+      expect(GU.spaceUse(queueOf([o], { maxConcurrent: 1 }), { busy: null }).available).toBe(1);
+    }
+  });
+
+  it('M1: overLine says when live work is over maxConcurrent; slotHolderIds leaves out set-aside tasks', () => {
+    const run = task('RUN', { status: 'running', started: iso(now), attempts: [{ id: 'a', state: 'running', reserved: iso(now) }] });
+    const fix = task('F', { status: 'review', review_at: old, resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: iso(now) }] });
+    const use = GU.spaceUse(queueOf([run, fix, ownerWait('W')], { maxConcurrent: 1 }), { busy: null });
+    expect(use.overLine).toBe('Over the slot limit: 2 of 1 slots in use (limit maxConcurrent).');
+    expect(use.slotHolderIds).toEqual(['RUN', 'F']);
+    expect(GU.spaceUse(queueOf([ownerWait('W')], { maxConcurrent: 1 }), { busy: null }).overLine).toBe(null);
+  });
+});
+
 describe('limits.reviewTakesSlot is settable', () => {
   it('ravenseat limit reviewTakesSlot on|off', () => {
     expect(GU.parseLimit('reviewTakesSlot', 'off')).toEqual({ val: false });
     expect(GU.parseLimit('reviewTakesSlot', 'on')).toEqual({ val: true });
     expect(GU.parseLimit('reviewTakesSlot', 'x').error).toMatch(/on.*off/);
     expect(GU.limitText('reviewTakesSlot', undefined)).toBe('on');
+    expect(GU.LIMIT_EXTRA).toContain('reviewTakesSlot');
     expect(GU.parseLimit('nope', '1').error).toContain('reviewTakesSlot');
   });
 
@@ -181,7 +247,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     const id = 'receive-test1';
     fs.writeFileSync(
       path.join(runs, `${id}.json`),
-      JSON.stringify({ id, command: 'receive', args: ['R1', '--scratchpad', 'x'], startedAt: new Date().toISOString(), hardSec: 3600 }),
+      JSON.stringify({ id, command: 'receive', args: ['R1', 'V1.2', '--scratchpad', 'x/y'], startedAt: new Date().toISOString(), hardSec: 3600 }),
     );
     fs.writeFileSync(path.join(runs, `${id}.pid`), String(process.pid));
     const during = run(['next']);
@@ -189,7 +255,12 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(during.out).not.toContain('SET ASIDE R1');
     expect(during.out).not.toMatch(/^NEW\b/m);
     // The same reading as a unit: liveBusyIds sees R1.
-    expect([...GU.liveBusyIds({ folder, fresh: true })]).toContain('R1');
+    const live = [...GU.liveBusyIds({ folder, fresh: true })];
+    expect(live).toContain('R1');
+    // External 4: ids with dots count too; a path word does not.
+    expect(live).toContain('V1.2');
+    expect(live).not.toContain('x/y');
+    expect(GU.busyErrorLine()).toBe(null);
   }, 180_000);
 });
 

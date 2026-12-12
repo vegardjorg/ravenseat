@@ -689,9 +689,16 @@ export async function cmdFill() {
     const inBatch = read().tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).map((o) => o.id);
     if (inBatch.length)
       console.log(`In the batch queue, not started alone: ${inBatch.join(', ')}. ravenseat batch packs them; ravenseat edit <id> --json '{"batched":false}' lets one start by itself.`);
-    const holding = read().tasks.filter((o) => ['running', 'review', 'picked'].includes(o.status));
+    // SLOT-FREE-1 (fix round 3): only what takes a slot now (spaceUse slotHolderIds): set-aside, held and, with
+    // reviewTakesSlot off, all review tasks are left out.
+    const rq = read();
+    const holderIds = new Set(L.spaceUse(rq).slotHolderIds ?? []);
+    const holding = rq.tasks.filter((o) => holderIds.has(o.id));
     if (loadMessage && holding.length)
-      console.log(`The slots are held by: ${holding.map((o) => `${o.id} (${o.status})`).join(', ')}. A task in review holds its slot until it is merged or cancelled.`);
+      console.log(
+        `The slots are held by: ${holding.map((o) => `${o.id} (${o.status})`).join(', ')}. A task in review holds its slot ` +
+          'only while it is received, reviewed, merged or in a fix round; one that waits is set aside (SET ASIDE lines).',
+      );
     for (const l of L.heldBackLines(L.uncommittedSkipped(read(), uncommitted))) console.log(l);
     for (const l of triageOut.lines) console.log(l);
     if (waitLine) console.log(waitLine);
@@ -1378,6 +1385,7 @@ export function cmdResume() {
       `If the agent cannot be reached (not found, or it answers from a fresh context): ${CLI} resume ${id} --reason fix ` +
         `--new-agent${roundFindings ? ` --findings-file "${roundFindings}"` : ''} gives a new agent for this round instead.`,
     );
+    overSlotWarning(); // SLOT-FREE-1 fix round 3 (M1)
     return;
   }
   if (reason === 'fix') console.log(`Fix round ${round} for ${id}: new agent: ${mode.why}.`);
@@ -1557,4 +1565,18 @@ export function cmdResume() {
   }
   const { unlaunched } = launchDescriptors([d], { scratch, reason: `resume:${reason}`, rollbackOnFail: false });
   if (unlaunched.length) console.log(CL.worker(d.client).resumeLine(d));
+  overSlotWarning(); // SLOT-FREE-1 fix round 3 (M1)
+}
+
+/**
+ * SLOT-FREE-1 fix round 3 (M1): a resume of a set-aside task takes its slot back, also when the slots are full. One
+ * warning line then ("Over the slot limit: N of M ..."); no hard cap, the round goes on.
+ */
+export function overSlotWarning() {
+  try {
+    const line = L.spaceUse(read()).overLine;
+    if (line) console.log(`WARNING: ${line} Nothing new starts until it drops.`);
+  } catch {
+    // error-ignored: only a hint; the resume itself is done
+  }
 }
