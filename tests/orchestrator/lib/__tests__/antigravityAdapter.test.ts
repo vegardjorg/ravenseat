@@ -22,8 +22,8 @@ const { buildHookPlan, buildPluginPlan } = require('../../../../plugin/scripts/o
 const turnTools = require('../../../../plugin/scripts/orchestrator/lib/turnTools.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const DIR = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity');
-const fixture = () => JSON.parse(fs.readFileSync(path.join(DIR, 'fixtures', 'descriptor.json'), 'utf8'));
+const FIX = path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'antigravity');
+const fixture = () => JSON.parse(fs.readFileSync(path.join(FIX, 'descriptor.json'), 'utf8'));
 const cwd = path.resolve('/repo/example-worktree');
 
 describe('antigravity adapter: registry and the cli form', () => {

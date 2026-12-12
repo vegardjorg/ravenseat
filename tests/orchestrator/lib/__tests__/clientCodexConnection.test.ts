@@ -17,7 +17,7 @@ import path from 'node:path';
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 
 const fixture = () =>
-  JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'codex', 'fixtures', 'descriptor.json'), 'utf8'));
+  JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'fixtures', 'clients', 'codex', 'descriptor.json'), 'utf8'));
 
 describe('the Codex connection overlay', () => {
   const codex = CL.clientFor('codex');

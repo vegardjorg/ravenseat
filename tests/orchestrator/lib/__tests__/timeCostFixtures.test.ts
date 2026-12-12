@@ -10,7 +10,7 @@
 // tool_use (id, name, input), tool_result (tool_use_id, is_error, the content size), both forms of an API error,
 // timestamp, version, cwd and the mission text (the track id). Not in the fixtures yet: isMeta and the background task
 // notification (the prompt origin of detail turns); turnTools.test.ts covers those inline.
-// The fixtures and where their shapes come from: lib/clients/claude/fixtures/formats/README.md.
+// The fixtures and where their shapes come from: tests/fixtures/clients/claude/formats/README.md.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -20,7 +20,7 @@ import path from 'node:path';
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const DIR = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'claude', 'fixtures', 'formats');
+const DIR = path.join(__dirname, '..', '..', '..', 'fixtures', 'clients', 'claude', 'formats');
 const PRE = 'pre-2.1.317.jsonl';
 const NOW = '2.1.317.jsonl';
 const text = (f: string) => fs.readFileSync(path.join(DIR, f), 'utf8');
