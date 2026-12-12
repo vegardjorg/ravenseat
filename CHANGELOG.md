@@ -73,6 +73,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board updates the age text on Review and Done cards in place instead of rebuilding them every minute (U4).
 - "Seen" on a stuck decision card is recorded (`decide --seen <id> --by owner`), so the card stays out of `decide` and the board until its facts change, and `decide --apply-recommended --ids all` marks Seen cards instead of refusing them (U4).
 - `guidance: quiet` now hides every advice and status INFO row in `doctor` (and the settings advice), keeping FAIL, WARN problems and the safety rows (secrets, guards, hooks) (U4).
+- An owner-question block from a fix cap, a plateau or a broken gate now closes when its question is answered (U2).
+- A track-question block with unfilled free text stays open when only its registered questions are answered (U2).
+- A red base whose fix task is already done is checked again at the next merge, and a still-red base gets a new fix task (U2).
+- The red base's fix task starts through the night pause, the daily budget and wind-down; load and machine limits still apply (U2).
+- The board's requeue changes nothing when the task is no longer running (`set --expect-status`), and pause, continue and lane moves are recorded as the owner's (U2).
+- A board answer sent while leaving the page is kept and sent again on the next load when it was not saved (U2).
+- The auto batch takes back its memory when its run could not be started, so the next pulse tries again (U2).
+- Five small state files are written atomically, and a refused rename is retried for about 3 s instead of 0.8 s (U2).
+- A gate slot wait no longer counts against the run's time budget with any `gateQueue.priority`, not only merge-first (U2).
 
 ## 0.25.0 (2026-12-10)
 

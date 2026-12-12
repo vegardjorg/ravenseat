@@ -438,7 +438,8 @@ export function heldPushLine() {
       /* never said */
     }
     if (said === batch.tip) return null;
-    fs.writeFileSync(HELD_FILE, JSON.stringify({ tip: batch.tip, at: new Date().toISOString() }));
+    // Atomic (U2, audit P0-5.5): a torn file read as "never said" and gave the line again.
+    require('./lib/store/fileBackend.js').writeText(HELD_FILE, JSON.stringify({ tip: batch.tip, at: new Date().toISOString() }));
     return line;
   } catch {
     return null;
@@ -781,8 +782,9 @@ export function recordVerdict({
     console.log(`The base check stopped at the time budget on \`${repeated}\` twice in a row: red, not unverified.`);
   }
   // FR-73: on a base already red that this merge does not fix, a check that did not complete proves nothing either way:
-  // the red record stays as it was (its cause and fix task), and no fix task is added or touched.
-  if (notCompleted && !fixTask && wasRed && wasRed.fix_task !== causeId) {
+  // the red record stays as it was (its cause and fix task), and no fix task is added or touched. Not when that fix task
+  // is already done (U2, audit P0-4.3): kept, the red would point at a task nobody can merge, so the red path below adds one.
+  if (notCompleted && !fixTask && wasRed && wasRed.fix_task !== causeId && !['done', 'cancelled'].includes(staleFixOf(wasRed))) {
     const entry = {
       tip, branch: BASE, status: 'red', at, commands: BASE_SETUP.commands,
       ...(wasRed.made_red_by ? { made_red_by: wasRed.made_red_by } : {}),
@@ -1018,12 +1020,32 @@ function openRedOf(c) {
   }
 }
 
+/**
+ * U2 (audit P0-4.3): the recorded red's fix task is no longer open (done, cancelled or gone), so nothing can be merged
+ * to clear it: its state ('done', 'cancelled' or 'gone'), else null. A red with no fix task at all, or an unreadable
+ * queue, is null (as before: the owner fixes the base).
+ */
+function staleFixOf(c) {
+  if (c?.status !== 'red' || !c.fix_task) return null;
+  try {
+    const t = (readQueueForPlan().tasks ?? []).find((x) => x.id === c.fix_task);
+    if (!t) return 'gone';
+    return ['done', 'cancelled'].includes(t.status) ? t.status : null;
+  } catch {
+    return null; // error-ignored: no queue to read, so the red stays as recorded
+  }
+}
+
 export function guardBeforeMerge({ id, force, folder }) {
   if (!BASE_SETUP.enabled) return null;
   const tip = baseTip();
   if (!tip) return null; // no base branch: the merge itself says so
   let state = readHealth();
-  if (BH.verdict(state, tip) === 'unknown') {
+  // U2 (audit P0-4.3): red at this tip with a fix task that is already done (its own check did not complete) refused
+  // every merge for good, since the done fix task cannot be merged again. The base is checked again instead: green lets
+  // the merge go on, still red adds a new fix task (recordVerdict), so there is always something to merge.
+  const stale = !force && BH.verdict(state, tip) === 'red' ? staleFixOf(state.current) : null;
+  if (BH.verdict(state, tip) === 'unknown' || stale) {
     // HEAD's sha and branch in one git call (two lines); both null when git cannot say (no commit fails both).
     const [shaLine, branchLine] = (git(['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']) ?? '').split(/\r?\n/).map((l) => l.trim());
     const head = branchLine || null;
@@ -1035,8 +1057,11 @@ export function guardBeforeMerge({ id, force, folder }) {
       );
     const c = state.current;
     console.log(
-      `Base health of ${BASE} at ${short(tip)} is unknown (${c ? `the last check was at ${short(c.tip)}` : 'never checked'}): ` +
-        'checking it before the merge.',
+      stale
+        ? `${BASE} is red at ${short(tip)}, but its fix task ${c.fix_task} is already ${stale}: checking it again before the ` +
+            `merge of ${id} (still red adds a new fix task).`
+        : `Base health of ${BASE} at ${short(tip)} is unknown (${c ? `the last check was at ${short(c.tip)}` : 'never checked'}): ` +
+            'checking it before the merge.',
     );
     const check = runCheckNow({ tip, folder });
     // Never a red verdict with a base fix task for an agent: the owner decides. The verdict stays unknown, so the next
@@ -1045,7 +1070,7 @@ export function guardBeforeMerge({ id, force, folder }) {
       die(GB().tamperedMessage({ what: 'the base check', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} merge ${id}` }));
     // EX-S10 (JAM-1 review L1): an older tip recorded red with its fix task still open stays red here: a check on the new
     // tip that stopped at its budget (unverified) or never completed proves nothing, so it never replaces that red.
-    const wasRed = openRedOf(c);
+    const wasRed = stale ? c : openRedOf(c);
     const v = recordVerdict({
       tip, ok: check.run.ok, run: check.run, file: check.file, wasRed, note: `checked before merging ${id}`, unverified: check.run.unverified === true,
     });

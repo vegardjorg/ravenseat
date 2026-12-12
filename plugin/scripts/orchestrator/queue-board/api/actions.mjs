@@ -36,7 +36,8 @@ function action(ctx, b, c) {
     const v = guard(queueNow(), { type, pid }, {}, b);
     if (v.stop) return v.stop;
     c.info = v.info;
-    return run(['project', pid, `--${type}`], `${type} ${pid}`);
+    // --by owner (U2, audit P0-5.2): the changelog entry names the owner, so ravenseat wait sees the action.
+    return run(['project', pid, `--${type}`, '--by', 'owner'], `${type} ${pid}`);
   }
   // An answer to an owner question ("Waiting on you"). The answer is required (guard rule 15); the id must exist in
   // the queue (a task waits on it, or it is registered in `question`), so the board never resolves something unknown.
@@ -168,7 +169,16 @@ function action(ctx, b, c) {
   if (type === 'cloud-cancel') return run(['cloud', 'cancel', id], `cloud cancel ${id}`);
   // "Flag for the orchestrator" on stuck work in the Decisions view: a blocker reason (ravenseat block <id> other) with a
   // fixed note, the same command /ravenseat:decide runs (lib/queueDecisions.js cliArgs). Never over an open blocker.
-  if (type === 'requeue') return run(['set', id, 'waiting'], `set ${id} waiting (started without an agent)`);
+  // U2 (audit P0-5.1): every requeue card is for a running task. A card that is out of date (the track delivered or was
+  // merged since) must not set a task in review or done back to waiting and orphan its branch: refused (409) here, and
+  // set --expect-status checks it again under the queue lock.
+  if (type === 'requeue') {
+    const o = (queueNow().tasks ?? []).find((x) => x.id === id);
+    if (!o) return no(`unknown task ${id}`);
+    if (o.status !== 'running')
+      return { status: 409, answer: { ok: false, message: `${id} is ${o.status} now, not running: the card was out of date and nothing was changed. Reload.` } };
+    return run(['set', id, 'waiting', '--expect-status', 'running'], `set ${id} waiting (started without an agent)`);
+  }
   if (type === 'flag-stuck') {
     const o = (queueNow().tasks ?? []).find((x) => x.id === id);
     if (!o) return no(`unknown task ${id}`);

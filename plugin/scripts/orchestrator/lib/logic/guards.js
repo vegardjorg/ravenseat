@@ -80,11 +80,25 @@ function spaceUse(queue) {
  * Does the task go ahead of the run slots, the load ramp and the review WIP limit? A fix task for a red base (added by
  * the base gate or the CI watch) or a task with the label `unblock` (JAM-3: GT-1, the owner's fix for the gate budget,
  * waited all night behind slots held by stopped work). The hard stops (startGuard: the machine is full below
- * minFreeMemoryPct, budget, night, wind-down, drain) still apply.
+ * minFreeMemoryPct, budget, night, wind-down, drain) still apply, except that a red base's own fix task goes past the
+ * budget, the night and the wind-down (fixesRedBase, U2).
  */
 function unblocks(o) {
   return o?.added_by === 'base gate' || o?.added_by === 'ci watch' || hasLabel(o, 'unblock');
 }
+
+/**
+ * U2 (audit P0-4.4): a fix task for a red base (added by the base gate or the CI watch). While the base is red every
+ * merge waits on it, so the day budget, the night pause and the wind-down (BASE_FIX_PASSES) do not hold it back; the
+ * drain (the owner's word), the usage limit (an agent cannot run then) and the load (the machine) still do. The label
+ * `unblock` alone is not enough: it only goes ahead of the slots.
+ */
+function fixesRedBase(o) {
+  return o?.added_by === 'base gate' || o?.added_by === 'ci watch';
+}
+
+/** The startGuard stops a red base's fix task goes past (fixesRedBase). */
+const BASE_FIX_PASSES = Object.freeze(['dailyBudget', 'nightPause', 'windDown']);
 
 /** A fix task (`fixes` names the task it fixes): it still starts when the review column is full, since it empties it. */
 function isFixTask(o) {
@@ -185,7 +199,7 @@ function nightGuard(queue, now = Date.now(), tz = NIGHT_TZ) {
 function startGuard(
   queue,
   dailyUsage,
-  { now = Date.now(), force = false, cursor = null, load = null, usageLimit } = {},
+  { now = Date.now(), force = false, cursor = null, load = null, usageLimit, baseFix = false } = {},
 ) {
   if (force) return null;
   // The owner's drain (IN-18) first: it is their explicit word, so it is the reason given when several stops apply.
@@ -193,12 +207,16 @@ function startGuard(
   if (dr) return dr;
   const ul = usageLimitGuard(now, usageLimit);
   if (ul) return ul;
-  const b = budgetGuard(queue, dailyUsage);
-  if (b.stop) return { code: 4, stop: 'dailyBudget', message: b.message };
-  const n = nightGuard(queue, now);
-  if (n.stop) return { code: 5, stop: 'nightPause', summary: n.summary, message: n.message };
-  const by = windDownGuard(cursor, now);
-  if (by.stop) return { code: 6, stop: 'windDown', summary: by.summary, message: by.message };
+  // baseFix (U2, audit P0-4.4): the start is a red base's fix task, so the soft stops below (BASE_FIX_PASSES) let it
+  // through; the drain, the usage limit and the load still apply.
+  if (!baseFix) {
+    const b = budgetGuard(queue, dailyUsage);
+    if (b.stop) return { code: 4, stop: 'dailyBudget', message: b.message };
+    const n = nightGuard(queue, now);
+    if (n.stop) return { code: 5, stop: 'nightPause', summary: n.summary, message: n.message };
+    const by = windDownGuard(cursor, now);
+    if (by.stop) return { code: 6, stop: 'windDown', summary: by.summary, message: by.message };
+  }
   // The machine is full (exit 7). Only with a measurement (`load`); without it the guard is off.
   const lg = loadGuard(queue, load);
   if (lg.stop) return { code: 7, stop: 'load', summary: lg.summary, message: lg.message, wait: lg.wait };
@@ -582,6 +600,8 @@ module.exports = {
   spaceUse,
   maxReviewFor,
   unblocks,
+  fixesRedBase,
+  BASE_FIX_PASSES,
   isFixTask,
   LIMIT_REVIEW,
   budgetGuard,

@@ -435,7 +435,16 @@ function closeAnsweredBlocks(queue, { now = new Date().toISOString() } = {}) {
     if (['done', 'cancelled', 'external'].includes(o.status)) continue;
     const open = M.openBlockOf(o);
     if (!open || (open.code !== 'track-question' && open.code !== 'owner-question')) continue;
-    const reg = Array.isArray(open.registered) ? open.registered : [];
+    // U2 (audit P0-4.2): free text the track asked beside its registered questions (unfilled) is answered only with the
+    // track answer, so the block stays open for it; closed, the free-text question fell out of decide.
+    if (open.code === 'track-question' && Number(open.unfilled) > 0) continue;
+    // U2 (audit P0-4.1): an owner-question block opened before it carried `registered` (fix-round cap, plateau, gate
+    // cannot run) names its question only on waiting_on; those registered questions stand in, so it still closes.
+    const reg = Array.isArray(open.registered)
+      ? open.registered
+      : open.code === 'owner-question'
+        ? (o.waiting_on ?? []).filter((id) => queue.question?.[id])
+        : [];
     if (!reg.length || !reg.every((id) => resolved.has(id))) continue;
     M.closeBlock(o, { now: Date.parse(now) });
     out.push(o.id);

@@ -28,7 +28,7 @@
 //   - The root is under os.tmpdir(), with one name per OS user, so every project of that user shares it. A process
 //     started with another TEMP or TMPDIR gets another queue; that fails towards no waiting, never towards a stuck run.
 //   - GQ-1 (incident 07.12: one nested run held the only slot for 2 h): every wait has an end. The caller passes a deadline
-//     (the run's time budget, which counts the wait, or gateQueue.maxWaitMin, default 30, the earlier); at it the wait
+//     (gateQueue.maxWaitMin, default 30; with maxWaitMin 0 the run's time budget from the wait's start); at it the wait
 //     gives up and the run ends NOT COMPLETED (giveUpLine: not green, not red, who held it). The slot count is read again
 //     on every poll (slotsReader). A holder notes its progress (startProgress: command, output, child CPU) in the slot,
 //     and one silent for its declared stuckSec (gateQueue.stuckMin, default 20) is named STUCK with pid and command in
@@ -46,8 +46,9 @@
 //     only when it still is exactly the holder it judged stale. release tries a busy removal again for about half a second.
 //   - GQ-PRIO (gateQueue.priority): "classes" (the default) is the order above. "merge-first": a base or receive run
 //     (a merge, a base gate, ravenseat receive) always goes before a track's own run (a track's gates or ravenseat heavy),
-//     also before one that has aged, and the slot wait is outside the run's time budget (budgetAfterWait: the budget
-//     starts once the waits are over; the wait itself still ends at gateQueue.maxWaitMin, NOT COMPLETED, never red).
+//     also before one that has aged. With every mode the slot wait is outside the run's time budget (budgetAfterWait: the
+//     budget starts once the waits are over; the wait itself still ends at gateQueue.maxWaitMin, NOT COMPLETED, never
+//     red; U2 made this the rule for classes and fifo too).
 //     "fifo": first come, first served, whatever the class. The mode travels in each ticket (prio), so every waiter on
 //     the machine sorts the same line the same way, also across projects with other settings. A running holder is never
 //     stopped: the order only decides who takes the next free slot.
@@ -173,7 +174,7 @@ function setupFrom(cfg = {}, env = process.env) {
     heavyAfterSec: own.heavyAfterSec != null && Number.isFinite(heavy) && heavy >= 0 ? heavy : DEFAULTS.heavyAfterSec,
     agingMin: own.agingMin != null && Number.isFinite(aging) && aging >= 0 ? aging : DEFAULTS.agingMin,
     staleMin: own.staleMin != null && Number.isFinite(stale) && stale >= 0 ? stale : DEFAULTS.staleMin,
-    // GQ-1: the longest wait for a slot or the evidence lock (0 = no own cap; the run's time budget still counts the wait).
+    // GQ-1: the longest wait for a slot or the evidence lock (0 = no own cap; the budget from the wait's start ends it).
     maxWaitMin: own.maxWaitMin != null && Number.isFinite(maxWait) && maxWait >= 0 ? maxWait : DEFAULTS.maxWaitMin,
     // GQ-1: a holder without output and without child CPU for this long is reported STUCK (0 = never).
     stuckMin: own.stuckMin != null && Number.isFinite(stuck) && stuck >= 0 ? stuck : DEFAULTS.stuckMin,
@@ -184,11 +185,15 @@ function setupFrom(cfg = {}, env = process.env) {
 }
 
 /**
- * GQ-PRIO: does the run's time budget start only once its waits are over? True with gateQueue.priority merge-first: a
- * slot wait is then reported apart from the run time and can never make a gate stop at the budget.
+ * GQ-PRIO: does the run's time budget start only once its waits are over? Yes, with every gateQueue.priority (U2, audit
+ * P1-4): a slot wait is reported apart from the run time and can never make a gate stop at the budget. It was true only
+ * with merge-first, so with the default classes a long wait ate --timeout-sec and the gate stopped before it ran. The
+ * wait itself still ends at gateQueue.maxWaitMin (NOT COMPLETED, never red), or with maxWaitMin 0 at the budget counted
+ * from the wait's start (waitEnd). The setup stays a parameter, so a mode could opt out again.
  */
+// eslint-disable-next-line no-unused-vars
 function budgetAfterWait(setup) {
-  return setup?.priority === 'merge-first';
+  return true;
 }
 
 /** GQ-PRIO: one line for gateQueue.priority and whether a slot wait counts against a run's time budget (ravenseat doctor). */

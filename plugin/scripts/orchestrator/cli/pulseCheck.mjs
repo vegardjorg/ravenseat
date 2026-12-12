@@ -275,9 +275,14 @@ function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = f
 /** Free slots with tasks that can start, as at most one line. Nothing while a start guard stops new starts. */
 function startItems(queue, scratch) {
   const load = measureLoad();
-  const guard = L.startGuard(queue, dailyUsageFor(queue), { cursor: readCursor(), load });
-  if (guard) return [];
+  const usage = dailyUsageFor(queue);
+  const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
   const uncommitted = uncommittedPaths();
+  // U2 (audit P0-4.4): a soft stop (budget, night, wind-down) still starts a red base's fix task.
+  if (guard) {
+    const pass = L.baseFixPass(queue, usage, guard, { cursor: readCursor(), load, uncommitted });
+    return pass ? [`START ${pass.line} Next: ${CLI} fill --scratchpad ${scratch}`] : [];
+  }
   const triage = triageState(queue, { uncommitted });
   const now = Date.now();
   const startable = L.selectNext(queue, now, { uncommitted, load, skip: triage.skip }).map((v) => v.id);
@@ -738,15 +743,18 @@ export function cmdAutoBatchRun() {
 }
 
 /** Starts the run detached, its output in a log file in the runs folder (like the stuck sweep's commands). */
-function spawnAutoBatch(ids) {
+function spawnAutoBatch(ids, { onError = null } = {}) {
   const folder = require('./lib/waitMode.js').runsFolder(FOLDER);
   fs.mkdirSync(folder, { recursive: true });
   const file = path.join(folder, `auto-batch-${Date.now()}.log`);
   const fd = fs.openSync(file, 'a');
   try {
-    spawn(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'merge', '--auto-batch-run', ids.join(',')], {
+    const child = spawn(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'merge', '--auto-batch-run', ids.join(',')], {
       cwd: MAIN_TREE, detached: true, stdio: ['ignore', fd, fd], env: autoEnv(), windowsHide: true,
-    }).unref();
+    });
+    // A start that fails after spawn returned (U2, audit P0-5.4): the caller takes its memory back.
+    child.on('error', () => onError?.());
+    child.unref();
   } finally {
     fs.closeSync(fd);
   }
@@ -771,15 +779,30 @@ function autoBatchStep(queue, { found = [], now = Date.now() } = {}) {
     const list = ready.join(' ');
     if (d.state === 'running') return { ...none, active: true, quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).`, ...slots] };
     if (d.state === 'once') return { ...none, quiet: [`AUTO BATCH ${list}: ${d.why}. What is left: ${CLI} merge --batch --plan ${list}`, ...slots] };
+    // The memory is the run's permission (autoRunRefusal reads it), so it is written before the start. U2 (audit P0-5.4):
+    // a start that fails takes it back, or the same set was never tried again on that base.
+    const before = BM.readAutoMemory(FOLDER) ?? {};
     if (!BM.writeAutoMemory(FOLDER, { key: d.key, at: new Date(now).toISOString(), ids: ready }))
       return { ...none, lines: [`(auto batch: its memory could not be written in ${FOLDER}, so nothing was started)`] };
+    const forget = () => BM.writeAutoMemory(FOLDER, before);
     const head = `AUTO BATCH started for ${list} (${d.why}): the plan, the batch, then the cost-solo merges in delivery order`;
     if (BM.autoInline(process.env)) {
       const out = [];
-      runAutoBatch(ready, { say: (l) => out.push(l) });
+      try {
+        runAutoBatch(ready, { say: (l) => out.push(l) });
+      } catch (e) {
+        forget();
+        throw e;
+      }
       return { started: true, active: true, lines: [`${head}.`, ...out], quiet: [] };
     }
-    const file = spawnAutoBatch(ready);
+    let file;
+    try {
+      file = spawnAutoBatch(ready, { onError: forget });
+    } catch (e) {
+      forget();
+      return { ...none, lines: [`(auto batch: the run could not be started (${String(e?.message ?? e).split('\n')[0]}); the next pulse tries again)`] };
+    }
     logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-batch', action: 'started', ids: ready }]);
     return { started: true, active: true, lines: [`${head}; log ${file}`], quiet: [] };
   } catch (e) {

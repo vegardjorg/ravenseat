@@ -27,14 +27,15 @@ function sleepMs(ms) {
 
 /**
  * fs.renameSync with retries on EPERM, EBUSY and EACCES: `tries` attempts in all, waiting 25, 50, 100 ... ms between
- * them. Any other error, or the last failed attempt, is thrown as it is.
+ * them. Any other error, or the last failed attempt, is thrown as it is. The default 8 tries wait about 3.2 s in all
+ * (U2, audit P0-5.5): with 6 (0.8 s) an indexer or antivirus scan that held the file a little longer failed the write.
  * @param {string} from
  * @param {string} to
  * @param {{ fs?: { renameSync: Function }, tries?: number, baseMs?: number, sleep?: (ms: number) => void }} [o]
  */
 function renameWithRetry(from, to, o = {}) {
   const f = o.fs ?? nodeFs;
-  const tries = Math.max(1, o.tries ?? 6);
+  const tries = Math.max(1, o.tries ?? 8);
   const baseMs = o.baseMs ?? 25;
   const sleep = o.sleep ?? sleepMs;
   for (let i = 1; ; i++) {

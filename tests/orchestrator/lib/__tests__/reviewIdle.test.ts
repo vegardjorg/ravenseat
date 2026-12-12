@@ -91,6 +91,29 @@ describe('resolve closes answered question blocks', () => {
     expect(q.tasks[0].blocks[0].to).toBe('2026-12-11T11:00:00.000Z');
   });
 
+  // U2 (audit P0-4.2): closing it dropped the free-text question from decide.
+  it('a track-question block with free text beside the registered question stays open when only the registered one is answered', () => {
+    const q: any = { question: { 'A-1': { q: 'x' } }, resolved: [], tasks: [task('A', { blocks: [{ ...qBlock(['A-1']), unfilled: 1 }] })] };
+    expect(Q.resolve(q, ['A-1'], { answer: 'yes', now: OLD }).unblocked).toEqual([]);
+    expect(q.tasks[0].blocks[0].to).toBeUndefined();
+    // Not RESUME either: the free text still waits on the owner's track answer.
+    expect(reviewIdleItems(q, { now: NOW })).toEqual([]);
+  });
+
+  // U2 (audit P0-4.1): fix-round cap, plateau and a gate that could not run opened the block without `registered`.
+  it('an owner-question block without registered closes on its waiting_on question (an older queue)', () => {
+    const block = { code: 'owner-question', from: OLD, note: 'fix-round cap 3/3 (A.fixcap4)' };
+    const q: any = { question: { 'A.fixcap4': { q: 'x' } }, resolved: [], tasks: [task('A', { waiting_on: ['A.fixcap4'], blocks: [block] })] };
+    expect(Q.resolve(q, ['A.fixcap4'], { answer: 'one more', now: OLD }).unblocked).toEqual(['A']);
+    expect(q.tasks[0].blocks[0].to).toBe(new Date(OLD).toISOString());
+  });
+
+  it('an answered owner-question block names the fix round or receive as the next step, not a context resume', () => {
+    const block = { code: 'owner-question', from: OLD, to: OLD, registered: ['A.fixcap1'] };
+    const q = { resolved: ['A.fixcap1'], tasks: [task('A', { blocks: [block] })] };
+    expect(reviewIdleItems(q, { now: NOW })).toEqual([expect.stringMatching(/^RESUME A .*resume A --reason fix, or ravenseat receive A/)]);
+  });
+
   it('leaves other blocks and finished tasks alone', () => {
     const q: any = queue();
     Q.resolve(q, ['A-1', 'A-2'], { answer: 'ok', now: OLD });

@@ -18,7 +18,7 @@ const { blockersWithPause, parkedNow, rankingContext, ranking, compareRanking } 
 const RH = require('./reviewHold.js');
 const { migrBlockText, questionHidden } = require('./questions.js');
 const { uncommittedCollision } = require('./commits.js');
-const { spaceUse, startGuard, loadSlotsFor, loadWaitText, unblocks, isFixTask } = require('./guards.js');
+const { spaceUse, startGuard, loadSlotsFor, loadWaitText, unblocks, isFixTask, fixesRedBase, BASE_FIX_PASSES } = require('./guards.js');
 const { focusStatus } = require('./focus.js');
 const { clientOf } = require('../taskFields.js');
 const CL = require('../clients/index.js');
@@ -290,6 +290,29 @@ function moveBlockInText(text, old, fresh) {
 }
 
 /**
+ * U2 (audit P0-4.4): `guard` (startGuard's answer) stops new starts with a soft stop (BASE_FIX_PASSES: budget, night,
+ * wind-down), but a red base's fix task is ready: it may start anyway, since every merge waits on it. Its startable
+ * entries (selectNext's, only the fix tasks) and the one line that says so; null when the guard is not soft, a hard
+ * stop (drain, usage limit, load) applies too, or no such fix task is ready.
+ * @returns {{ ids: Set<string>, startable: object[], line: string } | null}
+ */
+function baseFixPass(queue, dailyUsage, guard, { now = Date.now(), cursor = null, load = null, uncommitted = [], skip } = {}) {
+  if (!guard || !BASE_FIX_PASSES.includes(guard.stop)) return null;
+  if (!(queue?.tasks ?? []).some((o) => o.status === 'waiting' && fixesRedBase(o))) return null;
+  if (startGuard(queue, dailyUsage, { now, cursor, load, baseFix: true })) return null;
+  const startable = selectNext(queue, now, { uncommitted, load, ...(skip ? { skip } : {}) }).filter((v) =>
+    fixesRedBase((queue.tasks ?? []).find((o) => o.id === v.id)),
+  );
+  if (!startable.length) return null;
+  const ids = new Set(startable.map((v) => v.id));
+  return {
+    ids,
+    startable,
+    line: `${guard.stop} stops new starts, but the red base's fix task ${[...ids].join(', ')} starts anyway (every merge waits on it).`,
+  };
+}
+
+/**
  * Is the queue out of work? Empty = nothing running and nothing can be started. Also returns what is blocked.
  * With `dailyUsage` (USD today, from timeCost.js) and a daily budget that is used up, nothing can
  * be started (stop: 'dailyBudget'), so the loop stops when the running ones are done.
@@ -311,7 +334,9 @@ function state(
   const waiting = tasks.filter((o) => o.status === 'waiting' && !isBatched(o));
   const batched = tasks.filter(inBatchQueue);
   const guard = startGuard(queue, dailyUsage, { now, cursor, load });
-  const canStart = guard ? [] : selectNext(queue, now, { uncommitted, load });
+  // U2 (audit P0-4.4): a soft stop still lets a red base's fix task start (baseFixPass).
+  const pass = guard ? baseFixPass(queue, dailyUsage, guard, { now, cursor, load, uncommitted }) : null;
+  const canStart = pass ? pass.startable : guard ? [] : selectNext(queue, now, { uncommitted, load });
   const canStartIds = new Set(canStart.map((k) => k.id));
   // Load-aware slots: why fewer slots are open (only when a measurement was given and the adaptive rule applies).
   const ls = load && !guard ? loadSlotsFor(queue, load) : null;
@@ -414,4 +439,5 @@ module.exports = {
   moveBlockInText,
   state,
   clientWait,
+  baseFixPass,
 };

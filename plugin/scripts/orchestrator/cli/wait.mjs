@@ -354,7 +354,7 @@ export function cmdWait() {
     // Written also when nothing is new: a finding that went away may wake it again if it comes back.
     if (keys.length !== seen.length || fresh.length) {
       try {
-        fs.writeFileSync(TRACKS_SEEN, `${JSON.stringify(keys)}\n`);
+        require('./lib/store/fileBackend.js').writeText(TRACKS_SEEN, `${JSON.stringify(keys)}\n`); // atomic (U2, P0-5.5)
       } catch {
         /* then it may wake once more; waiting goes on */
       }

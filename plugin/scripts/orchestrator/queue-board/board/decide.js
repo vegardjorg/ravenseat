@@ -135,6 +135,8 @@ function landingView() {
   t.decide.landed = true;
   // "Since you left" and the seen mark are fetched once at the start, whatever the view (AW-2, AW-3).
   getSince();
+  // An answer the last page sent on leaving and that may not have been saved (U2, audit P0-5.3).
+  retryLeftDecision();
   const D = DV();
   if (!D || document.body.classList.contains('room-plans')) return;
   const keys = t.data.inbox ? D.fromInbox(t.data.inbox).map((x) => x.key) : [];
@@ -276,7 +278,19 @@ function closeDecisionToast() {
   box.replaceChildren();
 }
 
-// Leaving the page writes the waiting answer (keepalive lets the request finish after the page is gone).
+/**
+ * U2 (audit P0-5.3): the answer sent while the page goes away, kept in this browser until the next load has checked it.
+ * A keepalive request has no one to read its answer, so a 409 (a guard's confirm, the queue lock) was lost without a
+ * word. The next load (retryLeftDecision) sends it again through writeWithGuard when its card is still there.
+ */
+const LEFT_STORAGE = 'queue-board-decide-left';
+/** How long a left answer waits before the next load checks it (a keepalive request may still be on its way). */
+const LEFT_SETTLE_MS = 15_000;
+/** Older than this, a left answer is dropped unsent: the owner has moved on. */
+const LEFT_MAX_AGE_MS = 24 * 3_600_000;
+
+// Leaving the page writes the waiting answer (keepalive lets the request finish after the page is gone). The answer is
+// kept in storage first, and removed again only when the server said yes.
 window.addEventListener('pagehide', () => {
   const p = t.decide.pending;
   if (!p) return;
@@ -284,17 +298,69 @@ window.addEventListener('pagehide', () => {
   t.decide.pending = null;
   const call = DV()?.boardCall(p.action);
   if (!call) return;
+  store.setItem(LEFT_STORAGE, JSON.stringify({ key: p.item.key, id: p.item.id, label: p.label, action: p.action, at: Date.now() }));
   try {
     fetch(call.path, {
       method: 'POST',
       keepalive: true,
       headers: { 'X-Queue-Key': t.key ?? '', 'Content-Type': 'application/json' },
       body: JSON.stringify(call.body),
-    });
+    })
+      .then((r) => {
+        if (r.ok) store.removeItem(LEFT_STORAGE);
+      })
+      .catch(() => {
+        /* no answer: the next load checks it */
+      });
   } catch {
-    /* the page is going away; the answer is not written and the card is there again next time */
+    /* the page is going away; the answer stays in storage and the next load checks it */
   }
 });
+
+/** The answer left by the last page, or null (none, broken, or too old: then it is dropped). */
+function leftDecision() {
+  try {
+    const x = JSON.parse(store.getItem(LEFT_STORAGE) ?? 'null');
+    if (x && typeof x.key === 'string' && x.action && Number.isFinite(x.at) && Date.now() - x.at < LEFT_MAX_AGE_MS) return x;
+  } catch {
+    /* broken: dropped below */
+  }
+  store.removeItem(LEFT_STORAGE);
+  return null;
+}
+
+/**
+ * On a new page: an answer the last page sent on leaving whose card is still in the list was not saved (a 409, a lock,
+ * or the request never arrived). It is sent again through writeWithGuard, so a confirm or an error is shown, and the
+ * owner is told in one line. A card that is gone means it was saved: the stored answer is dropped.
+ */
+async function retryLeftDecision() {
+  const x = leftDecision();
+  if (!x || !DV() || !t.data?.inbox) return;
+  const wait = LEFT_SETTLE_MS - (Date.now() - x.at);
+  if (wait > 0) {
+    setTimeout(async () => {
+      await update(true);
+      retryLeftDecision();
+    }, wait);
+    return;
+  }
+  store.removeItem(LEFT_STORAGE);
+  if (!DV().fromInbox(t.data.inbox).some((y) => y.key === x.key)) return;
+  const call = DV().boardCall(x.action);
+  if (!call) return;
+  message(`${x.label}: this answer from your last visit was not saved. Sending it again.`);
+  try {
+    const answer = await writeWithGuard(call.path, call.body);
+    if (answer) messageWithInfo(x.label, answer);
+    else message(`${x.id}: the answer from your last visit was not saved. The card is there, so you can answer again.`, true);
+  } catch {
+    message(`${x.id}: the answer from your last visit could not be saved. The card is there, so you can answer again.`, true);
+  }
+  await update(true);
+  drawDecisionsTab();
+  if (t.view === 'decisions') drawDecisions(false);
+}
 
 // ---- Drawing ----
 

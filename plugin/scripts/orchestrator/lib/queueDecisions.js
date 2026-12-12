@@ -930,7 +930,8 @@
       case 'release':
         return ['release', a.id];
       case 'requeue':
-        return ['set', a.id, 'waiting'];
+        // U2 (audit P0-5.1): only from running, the status the card showed (exit 6 when it was delivered or merged since).
+        return ['set', a.id, 'waiting', '--expect-status', 'running'];
       case 'track-answer':
         return ['resume', a.id, '--reason', 'context', '--answer', String(a.text ?? ''), '--by', 'owner'];
       case 'flag-stuck':

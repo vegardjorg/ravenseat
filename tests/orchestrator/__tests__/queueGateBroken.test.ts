@@ -127,7 +127,8 @@ describe('ravenseat receive: the gate cannot run', () => {
     const t = p.find();
     const broken = t.gate_broken as { setup_hash: string; question: string; program: string; commands: string[] };
     expect(broken).toMatchObject({ program: 'ravenseat-test-no-such-tool', commands: [MISSING] });
-    expect(broken.setup_hash).toMatch(/^[0-9a-f]{64}$/);
+    // The setup hash is v1 plus the quick and full parts (lib/gateEvidence.js setupHash).
+    expect(broken.setup_hash).toMatch(/^[0-9a-f]{64}\.q[0-9a-f]{32}\.f[0-9a-f]{32}$/);
     expect(broken.question).toContain(broken.setup_hash.slice(0, 8));
     expect(p.queue().question?.[broken.question]?.text).toContain('cannot run');
     expect(t.waiting_on).toContain(broken.question);
@@ -150,6 +151,8 @@ describe('ravenseat receive: the gate cannot run', () => {
 
     // The owner's answer allows a fix round, as for the cap and the plateau.
     expect(p.run('resolve', again.question, '--answer', 'Try a round anyway.').code).toBe(0);
+    // U2 (audit P0-4.1): the answer closes the owner-question block (registered: this setup's question only).
+    expect(openBlocks(p.find())).not.toContain('owner-question');
     const r4 = p.run('receive', 'A');
     expect(r4.out).not.toContain('GATE CANNOT RUN');
     expect(r4.out).toContain('RESUME A-r1 (fix)');

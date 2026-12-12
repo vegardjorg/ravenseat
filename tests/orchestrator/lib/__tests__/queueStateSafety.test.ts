@@ -53,6 +53,17 @@ describe('renameWithRetry', () => {
     expect(() => renameWithRetry('a', 'b', { fs: other, sleep: () => {} })).toThrow('ENOENT');
     expect(calls).toBe(1);
   });
+
+  it('by default waits a few seconds in all before it gives up (U2: a scan can hold a file longer than 0.8 s)', () => {
+    let calls = 0;
+    const waits: number[] = [];
+    const always = { renameSync: () => (calls++, (() => { throw err('EBUSY'); })()) };
+    expect(() => renameWithRetry('a', 'b', { fs: always, sleep: (ms) => waits.push(ms) })).toThrow('EBUSY');
+    const total = waits.reduce((s, ms) => s + ms, 0);
+    expect(total).toBeGreaterThanOrEqual(2500);
+    expect(total).toBeLessThanOrEqual(5000);
+    expect(calls).toBe(waits.length + 1);
+  });
 });
 
 describe('writeState and queue.json.prev', () => {

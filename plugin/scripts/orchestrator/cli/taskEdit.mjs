@@ -148,6 +148,11 @@ export function cmdSet() {
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
+    // --expect-status (U2, audit P0-5.1): the board's requeue card showed a running task; when it is no longer in that
+    // status (delivered or merged since), nothing is changed (exit 6, as --expect-changed).
+    const expectStatus = val('--expect-status');
+    if (expectStatus && o.status !== expectStatus)
+      die(`${id} is ${o.status}, not ${expectStatus}: it changed since; nothing was changed.`, 6);
     orchestratorStep = !o.picked_by && !L.isExternalRow(o);
     // The wiring spec (lib/wiringItems.js): done waits until each item is closed by a commit or rejected with a reason.
     if (status === 'done' && o.status !== 'done') {
