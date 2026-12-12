@@ -15,14 +15,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
+
 const require = createRequire(import.meta.url);
 const B = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js');
 
 // The pure helpers of cli/pulseCheck.mjs, imported against an empty temporary queue (context.mjs reads it on load).
-let PC: typeof import('../../cli/pulseCheck.mjs');
+let PC: typeof import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
 const pcFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-pulse-hold-pc-'));
 beforeAll(async () => {
-  fs.writeFileSync(path.join(pcFolder, 'queue.json'), JSON.stringify({ limits: {}, tasks: [], resolved: [] }));
+  seedQueue(pcFolder);
   fs.writeFileSync(path.join(pcFolder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main' }));
   vi.stubEnv('QUEUE_FOLDER', pcFolder);
   vi.stubEnv('QUEUE_CONFIG', path.join(pcFolder, 'queue.config.json'));
@@ -30,7 +32,7 @@ beforeAll(async () => {
   vi.stubEnv('QUEUE_GIT', pcFolder);
   vi.stubEnv('QUEUE_TIME_LOG', path.join(pcFolder, 'times.jsonl'));
   vi.stubEnv('QUEUE_TRANSCRIPTS', path.join(pcFolder, 'transcripts'));
-  PC = await import('../../cli/pulseCheck.mjs');
+  PC = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
 });
 afterAll(() => {
   vi.unstubAllEnvs();
