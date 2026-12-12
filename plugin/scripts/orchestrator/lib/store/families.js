@@ -136,6 +136,7 @@ const LIST = [
   // ---- Handover, release notes, ask ---------------------------------------------------------------------------------
   { name: 'handover', file: 'handover-ongoing.md', kind: 'blob', backend: 'file-only', onCorrupt: 'skip', share: 'never', match: ['handover.md'], note: 'the ongoing handover note (lib/queueHandover.js)' },
   { name: 'handover-archive', dir: 'handover-archive', kind: 'blob', backend: 'file-only', share: 'never', commitFirst: true, note: 'monthly handover archives' },
+  { name: 'compact-snapshot', file: 'compact-snapshot.json', kind: 'cache', writers: ['hook'], share: 'never', owner: 'lib/compactRestore.js', note: 'per session: branch, git status, active runs and last commits written at PreCompact and read back after the compaction (hook-after-compact.mjs, U5); newest 10 sessions' },
   { name: 'wave-active', file: 'wave-active', kind: 'cache', onCorrupt: 'skip', share: 'never', note: 'the wave id the orchestrator set at wave start, one line of text (hook-time.mjs, hook-track-context.mjs)' },
   { name: 'release-notes', dir: 'release-notes', kind: 'blob', backend: 'file-only', note: 'release notes drafts' },
   { name: 'ask', dir: 'ask', kind: 'blob', backend: 'file-only', note: 'ask bundles per task' },

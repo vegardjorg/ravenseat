@@ -260,6 +260,7 @@ const COMPACT_FOCUS = [
   '3. Done versus verified: which tests or checks ran on which sha, with the result; known flaky ones.',
   '4. Changes not committed, not pushed or not merged.',
   '5. Your last message to the user and any open question, with your recommendation.',
+  '6. Session state (branch, failing tests, worktrees) goes to the handover note, never into memory.',
   'Shorten to a path or one line: file contents, tool output, dead ends, and anything re-read from disk after compaction (CLAUDE.md, memory, handover note, queue file).',
 ].join('\n');
 
