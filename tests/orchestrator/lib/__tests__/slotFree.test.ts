@@ -13,6 +13,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+// Hermetic (HE-1): a child this test starts never inherits the parent's GIT_*, HOME or RAVENSEAT_* (a gate run sets them).
+const hermeticEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  return env;
+};
+
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js');
 const GU = require('../../../../plugin/scripts/orchestrator/lib/logic/guards.js');
@@ -232,7 +241,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
     const g = (args: string[]) =>
-      execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: hermeticEnv() });
     g(['init', '-q', '-b', 'main']);
     fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
     g(['add', '--', 'README.md']);
@@ -245,16 +254,18 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     const run = (args: string[]) => {
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
         encoding: 'utf8',
-        env: {
-          ...process.env,
-          QUEUE_FOLDER: folder,
-          QUEUE_CONFIG: configFile,
-          QUEUE_ROOT: folder,
-          QUEUE_GIT: repo,
-          QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
-          QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-          QUEUE_LOAD: 'free=100',
-        },
+        env: cleanEnv(
+          {
+            QUEUE_FOLDER: folder,
+            QUEUE_CONFIG: configFile,
+            QUEUE_ROOT: folder,
+            QUEUE_GIT: repo,
+            QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+            QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+            QUEUE_LOAD: 'free=100',
+          },
+          hermeticEnv(),
+        ),
       });
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
     };

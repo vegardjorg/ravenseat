@@ -16,6 +16,13 @@ import { afterAll, describe, expect, it } from 'vitest';
 const GATES = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'gates.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 
+// Hermetic (HE-1): a child this test starts never inherits the parent's GIT_*, HOME or RAVENSEAT_* (a gate run sets them).
+const hermeticEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  return env;
+};
+
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) {
@@ -42,7 +49,7 @@ function project(quick: string[], extra: Record<string, unknown> = {}, more: Rec
   const repo = path.join(folder, 'repo');
   const data = path.join(folder, 'data');
   for (const d of [repo, data]) fs.mkdirSync(d);
-  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: hermeticEnv() });
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'say.cjs'), SAY);
   g(['add', '--', 'say.cjs']);
@@ -51,7 +58,7 @@ function project(quick: string[], extra: Record<string, unknown> = {}, more: Rec
   fs.writeFileSync(configFile, JSON.stringify({ gates: { quick, flakyRerun: false, flakyRerunFiles: false }, loadGuard: { minFreeMemoryPct: 10 }, ...extra }));
   const timeLog = path.join(folder, 'time.jsonl');
   const env: Record<string, string | undefined> = {
-    ...process.env,
+    ...hermeticEnv(),
     QUEUE_FOLDER: data,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: repo,
