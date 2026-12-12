@@ -33,6 +33,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After a compaction the orchestrator gets the shell and git rules, a snapshot taken just before it (git status, active runs, last commits) and the owner's last 5 messages verbatim and redacted; a queue track gets its task, files, acceptance, git status and last commits (U5).
 - Every track mission ends with an 8-line checklist: owned files, what not to change, the acceptance criteria and the verify command (U5).
 - A track that writes source before reading any of its mission's must-read files gets one soft "Read <file> before you change source." line, never a deny (U5).
+- A clear request in the owner's own words (add to the queue, next wave, what waits on me, review X for security, open the board; English and Norwegian) gets one line naming the matching skill, once per skill per session, never in quiet guidance (U5).
 - **Fold at add, at fill and at fix rounds** behind `fold.auto` (off by default): close fits fold in as parts, weaker fits are a suggestion, a running task is waited for, deferred LOWs ride the fix round.
 - A handover can carry "Ruled out" lines, and the next round sees them (EX-S1).
 - `ravenseat relay <id> "<line>" --by owner` carries an owner decision to a running track with the mark of its current round, so the track reads it as the owner's word (RELAY-1).

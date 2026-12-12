@@ -393,7 +393,7 @@ async function main() {
     instructions = null;
   }
   // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
-  const waiting = waitingReminder(input);
+  const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (bind.changed) writeCursor(bind.cursor);
     const out = merge(merge(merge(merge(merge(null, cost), pause), away), instructions), waiting);
