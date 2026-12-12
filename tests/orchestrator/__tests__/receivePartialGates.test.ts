@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const ORCH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ORCH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const SW = require('../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;
 
