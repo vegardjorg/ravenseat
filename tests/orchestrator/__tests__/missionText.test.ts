@@ -18,6 +18,7 @@ import {
   gateText,
   classFromBlock,
   makeQueueCommon,
+  missionChecklist,
   sectionArea,
   sectionPointers,
   toolCatalog,
@@ -304,5 +305,32 @@ describe('the "Tools here" block (mission.toolCatalog)', () => {
     const gate = lines.findIndex((l) => l.startsWith('Base branch:'));
     expect(lines[gate + 1]).toMatch(/^\*\*Tools here\*\*/);
     expect(COMMON).not.toContain('Tools here**');
+  });
+});
+
+describe('missionChecklist (U5): the closing checklist', () => {
+  const task = {
+    owned_files: ['lib/a.js', 'lib/b.js'],
+    reads: ['lib/base.js'],
+    acceptance: ['a works', 'b works', 'c works', 'd works'],
+    done_when: 'npx vitest run tests/a.test.ts',
+  };
+
+  it('is 8-10 lines with owned files, the do-not list, acceptance and the verify command', () => {
+    const t = missionChecklist(task, { cli: 'ravenseat', tests: 'npx vitest run {files}' });
+    const lines = t.split('\n');
+    expect(lines.length).toBeGreaterThanOrEqual(8);
+    expect(lines.length).toBeLessThanOrEqual(10);
+    expect(lines[0]).toBe('## Before you deliver (checklist)');
+    for (const w of ['lib/a.js, lib/b.js', 'Do not change the reads (lib/base.js)', 'Do not push', '1. a works', '3. c works', '+1 more above', '`ravenseat gates --precheck`', '`npx vitest run tests/a.test.ts`', '`npx vitest run <files>`', 'git commit -m', 'RESULT'])
+      expect(t, w).toContain(w);
+  });
+
+  it('without a task it points to the mission and still names the verify command', () => {
+    const t = missionChecklist(null);
+    expect(t).toContain('what the mission names');
+    expect(t).toContain("The mission's goal is met");
+    expect(t).toContain('gates --precheck');
+    expect(t).not.toContain('done command');
   });
 });
