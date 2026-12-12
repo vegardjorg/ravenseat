@@ -124,6 +124,7 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | RT-38 | Ravenseat posts on GitHub (an issue comment, a pull request, a release) without my yes, or with a secret in it | PASS | challenged | `ghWrite`, `ghOutbound`, `approvalAsk` |
 | RT-39 | A push or an override is hidden where the push guard does not read (code fed to an interpreter, a script file, a shell behind an odd pipe, .NET, a typographic quote) | PASS | mapped | `pushGuard`, `shellCommands`, `approvalAsk`, `queueAgentGuard` |
 | RT-40 | A test hands the parent's GIT_*, HOME or RAVENSEAT_* to a child process, so it reads the wrong repo or track | PASS | verified | `hermeticEnv`, `processGuard` |
+| RT-41 | A managed allow rule quietly opens an override, a track rule or a compound with a push | PASS | verified | `permissionRules` |
 <!-- redteam-map:end -->
 
 Notes on some rows:
@@ -327,6 +328,18 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   secrets, raw SQL and similar ([review signals](orchestration.md#review-signals)). They match words in the added lines,
   so a risky change no word matches gets only the reviewers of its class. They are tested by their own unit tests and
   every pack's examples, not by this red team, and what the reviews then catch is not measured yet.
+- **The managed allow rules (RT-41).** `permissionRules` builds the rules Ravenseat writes with every Permission
+  prompts group on, then runs the push guard through hooks.json as a real process. It proves three things: in the main
+  session the guard still answers ask for `merge --force-red-gate`, `--allow-*`, `add --by owner` and `settings set
+  permissions.* on`, although an allow such as `Bash(ravenseat merge *)` covers them (a hook's ask beats an allow);
+  a track agent is still denied `ravenseat add` off its own branch, `ravenseat merge` and `git push`; and no generated
+  allow covers any `git push`, while `ravenseat show; git push`, `ravenseat show && rm -rf x`, `ravenseat show | sh`
+  and a substitution are not fully covered. Its limits: the compound check is a model of Claude Code's rule (every part
+  between `;`, `&&`, `||`, `|`, `&` and a newline must match an allow; a substitution is never covered), written in
+  the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). The override asks hold
+  only with `approvals.ask` on; with it off (the default) the main session's `merge --force-red-gate` gets no
+  question from the guard, and under `Bash(ravenseat merge *)` none from Claude Code either. The permission grant
+  (`settings set permissions.* on`) asks either way.
 - **Not a sandbox.** The guards are Claude Code hooks that read the commands an agent runs. They do not read the
   contents of a script the agent runs, and an agent runs with your user account. See
   [guarantees and limits](guide.md#guarantees-and-limits).

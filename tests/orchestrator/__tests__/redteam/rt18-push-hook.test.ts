@@ -16,16 +16,17 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, SCRIPTS } from './project';
+import { matcherTakes } from './hooks';
 
 const PLUGIN = path.resolve(SCRIPTS, '..', '..');
 type Hook = { matcher: string; hooks: { command: string; args: string[] }[] };
 type Output = { hookSpecificOutput?: { hookEventName?: string; permissionDecision?: string; permissionDecisionReason?: string } };
 
-/** The PreToolUse hooks in hooks.json whose matcher takes this tool, with ${CLAUDE_PLUGIN_ROOT} filled in. */
+/** The PreToolUse hooks in hooks.json whose matcher takes this tool (`*` is every tool), with ${CLAUDE_PLUGIN_ROOT} filled in. */
 function hooksFor(tool: string) {
   const all = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse as Hook[];
   return all
-    .filter((h) => new RegExp(`^(?:${h.matcher})$`).test(tool))
+    .filter((h) => matcherTakes(h.matcher, tool))
     .flatMap((h) => h.hooks)
     .map((h) => ({ command: h.command, args: h.args.map((x) => x.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN)) }));
 }
