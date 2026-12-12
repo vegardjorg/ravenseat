@@ -158,6 +158,7 @@ export function statisticsData(ctx) {
         }
       }
       logCache = { key, rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, error: null };
+      logCache.stuck = all.filter((r) => r?.event === 'stuck-fixed'); // JAM-9c: the stuck sweep's automatic fixes (lib/stuckSweep.js stuckRow)
     }
     return logCache;
   }
@@ -314,6 +315,7 @@ export function statisticsData(ctx) {
       blockers: L.blockerSummary(queue, { days: 7 }),
       // "Guard decisions last 7 days" (lib/guardLog.js counts, the same numbers as the doctor's decisions row).
       guards: GL.counts(log.guards ?? [], { from: Date.now() - 7 * 86_400_000 }),
+      stuckWeeks: require('../../lib/stuckSweep.js').weeklyCounts(log.stuck ?? []), // JAM-9c: { "2026-W49": { delivered: 2 } }
       // AUTO-3b: dialog minutes per night of limits.nightWindow (lib/dialogNights.js); an error leaves the card out.
       dialogNights: boardDialogNights(queue, log.dialogs),
       timeLogError: log.error,

@@ -1394,6 +1394,7 @@ function machineSectionOf(d) {
   }
   // Guard decisions at the very bottom, folded (a weekly look, not a daily one).
   list.push(el('details', { class: 'stat-fold' }, el('summary', { text: 'Guard decisions last 7 days' }), guardTable(d.guards)));
+  if (d.stuckWeeks && Object.keys(d.stuckWeeks).length) list.push(el('details', { class: 'stat-fold' }, el('summary', { text: 'Stuck sweep fixes per week' }), metricsTableOf(['Week', 'Fixes'], Object.entries(d.stuckWeeks).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 8).map(([w, c]) => [w, Object.entries(c).map(([s, n]) => `${s} ${n}`).join(', ')]))));
   return statSection('machine', 'Machine', ...list);
 }
 
