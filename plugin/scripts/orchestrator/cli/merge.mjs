@@ -609,7 +609,8 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
     const outFile = path.join(folder, `merge-batch-gates-${gateNo}.stdout.log`);
     for (const f of [logFile, outFile]) fs.rmSync(f, { force: true });
     const args = [path.join(HERE, 'gates.mjs'), '--full', '--evidence', '--log', logFile, '--track-base', mainHead, '--track-tip', sha];
-    const env = { ...process.env, QUEUE_GATE_BASE: mainHead };
+    // HF-3: fail-fast, so a red lint ends the batch gate in seconds and names itself for the culprit search.
+    const env = { ...process.env, QUEUE_GATE_BASE: mainHead, QUEUE_GATE_FAIL_FAST: '1' };
     let code;
     let out;
     if (injected) ({ code, out } = injected({ step: 'batch-gate', cmd: process.execPath, args, tip: sha, base: mainHead, env }));

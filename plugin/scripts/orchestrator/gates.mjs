@@ -564,7 +564,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       // lib/gateEvidence.js entry writes not_started only once wired (WIRE in RV-GWD's track result); until then a stall
       // with commands after it reads red there (fail closed).
       timedOutGates: [...new Set([...timedOutGates, ...stalledGates])],
-      notStarted: [...skippedAfterStall],
+      notStarted: [...skippedAfterStall, ...skippedAfterRed],
       flaky,
       flakyFiles,
       quarantined,
@@ -1635,6 +1635,9 @@ const timedOutGates = new Set();
 // with STALL_EXIT, never 1 (stallOnly).
 const stalledGates = new Set();
 const skippedAfterStall = [];
+/** HF-3: QUEUE_GATE_FAIL_FAST=1 (the batch gate): no command starts after a red one; those land here. */
+const FAIL_FAST = process.env.QUEUE_GATE_FAIL_FAST === '1';
+const skippedAfterRed = [];
 const STALL_MS = noProgressMs();
 // RV-GWD: the exit code of a run that only stalled: 3, gates.mjs's NOT COMPLETED (as a wait that gave up, notCompleted):
 // merge --batch reads it as no verdict, lib/draftResult.js as TIMEOUT; receive and merge read the evidence (timeoutOnly).
@@ -1932,6 +1935,12 @@ function raiseLease(grantedSec) {
 }
 
 for (const command of gates) {
+  if (FAIL_FAST && failedGates.length && !stalledGates.size) {
+    // HF-3: a fail-fast run (the batch gate sets QUEUE_GATE_FAIL_FAST=1) starts nothing after the first red command:
+    // the verdict is red already, and the culprit search runs only the red command per step.
+    skippedAfterRed.push(command);
+    continue;
+  }
   if (stalledGates.size) {
     // After a stall the rest is not started, so the slot is not held by more hung commands.
     skippedAfterStall.push(command);
@@ -2376,7 +2385,18 @@ if (RED_FILES?.length) {
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
-if (!RED_FILES?.length && mode === 'full' && failedCount && !surfaceChange && !recorded.tampered) { const t = require('./lib/deltaClass.js').unknownFilesText(logFile); console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); }
+// HF-3 (BM-AUDIT-1 P0-3): a fail-fast batch gate red only in commands that name no test file (a linter) names those
+// commands as its "files" and as the run-only line, so the batch culprit search runs just them per step (seconds),
+// not the whole full gate per step.
+const RED_COMMANDS_ONLY =
+  FAIL_FAST && !RED_FILES?.length && mode === 'full' && failedCount && !timedOutAny && !surfaceChange && !recorded.tampered &&
+  failedGates.every((c) => !failingByCommand.get(c)?.length);
+if (RED_COMMANDS_ONLY) {
+  const text = `Red test files (${failedGates.length}): ${failedGates.join(', ')}. Run only them: ${failedGates.join(' ; ')}`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+}
+if (!RED_COMMANDS_ONLY && !RED_FILES?.length && mode === 'full' && failedCount && !surfaceChange && !recorded.tampered) { const t = require('./lib/deltaClass.js').unknownFilesText(logFile); console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); }
 // QUICK-FAIL (FR-26): a red --quick run names every red test file it knows (ten, then "+N more" and the log), per red
 // command that ran tests, or says "not known" and where the output is; a red linter gets no such line. After a file
 // rerun that accounted for every file, only the files still red.
