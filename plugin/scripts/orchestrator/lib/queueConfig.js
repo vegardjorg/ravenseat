@@ -687,6 +687,7 @@ const STANDARD = Object.freeze({
     '.yarnrc.yml', // yarn 2+ config: yarnPath runs arbitrary JavaScript
     '.pnpmfile.cjs', // pnpm hooks: code run on every install
     '.gitattributes', // filter and diff drivers, merge strategies
+    'eslint-rules/', // local lint rules (GATE-LINT-1): code the lint gate loads and runs on every gate
     'scripts/orchestrator/', // the installed queue scripts and hooks
     'plugin/scripts/orchestrator/', // the same, in the plugin's own repo
     'plugin/hooks/',
