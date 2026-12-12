@@ -179,6 +179,9 @@ describe('writeContextPack on this repo', () => {
         track: 'CTX-TEST',
         owned: ['plugin/scripts/orchestrator/lib/fixRound.js'],
         folder,
+        // The 900 ms default is the prepare-track budget; inside a loaded gate run git grep alone can take longer, and
+        // the pack then (rightly) cuts the importers, which is not what this test checks (red at receive, 12.12).
+        timeLimitMs: 30_000,
       });
       expect(r.error).toBeUndefined();
       const text = fs.readFileSync(path.join(folder, 'context-pack.md'), 'utf8');

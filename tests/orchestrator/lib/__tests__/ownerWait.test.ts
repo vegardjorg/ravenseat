@@ -327,7 +327,9 @@ describe('queue.mjs wait', () => {
 
   it('the debounce window batches several owner actions into one line', async () => {
     writeQueue(baseQueue());
-    const w = start('wait', '--debounce', '6', '--timeout', '0.05');
+    // The window opens at the first owner action and must hold the four queue.mjs runs after it; under a loaded gate
+    // run one start can take several seconds, so 6 s lost the last edit (12.12).
+    const w = start('wait', '--debounce', '20', '--timeout', '0.05');
     await started(w);
     await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
     await ravenseat('resolve', 'Q2', '--answer', 'b', '--by', 'theBoard');
@@ -341,7 +343,7 @@ describe('queue.mjs wait', () => {
     // The logged edits come first, then resolutions, then the task fields.
     expect(lines[0]).toBe('OWNER ACTED: edit T-1; resolve Q1, Q2; approve T-3; qa ok T-4');
     expect(r.out).not.toContain(SECRET);
-  }, 90_000);
+  }, 120_000);
 
   it('an owner answer through ravenseat resume wakes it, and it says the round still needs its agent', async () => {
     const q = baseQueue();
