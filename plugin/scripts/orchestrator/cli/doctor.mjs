@@ -821,7 +821,7 @@ function checkMachine() {
   const maxConcurrent = L.spaceUse(q?.value && !q.error ? q.value : {}).limits.maxConcurrent;
   // With the gate queue off, checks run side by side, so the cap is one track per 1.5 cores instead of one per core.
   const gateQueue = require('./lib/gateQueue.js').setupFrom(CONFIG).enabled;
-  const r = M.doctorAdvice({ ...M.readMachine(), maxConcurrent, gateQueue, ravenseat: CLI });
+  const r = M.doctorAdvice({ ...M.readMachine(), maxConcurrent, gateQueue, gateSlots: require('./lib/gateQueue.js').setupFrom(CONFIG).slots, measured: M.readMeasured(FOLDER), ravenseat: CLI });
   return [r.status === 'WARN' ? warn('machine', r.message, r.fix) : ok('machine', r.message)];
 }
 

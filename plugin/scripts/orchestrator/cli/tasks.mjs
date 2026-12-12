@@ -136,7 +136,7 @@ export function cmdInit() {
   const queue = {
     created: new Date().toISOString(),
     limits: {
-      maxConcurrent: Number(val('--max-concurrent') ?? L.DEFAULT_LIMITS.maxConcurrent),
+      maxConcurrent: Number(val('--max-concurrent') ?? require('./lib/logic/base.js').NEW_QUEUE_LIMITS.maxConcurrent),
       maxDPlus: Number(val('--max-dplus') ?? L.DEFAULT_LIMITS.maxDPlus),
       maxPerDomain: Number(val('--max-per-domain') ?? L.DEFAULT_LIMITS.maxPerDomain),
     },
