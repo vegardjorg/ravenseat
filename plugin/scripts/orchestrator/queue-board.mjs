@@ -331,6 +331,8 @@ function setPort(p) {
   VALID_ORIGIN = new Set([...VALID_HOSTS].map((v) => `http://${v}`));
 }
 setPort(PORT);
+/** Which queue this board serves, in /mascot without a key: a short hash of the queue path, never the path (V4). */
+const QUEUE_TAG = crypto.createHash('sha256').update(path.resolve(REAL.FILE).toLowerCase()).digest('hex').slice(0, 12);
 /** How many ports after the configured one the board tries when it is taken. */
 const PORT_TRIES = 20;
 /** The link with the key (only for the browser, the key file, or the start line when board.hideKey is false). */
@@ -982,6 +984,7 @@ const server = http.createServer(async (req, res) => {
           'application/json; charset=utf-8',
           JSON.stringify({
             mode: MASCOT_MODE,
+            queue: QUEUE_TAG,
             phrases: MASCOT_MODE === 'off' ? null : mascotPhrases(),
           }),
           { 'Cache-Control': 'no-store' },
@@ -1047,8 +1050,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 /**
- * Does a board answer on port p? GET /mascot needs no key and answers JSON with a mode (never the key). Resolves false
- * on anything else, so a port held by another program is not taken for a board.
+ * Does a board of this queue answer on port p? GET /mascot needs no key and answers JSON with a mode (never the key)
+ * and the queue tag (V4: a board of another project does not count; an older board without the tag does, as before).
+ * Resolves false on anything else, so a port held by another program is not taken for a board.
  */
 function boardAnswersOn(p) {
   return new Promise((done) => {
@@ -1058,7 +1062,8 @@ function boardAnswersOn(p) {
       res.on('data', (d) => (text += d));
       res.on('end', () => {
         try {
-          done(res.statusCode === 200 && 'mode' in (JSON.parse(text) ?? {}));
+          const b = JSON.parse(text) ?? {};
+          done(res.statusCode === 200 && 'mode' in b && (b.queue == null || b.queue === QUEUE_TAG));
         } catch {
           done(false);
         }
@@ -1074,8 +1079,15 @@ server.on('error', async (e) => {
   if (e?.code === 'EADDRINUSE') {
     // U4 (audit P1-2): the configured port (board.port, no --port) taken by another program: try the next ones. A board
     // already on it keeps the old answer (board open opens it), so a second board never starts beside the first.
+    // V4 (review P1-7): every port tried is checked for a board of this queue, not only the configured one, so a board
+    // on PORT+1 is reused instead of a second one on PORT+2; and the scan stops at 65535 (listen(65536) throws).
     const asked = val('--port') != null;
-    if (!asked && port < PORT + PORT_TRIES && !(port === PORT && (await boardAnswersOn(PORT)))) {
+    const ours = await boardAnswersOn(port);
+    if (ours && port !== PORT) {
+      console.error(`A board for this queue already runs on port ${port}. ${cli} board open --port ${port} opens it.`);
+      process.exit(1);
+    }
+    if (!asked && !ours && port < PORT + PORT_TRIES && port < 65535) {
       setPort(port + 1);
       server.listen(port, HOST);
       return;

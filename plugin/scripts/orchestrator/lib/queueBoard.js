@@ -853,6 +853,8 @@ function inbox(
           code: b.code,
           note: b.note ?? null,
           file: b.file ?? null,
+          // V4 (review P1-8): when the stop came, so a new gate-red in a later round is a new card after "Seen".
+          from: b.from ?? null,
           // A track question: how many were left as free text, and the ones registered (receive, section 6.2).
           ...(b.unfilled != null ? { unfilled: b.unfilled } : {}),
           ...(Array.isArray(b.registered) ? { registered: b.registered } : {}),
@@ -897,6 +899,8 @@ function inbox(
       open_block: L.openBlockOf(map.perId.get(k.id))?.code ?? null,
       // The merge or gate stop the owner should see (the decision overview gives it its own card).
       stop: stopInfo(k),
+      // V4 (review P1-8): the current attempt (logic/attempt.js), so a stop or spell in a later round is a new "Seen" fact.
+      attempt: (map.perId.get(k.id)?.attempts ?? []).at(-1)?.id ?? null,
       without_agent: noAgent.has(k.id),
       no_agent_round: noAgent.get(k.id)?.prepared ? { round: noAgent.get(k.id).round, reason: noAgent.get(k.id).reason } : null,
       long_silent: longSilent.get(k.id) ?? null,

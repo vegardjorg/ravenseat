@@ -61,16 +61,40 @@ function fingerprint(h, item) {
     h?.status ?? null,
     h?.start ?? null,
     h?.open_block ?? null,
-    h?.stop ? [h.stop.code ?? null, h.stop.note ?? null, h.stop.file ?? null] : null,
+    // V4 (review P1-8): the stop's own time and the attempt, when the inbox carries them, so a new gate-red in a later
+    // round is a new card even with the same code and note.
+    h?.stop ? [h.stop.code ?? null, h.stop.note ?? null, h.stop.file ?? null, h.stop.from ?? null] : null,
+    h?.attempt ?? null,
     !!h?.aging,
     !!h?.without_agent,
     h?.no_agent_round ? [h.no_agent_round.round ?? null, h.no_agent_round.reason ?? null] : null,
     !!h?.long_silent,
     !!h?.long_spinning,
     h?.awaiting_approval ? [h.awaiting_approval.tool ?? null, h.awaiting_approval.since ?? null] : null,
-    h?.tool_trouble ? [!!h.tool_trouble.denied, h.tool_trouble.denied?.tool ?? null, !!h.tool_trouble.failing, h.tool_trouble.failing?.tool ?? null] : null,
+    // V4 (review P1-8): the time of the newest refusal or failure, so a new one after Seen shows the card again.
+    h?.tool_trouble
+      ? [
+          !!h.tool_trouble.denied,
+          h.tool_trouble.denied?.tool ?? null,
+          h.tool_trouble.denied?.last ?? null,
+          !!h.tool_trouble.failing,
+          h.tool_trouble.failing?.tool ?? null,
+          h.tool_trouble.failing?.last ?? null,
+        ]
+      : null,
   ];
   return crypto.createHash('sha1').update(JSON.stringify(facts)).digest('hex').slice(0, 16);
+}
+
+/**
+ * V4 (review P1-8): did the SILENT or SPINNING spell begin after the Seen mark? The minutes are not in the fingerprint,
+ * so the spell's start (now minus its length) is set against the mark's time: a new spell in a later round shows again.
+ */
+function newSpell(h, at, now) {
+  const marked = Date.parse(at ?? '');
+  if (!Number.isFinite(marked)) return false;
+  const began = (min) => (typeof min === 'number' && Number.isFinite(min) ? now - min * 60_000 : -Infinity);
+  return began(h?.long_silent) > marked || began(h?.long_spinning?.minutes) > marked;
 }
 
 /** The stuck entries of the inbox as { h, item, key, fp } (DEC is lib/queueDecisions.js). */
@@ -85,12 +109,12 @@ function stuckCards(inbox, DEC) {
  * The inbox without the cards marked Seen whose facts are unchanged; count follows, and seen_hidden says how many went.
  * The same object back when nothing is hidden.
  */
-function hideSeen(inbox, seen, DEC) {
+function hideSeen(inbox, seen, DEC, { now = Date.now() } = {}) {
   if (!inbox || !seen || !Object.keys(seen).length || !(inbox.stuck ?? []).length) return inbox;
   const keep = [];
   let hidden = 0;
   for (const c of stuckCards(inbox, DEC)) {
-    if (seen[c.key]?.fp === c.fp && seenable(c.item)) hidden += 1;
+    if (seen[c.key]?.fp === c.fp && seenable(c.item) && !newSpell(c.h, seen[c.key].at, now)) hidden += 1;
     else keep.push(c.h);
   }
   if (!hidden) return inbox;

@@ -270,6 +270,64 @@ describe('a taken board.port (U4, audit P1-2)', () => {
       fs.writeFileSync(configFile(), '{}\n');
     }
   }, 90_000);
+
+  it('V4 (P1-7): another program on the configured port and a board of this queue on the next: reuse it, no second board', async () => {
+    // A held port X with this queue's board on X+1 (retried until X+1 is free too).
+    let held: net.Server | null = null;
+    let b: Board | null = null;
+    for (let i = 0; i < 10 && !b; i++) {
+      const h = net.createServer();
+      const x = await new Promise<number>((done) => h.listen(0, '127.0.0.1', () => done((h.address() as net.AddressInfo).port)));
+      const free = await new Promise<boolean>((done) => {
+        const t = net.createServer().once('error', () => done(false));
+        t.listen(x + 1, '127.0.0.1', () => t.close(() => done(true)));
+      });
+      if (!free || x + 1 > 65535) {
+        h.close();
+        continue;
+      }
+      held = h;
+      const proc = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--port', String(x + 1), '--no-open'], { cwd: root, env });
+      let all = '';
+      proc.stdout!.on('data', (d) => (all += String(d)));
+      proc.stderr!.on('data', (d) => (all += String(d)));
+      await new Promise<void>((done) => {
+        const check = () => (/Queue: /.test(all) || proc.exitCode != null ? done() : setTimeout(check, 50));
+        check();
+      });
+      b = { proc, port: x + 1, base: '', key: null, output: () => all, keyFile: null };
+    }
+    expect(b, 'found no two free ports in a row').not.toBeNull();
+    try {
+      fs.writeFileSync(configFile(), JSON.stringify({ board: { port: b!.port - 1 } }));
+      const r = await run(env, root, 'queue-board.mjs', '--no-open');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain(`A board for this queue already runs on port ${b!.port}.`);
+      expect(r.out).not.toMatch(/Kanban board for the work queue is running/);
+    } finally {
+      await stop(b);
+      held?.close();
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 90_000);
+
+  it('V4 (P1-7): a taken port 65535 ends with a message, never a RangeError past the last port', async () => {
+    const h = net.createServer().once('error', () => {});
+    await new Promise<void>((done) => {
+      h.once('error', () => done()); // already taken by something else: just as good
+      h.listen(65535, '127.0.0.1', () => done());
+    });
+    try {
+      fs.writeFileSync(configFile(), JSON.stringify({ board: { port: 65535 } }));
+      const r = await run(env, root, 'queue-board.mjs', '--no-open');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).not.toMatch(/RangeError/);
+      expect(r.out).toMatch(/Port 65535 is in use/);
+    } finally {
+      h.close();
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 90_000);
 });
 
 describe('board.hideKey false (a weakened guard): the old start line', () => {
