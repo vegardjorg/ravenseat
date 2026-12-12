@@ -122,7 +122,7 @@ export default defineConfig({
         test: {
           name: 'e2e',
           sequence: { groupOrder: 2 },
-          include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}','bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
+          include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}','bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}', 'eslint-rules/**/*.test.mjs'],
           exclude: [...UNIT_FILES, ...E2E_CONCURRENT, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
         },
       },
