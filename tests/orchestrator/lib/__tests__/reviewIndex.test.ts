@@ -182,8 +182,7 @@ describe('reviewIndex wiring (receive and the reviewer agents)', () => {
   });
 });
 
-// (8) A real receive: queue.mjs receive against a temporary queue and git repo (harness as mergeDangerReceive.test.ts,
-// never the main repo or the real queue) leaves diff-index.md and one diffs/ file per changed file in the package.
+// (8) A real receive: queue.mjs receive against a temporary queue and git repo (never the main repo or the real queue) leaves diff-index.md and one diffs/ file per changed file in the package.
 describe('queue.mjs receive writes the diff index into the review package', () => {
   const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
   const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];

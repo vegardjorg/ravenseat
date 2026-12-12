@@ -8,7 +8,7 @@
 // its seams; what one step hands the next is passed as an object, nothing is shared at module level.
 //
 // Used by: cli/merge.mjs (cmdReceive).
-// Tested in: __tests__/queueAdopt.test.ts, lib/__tests__/queueOrchestrator.test.ts, lib/__tests__/mergeDangerReceive.test.ts,
+// Tested in: __tests__/queueAdopt.test.ts, lib/__tests__/queueOrchestrator.test.ts,
 //   __tests__/redteam/rt08-weakened-test.test.ts, __tests__/queueFixContinue.test.ts, __tests__/redteam/rt16-changed-helper.test.ts.
 // =============================================================
 

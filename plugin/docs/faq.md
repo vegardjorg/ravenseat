@@ -75,8 +75,7 @@ file, say) is written as a wiring item, and the task is not done until each item
 
 **Verified by:** [`queueNoAgent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueNoAgent.test.ts),
 [`queueSilent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSilent.test.ts),
-[`boardUiDecisions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/boardUiDecisions.test.ts) (queueBoardSilent),
-[`explain`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/explain.test.ts).
+[`boardUiDecisions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/boardUiDecisions.test.ts) (queueBoardSilent).
 
 ### Can an agent fake a green result?
 

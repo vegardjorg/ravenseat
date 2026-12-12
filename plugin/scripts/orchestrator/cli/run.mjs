@@ -10,7 +10,7 @@
 //
 // Used by: queue.mjs (dispatch).
 // Tested in: lib/__tests__/queueLoadLimit.test.ts, queueNight.test.ts, loadSlots.test.ts, contextGuard.test.ts, queueQuestion.test.ts,
-//   queueOrchestrator.test.ts, queueBoard.test.ts, fillContinue.test.ts (the CONTINUE and STAGGER lines).
+//   queueOrchestrator.test.ts, queueBoard.test.ts.
 // =============================================================
 
 import fs from 'node:fs';

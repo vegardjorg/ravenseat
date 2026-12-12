@@ -360,6 +360,19 @@ describe("a file another active task owns (ownership 1, plans/ROADMAP.md)", () =
     expect(foreignOwners(['lib\\b\\y.ts'], me, tasks)).toEqual([{ path: 'lib/b/y.ts', owner: 'B' }]);
     expect(foreignOwners(['b.txt'], me, [])).toEqual([]);
   });
+  // Salvaged from hfReviewOwners.test.ts (TC-1c, HF-6): a review task holds only the owned paths its branch changed.
+  it('changedOf: a review task holds only what its branch changed; unknown (null) and running tasks keep the whole list', () => {
+    const mine = { id: 'A', owned_files: ['src/a.js'] };
+    const of = (changed: Record<string, string[] | null>) => ({ sharedPatchCollides: true, changedOf: (o: { id: string }) => changed[o.id] ?? null });
+    const owners = (r: { owner: string }[]) => r.map((x) => x.owner);
+    const review = { id: 'B', status: 'review', owned_files: ['src/shared.js', 'src/b.js'] };
+    const running = { id: 'C', status: 'running', owned_files: ['src/run.js'] };
+    expect(foreignOwners(['src/shared.js'], mine, [mine, review], of({ B: ['src/b.js'] }))).toEqual([]);
+    expect(owners(foreignOwners(['src/shared.js'], mine, [mine, review], of({ B: ['src/shared.js'] })))).toEqual(['B']);
+    expect(owners(foreignOwners(['src/shared.js'], mine, [mine, review], of({ B: null })))).toEqual(['B']);
+    expect(owners(foreignOwners(['src/run.js'], mine, [mine, running], of({ C: [] })))).toEqual(['C']);
+    expect(owners(foreignOwners(['src/shared.js'], mine, [mine, review], { sharedPatchCollides: true }))).toEqual(['B']);
+  });
   it('the pulse gets one line per track that changes another task\'s files, and nothing for an unknown diff', () => {
     const files: Record<string, string[] | null> = { A: ['a.txt', 'b.txt', 'e.txt'], B: ['b.txt'], E: null };
     const lines = ownershipPulseLines([{ id: 'A' }, { id: 'B' }, { id: 'E' }], tasks, (t: { id: string }) => files[t.id]);

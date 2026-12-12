@@ -180,7 +180,7 @@ describe('the board server: an owner question answered with a choice button', ()
     expect(
       await ravenseat(
         env, 'question', 'PICK-1', '--text', 'Which vendor?', '--choice', 'Vendor A', '--choice', 'Vendor B',
-        // A new plain question carries the card fields (queueQuestionCard.test.ts).
+        // A new plain question carries the card fields.
         '--recommendation', 'Vendor A', '--category', 'product', '--context', 'Two vendors offer it.',
         '--if-yes', 'We sign with A.', '--if-no', 'We sign with B.',
       ),

@@ -30,6 +30,8 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') a
   FOCUS_PLAN_MAX: number;
   setFocus: (queue: unknown, input: unknown, now?: string) => any;
   addFocusStep: (queue: unknown, raw: string | string[], option?: unknown) => any;
+  removeFocusStep: (queue: unknown, raw: string, option?: unknown) => any;
+  parseStep: (raw: string, queue: unknown) => { stage?: string; error?: string };
   saveFocusPlan: (queue: unknown, input: unknown, now?: string) => any;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -118,6 +120,22 @@ describe('the logic: set, add and the plan save share the limit and the message'
     const q2 = makeQueue(steps(1, MAX - 1));
     expect(L.addFocusStep(q2, steps(MAX, 2)).error).toEqual([L.FOCUS_STEPS_ERROR]);
     expect(q2.focus.order).toHaveLength(MAX - 1);
+  });
+
+  // Salvaged from queueFocusB20/B21 (TC-1c): task steps, an all-or-nothing add, and the last step stays.
+  it('task:<id> and a bare id are a task step; one unknown id refuses the whole add; the last step cannot be removed', () => {
+    const q = makeQueue([step(1), step(2)]);
+    expect(L.parseStep(step(3), q)).toEqual({ stage: step(3) });
+    expect(L.parseStep(id(3), q)).toEqual({ stage: step(3) });
+    expect(L.parseStep('task:NOPE-9', q).error).toMatch(/unknown task NOPE-9/);
+    expect(L.parseStep('task:', q).error).toMatch(/task:<id>/);
+    const before = JSON.stringify(q);
+    expect(L.addFocusStep(q, [step(3), 'task:NOPE-9']).error.join(' ')).toMatch(/unknown task/);
+    expect(JSON.stringify(q)).toBe(before);
+    expect(L.removeFocusStep(q, step(9)).error.join(' ')).toMatch(/not in the focus/);
+    expect(L.removeFocusStep(q, id(2)).error).toEqual([]);
+    expect(L.removeFocusStep(q, step(1)).error.join(' ')).toMatch(/last step.*focus off/);
+    expect(q.focus.order).toEqual([step(1)]);
   });
 
   it('saveFocusPlan takes 51 steps and the limit, and refuses the limit + 1 with the same message', () => {
