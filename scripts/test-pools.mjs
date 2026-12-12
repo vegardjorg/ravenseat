@@ -1,0 +1,37 @@
+// =============================================================
+// scripts/test-pools.mjs: which test files run in the unit pool (vitest.config.mjs project "unit": threads, no
+// isolation). One rule for vitest.config.mjs and for scripts/test-changed.mjs --unit-only (GL-6), so both read the
+// same set. Pure: a path and its text in, a yes or no out. Never import a runnable script here (PHASE-RECURSE-1).
+//
+//   - tests/orchestrator/lib/__tests__/*.test.(ts|mjs) that start no process, mount no DOM, use no shared helper, fake
+//     timer, spy or mock (UNIT_SIGNS, P2 test audit 11.12; TC-0: real use only, never a word in a comment or a string);
+//   - eslint-rules/*.test.(ts|mjs) that import only vitest, eslint, node:module and relative files, and use no vi.*
+//     (GL-2b: RuleTester runs in memory; the spawn calls in them are code strings the rule reads).
+// =============================================================
+
+export const LIB_TESTS = 'tests/orchestrator/lib/__tests__';
+export const RULE_TESTS = 'eslint-rules';
+
+export const UNIT_SIGNS = new RegExp(
+  [
+    String.raw`['"](?:node:)?(?:child_process|http|https|net|tls|dgram|worker_threads|cluster)['"]`,
+    String.raw`['"](?:jsdom|happy-dom)['"]|@vitest-environment\s+(?:jsdom|happy-dom)|\bnew JSDOM\(`,
+    // A plain call, never a method of something else (re.exec(...), cp.spawnSync is caught by its import above).
+    String.raw`(?<![\w.$])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|runNode|cliRun|runCli|startServer)\s*\(`,
+    String.raw`(?:from\s+|require\(\s*|import\(\s*)['"][^'"]*(?:\/helpers\/|\/fixtures\/|redteam)`,
+    String.raw`\bnew Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(`,
+  ].join('|'),
+);
+
+const RULE_IMPORTS = /^(?:vitest|eslint|node:module|\.{1,2}\/.+)$/;
+const TEST_FILE = /^[^/]+\.test\.(ts|mjs)$/;
+
+/** Is this test file (a repo path with forward slashes) in the unit pool? Pure. */
+export function isUnitFile(file, text) {
+  const p = String(file).replace(/\\/g, '/');
+  const t = String(text ?? '');
+  if (p.startsWith(`${LIB_TESTS}/`) && TEST_FILE.test(p.slice(LIB_TESTS.length + 1))) return !UNIT_SIGNS.test(t);
+  if (p.startsWith(`${RULE_TESTS}/`) && TEST_FILE.test(p.slice(RULE_TESTS.length + 1)))
+    return !/\bvi\./.test(t) && [...t.matchAll(/(?:from\s+|require\(\s*|import\(\s*)['"]([^'"]+)['"]/g)].every((m) => RULE_IMPORTS.test(m[1]));
+  return false;
+}

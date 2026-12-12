@@ -79,6 +79,8 @@
 //           QUEUE_GATE_RUN either) in a linked worktree with own commits: the same fork point gates.mjs would give
 //           (lib/trackDiff.js gateBase, baseBranch from the config), said in one line; the main checkout, no own
 //           commits, or git cannot tell: FULL with the reason (GT-1 item 3).
+//   --unit-only  (GL-6, the K class's gate in gates.byClass) no graph walk: the changed test files (any pool), their
+//           direct unit-pool neighbors (scripts/test-pools.mjs) and CONSISTENCY_TESTS; no e2e fan-out (unitOnlyPick)
 //   --list  print the pick (one path per line) and do not run vitest
 //   --files a b ...  (QUICK-FAIL-2) no pick: one plain vitest run of exactly these test files (with --gate or without;
 //           no ref beside it). The file rerun of a red quick gate (lib/trackFlaky.js fileRerunCommand) runs
@@ -130,6 +132,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixedArgs, fixedLine, loadLine, measurePlan, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
+import { isUnitFile } from './test-pools.mjs';
 
 const require = createRequire(import.meta.url);
 const TD = require('../plugin/scripts/orchestrator/lib/trackDiff.js');
@@ -201,6 +204,34 @@ export function withConsistency(pick, files, list = CONSISTENCY_TESTS) {
   const why = new Map(pick.why);
   for (const t of added) why.set(t, `consistency: ${list[t]} (always in a --gate pick)`);
   return { ...pick, mode: 'some', tests: [...pick.tests, ...added].sort(), why, added };
+}
+
+/**
+ * GL-6 `--unit-only` (the K class's quick gate, gates.byClass.K): no graph walk and no e2e fan-out. The pick is
+ *   - every changed test file that still exists, in any pool (an e2e test the track changed runs too);
+ *   - its direct unit-pool neighbors: the unit-pool test files (scripts/test-pools.mjs isUnitFile, the set
+ *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further);
+ *   - the repo-wide consistency tests (CONSISTENCY_TESTS, about 5 s).
+ * Never FULL: what the change reaches beyond that is the full suite's before push. Pure.
+ * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string> }} o
+ */
+export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS }) {
+  const why = new Map();
+  const live = changed.filter((c) => c.status !== 'D' && files.has(c.path));
+  const changedSet = new Set(changed.map((c) => c.path));
+  for (const c of live) if (/\.test\.[cm]?[jt]sx?$/.test(c.path)) why.set(c.path, 'changed');
+  const exists = (p) => files.has(p);
+  for (const [p, text] of files) {
+    if (why.has(p) || text == null || !isUnitFile(p, text)) continue;
+    const hit = scanCode(text).specs.flatMap((sp) => resolve(p, sp, exists)).find((d) => changedSet.has(d));
+    if (hit) why.set(p, `unit neighbor: imports ${hit}`);
+  }
+  for (const t of Object.keys(list)) if (files.has(t) && !why.has(t)) why.set(t, `consistency: ${list[t]} (always in a --gate pick)`);
+  const tests = [...why.keys()].sort();
+  const total = [...files.keys()].filter((p) => /\.test\.[cm]?[jt]sx?$/.test(p)).length;
+  const n = (k) => [...why.values()].filter((r) => r.startsWith(k)).length;
+  const reason = `--unit-only: ${n('changed')} changed, ${n('unit neighbor')} unit neighbors, ${n('consistency')} consistency`;
+  return { mode: tests.length ? 'some' : 'none', reason, tests, total, why };
 }
 
 /**
@@ -2555,7 +2586,7 @@ export function hubLine(hubs) {
 }
 
 const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default: the newest commit with a green full gate run, else origin/main)\n' +
-  '     node scripts/test-changed.mjs --gate [--list]   (as a quick gate: the ref is QUEUE_GATE_BASE from gates.mjs)\n' +
+  '     node scripts/test-changed.mjs --gate [--unit-only] [--list]   (as a quick gate: the ref is QUEUE_GATE_BASE from gates.mjs)\n' +
   '     node scripts/test-changed.mjs [--gate] [--list] --files <test files>   (only these files, no pick)\n' +
   '     node scripts/test-changed.mjs --stats [--days N]   (the local test run log)';
 
@@ -2597,7 +2628,9 @@ function main(argv) {
   if (only) return runFiles(only.files, { list: argv.includes('--list'), gate: argv.includes('--gate') });
   const list = argv.includes('--list');
   const gate = argv.includes('--gate');
-  const rest = argv.filter((a) => a !== '--list' && a !== '--gate');
+  // GL-6: changed tests, their direct unit-pool neighbors and the consistency set; no e2e fan-out (unitOnlyPick).
+  const unitOnly = argv.includes('--unit-only');
+  const rest = argv.filter((a) => a !== '--list' && a !== '--gate' && a !== '--unit-only');
   // --gate takes its base from gates.mjs only (QUEUE_GATE_BASE): a ref beside it would be a second, conflicting answer.
   if (rest.some((a) => a.startsWith('-')) || (gate && rest.length)) {
     console.error(USAGE);
@@ -2623,6 +2656,7 @@ function main(argv) {
   if (noBase) pick = full(ctx.reason ?? 'no gate base (QUEUE_GATE_BASE)', []);
   else if (!files) pick = full('git cannot list the repo files', []);
   else if (!changed) pick = full(`git cannot give the change against ${ref}`, []);
+  else if (unitOnly) pick = unitOnlyPick({ changed, files });
   // A --gate run has no share cliff (TSP-4): with the slow files out, the pick is always cheaper than everything.
   else {
     const cacheFile = scanCacheFile();
@@ -2634,7 +2668,7 @@ function main(argv) {
     }
   }
   // The quick gate skips the slow end-to-end files (TSP-4); the full gate (npm test) and CI run them.
-  const skip = gate && files ? slowSkips({ slow: readSlow(files.get(SLOW_LIST) ?? ''), changed, files }) : [];
+  const skip = gate && files && !unitOnly ? slowSkips({ slow: readSlow(files.get(SLOW_LIST) ?? ''), changed, files }) : [];
   const skipLine = skip.length
     ? `test:changed: the quick gate skips ${skip.length} slow end-to-end test files (${SLOW_LIST}; the full gate and CI run them)`
     : null;
@@ -2655,6 +2689,7 @@ function main(argv) {
     scan_misses: scanCounts?.misses,
     list: list || undefined,
     gate: gate || undefined,
+    unit_only: unitOnly || undefined,
     slow_skipped: skip.length || undefined,
   };
   if (pick.mode === 'full') {
@@ -2675,7 +2710,7 @@ function main(argv) {
     row.picked = kept.length;
   }
   // CONSIST-QUICK: every --gate pick also runs the repo-wide consistency tests (CONSISTENCY_TESTS), after the slow skip.
-  if (gate) {
+  if (gate && !unitOnly) {
     pick = withConsistency(pick, files);
     row.picked = pick.tests.length;
     if (pick.added.length) row.consistency = pick.added.length;

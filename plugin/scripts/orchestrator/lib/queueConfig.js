@@ -58,6 +58,10 @@ const STANDARD = Object.freeze({
   gates: {
     quick: [],
     full: [],
+    // GL-6 (lib/gateClass.js): the quick gate of one track at receive and merge by its risk class, { U, K, D, D+ }, each
+    // a command list like quick. A class with no entry, or {} (the default), runs quick. A track whose diff touches a
+    // protected path runs the D+ entry whatever its class. gates --full, the base gate and pre-push never read it.
+    byClass: {},
     // The fail-fast precheck before the full gate (`gates.mjs --precheck`, lib/gatePrecheck.js): the cheapest checks
     // first, stop at the first red one. A list of commands (or { name, command, files, budgetSec }) where {changed} is
     // the changed files against baseBranch and {file} runs once per file. null = the standard checks the project has

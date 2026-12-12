@@ -50,7 +50,7 @@ import { receiveRecord } from './merge/receiveRecord.mjs';
 import { mergeChecks } from './merge/mergeChecks.mjs';
 import { mergeSteps } from './merge/mergeSteps.mjs';
 import { afterMerge, tidyAfterMerge } from './merge/afterMerge.mjs';
-import { GE_MODE, stopOnDrift } from './merge/evidence.mjs';
+import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 
@@ -268,7 +268,8 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   f.ownerWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
   // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
   const GE = require('./lib/gateEvidence.js');
-  const commands = require('./lib/controls.js').commandsOf(CONFIG.gates?.quick);
+  // GL-6: the same list receive ran for this track (evidence.mjs trackGates), so its green evidence is not called stale.
+  const commands = trackGates(o, { tip }).commands;
   // EX-S10 (review BM-2 L4): under off, only receive's gate_check ON THIS TIP counts as green; a missing or older one
   // is 'missing' (the task merges solo, where mergeChecks reads it as before), never a free green in the batch.
   if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : o.gate_check?.tip === tip && o.gate_check?.ok === true ? 'green' : 'missing';

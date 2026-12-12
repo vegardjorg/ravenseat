@@ -40,6 +40,7 @@ This release is mostly about the internal development tests and the safety aroun
 - `npm test` runs the consistency tests first and stops on red, then the rest with no bail, longest files first (CONSIST-PHASE-1).
 - The push guard lets a track on a batch branch add files for the started tasks of that batch, never for a proposed or waiting task (RV-OF1).
 - The parallel-wave skill is a core with references read on need; the core names the full-gate push rule and says to read the push reference before every push and the review reference before the first review of a session (SKILL-SLIM-1, SKILL-SLIM-1-RV1).
+- The quick gate receive and merge run on one track can follow its risk class (`gates.byClass`, default off); a track whose diff touches a protected path runs the D+ list, and `test-changed --unit-only` runs changed tests, their unit neighbors and the consistency set (GL-6).
 
 ### Added
 - After a compaction the orchestrator gets the shell and git rules, a snapshot taken just before it (git status, active runs, last commits) and the owner's last 5 messages verbatim and redacted; a queue track gets its task, files, acceptance, git status and last commits (U5).

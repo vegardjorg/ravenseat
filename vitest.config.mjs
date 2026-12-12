@@ -54,6 +54,7 @@ import { defineConfig } from 'vitest/config';
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
 import { BaseSequencer } from 'vitest/node';
 import { sequencerClass } from './scripts/test-sequencer.mjs';
+import { isUnitFile, LIB_TESTS, RULE_TESTS } from './scripts/test-pools.mjs';
 // Workers per run. Locally half the cores: with one worker per core the tests that spawn git and node starve the machine.
 // In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
 // does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
@@ -75,21 +76,11 @@ function ciMaxWorkers(env) {
 //     RAVENSEAT_REDTEAM=1 (npm run redteam, the CI redteam job, and test:changed when it picks one), not in a local
 //     npm test (variant A). The light red-team files stay in every run.
 const ROOT_DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const LIB_TESTS = 'tests/orchestrator/lib/__tests__';
 const RED_TESTS = 'tests/orchestrator/__tests__/redteam';
 // TC-0: real use only, never a word in a comment or a string ("safety net", 'http://localhost:3000', 'tokio::spawn', jsdom
 // in a comment sent pure files to the e2e forks): an import of a process, network or DOM module, a call of a spawn, exec,
 // CLI or server helper, an import from a shared helper or fixture folder or the red-team rig, or a vitest directive.
-const UNIT_SIGNS = new RegExp(
-  [
-    String.raw`['"](?:node:)?(?:child_process|http|https|net|tls|dgram|worker_threads|cluster)['"]`,
-    String.raw`['"](?:jsdom|happy-dom)['"]|@vitest-environment\s+(?:jsdom|happy-dom)|\bnew JSDOM\(`,
-    // A plain call, never a method of something else (re.exec(...), cp.spawnSync is caught by its import above).
-    String.raw`(?<![\w.$])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|runNode|cliRun|runCli|startServer)\s*\(`,
-    String.raw`(?:from\s+|require\(\s*|import\(\s*)['"][^'"]*(?:\/helpers\/|\/fixtures\/|redteam)`,
-    String.raw`\bnew Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(`,
-  ].join('|'),
-);
+// The rule lives in scripts/test-pools.mjs (isUnitFile, UNIT_SIGNS), which test:changed --unit-only reads too (GL-6).
 const RED_HEAVY_SIGNS = /from '\.\/(project|merge|lab)'/;
 function testFilesIn(dir, test = () => true) {
   try {
@@ -106,12 +97,7 @@ function testFilesIn(dir, test = () => true) {
 // GL-2b: the eslint rule tests are RuleTester runs in memory; the spawn calls in them are code strings the rule reads,
 // which UNIT_SIGNS (plain text) would take for real use. So they are found by what they import instead: only vitest,
 // eslint, node:module and relative files, and no vi.* (a file that imports anything else stays in e2e).
-const RULE_IMPORTS = /^(?:vitest|eslint|node:module|\.{1,2}\/.+)$/;
-const RULE_UNIT_FILES = testFilesIn(
-  'eslint-rules',
-  (f, text) => !/\bvi\./.test(text) && [...text.matchAll(/(?:from\s+|require\(\s*|import\(\s*)['"]([^'"]+)['"]/g)].every((m) => RULE_IMPORTS.test(m[1])),
-);
-const UNIT_FILES = [...testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text)), ...RULE_UNIT_FILES];
+const UNIT_FILES = [LIB_TESTS, RULE_TESTS].flatMap((dir) => testFilesIn(dir, (f, text) => isUnitFile(`${dir}/${f}`, text)));
 const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => RED_HEAVY_SIGNS.test(text));
 // LOAD-4 (owner 11.12): the e2e files that run several tests at once (vi.setConfig maxConcurrency, each test a
 // queue.mjs/gates.mjs process tree) run in a group of their own, after unit and before the other e2e files, so they

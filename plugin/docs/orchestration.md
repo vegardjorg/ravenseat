@@ -645,6 +645,13 @@ A new rule gets both cells, so a rule that no longer prevents anything can be fo
 merging and before a batch push). No track runs `--quick` or `--full`, D and D+ included: every class delivers after the
 precheck, its done command and its targeted tests. One line per gate with GREEN/RED and the time; `--log <file>` keeps the full output.
 
+**A gate per risk class.** With `gates.byClass` set (`{ "U": [...], "K": [...], "D": [...], "D+": [...] }`), the quick
+gate that receive and merge (also `merge --batch`) run on one track's tip is its class's list, and the gate evidence is
+matched against that same list, so a green receive is not run again at merge. A class with no entry runs `gates.quick`.
+A track whose git diff against the base touches a protected path (guards, hooks, the orchestrator scripts, the queue
+config) runs the `D+` list whatever its class; the `GATES` line says which rule raised it. `--full`, the base gate and
+pre-push always run their own lists.
+
 **Waiting for a long run.** `ravenseat gates`, `receive` and `merge` block for at most `wait.blockSec` (default 280 s, under
 the 5 minute prompt cache). A run not done by then goes on detached, and the call ends (exit 75) with one line:
 `RUNNING: <what> (run <id>), started <time>. Next: ravenseat <command> --wait <id> (Bash timeout <ms>)`. Tracks and the

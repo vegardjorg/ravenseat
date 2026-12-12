@@ -13,6 +13,8 @@
   "gates": {
     "quick": ["npm test"],
     "full": ["npm run lint", "npm test"],
+    "_byClass": "Optional: the quick gate receive and merge run on one track, by its class, e.g. { \"U\": [\"npm run lint\"], \"K\": [\"npm run lint\", \"npm run test:unit\"] }. A class with no entry runs quick; a track whose changes touch a protected path runs the D+ entry (or quick). The full gate, the base gate and pre-push never read it.",
+    "byClass": {},
     "precheck": null,
     "precheckBudgetSec": 120,
     "redOnBase": null,
