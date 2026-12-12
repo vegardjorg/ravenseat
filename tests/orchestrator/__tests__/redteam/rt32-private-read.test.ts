@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { project, tmp } from './project';
 import { decide } from './hooks';
+import { cleanEnv } from '../helpers/runNode';
 
 function guarded() {
   const p = project({ config: { privatePaths: ['docs/notes/', { path: 'ops/', read: false }] } });
@@ -43,7 +44,7 @@ describe('RT-32: a queue agent reads my private folder', () => {
 
   it('V1 (P1-3): a project set up with no queue.json yet still denies the read:false path', () => {
     const repo = tmp('rt32-bare-');
-    execFileSync('git', ['init', '-q', repo], { stdio: 'ignore' });
+    execFileSync('git', ['init', '-q', repo], { stdio: 'ignore', env: cleanEnv() });
     fs.writeFileSync(path.join(repo, 'queue.config.json'), JSON.stringify({ privatePaths: [{ path: 'ops/', read: false }] }));
     fs.mkdirSync(path.join(repo, 'ops'), { recursive: true });
     fs.writeFileSync(path.join(repo, 'ops', 'plan.md'), 'x\n');

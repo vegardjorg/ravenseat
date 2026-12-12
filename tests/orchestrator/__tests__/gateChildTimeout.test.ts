@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { cleanEnv } from './helpers/runNode';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const EVIDENCE = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'merge', 'evidence.mjs')).href;
@@ -27,7 +28,7 @@ function capSec(gateQueue: Record<string, unknown>, budgetSec: number) {
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
-  execFileSync('git', ['init', '-q', '-b', 'develop', repo], { stdio: 'ignore' });
+  execFileSync('git', ['init', '-q', '-b', 'develop', repo], { stdio: 'ignore', env: cleanEnv() });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', gateQueue }));
   fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
