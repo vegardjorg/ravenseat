@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const TR = require(path.join(ORCH, 'lib', 'treeRun.js'));
@@ -34,7 +35,7 @@ describe('HARD-2: taskkill with a time limit', () => {
   });
 
   it('a taskkill that timed out falls back to killing the process itself', async () => {
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', env: cleanEnv() });
     const exited = new Promise((resolve) => child.once('exit', resolve));
     const err = Object.assign(new Error('spawnSync taskkill ETIMEDOUT'), { code: 'ETIMEDOUT' });
     TR.killTree(child.pid, 'win32', () => ({ status: null, error: err }));
@@ -54,7 +55,7 @@ describe('HARD-2: the receive/merge run key includes the track branch tip', () =
   const repo = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hard2-key-'));
     const g = (args: string[]) => {
-      const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+      const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: cleanEnv() });
       if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
       return r.stdout.trim();
     };

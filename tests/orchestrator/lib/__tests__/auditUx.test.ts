@@ -3,6 +3,7 @@
 // 3) a shallow unit says what evidence would count; 4) record reads a saved agent answer (fenced json block).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,7 @@ let root = '';
 let dataDir = '';
 
 function git(...args: string[]) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() });
 }
 
 function write(rel: string, text: string) {

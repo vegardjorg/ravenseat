@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import { copyPairs, setupRecordFile } from '../../../../plugin/scripts/orchestrator/setup.mjs';
 
 const require = createRequire(import.meta.url);
@@ -140,7 +141,7 @@ describe('staleStatusLines', () => {
 describe('through the commands', () => {
   function project() {
     const root = tmp();
-    const g = (...a: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+    const g = (...a: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', env: cleanEnv() });
     g('init', '-q', '-b', 'main');
     put(root, 'README.md', 'x\n');
     g('add', 'README.md');
@@ -156,7 +157,7 @@ describe('through the commands', () => {
     put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main' }));
     const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json'], {
       encoding: 'utf8',
-      env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root },
+      env: cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root }),
     });
     const checks = JSON.parse(r.stdout).checks as { name: string; status: string; message: string; fix?: string }[];
     const files = checks.find((c) => c.name === 'project files' && /mission-template/.test(c.message));
@@ -180,7 +181,7 @@ describe('through the commands', () => {
     put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main' }));
     const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json'], {
       encoding: 'utf8',
-      env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root },
+      env: cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root }),
     });
     const checks = JSON.parse(r.stdout).checks as { name: string; status: string; message: string; fix?: string }[];
     const rules = checks.find((c) => c.name === 'project files' && /Orchestrator rules/.test(c.message));
@@ -193,7 +194,7 @@ describe('through the commands', () => {
   it('ravenseat setup names a kept file that differs, and says nothing about it after --overwrite', () => {
     const root = project();
     const setup = (...a: string[]) =>
-      spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root, ...a], { encoding: 'utf8', env: { ...process.env } });
+      spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root, ...a], { encoding: 'utf8', env: cleanEnv() });
     expect(setup().status).toBe(0);
     put(root, 'docs/queue/mission-template.md', 'old template\n');
     const again = setup();
@@ -207,7 +208,7 @@ describe('through the commands', () => {
   it('ravenseat setup writes no doc copy; an old copy is left alone, not refreshed and not required', () => {
     const root = project();
     const setup = (...a: string[]) =>
-      spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root, ...a], { encoding: 'utf8', env: { ...process.env } });
+      spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root, ...a], { encoding: 'utf8', env: cleanEnv() });
     expect(setup().status).toBe(0);
     expect(fs.readdirSync(path.join(root, 'docs', 'queue')).filter((f) => f.endsWith('.md'))).toEqual(['mission-template.md']);
     expect(fs.existsSync(path.join(root, 'docs', 'queue', 'queue'))).toBe(false);
@@ -250,7 +251,7 @@ describe('communication.mode (EM-2)', () => {
       put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main', communication: { mode } }));
       const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json'], {
         encoding: 'utf8',
-        env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root },
+        env: cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root }),
       });
       return (JSON.parse(r.stdout).checks as { name: string; status: string; message: string }[]).filter((c) => c.name === 'config');
     };
@@ -290,18 +291,18 @@ describe('communication.mode (EM-2)', () => {
   });
   it('setup writes the mode-correct copy; settings set switches it both ways; no drift is reported for it', () => {
     const root = tmp();
-    const g = (...a: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+    const g = (...a: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', env: cleanEnv() });
     g('init', '-q', '-b', 'main');
     put(root, 'README.md', 'x\n');
     g('add', 'README.md');
     g('commit', '-qm', 'start');
     put(root, 'queue.config.json', JSON.stringify({ baseBranch: 'main', communication: { mode: 'engineer' } }));
-    const setup = spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root], { encoding: 'utf8', env: { ...process.env } });
+    const setup = spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root], { encoding: 'utf8', env: cleanEnv() });
     expect(setup.status).toBe(0);
     // The closing tip names the setting once, on the run that wrote the copy, not on later runs.
     expect(setup.stdout.split('communication.mode').length - 1).toBe(1);
     expect(setup.stdout).toMatch(/Writing style: engineer .*ravenseat settings set communication\.mode/);
-    expect(spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root], { encoding: 'utf8', env: { ...process.env } }).stdout).not.toContain('communication.mode');
+    expect(spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root], { encoding: 'utf8', env: cleanEnv() }).stdout).not.toContain('communication.mode');
     const copy = () => fs.readFileSync(path.join(root, 'CLAUDE.queue.md'), 'utf8').replace(/\r\n/g, '\n');
     const want = (m: string) => PF.forMode(plugin().replace(/\r\n/g, '\n'), m);
     expect(copy()).toBe(want('engineer'));
@@ -311,7 +312,7 @@ describe('communication.mode (EM-2)', () => {
       spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'settings', 'set', 'communication.mode', m], {
         encoding: 'utf8',
         cwd: root,
-        env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root },
+        env: cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_GIT: root }),
       });
     const off = set('default');
     expect(off.status).toBe(0);
