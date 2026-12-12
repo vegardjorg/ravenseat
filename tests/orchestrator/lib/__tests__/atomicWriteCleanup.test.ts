@@ -15,6 +15,7 @@ import path from 'node:path';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import * as eventRows from '../../../../plugin/scripts/orchestrator/lib/eventRows';
 import * as fileBackend from '../../../../plugin/scripts/orchestrator/lib/store/fileBackend';
 import * as toolTrouble from '../../../../plugin/scripts/orchestrator/lib/toolTrouble';
@@ -108,7 +109,7 @@ function writer(folder: string, n: number) {
     }
   `;
   return new Promise<void>((resolve, reject) => {
-    const p = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const p = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'ignore', 'pipe'], env: cleanEnv() });
     let err = '';
     p.stderr.on('data', (x) => (err += String(x)));
     p.on('error', reject);
