@@ -107,6 +107,13 @@ function trackCount(folder) {
   }
   const cache = process.env.QUEUE_STATUSLINE_CACHE ?? path.join(os.tmpdir(), 'queue-statusline-count.json');
   const key = `${file}:${st.mtimeMs}:${st.size}`;
+  // OWNER-KEYS-READ: the counts the last queue write left (cli/context.mjs writeCounts), while queue.json is unchanged.
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(folder, 'queue-counts.json'), 'utf8'));
+    if (c?.key === `${st.mtimeMs}:${st.size}`) return { key, running: c.running, review: c.review };
+  } catch {
+    // error-ignored: no counts file, count from queue.json below
+  }
   try {
     const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
     if (c.key === key) return c;
