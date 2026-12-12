@@ -67,43 +67,48 @@ describe('staleFiles', () => {
     const data = path.join(project, 'scripts', '.queue');
     put(data, 'setup-base/CLAUDE.queue.md', 'old rules\n');
     put(project, 'CLAUDE.queue.md', 'old rules\n'); // unedited: setup updates it
-    put(data, 'setup-base/docs/queue/guide.md', 'old guide\n');
-    put(project, 'docs/queue/guide.md', 'old guide\nmine\n'); // edited, and the plugin moved on
-    put(project, 'docs/queue/mission-template.md', 'no base\n'); // no base recorded
-    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/guide.md', 'docs/queue/mission-template.md']);
+    put(data, 'setup-base/docs/queue/mission-template.md', 'old template\n');
+    put(project, 'docs/queue/mission-template.md', 'old template\nmine\n'); // edited, and the plugin moved on
+    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/mission-template.md']);
     // olderOnly leaves out a copy with only the owner's edits (the plugin text is still its base).
-    put(data, 'setup-base/docs/queue/guide.md', 'new guide\n');
+    put(data, 'setup-base/docs/queue/mission-template.md', 'new template\nline two\n');
+    expect(PF.editedCopies(plugin, project, data, { olderOnly: true })).toEqual([]);
+    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/mission-template.md']);
+    // No base recorded (an install from before bases were kept): named too.
+    fs.rmSync(path.join(data, 'setup-base', 'docs'), { recursive: true });
     expect(PF.editedCopies(plugin, project, data, { olderOnly: true })).toEqual(['docs/queue/mission-template.md']);
-    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/guide.md', 'docs/queue/mission-template.md']);
   });
-  it('other files differing and new files missing are named too', () => {
+  it('a differing CLAUDE.queue.md and a missing mission template are named too', () => {
     const { plugin, project } = pair();
-    put(project, 'docs/queue/guide.md', 'old guide\n');
+    put(project, 'CLAUDE.queue.md', 'old rules\n');
+    fs.rmSync(path.join(project, 'docs/queue/mission-template.md'));
+    const s = PF.staleFiles(plugin, project);
+    expect(s).toMatchObject({ mission: false, changed: ['CLAUDE.queue.md'], missing: ['docs/queue/mission-template.md'] });
+    expect(PF.staleMessage(s)).toContain('CLAUDE.queue.md');
+    expect(PF.staleMessage(s)).toContain('docs/queue/mission-template.md');
+  });
+  // SETUP-SRC-2: only the mission template of the plugin's docs is copied; the other docs and queue.md's topic files
+  // (docs/queue/*.md) stay in the plugin, so an old copy of them is not compared, refreshed or required.
+  it('compares only the mission template of the docs; an old doc copy is not named', () => {
+    const { plugin, project } = pair();
     put(plugin, 'docs/new.md', 'x\n');
-    const s = PF.staleFiles(plugin, project);
-    expect(s).toMatchObject({ mission: false, changed: ['docs/queue/guide.md'], missing: ['docs/queue/new.md'] });
-    expect(PF.staleMessage(s)).toContain('docs/queue/guide.md');
-    expect(PF.staleMessage(s)).toContain('docs/queue/new.md');
-  });
-  // QUEUE-MD-SPLIT: queue.md's topics live in the plugin's docs/queue/*.md; the copies one folder down count too.
-  it('compares the topic files in a docs subfolder, one level down', () => {
-    const { plugin, project } = pair();
     put(plugin, 'docs/queue/commands.md', 'commands\n');
-    put(plugin, 'docs/queue/tasks.md', 'tasks\n');
-    put(plugin, 'docs/queue/notes.txt', 'not markdown\n');
-    put(project, 'docs/queue/queue/tasks.md', 'old tasks\n');
+    put(project, 'docs/queue/guide.md', 'old guide\n');
+    put(project, 'docs/queue/queue/commands.md', 'old commands\n');
+    expect(PF.pluginDocFiles(plugin)).toEqual(['mission-template.md']);
+    expect(PF.COPIED_DOCS).toEqual(['mission-template.md']);
     const s = PF.staleFiles(plugin, project);
-    expect(s).toMatchObject({ changed: ['docs/queue/queue/tasks.md'], missing: ['docs/queue/queue/commands.md'] });
-    expect(PF.pluginDocFiles(plugin)).toEqual(['guide.md', 'mission-template.md', 'queue/commands.md', 'queue/tasks.md']);
+    expect(s).toMatchObject({ changed: [], missing: [], mission: false });
+    expect(PF.staleMessage(s)).toBeNull();
     const data = path.join(project, 'scripts', '.queue');
-    expect(PF.editedCopies(plugin, project, data)).toEqual(['docs/queue/queue/tasks.md']);
+    expect(PF.editedCopies(plugin, project, data)).toEqual([]);
+    fs.rmSync(path.join(plugin, 'docs/mission-template.md'));
+    expect(PF.pluginDocFiles(plugin)).toEqual([]);
   });
-  it('setup copies the plugin topic files to <docs folder>/queue/', () => {
+  it('setup copies only the mission template and CLAUDE.queue.md', () => {
     const project = tmp();
     const to = copyPairs(project).map(([, b]: string[]) => path.relative(project, b).split(path.sep).join('/'));
-    expect(to).toContain('docs/queue/queue.md');
-    expect(to).toContain('docs/queue/queue/commands.md');
-    expect(to).toContain('docs/queue/queue/configuration.md');
+    expect(to).toEqual(['docs/queue/mission-template.md', 'CLAUDE.queue.md']);
   });
   it('says nothing for a project that is not set up, or an install without a plugin manifest', () => {
     const { plugin, project } = pair();
@@ -196,6 +201,30 @@ describe('through the commands', () => {
     expect(again.stdout).toContain('ravenseat setup --overwrite');
     expect(setup('--overwrite').stdout).not.toMatch(/differs from plugin/);
     expect(fs.readFileSync(path.join(root, 'docs/queue/mission-template.md'), 'utf8')).toBe(fs.readFileSync(path.join(PLUGIN, 'docs/mission-template.md'), 'utf8'));
+  });
+  // SETUP-SRC-2: setup writes no copy of the plugin's docs (they went stale in the project while agents read them);
+  // only the mission template (the project's own, missions are built from it) and CLAUDE.queue.md are copied.
+  it('ravenseat setup writes no doc copy; an old copy is left alone, not refreshed and not required', () => {
+    const root = project();
+    const setup = (...a: string[]) =>
+      spawnSync(process.execPath, [path.join(SCRIPTS, 'setup.mjs'), '--target', root, ...a], { encoding: 'utf8', env: { ...process.env } });
+    expect(setup().status).toBe(0);
+    expect(fs.readdirSync(path.join(root, 'docs', 'queue')).filter((f) => f.endsWith('.md'))).toEqual(['mission-template.md']);
+    expect(fs.existsSync(path.join(root, 'docs', 'queue', 'queue'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'CLAUDE.queue.md'))).toBe(true);
+    // A copy from an earlier setup stays as it is, through setup, --overwrite and --update, and no check names it.
+    put(root, 'docs/queue/guide.md', 'an old copy\n');
+    put(root, 'docs/queue/queue/commands.md', 'an old topic\n');
+    for (const a of [[], ['--overwrite'], ['--update']]) {
+      const r = setup(...a);
+      expect(r.status).toBe(0);
+      expect(r.stdout).not.toContain('guide.md');
+      expect(r.stdout).not.toContain('queue/commands.md');
+    }
+    expect(fs.readFileSync(path.join(root, 'docs/queue/guide.md'), 'utf8')).toBe('an old copy\n');
+    expect(fs.readFileSync(path.join(root, 'docs/queue/queue/commands.md'), 'utf8')).toBe('an old topic\n');
+    expect(PF.staleMessage(PF.staleFiles(PLUGIN, root))).toBeNull();
+    expect(PF.editedCopies(PLUGIN, root, path.dirname(setupRecordFile(root)))).toEqual([]);
   });
 });
 
