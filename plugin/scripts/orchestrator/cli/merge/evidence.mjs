@@ -414,7 +414,18 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
       `No green run of ravenseat's own on ${String(tip).slice(0, 12)} with the current gate setup (a track's own run is ` +
         `never evidence), so ${step} runs the quick gates now.`,
     );
-  console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run)`);
+  // HF-7 (flow audit 12.12): after a fix round the branch was gated before at review_sha; only the fix round's changes
+  // are new. When review_sha is an ancestor of the tip, the gate picks from review_sha..tip (a delta entry, which a solo
+  // merge never reuses as a whole-branch quick run, so the merge gate still checks the whole change).
+  // Only when review_sha itself has a trusted GREEN quick run: a round that fixes a red gate runs the whole pick again.
+  const reviewGreen = typeof o.review_sha === 'string' && o.review_sha && o.review_sha !== tip
+    && GE.latest(GE.readStore(storeFile).entries, { sha: o.review_sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
+  const reviewed = reviewGreen
+    && spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8' }).status === 0
+    ? o.review_sha
+    : null;
+  const deltaArgs = reviewed ? ['--track-base', reviewed, '--track-tip', tip] : [];
+  console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run${reviewed ? `; only the changes since the last review at ${reviewed.slice(0, 12)}` : ''})`);
   const t0 = Date.now();
   const capMs = gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec));
   const r = spawnCapped(
@@ -432,6 +443,7 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
       '--timeout-sec',
       String(BASE_SETUP.timeoutSec),
       '--dynamic-budget',
+      ...deltaArgs,
     ],
     { cwd, encoding: 'utf8', env: process.env, maxBuffer: 1 << 26 },
     capMs,
