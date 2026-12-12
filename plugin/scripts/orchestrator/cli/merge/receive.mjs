@@ -39,7 +39,7 @@ const WI = require('./lib/wiringItems.js');
 export function receiveIntake() {
   // ---- A track has delivered -> review + review package as plain files + reviewer prompts ----
   const id = positional(1, ['--scratchpad', '--result', '--done-cwd'])[0];
-  if (!id) die('receive <id> [--scratchpad <folder>] [--result "RESULT ..."] [--force] [--all]');
+  if (!id) die('receive <id> [--scratchpad <folder>] [--result "RESULT ..."] [--force] [--all] [--rerun-gates]');
   const o0 = read().tasks.find((x) => x.id === id);
   if (!o0) die(`Unknown task ${id}`);
   if (!['running', 'picked', 'review'].includes(o0.status))
