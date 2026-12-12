@@ -11,7 +11,10 @@
 // scripts with the merge lock, gates and store, the queue config) gets the D+ entry (or gates.quick without one),
 // whatever its class says. So does a track whose changed files git could not list. The rule that raised it is named.
 //
-// Used by: cli/merge/evidence.mjs (trackGates), gates.mjs (--class).
+// TEST-EFF-2: receive's probe is the class's own test command with --list (probeFor), and its estimate is held against
+// the class's time budget (planBudget, overBudget); see the block above module.exports.
+//
+// Used by: cli/merge/evidence.mjs (trackGates, trackPlan), cli/merge/receiveChecks.mjs (the probe), gates.mjs (--class).
 // Tested in: tests/orchestrator/lib/__tests__/gateClass.test.ts.
 // =============================================================
 'use strict';
@@ -83,4 +86,86 @@ function line(pick) {
   return `class ${pick.asked ?? '?'}: ${pick.from}`;
 }
 
-module.exports = { CLASSES, RAISED, byClassOn, classList, commandsOf, gatesForTask, line, protectedHit };
+// ---- TEST-EFF-2: receive's probe from the track's own list, and the plan's time budget -----------------------------
+// Codex review 12.12: receiveChecks.wideProbe was one fixed command (test-changed --gate --list) for every track, while
+// the gate ran the class's list: a U track (lint only) got a needless dependency scan, and a K track (--unit-only) was
+// judged by the D pick. Now the probe is the class's own test command with the probe's flags added (probeFor), and its
+// estimate is held against the class's time budget (planBudget, planEstimate).
+
+/** The estimated-time budget (seconds) of a receive plan per class; receiveChecks.planBudgetSec.<class> overrides one. */
+const PLAN_BUDGET_SEC = Object.freeze({ U: 20, K: 45, D: 180, 'D+': 300 });
+
+/** The words of a command: a double- or single-quoted part stays one word (with its quotes), else runs of non-space. */
+function words(cmd) {
+  return String(cmd ?? '').match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+}
+
+/** The program part of a command: its words before the first flag (`node scripts/test-changed.mjs`). */
+function programOf(cmd) {
+  const w = words(cmd);
+  const i = w.findIndex((x) => x.startsWith('-'));
+  return i < 0 ? w : w.slice(0, i);
+}
+
+/**
+ * The probe receive runs for one track (`pick` from gatesForTask). `wideProbe` empty: none. Without gates.byClass: the
+ * fixed wideProbe, as before (the fallback). With it: the first command of the track's own list whose words start with
+ * wideProbe's program part, with wideProbe's flags it lacks added (K `... --gate --unit-only` gives
+ * `... --gate --unit-only --list`), so the probe plans exactly what the gate will run. A list with no such command (U:
+ * lint only) gets no probe: the gate runs no test pick to judge. Pure.
+ * @returns {{ command: string|null, from: string, why?: string }}
+ */
+function probeFor(pick, wideProbe, gates) {
+  const probe = typeof wideProbe === 'string' ? wideProbe.trim() : '';
+  if (!probe) return { command: null, from: 'receiveChecks.wideProbe', why: 'receiveChecks.wideProbe is not set' };
+  if (!byClassOn(gates)) return { command: probe, from: 'receiveChecks.wideProbe' };
+  const prog = programOf(probe);
+  const flags = words(probe).slice(prog.length);
+  for (const c of commandsOf(pick?.commands)) {
+    const w = words(c);
+    if (!prog.length || w.length < prog.length || prog.some((x, i) => w[i] !== x)) continue;
+    return { command: [...w, ...flags.filter((f) => !w.includes(f))].join(' '), from: `${pick?.from ?? 'gates.quick'} (\`${c}\`)` };
+  }
+  return {
+    command: null,
+    from: pick?.from ?? 'gates.quick',
+    why: `${pick?.from ?? 'gates.quick'} runs no \`${prog.join(' ')}\` command, so there is no test pick to probe`,
+  };
+}
+
+/**
+ * The time budget (seconds) of a plan for class `cls`: receiveChecks.planBudgetSec.<cls> when a number over 0, else
+ * PLAN_BUDGET_SEC. Off (null): planBudgetSec false or 0, the class's entry false, 0 or null, or a class with no budget.
+ */
+function planBudget(cls, receiveChecks) {
+  const own = receiveChecks?.planBudgetSec;
+  if (own === false || own === 0) return null;
+  const v = own && typeof own === 'object' && !Array.isArray(own) && cls != null ? own[cls] : undefined;
+  if (v === false || v === 0 || v === null) return null;
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+  return Object.prototype.hasOwnProperty.call(PLAN_BUDGET_SEC, cls) ? PLAN_BUDGET_SEC[cls] : null;
+}
+
+/** The estimate line of a --list probe, after optional `name:` prefixes: `test:changed: estimate 123 s ...`. */
+const ESTIMATE_LINE = /^(?:[\w.-]+:\s*)*estimate (\d+(?:\.\d+)?) s\b/;
+
+/** The first estimate line in the probe's output: { seconds, line }, or null when it printed none. Pure. */
+function planEstimate(lines) {
+  for (const raw of lines ?? []) {
+    const l = String(raw).trim();
+    const m = ESTIMATE_LINE.exec(l);
+    if (m) return { seconds: Number(m[1]), line: l };
+  }
+  return null;
+}
+
+/** Over budget: the phrase for the deferral line, or null when the estimate fits (or either is unknown). Pure. */
+function overBudget(estimate, budgetSec, cls) {
+  if (!estimate || !Number.isFinite(estimate.seconds) || !(budgetSec > 0) || estimate.seconds <= budgetSec) return null;
+  return `estimated ${estimate.seconds} s, over the class ${cls ?? '?'} budget of ${budgetSec} s (receiveChecks.planBudgetSec)`;
+}
+
+module.exports = {
+  CLASSES, PLAN_BUDGET_SEC, RAISED, byClassOn, classList, commandsOf, gatesForTask, line, overBudget, planBudget, planEstimate,
+  probeFor, programOf, protectedHit, words,
+};

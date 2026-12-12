@@ -9,7 +9,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONSISTENCY_TESTS, SLOW_LIST, upperDrive } from './test-changed.mjs';
+import { CONSISTENCY_TESTS, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
+
+// TEST-EFF-2: the time table (slowTimes, shardEstimate) lives in test-changed.mjs, so its --list estimate and the shard
+// split below read the same times with no import cycle; re-exported here for test-phases.mjs and the tests.
+export { shardEstimate, slowTimes };
 
 const ROOT = upperDrive(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 
@@ -41,18 +45,6 @@ export function measuredTime(relPath, { cached = null, slow = new Map() } = {}) 
   return Number.isFinite(s) ? s * 1000 : null;
 }
 
-/** The slow list's text (slow-e2e.json) as a Map of path to median seconds; empty when it cannot be read. Pure. */
-export function slowTimes(text) {
-  const out = new Map();
-  try {
-    const d = JSON.parse(text);
-    for (const e of Array.isArray(d?.files) ? d.files : []) if (typeof e?.file === 'string' && Number.isFinite(e.medianSec)) out.set(e.file, e.medianSec);
-  } catch {
-    // error-ignored: no slow list means no fallback times
-  }
-  return out;
-}
-
 function readSlowTimes(root = ROOT) {
   try {
     return slowTimes(fs.readFileSync(path.join(root, SLOW_LIST), 'utf8'));
@@ -80,13 +72,6 @@ export function balancedShard(files, { index, count, timeOf, keyOf = (f) => Stri
     if (at === index - 1) mine.push(r.f);
   }
   return mine;
-}
-
-/** The estimate a shard split uses: slow-e2e.json's median, else from the file size (about 1 s per 10 KB, at least 1 s). */
-export function shardEstimate(relPath, sizeBytes, slow) {
-  const s = slow.get(relPath);
-  if (Number.isFinite(s)) return s * 1000;
-  return Math.max(1000, Math.round((sizeBytes || 0) / 10));
 }
 
 /**

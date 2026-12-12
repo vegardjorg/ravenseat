@@ -338,8 +338,17 @@ export function doneCommandRed(id, check, { scratch, what = 'done command' }) {
 
 // ---- The gate evidence at receive (lib/gateEvidence.js) -------------------------------------------------------------
 
-/** trackGates per task and tip: receive, merge and merge --batch ask more than once per run. */
+/**
+ * trackGates per task, class, tip and gate config: receive, merge and merge --batch ask more than once per run.
+ * TEST-EFF-2 (plan review 12.12): the key holds the config the pick reads (gates, protectedPaths), so a changed config
+ * makes a new pick instead of reusing one made for another list.
+ */
 const trackGatesMemo = new Map();
+
+/** The config a plan reads, as one string for a memo key: the gate lists, the protected paths, the receive checks, the base. */
+function planConfigKey() {
+  return JSON.stringify([CONFIG.gates ?? null, CONFIG.protectedPaths ?? null, CONFIG.receiveChecks ?? null, BASE ?? null]);
+}
 
 /**
  * GL-6: the quick gate commands for one track at `tip` (lib/gateClass.js gatesForTask), the ONE list receive, merge,
@@ -350,13 +359,74 @@ const trackGatesMemo = new Map();
 export function trackGates(o, { tip }) {
   const GC = require('./lib/gateClass.js');
   if (!GC.byClassOn(CONFIG.gates)) return GC.gatesForTask(o, [], { gates: CONFIG.gates });
-  const key = `${o?.id}\u0000${tip}`;
+  const key = [o?.id, o?.class, tip, planConfigKey()].join('\u0000');
   if (trackGatesMemo.has(key)) return trackGatesMemo.get(key);
   const out = tip ? git(['diff', '--name-only', '--no-renames', `${BASE}...${tip}`]) : null;
   const files = out == null ? null : out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const pick = GC.gatesForTask(o, files, { gates: CONFIG.gates, protectedPaths: CONFIG.protectedPaths });
   trackGatesMemo.set(key, pick);
   return pick;
+}
+
+/**
+ * HF-7 (flow audit 12.12): after a fix round the branch was gated before at review_sha; only the fix round's changes are
+ * new. review_sha counts as the gate's base only when it has ravenseat's own trusted GREEN quick or full run under the
+ * current gate setup for `commands`, is not the tip, and is an ancestor of the tip (git in `cwd`). A round that fixes a
+ * red gate runs the whole pick again. Returns the sha or null.
+ */
+export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }) {
+  if (typeof o?.review_sha !== 'string' || !o.review_sha || o.review_sha === tip || !tip) return null;
+  const GE = require('./lib/gateEvidence.js');
+  const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
+  const green = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: o.review_sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
+  if (!green) return null;
+  return spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8' }).status === 0 ? o.review_sha : null;
+}
+
+/** trackPlan per task, tip, review_sha, place and config (TEST-EFF-2). */
+const trackPlanMemo = new Map();
+
+/**
+ * TEST-EFF-2 (Codex review 12.12): the ONE test plan of a track at `tip`, which receive's probe (receiveChecks.mjs
+ * wideGateDeferred) and the gate run (receiveGates) both read, so they never judge different scopes or bases:
+ * - pick: trackGates (the effective class, raised to D+ on a protected path, and its command list);
+ * - reviewed: the fix round's base (reviewedBase), else null; base: the commit the gate's commands diff against
+ *   (QUEUE_GATE_BASE: reviewed, else the fork point, as gates.mjs gives it through lib/trackDiff.js gateBase);
+ * - probe: the class's own test command with --list (lib/gateClass.js probeFor), or none with the reason;
+ * - budgetSec: the class's estimated-time budget (lib/gateClass.js planBudget);
+ * - estimate: filled in by the probe (files and seconds), null until then.
+ * Re-made when the tip, the task's class or review_sha, the place or the config changed (the memo key).
+ */
+export function trackPlan(o, { tip, cwd = null }) {
+  const key = [o?.id, o?.class, tip, o?.review_sha ?? '', cwd ?? '', planConfigKey()].join('\u0000');
+  if (trackPlanMemo.has(key)) return trackPlanMemo.get(key);
+  const GC = require('./lib/gateClass.js');
+  const TD = require('./lib/trackDiff.js');
+  const pick = trackGates(o, { tip });
+  const at = cwd ?? GIT_ROOT;
+  const reviewed = pick.commands.length ? reviewedBase(o, { tip, commands: pick.commands, cwd: at }) : null;
+  // gates.mjs asks git in the track's worktree, where HEAD is the tip; here HEAD is read as the tip wherever git runs.
+  const g = (...args) => {
+    const r = spawnSync('git', ['-C', at, ...args.map((x) => (x === 'HEAD' ? tip : x))], { encoding: 'utf8' });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const base = tip ? TD.gateBase({ git: g, trackBase: reviewed ?? undefined, head: tip, baseBranch: BASE, remote: CONFIG.remote ?? null }) : null;
+  const plan = {
+    id: o?.id ?? null, tip, pick, cls: pick.cls, commands: pick.commands, reviewed, base,
+    probe: GC.probeFor(pick, CONFIG.receiveChecks?.wideProbe, CONFIG.gates),
+    budgetSec: GC.planBudget(pick.cls, CONFIG.receiveChecks),
+    estimate: null,
+  };
+  trackPlanMemo.set(key, plan);
+  return plan;
+}
+
+/** The plan's phrase for a gate line: `plan K: 12 test files, estimated 30 s of 45 s`, or '' before a probe. */
+export function planPhrase(plan) {
+  const e = plan?.estimate;
+  if (!e) return '';
+  const files = Number.isFinite(e.files) ? `${e.files} test files, ` : '';
+  return `plan ${plan.cls ?? '?'}: ${files}estimated ${e.seconds} s${plan.budgetSec ? ` of ${plan.budgetSec} s` : ''}`;
 }
 
 /**
@@ -441,17 +511,14 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
   // HF-7 (flow audit 12.12): after a fix round the branch was gated before at review_sha; only the fix round's changes
   // are new. When review_sha is an ancestor of the tip, the gate picks from review_sha..tip. It still records a plain
   // quick entry for the tip, which a later merge may reuse: that is meant, since review_sha itself had a trusted green
-  // quick run (checked below) and the fix round's changes were picked on top of it.
-  // Only when review_sha itself has a trusted GREEN quick run: a round that fixes a red gate runs the whole pick again.
-  const reviewGreen = typeof o.review_sha === 'string' && o.review_sha && o.review_sha !== tip
-    && GE.latest(GE.readStore(storeFile).entries, { sha: o.review_sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
-  const reviewed = reviewGreen
-    && spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8' }).status === 0
-    ? o.review_sha
-    : null;
+  // quick run (reviewedBase) and the fix round's changes were picked on top of it.
+  // TEST-EFF-2: the base comes from the track's plan (trackPlan), the one receive's probe used, so both judge one base.
+  const plan = trackPlan(o, { tip, cwd });
+  const reviewed = plan.reviewed;
   const deltaArgs = reviewed ? ['--track-base', reviewed, '--track-tip', tip] : [];
   const classed = require('./lib/gateClass.js').byClassOn(CONFIG.gates);
-  console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run${classed ? `; ${require('./lib/gateClass.js').line(pick)}` : ''}${reviewed ? `; only the changes since the last review at ${reviewed.slice(0, 12)}` : ''})`);
+  const planned = planPhrase(plan);
+  console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run${classed ? `; ${require('./lib/gateClass.js').line(pick)}` : ''}${reviewed ? `; only the changes since the last review at ${reviewed.slice(0, 12)}` : ''}${planned ? `; ${planned}` : ''})`);
   const classArgs = classed && pick.cls ? ['--class', pick.cls] : [];
   const t0 = Date.now();
   const capMs = gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec));

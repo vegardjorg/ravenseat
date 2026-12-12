@@ -81,7 +81,8 @@
 //           commits, or git cannot tell: FULL with the reason (GT-1 item 3).
 //   --unit-only  (GL-6, the K class's gate in gates.byClass) no graph walk: the changed test files (any pool), their
 //           direct unit-pool neighbors (scripts/test-pools.mjs) and CONSISTENCY_TESTS; no e2e fan-out (unitOnlyPick)
-//   --list  print the pick (one path per line) and do not run vitest
+//   --list  print the pick (one path per line) and do not run vitest; before the paths one `estimate <n> s` line
+//           (TEST-EFF-2, pickSeconds), which receive's probe holds against the track class's time budget
 //   --files a b ...  (QUICK-FAIL-2) no pick: one plain vitest run of exactly these test files (with --gate or without;
 //           no ref beside it). The file rerun of a red quick gate (lib/trackFlaky.js fileRerunCommand) runs
 //           `node scripts/test-changed.mjs --gate --files <red files>`, so a red quick gate reruns only its red files,
@@ -159,6 +160,47 @@ export function readSlow(text) {
     // error-ignored: no list means nothing is skipped
     return [];
   }
+}
+
+/**
+ * The slow list's text (slow-e2e.json) as a Map of path to median seconds; empty when it cannot be read. Pure.
+ * Lives here (TEST-EFF-2) so the --list estimate and scripts/test-sequencer.mjs's shard split use one table without an
+ * import cycle; test-sequencer.mjs re-exports it.
+ */
+export function slowTimes(text) {
+  const out = new Map();
+  try {
+    const d = JSON.parse(text);
+    for (const e of Array.isArray(d?.files) ? d.files : []) if (typeof e?.file === 'string' && Number.isFinite(e.medianSec)) out.set(e.file, e.medianSec);
+  } catch {
+    // error-ignored: no slow list means no fallback times
+  }
+  return out;
+}
+
+/** The estimate of one test file in ms: slow-e2e.json's median, else from the file size (about 1 s per 10 KB, at least 1 s). Pure. */
+export function shardEstimate(relPath, sizeBytes, slow) {
+  const s = slow.get(relPath);
+  if (Number.isFinite(s)) return s * 1000;
+  return Math.max(1000, Math.round((sizeBytes || 0) / 10));
+}
+
+/**
+ * TEST-EFF-2: the estimated seconds of a pick, one file after another (shardEstimate per file, the times the shard split
+ * uses), rounded up. A --list run prints it as `test:changed: estimate <n> s ...`, the line receive's probe holds against
+ * the class's time budget (plugin lib/gateClass.js planBudget). `sizeOf(path)` gives bytes. Pure.
+ */
+export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map() } = {}) {
+  let ms = 0;
+  for (const t of tests ?? []) ms += shardEstimate(t, sizeOf(t), slow);
+  return Math.ceil(ms / 1000);
+}
+
+/** The estimate line of a --list run (TEST-EFF-2), for the files in `tests`. */
+function estimateLine(tests, files) {
+  const slow = slowTimes(files?.get(SLOW_LIST) ?? '');
+  const secs = pickSeconds(tests, { sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''), slow });
+  return `test:changed: estimate ${secs} s for ${tests.length} test files (${SLOW_LIST} medians, else about 1 s per 10 KB; one after another)`;
 }
 
 /**
@@ -2721,7 +2763,11 @@ function main(argv) {
   if (pick.tests.length && pick.tests.join(' ').length > MAX_ARGS_CHARS) {
     console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files is too long a command line: running all but the slow files`);
     if (skipLine) console.log(skipLine);
-    if (list) return logged(row, 0);
+    // TEST-EFF-2: the pick's estimate, a floor for the run (all but the slow files is at least the pick).
+    if (list) {
+      console.log(estimateLine(pick.tests, files));
+      return logged(row, 0);
+    }
     return vitest(excludes(skip), row);
   }
   for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
@@ -2734,6 +2780,8 @@ function main(argv) {
   if (hubs) console.log(hubs);
   if (skipLine) console.log(skipLine);
   if (list) {
+    // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
+    console.log(estimateLine(pick.tests, files));
     for (const t of pick.tests) console.log(`${t}  (${pick.why.get(t)})`);
     return logged(row, 0);
   }
