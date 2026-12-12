@@ -181,6 +181,28 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-10",
+      "title": "NOT COMPLETED is never red",
+      "explain": "Every reader of a gates.mjs exit 3 (NOT COMPLETED: no gate command ran) must read it as unverified, never red, so it files no false base fix task or fix round.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": null,
+        "class": "unchecked-error",
+        "area": null
+      },
+      "command": "node --test tests/guards/notCompletedNotRed.test.mjs",
+      "task": "GATE-4",
+      "built": "2026-12-12",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
