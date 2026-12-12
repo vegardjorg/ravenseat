@@ -126,7 +126,8 @@ describe('the push guard hook keeps one time budget (HOLE-1)', () => {
 
     const agent = p.hook('git push origin main', 2000, p.agent);
     expect(agent.out?.permissionDecision).toBe('deny');
-    expect(agent.out.permissionDecisionReason).toContain('time budget');
+    // Q-U2: a subagent pushing the base is denied by subagent-base-push before any slow step; either deny is right.
+    expect(agent.out.permissionDecisionReason).toMatch(/time budget|A subagent does not push baseBranch/);
     expect(agent.ms).toBeLessThan(4000);
 
     // HOOK-TIMEOUT: each decision row carries the hook's own run time, whole ms, no more than the run took outside.
