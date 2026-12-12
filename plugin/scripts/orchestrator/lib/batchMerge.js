@@ -141,9 +141,11 @@ function tipGate(o, tip, entries, { commands, setupHash }) {
   const waived = receiveWaived(o, tip, known);
   if (waived) return waived;
   if (known) return 'red';
-  // Any orchestrator entry on the tip that ran every quick command, whatever setup it ran under.
-  const older = GE.latest(entries, { sha: tip, kinds, commands, setupHash: null, legacy: false });
-  if (!older) return 'missing';
+  // Any orchestrator entry on the tip that ran gate commands, whatever setup it ran under. Not "every command of today's
+  // list": a command added to gates.quick since (the 12.12 case) is exactly what made the old evidence untrusted, and the
+  // batch gate runs it on the whole chain anyway.
+  const older = GE.latest(entries, { sha: tip, kinds, commands: [], setupHash: null, legacy: false });
+  if (!older || !(Array.isArray(older.gates) && older.gates.length)) return 'missing';
   return older.ok === true ? 'stale' : 'red';
 }
 

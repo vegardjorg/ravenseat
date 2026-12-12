@@ -79,6 +79,10 @@ describe('HF-1 part 2: green evidence under an older setup enters a batch', () =
     expect(
       BM.tipGate(o, A, [e({ ...cmdsGates, setupHash: older }), e({ ...cmdsGates, setupHash: now, exit: 1 })], { commands, setupHash: now }),
     ).toBe('red');
+    // The 12.12 case: the old green run did not run the command added since (typecheck), and is still 'stale'.
+    expect(BM.tipGate(o, A, [e({ gates: quick, setupHash: older })], { commands, setupHash: now })).toBe('stale');
+    // An entry that ran no gate command is no evidence.
+    expect(BM.tipGate(o, A, [e({ gates: [], setupHash: older })], { commands, setupHash: now })).toBe('missing');
     // receiveWaived still holds.
     const waived = { ...o, gate_check: { ok: null, tip: A, state: 'deferred' } };
     expect(BM.tipGate(waived, A, [], { commands, setupHash: now })).toBe('deferred');
