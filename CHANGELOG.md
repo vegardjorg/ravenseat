@@ -98,7 +98,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat fill` in wind-down starts the red base's fix task, as start, next and pulse-check already did (V2).
 - A normal task that cannot start in the night or past the budget no longer pushes the red base's fix task out of its slot, and a follow-up base fix task keeps the normal start limits (V2).
 - pulse-check stops saying RESUME once a receive ran after an answered owner question, and an older owner-question block without registered questions gets its RESUME (V2).
-- The kill cap of a gate run counts up to three waits, and `gateQueue.maxWaitMin` 0 as a wait up to the run's budget; the give-up line then names the budget, not "0 min" (V2).
+- The kill cap of a gate run counts up to three waits, and `gateQueue.maxWaitMin` 0 as a wait up to the run's budget (V2).
 
 ## 0.25.0 (2026-12-10)
 
