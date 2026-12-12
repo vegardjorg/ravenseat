@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 function childEnv(): NodeJS.ProcessEnv {
   return cleanEnv({}, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
 }
-const { ownerPending, isQueueStep, isQueueAgent } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
+const { ownerPending, isQueueStep, isQueueAgent, ackReason } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-owner-first.mjs');
 
 const J = (o: object) => JSON.stringify(o);
@@ -77,6 +77,26 @@ describe('ownerPending', () => {
       said('2026-12-11T10:02:30Z', 'Mottatt: first.'),
     ];
     expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T10:03:00Z') })).toMatchObject({ pending: true, waiting: true, text: 'second' });
+  });
+
+  it('ACK-HOOK-3: a receipt then a tool call in one message clears it; a tool call with no text before it does not', () => {
+    // Claude Code writes one entry per content block, all with the same message id.
+    const block = (at: string, id: string, c: object) => J({ type: 'assistant', timestamp: at, message: { id, role: 'assistant', content: [c] } });
+    const t = [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Ser du dette?')];
+    const receipt = block('2026-12-11T10:01:05Z', 'm1', { type: 'text', text: 'Mottatt, ser på det nå.' });
+    const call = block('2026-12-11T10:01:06Z', 'm1', { type: 'tool_use', name: 'Read', input: {} });
+    expect(ownerPending([...t, receipt, call].join('\n')).pending).toBe(false);
+    const thinking = block('2026-12-11T10:01:05Z', 'm2', { type: 'thinking', thinking: 'plan' });
+    const bare = block('2026-12-11T10:01:06Z', 'm2', { type: 'tool_use', name: 'Read', input: {} });
+    expect(ownerPending([...t, thinking, bare].join('\n'))).toMatchObject({ pending: true, text: 'Ser du dette?' });
+  });
+
+  it('ACK-HOOK-3: the OWNER ACK reason says a receipt already written in this message counts and is not repeated', () => {
+    const r = ackReason({ at: '2026-12-11T10:01:00Z', text: 'Ser du dette?' }, 'Read');
+    expect(r).toMatch(/^OWNER ACK: .*Ser du dette\?/);
+    expect(r).toMatch(/already has a line to the owner before Read, it counts/);
+    expect(r).toMatch(/do NOT write it again, just repeat the call/);
+    expect(r).toMatch(/once per owner message/);
   });
 
   it('a cut first line and a compact summary are ignored', () => {
