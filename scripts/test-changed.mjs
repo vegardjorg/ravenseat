@@ -132,7 +132,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fixedArgs, fixedLine, loadLine, measurePlan, poolFor, vitestLoadArgs } from './test-load.mjs';
+import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, loadLine, measurePlan, poolFor, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 import { isUnitFile } from './test-pools.mjs';
 
@@ -185,22 +185,46 @@ export function shardEstimate(relPath, sizeBytes, slow) {
   return Math.max(1000, Math.round((sizeBytes || 0) / 10));
 }
 
+/** PLAN-EST-1: the wall-time share of one unit-pool test file in ms (threads, no isolation: about 0.1-0.3 s each). */
+export const UNIT_FILE_MS = 250;
+
 /**
- * TEST-EFF-2: the estimated seconds of a pick, one file after another (shardEstimate per file, the times the shard split
- * uses), rounded up. A --list run prints it as `test:changed: estimate <n> s ...`, the line receive's probe holds against
- * the class's time budget (plugin lib/gateClass.js planBudget). `sizeOf(path)` gives bytes. Pure.
+ * TEST-EFF-2, PLAN-EST-1: the estimated wall seconds of a pick, rounded up. Unit-pool files (`isUnit(path)`, the
+ * vitest.config.mjs unit project) count UNIT_FILE_MS each (or their slow-e2e.json median); the e2e files count
+ * shardEstimate each (the times the shard split uses), spread over `forks` parallel forks, but never below the slowest
+ * single file. The unit phase and the e2e phase are added. A --list run prints it as `test:changed: estimate <n> s ...`,
+ * the line receive's probe holds against the class's time budget (plugin lib/gateClass.js planBudget). `sizeOf(path)`
+ * gives bytes. Pure.
  */
-export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map() } = {}) {
-  let ms = 0;
-  for (const t of tests ?? []) ms += shardEstimate(t, sizeOf(t), slow);
-  return Math.ceil(ms / 1000);
+export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map(), isUnit = () => false, forks = E2E_LOCAL_FORKS } = {}) {
+  let unitMs = 0;
+  let e2eMs = 0;
+  let longest = 0;
+  for (const t of tests ?? []) {
+    if (isUnit(t)) {
+      const s = slow.get(t);
+      unitMs += Number.isFinite(s) ? s * 1000 : UNIT_FILE_MS;
+      continue;
+    }
+    const ms = shardEstimate(t, sizeOf(t), slow);
+    e2eMs += ms;
+    longest = Math.max(longest, ms);
+  }
+  const n = Number.isFinite(forks) && forks >= 1 ? Math.floor(forks) : 1;
+  return Math.ceil((unitMs + Math.max(longest, e2eMs / n)) / 1000);
 }
 
-/** The estimate line of a --list run (TEST-EFF-2), for the files in `tests`. */
+/** The estimate line of a --list run (TEST-EFF-2, PLAN-EST-1), for the files in `tests`. */
 function estimateLine(tests, files) {
   const slow = slowTimes(files?.get(SLOW_LIST) ?? '');
-  const secs = pickSeconds(tests, { sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''), slow });
-  return `test:changed: estimate ${secs} s for ${tests.length} test files (${SLOW_LIST} medians, else about 1 s per 10 KB; one after another)`;
+  const forks = poolFor({ argv: [], env: process.env }).forks ?? E2E_LOCAL_FORKS;
+  const secs = pickSeconds(tests, {
+    sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''),
+    slow,
+    isUnit: (t) => isUnitFile(t, files?.get(t) ?? ''),
+    forks,
+  });
+  return `test:changed: estimate ${secs} s for ${tests.length} test files (wall time: unit files about ${UNIT_FILE_MS / 1000} s each, e2e files from ${SLOW_LIST} medians, else about 1 s per 10 KB, over ${forks} forks)`;
 }
 
 /**
