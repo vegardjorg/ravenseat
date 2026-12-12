@@ -427,6 +427,7 @@ const STANDARD = Object.freeze({
   // ownFiles (IN-10b #48): a task that review items are placed in owns their files; a file another active task owns
   // is named instead. false leaves owned_files as they were.
   reviewItems: { stop: true, deltaClose: true, ownFiles: true },
+  fold: { auto: false }, // FOLD-3 (lib/logic/foldWire.js): fold at add and at fill, deferred LOWs ride a fix round; off by default
   // Optional migration flow (e.g. database migrations that must be numbered and pushed after merge).
   // With folder = null everything to do with migrations is turned off (no number blocks, no push in merge).
   migrations: {

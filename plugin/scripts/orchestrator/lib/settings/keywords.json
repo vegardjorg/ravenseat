@@ -207,6 +207,7 @@
   "reviewItems.stop": ["code review","review comments","open findings","unresolved","blockers"],
   "reviewItems.deltaClose": ["code review","resolved","fixed findings","auto close"],
   "reviewItems.ownFiles": ["code review","file ownership","fix later"],
+  "fold.auto": ["fold","merge tasks","combine work","related tasks"],
   "review.requireFindings": ["code review","required review","approval","reviewer","block merge"],
   "merge.partialStop": ["half done","incomplete","unfinished work","partial result"],
   "push.ciWatch": ["github actions","failed build","red ci","gh run"],

@@ -640,6 +640,7 @@ export async function cmdFill() {
           return !live;
         });
     for (const x of go) {
+      if (x.new) for (const l of require('./lib/logic/foldWire.js').foldAtFill(queue, x.o.id, CONFIG, { exclude: go.map((y) => y.o.id), scoreOf: (t) => L.score(t, queue.tasks, Date.now(), queue.projects ?? {}) }).lines) console.log(l);
       if (x.new) markStarted(queue, x.o, { head, scratchpad: scratch, rows: attemptLog });
       // Already running (new prompt files, for example after make-mission failed): a live reservation is kept.
       else reserveAttempt(x.o, { head, scratch, rows: attemptLog });
@@ -1298,6 +1299,7 @@ export function cmdResume() {
   });
   if (mode.mode === 'continue') {
     const work = L.fixWorkLines({ o, reviewFiles, doneCheck, gateCheck, base: BASE, branch });
+    if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
     const reportFolder = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
@@ -1383,7 +1385,7 @@ export function cmdResume() {
   const commonFile = path.join(scratch, CL.commonFileName(TF.clientOf(o)));
   fs.writeFileSync(
     trackFile,
-    L.resumeBlock({
+    require('./lib/logic/foldWire.js').withRide(L.resumeBlock({
       o,
       round,
       reason,
@@ -1398,7 +1400,7 @@ export function cmdResume() {
       answer: briefAnswer,
       missionPath,
       gates: reason === 'fix' ? gates : null,
-    }),
+    }), reason === 'fix' ? require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG) : []),
   );
   for (const [name, args] of [
     // The task's client wording (CX-0a fix round 1, L2): a Codex fix round gets the Codex protocol, as its pick did.

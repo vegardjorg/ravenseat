@@ -488,6 +488,7 @@ export function cmdAdd() {
       const r = result.find((y) => y.id === x.id);
       if (r) r.status = 'waiting';
     }
+    if (!dry) for (const l of require('./lib/logic/foldWire.js').foldAtAdd(queue, newOnes.map((n) => n.id), CONFIG, { noFold: a.includes('--no-fold'), by: track ? `ravenseat add (${track})` : 'ravenseat add', scoreOf: (t) => L.score(t, queue.tasks, Date.now(), queue.projects ?? {}) }).lines) liteNotes.push(l);
     return {
       result,
       autoAccepted,
