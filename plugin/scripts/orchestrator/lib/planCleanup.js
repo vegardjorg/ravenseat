@@ -20,10 +20,21 @@
 //   ok              nothing to say.
 // Dropped entries (priority drop) are already closed and are counted, not listed.
 //
+// "Ask an agent" (PC-4): "does the code cover this plan?" is never computed. The board's Ask an agent button adds a
+// PROPOSED read-only U task (id ASK-…, linked to the entry, mission template in queue-board/plans/cleanup.js). The agent
+// cannot write the register, so it reports one line and the orchestrator records it with
+// `ravenseat plan verify <id> --findings "COVERED|PARTLY|NOT COVERED: … Evidence: file:line, …"`. The next cleanup run
+// reads that back (agentVerdict): COVERED gives "built? close" with the agent's evidence; PARTLY or NOT COVERED gives
+// "add-as-task candidate" and outweighs the guessed "built? close" from done tasks or a commit subject. A verdict older
+// than the last finished work task no longer counts. ASK- tasks are not work: they show as "in queue" while open, and
+// never make an entry "built" or count as its linked task.
+//
 // The parts:
 //   cleanup(reg, queue, ctx)   the rows and the counts; ctx carries the I/O results (pure).
 //   commitNaming(ids, commits) the first commit whose subject names one of the ids, or null.
 //   lastTouched(entry, reg)    the latest date the entry was created, changed, verified or reported (ISO), or null.
+//   agentVerdict(entry, work)  the recorded agent verdict ({ word, text, date, commit }) when it is still current, or null.
+//   isAskTask(task)            is the task an Ask an agent check (id ASK-…)?
 //
 // Pure, without I/O. Used by cli/plans.mjs (`ravenseat plan cleanup [--json]`). Tested in
 // lib/__tests__/planCleanup.test.ts.
@@ -72,6 +83,12 @@ const ACTIONS = Object.freeze({
 });
 /** At most this many ids or files named in one evidence line. */
 const LIST_MAX = 3;
+/** The id prefix of an Ask an agent task (queue-board/plans/cleanup.js askForm). */
+const ASK_PREFIX = 'ASK-';
+/** The verdict words an Ask an agent check starts its findings with (the mission template names the same). */
+const AGENT_WORDS = Object.freeze(['COVERED', 'PARTLY', 'NOT COVERED']);
+/** At most this many characters of the agent's findings in one evidence line. */
+const AGENT_TEXT_MAX = 200;
 
 const DAY_MS = 86_400_000;
 const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -118,6 +135,40 @@ function lastTouched(entry, reg) {
   return best == null ? null : new Date(best).toISOString();
 }
 
+/** Is the task an Ask an agent check (a read-only U task with an ASK- id), not work on the plan? */
+function isAskTask(task) {
+  return typeof task?.id === 'string' && task.id.startsWith(ASK_PREFIX);
+}
+
+/**
+ * The agent verdict recorded with `plan verify <id> --findings "<WORD>: …"`, or null: no verification, findings that do
+ * not start with one of AGENT_WORDS (an owner's Keep, an old free-text verify), or a verification older than the last
+ * finished work task (the work may have built it since).
+ * @param {object} entry
+ * @param {object[]} work  the entry's linked tasks without the ASK- ones
+ * @returns {{ word: string, text: string, date: string, commit: string|null }|null}
+ */
+function agentVerdict(entry, work = []) {
+  const v = entry?.verified;
+  if (!isObject(v) || typeof v.findings !== 'string' || typeof v.date !== 'string') return null;
+  const m = /^\s*(NOT\s+COVERED|PARTLY|COVERED)\b\s*[:.\-–]?\s*([\s\S]*)$/i.exec(v.findings);
+  if (!m) return null;
+  const lastDone = (work ?? [])
+    .filter((o) => o?.status === 'done' && typeof o.done === 'string')
+    .map((o) => o.done.slice(0, 10))
+    .sort()
+    .pop();
+  if (lastDone && v.date.slice(0, 10) < lastDone) return null;
+  const word = m[1].toUpperCase().replace(/\s+/g, ' ');
+  return { word, text: m[2].replace(/\s+/g, ' ').trim(), date: v.date.slice(0, 10), commit: v.commit ?? null };
+}
+
+/** The evidence line for an agent verdict: "agent check 2026-12-11: NOT COVERED: …" (cut to AGENT_TEXT_MAX). */
+function agentEvidence(a) {
+  const text = a.text.length > AGENT_TEXT_MAX ? `${a.text.slice(0, AGENT_TEXT_MAX - 1)}…` : a.text;
+  return `agent check ${a.date}: ${a.word}${text ? `: ${text}` : ''}`;
+}
+
 /** The per-entry lookups from a plan check result (P.check): dead paths, anchor misses and duplicates. */
 function checkIndex(check) {
   const by = (xs) => {
@@ -134,9 +185,14 @@ function checkIndex(check) {
 /** All the signals that apply to one entry, in VERDICTS order. Each: { verdict, evidence, ...data }. */
 function signalsFor(entry, reg, tasks, ctx, index, now) {
   const out = [];
-  const linked = P.queueTasksFor(entry, tasks);
-  const open = linked.filter((o) => OPEN_STATUSES.includes(o.status));
+  const all = P.queueTasksFor(entry, tasks);
+  // PC-4: an ASK- task is a read-only check, not work: open it shows as "in queue", done it never builds the entry.
+  const linked = all.filter((o) => !isAskTask(o));
+  const open = all.filter((o) => OPEN_STATUSES.includes(o.status));
+  const openWork = linked.filter((o) => OPEN_STATUSES.includes(o.status));
   const done = linked.filter((o) => o.status === 'done');
+  const agent = agentVerdict(entry, linked);
+  const notCovered = agent != null && agent.word !== 'COVERED';
 
   if (open.length)
     out.push({
@@ -144,13 +200,18 @@ function signalsFor(entry, reg, tasks, ctx, index, now) {
       evidence: `${open.length} linked task(s) open: ${list(open.map((o) => `${o.id} ${o.status}`))}`,
       tasks: open.map((o) => o.id),
     });
-  if (linked.length && done.length === linked.length)
+  if (agent?.word === 'COVERED')
+    out.push({ verdict: 'built-close', evidence: agentEvidence(agent), agent: agent.word, sha: agent.commit });
+  // A current PARTLY or NOT COVERED (the agent read the code after the last finished task) outweighs the guessed built.
+  if (notCovered) {
+    // Neither "all linked tasks done" nor a commit subject: both are guesses the agent's reading answered.
+  } else if (linked.length && done.length === linked.length)
     out.push({
       verdict: 'built-close',
       evidence: `all ${done.length} linked task(s) done: ${list(done.map((o) => o.id))}`,
       tasks: done.map((o) => o.id),
     });
-  else if (!open.length) {
+  else if (!openWork.length) {
     const c = commitNaming([entry.id, ...(entry.merged_from ?? [])], ctx.commits);
     if (c)
       out.push({
@@ -188,7 +249,9 @@ function signalsFor(entry, reg, tasks, ctx, index, now) {
     out.push({ verdict: 'duplicate', evidence: `with ${list(others)}: ${dup[0].reason}`, with: others });
   }
 
-  if (!linked.length && (entry.maturity === 'ready' || entry.maturity === 'planned'))
+  if (notCovered && !openWork.length)
+    out.push({ verdict: 'add-task', evidence: agentEvidence(agent), agent: agent.word, sha: agent.commit });
+  else if (!linked.length && (entry.maturity === 'ready' || entry.maturity === 'planned'))
     out.push({ verdict: 'add-task', evidence: `maturity ${entry.maturity} and no linked task` });
 
   const touched = lastTouched(entry, reg);
@@ -246,4 +309,16 @@ function cleanup(reg, queue, ctx = {}) {
   return { rows, counts, dropped, staleDays };
 }
 
-module.exports = { OPEN_STATUSES, VERDICTS, LABELS, ACTIONS, cleanup, commitNaming, lastTouched };
+module.exports = {
+  OPEN_STATUSES,
+  VERDICTS,
+  LABELS,
+  ACTIONS,
+  ASK_PREFIX,
+  AGENT_WORDS,
+  cleanup,
+  commitNaming,
+  lastTouched,
+  agentVerdict,
+  isAskTask,
+};
