@@ -103,7 +103,15 @@ function testFilesIn(dir, test = () => true) {
     return [];
   }
 }
-const UNIT_FILES = testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text));
+// GL-2b: the eslint rule tests are RuleTester runs in memory; the spawn calls in them are code strings the rule reads,
+// which UNIT_SIGNS (plain text) would take for real use. So they are found by what they import instead: only vitest,
+// eslint, node:module and relative files, and no vi.* (a file that imports anything else stays in e2e).
+const RULE_IMPORTS = /^(?:vitest|eslint|node:module|\.{1,2}\/.+)$/;
+const RULE_UNIT_FILES = testFilesIn(
+  'eslint-rules',
+  (f, text) => !/\bvi\./.test(text) && [...text.matchAll(/(?:from\s+|require\(\s*|import\(\s*)['"]([^'"]+)['"]/g)].every((m) => RULE_IMPORTS.test(m[1])),
+);
+const UNIT_FILES = [...testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text)), ...RULE_UNIT_FILES];
 const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => RED_HEAVY_SIGNS.test(text));
 // LOAD-4 (owner 11.12): the e2e files that run several tests at once (vi.setConfig maxConcurrency, each test a
 // queue.mjs/gates.mjs process tree) run in a group of their own, after unit and before the other e2e files, so they

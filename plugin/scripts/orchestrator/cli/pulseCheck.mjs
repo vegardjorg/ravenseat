@@ -581,7 +581,7 @@ function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate 
     const waitingIds = silentAll.filter((s) => SW.waitingForGate(s.id, gate)).map((s) => s.id);
     const facts = stuckFacts(queue, { scratch, found, silent: scratch ? silentAll : [], gate, now });
     const planned = SW.plan(SW.detect(facts, { cli: CLI, setup }), { setup, memory, mode: 'pulse' });
-    const r = SW.act(planned, { deps: deps ?? sweepDeps(), memory, now, cli: CLI });
+    const r = SW.act(planned, { deps: deps ?? sweepDeps(), memory, now, cli: CLI, liveReceives: SW.liveReceiveCount(facts.runs) });
     const changed = JSON.stringify(r.memory.done ?? {}) !== JSON.stringify(memory.done ?? {});
     if (changed || args.until != null || SW.hasMemory(FOLDER))
       SW.writeMemory(FOLDER, { ...r.memory, heartbeat: new Date(now).toISOString() }, { now, setup });

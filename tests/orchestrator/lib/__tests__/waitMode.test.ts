@@ -87,6 +87,17 @@ describe('wait mode setup', () => {
     expect(key('gates', ['--cwd', 'C:\\w'])).not.toBe(key('gates', []));
   });
 
+  // GL-2b: GL-2 dropped every word with a slash, so calls that differed only in such a word shared one run.
+  it('receive and merge keep every argument with a slash that is not a --scratchpad value', () => {
+    const dir = require('node:os').tmpdir();
+    const sha = 'a'.repeat(40);
+    const key = (command: string, args: string[]) => W.runKey({ command, args, cwd: dir, sha, trackTips: [] });
+    expect(key('receive', ['A', '--result', 'RESULT DONE queue/MY-TASK'])).not.toBe(key('receive', ['A', '--result', 'RESULT DONE queue/OTHER']));
+    expect(key('receive', ['A', 'queue/MY-TASK'])).not.toBe(key('receive', ['A']));
+    expect(key('merge', ['A', '--done-cwd', 'C:/w/one'])).not.toBe(key('merge', ['A', '--done-cwd', 'C:/w/two']));
+    expect(key('receive', ['A', 'queue/MY-TASK', '--scratchpad', 'C:\\s'])).toBe(key('receive', ['A', 'queue/MY-TASK']));
+  });
+
   it('the sweep of old runs keeps 12 h and reads the folder at most every 15 min', () => {
     const os = require('node:os');
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wait-sweep-'));
