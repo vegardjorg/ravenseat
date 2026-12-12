@@ -183,4 +183,19 @@ describe('the loop lines (rescue on)', () => {
     expect(tick.end).toBe('rescue off');
     expect(R.status(folder, { now: NOW + 5 * MIN }).on).toBe(false);
   });
+
+  // Salvaged from reviewFixesS12.test.ts (TC-1c, RV-SMALL C2): rescue off never ends someone else's away loop.
+  it('rescue off ends its own away loop, and leaves a live loop with another end running', () => {
+    const until = new Date(NOW + 8 * 3600_000).toISOString();
+    R.markOn(folder, { until, everyMin: 5, now: NOW });
+    const other = { started: new Date(NOW).toISOString(), until: new Date(NOW + 10 * 3600_000).toISOString(), max_ticks: null, ticks: 3 };
+    OW.writeAwayLoop(folder, other);
+    R.markOff(folder, { now: NOW });
+    expect(OW.readAwayLoop(folder).ended).toBeUndefined();
+    expect(OW.readAwayLoop(folder).until).toBe(other.until);
+    R.markOn(folder, { until, everyMin: 5, now: NOW });
+    OW.writeAwayLoop(folder, { started: new Date(NOW).toISOString(), until, max_ticks: null, ticks: 2 });
+    R.markOff(folder, { now: NOW });
+    expect(OW.readAwayLoop(folder).ended.why).toBe('rescue off');
+  });
 });

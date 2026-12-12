@@ -11,8 +11,7 @@
 // message already names the skill, and never with guidance quiet (lib/guidance.js). One line, about 25 tokens.
 // State: <tmp>/queue-skill-hint/<session>.json, the skills already named (SKILL_HINT_STATE overrides); swept after 7
 // days (lib/stateSweep.js).
-// Used by hook-context.mjs (UserPromptSubmit). Tested in tests/orchestrator/lib/__tests__/skillHint.test.ts.
-// =============================================================
+// Used by hook-context.mjs (UserPromptSubmit).// =============================================================
 'use strict';
 
 const fs = require('node:fs');

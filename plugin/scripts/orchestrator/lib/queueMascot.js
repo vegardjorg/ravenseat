@@ -15,7 +15,7 @@
 //   - decide and record: the timing rules (night at most every 30 min, chat at most every 10 min, events at most one
 //     per minute) and the mode Chatty / Events only / Off. Off means no bubbles at all.
 //
-// The file is both a CommonJS module (vitest, lib/__tests__/queueMascot.test.ts, and queue-board.mjs) and a script in
+// The file is both a CommonJS module (queue-board.mjs) and a script in
 // the browser (queue-board.mjs serves it as /queueMascot.js and it sets window.QueueMascot), like queueGraph.js.
 // =============================================================
 (function (root, factory) {
