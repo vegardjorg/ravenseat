@@ -57,7 +57,7 @@ import { sequencerClass } from './scripts/test-phases.mjs';
 // In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
 // does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
 const LOCAL_MAX_WORKERS = '50%';
-const E2E_LOCAL_FORKS = 2;
+const E2E_LOCAL_FORKS = 4;
 function ciMaxWorkers(env) {
   const v = String(env.RAVENSEAT_CI_MAX_WORKERS || '').trim();
   if (!env.CI || !v) return null;
