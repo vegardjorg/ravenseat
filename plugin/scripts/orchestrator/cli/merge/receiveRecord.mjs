@@ -38,6 +38,8 @@ export function receiveRecord({
   const DR = require('./lib/deltaReview.js');
   const CC = require('./lib/catalogChecks.js');
   const rules = receiveRules(o0); // VER-1: the rules stamp, read before the lock
+  // FOLD-2b: the per-part verdict (lib/logic/foldParts.js receiveParts), printed at the end of receive.
+  let partLines = [];
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (o.status !== 'review') {
@@ -48,7 +50,8 @@ export function receiveRecord({
     // ravenseat merge stops on this. Every receive sets it anew, so the next round's delivery clears it.
     if (result?.status === 'PARTIAL') o.delivered_partial = true;
     else delete o.delivered_partial;
-    require('./lib/logic/foldParts.js').receiveParts(queue, o, reportText, { status: result?.status, now: new Date().toISOString() });
+    // The PART lines in track-result.md are the track's own word; a part not done (or not reported) unfolds here.
+    partLines = require('./lib/logic/foldParts.js').receiveParts(queue, o, reportText, { status: result?.status, now: new Date().toISOString() }).lines ?? [];
     if (gateCheck.record) o.gate_check = gateCheck.record;
     // The project no longer has quick gates: an old red result has nothing to say, and must not stop the merge for good.
     else if (result?.status !== 'PARTIAL') delete o.gate_check;
@@ -265,4 +268,7 @@ export function receiveRecord({
   // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
   const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder, quiet: { folder: require('./lib/queueConfig.js').dataFolder() } });
   if (waiting) console.log(waiting);
+  // FOLD-2b: the folded parts last, where the orchestrator reads them: which parts are done, and each UNFOLDED part
+  // (a waiting task again, the rest of the host merges). Nothing for a task without parts.
+  for (const l of partLines) console.log(l);
 }
