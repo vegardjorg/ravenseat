@@ -55,18 +55,18 @@ import { defineConfig } from 'vitest/config';
 import { BaseSequencer } from 'vitest/node';
 import { sequencerClass } from './scripts/test-sequencer.mjs';
 import { isUnitFile, LIB_TESTS, RULE_TESTS } from './scripts/test-pools.mjs';
-// Workers per run. Locally half the cores: with one worker per core the tests that spawn git and node starve the machine.
-// In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
-// does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
-const LOCAL_MAX_WORKERS = '50%';
-const E2E_LOCAL_FORKS = 4;
-function ciMaxWorkers(env) {
-  const v = String(env.RAVENSEAT_CI_MAX_WORKERS || '').trim();
-  if (!env.CI || !v) return null;
-  const pct = /^(\d{1,3})%$/.exec(v);
-  if (pct) return Number(pct[1]) >= 1 && Number(pct[1]) <= 100 ? v : null;
-  return /^\d{1,2}$/.test(v) && Number(v) >= 1 ? Number(v) : null;
-}
+// Workers and e2e forks per run: one decision, in scripts/test-load.mjs poolFor (TEST-EFF-1). Locally half the cores as
+// workers (LOCAL_MAX_WORKERS): with one worker per core the tests that spawn git and node starve the machine. The e2e
+// forks are an explicit --poolOptions.forks.maxForks (test:changed's load plan), else min(E2E_LOCAL_FORKS, the effective
+// --maxWorkers): vitest takes poolOptions.forks.maxForks before maxWorkers, so a fixed fork count here would ignore a
+// lowered --maxWorkers. In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise the workers
+// (.github/workflows/ci.yml): a runner does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts;
+// anything else keeps the local value. test-load.mjs is a module, not a runnable script (PHASE-RECURSE-1).
+import { poolFor } from './scripts/test-load.mjs';
+const POOL = poolFor({ argv: process.argv.slice(2), env: process.env });
+// The effective counts for the run log (scripts/test-runs.mjs adds them to a plain vitest run's row). Set after the
+// hermetic clean-up above, so a nested run never reads its parent's value.
+process.env.RAVENSEAT_TEST_POOL = `${POOL.workers ?? ''}/${POOL.forks ?? ''}`;
 // P2 (test audit 11.12): the suite as projects.
 //   - unit: files in lib/__tests__ that start no process, mount no DOM, use no shared helper, fake timer, spy or mock
 //     (found by reading the files, UNIT_SIGNS): run in threads without isolation (no fork and no fresh module graph
@@ -143,12 +143,14 @@ export default defineConfig({
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
     setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
     globalSetup: ['tests/orchestrator/__tests__/redteam/project.ts'],
-    maxWorkers: ciMaxWorkers(process.env) ?? LOCAL_MAX_WORKERS,
-    // LOAD-2 (owner 11.12): locally at most 2 forks (the e2e project; unit runs in threads and keeps maxWorkers). Each e2e
-    // file spawns the CLI, git and at times a whole nested vitest, so 4 forks reached about 480 node processes and left
-    // 1 GB free (run 11.12 22:07). vitest reads poolOptions from the root config only, not per project. CI keeps its own.
-    // Any CI (also ci-weekly.yml, which sets no RAVENSEAT_CI_MAX_WORKERS) keeps vitest's own fork count.
-    ...(process.env.CI ? {} : { poolOptions: { forks: { minForks: 1, maxForks: E2E_LOCAL_FORKS } } }),
+    maxWorkers: POOL.maxWorkers,
+    // LOAD-2 (owner 11.12) capped the local e2e forks (unit runs in threads and keeps maxWorkers): each e2e file spawns the
+    // CLI, git and at times a whole nested vitest, so 4 forks next to the unit threads reached about 480 node processes
+    // and left 1 GB free (run 11.12 22:07). Since unit runs first and alone (groupOrder) the cap is E2E_LOCAL_FORKS (4,
+    // scripts/test-load.mjs), lowered with --maxWorkers or by the load plan (TEST-EFF-1). vitest reads poolOptions from
+    // the root config only, not per project. Any CI (also ci-weekly.yml, which sets no RAVENSEAT_CI_MAX_WORKERS) keeps
+    // vitest's own fork count.
+    ...(POOL.maxForks === null ? {} : { poolOptions: { forks: { minForks: 1, maxForks: POOL.maxForks } } }),
     // The default output, plus a reporter that only counts the tests for the local test run log (scripts/test-runs.mjs,
     // testRuns.log). It prints nothing and never fails a run; without the file (a partial checkout) only the default.
     reporters: fs.existsSync(new URL('./scripts/test-run-reporter.mjs', import.meta.url)) ? ['default', './scripts/test-run-reporter.mjs'] : ['default'],

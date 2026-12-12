@@ -4,11 +4,20 @@
 //
 // Why: under high CPU load (parallel tracks, a red team run) vitest with half the cores and 60 s timeouts gives false
 // reds: a test that passes alone times out, or a worker RPC times out. So test:changed measures the load once before it
-// starts vitest, and on a busy machine gives vitest fewer workers and longer timeouts:
-//   - busy: CPU at least BUSY_CPU_PCT (70 %) over a short sample, or free memory below LOW_FREE_PCT (20 %);
-//   - then: a quarter of the cores (at least 1) as --maxWorkers, and 120 s as --testTimeout and --hookTimeout;
-//   - calm, or a measurement that is unknown (null): nothing changes, the vitest config's values stand.
-// One line says what changed and why; the run row gets load_cpu, load_free and load_workers.
+// starts vitest, and on a loaded machine gives vitest fewer workers, fewer e2e forks and longer timeouts. One decision
+// (TEST-EFF-1, LOAD_LEVELS below) sets both numbers, because vitest 3 takes poolOptions.forks.maxForks before maxWorkers:
+// lowering only --maxWorkers never lowered the e2e forks.
+//   level    when (CPU over a short sample, free memory)   unit workers      e2e forks   timeouts
+//   idle     below every threshold, or unknown (null)       config (50 %)     config (4)  config (60 s)
+//   normal   CPU >= 40 % or free < 35 %                     half the cores    2           config
+//   busy     CPU >= 70 % or free < 20 %                     a quarter         2           120 s
+//   high     CPU >= 90 % or free < 10 %                     a quarter         1           120 s
+// (workers at least 1; forks never above the workers). The values are a first cut, to be tuned from the test-run log.
+// Every local run, with or without test:changed, gets the e2e forks from poolFor (vitest.config.mjs): an explicit
+// --poolOptions.forks.maxForks, else min(E2E_LOCAL_FORKS, the effective --maxWorkers), so a lowered --maxWorkers always
+// lowers the forks too. CI keeps vitest's own fork count and RAVENSEAT_CI_MAX_WORKERS, as before.
+// One line says what changed and why; the run row gets load_cpu, load_free, load_workers, load_level, and the effective
+// workers and forks (scripts/test-runs.mjs).
 //
 // On only with testChanged.adaptLoad true in queue.config.json (default false since TSP-4: no throttling the owner did
 // not turn on); RAVENSEAT_TEST_LOAD=off turns it off for one run.
@@ -36,6 +45,76 @@ export const LOW_FREE_PCT = 20;
 export const BUSY_TIMEOUT_MS = 120_000;
 /** How long the CPU sample takes. */
 const SAMPLE_MS = 500;
+
+/** The local vitest workers (vitest.config.mjs maxWorkers): half the cores. */
+export const LOCAL_MAX_WORKERS = '50%';
+/**
+ * The local e2e forks at most (vitest.config.mjs poolOptions.forks.maxForks). LOAD-2 began at 2 (11.12: 4 forks reached
+ * about 480 node processes); 4 since the e2e-concurrent group runs on its own (LOAD-4). Measure before changing it.
+ */
+export const E2E_LOCAL_FORKS = 4;
+
+/**
+ * The load levels, most loaded first (TEST-EFF-1). cpu: CPU at or over; free: free memory under; workers: a share of the
+ * cores; forks: the e2e forks at most; timeoutMs: null keeps the config's 60 s.
+ */
+export const LOAD_LEVELS = [
+  { level: 'high', cpu: 90, free: 10, workersShare: 1 / 4, forks: 1, timeoutMs: BUSY_TIMEOUT_MS },
+  { level: 'busy', cpu: BUSY_CPU_PCT, free: LOW_FREE_PCT, workersShare: 1 / 4, forks: 2, timeoutMs: BUSY_TIMEOUT_MS },
+  { level: 'normal', cpu: 40, free: 35, workersShare: 1 / 2, forks: 2, timeoutMs: null },
+];
+
+/** The cores vitest counts (os.availableParallelism, as vitest's own percentage does). */
+export function coreCount() {
+  return os.availableParallelism?.() ?? os.cpus().length;
+}
+
+/** A worker value ('50%' or a number) as a count, the way vitest 3 resolves it (getWorkersCountByPercentage). */
+export function resolveWorkers(value, cores = coreCount()) {
+  if (typeof value === 'string' && value.trim().endsWith('%')) {
+    const n = Math.round((Number.parseInt(value, 10) / 100) * cores);
+    return Math.max(1, Math.min(cores, n));
+  }
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : null;
+}
+
+/** The value of a CLI flag (`--name=v` or `--name v`) in argv, or null. */
+function flagValue(argv, name) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = String(argv[i]);
+    if (a === name && i + 1 < argv.length) return String(argv[i + 1]);
+    if (a.startsWith(`${name}=`)) return a.slice(name.length + 1);
+  }
+  return null;
+}
+
+/** RAVENSEAT_CI_MAX_WORKERS in CI: a percentage (1-100%) or a whole number (1-99); anything else (or not CI) null. */
+export function ciMaxWorkers(env) {
+  const v = String(env.RAVENSEAT_CI_MAX_WORKERS || '').trim();
+  if (!env.CI || !v) return null;
+  const pct = /^(\d{1,3})%$/.exec(v);
+  if (pct) return Number(pct[1]) >= 1 && Number(pct[1]) <= 100 ? v : null;
+  return /^\d{1,2}$/.test(v) && Number(v) >= 1 ? Number(v) : null;
+}
+
+/**
+ * The pool for one vitest run (vitest.config.mjs; pure apart from the core count). Gives { maxWorkers, maxForks,
+ * workers, forks }: maxWorkers for the config (the CI value, else LOCAL_MAX_WORKERS; vitest's CLI flag still wins on its
+ * own), maxForks for poolOptions.forks (null in CI: vitest's own count), and workers and forks as the effective counts
+ * for the run log. Locally the forks are an explicit --poolOptions.forks.maxForks, else min(E2E_LOCAL_FORKS, the
+ * effective workers): a lowered --maxWorkers lowers the forks too.
+ */
+export function poolFor({ argv = [], env = {}, cores = coreCount() } = {}) {
+  const ci = Boolean(env.CI);
+  const maxWorkers = (ci ? ciMaxWorkers(env) : null) ?? LOCAL_MAX_WORKERS;
+  const cliWorkers = flagValue(argv, '--maxWorkers') ?? flagValue(argv, '--max-workers');
+  const workers = resolveWorkers(cliWorkers ?? maxWorkers, cores) ?? resolveWorkers(maxWorkers, cores);
+  if (ci) return { maxWorkers, maxForks: null, workers, forks: null };
+  const cliForks = resolveWorkers(flagValue(argv, '--poolOptions.forks.maxForks'), cores);
+  const forks = cliForks ?? Math.max(1, Math.min(E2E_LOCAL_FORKS, workers));
+  return { maxWorkers, maxForks: forks, workers, forks };
+}
 
 /** The repo's testChanged settings ({} when the config cannot be read). */
 function testChanged(root) {
@@ -66,7 +145,9 @@ export function fixedArgs(root) {
   const args = [];
   if (workers !== null) args.push(`--maxWorkers=${workers}`);
   if (timeoutSec !== null) args.push(`--testTimeout=${timeoutSec * 1000}`, `--hookTimeout=${timeoutSec * 1000}`);
-  return { workers, timeoutSec, args };
+  // The forks follow the fixed workers (poolFor in vitest.config.mjs reads the same --maxWorkers); kept for the run row.
+  const forks = workers !== null ? Math.max(1, Math.min(E2E_LOCAL_FORKS, workers)) : null;
+  return { workers, forks, timeoutSec, args };
 }
 
 /** The one line for fixed values. */
@@ -83,30 +164,43 @@ function num(v) {
 }
 
 /**
- * The plan for a measurement: null on a calm machine (or an unknown measurement), else { workers, timeoutMs, reason }.
- * Pure.
+ * The one load decision for a measurement (LOAD_LEVELS): null when idle (or an unknown measurement), else
+ * { level, workers, forks, timeoutMs, reason }; workers at least 1, forks at least 1 and never above the workers. Pure.
  */
 export function loadPlan({ cpuPct, freeMemoryPct, cores }) {
   const cpu = num(cpuPct);
   const free = num(freeMemoryPct);
-  const why = [];
-  if (cpu !== null && cpu >= BUSY_CPU_PCT) why.push(`CPU ${Math.round(cpu)} % busy`);
-  if (free !== null && free < LOW_FREE_PCT) why.push(`free memory ${Math.round(free)} %`);
-  if (!why.length) return null;
   const n = num(cores) && cores > 0 ? cores : 1;
-  return { workers: Math.max(1, Math.floor(n / 4)), timeoutMs: BUSY_TIMEOUT_MS, reason: why.join(', ') };
+  for (const l of LOAD_LEVELS) {
+    const why = [];
+    if (cpu !== null && cpu >= l.cpu) why.push(`CPU ${Math.round(cpu)} % busy`);
+    if (free !== null && free < l.free) why.push(`free memory ${Math.round(free)} %`);
+    if (!why.length) continue;
+    const workers = Math.max(1, Math.floor(n * l.workersShare));
+    const forks = Math.max(1, Math.min(l.forks, workers));
+    return { level: l.level, workers, forks, timeoutMs: l.timeoutMs, reason: why.join(', ') };
+  }
+  return null;
 }
 
-/** The vitest flags for a plan ([] for null). */
+/** The vitest flags for a plan ([] for null): workers, e2e forks, and the timeouts when the level sets them. */
 export function vitestLoadArgs(plan) {
   if (!plan) return [];
-  return [`--maxWorkers=${plan.workers}`, `--testTimeout=${plan.timeoutMs}`, `--hookTimeout=${plan.timeoutMs}`];
+  const args = [`--maxWorkers=${plan.workers}`];
+  if (plan.forks) args.push(`--poolOptions.forks.maxForks=${plan.forks}`);
+  if (plan.timeoutMs) args.push(`--testTimeout=${plan.timeoutMs}`, `--hookTimeout=${plan.timeoutMs}`);
+  return args;
 }
 
 /** The one line test:changed prints for a plan. */
 export function loadLine(plan) {
   const w = plan.workers === 1 ? '1 vitest worker' : `${plan.workers} vitest workers`;
-  return `test:changed: the machine is busy (${plan.reason}), so ${w} and ${Math.round(plan.timeoutMs / 1000)} s timeouts (off: \`ravenseat settings set testChanged.adaptLoad off\` or RAVENSEAT_TEST_LOAD=off; fixed values: testChanged.workers).`;
+  const f = plan.forks ? `${plan.forks} e2e fork${plan.forks === 1 ? '' : 's'}` : null;
+  const t = plan.timeoutMs ? `${Math.round(plan.timeoutMs / 1000)} s timeouts` : null;
+  const what = [w, f, t].filter(Boolean);
+  const list = what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what.at(-1)}` : what[0];
+  const level = plan.level ?? 'busy';
+  return `test:changed: the machine is ${level === 'high' ? 'very busy' : level === 'normal' ? 'loaded' : 'busy'} (${plan.reason}), so ${list} (off: \`ravenseat settings set testChanged.adaptLoad off\` or RAVENSEAT_TEST_LOAD=off; fixed values: testChanged.workers).`;
 }
 
 /**

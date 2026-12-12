@@ -116,9 +116,10 @@
 // drop a test; a changed text, another version of this script or a broken entry is parsed again. The row gets
 // scan_hits and scan_misses. RAVENSEAT_TEST_PICK_CACHE=off turns it off for one run.
 //
-// Load-adaptive (scripts/test-load.mjs, setting testChanged.adaptLoad, default off since TSP-4): on a busy machine (CPU at least 70 %
-// or free memory under 20 %) vitest gets a quarter of the cores and 120 s timeouts, with one line saying so, and the row
-// gets load_cpu, load_free and load_workers. RAVENSEAT_TEST_LOAD=off turns it off for one run.
+// Load-adaptive (scripts/test-load.mjs, setting testChanged.adaptLoad, default off since TSP-4): on a loaded machine one
+// decision (loadPlan, TEST-EFF-1) sets vitest's workers, the e2e forks and the timeouts, with one line saying so, and the
+// row gets load_cpu, load_free, load_workers and load_level. RAVENSEAT_TEST_LOAD=off turns it off for one run. Every run
+// row gets the effective workers and forks (poolFor).
 //
 // The pick is a pure function (selectTests) over a list of changed files and the repo's files with their text, so it is
 // tested without git: scripts/__tests__/testChanged.test.mjs.
@@ -130,7 +131,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fixedArgs, fixedLine, loadLine, measurePlan, vitestLoadArgs } from './test-load.mjs';
+import { fixedArgs, fixedLine, loadLine, measurePlan, poolFor, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 import { isUnitFile } from './test-pools.mjs';
 
@@ -2788,6 +2789,28 @@ function stats(argv) {
 }
 
 /**
+ * The vitest arguments without the heavy red-team test files: { args, heavy }. Only a named test file is dropped; an
+ * `--exclude <file>` pair (a FULL run, excludes()) stays whole, since excluding a heavy file is what we want anyway.
+ * Dropping only the file left a bare `--exclude` before the next flag, which vitest read as `true` and crashed in its
+ * glob (TypeError: result.replace is not a function; TEST-EFF-1 fix round 1). Pure apart from heavyRedteam's read.
+ */
+export function withoutHeavy(args, isHeavy = (f) => heavyRedteam(f)) {
+  const out = [];
+  const heavy = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--exclude' && i + 1 < args.length) {
+      out.push(a, args[++i]);
+      continue;
+    }
+    if (!String(a).startsWith('-') && isHeavy(a)) heavy.push(a);
+    else out.push(a);
+  }
+  // A run of only `--exclude` pairs is a FULL run, never "nothing left": it keeps its args even when every pair is heavy.
+  return { args: out, heavy };
+}
+
+/**
  * A heavy red-team file: in __tests__/redteam, builds a whole project (imports ./project, ./merge or ./lab). The same
  * rule as RED_HEAVY in vitest.config.mjs.
  */
@@ -2810,10 +2833,10 @@ export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT,
 function vitest(testFiles, row) {
   // Owner 11.12: the heavy red-team files never run with other tests. The fast set runs before push (gates.full: npm run
   // redteam), the rest in CI only (npm run redteam:all; TC-1d, owner 12.12).
-  const heavy = testFiles.filter((f) => heavyRedteam(f));
+  const { args: kept, heavy } = withoutHeavy(testFiles);
   if (heavy.length) {
     console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run in npm run redteam (before push) or redteam:all (CI): ${heavy.join(', ')}`);
-    testFiles = testFiles.filter((f) => !heavy.includes(f));
+    testFiles = kept;
     if (!testFiles.length) return 0;
   }
   const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
@@ -2828,7 +2851,7 @@ function vitest(testFiles, row) {
   const { plan, load } = measurePlan(ROOT);
   if (plan) {
     console.log(loadLine(plan));
-    row = { ...row, load_cpu: load?.cpuPct ?? undefined, load_free: load?.freeMemoryPct ?? undefined, load_workers: plan.workers };
+    row = { ...row, load_cpu: load?.cpuPct ?? undefined, load_free: load?.freeMemoryPct ?? undefined, load_workers: plan.workers, load_level: plan.level };
   }
   // Fixed workers and timeouts (testChanged.workers, testChanged.testTimeoutSec; TSP-4): the owner's values, said in one line.
   const fixed = plan ? null : fixedArgs(ROOT);
@@ -2836,8 +2859,12 @@ function vitest(testFiles, row) {
     console.log(fixedLine(fixed));
     row = { ...row, load_workers: fixed.workers ?? undefined };
   }
+  const poolArgs = plan ? vitestLoadArgs(plan) : fixed?.args ?? [];
+  // The run's effective workers and e2e forks (TEST-EFF-1): the same poolFor the child's vitest.config.mjs runs on these flags.
+  const pool = poolFor({ argv: poolArgs, env: process.env });
+  row = { ...row, workers: pool.workers ?? undefined, forks: pool.forks ?? undefined };
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [bin, 'run', ...(plan ? vitestLoadArgs(plan) : fixed?.args ?? []), ...testFiles], { cwd: ROOT, stdio: 'inherit', env });
+  const r = spawnSync(process.execPath, [bin, 'run', ...poolArgs, ...testFiles], { cwd: ROOT, stdio: 'inherit', env });
   const code = r.status ?? 1;
   let counts = {};
   try {

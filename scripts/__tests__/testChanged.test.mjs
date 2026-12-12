@@ -53,9 +53,29 @@ import {
   testListings,
   transitiveImporters,
   withConsistency,
+  withoutHeavy,
 } from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
+
+describe('withoutHeavy: heavy red-team files leave the vitest args without breaking them (TEST-EFF-1 fix round 1)', () => {
+  const HEAVY = 'tests/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts';
+  const isHeavy = (f) => f === HEAVY;
+  it('a FULL run keeps every --exclude pair whole, so no bare --exclude reaches vitest', () => {
+    const args = ['--exclude', 'a.test.ts', '--exclude', HEAVY, '--exclude', 'b.test.ts'];
+    const r = withoutHeavy(args, isHeavy);
+    expect(r.args).toEqual(args);
+    expect(r.heavy).toEqual([]);
+    for (let i = 0; i < r.args.length; i += 2) {
+      expect(r.args[i]).toBe('--exclude');
+      expect(r.args[i + 1]).not.toMatch(/^-/);
+    }
+  });
+  it('a named heavy test file is left out and reported', () => {
+    expect(withoutHeavy(['a.test.ts', HEAVY], isHeavy)).toEqual({ args: ['a.test.ts'], heavy: [HEAVY] });
+    expect(withoutHeavy([HEAVY], isHeavy)).toEqual({ args: [], heavy: [HEAVY] });
+  });
+});
 
 /** The fake repo: path -> text (null for a file whose text is never read, like an image). */
 function repo(extra = {}) {
