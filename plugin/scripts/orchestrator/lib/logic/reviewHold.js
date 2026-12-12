@@ -20,7 +20,7 @@
 // Tested in lib/__tests__/reviewHold.test.ts.
 // =============================================================
 
-const { utcText } = require('./base.js');
+const { utcText, openBlockOf } = require('./base.js');
 const { reviewHolder } = require('./projects.js');
 const { parkedNow } = require('./ranking.js');
 const { isAgentSource } = require('./questions.js');
@@ -172,13 +172,6 @@ function resolvedSetOf(resolved) {
   return resolved && typeof resolved === 'object' ? new Set(Object.keys(resolved)) : new Set();
 }
 
-/** The open block on a task (no `to`), newest first, or null. */
-function openBlock(o) {
-  const list = Array.isArray(o?.blocks) ? o.blocks : [];
-  for (let i = list.length - 1; i >= 0; i -= 1) if (list[i] && !list[i].to) return list[i];
-  return null;
-}
-
 /**
  * Why a review task waits now (so it takes no run slot), or null when it is worked on, is held (park; counted apart)
  * or is not a review task. In order: `busy` (the ids being received or merged now, gates running) holds the slot;
@@ -192,7 +185,10 @@ function openBlock(o) {
 function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null } = {}) {
   if (!o || !reviewHolder(o) || heldInReview(o, now)) return null;
   if (busy?.has?.(o.id)) return null;
-  const b = openBlock(o);
+  // The shared open-block reader (base.js openBlockOf; a task has at most one open block, monitor.js openBlock).
+  const b = openBlockOf(o);
+  // Loaded here: reviewIdle.js requires this file (its lastTouch is reused, not copied).
+  const RI = require('../reviewIdle.js');
   if (b && OWNER_WAIT_CODES.includes(b.code)) return `waits on the owner (open block ${b.code})`;
   if (b && BASE_WAIT_CODES.includes(b.code)) return `waits on a conflict with the base (open block ${b.code})`;
   const rs = resolvedSetOf(resolved);
@@ -200,8 +196,7 @@ function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_F
   if (cards.length) return `waits on an owner card (${cards.join(', ')})`;
   const min = Number(spinMin);
   if (Number.isFinite(min) && min > 0) {
-    // Loaded here: reviewIdle.js requires this file.
-    const last = require('../reviewIdle.js').lastTouch(o);
+    const last = RI.lastTouch(o);
     if (last > 0 && now - last > min * 60_000)
       return `no activity for ${Math.round((now - last) / 60_000)} min (over spinMin ${min})`;
   }

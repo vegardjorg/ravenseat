@@ -36,6 +36,75 @@ function maxReviewFor(g) {
   return Number(g?.maxConcurrent ?? DEFAULT_LIMITS.maxConcurrent);
 }
 
+/** How long one reading of liveBusyIds is reused (one fill or next calls spaceUse many times). */
+const BUSY_TTL_MS = 2_000;
+let busyCache = null;
+
+/** A word from a receive or merge command line that can be a task id (no option, path, space or punctuation). */
+const idWord = (w) => typeof w === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(w);
+
+/**
+ * SLOT-FREE-1 (review fix M1): the ids of the tasks being received or merged right now, so they keep their run slot.
+ * Read from (each part fails open to "none"): the live receive and merge runs of the wait mode (<dataFolder>/runs,
+ * lib/waitMode.js runState running; the id words of their command line), the merge lock (<dataFolder>/.mergeLock, a
+ * live token's `task`), and the machine's gate queue (lib/gateQueue.js: the slot holders and waiters of this project
+ * with a `track`). Reused for BUSY_TTL_MS per data folder.
+ * @param {{ folder?: string, now?: number, fresh?: boolean }} [opt]
+ * @returns {Set<string>}
+ */
+function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
+  let dir = folder;
+  if (!dir) {
+    try {
+      dir = dataFolder();
+    } catch {
+      return new Set(); // no config: nothing to read
+    }
+  }
+  if (!fresh && busyCache && busyCache.dir === dir && Math.abs(now - busyCache.at) < BUSY_TTL_MS) return busyCache.ids;
+  const ids = new Set();
+  const fs = require('node:fs');
+  const path = require('node:path');
+  try {
+    const WM = require('../waitMode.js');
+    const runs = WM.runsFolder(dir);
+    for (const n of fs.readdirSync(runs)) {
+      const m = /^((?:receive|merge)-[a-z0-9]+)\.json$/.exec(n);
+      if (!m) continue;
+      const s = WM.runState(runs, m[1], { now });
+      if (!s.running || !['receive', 'merge'].includes(s.meta?.command)) continue;
+      for (const a of Array.isArray(s.meta.args) ? s.meta.args : []) if (idWord(a)) ids.add(a);
+    }
+  } catch {
+    // error-ignored: no runs folder (no wait-mode run yet)
+  }
+  try {
+    const QL = require('../queueLock.js');
+    const st = QL.readState(require('../mergeLock.js').lockFile(dir));
+    for (const t of st?.tokens ?? []) {
+      const o = t.owner;
+      if (!o || !idWord(o.task)) continue;
+      const here = o.hostname === require('node:os').hostname();
+      if (!here || QL.tokenAlive(o.pid, o)) ids.add(o.task);
+    }
+  } catch {
+    // error-ignored: no merge lock
+  }
+  try {
+    const c = cfg();
+    const GQ = require('../gateQueue.js');
+    const setup = GQ.setupFrom(c);
+    const project = c.projectName ?? (c.root ? path.basename(c.root) : null);
+    const mine = (h) => idWord(h?.track) && (!project || !h.project || h.project === project);
+    for (const h of GQ.heldBy(setup.root, setup.slots)) if (mine(h)) ids.add(h.track);
+    for (const t of GQ.readLine(setup.root, { prune: false })) if (mine(t)) ids.add(t.track);
+  } catch {
+    // error-ignored: no config or no gate queue folder
+  }
+  busyCache = { dir, at: now, ids };
+  return ids;
+}
+
 /**
  * The slots in use now, with the same rules as selectNext: agents (running with no delivery seen, without picked_by;
  * counterAsAgent) toward maxConcurrent and maxDPlus; all that own something (active ones, not records outside the queue)
@@ -44,14 +113,16 @@ function maxReviewFor(g) {
  * SLOT-FREE-1 (owner 12.12): a review task that waits (reviewHold.js reviewWaitReason: an open owner or base-conflict
  * block, an unanswered owner card, no activity past spinMin) is set aside: no run slot, only maxReview. `setAside` lists
  * them with the reason, `setAsideLines` is one line each for fill and next. `busy` (option): the ids being received or
- * merged now (gates running); they keep their slot whatever else they wait on.
+ * merged now (gates running); they keep their slot whatever else they wait on. Left out, spaceUse reads them itself
+ * (liveBusyIds: the live receive and merge runs, the merge lock, the gate queue), but only when some task would be set
+ * aside, so every caller (fill, next, selectNext, state, the board) gets the same answer without passing it.
  * @param {object} queue
- * @param {{ now?: number, busy?: Set<string>|null }} [opt]
+ * @param {{ now?: number, busy?: Set<string>|null }} [opt] busy null: none is busy (no reading)
  * @returns {{ limits: object, agents: number, available: number, dPlus: number, db: number, perDomain: Map<string, number>,
  *   review: number, maxReview: number|null, reviewIds: string[], reviewFull: boolean, reviewLine: string|null,
  *   reviewSlots: number, setAside: { id: string, why: string }[], setAsideLines: string[] }}
  */
-function spaceUse(queue, { now = Date.now(), busy = null } = {}) {
+function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const tasks = queue.tasks ?? [];
   const g = { ...DEFAULT_LIMITS, ...(queue.limits ?? {}) };
   // Records outside the queue own files (blockers), but take no slot within the limits.
@@ -63,9 +134,13 @@ function spaceUse(queue, { now = Date.now(), busy = null } = {}) {
   const maxReview = maxReviewFor(g);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
   const takesSlot = g.reviewTakesSlot !== false;
-  const setAside = takesSlot
-    ? RH.setAsideList(tasks, { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue), busy })
-    : [];
+  const asideOpt = { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue) };
+  let setAside = takesSlot ? RH.setAsideList(tasks, { ...asideOpt, busy: busy ?? null }) : [];
+  // Review fix M1: a task under receive or merge keeps its slot. Read only when something would be set aside.
+  if (setAside.length && busy === undefined) {
+    const live = liveBusyIds({ now });
+    if (setAside.some((x) => live.has(x.id))) setAside = setAside.filter((x) => !live.has(x.id));
+  }
   const asideIds = new Set(setAside.map((x) => x.id));
   const reviewSlots = takesSlot ? inReview.filter((id) => !asideIds.has(id)).length : 0;
   return {
@@ -639,6 +714,7 @@ module.exports = {
   drainLine,
   drainGuard,
   spaceUse,
+  liveBusyIds,
   maxReviewFor,
   unblocks,
   fixesRedBase,

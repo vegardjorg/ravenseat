@@ -118,7 +118,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
   const temporary: string[] = [];
   afterAll(() => temporary.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
-  it('4 owner-waiting review tasks with maxConcurrent 4: SET ASIDE lines, and the ready task starts', () => {
+  function setup(q: ReturnType<typeof queueOf>) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-slotfree-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -129,7 +129,6 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
     g(['add', '--', 'README.md']);
     g(['commit', '-q', '-m', 'start']);
-    const q = queueOf([ownerWait('R1'), ownerWait('R2'), ownerWait('R3'), ownerWait('R4'), task('NEW')]);
     fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ ...q, next_migr: 100 }));
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: null } }));
@@ -151,6 +150,11 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
       });
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
     };
+    return { folder, run };
+  }
+
+  it('4 owner-waiting review tasks with maxConcurrent 4: SET ASIDE lines, and the ready task starts', () => {
+    const { folder, run } = setup(queueOf([ownerWait('R1'), ownerWait('R2'), ownerWait('R3'), ownerWait('R4'), task('NEW')]));
     const line = 'SET ASIDE R1: waits on the owner (open block track-question); takes no run slot (counts only against maxReview)';
     const n = run(['next']);
     expect(n.code).toBe(0);
@@ -161,6 +165,31 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(f.out).toContain('SET ASIDE R4:');
     const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] };
     expect(after.tasks.find((x) => x.id === 'NEW')?.status).toBe('running');
+  }, 180_000);
+
+  it('review fix M1: a review task with a live receive run and an old touch keeps its slot', () => {
+    const old = task('R1', { status: 'review', review_at: iso(now - 120 * MIN) });
+    const { folder, run } = setup(queueOf([old, task('NEW')], { maxConcurrent: 1, spinMin: 15 }));
+    // Without a live run the old touch sets it aside, and NEW is offered.
+    const before = run(['next']);
+    expect(before.code, before.error).toBe(0);
+    expect(before.out).toContain('SET ASIDE R1: no activity for 120 min');
+    expect(before.out).toMatch(/^NEW\b/m);
+    // A live wait-mode receive run for R1 (lib/waitMode.js: <dataFolder>/runs/<id>.json and a live pid).
+    const runs = path.join(folder, 'runs');
+    fs.mkdirSync(runs, { recursive: true });
+    const id = 'receive-test1';
+    fs.writeFileSync(
+      path.join(runs, `${id}.json`),
+      JSON.stringify({ id, command: 'receive', args: ['R1', '--scratchpad', 'x'], startedAt: new Date().toISOString(), hardSec: 3600 }),
+    );
+    fs.writeFileSync(path.join(runs, `${id}.pid`), String(process.pid));
+    const during = run(['next']);
+    expect(during.code, during.error).toBe(0);
+    expect(during.out).not.toContain('SET ASIDE R1');
+    expect(during.out).not.toMatch(/^NEW\b/m);
+    // The same reading as a unit: liveBusyIds sees R1.
+    expect([...GU.liveBusyIds({ folder, fresh: true })]).toContain('R1');
   }, 180_000);
 });
 
