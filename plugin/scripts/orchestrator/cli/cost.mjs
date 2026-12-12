@@ -97,6 +97,10 @@ export function cmdLimit() {
   const queue = read();
   const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
   for (const n of L.LIMIT_NAME) console.log(`  ${n.padEnd(14)} ${L.limitText(n, g[n])}`);
+  // The review WIP limit (JAM-3): the queue's value, otherwise maxConcurrent; "off" = no limit (maxReviewFor).
+  const ownReview = Object.hasOwn(queue.limits ?? {}, 'maxReview');
+  const review = require('./lib/settingsView.js').valueOf({ key: 'limits.maxReview' }, { config: CONFIG, queue });
+  console.log(`  ${'maxReview'.padEnd(14)} ${L.limitText('maxReview', review)}${ownReview ? '' : ' (default: maxConcurrent)'}`);
   // The threshold for low parallelism (not a slot limit; default in queueDiagnose).
   console.log(`  ${'parallelThreshold'.padEnd(14)} ${D.thresholdFor(queue)}`);
   // The load limit (machine memory; the queue's value, otherwise queue.config.json) and the measurement now.

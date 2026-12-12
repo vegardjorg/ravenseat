@@ -26,6 +26,7 @@
   "limits.maxDPlus": ["big tasks","heavy tasks","too many agents","large tasks at once","parallel"],
   "limits.maxPerDomain": ["same area","parallel","at once","same part of code","conflicts"],
   "limits.maxDb": ["database","parallel","db load","at once","supabase","postgres"],
+  "limits.maxReview": ["review","wip","work in progress","too many in review","review backlog","nothing starts","merge first"],
   "usageLimit.pause": ["rate limit","quota","subscription limit","hit the limit","429","wait for reset"],
   "capacity.resetDay": ["subscription","usage reset","when does usage reset","week"],
   "capacity.resetClock": ["usage reset","subscription","time of day"],
