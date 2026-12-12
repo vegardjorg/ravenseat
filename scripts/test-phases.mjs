@@ -9,6 +9,9 @@
 //      files first from the measured file times (vitest's results cache, else scripts/slow-e2e.json), so the slowest
 //      file does not start last and stretch the wall clock.
 // Fail fast between the phases, never inside the main suite.
+// TEST-EFF-3: the main suite leaves out the files `npm run redteam` names (unless RAVENSEAT_REDTEAM=1): gates.full runs
+// that list right after it, so the light red-team files no longer run twice. A whole main suite writes its per-file
+// times (scripts/test-runs.mjs fileTimesRow, never in CI) for `node scripts/test-runs.mjs --propose-slow`.
 //
 // Which phase was red is said three ways, so a red consistency phase is never read as a full-suite result:
 //   - the vitest lines of the consistency phase carry the project label |consistency-phase| (the FAIL lines too, which
@@ -44,7 +47,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS } from './test-changed.mjs';
 import { sequencerClass } from './test-sequencer.mjs';
 import { upperDrive } from './test-changed.mjs';
-import { appendRun } from './test-runs.mjs';
+import { appendFileTimes, appendRun, fileTimesRow } from './test-runs.mjs';
 
 // INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
 // switch) made vitest load itself twice under two spellings of one path and fail with "Vitest failed to find the
@@ -105,14 +108,59 @@ export function phaseOutput({ label = null } = {}) {
   };
 }
 
+/**
+ * DEVTEST-LOG-1: what a red phase's counts say beyond the failed tests. vitest also exits 1 on unhandled errors and on a
+ * test file that failed by itself (an import, setup or hook error: no test in it failed), so a red run with 0 failed
+ * tests named no cause (owner 12.12: a full gate red with exit 1 and 0 failed tests out of 9,276). The counts come from
+ * the phase child (phaseCounts): `unhandled` and `failedFiles`. Both 0 while the phase is red: the exit code itself, and
+ * where to look. Counts not known (the child died before it wrote them): nothing is added. Pure.
+ */
+export function redCauseText(counts, exit) {
+  const c = counts ?? {};
+  const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+  const unhandled = n(c.unhandled);
+  const files = n(c.failedFiles);
+  const parts = [];
+  if (unhandled) parts.push(`${unhandled} unhandled error${unhandled === 1 ? '' : 's'}`);
+  if (files) parts.push(`${files} failed file${files === 1 ? '' : 's'} (import, setup or hook error)`);
+  if (parts.length) return `, ${parts.join(', ')}`;
+  if (unhandled === 0 && files === 0 && !n(c.failed))
+    return `, no failed test, unhandled error or failed file: vitest exit ${exit ?? '?'}${c.exitCode ? ` (exit code ${c.exitCode} set during the run)` : ''}, see the output above`;
+  return '';
+}
+
 /** The verdict line of a phase (printed just before vitest's summary block); `last`: no phase follows. */
 export function verdictLine(name, r, { last = name === 'main' } = {}) {
+  const red = () => `${r.counts?.failed ?? '?'} failed tests${redCauseText(r.counts, r.exit)}, ${r.sec} s`;
   if (name === 'consistency') {
     return r.exit === 0
       ? `test-phases: consistency phase green (${r.counts?.modules ?? '?'} files, ${r.counts?.tests ?? '?'} tests, ${r.sec} s)${last ? '' : '; the main suite starts next'}`
-      : `test-phases: RED in the consistency phase (${r.counts?.failed ?? '?'} failed tests, ${r.sec} s); the main suite was not started, so this is not a full-suite result`;
+      : `test-phases: RED in the consistency phase (${red()}); the main suite was not started, so this is not a full-suite result`;
   }
-  return r.exit === 0 ? `test-phases: main suite green (${r.sec} s), after a green consistency phase` : `test-phases: RED in the main suite (${r.counts?.failed ?? '?'} failed tests, ${r.sec} s), after a green consistency phase`;
+  return r.exit === 0 ? `test-phases: main suite green (${r.sec} s), after a green consistency phase` : `test-phases: RED in the main suite (${red()}), after a green consistency phase`;
+}
+
+/**
+ * DEVTEST-LOG-1: the counts a phase child adds to the counting reporter's (scripts/test-run-reporter.mjs counts only
+ * tests): unhandled errors, the test files with an error of their own or of a suite in them (an import, setup or hook
+ * error), and a non-zero process.exitCode vitest set. From vitest 3's state (`getUnhandledErrors`, `getFiles`). Pure.
+ */
+export function phaseCounts(state, exitCode = 0) {
+  const own = (t) => Array.isArray(t?.result?.errors) && t.result.errors.length > 0;
+  const suiteError = (t) => own(t) || (t?.type === 'suite' && Array.isArray(t.tasks) && t.tasks.some((x) => x?.type === 'suite' && suiteError(x)));
+  let unhandled = 0;
+  let failedFiles = 0;
+  try {
+    unhandled = (state?.getUnhandledErrors?.() ?? []).length;
+  } catch {
+    unhandled = 0; // error-ignored: a count less, never a changed exit
+  }
+  try {
+    failedFiles = (state?.getFiles?.() ?? []).filter((f) => suiteError(f)).length;
+  } catch {
+    failedFiles = 0; // error-ignored: as above
+  }
+  return { unhandled, failedFiles, exitCode: Number(exitCode) || 0 };
 }
 
 /**
@@ -162,8 +210,9 @@ export async function runPhases({ runPhase, runGuards = null, log = () => {}, sa
  */
 async function spawnPhase(name, { last = true } = {}) {
   const out = path.join(os.tmpdir(), `ravenseat-test-phase-${name}-${process.pid}-${Date.now()}.json`);
+  const causeOut = `${out}.cause.json`; // DEVTEST-LOG-1: phaseCounts, written by the phase child
   const t0 = Date.now();
-  const env = { ...process.env, RAVENSEAT_TEST_RUN_OUT: out };
+  const env = { ...process.env, RAVENSEAT_TEST_RUN_OUT: out, RAVENSEAT_TEST_PHASE_OUT: causeOut };
   if (process.stdout.isTTY && env.FORCE_COLOR === undefined && env.NO_COLOR === undefined) env.FORCE_COLOR = '1';
   const child = spawn(process.execPath, [SELF, '--phase', name], { cwd: ROOT, stdio: ['inherit', 'pipe', 'pipe'], env });
   const filter = phaseOutput({ label: name === 'consistency' ? CONSISTENCY_LABEL : null });
@@ -189,6 +238,14 @@ async function spawnPhase(name, { last = true } = {}) {
   } catch {
     // error-ignored: the counts are optional
   }
+  try {
+    if (fs.existsSync(causeOut)) {
+      counts = { ...counts, ...JSON.parse(fs.readFileSync(causeOut, 'utf8')) };
+      fs.rmSync(causeOut, { force: true });
+    }
+  } catch {
+    // error-ignored: the cause counts are optional too
+  }
   const r = { exit: status, sec, counts };
   // A green phase that another follows (the consistency phase): its summary block is left out (one summary per run).
   for (const x of filter.end(verdictLine(name, r, { last }), { summary: last || status !== 0 })) process.stdout.write(x + '\n');
@@ -200,16 +257,58 @@ async function phase(name, extra = []) {
   const { startVitest, BaseSequencer } = await import('vitest/node');
   const consistency = consistencyFiles();
   const LongestFirst = sequencerClass(BaseSequencer);
+  // TEST-EFF-3: the red-team files of `npm run redteam` run there (gates.full runs it right after this suite), so the
+  // main suite leaves them out unless RAVENSEAT_REDTEAM=1: the six light ones ran twice in every full gate.
+  const redteam = process.env.RAVENSEAT_REDTEAM === '1' ? [] : redteamScriptFiles();
   const options =
     name === 'consistency'
       ? { root: ROOT, run: true, watch: false, name: CONSISTENCY_LABEL }
-      : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: consistency, sequence: { sequencer: LongestFirst } };
+      : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: [...consistency, ...redteam], sequence: { sequencer: LongestFirst } };
   const filters = name === 'consistency' ? consistency : extra;
   if (name === 'consistency' && !filters.length) return 0;
+  const freeAtStart = freeMemoryPct();
+  const t0 = Date.now();
   const ctx = await startVitest('test', filters, options);
   if (!ctx) return 1;
+  // TEST-EFF-3: a whole main suite (no file filters) writes its per-file times (scripts/test-runs.mjs, never in CI), the
+  // input of `node scripts/test-runs.mjs --propose-slow`.
+  if (name === 'main' && !extra.length) {
+    const failedNow = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
+    appendFileTimes(
+      fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct: [freeAtStart, freeMemoryPct()] }),
+      { root: ROOT },
+    );
+  }
+  const causeOut = process.env.RAVENSEAT_TEST_PHASE_OUT;
+  if (causeOut) {
+    try {
+      fs.writeFileSync(causeOut, JSON.stringify(phaseCounts(ctx.state, process.exitCode)));
+    } catch {
+      // error-ignored: the verdict line then names no cause beyond the failed tests
+    }
+  }
   const failed = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
   return failed || process.exitCode ? 1 : 0;
+}
+
+/** Free memory in % of the total (os.freemem), for the per-file times row's overload mark. */
+function freeMemoryPct() {
+  return (os.freemem() / os.totalmem()) * 100;
+}
+
+/**
+ * TEST-EFF-3: the test files `npm run redteam` names (package.json scripts.redteam, the paths under __tests__/redteam),
+ * repo-relative with forward slashes. [] when it cannot be read: nothing is left out then. Pure apart from the read
+ * (`text`: the package.json text, for the tests).
+ */
+export function redteamScriptFiles(text = null) {
+  try {
+    const pkg = JSON.parse(text ?? fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const script = String(pkg?.scripts?.redteam ?? '');
+    return script.split(/\s+/).filter((a) => /(^|\/)__tests__\/redteam\/[^/]+\.test\.(ts|mjs)$/.test(a.replace(/\\/g, '/')));
+  } catch {
+    return []; // error-ignored: no list, nothing left out
+  }
 }
 
 /** `vitest run <args>` as before (a filtered or sharded run). Gives the exit code. */

@@ -239,6 +239,109 @@ const option = (name) => {
 const K = config();
 // GQ-1: when this run was asked for. Its time budget runs from here, so a wait for a slot or a lock counts against it.
 const RUN_T0 = Date.now();
+
+// ---- Gate logs (DEVTEST-LOG-1): each command's full output, by default ------------------------------------------------
+// Owner 12.12: a full gate went red with 0 failed tests and its output was lost, as only --log kept it. Now every run
+// writes each command's full output (first runs, reruns, precheck checks) to <dataFolder>/gate-logs/<run id>-<n>.log,
+// --log or not; the time log row (`log_files`, the commands still red) and the red closing line name the files.
+// Keep rule: the last 20 runs, none older than 7 days (pruneGateLogs, at a run's first log, until the shared cleanup
+// CLEANUP-1 registers gate-logs/ with that rule). The output is redacted before it is written. Fail open: a log that
+// cannot be written is no log.
+const GATE_LOG_RUN = `${new Date(RUN_T0).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}-${process.pid}`;
+const gateLogFiles = new Map(); // command -> the file of its latest run
+let gateLogCount = 0;
+// The gate log files of the precheck commands that were not green, for the row and the red line (--precheck).
+const precheckRedLogs = [];
+let gateLogDir; // undefined: not asked yet; null: no gate logs in this run
+/**
+ * The gate log folder, or null when it would put a file into the tree this run checks: a data folder inside that tree
+ * that git does not ignore (a project whose dataFolder is tracked, a test project). An untracked file there would make
+ * the run's own tree unclean and show up as a changed file of the precheck. Asked once.
+ */
+function gateLogFolder() {
+  if (gateLogDir !== undefined) return gateLogDir;
+  gateLogDir = null;
+  try {
+    const dir = path.join(require('./lib/queueConfig.js').dataFolder(), 'gate-logs');
+    const inside = (tree) => {
+      const rel = path.relative(tree, dir);
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    };
+    for (const tree of new Set([cwd, runCwd])) {
+      if (!inside(tree)) continue;
+      // exit 0: ignored. 1: not ignored, 128: not a repo or an error; both leave the logs out.
+      const r = spawnSync('git', ['-C', tree, 'check-ignore', '-q', '--no-index', path.join(dir, 'x.log')], { encoding: 'utf8', timeout: 10000 });
+      if (r.status !== 0) return gateLogDir;
+    }
+    gateLogDir = dir;
+  } catch {
+    gateLogDir = null; // error-ignored: no gate logs, the run is not affected
+  }
+  return gateLogDir;
+}
+/**
+ * Review M1 (light): the keep rule, until the shared cleanup (CLEANUP-1) takes it over: before a run's first gate log,
+ * files older than GATE_LOG_KEEP_DAYS go, and of the rest only the newest GATE_LOG_KEEP_RUNS runs (a run is the
+ * `<stamp>-<pid>` prefix of its files) stay. Only plain files named as writeGateLog names them. Fail open.
+ * QUEUE_GATE_LOG_KEEP_RUNS sets the run count in the tests only.
+ */
+const GATE_LOG_KEEP_DAYS = 7;
+const GATE_LOG_NAME = /^(\d{8}T\d{6}Z-\d+)-\d+\.log$/;
+function pruneGateLogs(dir, now = Date.now()) {
+  try {
+    const keepRuns = Number(process.env.QUEUE_GATE_LOG_KEEP_RUNS) > 0 ? Number(process.env.QUEUE_GATE_LOG_KEEP_RUNS) : 20;
+    const files = [];
+    for (const name of fs.readdirSync(dir)) {
+      const m = GATE_LOG_NAME.exec(name);
+      if (!m) continue;
+      const full = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isFile()) files.push({ full, run: m[1], mtime: st.mtimeMs });
+      } catch {
+        // error-ignored: gone meanwhile
+      }
+    }
+    const old = (f) => now - f.mtime > GATE_LOG_KEEP_DAYS * 86_400_000;
+    // The stamp sorts by time; this run's own files are not written yet, so it keeps keepRuns - 1 earlier runs.
+    const runs = [...new Set(files.filter((f) => !old(f)).map((f) => f.run))].sort().reverse();
+    const kept = new Set(runs.slice(0, Math.max(0, keepRuns - 1)));
+    for (const f of files)
+      if (old(f) || !kept.has(f.run)) {
+        try {
+          fs.rmSync(f.full, { force: true });
+        } catch {
+          // error-ignored: removed by the next run
+        }
+      }
+  } catch {
+    // error-ignored: housekeeping never changes the run
+  }
+}
+/** Writes one command run's full output to its own gate log file and gives the path, or null when it cannot. */
+function writeGateLog(command, what, text) {
+  try {
+    const dir = gateLogFolder();
+    if (!dir) return null;
+    fs.mkdirSync(dir, { recursive: true });
+    if (gateLogCount === 0) pruneGateLogs(dir);
+    const file = path.join(dir, `${GATE_LOG_RUN}-${++gateLogCount}.log`);
+    // Review M1 (security): redacted before it is written (lib/askBundle.js redact, which also takes the project's own
+    // secret literals, lib/secretLiterals.js), as the gate excerpt is (lib/failureSignature.js gateExcerpt): a token a
+    // command printed never lands in clear text in gate-logs/. The command line itself is redacted too.
+    const { redact } = require('./lib/askBundle.js');
+    const body = `gates ${process.argv.slice(2).join(' ')}\nin ${runCwd}\n===== ${command} (${what}) =====\n${logQuoted(text)}`;
+    fs.writeFileSync(file, redact(body).text);
+    gateLogFiles.set(command, file);
+    return file;
+  } catch {
+    return null; // error-ignored: the gate's result never depends on its log
+  }
+}
+/** The gate log files of these commands (the latest run of each), for the time log row and the red closing line. */
+function gateLogsOf(commands) {
+  return [...new Set(commands.map((c) => gateLogFiles.get(c)).filter(Boolean))];
+}
 // queue.config.json exists but does not parse: stop (H3); empty default gates would report a green run.
 require('./lib/queueConfig.js').stopIfConfigUnreadable(K);
 
@@ -297,7 +400,7 @@ let cleanRun = null;
  * Appends this run's `gate` row to the time log (lib/timeLogRows.js). Fail open: every error is swallowed, so the log
  * can never change the gate's result or exit code.
  */
-function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, rerunDurations = null, errors = null }) {
+function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, rerunDurations = null, errors = null, logFiles = null }) {
   try {
     const head = headNow();
     const branch = head.branch;
@@ -315,6 +418,10 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
     const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, rerunDurations, errors, evidence });
+    // DEVTEST-LOG-1: the gate log files of the commands still red (their full output), so a red row with a short or
+    // empty error excerpt still says where the output is. Only on a row that is not green.
+    const logs = exit !== 0 ? (logFiles ?? gateLogsOf(row.failed ?? failed ?? [])) : [];
+    if (logs.length) row.log_files = logs;
     TL.appendRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
@@ -1070,9 +1177,11 @@ function medianFullSec(text, n = 5) {
   return { sec: s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2, runs: s.length };
 }
 
-/** One precheck command: runShell, and the output in the --log file. */
+/** One precheck command: runShell, and the output in its gate log file and the --log file. */
 async function runCommand(command, { timeoutMs }) {
   const r = await runShell(command, { timeoutMs });
+  const own = writeGateLog(command, `exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}`, r.out);
+  if (own && (r.status !== 0 || r.timedOut)) precheckRedLogs.push(own);
   if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}) =====\n${logQuoted(r.out)}`);
   return r;
 }
@@ -1103,6 +1212,7 @@ async function precheckMode() {
     exit,
     timedOut: r.status === 'TIMEOUT',
     durations: Object.fromEntries(ran.map((x) => [x.name, x.sec])),
+    logFiles: precheckRedLogs,
   });
   if (json)
     console.log(
@@ -1115,6 +1225,7 @@ async function precheckMode() {
   else {
     for (const l of P.precheckLines(r, { changedCount: ch.files.length, base: ch.base, totalSec })) console.log(l);
     if (!r.ok && logFile) console.log(`full log: ${logFile}`);
+    if (!r.ok && precheckRedLogs.length) console.log(`full output: ${precheckRedLogs.join(' ; ')}`);
   }
   return exit;
 }
@@ -1444,8 +1555,8 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // have ended: the first run and the two reruns (command and file), each with a fresh budget, plus 10 minutes.
     // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats). GT-1b (review L3):
     // from the budget granted now, not the ceiling a pick could reach; a pick that raises the budget raises it
-    // (raiseLease, from dynamicBudgetFor).
-    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: GBUD.leaseCeilingSec(budgetSec) }),
+    // (raiseLease, from dynamicBudgetFor). GT-LEASE-1: never under one long full run (leaseStartSec).
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: leaseStartSec() }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
   const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
@@ -1896,6 +2007,11 @@ function dynamicBudgetFor(t0) {
   return (pick) => {
     // Review L3 (fix round 2): the pick is the command's own output, so a command can claim `test:changed: FULL:` and
     // get the full-suite budget and a full row. Bounded by gates.budgetCeilingSec, not closed (docs/orchestration.md).
+    // GT-LEASE-1 (BATCH-S5 review L1): the row is this process's own (appendBudgetRow, the time measured here), so a
+    // gated command that prints such a line itself and then runs long adds a trusted full row. Repeated, that slowly
+    // raises the history's full budget (p90 x 1.25), but never past the ceiling: budgetFor clamps every budget at
+    // gates.budgetCeilingSec (default 5,400 s), so the lease follows at most to 3 x that + 10 min (leaseCeilingSec).
+    // A known, bounded gap: the pick line is the only signal of what the command runs.
     commandPick = pick;
     let factor = 1;
     try {
@@ -1917,6 +2033,30 @@ function dynamicBudgetFor(t0) {
     raiseLease(budgetSec);
     return Math.max(1000, deadline - Date.now());
   };
+}
+
+/**
+ * GT-LEASE-1 (BATCH-S5 review L2): the lease ceiling a run starts with. GT-1b made it 3 x the floor budget + 10 min (it
+ * was 3 x the most a pick could reach + 10 min), and only raiseLease lifts it when a pick raises the budget. With the
+ * default floor (900 s: 3,300 s) a --quick command whose pick is the full suite (75 min by default, the measured p90 x
+ * 1.25 once there are enough full runs) outlives that ceiling whenever the raise fails (a rename over holder.json that
+ * still fails after its retries), and a waiter could take the slot of a live run. So a dynamic-budget run starts at
+ * least at one full-suite budget (capped at this run's most, MAX_BUDGET_SEC) plus 10 minutes: a long full run is
+ * covered even without the raise; its reruns still need it. A run without the dynamic budget keeps 3 x its own budget +
+ * 10 min (its commands stop at that budget), and a run without a budget keeps 0 (never taken by age while it beats).
+ * Read from the budget history file directly (testRunRows' cache is not set up yet when the lock is taken).
+ */
+function leaseStartSec() {
+  const own = GBUD.leaseCeilingSec(budgetSec);
+  if (!DYNAMIC_BUDGET || !(budgetSec > 0)) return own;
+  let rows = [];
+  try {
+    rows = GBUD.ownRows(GBUD.parseRuns(fs.readFileSync(budgetLogFile(), 'utf8')));
+  } catch {
+    rows = []; // error-ignored: no history yet: the default full-suite budget
+  }
+  const fullSec = Math.min(MAX_BUDGET_SEC, GBUD.history(rows).full.sec);
+  return Math.max(own, Math.round(fullSec + 600));
 }
 
 /**
@@ -1995,6 +2135,7 @@ for (const command of gates) {
       `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output and no child CPU for ${limitMin} min (gates.noProgressMin), stopped; ` +
       `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
     console.log(line);
+    writeGateLog(command, `stalled, ${Math.round(sec)} s`, `${r.out}\n${line}\n`);
     if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${logQuoted(r.out)}\n${line}\n`);
     // The slot goes back at once: nothing else of this run needs it (no further command, no rerun after a stall).
     releaseSlot();
@@ -2037,6 +2178,7 @@ for (const command of gates) {
       width,
     ),
   );
+  writeGateLog(command, `exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s`, out);
   if (logFile)
     fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
   // QUICK-FAIL: the failing files into the command's test run log row (a green or NOT RUN one: the note is only removed).
@@ -2140,6 +2282,8 @@ if (FILE_PLAN?.runs.length) {
         width,
       ),
     );
+    // The file rerun's log is its own; the command's first-run log stays the one the row and the red line name.
+    writeGateLog(run.rerun, `rerun of ${run.command}, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s`, out);
     if (logFile) fs.appendFileSync(logFile, `\n===== ${run.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
   }
   const result = TF.fileOutcome({
@@ -2269,6 +2413,8 @@ if (RERUN.commands.length) {
         width,
       ),
     );
+    // The rerun's log becomes the command's latest (a command still red is red on this run); the first run's file stays.
+    writeGateLog(command, `rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s`, out);
     if (logFile)
       fs.appendFileSync(logFile, `\n===== ${command} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
   }
@@ -2494,7 +2640,9 @@ process.exit(exitCode);
  * fields stay "not green" (a time-out says nothing about the code, but nothing proved it green either).
  */
 function closingLine() {
-  const log = logFile ? `, full log: ${logFile}` : '';
+  // DEVTEST-LOG-1: the gate log files of the commands still red, with or without --log (that file stays named first).
+  const own = gateLogsOf(failedGates);
+  const log = `${logFile ? `, full log: ${logFile}` : ''}${own.length ? `, full output: ${own.join(' ; ')}` : ''}`;
   if (stalledGates.size) {
     // GATE-WD: a stall is said as one, apart from a real failure (not green; exit STALL_EXIT when nothing else failed, see stallOnly).
     // The words "stalled (no output for gates.noProgressMin)" stay as they are: lib/batchMerge.js STALL_LINE matches them.

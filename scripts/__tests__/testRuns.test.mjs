@@ -7,7 +7,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { countTests, fileFilters } from '../test-run-reporter.mjs';
-import { appendRun, enabled, logPath, readRuns, runStats, statsLines, withPool } from '../test-runs.mjs';
+import {
+  appendFileTimes,
+  appendRun,
+  enabled,
+  fileTimesPath,
+  fileTimesRow,
+  logPath,
+  proposeSlow,
+  proposeSlowLines,
+  readRuns,
+  runStats,
+  slowDiff,
+  slowListText,
+  statsLines,
+  withPool,
+} from '../test-runs.mjs';
 
 let root;
 const NO_ENV = {};
@@ -136,5 +151,70 @@ describe('the reporter helpers', () => {
     const mod = (states) => ({ children: { allTests: () => states.map((s) => ({ result: () => ({ state: s }) })) } });
     expect(countTests([mod(['passed', 'failed']), mod(['passed', 'skipped'])])).toEqual({ tests: 4, failed: 1, modules: 2 });
     expect(countTests(undefined)).toEqual({ tests: 0, failed: 0, modules: 0 });
+  });
+});
+
+// TEST-EFF-3: slow-e2e.json proposed from the median of each file's last 5 representative local full runs.
+describe('per-file times and the slow list proposal', () => {
+  const f = (rel, ms, state = 'pass') => ({ filepath: path.join(root, rel), result: { state, duration: ms } });
+  const row = (time, files, extra = {}) => ({ time, complete: true, overloaded: false, files, ...extra });
+
+  it('fileTimesRow: repo-relative seconds, complete only when every file ended, overloaded under 20 % free', () => {
+    const r = fileTimesRow([f('tests/a.test.ts', 31_240), f('tests/b.test.ts', 900, 'fail')], { root, now: new Date('2026-12-12T10:00:00Z'), runS: 40, exit: 1, freePct: [45, 30] });
+    expect(r).toMatchObject({ time: '2026-12-12T10:00:00.000Z', complete: true, overloaded: false, min_free_pct: 30, run_s: 40, exit: 1 });
+    expect(r.files).toEqual({ 'tests/a.test.ts': 31.2, 'tests/b.test.ts': 0.9 });
+    // a file still running when the run stopped: not complete
+    expect(fileTimesRow([f('tests/a.test.ts', 10), { filepath: path.join(root, 'tests/c.test.ts'), result: { state: 'run' } }], { root }).complete).toBe(false);
+    expect(fileTimesRow([], { root }).complete).toBe(false);
+    expect(fileTimesRow([f('tests/a.test.ts', 10)], { root, freePct: [50, 12] }).overloaded).toBe(true);
+  });
+
+  it('appendFileTimes keeps the newest rows, and writes nothing in CI or when the log is off', () => {
+    const file = path.join(root, 'times.jsonl');
+    for (let i = 0; i < 5; i++) expect(appendFileTimes(row(`t${i}`, { a: i }), { root, env: NO_ENV, file, keep: 3 })).toBe(true);
+    expect(readRuns(file).map((r) => r.time)).toEqual(['t2', 't3', 't4']);
+    expect(appendFileTimes(row('t9', {}), { root, env: { CI: 'true' }, file })).toBe(false);
+    expect(fileTimesPath(root, NO_ENV)).toBe(path.join(root, 'scripts/.queue', 'test-file-times.jsonl'));
+  });
+
+  it('proposeSlow: the median of the last 5 representative runs per file; incomplete and overloaded runs left out', () => {
+    const rows = [
+      row('2026-12-01', { 'old.test.ts': 100, 'a.test.ts': 10 }),
+      ...[40, 42, 38, 300, 41].map((s, i) => row(`2026-12-0${i + 2}`, { 'a.test.ts': s, 'b.test.ts': 20, 'c.test.ts': 35 })),
+      row('2026-12-08', { 'a.test.ts': 999, 'b.test.ts': 999 }, { complete: false }),
+      row('2026-12-09', { 'a.test.ts': 999, 'b.test.ts': 999 }, { overloaded: true }),
+    ];
+    const p = proposeSlow(rows);
+    // a: last 5 are 40 42 38 300 41 -> median 41 (the first row's 10 is older than the last 5); one slow outlier does not count
+    expect(p.files).toEqual([
+      { file: 'a.test.ts', medianSec: 41, runs: 5 },
+      { file: 'c.test.ts', medianSec: 35, runs: 5 },
+    ]);
+    expect(p.used).toBe(6);
+    expect(p.skipped).toEqual({ incomplete: 1, overloaded: 1 });
+    // old.test.ts has one run only (fewer than 3): not proposed however slow
+    expect(p.files.some((x) => x.file === 'old.test.ts')).toBe(false);
+  });
+
+  it('slowDiff and slowListText: what is added, removed and changed, in the list format the quick gate reads', () => {
+    const current = { about: 'x', files: [{ file: 'a.test.ts', medianSec: 30 }, { file: 'gone.test.ts', medianSec: 50 }, { file: 'c.test.ts', medianSec: 34 }] };
+    const proposed = [{ file: 'a.test.ts', medianSec: 41 }, { file: 'c.test.ts', medianSec: 35 }, { file: 'new.test.ts', medianSec: 394 }];
+    expect(slowDiff(current, proposed)).toEqual({ added: ['new.test.ts'], removed: ['gone.test.ts'], changed: [{ file: 'a.test.ts', from: 30, to: 41 }] });
+    const text = slowListText(current, { files: proposed }, { today: '2026-12-12' });
+    const d = JSON.parse(text);
+    expect(d).toMatchObject({ measured: '2026-12-12', thresholdSec: 30, files: proposed });
+    expect(d.about).toMatch(/--propose-slow/);
+  });
+
+  it('proposeSlowLines: no representative run yet proposes nothing', () => {
+    const r = proposeSlowLines({ root, env: { RAVENSEAT_TEST_FILE_TIMES_LOG: path.join(root, 'none.jsonl') } });
+    expect(r.text).toBeNull();
+    expect(r.lines.join('\n')).toMatch(/no representative run yet/);
+  });
+
+  it('the checked-in slow list has the format the proposal writes', () => {
+    const list = JSON.parse(fs.readFileSync(new URL('../slow-e2e.json', import.meta.url), 'utf8'));
+    expect(Number.isFinite(list.thresholdSec)).toBe(true);
+    for (const x of list.files) expect(x).toEqual({ file: expect.stringMatching(/\.test\.(ts|mjs)$/), medianSec: expect.any(Number) });
   });
 });

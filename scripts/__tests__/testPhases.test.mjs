@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CONSISTENCY_TESTS } from '../test-changed.mjs';
-import { CONSISTENCY_LABEL, consistencyFiles, longestFirst, measuredTime, phaseOutput, runPhases, slowTimes, verdictLine } from '../test-phases.mjs';
+import { CONSISTENCY_LABEL, consistencyFiles, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, slowTimes, verdictLine } from '../test-phases.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = fs.readFileSync(path.join(ROOT, 'scripts', 'test-phases.mjs'), 'utf8');
@@ -83,7 +83,7 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
   it('the consistency phase is labelled, the main suite excludes it, never bails and sorts longest first', () => {
     expect(CONSISTENCY_LABEL).toBe('consistency-phase');
     expect(SRC).toMatch(/name: CONSISTENCY_LABEL/);
-    expect(SRC).toMatch(/bail: 0, cliExclude: consistency, sequence: \{ sequencer: LongestFirst \}/);
+    expect(SRC).toMatch(/bail: 0, cliExclude: \[\.\.\.consistency, \.\.\.redteam\], sequence: \{ sequencer: LongestFirst \}/);
   });
 
   it('npm test runs this script', () => {
@@ -122,6 +122,59 @@ describe('the output says which phase was red', () => {
     expect(verdictLine('main', green)).toMatch(/main suite green/);
     // never a line the gate reads as a vitest summary or a FAIL line
     for (const l of [verdictLine('consistency', red), verdictLine('main', red)]) expect(l).not.toMatch(/^\s*(Test Files|FAIL|×)/);
+  });
+
+  // DEVTEST-LOG-1 (owner 12.12): a full gate red with exit 1 and 0 failed tests named no cause.
+  it('a red phase names the other causes vitest exits 1 on: unhandled errors and failed files', () => {
+    const both = { exit: 1, sec: 40, counts: { failed: 0, unhandled: 2, failedFiles: 1 } };
+    expect(verdictLine('main', both)).toBe(
+      'test-phases: RED in the main suite (0 failed tests, 2 unhandled errors, 1 failed file (import, setup or hook error), 40 s), after a green consistency phase',
+    );
+    const one = { exit: 1, sec: 3, counts: { failed: 1, unhandled: 1, failedFiles: 0 } };
+    expect(verdictLine('consistency', one)).toMatch(/\(1 failed tests, 1 unhandled error, 3 s\); the main suite was not started/);
+    // nothing counted, still red: the exit code and where to look, never a bare "0 failed tests"
+    const none = { exit: 1, sec: 9, counts: { failed: 0, unhandled: 0, failedFiles: 0, exitCode: 1 } };
+    expect(verdictLine('main', none)).toMatch(/0 failed tests, no failed test, unhandled error or failed file: vitest exit 1 \(exit code 1 set during the run\), see the output above, 9 s/);
+    // counts not known (the child died first): the line as before
+    expect(redCauseText({ failed: 2 }, 1)).toBe('');
+    expect(redCauseText(undefined, 1)).toBe('');
+  });
+
+  it('phaseCounts reads unhandled errors and files with an error of their own or of a nested suite', () => {
+    const file = (errors, tasks = []) => ({ type: 'suite', result: { errors }, tasks });
+    const state = {
+      getUnhandledErrors: () => [new Error('a'), new Error('b')],
+      getFiles: () => [
+        file([{ message: 'import failed' }]),
+        file(undefined, [{ type: 'suite', result: { errors: [{ message: 'beforeAll' }] }, tasks: [] }]),
+        file(undefined, [{ type: 'test', result: { state: 'fail', errors: [{ message: 'assert' }] } }]),
+        file([]),
+      ],
+    };
+    expect(phaseCounts(state, 1)).toEqual({ unhandled: 2, failedFiles: 2, exitCode: 1 });
+    expect(phaseCounts({ getUnhandledErrors: () => { throw new Error('x'); } }, undefined)).toEqual({ unhandled: 0, failedFiles: 0, exitCode: 0 });
+  });
+
+  // TEST-EFF-3: the six light red-team files ran in the main suite and again in npm run redteam (gates.full).
+  it('the main suite leaves out the files npm run redteam names, unless RAVENSEAT_REDTEAM=1', () => {
+    const pkg = JSON.stringify({ scripts: { redteam: 'vitest run tests/orchestrator/__tests__/redteam/ghCli.test.ts tests\\orchestrator\\__tests__\\redteam\\x.test.mjs --reporter dot' } });
+    expect(redteamScriptFiles(pkg)).toEqual(['tests/orchestrator/__tests__/redteam/ghCli.test.ts', 'tests\\orchestrator\\__tests__\\redteam\\x.test.mjs']);
+    expect(redteamScriptFiles('{ broken')).toEqual([]);
+    // the real list: every light file it names is left out of the main suite
+    const real = redteamScriptFiles();
+    for (const light of ['agentGuardGaps', 'agentPushExec', 'agentPushExecAbbrev', 'ghCli', 'mergeTrackGaps', 'reviewGaps2'])
+      expect(real).toContain(`tests/orchestrator/__tests__/redteam/${light}.test.ts`);
+    expect(SRC).toMatch(/cliExclude: \[\.\.\.consistency, \.\.\.redteam\]/);
+    expect(SRC).toMatch(/RAVENSEAT_REDTEAM === '1' \? \[\] : redteamScriptFiles\(\)/);
+  });
+
+  it('a whole main suite writes its per-file times for the slow list proposal', () => {
+    expect(SRC).toMatch(/if \(name === 'main' && !extra\.length\) \{[\s\S]{0,200}appendFileTimes\(/);
+  });
+
+  it('the phase child writes the cause counts and the parent merges them into the verdict', () => {
+    expect(SRC).toMatch(/RAVENSEAT_TEST_PHASE_OUT: causeOut/);
+    expect(SRC).toMatch(/phaseCounts\(ctx\.state, process\.exitCode\)/);
   });
 
   it('a green phase that another follows leaves its summary out: one vitest summary in the whole output', () => {

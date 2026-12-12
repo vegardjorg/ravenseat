@@ -28,6 +28,7 @@
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const MAX_BYTES = 512 * 1024;
 export const KEEP_LINES = 1000;
@@ -185,4 +186,162 @@ export function statsLines(stats, file) {
   out.push(`  median run time: ${fmtS(stats.medianRunS)} (full ${fmtS(stats.medianRunSByMode.full)}, some ${fmtS(stats.medianRunSByMode.some)}); median pick time ${stats.medianPickS === null ? '-' : `${stats.medianPickS.toFixed(1)} s`}`);
   out.push(`  failed runs: ${stats.failedRuns}`);
   return out;
+}
+
+// ---- Per-file times and the slow list proposal (TEST-EFF-3) -------------------------------------------------------------
+// Why: scripts/slow-e2e.json (the files the quick gate skips, TSP-4) was measured once, on 07.12, and went stale: 25 files
+// with a last run of 30 s or more were missing (Codex review 12.12). So every local full run of the main suite
+// (scripts/test-phases.mjs, never in CI: CI timings are another machine's) writes one row of per-file times to
+// <dataFolder>/test-file-times.jsonl, and `node scripts/test-runs.mjs --propose-slow` proposes the list from the median
+// of each file's last 5 representative runs: complete (every file ended) and not overloaded (free memory 20 % or more at
+// the start and the end of the run). It prints the proposal and how it differs from the list; `--write` applies it, which
+// the owner or the orchestrator does (the list changes what the quick gate runs). RAVENSEAT_TEST_FILE_TIMES_LOG names
+// another file (tests).
+
+export const FILE_TIMES_KEEP = 30;
+export const PROPOSE_RUNS = 5;
+export const OVERLOAD_FREE_PCT = 20;
+const SLOW_FILE = 'scripts/slow-e2e.json';
+
+/** The per-file times log: RAVENSEAT_TEST_FILE_TIMES_LOG, else beside test-runs.jsonl. */
+export function fileTimesPath(root, env = process.env) {
+  if (env.RAVENSEAT_TEST_FILE_TIMES_LOG) return env.RAVENSEAT_TEST_FILE_TIMES_LOG;
+  return path.join(path.dirname(logPath(root, { ...env, RAVENSEAT_TEST_RUNS_LOG: '' })), 'test-file-times.jsonl');
+}
+
+/**
+ * One run's row of per-file times from vitest's files (`filepath`, `result.duration` in ms, as vitest's results cache
+ * keeps them), with the repo-relative path. `complete`: every file has a result in a final state (pass, fail or skip):
+ * a run stopped part way leaves files without one. `overloaded`: the lower of the free memory at the start and the end
+ * under OVERLOAD_FREE_PCT. Pure.
+ */
+export function fileTimesRow(files, { root, now = new Date(), runS = null, exit = null, freePct = [] } = {}) {
+  const times = {};
+  let complete = Array.isArray(files) && files.length > 0;
+  for (const f of files ?? []) {
+    const state = f?.result?.state;
+    if (!['pass', 'fail', 'skip', 'todo'].includes(state)) complete = false;
+    const ms = Number(f?.result?.duration);
+    if (!f?.filepath || !Number.isFinite(ms) || ms < 0) continue;
+    times[path.relative(root, f.filepath).replace(/\\/g, '/')] = Math.round(ms / 100) / 10;
+  }
+  const known = freePct.map(Number).filter((n) => Number.isFinite(n));
+  const minFree = known.length ? Math.round(Math.min(...known)) : null;
+  return {
+    time: now.toISOString(),
+    complete,
+    overloaded: minFree != null && minFree < OVERLOAD_FREE_PCT,
+    min_free_pct: minFree ?? undefined,
+    run_s: runS ?? undefined,
+    exit: exit ?? undefined,
+    files: times,
+  };
+}
+
+/** Appends a per-file times row and keeps the newest `keep` rows. Gives true when written. Never throws. */
+export function appendFileTimes(row, { root, env = process.env, file = null, keep = FILE_TIMES_KEEP } = {}) {
+  try {
+    if (!enabled(root, env) || env.CI) return false;
+    const target = file ?? fileTimesPath(root, env);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const clean = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined && v !== null));
+    fs.appendFileSync(target, JSON.stringify(clean) + '\n');
+    const lines = fs.readFileSync(target, 'utf8').split('\n').filter(Boolean);
+    if (lines.length > keep) fs.writeFileSync(target, lines.slice(-keep).join('\n') + '\n');
+    return true;
+  } catch {
+    // error-ignored: the log is a convenience; a run must never fail because of it
+    return false;
+  }
+}
+
+/**
+ * The slow list proposal: each file's median over its last `runs` representative rows (complete, not overloaded),
+ * listed when it is `thresholdSec` or more, slowest first. A file needs `minRuns` such rows (default: 3, or fewer when
+ * there are fewer representative rows in all). Gives { files: [{ file, medianSec, runs }], used, skipped: { incomplete,
+ * overloaded } }. Pure.
+ */
+export function proposeSlow(rows, { runs = PROPOSE_RUNS, thresholdSec = 30, minRuns = null } = {}) {
+  const ordered = [...(rows ?? [])].filter((r) => r && typeof r.files === 'object').sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const skipped = { incomplete: ordered.filter((r) => !r.complete).length, overloaded: ordered.filter((r) => r.complete && r.overloaded).length };
+  const good = ordered.filter((r) => r.complete === true && !r.overloaded);
+  const need = minRuns ?? Math.min(3, Math.max(1, good.length));
+  const per = new Map();
+  for (const r of good) for (const [f, s] of Object.entries(r.files)) if (Number.isFinite(s)) per.set(f, [...(per.get(f) ?? []), s]);
+  const files = [];
+  for (const [file, all] of per) {
+    const last = all.slice(-runs);
+    if (last.length < need) continue;
+    const m = median(last);
+    if (m >= thresholdSec) files.push({ file, medianSec: Math.round(m), runs: last.length });
+  }
+  files.sort((a, b) => b.medianSec - a.medianSec || a.file.localeCompare(b.file));
+  return { files, used: good.length, skipped };
+}
+
+/** What the proposal changes in the current list: { added, removed, changed: [{ file, from, to }] } (changed: 25 % or more). Pure. */
+export function slowDiff(current, proposed) {
+  const now = new Map((current?.files ?? []).map((f) => [f.file, f.medianSec]));
+  const next = new Map((proposed ?? []).map((f) => [f.file, f.medianSec]));
+  const added = [...next.keys()].filter((f) => !now.has(f));
+  const removed = [...now.keys()].filter((f) => !next.has(f));
+  const changed = [...next.keys()]
+    .filter((f) => now.has(f) && Math.abs(next.get(f) - now.get(f)) >= 0.25 * Math.max(1, now.get(f)))
+    .map((f) => ({ file: f, from: now.get(f), to: next.get(f) }));
+  return { added, removed, changed };
+}
+
+/** The proposed slow-e2e.json text (the current `about` kept, `measured` and `thresholdSec` set). Pure. */
+export function slowListText(current, proposal, { thresholdSec = 30, today = new Date().toISOString().slice(0, 10), runs = PROPOSE_RUNS } = {}) {
+  const about =
+    `End-to-end test files whose median run time was ${thresholdSec} s or more over the last ${runs} representative local full runs ` +
+    `(complete, not overloaded; node scripts/test-runs.mjs --propose-slow, TEST-EFF-3). The quick gate (test-changed --gate) skips them unless the file ` +
+    'itself or a file it imports directly changed; the full gate (npm test) and CI always run them.';
+  return `${JSON.stringify({ about: current?.about && /--propose-slow/.test(current.about) ? current.about : about, measured: today, thresholdSec, files: proposal.files.map(({ file, medianSec }) => ({ file, medianSec })) }, null, 2)}\n`;
+}
+
+/** `--propose-slow [--runs N] [--threshold S] [--write]`: the proposal as lines, and the text --write would write. */
+export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS, thresholdSec = 30 } = {}) {
+  const file = fileTimesPath(root, env);
+  const rows = readRuns(file);
+  const p = proposeSlow(rows, { runs, thresholdSec });
+  let current = null;
+  try {
+    current = JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8'));
+  } catch {
+    current = null; // error-ignored: no list yet, everything is added
+  }
+  const d = slowDiff(current, p.files);
+  const lines = [
+    `Slow list proposal (${SLOW_FILE}) from ${file}: ${p.used} representative full run(s) (${p.skipped.incomplete} incomplete and ${p.skipped.overloaded} overloaded left out), median of each file's last ${runs}, ${thresholdSec} s or more.`,
+  ];
+  if (!p.used) lines.push('  no representative run yet: a local full run (node scripts/test-phases.mjs) writes one; nothing is proposed.');
+  else {
+    lines.push(`  ${p.files.length} file(s) proposed; ${d.added.length} added, ${d.removed.length} removed, ${d.changed.length} with a changed median.`);
+    for (const f of d.added) lines.push(`  + ${f} (${p.files.find((x) => x.file === f).medianSec} s)`);
+    for (const f of d.removed) lines.push(`  - ${f}`);
+    for (const c of d.changed) lines.push(`  ~ ${c.file}: ${c.from} s -> ${c.to} s`);
+  }
+  return { lines, text: p.used ? slowListText(current, p, { thresholdSec, runs }) : null, proposal: p, diff: d };
+}
+
+// The command line (only when this file is run, never on import): --propose-slow.
+if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+  const argv = process.argv.slice(2);
+  const num = (name, d) => {
+    const i = argv.indexOf(name);
+    const n = i >= 0 ? Number(argv[i + 1]) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : d;
+  };
+  if (argv[0] !== '--propose-slow') {
+    console.error('use: node scripts/test-runs.mjs --propose-slow [--runs N] [--threshold S] [--write]');
+    process.exit(2);
+  }
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const r = proposeSlowLines({ root, runs: num('--runs', PROPOSE_RUNS), thresholdSec: num('--threshold', 30) });
+  for (const l of r.lines) console.log(l);
+  if (argv.includes('--write') && r.text) {
+    fs.writeFileSync(path.join(root, SLOW_FILE), r.text);
+    console.log(`Written: ${SLOW_FILE}.`);
+  } else if (r.text) console.log(`Apply with --write (the owner or the orchestrator: the list changes what the quick gate skips).`);
 }
