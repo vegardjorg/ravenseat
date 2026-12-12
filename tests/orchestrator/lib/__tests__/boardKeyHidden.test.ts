@@ -225,6 +225,53 @@ describe('without --key-file (the way Claude starts it)', () => {
   }, 90_000);
 });
 
+describe('a taken board.port (U4, audit P1-2)', () => {
+  it('another program on the configured port: the board takes the next free port and prints it', async () => {
+    const held = net.createServer();
+    const heldPort = await new Promise<number>((done) => held.listen(0, '127.0.0.1', () => done((held.address() as net.AddressInfo).port)));
+    fs.writeFileSync(configFile(), JSON.stringify({ board: { port: heldPort } }));
+    const proc = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--no-open'], { cwd: root, env });
+    let all = '';
+    proc.stdout!.on('data', (d) => (all += String(d)));
+    proc.stderr!.on('data', (d) => (all += String(d)));
+    try {
+      await new Promise<void>((done, fail) => {
+        const t = setTimeout(() => fail(new Error(`no start line: ${all}`)), 60_000);
+        const check = () => (/Queue: /.test(all) || proc.exitCode != null ? (clearTimeout(t), done()) : setTimeout(check, 50));
+        check();
+      });
+      const m = /Open: http:\/\/127\.0\.0\.1:(\d+)\//.exec(all);
+      expect(m, all).not.toBeNull();
+      const used = Number(m![1]);
+      expect(used).not.toBe(heldPort);
+      expect(all).toContain(`Port ${heldPort} was in use, so the board runs on port ${used}.`);
+      expect(all).toContain(`board open --port ${used} opens it again`);
+      expect((await fetch(`http://127.0.0.1:${used}/mascot`)).status).toBe(200);
+    } finally {
+      if (proc.exitCode == null) {
+        const gone = new Promise((done) => proc.once('exit', done));
+        proc.kill();
+        await gone;
+      }
+      held.close();
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 90_000);
+
+  it('a board already on the configured port: no second board, the old answer', async () => {
+    const b = await startBoard(env, root, { keyFile: false });
+    try {
+      fs.writeFileSync(configFile(), JSON.stringify({ board: { port: b.port } }));
+      const r = await run(env, root, 'queue-board.mjs', '--no-open');
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`Port ${b.port} is in use. If a board already runs there`);
+    } finally {
+      await stop(b);
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 90_000);
+});
+
 describe('board.hideKey false (a weakened guard): the old start line', () => {
   it('prints the link with the key, so this test would see a printed key', async () => {
     fs.writeFileSync(configFile(), JSON.stringify({ board: { hideKey: false } }));

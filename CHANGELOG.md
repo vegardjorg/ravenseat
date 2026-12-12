@@ -57,6 +57,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The dialog alert watches the main session for a main-session guard ask, and a dialog that opens while the waiter exits is still watched (RV-AUTO3).
 - `rescue off` ends only the rescue loop, not another live away loop (RV-SMALL).
 - `ravenseat setup` in the plugin source repo copies no docs or CLAUDE.queue.md and says so in one line (SETUP-SRC, FR-44).
+- The board's state poll no longer parses queue.json when nothing changed, and its kickstart and checks reads run only when their inputs move (or every 10 minutes) (U4).
+- The board takes the next free port when board.port is held by another program and prints it; a board already on the port still gives the old answer (U4).
+- The board updates the age text on Review and Done cards in place instead of rebuilding them every minute (U4).
 
 ## 0.25.0 (2026-12-10)
 
