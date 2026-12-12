@@ -303,8 +303,9 @@ describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', ()
     expect(answers[1].body).toMatchObject({ ok: true, total: 1, tasks: [{ id: 'OLD', status: 'done', feature: 'f-old' }] });
     // queue-board/data/statistics.mjs: S.statistics over withArchive.
     const strip = (q: any) => ({ ...q, tasks: q.tasks.map(({ archived: _a, archived_at: _b, ...t }: any) => t) });
-    const before = S.statistics(live, [], {});
-    const after = S.statistics(strip(QA.withArchive(archived, folder)), [], {});
+    // A fixed clock: the cost window (from, to) is read from `now`, so two calls a millisecond apart would differ.
+    const before = S.statistics(live, [], { now: NOW });
+    const after = S.statistics(strip(QA.withArchive(archived, folder)), [], { now: NOW });
     expect(after).toEqual(before);
   });
 
@@ -405,7 +406,8 @@ describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', ()
     });
 
     it('since: the counts and the events of the window are the same after a done task moves (cli/since.mjs)', async () => {
-      const live = { created: hoursAgo(72), limits: {}, resolved: [], tasks: [cliTask('EX-1'), cliTask('EX-2', { done: hoursAgo(5) })] };
+      const live = { created: hoursAgo(72), limits: {}, resolved: [], tasks: [cliTask('EX-1'), cliTask('EX-2', { started: hoursAgo(8), done: hoursAgo(5) })] };
+      // Distinct start times: two events at the same moment keep the order of the task list, which the move changes.
       const p = project(live);
       const pick = (r: { code: number | null; out: string; err: string }) => {
         expect(r.code, r.err).toBe(0);
