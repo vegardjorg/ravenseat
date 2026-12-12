@@ -114,6 +114,24 @@ describe('resolve closes answered question blocks', () => {
     expect(reviewIdleItems(q, { now: NOW })).toEqual([expect.stringMatching(/^RESUME A .*resume A --reason fix, or ravenseat receive A/)]);
   });
 
+  // V2 (review P1-6): a green receive after the answered gate-broken question is the step it named; RESUME went on
+  // on every pulse until the merge.
+  it('no RESUME once a receive ran after the answered owner question (review_at or gate_check later than its close)', () => {
+    const block = { code: 'owner-question', from: OLD, to: '2026-12-11T11:00:00Z', registered: ['A.gate1'] };
+    const later = '2026-12-11T11:30:00Z';
+    for (const extra of [{ review_at: later }, { gate_check: { ok: true, at: later } }]) {
+      const q = { resolved: ['A.gate1'], tasks: [task('A', { blocks: [block], ...extra })] };
+      expect(reviewIdleItems(q, { now: NOW }).join('\n')).not.toMatch(/^RESUME/m);
+    }
+  });
+
+  // V2 (review P1-6): an answered owner-question block from before U2 (no registered) never got its RESUME.
+  it('RESUME for an answered owner-question block without registered (its waiting_on question stands in)', () => {
+    const block = { code: 'owner-question', from: OLD, to: OLD };
+    const q = { question: { 'A.fixcap4': { q: 'x' } }, resolved: ['A.fixcap4'], tasks: [task('A', { waiting_on: ['A.fixcap4'], blocks: [block] })] };
+    expect(reviewIdleItems(q, { now: NOW })).toEqual([expect.stringMatching(/^RESUME A .*the owner answered A\.fixcap4/)]);
+  });
+
   it('leaves other blocks and finished tasks alone', () => {
     const q: any = queue();
     Q.resolve(q, ['A-1', 'A-2'], { answer: 'ok', now: OLD });

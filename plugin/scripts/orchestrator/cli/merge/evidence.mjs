@@ -109,9 +109,12 @@ export const PUSH_TIMEOUT_DEFAULT_SEC = 300;
 // a child may take up to three budgets. The cap allowed one, and killed a run that was still within its own rules
 // (audit P0-7, 11.12).
 export const GATE_CHILD_BUDGETS = 3;
+// V2 (review P1-9): the waits are lib/gateQueue.js longestWaitSec: maxWaitMin 0 is a wait up to the budget (it was 0
+// here, so the child was killed while still waiting), and a run can wait three times (slot, evidence lock, slot again).
 export function gateChildTimeoutMs(budgetSec, config = CONFIG) {
-  const waitMin = Number(require('./lib/gateQueue.js').setupFrom(config).maxWaitMin) || 0;
-  return (Math.max(0, Number(budgetSec) || 0) * GATE_CHILD_BUDGETS + waitMin * 60 + GATE_CHILD_MARGIN_SEC) * 1000;
+  const GQ = require('./lib/gateQueue.js');
+  const waitSec = GQ.longestWaitSec(GQ.setupFrom(config), budgetSec);
+  return (Math.max(0, Number(budgetSec) || 0) * GATE_CHILD_BUDGETS + waitSec + GATE_CHILD_MARGIN_SEC) * 1000;
 }
 
 /** migrations.pushTimeoutSec (a positive number), else PUSH_TIMEOUT_DEFAULT_SEC. */

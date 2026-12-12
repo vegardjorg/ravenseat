@@ -485,10 +485,12 @@ export async function cmdFill() {
     .flatMap((s) => s.split(','))
     .map((s) => s.trim())
     .filter(Boolean);
-  // Without --ids fill only starts new ones; during windDown that is refused before anything else (exit 6).
+  // Without --ids fill only starts new ones; during windDown that is refused before anything else (exit 6). Not while a
+  // red base's fix task waits (V2, review P1-4): the start guard below lets it through the wind-down (L.baseFixPass), as
+  // start, next and pulse-check do.
   if (!ids.length) {
     const by = L.windDownGuard(readCursor());
-    if (by.stop) die(by.message, 6);
+    if (by.stop && !(read().tasks ?? []).some((o) => o.status === 'waiting' && L.fixesRedBase(o))) die(by.message, 6);
   }
   const head = baseCommitOrDie();
   // Said before the work starts, not after it at the merge. A warning: the tracks themselves can run.
@@ -631,7 +633,9 @@ export async function cmdFill() {
       }
       // Load-aware slots (lib/loadSlots.js): under load selectNext opens fewer slots; the line says why.
       loadMessage = loadSlotsLine(queue, load);
-      for (const v of L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip }).filter((x) => !onlyBaseFix || onlyBaseFix.has(x.id)).slice(
+      // V2 (review P1-5): under a soft stop, baseFixPass's own selection (only the fix tasks were candidates), never a
+      // new selectNext over every task, where a normal task could push the fix task out again.
+      for (const v of (pass ? pass.startable : L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip })).slice(
         0,
         Math.min(max, quotaMax),
       ))

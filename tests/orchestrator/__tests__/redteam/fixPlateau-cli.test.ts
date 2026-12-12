@@ -332,6 +332,14 @@ describe('RCV-1 fix round 1 (M3): a gate run that did not complete', () => {
     expect(fs.existsSync(path.join(scratch, 'prompt-A-r1.md'))).toBe(false);
     expect(A().status).toBe('review');
     expect(A().gate_check).toMatchObject({ state: 'timeout', ok: null, timed_out: true, exit: 3 });
+    // V2 (review P1-9): the reason names the budget the wait ran to, never "gateQueue.maxWaitMin (0 min)".
+    const isLog = (f: string) => /gates-[^\\/]*-A\.log$/.test(f);
+    const logs = [
+      ...fs.readdirSync(scratch, { recursive: true }).map(String).filter(isLog).map((f) => path.join(scratch, f)),
+      ...fs.readdirSync(p.folder).filter(isLog).map((f) => path.join(p.folder, f)),
+    ].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    expect(logs).toMatch(/NOT COMPLETED/);
+    expect(logs).not.toContain('maxWaitMin (0 min)');
   }, 240_000);
 
   it('a run that lost its slot after a failed test (NOT COMPLETED, a FAIL line in the log) stays red: a fix round', () => {

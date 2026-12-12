@@ -166,6 +166,25 @@ describe('nightGuard and startGuard', () => {
     expect(L.state(labelled, 0, { now: NIGHT_SUMMER }).canStart).toBe(0);
   });
 
+  // V2 (review P1-5): baseFixPass filtered after selectNext, so a normal task that cannot start in the night took the
+  // domain slot (maxPerDomain) and pushed the fix task out.
+  it('a normal task that waits out the night never takes the fix task\'s domain slot', () => {
+    const fix = up('Z-BASE1', { added_by: 'base gate', value: 1 } as Partial<Task>);
+    const k: Queue = { tasks: [up('A', { value: 10 } as Partial<Task>), fix], limits: { nightRun: false, maxPerDomain: 1 } };
+    const t = L.state(k, 0, { now: NIGHT_SUMMER });
+    expect(t.canStart).toBe(1);
+    expect(t.blocked.map((b) => b.id)).toEqual(['A']);
+  });
+
+  // V2 (review P1-5): a fix task whose own merge left the base red got a successor that passed the night again, and so on.
+  it('a base fix task that follows an earlier one of the same red keeps the night pause and the day budget', () => {
+    const next = up('A-BASE2', { added_by: 'base gate', base_fix_follows: 'A-BASE1' } as Partial<Task>);
+    const k: Queue = { tasks: [next], limits: { nightRun: false, dailyBudget: 10 } };
+    expect(L.state(k, 0, { now: NIGHT_SUMMER }).canStart).toBe(0);
+    expect(L.state(k, 20, { now: EVENING_SUMMER }).canStart).toBe(0);
+    expect(L.state({ ...k, limits: {} }, 0, { now: NIGHT_SUMMER }).canStart).toBe(1);
+  });
+
   it('a custom window sets the time in the message', () => {
     const k = queue({ nightRun: false, nightWindow: '22-07' });
     expect(L.startGuard(k, 0, { now: EVENING_SUMMER })?.message).toMatch(/^Night pause until 07:00/);
