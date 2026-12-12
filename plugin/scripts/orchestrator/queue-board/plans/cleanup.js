@@ -10,6 +10,10 @@
 //   Add as task  the "Add to queue" form (window.QueuePlanToTask in plans/read.js, PC-3; the verdicts reload after a
 //                save), else h.addTask, else the entry is opened,
 //   Open entry   for a dead path, an anchor miss or a duplicate: the entry's detail, where it is edited or combined.
+//   Ask an agent (PC-4) a second, quieter button on rows where "does the code cover this plan?" matters: a PROPOSED
+//                read-only U task ASK-… linked to the entry (POST /api/plan-to-task, the PC-3 route, dry preview first),
+//                with the mission from askMission. Its verdict comes back through `plan verify <id> --findings` and
+//                lib/planCleanup.js shows it on the next run ("agent check <date>: COVERED|PARTLY|NOT COVERED: …").
 // Rows can be selected (a checkbox each) and closed or kept together. Every write is an owner click with a dry preview
 // first (dry: true, then the same body with `expect` from the preview, so a register changed meanwhile gives 409 in
 // words), and the board's toast offers Undo afterwards (POST /api/plan-undo with the changelog numbers).
@@ -43,6 +47,14 @@
     combine: 'Open entry',
   });
   const REASON_MAX = 300;
+
+  // PC-4: "Ask an agent". The verdicts where "does the code cover this plan?" is worth an agent's reading (not while a
+  // task is open, and not for a source or duplicate problem, which is fixed in the entry first).
+  const ASK_ON = Object.freeze(['built-close', 'maybe-fixed', 'add-task', 'stale', 'ok']);
+  /** The id prefix and the verdict words lib/planCleanup.js reads back (ASK_PREFIX, AGENT_WORDS). */
+  const ASK_PREFIX = 'ASK-';
+  const AGENT_WORDS = Object.freeze(['COVERED', 'PARTLY', 'NOT COVERED']);
+  const TASK_ID_MAX = 41;
 
   async function fetchJson(filePath, init = {}) {
     const res = await fetch(filePath, {
@@ -88,8 +100,56 @@
     return text.replace(/\s+/g, ' ').trim().slice(0, REASON_MAX);
   }
 
-  /** The POST for Close or Keep on these rows (the route and the body without dry and expect). */
+  /** May this row offer Ask an agent? Not for an open task or a source problem, and not again after an agent check. */
+  function canAsk(row) {
+    return !!row && ASK_ON.includes(row.verdict) && !/^agent check /.test(String(row.evidence ?? ''));
+  }
+
+  /** The Ask an agent task id for a plan entry: ASK- and the id without PL- ("PL-FINDING-3" gives "ASK-FINDING-3"). */
+  function askId(planId) {
+    const rest = String(planId ?? '')
+      .replace(/^PL-/, '')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .replace(/-+$/, '');
+    return `${ASK_PREFIX}${rest || 'PLAN'}`.slice(0, TASK_ID_MAX).replace(/-+$/, '');
+  }
+
+  /**
+   * The mission of an Ask an agent task: a read-only check of whether the code covers the plan entry, with file:line
+   * evidence, ending in one verdict line the orchestrator records with `plan verify <id> --findings` (an agent may not
+   * write the plan register). The next Clean up plans run reads the verdict back (lib/planCleanup.js agentVerdict).
+   */
+  function askMission(row) {
+    const id = String(row?.id ?? '');
+    const words = AGENT_WORDS.join(', ');
+    return [
+      `Ask an agent: does the code cover plan entry ${id}${row?.title ? ` (${String(row.title).trim()})` : ''}?`,
+      'Read only (class U): change, add or commit no file. The answer is a verdict with evidence, not a fix.',
+      `1. Read the entry: \`ravenseat plan get ${id}\` (summary, sources, linked tasks) and the sources it names.`,
+      '2. Search the code for what the entry describes (git grep, Read with offset and limit). Check behaviour, not ' +
+        'names: a function with the right name that does something else does not cover it.',
+      `3. Decide one verdict: ${words}. COVERED: everything the entry asks for is in the code. PARTLY: some of it is ` +
+        '(say what is missing). NOT COVERED: none of it is (say where you looked).',
+      '4. Evidence: file:line for every claim, at most 5, from the base branch as it is now.',
+      `5. Put this one line in track-result.md and in your answer, after the RESULT line, at most 500 characters:\n` +
+        `PLAN-VERIFY ${id} | <VERDICT>: <one sentence>. Evidence: <file:line>, <file:line>`,
+      `The orchestrator records it with \`ravenseat plan verify ${id} --findings "<the text after the |>"\` (agents ` +
+        'may not write the plan register). The next Clean up plans run reads it back: COVERED shows "built? close", ' +
+        'PARTLY or NOT COVERED shows "add-as-task candidate".',
+      `Current cleanup verdict: ${row?.label || row?.verdict || 'none'}. ${String(row?.evidence ?? '').trim()}`.trim(),
+    ].join('\n\n');
+  }
+
+  /** The POST /api/plan-to-task form for Ask an agent on one row: a proposed U task linked to the entry, owning no file. */
+  function askForm(row) {
+    const title = `Ask an agent: does the code cover ${row.id}?`;
+    return { id: askId(row.id), title, class: 'U', domain: 'plans', mission: askMission(row), files: '' };
+  }
+
+  /** The POST for Close, Keep or Ask on these rows (the route and the body without dry and expect). */
   function request(kind, rows) {
+    if (kind === 'ask') return { path: '/api/plan-to-task', body: { plan: rows[0].id, form: askForm(rows[0]) } };
     const ids = rows.map((x) => x.id);
     if (kind === 'close')
       return { path: '/api/plan-bulk', body: { action: 'priority', ids, priority: 'drop', reason: closeReason(rows) } };
@@ -193,7 +253,7 @@
     const selected = new Set([...st.selected].filter((id) => !p.ids.includes(id)));
     h.setCleanup({ busy: false, preview: null, selected }, { focus: 'cleanup-heading' });
     const log = Array.isArray(answer?.log) ? answer.log : answer?.log != null ? [answer.log] : [];
-    const text = answer?.message ?? (p.kind === 'close' ? 'Closed.' : 'Kept.');
+    const text = answer?.message ?? (p.kind === 'close' ? 'Closed.' : p.kind === 'ask' ? 'Asked.' : 'Kept.');
     if (log.length) h.undoToast(text, () => undo(h, log), 'Takes this cleanup change back');
     else h.message(text);
     await load(h);
@@ -252,17 +312,37 @@
 
   function previewEl(h, p) {
     const el = h.el;
-    const what = p.kind === 'close' ? 'Close (priority drop)' : 'Keep (verified today)';
+    const what =
+      p.kind === 'close' ? 'Close (priority drop)' : p.kind === 'ask' ? 'Ask an agent (proposed read-only task)' : 'Keep (verified today)';
     const ids = p.ids.length > 3 ? `${p.ids.slice(0, 3).join(', ')} and ${p.ids.length - 3} more` : p.ids.join(', ');
+    const ask = p.kind === 'ask' ? p.body.form : null;
     return el(
       'div',
       { class: 'plans-cleanup-preview', role: 'region', 'aria-labelledby': 'plans-cleanup-preview-heading' },
       el('h3', { id: 'plans-cleanup-preview-heading', text: `Preview: ${what} for ${ids}` }),
       p.kind === 'close' ? el('p', { class: 'plans-cleanup-hint', text: `Reason: ${p.body.reason}` }) : null,
-      p.changes.length
-        ? el('ul', { class: 'plans-cleanup-changes' }, p.changes.slice(0, 40).map((c) => el('li', { text: changeLine(c) })))
-        : el('p', { class: 'plans-cleanup-hint', text: 'No change in the register.' }),
-      p.changes.length > 40 ? el('p', { class: 'plans-cleanup-hint', text: `and ${p.changes.length - 40} more changes` }) : null,
+      ask
+        ? el('p', {
+            class: 'plans-cleanup-hint',
+            text:
+              `Adds ${ask.id} (class U, read only, owns no file) linked to ${p.body.plan} as a proposed task: it starts ` +
+              'when you approve it. Its verdict comes back through plan verify and shows on the next cleanup run.',
+          })
+        : null,
+      ask
+        ? el(
+            'details',
+            { class: 'plans-cleanup-mission' },
+            el('summary', { text: `The mission ${ask.id} gets` }),
+            ...ask.mission.split('\n\n').map((t) => el('p', { class: 'plans-cleanup-hint', text: t })),
+          )
+        : null,
+      ask
+        ? null
+        : p.changes.length
+          ? el('ul', { class: 'plans-cleanup-changes' }, p.changes.slice(0, 40).map((c) => el('li', { text: changeLine(c) })))
+          : el('p', { class: 'plans-cleanup-hint', text: 'No change in the register.' }),
+      !ask && p.changes.length > 40 ? el('p', { class: 'plans-cleanup-hint', text: `and ${p.changes.length - 40} more changes` }) : null,
       ...p.warnings.map((w) => el('p', { class: 'plans-cleanup-warning', text: `Warning: ${w}` })),
       ...p.error.map((w) => el('p', { class: 'plans-cleanup-error', role: 'alert', text: w })),
       el(
@@ -315,6 +395,23 @@
           onclick: () => h.selectEntry(row.id),
         }),
         el('p', { class: 'plans-cleanup-evidence', text: row.evidence }),
+        // PC-4: in the text column (the row's grid has four columns), as a quieter link next to the evidence.
+        canAsk(row)
+          ? el(
+              'div',
+              { class: 'plans-cleanup-actions' },
+              el('button', {
+                type: 'button',
+                class: 'link-button plans-cleanup-ask',
+                text: 'Ask an agent',
+                title: 'Adds a proposed read-only task: does the code cover this plan? (file:line evidence)',
+                'aria-label': `Ask an agent whether the code covers ${row.id}`,
+                'data-focus': `cleanup-ask:${row.id}`,
+                disabled: st.busy || !!st.preview,
+                onclick: () => preview(h, 'ask', [row.id]),
+              }),
+            )
+          : null,
       ),
       label
         ? el('button', {
@@ -448,5 +545,23 @@
     );
   }
 
-  window.QueuePlanCleanup = { VERDICTS, button, panel, toggle, load, preview, confirm, groups, closeReason, request, changeLine };
+  window.QueuePlanCleanup = {
+    VERDICTS,
+    ASK_PREFIX,
+    AGENT_WORDS,
+    button,
+    panel,
+    toggle,
+    load,
+    preview,
+    confirm,
+    groups,
+    closeReason,
+    request,
+    changeLine,
+    canAsk,
+    askId,
+    askMission,
+    askForm,
+  };
 })();

@@ -10,7 +10,10 @@
 //   - maturity ready or planned without tasks gives "add-as-task candidate",
 //   - no change and no tasks for over STALE_DAYS gives "stale?"; a recent changelog entry or verification resets it,
 //   - dropped entries are counted, not listed; the order of the verdicts decides the row, every signal is kept,
-//   - the CLI answers with the rows against a queue and a git repo in a temporary folder and writes nothing.
+//   - the CLI answers with the rows against a queue and a git repo in a temporary folder and writes nothing,
+//   - Ask an agent (PC-4): a recorded COVERED gives "built? close", PARTLY or NOT COVERED gives "add-as-task candidate"
+//     over the guessed built, an old verdict stops counting, ASK- tasks are never work, and the board's mission
+//     template (plans/cleanup.js) names the same words and id prefix the lib reads back.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -142,6 +145,103 @@ describe('plan cleanup verdicts', () => {
   it('rows are sorted by verdict order', () => {
     const r = run([entry('PL-O'), entry('PL-Q')], [task('T', 'PL-Q', 'review')]);
     expect(r.rows.map((x: { id: string }) => x.id)).toEqual(['PL-Q', 'PL-O']);
+  });
+});
+
+describe('Ask an agent: the verdict read back (PC-4)', () => {
+  const verified = (findings: string, date = '2026-12-11') => ({ verified: { date, by: 'agent', findings, commit: 'abc1234' } });
+
+  it('agentVerdict reads the three verdict words and nothing else', () => {
+    expect(C.AGENT_WORDS).toEqual(['COVERED', 'PARTLY', 'NOT COVERED']);
+    const v = C.agentVerdict(entry('PL-1', verified('COVERED: all of it. Evidence: src/a.js:12')));
+    expect(v).toEqual({ word: 'COVERED', text: 'all of it. Evidence: src/a.js:12', date: '2026-12-11', commit: 'abc1234' });
+    expect(C.agentVerdict(entry('PL-1', verified('not  covered - nothing in src/')))?.word).toBe('NOT COVERED');
+    expect(C.agentVerdict(entry('PL-1', verified('Partly: the CLI only')))?.word).toBe('PARTLY');
+    expect(C.agentVerdict(entry('PL-1', verified('Kept at plan cleanup on the board: the owner reviewed it.')))).toBeNull();
+    expect(C.agentVerdict(entry('PL-1', verified('COVEREDNESS unknown')))).toBeNull();
+    expect(C.agentVerdict(entry('PL-1'))).toBeNull();
+  });
+
+  it('COVERED gives built-close with the agent evidence', () => {
+    const x = row(run([entry('PL-1', verified('COVERED: built. Evidence: src/a.js:12'))]), 'PL-1');
+    expect(x.verdict).toBe('built-close');
+    expect(x.action).toBe('close');
+    expect(x.evidence).toBe('agent check 2026-12-11: COVERED: built. Evidence: src/a.js:12');
+  });
+
+  it('PARTLY or NOT COVERED gives add-task and outweighs done tasks and a commit subject', () => {
+    const e = entry('PL-1', verified('NOT COVERED: looked in src/ and lib/'));
+    const done = { ...task('A-1', 'PL-1', 'done'), done: '2026-12-10T10:00:00.000Z' };
+    const x = row(run([e], [done], { commits: [{ sha: 'fff', subject: 'feat(PL-1): done' }] }), 'PL-1');
+    expect(x.verdict).toBe('add-task');
+    expect(x.action).toBe('add-task');
+    expect(x.evidence).toContain('agent check 2026-12-11: NOT COVERED: looked in src/');
+    expect(x.signals.map((s: { verdict: string }) => s.verdict)).not.toContain('built-close');
+    const partly = row(run([entry('PL-2', verified('PARTLY: the CLI, not the board'))]), 'PL-2');
+    expect(partly.verdict).toBe('add-task');
+  });
+
+  it('a verdict older than the last finished work task no longer counts', () => {
+    const e = entry('PL-1', verified('NOT COVERED: nothing yet', '2026-12-01'));
+    const done = { ...task('A-1', 'PL-1', 'done'), done: '2026-12-05T10:00:00.000Z' };
+    const x = row(run([e], [done]), 'PL-1');
+    expect(x.verdict).toBe('built-close');
+    expect(x.evidence).toContain('all 1 linked task(s) done');
+  });
+
+  it('an ASK- task shows as in queue while open and never counts as work', () => {
+    expect(C.isAskTask({ id: 'ASK-1' })).toBe(true);
+    expect(C.isAskTask({ id: 'TASK-1' })).toBe(false);
+    const open = row(run([entry('PL-1')], [task('ASK-1', 'PL-1', 'proposed')]), 'PL-1');
+    expect(open.verdict).toBe('in-queue');
+    expect(open.evidence).toContain('ASK-1 proposed');
+    // Done, it does not make the entry built, and a ready entry is still an add-as-task candidate.
+    const done = row(run([entry('PL-R', { maturity: 'ready' })], [task('ASK-R', 'PL-R', 'done')]), 'PL-R');
+    expect(done.verdict).toBe('add-task');
+    expect(done.signals.map((s: { verdict: string }) => s.verdict)).not.toContain('built-close');
+    // An open ASK- task does not stop a commit subject from counting (in-queue still wins the row).
+    const r = run([entry('PL-C')], [task('ASK-C', 'PL-C', 'waiting')], { commits: [{ sha: 'ddd', subject: 'fix(PL-C)' }] });
+    expect(row(r, 'PL-C').signals.map((s: { verdict: string }) => s.verdict)).toEqual(['in-queue', 'built-close']);
+  });
+
+  describe('the board side (queue-board/plans/cleanup.js)', () => {
+    const CLEANUP_JS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'plans', 'cleanup.js');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const w: any = {};
+    new Function('window', readFileSync(CLEANUP_JS, 'utf8'))(w);
+    const U = w.QueuePlanCleanup;
+    const r1 = { id: 'PL-FINDING-3', title: 'Lock the gate', verdict: 'stale', label: 'stale?', evidence: 'no change for 40 days' };
+
+    it('uses the same id prefix and verdict words as lib/planCleanup.js', () => {
+      expect(U.ASK_PREFIX).toBe(C.ASK_PREFIX);
+      expect(U.AGENT_WORDS).toEqual([...C.AGENT_WORDS]);
+    });
+
+    it('askForm is a proposed read-only U task with the verdict line the orchestrator records', () => {
+      const f = U.askForm(r1);
+      expect(f).toMatchObject({ id: 'ASK-FINDING-3', class: 'U', domain: 'plans', files: '' });
+      expect(f.title).toBe('Ask an agent: does the code cover PL-FINDING-3?');
+      expect(f.mission).toContain('ravenseat plan get PL-FINDING-3');
+      expect(f.mission).toContain('ravenseat plan verify PL-FINDING-3 --findings');
+      expect(f.mission).toContain('PLAN-VERIFY PL-FINDING-3 | <VERDICT>:');
+      expect(f.mission).toContain('file:line');
+      for (const word of C.AGENT_WORDS) expect(f.mission).toContain(word);
+      expect(U.request('ask', [r1])).toEqual({ path: '/api/plan-to-task', body: { plan: 'PL-FINDING-3', form: f } });
+      expect(U.askId(`PL-${'X'.repeat(60)}`).length).toBeLessThanOrEqual(41);
+    });
+
+    it('a verdict line in the template format reads back through agentVerdict', () => {
+      const line = 'PLAN-VERIFY PL-FINDING-3 | PARTLY: the CLI only. Evidence: cli/a.mjs:4';
+      const findings = line.split(' | ')[1];
+      const x = row(run([entry('PL-FINDING-3', verified(findings))]), 'PL-FINDING-3');
+      expect(x.verdict).toBe('add-task');
+      expect(U.canAsk(x)).toBe(false);
+    });
+
+    it('offers Ask only where the code question matters', () => {
+      for (const v of ['built-close', 'maybe-fixed', 'add-task', 'stale', 'ok']) expect(U.canAsk({ ...r1, verdict: v })).toBe(true);
+      for (const v of ['in-queue', 'dead-path', 'anchor-miss', 'duplicate']) expect(U.canAsk({ ...r1, verdict: v })).toBe(false);
+    });
   });
 });
 
