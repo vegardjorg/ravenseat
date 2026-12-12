@@ -105,7 +105,7 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
       // Here and not in the template: a project keeps its own copy of the template, and this reaches it with the plugin update.
       '**New work you discover** (outside the mission, or a follow-up bug): do not build it, propose it:',
       `\`${require('./lib/projectRoot.js').cliCommand()} add --json '{"id":"<new id>","title":"<short title>","mission":"<what, why, where, how to check it>"}'\`.`,
-      'That is all it needs: it waits for approval, the owner decides its size and priority, and a track may have 3 open proposals.',
+      'It waits for approval; the owner decides size and priority. A track may have 3 open proposals.',
       'Domain, project and feature follow your track and the class is K, unless you set them (`"class":"D"` for database work). Add',
       '`"owned_files":[...]` if you know the files. Run it on its own from your worktree: no `cd`, no `QUEUE_` variable, no `--approved`,',
       `and nothing else in the same command. On Windows, or with quotes in the text, write the JSON to a file in \`<folder>\`${addendum.newWorkWrite ?? ''} and use \`--file\`.`,
@@ -561,7 +561,7 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } 
     ...(scripts.length ? [`- npm run: ${capped(scripts)}`] : []),
     ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
     ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
-    `- gates: ${code(`${cli} gates --precheck`)} (every class; receive runs the quick gate) (the commands are in the line above)`,
+    `- gates: ${code(`${cli} gates --precheck`)} (every class; receive runs the quick gate, its commands in the line above)`,
     ...(deps.has('vitest') ? [`- targeted tests: ${code(plain)}${heavy ? ` (at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
     `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
     '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',

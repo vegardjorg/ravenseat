@@ -64,18 +64,18 @@ function readFirstEntries(text) {
 /** The file_path of every Read call in transcript text (JSON lines). */
 function readPaths(text) {
   const out = [];
+  let E;
+  try {
+    E = require('./clients/index.js').clientFor().entries;
+  } catch {
+    return out; // no adapter: nothing read, so the reminder may show (a soft line, never a deny)
+  }
   for (const l of String(text ?? '').split('\n')) {
-    if (!l.includes('"Read"') || !l.includes('tool_use')) continue;
-    let r;
-    try {
-      r = JSON.parse(l);
-    } catch {
-      continue; // a half line
-    }
-    const content = r?.message?.content;
-    if (!Array.isArray(content)) continue;
-    for (const c of content)
-      if (c?.type === 'tool_use' && c.name === 'Read' && typeof c.input?.file_path === 'string') out.push(c.input.file_path);
+    if (!l.includes('"Read"') || !l.includes(E.MARK.toolUse)) continue;
+    const r = E.parse(l);
+    if (r === undefined) continue; // a half line
+    for (const t of E.entry(r).tools)
+      if (t.name === 'Read' && typeof t.input?.file_path === 'string') out.push(t.input.file_path);
   }
   return out;
 }

@@ -51,8 +51,9 @@ const SNAPSHOT_MAX_LINES = 15;
 const SNAPSHOT_KEEP = 10;
 const RUNS_MAX = 3;
 
-/** The family's file name (lib/store/families.js), never a literal of its own. */
-const SNAPSHOT_FILE = () => require('./store/families.js').family('compact-snapshot').file;
+/** The snapshot's storage family (lib/store/families.js); read and written through the Store, never a path of its own. */
+const SNAPSHOT_FAMILY = 'compact-snapshot';
+const storeOf = (folder) => require('./store/index.js').openStore({ folder });
 
 /** A text that is not the owner's own words: hook output, system reminders, notifications, slash command echoes. */
 const NOT_OWNER = /^\s*(?:<[a-z][\w-]*[\s>]|\[hook-|\[Request interrupted|Caveat:|This session is being continued)/i;
@@ -119,7 +120,7 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
     if (r === undefined) continue;
     const e = E.entry(r);
     if (e.kind !== 'user' || e.meta || e.notification) continue;
-    if (r?.isCompactSummary === true || r?.isSidechain === true) continue;
+    if (e.compactSummary || e.sidechain) continue;
     if (e.parts && e.parts.some((p) => p.kind !== 'text')) continue; // a tool result or an image
     const t = oneLine(e.text);
     if (!t || NOT_OWNER.test(e.text)) continue;
@@ -266,25 +267,21 @@ function snapshotLines({ branch = null, status = null, commits = null, runs = []
   return lines.slice(0, SNAPSHOT_MAX_LINES);
 }
 
-/** Writes the snapshot of one session (newest SNAPSHOT_KEEP sessions kept, tmp + rename). Never throws. */
+/**
+ * Writes the snapshot of one session (newest SNAPSHOT_KEEP sessions kept) through the Store (lib/store: atomic tmp +
+ * rename, a broken file read as empty). The snapshot holds git facts and run ids only, never transcript text. Never throws.
+ */
 function writeSnapshot(folder, sessionId, lines, { now = Date.now() } = {}) {
   if (!folder || !sessionId) return false;
-  const file = path.join(folder, SNAPSHOT_FILE());
-  let doc = {};
   try {
-    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    doc = {};
-  }
-  const sessions = doc && typeof doc.sessions === 'object' && doc.sessions ? { ...doc.sessions } : {};
-  sessions[String(sessionId)] = { at: new Date(now).toISOString(), lines };
-  const kept = Object.entries(sessions)
-    .sort((a, b) => String(b[1]?.at ?? '').localeCompare(String(a[1]?.at ?? '')))
-    .slice(0, SNAPSHOT_KEEP);
-  try {
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 2) + '\n');
-    require('./stateFile.js').renameWithRetry(tmp, file);
+    const st = storeOf(folder);
+    const doc = st.readJson(SNAPSHOT_FAMILY);
+    const sessions = doc && typeof doc.sessions === 'object' && doc.sessions ? { ...doc.sessions } : {};
+    sessions[String(sessionId)] = { at: new Date(now).toISOString(), lines };
+    const kept = Object.entries(sessions)
+      .sort((a, b) => String(b[1]?.at ?? '').localeCompare(String(a[1]?.at ?? '')))
+      .slice(0, SNAPSHOT_KEEP);
+    st.writeJson(SNAPSHOT_FAMILY, { version: 1, sessions: Object.fromEntries(kept) });
     return true;
   } catch {
     return false;
@@ -295,7 +292,7 @@ function writeSnapshot(folder, sessionId, lines, { now = Date.now() } = {}) {
 function readSnapshot(folder, sessionId) {
   if (!folder || !sessionId) return '';
   try {
-    const doc = JSON.parse(fs.readFileSync(path.join(folder, SNAPSHOT_FILE()), 'utf8'));
+    const doc = storeOf(folder).readJson(SNAPSHOT_FAMILY);
     const s = doc?.sessions?.[String(sessionId)];
     return Array.isArray(s?.lines) ? s.lines.slice(0, SNAPSHOT_MAX_LINES).map(String).join('\n') : '';
   } catch {
