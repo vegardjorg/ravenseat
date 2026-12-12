@@ -10,6 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from './helpers/runNode';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -50,7 +51,7 @@ function project(extraTasks: Task[]) {
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
-    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'src', 'start.ts'), 'export const start = 0;\n');
   g(['add', '--', 'src/start.ts']);
@@ -87,17 +88,16 @@ function project(extraTasks: Task[]) {
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
   fs.mkdirSync(path.join(folder, 'docs'));
   fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
-  const env = {
-    ...process.env,
+  const env = cleanEnv({
     QUEUE_FOLDER: folder,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: folder,
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-  } as NodeJS.ProcessEnv;
-  delete env.QUEUE_SCRATCHPAD;
-  delete env.QUEUE_SESSION;
+    QUEUE_SCRATCHPAD: undefined,
+    QUEUE_SESSION: undefined,
+  });
   const run = (args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
       encoding: 'utf8',
