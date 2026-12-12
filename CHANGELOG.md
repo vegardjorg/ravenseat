@@ -59,6 +59,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup` in the plugin source repo copies no docs or CLAUDE.queue.md and says so in one line (SETUP-SRC, FR-44).
 - A new lite config gets the lite defaults and macOS keeps its load guard default: the example config no longer pins gitSurface, wiring, reviewItems, scopeNotes.drift, features.focus or the loadGuard memory limits (U1).
 - `ravenseat setup` starts a new config with the folder name and no sample area or "Example rule" architecture rule, accepts `--root .ravenseat`, and expands monorepo `packages/*` when it detects the checks (U1).
+- The mission template says one command per call for commits (as CLAUDE.queue.md does), names the project's own test command instead of vitest, and writes paths with forward slashes; the setup skill's smoke test adds its demo task from a file, which also works in PowerShell (U1).
 
 ## 0.25.0 (2026-12-10)
 

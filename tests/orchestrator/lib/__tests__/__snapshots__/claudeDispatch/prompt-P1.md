@@ -75,9 +75,8 @@ names the file, so the owner can add it to the task.
   `track-result.md`: one line with what you assumed, why, and how to change it if it is wrong.
 
 **Git:** `prepare-track` runs `git checkout -B queue/P1 main`; HEAD must be <HEAD> or newer.
-- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first), in strict `&&` chains
-  (Windows PowerShell 5.1 has no `&&` and the guard cannot read `if ($?)`: there, one command per call), after searching for
-  conflict markers.
+- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first), one command per call (no
+  `&&` or `;`: the guard reads each command on its own), after searching for conflict markers.
 - NEVER push, merge your branch into the base branch, deploy, run a dev server, open a preview or post on GitHub.
 - Stop only processes you started yourself, with the pid you got. NEVER kill by pattern (`taskkill /IM`, `pkill`,
   command line filters): other tracks run the same scripts.
@@ -134,8 +133,8 @@ output to that file, so read the log file of a red gate instead of running it ag
   one, a few minutes, outside the machine's gate line). On RED fix the first error and run the precheck again.
   TIMEOUT (exit 3) means a check was only slow: say so in the report.
 - Targeted tests while working: only the test files your change reaches (the ones you added or changed, and the ones
-  that test the code you changed), as `npx vitest run <files>`, at most 10 files a call (more: `ravenseat heavy --
-  <test command> <files>`). Commit as soon as they are green,
+  that test the code you changed), with the project's own test command and the file names (the targeted test line in
+  the Tools here list when there is one), at most 10 files a call (more: `ravenseat heavy -- <test command> <files>`). Commit as soon as they are green,
   before any clean-up, so a working state is never lost. Never the whole suite.
 - Before delivery (every class): a green `ravenseat gates --precheck --log "<folder>/gates.log"`, the task's done
   command if it has one, and green targeted tests, then `gates=TARGETED` on the RESULT line. Never run or queue `--quick`

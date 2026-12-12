@@ -247,8 +247,16 @@ describe('the mission', () => {
     expect(p.task('N-1').status).toBe('proposed');
   });
   it('gives --log a file name, not a folder', () => {
-    expect(template).not.toContain('<folder>\\gates"');
-    expect(template).toContain('<folder>\\gates.log"');
+    expect(template).not.toContain('<folder>/gates"');
+    expect(template).toContain('<folder>/gates.log"');
+  });
+  // U1 (P1-3): the template contradicted CLAUDE.queue.md (one command per call), named vitest in every project and
+  // wrote Windows backslashes into paths that Linux and macOS tracks read too.
+  it('agrees with the shell rules, names no test runner and uses forward slashes', () => {
+    expect(template).not.toMatch(/strict `&&` chains/);
+    expect(template).toMatch(/one command per call/);
+    expect(template).not.toContain('npx vitest run');
+    expect(template).not.toMatch(/<folder>\\|<scratchpad>\\/);
   });
 });
 

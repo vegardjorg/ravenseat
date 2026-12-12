@@ -88,18 +88,18 @@ and with this content:
 
 **Setup (first call):** `ravenseat prepare-track <TRACK> --branch <BRANCH> --scratchpad
 "<scratchpad-root>"`, run from the worktree. It links shared folders (for example `node_modules`) from the main tree,
-creates `<scratchpad>\<TRACK>\` (`<folder>` below) and sets the branch. Answer: `READY …` or `DENIES …`
+creates `<scratchpad>/<TRACK>/` (`<folder>` below) and sets the branch. Answer: `READY …` or `DENIES …`
 (refused: stop and report).
 - NEVER `npm install` or `npm ci` in the worktree (it writes into the main tree through the link), never `rm -rf` on
   the links, and do not commit them.
 - Scratchpad: only `<folder>`. File lock errors: try again.<CLIENT_SCRIPTS>
 
 **Reading and context** (every turn re-reads the whole context, so cost is roughly turns times context):
-- Map: `<folder>\context-pack.md`
+- Map: `<folder>/context-pack.md`
 <CLIENT_AUTOLOAD>
 - <READ_ALSO>
 <CLIENT_READING>
-- <CLIENT_CONTEXT_CAP>: commit what is done, write `<folder>\handover.md` (done,
+- <CLIENT_CONTEXT_CAP>: commit what is done, write `<folder>/handover.md` (done,
   remaining, next command, open questions), run `git switch --detach` (frees the branch) and deliver PARTIAL. For each
   path you abandoned, write one line `Ruled out: tried X, failed because Y` in it (at most 5; the next round sees them).
 - Change files with small edits; rewrite a whole file only when most of it changes.
@@ -133,9 +133,8 @@ names the file, so the owner can add it to the task.
   `track-result.md`: one line with what you assumed, why, and how to change it if it is wrong.
 
 **Git:** `prepare-track` runs `git checkout -B <BRANCH> <base>`; HEAD must be <HEAD> or newer.
-- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first), in strict `&&` chains
-  (Windows PowerShell 5.1 has no `&&` and the guard cannot read `if ($?)`: there, one command per call), after searching for
-  conflict markers.
+- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first), one command per call (no
+  `&&` or `;`: the guard reads each command on its own), after searching for conflict markers.
 - NEVER push, merge your branch into the base branch, deploy, run a dev server, open a preview or post on GitHub.
 - Stop only processes you started yourself, with the pid you got. NEVER kill by pattern (`taskkill /IM`, `pkill`,
   command line filters): other tracks run the same scripts.
@@ -188,10 +187,10 @@ output to that file, so read the log file of a red gate instead of running it ag
   one, a few minutes, outside the machine's gate line). On RED fix the first error and run the precheck again.
   TIMEOUT (exit 3) means a check was only slow: say so in the report.
 - Targeted tests while working: only the test files your change reaches (the ones you added or changed, and the ones
-  that test the code you changed), as `npx vitest run <files>`, at most 10 files a call (more: `ravenseat heavy --
-  <test command> <files>`). Commit as soon as they are green,
+  that test the code you changed), with the project's own test command and the file names (the targeted test line in
+  the Tools here list when there is one), at most 10 files a call (more: `ravenseat heavy -- <test command> <files>`). Commit as soon as they are green,
   before any clean-up, so a working state is never lost. Never the whole suite.
-- Before delivery (every class): a green `ravenseat gates --precheck --log "<folder>\gates.log"`, the task's done
+- Before delivery (every class): a green `ravenseat gates --precheck --log "<folder>/gates.log"`, the task's done
   command if it has one, and green targeted tests, then `gates=TARGETED` on the RESULT line. Never run or queue `--quick`
   or `--full`: `ravenseat receive` runs the quick gates on your delivered tip, the single gate run per delivery, and the
   full suite runs at merge and before push. Stop any gate run of your own still queued or running before you deliver.
@@ -200,7 +199,7 @@ output to that file, so read the log file of a red gate instead of running it ag
 - `ravenseat receive` runs the quick gates on your delivered tip, so commit everything before you report. A gate run of
   your own is informational and never evidence. Never write the gate evidence or the queue files yourself<CLIENT_EVIDENCE_GUARD>.
 
-**Report:** write the long version<CLIENT_REPORT_WITH> to `<folder>\track-result.md`, NEVER in the answer. The answer STARTS with
+**Report:** write the long version<CLIENT_REPORT_WITH> to `<folder>/track-result.md`, NEVER in the answer. The answer STARTS with
 one result line in a fixed format (the queue reads it with `ravenseat receive` and `set done`), with no spaces inside
 the values:
 `RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
@@ -210,7 +209,7 @@ The same line goes at the top of `track-result.md`. If the file is refused, do n
 deployed.)
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
 lines (owner questions with one sentence each, HIGH findings, what must be deployed, what the orchestrator must do
-while merging), then the path to `<folder>\track-result.md`. In `track-result.md`: status, branch and commits, the gate summary
+while merging), then the path to `<folder>/track-result.md`. In `track-result.md`: status, branch and commits, the gate summary
 line, append-only files touched, deploy needs, **owner questions** in their own section, **Assumptions** in their
 own section (one line each: what, why, how to change it; "none" when there were none), and the wiring specification
 (the `WIRE` lines; each becomes an open item that `done` waits for). Also `Door: one-way` or `Door: two-way` (one-way:

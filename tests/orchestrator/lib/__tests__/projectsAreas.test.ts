@@ -172,6 +172,12 @@ describe('the smoke test cleans up after itself (#23)', () => {
     expect(skill).toMatch(/MACHINE IS FULL.*load limit/s);
   });
 
+  // U1 (P1-3): a single-quoted --json '{...}' breaks in Windows PowerShell and cmd; a file written with Write does not.
+  it('the smoke test adds the demo task from a file, not a quoted --json', () => {
+    expect(skill).not.toMatch(/add --json '/);
+    expect(skill).toMatch(/ravenseat add --file \S+demo-task\.json/);
+  });
+
   it('INSTALL.md names the real rename and the clean-up', () => {
     expect(install).toMatch(/project example --rename/);
     expect(install).toMatch(/project example --delete/);
