@@ -61,10 +61,25 @@ describe('settings', () => {
 describe('light or heavy', () => {
   const row = (kind: string, sec: number) => JSON.stringify({ event: 'gate', kind, duration_s: sec });
 
-  it('reads the newest row of the same kind', () => {
+  it('reads the rows of the same kind: the longest of the recent ones', () => {
     const text = [row('quick', 500), row('full', 900), row('quick', 40), row('full', 700), '{"event":"agent"}', 'not json'].join('\n');
-    expect(GQ.lastDurationSec(text, 'quick')).toBe(40);
-    expect(GQ.lastDurationSec(text, 'full')).toBe(700);
+    expect(GQ.lastDurationSec(text, 'quick')).toBe(500);
+    expect(GQ.lastDurationSec(text, 'full')).toBe(900);
+  });
+
+  // GL-1 (time log 12.12): one 14 s red test-phases run after a 2,260 s full run switched the queue off; 41 overlaps.
+  it('one short run never opens the gate; only a window of light runs does', () => {
+    const heavyThenShort = [row('full', 2260), row('full', 14)].join('\n');
+    expect(GQ.needsSlot({ setup: SETUP, kind: 'full', lastSec: GQ.lastDurationSec(heavyThenShort, 'full') })).toBe(true);
+    const eightLight = [row('full', 2260), ...Array.from({ length: 8 }, () => row('full', 30))].join('\n');
+    expect(GQ.lastDurationSec(eightLight, 'full')).toBe(30);
+  });
+
+  it('counts only runs that ran to their end: no time-out or stall, no fail-fast or NOT RUN commands', () => {
+    const cut = JSON.stringify({ event: 'gate', kind: 'full', duration_s: 5000, timed_out: true });
+    const failFast = JSON.stringify({ event: 'gate', kind: 'full', duration_s: 9000, not_run: ['npm run redteam'] });
+    expect(GQ.lastDurationSec([row('full', 300), cut, failFast].join('\n'), 'full')).toBe(300);
+    expect(GQ.lastDurationSec(cut, 'full')).toBe(null);
   });
 
   it('has no duration without history', () => {

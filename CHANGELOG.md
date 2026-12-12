@@ -73,6 +73,9 @@ This release is mostly about the internal development tests and the safety aroun
 - Finished wait-mode runs are kept 12 hours instead of 3 days, and the run folder is swept at most every 15 minutes (GL-2).
 - A process register row written before the last boot is cleared even when its pid has been reused (GL-2).
 - Atomic writes in the status line, hooks and helpers now use a unique tmp name and remove it when the rename fails, so parallel writers on Windows no longer leave `*.json.*.tmp` files in the data folder (GL-3).
+- A red `--quick` gate whose failing test files are not known no longer reruns the whole command with a fresh budget (only its red files, at most `gates.flakyRerunMaxFiles`), and a rerun's seconds are in the gate row as `rerun_durations` (GL-1).
+- The gate queue weighs the longest of the last 8 complete runs of a kind (no time-out, stall or fail-fast run), so one short run no longer switches the queue off for the next heavy runs (GL-1).
+- A red gate's error line is never a passing check-mark line (also as the last-line fallback or behind a cursor code), and node --test's "✖ failing tests:" header of a todo test no longer hides the real failure of `node scripts/test-phases.mjs` (GL-1).
 - The example config no longer pins `agentGuard.enabled true`, so a new project gets the Q-U2 default (V1).
 - OWNER-FIRST no longer drops a second queued owner message when the first one comes in mid-turn, and it finds the queue from a linked worktree (V1).
 - When the configured board port is taken, every port tried is checked for a board of this queue, so a second board no longer starts beside the first, and the scan ends at port 65535 with a message instead of a crash (V4).

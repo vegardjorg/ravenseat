@@ -112,8 +112,9 @@
 // push-check's FLAKY line, a finding per file in an evidence run, filed after the tamper checks); red again names every
 // red file and the command for only them, and the files that did pass this time are still flaky_files. Unknown files,
 // a time-out, a dirty tree or more files than gates.flakyRerunMaxFiles (10): no rerun, one line why, the full red stands.
-// QUICK-FAIL (FR-26, load review 10.12): a red --quick run gets the same file rerun; where it cannot run, a --quick run
-// keeps the command rerun above. Its summary names every red test file it knows ("Red test files (n): ...", ten, then
+// QUICK-FAIL (FR-26, load review 10.12): a red --quick run gets the same file rerun; where it cannot run, the red stands
+// (GL-1: a --quick run never gets the command rerun above, which reran the whole quick command with a fresh budget). The
+// seconds of any rerun go in the gate row as `rerun_durations`, apart from the first run's `durations` (GL-1). Its summary names every red test file it knows ("Red test files (n): ...", ten, then
 // "+N more" and the log) or says "not known", and the result line never shows a line of a red test run's output; the
 // command's row in the test run log (scripts/test-runs.mjs) gets failed_files and failed_file_count. Its evidence entry
 // stays without failing files.
@@ -295,7 +296,7 @@ let cleanRun = null;
  * Appends this run's `gate` row to the time log (lib/timeLogRows.js). Fail open: every error is swallowed, so the log
  * can never change the gate's result or exit code.
  */
-function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, errors = null }) {
+function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, rerunDurations = null, errors = null }) {
   try {
     const head = headNow();
     const branch = head.branch;
@@ -312,7 +313,7 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
-    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, errors, evidence });
+    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, rerunDurations, errors, evidence });
     TL.appendRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
@@ -2038,14 +2039,19 @@ for (const command of gates) {
 
 const TF = require('./lib/trackFlaky.js');
 let flakyGates = [];
+// GL-1: the seconds of each rerun (file or command), kept apart from `durations` (the first run's, which the health view
+// compares like with like) and written to the gate row as `rerun_durations`, so the row's duration_s adds up.
+const rerunDurations = {};
+const addRerunSec = (name, sec) => {
+  rerunDurations[name] = (rerunDurations[name] ?? 0) + sec;
+};
 
 // ---- The file rerun of a red full run (rf1, lib/trackFlaky.js filePlan, gates.flakyRerunFiles) ----
 // Only the failing test files, once, on the same commit, also in the main checkout; in a --full run it replaces the
 // command rerun below (which would rerun the whole suite). Before the tamper checks, so they cover it too.
 // QUICK-FAIL (load review 10.12): a red --quick run too, so a flaky file no longer reruns the whole quick command. Where
-// its file rerun cannot run (the failing files not known, a wrapper with no command for only them), a --quick run keeps
-// the command rerun below; a --full run never does. A --quick run with a red command that ran no tests (a linter) is
-// left to the command rerun as before, without a file rerun line.
+// its file rerun cannot run (the failing files not known, a wrapper with no command for only them, a red linter), the red
+// stands: GL-1, neither a --quick nor a --full run gets the command rerun below in its place.
 const FILE_SETUP = TF.fileSetup(K);
 // TC-0: a fail-fast run that left commands unstarted gets no file rerun: a flaky-green rerun would end the run green
 // though those commands (npm run redteam after the suite) never ran on this commit. The red stands.
@@ -2075,7 +2081,14 @@ let fileRerunRed = null;
 // evidence entry's and the gate row's `flaky_files`, push-check's FLAKY line and a finding each (after the tamper checks).
 let flakyFiles = [];
 if (FILE_PLAN?.reason) {
-  const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : ''}`;
+  const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : mode === 'quick' ? ' The red stands (a --quick run never reruns a whole command).' : ''}`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+}
+// GL-1 (EX-S10 12.12: a red quick gate whose files were not known reran the whole command with a fresh budget, 4,042 s in
+// all): a --quick run reruns only its red test files, at most gates.flakyRerunMaxFiles of them, never a whole command.
+if (mode === 'quick' && !FILE_PLAN && failedGates.length && !stalledGates.size && !skippedAfterRed.length && TF.setup(K).enabled && WANT.mainTree !== true) {
+  const text = `No flaky rerun: a --quick run reruns only its red test files (at most gates.flakyRerunMaxFiles), never a whole command, and the failing test files of ${failedGates.filter((c) => !shownByCommand.has(c)).join(' ; ')} are not known. The red stands.`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
@@ -2094,6 +2107,7 @@ if (FILE_PLAN?.runs.length) {
     // stallMs as on the main run: a hung rerun ends as STALLED instead of holding the slot for its whole budget (audit P0-7).
     const r = await runShell(run.rerun, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
     const sec = (Date.now() - t0) / 1000;
+    addRerunSec(run.command, sec);
     results.push(r);
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
     const green = r.status === 0 && !r.timedOut;
@@ -2184,9 +2198,10 @@ const RERUN = TF.rerunPlan({
   // a green rerun of the other red commands can never turn the refused one green.
   // rf1: a --full run whose file rerun decided (FILE_PLAN) gets no command rerun: that would rerun the whole suite.
   // GATE-WD: a stalled run is never rerun (its slot is already given back).
-  // QUICK-FAIL: a --quick run whose file rerun could not run (FILE_PLAN with only a reason) keeps the command rerun.
+  // GL-1: a --quick run never gets the command rerun either (it replaced QUICK-FAIL's fallback, which reran the whole
+  // quick command with a fresh budget when its red files were not known): only the file rerun above.
   // TC-0: a fail-fast run that left commands unstarted is never rerun either (the red stands, see the file rerun).
-  failed: (FILE_PLAN && (mode === 'full' || FILE_PLAN.runs.length)) || stalledGates.size || skippedAfterRed.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  failed: mode === 'quick' || (FILE_PLAN && mode === 'full') || stalledGates.size || skippedAfterRed.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
@@ -2210,6 +2225,7 @@ if (RERUN.commands.length) {
     const t0 = Date.now();
     const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
     const sec = (Date.now() - t0) / 1000;
+    addRerunSec(command, sec);
     // A rerun only follows a real red (a time-out is never rerun), so a stop here leaves the command red: the first run
     // failed. Only the verdict line names the stop; timedOutGates (the closing line's TIMEOUT count) stays first-run only.
     if (r.timedOut) {
@@ -2333,6 +2349,7 @@ logRun({
   flaky: flakyGates,
   flakyFiles,
   durations,
+  rerunDurations,
   // Only the commands still red are kept (TL.gateRow): a flaky rerun that turned green leaves none.
   errors,
 });

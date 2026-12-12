@@ -14,9 +14,9 @@ function normalizePath(s) {
   return String(s).trim().split('\\').join('/');
 }
 
-/** Removes ANSI color codes. */
+/** Removes ANSI color codes, and the private cursor codes (ESC[?25l) a runner writes before a line (GL-1). */
 function withoutColors(s) {
-  return String(s).replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+  return String(s).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
 }
 
 const summary = (s, max = 200) => {
@@ -56,9 +56,15 @@ function gateType(command) {
  * 'prettier', 'test' (or 'jest') or something else (generic). Falls back to the last non-empty line.
  */
 function firstErrorLine(type, text, root) {
+  // A passing test line (✓ ✔) can hold words like "failed", "flaky" or "missing" in its title: never a failure line,
+  // in no branch and not as the last-line fallback either (GL-1). node --test's "✖ failing tests:" is only a header: it
+  // is printed for a failing todo test too, on a run that exits 0 (the guard tests' F-216), so it names nothing (GL-1).
+  const passMark = /^\s*(✓|✔)/;
+  const header = /^\s*✖ failing tests:\s*$/;
   const lines = withoutColors(text)
     .split(/\r?\n/)
-    .map((l) => relative(l, root));
+    .map((l) => relative(l, root))
+    .filter((l) => !passMark.test(l) && !header.test(l));
   const notEmpty = lines.filter((l) => l.trim());
   const find = (re) => lines.find((l) => re.test(l));
 
@@ -92,17 +98,9 @@ function firstErrorLine(type, text, root) {
     const l = lines.find((x) => /^\s*(●|×|✗|FAIL) /.test(x) && !/● Console/.test(x));
     if (l) return summary(l);
   }
-  // A passing test line (✓ ✔) can hold words like "failed" in its title: never a failure signature.
-  const passMark = /^\s*(✓|✔)/;
-  const generic = lines.find(
-    (l) =>
-      !passMark.test(l) &&
-      /(^\s*×\s|✗|✖|❌|\bERROR\b|\berror:|\bRED\b|\bError\b|\bviolations?\b|\bmissing\b|\bfailed\b)/.test(
-        l,
-      ),
-  );
+  const generic = find(/(^\s*×\s|✗|✖|❌|\bERROR\b|\berror:|\bRED\b|\bError\b|\bviolations?\b|\bmissing\b|\bfailed\b)/);
   if (generic) return summary(generic);
-  return summary(notEmpty[notEmpty.length - 1] || '(no output)');
+  return summary(notEmpty[notEmpty.length - 1] || (String(text).trim() ? '(no error line: only passing lines)' : '(no output)'));
 }
 
 /**

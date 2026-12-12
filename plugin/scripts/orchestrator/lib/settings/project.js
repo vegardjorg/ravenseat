@@ -338,7 +338,7 @@ const ROWS = Object.freeze([
     'How many heavy gate runs the whole machine runs at once (1 by default), so parallel tracks do not slow each other ' +
     'down. Raise it when the machine has room.'),
   row('gateQueue.heavyAfterSec', 'load', 'integer', 'Heavy after (seconds)',
-    'A gate whose last run of the same kind took at least this long counts as heavy.'),
+    'A gate counts as heavy when the longest of its last 8 complete runs of the same kind took at least this long.'),
   row('gateQueue.agingMin', 'load', 'integer', 'Longest wait in the gate queue (minutes)',
     'Base runs go first in the gate queue. A run that has waited this long counts as a base run, so it is never starved.'),
   // Friction: none for a live run, it touches one file every 30 s; it only decides how soon a slot whose holder hung

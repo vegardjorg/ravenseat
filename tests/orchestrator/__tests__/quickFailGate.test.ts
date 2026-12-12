@@ -180,7 +180,19 @@ function project(tests: Record<string, string>, quick: string[]) {
   };
   const runRows = () =>
     fs.existsSync(runsLog) ? fs.readFileSync(runsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
-  return { gatesRun, calls, evidence, runRows, root };
+  const gateRows = () => {
+    const f = path.join(data, 'times.jsonl');
+    return fs.existsSync(f)
+      ? fs.readFileSync(f, 'utf8').split('\n').filter((l) => l.includes('"gate"')).map((l) => JSON.parse(l) as Record<string, unknown>).filter((r) => r.event === 'gate')
+      : [];
+  };
+  /** A clean linked worktree of a track branch (a track's own run: the command rerun was allowed there). */
+  const trackTree = () => {
+    const wt = path.join(root, 'wt');
+    g(['worktree', 'add', '-q', '-b', 'queue/A-1', wt]);
+    return wt;
+  };
+  return { gatesRun, calls, evidence, runRows, gateRows, trackTree, root };
 }
 
 /** The RED result line of a command in a run's output. */
@@ -287,6 +299,28 @@ describe('a red --quick gate names its failing test files (gates.mjs --quick)', 
     expect(line).not.toContain('passing-last');
     expect(r.out).toContain('Red test files of `node noisy.js`: not known (its output does not account for every failure)');
     expect(r.out).not.toMatch(/Red test files \(\d+\)/);
+  }, 120_000);
+
+  // GL-1 (EX-S10 12.12): a red quick gate whose files were not known reran the whole command with a fresh budget, and
+  // the row's durations left that time out (4,042 s against 2,347 s).
+  it("GL-1: a track's red quick wrapper with unknown files never reruns the whole command; the red stands", () => {
+    const p = project({ [A]: 'red', [C]: 'green' }, ['node wrap.mjs']);
+    const wt = p.trackTree();
+    const r = p.gatesRun(['--cwd', wt]);
+    expect(r.code).toBe(1);
+    expect(p.calls()).toEqual(['run']);
+    expect(r.out).not.toContain('FLAKY CHECK: running the 1 red gate(s)');
+    expect(r.out).toContain('a --quick run never reruns a whole command');
+  }, 120_000);
+
+  it('GL-1: the file rerun of a quick run is in the gate row as rerun_durations, apart from durations', () => {
+    const p = project({ [A]: 'red', [C]: 'green' }, ['vitest run']);
+    expect(p.gatesRun().code).toBe(1);
+    expect(p.calls()).toEqual(['run', `run ${A}`]);
+    const row = p.gateRows().at(-1) as { durations?: Record<string, number>; rerun_durations?: Record<string, number> };
+    expect(Object.keys(row.durations ?? {})).toEqual(['vitest run']);
+    expect(Object.keys(row.rerun_durations ?? {})).toEqual(['vitest run']);
+    expect(row.rerun_durations?.['vitest run']).toBeGreaterThan(0);
   }, 120_000);
 
   it('a red linter beside green tests: no Red test files line', () => {
