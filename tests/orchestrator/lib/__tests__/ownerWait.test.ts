@@ -327,7 +327,9 @@ describe('queue.mjs wait', () => {
 
   it('the debounce window batches several owner actions into one line', async () => {
     writeQueue(baseQueue());
-    const w = start('wait', '--debounce', '6', '--timeout', '0.05');
+    // The window opens at the first owner action and must hold the four queue.mjs runs after it; under a loaded gate
+    // run one start can take several seconds, so 6 s lost the last edit (12.12).
+    const w = start('wait', '--debounce', '20', '--timeout', '0.05');
     await started(w);
     await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
     await ravenseat('resolve', 'Q2', '--answer', 'b', '--by', 'theBoard');
@@ -341,7 +343,7 @@ describe('queue.mjs wait', () => {
     // The logged edits come first, then resolutions, then the task fields.
     expect(lines[0]).toBe('OWNER ACTED: edit T-1; resolve Q1, Q2; approve T-3; qa ok T-4');
     expect(r.out).not.toContain(SECRET);
-  }, 90_000);
+  }, 120_000);
 
   it('an owner answer through ravenseat resume wakes it, and it says the round still needs its agent', async () => {
     const q = baseQueue();
@@ -424,18 +426,44 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
     ...x,
   });
 
-  it('names the open owner questions, oldest first', () => {
-    expect(W.waitingOnYouLine(q())).toBe('2 waiting on you: Q-1, Q-2');
+  const NONE = 'no recommendation, see ravenseat decide';
+
+  it('names the open owner questions, oldest first, then one numbered item each', () => {
+    expect(W.waitingOnYouLine(q())).toBe(['2 waiting on you: Q-1, Q-2', `  1. Q-1 One?: ${NONE}`, `  2. Q-2 Two?: ${NONE}`].join('\n'));
   });
 
   it('leaves out answered ones, and says nothing when none is open', () => {
-    expect(W.waitingOnYouLine(q({ resolved: ['Q-1'] }))).toBe('1 waiting on you: Q-2');
+    expect(W.waitingOnYouLine(q({ resolved: ['Q-1'] }))).toBe(`1 waiting on you: Q-2\n  1. Q-2 Two?: ${NONE}`);
     expect(W.waitingOnYouLine(q({ resolved: ['Q-1', 'Q-2'] }))).toBeNull();
     expect(W.waitingOnYouLine({ tasks: [] })).toBeNull();
   });
 
-  it('keeps the line short: past max, the rest is a count', () => {
-    expect(W.waitingOnYouLine(q(), { max: 1 })).toBe('2 waiting on you: Q-1 (+1 more)');
+  it('keeps the reminder short: past max, the rest is a count and has no item', () => {
+    expect(W.waitingOnYouLine(q(), { max: 1 })).toBe(`2 waiting on you: Q-1 (+1 more)\n  1. Q-1 One?: ${NONE}`);
+  });
+
+  // OQ-LINE-REC: each item has an id, a short title and its own recommendation (or says it has none).
+  describe('the numbered items (OQ-LINE-REC)', () => {
+    it('the title is the question title, else its text, else the waiting task title; long ones are cut', () => {
+      const line =
+        W.waitingOnYouLine({
+          tasks: [task('T-9', { title: 'Pick a vendor', waiting_on: ['Q-3'], added_at: T1 })],
+          question: {
+            'Q-1': { type: 'question', title: 'Short title', text: 'A long text?', added_at: T0, recommendation: 'A' },
+            'Q-2': { type: 'question', text: `Why ${'y'.repeat(100)}?`, added_at: T0 },
+          },
+        }) ?? '';
+      const items = line.split('\n').slice(1);
+      expect(items[0]).toBe('  1. Q-1 Short title: Recommend: A');
+      expect(items[1]).toMatch(/^ {2}2\. Q-2 Why y+…: no recommendation, see ravenseat decide$/);
+      expect(items[1].length).toBeLessThan(120);
+      expect(items[2]).toBe(`  3. Q-3 Pick a vendor: ${NONE}`);
+    });
+
+    it('an item without any title is just the id; whitespace in a recommendation is folded', () => {
+      const line = W.waitingOnYouLine({ tasks: [], question: { 'Q-1': { type: 'question', added_at: T0, recommendation: ' Yes,\n  ship it ' } } });
+      expect(line).toBe('1 waiting on you: Q-1, I recommend "as recommended"\n  1. Q-1: Recommend: Yes, ship it');
+    });
   });
 
   // IN-20 FL-1: the reminder ladder. The question comes in full once; later rounds give this one line, with the answer
@@ -449,22 +477,28 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
         },
       });
 
-    it('one question with a recommendation: the line names it', () => {
+    it('one question with a recommendation: its item names it', () => {
       expect(W.waitingOnYouLine(rec('Vendor B', 'yes'), {}) ?? '').toContain('waiting on you');
       expect(W.waitingOnYouLine({ ...rec('Vendor B', null), resolved: ['Q-2'] })).toBe(
-        '1 waiting on you: Q-1, I recommend "Vendor B"',
+        '1 waiting on you: Q-1, I recommend "as recommended"\n  1. Q-1 One?: Recommend: Vendor B',
       );
     });
 
-    it('several, each with a recommendation: "as recommended"; one without: ids only', () => {
-      expect(W.waitingOnYouLine(rec('Vendor B', 'yes'))).toBe('2 waiting on you: Q-1, Q-2, I recommend "as recommended"');
-      expect(W.waitingOnYouLine(rec('Vendor B', null))).toBe('2 waiting on you: Q-1, Q-2');
+    it('several, each with a recommendation: "as recommended" and one each; one without: it says so', () => {
+      expect(W.waitingOnYouLine(rec('Vendor B', 'yes'))).toBe(
+        '2 waiting on you: Q-1, Q-2, I recommend "as recommended"\n  1. Q-1 One?: Recommend: Vendor B\n  2. Q-2 Two?: Recommend: yes',
+      );
+      // The HMS chat style finding: before, one item without a recommendation hid the other's recommendation too.
+      expect(W.waitingOnYouLine(rec('Vendor B', null))).toBe(
+        `2 waiting on you: Q-1, Q-2\n  1. Q-1 One?: Recommend: Vendor B\n  2. Q-2 Two?: ${NONE}`,
+      );
     });
 
-    it('a long recommendation is cut so the line stays one line', () => {
+    it('a long recommendation is cut so each item stays one line', () => {
       const line = W.waitingOnYouLine({ ...rec('x'.repeat(200), null), resolved: ['Q-2'] }) ?? '';
-      expect(line.length).toBeLessThan(100);
-      expect(line).toMatch(/I recommend "x+…"$/);
+      const item = line.split('\n')[1];
+      expect(item.length).toBeLessThan(110);
+      expect(item).toMatch(/Recommend: x+…$/);
     });
 
     it('ownerQuestions.reminder: ladder and full give the line, off gives none', () => {
@@ -524,6 +558,9 @@ describe('the quiet reminder (OQ-QUIET): the line only when the set of open ids 
       ids.map((id, i) => [id, { type: 'question', text: `${id}?`, added_at: new Date(Date.parse(T0) + i * 60_000).toISOString() }]),
     ),
   });
+  // The quiet rule is about the first line; the numbered items under it (OQ-LINE-REC) are tested above.
+  const firstLine = (queue: Queue, o?: Parameters<typeof W.waitingOnYouLine>[1]): string | null =>
+    W.waitingOnYouLine(queue, o)?.split('\n')[0] ?? null;
   let dir = '';
   let file = '';
   beforeEach(() => {
@@ -575,51 +612,51 @@ describe('the quiet reminder (OQ-QUIET): the line only when the set of open ids 
   describe('waitingOnYouLine with quiet (the state file)', () => {
     it('the first round prints, an unchanged round is quiet, a resolved question prints the new set', () => {
       const quiet = { file, session: 's1' };
-      expect(W.waitingOnYouLine(open('Q-1', 'Q-2'), { quiet })).toBe('2 waiting on you: Q-1, Q-2');
+      expect(firstLine(open('Q-1', 'Q-2'), { quiet })).toBe('2 waiting on you: Q-1, Q-2');
       expect(JSON.parse(fs.readFileSync(file, 'utf8')).lines['waiting s1'].ids).toEqual(['Q-1', 'Q-2']);
-      for (let i = 0; i < 12; i++) expect(W.waitingOnYouLine(open('Q-1', 'Q-2'), { quiet })).toBeNull();
-      expect(W.waitingOnYouLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBe('1 waiting on you: Q-2');
-      expect(W.waitingOnYouLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBeNull();
+      for (let i = 0; i < 12; i++) expect(firstLine(open('Q-1', 'Q-2'), { quiet })).toBeNull();
+      expect(firstLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBe('1 waiting on you: Q-2');
+      expect(firstLine({ ...open('Q-1', 'Q-2'), resolved: ['Q-1'] }, { quiet })).toBeNull();
       // All answered: no line; the same question opening again (an undo) prints again.
-      expect(W.waitingOnYouLine({ ...open('Q-2'), resolved: ['Q-2'] }, { quiet })).toBeNull();
-      expect(W.waitingOnYouLine(open('Q-2'), { quiet })).toBe('1 waiting on you: Q-2');
+      expect(firstLine({ ...open('Q-2'), resolved: ['Q-2'] }, { quiet })).toBeNull();
+      expect(firstLine(open('Q-2'), { quiet })).toBe('1 waiting on you: Q-2');
     });
 
     it('when asked (force) and after compaction (forgetQuiet) it prints again', () => {
       const quiet = { file, session: 's1' };
-      W.waitingOnYouLine(open('Q-1'), { quiet });
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet: { ...quiet, force: true } })).toBe('1 waiting on you: Q-1');
+      firstLine(open('Q-1'), { quiet });
+      expect(firstLine(open('Q-1'), { quiet })).toBeNull();
+      expect(firstLine(open('Q-1'), { quiet: { ...quiet, force: true } })).toBe('1 waiting on you: Q-1');
       expect(W.forgetQuiet(null, { file })).toBe(true);
       expect(fs.existsSync(file)).toBe(false);
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+      expect(firstLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(firstLine(open('Q-1'), { quiet })).toBeNull();
     });
 
     it('the session comes from the orchestrator cursor: a new pulse name or a newly bound session prints again', () => {
       const cursor = (x: Record<string, unknown>) => fs.writeFileSync(path.join(dir, 'orchestrator.json'), JSON.stringify(x));
       const quiet = { file, folder: dir };
       cursor({ session: 'main', session_id: 'abc' });
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+      expect(firstLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(firstLine(open('Q-1'), { quiet })).toBeNull();
       cursor({ session: 'main', session_id: 'def' });
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(firstLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
       cursor({ session: 'rotated', session_id: 'def' });
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet })).toBeNull();
+      expect(firstLine(open('Q-1'), { quiet })).toBe('1 waiting on you: Q-1');
+      expect(firstLine(open('Q-1'), { quiet })).toBeNull();
     });
 
     it('reminder full prints every round, off never; without quiet the line comes every time', () => {
       const quiet = { file, session: 's1' };
-      for (let i = 0; i < 3; i++) expect(W.waitingOnYouLine(open('Q-1'), { quiet, reminder: 'full' })).toBe('1 waiting on you: Q-1');
+      for (let i = 0; i < 3; i++) expect(firstLine(open('Q-1'), { quiet, reminder: 'full' })).toBe('1 waiting on you: Q-1');
       expect(fs.existsSync(file)).toBe(false);
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet, reminder: 'off' })).toBeNull();
-      for (let i = 0; i < 3; i++) expect(W.waitingOnYouLine(open('Q-1'))).toBe('1 waiting on you: Q-1');
+      expect(firstLine(open('Q-1'), { quiet, reminder: 'off' })).toBeNull();
+      for (let i = 0; i < 3; i++) expect(firstLine(open('Q-1'))).toBe('1 waiting on you: Q-1');
     });
 
     it('fails open: a broken state file, an unwritable place or no family row prints the line', () => {
       fs.writeFileSync(file, '{ not json');
-      expect(W.waitingOnYouLine(open('Q-1'), { quiet: { file, session: 's1' } })).toBe('1 waiting on you: Q-1');
+      expect(firstLine(open('Q-1'), { quiet: { file, session: 's1' } })).toBe('1 waiting on you: Q-1');
       // A state "file" that is a folder: it can be neither read nor replaced, so every round prints.
       const folderFile = path.join(dir, 'a-folder');
       fs.mkdirSync(folderFile);
