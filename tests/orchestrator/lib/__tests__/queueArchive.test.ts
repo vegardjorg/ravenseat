@@ -7,7 +7,10 @@
 // the next pass and every reader handle without a duplicate; a broken archive is never written over and nothing moves;
 // queue.archived keeps each moved id and its status; lookups and the read-only view find archived tasks; restore brings
 // one back for a new dependency; the owner log records nothing for a pass and stops on nothing it moved.
+// QUEUE-ARCHIVE-3: one test per reader family (board, statistics, stats rounds, catalog, checks, since, inspection,
+// resolutions) that a task moved to the archive still counts or shows (the end of this file).
 // =============================================================
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +20,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QA = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js') as any;
 const OL = require('../../../../plugin/scripts/orchestrator/lib/ownerLog.js') as any;
+const S = require('../../../../plugin/scripts/orchestrator/lib/queueStatistics.js') as any;
+const RC = require('../../../../plugin/scripts/orchestrator/lib/roundCause.js') as any;
+const CAT = require('../../../../plugin/scripts/orchestrator/lib/catalog.js') as any;
+const RPR = require('../../../../plugin/scripts/orchestrator/lib/recipePrecision.js') as any;
+const INSP = require('../../../../plugin/scripts/orchestrator/lib/inspection.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-11-12T12:00:00.000Z');
@@ -247,5 +256,188 @@ describe('the queue archive moves on time once the clock has run (QUEUE-ARCHIVE-
     expect(QA.archiveDone(q, { folder, days, now: Date.parse('2026-12-12T20:00:00.000Z') }).moved).toEqual(['A']);
     expect(ids(q)).toEqual([]);
     expect(QA.withArchive(q, folder).tasks.map((t: any) => t.id)).toEqual(['A']);
+  });
+});
+
+// QUEUE-ARCHIVE-3 (QUEUE-ARCHIVE-1 criterion 2): one test per reader family. Each reads the same fixture twice, once
+// with the finished task in queue.json and once after it moved to queue-archive.json, the way each reader composes
+// the two files (withArchive, load or lookup), and gets the same answer. __tests__/historyFlow.test.ts covers info,
+// explain, undo, id reuse, dependencies and cost.
+describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', () => {
+  /** What a pass does (the archive first, then the queue lets go), for any task, including the kept labels. */
+  const moveToArchive = (q: any, moveIds: string[]) => {
+    const at = ago(1);
+    const moved = q.tasks.filter((t: any) => moveIds.includes(t.id)).map((t: any) => ({ ...t, archived_at: at }));
+    fs.writeFileSync(QA.archiveFile(folder), QA.archiveText([...QA.load(folder).tasks, ...moved]));
+    return {
+      ...q,
+      tasks: q.tasks.filter((t: any) => !moveIds.includes(t.id)),
+      archived: { ...(q.archived ?? {}), ...Object.fromEntries(moved.map((t: any) => [t.id, t.status])) },
+    };
+  };
+
+  it('board: the task panel and the archive search find it (api/tasks.mjs), the statistics count it as before', async () => {
+    const live = queueOf([
+      task('OLD', { project: 'p1', feature: 'f-old', content_min: 30, started: ago(60), done: ago(58) }),
+      task('NOW', { status: 'waiting', done: undefined, started: undefined }),
+    ]);
+    const archived = moveToArchive(live, ['OLD']);
+    const file = path.join(folder, 'queue.json');
+    fs.writeFileSync(file, JSON.stringify(archived));
+    const { taskRoutes } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs');
+    const answers: any[] = [];
+    const ctx = {
+      FILE: file,
+      FOLDER: folder,
+      json: (_res: unknown, code: number, body: unknown) => answers.push({ code, body }),
+      branchFor: (o: any) => `queue/${o.id}`,
+      branchInfo: () => ({}),
+      historyFor: () => null,
+      missionFor: () => null,
+    };
+    const routes = taskRoutes(ctx);
+    routes.getTask({}, {}, new URL('http://x/api/task?id=OLD'));
+    expect(answers[0].code).toBe(200);
+    expect(answers[0].body).toMatchObject({ ok: true, archived: true, task: { id: 'OLD', status: 'done' } });
+    routes.getArchive({}, {}, new URL('http://x/api/archive?q=f-old'));
+    expect(answers[1].body).toMatchObject({ ok: true, total: 1, tasks: [{ id: 'OLD', status: 'done', feature: 'f-old' }] });
+    // queue-board/data/statistics.mjs: S.statistics over withArchive.
+    const strip = (q: any) => ({ ...q, tasks: q.tasks.map(({ archived: _a, archived_at: _b, ...t }: any) => t) });
+    // A fixed clock: the cost window (from, to) is read from `now`, so two calls a millisecond apart would differ.
+    const before = S.statistics(live, [], { now: NOW });
+    const after = S.statistics(strip(QA.withArchive(archived, folder)), [], { now: NOW });
+    expect(after).toEqual(before);
+  });
+
+  it('stats rounds: the fix rounds of an archived task still count (lib/roundCause.js over withArchive)', () => {
+    const resumed = [{ cause: 'review-H', round: 1, usd: 0.5, severity: { H: 1 } }];
+    const live = queueOf([task('OLD', { resumed }), task('NOW', { status: 'waiting', done: undefined })]);
+    const archived = moveToArchive(live, ['OLD']);
+    const before = RC.causeSummary(live.tasks);
+    expect(before.some((c: any) => c.rounds === 1)).toBe(true);
+    expect(RC.causeSummary(QA.withArchive(archived, folder).tasks)).toEqual(before);
+  });
+  // cli/cost.mjs cmdStats `stats rounds` still reads read().tasks without the archive: WIRE line in the QUEUE-ARCHIVE-3
+  // report (cost.mjs is owned by another task). When it lands, a CLI test here can compare the two runs.
+  it.todo('ravenseat stats rounds --json prints the same before and after a task moves to the archive');
+
+  it('catalog check: an applies value only an archived task carries is still known (cli/catalog.mjs knownApplies)', () => {
+    const live = queueOf([task('OLD', { domain: 'd-old', feature: 'f-old', labels: ['l-old'] }), task('NOW', { status: 'waiting', done: undefined })]);
+    const archived = moveToArchive(live, ['OLD']);
+    const before = CAT.knownValues(live);
+    expect(before.feature.has('f-old')).toBe(true);
+    expect(CAT.knownValues(archived, QA.load(folder).tasks)).toEqual(before);
+    expect(CAT.knownValues(archived).feature.has('f-old')).toBe(false); // without the archive it would be lost
+  });
+
+  it('checks: the recipe precision counts an archived proposal (cli/checks.mjs precisionFacts)', () => {
+    const proposal = (id: string, status: string) =>
+      task(id, { status, labels: ['gate', RPR.LABEL], source: `${RPR.LABEL} unchecked-error@src/a.js`, recipe: { id: 'check-errors' } });
+    const live = queueOf([proposal('G-1', 'done'), proposal('G-2', 'cancelled'), proposal('G-3', 'proposed')]);
+    const archived = moveToArchive(live, ['G-1', 'G-2']);
+    const facts = (tasks: any[]) => RPR.facts({ tasks, setup: {}, overrides: {}, recipes: [] });
+    const before = facts(live.tasks);
+    expect(before.recipes[0]).toMatchObject({ id: 'check-errors', proposals: 3, accepted: 1, declined: 1, pending: 1 });
+    expect(facts([...archived.tasks, ...QA.load(folder).tasks])).toEqual(before);
+  });
+
+  it('inspection: a proposal task that moved to the archive still settles its entry (cli/inspection.mjs allTasks)', () => {
+    const now = NOW;
+    const state = {
+      version: 1,
+      entries: { 'sig-1': { id: 'sig-1', status: 'proposed', proposal: 'INSP-1', taskStatus: 'proposed', count: 3, incidents: 3 } },
+    };
+    const live = queueOf([task('INSP-1', { status: 'cancelled', done: undefined }), task('NOW', { status: 'waiting', done: undefined })]);
+    const archived = moveToArchive(live, ['INSP-1']);
+    const setup = INSP.setupOf({});
+    const before = INSP.scan(state, { occurrences: [], tasks: live.tasks, now, setup });
+    expect(before.state.entries['sig-1']).toMatchObject({ status: 'rejected', taskStatus: 'cancelled' });
+    const archivedById = Object.fromEntries(QA.load(folder).tasks.map((o: any) => [o.id, o]));
+    expect(INSP.scan(state, { occurrences: [], tasks: archived.tasks, archived: archivedById, now, setup })).toEqual(before);
+  });
+
+  describe('through the CLI (ravenseat.mjs, a temporary queue)', () => {
+    const H = 3_600_000;
+    const hoursAgo = (h: number) => new Date(Date.now() - h * H).toISOString();
+    const GIT_ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+
+    function project(q: any) {
+      const repo = path.join(folder, 'repo');
+      fs.mkdirSync(repo);
+      const g = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+      g(['init', '-q', '-b', 'main']);
+      fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+      g(['add', '--', 'README.md']);
+      g(['commit', '-q', '-m', 'start']);
+      const configFile = path.join(folder, 'queue.config.json');
+      fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+      fs.writeFileSync(path.join(folder, 'times.jsonl'), '');
+      const write = (x: any) => fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(x, null, 2));
+      write(q);
+      const env = {
+        ...process.env,
+        QUEUE_FOLDER: folder,
+        QUEUE_CONFIG: configFile,
+        QUEUE_ROOT: folder,
+        QUEUE_GIT: repo,
+        QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+        QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+        DISABLE_UPDATES: '1',
+      } as NodeJS.ProcessEnv;
+      delete env.QUEUE_SESSION;
+      /** Async (spawnSync blocks the vitest worker on a loaded machine). */
+      const run = (args: string[]) =>
+        new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
+          const p = spawn(process.execPath, [path.join(ORCH, 'ravenseat.mjs'), ...args], { cwd: folder, env });
+          let out = '';
+          let err = '';
+          p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+          p.stderr.setEncoding('utf8').on('data', (d: string) => (err += d));
+          p.on('error', reject);
+          p.on('close', (code) => resolve({ code, out, err }));
+        });
+      return { write, run };
+    }
+
+    const cliTask = (id: string, o: Record<string, unknown> = {}) => ({
+      id, title: `Task ${id}`, domain: `dom-${id}`, class: 'K', status: 'done', mission: `The mission for ${id}.`, value: 5,
+      content_min: 60, depends_on: [], waiting_on: [], owned_files: [`lib/${id}.ts`], added_by: 'owner',
+      added_at: hoursAgo(48), started: hoursAgo(9), done: hoursAgo(7), ...o,
+    });
+
+    it('since: the counts and the events of the window are the same after a done task moves (cli/since.mjs)', async () => {
+      const live = { created: hoursAgo(72), limits: {}, resolved: [], tasks: [cliTask('EX-1'), cliTask('EX-2', { started: hoursAgo(8), done: hoursAgo(5) })] };
+      // Distinct start times: two events at the same moment keep the order of the task list, which the move changes.
+      const p = project(live);
+      const pick = (r: { code: number | null; out: string; err: string }) => {
+        expect(r.code, r.err).toBe(0);
+        const j = JSON.parse(r.out);
+        return { counts: j.counts, events: j.events.map((e: any) => [e.kind, e.task ?? e.id ?? null]) };
+      };
+      const before = pick(await p.run(['since', '--json', '--window', '7d']));
+      expect(before.counts.merged).toBe(2);
+      p.write(moveToArchive(live, ['EX-1']));
+      expect(pick(await p.run(['since', '--json', '--window', '7d']))).toEqual(before);
+    }, 60_000);
+
+    it('resolutions: an answered question about a task survives the pass that archives the task', async () => {
+      const live: any = queueOf([cliTask('EX-1', { added_at: ago(60), started: ago(59), done: ago(58) }), cliTask('EX-2', { status: 'waiting', done: undefined })], {
+        created: ago(72),
+        limits: {},
+        resolved: [],
+        question: { 'SP-1': { text: 'Keep EX-1 as it is?', type: 'question', task: 'EX-1' } },
+        resolutions: { 'SP-1': { time: ago(58), by: 'owner', answer: 'yes', logged: true } },
+      });
+      const p = project(live);
+      const before = await p.run(['resolutions']);
+      expect(before.code, before.err).toBe(0);
+      expect(before.out).toMatch(/SP-1 .*\[logged\]/);
+      const q = JSON.parse(JSON.stringify(live));
+      expect(QA.archiveDone(q, { folder, days: 30, now: NOW }).moved).toEqual(['EX-1']);
+      p.write(q);
+      const after = await p.run(['resolutions']);
+      expect(after.code, after.err).toBe(0);
+      expect(after.out).toBe(before.out);
+    }, 60_000);
   });
 });
