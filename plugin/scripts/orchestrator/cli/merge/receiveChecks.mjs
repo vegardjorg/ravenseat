@@ -346,11 +346,67 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * pulse lists it again. gateQueue.enabled false (or QUEUE_GATE_QUEUE=off): no lane. A lane folder that cannot be used:
  * one NOTE, and the gate runs without it.
  */
+/**
+ * HF-8 (RCV-DEDUP-1): one receive per track at a time. A claim file `<lane>/claims/<project>--<id>.json` is created
+ * exclusively (pid, time) before the lane wait; a second receive of the same id while the first one's process lives
+ * stops at once with one line naming it, instead of queueing a duplicate gate behind it (FR-87: the stuck sweep and the
+ * orchestrator both started one). A claim whose process is gone is taken over. Removed when the process ends.
+ */
+function claimReceive(root, id) {
+  const dir = path.join(root, 'claims');
+  const project = String(CONFIG.projectName ?? path.basename(GIT_ROOT)).replace(/[^\w.-]+/g, '_');
+  const file = path.join(dir, `${project}--${String(id).replace(/[^\w.-]+/g, '_')}.json`);
+  const body = JSON.stringify({ pid: process.pid, id, at: new Date().toISOString() });
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return e?.code === 'EPERM';
+    }
+  };
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    return; // error-ignored: no claim folder, the receive goes on as before
+  }
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(file, body, { flag: 'wx' });
+      process.on('exit', () => {
+        try {
+          if (JSON.parse(fs.readFileSync(file, 'utf8')).pid === process.pid) fs.rmSync(file, { force: true });
+        } catch {
+          // error-ignored: the claim is gone already
+        }
+      });
+      return;
+    } catch (e) {
+      if (e?.code !== 'EEXIST') return; // error-ignored: a claim that cannot be written does not stop the receive
+    }
+    let held = null;
+    try {
+      held = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      held = null;
+    }
+    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held.pid))
+      die(
+        `ALREADY RECEIVING: ${id} is being received by pid ${held.pid} since ${held.at ?? '?'}; this second receive ` +
+          `stops so the same gate does not run twice. Wait for that run (${CLI} receive --wait <run-id>, or ${CLI} runs). ` +
+          'Nothing changed.',
+        1,
+      );
+    fs.rmSync(file, { force: true }); // a dead holder: take the claim over
+  }
+}
+
 function takeReceiveLane(id) {
   const GQ = require('./lib/gateQueue.js');
   const setup = GQ.setupFrom(CONFIG);
   if (!setup.enabled) return null;
   const root = path.join(setup.root, RECEIVE_LANE);
+  claimReceive(root, id);
   // No heartbeat fields: the holder is judged by the old rule (its process gone, or older than 3 hours), since a sync
   // receive cannot beat while its gate runs.
   const who = { project: CONFIG.projectName ?? path.basename(GIT_ROOT), kind: 'receive', track: id };
