@@ -233,6 +233,34 @@ function queueActive(o = {}) {
   return configHome(o.main ?? roots().main, { fs: o.fs }).exists;
 }
 
+/** The default data folder (queueConfig.js STANDARD.dataFolder), kept here so a hook need not load queueConfig.js. */
+const DEFAULT_DATA_FOLDER = 'scripts/.queue';
+
+/**
+ * U3 (audit 12.12 P1-1): queueActive AND a queue.json in the data folder. The hooks whose only work is the queue itself
+ * (owner-first, prompt-shape, the read guard) ask this and exit before loading anything else: a project set up but with
+ * no queue yet pays one stat and one small JSON read per tool call. The data folder is read from the config file
+ * directly (dataFolder, else the default); QUEUE_FOLDER wins. An unreadable config counts as a queue (the hooks run as
+ * before), and so does any QUEUE_* variable (tests and scripts point the queue somewhere explicitly).
+ * @param {{ env?: NodeJS.ProcessEnv, main?: string, fs?: typeof fs }} [o]
+ */
+function hasQueue(o = {}) {
+  const env = o.env ?? process.env;
+  if (QUEUE_VARIABLES.some((k) => env[k])) return true;
+  const f = o.fs ?? fs;
+  const main = o.main ?? roots().main;
+  const home = configHome(main, { fs: f });
+  if (!home.exists) return false;
+  let folder = DEFAULT_DATA_FOLDER;
+  try {
+    const own = JSON.parse(String(f.readFileSync(home.configFile, 'utf8')).replace(/^\uFEFF/, ''));
+    if (own && typeof own.dataFolder === 'string' && own.dataFolder) folder = own.dataFolder;
+  } catch {
+    return true; // an unreadable config: the hooks decide as before
+  }
+  return exists(f, path.resolve(main, folder, 'queue.json'));
+}
+
 /**
  * The command to write in hints, missions and handover notes: `ravenseat` in a plugin install (bin/ravenseat is on PATH), and
  * `node scripts/orchestrator/ravenseat.mjs` in a vendored install, where nothing is on PATH. With `fromWorktree`, the vendored
@@ -263,6 +291,7 @@ module.exports = {
   roots,
   noProjectFolder,
   queueActive,
+  hasQueue,
   configHome,
   ROOT_FOLDER,
   importLine,

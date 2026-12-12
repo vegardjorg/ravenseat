@@ -89,6 +89,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+// Q-U3 (owner 12.12): surely outside a Ravenseat project (lib/outsideProject.js, node builtins only), exit with no
+// answer before any other module of ours loads, so a broken install cannot block calls in other projects.
+try {
+  if (globalThis.RAVENSEAT_HOOK_LIBRARY !== true && require('./lib/outsideProject.js').outside()) process.exit(0);
+} catch {
+  // error-ignored: not sure, so the full check below decides
+}
 
 /**
  * HOLE-1: one time budget for the whole hook run, below the 30 s timeout in hooks/hooks.json. Over that timeout Claude
@@ -160,12 +167,26 @@ function failSafe(stdin, error) {
       const out = HK
         ? HK.decision('PreToolUse', answer.decision, reason)
         : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: answer.decision, permissionDecisionReason: reason } };
-      process.stdout.write(JSON.stringify(out));
+      return void writeThenExit(JSON.stringify(out));
     }
   } catch {
     // the fallback itself failed: no decision
   }
   process.exit(0);
+}
+
+/**
+ * U3 (audit 12.12 P1-1): the answer, then the exit once it is written. A piped stdout on Windows is written
+ * asynchronously, and process.exit right after write() could cut the decision off; with onFailure "block" a cut answer
+ * blocks the call. exitCode is set first, and the exit waits for the write callback (also on a write error).
+ */
+function writeThenExit(text) {
+  process.exitCode = 0;
+  try {
+    process.stdout.write(text, () => process.exit(0));
+  } catch {
+    process.exit(0);
+  }
 }
 
 function read(stdin) {
@@ -714,10 +735,12 @@ export function decideShell(p, ctx = {}) {
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
     batchQuestion: () => Q.batchQuestion(cwd, k),
     pushVerdict: (info) => Q.pushVerdict(cwd, k, info, mainSession),
-    // FR-19 (push.tagAsk, off unless exactly true): a tag whose commit the remote base already has asks instead of
-    // the branch deny.
+    // FR-19 (push.tagAsk, on by default since Q-U2, off when exactly false): a tag whose commit the remote base already
+    // has, and a plain `git push --tags`, ask instead of the deny.
     tagOnBase: mainSession ? (name) => Q.tagOnBase(cwd, k, name) : undefined,
-    tagAsk: k.push?.tagAsk === true,
+    tagAsk: k.push?.tagAsk !== false,
+    // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
+    otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: () => Q.secretQuestion(cwd, k),
     controlsQuestion: () => Q.controlsQuestion(cwd, k),
     trackingDeny: (name) => Q.trackingDeny(cwd, k, name),
@@ -780,7 +803,7 @@ if (!AS_LIBRARY) {
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => (input += d));
   process.stdin.on('end', () => {
-    if (loadError) failSafe(input, loadError);
+    if (loadError) return void failSafe(input, loadError);
     try {
       const p = HK.read(read(input));
       const command = p?.tool.input?.command;
@@ -830,7 +853,6 @@ if (!AS_LIBRARY) {
         if (budgetOut && rule !== 'time-budget') reason = `${reason}\n${budgetText()}`;
         const out = HK.decision('PreToolUse', decision, reason);
         if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;
-        process.stdout.write(JSON.stringify(out));
         logged = true;
         try {
           // ms (HOOK-TIMEOUT): the hook's run time up to this answer, so a slow guard shows next to its decision.
@@ -839,14 +861,14 @@ if (!AS_LIBRARY) {
         } catch {
           // error-ignored: the decision is written; the row is measurement only
         }
-        process.exit(0);
+        writeThenExit(JSON.stringify(out));
       };
-      if (r.decision) answerWith(r.decision, r.reason, r.rule, r.guard, r.pkg);
+      if (r.decision) return void answerWith(r.decision, r.reason, r.rule, r.guard, r.pkg);
       // A broken config and the main session: the plain exit, no other rule ran.
       if (r.plain) process.exit(0);
       // Cut off with no finding: an explicit question (the main session) or a deny (a queue agent), never a silent pass.
-      if (budgetOut) answerWith(r.guarded ? 'deny' : 'ask', `push-guard: ${budgetText()}`, 'time-budget');
-      if (heavyNote) process.stdout.write(JSON.stringify(HK.context('PreToolUse', heavyNote)));
+      if (budgetOut) return void answerWith(r.guarded ? 'deny' : 'ask', `push-guard: ${budgetText()}`, 'time-budget');
+      if (heavyNote) return void writeThenExit(JSON.stringify(HK.context('PreToolUse', heavyNote)));
       process.exit(0);
     } catch (e) {
       failSafe(input, e);

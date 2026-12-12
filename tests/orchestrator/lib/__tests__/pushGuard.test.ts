@@ -227,10 +227,12 @@ describe('deployCommands and the secret question', () => {
     expect(both?.reason).toBe(`${secret()} Also: ${batch()}`);
     expect(decision('git push origin main', { secretQuestion: secret })).toBe('ask');
     expect(decision('git push origin main', { secretQuestion: () => null })).toBeNull();
-    // Another agent type with the agent guard off (agentGuard.enabled: false, owner decision B3): no push rule for it, but
-    // the secret question is for the main session only (no agent_type).
-    expect(decision('git push origin main', { secretQuestion: secret, agentType: 'general-purpose', agentGuard: { enabled: false } })).toBeNull();
-    expect(decision('git push origin main', { secretQuestion: secret, agentType: 'general-purpose' })).toBe('deny');
+    // Another agent type the agent guard leaves out (agentGuard.enabled false, the default since Q-U2): the main
+    // session's rules, but it never pushes the base (subagent-base-push); the secret question is the main session's.
+    expect(assess('git push origin main', { ...STD, secretQuestion: secret, agentType: 'general-purpose', agentGuard: { enabled: false } })?.rule).toBe('subagent-base-push');
+    // A relaxed guarded agent (agentGuard.queueRules false) may push the base and gets no secret question either.
+    expect(decision('git push origin main', { secretQuestion: secret, agentType: 'general-purpose', agentGuard: { enabled: true, queueRules: false } })).toBeNull();
+    expect(decision('git push origin main', { secretQuestion: secret, agentType: 'general-purpose', agentGuard: { enabled: true } })).toBe('deny');
     expect(decision('git push --force origin main', { secretQuestion: secret })).toBe('deny');
     let called = false;
     decision('git push origin queue/A-1', { secretQuestion: () => ((called = true), 'x') });
@@ -316,9 +318,11 @@ describe('network guard (agent_type track/track-d)', () => {
     expect(decision('curl https://x', { agentType: 'db-check', guardedTypes })).toBe('deny');
     expect(decision('iwr https://x', { agentType: 'ravenseat:db-check', guardedTypes })).toBe('deny');
     expect(decision('npx cowsay', { agentType: 'db-check', guardedTypes, knownPackage: () => false })).toBe('deny');
-    // Not in the list: guarded all the same (owner decision B3), unless agentGuard excepts it.
-    expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes })).toBe('deny');
-    expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes, agentGuard: { except: ['other-helper'] } })).toBeNull();
+    // Not in the list: not guarded by default (Q-U2, owner 12.12); guarded with agentGuard.enabled on (B3), unless
+    // agentGuard excepts it.
+    expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes })).toBeNull();
+    expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes, agentGuard: { enabled: true } })).toBe('deny');
+    expect(decision('curl https://x', { agentType: 'other-helper', guardedTypes, agentGuard: { enabled: true, except: ['other-helper'] } })).toBeNull();
   });
   it('denies a pipe into a shell', () => {
     for (const k of [
@@ -522,8 +526,11 @@ describe('segments and helpers', () => {
     expect(isGuardedAgent('ravenseat:track-d', new Set())).toBe(true);
     expect(isGuardedAgent('ravenseat:reviewer', types)).toBe(true);
     expect(isGuardedAgent('db-check', types)).toBe(true);
-    expect(isGuardedAgent('general-purpose', types)).toBe(true); // owner decision B3
-    expect(isGuardedAgent('general-purpose', types, { except: ['general-purpose'] })).toBe(false);
+    // Q-U2 (owner 12.12): the user's own subagents are guarded only with agentGuard.enabled on (B3, opt-in now).
+    expect(isGuardedAgent('general-purpose', types)).toBe(false);
+    expect(isGuardedAgent('general-purpose', types, { enabled: true })).toBe(true);
+    expect(isGuardedAgent('ravenseat:reviewer-area', new Set())).toBe(true);
+    expect(isGuardedAgent('general-purpose', types, { enabled: true, except: ['general-purpose'] })).toBe(false);
     expect(isGuardedAgent('general-purpose', types, { enabled: false })).toBe(false);
     expect(isGuardedAgent('db-check', types, { enabled: false, except: ['db-check'] })).toBe(true);
     expect(isGuardedAgent(undefined, types)).toBe(false);
@@ -1247,7 +1254,7 @@ describe('pg3: the push-guard gaps left after pg2', () => {
   const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } };
   const PS = { ...MAIN, tool: 'PowerShell' };
   const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
-  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const GP = { agentType: 'general-purpose', agentGuard: { enabled: true }, branch: 'main', tool: 'PowerShell' }; // Q-U2: B3 opt-in
   const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
   const stops = (c: string, main: object, agents: object[]) => {
     expect(['ask', 'deny'], c).toContain(answer(c, main));
@@ -1347,7 +1354,7 @@ describe('pg3 fix round 1: the review probes', () => {
   const PS = { ...MAIN, tool: 'PowerShell' };
   const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
   const REV = { agentType: 'reviewer', branch: 'main', tool: 'Bash' };
-  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const GP = { agentType: 'general-purpose', agentGuard: { enabled: true }, branch: 'main', tool: 'PowerShell' }; // Q-U2: B3 opt-in
   const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
   const stops = (c: string, main: object | null, agents: object[]) => {
     if (main) expect(['ask', 'deny'], c).toContain(answer(c, main));
@@ -1423,7 +1430,7 @@ describe('pg3 fix round 2: the re-review probes', () => {
   const PS = { ...MAIN, tool: 'PowerShell' };
   const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
   const REV = { agentType: 'reviewer', branch: 'main', tool: 'Bash' };
-  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const GP = { agentType: 'general-purpose', agentGuard: { enabled: true }, branch: 'main', tool: 'PowerShell' }; // Q-U2: B3 opt-in
   const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
   const stops = (c: string, main: object | null, agents: object[]) => {
     if (main) expect(['ask', 'deny'], c).toContain(answer(c, main));
@@ -1486,7 +1493,7 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
   const PS = { ...MAIN, tool: 'PowerShell' };
   const TRACK = { agentType: 'track', branch: 'main', tool: 'Bash' };
   const REV = { agentType: 'reviewer', branch: 'main', tool: 'Bash' };
-  const GP = { agentType: 'general-purpose', branch: 'main', tool: 'PowerShell' };
+  const GP = { agentType: 'general-purpose', agentGuard: { enabled: true }, branch: 'main', tool: 'PowerShell' }; // Q-U2: B3 opt-in
   const answer = (c: string, ctx: object) => assess(c, { ...STD, ...ctx })?.decision ?? null;
   const stops = (c: string, main: object | null, agents: object[]) => {
     if (main) expect(['ask', 'deny'], c).toContain(answer(c, main));
@@ -1796,7 +1803,7 @@ describe('PCV (FR-20, FEEDBACK #81): the push guard follows push-check', () => {
     expect(assess('git push origin main', { ...STD, pushVerdict: () => null })).toBeNull();
   });
   it('an agent that may push the base is denied; a queue agent stays denied by its own rule', () => {
-    const other = { agentType: 'general-purpose', agentGuard: { enabled: false }, pushVerdict: blocked };
+    const other = { agentType: 'general-purpose', agentGuard: { enabled: true, queueRules: false }, pushVerdict: blocked };
     const a = assess('git push origin main', { ...STD, ...other });
     expect(a?.decision).toBe('deny');
     expect(a?.rule).toBe('push-verdict');
@@ -1848,8 +1855,13 @@ describe('FR-19: a tag whose commit is already on the remote base asks in the ma
     expect(decision('git push origin v0.22.0')).toBe('deny'); // no git reading: today's answer
   });
   it('--tags, --follow-tags, a forced or deleted tag, another source and a mixed push keep their answer', () => {
-    expect(decision('git push --tags origin', { ...tag, branch: 'main' })).toBe('deny');
-    expect(decision('git push --follow-tags origin main', tag)).toBe('deny');
+    // Q-U2 (owner 12.12): a plain --tags/--follow-tags asks the main session under push.tagAsk; agents and tagAsk
+    // false keep the deny.
+    expect(decision('git push --tags origin', { ...tag, branch: 'main' })).toBe('ask');
+    expect(decision('git push --follow-tags origin main', tag)).toBe('ask');
+    expect(decision('git push --tags origin', { ...tag, branch: 'main', tagAsk: false })).toBe('deny');
+    expect(decision('git push --tags origin', { ...tag, branch: 'main', agentType: 'track' })).toBe('deny');
+    expect(decision('git push --tags --force origin', { ...tag, branch: 'main' })).toBe('deny');
     expect(decision('git push origin +v0.22.0', tag)).toBe('deny');
     expect(decision('git push --force origin v0.22.0', tag)).toBe('deny');
     expect(decision('git push origin :v0.22.0', tag)).toBe('deny');
@@ -1928,7 +1940,7 @@ describe('pcv fix round 2: the source by name, and an agent pushes the base alon
     assess(c, { ...STD, branch: 'feat', ...ctx, pushVerdict: (i: Info) => (got.push(i), null) });
     return got[0] ?? null;
   };
-  const agent = { agentType: 'general-purpose', agentGuard: { enabled: false } };
+  const agent = { agentType: 'general-purpose', agentGuard: { enabled: true, queueRules: false } }; // Q-U2: an unguarded subagent never pushes the base, so a relaxed guarded one
   it('M: only <base>, refs/heads/<base>, or HEAD/@/empty on the base branch is the base', () => {
     for (const c of ['git push origin main', 'git push origin refs/heads/main', 'git push origin main:main', 'git push origin refs/heads/main:refs/heads/main'])
       expect(seen(c)?.otherSource, c).toBeNull();
@@ -2098,5 +2110,33 @@ describe('GUARD-MSG-1: every agent deny of the queue rules ends with one Next: l
       expect(last, c).toMatch(new RegExp(`${R} |track-result\\.md`));
       expect(reason.split('\n').filter((l) => l.startsWith('Next: ')).length, c).toBe(1);
     }
+  });
+});
+
+// Q-U2 (owner 12.12): push.otherBranches "ask" (the config default) makes the main session's plain push of another
+// branch an approval ask, with the tracking and secret checks of an allowed branch. Agents, a delete, a forced push and
+// "deny" keep the deny.
+describe('Q-U2: push.otherBranches', () => {
+  const ask = { otherBranches: 'ask' };
+  it('a plain push of another branch asks the main session, an approval', () => {
+    const a = assess('git push origin feat/x', { ...STD, ...ask });
+    expect(a?.decision).toBe('ask');
+    expect(a?.rule).toBe('push-branch');
+    expect(a?.approval).toBe(true);
+    expect(forMode(a, 'dontAsk').decision).toBe('deny');
+  });
+  it('the tracking deny and the secret question run on it', () => {
+    expect(decision('git push origin feat/x', { ...ask, trackingDeny: (n: string) => (n === 'feat/x' ? 'stop' : null) })).toBe('deny');
+    expect(assess('git push origin feat/x', { ...STD, ...ask, allowedBranchQuestion: () => 'a secret?' })?.reason).toContain('a secret?');
+  });
+  it('agents, a delete, a forced push and "deny" keep the deny', () => {
+    expect(decision('git push origin feat/x', { ...ask, agentType: 'track' })).toBe('deny');
+    expect(decision('git push origin feat/x', { ...ask, agentType: 'general-purpose' })).toBe('deny');
+    expect(decision('git push origin --delete feat/x', ask)).toBe('deny');
+    expect(decision('git push origin :feat/x', ask)).toBe('deny');
+    expect(decision('git push --force origin feat/x', ask)).toBe('deny');
+    expect(decision('git push --force origin main', ask)).toBe('deny');
+    expect(decision('git push origin feat/x', { otherBranches: 'deny' })).toBe('deny');
+    expect(decision('git push origin feat/x')).toBe('deny'); // the pure default: deny
   });
 });

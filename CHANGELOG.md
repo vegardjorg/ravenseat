@@ -14,10 +14,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - AGENTS.md, .agents/, .cursor/, .codex/ and .github/copilot-instructions.md are protected paths by default, so a track that changes them without owning them stops at the merge guard (TTM-3).
 - `merge --batch` applies the solo merge's guards to each task (git identity, helper paths, hotspots, deny reasons, owner rows); a task any of them refuses is merged alone (RV-BM1).
 - The permission rule generator refuses an allow or gate command that starts with `VAR=val` or names a forbidden program by its path (RV-SMALL).
+- The owner-first, dialog and read guard hooks exit at once in a project with no queue.json yet; the read guard decides main session before loading its modules, and owner-first reads the last 256 KB of the transcript, not 3 MB (U3).
+- Every PreToolUse hook exits with no answer outside a Ravenseat project before loading any module but a builtin-only check, so a broken install cannot block calls in other projects (Q-U3).
 
 ### Changed
 - The ask, triage, researcher, reviewer-light, reviewer-docs and reviewer-gap agents run on Sonnet; tracks and the judging reviewers stay on Opus, and `models` in queue.config.json still overrides either (U1).
 - The compaction focus adds one line: session state (branch, failing tests, worktrees) goes to the handover note, never into memory (U5).
+- OWNER-ACK (a receipt line forced before the first tool call after each owner message) is off by default; `ownerQuestions.ack true` turns it on (Q-U1).
+- The main session's plain push of another branch asks instead of being denied (`push.otherBranches`, default `ask`), and `git push --tags` asks under `push.tagAsk`, now on by default; force pushes, base deletes and every agent push stay denied (Q-U2).
+- The agent guards apply by default to the queue's own agents only (track, track-d, reviewers, triage, ask, researcher); `agentGuard.enabled true` guards every subagent again (Q-U2).
 - Setup no longer copies the plugin docs into the project, only the mission template; an old copy is left alone (SETUP-SRC-2).
 - The `N waiting on you` line in pulse and receive comes only when the set of open owner questions changed, again after compaction; `ownerQuestions.reminder full` keeps it every round (OQ-QUIET).
 - A quick gate run through a wrapper script that declares its file flag (`// gate-file-rerun: --files`, as scripts/test-changed.mjs) reruns only its red test files through the wrapper, and `test-changed --gate --files a b` runs only those files (QUICK-FAIL-2).
@@ -82,6 +87,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The auto batch takes back its memory when its run could not be started, so the next pulse tries again (U2).
 - Five small state files are written atomically, and a refused rename is retried for about 3 s instead of 0.8 s (U2).
 - A gate slot wait no longer counts against the run's time budget with any `gateQueue.priority`, not only merge-first (U2).
+- The dialog guard lets `$(`, backticks and `<<` inside single quotes through (literal in bash); real substitution, a backtick in double quotes and real heredocs are still denied (U3).
+- The main-session shell rule no longer takes `sc query` in Bash for Set-Content, and lets a redirect into the session scratchpad through; redirects into project files are still denied (U3).
+- A lost dequeue event holds queue steps for at most 10 min (was 60), and a message that came in mid-turn clears it at once (U3).
+- OWNER-ACK fails open with one stderr line when the temp folder cannot be written, instead of denying every call (U3).
+- The push guard exits only after its answer is written, so Windows no longer cuts a decision off (U3).
+- The `N waiting on you` context line comes only when the set of waiting ids changed in the session, and a context-size warning once per threshold (U3).
+- The dialog alert runs only in a session that runs the queue (orchestrator or a running task), and its waiter lives at most 2 h (U3).
 
 ## 0.25.0 (2026-12-10)
 

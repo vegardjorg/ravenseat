@@ -233,7 +233,7 @@ const STANDARD = Object.freeze({
   // ciProof (DP-5, lib/gateEvidence.js pushProof): true lets a green CI run of every workflow in ciProofWorkflows on
   // exactly the tip count as the full gate in push-check and the push guard (one gh call, never a wait). Off by
   // default: it trusts the remote CI setup in place of the local full gate, so turning it on needs the confirmation.
-  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: false, heldLine: true, nextStep: true, ciProof: false, ciProofWorkflows: [] },
+  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', heldLine: true, nextStep: true, ciProof: false, ciProofWorkflows: [] },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
@@ -368,10 +368,11 @@ const STANDARD = Object.freeze({
   // (ASK-OFF, owner 10.12: false is the default; true asks. Off from on asks for --i-understand, the default is never weakened).
   approvals: { ask: false, mode: 'ask' },
   // Which agent types the agent guards (push, network, queue CLI, the write guard) apply to (lib/agentGuard.js, owner
-  // decision B3): every subagent by default. except: agent types left out ("general-purpose", "myplugin:helper"; no
-  // case). enabled false: only the queue's own types, as before. The queue's own types (track, track-d, the shipped
-  // agents, the reviewers and helpers) are always guarded. Either change is a weakened guard (doctor names it).
-  agentGuard: { enabled: true, except: [], queueRules: true },
+  // decision B3; Q-U2, owner 12.12): the queue's own types (track, track-d, the shipped agents, the reviewers and
+  // helpers) are always guarded. enabled false (default since Q-U2): only those, so the user's own subagents (Explore,
+  // general-purpose, custom) work like the main session. true: every subagent (B3, the default until 12.12). except:
+  // with true, agent types left out ("general-purpose", "myplugin:helper"; no case), a weakened guard (doctor names it).
+  agentGuard: { enabled: false, except: [], queueRules: true },
   // The git pre-push hook that stops a push from a track's worktree even when the text guard never saw the command (a
   // script the agent ran; lib/agentPushBlock.js, owner decision B1). Installed by fill, start, resume and prepare-track
   // in front of any pre-push already there (husky, lefthook, your own), and removed again when this is false.
@@ -1090,7 +1091,9 @@ const STANDARD = Object.freeze({
   // plain = the output from before. brief stops nothing and adds a few lines per question, so it is on.
   // reminder (IN-20 FL-1): ladder = a question in full once, then the one line "N waiting on you: <ids>, I recommend
   // ..."; full = in full every round; off = no reminder line. ladder stops nothing and saves tokens, so it is on.
-  ownerQuestions: { mode: 'remind', format: 'brief', reminder: 'ladder' },
+  // ack (OWNER-ACK, hook-owner-first.mjs; Q-U1 owner 12.12): true = the first tool call after an owner message is denied
+  // once until a receipt line is written. Off by default: it costs one model round per owner message.
+  ownerQuestions: { mode: 'remind', format: 'brief', reminder: 'ladder', ack: false },
   // How the orchestrator writes to the owner (EM-2, lib/projectFiles.js forMode): which style lines the project's
   // CLAUDE.queue.md carries in "Orchestrator rules". default = none (Claude's own writing, 0 tokens); engineer = the
   // engineer rules (answer first, length by kind, measured vs assumed); coworker = those plus one voice line. coworker

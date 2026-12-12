@@ -35,7 +35,13 @@ const POINTER =
 
 const NULL_TARGETS = new Set(['/dev/null', 'nul', '$null', '/dev/stderr', '/dev/stdout', '/dev/tty']);
 const REDIRECT_WRITERS = new Set(['cat', 'printf', 'echo', 'write-output', 'write-host']);
-const PS_WRITERS = new Set(['set-content', 'add-content', 'out-file', 'sc', 'ac']);
+const PS_WRITERS = new Set(['set-content', 'add-content', 'out-file']);
+// U3 (audit 12.12 P0-2.3): `sc` and `ac` are Set-Content / Add-Content aliases in PowerShell only. In Bash `sc` is the
+// Windows service tool (`sc query`), never a file write.
+const PS_ALIASES = new Set(['sc', 'ac']);
+// U3: a redirect into the session scratchpad (<temp>/claude/…/scratchpad/, as Claude Code names it) writes no project
+// file and raises no dialog there, so `cmd >> <scratchpad>/run.log` passes. Redirects into project files stay denied.
+const SCRATCHPAD = /[\\/]claude[\\/](?:[^\\/]+[\\/])*scratchpad[\\/]/i;
 const NODE_WRITE = /\b(?:writeFileSync|appendFileSync|writeFile|appendFile|createWriteStream|writeSync|copyFileSync|renameSync|rmSync|unlinkSync)\b/;
 // git commit options that take the next word as their value (never a pathspec).
 const COMMIT_VALUE_LONG = new Set([
@@ -223,11 +229,12 @@ function writesFile(r) {
   if (!r.op.includes('>')) return false;
   if (r.op === '>&' && /^\d*-?$/.test(r.target)) return false;
   if (/^&\d*-?$/.test(r.target) || r.target === '') return false;
+  if (SCRATCHPAD.test(r.target) && !r.target.includes('..')) return false;
   return !NULL_TARGETS.has(r.target.toLowerCase());
 }
 
 /** The file write this command makes, as a rule name, or null. */
-function fileWrite(c) {
+function fileWrite(c, powershell = false) {
   const writes = c.redirects.filter(writesFile);
   if (writes.some((r) => r.op.includes('>>'))) return c.heredoc ? 'heredoc-file' : 'file-write';
   const stdout = writes.some((r) => r.fd === '' || r.fd === '1' || r.fd === '&');
@@ -236,7 +243,7 @@ function fileWrite(c) {
     const files = c.args.map((a) => plain(a.raw)).filter((a) => !a.startsWith('-') && !NULL_TARGETS.has(a.toLowerCase()));
     if (files.length) return c.heredoc ? 'heredoc-file' : 'file-write';
   }
-  if (PS_WRITERS.has(c.name)) return 'file-write';
+  if (PS_WRITERS.has(c.name) || (powershell && PS_ALIASES.has(c.name))) return 'file-write';
   return null;
 }
 
@@ -338,7 +345,7 @@ function finding(command, o = {}) {
   );
   let found = null;
   for (const c of parts) {
-    const write = fileWrite(c);
+    const write = fileWrite(c, Boolean(o.powershell));
     if (write) {
       found = {
         rule: write,

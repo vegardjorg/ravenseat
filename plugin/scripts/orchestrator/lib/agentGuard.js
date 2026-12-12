@@ -7,10 +7,11 @@
 // an exception list for the types the owner names.
 //
 // The setting (queue.config.json, lib/settings/guards.js, category Command and secret guards):
-//   agentGuard.enabled  true (default): every subagent is guarded. false: only the queue's own types (as before B3).
-//   agentGuard.except   [] (default): agent types that are not guarded, compared without case, with or without a
-//                       plugin prefix ("general-purpose", "myplugin:helper").
-// Both are a weakened guard when changed (doctor: AGENT GUARD OFF, and one INFO line per exception).
+//   agentGuard.enabled  false (default since Q-U2, owner 12.12): only the queue's own types are guarded; the user's
+//                       own subagents (Explore, general-purpose, custom) work under the main session's rules. true:
+//                       every subagent is guarded (B3, 2026-11-12, the default until 12.12).
+//   agentGuard.except   [] (default): with enabled true, agent types that are not guarded, compared without case, with
+//                       or without a plugin prefix ("general-purpose", "myplugin:helper"); one doctor INFO line each.
 //
 // The floor: the queue's own agent types (track, track-d, every shipped agent, the reviewers and helpers) are always
 // guarded. Neither `enabled: false` nor `except` can take them out, so nothing is weaker than it was before B3.
@@ -25,17 +26,24 @@
 'use strict';
 
 /** The defaults (the same values as STANDARD.agentGuard in lib/queueConfig.js). */
-const DEFAULTS = Object.freeze({ enabled: true, except: Object.freeze([]) });
+const DEFAULTS = Object.freeze({ enabled: false, except: Object.freeze([]) });
 
 /** Always guarded, whatever the config says. */
 const TRACK_TYPES = Object.freeze(['track', 'track-d']);
+
+/**
+ * Q-U2: the shipped queue agents (plugin/agents), always guarded even when a caller passes no queueTypes: with
+ * agentGuard.enabled off by default, the floor must not depend on the caller reading the config. reviewer-* by prefix.
+ */
+const SHIPPED_TYPES = Object.freeze(['ask', 'researcher', 'triage', 'reviewer']);
+const shipped = (t) => SHIPPED_TYPES.includes(t) || t.startsWith('reviewer-');
 
 /** The agent type without any plugin prefix ("ravenseat:reviewer" -> "reviewer"), lower case; '' for none. */
 const bare = (agentType) => String(agentType ?? '').replace(/^.*:/, '').trim().toLowerCase();
 
 /**
  * The policy from a config (config() or its agentGuard part): { enabled, except } with except as lower-case strings.
- * Anything malformed reads as the default (guarded), never as off.
+ * A missing `enabled` reads as the default (off, Q-U2); any other value but false (a malformed one) reads as on.
  * @param {object|null|undefined} k  config() or { agentGuard }
  */
 function policyOf(k) {
@@ -44,7 +52,7 @@ function policyOf(k) {
   const except = Array.isArray(g.except)
     ? g.except.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().toLowerCase())
     : [];
-  return { enabled: g.enabled !== false, except };
+  return { enabled: g.enabled === undefined ? DEFAULTS.enabled : g.enabled !== false, except };
 }
 
 /** Is this agent type on the exception list (the full name or the bare one)? */
@@ -67,7 +75,7 @@ function isExcepted(agentType, except) {
 function isGuarded(agentType, { queueTypes, policy, subagent } = {}) {
   const t = bare(agentType);
   if (!t) return false;
-  if (TRACK_TYPES.includes(t)) return true;
+  if (TRACK_TYPES.includes(t) || shipped(t)) return true;
   const own = new Set([...(queueTypes ?? [])].map((x) => bare(x)));
   if (own.has(t)) return true;
   const p = policyOf({ agentGuard: policy ?? DEFAULTS });
@@ -91,22 +99,15 @@ function queueRulesOn(k) {
 }
 
 /**
- * The doctor lines for the setting (lib/settingsView.js doctorRows): a WARN when it is off, an INFO per exception.
+ * The doctor lines for the setting (lib/settingsView.js doctorRows): with it on, an INFO per exception.
  * @param {object} k config()
- * @returns {{ status: 'WARN'|'INFO', message: string, fix: string|null }[]}
+ * @returns {{ status: 'INFO', message: string, fix: null }[]}
  */
-function doctorLines(k, cli = 'ravenseat') {
+function doctorLines(k) {
   const p = policyOf(k);
   const out = [];
-  if (!p.enabled)
-    out.push({
-      status: 'WARN',
-      message:
-        'AGENT GUARD OFF (agentGuard.enabled: false): agent types outside the queue\'s own (your own subagents, builtins ' +
-        'like general-purpose) have no push, network or write guard',
-      fix: `fine in your own sandbox; turn it back on with ${cli} settings set agentGuard.enabled on`,
-    });
-  else
+  // Q-U2 (owner 12.12): off is the default, so it gives no WARN; the exception list matters only when it is on.
+  if (p.enabled)
     for (const e of p.except)
       out.push({
         status: 'INFO',

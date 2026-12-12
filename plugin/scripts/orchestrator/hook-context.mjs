@@ -67,9 +67,10 @@
 // in quiet guidance or with instructionSize.mode off. A stat of the paths last looked at is all an unchanged set costs
 // (<dataFolder>/instruction-size.json). The rules and the text: lib/instructionNotice.js, with tests.
 //
-// OWNER REMINDER (REMIND-HOOK): in every main-session message (also <task-notification> and <agent-message>) while
+// OWNER REMINDER (REMIND-HOOK): in a main-session message (also <task-notification> and <agent-message>) while
 // something waits on the owner, one context line "N waiting on you: <ids>, I recommend: <first recommendation>", from
-// the queue itself (the `ravenseat decide` list). Never in a track (subagent or a linked worktree), none when nothing
+// the queue itself (the `ravenseat decide` list). Since U3 only when the set of waiting ids changed in the session
+// (OQ-QUIET), again after compaction; ownerQuestions.reminder "full" gives it every turn. Never in a track (subagent or a linked worktree), none when nothing
 // waits, none with ownerQuestions.reminder off. See waitingReminder below; tested in lib/__tests__/contextGuard.test.ts.
 //
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
@@ -318,10 +319,49 @@ function waitingReminder(input) {
     if (reminder === 'off') return null;
     const OW = require('./lib/ownerWait.js');
     if (OW.inTrackSession(input)) return null;
-    const line = OW.decideLine(readJson(QUEUE_FILE), { reminder, now: Date.now() });
+    // U3 (audit 12.12 section 4.1): OQ-QUIET, the line only when the set of waiting ids changed in this session.
+    const quiet = { folder: QUEUE_FOLDER, session: input.session ? `hook|${input.session}` : null };
+    const line = OW.decideLine(readJson(QUEUE_FILE), { reminder, now: Date.now(), quiet });
     return line ? { additionalContext: line } : null;
   } catch {
     return null; // error-ignored: a reminder only, the hook fails open
+  }
+}
+
+/**
+ * Should the context-size warning for this assessment be given (U3)? True for a block (stop) and a fresh wind-down,
+ * and for the first turn at each threshold (notice, compact, windDown) in a session. The threshold last warned about is
+ * a small mark per session in the temp folder; action "none" clears it. Without a session id, or when the mark cannot
+ * be read or written, the warning comes (fail open: a repeated line, never a hidden one). CONTEXT_WARN_STATE overrides
+ * the folder.
+ */
+function onceAt(sessionId, b) {
+  if (!sessionId) return b.action !== 'none';
+  const dir = process.env.CONTEXT_WARN_STATE || require('node:os').tmpdir();
+  // Keyed on the data folder and the session, so two projects (or two test folders) never share a mark.
+  const id = require('node:crypto').createHash('sha1').update(`${QUEUE_FOLDER}\0${sessionId}`).digest('hex').slice(0, 16);
+  const mark = path.join(dir, `ravenseat-context-warned-${id}`);
+  try {
+    if (b.action === 'none') {
+      fs.rmSync(mark, { force: true });
+      return false;
+    }
+    const key = b.key ?? b.action;
+    if (b.action === 'stop' || b.setWindDown) {
+      fs.writeFileSync(mark, key);
+      return true;
+    }
+    let last = null;
+    try {
+      last = fs.readFileSync(mark, 'utf8').trim();
+    } catch {
+      last = null; // no mark yet
+    }
+    if (last === key) return false;
+    fs.writeFileSync(mark, key);
+    return true;
+  } catch {
+    return b.action !== 'none'; // error-ignored: the warning comes as before
   }
 }
 
@@ -395,6 +435,7 @@ async function main() {
   // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
   const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
+    if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
     const out = merge(merge(merge(merge(merge(null, cost), pause), away), instructions), waiting);
     if (out) process.stdout.write(JSON.stringify(out));
@@ -416,10 +457,15 @@ async function main() {
   if (b.setWindDown) cursor = KV.withWindDown(cursor, { sessionId, n, now });
   if (bind.changed || b.setWindDown) writeCursor(cursor);
 
-  const out = merge(
-    merge(merge(merge(KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode }), cost), pause), away),
-    instructions,
-  );
+  // U3 (audit 12.12 section 4.1): a context-size warning once per threshold per session, not on every turn. A block
+  // (stop) and the first wind-down message always come; the record is cleared when the context falls below the notice
+  // level again (after a compaction), so the next crossing warns again.
+  // The threshold is keyed with the compaction count and the compact mode: a compaction seen since, or a mode change,
+  // is a new crossing.
+  const warning = onceAt(sessionId, { ...b, key: `${b.action}:${compactions}:${mode}` })
+    ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
+    : null;
+  const out = merge(merge(merge(merge(warning, cost), pause), away), instructions);
   const withWaiting = merge(out, waiting);
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }

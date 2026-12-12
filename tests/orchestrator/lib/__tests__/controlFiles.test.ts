@@ -66,9 +66,12 @@ describe('assessControlWrite: the file tools', () => {
     expect(r?.reason).toMatch(/report/);
   });
 
-  it('every subagent is guarded, the plugin prefix too; the main session never', () => {
-    for (const t of ['track-d', 'ravenseat:track', 'reviewer', 'general-purpose'])
+  it('every queue agent is guarded, the plugin prefix too, and any subagent with agentGuard.enabled; the main session never', () => {
+    for (const t of ['track-d', 'ravenseat:track', 'reviewer'])
       expect(CF.assessControlWrite({ ...base, agentType: t, filePath: m('queue.config.json') }), t).not.toBeNull();
+    // Q-U2 (owner 12.12): the user's own subagents only with agentGuard.enabled on (B3, opt-in).
+    expect(CF.assessControlWrite({ ...base, agentType: 'general-purpose', filePath: m('queue.config.json'), agentGuard: { enabled: true } })).not.toBeNull();
+    expect(CF.assessControlWrite({ ...base, agentType: 'general-purpose', filePath: m('queue.config.json') })).toBeNull();
     expect(CF.assessControlWrite({ ...base, agentType: null, filePath: m('queue.config.json') })).toBeNull();
   });
 

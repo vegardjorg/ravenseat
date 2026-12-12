@@ -21,7 +21,10 @@ function textOf(content) {
 }
 
 // A queued message older than this, never taken (a restart or a compact can drop the dequeue), no longer holds steps.
-const QUEUED_MAX_MS = 60 * 60 * 1000;
+// U3 (audit 12.12 P0-2.4): was 60 min. A real queued message comes in as soon as the turn ends, and the deny itself
+// says to end the turn, so 10 min is long enough; a lost dequeue no longer locks the queue commands for an hour. A
+// message that has come in (a queued_command attachment or a new owner turn) also takes the queued entries before it.
+const QUEUED_MAX_MS = 10 * 60 * 1000;
 
 function ownerPending(jsonlText, { now = Date.now() } = {}) {
   let lastOwner = null; // { at, text }
@@ -53,6 +56,11 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
       ((e.attachment.origin && e.attachment.origin.kind === 'human') || e.attachment.humanTurn === true)
     ) {
       lastOwner = { at: e.attachment.timestamp || at, text: textOf(e.attachment.prompt) };
+      // A message that came in mid-turn was taken from the input queue: drop the oldest queued entry at or before it
+      // (its dequeue may be lost; self-heal instead of holding steps until the cap).
+      const inAt = Date.parse(at || lastOwner.at);
+      const firstAt = queued.length ? Date.parse(queued[0].at) : NaN;
+      if (Number.isFinite(inAt) && Number.isFinite(firstAt) && firstAt <= inAt) queued.shift();
     } else if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
       if (e.message.content.some((c) => c && c.type === 'text' && String(c.text || '').trim())) lastAnswerAt = at;
     }

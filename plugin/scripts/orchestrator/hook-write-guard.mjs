@@ -29,6 +29,13 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+// Q-U3 (owner 12.12): surely outside a Ravenseat project (lib/outsideProject.js, node builtins only), exit with no
+// answer before any other module of ours loads, so a broken install cannot block calls in other projects.
+try {
+  if (globalThis.RAVENSEAT_HOOK_LIBRARY !== true && require('./lib/outsideProject.js').outside()) process.exit(0);
+} catch {
+  // error-ignored: not sure, so the full check below decides
+}
 
 /**
  * The guard cannot load its libraries (IN-0, finding #27: an ESM project around a copy without its package.json): one

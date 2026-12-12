@@ -47,9 +47,10 @@ describe('writeGuard (pure)', () => {
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'x', 'gate-evidence.json'), folder: FOLDER, guardedTypes: types })).not.toBeNull();
     // Let through: the orchestrator, an unguarded agent type, another file, a queue.json outside the data folder.
     expect(WG.assessWrite({ agentType: null, filePath: at('gate-evidence.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
-    expect(WG.assessWrite({ agentType: 'general-purpose', filePath: at('queue.json'), folder: FOLDER, guardedTypes: types, agentGuard: { except: ['general-purpose'] } })).toBeNull();
-    // Another agent type is guarded by default (owner decision B3, lib/agentGuard.js).
-    expect(WG.assessWrite({ agentType: 'general-purpose', filePath: at('queue.json'), folder: FOLDER, guardedTypes: types })).not.toBeNull();
+    expect(WG.assessWrite({ agentType: 'general-purpose', filePath: at('queue.json'), folder: FOLDER, guardedTypes: types, agentGuard: { enabled: true, except: ['general-purpose'] } })).toBeNull();
+    // Another agent type is guarded only with agentGuard.enabled on (B3; off by default since Q-U2, lib/agentGuard.js).
+    expect(WG.assessWrite({ agentType: 'general-purpose', filePath: at('queue.json'), folder: FOLDER, guardedTypes: types, agentGuard: { enabled: true } })).not.toBeNull();
+    expect(WG.assessWrite({ agentType: 'general-purpose', filePath: at('queue.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
     expect(WG.assessWrite({ agentType: 'track', filePath: at('A-1/track-result.md'), folder: FOLDER, guardedTypes: types })).toBeNull();
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'app', 'queue.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
   });
@@ -58,10 +59,12 @@ describe('writeGuard (pure)', () => {
   // recorded rules are removed, so an edited record would make the next setup --settings remove the owner's own rules.
   it('denies a queue agent the permission record in the data folder, also its temporary file', () => {
     const at = (f: string) => path.join(FOLDER, f);
+    // general-purpose: with agentGuard.enabled on (B3, opt-in since Q-U2).
+    const agentGuard = { enabled: true };
     for (const agentType of ['track', 'ravenseat:track', 'track-d', 'ravenseat:reviewer', 'general-purpose']) {
-      expect(WG.assessWrite({ agentType, filePath: at('permissions-managed.json'), folder: FOLDER, guardedTypes: types })?.reason).toMatch(/permission rules/);
-      expect(WG.assessWrite({ agentType, filePath: at('permissions-managed.json.7.tmp'), folder: FOLDER, guardedTypes: types })).not.toBeNull();
-      expect(WG.assessWrite({ agentType, filePath: at('PERMISSIONS-MANAGED.json'), folder: FOLDER, guardedTypes: types, platform: 'win32' } as never)).not.toBeNull();
+      expect(WG.assessWrite({ agentType, filePath: at('permissions-managed.json'), folder: FOLDER, guardedTypes: types, agentGuard })?.reason).toMatch(/permission rules/);
+      expect(WG.assessWrite({ agentType, filePath: at('permissions-managed.json.7.tmp'), folder: FOLDER, guardedTypes: types, agentGuard })).not.toBeNull();
+      expect(WG.assessWrite({ agentType, filePath: at('PERMISSIONS-MANAGED.json'), folder: FOLDER, guardedTypes: types, agentGuard, platform: 'win32' } as never)).not.toBeNull();
     }
     // Let through: the orchestrator, a file of the same name outside the data folder, a look-alike name.
     expect(WG.assessWrite({ agentType: null, filePath: at('permissions-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();

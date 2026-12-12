@@ -168,6 +168,14 @@ const ROWS = Object.freeze([
     'ladder: a question is shown in full once (again after compaction, on new facts or when you ask); later rounds give ' +
     'one line, "N waiting on you: <ids>, I recommend ...". full: in full every round. off: no reminder line.',
     { choices: ['ladder', 'full', 'off'] }),
+  // Q-U1 (owner 12.12). Friction: on, the first tool call after each owner message is denied once with a reminder to
+  // write a one-line receipt (Claude Code writes the text to the transcript only after the call), so every owner
+  // message costs one extra model round. Off by default for that cost; a project that wants the receipt turns it on.
+  // Advice, not a guard: off weakens nothing (OWNER-FIRST still holds queue steps). RAVENSEAT_OWNER_ACK=on|off overrides.
+  row('ownerQuestions.ack', 'board', 'onoff', 'Receipt line for each owner message',
+    'On: after each message from you, the main session writes one line saying it was received and what happens with ' +
+    'it before any other tool call (OWNER-ACK). Costs one extra model round per message. Off: no forced receipt; queue ' +
+    'steps still wait until your message has an answer.'),
   // EM-2. Friction: some owners find any voice noise, and a short answer reads curt to a new user; engineer and default
   // are one setting away. coworker is the default by owner decision (2026-12-04), an exception to "costs tokens means
   // off" (about 150 always-loaded tokens). Advice, not a guard: no value weakens anything.

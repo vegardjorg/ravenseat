@@ -878,8 +878,8 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(out).not.toHaveProperty('decision');
     expect(out.hookSpecificOutput.additionalContext).toMatch(/WIND_DOWN/);
     expect(readCursor().windDown).toMatchObject({ session_id: 's1', context: 360_000 });
-    // 450k: the orchestrator is not stopped before 550k.
-    expect(hook('s1', 450_000, 'hello')).not.toHaveProperty('decision');
+    // 450k: the orchestrator is not stopped before 550k (U3: and the wind-down message is not repeated).
+    expect(hook('s1', 450_000, 'hello')).toBeNull();
     expect(hook('s1', 560_000, 'hello')).toMatchObject({ decision: 'block' });
 
     const next = run('queue.mjs', ['next']);
@@ -1112,10 +1112,26 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
 
     it('also on a background notification, and next to the context notice above the notice limit', () => {
       withQuestions(1);
-      expect(context(hookWith({}, '<task-notification><task-id>x</task-id>'))).toMatch(/^1 waiting on you: Q-1/);
-      const big = hookWith({}, 'hello', 410_000);
+      expect(context(hookWith({ session_id: 's-bg' }, '<task-notification><task-id>x</task-id>'))).toMatch(/^1 waiting on you: Q-1/);
+      const big = hookWith({ session_id: 's-big' }, 'hello', 410_000);
       expect(big.hookSpecificOutput.additionalContext).toMatch(/Keep answers short/);
       expect(big.hookSpecificOutput.additionalContext).toMatch(/1 waiting on you: Q-1/);
+    });
+
+    // U3 (audit 12.12 section 4.1): OQ-QUIET, the line only when the set of waiting ids changes in the session, and the
+    // context notice once per threshold.
+    it('U3: the same set and the same threshold are not repeated on the next turn; a changed set comes again', () => {
+      withQuestions(1);
+      expect(context(hookWith({}, 'hello', 410_000))).toMatch(/Keep answers short[\s\S]*1 waiting on you: Q-1/);
+      expect(hookWith({}, 'hello', 410_000)).toBeNull();
+      withQuestions(2);
+      expect(context(hookWith({}, 'hello', 410_000))).toMatch(/^\d waiting on you: /);
+      // ownerQuestions.reminder full: every turn.
+      const configFile = join(folder, 'queue.config.json');
+      writeFileSync(configFile, JSON.stringify({ ownerQuestions: { reminder: 'full' } }));
+      extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
+      expect(context(hookWith({}))).toMatch(/waiting on you/);
+      expect(context(hookWith({}))).toMatch(/waiting on you/);
     });
 
     it('nothing waits: no line (the hook stays silent)', () => {
