@@ -1,7 +1,7 @@
 ---
 name: reviewer-docs
 description: Reviews a delivered track that mostly changes documentation. Checks that no true fact was lost in a rewrite, that a reader can find what they need, and that the docs match the code. Read-only. Answers with a FINDINGS line first.
-model: opus
+model: sonnet
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

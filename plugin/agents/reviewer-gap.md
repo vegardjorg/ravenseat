@@ -1,7 +1,7 @@
 ---
 name: reviewer-gap
 description: Compares a delivered track with its mission point by point. Reports what is missing, what is only partly done, what diverges from the mission, and what was done outside it. Read-only. Answers with a FINDINGS line first.
-model: opus
+model: sonnet
 effort: high
 tools: Read, Grep, Glob, Bash
 ---

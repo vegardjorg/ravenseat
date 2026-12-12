@@ -1,7 +1,7 @@
 ---
 name: reviewer-light
 description: A short review of a delivered track in a project with no gates or no CI. Looks for obvious bugs and a simple security check (secrets, access, injection). Read-only. Answers with a FINDINGS line first.
-model: opus
+model: sonnet
 effort: medium
 tools: Read, Grep, Glob, Bash
 ---
