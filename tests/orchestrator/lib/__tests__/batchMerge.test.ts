@@ -512,6 +512,21 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(r.code).toBe(1);
     expect(p.find('A').status).toBe('review');
   });
+
+  it('EX-S10 (BM-2 L4): under gateEvidence off, a gate_check on an older tip or none is no green, the task merges solo', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    (p.tasks.find((t) => t.id === 'B') as Task).gate_check = { ok: true, tip: 'f'.repeat(40) };
+    delete (p.tasks.find((t) => t.id === 'C') as Task).gate_check;
+    p.writeQueue();
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).toMatch(/SOLO B: [^\n]*no green gate on its tip/);
+    expect(r.out).toMatch(/SOLO C: [^\n]*no green gate on its tip/);
+    expect(r.out).toContain('No batch');
+    expect(p.find('B').status).toBe('review');
+  });
 });
 
 describe("RV-BM1: merge --batch runs the solo merge's guards (red first: each task landed in a batch before)", { concurrent: true, timeout: 240_000 }, () => {

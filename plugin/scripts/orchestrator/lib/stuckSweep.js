@@ -125,6 +125,11 @@ const UNFINISHED_SIGNS = Object.freeze([
   [/^#+\s*(remaining|not done|left to do|todo|unfinished)\b/im, 'a section with work that remains'],
   [/\b(NOT MET|UNCLEAR)\b/, 'an acceptance criterion not met'],
   [/\b(unfinished|not finished|not implemented|still to do|context cap)\b/i, 'the report says the work is unfinished'],
+  // EX-S10 (JAM-9b review L2): the word list missed other phrasings; a TODO/FIXME marker, failing tests and a part
+  // skipped or left for later also keep it PARTIAL (fail closed: a false hit only means no upgrade).
+  [/(^|\s|[-*:(])(TODO|FIXME|XXX)\b/m, 'a TODO marker in the report'],
+  [/\b(tests?|specs?|checks?)\s+(are\s+|is\s+|still\s+)?(failing|fail|red|broken)\b|\bfailing\s+tests?\b/i, 'the report names failing tests'],
+  [/\b(skipped|left out|left for later|left as (a )?follow-?up|not yet done|not done yet|incomplete|partially done|half done)\b/i, 'the report says part of the work was left'],
 ]);
 
 /**
@@ -162,8 +167,10 @@ function partialUpgrade({ gate = null, tip = null, ...o } = {}) {
   if (!c.ok) return { upgrade: false, why: c.why };
   if (gate?.status !== 'green' || gate?.record?.ok !== true) return { upgrade: false, why: `receive's gates are not green (${gate?.status ?? 'not run'})` };
   if (gate.record.source === 'track') return { upgrade: false, why: "the gates are only the track's word" };
-  // The green run must be for the delivered tip (when the caller knows it): a green gate on another commit says nothing.
-  if (tip && (!gate.record.tip || !sameCommit(gate.record.tip, tip)))
+  // The green run must be for the delivered tip: a green gate on another commit says nothing. EX-S10 (JAM-9b review):
+  // the tip is required, so a caller that does not know it (or passes stale stored evidence) never upgrades.
+  if (!tip) return { upgrade: false, why: 'the delivered tip is not known, so the green gate cannot be tied to it' };
+  if (!gate.record.tip || !sameCommit(gate.record.tip, tip))
     return { upgrade: false, why: `the green gate is not for the delivered tip ${short(tip)} (it ran on ${short(gate.record.tip) || 'an unknown commit'})` };
   return { upgrade: true, why: "the only gap was gates that never ran, and receive's own gates are green" };
 }
