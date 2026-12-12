@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CONSISTENCY_TESTS } from '../test-changed.mjs';
-import { CONSISTENCY_LABEL, consistencyFiles, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, runPhases, slowTimes, verdictLine } from '../test-phases.mjs';
+import { CONSISTENCY_LABEL, consistencyFiles, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, slowTimes, verdictLine } from '../test-phases.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = fs.readFileSync(path.join(ROOT, 'scripts', 'test-phases.mjs'), 'utf8');
@@ -83,7 +83,7 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
   it('the consistency phase is labelled, the main suite excludes it, never bails and sorts longest first', () => {
     expect(CONSISTENCY_LABEL).toBe('consistency-phase');
     expect(SRC).toMatch(/name: CONSISTENCY_LABEL/);
-    expect(SRC).toMatch(/bail: 0, cliExclude: consistency, sequence: \{ sequencer: LongestFirst \}/);
+    expect(SRC).toMatch(/bail: 0, cliExclude: \[\.\.\.consistency, \.\.\.redteam\], sequence: \{ sequencer: LongestFirst \}/);
   });
 
   it('npm test runs this script', () => {
@@ -153,6 +153,23 @@ describe('the output says which phase was red', () => {
     };
     expect(phaseCounts(state, 1)).toEqual({ unhandled: 2, failedFiles: 2, exitCode: 1 });
     expect(phaseCounts({ getUnhandledErrors: () => { throw new Error('x'); } }, undefined)).toEqual({ unhandled: 0, failedFiles: 0, exitCode: 0 });
+  });
+
+  // TEST-EFF-3: the six light red-team files ran in the main suite and again in npm run redteam (gates.full).
+  it('the main suite leaves out the files npm run redteam names, unless RAVENSEAT_REDTEAM=1', () => {
+    const pkg = JSON.stringify({ scripts: { redteam: 'vitest run tests/orchestrator/__tests__/redteam/ghCli.test.ts tests\\orchestrator\\__tests__\\redteam\\x.test.mjs --reporter dot' } });
+    expect(redteamScriptFiles(pkg)).toEqual(['tests/orchestrator/__tests__/redteam/ghCli.test.ts', 'tests\\orchestrator\\__tests__\\redteam\\x.test.mjs']);
+    expect(redteamScriptFiles('{ broken')).toEqual([]);
+    // the real list: every light file it names is left out of the main suite
+    const real = redteamScriptFiles();
+    for (const light of ['agentGuardGaps', 'agentPushExec', 'agentPushExecAbbrev', 'ghCli', 'mergeTrackGaps', 'reviewGaps2'])
+      expect(real).toContain(`tests/orchestrator/__tests__/redteam/${light}.test.ts`);
+    expect(SRC).toMatch(/cliExclude: \[\.\.\.consistency, \.\.\.redteam\]/);
+    expect(SRC).toMatch(/RAVENSEAT_REDTEAM === '1' \? \[\] : redteamScriptFiles\(\)/);
+  });
+
+  it('a whole main suite writes its per-file times for the slow list proposal', () => {
+    expect(SRC).toMatch(/if \(name === 'main' && !extra\.length\) \{[\s\S]{0,200}appendFileTimes\(/);
   });
 
   it('the phase child writes the cause counts and the parent merges them into the verdict', () => {

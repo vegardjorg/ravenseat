@@ -9,6 +9,9 @@
 //      files first from the measured file times (vitest's results cache, else scripts/slow-e2e.json), so the slowest
 //      file does not start last and stretch the wall clock.
 // Fail fast between the phases, never inside the main suite.
+// TEST-EFF-3: the main suite leaves out the files `npm run redteam` names (unless RAVENSEAT_REDTEAM=1): gates.full runs
+// that list right after it, so the light red-team files no longer run twice. A whole main suite writes its per-file
+// times (scripts/test-runs.mjs fileTimesRow, never in CI) for `node scripts/test-runs.mjs --propose-slow`.
 //
 // Which phase was red is said three ways, so a red consistency phase is never read as a full-suite result:
 //   - the vitest lines of the consistency phase carry the project label |consistency-phase| (the FAIL lines too, which
@@ -44,7 +47,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS } from './test-changed.mjs';
 import { sequencerClass } from './test-sequencer.mjs';
 import { upperDrive } from './test-changed.mjs';
-import { appendRun } from './test-runs.mjs';
+import { appendFileTimes, appendRun, fileTimesRow } from './test-runs.mjs';
 
 // INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
 // switch) made vitest load itself twice under two spellings of one path and fail with "Vitest failed to find the
@@ -254,14 +257,28 @@ async function phase(name, extra = []) {
   const { startVitest, BaseSequencer } = await import('vitest/node');
   const consistency = consistencyFiles();
   const LongestFirst = sequencerClass(BaseSequencer);
+  // TEST-EFF-3: the red-team files of `npm run redteam` run there (gates.full runs it right after this suite), so the
+  // main suite leaves them out unless RAVENSEAT_REDTEAM=1: the six light ones ran twice in every full gate.
+  const redteam = process.env.RAVENSEAT_REDTEAM === '1' ? [] : redteamScriptFiles();
   const options =
     name === 'consistency'
       ? { root: ROOT, run: true, watch: false, name: CONSISTENCY_LABEL }
-      : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: consistency, sequence: { sequencer: LongestFirst } };
+      : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: [...consistency, ...redteam], sequence: { sequencer: LongestFirst } };
   const filters = name === 'consistency' ? consistency : extra;
   if (name === 'consistency' && !filters.length) return 0;
+  const freeAtStart = freeMemoryPct();
+  const t0 = Date.now();
   const ctx = await startVitest('test', filters, options);
   if (!ctx) return 1;
+  // TEST-EFF-3: a whole main suite (no file filters) writes its per-file times (scripts/test-runs.mjs, never in CI), the
+  // input of `node scripts/test-runs.mjs --propose-slow`.
+  if (name === 'main' && !extra.length) {
+    const failedNow = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
+    appendFileTimes(
+      fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct: [freeAtStart, freeMemoryPct()] }),
+      { root: ROOT },
+    );
+  }
   const causeOut = process.env.RAVENSEAT_TEST_PHASE_OUT;
   if (causeOut) {
     try {
@@ -272,6 +289,26 @@ async function phase(name, extra = []) {
   }
   const failed = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
   return failed || process.exitCode ? 1 : 0;
+}
+
+/** Free memory in % of the total (os.freemem), for the per-file times row's overload mark. */
+function freeMemoryPct() {
+  return (os.freemem() / os.totalmem()) * 100;
+}
+
+/**
+ * TEST-EFF-3: the test files `npm run redteam` names (package.json scripts.redteam, the paths under __tests__/redteam),
+ * repo-relative with forward slashes. [] when it cannot be read: nothing is left out then. Pure apart from the read
+ * (`text`: the package.json text, for the tests).
+ */
+export function redteamScriptFiles(text = null) {
+  try {
+    const pkg = JSON.parse(text ?? fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const script = String(pkg?.scripts?.redteam ?? '');
+    return script.split(/\s+/).filter((a) => /(^|\/)__tests__\/redteam\/[^/]+\.test\.(ts|mjs)$/.test(a.replace(/\\/g, '/')));
+  } catch {
+    return []; // error-ignored: no list, nothing left out
+  }
 }
 
 /** `vitest run <args>` as before (a filtered or sharded run). Gives the exit code. */
