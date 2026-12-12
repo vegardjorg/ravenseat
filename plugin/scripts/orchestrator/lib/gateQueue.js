@@ -225,6 +225,25 @@ function waitEnd({ runT0, budgetSec, maxWaitMin, now = Date.now(), afterWait = f
 }
 
 /**
+ * The waits one gates.mjs run can make before its commands: the slot, the evidence lock (the slot given back for it),
+ * and the slot again. Each gets its own end from its own start (waitEnd).
+ */
+const RUN_WAITS = 3;
+
+/**
+ * V2 (review P1-9): the longest a gates.mjs run with this budget can wait in all, in seconds, for the cap of a parent
+ * that kills it (cli/merge/evidence.mjs gateChildTimeoutMs). One wait ends at maxWaitMin, or with maxWaitMin 0 at the
+ * budget from its own start (waitEnd); a run waits up to RUN_WAITS times (the evidence lock also with the gate queue
+ * off). A wait that counts against the budget (no budgetAfterWait) ends within it: 0. Pure.
+ */
+function longestWaitSec(setup, budgetSec) {
+  const maxWait = Number(setup?.maxWaitMin) || 0;
+  const budget = Math.max(0, Number(budgetSec) || 0);
+  const one = maxWait > 0 ? maxWait * 60 : budgetAfterWait(setup) ? budget : 0;
+  return one * RUN_WAITS;
+}
+
+/**
  * The heartbeat fields a holder writes into holder.json (roadmap 0s V11): how often it beats and after how long without
  * a beat it counts as stale. Each holder carries its own, so projects with other settings (or an older Ravenseat
  * without the fields) can share one folder: every reader judges a holder by what that holder declared.
@@ -1232,6 +1251,8 @@ module.exports = {
   PRIORITIES,
   budgetAfterWait,
   waitEnd,
+  RUN_WAITS,
+  longestWaitSec,
   priorityText,
   staleReason,
   readSlot,

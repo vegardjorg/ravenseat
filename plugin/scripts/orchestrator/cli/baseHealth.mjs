@@ -813,7 +813,10 @@ export function recordVerdict({
     logBaseGate({ entry, run });
     return { entry, previous, fix: { id: wasRed.fix_task, reused: true }, openFix: null };
   }
-  if (!ok && unverified && !repeated && !fixTask && (notCompleted || !(wasRed && wasRed.fix_task !== causeId))) {
+  // V2 (review P0-4): a not-completed check never turns a known red unverified. The two branches above keep every such
+  // red except one whose fix task is done or cancelled (the stale recheck before a merge); that one goes on to the red
+  // path below (a new fix task), never here, where BH.mergeAllowed would let merges onto the still-red base.
+  if (!ok && unverified && !repeated && !fixTask && (notCompleted ? !wasRed : !(wasRed && wasRed.fix_task !== causeId))) {
     const entry = {
       tip,
       branch: BASE,
@@ -875,6 +878,9 @@ export function recordVerdict({
     }
     task.status = L.statusAtAdd(task, tasks);
     task.added_at = at;
+    // V2 (review P1-5): the same red had a fix task already (merged or done, and still red): this one follows it and
+    // keeps the normal start limits (guards.js fixesRedBase), so the chain gets one pass past budget and night, not many.
+    if (candidate) task.base_fix_follows = candidate;
     tasks.push(task);
     return { id: task.id, reused: false };
   });

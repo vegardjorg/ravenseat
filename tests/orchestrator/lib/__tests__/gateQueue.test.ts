@@ -1022,6 +1022,15 @@ describe('GQ-PRIO: the slot wait and the time budget', () => {
     expect(GQ.waitEnd({ runT0: NOW, budgetSec: 0, maxWaitMin: 0, now: NOW, afterWait: true })).toEqual({ end: null, by: null });
   });
 
+  // V2 (review P1-9): a parent's kill cap counted maxWaitMin once and 0 as no wait, so a run that waited the budget (maxWaitMin
+  // 0), or for the slot, the evidence lock and the slot again, was killed while it still kept its own rules.
+  it('longestWaitSec: maxWaitMin 0 waits up to the budget, and a run can wait three times', () => {
+    expect(GQ.RUN_WAITS).toBe(3);
+    expect(GQ.longestWaitSec(GQ.setupFrom({ gateQueue: { maxWaitMin: 0 } }, {}), 600)).toBe(3 * 600);
+    expect(GQ.longestWaitSec(GQ.setupFrom({ gateQueue: { maxWaitMin: 30 } }, {}), 600)).toBe(3 * 30 * 60);
+    expect(GQ.longestWaitSec(GQ.setupFrom({}, {}), 900)).toBe(3 * GQ.DEFAULTS.maxWaitMin * 60);
+  });
+
   it('doctor says the mode and whether the wait counts against the budget', () => {
     expect(GQ.priorityText(GQ.setupFrom({}, {}))).toMatch(/^gateQueue\.priority classes: .*does not count against the time budget/);
     expect(GQ.priorityText(GQ.setupFrom({ gateQueue: { priority: 'merge-first' } }, {}))).toMatch(/^gateQueue\.priority merge-first: .*does not count against the time budget/);

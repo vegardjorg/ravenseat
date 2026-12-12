@@ -92,9 +92,12 @@ function unblocks(o) {
  * merge waits on it, so the day budget, the night pause and the wind-down (BASE_FIX_PASSES) do not hold it back; the
  * drain (the owner's word), the usage limit (an agent cannot run then) and the load (the machine) still do. The label
  * `unblock` alone is not enough: it only goes ahead of the slots.
+ * V2 (review P1-5): one pass per red base. A fix task the base gate added after an earlier fix task of the same red
+ * (`base_fix_follows`: that one merged and the base stayed red, or it was done without a complete check) keeps the
+ * normal limits, so a chain A-BASE1, A-BASE2, ... never runs past the budget and the night on its own.
  */
 function fixesRedBase(o) {
-  return o?.added_by === 'base gate' || o?.added_by === 'ci watch';
+  return (o?.added_by === 'base gate' || o?.added_by === 'ci watch') && !o?.base_fix_follows;
 }
 
 /** The startGuard stops a red base's fix task goes past (fixesRedBase). */

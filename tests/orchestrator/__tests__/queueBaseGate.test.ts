@@ -382,6 +382,27 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
     expect(m.out).toContain(`merge ${fix}-2`);
   }, 240_000);
 
+  // V2 (review P1-4): fill's early wind-down exit came before L.baseFixPass, so fill died with exit 6 when pulse-check
+  // had told it to start the base fix.
+  it('fill in the wind-down starts the red base fix task, and only it', async () => {
+    const { p, fix } = await redThenFixedByHand();
+    p.track('N', { 'docs/n.md': 'n\n' });
+    const q = p.queue();
+    Object.assign(q.tasks.find((t) => t.id === 'N') as Task, { status: 'waiting', started: undefined, branch: undefined });
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    const now = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(p.folder, 'orchestrator.json'),
+      JSON.stringify({ session: 'orch', updated: now, windDown: { from: now, context: 360_000 } }),
+    );
+    await loopTurn();
+    const f = await p.run('fill', '--scratchpad', p.scratch);
+    expect(f.code, f.out + f.error).not.toBe(6);
+    expect(f.out).toContain(`windDown stops new starts, but the red base's fix task ${fix} starts anyway`);
+    expect(p.find(fix)?.status).toBe('running');
+    expect(p.find('N')?.status).toBe('waiting');
+  }, 240_000);
+
   it('the skip rule trusts only ravenseat receive\'s gate run, never the track\'s own run or a time log row', async () => {
     const p = project({ gates: { quick: [CHECK] } });
     p.track('A', { 'lib/b.js': "exports.b = 1;\n" });
@@ -1152,5 +1173,36 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(current).toMatchObject({ tip: p.tip(), status: 'red', fix_task: 'A-BASE1', made_red_by: { task: 'A' } });
     expect(current.not_completed).toBeUndefined();
     expect(p.queue().tasks).toEqual([]);
+  });
+
+  // V2 (review P0-4): the recheck of a red base whose fix task is done that never completed (a slot wait ran out) wrote
+  // status unverified, and BH.mergeAllowed then let merges onto the still-red base.
+  it('a not-completed recheck of a red base whose fix task is done keeps it red, never unverified', async () => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const done = { id: 'A-BASE1', title: 'Fix the base', domain: 'dom', class: 'K', status: 'done', mission: 'm', value: 10, content_min: 30, depends_on: [], waiting_on: [], owned_files: [], done: '2026-01-02T00:00:00.000Z' };
+    const q = p.queue();
+    q.tasks.push(done as Task);
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    const wasRed = { status: 'red', fix_task: 'A-BASE1', made_red_by: { task: 'A', merge_commit: p.tip() } };
+    const mod = JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'baseHealth.mjs')).href);
+    const script = [
+      `const B = await import(${mod});`,
+      'const tip = process.argv[2]; const wasRed = JSON.parse(process.argv[3]);',
+      "const run = { ok: false, unverified: true, notCompleted: 'NOT COMPLETED: waited 3 min for a gate queue slot; the wait ran out.' };",
+      'const v = B.recordVerdict({ tip, ok: false, run, wasRed, unverified: true });',
+      "console.log('RESULT ' + JSON.stringify({ status: v.entry.status }));",
+      '',
+    ].join('\n');
+    const file = path.join(p.folder, 'stale-nc.mjs');
+    fs.writeFileSync(file, script);
+    const r = await spawnAsync(process.execPath, [file, p.tip(), JSON.stringify(wasRed)], { cwd: p.repo, env: p.env });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '));
+    expect(line, r.stdout + r.stderr).toBeTruthy();
+    expect(JSON.parse(String(line).slice(7)).status).toBe('red');
+    const current = p.health().current;
+    expect(current).toMatchObject({ tip: p.tip(), status: 'red', made_red_by: { task: 'A' } });
+    expect(current.fix_task).not.toBe('A-BASE1');
+    // V2 (review P1-5): it follows A-BASE1, so it keeps the normal start limits (one pass per red base).
+    expect(p.find(current.fix_task)).toMatchObject({ status: 'waiting', value: 10, base_fix_follows: 'A-BASE1' });
   });
 });

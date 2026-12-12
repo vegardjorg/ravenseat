@@ -41,7 +41,7 @@ const WRITTEN = [
   'qa_original', 'parked', 'snoozed', 'cloud', 'agent', 'agent_boost', 'head_start', 'silent', 'snapshots', 'cost',
   'claude_fp', 'triage_asked', 'triage_log', 'now_category', 'wind', 'drop_reason', 'undone', 'closed', 'track',
   'focus', 't_receive', 't_merge', 'diff_lines', 'changed_files', 'archived_at', 'recipe', 'plan_review', 'rules',
-  'folded_into', 'fold',
+  'folded_into', 'fold', 'base_fix_follows',
 ];
 
 const KNOWN = Object.freeze([...new Set([...AUTHOR, ...WRITTEN])]);

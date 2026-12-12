@@ -300,9 +300,11 @@ function baseFixPass(queue, dailyUsage, guard, { now = Date.now(), cursor = null
   if (!guard || !BASE_FIX_PASSES.includes(guard.stop)) return null;
   if (!(queue?.tasks ?? []).some((o) => o.status === 'waiting' && fixesRedBase(o))) return null;
   if (startGuard(queue, dailyUsage, { now, cursor, load, baseFix: true })) return null;
-  const startable = selectNext(queue, now, { uncommitted, load, ...(skip ? { skip } : {}) }).filter((v) =>
-    fixesRedBase((queue.tasks ?? []).find((o) => o.id === v.id)),
-  );
+  // V2 (review P1-5): only the fix tasks are candidates, so a normal task that will not start under the stop never takes
+  // the domain, D+ or db limit from the fix task or pushes it out with a conflict (it was filtered after selectNext).
+  const others = (queue.tasks ?? []).filter((o) => o.status === 'waiting' && !fixesRedBase(o)).map((o) => o.id);
+  const onlyFixes = new Set([...(skip ?? []), ...others]);
+  const startable = selectNext(queue, now, { uncommitted, load, skip: onlyFixes });
   if (!startable.length) return null;
   const ids = new Set(startable.map((v) => v.id));
   return {

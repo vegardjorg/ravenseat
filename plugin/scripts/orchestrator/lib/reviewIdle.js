@@ -34,19 +34,40 @@ function openBlock(o) {
 }
 
 /**
- * The newest block when it is a closed owner block whose registered questions are all answered and no round has
- * started since it closed. `resolve` closes such a block at once (questions.js closeAnsweredBlocks), so an open-block
- * check alone never saw an answered question (audit P0-1, 11.12).
+ * The questions an owner block waits on. An owner-question block opened before U2 carried `registered` names its
+ * question only on waiting_on; as in questions.js closeAnsweredBlocks, those registered questions stand in (V2, review
+ * P1-6), so its answer gets a RESUME too.
  */
-function answeredClosedBlock(o, resolved) {
+function registeredOf(b, o, queue) {
+  if (Array.isArray(b?.registered)) return b.registered;
+  if (b?.code !== 'owner-question') return [];
+  return (Array.isArray(o.waiting_on) ? o.waiting_on : []).filter((id) => queue?.question?.[id]);
+}
+
+/** The newest time a step was taken on the task after review: a receive (review_at, gate_check) or a round. */
+function stepSince(o, closed) {
+  const times = [o.review_at, o.gate_check?.at, o.gate_check?.time];
+  for (const x of Array.isArray(o.attempts) ? o.attempts : []) times.push(x?.started);
+  if (!Number.isFinite(closed)) return false;
+  return times.some((t) => {
+    const ms = Date.parse(t ?? '');
+    return Number.isFinite(ms) && ms > closed;
+  });
+}
+
+/**
+ * The newest block when it is a closed owner block whose registered questions are all answered and no step has been
+ * taken since it closed. `resolve` closes such a block at once (questions.js closeAnsweredBlocks), so an open-block
+ * check alone never saw an answered question (audit P0-1, 11.12). A step is a round that started, or a receive (V2,
+ * review P1-6: after a green receive on an answered gate-broken question, RESUME was said on every pulse until merge).
+ */
+function answeredClosedBlock(o, resolved, queue) {
   const list = Array.isArray(o.blocks) ? o.blocks : [];
   const b = list[list.length - 1];
   if (!b || !b.to || !OWNER_CODES.has(b.code)) return null;
-  const reg = Array.isArray(b.registered) ? b.registered : [];
+  const reg = registeredOf(b, o, queue);
   if (!reg.length || !reg.every((id) => resolved.has(id))) return null;
-  const closed = Date.parse(b.to);
-  const roundSince = (Array.isArray(o.attempts) ? o.attempts : []).some((x) => Date.parse(x?.started ?? '') > closed);
-  return roundSince ? null : b;
+  return stepSince(o, Date.parse(b.to)) ? null : b;
 }
 
 /**
@@ -67,8 +88,8 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     // task (recent-commits audit P0-1, 12.12).
     if (AT.hasOpen(o.attempts)) continue;
     const open = openBlock(o);
-    const block = open ?? answeredClosedBlock(o, resolved);
-    const reg = Array.isArray(block?.registered) ? block.registered : [];
+    const block = open ?? answeredClosedBlock(o, resolved, queue);
+    const reg = block ? registeredOf(block, o, queue) : [];
     // Free text beside the registered questions (unfilled, U2 audit P0-4.2) still waits on the owner's track answer.
     const freeText = block?.code === 'track-question' && !block.to && Number(block.unfilled) > 0;
     const answered = !!block && OWNER_CODES.has(block.code) && !freeText && reg.length > 0 && reg.every((id) => resolved.has(id));
