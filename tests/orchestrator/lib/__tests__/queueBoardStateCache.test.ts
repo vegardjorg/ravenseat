@@ -103,4 +103,50 @@ describe('the state poll (U4)', () => {
     clock.mockRestore();
     reads.mockRestore();
   });
+
+  // BOARD-POLL (load review 10.12): in a busy queue queue.json and the uncommitted list move all the time, so a key on the
+  // file time and every uncommitted path still ran kickstart every minute. The key is now what kickstart reads.
+  it('a busy queue does not run kickstart every minute; a kickstart input does', async () => {
+    const { stateData } = await import(path.join(ORCH, 'queue-board', 'data', 'state.mjs'));
+    const calls: string[][] = [];
+    let dirty: string[] = [];
+    const ctx = fakeCtx(calls) as Record<string, unknown>;
+    ctx.uncommitted = () => ({ time: Date.now(), uncommitted: dirty, sincePush: [], pushedHead: null, error: false });
+    const s = stateData(ctx);
+    fs.writeFileSync(file, JSON.stringify({ tasks: [] }));
+    const kickstarts = () => calls.filter((c) => c[0] === 'kickstart').length;
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    s.state();
+    await settle();
+    expect(kickstarts()).toBe(1);
+
+    // Nine minutes of work: every 90 s a task moves in queue.json and another source file is changed.
+    for (let i = 1; i <= 6; i++) {
+      clock.mockReturnValue(now + i * 90_000);
+      fs.writeFileSync(file, JSON.stringify({ tasks: [{ id: `T-${i}`, status: i % 2 ? 'picked' : 'review' }] }));
+      fs.utimesSync(file, new Date(now + i * 90_000), new Date(now + i * 90_000));
+      dirty = [...dirty, `src/part${i}.js`];
+      s.state();
+      await settle();
+    }
+    expect(kickstarts()).toBe(1);
+
+    // A kickstart task changes state: the overview is read again.
+    clock.mockReturnValue(now + 9 * 60_000 + 30_000);
+    fs.writeFileSync(file, JSON.stringify({ tasks: [{ id: 'KS-SECRETS', status: 'done' }] }));
+    fs.utimesSync(file, new Date(now + 600_000), new Date(now + 600_000));
+    s.state();
+    await settle();
+    expect(kickstarts()).toBe(2);
+
+    // A changed package.json (what the checks are found from): read again.
+    clock.mockReturnValue(now + 11 * 60_000);
+    dirty = [...dirty, 'package.json'];
+    s.state();
+    await settle();
+    expect(kickstarts()).toBe(3);
+    clock.mockRestore();
+  });
 });
