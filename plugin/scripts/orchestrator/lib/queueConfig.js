@@ -568,7 +568,7 @@ const STANDARD = Object.freeze({
   // here): ownerQuestions=<n> with fewer than n questions registered sends the delivery back as a fix round with the
   // exact `ravenseat question` command. On, although it can stop a merge: off, the owner gets a card with no advice.
   // wideProbe (RCV-1): a command receive asks before the quick gate; a FULL line, or a pick of at least wideShare of the test files, defers the gate to the batch gate. null = off.
-  receiveChecks: { claims: true, fixRoundLimits: true, fixRoundMaxLines: 200, unregisteredQuestions: true, wideProbe: null, wideShare: 0.6 },
+  receiveChecks: { claims: true, fixRoundLimits: true, fixRoundMaxLines: 200, unregisteredQuestions: true, wideProbe: null, wideShare: 0.6, planBudgetSec: { U: 20, K: 45, D: 180, 'D+': 300 } },
   // When a focus has ended (every stage done, or its period `to` is over; lib/logic/ranking.js "When the focus has
   // ended"): continueWhenEmpty false (the default) pauses the queue (fill starts nothing) and asks the owner one
   // question in "Waiting on you": set a new focus or continue the regular queue. true = the queue continues by itself

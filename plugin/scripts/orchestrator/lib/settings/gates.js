@@ -363,6 +363,7 @@ const ROWS = Object.freeze([
   // RCV-1. Category load, not tests: tests is at its cap of 25 rows (settingsRegistry.test.ts); a wide gate deferred is machine load saved.
   row('receiveChecks.wideProbe', 'load', 'text', 'Wide gate probe', 'A command receive runs in the track worktree before the quick gate (with QUEUE_GATE_BASE). A line starting with FULL, or a pick line "<n> of <total> test files" at or above receiveChecks.wideShare, means the gate would run most of the suite: receive skips it and the batch gate decides. Empty: off.'),
   row('receiveChecks.wideShare', 'load', 'number', 'Wide gate share', 'The share of the test files (over 0, at most 1) from which the wide probe\'s pick counts as wide. Default 0.6.'),
+  row('receiveChecks.planBudgetSec', 'load', 'object', 'Receive plan time budget', 'Seconds per class (U, K, D, D+) the receive probe\'s estimate may reach before the quick gate is deferred to the batch/pre-push gate, marked unverified. Default U 20, K 45, D 180, D+ 300; 0 or false turns one off.'),
   // Audit gap 1 (cli/merge/receiveChecks.mjs unregisteredQuestionStop). Friction: one short fix round when a track
   // wrote a question as free text. On: a free-text question reaches the owner with no context and no recommendation.
   row('receiveChecks.unregisteredQuestions', 'review', 'onoff', 'Send back unregistered owner questions',
