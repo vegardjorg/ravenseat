@@ -26,7 +26,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 
 /**
  * The size budget for plugin/ (one place; raising it is an owner-visible change in review).
- * Measured 12.12 after the tests and the client data fixtures left plugin/: 12,509,000 bytes in 822 files. The audit
+ * Measured 12.12 after the tests and the client data fixtures left plugin/: 12,510,019 bytes in 823 files. The audit
  * of 07.12 proposed 11,000,000 bytes and 620 files, from an estimate of 567 files after the move; plugin/ had grown past
  * both by 12.12, so the budget is the measured size plus about 8% (TST-1 owner question). Shrinking plugin/ is the
  * other way to make room.
