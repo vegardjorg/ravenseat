@@ -72,7 +72,11 @@ function readsPart(candidate, active, ownerText = () => active.id) {
         return { type: 'reads', name: norm(f), with: active.id, text: `reads ${norm(f)}, which ${ownerText()} is changing` };
     }
   }
-  for (const f of active.reads ?? []) {
+  // HF-5 (flow audit 12.12): the active task's reads matter only while it still works (running or picked). A task in
+  // review or waiting for a fix round has read what it needed; its reads no longer hold back a new start. (The other way
+  // round stays: a file a task in review owns is still being changed until it merges.)
+  const working = active.status === 'running' || active.status === 'picked';
+  for (const f of working ? (active.reads ?? []) : []) {
     for (const g of candidate.owned_files ?? []) {
       if (fileOverlap(f, g))
         return { type: 'reads', name: norm(f), with: active.id, text: `${ownerText()} reads ${norm(f)}, which this task would change` };

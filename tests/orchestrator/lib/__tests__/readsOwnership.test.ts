@@ -82,6 +82,14 @@ describe('reads: a task that reads a file an active task changes waits (the defa
     expect(h[0]).toMatch(/A reads src\/api\.ts, which this task would change/);
   });
 
+  it('HF-5: a task in review has read what it needed: its reads no longer hold back a new start', () => {
+    const tasks = [running('A', { status: 'review', reads: ['src/api.ts'] }), task('B', { owned_files: ['src/api.ts'] })];
+    expect(RC.blockers(tasks[1], tasks, [])).toHaveLength(0);
+    // The other way still holds: a file a task in review owns is changed until it merges.
+    const t2 = [running('A', { status: 'review', owned_files: ['src/api.ts'] }), task('B', { reads: ['src/api.ts'] })];
+    expect(RC.blockers(t2[1], t2, [])).toHaveLength(1);
+  });
+
   it('two readers never block each other, and a done owner does not count', () => {
     const readers = [running('A', { reads: ['src/api.ts'] }), task('B', { reads: ['src/api.ts'] })];
     expect(RC.blockers(readers[1], readers, [])).toEqual([]);
