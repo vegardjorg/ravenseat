@@ -322,7 +322,7 @@ function queueAgentTypes() {
     const KK = require('./queueConfig.js');
     let queue = null;
     try {
-      queue = JSON.parse(fs.readFileSync(path.join(KK.dataFolder(), 'queue.json'), 'utf8'));
+      queue = require('./hookQueueRead.js').queueOf(KK.dataFolder());
     } catch {
       // no queue yet: the config's helpers only
     }
