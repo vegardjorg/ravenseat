@@ -448,6 +448,15 @@ function stagingCopy() {
       encoding: 'utf8', windowsHide: true,
     });
     if (r.status !== 0) throw new Error(`the batch copy could not check out ${short(sha)}: ${(r.stderr ?? '').trim()}`);
+    // HF-2 (BM-AUDIT-1 P0-2): a red step can leave untracked files that colour the next bisect step. Clean them; no -x,
+    // so ignored paths (node_modules and the other shared-link junctions) are never touched, and the links are excluded
+    // by name as well.
+    const links = Array.isArray(CONFIG.sharedLinks) ? CONFIG.sharedLinks.filter((p) => typeof p === 'string' && p) : [];
+    const keep = [...new Set([...links, 'node_modules'])].flatMap((p) => ['-e', p]);
+    const c = spawnSync('git', ['-c', `core.hooksPath=${noHooks}`, '-C', copy.folder, 'clean', '-fdq', ...keep], {
+      encoding: 'utf8', windowsHide: true,
+    });
+    if (c.status !== 0) throw new Error(`the batch copy could not be cleaned at ${short(sha)}: ${(c.stderr ?? '').trim()}`);
     return copy.folder;
   };
   const remove = () => {

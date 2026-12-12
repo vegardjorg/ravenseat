@@ -769,14 +769,17 @@ const median = (xs) => {
 /**
  * Q and F in seconds from test-runs.jsonl rows (oldest first, as the log appends): Q = the median run_s of the newest
  * RUN_ROWS quick gate runs with a full pick (via test:changed, gate true, mode full, not a --list); F = the median of the
- * newest RUN_ROWS whole-suite runs (via vitest, mode full). null when there is no such row. Pure.
+ * newest RUN_ROWS whole-suite runs (via vitest, or via test-phases with phase main; mode full). null when there is no
+ * such row. Pure.
  */
 function runTimes(rows) {
   const ok = (r) => r && typeof r === 'object' && Number.isFinite(r.run_s) && r.run_s > 0 && r.mode === 'full';
   const newest = (pred) => median((rows ?? []).filter((r) => ok(r) && pred(r)).slice(-RUN_ROWS).map((r) => r.run_s));
   return {
     Q: newest((r) => r.via === 'test:changed' && r.gate === true && !r.list),
-    F: newest((r) => r.via === 'vitest'),
+    // HF-2: the whole suite runs through scripts/test-phases.mjs now, which logs via 'test-phases' with phase 'main'
+    // (mode full); only the old direct vitest rows said via 'vitest'. Without them F went stale or null.
+    F: newest((r) => r.via === 'vitest' || (r.via === 'test-phases' && r.phase === 'main')),
   };
 }
 

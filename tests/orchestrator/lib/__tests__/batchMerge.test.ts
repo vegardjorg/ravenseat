@@ -1067,6 +1067,12 @@ describe('MB-1: the pure cost rules', { concurrent: true, timeout: 240_000 }, ()
     const many = [100, 200, 300, 400, 500, 600, 700].map((s) => ({ via: 'vitest', mode: 'full', run_s: s }));
     expect(BM.runTimes(many).F).toBe(500); // the newest five: 300..700
     expect(BM.runTimes([])).toEqual({ Q: null, F: null });
+    // HF-2: the whole suite logs through test-phases (phase main); the consistency phase is not a whole-suite time.
+    const phases = [
+      { via: 'test-phases', phase: 'consistency', mode: 'some', run_s: 20 },
+      { via: 'test-phases', phase: 'main', mode: 'full', run_s: 1400 },
+    ];
+    expect(BM.runTimes(phases).F).toBe(1400);
   });
 
   it('batchCost and verdictLine: BATCH when sum(share) x Q >= 1.5 x F, SOLO when not, BATCH unchecked without run times', async () => {
