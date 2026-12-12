@@ -81,7 +81,7 @@ describe('importSpecs and resolveSpec', () => {
   it('uses the injected scanner when there is one, else a regex', () => {
     const scan = () => ({ specs: ['./from-scanner.js'], strings: [], computed: [] });
     expect(CP.importSpecs("require('./x.js')", scan)).toEqual(['./from-scanner.js']);
-    const text = "import a from './a.js';\nconst b = require('../../../../plugin/scripts/orchestrator/lib/b');\nexport * from \"./c.mjs\";\nawait import('./d.js');";
+    const text = "import a from './a.js';\nconst b = require('../b');\nexport * from \"./c.mjs\";\nawait import('./d.js');";
     expect(CP.importSpecs(text)).toEqual(['./a.js', '../b', './c.mjs', './d.js']);
   });
 
@@ -98,8 +98,8 @@ const fakeRepo = () => {
   const text: Record<string, string> = {
     'lib/thing.js': "'use strict';\nfunction make() {}\nmodule.exports = { make };\n",
     'lib/user.js': "const T = require('./thing.js');\n",
-    'cli/run.mjs': "import T from '../../../../plugin/scripts/orchestrator/lib/lib/thing.js';\n",
-    'lib/__tests__/thing.test.ts': "const T = require('../../../../plugin/scripts/orchestrator/lib/thing.js');\n",
+    'cli/run.mjs': "import T from '../lib/thing.js';\n",
+    'lib/__tests__/thing.test.ts': "const T = require('../thing.js');\n",
     '__tests__/spawn.test.ts': "spawnSync('node', ['lib/thing.js']);\n",
     'lib/other.js': "// thing in a comment only\n",
   };
