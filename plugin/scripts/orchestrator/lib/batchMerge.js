@@ -202,7 +202,8 @@ function eligibility(o, f = {}) {
   if (f.focus > 0) return no(`${f.focus} focus marker(s) in its diff`);
   if (f.noTest) return no('a fix without a proven red test');
   if (f.catalogStop) return no('a catalog stop rule');
-  if (f.pick != null && f.pick < MIN_SHARE) return no(pickReason(f.pick));
+  // HF-4 (BM-AUDIT-3 part 3): a light task (pick under MIN_SHARE) is no longer refused here. It rides along in a chain
+  // that heavier tasks pay for; batchCost on the whole chain still says SOLO when the chain as a whole does not pay.
   return { ok: true, reason: null };
 }
 
@@ -291,7 +292,29 @@ function mergeTree(git, head, tip, unionFiles) {
  * @returns {{ head: string, chain: { id: string, branch: string, tip: string, commit: string, union: string[] }[],
  *   waiting: { id: string, reason: string, files?: string[] }[] }}
  */
-function pack({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFiles = DEFAULTS.unionFiles, into = 'main', message }) {
+function pack(x) {
+  const first = packFrom(x);
+  const list = x.candidates ?? [];
+  const maxSize = x.maxSize ?? DEFAULTS.maxSize;
+  // HF-4 (BM-AUDIT-3 part 4): when the oldest's chain is short because the oldest conflicts with the rest, try the next
+  // start points (at most PACK_STARTS) and keep the longest chain; the oldest start wins a tie. A task that conflicts
+  // with the base itself can never start a chain, so it is never tried as a start.
+  if (first.chain.length >= Math.min(maxSize, list.length)) return first;
+  let best = first;
+  const baseConflict = new Set(first.waiting.filter((w) => w.base).map((w) => w.id));
+  for (let i = 1; i < Math.min(list.length, PACK_STARTS); i++) {
+    if (baseConflict.has(list[i].id)) continue;
+    const order = [list[i], ...list.filter((_, j) => j !== i)];
+    const r = packFrom({ ...x, candidates: order });
+    if (r.chain.length > best.chain.length) best = r;
+    if (best.chain.length >= Math.min(maxSize, list.length)) break;
+  }
+  return best;
+}
+/** HF-4: how many start points pack() tries at most (each is one trial merge per candidate). */
+const PACK_STARTS = 6;
+
+function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFiles = DEFAULTS.unionFiles, into = 'main', message }) {
   let head = base;
   const chain = [];
   const waiting = [];
@@ -302,6 +325,12 @@ function pack({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFiles = 
     }
     const m = mergeTree(git, head, c.tip, unionFiles);
     if (m.conflict) {
+      // HF-4 (BM-AUDIT-3 part 5): a conflict with the base itself is not a "next batch" case: it needs a conflict round.
+      const onBase = head === base ? m : mergeTree(git, base, c.tip, unionFiles);
+      if (onBase.conflict) {
+        waiting.push({ id: c.id, reason: `CONFLICT MAIN: it conflicts with ${into} itself in ${onBase.conflict.slice(0, 3).join(', ')} (a conflict round first, no batch can take it)`, files: onBase.conflict, base: true });
+        continue;
+      }
       waiting.push({ id: c.id, reason: `a conflict with the batch so far in ${m.conflict.slice(0, 3).join(', ')}`, files: m.conflict });
       continue;
     }
@@ -734,9 +763,7 @@ const COST_FACTOR = 1.5;
 /** Q and F are the median of at most this many newest rows. */
 const RUN_ROWS = 5;
 
-const pct = (s) => `${Math.round(s * 100)} %`;
 const mins = (sec) => `${(sec / 60).toFixed(1)} min`;
-const pickReason = (s) => `its test pick is ${pct(s)} of the test files, under ${pct(MIN_SHARE)}: a solo quick gate is cheaper`;
 
 // The same lines cli/merge/receiveChecks.mjs reads (WIDE_LINE, PICK_LINE): scripts/test-changed.mjs prints
 // `test:changed: FULL: <why>` or `test:changed: <n> of <total> test files (...)`.
