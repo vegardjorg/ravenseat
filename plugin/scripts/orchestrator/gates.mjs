@@ -2297,8 +2297,9 @@ const exitCode = failedCount === 0 && untouched ? (notRunGates.length ? 4 : 0) :
 logRun({
   kind: mode,
   // A NOT RUN command is left out of `gates` (and named in not_run), so the health view never counts it as a run.
-  ran: gates.filter((c) => !notRunGates.includes(c)),
-  notRun: notRunGates,
+  // HF-3b: commands a fail-fast run never started are not runs either.
+  ran: gates.filter((c) => !notRunGates.includes(c) && !skippedAfterRed.includes(c)),
+  notRun: [...notRunGates, ...skippedAfterRed.filter((c) => !notRunGates.includes(c))],
   failed: failedGates,
   durationSec: (Date.now() - start) / 1000,
   exit: exitCode,
@@ -2392,7 +2393,9 @@ if (RED_FILES?.length) {
 // not the whole full gate per step.
 const RED_COMMANDS_ONLY =
   FAIL_FAST && !RED_FILES?.length && mode === 'full' && failedCount && !timedOutAny && !surfaceChange && !recorded.tampered &&
-  failedGates.every((c) => !failingByCommand.get(c)?.length);
+  failedGates.every((c) => !failingByCommand.get(c)?.length && gateType(c) !== 'test');
+// HF-3b: a test command that died without a summary (no failing file read) is not "run only it": that would be the whole
+// suite per step of the culprit search, without the full gate's own care; the normal red path names it.
 if (RED_COMMANDS_ONLY) {
   const text = `Red test files (${failedGates.length}): ${failedGates.join(', ')}. Run only them: ${failedGates.join(' ; ')}`;
   console.log(text);
