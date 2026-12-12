@@ -340,6 +340,7 @@ function resumeBlock({
       : ['Continue where the previous agent stopped: its report and commits show what is left. What is already committed is not redone.'];
   // The gates to rerun (lib/fixRound.js gateLines): only for a fix round, when the caller passes them.
   if (fix && gates) work.push('', require('../fixRound.js').gateLines(gates));
+  { const ruled = require('../queueHandover.js').ruledOutFromFile(handoverPath); if (ruled.length) work.push('', ...ruled); }
   // What the owner answered goes first: it is why this round exists. Later rounds find it among the additions to the mission.
   if (answer) work.unshift(`**The owner answers the track's question:** ${answer}`, '');
   return [
