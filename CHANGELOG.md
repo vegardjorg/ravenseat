@@ -62,6 +62,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge.autoAgreed` (default on): a PARTIAL delivery of agreed work merges its finished part as partial-auto and stays in review, a track may add its own test files and the files its mission names by folder and name (never the grant, guard or config modules), and a track's small technical question is its own to decide; push still needs the owner (AUTO-MERGE-1).
 
 ### Fixed
+- The context added after a compaction stays under Claude Code's 10,000-character limit, with the shell and git bullets, snapshot and owner messages before the queue view, so the view is trimmed first and nothing is cut silently (V3).
+- A subagent track that compacts no longer overwrites the orchestrator's snapshot, gets its own track block instead of the orchestrator's resume, and leaves the orchestrator's wind-down alone (V3).
+- The read-first reminder no longer fires on every track for the template's `<folder>/context-pack.md`, keeps `path` § N suffixes and paths with spaces, matches absolute against relative paths, says its line once under parallel writes, and its markers are swept after 7 days (V3).
+- A fix round's closing checklist keeps the base task's owned files, acceptance and done command, and it names the test command from `tests.runFiles` (none guessed when unset, none for class U) (V3).
+- Two compactions at once no longer lose a session's snapshot: it is written under the store lock (V3).
 - A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
 - A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).

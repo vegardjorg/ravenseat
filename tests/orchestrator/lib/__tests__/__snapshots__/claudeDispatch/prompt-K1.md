@@ -168,6 +168,6 @@ Mission text for K1: change the module and add a test.
 - [ ] Do not change files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.
 - [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.
 - [ ] The mission's goal is met, and track-result.md says how (file:line or test).
-- [ ] Verify: `ravenseat gates --precheck` green, and targeted tests (`npx vitest run <files>`) green.
+- [ ] Verify: `ravenseat gates --precheck` green, and the targeted tests for what you changed green (the project's own test runner).
 - [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.
 - [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.

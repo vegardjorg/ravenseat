@@ -14,8 +14,8 @@
 //   reminderText(entries)         the line
 //   forWrite(input, abs, o)       the hook's call (hook-write-guard.mjs, track path): [] or [line]. Never throws.
 //
-// State: one empty marker file per agent in <tmp>/queue-read-first (READ_FIRST_STATE overrides), swept like the
-// write-warn state (lib/stateSweep.js). Tested in tests/orchestrator/lib/__tests__/readFirstReminder.test.ts.
+// State: one empty marker file `<agent>.done` per agent in <tmp>/queue-read-first (READ_FIRST_STATE overrides), made
+// with an exclusive create and swept like the write-warn state (lib/stateSweep.js sweeps .json and .done). Tested in tests/orchestrator/lib/__tests__/readFirstReminder.test.ts.
 // =============================================================
 'use strict';
 
@@ -34,12 +34,33 @@ const norm = (p) => {
   return process.platform === 'win32' ? s.toLowerCase() : s;
 };
 
-/** One list entry ("docs/a.md:6-7", "docs/a.md (line 3–9)", "docs/a.md § 2") as its path. */
+/**
+ * One list entry ("docs/a.md:6-7", "docs/a.md (line 3–9)", "docs/a.md § 2", "`docs/a.md` § 6.2") as its path. A path in
+ * backticks is taken whole (it may hold spaces), and the suffixes are cut before any backtick is (V3, P1-10).
+ */
 function entryPath(entry) {
-  let s = String(entry ?? '').trim().replace(/^`|`$/g, '');
+  let s = String(entry ?? '').trim();
+  const quoted = /^`([^`]+)`/.exec(s);
+  if (quoted) s = quoted[1];
   s = s.replace(/\s*\(line[^)]*\)\s*$/i, '').replace(/\s*§.*$/, '').replace(/#.*$/, '');
   s = s.replace(/:\d+(?:[-–]\d+)?$/, '');
-  return s.trim();
+  return s.replace(/^`|`$/g, '').trim();
+}
+
+/**
+ * The context-pack.md paths a text names. A path in backticks or quotes is taken whole (a scratchpad path may hold
+ * spaces); a template placeholder (`<folder>/context-pack.md`, in every mission) or a bare file name is not a path.
+ */
+function contextPackPaths(text) {
+  const out = [];
+  const s = String(text ?? '');
+  for (const m of s.matchAll(/[`'"]([^`'"\n]*context-pack\.md)[`'"]/g)) out.push(m[1].trim());
+  for (const m of s.matchAll(/[^\s`'"(),;|]*context-pack\.md/g)) {
+    // Skip the tail of a quoted path with spaces (already taken whole above).
+    if (out.some((p) => p !== m[0] && p.endsWith(m[0]))) continue;
+    out.push(m[0]);
+  }
+  return out.filter((p) => !/[<>]/.test(p) && /[\\/]/.test(p.replace(/^[\\/]+/, '')));
 }
 
 /** The read-first paths of a mission text, then every context-pack.md it names. Unique, in order. */
@@ -57,7 +78,7 @@ function readFirstEntries(text) {
       add(entryPath(m[1]));
     }
   }
-  for (const m of String(text ?? '').matchAll(/[^\s`'"()<>,;|]*context-pack\.md/g)) add(m[0]);
+  for (const p of contextPackPaths(text)) add(p);
   return out;
 }
 
@@ -80,10 +101,14 @@ function readPaths(text) {
   return out;
 }
 
-/** Did any Read reach an entry? An entry matches a read path that equals it or ends in "/<entry>". */
+/**
+ * Did any Read reach an entry? They match when equal or when one ends in "/<the other>", both ways: a relative entry
+ * against an absolute read path, and an absolute entry against a relative read path (V3, P1-10).
+ */
 function hasReadAny(paths, entries) {
   const want = (entries ?? []).map(norm).filter(Boolean);
-  return (paths ?? []).map(norm).some((p) => want.some((e) => p === e || p.endsWith(`/${e.replace(/^\.?\//, '')}`)));
+  const tail = (a, b) => a.endsWith(`/${b.replace(/^\.?\//, '')}`);
+  return (paths ?? []).map(norm).filter(Boolean).some((p) => want.some((e) => p === e || tail(p, e) || tail(e, p)));
 }
 
 /** A repo file that counts as source: anything but documentation. */
@@ -121,19 +146,25 @@ function head(file, bytes) {
 /** The mission text: the transcript's first user message, plus the prompt-<id>.md file it points to when it exists. */
 function missionOf(transcriptHead) {
   let first = '';
+  let E;
+  try {
+    E = require('./clients/index.js').clientFor().entries; // the transcript through the adapter (V3, P1-10)
+  } catch {
+    return '';
+  }
   for (const l of String(transcriptHead ?? '').split('\n')) {
-    let r;
-    try {
-      r = JSON.parse(l);
-    } catch {
-      continue;
-    }
-    if (r?.type !== 'user') continue;
-    const c = r.message?.content;
-    first = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (typeof b?.text === 'string' ? b.text : '')).join('\n') : '';
+    if (!l.trim()) continue;
+    const r = E.parse(l);
+    if (r === undefined) continue; // a half line
+    const e = E.entry(r);
+    if (e.kind !== 'user') continue;
+    first = typeof e.text === 'string' ? e.text : '';
     if (first) break;
   }
-  const file = /((?:[A-Za-z]:)?[^\s`'"()<>|]*prompt-[A-Za-z0-9][A-Za-z0-9._-]*\.md)\b/.exec(first)?.[1];
+  // A quoted path first (it may hold spaces), else the bare one.
+  const file =
+    /[`'"]([^`'"\n]*prompt-[A-Za-z0-9][A-Za-z0-9._-]*\.md)[`'"]/.exec(first)?.[1] ??
+    /((?:[A-Za-z]:)?[^\s`'"()<>|]*prompt-[A-Za-z0-9][A-Za-z0-9._-]*\.md)\b/.exec(first)?.[1];
   let prompt = '';
   if (file) {
     try {
@@ -164,9 +195,10 @@ function forWrite(input, abs, { env = process.env, transcriptPath } = {}) {
     try {
       require('./stateSweep.js').sweepState(dir);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(marker, '');
+      // Exclusive create (V3, P1-10): of two parallel writes only the one that made the marker may remind.
+      fs.writeFileSync(marker, '', { flag: 'wx' });
     } catch {
-      return []; // error-ignored: without a marker the line could repeat on every write, so say nothing
+      return []; // error-ignored: the marker exists (a parallel write won) or cannot be made; either way say nothing
     }
     const tp = transcriptPath !== undefined ? transcriptPath : require('./trackGuard.js').subagentTranscript(input);
     if (!tp) return [];
@@ -179,4 +211,4 @@ function forWrite(input, abs, { env = process.env, transcriptPath } = {}) {
   }
 }
 
-module.exports = { HEADING, entryPath, readFirstEntries, readPaths, hasReadAny, isSource, reminderText, missionOf, forWrite };
+module.exports = { HEADING, entryPath, contextPackPaths, readFirstEntries, readPaths, hasReadAny, isSource, reminderText, missionOf, forWrite };

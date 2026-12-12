@@ -8,7 +8,7 @@
 //
 // Rules:
 //   - Only the folder it is given, never a parent or a sibling. A folder that is itself a link or junction is left alone.
-//   - Only plain files named like the hooks name them (`<safe id>.json`). Links, junctions, folders and other names stay:
+//   - Only plain files named like the hooks name them (`<safe id>.json`, or `<safe id>.done` for read-first markers). Links, junctions, folders and other names stay:
 //     a link is never followed and never removed.
 //   - At most once a day per folder: the mtime of the marker file `.last-sweep` in the folder decides, so a call that does
 //     not sweep costs one stat. The marker is touched BEFORE the sweep, so hooks that run at the same time do not all sweep.
@@ -24,8 +24,11 @@ const path = require('node:path');
 const MARKER = '.last-sweep';
 const DAY_MS = 86_400_000;
 const MAX_AGE_MS = 7 * DAY_MS;
-/** The names the hooks write: the agent id with unsafe characters replaced by _, plus .json. */
-const OWN = /^[\w][\w.-]*\.json$/;
+/**
+ * The names the hooks write: the agent id with unsafe characters replaced by _, plus .json, or plus .done (the
+ * read-first markers of lib/readFirstReminder.js, which otherwise grew forever; V3, P1-10).
+ */
+const OWN = /^[\w][\w.-]*\.(?:json|done)$/;
 
 /**
  * Sweeps `dir` when its last sweep is a day old or more (or there was none).

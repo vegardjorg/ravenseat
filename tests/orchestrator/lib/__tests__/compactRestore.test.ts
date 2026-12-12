@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
 
 import * as CR from '../../../../plugin/scripts/orchestrator/lib/compactRestore';
 
@@ -127,6 +130,35 @@ describe('snapshot', () => {
     expect(Object.keys(doc.sessions)).toHaveLength(CR.SNAPSHOT_KEEP);
     expect(CR.readSnapshot(folder, 's1')).toBe('');
     expect(CR.readSnapshot(folder, 'n11')).toBe('n11');
+  });
+
+  it('V3 P0-6: a subagent (same session_id, own agent id) never overwrites the session snapshot', () => {
+    CR.writeSnapshot(folder, 'orch', ['ORCH-LINE'], { now: 1_000 });
+    CR.takeSnapshot({ folder, sessionId: 'orch', agentId: 'agent-7', cwd: folder, now: 2_000 });
+    expect(CR.readSnapshot(folder, 'orch')).toBe('ORCH-LINE');
+    expect(CR.readSnapshot(folder, 'orch', { agentId: 'agent-7' })).toMatch(/branch unknown/);
+  });
+
+  it('V3 P1-12: writes through the store\'s locked update, never an unlocked read + write', () => {
+    const storeMod = require('../../../../plugin/scripts/orchestrator/lib/store/index.js');
+    const real = storeMod.openStore;
+    const calls: string[] = [];
+    storeMod.openStore = (o: object) => {
+      const st = real(o);
+      return {
+        ...st,
+        readJson: (...a: unknown[]) => (calls.push('readJson'), st.readJson(...a)),
+        writeJson: (...a: unknown[]) => (calls.push('writeJson'), st.writeJson(...a)),
+        update: (fam: string, fn: (v: unknown) => unknown) => (calls.push('update'), st.update(fam, fn)),
+      };
+    };
+    try {
+      expect(CR.writeSnapshot(folder, 's1', ['one'], { now: 1_000 })).toBe(true);
+    } finally {
+      storeMod.openStore = real;
+    }
+    expect(calls).toEqual(['update']);
+    expect(CR.readSnapshot(folder, 's1')).toBe('one');
   });
 
   it('takeSnapshot never throws, also outside a git repo', () => {

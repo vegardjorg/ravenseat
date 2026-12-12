@@ -255,4 +255,30 @@ describe('make-mission.mjs writes the read-first block at the top', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('V3 P1-11: a fix round (T1-r1) gets the base task\'s checklist, and no runner is guessed without tests.runFiles', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-checklist-round-'));
+    try {
+      const common = path.join(root, 'common.md');
+      fs.writeFileSync(common, '## SHARED PROTOCOL FOR TRACKS (binding)\n\nTrack __TRACK__.\n');
+      const track = path.join(root, 'track.md');
+      fs.writeFileSync(track, ['=====T1-r1=====', 'TITLE: TRACK T1-r1 (fix round)', '', '## TRACK T1-r1 (round; class K)', '', 'Fix it.', ''].join('\n'));
+      fs.writeFileSync(
+        path.join(root, 'queue.json'),
+        JSON.stringify({ tasks: [{ id: 'T1', owned_files: ['src/own.ts'], acceptance: ['it works'], done_when: 'npm run check' }] }),
+      );
+      const r = spawnSync(process.execPath, [SCRIPT, '--common', common, '--track', track, '--head', 'abc1234'], {
+        encoding: 'utf8',
+        cwd: root,
+        env: cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_CONFIG: path.join(root, 'no-config.json') }),
+      });
+      expect(r.status, r.stderr).toBe(0);
+      const t = fs.readFileSync(path.join(root, 'prompt-T1-r1.md'), 'utf8');
+      const end = t.slice(t.indexOf('## Before you deliver (checklist)'));
+      for (const w of ['src/own.ts', '1. it works', 'npm run check']) expect(end, w).toContain(w);
+      expect(end).not.toContain('npx vitest run');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
