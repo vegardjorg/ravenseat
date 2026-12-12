@@ -68,6 +68,7 @@ This release is mostly about the internal development tests and the safety aroun
 - `merge.autoAgreed` (default on): a PARTIAL delivery of agreed work merges its finished part as partial-auto and stays in review, a track may add its own test files and the files its mission names by folder and name (never the grant, guard or config modules), and a track's small technical question is its own to decide; push still needs the owner (AUTO-MERGE-1).
 
 ### Fixed
+- The gate queue weighs the longest of the last 8 complete runs of a kind (no time-out, stall or fail-fast run), so one short run no longer switches the queue off for the next heavy runs (GL-1).
 - A red gate's error line is never a passing check-mark line (also as the last-line fallback or behind a cursor code), and node --test's "✖ failing tests:" header of a todo test no longer hides the real failure of `node scripts/test-phases.mjs` (GL-1).
 - The example config no longer pins `agentGuard.enabled true`, so a new project gets the Q-U2 default (V1).
 - OWNER-FIRST no longer drops a second queued owner message when the first one comes in mid-turn, and it finds the queue from a linked worktree (V1).

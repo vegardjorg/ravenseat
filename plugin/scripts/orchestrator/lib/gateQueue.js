@@ -450,13 +450,25 @@ function readLine(root, { now = Date.now(), alive = pidAlive, skip = null, prune
   return out;
 }
 
+/** How many recent complete runs of a kind lastDurationSec weighs (GL-1). */
+const HEAVY_WINDOW = 8;
+
 /**
- * The duration of the newest gate row of this kind in the time log's text, or null when there is none.
+ * How heavy this kind of gate run is: the LONGEST of the last HEAVY_WINDOW complete gate rows of the kind in the time
+ * log's text, or null when there is none.
+ * GL-1 (time log 12.12): the newest row alone let one short run (a 14 s red test-phases, a 26 s docs quick run) switch
+ * the gate queue off for the next runs: 41 overlapping gate pairs, up to 10 at once. The longest of the last few means
+ * one short run never opens the gate; the kind turns light only after HEAVY_WINDOW light runs in a row.
+ * Only a run that ran to its end counts: a NOT RUN row (GT-1: a track's own run that ran nothing, and since HF-3b the
+ * commands a fail-fast run never started) and a run cut off by its budget or a stall (timed_out) say nothing about how
+ * heavy the kind is.
  * The row is measurement only (any agent can append to the file): at worst a forged row makes a run wait or not wait.
  */
-function lastDurationSec(text, kind) {
+function lastDurationSec(text, kind, { window = HEAVY_WINDOW } = {}) {
   const lines = String(text ?? '').split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
+  let longest = null;
+  let seen = 0;
+  for (let i = lines.length - 1; i >= 0 && seen < window; i--) {
     // Cheap filter first: the time log is mostly agent rows.
     if (!lines[i].includes('"gate"')) continue;
     let row;
@@ -465,12 +477,13 @@ function lastDurationSec(text, kind) {
     } catch {
       continue;
     }
-    // A NOT RUN row (GT-1: a track's own run that ran nothing) says nothing about how heavy the kind is: skipped, so
-    // its few seconds never let the next full run skip the slot.
-    if (Array.isArray(row?.not_run) && row.not_run.length) continue;
-    if (row?.event === 'gate' && row.kind === kind && Number.isFinite(row.duration_s)) return row.duration_s;
+    if (row?.event !== 'gate' || row.kind !== kind || !Number.isFinite(row.duration_s)) continue;
+    if (Array.isArray(row.not_run) && row.not_run.length) continue;
+    if (row.timed_out === true) continue;
+    seen++;
+    if (longest == null || row.duration_s > longest) longest = row.duration_s;
   }
-  return null;
+  return longest;
 }
 
 /** Does this run need a slot? On, a queued kind, and known to be heavy. No history counts as light. */

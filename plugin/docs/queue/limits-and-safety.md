@@ -77,8 +77,10 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
 ### The queue for heavy gates
 
 The load guard looks when a track starts; it cannot stop several long test runs from landing at the same moment later. So
-`gates.mjs --quick` and `--full` wait for a free slot when the last run of the same kind in this project's time log took at
-least `gateQueue.heavyAfterSec` (default 120 s). No history counts as light, so a small project never notices it.
+`gates.mjs --quick` and `--full` wait for a free slot when the longest of the last 8 complete runs of the same kind in this
+project's time log took at least `gateQueue.heavyAfterSec` (default 120 s); a run cut off by its budget or a stall, or one
+whose commands were not all run, does not count. So one short run never switches the queue off. No history counts as
+light, so a small project never notices it.
 The gate queue is developed and run on Windows, CI runs its tests on Linux and Windows, and it has not been tried on
 macOS.
 
