@@ -576,6 +576,10 @@ export function cmdContinue() {
   if (r.still.length) console.log(`Off hold: ${r.still.join(', ')}`);
   if (r.notParked.length) console.log(`Was not parked: ${r.notParked.join(', ')}`);
   if (undoHint()) console.log(undoHint());
+  // SLOT-FREE-1 fix round 3 (M1): a continued review task takes its slot back, also when the slots are full. One
+  // warning line then (run.mjs overSlotWarning has the same wording); no hard cap.
+  const over = L.spaceUse(read()).overLine;
+  if (over) console.log(`WARNING: ${over} Nothing new starts until it drops.`);
 }
 
 /**
