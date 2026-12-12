@@ -3,8 +3,8 @@
 // smallest safe step of the storage seam).
 //
 // Why: every hook call is a new node process, and each place in it that wanted the queue parsed the whole queue.json
-// (some MB, about 10 ms a parse) on its own. The hooks now read it here, through the Store (lib/store/index.js
-// readJson, family "queue") with its per-process mtime cache (lib/store/fileBackend.js): a second read in the same
+// (some MB, about 10 ms a parse) on its own. The hooks now read it here, through the Store's file backend
+// (lib/store/fileBackend.js readJson, family "queue") with its per-process mtime cache: a second read in the same
 // process with the file unchanged is the value parsed before, not a second parse. The cache lives only as long as the
 // process, so the gain is the parses after the first in one hook call; there is no cache file on disk.
 //
@@ -22,6 +22,8 @@
 // =============================================================
 'use strict';
 
+const path = require('node:path');
+
 /**
  * The queue (queue.json in the data folder) through the Store's cached read, or null when it cannot be read.
  * @param {string|null|undefined} folder the data folder (lib/queueConfig.js dataFolder)
@@ -31,10 +33,13 @@
 function queueOf(folder, { fs } = {}) {
   if (!folder || typeof folder !== 'string') return null;
   try {
-    const { openStore } = require('./store/index.js');
-    const st = openStore({ folder, ...(fs ? { io: { fs } } : {}) });
+    // The Store's own read (lib/store/fileBackend.js readJson, the family's file from the register), not openStore: the
+    // hook needs no lock, journal or transaction, and lib/store/index.js would load three more modules (index.js,
+    // queueLock.js, pidIdentity.js) into every hook process. openStore's readJson is this same call.
+    const FB = require('./store/fileBackend.js');
+    const file = path.join(folder, require('./store/families.js').family('queue').file);
     // onCorrupt empty + fallback null: a broken file reads as "no queue" here; the hook decides what that means.
-    const queue = st.readJson('queue', { cache: true, onCorrupt: 'empty', fallback: null });
+    const queue = FB.readJson(file, { cache: true, onCorrupt: 'empty', fallback: null, ...(fs ? { fs } : {}) });
     return queue === undefined ? null : queue;
   } catch {
     return null; // error-ignored: an unreadable queue is null, the same case as the old parse that threw

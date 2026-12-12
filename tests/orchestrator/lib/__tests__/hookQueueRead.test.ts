@@ -81,6 +81,23 @@ describe('queueOf', () => {
   });
 });
 
+describe('weight', () => {
+  it('a read loads the file backend only, not the whole Store (no lock or journal modules in a hook process)', () => {
+    const d = tmp('hqr-weight-');
+    fs.writeFileSync(path.join(d, 'queue.json'), '{"tasks":[]}');
+    const code =
+      `const H = require(${JSON.stringify(path.join(ORCH, 'lib', 'hookQueueRead.js'))});` +
+      `if (!H.queueOf(${JSON.stringify(d)})) process.exit(3);` +
+      `process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    expect(r.status, r.stderr).toBe(0);
+    const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ORCH, f).replace(/\\/g, '/'));
+    expect(mods).toContain('lib/store/fileBackend.js');
+    expect(mods).not.toContain('lib/store/index.js');
+    expect(mods).not.toContain('lib/queueLock.js');
+  });
+});
+
 describe('taskOf', () => {
   const queue = { tasks: [null, { id: 'A-1' }, { id: 'B-2' }] };
   it('the exact id; rounds only with the option', () => {
