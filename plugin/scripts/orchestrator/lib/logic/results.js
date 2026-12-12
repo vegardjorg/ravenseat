@@ -627,7 +627,7 @@ function promptClasses(classes) {
  * task's acceptance criteria and done command (doneCheck.gapCriteriaBlock), when it has any. `classes`: the failure
  * classes to list (lib/failureClasses.js); by default the project's own (docs/queue/failure-classes.json), else the core.
  */
-function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false }) {
+function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false, queue = null }) {
   const sep = String(folder).includes('\\') ? '\\' : '/';
   return [
     `You are ${type} for track ${o.id} (class ${o.class}, branch ${o.branch ?? queueBranch(o.id)}) in the work queue.`,
@@ -643,7 +643,8 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     // A delta review after a fix round (lib/deltaReview.js): the package holds only the commits since the last review.
     ...(delta ? [require('../deltaReview.js').reviewerLine(delta)] : []),
     // reviewer-gap also gets the fixed criteria and the done command (lib/doneCheck.js), one verdict line per criterion.
-    ...(type === 'reviewer-gap' ? [require('../doneCheck.js').gapCriteriaBlock(o)].filter(Boolean) : []),
+    // FOLD-2b: with the queue, the host's folded parts' criteria too (P<part>.n lines).
+    ...(type === 'reviewer-gap' ? [require('../doneCheck.js').gapCriteriaBlock(o, queue)].filter(Boolean) : []),
     // The main reviewer checks the track's door and blast radius (MS-1) and writes its own call; a difference is shown
     // to the owner, never resolved by code, and it is no finding by itself. door false (mergeDanger.show off,
     // lib/doorShow.js): the sentence is left out and one line says so, since the reviewer agent files ask by default.

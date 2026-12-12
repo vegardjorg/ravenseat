@@ -164,13 +164,41 @@ function acceptanceBlock(o) {
 }
 
 /**
+ * FOLD-2b: the criteria of the host's folded parts (lib/logic/foldParts.js partsOf; a part done with its host is
+ * left out), one entry per part that has acceptance or a done command: { part, origin, list, doneWhen }. [] without a
+ * queue or without parts, so every other task's gap prompt is unchanged.
+ */
+function partCriteria(o, queue) {
+  if (!o?.id || !Array.isArray(queue?.tasks)) return [];
+  return require('./logic/foldParts.js')
+    .partsOf(queue, o.id)
+    .filter((p) => p.status !== 'done' && typeof p.fold?.part === 'string')
+    .map((p) => ({
+      part: p.fold.part,
+      origin: p.id,
+      list: acceptanceList(p),
+      doneWhen: typeof p.done_when === 'string' ? p.done_when.trim() : '',
+    }))
+    .filter((x) => x.list.length || x.doneWhen);
+}
+
+/**
  * The part of the reviewer-gap prompt for a task with criteria or a done command; null without either. The criteria
  * are A1..An and the done command is D; each gets one line after the FINDINGS line, and NOT MET is a finding.
+ * FOLD-2b: with `queue`, each folded part's own criteria follow as P<part>.1..n (and P<part>.D for its done command),
+ * so `P` + part id `H.2` gives PH.2.1; a part's NOT MET is a finding tagged with the part id. A part the track reports
+ * `PART <part> NOT DONE` is unfolded by receive into a task of its own and does not merge, so its lines are not findings.
  */
-function gapCriteriaBlock(o) {
+function gapCriteriaBlock(o, queue = null) {
   const list = acceptanceList(o);
   const d = typeof o?.done_when === 'string' ? o.done_when.trim() : '';
-  if (!list.length && !d) return null;
+  const parts = partCriteria(o, queue);
+  if (!list.length && !d && !parts.length) return null;
+  const partLines = parts.flatMap((p) => [
+    `- Folded part ${p.part} (origin ${p.origin}), its own acceptance:`,
+    ...p.list.map((c, i) => `- P${p.part}.${i + 1}: ${c}`),
+    ...(p.doneWhen ? [`- P${p.part}.D: the part's done command \`${p.doneWhen}\` (judge whether the delivery meets it).`] : []),
+  ]);
   return [
     'Fixed acceptance criteria (set by the owner before the start; the track could not change them):',
     ...list.map((c, i) => `- A${i + 1}: ${c}`),
@@ -180,9 +208,18 @@ function gapCriteriaBlock(o) {
           '  exercises what the mission asks, not only that it passes).',
         ]
       : []),
+    ...partLines,
     'After the FINDINGS line, answer each one on its own line: `A<n>|D MET|NOT MET|UNCLEAR <evidence>`, where the',
     'evidence is a file:line or command output you read. Every NOT MET is a HIGH finding and counts in H=. UNCLEAR is',
     'not a finding by itself; say what would settle it.',
+    ...(parts.length
+      ? [
+          'The folded parts are answered the same way (`P<part>.<n>|P<part>.D MET|NOT MET|UNCLEAR <evidence>`); a part\'s',
+          'NOT MET is a HIGH finding tagged with its part id (`[part H.2]` in the finding text). The track\'s `PART <part> DONE`',
+          'line is its own word, not evidence. A part the report marks `PART <part> NOT DONE` is unfolded at receive into a',
+          'task of its own and does not merge: answer its lines `NOT MET unfolded`, which is not a finding.',
+        ]
+      : []),
   ].join('\n');
 }
 
