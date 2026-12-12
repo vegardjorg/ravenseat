@@ -219,9 +219,7 @@ async function main() {
   const revoke = KV.withoutWindDown(cursor, sessionId);
   if (revoke.changed) {
     try {
-      const tmp = `${CURSOR}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(revoke.cursor, null, 2) + '\n');
-      require('./lib/stateFile.js').renameWithRetry(tmp, CURSOR);
+      require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(revoke.cursor, null, 2) + '\n', { mkdir: false });
     } catch {
       // error-ignored: the wind-down then remains; queue.mjs orchestrator pulse --session resets it
     }

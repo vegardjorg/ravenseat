@@ -32,7 +32,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 const L = require('./lockfiles.js');
 
@@ -353,9 +352,7 @@ function readCache(folder) {
 function writeCache(folder, report) {
   fs.mkdirSync(folder, { recursive: true });
   const file = path.join(folder, CACHE_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ ...report, version: CACHE_VERSION }, null, 2)}\n`);
-  renameWithRetry(tmp, file);
+  require('./store/fileBackend.js').writeText(file, `${JSON.stringify({ ...report, version: CACHE_VERSION }, null, 2)}\n`, { mkdir: false });
 }
 
 // ---- summary -----------------------------------------------------------------------------------------------------

@@ -17,7 +17,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { renameWithRetry } = require('./stateFile.js');
 
 const SEEN_FILE = 'seen.json';
 /** Who may set the mark. */
@@ -46,17 +45,11 @@ function writeSeen(folder, { by, now = Date.now() } = {}) {
   if (!SEEN_BY.includes(by)) return { ok: false, error: `by must be ${SEEN_BY.join(' or ')}` };
   const seen = { at: new Date(now).toISOString(), by, previous: readSeen(folder)?.at ?? null };
   const file = path.join(folder, SEEN_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(seen, null, 2)}\n`);
-    renameWithRetry(tmp, file);
+    // A unique tmp name, renameWithRetry, the tmp removed on a failure (GL-3).
+    require('./store/fileBackend.js').writeText(file, `${JSON.stringify(seen, null, 2)}\n`, { mkdir: false });
     return { ok: true, seen };
   } catch (e) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      /* nothing to clean */
-    }
     return { ok: false, error: e?.code ?? 'could not write' };
   }
 }

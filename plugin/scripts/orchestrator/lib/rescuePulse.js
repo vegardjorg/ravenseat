@@ -34,7 +34,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const OW = require('./ownerWait.js');
 const SW = require('./stuckSweep.js');
-const { renameWithRetry } = require('./stateFile.js');
 
 const DEFAULTS = Object.freeze({ offer: true, everyMin: 5, maxHours: 10 });
 const MEMORY_FILE = 'rescue-pulse.json';
@@ -125,9 +124,7 @@ function writeMemory(folder, memory, { now = Date.now() } = {}) {
       if (now - last < KEEP_MS) offered[k] = v;
     }
     const file = path.join(folder, MEMORY_FILE);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ ...memory, offered }, null, 2) + '\n');
-    renameWithRetry(tmp, file);
+    require('./store/fileBackend.js').writeText(file, JSON.stringify({ ...memory, offered }, null, 2) + '\n', { mkdir: false });
     return true;
   } catch {
     return false;

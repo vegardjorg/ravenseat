@@ -147,10 +147,12 @@ export function detectPushes({ now = Date.now() } = {}) {
     const tips = byPush.filter((e) => e.time === newest).map((e) => e.sha);
     if (known && newest === seen.last) for (const t of tipsAt) if (!tips.includes(t)) tips.push(t);
     // The state first: two fills at once then log a push at most twice (the readers deduplicate on tip + time).
-    const tmp = `${PUSH_SEEN}.${process.pid}.tmp`;
     fs.mkdirSync(FOLDER, { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify({ last: newest, tips, checked: new Date(now).toISOString() }) + '\n');
-    require('./lib/stateFile.js').renameWithRetry(tmp, PUSH_SEEN);
+    require('./lib/store/fileBackend.js').writeText(
+      PUSH_SEEN,
+      JSON.stringify({ last: newest, tips, checked: new Date(now).toISOString() }) + '\n',
+      { mkdir: false },
+    );
     if (!pushes.length) return 0;
     const PB = require('./lib/pushBatch.js');
     const BH = require('./lib/baseHealth.js');

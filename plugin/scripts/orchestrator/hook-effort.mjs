@@ -31,9 +31,7 @@ try {
   const folder = require('./lib/queueConfig.js').dataFolder();
   if (level && fs.existsSync(path.join(folder, 'queue.json'))) {
     const out = { level, time: new Date().toISOString(), session: h?.session ?? null };
-    const tmp = path.join(folder, `effort.json.${process.pid}.tmp`);
-    fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
-    require('./lib/stateFile.js').renameWithRetry(tmp, path.join(folder, 'effort.json'));
+    require('./lib/store/fileBackend.js').writeText(path.join(folder, 'effort.json'), JSON.stringify(out, null, 2), { mkdir: false });
   }
 } catch {
   /* never stop the message */

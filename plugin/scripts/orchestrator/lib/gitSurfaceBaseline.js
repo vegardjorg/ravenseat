@@ -38,7 +38,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 
 const GX = require('./gitExecSurface.js');
@@ -111,9 +110,7 @@ function readText(folder) {
 /** Writes through a temporary file and a rename, so a reader sees the old text or the new one. */
 function writeText(folder, text) {
   fs.mkdirSync(folder, { recursive: true });
-  const tmp = `${fileOf(folder)}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text);
-  renameWithRetry(tmp, fileOf(folder));
+  require('./store/fileBackend.js').writeText(fileOf(folder), text, { mkdir: false });
 }
 
 /**

@@ -20,7 +20,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 
 const FILE = 'tool-trouble.json';
@@ -106,12 +105,12 @@ function read(folder) {
   }
 }
 
-/** Writes the file whole (a temp file and a rename, so the board never reads half a file). */
+/**
+ * Writes the file whole (a temp file and a rename, so the board never reads half a file), through
+ * lib/store/fileBackend.js writeText: a unique tmp name and the tmp removed when the write or rename fails (GL-3).
+ */
 function write(folder, state) {
-  fs.mkdirSync(folder, { recursive: true });
-  const tmp = path.join(folder, `${FILE}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n');
-  renameWithRetry(tmp, path.join(folder, FILE));
+  require('./store/fileBackend.js').writeText(path.join(folder, FILE), JSON.stringify(state, null, 2) + '\n');
 }
 
 /** How long a hook waits for the store lock before it writes without it (under the hook's own 8 s guard). */

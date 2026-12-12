@@ -31,7 +31,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { isTestFile } = require('./testWeakening.js');
@@ -577,9 +576,7 @@ function refresh(root, { dataFolder, fsLike = fs, git, fresh = false } = {}) {
       try {
         fsLike.mkdirSync(dataFolder, { recursive: true });
         const file = path.join(dataFolder, FILE);
-        const tmp = `${file}.${process.pid}.tmp`;
-        fsLike.writeFileSync(tmp, `${JSON.stringify(value.index)}\n`);
-        renameWithRetry(tmp, file, { fs: fsLike });
+        require('./store/fileBackend.js').writeText(file, `${JSON.stringify(value.index)}\n`, { mkdir: false, fs: fsLike });
       } catch {
         // error-ignored: the cache only saves work; the index in hand is complete
       }

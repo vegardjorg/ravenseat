@@ -306,9 +306,7 @@ export function pulseCursor(event) {
   try {
     fs.mkdirSync(FOLDER, { recursive: true });
     const m = L.newCursor(readCursor(), { session: val('--session') ?? process.env.QUEUE_SESSION, event });
-    const tmp = `${CURSOR}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(m, null, 2) + '\n');
-    require('./lib/stateFile.js').renameWithRetry(tmp, CURSOR);
+    require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(m, null, 2) + '\n', { mkdir: false });
     return m;
   } catch {
     return null;
@@ -683,9 +681,11 @@ function writeCounts(queue) {
       if (o?.status === 'running') running++;
       else if (o?.status === 'review') review++;
     }
-    const tmp = `${COUNTS_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ key: `${st.mtimeMs}:${st.size}`, running, review }) + '\n');
-    SF.renameWithRetry(tmp, COUNTS_FILE);
+    require('./lib/store/fileBackend.js').writeText(
+      COUNTS_FILE,
+      JSON.stringify({ key: `${st.mtimeMs}:${st.size}`, running, review }) + '\n',
+      { mkdir: false },
+    );
   } catch {
     // error-ignored: no counts file, so the status line counts from queue.json
   }

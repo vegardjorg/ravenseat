@@ -298,9 +298,7 @@ function readLedger() {
 
 function writeLedger(ledger) {
   fs.mkdirSync(FOLDER, { recursive: true });
-  const tmp = `${LEDGER}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`);
-  require('./lib/stateFile.js').renameWithRetry(tmp, LEDGER);
+  require('./lib/store/fileBackend.js').writeText(LEDGER, `${JSON.stringify(ledger, null, 2)}\n`, { mkdir: false });
 }
 
 /** `ravenseat issues report [--post]`. */

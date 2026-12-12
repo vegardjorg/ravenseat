@@ -33,7 +33,6 @@
 const fs = require('node:fs');
 const QL = require('./queueLock.js');
 const PI = require('./pidIdentity.js');
-const { renameWithRetry } = require('./stateFile.js');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -308,18 +307,14 @@ function readState(folder, id) {
 /** Writes the state through a temp file and a rename, so a crash never leaves half a file. Fail open: never throws. */
 function writeState(folder, state) {
   const file = stateFile(folder, state.task);
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(tmp, `${JSON.stringify({ ...state, updated: new Date().toISOString() }, null, 2)}\n`);
-    renameWithRetry(tmp, file);
+    // A unique tmp name, renameWithRetry, the tmp removed on a failure (GL-3).
+    require('./store/fileBackend.js').writeText(file, `${JSON.stringify({ ...state, updated: new Date().toISOString() }, null, 2)}\n`, {
+      mkdir: false,
+    });
     return true;
   } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      /* nothing more to do */
-    }
     return false;
   }
 }

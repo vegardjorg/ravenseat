@@ -162,9 +162,8 @@ function register(meta, { pid, parentPid, now = Date.now() }) {
   };
   try {
     fs.mkdirSync(meta.dir, { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(row));
-    require('./stateFile.js').renameWithRetry(tmp, file); // Windows: a reader at the same moment (RNM-1)
+    // renameWithRetry (Windows: a reader at the same moment, RNM-1); a unique tmp removed on a failure (GL-3)
+    require('./store/fileBackend.js').writeText(file, JSON.stringify(row), { mkdir: false });
     return file;
   } catch {
     return null; // fail open: the register shows, it never stops a run

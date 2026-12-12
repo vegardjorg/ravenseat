@@ -31,7 +31,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 
 /** The longest task title in a post (characters, before the code span). */
@@ -276,9 +275,7 @@ function writePreview(folder, { kind, repo, visibility, items, now = Date.now() 
     items: items.map((x) => ({ target: x.target, action: x.action })),
   };
   const file = previewFile(folder);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(entry, null, 2)}\n`);
-  renameWithRetry(tmp, file);
+  require('./store/fileBackend.js').writeText(file, `${JSON.stringify(entry, null, 2)}\n`, { mkdir: false });
   return entry;
 }
 

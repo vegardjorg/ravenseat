@@ -143,9 +143,7 @@ function readCursor() {
 /** Writes the cursor atomically (tmp + rename), like queue.mjs. Errors are swallowed: the hook fails open. */
 function writeCursor(m) {
   try {
-    const tmp = `${CURSOR}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(m, null, 2) + '\n');
-    require('./lib/stateFile.js').renameWithRetry(tmp, CURSOR);
+    require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(m, null, 2) + '\n', { mkdir: false });
   } catch {
     // error-ignored: the hook must never block a message; the wind-down is set on the next message
   }
@@ -248,13 +246,11 @@ function costGuard(now) {
   });
   const v = COST.assess({ measurements, average, notified: state.notified, factor: set.factor, now });
   try {
-    const tmp = `${COST_GUARD_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(
-      tmp,
-      JSON.stringify({ last_measured: new Date(now).toISOString(), notified: v.notified }, null, 2) +
-        '\n',
+    require('./lib/store/fileBackend.js').writeText(
+      COST_GUARD_FILE,
+      JSON.stringify({ last_measured: new Date(now).toISOString(), notified: v.notified }, null, 2) + '\n',
+      { mkdir: false },
     );
-    require('./lib/stateFile.js').renameWithRetry(tmp, COST_GUARD_FILE);
   } catch {
     // error-ignored: without saved state it is measured again on the next message
   }

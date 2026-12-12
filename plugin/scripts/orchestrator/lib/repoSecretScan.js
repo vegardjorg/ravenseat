@@ -259,9 +259,8 @@ function readJson(file) {
 
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
-  require('./stateFile.js').renameWithRetry(tmp, file); // Windows: a reader at the same moment (RNM-1)
+  // renameWithRetry (Windows: a reader at the same moment, RNM-1); a unique tmp removed on a failure (GL-3)
+  require('./store/fileBackend.js').writeText(file, `${JSON.stringify(data, null, 2)}\n`, { mkdir: false });
 }
 
 /** The ignore file: { salt, ignored: [{ hash, at, note? }] }. A missing or broken file reads as empty. */

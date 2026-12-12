@@ -24,7 +24,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { renameWithRetry } = require('./stateFile.js');
 
 /** The client adapter (0w W2b1): the transcript rows are its format (clientFor().entries), asked on first use. */
 const client = () => require('./clients/index.js').clientFor();
@@ -262,9 +261,7 @@ function read(folder) {
 /** Saves the record (a temporary file renamed over the old one). */
 function write(folder, rec) {
   const file = path.join(folder, FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`);
-  renameWithRetry(tmp, file);
+  require('./store/fileBackend.js').writeText(file, `${JSON.stringify(rec, null, 2)}\n`, { mkdir: false });
 }
 
 /** Removes the record. */

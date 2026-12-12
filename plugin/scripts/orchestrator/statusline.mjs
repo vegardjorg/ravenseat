@@ -137,14 +137,13 @@ function trackCount(folder) {
 }
 
 /** Saves the quota reading for `ravenseat capacity --calibrate auto` (lib/rateLimits.js decides when). */
-function saveRateLimits(folder, input) {
+export function saveRateLimits(folder, input) {
   const RL = require('./lib/rateLimits.js');
   const next = RL.fromStatusInput(input);
   if (!RL.shouldWrite(RL.readObserved(folder), next)) return;
   const file = path.join(folder, RL.FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next) + '\n');
-  require('./lib/stateFile.js').renameWithRetry(tmp, file);
+  // A unique tmp name, renameWithRetry, and the tmp removed when the rename fails: several status lines write at once (GL-3).
+  require('./lib/store/fileBackend.js').writeText(file, JSON.stringify(next) + '\n', { mkdir: false });
 }
 
 /**

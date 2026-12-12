@@ -39,9 +39,7 @@ function readSaid(dataFolder) {
 function writeSaid(dataFolder, runs) {
   try {
     const file = path.join(dataFolder, SAID_FILE);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ runs }, null, 2)}\n`);
-    require('./stateFile.js').renameWithRetry(tmp, file);
+    require('./store/fileBackend.js').writeText(file, `${JSON.stringify({ runs }, null, 2)}\n`, { mkdir: false });
   } catch {
     // error-ignored: the next tick says the run once more
   }

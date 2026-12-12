@@ -42,8 +42,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
-const path = require('node:path');
 
 /** Stable integer schema version on every row written to times.jsonl (SEAM-3, plugin/docs/events.md). */
 const EVENT_SCHEMA_VERSION = 1;
@@ -321,13 +319,14 @@ function withSession(state, reading, { logged = false } = {}) {
   return { sessions: Object.fromEntries(kept) };
 }
 
-/** Writes the state atomically (tmp + rename). Never throws: false when it could not be written. */
+/**
+ * Writes the state atomically through lib/store/fileBackend.js writeText: a unique tmp name, renameWithRetry, the tmp
+ * removed when the rename fails (GL-3: several status lines at once leaked session-cost.json.*.tmp). Never throws:
+ * false when it could not be written.
+ */
 function writeSessionState(file, state) {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state) + '\n');
-    renameWithRetry(tmp, file);
+    require('./store/fileBackend.js').writeText(file, JSON.stringify(state) + '\n');
     return true;
   } catch {
     return false; // error-ignored: the state only throttles the rows

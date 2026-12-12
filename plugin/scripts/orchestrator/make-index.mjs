@@ -110,8 +110,6 @@ if (check || dry) {
   process.exit(check ? 1 : 0);
 }
 
-// Atomic write: temporary file in the same folder, then rename.
-const tmp = `${INDEX}.${process.pid}.tmp`;
-fs.writeFileSync(tmp, r.text, 'utf8');
-require('./lib/stateFile.js').renameWithRetry(tmp, INDEX);
+// Atomic write: a unique temporary file in the same folder, then a rename; the tmp is removed on a failure (GL-3).
+require('./lib/store/fileBackend.js').writeText(INDEX, r.text, { mkdir: false });
 console.log(`make-index: wrote ${path.relative(DOC_ROOT, INDEX)} (${sections}).${newText}`);

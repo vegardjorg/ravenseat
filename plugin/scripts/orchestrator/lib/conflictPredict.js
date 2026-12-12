@@ -26,7 +26,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const { renameWithRetry } = require('./stateFile.js');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -151,9 +150,7 @@ function readCache(file) {
 function writeCache(file, cache) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(cache) + '\n');
-    renameWithRetry(tmp, file);
+    require('./store/fileBackend.js').writeText(file, JSON.stringify(cache) + '\n', { mkdir: false });
     return true;
   } catch {
     return false;
