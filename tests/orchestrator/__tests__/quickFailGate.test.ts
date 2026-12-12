@@ -52,6 +52,8 @@ const FAKE_VITEST = [
   "  console.log(isRed ? ` ❯ ${f} (1 test | 1 failed) 3ms` : ` ✓ ${f} (1 test) 2ms`);",
   '}',
   "for (const f of red) console.log(` FAIL  ${f} > it works\\nAssertionError: expected 1 to be 2`);",
+  // OUT-TRIM-2: FAKE_NOISE stack lines after the FAIL lines, so a red run's raw output outgrows the log tail readers.
+  "for (let i = 0; i < Number(process.env.FAKE_NOISE || 0); i++) console.log(`    at frame${i} (node_modules/x.js:1:1)`);",
   'const ok = files.length - red.length;',
   "const parts = [red.length ? `${red.length} failed` : null, ok ? `${ok} passed` : null].filter(Boolean).join(' | ');",
   "console.log(`\\n Test Files  ${parts} (${files.length})\\n      Tests  ${parts} (${files.length})\\n   Start at  10:00:00\\n   Duration  1.00s`);",
@@ -160,8 +162,8 @@ function project(tests: Record<string, string>, quick: string[]) {
   delete env.RAVENSEAT_GATE_ROW_OUT;
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
   env[pathKey] = `${bin}${path.delimiter}${env[pathKey] ?? ''}`;
-  const gatesRun = () => {
-    const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), '--quick'], { encoding: 'utf8', env, cwd: dir });
+  const gatesRun = (extra: string[] = [], more: NodeJS.ProcessEnv = {}) => {
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), '--quick', ...extra], { encoding: 'utf8', env: { ...env, ...more }, cwd: dir });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const calls = () => {
@@ -177,7 +179,7 @@ function project(tests: Record<string, string>, quick: string[]) {
   };
   const runRows = () =>
     fs.existsSync(runsLog) ? fs.readFileSync(runsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
-  return { gatesRun, calls, evidence, runRows };
+  return { gatesRun, calls, evidence, runRows, root };
 }
 
 /** The RED result line of a command in a run's output. */
@@ -205,6 +207,41 @@ describe('a red --quick gate names its failing test files (gates.mjs --quick)', 
     expect(r.out).toContain(`FLAKY: ${A} was red, then green on a rerun of only the red files`);
     expect(r.out).toContain('ALL GREEN');
     expect(r.out).not.toContain('Red test files');
+  }, 120_000);
+
+  it('OUT-TRIM-2: a red run with long output keeps every FAIL name and the first error in the log tail the briefs read', () => {
+    const p = project({ [A]: 'red', [B]: 'red', [C]: 'green' }, ['vitest run']);
+    const log = path.join(p.root, 'gates.log');
+    const r = p.gatesRun(['--log', log], { FAKE_NOISE: '60' });
+    expect(r.code).toBe(1);
+    const DCK = require('../../../plugin/scripts/orchestrator/lib/doneCheck.js');
+    const text = fs.readFileSync(log, 'utf8');
+    const head = '===== red gate digest: vitest run';
+    expect(text).toContain(head);
+    // Without the digest the 40-line tail holds only stack noise: neither FAIL name, no error line.
+    const rawTail = DCK.tailOf(text.slice(0, text.indexOf(head)), 40).join('\n');
+    expect(rawTail).not.toContain(`FAIL  ${A}`);
+    expect(rawTail).not.toContain('AssertionError');
+    const tail = DCK.tailOf(text, 40).join('\n');
+    expect(tail).toContain(`FAIL ${A} > it works`);
+    expect(tail).toContain(`FAIL ${B} > it works`);
+    expect(tail).toContain('AssertionError: expected 1 to be 2');
+    expect(tail).toContain(`full log: ${log}`);
+    expect(tail).not.toMatch(/✓/);
+    // The raw output is kept in full above the digest.
+    expect(text).toContain('at frame59');
+  }, 120_000);
+
+  it('OUT-TRIM-2: the digest names only the files still red after the file rerun', () => {
+    const p = project({ [A]: 'red', [B]: 'flaky', [C]: 'green' }, ['vitest run']);
+    const log = path.join(p.root, 'gates.log');
+    const r = p.gatesRun(['--log', log]);
+    expect(r.code).toBe(1);
+    const text = fs.readFileSync(log, 'utf8');
+    const digest = text.slice(text.indexOf('===== red gate digest: vitest run'));
+    expect(digest).toContain(`FAIL ${A} > it works`);
+    expect(digest).not.toContain(`FAIL ${B}`);
+    expect(digest).toContain('(1 FAIL name(s) of files green on the file rerun left out)');
   }, 120_000);
 
   it('a wrapper around one vitest run: named from its output, no file rerun, and its test run log row gets the files', () => {

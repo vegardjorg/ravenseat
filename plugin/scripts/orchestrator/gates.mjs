@@ -983,6 +983,70 @@ function logQuoted(text) {
   return String(text ?? '').replace(/^([^\S\n]*)(NOT COMPLETED:)/gm, '$1> $2');
 }
 
+/**
+ * OUT-TRIM-2: the short digest of a red command's output, appended to the --log file after the raw output. The readers
+ * of a red run (receive's gates-<id>.md, merge's base report, the fix brief) take only the log's TAIL (lib/doneCheck.js
+ * tailOf, 40 lines by default), where a long vitest run's raw output leaves a summary and the last FAIL block's stack;
+ * the digest puts every FAIL name (packed several to a line when there are many) and the first unique error lines
+ * there, trimmed by lib/outputTrim.js trim (ANSI stripped, pass lines dropped), and names the full log by path. Never
+ * hides a failure: the raw output stays above it in the same log, and a red command whose output shows neither a FAIL
+ * name nor an error line gets no digest (its raw tail is the whole story, as before). Pure; [] for no digest.
+ */
+const DIGEST_ERRORS = 8;
+const DIGEST_NAMES_ONE_PER_LINE = 10;
+const DIGEST_LINE_CHARS = 360;
+function redDigestLines(command, output, logPath, stillRedFiles = null) {
+  let res;
+  try {
+    res = require('./lib/outputTrim.js').trim(String(output ?? ''), { logPath });
+  } catch {
+    return []; // error-ignored: the raw output is in the log already, the digest is only a shortcut
+  }
+  let names = [...new Set(res.failNames)];
+  if (!names.length && !res.errors.length) return [];
+  // After a file rerun that accounted for every file (stillRedFiles), a file green on it is left out of the names; when
+  // none of the names matches a still-red file (another path form), all stay: a name is never lost to a guess.
+  let leftOut = 0;
+  if (Array.isArray(stillRedFiles) && stillRedFiles.length) {
+    const slash = (s) => String(s).replace(/\\/g, '/');
+    const red = stillRedFiles.map(slash);
+    const kept = names.filter((n) => {
+      const file = slash(n.split(' > ')[0]);
+      return red.some((f) => file === f || file.endsWith(`/${f}`));
+    });
+    if (kept.length) {
+      leftOut = names.length - kept.length;
+      names = kept;
+    }
+  }
+  const lines = [`===== red gate digest: ${command} (lib/outputTrim.js; the full output is above in this log) =====`];
+  if (leftOut) lines.push(`(${leftOut} FAIL name(s) of files green on the file rerun left out)`);
+  if (names.length <= DIGEST_NAMES_ONE_PER_LINE) for (const n of names) lines.push(`FAIL ${n}`);
+  else {
+    // Many: every name still, packed to lines that fit the tail reader's line cut (lib/doneCheck.js LINE_MAX 400).
+    let cur = '';
+    for (const n of names) {
+      const next = cur ? `${cur} ; ${n}` : `FAIL ${n}`;
+      if (cur && next.length > DIGEST_LINE_CHARS) {
+        lines.push(cur);
+        cur = `FAIL ${n}`;
+      } else cur = next;
+    }
+    if (cur) lines.push(cur);
+  }
+  if (res.errors.length) {
+    const total = res.errors.reduce((n, e) => n + e.count, 0);
+    lines.push(`Errors (${res.errors.length} unique of ${total}):`);
+    for (const e of res.errors.slice(0, DIGEST_ERRORS)) lines.push(`  ${e.count > 1 ? `${e.count}x ` : ''}${e.line}`);
+    if (res.errors.length > DIGEST_ERRORS) lines.push(`  +${res.errors.length - DIGEST_ERRORS} more unique error line(s) in the full log`);
+  }
+  lines.push(
+    `Digest: ${names.length} FAIL name(s), ${res.errors.length} unique error line(s); ${res.dropped} passing or noise line(s) left out` +
+      `${logPath ? `; full log: ${logPath}` : ''}`,
+  );
+  return lines;
+}
+
 /** The length of a minute for the progress lines (DP-4): 60 s, or QUEUE_GATE_MINUTE_MS in the tests. */
 function progressMinuteMs() {
   const t = Number(process.env.QUEUE_GATE_MINUTE_MS);
@@ -2292,6 +2356,14 @@ else
       ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}`
       : closingLine(),
   );
+// OUT-TRIM-2: a digest per command still red (redDigestLines), in the log only: its readers take the log's tail, and
+// the console already has one result line per command. Before the red file lines below, so those stay last.
+if (logFile && failedCount)
+  for (const c of failedGates) {
+    if (!outputByCommand.has(c)) continue;
+    const d = redDigestLines(c, outputByCommand.get(c), logFile, fileRerunRed);
+    if (d.length) fs.appendFileSync(logFile, `\n${d.join('\n')}\n`);
+  }
 // rf1 (FR-23): a red full run names every red test file it knows (not only the first), and the command that runs only
 // them, the narrow next step after a fix (never the whole suite again for a few files).
 const RED_FILES = mode === 'full' && failedCount && !surfaceChange && !recorded.tampered ? (fileRerunRed ?? failingFilesOfRun()) : null;
