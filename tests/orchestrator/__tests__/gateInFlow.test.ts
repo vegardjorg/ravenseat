@@ -77,7 +77,8 @@ function project() {
   return { repo, worktree, run, folders };
 }
 
-const same = (a: string, b: string) => fs.realpathSync(a).toLowerCase() === fs.realpathSync(b).toLowerCase();
+// .native expands a Windows 8.3 short name (CI's tmpdir is C:\Users\RUNNER~1\...); the JS realpathSync keeps it.
+const same = (a: string, b: string) => fs.realpathSync.native(a).toLowerCase() === fs.realpathSync.native(b).toLowerCase();
 
 describe('gates --quick --in <id>', () => {
   it('runs the gate commands in the task\'s worktree, started from the project root', () => {

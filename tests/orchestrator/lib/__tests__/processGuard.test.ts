@@ -282,13 +282,18 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
   };
   // A pid that is surely gone: a process this test started and that has ended.
   const deadPid = () => spawnSync(process.execPath, ['-e', '0'], { env: hermeticEnv() }).pid as number;
-  const setUp = () => {
+  // CI fix (run 48994932717, ubuntu): rowsFor and pulseFor judge a row by the GL-2 rule (lib/pidIdentity.js
+  // holderAlive), which on Linux reads the pid's real start from /proc. A row claiming this process started 5 min ago,
+  // while the vitest worker started seconds ago, is rightly a reused pid there (gone, no finding). Those tests register
+  // this process with its true start (`own`); the read-only facts test (pid-only alive) keeps the 5 min age it shows.
+  const ownStart = () => new Date(Date.now() - process.uptime() * 1000).toISOString();
+  const setUp = ({ own = false }: { own?: boolean } = {}) => {
     const folder = tempDir();
     const dir = path.join(folder, 'processes');
     const old = new Date(Date.now() - 5 * 60_000).toISOString();
     fs.mkdirSync(dir, { recursive: true });
     // This test's own process, registered as if its starter were gone: a finding that must never be stopped (not a guard).
-    fs.writeFileSync(path.join(dir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, parentPid: deadPid(), kind: 'gate', owner: 'T-1', track: 'T-1', maxMs: null, startedAt: old }));
+    fs.writeFileSync(path.join(dir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, parentPid: deadPid(), kind: 'gate', owner: 'T-1', track: 'T-1', maxMs: null, startedAt: own ? ownStart() : old }));
     const stale = path.join(dir, `${deadPid()}.json`);
     fs.writeFileSync(stale, JSON.stringify({ pid: Number(path.basename(stale, '.json')), parentPid: 1, kind: 'gate', startedAt: old }));
     fs.utimesSync(stale, new Date(Date.now() - 10 * 60_000), new Date(Date.now() - 10 * 60_000));
@@ -296,7 +301,7 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
   };
 
   it('doctor: a WARN row for the finding, the stale file removed, nothing stopped while autoKill is off', () => {
-    const { folder, stale } = setUp();
+    const { folder, stale } = setUp({ own: true });
     const killed: number[] = [];
     const rows = H.rowsFor({ folder, cfg: {}, tasks: [], killTree: (p: number) => killed.push(p) });
     expect(rows[0]).toMatchObject({ status: 'WARN', name: 'processes' });
@@ -305,7 +310,7 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
     expect(killed).toEqual([]);
   });
   it('autoKill on still leaves a process it cannot confirm as its own guard', () => {
-    const { folder } = setUp();
+    const { folder } = setUp({ own: true });
     const killed: number[] = [];
     // PG-FLAKE-2: rowsFor runs the real identify, which asks PowerShell (Windows, 15 s budget) or ps (5 s). On a loaded
     // machine that budget ran out, so identify said false for the wrong reason and the test could outlast its own
@@ -331,7 +336,7 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
     expect(lookups[0].status).toBe(0);
   }, PATIENT_MS + 30_000);
   it('the pulse names it; sweep off gives no row and no line', () => {
-    const { folder } = setUp();
+    const { folder } = setUp({ own: true });
     expect(H.pulseFor({ folder, cfg: {}, killTree: () => {} })[0]).toMatch(new RegExp(`^PROCESS ${process.pid}: `));
     expect(H.pulseFor({ folder, cfg: { processGuard: { sweep: false } } })).toEqual([]);
     expect(H.rowsFor({ folder, cfg: { processGuard: { sweep: false } }, tasks: [] })).toEqual([]);

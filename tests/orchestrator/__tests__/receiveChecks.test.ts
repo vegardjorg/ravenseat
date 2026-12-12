@@ -38,7 +38,8 @@ afterAll(() => {
 });
 
 function project(taskExtra: Record<string, unknown> = {}) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-receive-checks-'));
+  // .native: the long form of a Windows 8.3 tmpdir (CI: C:\Users\RUNNER~1\...), as git worktree list prints it.
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-receive-checks-')));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
   const worktree = path.join(folder, 'wt-A');
