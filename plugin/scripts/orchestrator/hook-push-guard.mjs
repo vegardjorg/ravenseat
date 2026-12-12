@@ -679,9 +679,11 @@ export function decideShell(p, ctx = {}) {
   const gitContext = canHit(command, k);
   // The main session's overrides ask (lib/approvalAsk.js, approvals.ask): only a line that can hold one is read on.
   const mainSession = !agentGuard.subagent;
-  const approvalsOn = !guarded && mainSession && require('./lib/approvalAsk.js').setupOf(k).ask;
+  // V1 (P0-3, owner decision Q-U2): a subagent the agent guard leaves out gets the main session's rules, never weaker
+  // ones: its overrides, gh writes and asks go the main session's way (approvals, away mode).
+  const approvalsOn = !guarded && require('./lib/approvalAsk.js').setupOf(k).ask;
   // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
-  const maybeOverride = !guarded && mainSession && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command));
+  const maybeOverride = !guarded && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command));
   if (!gitContext && !guarded && !maybeOverride) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.
@@ -749,7 +751,7 @@ export function decideShell(p, ctx = {}) {
     tool,
     // The track branch's tip in the reason: one git call, only when an override of a merge is found.
     approvals:
-      !guarded && mainSession
+      !guarded
         ? {
             ask: approvalsOn,
             boardPort: Number(k.board?.port ?? 2000),
@@ -781,7 +783,7 @@ export function decideShell(p, ctx = {}) {
   // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the
   // exact line is queued as owner question ask-<n>, so no dialog ever waits on an empty chair.
   const away =
-    answer.decision === 'ask' && mainSession && !guarded
+    answer.decision === 'ask' && !guarded
       ? require('./lib/awayMode.js').hookAway({
           cfg: k,
           folder: c.dataFolder(),

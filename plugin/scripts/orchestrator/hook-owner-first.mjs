@@ -33,8 +33,15 @@ const TAIL = 256 * 1024;
 function projectWithQueue(dir) {
   let d = path.resolve(dir || '.');
   for (let i = 0; i < 12; i++) {
-    if (fs.existsSync(path.join(d, 'queue.config.json')) || fs.existsSync(path.join(d, '.ravenseat', 'queue.config.json')))
-      return require('./lib/projectRoot.js').hasQueue({ main: d }) ? d : null;
+    if (fs.existsSync(path.join(d, 'queue.config.json')) || fs.existsSync(path.join(d, '.ravenseat', 'queue.config.json'))) {
+      // V1 (P1-3): in a linked worktree the queue's data folder lives in the main tree (it is not in git), so the
+      // folder is read there: the same place under the main tree as `d` is under the worktree's top.
+      const PR = require('./lib/projectRoot.js');
+      const tree = PR.gitTree(d);
+      const main = tree && tree.main !== tree.top ? path.join(tree.main, path.relative(tree.top, d)) : d;
+      if (PR.hasQueue({ main: d })) return d;
+      return main !== d && PR.hasQueue({ main }) ? main : null;
+    }
     const up = path.dirname(d);
     if (up === d) return null;
     d = up;

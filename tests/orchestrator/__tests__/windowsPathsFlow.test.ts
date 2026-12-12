@@ -88,10 +88,12 @@ describe('the hooks with a space and a non-ASCII letter in every path', () => {
   it('the push guard reads the branch from the worktree path: a plain push from the main session names it', () => {
     // With no refspec the pushed branch is the worktree's own (queue/A-1), which the hook reads with git in that folder.
     // A hook that bails early (the queue not found from the path) gives no answer, and a path read wrong gives the
-    // question about an unknown branch: only the right reading gives this deny with the branch in it.
+    // question about an unknown branch: only the right reading gives this answer with the branch in it.
+    // Q-U2 (push.otherBranches "ask", the default): the main session's push of another branch asks (it was a deny).
     const plain = `${['gi', 't'].join('')} ${['pu', 'sh'].join('')} origin`;
     const out = hook('hook-push-guard.mjs', { tool_name: 'Bash', tool_input: { command: plain } }, worktree);
-    expect(out?.permissionDecision).toBe('deny');
+    expect(out?.permissionDecision).toBe('ask');
+    expect(out?.permissionDecisionReason).not.toMatch(/Could not determine/);
     expect(out?.permissionDecisionReason).toContain('queue/A-1');
   });
   it("the write guard denies a write to the main tree's .claude/ and lets a write in the worktree through", () => {

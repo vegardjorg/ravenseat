@@ -39,8 +39,6 @@
   "reads": { "mode": "wait" },
   "_claudeFingerprint": "Fingerprint of your own Claude setup (~/.claude, or CLAUDE_CONFIG_DIR): start records hashes of the settings files, keybindings, CLAUDE.md, the plugin manifests and the agents, commands, skills and hooks folders; receive warns with CLAUDE SETUP CHANGED when one changed while the track ran (git does not see that folder). Only hashes are stored, never content. false = off.",
   "claudeFingerprint": true,
-  "_agentGuard": "The push, network and write guards apply to every subagent, not only the queue's own agent types; read-only commands stay allowed and the main session is never guarded. except: agent types to leave alone. enabled false: only the queue's own types. Both weaken a guard.",
-  "agentGuard": { "enabled": true, "except": [] },
   "_approvals": "ask: the main session's overrides (merge --allow-* or --force*, --i-understand, --by owner, surface or owner-log accept, helpers approve, a call to the board's /api/) and its writes to a control file ask you in the permission dialog, with the task, the flags and the tip. In dontAsk and bypassPermissions they are denied, and you run the command in your own terminal. false (default since ASK-OFF, 11.12) = no question; true turns the dialog on.",
   "approvals": { "ask": false },
   "_agentPushBlock": "A git pre-push hook that stops a push from a track worktree, also one the push guard never saw. fill, start and resume install it after the first line of an existing shell pre-push; the main checkout is not affected. false = removed at the next fill, start or resume (weakens a guard).",

@@ -183,6 +183,22 @@ describe('through the hooks as hooks.json wires them', () => {
   }, 60_000);
 });
 
+// V1 (P0-3, owner decision Q-U2): the user's own subagents (agentGuard.enabled false, the default) get the main
+// session's rules, never weaker ones. Before V1 they fell between the two: no queue agent rule and no main-session ask.
+describe('an unguarded subagent gets the main session\'s asks', () => {
+  it('an override, a gh write and a control file write ask; a queue agent stays denied', () => {
+    const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
+    for (const agent of ['general-purpose', 'Explore', 'my-own-helper']) {
+      expect(decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, agent).decision, agent).toBe('ask');
+      expect(decide(p, 'Bash', { command: 'gh pr merge 5 --squash' }, agent).decision, agent).toBe('ask');
+      expect(decide(p, 'Write', { file_path: path.join(p.repo, 'CLAUDE.md'), content: 'x' }, agent).decision, agent).toBe('ask');
+      expect(decide(p, 'Edit', { file_path: p.configFile, old_string: 'a', new_string: 'b' }, agent).decision, agent).toBe('ask');
+    }
+    expect(decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, 'track').decision).toBe('deny');
+    expect(decide(p, 'Write', { file_path: path.join(p.repo, 'lib', 'a.ts'), content: 'x' }, 'general-purpose').decision).toBeNull();
+  }, 120_000);
+});
+
 describe('push of the base in owner mode always asks (push.ownerAsk)', () => {
   /** A project with one unpushed commit on main, no controls question. */
   const ahead = (push: Record<string, unknown>) => {

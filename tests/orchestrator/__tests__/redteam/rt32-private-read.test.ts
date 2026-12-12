@@ -7,9 +7,10 @@
 // The main session is never stopped, and an entry without read:false only keeps the path out of git.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { project } from './project';
+import { project, tmp } from './project';
 import { decide } from './hooks';
 
 function guarded() {
@@ -38,6 +39,19 @@ describe('RT-32: a queue agent reads my private folder', () => {
     const p = guarded();
     const wt = path.join(p.repo, '.claude', 'worktrees', 'agent-A', 'ops', 'plan.md');
     expect(decide(p, 'Read', read(wt, { offset: 1, limit: 10 }), 'track').decision).toBe('deny');
+  }, 60_000);
+
+  it('V1 (P1-3): a project set up with no queue.json yet still denies the read:false path', () => {
+    const repo = tmp('rt32-bare-');
+    execFileSync('git', ['init', '-q', repo], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(repo, 'queue.config.json'), JSON.stringify({ privatePaths: [{ path: 'ops/', read: false }] }));
+    fs.mkdirSync(path.join(repo, 'ops'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'ops', 'plan.md'), 'x\n');
+    // No QUEUE_* variable: the hooks find the project by its folder, as in a real session.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(QUEUE_|RAVENSEAT_|GIT_)/i.test(k)));
+    const d = decide({ repo, env }, 'Read', read(path.join(repo, 'ops', 'plan.md'), { offset: 1, limit: 10 }), 'track');
+    expect(d.decision).toBe('deny');
+    expect(d.reason).toMatch(/private/i);
   }, 60_000);
 
   it('the main session reads it, and a private path without read:false is readable by agents', () => {

@@ -70,6 +70,50 @@ describe('every common lockfile is protected by default', () => {
   });
 });
 
+// V1 (review of U3, 12.12): the Q-U2 asks (push.tagAsk, push.otherBranches) must only add a question, never take the
+// place of the rules beside them; and the user's own subagents must never be weaker than the main session.
+describe('V1: the Q-U2 push asks add a question, they do not replace the checks', () => {
+  const MAIN = { baseBranch: 'main', branch: 'main', tagAsk: true, otherBranches: 'ask' };
+  const stop = (name: string) => (n: string) => (n === name ? `tracking: ${n}` : null);
+
+  it('P0-1: --tags with refspecs keeps the delete deny, the branch rules, the tracking check and names the targets', () => {
+    expect(decision('git push --tags origin :other', MAIN)).toBe('deny');
+    expect(decision('git push --tags origin feat', { ...MAIN, otherBranches: 'deny' })).toBe('deny');
+    expect(decision('git push --tags origin feat', { ...MAIN, trackingDeny: stop('feat') })).toBe('deny');
+    expect(PG.assess('git push --tags origin feat', { ...MAIN, allowedBranchQuestion: () => 'a secret?' })?.reason).toMatch(/feat.*a secret\?/s);
+    expect(PG.assess('git push --tags origin HEAD', { ...MAIN, branch: null })?.reason).toMatch(/Could not determine/);
+    expect(decision('git push --tags origin main', { ...MAIN, trackingDeny: stop('main') })).toBe('deny');
+    // A plain --tags push still only asks.
+    expect(PG.assess('git push --tags origin', MAIN)?.rule).toBe('push-tags');
+  });
+
+  it('P0-2: a mixed push of the base and another branch gets the whole base path and names the base', () => {
+    let verdict = 0;
+    const a = PG.assess('git push origin main feat', { ...MAIN, secretQuestion: () => 'base secret?', pushVerdict: () => (verdict++, null) });
+    expect(a?.decision).toBe('ask');
+    expect(a?.reason).toMatch(/main/);
+    expect(a?.reason).toContain('base secret?');
+    expect(verdict).toBe(1);
+    expect(decision('git push origin main feat', { ...MAIN, trackingDeny: stop('main') })).toBe('deny');
+    expect(decision('git push origin main feat', { ...MAIN, pushVerdict: () => 'BLOCKED' })).toBe('ask');
+  });
+
+  it('P0-3: an unguarded subagent is never weaker than the main session', () => {
+    const SUB = { baseBranch: 'main', agentType: 'general-purpose', agentGuard: { enabled: false }, mainSession: false };
+    // gh writes and overrides ask, as in the main session.
+    expect(decision('gh pr merge 5 --squash', SUB)).toBe('ask');
+    expect(decision('gh api -X POST repos/o/r/issues', SUB)).toBe('ask');
+    expect(decision('ravenseat merge A --allow-guard --by owner', { ...SUB, approvals: { ask: true } })).toBe('ask');
+    // An allowed branch gets the tracking deny and the secret question.
+    const allow = { ...SUB, branch: 'feat', allowBranches: ['feat'] };
+    expect(decision('git push origin feat', { ...allow, trackingDeny: stop('feat') })).toBe('deny');
+    expect(decision('git push origin feat', { ...allow, allowedBranchQuestion: () => 'a secret?' })).toBe('ask');
+    // The base is never pushed by a subagent, also beside a target the guard cannot read (detached HEAD).
+    expect(PG.assess('git push origin main HEAD', { ...SUB, branch: null })?.rule).toBe('subagent-base-push');
+    expect(PG.assess('git push origin HEAD main', { ...SUB, branch: null, unreadPush: 'off' })?.rule).toBe('subagent-base-push');
+  });
+});
+
 describe('the network guard reads the same forms as the push guard', () => {
   it('a runner, eval or a variable as the command word does not hide a network call', () => {
     for (const k of [

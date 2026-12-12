@@ -146,7 +146,8 @@ function pushTemplate(args, currentBranch) {
     }
     return branch;
   });
-  return { template, force, all, tags, deletes, tagNames, sources };
+  // explicit (V1): refspecs were named, so the template is what the line names, not the current branch's default.
+  return { template, force, all, tags, deletes, tagNames, sources, explicit: true };
 }
 
 /** The usual tools' commands that change a database. A queue agent writes the migration; it does not run it. */
@@ -1467,7 +1468,11 @@ function assess(command, context = {}) {
   const unreadAsk = agentRules || choice(context.unreadPush, ['ask', 'off'], 'ask') === 'ask';
   // pg2: the narrowed readings (R1 pushShapedMain, R2 PowerShell expressions) are for the main session only. Any
   // subagent, guarded or not, keeps today's readings.
-  const mainOnly = !guarded && (context.mainSession ?? !context.agentType);
+  // The main session (no agent_id; lib/agentGuard.js). V1 (P0-3): a subagent the agent guard leaves out (the default
+  // for the user's own subagents since Q-U2) gets the main session's rules below, never weaker ones: the gh writes,
+  // the overrides, the tracking deny and the secret question of an allowed branch; it never pushes the base.
+  const main = context.mainSession ?? !context.agentType;
+  const mainOnly = !guarded && main;
   const findings = [];
   let basePush = false;
   const baseSources = new Set();
@@ -1511,8 +1516,8 @@ function assess(command, context = {}) {
       'reads differently from the shell?)';
     if (guarded)
       findings.push({ decision: 'deny', rule: 'gh-cli', reason: `${reason}. ${GH_REASON} ${require('./controlFiles.js').SHELL_WAY_OUT}` });
-    // Round 5 (owner decision): asks whatever approvals.ask says.
-    else if (context.mainSession ?? !context.agentType)
+    // Round 5 (owner decision): asks whatever approvals.ask says. V1 (P0-3): an unguarded subagent too.
+    else
       findings.push({ decision: 'ask', rule: 'gh-write', approval: true, reason: `Approval: ${reason}, so it may write to GitHub with the owner's login. ${GH_ASK_TAIL}` });
   }
   // read.all (pcv item 3): one entry per reading, as before the list was made once per place, since `moved` below
@@ -1550,11 +1555,71 @@ function assess(command, context = {}) {
             'commands, so the guard can see what runs.',
         });
     } else if (g && sub === 'push') {
-      const { template, force, all, tags, deletes, tagNames, sources } = pushTemplate(g.args, context.branch || null);
+      const { template, force, all, tags, deletes, tagNames, sources, explicit = false } = pushTemplate(g.args, context.branch || null);
       // pcv fix round 1 M1: what each base target sends, for push-check's verdict (context.pushVerdict below).
       const markBase = () => {
         basePush = true;
         template.forEach((m, i) => m === baseBranch && !deletes.includes(m) && baseSources.add(sources[i] ?? 'HEAD'));
+      };
+      // The targets of a plain push (no forced push, --all or --tags in the way): the base, the allowed branches, a tag
+      // on the base, the other branches and an unknown target. V1 (P0-1): a `--tags` push with refspecs runs this too,
+      // so --tags only adds its question; V1 (P0-2): each part gets its own answer, the base the whole base path.
+      const plainPush = () => {
+        const named = template.filter((m) => m !== baseBranch && m !== '<unknown>');
+        const allowed = named.filter((m) => !deletes.includes(m) && allowedBranch(m, context.allowBranches));
+        // FR-19 (push.tagAsk): a tag pushed as itself whose commit is already on the remote base asks the main session
+        // instead of the deny below (context.tagOnBase, the hook's git reading: the short sha, or null for no such tag).
+        // Only when every named target is such a tag or allowed, so a mixed push keeps its deny.
+        const tagged =
+          !context.agentType && context.tagAsk === true && typeof context.tagOnBase === 'function'
+            ? named.filter((m) => !allowed.includes(m) && tagNames.has(m)).map((m) => ({ m, tag: tagNames.get(m), sha: context.tagOnBase(tagNames.get(m)) }))
+            : [];
+        const tagsOnBase = tagged.filter((x) => x.sha);
+        const others = named.filter((m) => !allowed.includes(m) && !tagsOnBase.some((x) => x.m === m));
+        allowedPushes.push(...allowed);
+        if (tagsOnBase.length && !others.length)
+          findings.push({
+            decision: 'ask', rule: 'push-tag', approval: true,
+            reason: tagsOnBase
+              .map((x) => `\`git push\` of tag ${x.tag}: its commit ${String(x.sha).slice(0, 7)} is already on the remote ${baseBranch}, so only the tag goes out. Say yes only if you asked for this tag (push.tagAsk).`)
+              .join(' Also: '),
+          });
+        const withBase = template.includes(baseBranch);
+        // Q-U2 (owner 12.12, push.otherBranches "ask", the config default): the main session's plain push of another
+        // branch asks; a delete, an agent and push.otherBranches "deny" keep the deny.
+        const othersAsk = !context.agentType && context.otherBranches === 'ask' && !others.some((m) => deletes.includes(m));
+        if (others.length > 0 && othersAsk) {
+          // The tracking deny and the secret question below run on such a branch as on an allowed one (a name the
+          // template keeps as a possible tag is a ref all the same).
+          allowedPushes.push(...others);
+          findings.push({
+            decision: 'ask', rule: 'push-branch', approval: true,
+            reason:
+              `Push of ${others.join(', ')}: not the base branch (${baseBranch}), so the queue's batch and CI checks do not cover it.` +
+              (withBase ? ` The same line also pushes ${baseBranch}, which gets the base branch's own checks.` : '') +
+              ' Say yes only if you asked for this push (push.otherBranches; push.allowBranches lets it through without a question).',
+          });
+        } else if (others.length > 0) {
+          findings.push({
+            decision: 'deny', rule: 'push-branch',
+            reason: `Push of ${others.join(', ')} is blocked: only baseBranch (${baseBranch}) is pushed, and in batches. Track branches are merged locally. For pull requests, the owner can allow branches with push.allowBranches in queue.config.json; ask them first.`,
+          });
+        }
+        // Q-U2 (owner 12.12): a subagent the agent guard leaves out (the default for the user's own subagents) gets the
+        // main session's rules, but never pushes the base: that stays the main session's call. V1 (P0-3): before the
+        // unknown target's question, so `git push origin main HEAD` on a detached HEAD keeps the deny.
+        const subagentBase = withBase && !guarded && !main;
+        if (subagentBase)
+          findings.push({
+            decision: 'deny', rule: 'subagent-base-push',
+            reason: `A subagent does not push baseBranch (${baseBranch}): leave the push to the main session, which asks the owner.`,
+          });
+        if (template.includes('<unknown>') && unreadAsk)
+          findings.push({
+            decision: 'ask', rule: 'push-unknown-branch',
+            reason: `Could not determine which branch is pushed. Confirm that it is baseBranch (${baseBranch}).`,
+          });
+        if (withBase && !subagentBase) markBase();
       };
       // A branch in push.allowBranches is the owner's own (a pull request branch after a rebase): forced asks first. The
       // base, an unknown branch and an agent stay denied, and a delete or --all has its own rule below.
@@ -1586,12 +1651,21 @@ function assess(command, context = {}) {
         // Q-U2 (owner 12.12): the main session's plain `git push --tags` asks under push.tagAsk (default on in the
         // config); forced, --all/--mirror, a base delete and every agent stay as push.irreversible says.
         const tagsAsk = tags && !force && !all && !deletes.includes(baseBranch) && !context.agentType && context.tagAsk === true;
-        if (tagsAsk)
+        if (tagsAsk) {
+          // V1 (P0-1): --tags only adds this question. The refspecs beside it are judged as a plain push: a delete stays
+          // denied, another branch asks or is denied with its tracking and secret checks, the base gets its whole path,
+          // and the dialog names them.
+          const shown = explicit ? template.filter((m) => m !== '<unknown>') : [];
           findings.push({
             decision: 'ask', rule: 'push-tags', approval: true,
-            reason: `\`git push --tags\` sends every local tag the remote lacks. Say yes only if you asked for these tags (push.tagAsk).`,
+            reason:
+              `\`git push --tags\` sends every local tag the remote lacks.` +
+              (shown.length ? ` The same line also pushes ${shown.join(', ')}.` : '') +
+              ' Say yes only if you asked for these tags (push.tagAsk).',
           });
-        else if (force)
+          // With no refspec, `--tags` sends only tags (the current branch's base path below, as before).
+          if (explicit) plainPush();
+        } else if (force)
           findings.push({
             decision, rule: 'force-push',
             reason:
@@ -1614,57 +1688,8 @@ function assess(command, context = {}) {
             decision, rule: 'push-tags',
             reason: `\`git push --tags\` ${blocked}: only baseBranch (${baseBranch}) is pushed. Tags go by name, from your own terminal or with the owner's yes to a pattern in push.allowBranches.`,
           });
-        if ((decision === 'ask' || tagsAsk) && template.includes(baseBranch) && !deletes.includes(baseBranch)) markBase();
-      } else {
-        const named = template.filter((m) => m !== baseBranch && m !== '<unknown>');
-        const allowed = named.filter((m) => !deletes.includes(m) && allowedBranch(m, context.allowBranches));
-        // FR-19 (push.tagAsk): a tag pushed as itself whose commit is already on the remote base asks the main session
-        // instead of the deny below (context.tagOnBase, the hook's git reading: the short sha, or null for no such tag).
-        // Only when every named target is such a tag or allowed, so a mixed push keeps its deny.
-        const tagged =
-          !context.agentType && context.tagAsk === true && typeof context.tagOnBase === 'function'
-            ? named.filter((m) => !allowed.includes(m) && tagNames.has(m)).map((m) => ({ m, tag: tagNames.get(m), sha: context.tagOnBase(tagNames.get(m)) }))
-            : [];
-        const tagsOnBase = tagged.filter((x) => x.sha);
-        const others = named.filter((m) => !allowed.includes(m) && !tagsOnBase.some((x) => x.m === m));
-        allowedPushes.push(...allowed);
-        if (tagsOnBase.length && !others.length)
-          findings.push({
-            decision: 'ask', rule: 'push-tag', approval: true,
-            reason: tagsOnBase
-              .map((x) => `\`git push\` of tag ${x.tag}: its commit ${String(x.sha).slice(0, 7)} is already on the remote ${baseBranch}, so only the tag goes out. Say yes only if you asked for this tag (push.tagAsk).`)
-              .join(' Also: '),
-          });
-        // Q-U2 (owner 12.12, push.otherBranches "ask", the config default): the main session's plain push of another
-        // branch asks; a delete, an agent and push.otherBranches "deny" keep the deny.
-        const othersAsk = !context.agentType && context.otherBranches === 'ask' && !others.some((m) => deletes.includes(m));
-        if (others.length > 0 && othersAsk) {
-          // The tracking deny and the secret question below run on such a branch as on an allowed one (a name the
-          // template keeps as a possible tag is a ref all the same).
-          allowedPushes.push(...others);
-          findings.push({
-            decision: 'ask', rule: 'push-branch', approval: true,
-            reason: `Push of ${others.join(', ')}: not the base branch (${baseBranch}), so the queue's batch and CI checks do not cover it. Say yes only if you asked for this push (push.otherBranches; push.allowBranches lets it through without a question).`,
-          });
-        } else if (others.length > 0) {
-          findings.push({
-            decision: 'deny', rule: 'push-branch',
-            reason: `Push of ${others.join(', ')} is blocked: only baseBranch (${baseBranch}) is pushed, and in batches. Track branches are merged locally. For pull requests, the owner can allow branches with push.allowBranches in queue.config.json; ask them first.`,
-          });
-        } else if (template.includes('<unknown>')) {
-          if (unreadAsk) findings.push({
-            decision: 'ask', rule: 'push-unknown-branch',
-            reason: `Could not determine which branch is pushed. Confirm that it is baseBranch (${baseBranch}).`,
-          });
-        } else if (template.includes(baseBranch) && !guarded && !(context.mainSession ?? !context.agentType)) {
-          // Q-U2 (owner 12.12): a subagent the agent guard leaves out (the default for the user's own subagents) gets the
-          // main session's rules, but never pushes the base: that stays the main session's call.
-          findings.push({
-            decision: 'deny', rule: 'subagent-base-push',
-            reason: `A subagent does not push baseBranch (${baseBranch}): leave the push to the main session, which asks the owner.`,
-          });
-        } else if (template.includes(baseBranch)) markBase();
-      }
+        if (((decision === 'ask' && !tagsAsk) || (tagsAsk && !explicit)) && template.includes(baseBranch) && !deletes.includes(baseBranch)) markBase();
+      } else plainPush();
     } else if (g && (SC.isGitPush(g) || (g.aliasFromEnv && pushShaped(command)))) {
       // send-pack, `subtree push`, or an alias the guard cannot see: the main session confirms (push.unreadAsk).
       if (unreadAsk) findings.push({
@@ -1826,24 +1851,25 @@ function assess(command, context = {}) {
       else if (network === 'deny') findings.push(f);
   }
   // The main session's overrides (lib/approvalAsk.js, approvals.ask): merge with --allow-* or --force*, --i-understand,
-  // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. Never for a
-  // subagent: a queue agent is denied all of them above, and the ordinary commands never match.
-  const main = context.mainSession ?? !context.agentType;
-  if (!guarded && main && context.approvals) {
+  // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. A queue agent is
+  // denied all of them above; V1 (P0-3): an unguarded subagent gets the main session's dialog.
+  if (!guarded && context.approvals) {
     const override = require('./approvalAsk.js').overrideFinding(command, context.approvals);
     if (override) findings.push(override);
   }
   // gh1 item 3: the main session's own GitHub writes (ghWriteFinding). Round 5 (owner decision): they ask whatever
   // approvals.ask says; dontAsk and bypassPermissions still turn the ask into a deny (approvalAsk.forMode).
-  if (!guarded && main) {
+  // V1 (P0-3): an unguarded subagent's too.
+  if (!guarded) {
     const ghWrite = ghWriteFinding(command, read);
     if (ghWrite) findings.push(ghWrite);
   }
   // The later steps run while nothing is denied; an ask before them shares their dialog.
   const noDeny = () => !findings.some((f) => f.decision === 'deny');
   // What must stay out of git (H3, H4): a deny before any question, for the base branch and the allowed ones alike.
-  // An agent with agentGuard.queueRules off can push the base, so its push is checked too.
-  if ((basePush || allowedPushes.length) && noDeny() && (!context.agentType || (guarded && !agentRules)) && typeof context.trackingDeny === 'function') {
+  // An agent with agentGuard.queueRules off can push the base, so its push is checked too; V1 (P0-3): an unguarded
+  // subagent's allowed branch as well (a queue agent with its rules on never pushes).
+  if ((basePush || allowedPushes.length) && noDeny() && !agentRules && typeof context.trackingDeny === 'function') {
     const names = [...(basePush ? [baseBranch] : []), ...allowedPushes];
     const reasons = [...new Set(names.map((name) => context.trackingDeny(name)).filter(Boolean))];
     // share.trackingGuard warn (off switch, owner request 02.12): the push goes on and the reason is a warning the hook
@@ -1888,7 +1914,8 @@ function assess(command, context = {}) {
       findings.push({ decision: 'ask', rule: 'push-questions', reason: questions.join(' Also: '), ...(owner ? { approval: true } : {}) });
   }
   // A branch the owner allowed (push.allowBranches): no batch or CI question, but a secret is as bad on any branch.
-  if (allowedPushes.length && noDeny() && !context.agentType && typeof context.allowedBranchQuestion === 'function') {
+  // V1 (P0-3): an unguarded subagent's too.
+  if (allowedPushes.length && noDeny() && !guarded && typeof context.allowedBranchQuestion === 'function') {
     const questions = allowedPushes.map((name) => context.allowedBranchQuestion(name)).filter(Boolean);
     if (questions.length) findings.push({ decision: 'ask', rule: 'allowed-branch-secret', reason: questions.join(' Also: ') });
   }

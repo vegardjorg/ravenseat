@@ -16,6 +16,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The permission rule generator refuses an allow or gate command that starts with `VAR=val` or names a forbidden program by its path (RV-SMALL).
 - The owner-first, dialog and read guard hooks exit at once in a project with no queue.json yet; the read guard decides main session before loading its modules, and owner-first reads the last 256 KB of the transcript, not 3 MB (U3).
 - Every PreToolUse hook exits with no answer outside a Ravenseat project before loading any module but a builtin-only check, so a broken install cannot block calls in other projects (Q-U3).
+- `git push --tags` with refspecs only adds its question: a branch delete stays denied, another branch gets its own rule, tracking check and secret question, and the dialog names what is pushed (V1).
+- A mixed push of the base and another branch (`git push origin main feat`) gets every base check (push-check verdict, tracking, secrets, batch, owner mode), and the dialog names the base (V1).
+- The user's own subagents (not guarded by default) get the main session's rules: overrides, GitHub writes and control file writes ask, an allowed branch gets the tracking check and secret question, and pushing the base stays denied, also beside a detached HEAD (V1).
+- The read guard keeps privatePaths `read: false` closed in a project set up before its queue.json exists (V1).
 
 ### Changed
 - The ask, triage, researcher, reviewer-light, reviewer-docs and reviewer-gap agents run on Sonnet; tracks and the judging reviewers stay on Opus, and `models` in queue.config.json still overrides either (U1).
@@ -62,6 +66,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge.autoAgreed` (default on): a PARTIAL delivery of agreed work merges its finished part as partial-auto and stays in review, a track may add its own test files and the files its mission names by folder and name (never the grant, guard or config modules), and a track's small technical question is its own to decide; push still needs the owner (AUTO-MERGE-1).
 
 ### Fixed
+- The example config no longer pins `agentGuard.enabled true`, so a new project gets the Q-U2 default (V1).
+- OWNER-FIRST no longer drops a second queued owner message when the first one comes in mid-turn, and it finds the queue from a linked worktree (V1).
 - A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
 - A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).
