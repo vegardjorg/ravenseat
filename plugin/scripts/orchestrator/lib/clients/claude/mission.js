@@ -40,7 +40,7 @@ function missionAddendum(ctx = {}) {
         '  "for context", and never the same file in full twice.',
         "- Keep Bash output short: `grep … | head`, `sed -n 'a,bp'`, never `cat` of large files. Read gate logs in excerpts.",
         '- Make independent calls in the same turn. No sleep, poll or wait loops (the prompt cache expires after 5 minutes);',
-        '  if a call answers `IN_PROGRESS` (in progress), continue with the command it prints.',
+        '  if a call answers `IN_PROGRESS`, continue with the command it prints.',
         '- `ravenseat gates` in the foreground with Bash timeout 600000, never `run_in_background`. On a `RUNNING` line, run',
         '  its `Next:` command with the Bash timeout it names.',
       ].join('\n'),
@@ -48,7 +48,7 @@ function missionAddendum(ctx = {}) {
       CONTEXT_CAP: '**Context cap about 300k** (about 120 tool calls)',
       // The hook-based guards (pushGuard.js runs as a Claude PreToolUse hook).
       GUARDS: [
-        '- Network calls (`curl`, `wget`, `Invoke-WebRequest`, `| sh` …) are blocked for tracks, reviewers and helper agents by the push guard, and',
+        '- Network calls (`curl`, `wget`, `Invoke-WebRequest`, `| sh` …) are blocked for queue agents by the push guard, and',
         '  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"',
         '  or name it in the report.',
         '- The push guard also denies every `git push` from a track, and every queue command except `prepare-track`, `gates`,',

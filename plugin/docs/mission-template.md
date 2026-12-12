@@ -187,17 +187,16 @@ output to that file, so read the log file of a red gate instead of running it ag
   one, a few minutes, outside the machine's gate line). On RED fix the first error and run the precheck again.
   TIMEOUT (exit 3) means a check was only slow: say so in the report.
 - Targeted tests while working: only the test files your change reaches (the ones you added or changed, and the ones
-  that test the code you changed), with the project's own test command and the file names (the targeted test line in
-  the Tools here list when there is one), at most 10 files a call (more: `ravenseat heavy -- <test command> <files>`). Commit as soon as they are green,
+  that test the code you changed), with the project's own test command on those files (the targeted test line in Tools
+  here, if any), at most 10 files a call (more: `ravenseat heavy -- <test command> <files>`). Commit as soon as they are green,
   before any clean-up, so a working state is never lost. Never the whole suite.
 - Before delivery (every class): a green `ravenseat gates --precheck --log "<folder>/gates.log"`, the task's done
   command if it has one, and green targeted tests, then `gates=TARGETED` on the RESULT line. Never run or queue `--quick`
-  or `--full`: `ravenseat receive` runs the quick gates on your delivered tip, the single gate run per delivery, and the
-  full suite runs at merge and before push. Stop any gate run of your own still queued or running before you deliver.
+  or `--full`: receive's quick gates on your tip are the single gate run per delivery; the full suite runs at merge and
+  before push. Stop any gate run of your own still queued or running before you deliver.
 - A check you could not run (missing tool, refusal, time-out): `Not run: <check> (<reason>)` in `track-result.md`,
   never as passed: no `gates=TARGETED` without the precheck and the tests.
-- `ravenseat receive` runs the quick gates on your delivered tip, so commit everything before you report. A gate run of
-  your own is informational and never evidence. Never write the gate evidence or the queue files yourself<CLIENT_EVIDENCE_GUARD>.
+- Commit everything before you report (receive gates the delivered tip). A gate run of your own is never evidence. Never write the gate evidence or the queue files yourself<CLIENT_EVIDENCE_GUARD>.
 
 **Report:** write the long version<CLIENT_REPORT_WITH> to `<folder>/track-result.md`, NEVER in the answer. The answer STARTS with
 one result line in a fixed format (the queue reads it with `ravenseat receive` and `set done`), with no spaces inside

@@ -25,6 +25,8 @@
 //     thinking    message.usage.output_tokens_details.thinking_tokens as written (undefined on older versions)
 //     text        the message text: the content string, or the text of the blocks joined with a space ('' for none)
 //     meta        isMeta is true (a system reminder, no real prompt)
+//     sidechain   isSidechain is true (a subagent's row in the parent transcript)
+//     compactSummary  isCompactSummary is true (the summary a compaction writes as a user row; U5 compactRestore)
 //     notification  a background task notification (origin.kind, turnOrigin, or the text when they are missing)
 //     version, cwd  the Claude Code version and the working directory, or null when not a non-empty string
 //     toolsUsed   a result row's toolUseResult.toolsUsed (the tools a REPL call's code used, C3), or null (assumed field,
@@ -201,6 +203,8 @@ function entry(raw) {
     thinking,
     text,
     meta: r?.isMeta === true,
+    sidechain: r?.isSidechain === true,
+    compactSummary: r?.isCompactSummary === true,
     notification: r ? isNotification(r, text) : false,
     version: nonEmpty(r?.version),
     cwd: nonEmpty(r?.cwd),
