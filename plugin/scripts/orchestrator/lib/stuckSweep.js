@@ -53,6 +53,12 @@ const DEFAULTS = Object.freeze({
   reviewIdleMin: 60,
 });
 
+/**
+ * GL-2: the receives one sweep starts. One: receive gates run one at a time on this machine (the receive gate queue),
+ * so a second receive from the same sweep only waits in that queue (12.12: three started within 0.1 s).
+ */
+const MAX_RECEIVES_PER_SWEEP = 1;
+
 /** The memory file in the data folder. */
 const MEMORY_FILE = 'stuck-sweep.json';
 
@@ -255,11 +261,19 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
   const scratch = facts.scratch ?? null;
   const withScratch = scratch ? ['--scratchpad', scratch] : [];
   const out = [];
+  // GL-2: a task with a live receive run (lib/pulseRuns.js runFacts) gets no second one: that run is the receive.
+  const receiving = new Set();
+  for (const r of facts.runs ?? []) {
+    if (!r?.running || r.command !== 'receive') continue;
+    if (r.track) receiving.add(r.track);
+    for (const a of Array.isArray(r.args) ? r.args : []) receiving.add(a);
+  }
 
   // delivered
   for (const d of facts.deliveries ?? []) {
     const age = now - Number(d.mtimeMs ?? now);
     if (age < setup.receiveAfterMin * 60_000) continue;
+    if (receiving.has(d.id)) continue;
     // JAM-9d: a branch with no commits over the base has nothing to receive: the work is already on main. A line
     // with the question, never a receive run (14 such runs on 11.12 ended in exit 1 or never ended).
     if (d.ahead === 0) {
@@ -519,6 +533,7 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
   const acted = [];
   const at = new Date(now).toISOString();
   const label = (f) => `${f.state}${f.task ? ` ${f.task}` : ''}`;
+  let receives = 0;
   for (const f of planned) {
     const row = ROW[f.state] ?? {};
     const push = (text, item) => (item ? items : lines).push(text);
@@ -538,10 +553,16 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
       lines.push(`STUCK ${label(f)}: ${f.text}. Left for the pulse (a heavy fix).`);
       continue;
     }
+    // GL-2: at most MAX_RECEIVES_PER_SWEEP receives per sweep; the rest wait for the next sweep (not marked done).
+    if (f.action?.kind === 'run' && f.action.command === 'receive' && receives >= MAX_RECEIVES_PER_SWEEP) {
+      lines.push(`STUCK ${label(f)}: ${f.text}. Left for the next sweep (${MAX_RECEIVES_PER_SWEEP} receive per sweep).`);
+      continue;
+    }
     let what = null;
     let item = false;
     try {
       const a = f.action;
+      if (a.kind === 'run' && a.command === 'receive') receives++;
       if (a.kind === 'run') {
         const r = deps.startRun(a.command, a.args);
         what = `started ${cli} ${a.command} ${a.args.join(' ')} as run ${r?.id ?? '?'}`;
@@ -645,6 +666,7 @@ function hasMemory(folder) {
 
 module.exports = {
   DEFAULTS,
+  MAX_RECEIVES_PER_SWEEP,
   MEMORY_FILE,
   STATES,
   setupFrom,

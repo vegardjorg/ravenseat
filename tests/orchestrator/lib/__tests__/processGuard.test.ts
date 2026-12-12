@@ -158,6 +158,15 @@ describe('the sweep', () => {
     ]);
     expect(s.untagged.map((e) => e.pid)).toEqual([3]);
   });
+  // GL-2 (12.12): a row whose pid was reused after a reboot stayed for hours as a live run.
+  it('by default a row from before the last boot is gone, even when its pid now runs', () => {
+    const real = Date.now();
+    const beforeBoot = new Date(real - require('node:os').uptime() * 1000 - 24 * 3_600_000).toISOString();
+    const row = { pid: process.pid, parentPid: process.pid, kind: 'gate', owner: 'T-1', track: 'T-1', maxMs: null, startedAt: beforeBoot, file: '/r/old.json', mtimeMs: real - 7 * 3_600_000 };
+    expect(PG.classify([row], { now: real }).gone).toEqual(['/r/old.json']);
+    const fresh = { ...row, startedAt: new Date(real - 60_000).toISOString(), file: '/r/new.json' };
+    expect(PG.classify([fresh], { now: real }).gone).toEqual([]);
+  });
   it('a run just over its max time is not a finding yet (slack)', () => {
     const s = PG.classify([entry(2, { maxMs: 600_000, startedAt: new Date(now - 600_000 - PG.SLACK_MS + 1000).toISOString() })], { now, alive });
     expect(s.left).toEqual([]);
