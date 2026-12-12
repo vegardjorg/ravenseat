@@ -1152,6 +1152,41 @@ function plansFollowUp(p) {
   );
 }
 
+/**
+ * AUTO-3b: "How long do dialogs wait at night?": dialog minutes per night of limits.nightWindow, from the time log's
+ * dialog-wait rows (lib/dialogNights.js on the server). Null when the server left the figure out.
+ */
+function dialogNightsGraph(dn) {
+  if (!dn?.perNight) return null;
+  const rows = dn.perNight.map((p) => ({ day: p.night, minutes: p.minutes, waits: p.waits, alerted: p.alerted }));
+  const nights = rows.length;
+  const figure = graph(
+      'How long do dialogs wait at night?',
+      dn.waits
+        ? barGraph({
+            rows,
+            series: [{ key: 'minutes', css: 's-night' }],
+            format: (v) => counts(v, v % 1 ? 1 : 0),
+            tipsFor: (r) => `Night of ${date(r.day)}: ${r.minutes} min waiting, ${r.waits} wait(s), ${r.alerted} with an alert`,
+            summary:
+              `Minutes a dialog waited inside the night window ${dn.nightWindow}, per night, last ${nights} nights: ` +
+              `${dn.minutes} min over ${dn.waits} wait(s), ${dn.alerted} with an alert.`,
+          })
+        : el('p', { class: 'empty', text: `No dialog waited inside the night window ${dn.nightWindow} in the last ${nights} nights.` }),
+      [['s-night', `Dialog minutes (night ${dn.nightWindow})`]],
+      `${counts(dn.minutes)} min over ${counts(dn.waits)} wait(s); ${counts(dn.alerted)} got an alert` +
+        (dn.capped ? `; ${counts(dn.capped)} stopped at the cap` : '') +
+        (dn.skipped ? `; ${counts(dn.skipped)} broken row(s) skipped` : '') +
+        '.',
+      adviceLine('Many minutes most nights: the night stops on a dialog; let more run without asking, or get alerted sooner.', [
+        'notify.afterMin',
+        'limits.nightWindow',
+      ]),
+  );
+  figure.dataset.figure = 'dialog-nights';
+  return figure;
+}
+
 /** Section B: does the queue shrink, how long does a task take, do the estimates hold, what stops work. */
 function flowSectionOf(d) {
   const n = d.keyFigures;
@@ -1214,7 +1249,7 @@ function flowSectionOf(d) {
   return statSection(
     'flow',
     'Flow',
-    el('div', { class: 'graphs' }, shrink, time),
+    el('div', { class: 'graphs' }, shrink, time, dialogNightsGraph(d.dialogNights)),
     plansFollowUp(d.sections?.plans),
     blockerTable(d.blockers),
     promptCard(d.prompts, d.windowDays),

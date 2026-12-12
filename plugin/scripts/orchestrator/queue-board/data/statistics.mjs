@@ -48,6 +48,7 @@ const QT = require('../../lib/queueTimeline.js');
 const SCHED = require('../../lib/queueSchedule.js');
 const UNC = require('../../lib/scheduleUncertainty.js');
 const LOADS = require('../../lib/loadSlots.js');
+const DN = require('../../lib/dialogNights.js');
 
 /** statisticsData(ctx): the builders bound to the server's context, with their caches in this closure. */
 /** A permission-prompt row in the board's slim form: the time and the counted fields only. */
@@ -132,6 +133,8 @@ export function statisticsData(ctx) {
       const rows = all.filter((r) => r?.event === 'done');
       // The flow rows apart (boardFlow), so the "done" rows stay exactly as before.
       const events = all.filter((r) => ER.EVENTS.has(r?.event));
+      // AUTO-3b: the dialog waits (lib/dialogAlert.js endRow), for "How long do dialogs wait at night?".
+      const dialogs = all.filter((r) => r?.event === DN.EVENT);
       // The guards' decisions and the overrides (lib/guardLog.js), for "Guard decisions last 7 days".
       const guards = all.filter((r) => GL.OVERRIDES.includes(r?.event) || r?.event === GL.EVENTS.deny || r?.event === GL.EVENTS.ask);
       // S3: the gate and flakyGate rows in a slim form (the numbers only, never an excerpt), for the Machine and Quality
@@ -154,7 +157,7 @@ export function statisticsData(ctx) {
           if (r.ok === false) redGates.push(slim);
         }
       }
-      logCache = { key, rows, events, guards, gates, compacts, redGates, trackGates, prompts, error: null };
+      logCache = { key, rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, error: null };
     }
     return logCache;
   }
@@ -281,6 +284,16 @@ export function statisticsData(ctx) {
     }
   }
 
+  /** Dialog minutes per night (lib/dialogNights.js), or null when it fails (the card is then left out). */
+  function boardDialogNights(queue, dialogs) {
+    try {
+      return DN.dialogNights(dialogs ?? [], { nightWindow: queue?.limits?.nightWindow });
+    } catch (e) {
+      console.error(`the dialog nights failed: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   let statCache = null;
   function statistics() {
     const log = timeLogRows();
@@ -301,6 +314,8 @@ export function statisticsData(ctx) {
       blockers: L.blockerSummary(queue, { days: 7 }),
       // "Guard decisions last 7 days" (lib/guardLog.js counts, the same numbers as the doctor's decisions row).
       guards: GL.counts(log.guards ?? [], { from: Date.now() - 7 * 86_400_000 }),
+      // AUTO-3b: dialog minutes per night of limits.nightWindow (lib/dialogNights.js); an error leaves the card out.
+      dialogNights: boardDialogNights(queue, log.dialogs),
       timeLogError: log.error,
       forecast: boardForecast(queue),
       // The slim gate rows too: "Gates run twice" (CI-1) reads their wait_sec and sha. Only event "gate": the flakyGate
