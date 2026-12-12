@@ -98,8 +98,12 @@ function wip(queue) {
   const tasks = queue.tasks ?? [];
   const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
   // REVIEW-PILE (11.12): review holds its slot until merged, as in spaceUse (limits.reviewTakesSlot false: JAM-3 split).
+  // SLOT-FREE-1 (owner 12.12): a review task that waits is set aside (spaceUse setAside) and holds no slot here either.
+  const aside = new Set(L.spaceUse(queue).setAside.map((x) => x.id));
   const agents = tasks.filter(
-    (o) => L.counterAsAgent(o) || (g.reviewTakesSlot !== false && L.reviewHolder(o) && !require('./logic/reviewHold.js').heldInReview(o)),
+    (o) =>
+      L.counterAsAgent(o) ||
+      (g.reviewTakesSlot !== false && L.reviewHolder(o) && !require('./logic/reviewHold.js').heldInReview(o) && !aside.has(o.id)),
   );
   return {
     agents: agents.length,

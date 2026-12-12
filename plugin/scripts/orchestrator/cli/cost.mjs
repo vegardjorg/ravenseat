@@ -101,6 +101,8 @@ export function cmdLimit() {
   const ownReview = Object.hasOwn(queue.limits ?? {}, 'maxReview');
   const review = require('./lib/settingsView.js').valueOf({ key: 'limits.maxReview' }, { config: CONFIG, queue });
   console.log(`  ${'maxReview'.padEnd(14)} ${L.limitText('maxReview', review)}${ownReview ? '' : ' (default: maxConcurrent)'}`);
+  // SLOT-FREE-1: does review work being received or merged hold a run slot (default on; waiting review work never does).
+  console.log(`  ${'reviewTakesSlot'.padEnd(14)} ${L.limitText('reviewTakesSlot', queue.limits?.reviewTakesSlot)}`);
   // The threshold for low parallelism (not a slot limit; default in queueDiagnose).
   console.log(`  ${'parallelThreshold'.padEnd(14)} ${D.thresholdFor(queue)}`);
   // The load limit (machine memory; the queue's value, otherwise queue.config.json) and the measurement now.

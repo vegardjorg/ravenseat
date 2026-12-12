@@ -78,7 +78,7 @@ describe('a limited round prints the commands (LG-1)', () => {
     const full = MH.fullLines(4).join('\n');
     expect(full).toContain('All 4 slots are taken (limit maxConcurrent).');
     expect(full).toContain('ravenseat limit maxConcurrent <n>');
-    expect(full).toContain('waiting on review or gates also hold a slot until they are merged');
+    expect(full).toContain('Review tasks being received or merged hold a slot; ones that wait (SET ASIDE lines) do not.');
     expect(MH.ceilingLines('gateSlots').join('\n')).toContain('ravenseat settings set gateQueue.slots <n>');
     for (const k of ['memory', 'maxConcurrent', 'gateSlots'])
       for (const l of MH.ceilingLines(k)) expect(`  ${l}`.length).toBeLessThanOrEqual(110);

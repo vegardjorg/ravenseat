@@ -217,6 +217,10 @@ const ROWS = Object.freeze([
   row('limits.maxReview', 'limits', 'integer', 'Review column (WIP limit)',
     'At most this many tracks in review or delivered at once; when it is full, only fix and unblock tasks start. ' +
     'Default: the concurrent tracks. "off" = no limit.', QUEUE),
+  // SLOT-FREE-1 (owner 12.12): review work being received or merged holds a run slot; review work that waits is set aside.
+  row('limits.reviewTakesSlot', 'limits', 'onoff', 'Review holds a run slot',
+    'On: a review task being received, reviewed, merged or in a fix round holds a run slot until it is merged; one that ' +
+    'waits (owner, base conflict, red gate, idle past spinMin) is set aside and holds none. Off: no review task holds one.', QUEUE),
   row('usageLimit.pause', 'limits', 'onoff', 'Pause at the usage limit',
     'At the subscription\'s usage limit, no new tracks or fix rounds start until the reset time.', {
       weakens: offWeakens,
