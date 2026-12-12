@@ -119,12 +119,20 @@ function denyReason(p, step) {
  * OWNER-ACK (owner 11.12): a message from the owner that has come in (not one still waiting in the input queue) gets
  * a visible receipt before any other tool call: one line of text that says it was received and what happens with it.
  * Owner: "Now I send in questions and there is no confirmation that you have seen them."
+ *
+ * ACK-HOOK-3 (owner 12.12: every receipt seen twice): Claude Code writes the text of the current assistant message to
+ * the transcript only after PreToolUse (FR-86; the 12.12 transcript had 30+ denies whose message held a receipt line
+ * stamped after the owner's message, so the line was not in the file when the hook read it). The hook therefore cannot
+ * tell "receipt, then tool call" from "tool call alone", and denies the first call for a message once either way. The
+ * reason says so: a receipt already written in this message counts, so the call is repeated without writing it again.
  */
 function ackReason(p, tool) {
   const quote = String(p.text || '').replace(/\s+/g, ' ').slice(0, 300);
   return (
-    `OWNER ACK: the owner wrote at ${p.at} ("${quote}") and has had no receipt. Before ${tool || 'the next tool call'}, write` +
-    ' one line to the owner: that the message is received and what you do with it now (answer, or when). Then go on.'
+    `OWNER ACK: the owner wrote at ${p.at} ("${quote}") and the transcript shows no receipt yet. If this message already` +
+    ` has a line to the owner before ${tool || 'this tool call'}, it counts (the hook cannot see text from the current` +
+    ' message): do NOT write it again, just repeat the call. Otherwise write one line to the owner first: that the message' +
+    ' is received and what you do with it now (answer, or when). This reminder comes once per owner message.'
   );
 }
 
