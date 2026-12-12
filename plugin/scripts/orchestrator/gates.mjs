@@ -1509,8 +1509,8 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // have ended: the first run and the two reruns (command and file), each with a fresh budget, plus 10 minutes.
     // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats). GT-1b (review L3):
     // from the budget granted now, not the ceiling a pick could reach; a pick that raises the budget raises it
-    // (raiseLease, from dynamicBudgetFor).
-    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: GBUD.leaseCeilingSec(budgetSec) }),
+    // (raiseLease, from dynamicBudgetFor). GT-LEASE-1: never under one long full run (leaseStartSec).
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: leaseStartSec() }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
   const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
@@ -1961,6 +1961,11 @@ function dynamicBudgetFor(t0) {
   return (pick) => {
     // Review L3 (fix round 2): the pick is the command's own output, so a command can claim `test:changed: FULL:` and
     // get the full-suite budget and a full row. Bounded by gates.budgetCeilingSec, not closed (docs/orchestration.md).
+    // GT-LEASE-1 (BATCH-S5 review L1): the row is this process's own (appendBudgetRow, the time measured here), so a
+    // gated command that prints such a line itself and then runs long adds a trusted full row. Repeated, that slowly
+    // raises the history's full budget (p90 x 1.25), but never past the ceiling: budgetFor clamps every budget at
+    // gates.budgetCeilingSec (default 5,400 s), so the lease follows at most to 3 x that + 10 min (leaseCeilingSec).
+    // A known, bounded gap: the pick line is the only signal of what the command runs.
     commandPick = pick;
     let factor = 1;
     try {
@@ -1982,6 +1987,30 @@ function dynamicBudgetFor(t0) {
     raiseLease(budgetSec);
     return Math.max(1000, deadline - Date.now());
   };
+}
+
+/**
+ * GT-LEASE-1 (BATCH-S5 review L2): the lease ceiling a run starts with. GT-1b made it 3 x the floor budget + 10 min (it
+ * was 3 x the most a pick could reach + 10 min), and only raiseLease lifts it when a pick raises the budget. With the
+ * default floor (900 s: 3,300 s) a --quick command whose pick is the full suite (75 min by default, the measured p90 x
+ * 1.25 once there are enough full runs) outlives that ceiling whenever the raise fails (a rename over holder.json that
+ * still fails after its retries), and a waiter could take the slot of a live run. So a dynamic-budget run starts at
+ * least at one full-suite budget (capped at this run's most, MAX_BUDGET_SEC) plus 10 minutes: a long full run is
+ * covered even without the raise; its reruns still need it. A run without the dynamic budget keeps 3 x its own budget +
+ * 10 min (its commands stop at that budget), and a run without a budget keeps 0 (never taken by age while it beats).
+ * Read from the budget history file directly (testRunRows' cache is not set up yet when the lock is taken).
+ */
+function leaseStartSec() {
+  const own = GBUD.leaseCeilingSec(budgetSec);
+  if (!DYNAMIC_BUDGET || !(budgetSec > 0)) return own;
+  let rows = [];
+  try {
+    rows = GBUD.ownRows(GBUD.parseRuns(fs.readFileSync(budgetLogFile(), 'utf8')));
+  } catch {
+    rows = []; // error-ignored: no history yet: the default full-suite budget
+  }
+  const fullSec = Math.min(MAX_BUDGET_SEC, GBUD.history(rows).full.sec);
+  return Math.max(own, Math.round(fullSec + 600));
 }
 
 /**
