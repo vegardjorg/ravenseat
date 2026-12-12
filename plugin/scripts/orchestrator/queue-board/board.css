@@ -8200,3 +8200,130 @@ html[data-motion='off'] #inbox.motion-waiting {
     outline-offset: -2px;
   }
 }
+
+/* ---- Tooltips (TIP-1, board/tips.js) ----
+   The tip: one shared #board-tip, fixed, above everything (the demo banner is 40). It can be hovered (WCAG 1.4.13): the
+   ::before bridge covers the 6 px gap to the trigger, so the pointer can cross it. The arrow follows the trigger's
+   centre (--tip-arrow, set by tips.js). The toggletip: the "?" popup with the filter-menu frame, like "+N more". */
+.board-tip {
+  position: fixed;
+  z-index: 50;
+  max-width: 320px;
+  padding: var(--distance-xs) var(--distance-sm);
+  background: var(--color-inverse-surface);
+  color: var(--color-inverse-on-surface);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-overlay);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  animation: board-tip-in 80ms ease-out;
+}
+
+.board-tip[hidden] {
+  display: none;
+}
+
+.board-tip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 6px;
+}
+
+.board-tip[data-side='above']::before {
+  top: 100%;
+}
+
+.board-tip[data-side='below']::before {
+  bottom: 100%;
+}
+
+.board-tip::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--tip-arrow, 50%) - 4px);
+  width: 8px;
+  height: 8px;
+  background: inherit;
+  transform: rotate(45deg);
+}
+
+.board-tip[data-side='above']::after {
+  bottom: -4px;
+}
+
+.board-tip[data-side='below']::after {
+  top: -4px;
+}
+
+.toggletip {
+  position: fixed;
+  z-index: 50;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: var(--distance-sm) var(--distance-md);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elevation-overlay);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  animation: board-tip-in 80ms ease-out;
+}
+
+.toggletip-text {
+  margin: 0 0 var(--distance-xs);
+}
+
+.toggletip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs);
+  margin-top: var(--distance-xs);
+}
+
+.toggletip-actions .link-button {
+  margin: 0;
+}
+
+.tip-button[aria-expanded='true'] {
+  background-image: linear-gradient(var(--state-press), var(--state-press));
+  color: var(--color-on-surface);
+}
+
+@keyframes board-tip-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-tip,
+  .toggletip {
+    animation: none;
+  }
+}
+
+html[data-motion='off'] :is(.board-tip, .toggletip) {
+  animation: none;
+}
+
+@media (forced-colors: active) {
+  .board-tip,
+  .toggletip {
+    border: 1px solid CanvasText;
+  }
+}
