@@ -192,7 +192,7 @@ function doctorRow(config) {
         'merge.autoAgreed on: a PARTIAL delivery of agreed work merges its finished part as partial-auto (logged; the ' +
         'task stays in review), a track\'s own test files and files its mission names are granted (logged), and small ' +
         'technical choices are the track\'s; merge.partialStop holds only tasks that are not agreed. Push still needs the owner',
-      fix: null,
+      fix: 'to turn it off: ravenseat settings set merge.autoAgreed off',
     };
   return {
     status: 'INFO',
@@ -200,7 +200,7 @@ function doctorRow(config) {
     message:
       'merge.autoAgreed off: a PARTIAL delivery waits for --allow-partial (merge.partialStop), and existing files in the ' +
       'protected code folder need --add-files --by owner',
-    fix: null,
+    fix: 'to turn it on: ravenseat settings set merge.autoAgreed on',
   };
 }
 
