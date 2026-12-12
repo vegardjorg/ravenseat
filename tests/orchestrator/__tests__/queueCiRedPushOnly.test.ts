@@ -31,9 +31,9 @@ const PUSH_CHECK = path.join(ROOT, 'scripts', 'orchestrator', 'push-check.mjs');
 const QUEUE = path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 const req = createRequire(__filename);
-const BH = req('../lib/baseHealth.js');
-const WG = req('../lib/writeGuard.js');
-const GE = req('../lib/gateEvidence.js');
+const BH = req(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'baseHealth.js'));
+const WG = req(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'writeGuard.js'));
+const GE = req(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'gateEvidence.js'));
 const HOOK = path.join(ROOT, 'scripts', 'orchestrator', 'hook-push-guard.mjs');
 
 const temporary: string[] = [];
