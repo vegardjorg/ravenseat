@@ -3,7 +3,9 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.26.0 (2026-12-12)
+
+This release is mostly about the internal development tests and the safety around merging and pushing. The dev tests were improved and moved out of the shipped plugin into the repo's own tests folder, so the plugin folder is about 36 % smaller (19.3 MB to 12.3 MB). The merge logic and the gate queue are sturdier, with batch merges that keep every solo check, gate time limits sized from measured runs, and a red base that stays red until it is fixed. The push and agent guards are tighter, and the context restored after a compaction fits Claude Code's limit and now also works for tracks.
 
 ### Hardened
 - Doctor also finds PermissionRequest hooks in user and managed settings that could answer Ravenseat's questions (EX-S1).
