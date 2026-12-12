@@ -223,14 +223,19 @@ async function main(argv) {
   if (argv.length === 1 && argv[0] === '--consistency-only') return runPhases({ runPhase: spawnPhase, runGuards, log: logRow, consistencyOnly: true });
   // --files a b: the gate's file rerun (gate-file-rerun above), one plain vitest run of exactly these files.
   if (argv[0] === '--files') return argv.length > 1 ? plainVitest(argv.slice(1)) : 2;
+  // --guards: only the guard tests (npm run test:guards), with the file list Node 20 needs.
+  if (argv.length === 1 && argv[0] === '--guards') return runGuards();
   if (argv.length) return plainVitest(argv);
   return runPhases({ runPhase: spawnPhase, runGuards, log: logRow });
 }
 
 /** npm run test:guards (node --test on tests/guards/*.test.mjs), in the foreground. Gives its exit code. A folder as
- * the argument fails on Windows (read as a module path), so a glob, which node --test expands itself. */
+ * the argument fails on Windows (read as a module path), and Node 20 does not expand a glob itself (CI 12.12: "Could
+ * not find tests/guards/*.test.mjs"), so the files are listed here. */
 function runGuards() {
-  return spawnSync(process.execPath, ['--test', 'tests/guards/*.test.mjs'], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+  const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join('tests', 'guards', f));
+  if (!files.length) return 1;
+  return spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
 }
 
 /** A phase's row in the test run log (none in CI, as the counting reporter). */

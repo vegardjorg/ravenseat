@@ -17,7 +17,7 @@
     "redteam:report": "node scripts/redteam-report.mjs",
     "docs:checks": "node scripts/checks-doc-table.mjs",
     "test:changed": "node scripts/test-changed.mjs",
-    "test:guards": "node --test \"tests/guards/*.test.mjs\"",
+    "test:guards": "node scripts/test-phases.mjs --guards",
     "installer": "node scripts/install.mjs"
   },
   "devDependencies": {

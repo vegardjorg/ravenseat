@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, segments } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 import { forMode } from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
@@ -2095,7 +2096,7 @@ describe('a test run never writes the real time log (guardLog.record)', () => {
     const repoLog = path.join(repoMain, QC.config({ root: repoMain }).timeLog);
     const proj = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gl-e2e-')));
     try {
-      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: proj, stdio: 'ignore' });
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: proj, stdio: 'ignore', env: cleanEnv() });
       fs.writeFileSync(path.join(proj, 'queue.config.json'), '{}\n');
       const projLog = path.join(proj, QC.config({ root: proj }).timeLog);
       const probe = `guard-msg-1-probe-${process.pid}-${Date.now()}`;
