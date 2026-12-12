@@ -63,7 +63,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - When the configured board port is taken, every port tried is checked for a board of this queue, so a second board no longer starts beside the first, and the scan ends at port 65535 with a message instead of a crash (V4).
-- A decision card marked Seen shows again when a newer tool refusal or failure arrives or a new SILENT or SPINNING spell begins after the mark (V4).
+- A decision card marked Seen shows again when a newer tool refusal or failure arrives, a new SILENT or SPINNING spell begins, or a stop such as gate-red comes back in a later attempt (V4).
 - A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
 - A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).

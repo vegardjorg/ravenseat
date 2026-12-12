@@ -11,6 +11,8 @@ import path from 'node:path';
 const DS = require('../../../../plugin/scripts/orchestrator/lib/decideSeen.js') as any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const DEC = require('../../../../plugin/scripts/orchestrator/lib/queueDecisions.js') as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const QB = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 let folder = '';
@@ -77,6 +79,32 @@ describe('decideSeen', () => {
     });
     expect(DS.fingerprint(stop('2026-12-12T09:00:00Z'), null)).not.toBe(DS.fingerprint(stop('2026-12-12T12:00:00Z'), null));
     expect(DS.fingerprint({ ...silent(50), attempt: 1 }, null)).not.toBe(DS.fingerprint({ ...silent(50), attempt: 2 }, null));
+  });
+
+  it('V4 (P1-8): through the board inbox, a repeat gate-red in a later attempt shows again after Seen', () => {
+    const at = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+    const queueWith = (from: string, attempt: string) => ({
+      created: at(48),
+      limits: { maxConcurrent: 5 },
+      tasks: [
+        {
+          id: 'T-1', title: 'Red', domain: 'ui', class: 'K', status: 'review', value: 3,
+          blocks: [{ code: 'gate-red', from, note: 'lint' }],
+          attempts: [{ id: attempt, state: 'ended' }],
+        },
+      ],
+      question: {},
+      resolved: [],
+    });
+    const f1 = at(5);
+    const first = QB.board(queueWith(f1, 'a1')).inbox;
+    const h = first.stuck.find((x: any) => x.id === 'T-1');
+    expect(h.stop.from).toBe(f1);
+    expect(h.attempt).toBe('a1');
+    DS.markSeen(folder, DS.stuckCards(first, DEC));
+    expect(DS.hideSeen(QB.board(queueWith(f1, 'a1')).inbox, DS.readSeen(folder), DEC).stuck.length).toBe(0);
+    // The same code and note, a later round: a new card.
+    expect(DS.hideSeen(QB.board(queueWith(at(1), 'a2')).inbox, DS.readSeen(folder), DEC).stuck.length).toBe(1);
   });
 
   it('pruneSeen drops the marks of cards no longer in the list, and writes only then', () => {
