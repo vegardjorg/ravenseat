@@ -7,26 +7,50 @@
 //
 // Only the main session (no agent_id in the payload) and only in a project with queue.config.json. Fails OPEN: a
 // missing or unreadable transcript, a bad payload or any error gives no decision. Off with
-// RAVENSEAT_OWNER_FIRST=off. Reads at most the last 3 MB of the transcript.
+// RAVENSEAT_OWNER_FIRST=off. Reads at most the last 256 KB of the transcript.
 // OWNER-ACK (owner 11.12): every tool call (matcher "*") is denied while an owner message that has come in has had no
-// line of text since, so the owner always gets a receipt first. Off with RAVENSEAT_OWNER_ACK=off.
+// line of text since, so the owner always gets a receipt first. Off by default since U3 (owner 12.12, Q-U1): on with
+// ownerQuestions.ack true in queue.config.json or RAVENSEAT_OWNER_ACK=on; RAVENSEAT_OWNER_ACK=off still turns it off.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const TAIL = 3 * 1024 * 1024;
+// U3 (audit 12.12 P1-1): this hook runs on every tool call of the main session. The owner message and the answer after
+// it sit at the end of the transcript; 256 KB holds many turns. A message further back than that is missed, which fails
+// open (no decision), as a missing transcript does. Was 3 MB, read and parsed on every call.
+const TAIL = 256 * 1024;
 
-function projectHasQueue(dir) {
+// A project with queue.config.json AND a queue.json in its data folder (lib/projectRoot.js hasQueue): a project set up
+// but with no queue yet has no queue steps to hold. Returns the project folder, or null.
+function projectWithQueue(dir) {
   let d = path.resolve(dir || '.');
   for (let i = 0; i < 12; i++) {
-    if (fs.existsSync(path.join(d, 'queue.config.json')) || fs.existsSync(path.join(d, '.ravenseat', 'queue.config.json'))) return true;
+    if (fs.existsSync(path.join(d, 'queue.config.json')) || fs.existsSync(path.join(d, '.ravenseat', 'queue.config.json')))
+      return require('./lib/projectRoot.js').hasQueue({ main: d }) ? d : null;
     const up = path.dirname(d);
-    if (up === d) return false;
+    if (up === d) return null;
     d = up;
   }
-  return false;
+  return null;
+}
+
+/**
+ * Q-U1 (owner 12.12): OWNER-ACK is off by default; `"ownerQuestions": { "ack": true }` in queue.config.json turns it
+ * on (settings row ownerQuestions.ack). RAVENSEAT_OWNER_ACK=off|on overrides the file. Read straight from the config
+ * file (configHome), no queueConfig.js.
+ */
+function ownerAckOn(project) {
+  const env = process.env.RAVENSEAT_OWNER_ACK;
+  if (env === 'off') return false;
+  if (env === 'on') return true;
+  try {
+    const file = require('./lib/projectRoot.js').configHome(project).configFile;
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))?.ownerQuestions?.ack === true;
+  } catch {
+    return false; // error-ignored: an unreadable config keeps the default (off)
+  }
 }
 
 function readTail(file) {
@@ -48,13 +72,14 @@ function main(raw) {
   const H = require('./lib/clients/claude/hookInput.js');
   const p = H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, '')));
   if (!p || p.agent.id || p.agent.type) return; // a subagent: the owner talks to the main session
-  if (!p.transcript || !projectHasQueue(p.cwd)) return;
+  const project = p.transcript ? projectWithQueue(p.cwd) : null;
+  if (!project) return;
   const { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason } = require('./lib/clients/claude/ownerPending.js');
   const input = p.tool.input || {};
   let step = null;
   if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
   else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
-  const ack = process.env.RAVENSEAT_OWNER_ACK !== 'off';
+  const ack = ownerAckOn(project);
   if (!step && !ack) return;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return;
@@ -68,7 +93,12 @@ function main(raw) {
   // reminder), and the next call for the same message passes. The mark is per transcript, in the temp folder.
   const mark = ackMark(p.transcript);
   if (readMark(mark) === String(state.at)) return;
-  writeMark(mark, String(state.at));
+  // U3 (audit 12.12 P0-2.4): without a mark every call for this message would be denied again, a loop with no way out.
+  // An unwritable temp folder fails open with one line on stderr.
+  if (!writeMark(mark, String(state.at))) {
+    process.stderr.write(`hook-owner-first: cannot write the receipt mark in ${path.dirname(mark)}; OWNER-ACK lets the call through\n`);
+    return;
+  }
   process.stdout.write(JSON.stringify(H.deny('PreToolUse', ackReason(state, p.tool.name))));
 }
 
@@ -87,11 +117,13 @@ function readMark(file) {
   }
 }
 
+/** Writes the mark; false when it cannot be written (the caller then fails open). */
 function writeMark(file, value) {
   try {
     fs.writeFileSync(file, value);
+    return readMark(file) === value;
   } catch {
-    // error-ignored: without a mark the next call is denied once more, as before
+    return false;
   }
 }
 

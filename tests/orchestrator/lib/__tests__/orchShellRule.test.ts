@@ -148,6 +148,22 @@ describe('orchShellRule: plain lines pass unchanged', () => {
     });
   }
 
+  it('U3: sc in Bash is the service tool; sc and ac stay writes in PowerShell', () => {
+    expect(R.finding('sc query wuauserv')).toBeNull();
+    expect(R.finding('sc.exe query state= all | head -5')).toBeNull();
+    expect(R.finding("sc C:/s/a.txt 'x'", { powershell: true })?.rule).toBe('file-write');
+    expect(R.finding("ac C:/s/a.txt 'x'", { powershell: true })?.rule).toBe('file-write');
+  });
+
+  it('U3: a redirect into the scratchpad passes; into a project file it is still denied', () => {
+    expect(R.finding('npm test >> C:/Users/x/AppData/Local/Temp/claude/s/1/scratchpad/test.log 2>&1')).toBeNull();
+    expect(R.finding('git log --oneline -3 > /tmp/claude/s/1/scratchpad/log.txt')).toBeNull();
+    expect(R.finding('npm test >> test.log')?.rule).toBe('file-write');
+    expect(R.finding('echo x >> C:/t/claude/s/scratchpad/../../src/a.js')?.rule).toBe('file-write');
+    expect(R.finding('echo x >> src/scratchpad/a.js')?.rule).toBe('file-write');
+    expect(R.finding('echo x >> docs/scratchpads/a.md')?.rule).toBe('file-write');
+  });
+
   it('an unreadable line (unclosed quote) is left to the other guards', () => {
     expect(R.finding('echo "open > C:/s/x')).toBeNull();
   });

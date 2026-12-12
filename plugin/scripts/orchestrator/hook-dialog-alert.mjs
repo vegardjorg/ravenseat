@@ -188,6 +188,10 @@ async function hook() {
   const s = DA.settings(QC.config());
   if (!s.enabled) return;
   if (!DA.KINDS.includes(input.notification) || !input.transcript) return;
+  // U3 (audit 12.12 section 4.3): only a session that runs the queue gets the alert (and the waiter): the orchestrator
+  // session (the cursor is bound to it) or any session while a task runs. A plain coding session in a queue project
+  // gets no desktop toast and no background process.
+  if (!runsQueue(input)) return;
   const dir = waitsDir();
   DA.startWait(store(dir), input, watchedFile(input));
   if (alive(lockPid(dir))) return;
@@ -198,6 +202,22 @@ async function hook() {
     cwd: process.cwd(),
   });
   child.unref();
+}
+
+/** Does this session run the queue? The orchestrator cursor bound to it, or a running task in queue.json. False on error. */
+function runsQueue(input) {
+  const folder = QC.dataFolder();
+  const read = (name) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const cursor = read('orchestrator.json');
+  if (cursor && input.session && cursor.session_id === input.session) return true;
+  const queue = read('queue.json');
+  return Array.isArray(queue?.tasks) && queue.tasks.some((t) => t && t.status === 'running');
 }
 
 function sessionEnd(input) {
@@ -248,6 +268,13 @@ async function waiter() {
   if (!acquire()) return;
   try {
     const s = DA.settings(QC.config());
+    // U3 (audit 12.12 section 4.3): the waiter lives at most 2 h (or notify.afterMin plus 30 min when that is longer;
+    // DIALOG_WAITER_MAX_MS overrides), not up to 24 h per pass, so a session closed without SessionEnd leaves no long
+    // background process. A wait still open then stays on file; the next dialog's hook starts a waiter that takes the
+    // dead lock over and closes it (capped at 24 h from its start, as before).
+    const max = Number(process.env.DIALOG_WAITER_MAX_MS);
+    const life = Number.isFinite(max) && max > 0 ? max : Math.max(2 * 60 * 60 * 1000, s.afterMs + 30 * 60 * 1000);
+    setTimeout(() => process.exit(0), life).unref();
     // RV-AUTO3: serve lets go of the lock, then looks once more, so a wait saved in between is never stranded.
     const io = { ...store(dir), send: (text) => sendAlert(text, s.command), release, acquire };
     await DA.serve(io, { afterMs: s.afterMs });

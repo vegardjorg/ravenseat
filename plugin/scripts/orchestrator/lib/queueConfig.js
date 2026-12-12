@@ -1090,7 +1090,9 @@ const STANDARD = Object.freeze({
   // plain = the output from before. brief stops nothing and adds a few lines per question, so it is on.
   // reminder (IN-20 FL-1): ladder = a question in full once, then the one line "N waiting on you: <ids>, I recommend
   // ..."; full = in full every round; off = no reminder line. ladder stops nothing and saves tokens, so it is on.
-  ownerQuestions: { mode: 'remind', format: 'brief', reminder: 'ladder' },
+  // ack (OWNER-ACK, hook-owner-first.mjs; Q-U1 owner 12.12): true = the first tool call after an owner message is denied
+  // once until a receipt line is written. Off by default: it costs one model round per owner message.
+  ownerQuestions: { mode: 'remind', format: 'brief', reminder: 'ladder', ack: false },
   // How the orchestrator writes to the owner (EM-2, lib/projectFiles.js forMode): which style lines the project's
   // CLAUDE.queue.md carries in "Orchestrator rules". default = none (Claude's own writing, 0 tokens); engineer = the
   // engineer rules (answer first, length by kind, measured vs assumed); coworker = those plus one voice line. coworker

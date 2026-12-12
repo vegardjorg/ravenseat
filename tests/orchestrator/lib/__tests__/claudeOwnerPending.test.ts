@@ -48,11 +48,22 @@ describe('ownerPending', () => {
     expect(ownerPending([...t, J({ type: 'queue-operation', operation: 'dequeue', timestamp: '2026-12-11T10:02:00Z' })].join('\n'), { now }).pending).toBe(false);
   });
 
-  it('a queued prompt never dequeued stops holding after 60 min, and a later owner turn takes it', () => {
+  it('a queued prompt never dequeued stops holding after 10 min (U3, was 60), and a later owner turn takes it', () => {
     const t = [said('2026-12-11T10:00:00Z', 'ok'), J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-11T10:01:00Z', content: 'pulse' })];
-    expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T11:02:00Z') }).pending).toBe(false);
+    expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T10:09:00Z') }).pending).toBe(true);
+    expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T10:12:00Z') }).pending).toBe(false);
     const turned = [...t, owner('2026-12-11T10:03:00Z', 'go on'), said('2026-12-11T10:04:00Z', 'On it.')];
     expect(ownerPending(turned.join('\n'), { now: Date.parse('2026-12-11T10:05:00Z') }).pending).toBe(false);
+  });
+
+  it('U3: a lost dequeue self-heals when the message comes in mid-turn (queued_command), then the answer clears it', () => {
+    const t = [
+      said('2026-12-11T10:00:00Z', 'ok'),
+      J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-11T10:01:00Z', content: 'hva nå?' }),
+      midTurn('2026-12-11T10:02:00Z', 'hva nå?'),
+      said('2026-12-11T10:02:30Z', 'Mottatt.'),
+    ];
+    expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T10:03:00Z') }).pending).toBe(false);
   });
 
   it('a cut first line and a compact summary are ignored', () => {
@@ -72,10 +83,13 @@ describe('ownerPending', () => {
 
 describe('hook-owner-first.mjs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-'));
-  fs.writeFileSync(path.join(dir, 'queue.config.json'), '{}');
+  // Q-U1 (owner 12.12): OWNER-ACK is opt-in with ownerQuestions.ack. U3: the hook needs a queue.json in the data folder.
+  fs.writeFileSync(path.join(dir, 'queue.config.json'), '{"ownerQuestions": {"ack": true}}');
+  fs.mkdirSync(path.join(dir, 'scripts', '.queue'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
   const tr = path.join(dir, 't.jsonl');
-  const run = (payload: object) =>
-    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: childEnv(), timeout: 30_000 });
+  const run = (payload: object, env: NodeJS.ProcessEnv = {}) =>
+    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...childEnv(), ...env }, timeout: 30_000 });
 
   it('denies fill while the owner waits, allows it after an answer, ignores subagents and other commands', () => {
     fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Hvorfor svarer du ikke?')].join('\n') + '\n');
@@ -107,6 +121,40 @@ describe('hook-owner-first.mjs', () => {
     fs.appendFileSync(tr, queued + '\n');
     expect(run(read).stdout).toBe('');
     expect(JSON.parse(run({ ...read, tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
+  });
+
+  it('U3: an unwritable temp folder fails open with one stderr line instead of denying every call', () => {
+    fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:05:10Z', 'Er du der?')].join('\n') + '\n');
+    const gone = path.join(dir, 'no-such-temp', 'x');
+    const tmpEnv = { TEMP: gone, TMP: gone, TMPDIR: gone };
+    const read = { cwd: dir, transcript_path: tr, tool_name: 'Read', tool_input: { file_path: 'x' } };
+    for (let i = 0; i < 2; i++) {
+      const r = run(read, tmpEnv);
+      expect(r.stdout).toBe('');
+      expect(r.stderr).toMatch(/cannot write the receipt mark/);
+    }
+  });
+
+  it('Q-U1: OWNER-ACK is off without ownerQuestions.ack; OWNER-FIRST still holds queue steps', () => {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-ack-off-'));
+    fs.writeFileSync(path.join(other, 'queue.config.json'), '{}');
+    fs.mkdirSync(path.join(other, 'scripts', '.queue'), { recursive: true });
+    fs.writeFileSync(path.join(other, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
+    const t2 = path.join(other, 't.jsonl');
+    fs.writeFileSync(t2, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:06:00Z', 'Hei')].join('\n') + '\n');
+    expect(run({ cwd: other, transcript_path: t2, tool_name: 'Read', tool_input: { file_path: 'x' } }).stdout).toBe('');
+    const fill = run({ cwd: other, transcript_path: t2, tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } });
+    expect(JSON.parse(fill.stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
+    // RAVENSEAT_OWNER_ACK=on turns it on without the key.
+    expect(JSON.parse(run({ cwd: other, transcript_path: t2, tool_name: 'Grep', tool_input: {} }, { RAVENSEAT_OWNER_ACK: 'on' }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
+  });
+
+  it('U3: a project with queue.config.json but no queue.json yet gets no decision', () => {
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-bare-'));
+    fs.writeFileSync(path.join(bare, 'queue.config.json'), '{"ownerQuestions": {"ack": true}}');
+    const t3 = path.join(bare, 't.jsonl');
+    fs.writeFileSync(t3, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:07:00Z', 'Hei')].join('\n') + '\n');
+    expect(run({ cwd: bare, transcript_path: t3, tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } }).stdout).toBe('');
   });
 
   it('fails open on a missing transcript', () => {

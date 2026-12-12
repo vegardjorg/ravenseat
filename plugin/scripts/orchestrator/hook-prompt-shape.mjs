@@ -14,8 +14,9 @@ import fs from 'node:fs';
 
 const require = createRequire(import.meta.url);
 if (process.env.QUEUE_PROMPT_SHAPE === 'off') process.exit(0);
-// Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
-if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
+// Not a queue project (no queue.config.json, or no queue.json yet; U3): do nothing. A plugin's hooks run in every
+// project the user opens.
+if (!require('./lib/projectRoot.js').hasQueue()) process.exit(0);
 
 let input = {};
 try {

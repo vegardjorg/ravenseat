@@ -31,18 +31,18 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-// Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
-if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
-const V = require('./lib/trackGuard.js');
-const H = require('./readHint.js');
-// The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
-const HK = require('./lib/clients/index.js').clientFor().hooks;
+// Not a queue project (no queue.config.json, or no queue.json yet; U3): do nothing. A plugin's hooks run in every
+// project the user opens.
+if (!require('./lib/projectRoot.js').hasQueue()) process.exit(0);
 
 const guard = setTimeout(() => process.exit(0), 5000);
 guard.unref();
 
+// Loaded in main() only once the payload shows an agent (U3, audit 12.12 P1-1): the main session, which never gets a
+// decision here, pays for none of them.
+let V, H, HK;
+let HINT_LINES;
 const MAX = Number(process.env.READ_GUARD_MAX_LINES) || undefined;
-const HINT_LINES = Number(process.env.READ_HINT_MAX_LINES) || H.HINT_LINES;
 const HINT_STATE = process.env.READ_HINT_STATE || path.join(os.tmpdir(), 'queue-read-hint');
 /** Files larger than this are not counted (the guard lets them through; Read trims them anyway). */
 const MAX_BYTES_COUNT = 50 * 1024 * 1024;
@@ -105,9 +105,17 @@ function readHint(input, agentType, abs, ti, countLines) {
 }
 
 async function main() {
-  const input = HK.read(await readIn());
+  const raw = await readIn();
+  // The main session (no agent_type) is never stopped here: decide that before loading the guard modules.
+  if (!raw || !raw.agent_type) return;
+  // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
+  HK = require('./lib/clients/index.js').clientFor().hooks;
+  const input = HK.read(raw);
   const agentType = require('./lib/projectRoot.js').bareAgentType(input.agent.type); // "ravenseat:track" (plugin) -> "track"
   if (!agentType) return; // main session: no effect
+  V = require('./lib/trackGuard.js');
+  H = require('./readHint.js');
+  HINT_LINES = Number(process.env.READ_HINT_MAX_LINES) || H.HINT_LINES;
   const rules = V.readRules();
   if (!rules.types.has(agentType)) return;
   const ti = input.tool.input || {};

@@ -349,9 +349,13 @@ const DECIDE_MAX_RECOMMENDATION = 60;
  * The decide-list reminder line, or null when nothing waits, with `reminder` (ownerQuestions.reminder) off, without a
  * queue, or on any error (advice only, the hooks fail open). Lazy requires: wait.mjs and the board never need them.
  */
-function decideLine(queue, { reminder = 'ladder', now = Date.now() } = {}) {
+function decideLine(queue, { reminder = 'ladder', now = Date.now(), quiet = null } = {}) {
   try {
     if (reminder === 'off' || !queue) return null;
+    // U3 (audit 12.12 section 4.1): with `quiet` (OQ-QUIET, kind "decide") the line comes only when the set of waiting
+    // ids changed since it was last given in this session, again after compaction (forgetQuiet) and every turn with
+    // reminder "full". The empty set is recorded too, so the same ids waiting again give the line again.
+    const quietOk = (ids) => !quiet || reminder === 'full' || quietSays(ids, { kind: 'decide', ...quiet });
     let shown = queue;
     try {
       const fe = require('./queueLogic.js').focusWithoutDone(queue, now);
@@ -361,8 +365,8 @@ function decideLine(queue, { reminder = 'ladder', now = Date.now() } = {}) {
     }
     const inbox = require('./queueBoard.js').board(shown, { now }).inbox;
     const items = require('./queueDecisions.js').decisions(inbox);
-    if (!items.length) return null;
     const ids = items.map((x) => x.id);
+    if (!quietOk(ids) || !items.length) return null;
     const more = ids.length > DECIDE_MAX_IDS ? ` +${ids.length - DECIDE_MAX_IDS} more` : '';
     const first = items[0];
     let rec = String(first.recommendation ?? first.options?.find((o) => o.recommended)?.label ?? '')

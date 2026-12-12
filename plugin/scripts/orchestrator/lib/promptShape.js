@@ -11,17 +11,58 @@
 // Pure: shapeOf(command) gives { kind, fix } for the first shape found, or null.
 // =============================================================
 
-// Bash only: in PowerShell a backtick is the escape sign and $( a plain subexpression. Quotes are not parsed: a
-// backtick inside single quotes raised the dialog on 11.12 too.
+/**
+ * The command with each single-quoted span replaced by 'q' (U3, audit 12.12 P0-2.2). In bash a single-quoted `$(`,
+ * backtick or `<<` is literal text, not substitution or a heredoc, so it must not be denied. Double quotes stay as they
+ * are: a backtick or `$(` inside them is still substitution. A backslash outside single quotes escapes the next sign
+ * (so `\'` opens no quote). `$'…'` (ANSI-C, where `\'` is a quote) or an unclosed quote returns the line unchanged,
+ * which denies as before. The heredoc delimiter keeps its shape: `<<'EOF'` becomes `<<'q'`.
+ */
+function withoutSingleQuoted(c) {
+  let out = '';
+  let dq = false;
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i];
+    if (ch === '\\' && i + 1 < c.length) {
+      out += ch + c[i + 1];
+      i++;
+      continue;
+    }
+    if (dq) {
+      if (ch === '"') dq = false;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      dq = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "'") {
+      if (c[i - 1] === '$') return c;
+      const end = c.indexOf("'", i + 1);
+      if (end < 0) return c;
+      out += "'q'";
+      i = end;
+      continue;
+    }
+    out += ch;
+  }
+  return dq ? c : out;
+}
+
+// Bash only: in PowerShell a backtick is the escape sign and $( a plain subexpression. Single-quoted text is literal in
+// bash and is left out (withoutSingleQuoted); the 11.12 sed with backticks also had escaped \n and is caught as a
+// multi-line sed edit below.
 const SHAPES = [
   {
     kind: 'command substitution',
-    test: (c) => /\$\(/.test(c) || /`/.test(c),
+    test: (c, u) => /\$\(/.test(u) || /`/.test(u),
     fix: 'run the inner command on its own first and put its output into the next command as plain text; for file edits use the Edit tool',
   },
   {
     kind: 'heredoc',
-    test: (c) => /<<-?\s*['"]?[A-Za-z_]/.test(c),
+    test: (c, u) => /<<-?\s*['"]?[A-Za-z_]/.test(u),
     fix: 'write the text with the Write tool (a file in the scratchpad), then pass the file path to the command (git commit -F <file>)',
   },
   {
@@ -43,8 +84,9 @@ const SHAPES = [
 /** The first dialog-prone shape in a shell command, or null. */
 function shapeOf(command) {
   if (typeof command !== 'string' || !command) return null;
-  for (const s of SHAPES) if (s.test(command)) return { kind: s.kind, fix: s.fix };
+  const unquoted = withoutSingleQuoted(command);
+  for (const s of SHAPES) if (s.test(command, unquoted)) return { kind: s.kind, fix: s.fix };
   return null;
 }
 
-module.exports = { shapeOf, SHAPES };
+module.exports = { shapeOf, SHAPES, withoutSingleQuoted };

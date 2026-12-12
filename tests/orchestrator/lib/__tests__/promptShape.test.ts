@@ -7,7 +7,14 @@ const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptS
 describe('promptShape (DIALOG-1)', () => {
   it('names the shapes that opened a dialog', () => {
     expect(shapeOf('git commit -m "x" -- $(git ls-files)')?.kind).toBe('command substitution');
-    expect(shapeOf("sed -i 's/a/`b`/' f.md")?.kind).toBe('command substitution');
+    expect(shapeOf('sed -i "s/a/`b`/" f.md')?.kind).toBe('command substitution');
+    // U3: inside double quotes a backtick is still substitution in bash, also in a commit message
+    expect(shapeOf('git commit -m "fix `foo`" -- a.js')?.kind).toBe('command substitution');
+    expect(shapeOf('echo "$(date)"')?.kind).toBe('command substitution');
+    expect(shapeOf("git commit -F - -- a.js <<'EOF'\nit's done\nEOF")?.kind).toBe('heredoc');
+    expect(shapeOf('python3 - <<EOF\nprint(1)\nEOF')?.kind).toBe('heredoc');
+    expect(shapeOf("echo $'a\\'b' `date`")?.kind).toBe('command substitution');
+    expect(shapeOf("echo 'open `date`")?.kind).toBe('command substitution');
     expect(shapeOf("cat <<'EOF' > f\nx\nEOF")?.kind).toBe('heredoc');
     expect(shapeOf("node -e \"require('fs').writeFileSync('f','x')\"")?.kind).toBe('inline script that writes files');
     expect(shapeOf("sed -i 's/a/b\\\\nc/' f.md")?.kind).toBe('multi-line sed or awk edit');
@@ -26,6 +33,13 @@ describe('promptShape (DIALOG-1)', () => {
       // audit P0-4: printing is no file write, and grep -i next to a read-only script writes nothing
       "node -e \"process.stdout.write('hello')\"",
       "node -e \"process.stderr.write('x')\" | grep -i x",
+      // U3 (audit 12.12 P0-2.2): single-quoted text is literal in bash
+      "node -e 'console.log(`hi`)'",
+      "grep -n '$(' a.sh",
+      "grep -rn 'cat <<EOF' docs",
+      "git commit -m 'fix `foo` and $(bar)' -- a.js",
+      "sed -n '/`x`/p' f.md",
+      "echo \"it's\" 'a `b`'",
       '',
     ]) expect(shapeOf(ok), ok).toBeNull();
     expect(shapeOf(undefined)).toBeNull();
