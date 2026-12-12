@@ -95,12 +95,26 @@ function row({ guard, rule, decision, agentType = null, agentId = null, task = n
 const enabled = (cfg) => cfg?.guardLog?.enabled !== false;
 
 /**
+ * GUARD-MSG-1: a test run (VITEST set, which a spawned hook inherits) with no log of its own: no explicit o.log, no
+ * QUEUE_TIME_LOG and no QUEUE_ROOT. Then config().timeLog is the project's real log (the root comes from the cwd or the
+ * script's place), and a hook test's deny rows would count as agent denials there: 168 queue-command rows with no agent
+ * id, up to 8 a second, 07.12-09.12. Such a run writes no row. Pure.
+ * @param {{ log?: string }} [o]
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function testRunWithoutLog(o = {}, env = process.env) {
+  return Boolean(env?.VITEST) && o?.log == null && !env.QUEUE_TIME_LOG && !env.QUEUE_ROOT;
+}
+
+/**
  * Appends the row to the time log. Never throws: a guard must never stop because its log failed.
  * @param {object} x the row's fields (row())
- * @param {{ log?: string, cfg?: object }} [o] the log file (default config().timeLog) and the config
+ * @param {{ log?: string, cfg?: object, env?: NodeJS.ProcessEnv }} [o] the log file (default config().timeLog), the
+ *   config and the environment (default process.env; testRunWithoutLog)
  */
 function record(x, o = {}) {
   try {
+    if (testRunWithoutLog(o, o.env ?? process.env)) return false;
     const cfg = o.cfg ?? require('./queueConfig.js').config();
     if (!enabled(cfg)) return false;
     const log = o.log ?? require('./queueConfig.js').timeLog();
@@ -408,6 +422,7 @@ module.exports = {
   OVERRIDES,
   row,
   record,
+  testRunWithoutLog,
   taskFor,
   recordHook,
   recordSlow,

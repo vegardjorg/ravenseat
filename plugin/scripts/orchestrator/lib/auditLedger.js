@@ -488,26 +488,70 @@ function text(field, v, { required = false, max = TEXT_MAX } = {}) {
   return s;
 }
 
+/**
+ * A collector of validation errors: `check(fn)` runs one rule and keeps its error (an error made by `fail`) instead of
+ * stopping, so one pass names every broken rule. `done(kind)` throws them as one error (the first error alone when
+ * there is one, so its message stays as before); `errors` on the thrown error lists every message.
+ */
+function collector() {
+  const errors = [];
+  return {
+    errors,
+    check(fn) {
+      try {
+        return fn();
+      } catch (e) {
+        if (!e || e.field === undefined) throw e;
+        if (Array.isArray(e.errors)) errors.push(...e.errors);
+        else errors.push(e);
+        return undefined;
+      }
+    },
+    done(kind) {
+      if (errors.length === 0) return;
+      if (errors.length === 1) throw errors[0];
+      const prefix = `audit ${kind}: `;
+      const e = new Error(`${prefix}${errors.map((x) => String(x.message).replace(prefix, '')).join('; ')}`);
+      e.field = errors[0].field;
+      e.errors = errors.slice();
+      throw e;
+    },
+  };
+}
+
 function traceOf(trace) {
   if (!Array.isArray(trace) || trace.length === 0) {
     throw fail('finding', 'trace', 'must hold at least one { file, line } step (the path of the finding)');
   }
-  return trace.map((step, i) => {
-    if (!step || typeof step !== 'object') throw fail('finding', `trace[${i}]`, 'must be an object');
-    if (step.file === undefined || step.file === null || step.file === '') {
-      throw fail('finding', `trace[${i}].file`, 'is required');
-    }
-    const file = pathOrThrow('finding', `trace[${i}].file`, step.file);
-    if (!Number.isInteger(step.line) || step.line < 1) {
-      throw fail('finding', `trace[${i}].line`, 'must be a line number from 1');
-    }
-    const kind = step.kind === undefined ? 'step' : step.kind;
-    if (!TRACE_KINDS.includes(kind)) throw fail('finding', `trace[${i}].kind`, `must be one of ${TRACE_KINDS.join(', ')}`);
-    const out = { kind, file, line: step.line };
-    const note = text(`trace[${i}].note`, step.note, { max: TITLE_MAX });
-    if (note) out.note = note;
-    return out;
-  });
+  const c = collector();
+  const steps = trace.map((step, i) =>
+    c.check(() => {
+      if (!step || typeof step !== 'object' || Array.isArray(step)) {
+        throw fail('finding', `trace[${i}]`, 'must be an object { kind, file, line, note }, not a "file:line" string');
+      }
+      const s = collector();
+      const file = s.check(() => {
+        if (step.file === undefined || step.file === null || step.file === '') {
+          throw fail('finding', `trace[${i}].file`, 'is required');
+        }
+        return pathOrThrow('finding', `trace[${i}].file`, step.file);
+      });
+      s.check(() => {
+        if (!Number.isInteger(step.line) || step.line < 1) throw fail('finding', `trace[${i}].line`, 'must be a line number from 1');
+      });
+      const kind = step.kind === undefined ? 'step' : step.kind;
+      s.check(() => {
+        if (!TRACE_KINDS.includes(kind)) throw fail('finding', `trace[${i}].kind`, `must be one of ${TRACE_KINDS.join(', ')}`);
+      });
+      const note = s.check(() => text(`trace[${i}].note`, step.note, { max: TITLE_MAX }));
+      s.done('finding');
+      const out = { kind, file, line: step.line };
+      if (note) out.note = note;
+      return out;
+    }),
+  );
+  c.done('finding');
+  return steps;
 }
 
 function stringList(field, v, { required = false } = {}) {
@@ -522,106 +566,110 @@ function stringList(field, v, { required = false } = {}) {
 }
 
 /**
- * One finding record, validated and normalized (see the header). Throws on the first broken rule; a half record is
- * never returned. Fields set to undefined count as absent.
+ * One finding record, validated and normalized (see the header). Every broken rule is found in one pass and thrown as
+ * one error (`errors` lists each; a single broken rule keeps its own message); a half record is never returned.
+ * Fields set to undefined count as absent.
  */
 function makeFinding(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('finding', 'record', 'must be an object');
   const r = {};
   for (const [k, v] of Object.entries(input)) if (v !== undefined) r[k] = v;
-  const unknownField = Object.keys(r).find((k) => !FINDING_FIELDS.includes(k));
-  if (unknownField) throw fail('finding', unknownField, 'is not a field of the finding record');
+  const c = collector();
+  const rule = (ok, field, why) => c.check(() => {
+    if (!ok) throw fail('finding', field, why);
+  });
+  for (const k of Object.keys(r).filter((x) => !FINDING_FIELDS.includes(x))) rule(false, k, 'is not a field of the finding record');
 
-  if (!VERDICTS.includes(r.verdict)) throw fail('finding', 'verdict', `must be one of ${VERDICTS.join(', ')}`);
+  const verdictOk = VERDICTS.includes(r.verdict);
+  rule(verdictOk, 'verdict', `must be one of ${VERDICTS.join(', ')}`);
   const out = { fingerprint: undefined, verdict: r.verdict };
-  out.title = text('title', r.title, { required: true, max: TITLE_MAX });
-  if (!CWE_RE.test(String(r.cwe ?? ''))) throw fail('finding', 'cwe', 'is required, as CWE-<n>');
+  out.title = c.check(() => text('title', r.title, { required: true, max: TITLE_MAX }));
+  rule(CWE_RE.test(String(r.cwe ?? '')), 'cwe', 'is required, as CWE-<n>');
   out.cwe = r.cwe;
   if (r.class !== undefined) {
-    if (!CLASS_RE.test(String(r.class))) throw fail('finding', 'class', 'must be a kebab-case class id');
+    rule(CLASS_RE.test(String(r.class)), 'class', 'must be a kebab-case class id');
     out.class = r.class;
   }
-  if (!ITEM_RE.test(String(r.checklist_item ?? ''))) {
-    throw fail('finding', 'checklist_item', 'is required, as a checklist item id such as SEC-AUTHZ-01');
-  }
+  rule(ITEM_RE.test(String(r.checklist_item ?? '')), 'checklist_item', 'is required, as a checklist item id such as SEC-AUTHZ-01');
   out.checklist_item = r.checklist_item;
   const unit = parseUnitId(r.unit);
-  if (!unit) throw fail('finding', 'unit', 'is required, as <lens>:<part>:<SECTION>');
+  rule(unit, 'unit', 'is required, as <lens>:<part>:<SECTION>');
   out.unit = r.unit;
-  out.trace = traceOf(r.trace);
+  out.trace = c.check(() => traceOf(r.trace));
 
   const fp = parseFingerprint(r.fingerprint);
-  if (!fp) throw fail('finding', 'fingerprint', 'must be <CWE or class>:<path>:<symbol>, with no line number');
-  if (fp.kind !== out.cwe && fp.kind !== out.class) {
-    throw fail('finding', 'fingerprint', `kind ${fp.kind} must be the record's cwe or class`);
-  }
-  if (!out.trace.some((s) => s.file === fp.path)) {
-    throw fail('finding', 'fingerprint', 'names a path the trace never reaches');
-  }
-  // A path outside the unit would be called fixed when the unit is reviewed again, though nobody read that file.
-  if (!underPart(unit.part, fp.path)) {
-    throw fail('finding', 'fingerprint', `names ${fp.path}, which is outside its unit part ${unit.part}`);
+  rule(fp, 'fingerprint', 'must be <CWE or class>:<path>:<symbol>, with no line number (e.g. CWE-862:src/server.js:handleApprove)');
+  if (fp) {
+    rule(fp.kind === out.cwe || fp.kind === out.class, 'fingerprint', `kind ${fp.kind} must be the record's cwe or class`);
+    if (out.trace) rule(out.trace.some((s) => s.file === fp.path), 'fingerprint', 'names a path the trace never reaches');
+    // A path outside the unit would be called fixed when the unit is reviewed again, though nobody read that file.
+    if (unit) rule(underPart(unit.part, fp.path), 'fingerprint', `names ${fp.path}, which is outside its unit part ${unit.part}`);
   }
   out.fingerprint = r.fingerprint;
 
   // Severity only on confirmed; each verdict brings its own evidence.
   if (r.verdict === 'confirmed') {
-    if (!SEVERITIES.includes(r.severity)) throw fail('finding', 'severity', 'is required on a confirmed finding: H, M or L');
+    rule(SEVERITIES.includes(r.severity), 'severity', 'is required on a confirmed finding: H, M or L');
     out.severity = r.severity;
-    out.severity_reason = text('severity_reason', r.severity_reason, { required: true });
-    out.exploit = text('exploit', r.exploit, { required: true });
-  } else {
-    if (r.severity !== undefined) throw fail('finding', 'severity', `only on a confirmed finding, not ${r.verdict}`);
-    if (r.severity_reason !== undefined) {
-      throw fail('finding', 'severity_reason', `only on a confirmed finding (severity), not ${r.verdict}`);
-    }
-    const exploit = text('exploit', r.exploit);
+    out.severity_reason = c.check(() => text('severity_reason', r.severity_reason, { required: true }));
+    out.exploit = c.check(() => text('exploit', r.exploit, { required: true }));
+  } else if (verdictOk) {
+    rule(r.severity === undefined, 'severity', `only on a confirmed finding, not ${r.verdict}`);
+    rule(r.severity_reason === undefined, 'severity_reason', `only on a confirmed finding (severity), not ${r.verdict}`);
+    const exploit = c.check(() => text('exploit', r.exploit));
     if (exploit) out.exploit = exploit;
   }
   if (r.verdict === 'needs_validation') {
-    out.blockers = stringList('blockers', r.blockers, { required: true });
-    out.validation_plan = text('validation_plan', r.validation_plan, { required: true });
-  } else {
-    for (const k of ['blockers', 'validation_plan']) {
-      if (r[k] !== undefined) throw fail('finding', k, 'only on a needs_validation finding');
-    }
+    out.blockers = c.check(() => stringList('blockers', r.blockers, { required: true }));
+    out.validation_plan = c.check(() => text('validation_plan', r.validation_plan, { required: true }));
+  } else if (verdictOk) {
+    for (const k of ['blockers', 'validation_plan']) rule(r[k] === undefined, k, 'only on a needs_validation finding');
   }
   if (r.verdict === 'rejected') {
-    out.rejection_reason = text('rejection_reason', r.rejection_reason, { required: true });
-  } else if (r.rejection_reason !== undefined) {
-    throw fail('finding', 'rejection_reason', 'only on a rejected finding');
+    out.rejection_reason = c.check(() => text('rejection_reason', r.rejection_reason, { required: true }));
+  } else if (verdictOk) {
+    rule(r.rejection_reason === undefined, 'rejection_reason', 'only on a rejected finding');
   }
 
   const status = r.status === undefined ? (r.verdict === 'rejected' ? 'false-positive' : 'open') : r.status;
-  if (!STATUSES.includes(status)) throw fail('finding', 'status', `must be one of ${STATUSES.join(', ')}`);
-  if (r.verdict === 'rejected' && status === 'open') throw fail('finding', 'status', 'a rejected claim is never open');
+  rule(STATUSES.includes(status), 'status', `must be one of ${STATUSES.join(', ')}`);
+  rule(!(r.verdict === 'rejected' && status === 'open'), 'status', 'a rejected claim is never open');
   out.status = status;
 
   for (const k of ['counter_evidence_checked', 'fix']) {
-    const v = text(k, r[k]);
+    const v = c.check(() => text(k, r[k]));
     if (v) out[k] = v;
   }
   for (const k of ['first_seen', 'last_seen']) {
     if (r[k] === undefined) continue;
-    if (!RUN_RE.test(String(r[k]))) throw fail('finding', k, 'must be a run id such as AU-SEC-20261206');
+    rule(RUN_RE.test(String(r[k])), k, 'must be a run id such as AU-SEC-20261206');
     out[k] = r[k];
   }
   if (r.baseline !== undefined) {
-    if (!BASELINE_STATES.includes(r.baseline)) throw fail('finding', 'baseline', `must be one of ${BASELINE_STATES.join(', ')}`);
+    rule(BASELINE_STATES.includes(r.baseline), 'baseline', `must be one of ${BASELINE_STATES.join(', ')}`);
     out.baseline = r.baseline;
   }
   if (r.trace_tree !== undefined) {
-    if (!TREE_RE.test(String(r.trace_tree))) throw fail('finding', 'trace_tree', `must be the ${TREE_LEN}-hex tree hash`);
+    rule(TREE_RE.test(String(r.trace_tree)), 'trace_tree', `must be the ${TREE_LEN}-hex tree hash`);
     out.trace_tree = r.trace_tree;
   }
-  const tasks = stringList('tasks', r.tasks);
+  const tasks = c.check(() => stringList('tasks', r.tasks));
   if (tasks) out.tasks = tasks;
   if (r.finding_log !== undefined) {
-    if (!FINDING_LOG_RE.test(String(r.finding_log))) throw fail('finding', 'finding_log', 'must be a finding log id F-<n>');
+    rule(FINDING_LOG_RE.test(String(r.finding_log)), 'finding_log', 'must be a finding log id F-<n>');
     out.finding_log = r.finding_log;
   }
+  c.done('finding');
   return out;
 }
+
+/** The shape of one finding record, for an error that lists what was wrong. */
+const FINDING_SHAPE =
+  '{ "fingerprint": "<CWE-n or class>:<path>:<symbol>", "verdict": "confirmed|needs_validation|rejected", "title": "...", ' +
+  '"cwe": "CWE-<n>", "class": "<kebab-case>" (optional), "checklist_item": "SEC-AUTHZ-01", ' +
+  '"trace": [{ "kind": "entrypoint|step|control|sink", "file": "<repo path>", "line": <n>, "note": "..." }], ' +
+  'confirmed: "severity": "H|M|L", "severity_reason", "exploit"; needs_validation: "blockers": ["..."], "validation_plan"; ' +
+  'rejected: "rejection_reason"; optional "fix", "counter_evidence_checked" }';
 
 function isOpen(f) {
   return Boolean(f) && f.status === 'open' && (f.verdict === 'confirmed' || f.verdict === 'needs_validation');
@@ -921,6 +969,7 @@ module.exports = {
   TRACE_KINDS,
   DIFF_BUCKETS,
   FINDING_FIELDS,
+  FINDING_SHAPE,
   TREE_LEN,
   SARIF_VERSION,
   SARIF_FP_KEY,

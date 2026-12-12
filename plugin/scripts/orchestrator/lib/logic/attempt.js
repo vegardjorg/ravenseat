@@ -224,35 +224,61 @@ function close(attempts, { outcome, now }) {
 /**
  * Is a running attempt's agent gone (IN-16)? An agent dies with the app that ran it, and then writes no stop row, so its
  * attempt stays running and blocks a new one. Gone takes BOTH of:
- *   1. quiet: no transcript write and no time log row for `quietMin` minutes (the SILENT clock, limits.silentMin; there
- *      is no second clock), and
- *   2. a sign its session is over, where the queue can see one: a SessionEnd row for the session the transcript belongs
- *      to (`ended`), or the orchestrator cursor bound to another session after the agent's last sign of life (the app
- *      restarted and a new session took over).
- * No transcript known, quiet off (0) or only one of the two: null, so nothing is said. Read only: never ends anything.
+ *   1. quiet: no transcript write, no time log row, no launcher heartbeat and no launch for `quietMin` minutes (the
+ *      SILENT clock, limits.silentMin; there is no second clock), and
+ *   2. a sign its agent is over, where the queue can see one: a SessionEnd row for the session the transcript belongs
+ *      to (`ended`), the orchestrator cursor bound to another session after the agent's last sign of life (the app
+ *      restarted and a new session took over), or, for a track started by tracks.launch (GONE-LAUNCHED, `launch`), its
+ *      launched process has exited (`pidDead`, lib/pidIdentity.js holderAlive in the caller) or it was given a heartbeat
+ *      file (`heartbeat`): the beat is counted in the quiet clock, so quiet then means the beat went stale.
+ * A dead pid alone is not enough: a launcher may hand back a wrapper's pid that exits at once while the agent runs on,
+ * so the quiet time applies to the launched sign too.
+ * No transcript and no launch sign, quiet off (0) or only one of the two: null, so nothing is said. Read only: never ends
+ * anything. Pure: the caller reads the pid and the heartbeat file (lib/trackActivity.js goneAttempts).
  * Friction: none. A line in the pulse check and the takeover (0 tokens, never a stop), so on with no setting; it uses
  * limits.silentMin, whose 0 turns it off with SILENT.
  * @param {{ attempt: object|null, transcript: { session: string|null, mtimeMs: number|null }|null, lastRowMs?: number|null,
- *   ended?: Iterable<string>, cursor?: { session_id?: string, session_id_time?: number }|null, now: number, quietMin: number }} x
- * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session' }}
+ *   ended?: Iterable<string>, cursor?: { session_id?: string, session_id_time?: number }|null, now: number, quietMin: number,
+ *   launch?: { pid?: number|null, pidDead?: boolean, heartbeat?: boolean, beatMs?: number|null, atMs?: number|null }|null }} x
+ * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session'|'launched-dead',
+ *   by?: 'pid'|'heartbeat', pid?: number }}
  */
-function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor = null, now, quietMin }) {
-  if (attempt?.state !== 'running' || !(quietMin > 0) || !transcript?.session) return null;
-  const last = Math.max(Number(transcript.mtimeMs) || -Infinity, Number(lastRowMs) || -Infinity);
-  if (!Number.isFinite(last) || now - last < quietMin * 60_000) return null;
+function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor = null, now, quietMin, launch = null }) {
+  if (attempt?.state !== 'running' || !(quietMin > 0)) return null;
+  const session = transcript?.session ?? null;
+  const launchSign = launch?.pidDead ? 'pid' : launch?.heartbeat ? 'heartbeat' : null;
+  if (!session && !launchSign) return null;
+  const times = [session ? transcript.mtimeMs : null, lastRowMs, launch?.beatMs, launch?.atMs]
+    .filter((t) => t != null)
+    .map(Number)
+    .filter(Number.isFinite);
+  if (!times.length) return null;
+  const last = Math.max(...times);
+  if (now - last < quietMin * 60_000) return null;
   const base = { agent: attempt.session_id ?? null, quietMs: now - last };
-  if (new Set(ended).has(transcript.session)) return { ...base, sign: 'session-ended' };
+  if (session && new Set(ended).has(session)) return { ...base, sign: 'session-ended' };
   const bound = cursor?.session_id;
-  if (bound && bound !== transcript.session && Number(cursor.session_id_time) > last) return { ...base, sign: 'new-session' };
-  return null;
+  if (session && bound && bound !== session && Number(cursor.session_id_time) > last) return { ...base, sign: 'new-session' };
+  if (!launchSign) return null;
+  const pid = Number.isInteger(launch.pid) && launch.pid > 0 ? { pid: launch.pid } : {};
+  return { ...base, sign: 'launched-dead', by: launchSign, ...pid };
+}
+
+/** Why a gone agent is gone, in words (goneLine here and the resume message in cli/run.mjs). */
+function goneWhy(x) {
+  if (x?.sign === 'session-ended') return 'its session ended';
+  if (x?.sign === 'new-session') return 'a new session took over the queue';
+  if (x?.sign === 'launched-dead')
+    return x.by === 'heartbeat' ? 'its launcher heartbeat went stale' : `its launched process${x.pid ? ` (pid ${x.pid})` : ''} has exited`;
+  return 'it shows no sign of life';
 }
 
 /** The one line for a gone agent, with the command that recovers the track (`ravenseat` is the command word). */
 function goneLine(taskId, x, ravenseat, ageText) {
-  const why = x.sign === 'session-ended' ? 'its session ended' : 'a new session took over the queue';
+  const cause = x.sign === 'launched-dead' ? 'the launched track stopped' : 'the app closed or restarted';
   return (
     `GONE ${taskId}: attempt ${x.attempt}'s agent${x.agent ? ` ${x.agent}` : ''} has written nothing for ${ageText(x.quietMs)} ` +
-    `and ${why} (the app closed or restarted). Next: ${ravenseat} resume ${taskId} --reason context ` +
+    `and ${goneWhy(x)} (${cause}). Next: ${ravenseat} resume ${taskId} --reason context ` +
     '(ends the attempt and saves uncommitted work as one WIP commit)'
   );
 }
@@ -393,6 +419,7 @@ module.exports = {
   close,
   goneAgent,
   goneLine,
+  goneWhy,
   porcelainPaths,
   reportMissingLines,
   receiveOutcome,

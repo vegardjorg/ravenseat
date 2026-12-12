@@ -8,7 +8,7 @@ description: Add saved-up or new work to the work queue (`ravenseat`) as tracks 
 What goes in: **$ARGUMENTS** (if empty, ask what to add, or use the tasks the user described in the conversation).
 
 You only ADD work. Do not build, do not start agents, do not run `ravenseat start`/`set`; the orchestrator does that.
-Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md` and `docs/queue/queue.md`.
+Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
 `<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 **Lite mode:** run `ravenseat mode` first. If it says `lite`, skip steps 0 to 5: add one task per thing the user asked for

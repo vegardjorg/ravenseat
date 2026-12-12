@@ -26,20 +26,51 @@ const path = require('node:path');
 // Paths compared in one form (lib/pathKey.js, ARK-1 T4): the real path, case folded on win32 AND darwin.
 const PK = require('./pathKey.js');
 
-/** The file names the guard protects: where, and what the denial says. */
+/**
+ * The file names the guard protects: where, and what the denial says. `next` (GUARD-MSG-1) is the last line of the
+ * denial: the one step a queue agent takes instead, as a command it may run or the place it writes the change, so the
+ * next call is the right one instead of a guess (47 state-file denials in agents, 02.12-11.12).
+ */
 const PROTECTED = Object.freeze([
-  { re: /^gate-evidence\.json(?:\..*)?$/i, anywhere: true, what: 'the gate evidence store', how: 'only gates.mjs writes it (ravenseat gates)' },
-  { re: /^queue\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the queue', how: 'change it with the ravenseat commands (ravenseat report, ravenseat status ...)' },
-  { re: /^base-health\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the base health', how: 'only ravenseat merge and the base gate write it' },
-  { re: /^ci-health\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the CI verdict', how: 'only the CI watch writes it (ravenseat push-check --watch-ci and --ci-recheck)' },
-  { re: /^git-surface\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the accepted git baseline', how: 'only the owner changes it (ravenseat surface accept --by owner)' },
-  { re: /^owner-log\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the owner log', how: 'only the queue commands record in it (ravenseat owner-log accept --by owner)' },
-  { re: /^catalog-accepted\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's record of the accepted design choices", how: 'only the owner accepts one (ravenseat catalog accept <id> --by owner)' },
+  {
+    re: /^gate-evidence\.json(?:\..*)?$/i, anywhere: true, what: 'the gate evidence store', how: 'only gates.mjs writes it (ravenseat gates)',
+    next: 'ravenseat gates --precheck (it records the run; ravenseat receive reruns the quick gate on your delivered tip)',
+  },
+  {
+    re: /^queue\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the queue', how: 'change it with the ravenseat commands (ravenseat report, ravenseat status ...)',
+    next: 'read a task with ravenseat show <id>; put what should change in track-result.md, or ask with ravenseat question',
+  },
+  {
+    re: /^base-health\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the base health', how: 'only ravenseat merge and the base gate write it',
+    next: 'put a red base in track-result.md; the orchestrator\'s ravenseat merge records it',
+  },
+  {
+    re: /^ci-health\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the CI verdict', how: 'only the CI watch writes it (ravenseat push-check --watch-ci and --ci-recheck)',
+    next: 'put a red CI in track-result.md; the orchestrator runs ravenseat push-check --watch-ci',
+  },
+  {
+    re: /^git-surface\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the accepted git baseline', how: 'only the owner changes it (ravenseat surface accept --by owner)',
+    next: 'put the git change in track-result.md; the owner runs ravenseat surface accept',
+  },
+  {
+    re: /^owner-log\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the owner log', how: 'only the queue commands record in it (ravenseat owner-log accept --by owner)',
+    next: 'ask the owner with ravenseat question (every card field), or put it in track-result.md',
+  },
+  {
+    re: /^catalog-accepted\.json(?:\..*\.tmp)?$/i, anywhere: false, what: "the owner's record of the accepted design choices", how: 'only the owner accepts one (ravenseat catalog accept <id> --by owner)',
+    next: 'propose the choice in track-result.md, or ask with ravenseat question',
+  },
   // The code index cache (lib/catalogIndex.js): a forged entry would put rows in other missions and review packages.
-  { re: /^catalog-index\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the code index of the catalog', how: 'the queue builds it (ravenseat catalog find or index)' },
+  {
+    re: /^catalog-index\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the code index of the catalog', how: 'the queue builds it (ravenseat catalog find or index)',
+    next: 'ravenseat catalog find <word> (it builds the index itself)',
+  },
   // The record of the permission rules Ravenseat wrote (lib/permissionSync.js RECORD_NAME, PERM-5; PLF-28): setup --settings
   // removes only recorded rules, so an edited record would make it remove the owner's own allow rules.
-  { re: /^permissions-managed\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the record of the permission rules Ravenseat wrote', how: 'only ravenseat setup --settings writes it' },
+  {
+    re: /^permissions-managed\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the record of the permission rules Ravenseat wrote', how: 'only ravenseat setup --settings writes it',
+    next: 'put the permission rule you need in track-result.md; the owner runs ravenseat setup --settings',
+  },
 ]);
 
 /** Always guarded, whatever the config says. */
@@ -83,7 +114,8 @@ function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), ag
   return {
     reason:
       `Write guard: ${path.basename(filePath)} is ${hit.what}, which a queue agent never writes with the file tools; ${hit.how}. ` +
-      'Report what you found in your report instead (a track\'s own gate runs are informational; ravenseat receive reruns them).',
+      'Report what you found in your report instead (a track\'s own gate runs are informational; ravenseat receive reruns them).' +
+      `\nNext: ${hit.next}`,
   };
 }
 

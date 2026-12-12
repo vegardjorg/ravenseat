@@ -9,12 +9,13 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-pulse-parse-'));
 let PC: typeof import('../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
 
 beforeAll(async () => {
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, tasks: [], resolved: [] }));
+  seedQueue(folder, { projects: {} });
   fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main' }));
   vi.stubEnv('QUEUE_FOLDER', folder);
   vi.stubEnv('QUEUE_CONFIG', path.join(folder, 'queue.config.json'));

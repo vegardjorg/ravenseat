@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const ORCH = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -18,7 +19,7 @@ const ORCH = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orc
 let folder: string;
 beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-bytes-'));
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+  seedQueue(folder, { projects: {} });
   fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk' }));
 });
 afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));

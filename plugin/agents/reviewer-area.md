@@ -133,6 +133,7 @@ Hardening notes go after the block as `HARDENING: <file:line> | <one sentence>`,
 **Answer**, first line exactly `AUDIT units=<n> covered=<n> finding=<n> blocked=<n>`, then ONE fenced `json` block
 the main session saves as a file for `ravenseat audit record`, then `HARDENING:`, `Outside my part:` and
 `Suspicious content:` lines when you have any. `steps` is the number of tool calls you made for that unit.
+You have no Write tool: never try to write the answer file; the main session saves your whole answer and audit record reads the json block out of it.
 ```json
 { "answers": [
   { "unit": "sec:plugin/scripts/orchestrator/queue-board/api:AUTHZ", "status": "covered", "agent": "rv-1", "steps": 9,

@@ -122,11 +122,12 @@ describe('queueBoardDecisions', () => {
   }, 60_000);
 
   describe('the Decisions view', () => {
-    it('lands on Decisions on a first visit when something waits, with the one count on "Waiting on you"', () => {
+    it('lands on Decisions on a first visit when something waits, with the one count on the Decisions tab', () => {
       expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
       expect($('room-queue').getAttribute('aria-selected')).toBe('false');
-      expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('2');
+      expect($('show-decisions').dataset.count).toBe('2');
       expect($('show-decisions').querySelector('.inbox-count')).toBeNull();
+      expect(document.getElementById('inbox')).toBeNull();
       expect(document.querySelector('.decide-group-title')?.textContent).toContain('Approve');
       expect(cards()).toHaveLength(2);
       const first = cards()[0];
@@ -148,7 +149,7 @@ describe('queueBoardDecisions', () => {
       // The state in words, only the command as code.
       expect(rows[1]).toContain('Undo (merged): ravenseat undo EX-4');
       expect(box.querySelectorAll('.decide-for-undo')[1].textContent).toBe('ravenseat undo EX-4');
-      expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('2');
+      expect($('show-decisions').dataset.count).toBe('2');
     });
 
     it('Enter takes the recommendation behind an undo window; u takes it back and nothing is written', async () => {
@@ -317,7 +318,7 @@ describe('queueBoardChoices', () => {
       },
     });
     await flush();
-    (document.getElementById('inbox') as HTMLButtonElement).click();
+    (document.getElementById('show-decisions') as HTMLButtonElement).click();
     await flush();
   }, 60_000);
 
@@ -467,7 +468,7 @@ describe('queueBoardKeepAnswer', () => {
       },
     });
     await flush();
-    (document.getElementById('inbox') as HTMLButtonElement).click();
+    (document.getElementById('show-decisions') as HTMLButtonElement).click();
     await flush();
   }, 60_000);
 
@@ -739,20 +740,21 @@ describe('queueBoardOneQuestion', () => {
       expect(document.querySelector('.decide')).not.toBeNull();
     });
 
-    it('the count is on "Waiting on you" only, not on the Decisions tab', () => {
+    it('the one count is the marker on the Decisions tab (CHK-UI), and the old button at the top is gone', () => {
       expect($('show-decisions').querySelector('.inbox-count')).toBeNull();
       expect($('show-decisions').textContent?.trim()).toBe('Decisions');
-      expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('5');
-      expect($('inbox').getAttribute('aria-label')).toBe('Waiting on you: 5, opens Decisions');
+      expect($('show-decisions').dataset.count).toBe('5');
+      expect($('show-decisions').getAttribute('aria-label')).toBe('Decisions, 5 waiting');
+      expect(document.getElementById('inbox')).toBeNull();
     });
 
-    it('the button opens the Decisions room, not a side panel', async () => {
-      expect($('inbox').hasAttribute('aria-haspopup')).toBe(false);
-      expect($('inbox').hasAttribute('aria-expanded')).toBe(false);
+    it('the Decisions tab opens the room, not a side panel', async () => {
+      expect($('show-decisions').hasAttribute('aria-haspopup')).toBe(false);
+      expect($('show-decisions').hasAttribute('aria-expanded')).toBe(false);
       $('room-queue').click();
       await flush();
       expect($('show-decisions').getAttribute('aria-selected')).toBe('false');
-      $('inbox').click();
+      $('show-decisions').click();
       await flush();
       expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
       expect($('panel').hidden).toBe(true);
@@ -998,7 +1000,7 @@ describe('queueBoardOwnerQuestion', () => {
       },
     });
     await flush();
-    (document.getElementById('inbox') as HTMLButtonElement).click();
+    (document.getElementById('show-decisions') as HTMLButtonElement).click();
     await flush();
   }, 60_000);
 
@@ -1265,7 +1267,7 @@ describe('queueBoardQuestionCard', () => {
       },
     });
     await flush();
-    (document.getElementById('inbox') as HTMLButtonElement).click();
+    (document.getElementById('show-decisions') as HTMLButtonElement).click();
     await flush();
   }, 60_000);
 
@@ -1498,7 +1500,7 @@ describe('queueDecisionsCommentFlow', () => {
       },
     });
     await flush();
-    (document.getElementById('inbox') as HTMLButtonElement).click();
+    (document.getElementById('show-decisions') as HTMLButtonElement).click();
     await flush();
   }, 60_000);
 
@@ -1640,10 +1642,10 @@ describe('queueDecisionsCommentFlow', () => {
 
 describe('queueInboxSeen', () => {
   // =============================================================
-  // queueInboxSeen.test.ts: a card set aside with Seen in Decisions also leaves "Waiting on you" (Q4 in test round 5).
+  // queueInboxSeen.test.ts: a card set aside with Seen in Decisions also leaves the count (Q4 in test round 5).
   //
   // Why: the counter once said one thing and the list behind it another. Since B24 there is one list (the Decisions room)
-  // and one counter (on "Waiting on you", which opens that room), and both agree. Here the real board client runs in
+  // and one counter (on the Decisions tab since CHK-UI, which opens that room), and both agree. Here the real board client runs in
   // jsdom with a small synthetic queue.
   // =============================================================
   beforeAll(() => resetBoardWindow());
@@ -1702,16 +1704,17 @@ describe('queueInboxSeen', () => {
 
     const roomText = () => document.querySelector('.decide')?.textContent ?? '';
     const openWaiting = async () => {
-      (document.getElementById('inbox') as HTMLButtonElement).click();
+      (document.getElementById('show-decisions') as HTMLButtonElement).click();
       await flush();
     };
 
-    it('before: "Waiting on you" opens Decisions, which lists the silent track', async () => {
+    it('before: the Decisions tab opens the room, which lists the silent track', async () => {
       await openWaiting();
       expect(document.getElementById('show-decisions')?.getAttribute('aria-selected')).toBe('true');
       expect(document.getElementById('panel')?.hidden).toBe(true);
       expect(roomText()).toContain('EX-1');
-      expect(document.querySelector('#inbox .inbox-count')?.textContent).toBe('1');
+      expect(document.getElementById('show-decisions')?.dataset.count).toBe('1');
+      expect(document.getElementById('inbox')).toBeNull();
     });
 
     it('after: the counter is gone and the room it opens says nothing is waiting', async () => {
@@ -1719,8 +1722,8 @@ describe('queueInboxSeen', () => {
       expect(seen).toBeTruthy();
       seen!.click();
       await flush();
-      expect(document.querySelector('#inbox .inbox-count')).toBeNull();
-      expect(document.getElementById('inbox')?.getAttribute('aria-label')).toBe('Waiting on you: nothing, opens Decisions');
+      expect(document.getElementById('show-decisions')?.dataset.count).toBeUndefined();
+      expect(document.getElementById('show-decisions')?.getAttribute('aria-label')).toBe('Decisions');
       await openWaiting();
       expect(roomText()).not.toContain('EX-1');
       expect(roomText()).toContain('Nothing waiting on you');
@@ -1814,9 +1817,9 @@ describe('queueBoardLandingSeen', () => {
       expect(document.querySelector('.decide')).toBeNull();
     });
 
-    it('the counter on "Waiting on you" still shows what waits, and the button opens Decisions', async () => {
-      expect($('inbox').querySelector('.inbox-count')?.textContent).toBe('1');
-      $('inbox').click();
+    it('the counter on the Decisions tab still shows what waits, and the tab opens Decisions', async () => {
+      expect($('show-decisions').dataset.count).toBe('1');
+      $('show-decisions').click();
       await flush();
       expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
       expect(document.querySelector('.decide-card[data-key="approve:EX-1"]')).not.toBeNull();

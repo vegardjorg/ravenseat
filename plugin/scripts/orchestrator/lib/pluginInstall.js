@@ -364,7 +364,7 @@ function scopeLines(f) {
   return [
     line,
     'INFO: project scope is recommended: each project keeps its own version and a project without a queue loads nothing. ' +
-      'See "Which scope?" in docs/queue/guide.md for the commands. This stops nothing; setup goes on.',
+      'See "Which scope?" in the plugin\'s docs/guide.md for the commands. This stops nothing; setup goes on.',
   ];
 }
 

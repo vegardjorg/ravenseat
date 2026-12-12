@@ -74,6 +74,12 @@ const CWE_RE = /^CWE-[1-9][0-9]*$/;
 const BOM_RE = new RegExp(`^${String.fromCharCode(0xfeff)}`);
 const ANSWER_KEYS = new Set(['unit', 'status', 'reviewed', 'items', 'fingerprints', 'reason', 'agent', 'steps', 'findings']);
 const RECORD_STATES = ['covered', 'finding', 'blocked', 'not_applicable', 'deferred'];
+/** The shape of one answer, for an error that lists what was wrong (AUDIT-UX-1). */
+const ANSWER_SHAPE =
+  '{ "unit": "<lens>:<part>:<SECTION>", "status": "covered|finding|blocked|not_applicable|deferred", "reviewed": ["<path>"], ' +
+  '"items": { "<item id>": "ok@<file>:<line> | finding | n/a:<reason> | blocked:<what>" }, "fingerprints": ["..."], ' +
+  '"findings": [<finding>], "steps": <n>, "reason": "..." (blocked, not_applicable, deferred) }; ' +
+  'blockers and validation_plan only on a needs_validation finding, severity only on a confirmed one';
 // Set by the CLI from the run, never taken from the agent's answer.
 const CLI_FINDING_FIELDS = ['first_seen', 'last_seen', 'finding_log', 'tasks', 'baseline', 'trace_tree'];
 const LOCK_WAIT_MS = 15_000;
@@ -490,8 +496,13 @@ export function auditNext({ root, dataDir, runId, lens, n, tokens, only, now = D
 
 /** The answers from a file's text: one object, a list, { answers: [...] }, or JSON lines. */
 export function parseAnswers(text) {
-  const s = String(text ?? '').replace(BOM_RE, '').trim();
+  let s = String(text ?? '').replace(BOM_RE, '').trim();
   if (!s) throw fail('the answer file is empty');
+  // A reviewer has no Write tool, so its answer text is saved as is: take the fenced json block out of it.
+  if (!/^[[{]/.test(s)) {
+    const fenced = /```json[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```/.exec(s);
+    if (fenced) s = fenced[1].trim();
+  }
   let v;
   try {
     v = JSON.parse(s);
@@ -526,11 +537,24 @@ function shallowWhy(root, unit, steps, minSteps, cache) {
   const ids = Object.keys(unit.items || {});
   const verdicts = ids.map((id) => A.parseItemVerdict(unit.items[id]));
   if (!verdicts.every((v) => v && (v.verdict === 'ok' || v.verdict === 'n/a'))) return null;
-  if (steps !== undefined && steps < minSteps) return `answered all ok after ${steps} agent step(s), fewer than ${minSteps}`;
+  if (steps !== undefined && steps < minSteps) {
+    return (
+      `answered all ok after ${steps} agent step(s), fewer than ${minSteps}. ` +
+      `What counts: at least ${minSteps} agent steps (reads, searches) for the unit, and ok@<file>:<line> inside its files on at least half of the items`
+    );
+  }
   const evidence = verdicts.filter(
     (v) => v.verdict === 'ok' && unit.files.includes(v.file) && v.line <= lineCount(root, v.file, cache),
   ).length;
-  if (evidence * 2 < ids.length) return `file:line evidence inside the unit on ${evidence} of ${ids.length} items`;
+  if (evidence * 2 < ids.length) {
+    const allNa = verdicts.every((v) => v.verdict === 'n/a');
+    return (
+      `file:line evidence inside the unit on ${evidence} of ${ids.length} items. ` +
+      `What counts: ok@<file>:<line> on a line of the unit's own files (${unit.files.slice(0, 3).join(', ')}${unit.files.length > 3 ? ', ...' : ''}) ` +
+      `on at least ${Math.ceil(ids.length / 2)} of the ${ids.length} items; n/a and evidence in other files do not count` +
+      (allNa ? '. Every item is n/a: if the section does not apply to these files, answer status not_applicable with the reason' : '')
+    );
+  }
   return null;
 }
 
@@ -561,6 +585,10 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
     const events = [];
     const seen = new Set();
     const cache = new Map();
+    const recordErrors = [];
+    const shallowReasons = {};
+    let unitShape = false;
+    let findingShape = false;
 
     list.forEach((ans, i) => {
       try {
@@ -589,12 +617,20 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
         if (agent) next.agent = agent;
         if (ans.steps !== undefined) next.steps = ans.steps;
         next.answered = iso(now);
-        A.validateUnit(next, { itemIds: ids });
+        // Every error of this answer in one pass: the unit's shape, then each finding record.
+        const answerErrors = [];
+        const plain = (e) => String(e && e.message ? e.message : e).replace(/^audit( [a-z]+)?: /, '');
+        try {
+          A.validateUnit(next, { itemIds: ids });
+        } catch (e) {
+          answerErrors.push(plain(e));
+          unitShape = true;
+        }
 
         const recs = (Array.isArray(ans.findings) ? ans.findings : ans.findings === undefined ? null : 'bad') ?? [];
-        if (recs === 'bad') throw fail('findings must be a list of finding records');
-        const made = recs.map((f, j) => {
-          if (!f || typeof f !== 'object') throw fail(`findings[${j}] must be an object`);
+        if (recs === 'bad') throw fail([...answerErrors, 'findings must be a list of finding records'].join('; '));
+        const makeOne = (f, j) => {
+          if (!f || typeof f !== 'object' || Array.isArray(f)) throw fail(`findings[${j}] must be an object`);
           if (f.unit !== undefined && f.unit !== u.id) throw fail(`findings[${j}].unit must be ${u.id}`);
           const input = { ...f, unit: u.id };
           for (const k of CLI_FINDING_FIELDS) delete input[k];
@@ -614,7 +650,18 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
             if (!next.fingerprints.includes(rec.fingerprint)) throw fail(`findings[${j}]: ${rec.fingerprint} is not in the unit's fingerprints`);
           }
           return rec;
+        };
+        const made = recs.map((f, j) => {
+          try {
+            return makeOne(f, j);
+          } catch (e) {
+            const why = plain(e);
+            answerErrors.push(why.startsWith(`findings[${j}]`) ? why : `findings[${j}]: ${why}`);
+            findingShape = true;
+            return null;
+          }
         });
+        if (answerErrors.length) throw fail(answerErrors.join('; '));
         const madeFps = new Set(made.map((f) => f.fingerprint));
         if (madeFps.size !== made.length) throw fail('a fingerprint twice in one answer');
         for (const fp of next.fingerprints || []) {
@@ -636,6 +683,7 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
           fresh.push(rec.fingerprint);
         }
         results.push({ unit: u.id, state: final.state, shallow: final.shallow === true });
+        if (final.shallow) shallowReasons[u.id] = final.reason;
         events.push({
           t: iso(now),
           run: run.id,
@@ -650,9 +698,20 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
           ...(final.reason ? { reason: final.reason } : {}),
         });
       } catch (e) {
-        throw fail(`record answers[${i}] (${oneLine(ans && ans.unit, 160) || 'no unit'}): ${String(e.message).replace(/^audit: /, '')}. Nothing was written.`);
+        if (/not a field of an answer|status must be|steps must be/.test(String(e.message))) unitShape = true;
+        recordErrors.push(`answers[${i}] (${oneLine(ans && ans.unit, 160) || 'no unit'}): ${String(e.message).replace(/^audit: /, '')}`);
       }
     });
+    if (recordErrors.length) {
+      throw fail(
+        [
+          `record refused ${recordErrors.length} of ${list.length} answer(s). Nothing was written.`,
+          ...recordErrors.map((x) => `  ${x}`),
+          ...(unitShape ? [`Expected answer shape: ${ANSWER_SHAPE}`] : []),
+          ...(findingShape ? [`Expected finding shape: ${A.FINDING_SHAPE}`] : []),
+        ].join('\n'),
+      );
+    }
 
     const nextUnits = units.map((u) => byId.get(u.id));
     try {
@@ -697,7 +756,7 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
       writeJson(path.join(r.dir, 'run.json'), { ...run, status: 'complete', completed: iso(now) });
       appendLog(r.dir, [{ t: iso(now), run: run.id, event: 'run-end' }]);
     }
-    return { run: run.id, recorded: results, bridged, warnings };
+    return { run: run.id, recorded: results, shallowReasons, bridged, warnings };
   });
 }
 
@@ -732,7 +791,16 @@ export function auditDiff({ root, dataDir, lens, oldId, newId } = {}) {
   if (!priorId) throw fail(`${after.run.id} has no prior run to compare with`);
   const before = loadRun(dataDir, priorId);
   const d = A.diffRuns({ units: before.units, findings: before.findings }, { units: after.units, findings: after.findings });
-  return { old: before.run.id, new: after.run.id, ...d };
+  // `new` is a bucket of the diff (the new findings), so the run ids are `from` and `to`; `old` stays for older readers.
+  return { ...d, old: before.run.id, from: before.run.id, to: after.run.id };
+}
+
+/** The text form of an auditDiff result. */
+export function diffText(r) {
+  return [
+    `${r.from} -> ${r.to}: new ${r.counts.new}, still open ${r.counts.still_open}, fixed ${r.counts.fixed}, not re-checked ${r.counts.not_rechecked}, dismissed ${r.counts.dismissed}`,
+    ...A.DIFF_BUCKETS.flatMap((b) => r[b].map((e) => `  ${b}: ${e.fingerprint}`)),
+  ].join('\n');
 }
 
 function countStates(units) {
@@ -873,7 +941,7 @@ export async function cmdAudit() {
         `${r.run}: ${r.units.length} unit(s), about ${r.estTokens} tokens; stopped: ${r.stop}; ${r.left} planned left.${r.overBudget ? ' The unit alone is over the token budget.' : ''}`,
         ...r.units.map((u) => `- ${u.id} (${u.title}): ${u.files.length} file(s); items ${u.items.map((i) => i.id).join(', ')}`),
         r.units.length
-          ? `Answer every item of each unit (ok@file:line, finding, n/a:<reason>, blocked:<what>), one JSON block per unit, then: ${C.CLI} audit record <file>`
+          ? `Answer every item of each unit (ok@file:line, finding, n/a:<reason>, blocked:<what>), one JSON block per unit. The reviewer has no Write tool: it puts the block in its answer, and the main session saves that answer (the whole text or the block) as a file, then: ${C.CLI} audit record <file>`
           : `Nothing planned. ${C.CLI} audit report`,
       ].join('\n');
       print(r, text);
@@ -884,7 +952,7 @@ export async function cmdAudit() {
       print(
         r,
         [
-          ...r.recorded.map((x) => `${x.unit}: ${x.shallow ? 'shallow (not covered; resume --shallow re-plans it)' : x.state}`),
+          ...r.recorded.map((x) => `${x.unit}: ${x.shallow ? `shallow (not covered; resume --shallow re-plans it): ${r.shallowReasons[x.unit]}` : x.state}`),
           ...(r.bridged.length ? [`Finding log: ${r.bridged.join(', ')} (stage audit)`] : []),
           ...r.warnings,
         ].join('\n'),
@@ -895,11 +963,7 @@ export async function cmdAudit() {
     } else if (sub === 'diff') {
       const [oldId, newId] = positional(2, withValue);
       const r = auditDiff({ ...base, oldId, newId: newId ?? base.runId });
-      const text = [
-        `${r.old} -> ${r.new}: new ${r.counts.new}, still open ${r.counts.still_open}, fixed ${r.counts.fixed}, not re-checked ${r.counts.not_rechecked}, dismissed ${r.counts.dismissed}`,
-        ...A.DIFF_BUCKETS.flatMap((b) => r[b].map((e) => `  ${b}: ${e.fingerprint}`)),
-      ].join('\n');
-      print(r, text);
+      print(r, diffText(r));
     } else if (sub === 'report') {
       const r = auditReport(base);
       print({ run: r.run, file: r.file, complete: r.complete }, `${r.run}: ${r.file}${r.complete ? '' : ' (partial coverage)'}`);

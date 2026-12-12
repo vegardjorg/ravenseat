@@ -235,7 +235,9 @@ describe('B3: radius scale, button levels and underlined tabs', () => {
     expect(list.border).toBe('0');
     const chosen = ruleFor(".toggles[role='tablist'] .toggles-button[aria-selected='true']");
     expect(chosen['box-shadow']).toBe('inset 0 -2px 0 var(--color-primary)');
-    expect(chosen.background).toBe('transparent');
+    // CHK-UI: the chosen tab carries the tone-info tint under its underline (one rule, no separate tint rule).
+    expect(chosen['background-color']).toBe('var(--color-tone-info)');
+    expect(chosen.background).toBeUndefined();
     expect(chosen['font-weight']).toBe('600');
     expect(ruleFor(".toggles[role='tablist'] .toggles-button + .toggles-button")['border-left']).toBe('0');
   });

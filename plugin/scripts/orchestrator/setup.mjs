@@ -20,7 +20,7 @@
 //   --root .ravenseat (IN-5, opt-in): steps 1 to 3 write into .ravenseat/ instead (.ravenseat/queue.config.json with
 //      dataFolder .ravenseat/data, .ravenseat/CLAUDE.queue.md, .ravenseat/queue/ for the docs), and step 5 writes
 //      @.ravenseat/CLAUDE.queue.md. lib/projectRoot.js configHome decides; an existing root config wins (setupHome).
-//   2. <plugin>/docs/*.md -> docs/queue/, and <plugin>/docs/queue/*.md (queue.md's topic files) -> docs/queue/queue/ (the mission template there is the project's own copy and may be edited).
+//   2. <plugin>/docs/mission-template.md -> docs/queue/ (the project's own copy, may be edited); the other docs stay in the plugin (SETUP-SRC-2, lib/projectFiles.js COPIED_DOCS).
 //   3. CLAUDE.queue.md (the queue's rules for Claude), when missing.
 //   2-3: skipped in the plugin source repo (it holds plugin/.claude-plugin/plugin.json): one note line, no copies
 //   (isPluginSource, SETUP-SRC). An existing copy that still equals its base (nobody edited it) gets the plugin's new text, one line per file;

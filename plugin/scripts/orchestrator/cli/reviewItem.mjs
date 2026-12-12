@@ -610,6 +610,7 @@ function closeMap(id) {
 /** `ravenseat review-item <task> --defer-all-L`: every open, valid item marked defer, into one batch task. */
 function deferAll(id) {
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  const ride = require('./lib/logic/foldWire.js').restAllowed(o0, CONFIG); if (!ride.ok) { console.log(`${id}: ${ride.why}`); return; }
   // IN-10 #45: a LOW whose line a commit on the track branch changed after the review was most likely fixed by the fix
   // round: it is left open and named, so it is closed with --commit instead of sent to a batch task. Friction: none (one
   // git diff per item with a file; it moves less, never stops). No setting: it only narrows what this command moves.

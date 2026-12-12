@@ -184,6 +184,7 @@ function reviewFacts(queue) {
  * The runs and the gate queue are read by lib/pulseRuns.js, the same code pulse-check uses.
  */
 function pulseFacts(queue, base, now = Date.now()) {
+  queue = { ...queue, tasks: (queue.tasks ?? []).filter((o) => !require('./lib/logic/base.js').holdOf(o)) };
   const SS = require('./lib/statisticsSections.js');
   const silent = findSilent(queue);
   // A gate queue that cannot be read is said on stderr (then no silent track counts as waiting there).

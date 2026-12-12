@@ -203,6 +203,11 @@ const ROWS = Object.freeze([
     'When review items are placed in a task (--task, --batch, --defer-all-L), each file their file:line names is added ' +
     'to its owned_files. A file another active task owns is not added but named, and a started task gets a line ' +
     'instead. Off: owned_files stay as they were.'),
+  // FOLD-3: off by default; it changes how tasks are put together, so the owner turns it on.
+  row('fold.auto', 'push', 'onoff', 'Fold related work into tasks',
+    'At add, a new waiting task whose files fall inside a waiting task\'s owned files is folded in as a part; a weaker ' +
+    'fit prints a FOLD SUGGESTION. At fill, such items are swept into a task just before it starts; a running task ' +
+    'never takes a fold. At a fix round the open deferred LOW findings ride the round. Off: no fold, as before.'),
   row('review.requireFindings', 'push', 'onoff', 'Merge needs the chosen reviews',
     'Merge stops when a reviewer chosen for the class has not reported FINDINGS after the review package, or reports H>0. ' +
     'The owner can merge past it with --allow-unreviewed, which is logged.', {

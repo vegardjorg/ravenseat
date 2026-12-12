@@ -231,7 +231,7 @@ To keep everything local, git-ignore the folder's contents but keep the guard re
    what they wrote: a task that owns an uncommitted file is held back.
 3. **Add a task:** say "add to the queue: <what you want done>", or write a JSON file and run `ravenseat add --file task.json`.
 4. **Start the queue:** `/ravenseat:queue`. It shows the state and asks before it starts any agent.
-5. **Open the board:** `/ravenseat:board` opens the local board in your browser. Answer questions in Decisions ("Waiting on you" at the top opens it); an empty queue
+5. **Open the board:** `/ravenseat:board` opens the local board in your browser. Answer questions in Decisions (the tab at the top shows how many wait); an empty queue
    shows the same three steps.
 
 Cloud sessions and follow-up entries are off by default, and so are the Legal, Launch and Documents surfaces in

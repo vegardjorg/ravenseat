@@ -17,7 +17,7 @@ Extra instructions from the user: **$ARGUMENTS** (empty = none).
   git identity. ASK the owner once with that line, and on a yes run only what it names (`git init`, `git config
   user.name` and `user.email` in this repo, never `--global`, and a first commit). Setup never does these itself.
 - A `PRECHECK:` line also names the scope Ravenseat runs from. From user scope an `INFO:` line follows: project scope
-  is recommended (see "Which scope?" in `docs/queue/guide.md`). Tell the user in one sentence and go on; it stops
+  is recommended (see "Which scope?" in `${CLAUDE_PLUGIN_ROOT}/docs/guide.md`). Tell the user in one sentence and go on; it stops
   nothing, and you never run `claude plugin` commands for them.
 - `ravenseat help` works. If `ravenseat` is not found, the plugin's `bin/` folder is not on PATH in this shell: use
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/ravenseat.mjs"` instead of `ravenseat` in every step below.
@@ -121,13 +121,17 @@ and gives a URL with an access key; never stop it by killing node by name).
 ### Parallel tracks and spending (one question)
 
 Ask this also when the user chose "my own setup": limits are not advice. Run `ravenseat machine` (it reads cores and
-memory and changes nothing). Tell the user in two lines: the queue starts up to 5 tracks at once by default, this
+memory and changes nothing). Tell the user in two lines: a new queue starts up to 3 tracks at once by default, this
 machine probably fits N (the suggestion, an estimate for a project with light checks), and the daily budget is
-off. Then ASK one question with two parts:
-- "How many tracks at once?" Recommend the suggestion. On a number, run `ravenseat limit maxConcurrent <n>`. On "keep 5",
-  change nothing; `ravenseat doctor` then warns while 5 is above the suggestion. Say that `ravenseat machine --measure`,
-  run later while the queue is idle, times one quick and one full check of this project and gives a better figure (heavy
-  checks or a local database fit fewer tracks).
+off. Say why 3: the number is bounded by the gate slot, not by the cores. One gate slot runs one quick gate at a time
+and a quick gate takes minutes to an hour, so one slot keeps about 3 tracks moving (the `Gate line:` row of
+`ravenseat machine`); more tracks mostly wait for the slot. Then ASK one question with two parts:
+- "How many tracks at once?" Recommend the lower of the suggestion and the gate line's figure. On a number, run
+  `ravenseat limit maxConcurrent <n>` (any number is allowed: neither figure is a cap). On "keep 3", change nothing;
+  `ravenseat doctor` warns only when the number is above the suggestion, and shows the same suggestion as
+  `ravenseat machine`. Say that `ravenseat machine --measure`, run later while the queue is idle, times one quick and
+  one full check of this project and gives a better figure (heavy checks or a local database fit fewer tracks); doctor
+  and machine then both use that measured figure.
 - "Do you pay per use (an API key), and want a daily limit?" On a sum, run `ravenseat limit dailyBudget <usd>`: no new
   tasks start once the day's measured spend reaches it (running ones finish). On a subscription the plan's own limits
   apply and the user may skip this; the figure is measured as API-equivalent, so a number still works as a brake.

@@ -8,6 +8,13 @@
 // tick count is passed or the owner came back (hook-context.mjs ends the loop on their next message), the command
 // prints exactly `LOOP END: <why>. Stop the recurring check.` and nothing else (exit 0), and the session deletes the loop.
 //
+//   ravenseat pulse-check --hold <id> --reason "<why>"     |     ravenseat pulse-check --unhold <id>
+//
+// PULSE-HOLD-1: a task the owner said to leave alone is held (`hold: { reason, from }` on the task, lib/logic/base.js
+// holdOf). A held task gets no RECEIVE, STUCK, SILENT, GONE, SPINNING or NO AGENT item and the stuck sweep and the auto
+// batch leave it alone; with ACTION (or --include-owner) one display line `HELD: <id> (<reason>), ...` names them all.
+// So a pulse whose only news is held tasks is SILENT. Starting and merging by hand are unchanged.
+//
 // Why: a repeated pulse (a scheduled or looped prompt, for example overnight) used to run `orchestrator pulse`, `state`
 // and maybe `next` on every tick, each a turn with the whole context, also when nothing needed doing. This command
 // gathers what needs the orchestrator into one answer:
@@ -105,13 +112,24 @@ export const EXIT_USAGE = 2;
 
 const OW = require('./lib/ownerWait.js');
 
-const USE = 'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--until <HH:MM|ISO> [--max-ticks <n>]]';
-const WITH_VALUE = { '--session': 'session', '--scratchpad': 'scratchpad', '--until': 'until', '--max-ticks': 'maxTicks' };
+const USE =
+  'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--until <HH:MM|ISO> [--max-ticks <n>]]' +
+  ' | pulse-check --hold <id> --reason "<why>" | pulse-check --unhold <id>';
+const WITH_VALUE = {
+  '--session': 'session',
+  '--scratchpad': 'scratchpad',
+  '--until': 'until',
+  '--max-ticks': 'maxTicks',
+  '--hold': 'hold',
+  '--unhold': 'unhold',
+  '--reason': 'reason',
+};
 const FLAGS = ['--include-owner'];
+const B = require('./lib/logic/base.js');
 
 /** The arguments after the command word, or the reason they are wrong. */
-function parseArgs(args) {
-  const out = { session: null, scratchpad: null, includeOwner: false, until: null, maxTicks: null };
+export function parseArgs(args) {
+  const out = { session: null, scratchpad: null, includeOwner: false, until: null, maxTicks: null, hold: null, unhold: null, reason: null };
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
     if (Object.hasOwn(WITH_VALUE, x)) {
@@ -133,7 +151,63 @@ function parseArgs(args) {
     if (!/^[1-9]\d*$/.test(out.maxTicks)) return { error: '--max-ticks is a whole number from 1' };
     out.maxTicks = Number(out.maxTicks);
   }
+  // PULSE-HOLD-1: --hold needs a reason; --hold and --unhold stand alone.
+  if (out.hold != null && out.unhold != null) return { error: '--hold and --unhold are two commands: give one' };
+  if (out.hold != null && !String(out.reason ?? '').trim()) return { error: '--hold needs --reason "<why the owner holds it>"' };
+  if (out.reason != null && out.hold == null) return { error: '--reason goes with --hold' };
   return out;
+}
+
+/**
+ * PULSE-HOLD-1: the items without the ones that name a held task. An item names its task in its head, the words before
+ * the first ": " (`RECEIVE <id>`, `STUCK <state> <id>`, `SILENT <id>` ...). Returns { items, hidden }.
+ */
+export function withoutHeld(items, heldIds) {
+  if (!heldIds || !heldIds.size) return { items, hidden: [] };
+  const kept = [];
+  const hidden = [];
+  for (const line of items) {
+    const head = String(line).split(': ')[0].split(/\s+/);
+    if (head.some((w) => heldIds.has(w))) hidden.push(line);
+    else kept.push(line);
+  }
+  return { items: kept, hidden };
+}
+
+/** The one HELD display line for the held tasks ([{ id, reason }]), or null. */
+export function heldLine(held) {
+  if (!held || !held.length) return null;
+  const cut = (s) => (s.length > 80 ? `${s.slice(0, 77)}...` : s);
+  return `HELD: ${held.map((h) => `${h.id} (${cut(h.reason)})`).join(', ')}. Not reported until ${CLI} pulse-check --unhold <id>.`;
+}
+
+/** `--hold <id> --reason` / `--unhold <id>`: sets or clears the task's hold under the queue lock; the line to print. */
+function setHold(args) {
+  const id = args.hold ?? args.unhold;
+  let line = null;
+  edit((q) => {
+    const o = (q.tasks ?? []).find((x) => x.id === id);
+    if (!o) {
+      line = `ravenseat pulse-check: no task ${id}`;
+      return;
+    }
+    if (args.hold != null) {
+      if (o.status === 'done' || o.status === 'cancelled') {
+        line = `ravenseat pulse-check: ${id} is ${o.status}; there is nothing to hold`;
+        return;
+      }
+      o.hold = { reason: String(args.reason).replace(/\s+/g, ' ').trim().slice(0, 300), from: new Date().toISOString() };
+      line = `HELD ${id}: ${o.hold.reason}. pulse-check and its sweep leave it alone until ${CLI} pulse-check --unhold ${id}.`;
+    } else {
+      if (!o.hold) {
+        line = `${id} is not held.`;
+        return;
+      }
+      delete o.hold;
+      line = `UNHELD ${id}: pulse-check reports it again.`;
+    }
+  });
+  return line;
 }
 
 /**
@@ -893,6 +967,13 @@ export function cmdPulseCheck() {
     console.error(`ravenseat pulse-check: ${args.error}. ${USE}`);
     process.exit(EXIT_USAGE);
   }
+  if (args.hold != null || args.unhold != null) {
+    const line = setHold(args);
+    const bad = line.startsWith('ravenseat pulse-check:');
+    (bad ? console.error : console.log)(line);
+    process.exitCode = bad ? EXIT_USAGE : 0;
+    return;
+  }
   // The away loop has ended: one line and nothing else (no marker, no items), so the session stops the loop.
   const end = awayLoopEnd(args);
   if (end) {
@@ -913,19 +994,23 @@ export function cmdPulseCheck() {
   pulseCursor('pulse-check');
   const scratch = scratchText(args.scratchpad);
   const cloud = cloudPulseItems(queue);
-  const found = findDeliveries(queue);
+  // PULSE-HOLD-1: the tracks the owner holds are out of the delivery, hung, sweep and auto-batch reads (one HELD line).
+  const held = B.heldTasks(queue);
+  const heldIds = new Set(held.map((h) => h.id));
+  const seen = heldIds.size ? { ...queue, tasks: (queue.tasks ?? []).filter((o) => !heldIds.has(o.id)) } : queue;
+  const found = findDeliveries(seen);
   // PULSE-PARSE: the time log is read once (from its saved offset) and handed to the silence, spin and gone checks.
   const log = pulseLog(queue);
-  const silentAll = findSilent(queue, { rows: log.rows });
-  const goneList = findGone(queue, queue.tasks ?? [], log.goneRows());
+  const silentAll = findSilent(seen, { rows: log.rows });
+  const goneList = findGone(seen, seen.tasks ?? [], log.goneRows());
   // FR-58: one gate queue read for the sweep and for GONE/SILENT; a track waiting there gets WAITING instead.
   const gate = gateSnapshot();
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
-  const sweep = stuckSweep(queue, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
-  const auto = autoBatchStep(queue, { found });
+  const sweep = stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
+  const auto = autoBatchStep(seen, { found });
   const head = [
-    ...deliveryItems(queue, scratch, found),
-    ...hungItems(queue, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows }),
+    ...deliveryItems(seen, scratch, found),
+    ...hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows }),
     ...sweep.items,
     ...cloud.action,
     ...runItems(),
@@ -935,7 +1020,7 @@ export function cmdPulseCheck() {
   // REVIEW-PILE: a review task with no other line gets RESUME/STUCK/IDLE (lib/reviewIdle.js); one already named above
   // (open wiring, a delivery) is not listed twice.
   const named = (id) => head.some((l) => new RegExp(`(^|\\s)${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:\\s]`).test(l));
-  const items = [
+  const rawItems = [
     ...head,
     ...require('./lib/reviewIdle.js')
       .reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI })
@@ -948,6 +1033,8 @@ export function cmdPulseCheck() {
     ...startItems(queue, scratch),
     ...drainedItems(queue),
   ];
+  // Any other item that names a held task (a conflict, a wiring item ...) is left out too.
+  const { items } = withoutHeld(rawItems, heldIds);
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];
   // IN-18: while the queue is drained, one display line after the first (never an item, never the exit code), so a
   // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
@@ -962,6 +1049,8 @@ export function cmdPulseCheck() {
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
+    const hl = heldLine(held);
+    if (hl) lines.push(hl);
   }
   if (args.includeOwner) {
     const owner = ownerLine(queue, cloud.owner);

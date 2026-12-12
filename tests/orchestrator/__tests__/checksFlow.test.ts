@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { copyRepo } from './fixtures/gitTemplate';
+import { seedQueue } from './helpers/seedQueue';
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -60,7 +61,7 @@ function project({ queue = true, config = {} as object, files = {} as Record<str
   // SPD-4: a copy of a per-worker template (main with one empty commit) instead of init + commit.
   copyRepo(repo, { branch: 'main', files: {}, message: 'start' });
   g(['remote', 'add', 'origin', 'https://github.com/x/y.git']);
-  if (queue) fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks: [] }));
+  if (queue) seedQueue(folder, { projects: {} });
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: repo });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}`, out: r.stdout ?? '' };

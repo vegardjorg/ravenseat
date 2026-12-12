@@ -18,7 +18,8 @@
 //
 // QUEUE_MACHINE="mem=<GB>,cores=<n>" replaces the reading (tests), as QUEUE_LOAD does for the load.
 //
-// Pure except readMachine. Used by cli/doctor.mjs, cli/machine.mjs and setup.mjs. Tested in lib/__tests__/machineAdvice.test.ts.
+// Pure except readMachine, readMeasured and writeMeasured. Used by cli/doctor.mjs, cli/machine.mjs and setup.mjs. Tested in
+// lib/__tests__/machineAdvice.test.ts and lib/__tests__/wipDefault.test.ts (suggestMaxConcurrent, gateCap, the measured file).
 // =============================================================
 'use strict';
 
@@ -107,20 +108,33 @@ const capacityTracks = ({ memGb, cores, gateQueue = true }) => suggestedTracks({
  * cores, not the free memory, so the row does not change with what runs at the moment.
  * @returns {{ status: 'OK'|'WARN', suggested: number, message: string, fix: string|null }}
  */
-function doctorAdvice({ memGb, cores, maxConcurrent, gateQueue = true, ravenseat = 'ravenseat' }) {
-  const suggested = capacityTracks({ memGb, cores, gateQueue });
+function doctorAdvice({ memGb, cores, maxConcurrent, gateQueue = true, gateSlots = 1, measured = null, ravenseat = 'ravenseat' }) {
+  // The same number `machine` shows (suggestMaxConcurrent): the measured figure when there is one for this machine.
+  const s = suggestMaxConcurrent({ memGb, cores, gateQueue, gateSlots, measured });
+  const { suggested } = s;
   const on = machineText({ memGb, cores });
+  const what = s.source === 'measured' ? `the measured figure ${suggested} for this project` : `the capacity ${suggested} (${CAPACITY_WORDS})`;
   if (Number(maxConcurrent) > suggested)
     return {
       status: 'WARN',
       suggested,
-      message: `maxConcurrent ${maxConcurrent} is above the capacity ${suggested} (${CAPACITY_WORDS}) for ${on}. ${WHY}`,
-      fix: `${ravenseat} limit maxConcurrent ${suggested}, or keep it if the load stays fine; ${ravenseat} machine --measure gives a figure for this project`,
+      source: s.source,
+      note: s.text,
+      message: `maxConcurrent ${maxConcurrent} is above ${what} for ${on}. ${WHY}`,
+      fix:
+        s.source === 'measured'
+          ? `${ravenseat} limit maxConcurrent ${suggested}, or keep it if the load stays fine; ${ravenseat} machine --measure measures again`
+          : `${ravenseat} limit maxConcurrent ${suggested}, or keep it if the load stays fine; ${ravenseat} machine --measure gives a figure for this project`,
     };
   return {
     status: 'OK',
     suggested,
-    message: `${on}: capacity about ${suggested} parallel track(s), maxConcurrent is ${maxConcurrent} (capacity: ${CAPACITY_WORDS}; free memory now does not change it)`,
+    source: s.source,
+    note: s.text,
+    message:
+      s.source === 'measured'
+        ? `${on}: measured for this project about ${suggested} parallel track(s), maxConcurrent is ${maxConcurrent} (machine --measure; free memory now does not change it)`
+        : `${on}: capacity about ${suggested} parallel track(s), maxConcurrent is ${maxConcurrent} (capacity: ${CAPACITY_WORDS}; free memory now does not change it)`,
     fix: null,
   };
 }
@@ -158,6 +172,83 @@ function measuredAdvice({ memGb, cores, freeBeforePct, minFreePct, quickBeforePc
   return { suggested, usedGb, freeBeforeGb, quickGb, trackGb };
 }
 
+// ---- One suggestion for machine and doctor (WIP-DEFAULT) ----
+//
+// `ravenseat machine --measure` said 1 on a heavy project while `doctor` said about 8 (FEEDBACK.md:126): machine used
+// the measured figure and doctor the general estimate. Now the measured figure is kept in <dataFolder>/MEASURED_FILE
+// and suggestMaxConcurrent gives the one number both show: the measured one when it was measured on this machine, else
+// the capacity. Next to it, the gate line: one gate slot keeps about TRACKS_PER_GATE_SLOT tracks moving, since a quick
+// gate takes minutes to an hour and only one runs per slot; more tracks wait in the line. That is a note, never a cap:
+// the owner can set any number.
+
+/** Tracks one gate slot keeps moving; the default maxConcurrent of a new queue with one slot (lib/logic/base.js). */
+const TRACKS_PER_GATE_SLOT = 3;
+/** The measured figure's file in the data folder (written by `ravenseat machine --measure`). */
+const MEASURED_FILE = 'machine-measured.json';
+
+/**
+ * The tracks the gate line keeps moving: TRACKS_PER_GATE_SLOT per slot, or null with the gate queue off (checks then
+ * run side by side and the cores bound them instead).
+ */
+function gateCap({ gateQueue = true, gateSlots = 1 } = {}) {
+  if (gateQueue === false) return null;
+  const slots = Number.isInteger(Number(gateSlots)) && Number(gateSlots) >= 1 ? Number(gateSlots) : 1;
+  return slots * TRACKS_PER_GATE_SLOT;
+}
+
+/** A measured figure that belongs to this machine ({ suggested, at }), or null (none, broken, or another machine). */
+function measuredFor(measured, { memGb, cores }) {
+  if (!measured || typeof measured !== 'object') return null;
+  const n = Number(measured.suggested);
+  if (!Number.isInteger(n) || n < 1) return null;
+  if (Number(measured.memGb) !== Number(memGb) || Number(measured.cores) !== Number(cores)) return null;
+  return { suggested: n, at: typeof measured.at === 'string' ? measured.at : null };
+}
+
+/**
+ * The one suggested maxConcurrent that `machine` and `doctor` both show.
+ * @param {{ memGb: number, cores: number, gateQueue?: boolean, gateSlots?: number, measured?: object|null }} x
+ * @returns {{ suggested: number, source: 'measured'|'capacity', measuredAt: string|null, capacity: number,
+ *   gateCap: number|null, text: string }}
+ *   text: one sentence: where the number comes from and what the gate line keeps moving.
+ */
+function suggestMaxConcurrent({ memGb, cores, gateQueue = true, gateSlots = 1, measured = null }) {
+  const capacity = capacityTracks({ memGb, cores, gateQueue });
+  const m = measuredFor(measured, { memGb, cores });
+  const suggested = m ? m.suggested : capacity;
+  const cap = gateCap({ gateQueue, gateSlots });
+  const from = m ? `measured for this project${m.at ? ` on ${m.at.slice(0, 10)}` : ''} (machine --measure)` : `the capacity (${CAPACITY_WORDS})`;
+  const gate =
+    cap == null
+      ? ''
+      : ` The gate line bounds it more than the cores: ${cap / TRACKS_PER_GATE_SLOT} gate slot(s) keep about ${cap} track(s) moving; more wait for a slot.`;
+  return { suggested, source: m ? 'measured' : 'capacity', measuredAt: m ? m.at : null, capacity, gateCap: cap, text: `${suggested} from ${from}.${gate}` };
+}
+
+/** The measured figure in the data folder, or null. Never throws. */
+function readMeasured(folder) {
+  try {
+    return JSON.parse(require('node:fs').readFileSync(require('node:path').join(folder, MEASURED_FILE), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps the measured figure for `doctor` and `machine` ({ suggested, memGb, cores, at }). Never throws; false on failure. */
+function writeMeasured(folder, { suggested, memGb, cores, now = Date.now() }) {
+  try {
+    const fs = require('node:fs');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(
+      require('node:path').join(folder, MEASURED_FILE),
+      `${JSON.stringify({ suggested, memGb, cores, at: new Date(now).toISOString() }, null, 2)}\n`,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Parses QUEUE_MACHINE ("mem=<GB>,cores=<n>"), or null when it is not set or not complete. */
 function parseOverride(text) {
   if (!text) return null;
@@ -177,4 +268,25 @@ function readMachine(env = process.env.QUEUE_MACHINE) {
   return { memGb: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10, cores };
 }
 
-module.exports = { WHY, TRACK_GB,CAPACITY_WORDS, NOW_WORDS, memoryNote, nowLines, capacityTracks, suggestedTracks, machineText, doctorAdvice, setupLine, measuredAdvice, parseOverride, readMachine };
+module.exports = {
+  WHY,
+  TRACK_GB,
+  CAPACITY_WORDS,
+  NOW_WORDS,
+  TRACKS_PER_GATE_SLOT,
+  MEASURED_FILE,
+  memoryNote,
+  nowLines,
+  capacityTracks,
+  suggestedTracks,
+  machineText,
+  doctorAdvice,
+  setupLine,
+  measuredAdvice,
+  gateCap,
+  suggestMaxConcurrent,
+  readMeasured,
+  writeMeasured,
+  parseOverride,
+  readMachine,
+};

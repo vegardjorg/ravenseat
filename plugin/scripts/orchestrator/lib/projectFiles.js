@@ -1,7 +1,8 @@
 // =============================================================
 // lib/projectFiles.js: what a plugin update leaves behind in a project.
 //
-// ravenseat setup copies the docs and the mission template to docs/queue/ and CLAUDE.queue.md. Those are the project's own copies
+// ravenseat setup copies the mission template to docs/queue/ and CLAUDE.queue.md (no other plugin doc since SETUP-SRC-2:
+// agents read those in the plugin, COPIED_DOCS). Those are the project's own copies
 // (they may be edited), so a plugin update does not touch them; ravenseat setup updates only a copy nobody edited
 // (setup.mjs refreshCopy, IN-21) and keeps the rest. The mission every agent gets is
 // built from the copy, so an old copy gives agents old instructions without any error. The same goes for a status line
@@ -161,29 +162,24 @@ function applyMode(pluginRoot, target, mode, o = {}) {
 }
 
 /**
- * The plugin's doc files setup copies, relative to <plugin>/docs in / form and sorted: docs/*.md, and *.md one folder
- * down (QUEUE-MD-SPLIT: queue.md is an index, its topics are docs/queue/*.md, copied to <docs folder>/queue/).
- * Throws when docs/ is unreadable; an unreadable subfolder is left out. Ravenseat's own development records
- * (DEV_DOCS: the red-team results) stay in the plugin and are not copied into a user's project (owner 11.12).
+ * SETUP-SRC-2: the only plugin docs a project gets its own copy of, relative to <plugin>/docs. The mission template is
+ * the project's own (it may be edited, and every mission is built from the copy). The other docs (guide, queue.md and
+ * its topic files, ...) are read in the plugin itself: a copy in the project went stale after each plugin update while
+ * agents read it. An old copy from an earlier setup is left as it is, and nothing compares, refreshes or requires it.
+ */
+const COPIED_DOCS = ['mission-template.md'];
+
+/**
+ * The plugin's doc files setup copies (COPIED_DOCS that the plugin has), relative to <plugin>/docs in / form and sorted.
+ * setup.mjs copyPairs, staleFiles and editedCopies all read this list, so a doc left out of it is neither written,
+ * refreshed nor reported. Throws when docs/ is unreadable.
  * @param {string} pluginRoot
  * @returns {string[]}
  */
-const DEV_DOCS = new Set(['redteam.md']);
 function pluginDocFiles(pluginRoot) {
   const dir = path.join(pluginRoot, 'docs');
-  const out = [];
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.isFile() && e.name.endsWith('.md') && !DEV_DOCS.has(e.name)) out.push(e.name);
-    else if (e.isDirectory()) {
-      try {
-        for (const f of fs.readdirSync(path.join(dir, e.name), { withFileTypes: true }))
-          if (f.isFile() && f.name.endsWith('.md')) out.push(`${e.name}/${f.name}`);
-      } catch {
-        /* unreadable subfolder: nothing to copy from it */
-      }
-    }
-  }
-  return out.sort();
+  const have = new Set(fs.readdirSync(dir));
+  return COPIED_DOCS.filter((f) => have.has(f)).sort();
 }
 
 /**
@@ -320,4 +316,4 @@ function staleStatusLines(pluginRoot, target) {
   return out;
 }
 
-module.exports = { pluginVersion, pluginDocFiles, staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode, modeOf, upstreamText, applyMode };
+module.exports = { pluginVersion, COPIED_DOCS, pluginDocFiles,staleFiles, editedCopies, rulesMissing, RULES_FIX, staleMessage, staleStatusLines, STALE_FIX, MISSION, MODES, forMode, modeOf, upstreamText, applyMode };

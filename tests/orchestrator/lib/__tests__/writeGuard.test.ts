@@ -68,6 +68,21 @@ describe('writeGuard (pure)', () => {
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'app', 'permissions-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
     expect(WG.assessWrite({ agentType: 'track', filePath: at('my-permissions-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
   });
+
+  // GUARD-MSG-1: a state-file deny cost the agent a turn of guessing (47 such denials in agents, 02.12-11.12). Every reason
+  // now ends with one line that names the next step, so the agent's next call is the right one.
+  it('every state-file reason ends with one line: the exact next step', () => {
+    const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'permissions-managed.json'];
+    expect(names.length).toBe(P.length);
+    for (const name of names) {
+      const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
+      const lines = reason.split('\n');
+      expect(lines.length, name).toBe(2);
+      expect(lines[1], name).toMatch(/^Next: \S/);
+      expect(lines[1], name).toMatch(/ravenseat |track-result\.md/);
+    }
+  });
 });
 
 // PLF-28: the push guard's shell-write check (lib/gateEvidence.js tamperReason) is not this task's file; the change is a

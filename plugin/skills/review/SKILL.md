@@ -11,7 +11,7 @@ Argument: **$ARGUMENTS**. The form is `<area> [<lens>]`: the area is a path, a f
 
 **You review and register; you never fix.** Do not change code or tests, do not start tracks, do not run `ravenseat start`,
 `set` or `fill`. Nothing is added to the queue or the plan register before the owner has answered the question in
-step 4. Background: `docs/queue/plan-register.md` (findings and plan entries) and `/ravenseat:add-to-queue` (task fields).
+step 4. Background: `${CLAUDE_PLUGIN_ROOT}/docs/plan-register.md` (findings and plan entries) and `/ravenseat:add-to-queue` (task fields).
 `<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
 ## Growing your gates

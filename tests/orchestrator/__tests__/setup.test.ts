@@ -434,18 +434,21 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
 
   it('--overwrite tells a file with new content from one that is already the same, also with other line endings', () => {
     setupProject({ target });
-    const guide = join(target, 'docs', 'queue', 'guide.md');
+    // SETUP-SRC-2: CLAUDE.queue.md is the edited copy; an old doc copy (guide.md) is never replaced.
+    const guide = join(target, 'CLAUDE.queue.md');
     const mission = join(target, 'docs', 'queue', 'mission-template.md');
     writeFileSync(guide, 'my own edit\n');
+    writeFileSync(join(target, 'docs', 'queue', 'guide.md'), 'an old copy\n');
     writeFileSync(mission, readFileSync(mission, 'utf8').replace(/\r?\n/g, '\r\n'));
     const crlf = readFileSync(mission, 'utf8');
     const dry = setupProject({ target, overwrite: true, dry: true });
-    expect(dry.replaced).toEqual(['docs/queue/guide.md']);
+    expect(dry.replaced).toEqual(['CLAUDE.queue.md']);
     expect(dry.same).toContain('docs/queue/mission-template.md');
     expect(readFileSync(guide, 'utf8')).toBe('my own edit\n');
     setupProject({ target, overwrite: true });
     expect(readFileSync(guide, 'utf8')).not.toBe('my own edit\n');
     expect(readFileSync(mission, 'utf8')).toBe(crlf);
+    expect(readFileSync(join(target, 'docs', 'queue', 'guide.md'), 'utf8')).toBe('an old copy\n');
   });
 
   it('never replaces an existing workflow, also not with --overwrite, and names other workflows', () => {
