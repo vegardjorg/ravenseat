@@ -57,6 +57,20 @@ describe('gapCriteriaBlock lists the folded parts', () => {
     expect(text).toContain('- PH.2.1: I renders the list');
   });
 
+  it('through reviewerPrompt: the reviewer-gap prompt lists the parts only when the caller passes the queue', () => {
+    const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    const q = queue();
+    const args = { o: q.tasks[0], type: 'reviewer-gap', folder: '/tmp/pkg', classes: [] };
+    const withQueue = R.reviewerPrompt({ ...args, queue: q }) as string;
+    expect(withQueue).toContain('- PH.2.1: I renders the list');
+    expect(withQueue).toContain('- PH.3.1: M logs the error');
+    const without = R.reviewerPrompt(args) as string;
+    expect(without).toContain('- A1: host criterion one');
+    expect(without).not.toContain('PH.2.1');
+    // Another reviewer type never gets the gap block.
+    expect(R.reviewerPrompt({ ...args, type: 'reviewer', queue: q })).not.toContain('PH.2.1');
+  });
+
   it('without a queue, or a task without parts, the block is unchanged (no part lines)', () => {
     const q = queue();
     const before = DC.gapCriteriaBlock(q.tasks[0]);

@@ -654,7 +654,7 @@ export function receivePackage({
   const catchable = require('./lib/findingLine.js').catchableOn(CONFIG);
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
-    fs.writeFileSync(file, L.reviewerPrompt({ o: o0, type, folder, base: BASE, delta, door: doorOn, catchable }) + '\n');
+    fs.writeFileSync(file, L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable }) + '\n');
     return { type, file };
   });
   return {
