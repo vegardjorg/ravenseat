@@ -149,7 +149,90 @@ function holdActorError(by, tasks = []) {
   return `${String(by).trim()} is an agent: only the owner or the orchestrator holds or continues a task in review`;
 }
 
+// ---- Set aside: a review task that waits takes no run slot (SLOT-FREE-1) ----------------------------------------------
+//
+// WHY (owner 12.12, "Noe som venter kan absolutt ikke holde på en plass"): REVIEW-PILE (11.12) let every review task
+// hold its run slot until merged. On 12.12 all 4 slots were held by review tasks that waited on the owner or on a base
+// conflict (OWN-2 18 h, GUARD-MSG-1 34 h) while 0 tracks ran. A review task that WAITS is now set aside by itself: it
+// takes no run slot and counts only against maxReview. One that is being worked on (received, merged, gates running,
+// or touched within spinMin) still holds its slot, so a review pile that is moving still stops new starts.
+// Unlike a hold (park) nothing is stored: the reason is read from the task each time, and it ends by itself when the
+// block closes, the question is answered or the task is touched again.
+
+/** Open block codes that mean the task waits on the owner (monitor.js BLOCK_CODES). */
+const OWNER_WAIT_CODES = Object.freeze(['owner-question', 'track-question', 'merge-hold', 'merge-guard']);
+/** Open block codes that mean the task waits on a conflict with the base. */
+const BASE_WAIT_CODES = Object.freeze(['merge-conflict']);
+/** Used when the queue gives no spinMin (lib/trackSpin.js SPIN_DEFAULT_MIN). */
+const SPIN_FALLBACK_MIN = 15;
+
+function resolvedSetOf(resolved) {
+  if (resolved instanceof Set) return resolved;
+  if (Array.isArray(resolved)) return new Set(resolved);
+  return resolved && typeof resolved === 'object' ? new Set(Object.keys(resolved)) : new Set();
+}
+
+/** The open block on a task (no `to`), newest first, or null. */
+function openBlock(o) {
+  const list = Array.isArray(o?.blocks) ? o.blocks : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) if (list[i] && !list[i].to) return list[i];
+  return null;
+}
+
+/**
+ * Why a review task waits now (so it takes no run slot), or null when it is worked on, is held (park; counted apart)
+ * or is not a review task. In order: `busy` (the ids being received or merged now, gates running) holds the slot;
+ * an open owner block (owner-question, track-question, merge-hold, merge-guard); an open merge-conflict block (the
+ * base); an unanswered owner card (merge_waiting_on or waiting_on not in resolved); no activity for more than spinMin
+ * minutes (reviewIdle.js lastTouch; spinMin 0 = off; a task with no known time is not called idle). Pure.
+ * @param {object} o the task
+ * @param {{ now?: number, resolved?: string[]|Set<string>|object, spinMin?: number, busy?: Set<string>|null }} [opt]
+ * @returns {string|null}
+ */
+function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null } = {}) {
+  if (!o || !reviewHolder(o) || heldInReview(o, now)) return null;
+  if (busy?.has?.(o.id)) return null;
+  const b = openBlock(o);
+  if (b && OWNER_WAIT_CODES.includes(b.code)) return `waits on the owner (open block ${b.code})`;
+  if (b && BASE_WAIT_CODES.includes(b.code)) return `waits on a conflict with the base (open block ${b.code})`;
+  const rs = resolvedSetOf(resolved);
+  const cards = [...new Set([...(o.merge_waiting_on ?? []), ...(o.waiting_on ?? [])])].filter((id) => !rs.has(id));
+  if (cards.length) return `waits on an owner card (${cards.join(', ')})`;
+  const min = Number(spinMin);
+  if (Number.isFinite(min) && min > 0) {
+    // Loaded here: reviewIdle.js requires this file.
+    const last = require('../reviewIdle.js').lastTouch(o);
+    if (last > 0 && now - last > min * 60_000)
+      return `no activity for ${Math.round((now - last) / 60_000)} min (over spinMin ${min})`;
+  }
+  return null;
+}
+
+/**
+ * The review tasks set aside now, in queue order: [{ id, why }] (reviewWaitReason).
+ * @param {object[]} tasks
+ * @param {Parameters<typeof reviewWaitReason>[1]} [opt]
+ */
+function setAsideList(tasks, opt = {}) {
+  const out = [];
+  for (const o of tasks ?? []) {
+    const why = reviewWaitReason(o, opt);
+    if (why) out.push({ id: o.id, why });
+  }
+  return out;
+}
+
+/** One line per task set aside, for fill and next: "SET ASIDE <id>: <why>; takes no run slot (counts against maxReview)". */
+function setAsideLines(list) {
+  return (list ?? []).map((x) => `SET ASIDE ${x.id}: ${x.why}; takes no run slot (counts only against maxReview)`);
+}
+
 module.exports = {
+  OWNER_WAIT_CODES,
+  BASE_WAIT_CODES,
+  reviewWaitReason,
+  setAsideList,
+  setAsideLines,
   HOLD_STATUS,
   heldInReview,
   countsAgainstReview,

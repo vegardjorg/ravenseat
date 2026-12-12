@@ -41,10 +41,17 @@ function maxReviewFor(g) {
  * counterAsAgent) toward maxConcurrent and maxDPlus; all that own something (active ones, not records outside the queue)
  * toward maxDb and maxPerDomain; review and delivered ones (reviewHolder) toward maxReview. `reviewLine` is the one line
  * fill and next print when the review column is full, otherwise null.
+ * SLOT-FREE-1 (owner 12.12): a review task that waits (reviewHold.js reviewWaitReason: an open owner or base-conflict
+ * block, an unanswered owner card, no activity past spinMin) is set aside: no run slot, only maxReview. `setAside` lists
+ * them with the reason, `setAsideLines` is one line each for fill and next. `busy` (option): the ids being received or
+ * merged now (gates running); they keep their slot whatever else they wait on.
+ * @param {object} queue
+ * @param {{ now?: number, busy?: Set<string>|null }} [opt]
  * @returns {{ limits: object, agents: number, available: number, dPlus: number, db: number, perDomain: Map<string, number>,
- *   review: number, maxReview: number|null, reviewIds: string[], reviewFull: boolean, reviewLine: string|null }}
+ *   review: number, maxReview: number|null, reviewIds: string[], reviewFull: boolean, reviewLine: string|null,
+ *   reviewSlots: number, setAside: { id: string, why: string }[], setAsideLines: string[] }}
  */
-function spaceUse(queue) {
+function spaceUse(queue, { now = Date.now(), busy = null } = {}) {
   const tasks = queue.tasks ?? [];
   const g = { ...DEFAULT_LIMITS, ...(queue.limits ?? {}) };
   // Records outside the queue own files (blockers), but take no slot within the limits.
@@ -55,13 +62,23 @@ function spaceUse(queue) {
   const inReview = tasks.filter((o) => reviewHolder(o) && !RH.heldInReview(o)).map((o) => o.id);
   const maxReview = maxReviewFor(g);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
+  const takesSlot = g.reviewTakesSlot !== false;
+  const setAside = takesSlot
+    ? RH.setAsideList(tasks, { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue), busy })
+    : [];
+  const asideIds = new Set(setAside.map((x) => x.id));
+  const reviewSlots = takesSlot ? inReview.filter((id) => !asideIds.has(id)).length : 0;
   return {
     limits: g,
     agents: agents.length,
-    // REVIEW-PILE (owner 11.12, as HMS): a task in review still takes its slot until it is merged, so a pile in review
-    // stops new starts and review is emptied first. limits.reviewTakesSlot false gives the JAM-3 split back.
-    // A task held in review (park) was set aside on purpose and takes no slot (audit P0-2, 11.12).
-    available: g.maxConcurrent - agents.length - (g.reviewTakesSlot === false ? 0 : inReview.length),
+    // REVIEW-PILE (owner 11.12, as HMS): a task in review that is being worked on takes its slot until it is merged, so
+    // a moving pile in review stops new starts and review is emptied first. limits.reviewTakesSlot false gives the JAM-3
+    // split back. A task held in review (park) was set aside on purpose and takes no slot (audit P0-2, 11.12); one that
+    // waits is set aside by itself (SLOT-FREE-1, owner 12.12: something that waits must never hold a slot).
+    available: g.maxConcurrent - agents.length - reviewSlots,
+    reviewSlots,
+    setAside,
+    setAsideLines: RH.setAsideLines(setAside),
     dPlus: agents.filter((o) => o.class === 'D+').length,
     db: owners.filter(hasMigr).length,
     perDomain,
@@ -528,9 +545,16 @@ const LIMIT_EXTRA = ['parallelThreshold', 'minFreeMemoryPct', 'allSlotsFreeMemor
 /** The review WIP limit's name (JAM-3, `ravenseat limit maxReview <n>`); parsed by parseLimit, read by maxReviewFor. */
 const LIMIT_REVIEW = 'maxReview';
 
-/** A limit value as text: null = "off", true/false = "on"/"off". */
+/**
+ * Whether a review task that is being worked on takes a run slot (REVIEW-PILE; default on, "off" = the JAM-3 split).
+ * SLOT-FREE-1: settable with `ravenseat limit reviewTakesSlot on|off`. Parsed apart from LIMIT_EXTRA until it has its
+ * row in the settings registry (settings/project.js limits.*), which every LIMIT_EXTRA name needs.
+ */
+const LIMIT_REVIEW_SLOT = 'reviewTakesSlot';
+
+/** A limit value as text: null = "off", true/false = "on"/"off". reviewTakesSlot not set = "on" (its default). */
 function limitText(name, v) {
-  if (v == null) return 'off';
+  if (v == null) return name === LIMIT_REVIEW_SLOT ? 'on' : 'off';
   if (typeof v === 'boolean') return v ? 'on' : 'off';
   return String(v);
 }
@@ -552,8 +576,14 @@ function parseLimit(name, raw, current) {
     if (!/^\d+$/.test(s)) return { error: `${name} must be an integer ≥ 0 or "off"` };
     return { val: Number(s) };
   }
+  if (name === LIMIT_REVIEW_SLOT) {
+    const x = String(raw ?? '').trim().toLowerCase();
+    if (['on', 'yes', 'true'].includes(x)) return { val: true };
+    if (['off', 'no', 'false'].includes(x)) return { val: false };
+    return { error: `${name} must be "on" (review work being received or merged holds a run slot) or "off"` };
+  }
   if (!LIMIT_NAME.includes(name) && !LIMIT_EXTRA.includes(name))
-    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA].join(', ')})` };
+    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA, LIMIT_REVIEW_SLOT].join(', ')})` };
   // Interpreted in queueDiagnose (loaded here, not at the top, because queueDiagnose itself uses this file).
   if (name === 'parallelThreshold') return require('../queueDiagnose.js').parseThreshold(raw);
   const s = String(raw ?? '').trim();
@@ -607,6 +637,7 @@ module.exports = {
   BASE_FIX_PASSES,
   isFixTask,
   LIMIT_REVIEW,
+  LIMIT_REVIEW_SLOT,
   budgetGuard,
   parseNightWindow,
   inNightWindow,
