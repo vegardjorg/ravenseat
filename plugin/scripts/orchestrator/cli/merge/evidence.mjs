@@ -393,7 +393,7 @@ const trackPlanMemo = new Map();
  * - reviewed: the fix round's base (reviewedBase), else null; base: the commit the gate's commands diff against
  *   (QUEUE_GATE_BASE: reviewed, else the fork point, as gates.mjs gives it through lib/trackDiff.js gateBase);
  * - probe: the class's own test command with --list (lib/gateClass.js probeFor), or none with the reason;
- * - budgetSec: the class's estimated-time budget (lib/gateClass.js planBudget);
+ * - budgetSec: the class's estimated-time budget (lib/gateClass.js planBudget); null without gates.byClass;
  * - estimate: filled in by the probe (files and seconds), null until then.
  * Re-made when the tip, the task's class or review_sha, the place or the config changed (the memo key).
  */
@@ -414,7 +414,9 @@ export function trackPlan(o, { tip, cwd = null }) {
   const plan = {
     id: o?.id ?? null, tip, pick, cls: pick.cls, commands: pick.commands, reviewed, base,
     probe: GC.probeFor(pick, CONFIG.receiveChecks?.wideProbe, CONFIG.gates),
-    budgetSec: GC.planBudget(pick.cls, CONFIG.receiveChecks),
+    // Fix round 1 (M1): only with gates.byClass is the pick the class's own; without it every class runs gates.quick
+    // (the D scope), so a class budget would defer nearly every U or K gate. There the old wideProbe rule stays alone.
+    budgetSec: GC.byClassOn(CONFIG.gates) ? GC.planBudget(pick.cls, CONFIG.receiveChecks) : null,
     estimate: null,
   };
   trackPlanMemo.set(key, plan);

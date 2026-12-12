@@ -48,17 +48,17 @@ function fakeTestChanged(estimateSec: number) {
   return { tc: `node "${file}"`, calls };
 }
 
-function setup(cls: string, estimateSec: number, receiveChecks: Record<string, unknown> = {}) {
+function setup(cls: string, estimateSec: number, receiveChecks: Record<string, unknown> = {}, { byClass = true } = {}) {
   const f = fakeTestChanged(estimateSec);
   const lint = 'node -e "process.exit(0)"';
   const gates = {
     quick: [lint, `${f.tc} --gate`],
-    byClass: { U: [lint], K: [lint, `${f.tc} --gate --unit-only`], D: [lint, `${f.tc} --gate`] },
+    ...(byClass ? { byClass: { U: [lint], K: [lint, `${f.tc} --gate --unit-only`], D: [lint, `${f.tc} --gate`] } } : {}),
   };
   const p = project({ gates: gates.quick, config: { gates, receiveChecks: { wideProbe: `${f.tc} --gate --list`, ...receiveChecks } }, tasks: [task('A', { class: cls })] });
-  p.localDelivers('A');
-  const A = () => p.taskOf('A') as { status: string; gate_check?: Record<string, unknown> };
-  return { p, A, ...f };
+  const scratch = p.localDelivers('A');
+  const A = () => p.taskOf('A') as { status: string; review_sha?: string; gate_check?: Record<string, unknown> };
+  return { p, A, scratch, ...f };
 }
 
 const probes = (calls: Call[]) => calls.filter((c) => c.argv.includes('--list'));
@@ -109,5 +109,47 @@ describe('TEST-EFF-2: one test plan for the receive probe and the gate', () => {
     expect(r.out).not.toMatch(/GATE DEFERRED/);
     expect(gateRuns(calls())).toHaveLength(1);
     expect(A().gate_check).toMatchObject({ ok: true });
+  }, 240_000);
+
+  // Fix round 1 (M1): without gates.byClass every class runs gates.quick, so no class budget applies there.
+  it('without gates.byClass a U task with a large estimate is not deferred by a budget; the fixed wideProbe runs', () => {
+    const { p, A, calls } = setup('U', 100, {}, { byClass: false });
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    expect(probes(calls()).map((c) => c.argv)).toEqual([['--gate', '--list']]);
+    expect(r.out).not.toMatch(/GATE DEFERRED/);
+    expect(gateRuns(calls())).toHaveLength(1);
+    expect(A().gate_check).toMatchObject({ ok: true });
+  }, 240_000);
+
+  // Fix round 1 (L4): after a fix round the plan's base is the reviewed tip (HF-7), for the probe and the gate alike.
+  it('in a fix round the probe and the gate both get the green review_sha as base', () => {
+    const { p, A, scratch, calls } = setup('K', 5);
+    expect(p.run('receive', 'A').code).toBe(0);
+    const tip1 = p.g(['rev-parse', 'queue/A']);
+    expect(A().review_sha).toBe(tip1);
+    fs.writeFileSync(path.join(scratch, 'findings.md'), 'FINDINGS H=0 M=1 L=0\n- M1 lib/A.ts:1 the value');
+    const res = p.run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings.md'), '--from', 'reviewer');
+    expect(res.code, res.out).toBe(0);
+    // The fix round's agent: the branch checked out again, one commit, its RESULT line.
+    const wt = path.join(p.repo, '.claude', 'worktrees', 'agent-A');
+    p.g(['switch', '-q', 'queue/A'], wt);
+    fs.appendFileSync(path.join(wt, 'lib', 'A.ts'), 'fix round 1\n');
+    p.g(['commit', '-q', '-am', 'fix: A round 1'], wt);
+    const dir = path.join(scratch, 'A-r1');
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, 'track-result.md');
+    fs.writeFileSync(f, 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n');
+    const later = Date.now() / 1000 + 120;
+    fs.utimesSync(f, later, later);
+    const before = calls().length;
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    const round = calls().slice(before);
+    const [probe] = probes(round);
+    const [gate] = gateRuns(round);
+    expect(probe?.base).toBe(tip1);
+    expect(gate?.base).toBe(tip1);
+    expect(r.out).toContain(`only the changes since the last review at ${tip1.slice(0, 12)}`);
   }, 240_000);
 });
