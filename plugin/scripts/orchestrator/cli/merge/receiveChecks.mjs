@@ -10,12 +10,15 @@
 // the state `timeout`, not red (no fix round; the package and reviewers go on); a quick gate the wide probe calls wide
 // is deferred to the batch gate; and receive gates run through the receive lane of the gate queue,
 // gateQueue.slots at a time (RCV-LOCK; a lane wait that runs out exits 1 with NOT RECEIVED).
+// RCV-DEDUP-1 (FR-87): one receive per track at a time (claimReceive, before anything runs; a second one stops with
+// ALREADY RECEIVING and the live run's --wait line), and ravenseat's own red quick run on an unchanged tip is reused,
+// not run again (redGateReused; `--rerun-gates` runs it anew).
 //
 // Used by: cli/merge.mjs (cmdReceive), cli/merge/receive.mjs, cli/merge/receiveRecord.mjs, cli/merge/mergeChecks.mjs.
 // Tested in: __tests__/redteam/redOnBase-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
 //   __tests__/catalogChecksFlow.test.ts, __tests__/redteam/controlFiles-cli.test.ts, __tests__/queueDoneCheck.test.ts,
 //   __tests__/queueGateBroken.test.ts, __tests__/queueAttempt.test.ts, lib/__tests__/scopeNotes.test.ts,
-//   __tests__/redteam/fixPlateau-cli.test.ts (RCV-1).
+//   __tests__/redteam/fixPlateau-cli.test.ts (RCV-1), lib/__tests__/receiveDedup.test.ts (RCV-DEDUP-1).
 // =============================================================
 
 import fs from 'node:fs';
@@ -23,7 +26,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import {
-  BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, pulseCursor, read, require, TIME_LOG,
+  a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, pulseCursor, read, require, TIME_LOG,
 } from '../context.mjs';
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
@@ -45,6 +48,9 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // gateEvidence.mode off (owner decision B2): a track that says gates=OK is taken at its word, nothing runs; without
   // that claim receive runs them as in own.
   const trackSaidGreen = GE_MODE === 'off' && /^ok$/i.test(String(result?.gates ?? '').trim()) && result?.status !== 'PARTIAL';
+  // RCV-DEDUP-1: one receive per track at a time, claimed before anything runs (no worktree set-up, probe or gate), so a
+  // second receive of the same id stops at once and names the live run to wait for.
+  claimReceive(id);
   // FR-29: a branch no worktree holds gets one (git worktree add, prepare-track --continue) before anything runs on it.
   if (result?.status !== 'PARTIAL' && (quickCommands(o0, branch).length ||String(o0.done_when ?? '').trim()))
     ensureTrackWorktree(o0, { branch, scratch });
@@ -58,7 +64,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
       ? { status: 'off' }
       : trackSaidGreen
         ? trackWordGates(branch)
-        : (wideGateDeferred(o0, { branch }) ?? receiveGatesInLane(o0, { branch, scratch }));
+        : (redGateReused(o0, { branch, scratch }) ?? wideGateDeferred(o0, { branch }) ?? receiveGatesInLane(o0, { branch, scratch }));
   // A run that changed what runs at the next git command (or the evidence store) is the owner's decision: no red path,
   // no blocker, no fix round, no attempt closed. The rerun hits the drift stop while the hook is there, else runs again.
   if (gateCheck.tampered)
@@ -418,13 +424,22 @@ function claimReceive(id) {
     } catch {
       held = null;
     }
-    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held))
+    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held)) {
+      // RCV-DEDUP-1: the live run's own --wait line (the oldest wait-mode receive run of this id that is not this
+      // process's own runner); a receive in another session's foreground has no run to attach to.
+      const run = liveReceiveRun(id);
       die(
-        `ALREADY RECEIVING: ${id} is being received by pid ${held.pid} since ${held.at ?? '?'}; this second receive ` +
-          `stops so the same gate does not run twice. Wait for that run to end (${CLI} receive --wait <run-id>). ` +
-          'Nothing changed.',
+        `ALREADY RECEIVING: ${id} is being received by pid ${held.pid} since ${held.at ?? '?'}` +
+          (run
+            ? ` (run ${run.id}, started ${run.started}); this second receive starts no gate, so the same gate does not ` +
+              `run twice. Next: ${CLI} receive --wait ${run.id}`
+            : '; that receive runs in the foreground of another session (no wait-mode run to attach to), and this ' +
+              `second receive starts no gate, so the same gate does not run twice. Run ${CLI} receive ${id} again ` +
+              'once it has ended.') +
+          ' Nothing changed.',
         1,
       );
+    }
     // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
     try {
       if (raw == null || fs.readFileSync(file, 'utf8') === raw) fs.rmSync(file, { force: true });
@@ -432,6 +447,112 @@ function claimReceive(id) {
       // error-ignored: gone already; the next exclusive write decides
     }
   }
+}
+
+/**
+ * RCV-DEDUP-1: the live wait-mode receive run of `id` (lib/pulseRuns.js runFacts: a running `receive` run whose
+ * arguments name the id), the oldest first, leaving out this process's own run (its runner is this process's parent,
+ * the pid in `<run>.pid`). { id, started } or null (none, or the runs folder cannot be read).
+ */
+function liveReceiveRun(id) {
+  try {
+    const W = require('./lib/waitMode.js');
+    const folder = W.runsFolder(FOLDER);
+    const now = Date.now();
+    const runnerPid = (runId) => {
+      try {
+        return Number(fs.readFileSync(path.join(folder, `${runId}.pid`), 'utf8').trim());
+      } catch {
+        return NaN;
+      }
+    };
+    const runs = require('./lib/pulseRuns.js')
+      .runFacts(FOLDER, now)
+      .filter((r) => r.command === 'receive' && (r.args ?? []).map(String).includes(String(id)) && runnerPid(r.id) !== process.ppid)
+      .sort((x, y) => (y.ageMs ?? 0) - (x.ageMs ?? 0));
+    if (!runs.length) return null;
+    const r = runs[0];
+    const started = Number.isFinite(r.ageMs) ? `${new Date(now - r.ageMs).toISOString().slice(0, 19).replace('T', ' ')} UTC` : 'at an unknown time';
+    return { id: r.id, started };
+  } catch {
+    return null; // error-ignored: no run to name; the stop line says so
+  }
+}
+
+/** RCV-DEDUP-1: how much older than its evidence entry a receive gate log may be (a gate run is capped well under it). */
+const RED_LOG_BEFORE_MS = 4 * 3600_000;
+/** RCV-DEDUP-1: how much newer: the log is written during the run, the entry when it ends; a later run rewrites it. */
+const RED_LOG_AFTER_MS = 2 * 60_000;
+
+/**
+ * RCV-DEDUP-1 (FR-87): ravenseat's own RED quick run on exactly this tip and gate setup is not run again. Receive gives
+ * the stored result as if it had just run: the same red gate check (record, tail, log), so the same NOT DONE text, the
+ * same "gate cannot run" verdict and the same fix round follow, with one line naming the reused run (sha, time).
+ * `--rerun-gates` runs the gates anyway (a flaky suspicion). Reused only when the stored run is a real red (not
+ * tampered, not stopped by its time budget: those run again as before) and this task's receive gate log of that run is
+ * still there (gates-receive-<id>.log in the scratchpad, written within the run's window), since the fix brief and the
+ * broken-gate verdict read it. Returns the gate check, or null (the gates run as before).
+ */
+function redGateReused(o, { branch, scratch }) {
+  if (a.includes('--rerun-gates')) return null;
+  const commands = quickCommands(o, branch);
+  if (!commands.length) return null;
+  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (!tip) return null;
+  const GE = require('./lib/gateEvidence.js');
+  const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
+  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust });
+  if (!known || known.ok !== false || known.kind !== 'quick' || known.tampered || known.timed_out) return null;
+  const folder = scratch ?? FOLDER;
+  const logFile = path.join(folder, `gates-receive-${o.id}.log`);
+  let text = null;
+  try {
+    const at = Date.parse(known.time);
+    const mtime = fs.statSync(logFile).mtimeMs;
+    if (Number.isFinite(at) && mtime >= at - RED_LOG_BEFORE_MS && mtime <= at + RED_LOG_AFTER_MS) text = fs.readFileSync(logFile, 'utf8');
+  } catch {
+    text = null;
+  }
+  if (text == null) {
+    console.log(
+      `Gates red at ${String(tip).slice(0, 12)} before (ravenseat's own run at ${known.time}), but that run's log is gone, ` +
+        'so receive runs the quick gates again.',
+    );
+    return null;
+  }
+  const DC = require('./lib/doneCheck.js');
+  const tail = DC.tailOf(text, DC.doneCheckSetup(CONFIG).tailLines);
+  const file = path.join(folder, `gates-${o.id}.md`);
+  fs.writeFileSync(
+    file,
+    [
+      `# Quick gates for ${o.id} at ${String(tip).slice(0, 12)}: RED (exit ${known.exit ?? '?'})`,
+      '',
+      `- Commands: ${commands.map((c) => `\`${c}\``).join(', ')}`,
+      `- Reused: ravenseat's own run at ${known.time} on this commit (not run again; ${CLI} receive ${o.id} --rerun-gates runs it anew)`,
+      '',
+      `The last ${tail.length} line(s) of the output:`,
+      '',
+      '~~~~',
+      ...tail,
+      '~~~~',
+      '',
+    ].join('\n'),
+  );
+  console.log(
+    `Gates RED at ${String(tip).slice(0, 12)} (exit ${known.exit ?? '?'}): reused ravenseat's own red run at ${known.time} on ` +
+      `this commit and gate setup; not run again (${CLI} receive ${o.id} --rerun-gates runs it anew).`,
+  );
+  return {
+    status: 'red',
+    record: {
+      ok: false, kind: 'quick', tip, at: new Date().toISOString(), ran: false, reused: true, exit: known.exit ?? null, file,
+      evidence_at: known.time, evidence_id: known.id,
+    },
+    check: { run: { tail, exit: known.exit ?? null }, file },
+    log: text,
+    commands,
+  };
 }
 
 function takeReceiveLane(id) {
@@ -490,7 +611,6 @@ function takeReceiveLane(id) {
 /** receiveGates in the receive lane (takeReceiveLane), unless nothing will run (no quick gates, or a green run to reuse). */
 function receiveGatesInLane(o, { branch, scratch }) {
   const commands = quickCommands(o, branch);
-  claimReceive(o.id);
   const lane = commands.length && !greenKnown(branch, commands) ? takeReceiveLane(o.id) : null;
   try {
     return receiveGates(o, { branch, scratch });
