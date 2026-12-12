@@ -10,15 +10,16 @@
 // Scope: only --full. A quick gate (receive's evidence for a track) keeps running every command, so one fix round sees
 // all its red lines at once; a delta run picks its own commands. A command that ran nothing on purpose (NOT RUN,
 // trackDiff NOT_RUN_EXIT) is not red and stops nothing.
-// Setting: gates.failFast (default true; false = every command runs, as before).
-// Pure, no I/O: gates.mjs asks shouldSkip before each command and prints skippedLine. Tested in
-// lib/__tests__/gateRun.test.ts.
+// Setting: gates.failFast (default false = every command runs, as before; true = stop at the first red). gates.mjs also
+// stops when QUEUE_GATE_FAIL_FAST=1 (merge --batch). A run that skipped a command gets no file rerun, so a flaky-green
+// rerun can never stand in for the commands that never ran (TC-0: npm run redteam only after a green suite).
+// Pure, no I/O: gates.mjs reads failFastOn once.
 // =============================================================
 'use strict';
 
-/** Is failFast on for this run? Only a full run; any value other than false is on (the default). */
+/** Is failFast on for this run? Only a full run, and only when gates.failFast is true (default off). */
 function failFastOn(gatesConfig, mode) {
-  return mode === 'full' && gatesConfig?.failFast !== false;
+  return mode === 'full' && gatesConfig?.failFast === true;
 }
 
 /**
@@ -33,7 +34,7 @@ function shouldSkip({ on, failed }) {
 /** The one line for a skipped command, on screen and in the log. One line, no control characters. */
 function skippedLine(command, redCommand) {
   const one = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
-  return `SKIPPED: \`${one(command)}\` did not run (gates.failFast: \`${one(redCommand)}\` is red; false runs every command).`;
+  return `SKIPPED: \`${one(command)}\` did not run (fail-fast: \`${one(redCommand)}\` is red).`;
 }
 
 /** A run with a skipped command is not green, whatever the commands that ran say. */

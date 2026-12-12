@@ -1643,8 +1643,11 @@ const timedOutGates = new Set();
 // with STALL_EXIT, never 1 (stallOnly).
 const stalledGates = new Set();
 const skippedAfterStall = [];
-/** HF-3: QUEUE_GATE_FAIL_FAST=1 (the batch gate): no command starts after a red one; those land here. */
-const FAIL_FAST = process.env.QUEUE_GATE_FAIL_FAST === '1';
+/**
+ * HF-3: QUEUE_GATE_FAIL_FAST=1 (the batch gate), or gates.failFast true on a --full run (TC-0, lib/gateRun.js): no
+ * command starts after a red one; those land here.
+ */
+const FAIL_FAST = process.env.QUEUE_GATE_FAIL_FAST === '1' || require('./lib/gateRun.js').failFastOn(K.gates, mode);
 const skippedAfterRed = [];
 const STALL_MS = noProgressMs();
 // RV-GWD: the exit code of a run that only stalled: 3, gates.mjs's NOT COMPLETED (as a wait that gave up, notCompleted):
@@ -1948,8 +1951,11 @@ function raiseLease(grantedSec) {
 for (const command of gates) {
   if (FAIL_FAST && failedGates.length && !stalledGates.size) {
     // HF-3: a fail-fast run (the batch gate sets QUEUE_GATE_FAIL_FAST=1) starts nothing after the first red command:
-    // the verdict is red already, and the culprit search runs only the red command per step.
+    // the verdict is red already, and the culprit search runs only the red command per step. TC-0: gates.failFast too.
     skippedAfterRed.push(command);
+    const skipped = require('./lib/gateRun.js').skippedLine(command, failedGates[0]);
+    console.log(skipped);
+    if (logFile) fs.appendFileSync(logFile, `\n${skipped}\n`);
     continue;
   }
   if (stalledGates.size) {
@@ -2041,8 +2047,15 @@ let flakyGates = [];
 // the command rerun below; a --full run never does. A --quick run with a red command that ran no tests (a linter) is
 // left to the command rerun as before, without a file rerun line.
 const FILE_SETUP = TF.fileSetup(K);
+// TC-0: a fail-fast run that left commands unstarted gets no file rerun: a flaky-green rerun would end the run green
+// though those commands (npm run redteam after the suite) never ran on this commit. The red stands.
+if (skippedAfterRed.length && failedGates.length && !stalledGates.size) {
+  const text = `No file rerun: ${skippedAfterRed.length} command(s) were not started after the first red one (fail-fast: ${skippedAfterRed.join(' ; ')}). The red stands.`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+}
 const FILE_PLAN =
-  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
+  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !stalledGates.size && !skippedAfterRed.length
     ? TF.filePlan({
         ...FILE_SETUP,
         failed: failedGates,
@@ -2172,7 +2185,8 @@ const RERUN = TF.rerunPlan({
   // rf1: a --full run whose file rerun decided (FILE_PLAN) gets no command rerun: that would rerun the whole suite.
   // GATE-WD: a stalled run is never rerun (its slot is already given back).
   // QUICK-FAIL: a --quick run whose file rerun could not run (FILE_PLAN with only a reason) keeps the command rerun.
-  failed: (FILE_PLAN && (mode === 'full' || FILE_PLAN.runs.length)) || stalledGates.size || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  // TC-0: a fail-fast run that left commands unstarted is never rerun either (the red stands, see the file rerun).
+  failed: (FILE_PLAN && (mode === 'full' || FILE_PLAN.runs.length)) || stalledGates.size || skippedAfterRed.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
@@ -2401,7 +2415,7 @@ if (RED_FILES?.length) {
 // commands as its "files" and as the run-only line, so the batch culprit search runs just them per step (seconds),
 // not the whole full gate per step.
 const RED_COMMANDS_ONLY =
-  FAIL_FAST && !RED_FILES?.length && mode === 'full' && failedCount && !timedOutAny && !surfaceChange && !recorded.tampered &&
+  process.env.QUEUE_GATE_FAIL_FAST === '1' && !RED_FILES?.length && mode === 'full' && failedCount && !timedOutAny && !surfaceChange && !recorded.tampered &&
   failedGates.every((c) => !failingByCommand.get(c)?.length && gateType(c) !== 'test');
 // HF-3b: a test command that died without a summary (no failing file read) is not "run only it": that would be the whole
 // suite per step of the culprit search, without the full gate's own care; the normal red path names it.

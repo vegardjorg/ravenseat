@@ -268,6 +268,25 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     expect(off.calls()).toEqual(['run']);
   }, 120_000);
 
+  // TC-0: gates.failFast true stops a full run at its first red command (npm run redteam never runs after a red suite),
+  // and the skipped command keeps the run red: no file rerun can turn it flaky-green. Off (the default) runs every one.
+  it('gates.failFast: a red suite skips the commands after it, and the red stands (no flaky rerun)', () => {
+    const on = project({ [A]: 'flaky' }, { full: ['vitest run', 'node fail.js'], failFast: true });
+    const r = on.gatesRun();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('SKIPPED: `node fail.js` did not run (fail-fast: `vitest run` is red).');
+    expect(r.out).toContain('No file rerun: 1 command(s) were not started after the first red one');
+    expect(r.out).not.toContain('lint red');
+    expect(r.out).not.toContain('FLAKY:');
+    expect(on.calls()).toEqual(['run']);
+    expect(on.evidence().at(-1)).toMatchObject({ kind: 'full', ok: false });
+    const off = project({ [A]: 'red' }, { full: ['vitest run', 'node fail.js'] });
+    const o = off.gatesRun();
+    expect(o.code).toBe(1);
+    expect(o.out).toContain('lint red');
+    expect(o.out).not.toContain('SKIPPED:');
+  }, 120_000);
+
   it('a dirty tree gets no rerun; a rerun that moves HEAD is red', () => {
     const dirty = project({ [A]: 'flaky' });
     fs.appendFileSync(path.join(dirty.dir, 'README.md'), 'not committed\n');
