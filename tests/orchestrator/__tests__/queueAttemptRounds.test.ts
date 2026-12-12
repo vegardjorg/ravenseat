@@ -49,8 +49,9 @@ describe('ravenseat edit --files (test round 3: N11, N14)', () => {
 });
 
 describe('a PARTIAL delivery is not merged by mistake (test round 3: N17)', () => {
+  // merge.autoAgreed false: the stop as before AUTO-MERGE-1 (on, the default, merges agreed work as partial-auto).
   const delivered = () => {
-    const p = project([task('A')], { gates: { quick: ['node -e "process.exit(0)"'] } });
+    const p = project([task('A')], { gates: { quick: ['node -e "process.exit(0)"'] }, merge: { autoAgreed: false } });
     p.run(['start', 'A']);
     p.branch('A');
     p.worktree('A');

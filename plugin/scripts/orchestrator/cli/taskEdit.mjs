@@ -605,12 +605,15 @@ function addFilesEdit(id) {
     // the same rule as the push guard (lib/pushGuard.js trackAddFilesReason; OF-1c).
     if (inTrack && !OFA.ownTaskIds(inTrack, queue.tasks, PREFIX).includes(id))
       die(`Not changed: a track adds files only to its own task (this worktree is ${inTrack}). Put what ${id} needs in your report.`);
+    const protectedPaths = autoAcceptContext(queue).protectedPaths;
     plan = OFA.addFilesPlan(o, files, {
       tasks: queue.tasks,
-      protectedPaths: autoAcceptContext(queue).protectedPaths,
+      protectedPaths,
       isHotspot: (p) => H.isHotspot(p, hotspots),
       owner,
       existsAtBase,
+      // AUTO-MERGE-1: merge.autoAgreed grants the track's own tests and the files its mission names (lib/autoAgreed.js).
+      autoGrant: require('./lib/autoAgreed.js').grantFor(o, { config: CONFIG, protectedPaths }),
     });
     if (plan.error) die(`Not changed: ${plan.error}`);
     if (!plan.add.length) die(addFilesRefusal(id, plan, OFA));
@@ -622,11 +625,15 @@ function addFilesEdit(id) {
     if (owner) o.edited_at = new Date().toISOString();
   });
   logTime(id, 'files-added', OFA.addedRemark(plan.add, { by: who }));
+  // AUTO-MERGE-1: what merge.autoAgreed granted, with the reason, in its own time log row (lib/autoAgreed.js).
+  const grantedText = plan.granted.map((g) => `${g.path} (${g.reason})`).join(', ');
+  if (plan.granted.length) logTime(id, require('./lib/autoAgreed.js').FILES_GRANTED_EVENT, `merge.autoAgreed: ${grantedText}`);
   if (a.includes('--answer-json')) {
-    console.log(JSON.stringify({ ok: true, id, added: plan.add, already: plan.already, refused: plan.refused, log: lastEntry?.nr ?? null }));
+    console.log(JSON.stringify({ ok: true, id, added: plan.add, already: plan.already, granted: plan.granted, refused: plan.refused, log: lastEntry?.nr ?? null }));
     return;
   }
   console.log(`${id} owned_files: added ${plan.add.join(', ')}${plan.already.length ? ` (already owned: ${plan.already.join(', ')})` : ''}.`);
+  if (plan.granted.length) console.log(`AUTO-GRANT (merge.autoAgreed, logged as "files-auto-granted"): ${grantedText}.`);
   for (const l of addFilesRefusalLines(id, plan, OFA)) console.log(l);
   if (undoHint()) console.log(undoHint());
 }

@@ -210,6 +210,7 @@
   "reviewItems.ownFiles": ["code review","file ownership","fix later"],
   "review.requireFindings": ["code review","required review","approval","reviewer","block merge"],
   "merge.partialStop": ["half done","incomplete","unfinished work","partial result"],
+  "merge.autoAgreed": ["auto merge","without asking","owner yes","partial merge","grant files"],
   "push.ciWatch": ["github actions","failed build","red ci","gh run"],
   "push.ciWatchIntervalSec": ["github actions","polling","how often","api calls"],
   "push.ciWatchTimeoutMin": ["github actions","too slow","waiting forever"],

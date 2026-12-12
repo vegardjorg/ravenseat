@@ -242,13 +242,13 @@ export async function mergeChecks() {
   const state0 = ML.readState(FOLDER, id);
   const force = a.includes('--force');
   // A PARTIAL delivery (receive sets delivered_partial, a later finished delivery clears it): merged only with
-  // --allow-partial, and then the task stays in review, since the track said the rest is not done. The flag stays until
+  // --allow-partial or as partial-auto (merge.autoAgreed), and then the task stays in review, since the track said the rest is not done. The flag stays until
   // a finished delivery is received; the merge never clears it. A resume of such a merge keeps it in review too.
   const keepReview = !!o.delivered_partial;
   const restLine = `${CLI} resume ${id} --reason context, then ${CLI} receive ${id} and ${CLI} merge ${id}`;
   // A partial merge that already went through has nothing left to resume: what is left is the rest of the task.
   if (resume && keepReview && !state0 && o.status === 'review' && o.merge_commit && containsCommit(branchTip, `refs/heads/${BASE}`))
-    die(`${id} was merged with --allow-partial and stays in review: nothing of the merge is left to resume. The rest of the task remains: ${restLine}.`);
+    die(`${id} was merged as a partial merge (--allow-partial or partial-auto) and stays in review: nothing of the merge is left to resume. The rest of the task remains: ${restLine}.`);
   if (resume) {
     const left = state0 ? ML.remainingSteps(state0.plan ?? [], state0.steps_done ?? []) : [];
     if (o.status === 'done' && !left.some((s) => s !== 'done')) {
@@ -281,7 +281,7 @@ export async function mergeChecks() {
     // A partial merge that went through (no merge state left): the branch is in base, and the task waits for the rest.
     if (tipInBase && o.status === 'review' && keepReview && !state0)
       die(
-        `${branch} is already merged into ${BASE}: ${id} was merged with --allow-partial and stays in review until the rest ` +
+        `${branch} is already merged into ${BASE}: ${id} was merged as a partial merge and stays in review until the rest ` +
           `is delivered. Next: ${restLine}. Nothing was done.`,
       );
     // M7: the branch is in base already. A task still in review was cut off after the merge (Ctrl-C, a crash, a stop
@@ -337,16 +337,18 @@ export async function mergeChecks() {
     // Friction: a PARTIAL delivery stops the merge until a finished receive or --allow-partial per merge.
     // merge.partialStop false (default true, a weakened guard doctor names) merges it with one WARNING line instead; the
     // task still stays in review (afterMerge reads delivered_partial), so nothing of the task is marked done.
-    const partialStop = CONFIG.merge?.partialStop !== false;
-    if (o.delivered_partial && partialStop && !a.includes('--allow-partial'))
+    // AUTO-MERGE-1 (lib/autoAgreed.js): merge.autoAgreed on (the default) merges an agreed task's finished part as
+    // "partial-auto" (a time log row, not an override); the task stays in review the same way. Off: the stop below.
+    const AA = require('./lib/autoAgreed.js');
+    const partialMode = o.delivered_partial ? AA.partialMode(CONFIG, o, { flag: a.includes('--allow-partial') }) : null;
+    if (partialMode === 'stop')
       die(
         `STOP: ${id} is not merged. Its last receive was a PARTIAL delivery: unfinished, and no gates ran on it. Next: ${CLI} resume ${id} --reason context${L.openBlockOf(o)?.code === 'track-question' ? ' --answer "<text>"' : ''}, then ${CLI} receive ${id}. ` +
           `On the owner's word only: ${CLI} merge ${id} --allow-partial (logged as "partial-overridden"). Nothing was done.`,
       );
-    if (o.delivered_partial) {
-      logTime(id, 'partial-overridden', `tip ${String(trackTip).slice(0, 12)}`);
-      const why = partialStop ? '--allow-partial' : 'merge.partialStop off';
-      console.log(`WARNING: ${why}: merging ${id}, which the track itself called unfinished; logged as "partial-overridden".`);
+    if (partialMode) {
+      logTime(id, partialMode === 'auto' ? AA.PARTIAL_AUTO_EVENT : 'partial-overridden', `tip ${String(trackTip).slice(0, 12)}`);
+      console.log(AA.partialLine(id, partialMode));
     }
     // The secret scan at receive (H5): a hit stops the merge until a clean receive. The record on the task decides (an
     // open secret-found block too, when the record was removed by hand); --allow-secret is the owner's, logged.

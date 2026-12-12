@@ -571,10 +571,13 @@ export function receivePackage({
           : `The merge stops on them. A fix round that leaves them alone, or merge the owner task first (${CLI} merge --allow-guard overrides, logged).`),
     );
   // OF-1: the files added during the track, and one ready owner command for protected paths the task does not own.
+  // AUTO-MERGE-1: merge.autoAgreed takes the track's own tests and mission files out of the owner question.
+  const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
   for (const l of require('./lib/ownedFilesAdd.js').receiveLines(o0, changedNames, {
     tasks: read().tasks ?? [],
-    protectedPaths: require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths),
+    protectedPaths: ownedProtected,
     cli: CLI,
+    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor(o0, { config: CONFIG, protectedPaths: ownedProtected }) : null,
   }))
     console.log(l);
   // The reuse and scope facts (lib/scopeNotes.js, bolk B1 of the scope drift plan): a name the base already defines, a

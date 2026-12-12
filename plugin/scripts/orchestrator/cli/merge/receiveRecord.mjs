@@ -169,6 +169,12 @@ export function receiveRecord({
         `and only track-result.md is missing, so next: ask the agent for its report, or write it from the commits ` +
         `(git log ${BASE}..${branch}), then receive again; ${resumeCmd} only when work is left.`,
     );
+  else if (result?.status === 'PARTIAL' && require('./lib/autoAgreed.js').partialMode(CONFIG, o0) === 'auto')
+    // AUTO-MERGE-1: merge.autoAgreed merges the finished part of agreed work as partial-auto (lib/autoAgreed.js).
+    console.log(
+      `${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. merge.autoAgreed is on: ${CLI} merge ${id} ` +
+        `takes the finished part in as partial-auto (logged; the merge's own gates run) and ${id} stays in review. For the rest, next: ${resumeCmd}.`,
+    );
   else if (result?.status === 'PARTIAL')
     console.log(`${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. Do not merge it; next: ${resumeCmd}.`);
   // The track's count is its own claim; a report that says nothing was committed, on a branch with commits, is worth a look.
