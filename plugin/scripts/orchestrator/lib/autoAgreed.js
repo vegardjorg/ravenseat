@@ -8,7 +8,8 @@
 //   1. partialMode: a PARTIAL delivery of an agreed task (any task past the proposal: the owner added it, approved it,
 //      or the orchestrator added it approved) merges its finished part as "partial-auto" (a time log row, not an
 //      override); the task stays in review for the rest, the same as --allow-partial. merge.partialStop then holds only
-//      a task that is not agreed. Off: today's stop until --allow-partial.
+//      a task that is not agreed or that waits on the owner's answer (an open track or owner question). Off: today's
+//      stop until --allow-partial.
 //   2. grantReason: `edit <id> --add-files` grants a file the add would refuse only because it already exists in the
 //      protected code folder (ownedFilesAdd.js mustConfirm), when it is a test file of the track (not a red team test)
 //      or a file the title, mission or a bonus line names. Logged as "files-auto-granted" and in the files remark. A
@@ -19,7 +20,7 @@
 //      choices (product, architecture, security, legal, database, dependency, delete, ui, followups) stay questions.
 // Push is never affected: nothing here reads or changes a push rule. Night runs (cli/runOnce.mjs, lib/supervisor.js)
 // still skip a PARTIAL delivery: an unattended tick never merges unfinished work.
-// Pure: no file or process access. Tested in lib/__tests__/autoAgreed.test.ts.
+// Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/autoAgreed.test.ts.
 // =============================================================
 'use strict';
 
@@ -42,9 +43,20 @@ function agreed(task) {
   return !!task && typeof task === 'object' && !['proposed', 'cancelled'].includes(task.status);
 }
 
+/** The open block codes that mean the task waits on the owner's answer (lib/logic/base.js openBlockOf, BLOCK_CODES). */
+const WAITS_ON_OWNER = Object.freeze(['track-question', 'owner-question']);
+
+/** Does the task wait on the owner: an open block (no `to`) with a WAITS_ON_OWNER code? */
+function waitsOnOwner(task) {
+  const blocks = Array.isArray(task?.blocks) ? task.blocks : [];
+  return blocks.some((b) => b && !b.to && WAITS_ON_OWNER.includes(b.code));
+}
+
 /**
  * How merge treats a PARTIAL delivery: 'flag' (--allow-partial, the owner's override), 'off' (merge.partialStop false,
- * a weakened guard), 'auto' (merge.autoAgreed on and the task agreed) or 'stop' (today's stop).
+ * a weakened guard), 'auto' (merge.autoAgreed on, the task agreed and not waiting on the owner's answer) or 'stop'
+ * (today's stop). A PARTIAL delivery with an open question waits for the answer: the answer can change what the
+ * finished part is, so partial-auto never merges past it.
  * @param {object} config the queue config
  * @param {object} task the task
  * @param {{ flag?: boolean }} o flag: --allow-partial was given
@@ -52,7 +64,7 @@ function agreed(task) {
 function partialMode(config, task, { flag = false } = {}) {
   if (flag) return 'flag';
   if (config?.merge?.partialStop === false) return 'off';
-  if (on(config) && agreed(task)) return 'auto';
+  if (on(config) && agreed(task) && !waitsOnOwner(task)) return 'auto';
   return 'stop';
 }
 
@@ -188,6 +200,8 @@ module.exports = {
   TRACK_DECIDES,
   on,
   agreed,
+  WAITS_ON_OWNER,
+  waitsOnOwner,
   partialMode,
   partialLine,
   partialHow,

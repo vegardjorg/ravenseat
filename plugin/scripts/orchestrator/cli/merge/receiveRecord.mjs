@@ -173,7 +173,7 @@ export function receiveRecord({
     // AUTO-MERGE-1: merge.autoAgreed merges the finished part of agreed work as partial-auto (lib/autoAgreed.js).
     console.log(
       `${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. merge.autoAgreed is on: ${CLI} merge ${id} ` +
-        `takes the finished part in as partial-auto (logged; the merge's own gates run) and ${id} stays in review; the rest: ${resumeCmd}.`,
+        `takes the finished part in as partial-auto (logged; the merge's own gates run) and ${id} stays in review. For the rest, next: ${resumeCmd}.`,
     );
   else if (result?.status === 'PARTIAL')
     console.log(`${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. Do not merge it; next: ${resumeCmd}.`);

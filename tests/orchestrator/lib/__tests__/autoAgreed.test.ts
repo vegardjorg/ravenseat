@@ -69,6 +69,16 @@ describe('partialMode: how merge treats a PARTIAL delivery', () => {
     expect(AA.partialMode(ON, T({ status: 'cancelled' }))).toBe('stop');
     expect(AA.partialMode(ON, null)).toBe('stop');
   });
+
+  it('a task that waits on the owner\'s answer (an open track or owner question) still stops; a closed one does not', () => {
+    const open = (code: string) => T({ status: 'review', blocks: [{ code, from: '2026-12-12T00:00:00Z' }] });
+    expect(AA.partialMode(ON, open('track-question'))).toBe('stop');
+    expect(AA.partialMode(ON, open('owner-question'))).toBe('stop');
+    expect(AA.partialMode(ON, open('dependency'))).toBe('auto');
+    const closed = T({ status: 'review', blocks: [{ code: 'track-question', from: '2026-12-12T00:00:00Z', to: '2026-12-12T01:00:00Z' }] });
+    expect(AA.partialMode(ON, closed)).toBe('auto');
+    expect(AA.partialMode(ON, open('track-question'), { flag: true })).toBe('flag');
+  });
 });
 
 describe('grantReason and addFilesPlan: the track\'s own tests and the files its mission names', () => {
