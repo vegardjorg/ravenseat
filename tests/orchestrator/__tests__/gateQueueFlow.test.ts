@@ -132,9 +132,11 @@ function holdForTest(p: ReturnType<typeof project>, i = 0, extra: Record<string,
 }
 
 describe('the time budget', () => {
-  // GQ-1 item 1 (incident 07.12: a wait for a lock held for 2 h was outside every budget): the wait counts.
-  it('counts the wait: a run whose budget ends while it waits ends NOT COMPLETED (exit 3), naming the holder', async () => {
-    const p = project({ quick: [sleepGate(100)] });
+  // GQ-1 item 1 (incident 07.12: a wait for a lock held for 2 h was outside every budget): every wait has an end. Since
+  // U2 the slot wait no longer counts against the budget (budgetAfterWait); with gateQueue.maxWaitMin 0 the budget,
+  // counted from the wait's start, is what ends it.
+  it('with maxWaitMin 0 the budget ends the wait: NOT COMPLETED (exit 3), naming the holder', async () => {
+    const p = project({ quick: [sleepGate(100)], extra: { gateQueue: { maxWaitMin: 0 } } });
     holdForTest(p);
     const log = path.join(p.folder, 'gates.log');
     const t0 = Date.now();
@@ -263,7 +265,8 @@ describe('GQ-1: no single run freezes the queue', () => {
 
   // Item 3: alive, but no output and no child CPU for stuckMin: named in the wait line, never stopped.
   it('a holder without progress for its stuckSec is named STUCK with its pid and command; nothing is stopped', async () => {
-    const p = project({ quick: [sleepGate(100)] });
+    // maxWaitMin 0: the 3 s budget from the wait's start ends the wait (the wait is outside the budget since U2).
+    const p = project({ quick: [sleepGate(100)], extra: { gateQueue: { maxWaitMin: 0 } } });
     holdForTest(p, 0, { stuckSec: 60, started: new Date(Date.now() - 30 * 60_000).toISOString() });
     fs.writeFileSync(
       path.join(p.queueRoot, 'slot-0', 'progress.json'),
@@ -277,7 +280,10 @@ describe('GQ-1: no single run freezes the queue', () => {
   }, 60_000);
 
   it('the holder notes its command and output in the slot while it runs', async () => {
-    const p = project({ quick: [`node -e "console.log('tick');setTimeout(()=>{},3000)"`] });
+    // A script file, not `node -e`: the slot note redacts an inline script (lib/silentSnapshot.js redactCommand), and
+    // it should, since other projects can read the shared slot folder.
+    const p = project({ quick: ['node tick.js'] });
+    fs.writeFileSync(path.join(p.repo, 'tick.js'), "console.log('tick');setTimeout(()=>{},3000);\n");
     const run = start(p, '--quick');
     const progress = path.join(p.queueRoot, 'slot-0', 'progress.json');
     await until('the holder writes its progress', () => fs.existsSync(progress));

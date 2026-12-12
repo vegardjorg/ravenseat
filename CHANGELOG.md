@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The read-first reminder no longer fires on every track for the template's `<folder>/context-pack.md`, keeps `path` § N suffixes and paths with spaces, matches absolute against relative paths, says its line once under parallel writes, and its markers are swept after 7 days (V3).
 - A fix round's closing checklist keeps the base task's owned files, acceptance and done command, and it names the test command from `tests.runFiles` (none guessed when unset, none for class U) (V3).
 - Two compactions at once no longer lose a session's snapshot: it is written under the store lock (V3).
+- A gate run whose slot wait ends at its time budget (gateQueue.maxWaitMin 0) now names that budget, not "maxWaitMin (0 min)" (V2).
 - A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
 - A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).
