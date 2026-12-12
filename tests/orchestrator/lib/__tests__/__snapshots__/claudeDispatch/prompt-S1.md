@@ -163,3 +163,12 @@ the evidence and warns when the line is missing.
 **Ownership in the queue:** files src/S1.ts; DB none; shared patch none. Do not touch anything other tasks in the queue own; if you need to, report it (SendMessage) instead of editing it.
 
 Mission text for S1: change the module and add a test.
+
+## Before you deliver (checklist)
+- [ ] Changed only your owned files: src/S1.ts.
+- [ ] Do not change files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.
+- [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.
+- [ ] The mission's goal is met, and track-result.md says how (file:line or test).
+- [ ] Verify: `ravenseat gates --precheck` green, and targeted tests (`npx vitest run <files>`) green.
+- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.
+- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.
