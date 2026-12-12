@@ -89,6 +89,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+// Q-U3 (owner 12.12): surely outside a Ravenseat project (lib/outsideProject.js, node builtins only), exit with no
+// answer before any other module of ours loads, so a broken install cannot block calls in other projects.
+try {
+  if (globalThis.RAVENSEAT_HOOK_LIBRARY !== true && require('./lib/outsideProject.js').outside()) process.exit(0);
+} catch {
+  // error-ignored: not sure, so the full check below decides
+}
 
 /**
  * HOLE-1: one time budget for the whole hook run, below the 30 s timeout in hooks/hooks.json. Over that timeout Claude
@@ -728,10 +735,12 @@ export function decideShell(p, ctx = {}) {
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
     batchQuestion: () => Q.batchQuestion(cwd, k),
     pushVerdict: (info) => Q.pushVerdict(cwd, k, info, mainSession),
-    // FR-19 (push.tagAsk, off unless exactly true): a tag whose commit the remote base already has asks instead of
-    // the branch deny.
+    // FR-19 (push.tagAsk, on by default since Q-U2, off when exactly false): a tag whose commit the remote base already
+    // has, and a plain `git push --tags`, ask instead of the deny.
     tagOnBase: mainSession ? (name) => Q.tagOnBase(cwd, k, name) : undefined,
-    tagAsk: k.push?.tagAsk === true,
+    tagAsk: k.push?.tagAsk !== false,
+    // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
+    otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: () => Q.secretQuestion(cwd, k),
     controlsQuestion: () => Q.controlsQuestion(cwd, k),
     trackingDeny: (name) => Q.trackingDeny(cwd, k, name),

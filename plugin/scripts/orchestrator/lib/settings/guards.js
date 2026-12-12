@@ -295,15 +295,20 @@ const ROWS = Object.freeze([
       choices: ['ask', 'night', 'queue'],
       choiceLabels: { ask: 'Ask in a dialog', night: 'Queue at night', queue: 'Always queue' },
     }),
+  // Q-U2 (owner 12.12). Friction: on, the user's own subagents (Explore, general-purpose, custom) get the queue agents'
+  // push, network and write denials, which broke ordinary work in projects that only use the queue on the side. Off by
+  // default: the queue's own agent types (track, track-d, reviewers, triage, ask, researcher) are always guarded, and
+  // other subagents work under the main session's rules (a push asks). On is the stricter value; off weakens nothing.
   row('agentGuard.enabled', 'guards', 'onoff', 'Guard every agent type',
-    'The push, network, queue command and state file guards apply to every subagent, also general-purpose, Explore and ' +
-    'your own. Off: only the queue\'s own agent types, which are always guarded.', {
+    'On: the push, network, queue command and state file guards apply to every subagent, also general-purpose, Explore ' +
+    'and your own. Off (default): only the queue\'s own agent types, which are always guarded; your own subagents get ' +
+    'the main session\'s rules.', {
       ...BASIC,
       weakens: offWeakens,
       protects: 'An agent the queue did not define (a builtin or your own subagent) pushing, fetching from the network or ' +
         'writing the queue\'s state files.',
       whyNot: 'Any subagent can read text that tells it to push or send something out; the guards are what stop it.',
-      changes: 'Agent types outside the queue\'s own get no push, network or write guard. Doctor will report AGENT GUARD OFF.',
+      changes: 'Agent types outside the queue\'s own get no push, network or write guard.',
     }),
   row('agentGuard.except', 'guards', 'list', 'Agent types not guarded',
     'Agent types the guards leave out, without case and with or without a plugin prefix. The queue\'s own types stay guarded.', {

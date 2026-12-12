@@ -451,7 +451,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(await decision('node scripts/orchestrator/gates.mjs --quick --evidence')).toBeNull();
   }, 240_000);
   it('PCV: asks when push-check says BLOCKED (the remote is ahead); an agent that reaches the push is denied', async () => {
-    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: true, queueRules: false } } });
     p.commit('x.txt', 'chore: x');
     p.g(['push', '-q', 'origin', 'main']);
     p.g(['reset', '-q', '--hard', 'HEAD~1']);
@@ -469,7 +469,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect((await p.hook('git push origin main'))).toBeNull();
   }, 240_000);
   it('pcv fix round 1: another source, a ref moved earlier in the line, or an agent without the tracking ref get no verdict', async () => {
-    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: true, queueRules: false } } });
     p.queueMerge('A-1');
     expect((await p.hook('git push origin main'))).toBeNull();
     // M1: the verdict is for main; a push that sends another commit to main has none.
@@ -496,7 +496,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(a.permissionDecisionReason).toContain('no origin/main tracking ref');
   }, 240_000);
   it('pcv fix round 2: a source is the base by name only; an agent pushes the base alone or after reads', async () => {
-    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: false } } });
+    const p = project({ minTasks: 0 }, { extra: { agentGuard: { enabled: true, queueRules: false } } });
     p.queueMerge('A-1');
     const green = p.g(['rev-parse', 'main']).trim();
     // refs/x on main's tip, branch x on a commit push-check never read: git push sends refs/heads/x.
@@ -519,7 +519,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect((await p.hook('npm run release && git push origin main'))).toBeNull();
   }, 240_000);
   it('FR-19: a tag on a commit the remote base has asks; on an unpushed commit, or as a branch name too, it is denied', async () => {
-    const p = project({ minTasks: 0, tagAsk: true });
+    // Q-U2: push.otherBranches "deny" pins the branch deny (the default "ask" would ask for those two as branch pushes).
+    const p = project({ minTasks: 0, tagAsk: true, otherBranches: 'deny' });
     p.g(['tag', 'v1']);
     const h = (await p.hook('git push origin v1'));
     expect(h?.permissionDecision).toBe('ask');
@@ -961,7 +962,7 @@ describe('the workflow scan (ravenseat doctor ci-cost)', { concurrent: true, tim
 function ciProject() {
   const p = project(
     { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
-    { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: false } } },
+    { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: true, queueRules: false } } },
   );
   p.queueMerge('A-1');
   p.g(['remote', 'set-url', 'origin', 'https://github.com/acme/app.git']);

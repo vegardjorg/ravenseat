@@ -193,9 +193,10 @@ describe('H2: a queue agent runs only the allowed queue commands', () => {
   it('the orchestrator (no agent_type) and other agent types the agent guard leaves out run every queue command', () => {
     for (const command of ['ravenseat merge R --allow-guard', 'ravenseat set R done', 'ravenseat undo --by owner', 'node scripts/orchestrator/queue.mjs edit R --json {}']) {
       expect(decision(command, MAIN), command).toBeNull();
-      expect(decision(command, { agentType: 'general-purpose', agentGuard: { except: ['general-purpose'] } }), command).toBeNull();
-      // Guarded by default (owner decision B3).
-      expect(decision(command, { agentType: 'general-purpose' }), command).toBe('deny');
+      expect(decision(command, { agentType: 'general-purpose', agentGuard: { enabled: true, except: ['general-purpose'] } }), command).toBeNull();
+      // Not guarded by default (Q-U2, owner 12.12); guarded with agentGuard.enabled on (owner decision B3).
+      expect(decision(command, { agentType: 'general-purpose' }), command).toBeNull();
+      expect(decision(command, { agentType: 'general-purpose', agentGuard: { enabled: true } }), command).toBe('deny');
     }
   });
 });
@@ -311,7 +312,8 @@ describe('M2: every shipped agent is a guarded queue agent', () => {
       expect(decision('git push origin HEAD:staging', { agentType }), agentType).toBe('deny');
       expect(decision('ravenseat merge R', { agentType }), agentType).toBe('deny');
     }
-    expect(PG.isGuardedAgent('general-purpose', GUARDED)).toBe(true); // owner decision B3: every subagent
+    expect(PG.isGuardedAgent('general-purpose', GUARDED)).toBe(false); // Q-U2: the queue's own types by default
+    expect(PG.isGuardedAgent('general-purpose', GUARDED, { enabled: true })).toBe(true); // B3 opt-in: every subagent
     expect(PG.isGuardedAgent('general-purpose', GUARDED, { enabled: false })).toBe(false);
   });
 });

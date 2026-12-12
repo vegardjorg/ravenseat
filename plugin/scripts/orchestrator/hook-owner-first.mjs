@@ -17,6 +17,12 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+// Q-U3 (owner 12.12): surely outside a Ravenseat project (lib/outsideProject.js, node builtins only): exit at once.
+try {
+  if (require('./lib/outsideProject.js').outside()) process.exit(0);
+} catch {
+  // error-ignored: not sure, the payload's folder decides below
+}
 // U3 (audit 12.12 P1-1): this hook runs on every tool call of the main session. The owner message and the answer after
 // it sit at the end of the transcript; 256 KB holds many turns. A message further back than that is missed, which fails
 // open (no decision), as a missing transcript does. Was 3 MB, read and parsed on every call.

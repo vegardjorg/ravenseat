@@ -14,6 +14,12 @@ import fs from 'node:fs';
 
 const require = createRequire(import.meta.url);
 if (process.env.QUEUE_PROMPT_SHAPE === 'off') process.exit(0);
+// Q-U3 (owner 12.12): surely outside a Ravenseat project (lib/outsideProject.js, node builtins only): exit at once.
+try {
+  if (require('./lib/outsideProject.js').outside()) process.exit(0);
+} catch {
+  // error-ignored: not sure, so the full check below decides
+}
 // Not a queue project (no queue.config.json, or no queue.json yet; U3): do nothing. A plugin's hooks run in every
 // project the user opens.
 if (!require('./lib/projectRoot.js').hasQueue()) process.exit(0);

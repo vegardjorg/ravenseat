@@ -1,13 +1,15 @@
 // =============================================================
-// agentGuard.test.ts: every non-empty agent_type gets the agent guards, with an exception list (owner decision B3,
-// review 2026-11-11 S7; lib/agentGuard.js).
+// agentGuard.test.ts: which agent types get the agent guards (owner decision B3, review 2026-11-11 S7; Q-U2, owner
+// 12.12; lib/agentGuard.js).
 //
-// Locks: (1) an agent type outside the queue's own (general-purpose, Explore, a user's own subagent) gets the push,
-// network, queue CLI and write guards; (2) agentGuard.except and agentGuard.enabled: false take such a type out, never
-// the queue's own types (the floor); (3) the main session (no agent_type) and a main session started with --agent (an
-// agent_type but no agent_id) stay unguarded; (4) what a read-only helper the queue starts (the Explore agents of the
-// plans skill) needs still runs: reading git, files and the queue's read-only views; (5) the hooks end to end read the
-// setting from queue.config.json; (6) the setting has a registry row that weakens, and doctor names it.
+// Locks: (0) Q-U2: by default only the queue's own agent types are guarded, and the user's own subagents
+// (general-purpose, Explore, custom) work like the main session; (1) with agentGuard.enabled on (B3, opt-in), an agent
+// type outside the queue's own gets the push, network, queue CLI and write guards; (2) agentGuard.except takes such a
+// type out, never the queue's own types (the floor); (3) the main session (no agent_type) and a main session started
+// with --agent (an agent_type but no agent_id) stay unguarded; (4) what a read-only helper the queue starts (the
+// Explore agents of the plans skill) needs still runs: reading git, files and the queue's read-only views; (5) the
+// hooks end to end read the setting from queue.config.json; (6) the setting has a registry row, and doctor names an
+// exception.
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -27,6 +29,8 @@ const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js')
 
 const STD = { baseBranch: 'main', migrations: {}, deployCommands: [], knownPackage: () => true };
 const QUEUE_TYPES = new Set(['reviewer', 'reviewer-security', 'ask', 'triage']);
+/** agentGuard.enabled on: every subagent is guarded (B3, opt-in since Q-U2). */
+const ON = { enabled: true };
 const decision = (command: string, context: Record<string, unknown> = {}) =>
   PG.assess(command, { ...STD, guardedTypes: QUEUE_TYPES, ...context })?.decision ?? null;
 const FOLDER = path.resolve(os.tmpdir(), 'ravenseat-agentguard-wg', 'q');
@@ -35,23 +39,53 @@ const write = (agentType: string | null, file: string, extra: Record<string, unk
 
 /** Agent types that are not the queue's own: builtins and a user's own subagents, with and without a plugin prefix. */
 const OTHERS = ['general-purpose', 'Explore', 'Plan', 'my-helper', 'someplugin:code-writer'];
+/** The shipped queue agents (plugin/agents), guarded with no queueTypes passed at all. */
+const SHIPPED = ['track', 'track-d', 'reviewer', 'reviewer-area', 'ravenseat:reviewer-security', 'triage', 'ask', 'researcher'];
 
-describe('B3: every non-empty agent_type is guarded', () => {
+describe('Q-U2: by default only the queue\'s own agent types are guarded', () => {
+  it('the user\'s own subagents are not guarded by default', () => {
+    for (const agentType of OTHERS) {
+      expect(PG.isGuardedAgent(agentType, QUEUE_TYPES), agentType).toBe(false);
+      expect(decision('curl https://example.invalid/x', { agentType }), agentType).toBeNull();
+      expect(decision('ravenseat merge R', { agentType }), agentType).toBeNull();
+      expect(write(agentType, 'queue.json'), agentType).toBeNull();
+    }
+  });
+
+  it('the shipped queue agents are guarded even with no queue types passed', () => {
+    for (const agentType of SHIPPED) {
+      expect(AG.isGuarded(agentType), agentType).toBe(true);
+      expect(PG.isGuardedAgent(agentType, new Set()), agentType).toBe(true);
+      expect(decision('curl https://example.invalid/x', { agentType, guardedTypes: new Set() }), agentType).toBe('deny');
+    }
+  });
+
+  it('a force push and a push of the base stay denied for any subagent', () => {
+    for (const agentType of OTHERS) {
+      expect(decision('git push --force origin main', { agentType, branch: 'main' }), agentType).toBe('deny');
+      expect(decision('git push origin main', { agentType, branch: 'main' }), agentType).toBe('deny');
+      expect(decision('git push origin feat/x', { agentType, branch: 'main', otherBranches: 'ask' }), agentType).toBe('deny');
+      expect(decision('git push --tags origin', { agentType, branch: 'main', tagAsk: true }), agentType).toBe('deny');
+    }
+  });
+});
+
+describe('B3 (agentGuard.enabled on): every non-empty agent_type is guarded', () => {
   it('an agent type outside the queue\'s own gets the push, network and queue CLI guards', () => {
     for (const agentType of OTHERS) {
-      expect(decision('git push origin HEAD:main', { agentType }), agentType).toBe('deny');
-      expect(decision('curl https://example.invalid/x', { agentType }), agentType).toBe('deny');
-      expect(decision('npm install', { agentType }), agentType).toBe('deny');
-      expect(decision('ravenseat merge R', { agentType }), agentType).toBe('deny');
-      expect(PG.isGuardedAgent(agentType, QUEUE_TYPES), agentType).toBe(true);
+      expect(decision('git push origin HEAD:main', { agentType, agentGuard: ON }), agentType).toBe('deny');
+      expect(decision('curl https://example.invalid/x', { agentType, agentGuard: ON }), agentType).toBe('deny');
+      expect(decision('npm install', { agentType, agentGuard: ON }), agentType).toBe('deny');
+      expect(decision('ravenseat merge R', { agentType, agentGuard: ON }), agentType).toBe('deny');
+      expect(PG.isGuardedAgent(agentType, QUEUE_TYPES, ON), agentType).toBe(true);
     }
   });
 
   it('the write guard applies to them too', () => {
     for (const agentType of OTHERS) {
-      expect(write(agentType, 'queue.json'), agentType).not.toBeNull();
-      expect(write(agentType, 'gate-evidence.json'), agentType).not.toBeNull();
-      expect(write(agentType, 'notes.md'), agentType).toBeNull();
+      expect(write(agentType, 'queue.json', { agentGuard: ON }), agentType).not.toBeNull();
+      expect(write(agentType, 'gate-evidence.json', { agentGuard: ON }), agentType).not.toBeNull();
+      expect(write(agentType, 'notes.md', { agentGuard: ON }), agentType).toBeNull();
     }
   });
 
@@ -59,10 +93,10 @@ describe('B3: every non-empty agent_type is guarded', () => {
     expect(decision('curl https://example.invalid/x', { agentType: null })).toBeNull();
     expect(decision('curl https://example.invalid/x', { agentType: '' })).toBeNull();
     expect(decision('git push origin main', { agentType: null, branch: 'main' })).toBeNull();
-    const mainWithAgent = { agentType: 'my-orchestrator', agentGuard: { subagent: false } };
+    const mainWithAgent = { agentType: 'my-orchestrator', agentGuard: { enabled: true, subagent: false } };
     expect(decision('curl https://example.invalid/x', mainWithAgent)).toBeNull();
-    expect(PG.isGuardedAgent('my-orchestrator', QUEUE_TYPES, { subagent: false })).toBe(false);
-    expect(write('my-orchestrator', 'queue.json', { agentGuard: { subagent: false } })).toBeNull();
+    expect(PG.isGuardedAgent('my-orchestrator', QUEUE_TYPES, { enabled: true, subagent: false })).toBe(false);
+    expect(write('my-orchestrator', 'queue.json', { agentGuard: { enabled: true, subagent: false } })).toBeNull();
     // A queue type stays guarded even without an agent_id (as before B3).
     expect(PG.isGuardedAgent('track', QUEUE_TYPES, { subagent: false })).toBe(true);
   });
@@ -70,7 +104,7 @@ describe('B3: every non-empty agent_type is guarded', () => {
 
 describe('B3: the exception list and the off switch', () => {
   it('except takes a type out, without case and with or without a plugin prefix', () => {
-    const agentGuard = { except: ['General-Purpose', 'someplugin:code-writer', 'my-helper'] };
+    const agentGuard = { enabled: true, except: ['General-Purpose', 'someplugin:code-writer', 'my-helper'] };
     expect(decision('curl https://example.invalid/x', { agentType: 'general-purpose', agentGuard })).toBeNull();
     expect(decision('curl https://example.invalid/x', { agentType: 'someplugin:code-writer', agentGuard })).toBeNull();
     expect(decision('curl https://example.invalid/x', { agentType: 'ravenseat:my-helper', agentGuard })).toBeNull();
@@ -88,15 +122,15 @@ describe('B3: the exception list and the off switch', () => {
     const off = { enabled: false, except: ['track', 'track-d', 'reviewer', 'ravenseat:ask', 'triage'] };
     for (const agentType of ['track', 'ravenseat:track', 'track-d', 'reviewer', 'ravenseat:ask', 'triage']) {
       expect(decision('git push origin HEAD:main', { agentType, agentGuard: off }), agentType).toBe('deny');
-      expect(decision('curl https://example.invalid/x', { agentType, agentGuard: { except: off.except } }), agentType).toBe('deny');
+      expect(decision('curl https://example.invalid/x', { agentType, agentGuard: { enabled: true, except: off.except } }), agentType).toBe('deny');
       expect(write(agentType, 'queue.json', { agentGuard: off }), agentType).not.toBeNull();
     }
   });
 
-  it('policyOf reads a malformed setting as the default (guarded), never as off', () => {
-    expect(AG.policyOf({})).toEqual({ enabled: true, except: [] });
+  it('policyOf: a missing switch is the default (off, Q-U2); a malformed one reads as on, never as off', () => {
+    expect(AG.policyOf({})).toEqual({ enabled: false, except: [] });
     expect(AG.policyOf({ agentGuard: { enabled: 'no', except: 'general-purpose' } })).toEqual({ enabled: true, except: [] });
-    expect(AG.policyOf({ agentGuard: { except: ['x', 3, ' ', ' Y '] } })).toEqual({ enabled: true, except: ['x', 'y'] });
+    expect(AG.policyOf({ agentGuard: { enabled: true, except: ['x', 3, ' ', ' Y '] } })).toEqual({ enabled: true, except: ['x', 'y'] });
     expect(AG.policyOf({ agentGuard: { enabled: false } }).enabled).toBe(false);
   });
 });
@@ -126,15 +160,15 @@ describe('B3: what the read-only helpers the queue starts still need', () => {
     'ravenseat blockers',
     'ravenseat help',
   ];
-  it.each(READ_ONLY)('Explore may run: %s', (command) => {
-    expect(PG.assess(command, { ...STD, guardedTypes: QUEUE_TYPES, agentType: 'Explore', branch: 'main' })).toBeNull();
+  it.each(READ_ONLY)('Explore may run, also guarded: %s', (command) => {
+    expect(PG.assess(command, { ...STD, guardedTypes: QUEUE_TYPES, agentType: 'Explore', agentGuard: ON, branch: 'main' })).toBeNull();
   });
   it('and may write its own notes, but not the queue\'s state files', () => {
-    expect(write('Explore', path.join('..', 'scratch', 'notes.md'))).toBeNull();
-    expect(write('Explore', 'base-health.json')).not.toBeNull();
+    expect(write('Explore', path.join('..', 'scratch', 'notes.md'), { agentGuard: ON })).toBeNull();
+    expect(write('Explore', 'base-health.json', { agentGuard: ON })).not.toBeNull();
   });
   it('a queue command that changes the queue is denied with the reason that names what is allowed', () => {
-    const r = PG.assess('ravenseat status A-1 done', { ...STD, guardedTypes: QUEUE_TYPES, agentType: 'Explore' });
+    const r = PG.assess('ravenseat status A-1 done', { ...STD, guardedTypes: QUEUE_TYPES, agentType: 'Explore', agentGuard: ON });
     expect(r?.decision).toBe('deny');
     expect(r?.reason).toMatch(/Allowed: prepare-track, gates, show, info/);
   });
@@ -161,8 +195,22 @@ describe('B3: the hooks end to end read the setting', () => {
     return { root, bash, edit, done: () => fs.rmSync(root, { recursive: true, force: true }) };
   };
 
-  it('by default a general-purpose subagent is denied push, network and the state files; the main session is not', () => {
+  it('by default (Q-U2) a general-purpose subagent is not guarded; a track is', () => {
     const p = project(null);
+    try {
+      const sub = { agent_type: 'general-purpose', agent_id: 'a1' };
+      expect(p.bash('curl https://example.invalid/x', sub)).toBeNull();
+      expect(p.edit(sub)).toBeNull();
+      const track = { agent_type: 'ravenseat:track', agent_id: 'a2' };
+      expect(p.bash('curl https://example.invalid/x', track)).toBe('deny');
+      expect(p.edit(track)).toBe('deny');
+    } finally {
+      p.done();
+    }
+  }, 60_000);
+
+  it('agentGuard.enabled true denies such a subagent push, network and the state files; the main session is not', () => {
+    const p = project({ agentGuard: { enabled: true } });
     try {
       const sub = { agent_type: 'general-purpose', agent_id: 'a1' };
       expect(p.bash('git push origin HEAD:main', sub)).toBe('deny');
@@ -178,28 +226,26 @@ describe('B3: the hooks end to end read the setting', () => {
     }
   }, 60_000);
 
-  it('agentGuard.except and agentGuard.enabled: false in queue.config.json let such a type through; a track stays guarded', () => {
-    for (const agentGuard of [{ except: ['general-purpose'] }, { enabled: false }]) {
-      const p = project({ agentGuard });
-      try {
-        const sub = { agent_type: 'general-purpose', agent_id: 'a1' };
-        expect(p.bash('curl https://example.invalid/x', sub), JSON.stringify(agentGuard)).toBeNull();
-        expect(p.edit(sub), JSON.stringify(agentGuard)).toBeNull();
-        const track = { agent_type: 'ravenseat:track', agent_id: 'a2' };
-        expect(p.bash('curl https://example.invalid/x', track)).toBe('deny');
-        expect(p.edit(track)).toBe('deny');
-      } finally {
-        p.done();
-      }
+  it('agentGuard.except with enabled true lets such a type through; a track stays guarded', () => {
+    const p = project({ agentGuard: { enabled: true, except: ['general-purpose'] } });
+    try {
+      const sub = { agent_type: 'general-purpose', agent_id: 'a1' };
+      expect(p.bash('curl https://example.invalid/x', sub)).toBeNull();
+      expect(p.edit(sub)).toBeNull();
+      const track = { agent_type: 'ravenseat:track', agent_id: 'a2' };
+      expect(p.bash('curl https://example.invalid/x', track)).toBe('deny');
+      expect(p.edit(track)).toBe('deny');
+    } finally {
+      p.done();
     }
   }, 60_000);
 });
 
 describe('B3: the setting', () => {
-  it('STANDARD holds the defaults', () => {
-    expect(QC.STANDARD.agentGuard).toEqual({ enabled: true, except: [], queueRules: true });
+  it('STANDARD holds the defaults (Q-U2: off)', () => {
+    expect(QC.STANDARD.agentGuard).toEqual({ enabled: false, except: [], queueRules: true });
   });
-  it('registry rows in Command and secret guards, both modes, weakening when off or with an exception', () => {
+  it('registry rows in Command and secret guards, both modes; an exception weakens, off from the default does not', () => {
     const enabled = R.rowFor('agentGuard.enabled');
     const except = R.rowFor('agentGuard.except');
     // The switch is the group's Basic row (owner decision 2026-11-18); the exception list stays Advanced.
@@ -211,18 +257,16 @@ describe('B3: the setting', () => {
       expect(r.modes).toEqual(['lite', 'full']);
       expect(r.protects && r.whyNot && r.changes).toBeTruthy();
     }
-    expect(enabled.weakens(false, true)).toBe(true);
-    expect(enabled.weakens(true, true)).toBe(false);
+    expect(enabled.weakens(false, false)).toBe(false);
+    expect(enabled.weakens(true, false)).toBe(false);
     expect(except.weakens(['general-purpose'], [])).toBe(true);
     expect(except.weakens([], [])).toBe(false);
   });
-  it('doctor: WARN AGENT GUARD OFF when off, INFO per exception, no line by default', () => {
+  it('doctor: no line by default or when off; with it on, INFO per exception', () => {
     const rows = (agentGuard: unknown) =>
       SV.doctorRows({ config: { ...QC.STANDARD, agentGuard } }).filter((r: { message: string }) => /agentGuard|AGENT GUARD/.test(r.message));
+    expect(rows({ enabled: false, except: [] })).toEqual([]);
     expect(rows({ enabled: true, except: [] })).toEqual([]);
-    const off = rows({ enabled: false, except: [] });
-    expect(off.map((r: { status: string }) => r.status)).toEqual(['WARN']);
-    expect(off[0].message).toMatch(/AGENT GUARD OFF/);
     const two = rows({ enabled: true, except: ['general-purpose', 'my-helper'] });
     expect(two.map((r: { status: string }) => r.status)).toEqual(['INFO', 'INFO']);
     expect(two.map((r: { message: string }) => r.message).join('\n')).toMatch(/general-purpose[\s\S]*my-helper/);

@@ -162,16 +162,24 @@ const ROWS = Object.freeze([
     }),
   // FR-19. Friction: it removes one: a named tag push from the main session was denied as a branch push, so the owner
   // had to run it with `!`. On: a tag whose commit is already on <remote>/<base> only names a commit the remote has, so
-  // one question is enough. Agents, --tags and a tag on an unpushed commit are denied either way.
-  // Default off (pcv fix round 1, L5): on is the looser value (a question where the guard denied), so turning it on
-  // needs --i-understand and doctor reports it, like the other switches that loosen the push guard.
-  row('push.tagAsk', 'push', 'onoff', 'Ask on a tag push of a pushed commit',
-    'On: the main session\'s git push <remote> <tag> asks first when the tag\'s commit is already on the remote base. ' +
-    'Off (default): denied like a branch push (push it from your own terminal). Agents and --tags stay denied.', {
+  // one question is enough; a plain `git push --tags` asks too (Q-U2). Agents and a forced or deleted tag are denied.
+  // Default on since Q-U2 (owner 12.12: a deny the owner then runs by hand protects nothing); off is the stricter value.
+  row('push.tagAsk', 'push', 'onoff', 'Ask on a tag push',
+    'On (default): the main session\'s git push <remote> <tag> (the tag\'s commit already on the remote base) and git ' +
+    'push --tags ask first. Off: both are denied (push them from your own terminal). Agents stay denied.', {
       weakens: onWeakens,
       protects: 'The remote\'s tags: a tag name the guard cannot tell from a branch never goes out with one yes.',
       whyNot: 'A tag push is rare and its name is the only thing the guard reads; the deny costs one push from your own terminal.',
-      changes: 'A named tag push on a pushed commit asks instead of being denied. Doctor will report it.',
+      changes: 'A tag push asks instead of being denied.',
+    }),
+  // Q-U2 (owner 12.12). Friction: deny made every pull request branch push a hand-run line for a user who never set
+  // push.allowBranches. ask (default) is one approval question for the main session; agents are denied either way, and
+  // a delete and a forced push keep their own deny. deny is the stricter value, so no value weakens a guard.
+  row('push.otherBranches', 'push', 'choice', 'Push of another branch',
+    'ask (default): the main session\'s plain git push of a branch other than the base asks first; the secret scan and ' +
+    'the tracking check still run. deny: denied unless the branch is in push.allowBranches. Agents never push either way.', {
+      choices: ['ask', 'deny'],
+      choiceLabels: { ask: 'Ask first', deny: 'Deny unless allowed' },
     }),
   row('wiring.stop', 'push', 'onoff', 'Done waits for the wiring spec',
     'Each WIRE line in a track\'s report becomes an open item on the task, and done (set done, the done step of merge) ' +

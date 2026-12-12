@@ -15,9 +15,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch` applies the solo merge's guards to each task (git identity, helper paths, hotspots, deny reasons, owner rows); a task any of them refuses is merged alone (RV-BM1).
 - The permission rule generator refuses an allow or gate command that starts with `VAR=val` or names a forbidden program by its path (RV-SMALL).
 - The owner-first, dialog and read guard hooks exit at once in a project with no queue.json yet; the read guard decides main session before loading its modules, and owner-first reads the last 256 KB of the transcript, not 3 MB (U3).
+- Every PreToolUse hook exits with no answer outside a Ravenseat project before loading any module but a builtin-only check, so a broken install cannot block calls in other projects (Q-U3).
 
 ### Changed
 - OWNER-ACK (a receipt line forced before the first tool call after each owner message) is off by default; `ownerQuestions.ack true` turns it on (Q-U1).
+- The main session's plain push of another branch asks instead of being denied (`push.otherBranches`, default `ask`), and `git push --tags` asks under `push.tagAsk`, now on by default; force pushes, base deletes and every agent push stay denied (Q-U2).
+- The agent guards apply by default to the queue's own agents only (track, track-d, reviewers, triage, ask, researcher); `agentGuard.enabled true` guards every subagent again (Q-U2).
 - Setup no longer copies the plugin docs into the project, only the mission template; an old copy is left alone (SETUP-SRC-2).
 - The `N waiting on you` line in pulse and receive comes only when the set of open owner questions changed, again after compaction; `ownerQuestions.reminder full` keeps it every round (OQ-QUIET).
 - A quick gate run through a wrapper script that declares its file flag (`// gate-file-rerun: --files`, as scripts/test-changed.mjs) reruns only its red test files through the wrapper, and `test-changed --gate --files a b` runs only those files (QUICK-FAIL-2).

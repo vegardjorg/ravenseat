@@ -286,7 +286,7 @@ describe('3. one short line and a "?" per row; the warnings stay in sight', () =
     const split = (window as any).__splitHelp;
     for (const k of ['secretScan.allowlist', 'wiring.stop', 'learning.repeats']) expect(split(RG.rowFor(k).explanation, true).off, k).toBe('');
     expect(split(RG.rowFor('ownerLog.check').explanation, true).off).toMatch(/^Off: /);
-    expect(split(RG.rowFor('push.tagAsk').explanation, true).off).toMatch(/^Off \(default\): /);
+    expect(split(RG.rowFor('agentGuard.enabled').explanation, true).off).toMatch(/^Off \(default\): /);
   });
 });
 

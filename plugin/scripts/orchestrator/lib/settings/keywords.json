@@ -380,6 +380,7 @@
   "guards.agentPackages": ["npx","allowed tools","cowsay","package allowlist","run a tool"],
   "push.verdictAsk": ["blocked push","push check","git push","ask before push"],
   "push.tagAsk": ["git tag","release tag","push a tag","version tag"],
+  "push.otherBranches": ["feature branch","pull request branch","push my branch","pr branch"],
   "push.ciProof": ["github actions","ci green","skip local full gate","faster push","pipeline"],
   "push.ciProofWorkflows": ["github actions","workflow names","ci","pipeline"],
   "mission.toolCatalog": ["tokens","tools here","npm scripts","agent prompt"],
