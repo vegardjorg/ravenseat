@@ -68,7 +68,16 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
   it('the files are the keys of CONSISTENCY_TESTS that exist, no second list', () => {
     expect(consistencyFiles(ROOT)).toEqual(Object.keys(CONSISTENCY_TESTS).filter((f) => fs.existsSync(path.join(ROOT, f))));
     expect(consistencyFiles(ROOT, { 'no/such.test.mjs': 'x', 'scripts/__tests__/testPhases.test.mjs': 'y' })).toEqual(['scripts/__tests__/testPhases.test.mjs']);
-    expect(SRC).toMatch(/import \{ CONSISTENCY_TESTS, SLOW_LIST \} from '\.\/test-changed\.mjs'/);
+    expect(SRC).toMatch(/import \{ CONSISTENCY_TESTS \} from '\.\/test-changed\.mjs'/);
+  });
+
+  it('vitest.config.mjs imports the sequencer from a module without an entry block, never from this script (PHASE-RECURSE-1)', () => {
+    const config = fs.readFileSync(path.join(ROOT, 'vitest.config.mjs'), 'utf8');
+    expect(config).toMatch(/from '\.\/scripts\/test-sequencer\.mjs'/);
+    expect(config).not.toMatch(/from '\.\/scripts\/test-phases\.mjs'/);
+    const seq = fs.readFileSync(path.join(ROOT, 'scripts', 'test-sequencer.mjs'), 'utf8');
+    expect(seq).not.toMatch(/process\.argv\[1\]/);
+    expect(SRC).toMatch(/!globalThis\.__ravenseatTestPhasesMain/);
   });
 
   it('the consistency phase is labelled, the main suite excludes it, never bails and sorts longest first', () => {

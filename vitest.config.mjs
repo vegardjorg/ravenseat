@@ -49,10 +49,11 @@ if (!process.env.QUEUE_ROOT) {
 import { testEnv } from './scripts/test-env.mjs';
 Object.assign(process.env, testEnv(process.env));
 import { defineConfig } from 'vitest/config';
-// One order for every run (scripts/test-phases.mjs sequencerClass, SHARD-BAL): consistency files first, then last run's
+// One order for every run (scripts/test-sequencer.mjs sequencerClass, SHARD-BAL; never import a runnable script here:
+// PHASE-RECURSE-1): consistency files first, then last run's
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
 import { BaseSequencer } from 'vitest/node';
-import { sequencerClass } from './scripts/test-phases.mjs';
+import { sequencerClass } from './scripts/test-sequencer.mjs';
 // Workers per run. Locally half the cores: with one worker per core the tests that spawn git and node starve the machine.
 // In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
 // does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
