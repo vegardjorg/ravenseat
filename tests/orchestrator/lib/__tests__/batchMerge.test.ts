@@ -1120,10 +1120,10 @@ describe('MB-1: the pure cost rules', { concurrent: true, timeout: 240_000 }, ()
     expect(BM.verdictLine({ ids: ['A'], cost: pays })).toBe('SOLO A (a batch needs 2 in the chain)');
   });
 
-  it('eligibility: a known pick under 20 % merges solo; an unknown pick does not', async () => {
+  it('eligibility: a small pick no longer makes a task solo (HF-4: the chain cost rule decides)', async () => {
     const o = { id: 'X', status: 'review', class: 'K' };
     const ok = { tip: 'a'.repeat(40), ahead: 1, gate: 'green', done: 'off' };
-    expect(BM.eligibility(o, { ...ok, pick: 0.09 }).reason).toBe('its test pick is 9 % of the test files, under 20 %: a solo quick gate is cheaper');
+    expect(BM.eligibility(o, { ...ok, pick: 0.09 }).ok).toBe(true);
     expect(BM.eligibility(o, { ...ok, pick: 0.2 }).ok).toBe(true);
     expect(BM.eligibility(o, { ...ok, pick: null }).ok).toBe(true);
   });
@@ -1159,7 +1159,7 @@ describe('MB-1: merge --batch --plan with the cost verdict, and the pulse trigge
     expect(p.ranSteps()).toEqual([]);
   });
 
-  it('a pick under 20 % is SOLO with why, and a chain whose picks cost less than 1.5 full runs is SOLO', async () => {
+  it('a small pick stays in the chain (HF-4), and a chain whose picks cost less than 1.5 full runs is SOLO', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
@@ -1170,8 +1170,8 @@ describe('MB-1: merge --batch --plan with the cost verdict, and the pulse trigge
     fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), runRows(600, 600));
     const r = await p.run('merge', '--batch', '--plan');
     expect(r.code).toBe(0);
-    expect(r.out).toContain('SOLO C: its test pick is 10 % of the test files, under 20 %');
-    expect(r.out).toMatch(/^VERDICT: SOLO A B \(picks 0\.60 x quick 10\.0 min = 6\.0 min < 1\.5 x full 10\.0 min = 15\.0 min: solo quick gates are cheaper\)$/m);
+    expect(r.out).toContain('BATCH C: pick 10 % of the test files');
+    expect(r.out).toMatch(/^VERDICT: SOLO A B C \(picks 0\.70 x quick 10\.0 min = 7\.0 min < 1\.5 x full 10\.0 min = 15\.0 min: solo quick gates are cheaper\)$/m);
   });
 
   it('pulse-check raises MERGE BATCH for three eligible tasks that pay, or two with review at maxReview, and not when it does not pay', async () => {
