@@ -23,6 +23,28 @@ const QUIET_HELPERS = ['reviewer-light', 'triage'];
 // `instructions` (the size of Claude's instructions) is advice; `instructions-cut` is not on the list: that a file is cut is a
 // fact of Claude Code, so it shows in quiet too.
 const ADVICE_CHECKS = ['ci', 'ci-cost', 'gates', 'lockfile', 'budget', 'instructions', 'not-building', 'mcp-instructions'];
+/**
+ * U4 (audit section 4.4): in quiet, an INFO row is advice or a status note (the machine, the temp folder, the session
+ * rows, the cost guard's mode, an update), so it goes, unless it is a safety row: secrets, the guards and the hooks
+ * that carry them. A WARN of another check is a problem and stays; a row marked `advice` (the settings advice) goes in
+ * quiet whatever its status, unless it is a FAIL.
+ */
+const SAFETY_CHECKS = [
+  'secrets',
+  'keyscan',
+  'allowlist',
+  'mcp',
+  'permissions',
+  'guards',
+  'pushblock',
+  'hooks',
+  'hooks-off',
+  'permission-hook',
+  'surface',
+  'settings',
+  'identity',
+  'prod',
+];
 
 const modeOf = (queue) => (queue?.guidance === 'quiet' ? 'quiet' : 'guided');
 const isQuiet = (queue) => modeOf(queue) === 'quiet';
@@ -59,8 +81,15 @@ function filterDoctor(rows, quiet, { all = false } = {}) {
   if (all) return { rows, hidden: 0 };
   const asked = rows.filter((c) => !((ON_REQUEST_CHECKS.includes(c.name) || c.onRequest === true) && c.status !== 'FAIL'));
   if (!quiet) return { rows: asked, hidden: 0 };
-  const shown = asked.filter((c) => !(ADVICE_CHECKS.includes(c.name) && (c.status === 'WARN' || c.status === 'INFO')));
+  const shown = asked.filter((c) => !quietHides(c));
   return { rows: shown, hidden: asked.length - shown.length };
+}
+
+/** Does quiet guidance hide this row? Never a FAIL or an OK; advice WARN and INFO rows, and INFO rows that are no safety row. */
+function quietHides(c) {
+  if (c.status !== 'WARN' && c.status !== 'INFO') return false;
+  if (c.advice === true || ADVICE_CHECKS.includes(c.name)) return true;
+  return c.status === 'INFO' && !SAFETY_CHECKS.includes(c.name);
 }
 
 /**
@@ -77,4 +106,4 @@ function doctorLines(rows) {
   return out;
 }
 
-module.exports = { MODES, QUIET_HELPERS, ADVICE_CHECKS, ON_REQUEST_CHECKS, modeOf, isQuiet, readQuiet, checksPanelOn, filterDoctor, doctorLines };
+module.exports = { MODES, QUIET_HELPERS, ADVICE_CHECKS, SAFETY_CHECKS, ON_REQUEST_CHECKS, modeOf, isQuiet, readQuiet, checksPanelOn, filterDoctor, doctorLines };

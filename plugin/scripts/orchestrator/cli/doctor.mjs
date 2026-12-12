@@ -1290,7 +1290,8 @@ function checkSettings() {
   return [
     ...SV.doctorRows({ config: CONFIG, queue, own: kind(own) === 'object' ? own : {}, cli: CLI, history }),
     ...(nextArchive ? [nextArchive] : []),
-    ...(advised ? [advised] : []),
+    // The settings advice is advice, not a guard (U4): quiet guidance hides it, though it shares the settings name.
+    ...(advised ? [{ ...advised, advice: true }] : []),
   ];
 }
 

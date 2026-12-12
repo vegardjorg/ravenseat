@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board takes the next free port when board.port is held by another program and prints it; a board already on the port still gives the old answer (U4).
 - The board updates the age text on Review and Done cards in place instead of rebuilding them every minute (U4).
 - "Seen" on a stuck decision card is recorded (`decide --seen <id> --by owner`), so the card stays out of `decide` and the board until its facts change, and `decide --apply-recommended --ids all` marks Seen cards instead of refusing them (U4).
+- `guidance: quiet` now hides every advice and status INFO row in `doctor` (and the settings advice), keeping FAIL, WARN problems and the safety rows (secrets, guards, hooks) (U4).
 
 ## 0.25.0 (2026-12-10)
 

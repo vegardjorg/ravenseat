@@ -45,6 +45,34 @@ describe('guidance', () => {
     expect(filterDoctor(rows, false)).toEqual({ rows: rows.filter((c) => c.name !== 'ci-cost'), hidden: 0 });
   });
 
+  it('quiet hides every INFO row that is no safety row, and the settings advice, never a WARN problem (U4, audit 4.4)', () => {
+    const rows = [
+      { name: 'temp', status: 'INFO' },
+      { name: 'cost-guard', status: 'INFO' },
+      { name: 'session rows', status: 'INFO' },
+      { name: 'settings', status: 'INFO', advice: true },
+      { name: 'settings', status: 'INFO' },
+      { name: 'keyscan', status: 'INFO' },
+      { name: 'permission-hook', status: 'INFO' },
+      { name: 'identity', status: 'WARN' },
+      { name: 'worktrees', status: 'WARN' },
+      { name: 'machine', status: 'OK' },
+      { name: 'temp', status: 'FAIL' },
+    ];
+    const r = filterDoctor(rows, true);
+    expect(r.rows.map((c) => `${c.name} ${c.status}`)).toEqual([
+      'settings INFO',
+      'keyscan INFO',
+      'permission-hook INFO',
+      'identity WARN',
+      'worktrees WARN',
+      'machine OK',
+      'temp FAIL',
+    ]);
+    expect(r.hidden).toBe(4);
+    expect(filterDoctor(rows, false).rows).toHaveLength(rows.length);
+  });
+
   it('a row marked onRequest (an opt-in check that is off, without a gap) shows only with --all, and is not counted as hidden', () => {
     const rows = [
       { name: 'gitignore', status: 'INFO', onRequest: true },
