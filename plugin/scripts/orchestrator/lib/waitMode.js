@@ -136,14 +136,19 @@ function trackTipsOf({ command, args, cwd }) {
     });
 }
 
-/** A word that is a file path (a drive, a slash or a backslash): where a caller keeps its files, not what the run does. */
-const PATH_WORD = /^[A-Za-z]:|[\\/]/;
+/**
+ * GL-2b: the flags of receive and merge whose value is only where the caller keeps its files, not what the run does
+ * (cli/merge/receive.mjs receiveIntake, cli/merge/mergeChecks.mjs, cli/merge.mjs merge --batch). --done-cwd is a path
+ * too but changes where the checks run, so it stays in the key.
+ */
+const PLACE_FLAGS = new Set(['--scratchpad']);
 
 /**
- * GL-2: the arguments of a receive or merge as the key sees them: without --scratchpad and its value and without path
- * words, so `receive A` (the stuck sweep) and `receive A --scratchpad C:\...` (the orchestrator) are one run. Before,
- * the two got two keys, two runs started, and the second waited in the receive gate queue on the first (12.12,
- * HOOK-READ-1 and OQ-LINE-REC). Other commands: the arguments as they are.
+ * GL-2: the arguments of a receive or merge as the key sees them: without --scratchpad and its value, so `receive A`
+ * (the stuck sweep) and `receive A --scratchpad C:\...` (the orchestrator) are one run. Before, the two got two keys,
+ * two runs started, and the second waited in the receive gate queue on the first (12.12, HOOK-READ-1 and OQ-LINE-REC).
+ * GL-2b: only the values of PLACE_FLAGS go; every other argument stays, a slash in it or not (GL-2 dropped every word
+ * with a slash, so two calls that differed only there shared one run). Other commands: the arguments as they are.
  */
 function keyArgs(command, args) {
   const list = Array.isArray(args) ? args : [];
@@ -151,11 +156,11 @@ function keyArgs(command, args) {
   const out = [];
   for (let i = 0; i < list.length; i++) {
     const a = String(list[i]);
-    if (a === '--scratchpad') {
+    if (PLACE_FLAGS.has(a)) {
       if (list[i + 1] != null && !String(list[i + 1]).startsWith('--')) i++;
       continue;
     }
-    if (a.startsWith('--scratchpad=') || PATH_WORD.test(a)) continue;
+    if ([...PLACE_FLAGS].some((f) => a.startsWith(`${f}=`))) continue;
     out.push(list[i]);
   }
   return out;

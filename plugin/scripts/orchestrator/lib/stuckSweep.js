@@ -498,6 +498,11 @@ function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}), cli = 'ra
 
 // ---- Plan and act ------------------------------------------------------------------------------------------
 
+/** GL-2b: the receive runs still running in `runs` (lib/pulseRuns.js runFacts), for act's liveReceives. */
+function liveReceiveCount(runs) {
+  return (Array.isArray(runs) ? runs : []).filter((r) => r?.running && r.command === 'receive').length;
+}
+
 /**
  * Decides per finding: 'off' (the switch is off: only the line), 'line' (no safe action), 'again' (acted once on this
  * instance already: ask), 'queued' (heavy in a piggyback run while the pulse is alive), or 'act'.
@@ -526,14 +531,15 @@ function plan(findings, { setup = setupFrom({}), memory = {}, mode = 'pulse', pu
  * An action that throws is one line, never a stop. Each acted key is recorded in memory.done (the once-rule).
  * @returns {{ items: string[], lines: string[], acted: object[], memory: object }}
  */
-function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravenseat' } = {}) {
+function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravenseat', liveReceives = 0 } = {}) {
   const mem = { ...memory, done: { ...(isObject(memory.done) ? memory.done : {}) } };
   const items = [];
   const lines = [];
   const acted = [];
   const at = new Date(now).toISOString();
   const label = (f) => `${f.state}${f.task ? ` ${f.task}` : ''}`;
-  let receives = 0;
+  // GL-2b: receives already running (liveReceiveCount) count against the cap, so a sweep never starts a second one.
+  let receives = Math.max(0, Number(liveReceives) || 0);
   for (const f of planned) {
     const row = ROW[f.state] ?? {};
     const push = (text, item) => (item ? items : lines).push(text);
@@ -667,6 +673,7 @@ function hasMemory(folder) {
 module.exports = {
   DEFAULTS,
   MAX_RECEIVES_PER_SWEEP,
+  liveReceiveCount,
   MEMORY_FILE,
   STATES,
   setupFrom,

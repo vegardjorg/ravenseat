@@ -62,7 +62,7 @@ function run(o) {
     const stale = SW.heartbeatStale(memory.heartbeat, { now, setup, cli });
     let planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory: marked, mode: 'piggyback', pulseStale: !!stale });
     if (o.readOnly) planned = planned.map((f) => (f.step === 'act' || f.step === 'queued' ? { ...f, step: 'line' } : f));
-    const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli });
+    const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli, liveReceives: SW.liveReceiveCount(facts.runs) });
     if (r.acted.length) write(o.folder, r.memory, { now, setup });
     return { lines: summary(r, { stale: o.readOnly ? null : stale, cli }), ran: true, acted: r.acted };
   } catch (e) {

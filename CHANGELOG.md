@@ -72,6 +72,7 @@ This release is mostly about the internal development tests and the safety aroun
 - The stuck sweep starts at most one receive per sweep and none for a task that already has a live receive (GL-2).
 - Finished wait-mode runs are kept 12 hours instead of 3 days, and the run folder is swept at most every 15 minutes (GL-2).
 - A process register row written before the last boot is cleared even when its pid has been reused (GL-2).
+- `receive` and `merge` calls that differ only in an argument with a slash get their own run again; only the `--scratchpad` value is left out of the run key, and the stuck sweep counts receives already running toward its one-per-sweep limit (GL-2b).
 - Atomic writes in the status line, hooks and helpers now use a unique tmp name and remove it when the rename fails, so parallel writers on Windows no longer leave `*.json.*.tmp` files in the data folder (GL-3).
 - A red `--quick` gate whose failing test files are not known no longer reruns the whole command with a fresh budget (only its red files, at most `gates.flakyRerunMaxFiles`), and a rerun's seconds are in the gate row as `rerun_durations` (GL-1).
 - The gate queue weighs the longest of the last 8 complete runs of a kind (no time-out, stall or fail-fast run), so one short run no longer switches the queue off for the next heavy runs (GL-1).

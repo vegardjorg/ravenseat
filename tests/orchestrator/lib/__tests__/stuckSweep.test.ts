@@ -56,7 +56,7 @@ function fakeDeps(queue: Any = { tasks: [] }) {
 function sweep(facts: Any, { cfg = {}, memory = {}, deps = fakeDeps().deps, mode = 'pulse', pulseStale = false } = {}) {
   const setup = SW.setupFrom(cfg);
   const planned = SW.plan(SW.detect({ now: NOW, ...facts }, { setup }), { setup, memory, mode, pulseStale });
-  return { planned, ...SW.act(planned, { deps, memory, now: NOW }) };
+  return { planned, ...SW.act(planned, { deps, memory, now: NOW, liveReceives: SW.liveReceiveCount(facts.runs) }) };
 }
 
 /** Runs the sweep twice on the same facts (the memory carried over) and returns both runs. */
@@ -121,8 +121,23 @@ describe('delivered: at most one receive per sweep, never beside a live one (GL-
       { id: 'receive-y', running: true, command: 'receive', track: null, args: ['t12'] },
     ];
     const deliveries = [...three.slice(0, 2), { id: 't12', status: 'DONE', mtimeMs: NOW - 30 * MIN }];
-    sweep({ deliveries, runs }, { deps: f.deps });
-    expect(f.calls).toEqual([['run', 'receive', 'B']]);
+    const r = sweep({ deliveries, runs }, { deps: f.deps });
+    // GL-2b: the live receives fill the cap too, so B waits instead of starting beside them.
+    expect(f.calls).toEqual([]);
+    expect(r.lines.filter((l: string) => /^STUCK delivered B: .*Left for the next sweep/.test(l))).toHaveLength(1);
+  });
+
+  // GL-2b: the cap counted from 0 and ignored the receives already running.
+  it('a live receive of another task fills the cap: no second receive starts; once it ends, one does', () => {
+    const f = fakeDeps();
+    const live = [{ id: 'receive-x', running: true, command: 'receive', track: 'Z', args: ['Z'] }];
+    expect(SW.liveReceiveCount(live)).toBe(1);
+    expect(SW.liveReceiveCount([{ running: false, command: 'receive' }, { running: true, command: 'gates' }])).toBe(0);
+    const first = sweep({ deliveries: three, runs: live }, { deps: f.deps });
+    expect(f.calls).toEqual([]);
+    expect(first.lines.filter((l: string) => /Left for the next sweep/.test(l))).toHaveLength(3);
+    sweep({ deliveries: three, runs: [{ ...live[0], running: false }] }, { deps: f.deps, memory: first.memory });
+    expect(f.calls).toEqual([['run', 'receive', 'A']]);
   });
 });
 
