@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const SCRIPTS = path.join(ROOT, 'scripts', 'orchestrator');
@@ -26,7 +27,7 @@ function project(config: Record<string, unknown> = {}) {
   g('commit', '-q', '-m', 'start');
   const data = path.join(folder, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], resolved: [] }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...config }));
   const env = { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: folder, QUEUE_SECRET_SCANNER: 'builtin' };

@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from './helpers/seedQueue';
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const CRASH_PRELOAD = path.resolve(__dirname, 'journalCrashPreload.cjs');
@@ -66,7 +67,7 @@ function project(config: object = {}) {
   g(['init', '-q', '-b', 'main']);
   g(['add', '--', 'package.json']);
   g(['commit', '-q', '-m', 'start']);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: { p: { title: 'P' } }, tasks: [] }));
+  seedQueue(data, { projects: { p: { title: 'P' } } });
   // crash: a JRN_CRASH point of __tests__/journalCrashPreload.cjs (the process is killed there), or none.
   const run = (args: string[], crash?: string) => {
     const pre = crash ? ['--require', CRASH_PRELOAD] : [];

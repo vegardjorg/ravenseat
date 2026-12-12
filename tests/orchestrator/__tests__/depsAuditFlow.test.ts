@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { seedQueue } from './helpers/seedQueue';
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -112,7 +113,7 @@ function project(config: Record<string, unknown> = {}) {
   g(['commit', '-q', '-m', 'start']);
   g(['branch', 'queue/A']);
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: { p: { title: 'P' } }, tasks: [] }));
+  seedQueue(folder, { projects: { p: { title: 'P' } } });
   const run = (args: string[], cwd = repo) => {
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(fake).href, QUEUE, ...args], { encoding: 'utf8', env, cwd });
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '', all: `${r.stdout ?? ''}${r.stderr ?? ''}` };

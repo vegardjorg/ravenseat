@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from './helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -27,7 +28,7 @@ const GUARDED_TYPES = TG.queueAgentTypes();
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guards-unparsed-'));
 const data = path.join(root, 'data');
 fs.mkdirSync(data, { recursive: true });
-fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], resolved: [] }));
+seedQueue(data, { projects: {} });
 const configFile = path.join(root, 'queue.config.json');
 fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
 // The project knows vitest, so `npx vitest` fetches nothing (the network guard's npx rule).
