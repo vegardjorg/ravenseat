@@ -315,7 +315,8 @@ function writeWithNewAttempt(file, text) {
     G.readDiff(diff.stdout).flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)),
     task,
     allTasks,
-    { sharedPatchCollides: K.ownership?.sharedPatchCollides !== false },
+    // HF-6: a task in review holds only what its branch changed (diff from this HEAD, the base before the merge).
+    { sharedPatchCollides: K.ownership?.sharedPatchCollides !== false, changedOf: G.branchChangedOf({ cwd: process.cwd(), base: 'HEAD' }) },
   );
   if (foreign.length > 0) {
     // via 'shared_patch' (B4): the path is in this task's shared_patch, which no longer covers a file another task owns.

@@ -443,9 +443,21 @@ function foreignOwners(paths, task, tasks, opts = {}) {
   const owned = (task.owned_files ?? []).map(norm).filter(Boolean);
   const patched = (task.shared_patch ?? []).map(norm).filter(Boolean);
   const mine = collides ? owned : [...owned, ...patched];
+  // HF-6 (flow audit 12.12): a task in review holds only the owned paths its branch really changed, when the caller can
+  // say which (opts.changedOf(o) -> paths, or null when not known: then the whole owned list holds, as before). A
+  // finished track parked in review no longer stops every merge that touches a file it only listed. Running and picked
+  // tasks keep their whole list: they may still change any of it.
+  const changedOf = typeof opts.changedOf === 'function' ? opts.changedOf : null;
   const others = (tasks ?? [])
     .filter((o) => o && o.id !== task.id && ACTIVE_OWNER_STATUSES.includes(o.status))
-    .map((o) => ({ id: o.id, owned: (o.owned_files ?? []).map(norm).filter(Boolean) }))
+    .map((o) => {
+      const owned = (o.owned_files ?? []).map(norm).filter(Boolean);
+      if (o.status !== 'review' || !changedOf) return { id: o.id, owned };
+      const changed = changedOf(o);
+      if (!Array.isArray(changed)) return { id: o.id, owned };
+      const ch = changed.map(norm).filter(Boolean);
+      return { id: o.id, owned: ch.filter((p) => owned.some((e) => covers(e, p))) };
+    })
     .filter((o) => o.owned.length);
   const out = [];
   const seen = new Set();
@@ -461,6 +473,30 @@ function foreignOwners(paths, task, tasks, opts = {}) {
     else out.push({ path: p, owner: owner.id });
   }
   return out;
+}
+
+/**
+ * HF-6: a changedOf for foreignOwners: the paths a task's branch `queue/<id>` changed since `base` (git diff
+ * --name-only base...branch, renames as both names), cached per id; null when git cannot say (then the task's whole
+ * owned list holds).
+ */
+function branchChangedOf({ cwd, base }) {
+  const cache = new Map();
+  return (o) => {
+    if (!o?.id || !base) return null;
+    if (cache.has(o.id)) return cache.get(o.id);
+    let out = null;
+    try {
+      const r = require('node:child_process').spawnSync('git', ['-C', cwd, 'diff', '--name-only', '--no-renames', `${base}...queue/${o.id}`], {
+        encoding: 'utf8', windowsHide: true, timeout: 30_000,
+      });
+      if (r.status === 0) out = String(r.stdout).split(/\r?\n/).filter(Boolean);
+    } catch {
+      out = null; // error-ignored: not known, the whole owned list holds
+    }
+    cache.set(o.id, out);
+    return out;
+  };
 }
 
 /** The config value ownership.sharedPatchCollides (default on; an unreadable config keeps the default). */
@@ -500,6 +536,7 @@ module.exports = {
   WARN_ONLY,
   ACTIVE_OWNER_STATUSES,
   foreignOwners,
+  branchChangedOf,
   ownershipPulseLines,
   inList,
   ownerNotes,

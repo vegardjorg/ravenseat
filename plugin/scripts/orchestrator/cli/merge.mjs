@@ -255,7 +255,9 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   else if (guard.stop) f.guardStop = guard.violations.slice(0, 3).map((v) => v.path).join(', ');
   // As merge-track.mjs: a copy's source is not changed, so it is no collision (audit 11.12).
   const touched = [...new Set(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)))];
-  f.foreign = MG.foreignOwners(touched, o, tasks, { sharedPatchCollides: CONFIG.ownership?.sharedPatchCollides !== false }).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
+  // HF-6: a sibling in review holds only what its branch changed (one git diff per sibling, cached for the whole plan).
+  shared.changedOf ??= MG.branchChangedOf({ cwd: GIT_ROOT, base: BASE });
+  f.foreign = MG.foreignOwners(touched, o, tasks, { sharedPatchCollides: CONFIG.ownership?.sharedPatchCollides !== false, changedOf: shared.changedOf }).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
   // A hotspot changed without the task's hotspot_patch (lib/hotspots.js unagreed, the paths merge-track.mjs reads).
   const H = require('./lib/hotspots.js');
   f.hotspots = H.unagreed(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)), o, H.hotspotsOf(CONFIG));
