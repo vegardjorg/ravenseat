@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig') as any;
@@ -27,6 +28,22 @@ const env = () => ({
 });
 const run = (...args: string[]) => execFileSync(process.execPath, [QUEUE, ...args], { env: env(), encoding: 'utf8' });
 const queue = () => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+
+// The start queue of beforeEach, for the tests that seed it again with one more task (seedQueue, SEED-QUEUE-2).
+const START_TASKS = [
+  { id: 'T-1', title: 'Needs vendor', status: 'waiting', class: 'K', value: 3, waiting_on: ['Q-1'] },
+  { id: 'T-2', title: 'After vendor', status: 'waiting', class: 'K', value: 3, depends_on: ['T-1'] },
+  { id: 'T-5', title: 'Add export', status: 'proposed', class: 'K', value: 3 },
+  { id: 'T-9', title: 'Login form', status: 'done', class: 'K', value: 2, qa_status: 'waiting' },
+];
+const START_QUESTION = { 'Q-1': { type: 'question', text: 'Which vendor?', recommendation: 'Vendor B', choices: ['Vendor A', 'Vendor B'] } };
+const seedWith = (...more: Record<string, unknown>[]) =>
+  seedQueue(folder, {
+    // add needs a domain and a mission; the decide cards do not read them.
+    tasks: [...START_TASKS, ...more].map((t) => ({ domain: 'client', mission: 'x', ...t })),
+    extra: { question: START_QUESTION },
+  });
+const guarded = (from: string, note: string) => ({ id: 'T-20', title: 'Guarded', status: 'review', class: 'K', blocks: [{ code: 'merge-guard', from, note }] });
 
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), 'ravenseat-decide-'));
@@ -104,10 +121,8 @@ describe('ravenseat decide', () => {
   });
 
   it('"Seen" stays gone across lists until the facts change (U4, audit 4.2)', () => {
-    const q = queue();
     const from = new Date().toISOString();
-    q.tasks.push({ id: 'T-20', title: 'Guarded', status: 'review', class: 'K', blocks: [{ code: 'merge-guard', from, note: 'protected paths' }] });
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    seedWith(guarded(from, 'protected paths'));
     expect(JSON.parse(run('decide', '--json')).items.some((x: any) => x.id === 'T-20')).toBe(true);
     // An owner question cannot be marked Seen, and --by owner is needed.
     expect(() => run('decide', '--seen', 'Q-1', '--by', 'owner')).toThrow();
@@ -117,17 +132,12 @@ describe('ravenseat decide', () => {
     expect(after.items.some((x: any) => x.id === 'T-20')).toBe(false);
     expect(after.count).toBe(3);
     // Another stop on the same task is a new fact: the card is back.
-    const q2 = queue();
-    q2.tasks.find((o: any) => o.id === 'T-20').blocks = [{ code: 'merge-guard', from, note: 'another path now' }];
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q2));
+    seedWith(guarded(from, 'another path now'));
     expect(JSON.parse(run('decide', '--json')).items.some((x: any) => x.id === 'T-20')).toBe(true);
   });
 
   it('--apply-recommended --ids all marks the Seen cards instead of refusing them (U4)', () => {
-    const q = queue();
-    const from = new Date().toISOString();
-    q.tasks.push({ id: 'T-20', title: 'Guarded', status: 'review', class: 'K', blocks: [{ code: 'merge-guard', from, note: 'protected paths' }] });
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    seedWith(guarded(new Date().toISOString(), 'protected paths'));
     run('decide');
     const out = run('decide', '--apply-recommended', '--ids', 'all');
     expect(out).toContain('Seen T-20: hidden until its facts change.');

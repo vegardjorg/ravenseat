@@ -25,6 +25,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
+const LB = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js') as any;
 const LM = require('../../../../plugin/scripts/orchestrator/lib/liteMode.js') as any;
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks.js') as any;
 const TF = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js') as any;
@@ -53,11 +54,12 @@ export type SeedSpec = {
 export function initQueue(mode: 'full' | 'lite' = 'full', now = new Date().toISOString()): Record<string, any> {
   return {
     created: now,
-    // init writes these three; the rest of DEFAULT_LIMITS is read as the default when missing (lib/logic/guards.js).
+    // init writes these three from NEW_QUEUE_LIMITS (a new queue starts at 3 slots); the rest of DEFAULT_LIMITS is read
+    // as the default when missing (lib/logic/guards.js).
     limits: {
-      maxConcurrent: L.DEFAULT_LIMITS.maxConcurrent,
-      maxDPlus: L.DEFAULT_LIMITS.maxDPlus,
-      maxPerDomain: L.DEFAULT_LIMITS.maxPerDomain,
+      maxConcurrent: LB.NEW_QUEUE_LIMITS.maxConcurrent,
+      maxDPlus: LB.NEW_QUEUE_LIMITS.maxDPlus,
+      maxPerDomain: LB.NEW_QUEUE_LIMITS.maxPerDomain,
     },
     resolved: [],
     projects:

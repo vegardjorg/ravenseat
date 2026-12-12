@@ -12,6 +12,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Task = {
   id: string;
@@ -277,9 +278,12 @@ describe('queue.mjs: nightPause and limit', () => {
   });
 
   it('U2: nightRun off inside the window: next offers and start starts a red base fix task, the others still wait', () => {
-    const q = readQueue();
-    q.tasks.push({ ...up('A-BASE1'), added_by: 'base gate' } as Task);
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    // The beforeEach queue plus the red base's fix task, seeded the way add stores them (SEED-QUEUE-2).
+    seedQueue(folder, {
+      tasks: [up('A'), { ...up('A-BASE1'), added_by: 'base gate' }],
+      limits: { maxConcurrent: 5, maxDb: 5 },
+      extra: { next_migr: 100 },
+    });
     expect(run(['limit', 'nightWindow', windowNow]).code).toBe(0);
     expect(run(['limit', 'nightRun', 'off']).code).toBe(0);
     const next = run(['next']);
