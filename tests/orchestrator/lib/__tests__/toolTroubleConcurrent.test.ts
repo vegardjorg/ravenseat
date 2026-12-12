@@ -34,6 +34,24 @@ function writer(folder: string, agent: string) {
   });
 }
 
+// Moved from queueToolTrouble.test.ts (TC-1b): the record keeps counts and tool names only, never the reason, the
+// command or the error text (they may hold a secret), and ignores the main session and an interrupt.
+describe('what toolTrouble.record keeps', () => {
+  it('a refusal and a failure count per agent, never the reason, command or error text', () => {
+    const t0 = Date.parse('2026-11-10T12:00:00.000Z');
+    const denied = { hook_event_name: 'PermissionDenied', agent_id: 'ag1', agent_type: 'track', tool_name: 'Bash', tool_input: { command: 'rm -rf secret-folder' }, reason: 'Auto mode refused' };
+    const failed = (agent: string | undefined, extra = {}) => ({ hook_event_name: 'PostToolUseFailure', agent_id: agent, agent_type: 'track', tool_name: 'Bash', tool_input: { command: 'npm test' }, error: 'Exit code 1: password=hunter2', is_interrupt: false, ...extra });
+    let s = TT.record({}, denied, t0);
+    s = TT.record(s, failed('ag1'), t0 + 1000);
+    s = TT.record(s, failed(undefined), t0 + 2000);
+    s = TT.record(s, failed('ag1', { is_interrupt: true }), t0 + 3000);
+    expect(Object.keys(s)).toEqual(['ag1']);
+    expect(s.ag1.denied).toEqual([{ at: new Date(t0).toISOString(), tool: 'Bash' }]);
+    expect(s.ag1.failed).toEqual([{ at: new Date(t0 + 1000).toISOString(), tool: 'Bash' }]);
+    expect(JSON.stringify(s)).not.toMatch(/hunter2|secret-folder|refused/);
+  });
+});
+
 describe('tool-trouble.json with two writers at once', () => {
   it('keeps every row of both agents', async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tooltrouble-'));

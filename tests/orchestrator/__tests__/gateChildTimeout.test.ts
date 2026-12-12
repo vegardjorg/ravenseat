@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { cleanEnv } from './helpers/runNode';
+import { seedQueue } from './helpers/seedQueue';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const EVIDENCE = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'merge', 'evidence.mjs')).href;
@@ -31,7 +32,7 @@ function capSec(gateQueue: Record<string, unknown>, budgetSec: number) {
   execFileSync('git', ['init', '-q', '-b', 'develop', repo], { stdio: 'ignore', env: cleanEnv() });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', gateQueue }));
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+  seedQueue(folder);
   const script = path.join(folder, 'cap.mjs');
   fs.writeFileSync(script, `const E = await import(${JSON.stringify(EVIDENCE)});\nconsole.log('CAP ' + E.gateChildTimeoutMs(Number(process.argv[2])));\n`);
   const env = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo };

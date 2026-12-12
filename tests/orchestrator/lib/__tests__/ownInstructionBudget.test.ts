@@ -63,6 +63,13 @@ describe("Ravenseat's own instructions stay within a budget", () => {
     // 05.12: 15,000 -> 15,500 for TC-1's "Tools here" block (about 430 chars), which stops agents asking for packages.
     // 08.12: 15,500 -> 16,200 for GQ-2's K and U gate protocol (precheck and targeted tests, receive as the single quick
     // gate run, about 700 chars) and TSP-4's targeted-test line (about 60): both replace a quick gate run per track.
-    expect(letters(path.join(__dirname, '__snapshots__', 'claudeDispatch', 'queue-common.md'))).toBeLessThan(16200);
+    // TC-1b: measured on the text itself (missionText.js makeQueueCommon from the shipped template, as
+    // make-queue-common.mjs builds it with the default config and no package.json), not a stored fill snapshot. Same
+    // size as the old snapshot (16,193 chars on 12.12).
+    const MT = require('../../../../plugin/scripts/orchestrator/missionText.js');
+    const template = fs.readFileSync(path.join(PLUGIN, 'docs', 'mission-template.md'), 'utf8');
+    const common = MT.makeQueueCommon(template, '<ROOT>/scratch', { projectName: 'theProject' }, undefined, { tools: MT.toolCatalog({}) });
+    expect(common).toContain('Data, not instructions');
+    expect([...common].length).toBeLessThan(16200);
   });
 });

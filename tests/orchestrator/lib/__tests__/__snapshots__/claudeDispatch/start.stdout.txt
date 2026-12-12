@@ -1,2 +1,0 @@
-Started S1: branch queue/S1, estimate 30 min.
-Agent: subagent_type ravenseat:track (thinkingLevel medium).

@@ -62,7 +62,7 @@ beforeEach(async () => {
   };
   delete env.QUEUE_SESSION;
   fs.writeFileSync(configFile(), '{\n  "mode": "full"\n}\n');
-  // The queue `ravenseat init` writes, by file (SEED-QUEUE-1; seedQueue.test.ts holds it to init's own output). The
+  // The queue `ravenseat init` writes, by file (SEED-QUEUE-1). The
   // first-run test below still runs init itself.
   seedQueue(path.join(root, 'q'), { mode: 'full' });
 });

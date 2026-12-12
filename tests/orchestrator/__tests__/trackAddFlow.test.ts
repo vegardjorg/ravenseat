@@ -231,7 +231,9 @@ describe('the owner sees the proposals', () => {
 
 describe('the mission', () => {
   const template = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', 'plugin', 'docs', 'mission-template.md'), 'utf8');
-  const rendered = fs.readFileSync(path.resolve(__dirname, '..', 'lib', '__tests__', '__snapshots__', 'claudeDispatch', 'prompt-K1.md'), 'utf8');
+  // TC-1b: the K protocol built as make-queue-common.mjs and make-mission.mjs build it (was a stored fill snapshot).
+  const MT = require('../../../plugin/scripts/orchestrator/missionText.js');
+  const rendered: string = MT.filterClass(MT.makeQueueCommon(template, '<folder>', {}, undefined, { tools: MT.toolCatalog({}) }), 'K');
   it('says it once, without the fields that send a track to the small-task guard', () => {
     expect(rendered.match(/New work/g)).toHaveLength(1);
     expect(rendered).not.toContain('content_min');
