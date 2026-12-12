@@ -96,7 +96,7 @@ describe('the rules (pure)', () => {
     expect(plan.add).toEqual([]);
     expect(plan.refused.map((r: { path: string; owner: boolean }) => [r.path, r.owner])).toEqual(files.map((f) => [f, true]));
     // A new module and its test are the track's; without a base answer every file counts as existing (fail closed).
-    const fresh = ['plugin/scripts/orchestrator/lib/new.js', 'tests/orchestrator/lib/__tests__/new.test.ts'];
+    const fresh = ['plugin/scripts/orchestrator/lib/new.js', 'plugin/scripts/orchestrator/lib/__tests__/new.test.ts'];
     expect(OFA.addFilesPlan(o, fresh, { protectedPaths: PROT, existsAtBase }).add).toEqual(fresh);
     expect(OFA.addFilesPlan(o, fresh, { protectedPaths: PROT }).add).toEqual([]);
   });
@@ -199,7 +199,7 @@ describe('RV-OF1: protected names and canonical paths', () => {
     const o = task('A-1', 'running');
     const list = [...STANDARD, 'plugin/scripts/orchestrator/lib/rules/'];
     expect(OFA.addFilesPlan(o, ['plugin/scripts/orchestrator/lib/rules/new.js'], { protectedPaths: list, existsAtBase: nothingAtBase }).add).toEqual([]);
-    const fresh = ['plugin/scripts/orchestrator/lib/newThing.js', 'tests/orchestrator/lib/__tests__/newThing.test.ts', 'plugin/scripts/orchestrator/cli/newCmd.mjs'];
+    const fresh = ['plugin/scripts/orchestrator/lib/newThing.js', 'plugin/scripts/orchestrator/lib/__tests__/newThing.test.ts','plugin/scripts/orchestrator/cli/newCmd.mjs'];
     expect(OFA.addFilesPlan(o, fresh, { protectedPaths: list, existsAtBase: nothingAtBase }).add).toEqual(fresh);
     // A folder above the code folder ("plugin/") protects it as a whole, the same as the code folder entry.
     expect(OFA.addFilesPlan(o, fresh, { protectedPaths: ['plugin/'], existsAtBase: nothingAtBase }).add).toEqual(fresh);
