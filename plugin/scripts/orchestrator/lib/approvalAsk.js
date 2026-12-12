@@ -748,30 +748,45 @@ function overrideFinding(command, o = {}) {
   // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
   // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
   if (o.ask === false) o = { ...o, outboundOnly: true };
-  // PLF-29 (fail closed): an alias that names the queue CLI, in a line that carries an override token anywhere
-  // (`alias m='ravenseat merge'; m A-1 --allow-guard`, or the token inside the alias), is the guarded call. The
-  // reading does not expand aliases, so the line is judged as one unread queue call.
-  if (!o.outboundOnly && aliasWrapsQueue(command)) {
-    return {
-      decision: 'ask',
-      rule: 'override-unread',
-      approval: true,
-      reason: `Approval: A queue command with an override flag behind an alias that the guard cannot read, from the main session. ${TAIL}`,
-    };
-  }
+  // A heredoc note that is only data (GUARD-ARGV) is judged on its rewritten line. dataWordsLine rewrites only a line
+  // whose every command is a queue call, `git commit` or an inert pipe tail, so a line that really defines an alias or
+  // a function never gets here; a note that only names one does, and stays data.
   const plain = dataWordsLine(command, o.platform ?? process.platform);
   if (plain != null) {
     const clean = findingOf(plain, o, true);
     if (clean !== UNREAD) return clean;
   }
+  // PLF-29 (fail closed): an alias or a shell function, in a line that names the queue CLI and carries an override
+  // token anywhere (`alias m='ravenseat merge'; m A-1 --allow-guard`, `m(){ ravenseat "$@"; }; m merge A-1 --force`,
+  // or the token inside the body), is the guarded call. The reading does not expand aliases or functions, so the line
+  // is judged as one unread queue call.
+  if (!o.outboundOnly && aliasWrapsQueue(command)) {
+    return {
+      decision: 'ask',
+      rule: 'override-unread',
+      approval: true,
+      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session. ${TAIL}`,
+    };
+  }
   return findingOf(command, o, false);
 }
 
-/** PLF-29: a bash `alias` or a PowerShell Set-Alias / New-Alias whose value names the queue CLI, in a line with an override token. */
+/**
+ * The ways a line can define a name that runs other words later in the same line (PLF-29). Matched anywhere, also in
+ * quotes: a false match only asks, and only next to the CLI word and an override token.
+ */
+const WRAPPER_DEFS = [
+  /(^|[\s;&|({])(?:alias|set-alias|new-alias|sal|nal)\s/i, // bash alias; PowerShell Set-Alias / New-Alias and their short names
+  /(^|[\s;&|({])(?:function|filter|workflow)\s+[^\s;&|]/i, // bash `function m`; PowerShell function / filter / workflow
+  /(^|[\s;&|({])[^\s;&|()<>'"`$=]+\s*\(\s*\)/, // POSIX `m()`, `m ()` (any body: { }, ( ), if …)
+  /function:/i, // PowerShell's function drive: Set-Item / New-Item function:m, ${function:m} = { … }
+];
+
+/** PLF-29: an alias or a shell function definition, in a line that names the queue CLI and has an override token. */
 function aliasWrapsQueue(command) {
   const text = String(command ?? '');
   if (!OVERRIDE_TOKEN.test(text)) return false;
-  if (!/(^|[\s;&|({])(?:alias|set-alias|new-alias|sal|nal)\s/i.test(text)) return false;
+  if (!WRAPPER_DEFS.some((re) => re.test(text))) return false;
   return QUEUE_SHAPED_OLD.test(text);
 }
 

@@ -389,4 +389,35 @@ describe('an alias around a guarded queue call (PLF-29)', () => {
     // approvals.ask off: only GitHub posts and grants still ask, so an alias line does not.
     expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", { ask: false })).toBe(null);
   });
+
+  // PLF-29 round 2: a shell function that wraps the queue CLI is the same wrapper as an alias.
+  const wrappers = [
+    ['bash m(){ …; } with the flag at the call', 'm(){ ravenseat merge "$@"; }; m A-1 --allow-guard'],
+    ['bash m () { …; } with the flag at the call', 'm () { ravenseat merge "$@"; }; m A-1 --force'],
+    ['bash m(){ …; } with the flag inside', 'm(){ ravenseat merge A-1 --allow-guard; }; m'],
+    ['bash function m { …; }', 'function m { ravenseat merge "$@"; }; m A-1 --allow-guard'],
+    ['bash function m() { …; } on its own lines', 'function m() {\n  ravenseat merge "$@"\n}\nm A-1 --allow-guard'],
+    ['bash m(){ …; } calling the node script', 'm(){ node queue.mjs merge "$@"; }; m A-1 --allow-guard'],
+    ['PowerShell function m { … $args }', 'function m { ravenseat merge @args }; m A-1 --allow-guard'],
+    ['PowerShell function m { … } with the flag inside', 'function m { ravenseat merge A-1 --force }; m'],
+    ['PowerShell Function with a param block', 'Function m { param($id) ravenseat merge $id --allow-guard }; m A-1'],
+    ['PowerShell filter', 'filter m { ravenseat merge $_ }; "A-1" | m --allow-guard'],
+    // Red before round 2: the subcommand only reaches the CLI through the function's arguments.
+    ['bash m(){ ravenseat "$@"; } with merge at the call', 'm(){ ravenseat "$@"; }; m merge A-1 --allow-guard'],
+    ['bash m(){ ravenseat <positional> …; } with merge at the call', 'm(){ ravenseat $1 A-1 --allow-guard; }; m merge'],
+    ['bash m() ( … ) subshell body', 'm() ( ravenseat "$@" ); m merge A-1 --force'],
+    ['PowerShell Set-Item function:m', 'Set-Item function:m { ravenseat @args }; m merge A-1 --force'],
+    ['PowerShell filter with merge at the call', 'filter m { ravenseat @args }; m merge A-1 --force'],
+  ];
+  it.each(wrappers)('asks for a shell function around a queue call with an override token: %s', (_name, c) => {
+    expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'ask', approval: true });
+  });
+  it('leaves functions without the queue CLI or without an override token alone, and asks nothing with approvals.ask off', () => {
+    for (const c of ['ll(){ ls -la "$@"; }; ll --force', 'function ll { Get-ChildItem -Force }; ll', 'm(){ ravenseat show "$@"; }; m A-1'])
+      expect(AA.overrideFinding(c, {}), c).toBe(null);
+    // A heredoc note that only names a function and a flag stays data (GUARD-ARGV): the wrapper rule reads the code.
+    const body = 'define m() { ravenseat merge "$@"; } and call m A-1 --allow-guard';
+    expect(AA.overrideFinding(`ravenseat note Q-1 "$(cat <<'EOF'\n${body}\nEOF\n)"`, { platform: 'linux' })).toBe(null);
+    expect(AA.overrideFinding('m(){ ravenseat merge "$@"; }; m A-1 --allow-guard', { ask: false })).toBe(null);
+  });
 });
