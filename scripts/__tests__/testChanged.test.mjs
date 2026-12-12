@@ -355,7 +355,9 @@ describe('the parts', () => {
     const text = fs.readFileSync(new URL('../../plugin/scripts/orchestrator/queue.mjs', import.meta.url), 'utf8');
     const { map, unmapped } = commandMap(text);
     expect(unmapped.size).toBe(0);
-    expect([...map.get('merge')]).toEqual([`${O}/cli/merge.mjs`]);
+    // merge also loads cli/pulseCheck.mjs: the JAM-9d stuck-sweep piggyback branch (merge --plan) comes before the
+    // command branches since HOTFIX-1211, and it is a real dependency of the merge command.
+    expect([...map.get('merge')].sort()).toEqual([`${O}/cli/merge.mjs`, `${O}/cli/pulseCheck.mjs`]);
     expect([...map.get('wiring')]).toEqual([`${O}/cli/wiring.mjs`]);
     // every import('./cli/x.mjs') in the file is in the map
     const imported = new Set([...text.matchAll(/import\('\.\/(cli\/[\w-]+\.mjs)'\)/g)].map((m) => `${O}/${m[1]}`));
