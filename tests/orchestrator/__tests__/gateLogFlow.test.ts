@@ -28,13 +28,15 @@ afterAll(() => {
 });
 
 /** Prints a long output and ends with the exit code it is given, as a test runner red without a failed test would. */
+const FAKE_TOKEN = 'fake-abcdefghijklmnopqrstuvwxyz0123';
 const SAY = `
 for (let i = 0; i < 300; i++) console.log('line ' + i + ' of the output');
 console.error('Error: Unhandled rejection in a worker');
+console.log('Authorization: Bearer ${FAKE_TOKEN}');
 process.exit(Number(process.argv[2]));
 `;
 
-function project(quick: string[], extra: Record<string, unknown> = {}) {
+function project(quick: string[], extra: Record<string, unknown> = {}, more: Record<string, string> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-log-flow-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -57,6 +59,7 @@ function project(quick: string[], extra: Record<string, unknown> = {}) {
     QUEUE_TIME_LOG: timeLog,
     QUEUE_GATE_QUEUE: 'off',
     QUEUE_LOAD: 'free=50',
+    ...more,
   };
   delete env.QUEUE_GATE_QUEUE_DIR;
   const run = (...args: string[]) => {
@@ -114,5 +117,39 @@ describe('gate logs by default (DEVTEST-LOG-1)', () => {
     const closing = r.out.split('\n').find((l) => l.startsWith('RED: '))!;
     expect(closing).toContain(`full log: ${own}`);
     expect(closing).toContain(`full output: ${p.logs()[0]}`);
+  });
+
+  // Fix round 1, security M1: a token a command prints never lands in clear text in gate-logs/.
+  it('the output is redacted before it is written', () => {
+    const p = project(['node say.cjs 1']);
+    p.run('--quick');
+    const text = fs.readFileSync(p.logs()[0], 'utf8');
+    expect(text).not.toContain(FAKE_TOKEN);
+    expect(text).toContain('Bearer [REDACTED:bearer]');
+    expect(text).toContain('line 299 of the output');
+  });
+
+  // Fix round 1, light M1: the keep rule until CLEANUP-1 takes it over: the newest runs only, nothing older than 7 days.
+  it('keeps the newest runs and drops files older than 7 days, leaving other files alone', () => {
+    const p = project(['node say.cjs 0'], {}, { QUEUE_GATE_LOG_KEEP_RUNS: '2' });
+    const dir = path.join(p.data, 'gate-logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const put = (name: string, daysOld = 0) => {
+      const f = path.join(dir, name);
+      fs.writeFileSync(f, 'x');
+      const t = (Date.now() - daysOld * 86_400_000) / 1000;
+      fs.utimesSync(f, t, t);
+      return f;
+    };
+    const older = [put('20261201T000000Z-1-1.log'), put('20261201T000000Z-1-2.log')];
+    const newest = put('20261202T000000Z-2-1.log');
+    const stale = put('20261203T000000Z-3-1.log', 8); // the newest stamp, but 8 days old by its file time
+    const other = put('notes.txt', 30);
+    expect(p.run('--quick').code).toBe(0);
+    for (const f of [...older, stale]) expect(fs.existsSync(f), f).toBe(false);
+    expect(fs.existsSync(newest)).toBe(true);
+    expect(fs.existsSync(other)).toBe(true);
+    // this run's own file beside the one earlier run kept
+    expect(p.logs().filter((f) => f.endsWith('.log'))).toHaveLength(2);
   });
 });

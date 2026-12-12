@@ -244,8 +244,9 @@ const RUN_T0 = Date.now();
 // Owner 12.12: a full gate went red with 0 failed tests and its output was lost, as only --log kept it. Now every run
 // writes each command's full output (first runs, reruns, precheck checks) to <dataFolder>/gate-logs/<run id>-<n>.log,
 // --log or not; the time log row (`log_files`, the commands still red) and the red closing line name the files.
-// Keep rule: the last ~20 runs or 7 days. The files are removed by the shared cleanup (CLEANUP-1, which registers
-// gate-logs/ with that rule), never by a sweep of its own here. Fail open: a log that cannot be written is no log.
+// Keep rule: the last 20 runs, none older than 7 days (pruneGateLogs, at a run's first log, until the shared cleanup
+// CLEANUP-1 registers gate-logs/ with that rule). The output is redacted before it is written. Fail open: a log that
+// cannot be written is no log.
 const GATE_LOG_RUN = `${new Date(RUN_T0).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}-${process.pid}`;
 const gateLogFiles = new Map(); // command -> the file of its latest run
 let gateLogCount = 0;
@@ -269,7 +270,7 @@ function gateLogFolder() {
     for (const tree of new Set([cwd, runCwd])) {
       if (!inside(tree)) continue;
       // exit 0: ignored. 1: not ignored, 128: not a repo or an error; both leave the logs out.
-      const r = spawnSync('git', ['-C', tree, 'check-ignore', '-q', '--no-index', path.join(dir, 'x.log')], { encoding: 'utf8' });
+      const r = spawnSync('git', ['-C', tree, 'check-ignore', '-q', '--no-index', path.join(dir, 'x.log')], { encoding: 'utf8', timeout: 10000 });
       if (r.status !== 0) return gateLogDir;
     }
     gateLogDir = dir;
@@ -278,14 +279,59 @@ function gateLogFolder() {
   }
   return gateLogDir;
 }
+/**
+ * Review M1 (light): the keep rule, until the shared cleanup (CLEANUP-1) takes it over: before a run's first gate log,
+ * files older than GATE_LOG_KEEP_DAYS go, and of the rest only the newest GATE_LOG_KEEP_RUNS runs (a run is the
+ * `<stamp>-<pid>` prefix of its files) stay. Only plain files named as writeGateLog names them. Fail open.
+ * QUEUE_GATE_LOG_KEEP_RUNS sets the run count in the tests only.
+ */
+const GATE_LOG_KEEP_DAYS = 7;
+const GATE_LOG_NAME = /^(\d{8}T\d{6}Z-\d+)-\d+\.log$/;
+function pruneGateLogs(dir, now = Date.now()) {
+  try {
+    const keepRuns = Number(process.env.QUEUE_GATE_LOG_KEEP_RUNS) > 0 ? Number(process.env.QUEUE_GATE_LOG_KEEP_RUNS) : 20;
+    const files = [];
+    for (const name of fs.readdirSync(dir)) {
+      const m = GATE_LOG_NAME.exec(name);
+      if (!m) continue;
+      const full = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isFile()) files.push({ full, run: m[1], mtime: st.mtimeMs });
+      } catch {
+        // error-ignored: gone meanwhile
+      }
+    }
+    const old = (f) => now - f.mtime > GATE_LOG_KEEP_DAYS * 86_400_000;
+    // The stamp sorts by time; this run's own files are not written yet, so it keeps keepRuns - 1 earlier runs.
+    const runs = [...new Set(files.filter((f) => !old(f)).map((f) => f.run))].sort().reverse();
+    const kept = new Set(runs.slice(0, Math.max(0, keepRuns - 1)));
+    for (const f of files)
+      if (old(f) || !kept.has(f.run)) {
+        try {
+          fs.rmSync(f.full, { force: true });
+        } catch {
+          // error-ignored: removed by the next run
+        }
+      }
+  } catch {
+    // error-ignored: housekeeping never changes the run
+  }
+}
 /** Writes one command run's full output to its own gate log file and gives the path, or null when it cannot. */
 function writeGateLog(command, what, text) {
   try {
     const dir = gateLogFolder();
     if (!dir) return null;
     fs.mkdirSync(dir, { recursive: true });
+    if (gateLogCount === 0) pruneGateLogs(dir);
     const file = path.join(dir, `${GATE_LOG_RUN}-${++gateLogCount}.log`);
-    fs.writeFileSync(file, `gates ${process.argv.slice(2).join(' ')}\nin ${runCwd}\n===== ${command} (${what}) =====\n${logQuoted(text)}`);
+    // Review M1 (security): redacted before it is written (lib/askBundle.js redact, which also takes the project's own
+    // secret literals, lib/secretLiterals.js), as the gate excerpt is (lib/failureSignature.js gateExcerpt): a token a
+    // command printed never lands in clear text in gate-logs/. The command line itself is redacted too.
+    const { redact } = require('./lib/askBundle.js');
+    const body = `gates ${process.argv.slice(2).join(' ')}\nin ${runCwd}\n===== ${command} (${what}) =====\n${logQuoted(text)}`;
+    fs.writeFileSync(file, redact(body).text);
     gateLogFiles.set(command, file);
     return file;
   } catch {
