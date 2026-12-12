@@ -480,14 +480,24 @@ function foreignOwners(paths, task, tasks, opts = {}) {
  * --name-only base...branch, renames as both names), cached per id; null when git cannot say (then the task's whole
  * owned list holds).
  */
-function branchChangedOf({ cwd, base }) {
+function branchChangedOf({ cwd, base, branchPrefix = null }) {
   const cache = new Map();
+  let prefix = branchPrefix;
+  if (prefix == null) {
+    try {
+      prefix = require('./queueConfig.js').config()?.branchPrefix ?? 'queue/';
+    } catch {
+      prefix = 'queue/'; // error-ignored: the default prefix
+    }
+  }
   return (o) => {
     if (!o?.id || !base) return null;
     if (cache.has(o.id)) return cache.get(o.id);
+    const branch = typeof o.branch === 'string' && o.branch ? o.branch : `${prefix}${o.id}`;
     let out = null;
     try {
-      const r = require('node:child_process').spawnSync('git', ['-C', cwd, 'diff', '--name-only', '--no-renames', `${base}...queue/${o.id}`], {
+      // quotepath off: a path with non-ASCII letters comes back as written, so it matches owned_files.
+      const r = require('node:child_process').spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', `${base}...${branch}`], {
         encoding: 'utf8', windowsHide: true, timeout: 30_000,
       });
       if (r.status === 0) out = String(r.stdout).split(/\r?\n/).filter(Boolean);
