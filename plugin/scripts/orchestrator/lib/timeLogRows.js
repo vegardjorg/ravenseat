@@ -118,6 +118,13 @@ function gateRow(r) {
     for (const [k, v] of Object.entries(r.durations)) if (Number.isFinite(Number(v))) d[k] = Math.round(Number(v) * 10) / 10;
     if (Object.keys(d).length) row.durations = d;
   }
+  // GL-1: the seconds of a flaky rerun (file or command) per command, kept apart from `durations` (the first run's), so
+  // duration_s is accounted for (EX-S10 12.12: 4,042 s against 2,347 s in durations). Left out without a rerun.
+  if (r.rerunDurations && typeof r.rerunDurations === 'object') {
+    const d = {};
+    for (const [k, v] of Object.entries(r.rerunDurations)) if (Number.isFinite(Number(v))) d[k] = Math.round(Number(v) * 10) / 10;
+    if (Object.keys(d).length) row.rerun_durations = d;
+  }
   // The commit the run checked and whether the tree had uncommitted tracked changes (for measurement: reruns per
   // commit). No decision reads them; the trusted copy is the gate evidence store (lib/gateEvidence.js).
   if (typeof r.sha === 'string' && r.sha) row.sha = r.sha;
