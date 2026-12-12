@@ -1,0 +1,1 @@
+Changed: A test file a track adds under `__tests__/` (`*.test.ts`, `.js`, `.mjs`) counts as owned at merge when the task owns a non-test file, so it gives no drift warning; never on the floor, protected paths and migrations still stop first, and a changed test file still drifts (`mergeGuard.newTestFiles`, OWN-2).

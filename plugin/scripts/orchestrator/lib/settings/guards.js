@@ -410,6 +410,17 @@ const ROWS = Object.freeze([
       whyNot: 'These files run code with your rights or switch checks off, and a warning is easy to miss.',
       changes: ALWAYS_ON_CHANGES,
     }),
+  // OWN-2. Friction: removed, not added: a track that adds a test for its own code no longer gets an ownership drift
+  // warning at merge. Only an added file (git status A) matching a pattern counts, only when the task owns a non-test
+  // file, never on the floor (lib/mergeGuard.js CORE_PROTECTED); protected paths and migrations still stop first, and a
+  // changed test file still drifts. No weakens: the list only turns a drift warning into an auto-owned file, never a
+  // stop into a merge. [] turns it off.
+  row('mergeGuard.newTestFiles', 'files', 'list', 'New test files count as owned',
+    'Globs for a test file a branch adds (git status A) that counts as owned at merge when the task owns at least one ' +
+    'non-test file, e.g. ["**/__tests__/*.test.ts"]. Never on the floor (.claude/, the queue config, git hooks); ' +
+    'protected paths and migrations still stop, and a changed test file still drifts. [] = off.', {
+      protects: 'Real ownership drift hidden among warnings for the new tests a track writes for its own code.',
+    }),
   // Friction: a merge that changes a file another active task owns stops (exit 4) until --allow-guard per merge
   // (merge-track.mjs; ownership.sharedPatchCollides only decides what shared_patch covers). Stop by default: that task
   // builds on the file now. Warn merges with a WARNING block; receive still names the files (OWNERSHIP line).

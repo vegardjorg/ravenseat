@@ -422,7 +422,9 @@ const STANDARD = Object.freeze({
   merge: { autoBatch: 0, maxTracks: 0, partialStop: true, autoAgreed: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
   // The merge guard's protected path stop (lib/mergeGuard.js assessGuard): mode "stop" = exit 4 until --allow-guard;
   // "warn" = a WARNING block and the merge goes on. The floor (CORE_PROTECTED) and migrations stop in both. A weakened guard.
-  mergeGuard: { mode: 'stop' },
+  // newTestFiles (OWN-2): globs for a test file a branch ADDS that counts as owned when the task owns a non-test file
+  // (no drift warning; never on the floor, and protected paths and migrations still stop first). [] = off.
+  mergeGuard: { mode: 'stop', newTestFiles: ['**/__tests__/*.test.ts', '**/__tests__/*.test.js', '**/__tests__/*.test.mjs'] },
   // A task that owns a file uncommitted in the main tree (cli/run.mjs): uncommittedCheck true = next and fill skip it and
   // start refuses it (only --force); false = git status is not read for this. Not a guard.
   start: { uncommittedCheck: true },
