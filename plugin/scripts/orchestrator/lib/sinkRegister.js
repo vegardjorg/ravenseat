@@ -66,6 +66,7 @@ const SINKS = Object.freeze([
   row('hook-track-end.mjs', 'metadata', null, 'per-agent state: the track id and the time of a block'),
   row('hook-owner-first.mjs', 'metadata', null, "the deny-once mark per transcript: the owner message's time only"),
   row('cli/draftResult.mjs', 'metadata', null, "the track-result.md skeleton: branch, commits, changed files, gate run and test counts from git and ravenseat's own logs, no agent text"),
+  row('cli/merge/receiveChecks.mjs', 'tailOf', 'tailOf(', "the reused red quick gates' tail at receive on an unchanged tip (gates-<id>.md, RCV-DEDUP-1)"),
 ]);
 
 module.exports = { ROUTES, AGENT_TEXT, WRITES, SINKS };
