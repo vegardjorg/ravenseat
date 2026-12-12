@@ -13,6 +13,12 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
 
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -89,7 +95,7 @@ describe('weight', () => {
       `const H = require(${JSON.stringify(path.join(ORCH, 'lib', 'hookQueueRead.js'))});` +
       `if (!H.queueOf(${JSON.stringify(d)})) process.exit(3);` +
       `process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
-    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: childEnv({ NODE_OPTIONS: '' }) });
     expect(r.status, r.stderr).toBe(0);
     const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ORCH, f).replace(/\\/g, '/'));
     expect(mods).toContain('lib/store/fileBackend.js');
@@ -138,7 +144,7 @@ describe('hook-write-guard.mjs reads the task through the helper', () => {
     const sess = path.join(folder, 'tr', 'sess', 'subagents');
     fs.mkdirSync(sess, { recursive: true });
     fs.writeFileSync(path.join(sess, 'agent-ag1.jsonl'), JSON.stringify({ type: 'user', message: { content: 'You are track A-1. Read prompt-A-1.md.' } }) + '\n');
-    const env = { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, WRITE_WARN_STATE: path.join(folder, 'state'), QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') } as NodeJS.ProcessEnv;
+    const env = childEnv({ QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, WRITE_WARN_STATE: path.join(folder, 'state'), QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
     const run = (file: string, content = 'x') => {
       const r = spawnSync(process.execPath, [HOOK], {
         input: JSON.stringify({ agent_type: 'track', agent_id: 'ag1', session_id: 'sess', transcript_path: path.join(folder, 'tr', 'sess.jsonl'),
@@ -176,7 +182,7 @@ describe('hook-track-end.mjs reads the task through the helper', () => {
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
     const git = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8', env: childEnv() }).trim();
     git('init', '-q', '-b', 'trunk');
     fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
     git('add', 'a.txt');
@@ -192,15 +198,14 @@ describe('hook-track-end.mjs reads the task through the helper', () => {
     const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-track-end.mjs')], {
       input: JSON.stringify({ hook_event_name: 'SubagentStop', agent_type: 'track', agent_id: 'e1', agent_transcript_path: tp, last_assistant_message: 'Done.' }),
       encoding: 'utf8',
-      env: {
-        ...process.env,
+      env: childEnv({
         QUEUE_ROOT: folder,
         QUEUE_FOLDER: folder,
         QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
         QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
         QUEUE_GIT: repo,
         TRACK_END_STATE: path.join(folder, 'end'),
-      },
+      }),
     });
     expect(r.status, r.stderr).toBe(0);
     return r.stdout;
