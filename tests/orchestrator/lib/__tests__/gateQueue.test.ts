@@ -992,10 +992,11 @@ describe('GQ-PRIO: gateQueue.priority', () => {
 });
 
 describe('GQ-PRIO: the slot wait and the time budget', () => {
-  it('merge-first: the budget starts after the wait (budgetAfterWait)', () => {
+  // U2 (audit P1-4): with the default classes a long slot wait ate --timeout-sec and the gate stopped before it ran.
+  it('every priority: the budget starts after the wait (budgetAfterWait), the default classes too', () => {
     expect(GQ.budgetAfterWait(GQ.setupFrom({ gateQueue: { priority: 'merge-first' } }, {}))).toBe(true);
-    expect(GQ.budgetAfterWait(GQ.setupFrom({}, {}))).toBe(false);
-    expect(GQ.budgetAfterWait(GQ.setupFrom({ gateQueue: { priority: 'fifo' } }, {}))).toBe(false);
+    expect(GQ.budgetAfterWait(GQ.setupFrom({}, {}))).toBe(true);
+    expect(GQ.budgetAfterWait(GQ.setupFrom({ gateQueue: { priority: 'fifo' } }, {}))).toBe(true);
   });
 
   // Acceptance 2: a long slot wait is never reported red by the budget.
@@ -1022,7 +1023,7 @@ describe('GQ-PRIO: the slot wait and the time budget', () => {
   });
 
   it('doctor says the mode and whether the wait counts against the budget', () => {
-    expect(GQ.priorityText(GQ.setupFrom({}, {}))).toMatch(/^gateQueue\.priority classes: .*counts against the run's time budget/);
+    expect(GQ.priorityText(GQ.setupFrom({}, {}))).toMatch(/^gateQueue\.priority classes: .*does not count against the time budget/);
     expect(GQ.priorityText(GQ.setupFrom({ gateQueue: { priority: 'merge-first' } }, {}))).toMatch(/^gateQueue\.priority merge-first: .*does not count against the time budget/);
     expect(GQ.priorityText(GQ.setupFrom({ gateQueue: { priority: 'fifo' } }, {}))).toContain('first come, first served');
   });

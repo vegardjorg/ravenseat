@@ -283,8 +283,8 @@ function pulseVersionLines({ env = process.env, projectDir, codeRoot = path.reso
     const seen = Array.isArray(before) ? before.filter((x) => typeof x === 'string') : [];
     const r = pulseLines(f, { seen });
     if (r.lines.length && stateFile) {
-      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-      fs.writeFileSync(stateFile, JSON.stringify({ shown: r.seen }, null, 2) + '\n');
+      // Atomic (U2, audit P0-5.5): a torn file read as "nothing shown" and named the drift again.
+      require('./store/fileBackend.js').writeText(stateFile, JSON.stringify({ shown: r.seen }, null, 2) + '\n');
     }
     return r.lines;
   } catch {

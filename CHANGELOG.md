@@ -57,6 +57,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The dialog alert watches the main session for a main-session guard ask, and a dialog that opens while the waiter exits is still watched (RV-AUTO3).
 - `rescue off` ends only the rescue loop, not another live away loop (RV-SMALL).
 - `ravenseat setup` in the plugin source repo copies no docs or CLAUDE.queue.md and says so in one line (SETUP-SRC, FR-44).
+- An owner-question block from a fix cap, a plateau or a broken gate now closes when its question is answered (U2).
+- A track-question block with unfilled free text stays open when only its registered questions are answered (U2).
+- A red base whose fix task is already done is checked again at the next merge, and a still-red base gets a new fix task (U2).
+- The red base's fix task starts through the night pause, the daily budget and wind-down; load and machine limits still apply (U2).
+- The board's requeue changes nothing when the task is no longer running (`set --expect-status`), and pause, continue and lane moves are recorded as the owner's (U2).
+- A board answer sent while leaving the page is kept and sent again on the next load when it was not saved (U2).
+- The auto batch takes back its memory when its run could not be started, so the next pulse tries again (U2).
+- Five small state files are written atomically, and a refused rename is retried for about 3 s instead of 0.8 s (U2).
+- A gate slot wait no longer counts against the run's time budget with any `gateQueue.priority`, not only merge-first (U2).
 
 ## 0.25.0 (2026-12-10)
 

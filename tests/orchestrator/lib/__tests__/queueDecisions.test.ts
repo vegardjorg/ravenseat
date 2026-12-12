@@ -157,6 +157,8 @@ describe('the writes', () => {
       'owner',
     ]);
     expect(D.cliArgs({ type: 'release', id: 'T-7' })).toEqual(['release', 'T-7']);
+    // U2 (audit P0-5.1): a requeue from an old card never moves a task that changed since (set --expect-status).
+    expect(D.cliArgs({ type: 'requeue', id: 'T-7' })).toEqual(['set', 'T-7', 'waiting', '--expect-status', 'running']);
     expect(D.cliArgs({ type: 'flag-stuck', id: 'T-8' })).toEqual(['block', 'T-8', 'other', '--note', D.FLAG_NOTE]);
     expect(D.cliArgs({ type: 'keep', id: 'T-8' })).toBeNull();
   });

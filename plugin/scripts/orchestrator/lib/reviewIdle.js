@@ -69,7 +69,9 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     const open = openBlock(o);
     const block = open ?? answeredClosedBlock(o, resolved);
     const reg = Array.isArray(block?.registered) ? block.registered : [];
-    const answered = !!block && OWNER_CODES.has(block.code) && reg.length > 0 && reg.every((id) => resolved.has(id));
+    // Free text beside the registered questions (unfilled, U2 audit P0-4.2) still waits on the owner's track answer.
+    const freeText = block?.code === 'track-question' && !block.to && Number(block.unfilled) > 0;
+    const answered = !!block && OWNER_CODES.has(block.code) && !freeText && reg.length > 0 && reg.every((id) => resolved.has(id));
     if (open && OWNER_CODES.has(open.code) && !answered) continue;
     // A question registered on the task without a block (waiting_on, merge_waiting_on) waits on the owner as well.
     const waits = [...(Array.isArray(o.waiting_on) ? o.waiting_on : []), ...(Array.isArray(o.merge_waiting_on) ? o.merge_waiting_on : [])];
@@ -79,7 +81,11 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     // An answered question is reported at once: the round is ready and waits on nobody but the orchestrator.
     if (!answered && idle != null && idle < idleMin) continue;
     const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
-    if (answered)
+    // An owner-question block (fix-round cap or plateau, a gate that could not run) asked before the next fix round or
+    // receive, not about the mission: the step its question named comes next (U2, audit P0-4.1).
+    if (answered && block.code === 'owner-question')
+      out.push(`RESUME ${o.id}${since}: the owner answered ${reg.join(', ')}. Next: the step the question named (${cli} resume ${o.id} --reason fix, or ${cli} receive ${o.id} for a gate that could not run).`);
+    else if (answered)
       out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
     else if (open)
       out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);

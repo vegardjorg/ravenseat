@@ -821,6 +821,18 @@ describe('queue.mjs: focus evaluate, focus clean and automatic removal (against 
     ]);
   });
 
+  // U2 (audit P0-5.1): the board's requeue sends --expect-status running, so a card that is out of date changes nothing.
+  it('set --expect-status refuses when the status changed since, and writes when it matches', () => {
+    const before = readQueue().tasks.find((x) => x.id === 'SB-2')!.status;
+    expect(before).not.toBe('running');
+    const r = run(['set', 'SB-2', 'done', '--without-cost', '--expect-status', 'running']);
+    expect(r.code).toBe(6);
+    expect(`${r.out}${r.error}`).toContain(`SB-2 is ${before}, not running: it changed since; nothing was changed.`);
+    expect(readQueue().tasks.find((x) => x.id === 'SB-2')!.status).toBe(before);
+    expect(run(['set', 'SB-2', 'done', '--without-cost', '--expect-status', before]).code).toBe(0);
+    expect(readQueue().tasks.find((x) => x.id === 'SB-2')!.status).toBe('done');
+  });
+
   it('focus clean [--dry]', () => {
     const queue = readQueue();
     setField(queue, 'SB-2', { status: 'done' });

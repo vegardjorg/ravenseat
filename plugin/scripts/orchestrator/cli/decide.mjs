@@ -266,7 +266,11 @@ function saveLastList(j) {
  */
 export function saveListIds(ids, from) {
   try {
-    fs.writeFileSync(path.join(FOLDER, LAST_LIST_FILE), JSON.stringify({ at: new Date().toISOString(), from, ids: ids.map(String) }));
+    // Atomic (U2, audit P0-5.5): a torn list lost the numbers the owner answers by.
+    require('./lib/store/fileBackend.js').writeText(
+      path.join(FOLDER, LAST_LIST_FILE),
+      JSON.stringify({ at: new Date().toISOString(), from, ids: ids.map(String) }),
+    );
   } catch {
     /* no positions next time; ids still work */
   }

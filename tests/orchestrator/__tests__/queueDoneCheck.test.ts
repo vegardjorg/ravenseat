@@ -185,6 +185,9 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
 
     // ---- 3. The owner answers: exactly one more round, with the answer in the brief ----
     expect(run('resolve', 'A.fixcap1', '--answer', 'Use the cache, not a retry.').code).toBe(0);
+    // U2 (audit P0-4.1): the answer closes the owner-question block (registered), so the task does not sit in review.
+    expect((find().blocks as { code: string; to?: string; registered?: string[] }[]).filter((b) => !b.to)).toEqual([]);
+    expect((find().blocks as { code: string; registered?: string[] }[]).find((b) => b.code === 'owner-question')?.registered).toEqual(['A.fixcap1']);
     const r3 = run('resume', 'A', '--reason', 'fix');
     expect(r3.code).toBe(0);
     expect(r3.out).toContain("allowed by the owner's answer to A.fixcap1");

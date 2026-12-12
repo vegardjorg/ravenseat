@@ -306,8 +306,9 @@ function lane(ctx, b, c) {
   if (r.error) return no(r.error);
   const changes = Object.entries(r.changes);
   if (changes.length === 1)
+    // --by (U2, audit P0-5.2): the changelog entry names the owner, so ravenseat wait sees the drag.
     return run(
-      ['project', pid, '--priority', String(changes[0][1])],
+      ['project', pid, '--priority', String(changes[0][1]), '--by', 'owner'],
       `lane ${pid} (priority ${changes[0][1]})`,
     );
   // Several projects at once: edit-many is all or nothing.
@@ -316,6 +317,7 @@ function lane(ctx, b, c) {
     { projects },
     run,
     `lane ${pid} (${changes.map(([p, t]) => `${p} ${t}`).join(', ')})`,
+    ['--by', 'theBoard'],
   );
 }
 

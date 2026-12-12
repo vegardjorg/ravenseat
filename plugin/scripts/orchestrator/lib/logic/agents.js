@@ -15,7 +15,7 @@ const { cfg, WEIGHT, costLabel, ageText, isExternalRow, isBatched } = require('.
 const { stepText } = require('./ranking.js');
 const { budgetGuard, nightGuard, startGuard, loadSlotsFor, loadWaitText, spaceUse } = require('./guards.js');
 const { batchGroups } = require('./batch.js');
-const { selectNext, state } = require('./select.js');
+const { selectNext, state, baseFixPass } = require('./select.js');
 // The reviewers (fixed per class and the helper agents) are worked out in ONE place: lib/queueHelpers.js.
 const HELP = require('../queueHelpers.js');
 // The Claude facts (agent names, model list, the agent message) live in the Claude adapter; re-exported here so the
@@ -116,7 +116,9 @@ function summaryView(
   }
 
   const guard = startGuard(queue, dailyUsage, { now, cursor, load });
-  const startable = guard ? [] : selectNext(queue, now, { uncommitted, load });
+  // U2 (audit P0-4.4): a soft stop still lists a red base's fix task as startable (fill starts it).
+  const pass = guard ? baseFixPass(queue, dailyUsage, guard, { now, cursor, load, uncommitted }) : null;
+  const startable = pass ? pass.startable : guard ? [] : selectNext(queue, now, { uncommitted, load });
   // Load-aware slots: say why fewer tracks start (only when the load limits them).
   const ls = load && !guard ? loadSlotsFor(queue, load) : null;
   // Several short lines (LOAD, now/not capacity, setting), each cut on its own (finding #17).

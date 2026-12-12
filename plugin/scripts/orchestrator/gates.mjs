@@ -1458,7 +1458,10 @@ if (evidenceWanted().wanted && evidenceFile()) {
       onWait: (holders) =>
         console.log(
           `EVIDENCE: another gate run of this project is recording evidence (${holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ')}); ` +
-            'this run waits for it, so neither reads the other as tampering. The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.',
+            'this run waits for it, so neither reads the other as tampering. ' +
+            (GQ.budgetAfterWait(QUEUE_SETUP)
+              ? 'The wait does not count against the time budget of this run and ends at gateQueue.maxWaitMin.'
+              : 'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.'),
         ),
     });
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
@@ -1654,7 +1657,8 @@ const NOT_RUN_EXIT = require('./lib/trackDiff.js').NOT_RUN_EXIT;
 const OWN_RUN = require('./lib/trackDiff.js').gateRunKind(WANT) === 'own';
 const notRunGates = [];
 
-// The time budget (budgetSec, above the waits): its deadline counts from RUN_T0, so the waits came out of it (GQ-1).
+// The time budget (budgetSec, above the waits): with budgetAfterWait (every gateQueue.priority since U2, audit P1-4) its
+// deadline counts from now, after the waits; otherwise from RUN_T0, so the waits came out of it (GQ-1).
 // `let`: a --quick command's dynamic budget (GT-1, dynamicBudgetFor) can move it later, never earlier.
 let deadline = GQ.budgetDeadline(GQ.budgetAfterWait(QUEUE_SETUP) ? Date.now() : RUN_T0, budgetSec);
 let timedOutAny = false;

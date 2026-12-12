@@ -19,6 +19,7 @@ import * as conflictPredict from '../../../../plugin/scripts/orchestrator/lib/co
 import * as demoMode from '../../../../plugin/scripts/orchestrator/lib/demoMode';
 import * as gateEvidence from '../../../../plugin/scripts/orchestrator/lib/gateEvidence';
 import * as mergeLock from '../../../../plugin/scripts/orchestrator/lib/mergeLock';
+import * as queueUpdate from '../../../../plugin/scripts/orchestrator/lib/queueUpdate';
 import * as stateSnapshots from '../../../../plugin/scripts/orchestrator/lib/stateSnapshots';
 import * as toolTrouble from '../../../../plugin/scripts/orchestrator/lib/toolTrouble';
 
@@ -127,5 +128,26 @@ describe('writers that take an fs object retry a refused rename', () => {
     expect(refused).toBe(2);
     expect(changed).toEqual([tiers[0].name]);
     expect(readJson(stateSnapshots.copyPath(file, tiers[0].name))).toEqual({ tasks: [] });
+  });
+
+  it('queueUpdate.dismiss writes update-check.json through a temporary file (U2, audit P0-5.5)', () => {
+    const d = tmpDir();
+    const file = path.join(d, 'update-check.json');
+    fs.writeFileSync(file, '{"checkedAt":1}\n');
+    const renames: string[] = [];
+    let refused = 0;
+    const flaky = {
+      ...fs,
+      renameSync: (from: fs.PathLike, to: fs.PathLike) => {
+        renames.push(`${path.basename(String(from))}>${path.basename(String(to))}`);
+        if (refused++ === 0) throw eperm();
+        fs.renameSync(from, to);
+      },
+    };
+    expect(queueUpdate.dismiss(flaky, file, '9.9.9')).toBe(true);
+    expect(refused).toBe(2);
+    expect(renames[0]).toMatch(/^update-check\.json\.\d+\.[0-9a-f]+\.tmp>update-check\.json$/);
+    expect(readJson(file)).toMatchObject({ checkedAt: 1, dismissed: '9.9.9' });
+    expect(fs.readdirSync(d).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
 });

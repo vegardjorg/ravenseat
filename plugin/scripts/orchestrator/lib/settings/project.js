@@ -350,7 +350,7 @@ const ROWS = Object.freeze([
     'run, also when the holder\'s process still exists. 0 = no heartbeat, a slot is taken over after 3 hours.'),
   row('gateQueue.maxWaitMin', 'load', 'integer', 'Longest wait for a gate slot or the evidence lock (minutes)',
     'A gate run that waits this long for a slot or the evidence lock ends NOT COMPLETED (not green, not red) and names who ' +
-    'held it. The run\'s time budget counts the wait too. 0 = only the budget ends the wait.'),
+    'held it. The wait does not count against the run\'s time budget. 0 = the budget, counted from the wait\'s start, ends the wait.'),
   row('gateQueue.stuckMin', 'load', 'integer', 'Gate holder stuck after (minutes)',
     'A run holding a gate slot with no output and no child CPU this long is shown as STUCK with its pid and command. ' +
     'Nothing is stopped automatically. 0 = never.'),
@@ -359,9 +359,9 @@ const ROWS = Object.freeze([
   // classes by default (the order as it was), so no project changes behaviour until it chooses a mode.
   row('gateQueue.priority', 'load', 'choice', 'Order in the gate queue',
     'Who takes the next free gate slot. classes: base runs, then receives, then track runs, and a run that waited ' +
-    'agingMin counts as base. merge-first: merges, base gates and receives always go before track runs, and the slot ' +
-    'wait is reported apart and does not count against the run\'s time budget (it still ends at maxWaitMin, NOT ' +
-    'COMPLETED, never red). fifo: first come, first served. A running gate is never stopped.', {
+    'agingMin counts as base. merge-first: merges, base gates and receives always go before track runs. fifo: first ' +
+    'come, first served. In every mode the slot wait is reported apart and does not count against the run\'s time ' +
+    'budget (it still ends at maxWaitMin, NOT COMPLETED, never red). A running gate is never stopped.', {
       choices: ['classes', 'merge-first', 'fifo'],
       choiceLabels: { classes: 'Classes with aging', 'merge-first': 'Merges and receives first', fifo: 'First come, first served' },
       protects: 'A merge or base check waiting behind several track test runs while every track waits for it.',

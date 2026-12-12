@@ -148,6 +148,23 @@ describe('nightGuard and startGuard', () => {
     expect(t.blocked).toEqual([{ id: 'A', blockers: ['nightPause until 06:00'] }]);
   });
 
+  // U2 (audit P0-4.4): a red base's fix task waited out the night while every merge waited on it.
+  it('a red base fix task starts in the night pause and past the day budget; only it, and the drain still stops it', () => {
+    const fix = up('A-BASE1', { added_by: 'base gate' } as Partial<Task>);
+    const k: Queue = { tasks: [up('A'), fix], limits: { nightRun: false, dailyBudget: 10 } };
+    expect(L.startGuard(k, 20, { now: NIGHT_SUMMER, baseFix: true } as { now: number })).toBeNull();
+    const t = L.state(k, 20, { now: NIGHT_SUMMER });
+    expect(t.canStart).toBe(1);
+    expect(t.empty).toBe(false);
+    expect(t.blocked.map((b) => b.id)).toEqual(['A']);
+    // The owner's drain is their word: nothing starts, the fix task neither.
+    const drained = { ...k, drain: { since: '2026-09-30T20:00:00Z' } } as Queue;
+    expect(L.state(drained, 20, { now: NIGHT_SUMMER }).canStart).toBe(0);
+    // A plain unblock label is not enough.
+    const labelled: Queue = { tasks: [up('B', { labels: ['unblock'] } as Partial<Task>)], limits: { nightRun: false } };
+    expect(L.state(labelled, 0, { now: NIGHT_SUMMER }).canStart).toBe(0);
+  });
+
   it('a custom window sets the time in the message', () => {
     const k = queue({ nightRun: false, nightWindow: '22-07' });
     expect(L.startGuard(k, 0, { now: EVENING_SUMMER })?.message).toMatch(/^Night pause until 07:00/);
@@ -257,6 +274,21 @@ describe('queue.mjs: nightPause and limit', () => {
     const force = run(['start', 'A', '--force']);
     expect(force.code).toBe(0);
     expect(readQueue().tasks[0].status).toBe('running');
+  });
+
+  it('U2: nightRun off inside the window: next offers and start starts a red base fix task, the others still wait', () => {
+    const q = readQueue();
+    q.tasks.push({ ...up('A-BASE1'), added_by: 'base gate' } as Task);
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    expect(run(['limit', 'nightWindow', windowNow]).code).toBe(0);
+    expect(run(['limit', 'nightRun', 'off']).code).toBe(0);
+    const next = run(['next']);
+    expect(next.code).toBe(0);
+    expect(next.out).toContain("nightPause stops new starts, but the red base's fix task A-BASE1 starts anyway");
+    expect(next.out).not.toMatch(/^A\s/m);
+    expect(run(['start', 'A']).code).toBe(5);
+    expect(run(['start', 'A-BASE1']).code).toBe(0);
+    expect(readQueue().tasks.find((t) => t.id === 'A-BASE1')?.status).toBe('running');
   });
 
   it('limit rejects a wrong nightWindow and maxDPlus over maxConcurrent, without editing the queue', () => {

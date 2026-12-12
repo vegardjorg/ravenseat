@@ -113,7 +113,27 @@
   function writeState(fs, file, patch) {
     try {
       fs.mkdirSync(folderOf(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify({ ...readState(fs, file), ...patch }, null, 2) + '\n');
+      const text = JSON.stringify({ ...readState(fs, file), ...patch }, null, 2) + '\n';
+      // Atomic (U2, audit P0-5.5): a temporary file renamed over the old one, so the board and the CLI never read a
+      // torn file (which reads as {} and forgot a dismissal), through lib/stateFile.js renameWithRetry (required here, so
+      // the browser never loads it). An fs without a rename (a test's fake) writes directly.
+      if (typeof require !== 'function' || typeof fs.renameSync !== 'function') {
+        fs.writeFileSync(file, text);
+        return true;
+      }
+      const pid = typeof process !== 'undefined' && process.pid ? process.pid : 0;
+      const tmp = `${file}.${pid}.${Math.random().toString(16).slice(2, 14)}.tmp`;
+      try {
+        fs.writeFileSync(tmp, text);
+        require('./stateFile.js').renameWithRetry(tmp, file, { fs });
+      } catch (e) {
+        try {
+          fs.rmSync?.(tmp, { force: true });
+        } catch {
+          /* left for ravenseat store sweep --tmp */
+        }
+        throw e;
+      }
       return true;
     } catch {
       return false;

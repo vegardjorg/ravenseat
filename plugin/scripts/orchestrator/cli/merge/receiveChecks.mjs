@@ -108,11 +108,14 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
           if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
         }
         if (!(o.waiting_on ?? []).includes(broken.question)) o.waiting_on = [...(o.waiting_on ?? []), broken.question];
-        L.openBlock(o, 'owner-question', {
+        const ob = L.openBlock(o, 'owner-question', {
           note: broken.setup
             ? `the gate cannot run: the clean copy could not be set up (${broken.question})`
             : `the gate cannot run: ${broken.program} not found (${broken.question})`,
         });
+        // registered: resolve closes the block when the owner answers (U2, audit P0-4.1). Only this setup's question: an
+        // older one is forgotten with its setup, so it must not keep the block open.
+        if (ob?.block) ob.block.registered = [broken.question];
       }
       recordAttempt(o, { gateRed: true });
       return o;

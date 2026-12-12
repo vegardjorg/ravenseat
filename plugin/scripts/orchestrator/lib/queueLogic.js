@@ -102,7 +102,7 @@ const {
 const {
   spaceUse, budgetGuard, parseNightWindow, inNightWindow, nightGuard, startGuard, minFreeMemoryFor, idleFloorFor, loadGuard,
   allSlotsFreeMemoryFor, loadSlotsFor, loadWaitText, windDownGuard, usageLimitGuard, LIMIT_NAME, LIMIT_EXTRA, limitText, parseLimit,
-  EXIT_DRAIN, drainOf, drainLine, drainGuard,
+  EXIT_DRAIN, drainOf, drainLine, drainGuard, fixesRedBase,
 } = require('./logic/guards.js');
 const {
   BATCH_MEASURE, batchedError, SMALL_FIX_MIN, SMALL_LOW_VALUE, smallTaskError, batchGroups, batchId, batchSuggestion,
@@ -119,7 +119,7 @@ const {
 } = require('./logic/focus.js');
 const {
   selectNext, assignMigrBlock, migrTens, MIGR_FREE_STATUS, blockInterval, blocksInText, promptTask, takenBlocks,
-  assignStartBlock, parseMoveBlock, moveBlockInText, state, clientWait,
+  assignStartBlock, parseMoveBlock, moveBlockInText, state, clientWait, baseFixPass,
 } = require('./logic/select.js');
 const {
   pickable, pick, deliver, release, isOldPick, setStatus, qaList, qaOk, qaDeviation,
@@ -210,6 +210,9 @@ module.exports = {
   branchPrefix,
   queueBranch,
   state,
+  // U2 (audit P0-4.4): a red base's fix task past the soft start stops (budget, night, wind-down).
+  baseFixPass,
+  fixesRedBase,
   budgetGuard,
   NIGHT_TZ,
   parseNightWindow,

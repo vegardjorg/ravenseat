@@ -369,6 +369,19 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
     expect(p.find(fix)?.status).toBe(status);
   }, 240_000);
 
+  // U2 (audit P0-4.3): red with a fix task that is already done (its own check did not complete) froze every merge.
+  it('red whose fix task is already done: the next merge checks again and a still-red base gets a new fix task', async () => {
+    const { p, fix, change } = await redThenFixedByHand();
+    change({ status: 'done', done: '2026-01-02T00:00:00.000Z' });
+    await loopTurn();
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.out).toContain(`its fix task ${fix} is already done: checking it again before the merge of A`);
+    expect(m.code).toBe(9);
+    expect(p.health().current).toMatchObject({ status: 'red', fix_task: `${fix}-2` });
+    expect(p.find(`${fix}-2`)).toMatchObject({ status: 'waiting', value: 10 });
+    expect(m.out).toContain(`merge ${fix}-2`);
+  }, 240_000);
+
   it('the skip rule trusts only ravenseat receive\'s gate run, never the track\'s own run or a time log row', async () => {
     const p = project({ gates: { quick: [CHECK] } });
     p.track('A', { 'lib/b.js': "exports.b = 1;\n" });
@@ -389,7 +402,8 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
     expect(row).toMatchObject({ kind: 'quick', ok: true, clean: true, sha: p.g(['rev-parse', 'queue/H']) });
     // GF-6 measurement: the tree id from the same rev-parse as the sha, the setup hash and the toolchain.
     expect(row.tree).toBe(p.g(['rev-parse', 'queue/H^{tree}']));
-    expect(row.setup_hash).toMatch(/^[0-9a-f]{64}$/);
+    // The setup hash, its question part and its file part (the same shape queueGateBroken checks).
+    expect(row.setup_hash).toMatch(/^[0-9a-f]{64}\.q[0-9a-f]{32}\.f[0-9a-f]{32}$/);
     expect(row.toolchain).toMatch(/^[0-9a-f]{12}$/);
     p.clearSteps();
     const mh = await p.run('merge', 'H', '--without-fill');

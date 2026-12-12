@@ -1,4 +1,5 @@
-node scripts/orchestrator/queue.mjs set <id> <proposed|waiting|running|review|done|cancelled> [--remark "..."]
+node scripts/orchestrator/queue.mjs set <id> <proposed|waiting|running|review|done|cancelled> [--remark "..."] [--expect-status <status>]
+     (--expect-status: nothing is changed, exit 6, when the task is no longer in that status; the board's requeue sends it)
 
 node scripts/orchestrator/queue.mjs set <id> done [--findings "FINDINGS H=0 M=1 L=3 …"] [--result "…"] [--without-cost]
      (measures the cost: the agents in the time log that belong to the task (the track label, fix rounds, and reviewers without

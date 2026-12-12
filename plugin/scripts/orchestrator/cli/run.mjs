@@ -220,14 +220,17 @@ export function cmdNext() {
   const load = measureLoad();
   const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
   if (guard?.code === 7) guard.message += topProcessLines();
-  if (guard) die(guard.message, guard.code);
-  const b = L.budgetGuard(queue, usage);
   // Tasks that own an uncommitted file in the main tree are skipped (another session is working in the file).
   const uncommitted = uncommittedForStart();
   // Tasks waiting on an intake triage verdict (lib/queueTriage.js) are left out; fill prints their triage step.
   const triage = triageState(queue, { uncommitted });
+  // U2 (audit P0-4.4): a soft stop (budget, night, wind-down) still offers a red base's fix task.
+  const pass = guard ? L.baseFixPass(queue, usage, guard, { cursor: readCursor(), load, uncommitted, skip: triage.skip }) : null;
+  if (guard && !pass) die(guard.message, guard.code);
+  if (pass) console.log(pass.line);
+  const b = L.budgetGuard(queue, usage);
   // With the load: fewer slots under load (lib/loadSlots.js), and the line says why.
-  const selected = L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip });
+  const selected = pass ? pass.startable : L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip });
   const loadLine = loadSlotsLine(queue, load);
   if (loadLine) console.log(loadLine);
   if (L.spaceUse(queue).reviewLine) console.log(L.spaceUse(queue).reviewLine);
@@ -310,10 +313,12 @@ export function cmdStart() {
     refuseOtherClient(o);
     // Budget guard (exit 4), night guard (exit 5) and load guard (exit 7): --force (the owner's word) overrides, as
     // for the other limits.
+    // U2 (audit P0-4.4): a red base's fix task goes past the budget, the night and the wind-down (lib/logic/guards.js).
     const guard = L.startGuard(queue, usage, {
       force: a.includes('--force'),
       cursor: readCursor(),
       load,
+      baseFix: L.fixesRedBase(o),
     });
     if (guard?.code === 7) guard.message += topProcessLines();
     if (guard) die(guard.message, guard.code);
@@ -518,6 +523,8 @@ export async function cmdFill() {
   // first few get a triage step instead (set under the lock, so two fills never ask for the same one twice).
   let triageSteps = [];
   let triageWaiting = [];
+  // U2 (audit P0-4.4): set when a soft start stop lets only a red base's fix task through (L.baseFixPass).
+  let onlyBaseFix = null;
   // Under the lock: select (selectNext, or --ids) and mark started. With --ids a task that is already running gets
   // only new prompt files (e.g. after make-mission failed); a pending one must be startable now (otherwise start --force
   // on the owner's word first).
@@ -544,8 +551,10 @@ export async function cmdFill() {
           // The owner's drain (IN-18) also stops new starts via --ids; start <id> --force is the owner's way past it.
           const dr = L.drainGuard(queue, CLI);
           if (dr) die(`${dr.message} Nothing was started.`, dr.code);
+          // U2 (audit P0-4.4): a red base's fix task goes past the wind-down, the day budget and the night pause.
+          const baseFix = L.fixesRedBase(o);
           // The wind-down also stops new starts via --ids (new prompt files for running ones still work).
-          const by = L.windDownGuard(readCursor());
+          const by = baseFix ? { stop: false } : L.windDownGuard(readCursor());
           if (by.stop) die(`${by.message} Nothing was started.`, 6);
           // The load guard also stops new starts via --ids (--over-load overrides).
           const lg = L.loadGuard(queue, load);
@@ -555,7 +564,7 @@ export async function cmdFill() {
           if (ul) die(`${ul.message} Nothing was started.`, ul.code);
           // The day budget (exit 4) and the night pause (exit 5) also stop --ids; they were only checked without it
           // (audit 11.12). The other startGuard codes are the guards above.
-          const sg = L.startGuard(queue, usage, { cursor: readCursor(), load });
+          const sg = L.startGuard(queue, usage, { cursor: readCursor(), load, baseFix });
           if (sg && (sg.code === 4 || sg.code === 5)) die(`${sg.message} Nothing was started.`, sg.code);
           out.push({ o, new: true });
         } else {
@@ -575,7 +584,12 @@ export async function cmdFill() {
       }
     } else {
       const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
-      if (guard) {
+      // U2 (audit P0-4.4): a soft stop (budget, night, wind-down) still starts a red base's fix task, and only that.
+      const pass = guard ? L.baseFixPass(queue, usage, guard, { cursor: readCursor(), load, uncommitted, skip: triage.skip }) : null;
+      if (pass) {
+        console.log(pass.line);
+        onlyBaseFix = pass.ids;
+      } else if (guard) {
         if (autoCloud.sent.length && guard.code === 7) {
           console.log(guard.message);
           return [];
@@ -617,14 +631,14 @@ export async function cmdFill() {
       }
       // Load-aware slots (lib/loadSlots.js): under load selectNext opens fewer slots; the line says why.
       loadMessage = loadSlotsLine(queue, load);
-      for (const v of L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip }).slice(
+      for (const v of L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip }).filter((x) => !onlyBaseFix || onlyBaseFix.has(x.id)).slice(
         0,
         Math.min(max, quotaMax),
       ))
         out.push({ o: queue.tasks.find((x) => x.id === v.id), new: true });
       // The triage steps: the first few that were not asked for recently (maxPerFill), in ranked order.
       const now = new Date().toISOString();
-      triageSteps = triage.list.filter((x) => !x.asked).slice(0, triage.setup.maxPerFill);
+      triageSteps = onlyBaseFix ? [] : triage.list.filter((x) => !x.asked).slice(0, triage.setup.maxPerFill);
       for (const x of triageSteps) queue.tasks.find((o) => o.id === x.id).triage_asked = now;
       triageWaiting = triage.list.filter((x) => x.asked);
     }
@@ -1115,7 +1129,9 @@ export function cmdResume() {
         const s = L.setQuestion(q, DC.capQuestion(x, cap, { lastFailure: last }));
         if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
         if (!(x.waiting_on ?? []).includes(cap.questionId)) x.waiting_on = [...(x.waiting_on ?? []), cap.questionId];
-        L.openBlock(x, 'owner-question', { note: `fix-round cap ${cap.used}/${cap.max} (${cap.questionId})` });
+        const ob = L.openBlock(x, 'owner-question', { note: `fix-round cap ${cap.used}/${cap.max} (${cap.questionId})` });
+        // registered: resolve closes the block when the owner answers (U2, audit P0-4.1); without it the task sat in review.
+        if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), cap.questionId])];
       });
       pulseCursor(`resume ${id} fix cap`);
       console.log(
@@ -1190,7 +1206,9 @@ export function cmdResume() {
         const s = L.setQuestion(q, FP.plateauQuestion(x, p));
         if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
         if (!(x.waiting_on ?? []).includes(p.questionId)) x.waiting_on = [...(x.waiting_on ?? []), p.questionId];
-        L.openBlock(x, 'owner-question', { note: `fix-round plateau after round ${p.previous} (${p.questionId})` });
+        const ob = L.openBlock(x, 'owner-question', { note: `fix-round plateau after round ${p.previous} (${p.questionId})` });
+        // registered: resolve closes the block when the owner answers (U2, audit P0-4.1).
+        if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), p.questionId])];
       });
       pulseCursor(`resume ${id} fix plateau`);
       const seen = p.kind === 'tip' ? `fix round ${p.previous} committed nothing` : `the same failure as before fix round ${p.previous}`;
