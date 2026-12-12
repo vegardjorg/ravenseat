@@ -317,6 +317,14 @@ export function cmdQuestion() {
     }
     // strict: a new plain question must carry the card (owner question 7); the branch says which track asked.
     const track = queueBranchId();
+    // AUTO-MERGE-1 (lib/autoAgreed.js): while merge.autoAgreed is on, a track decides a small technical choice itself.
+    const AA = require('./lib/autoAgreed.js');
+    for (const [qid, s] of Object.entries(input ?? {})) {
+      // A question that carries an owner action (--action: the file grant the owner applies) is the owner's still.
+      const category = s && typeof s === 'object' ? s.category : null;
+      const why = wanted[qid] ? null : AA.questionRefusal(CONFIG, { track, category });
+      if (why) die(`Not registered: ${qid}: ${why}.`);
+    }
     const r = edit((queue) => {
       // A track cannot write an action into a question the owner has already answered (OWN-APPLY).
       const late = Object.keys(wanted).filter((qid) => queue.resolutions?.[qid]?.answer != null || (queue.resolved ?? []).includes(qid));

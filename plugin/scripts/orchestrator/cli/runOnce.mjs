@@ -4,7 +4,9 @@
 // Runs one bounded round: pulse -> receive deliveries -> optional --auto-merge -> fill (invoking tracks.launch).
 // Holds a single-tick lock (.lockRunOnce, the queue lock's token protocol; released on exit, SIGINT and SIGTERM), bounds
 // every step with a limit derived from the gate budget and ends the step's whole tree at it (lib/supervisor.js
-// runStepBounded, lib/treeRun.js), and never passes --force, --allow-partial or --by owner.
+// runStepBounded, lib/treeRun.js), and never passes --force, --allow-partial or --by owner. merge.autoAgreed
+// (lib/autoAgreed.js) does not change that: a PARTIAL delivery is skipped here (lib/supervisor.js findReadyToMerge) and
+// waits for an attended merge (partial-auto) or a finished delivery.
 // Exit codes: 0 work left, 3 idle, 14 waiting on owner, 1 error.
 // =============================================================
 import fs from 'node:fs';
@@ -131,7 +133,8 @@ export function cmdRunOnce() {
       else summary.errors.push(`receive ${id} exited ${r.code}`);
     }
 
-    // 3. Optional --auto-merge (strict night-run rules: never --force, --allow-partial or --by owner)
+    // 3. Optional --auto-merge (strict night-run rules: never --force, --allow-partial or --by owner; a PARTIAL delivery
+    // is skipped even with merge.autoAgreed on, so an unattended tick never merges unfinished work)
     const stopForOwner = summary.controlChanged.length > 0;
     if (autoMerge && !stopForOwner) {
       const candidates = SUP.findReadyToMerge(read());

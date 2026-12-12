@@ -10,7 +10,8 @@
 //
 // Unattended safety rules (HL-0):
 //   - Merge only when --auto-merge is passed.
-//   - Never uses --force, --allow-partial or --by owner.
+//   - Never uses --force, --allow-partial or --by owner. merge.autoAgreed (lib/autoAgreed.js) changes nothing here:
+//     its partial-auto merge is for an attended merge only.
 //   - Never merges tasks with delivered_partial, open blockers, or unresolved waiting_on / merge_waiting_on.
 //   - Single-tick lock uses lib/queueLock.js (token with pid + nonce, created with wx; pidIdentity.holderAlive), so dead
 //     holders are taken over by exactly one tick, and a release never removes another tick's lock (RACE-2).

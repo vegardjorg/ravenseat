@@ -637,7 +637,7 @@
   ["reviewItems.deltaClose","c8fbefe7e3fc586f"],
   ["reviewItems.ownFiles","d6f30ccf91e65cbc"],
   ["review.requireFindings","25186dda537cead2"],
-  ["merge.partialStop","957ee1bd0ec34f2a"],
+  ["merge.partialStop","c39e54e32f19ab94"],
   ["merge.autoBatch","da79aee7c784364b"],
   ["push.ciWatch","e5ae95034cf3a967"],
   ["push.ciWatchIntervalSec","a4c11a48f279f699"],

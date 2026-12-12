@@ -177,13 +177,15 @@ function ownerAddCommand(id, files, { cli = 'ravenseat' } = {}) {
  * The plan for `edit <id> --add-files`: which files are added, which the task already owns, and which are refused.
  * @param {object} task the task (owned_files, shared_patch, status)
  * @param {string[]} files normalised entries (splitFiles)
- * @param {{ tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean, owner?: boolean, existsAtBase?: (p: string) => boolean }} o
+ * @param {{ tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean, owner?: boolean, existsAtBase?: (p: string) => boolean, autoGrant?: ((p: string) => string|null)|null }} o
  *   owner: the owner's add (--by owner outside a track): a guard or config file and a folder are added too.
  *   existsAtBase: does the file exist on the base branch (mustConfirm); default yes, so a caller without it fails closed.
- * @returns {{ error: string|null, add: string[], already: string[], refused: { path: string, reason: string, owner: boolean }[] }}
+ *   autoGrant: merge.autoAgreed (lib/autoAgreed.js grantFor): the reason a path mustConfirm refuses is granted anyway,
+ *   or null. Asked only after the path, hotspot and ownership checks; a granted path is in `add` and in `granted`.
+ * @returns {{ error: string|null, add: string[], already: string[], granted: { path: string, reason: string }[], refused: { path: string, reason: string, owner: boolean }[] }}
  */
-function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot = () => false, owner = false, existsAtBase = () => true } = {}) {
-  const out = { error: null, add: [], already: [], refused: [] };
+function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot = () => false, owner = false, existsAtBase = () => true, autoGrant = null } = {}) {
+  const out = { error: null, add: [], already: [], granted: [], refused: [] };
   if (!task) return { ...out, error: 'unknown task' };
   if (['done', 'cancelled'].includes(task.status)) return { ...out, error: `${task.id} is ${task.status}: nothing to add files to` };
   if (!files.length) return { ...out, error: '--add-files needs a,b (repo-relative files, or folders ending in "/")' };
@@ -209,6 +211,13 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
       continue;
     }
     if (!owner && mustConfirm(p, protectedPaths, { existsAtBase })) {
+      const why = typeof autoGrant === 'function' ? autoGrant(p) : null;
+      if (why) {
+        out.granted.push({ path: p, reason: why });
+        out.add.push(p);
+        mine.push(p);
+        continue;
+      }
       const reason = p.endsWith('/')
         ? 'a folder: a track adds files only, the owner adds a folder'
         : 'a guard or config file, or an existing file in a protected folder: the owner adds it';
@@ -244,7 +253,7 @@ function addedDuringTrack(task) {
  * the ones the merge guard stops on and the owner can add with one command. A file another task owns is receive's
  * OWNERSHIP line, never part of this list.
  */
-function missingProtected(task, changed, { tasks = [], protectedPaths = [] } = {}) {
+function missingProtected(task, changed, { tasks = [], protectedPaths = [], autoGrant = null } = {}) {
   if (!task) return [];
   const mine = [...(task.owned_files ?? []), ...(task.shared_patch ?? [])];
   const others = (tasks ?? []).filter((x) => x && x.id !== task.id && G.ACTIVE_OWNER_STATUSES.includes(x.status));
@@ -253,6 +262,8 @@ function missingProtected(task, changed, { tasks = [], protectedPaths = [] } = {
     const p = norm(raw);
     if (!p || out.includes(p) || !isProtected(p, protectedPaths) || covered(p, mine)) continue;
     if (others.some((x) => (x.owned_files ?? []).some((e) => overlap(e, p)))) continue;
+    // merge.autoAgreed (autoGrant): a path the track may add itself is not the owner's to add.
+    if (typeof autoGrant === 'function' && autoGrant(p)) continue;
     out.push(p);
   }
   return out;
@@ -262,12 +273,21 @@ function missingProtected(task, changed, { tasks = [], protectedPaths = [] } = {
  * Receive's lines (OF-1 #2 and #3): the files added during the track, and one ready owner command for the protected
  * paths the branch changes without owning them. [] when there is nothing to say.
  */
-function receiveLines(task, changed, { tasks = [], protectedPaths = [], cli = 'ravenseat' } = {}) {
+function receiveLines(task, changed, { tasks = [], protectedPaths = [], cli = 'ravenseat', autoGrant = null } = {}) {
   if (!task) return [];
   const out = [];
   const added = addedDuringTrack(task);
   if (added.length) out.push(`OWNED FILES: ${task.id} added ${added.length} file(s) during the track: ${added.join(', ')}. The review reads them as part of the task.`);
-  const missing = missingProtected(task, changed, { tasks, protectedPaths });
+  // merge.autoAgreed (autoGrant): the protected paths the task may add itself get a plain command, never a question.
+  if (typeof autoGrant === 'function') {
+    const own = missingProtected(task, changed, { tasks, protectedPaths }).filter((p) => autoGrant(p));
+    if (own.length)
+      out.push(
+        `AUTO-GRANT: ${task.id} changes ${own.length} protected path(s) it may add without the owner (merge.autoAgreed: ` +
+          `its own tests or files its mission names): ${cli} edit ${task.id} --add-files ${own.join(',')}`,
+      );
+  }
+  const missing = missingProtected(task, changed, { tasks, protectedPaths, autoGrant });
   if (missing.length)
     out.push(
       `OWNER: ${task.id} changes ${missing.length} protected path(s) it does not own; the merge stops on them. ` +

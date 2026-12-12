@@ -14,7 +14,8 @@
 //      or a file the title, mission or a bonus line names. Logged as "files-auto-granted" and in the files remark. A
 //      guard, hook, settings or config file, a folder and anything outside the code folder stay the owner's.
 //   3. questionRefusal: a track's question in the category "technical" (small technical choices, the agent's own
-//      judgment in ask-catalog/categories.json) is refused with "decide it and record it under Assumptions". Genuine
+//      judgment in ask-catalog/categories.json) is refused with "decide it and record it under Assumptions"; one that
+//      carries an owner action (--action, the file grant the owner applies; cli/owner.mjs cmdQuestion) is not. Genuine
 //      choices (product, architecture, security, legal, database, dependency, delete, ui, followups) stay questions.
 // Push is never affected: nothing here reads or changes a push rule. Night runs (cli/runOnce.mjs, lib/supervisor.js)
 // still skip a PARTIAL delivery: an unattended tick never merges unfinished work.
@@ -98,10 +99,10 @@ function namedFiles(task) {
   const out = new Set();
   for (const raw of missionText(task).split(/[\s,;()[\]{}<>]+/)) {
     let s = String(raw)
+      .replace(/\\/g, '/')
       .replace(/^[`'"]+/, '')
-      .replace(/[`'"]+$/, '')
-      .replace(/\\/g, '/');
-    s = s.replace(/(:\d+(-\d+)?)+[.:]?$/, '').replace(/[.:!?]+$/, '');
+      .replace(/[`'".!?]+$/, '');
+    s = s.replace(/(:\d+(-\d+)?)+$/, '').replace(/[`'".:!?]+$/, '');
     s = s.replace(/^\.\//, '');
     if (!s || s.length > 200 || s.includes('..') || /^[a-z]+:/i.test(s)) continue;
     if (!/^[\w.\-/]+$/.test(s) || !/\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(s)) continue;

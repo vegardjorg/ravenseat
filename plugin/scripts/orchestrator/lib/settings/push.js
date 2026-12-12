@@ -216,12 +216,22 @@ const ROWS = Object.freeze([
   // per merge. On by default: the track itself said it is unfinished. Off merges it with a WARNING; the task stays in review.
   row('merge.partialStop', 'push', 'onoff', 'Merge stops on an unfinished delivery',
     'Merge stops when the last receive was a PARTIAL delivery; --allow-partial goes past it once, logged. Off: merge ' +
-    'goes on with a WARNING line, and the task stays in review until a finished delivery.', {
+    'goes on with a WARNING line, and the task stays in review until a finished delivery. While merge.autoAgreed is on ' +
+    '(the default), agreed work merges as partial-auto instead, so this stop holds only tasks that are not agreed.', {
       weakens: offWeakens,
       protects: 'Unfinished work going into the base branch without anyone deciding it should.',
       whyNot: 'The track said the work is not done, and no gates ran on a PARTIAL delivery at receive.',
       changes: 'A PARTIAL delivery is merged with only a warning. Doctor will report it.',
     }),
+  // AUTO-MERGE-1 (owner 11.12: "auto merge agreed work, only push is sacred"; lib/autoAgreed.js). Friction removed: a
+  // PARTIAL delivery, a track's own test file and a small technical choice no longer wait for an owner yes. Not a
+  // weakened guard either way: the owner chose on as the default, and off is today's stricter behaviour.
+  row('merge.autoAgreed', 'push', 'onoff', 'Agreed work goes on without an owner yes',
+    'On: a PARTIAL delivery of an agreed task merges its finished part as partial-auto (logged; the task stays in ' +
+    'review for the rest), a track may add its own test files and the files its mission names, also existing ones in ' +
+    'the protected code folder (logged), and a track\'s question about a small technical choice is refused so the ' +
+    'track decides it. Push always needs the owner. Off: merge stops on PARTIAL until --allow-partial, those files ' +
+    'need the owner, and every question is registered.'),
   row('merge.autoBatch', 'push', 'integer', 'Auto batch merge above this many ready tasks', 'With more than this many tasks ready to merge (received, the quick gate green on the tip, no open block), the pulse starts one run by itself: merge --batch --plan, the batch, then the cost-solo merges in delivery order, under a lock and once per set of tasks. 0 = off (the default for now; set 3 once RV-BM1 and RV-BM2 are merged): the pulse only names MERGE BATCH.'),
   row('merge.maxTracks', 'push', 'integer', 'Small batches: merge at this many green tracks', 'Closes a batch once it holds this many tasks ready to merge (received, the quick gate green on the tip, no open block), oldest delivery first: the pulse runs that batch alone (its plan, one full gate, a fast-forward of the base), and the next batch starts from the new base head. A class K task whose green receive gate ran on a branch that already contains the base head counts alone. Pulse and receive name the batch and the slots left. 0 = off (the default): merge.autoBatch decides as before. Wins over merge.autoBatch when both are set; cut to mergeBatch.maxSize.'),
   row('push.ciWatch', 'push', 'choice', 'CI watch after push',
