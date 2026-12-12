@@ -63,8 +63,9 @@ beforeEach(async () => {
   delete env.QUEUE_SESSION;
   fs.writeFileSync(configFile(), '{\n  "mode": "full"\n}\n');
   // The queue `ravenseat init` writes, by file (SEED-QUEUE-1). The
-  // first-run test below still runs init itself.
-  seedQueue(path.join(root, 'q'), { mode: 'full' });
+  // first-run test below still runs init itself. GL-1b: maxConcurrent pinned to the registry default (DEFAULT_LIMITS, 5):
+  // since V4 the seed writes init's new-queue 3 (WIP-DEFAULT), which made the row "changed" and moved advise's "now".
+  seedQueue(path.join(root, 'q'), { mode: 'full', limits: { maxConcurrent: 5 } });
 });
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

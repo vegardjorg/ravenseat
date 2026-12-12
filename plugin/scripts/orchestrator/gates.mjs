@@ -113,7 +113,7 @@
 // red file and the command for only them, and the files that did pass this time are still flaky_files. Unknown files,
 // a time-out, a dirty tree or more files than gates.flakyRerunMaxFiles (10): no rerun, one line why, the full red stands.
 // QUICK-FAIL (FR-26, load review 10.12): a red --quick run gets the same file rerun; where it cannot run, the red stands
-// (GL-1: a --quick run never gets the command rerun above, which reran the whole quick command with a fresh budget). The
+// (GL-1: a --quick run gets the command rerun above only when every red command's first run took under 60 s, GL-1b). The
 // seconds of any rerun go in the gate row as `rerun_durations`, apart from the first run's `durations` (GL-1). Its summary names every red test file it knows ("Red test files (n): ...", ten, then
 // "+N more" and the log) or says "not known", and the result line never shows a line of a red test run's output; the
 // command's row in the test run log (scripts/test-runs.mjs) gets failed_files and failed_file_count. Its evidence entry
@@ -2046,12 +2046,25 @@ const addRerunSec = (name, sec) => {
   rerunDurations[name] = (rerunDurations[name] ?? 0) + sec;
 };
 
+// GL-1b: GL-1 meant to stop only the blind rerun of a HEAVY quick command (the 276-file test-changed run, 9-30 min), but
+// it stopped every one, also the flaky rerun of a cheap command (a linter, a small script). A red --quick command whose
+// failing files are not known is rerun whole once again when its first run took under this many seconds: a second run
+// then costs at most a minute, while the heavy commands this guards against take several. QUEUE_GATE_QUICK_RERUN_MAX_SEC
+// sets it in the tests only (0: every command counts as heavy).
+const QUICK_COMMAND_RERUN_MAX_SEC = (() => {
+  const t = Number(process.env.QUEUE_GATE_QUICK_RERUN_MAX_SEC);
+  return process.env.QUEUE_GATE_QUICK_RERUN_MAX_SEC != null && Number.isFinite(t) && t >= 0 ? t : 60;
+})();
+// The red quick commands too heavy for a whole rerun (their first run took the threshold or longer, or has no time).
+const quickHeavy = mode === 'quick' ? failedGates.filter((c) => !(durations[c] < QUICK_COMMAND_RERUN_MAX_SEC)) : [];
+const quickHeavyText = () => quickHeavy.map((c) => `${c} (${Math.round(durations[c] ?? 0)} s)`).join(' ; ');
+
 // ---- The file rerun of a red full run (rf1, lib/trackFlaky.js filePlan, gates.flakyRerunFiles) ----
 // Only the failing test files, once, on the same commit, also in the main checkout; in a --full run it replaces the
 // command rerun below (which would rerun the whole suite). Before the tamper checks, so they cover it too.
 // QUICK-FAIL (load review 10.12): a red --quick run too, so a flaky file no longer reruns the whole quick command. Where
-// its file rerun cannot run (the failing files not known, a wrapper with no command for only them, a red linter), the red
-// stands: GL-1, neither a --quick nor a --full run gets the command rerun below in its place.
+// its file rerun cannot run (the failing files not known, a wrapper with no command for only them, a red linter), a
+// --full run's red stands; a --quick run gets the command rerun below only when every red command was cheap (GL-1b).
 const FILE_SETUP = TF.fileSetup(K);
 // TC-0: a fail-fast run that left commands unstarted gets no file rerun: a flaky-green rerun would end the run green
 // though those commands (npm run redteam after the suite) never ran on this commit. The red stands.
@@ -2081,14 +2094,16 @@ let fileRerunRed = null;
 // evidence entry's and the gate row's `flaky_files`, push-check's FLAKY line and a finding each (after the tamper checks).
 let flakyFiles = [];
 if (FILE_PLAN?.reason) {
-  const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : mode === 'quick' ? ' The red stands (a --quick run never reruns a whole command).' : ''}`;
+  const heavyTail = quickHeavy.length ? ` The red stands (a --quick run never reruns a whole command that took ${QUICK_COMMAND_RERUN_MAX_SEC} s or more: ${quickHeavyText()}).` : '';
+  const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : mode === 'quick' ? heavyTail : ''}`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
 // GL-1 (EX-S10 12.12: a red quick gate whose files were not known reran the whole command with a fresh budget, 4,042 s in
-// all): a --quick run reruns only its red test files, at most gates.flakyRerunMaxFiles of them, never a whole command.
-if (mode === 'quick' && !FILE_PLAN && failedGates.length && !stalledGates.size && !skippedAfterRed.length && TF.setup(K).enabled && WANT.mainTree !== true) {
-  const text = `No flaky rerun: a --quick run reruns only its red test files (at most gates.flakyRerunMaxFiles), never a whole command, and the failing test files of ${failedGates.filter((c) => !shownByCommand.has(c)).join(' ; ')} are not known. The red stands.`;
+// all): a --quick run reruns only its red test files, at most gates.flakyRerunMaxFiles of them, never a heavy whole
+// command (GL-1b: one under QUICK_COMMAND_RERUN_MAX_SEC still gets the command rerun below).
+if (mode === 'quick' && !FILE_PLAN && quickHeavy.length && failedGates.length && !stalledGates.size && !skippedAfterRed.length && TF.setup(K).enabled && WANT.mainTree !== true) {
+  const text = `No flaky rerun: a --quick run reruns only its red test files (at most gates.flakyRerunMaxFiles), never a whole command that took ${QUICK_COMMAND_RERUN_MAX_SEC} s or more (${quickHeavyText()}), and the failing test files of ${failedGates.filter((c) => !shownByCommand.has(c)).join(' ; ')} are not known. The red stands.`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
@@ -2198,10 +2213,11 @@ const RERUN = TF.rerunPlan({
   // a green rerun of the other red commands can never turn the refused one green.
   // rf1: a --full run whose file rerun decided (FILE_PLAN) gets no command rerun: that would rerun the whole suite.
   // GATE-WD: a stalled run is never rerun (its slot is already given back).
-  // GL-1: a --quick run never gets the command rerun either (it replaced QUICK-FAIL's fallback, which reran the whole
-  // quick command with a fresh budget when its red files were not known): only the file rerun above.
+  // GL-1: a --quick run whose file rerun ran gets no command rerun, nor one with a red command too heavy for a whole
+  // rerun (QUICK-FAIL's fallback reran it with a fresh budget when its red files were not known). GL-1b: when every red
+  // command took under QUICK_COMMAND_RERUN_MAX_SEC, the cheap whole rerun stays (a flaky linter or small script).
   // TC-0: a fail-fast run that left commands unstarted is never rerun either (the red stands, see the file rerun).
-  failed: mode === 'quick' || (FILE_PLAN && mode === 'full') || stalledGates.size || skippedAfterRed.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  failed: (mode === 'quick' && (quickHeavy.length || FILE_PLAN?.runs.length)) || (FILE_PLAN && mode === 'full') || stalledGates.size || skippedAfterRed.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.

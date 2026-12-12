@@ -303,14 +303,27 @@ describe('a red --quick gate names its failing test files (gates.mjs --quick)', 
 
   // GL-1 (EX-S10 12.12): a red quick gate whose files were not known reran the whole command with a fresh budget, and
   // the row's durations left that time out (4,042 s against 2,347 s).
-  it("GL-1: a track's red quick wrapper with unknown files never reruns the whole command; the red stands", () => {
+  // GL-1b: only a heavy one (first run 60 s or more; the threshold 0 here makes it heavy); a cheap one is rerun once.
+  it("GL-1: a track's heavy red quick wrapper with unknown files never reruns the whole command; the red stands", () => {
     const p = project({ [A]: 'red', [C]: 'green' }, ['node wrap.mjs']);
     const wt = p.trackTree();
-    const r = p.gatesRun(['--cwd', wt]);
+    const r = p.gatesRun(['--cwd', wt], { QUEUE_GATE_QUICK_RERUN_MAX_SEC: '0' });
     expect(r.code).toBe(1);
     expect(p.calls()).toEqual(['run']);
     expect(r.out).not.toContain('FLAKY CHECK: running the 1 red gate(s)');
     expect(r.out).toContain('a --quick run never reruns a whole command');
+  }, 120_000);
+
+  it("GL-1b: a track's cheap red quick wrapper with unknown files is rerun whole once, in rerun_durations", () => {
+    const p = project({ [A]: 'red', [C]: 'green' }, ['node wrap.mjs']);
+    const wt = p.trackTree();
+    const r = p.gatesRun(['--cwd', wt]);
+    expect(r.code).toBe(1);
+    expect(p.calls()).toEqual(['run', 'run']);
+    expect(r.out).toContain('FLAKY CHECK: running the 1 red gate(s)');
+    expect(r.out).not.toContain('a --quick run never reruns a whole command');
+    const row = p.gateRows().at(-1) as { rerun_durations?: Record<string, number> };
+    expect(Object.keys(row.rerun_durations ?? {})).toEqual(['node wrap.mjs']);
   }, 120_000);
 
   it('GL-1: the file rerun of a quick run is in the gate row as rerun_durations, apart from durations', () => {
