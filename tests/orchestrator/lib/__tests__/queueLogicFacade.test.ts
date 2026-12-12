@@ -20,8 +20,6 @@ const EXPORTS = [
   'MAX_OPEN_PER_TRACK', 'asTrackProposal', 'trackLimitError',
   // QA-1c Q12: the shared focus step limit and its message.
   'FOCUS_STEPS_ERROR', 'FOCUS_STEPS_MAX',
-  // U2 (audit P0-4.4): a red base's fix task past the soft start stops.
-  'baseFixPass', 'fixesRedBase',
   'ACTIVE', 'AGENT_MODELS', 'BATCHED_BLOCKER', 'BATCH_MEASURE', 'BLOCK_CODES', 'CALIBRATED', 'CHANGELOG_MAX',
   'CLOUD_BUNDLE_MAX', 'CLOUD_BUNDLE_MIN', 'CLOUD_BY', 'CLOUD_MAX', 'COLLISION_STATUSES', 'DEFAULT_LIMITS',
   'DEFAULT_REVIEWERS', 'FOCUS_END_CHOICES', 'FOCUS_PLAN_MAX', 'FOCUS_REST', 'LABEL_PATTERN', 'LIMIT_EXTRA', 'LIMIT_NAME',

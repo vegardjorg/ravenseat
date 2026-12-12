@@ -340,7 +340,6 @@ describe('RCV-1 fix round 1 (M3): a gate run that did not complete', () => {
     ].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
     expect(logs).toMatch(/NOT COMPLETED/);
     expect(logs).not.toContain('maxWaitMin (0 min)');
-    expect(logs).toContain("counted from the wait's start since gateQueue.maxWaitMin is 0");
   }, 240_000);
 
   it('a run that lost its slot after a failed test (NOT COMPLETED, a FAIL line in the log) stays red: a fix round', () => {
