@@ -309,7 +309,9 @@ describe('antigravity setup plan (data only)', () => {
     }
     expect(() => buildHookPlan({ ...win, shell: 'bash' })).toThrow(/shell/);
     expect(() => buildHookPlan({ node: abs('n'), bridge: abs('b'), policy: abs('p'), platform: 'linux', shell: 'powershell' })).toThrow(/shell/);
-    expect(buildHookPlan({ node: abs('n'), bridge: abs('b'), policy: abs('p'), platform: 'linux' }).shell).toBe('sh');
+    expect(buildHookPlan({ node: '/opt/rs/n', bridge: '/opt/rs/b', policy: '/opt/rs/p', platform: 'linux' }).shell).toBe('sh');
+    // Absolute by the target platform, whatever the host is (CI builds the win32 plan on ubuntu).
+    expect(() => buildHookPlan({ node: 'C:\\rs\\n', bridge: 'C:\\rs\\b', policy: 'C:\\rs\\p', platform: 'linux' })).toThrow(/Absolute/);
   });
 
   it('plugin plan with the version the caller gives, 13 skills and 14 agents', () => {

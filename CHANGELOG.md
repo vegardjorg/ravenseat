@@ -69,6 +69,7 @@ This release is mostly about the internal development tests and the safety aroun
 - `merge.autoAgreed` (default on): a PARTIAL delivery of agreed work merges its finished part as partial-auto and stays in review, a track may add its own test files and the files its mission names by folder and name (never the grant, guard or config modules), and a track's small technical question is its own to decide; push still needs the owner (AUTO-MERGE-1).
 
 ### Fixed
+- The Antigravity hook plan checks that a path is absolute by the target platform's rules, so a Windows plan built on Linux or macOS takes its `C:\` paths (CI-c601ea1).
 - `receive` and `merge` with and without `--scratchpad` now attach to one run instead of starting a second that waits on the first (GL-2).
 - The stuck sweep starts at most one receive per sweep and none for a task that already has a live receive (GL-2).
 - Finished wait-mode runs are kept 12 hours instead of 3 days, and the run folder is swept at most every 15 minutes (GL-2).

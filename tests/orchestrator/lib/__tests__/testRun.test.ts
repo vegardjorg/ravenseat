@@ -83,7 +83,8 @@ function project(runFiles: string | null = 'node seen.cjs {files}') {
   return { folder, repo, worktree, gateQueue, run, seenRun };
 }
 
-const same = (a: string, b: string) => fs.realpathSync(a).toLowerCase() === fs.realpathSync(b).toLowerCase();
+// .native expands a Windows 8.3 short name (CI's tmpdir is C:\Users\RUNNER~1\...); the JS realpathSync keeps it.
+const same = (a: string, b: string) => fs.realpathSync.native(a).toLowerCase() === fs.realpathSync.native(b).toLowerCase();
 
 describe('ravenseat test <id> <files>', () => {
   it('a good file runs the configured runner with the file, in the worktree, through the heavy slot', () => {

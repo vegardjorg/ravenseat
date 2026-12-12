@@ -2083,21 +2083,37 @@ describe('a test run never writes the real time log (guardLog.record)', () => {
     }
   });
 
-  it('end to end: the hook spawned with no QUEUE_ROOT from the repo denies, and the real time log gets no row', () => {
+  // CI fix (run 48994932717): the repo's own queue.config.json is git-excluded, so on a CI checkout the repo is no queue
+  // project and the hook rightly exits with no decision (lib/projectRoot.js queueActive). The hook now runs in a
+  // temporary queue project found only through its config file (no QUEUE_* variable), which is what the dev tree is
+  // locally; the project's real log is checked as well.
+  it('end to end: the hook spawned with no QUEUE_ROOT in a queue project denies, and the real time log gets no row', () => {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const k of ['QUEUE_ROOT', 'QUEUE_TIME_LOG', 'QUEUE_CONFIG', 'QUEUE_FOLDER']) delete env[k];
-    const main = RT.resolveRoots({ env: {}, cwd: process.cwd() }).main;
-    const realLog = path.join(main, QC.config({ root: main }).timeLog);
-    const probe = `guard-msg-1-probe-${process.pid}-${Date.now()}`;
-    const hook = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
-    const r = spawnSync(process.execPath, [hook], {
-      input: JSON.stringify({ agent_type: 'ravenseat:track', agent_id: probe, tool_name: 'Bash', tool_input: { command: 'ravenseat merge GUARD-LEAK-PROBE' }, cwd: process.cwd() }),
-      encoding: 'utf8',
-      env,
-    });
-    expect(r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null).toBe('deny');
-    const text = fs.existsSync(realLog) ? fs.readFileSync(realLog, 'utf8') : '';
-    expect(text.includes(probe)).toBe(false);
+    for (const k of Object.keys(env)) if (k.startsWith('QUEUE_')) delete env[k];
+    delete env.CLAUDE_PROJECT_DIR;
+    const repoMain = RT.resolveRoots({ env: {}, cwd: process.cwd() }).main;
+    const repoLog = path.join(repoMain, QC.config({ root: repoMain }).timeLog);
+    const proj = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gl-e2e-')));
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: proj, stdio: 'ignore' });
+      fs.writeFileSync(path.join(proj, 'queue.config.json'), '{}\n');
+      const projLog = path.join(proj, QC.config({ root: proj }).timeLog);
+      const probe = `guard-msg-1-probe-${process.pid}-${Date.now()}`;
+      const hook = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
+      const r = spawnSync(process.execPath, [hook], {
+        input: JSON.stringify({ agent_type: 'ravenseat:track', agent_id: probe, tool_name: 'Bash', tool_input: { command: 'ravenseat merge GUARD-LEAK-PROBE' }, cwd: proj }),
+        encoding: 'utf8',
+        cwd: proj,
+        env: { ...env, VITEST: env.VITEST || 'true' },
+      });
+      expect(r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null, r.stderr).toBe('deny');
+      for (const log of [projLog, repoLog]) {
+        const text = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+        expect(text.includes(probe), log).toBe(false);
+      }
+    } finally {
+      fs.rmSync(proj, { recursive: true, force: true });
+    }
   });
 });
 

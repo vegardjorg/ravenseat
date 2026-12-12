@@ -41,7 +41,9 @@ const WIN_SHELLS = Object.freeze(['cmd', 'powershell']);
 const WIN_UNSAFE = /["%!&|<>^$`\u2018\u2019\u201A\u201B\u201C\u201D\u201E]/;
 
 function quote(value, platform) {
-  if (typeof value !== 'string' || !path.isAbsolute(value) || /[\r\n\0]/.test(value)) throw new Error('Absolute local path required');
+  // Absolute by the target platform's rules, not the host's: a win32 plan built on Linux (CI) still takes C:\ paths.
+  const rules = platform === 'win32' ? path.win32 : path.posix;
+  if (typeof value !== 'string' || !rules.isAbsolute(value) || /[\r\n\0]/.test(value)) throw new Error('Absolute local path required');
   if (platform === 'win32') {
     if (WIN_UNSAFE.test(value)) throw new Error('Path cannot be safely quoted for a Windows hook command (cmd or PowerShell)');
     return `"${value}"`;
