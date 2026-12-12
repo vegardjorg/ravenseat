@@ -1069,7 +1069,7 @@ export function cmdResume() {
   adapterFor(o); // an unknown client stops before any round file is written
   // A running attempt stops the round before any file is written; the reservation at the end checks again under the lock.
   // IN-16: unless the queue can show its agent is gone (findGone: quiet for limits.silentMin and its session ended or
-  // replaced, the same rule as the GONE line). Then the attempt is ended before the new one is reserved, and the work the
+  // replaced, or its tracks.launch process exited or its heartbeat went stale (GONE-LAUNCHED), the same rule as the GONE line). Then the attempt is ended before the new one is reserved, and the work the
   // agent left uncommitted is saved first (resume.saveUncommitted). A live attempt is refused as before.
   const resumeRows = attemptRows([o]);
   const running = runningAttempt(o, resumeRows);
@@ -1467,7 +1467,7 @@ export function cmdResume() {
   });
   if (dead)
     console.log(
-      `${id}: attempt ${dead.attempt}'s agent is gone (${dead.sign === 'session-ended' ? 'its session ended' : 'a new session took over the queue'}): ` +
+      `${id}: attempt ${dead.attempt}'s agent is gone (${AT.goneWhy(dead)}): ` +
         'ended it (interrupted), so the new agent can start.',
     );
   // The fixRound row (lib/eventRows.js): the same round as `resumed`, countable per week (fail open).
