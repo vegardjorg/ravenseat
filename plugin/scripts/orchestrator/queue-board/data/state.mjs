@@ -39,6 +39,7 @@ const OFA = require('../../lib/ownedFilesAdd.js');
 // A missing queue.json reads as an empty queue on the board (an empty board with the demo offer); a broken one throws.
 const SF = require('../../lib/stateFile.js');
 const PB = require('../../lib/stuckPiggyback.js');
+const DSEEN = require('../../lib/decideSeen.js');
 
 /** stateData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function stateData(ctx) {
@@ -317,8 +318,11 @@ export function stateData(ctx) {
     const zonesDetect = ZONES.zonesSetup(fresh).detect;
     // mergeDanger.show (lib/doorShow.js): read fresh and part of the key; off hides a stored door and blast radius.
     const doorOn = DOOR.on(fresh);
+    // U4: the cards marked Seen (`ravenseat decide --seen`, lib/decideSeen.js) leave the inbox; the file's time is in the key.
+    const seenStamp = ctx.demoOn ? 0 : DSEEN.seenStamp(ctx.FOLDER);
     if (
       quick &&
+      quick.seenStamp === seenStamp &&
       quick.notBuildingKey === notBuilding.key &&
       quick.zonesDetect === zonesDetect &&
       quick.doorOn === doorOn &&
@@ -432,6 +436,7 @@ export function stateData(ctx) {
       // The Timeline tab: shown, its horizon in days and its default rows (lib/queueConfig.js boardTimeline).
       boardTimeline: timeline,
     };
+    if (seenStamp) data.inbox = DSEEN.hideSeen(data.inbox, DSEEN.readSeen(ctx.FOLDER), require('../../lib/queueDecisions.js'));
     // Each step gets status and rests; a step with only rests shows them in the title and the label (the focus line
     // reads the label, the cards and the panel the title), not as an empty step.
     if (focusEval && Array.isArray(data.focus?.stage))
@@ -456,6 +461,7 @@ export function stateData(ctx) {
     // The other catalog entries grouped by kind (board/decide.js catalogPart, roadmap 0å KD-0); the same cache key.
     data.catalogGroups = notBuilding.groups ?? [];
     quick = {
+      seenStamp,
       mtime,
       gitTime: g.time,
       logo,

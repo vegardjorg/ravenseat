@@ -60,6 +60,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board's state poll no longer parses queue.json when nothing changed, and its kickstart and checks reads run only when their inputs move (or every 10 minutes) (U4).
 - The board takes the next free port when board.port is held by another program and prints it; a board already on the port still gives the old answer (U4).
 - The board updates the age text on Review and Done cards in place instead of rebuilding them every minute (U4).
+- "Seen" on a stuck decision card is recorded (`decide --seen <id> --by owner`), so the card stays out of `decide` and the board until its facts change, and `decide --apply-recommended --ids all` marks Seen cards instead of refusing them (U4).
 
 ## 0.25.0 (2026-12-10)
 

@@ -7,7 +7,12 @@ node scripts/orchestrator/queue.mjs decide [--json] [--max N] [--today]   (the d
                                                                walks it; lib/queueDecisions.js, cli/decide.mjs)
 node scripts/orchestrator/queue.mjs decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]
                                                                (the owner's bulk answer "as recommended": runs each id's
-                                                               recommended command as printed above; refuses an id with no
+                                                               recommended command as printed above; a "Seen" card is
+                                                               marked Seen; refuses an id with no
                                                                recommendation, applies the rest only with --partial;
                                                                --ids also takes the numbers of the list decide printed
                                                                last: 1-5,7, all, "all except 4", "explain 2")
+node scripts/orchestrator/queue.mjs decide --seen <id,...> --by owner
+                                                               (records "Seen" on stuck cards whose recommendation writes
+                                                               nothing, in <dataFolder>/decide-seen.json; they stay out of
+                                                               the list until their facts change; lib/decideSeen.js)
