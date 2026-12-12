@@ -40,6 +40,7 @@ const OFA = require('../../lib/ownedFilesAdd.js');
 const SF = require('../../lib/stateFile.js');
 const PB = require('../../lib/stuckPiggyback.js');
 const DSEEN = require('../../lib/decideSeen.js');
+const KNOWN = require('../../lib/knownBugGate.js');
 
 /** stateData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function stateData(ctx) {
@@ -120,13 +121,38 @@ export function stateData(ctx) {
   // ---- The checks overview (`queue.mjs kickstart --json`, lib/kickstart.js) --------------------------------------------
   // It reads git and the files, so it runs in the background and the board shows the last answer. U4 (audit P1-2): it
   // used to spawn every minute whatever happened; now at most once a minute only when its inputs moved (the queue file's
-  // time, the settings, the uncommitted files and the pushed head), and otherwise once every 10 minutes.
+  // time, the settings, the uncommitted files and the pushed head), and otherwise once every 10 minutes. BOARD-POLL:
+  // kickstart's own key is narrower (kickstartInputKey); checksInputKey stays for the Checks marker.
   const CHECKS_EVERY_MS = 60_000;
   const CHECKS_IDLE_MS = 600_000;
   let checksCache = { time: 0, data: null, running: false, key: null };
   /** What kickstart and checks read, as one key: the queue file's time, the settings, the uncommitted files, the pushed head. */
   const checksInputKey = (fresh, mtime, g) =>
     JSON.stringify([mtime ?? null, fresh ?? null, g?.uncommitted ?? null, g?.pushedHead ?? null]);
+  /**
+   * BOARD-POLL (load review 10.12): the key for kickstart alone is what it reads, not the whole queue file and every
+   * uncommitted path. In a busy queue those move every minute, so the old key still ran a full `kickstart --json` each
+   * minute. From the queue: the KS-* tasks' states and the known-bug gate numbers (cli/kickstart.mjs steps, knownBugs).
+   * From the tree: the uncommitted files kickstart can see (root files, root dot folders such as .github, manifests and
+   * secret-like names; KICKSTART_FILE). The settings and the pushed head as before. Anything else (a commit) is caught
+   * by the 10-minute refresh.
+   */
+  const KICKSTART_FILE =
+    /^[^/]+$|^\.[^/]+\/|(^|\/)(package\.json|pyproject\.toml|setup\.(py|cfg)|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle[^/]*|[^/]+\.(csproj|fsproj|sln|p12|pfx|pem|key)|\.env[^/]*|id_(rsa|dsa|ecdsa|ed25519)|[^/]*(credentials|client_secret|service[-_]?account)[^/]*\.json)$/i;
+  function kickstartInputKey(fresh, mtime, g) {
+    let fromQueue;
+    try {
+      const tasks = queueOnMtime(mtime).tasks ?? [];
+      fromQueue = [
+        tasks.filter((o) => /^KS-/.test(String(o?.id ?? ''))).map((o) => [o.id, o.status ?? null]),
+        KNOWN.summary(tasks, KNOWN.modeOf(fresh)),
+      ];
+    } catch {
+      fromQueue = mtime ?? null; // error-ignored: an unreadable queue falls back to its file time
+    }
+    const files = (g?.uncommitted ?? []).map((p) => String(p).replace(/\\/g, '/')).filter((p) => KICKSTART_FILE.test(p)).sort();
+    return JSON.stringify([fromQueue, fresh ?? null, files, g?.pushedHead ?? null]);
+  }
   function checksNow(inputKey) {
     if (ctx.demoOn) return null; // kickstart reads the repo: never in the demo
     const since = Date.now() - checksCache.time;
@@ -287,7 +313,7 @@ export function stateData(ctx) {
     // the status line and the first-run card have nothing to say.
     const checksPanel = checksPanelNow(mtime);
     const checksKey = checksInputKey(fresh, mtime, g);
-    const checks = checksPanel ? checksNow(checksKey) : null;
+    const checks = checksPanel ? checksNow(kickstartInputKey(fresh, mtime, g)) : null;
     const checksMarker = checksMarkerNow(checksPanel, checksKey);
     // LG-1: a ceiling (memory, maxConcurrent, gate slots) that held work back in K of the last N rounds, as one short
     // line for the status line with the command that changes it (lib/limitHint.js), or null.
