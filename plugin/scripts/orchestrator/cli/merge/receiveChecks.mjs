@@ -28,7 +28,7 @@ import {
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
 import {
-  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackGates, trackWordGates,
+  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackGates, trackPlan, trackWordGates,
 } from './evidence.mjs';
 
 const AT = require('./lib/logic/attempt.js');
@@ -276,25 +276,34 @@ function wideLine(lines, share) {
  * wide: receive skips the gate, records `deferred to batch gate`, and goes on to the package. Anything else (a narrow
  * pick, a probe that fails or times out) runs the gate as before. gateEvidence.mode off: never deferred (no batch gate or
  * merge run decides there). Returns the gate check, or null.
+ * TEST-EFF-2 (Codex review 12.12): the probe and the base come from the track's plan (evidence.mjs trackPlan), the one the
+ * gate run reads: with gates.byClass the probe is the class's own test command plus wideProbe's flags (K: --unit-only
+ * --list), a class list with no such command (U: lint only) runs no probe, and QUEUE_GATE_BASE is the fix round's
+ * reviewed base when the gate will use it. A narrow pick whose `estimate <n> s` line is over the class's budget
+ * (receiveChecks.planBudgetSec, lib/gateClass.js planBudget) is deferred too: to the batch/pre-push gate, marked
+ * `unverified: true`. Without gates.byClass the fixed wideProbe runs as before (the fallback).
  */
 function wideGateDeferred(o, { branch }) {
-  const probe = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
+  const wide = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
-  if (!probe || GE_MODE === 'off') return null;
+  if (!wide || GE_MODE === 'off') return null;
   const commands = quickCommands(o, branch);
   if (!commands.length || greenKnown(branch, commands)) return null;
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const cwd = trackCwd(branch, tip);
   // No worktree with the branch: receiveGates says so and stops.
   if (!tip || !cwd || !fs.existsSync(cwd)) return null;
+  // TEST-EFF-2: the track's one plan (evidence.mjs trackPlan): the class's own probe, the gate's base and its budget.
+  const plan = trackPlan(o, { tip, cwd });
+  const probe = plan.probe.command;
+  if (!probe) {
+    console.log(`No test probe for ${o.id}: ${plan.probe.why}; the quick gate runs as usual.`);
+    return null;
+  }
   const DC = require('./lib/doneCheck.js');
   const GV = require('./lib/gateEnv.js');
   const TD = require('./lib/trackDiff.js');
-  const g = (...args) => {
-    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-    return r.status === 0 ? r.stdout : null;
-  };
-  const base = TD.gateBase({ git: g, head: tip, baseBranch: BASE, remote: CONFIG.remote ?? null });
+  const base = plan.base;
   // The scrubbed environment of track code (lib/gateEnv.js drops every QUEUE_ name), then the two a gate command gets,
   // set here as gates.mjs sets them (never the caller's values).
   const env = {
@@ -319,13 +328,32 @@ function wideGateDeferred(o, { branch }) {
     );
     return null;
   }
+  const GC = require('./lib/gateClass.js');
+  const estimate = GC.planEstimate(run.tail);
+  const picked = (run.tail ?? []).map((l) => PICK_LINE.exec(String(l).trim())).find(Boolean);
+  if (estimate) plan.estimate = { seconds: estimate.seconds, files: picked ? Number(picked[1]) : null, line: estimate.line };
   const line = wideLine(run.tail, CONFIG.receiveChecks?.wideShare);
-  if (!line) return null;
+  if (line) {
+    console.log(
+      `GATE DEFERRED: ${o.id}'s quick gate would be wide (${line}), so receive does not run it: deferred to batch gate. ` +
+        'The review package and the reviewers go on.',
+    );
+    const record = { ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate', reason: line };
+    return { status: 'deferred', record };
+  }
+  // TEST-EFF-2: a narrow pick whose estimate is over the class's budget (receiveChecks.planBudgetSec; 298 of 654 files
+  // ran 37 min yet passed as narrow) is not run here either: deferred to the batch/pre-push gate and marked UNVERIFIED.
+  const over = GC.overBudget(plan.estimate, plan.budgetSec, plan.cls);
+  if (!over) return null;
   console.log(
-    `GATE DEFERRED: ${o.id}'s quick gate would be wide (${line}), so receive does not run it: deferred to batch gate. ` +
+    `GATE DEFERRED (UNVERIFIED): ${o.id}'s quick gate plan is over its time budget (${over}; probe \`${probe}\`), so ` +
+      'receive does not run it: deferred to the batch/pre-push gate, and the tip stays unverified until that gate runs. ' +
       'The review package and the reviewers go on.',
   );
-  const record = { ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate', reason: line };
+  const record = {
+    ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'pre-push gate',
+    unverified: true, reason: over, estimate_s: plan.estimate.seconds, budget_s: plan.budgetSec, class: plan.cls,
+  };
   return { status: 'deferred', record };
 }
 

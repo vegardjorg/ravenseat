@@ -3,6 +3,8 @@
 //
 // Locks: a K task gets the K list; a K task whose diff touches a protected path gets the D+ list with the rule named;
 // a diff git could not list raises too; a class with no entry and no byClass at all fall back to gates.quick.
+// TEST-EFF-2: receive's probe is the class's own test command with --list (none for a lint-only U list, the fixed
+// wideProbe without byClass), and the budgets per class with the estimate line held against them.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
@@ -48,5 +50,61 @@ describe('gatesForTask', () => {
       expect(p).toMatchObject({ commands: QUICK, from: 'gates.quick', rule: null });
     }
     expect(GC.gatesForTask({ class: 'D' }, ['src/a.ts'], { gates, protectedPaths: PROTECTED })).toMatchObject({ cls: 'D', commands: QUICK, from: 'gates.quick' });
+  });
+});
+
+// TEST-EFF-2 (Codex review 12.12): receive's probe is the class's own test command, and its estimate has a budget.
+describe('probeFor, planBudget, planEstimate and overBudget (TEST-EFF-2)', () => {
+  const WIDE = 'node scripts/test-changed.mjs --gate --list';
+  const pickOf = (cls: string) => GC.gatesForTask({ class: cls }, ['src/a.ts'], { gates, protectedPaths: PROTECTED });
+
+  it('a U track (lint only) gets no probe, with the reason', () => {
+    const p = GC.probeFor(pickOf('U'), WIDE, gates);
+    expect(p.command).toBeNull();
+    expect(p.why).toMatch(/gates\.byClass\.U runs no `node scripts\/test-changed\.mjs` command/);
+  });
+
+  it("a K track's probe is its own --unit-only command with --list added", () => {
+    const p = GC.probeFor(pickOf('K'), WIDE, gates);
+    expect(p.command).toBe('node scripts/test-changed.mjs --gate --unit-only --list');
+    expect(p.from).toContain('gates.byClass.K');
+  });
+
+  it('a raised track probes the D+ list; quoted program paths match word for word', () => {
+    const raised = GC.gatesForTask({ class: 'K' }, ['package.json'], { gates, protectedPaths: PROTECTED });
+    expect(GC.probeFor(raised, 'npm test --list', gates).command).toBe('npm test --list');
+    const q = 'node "C:/a b/tc.cjs"';
+    const g2 = { quick: [`${q} --gate`], byClass: { K: [`${q} --gate --unit-only`] } };
+    const k = GC.gatesForTask({ class: 'K' }, ['src/a.ts'], { gates: g2 });
+    expect(GC.probeFor(k, `${q} --gate --list`, g2).command).toBe(`${q} --gate --unit-only --list`);
+  });
+
+  it('without byClass the fixed wideProbe runs (the fallback); no wideProbe means no probe', () => {
+    const plain = { quick: QUICK };
+    const p = GC.gatesForTask({ class: 'U' }, ['src/a.ts'], { gates: plain });
+    expect(GC.probeFor(p, ` ${WIDE} `, plain)).toEqual({ command: WIDE, from: 'receiveChecks.wideProbe' });
+    expect(GC.probeFor(p, '', plain).command).toBeNull();
+    expect(GC.probeFor(pickOf('K'), null, gates).command).toBeNull();
+  });
+
+  it('the budgets per class, an override and off', () => {
+    expect([GC.planBudget('U'), GC.planBudget('K'), GC.planBudget('D'), GC.planBudget('D+')]).toEqual([20, 45, 180, 300]);
+    expect(GC.planBudget('K', { planBudgetSec: { K: 90 } })).toBe(90);
+    expect(GC.planBudget('D', { planBudgetSec: { K: 90 } })).toBe(180);
+    expect(GC.planBudget('K', { planBudgetSec: { K: 0 } })).toBeNull();
+    expect(GC.planBudget('K', { planBudgetSec: false })).toBeNull();
+    expect(GC.planBudget(null)).toBeNull();
+    expect(GC.planBudget('X')).toBeNull();
+  });
+
+  it('reads the estimate line and says when it is over the budget', () => {
+    const lines = ['test:changed: 6 of 588 test files (...)', 'test:changed: estimate 61 s for 6 test files (x)', 'tests/a.test.ts  (why)'];
+    const e = GC.planEstimate(lines);
+    expect(e).toEqual({ seconds: 61, line: lines[1] });
+    expect(GC.planEstimate(['tests/estimate 9 s.test.ts'])).toBeNull();
+    expect(GC.overBudget(e, 45, 'K')).toBe('estimated 61 s, over the class K budget of 45 s (receiveChecks.planBudgetSec)');
+    expect(GC.overBudget(e, 61, 'K')).toBeNull();
+    expect(GC.overBudget(e, null, 'K')).toBeNull();
+    expect(GC.overBudget(null, 45, 'K')).toBeNull();
   });
 });
