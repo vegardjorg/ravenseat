@@ -108,9 +108,12 @@ function shown(file, mainTree, platform = process.platform) {
  * which is right, but the reason named only the rule. Used by the control-file rule here, unread-queue
  * (lib/pushGuard.js) and the state-file deny of hook-push-guard.mjs. Text only, so no setting.
  */
+// GUARD-MSG-1 (acceptance 1): it ends every reason it closes with one `Next:` line, the allowed one-line form, so the
+// agent does not try the same line again. Keep it last in a reason.
 const SHELL_WAY_OUT =
   'If the line only writes a file of your own (a heredoc, `python -c`, `node -e`) whose text names this, use the Edit ' +
-  'or Write tool, or a script file in your scratchpad.';
+  'or Write tool, or a script file in your scratchpad.\nNext: write your own file with the Write tool, then run each ' +
+  'command on its own line in plain words (`ravenseat <command> …`, `node <scratchpad script>`, `git …`).';
 
 const denial = (kind, name) =>
   `${name} is ${WHAT[kind]} in the main tree, a control file a queue agent never writes (not with the file tools, not ` +

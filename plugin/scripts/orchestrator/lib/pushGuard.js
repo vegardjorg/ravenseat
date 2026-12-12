@@ -929,18 +929,37 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
 const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
+ * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the
+ * allowed one-line form, so the agent does not try the same denied line again (the repeated denials in times.jsonl).
+ */
+const withNext = (reason, step) => `${reason}\nNext: ${step}`;
+/** The track's own task id from its branch, for a Next: line; a placeholder off a track branch. */
+function ownIdOf(where = {}) {
+  const b = String(where.branch ?? '');
+  const p = String(where.branchPrefix ?? 'queue/');
+  return p && b.startsWith(p) && b.length > p.length ? b.slice(p.length) : '<your id>';
+}
+/** The one-line question form a Next: line names when only the owner can do it. */
+const askNext = (where) =>
+  `\`${NAMES.CLI_NAME} question ${ownIdOf(where)} --text "<what you need>" --category <key> --recommendation "<your pick>" --choice "<first>" --choice "<second>"\`, or put it in track-result.md.`;
+
+/**
  * The deny reason for a queue agent's ravenseat add, or null. It is only allowed from the agent's own track branch, because
  * there the CLI makes it a proposal and sets added_by from the branch (cli/tasks.mjs). Anywhere else the CLI would take it
  * for the orchestrator's, and the task would be ready to start with no owner having seen it. So: never --approved, a queue
  * branch where the command runs, and nothing in the line that moves it somewhere else.
  */
 function agentAddReason(call, { branch, branchPrefix, moved }) {
+  const plainAdd = `\`${NAMES.CLI_NAME} add --file <your scratchpad folder>/task.json\` on its own line, from your worktree (no --approved, no cd, no QUEUE_ variable).`;
   if (call.args.some((x) => x === '--approved' || x.startsWith('--approved=')))
-    return '`ravenseat add --approved` is for the orchestrator and the owner. Without it your task becomes a proposal the owner approves.';
+    return withNext('`ravenseat add --approved` is for the orchestrator and the owner. Without it your task becomes a proposal the owner approves.', plainAdd);
   if (moved)
-    return '`ravenseat add` must run in your worktree as it is, with no cd or QUEUE_ variable in the same command: that is how the queue knows which track added it. Run it on its own.';
+    return withNext('`ravenseat add` must run in your worktree as it is, with no cd or QUEUE_ variable in the same command: that is how the queue knows which track added it. Run it on its own.', plainAdd);
   if (!branch || !branchPrefix || !branch.startsWith(branchPrefix) || branch === branchPrefix)
-    return `\`ravenseat add\` is only for a track, from its own branch (${branchPrefix ?? 'the queue prefix'}<id>). Elsewhere put it in your report or use ravenseat finding.`;
+    return withNext(
+      `\`ravenseat add\` is only for a track, from its own branch (${branchPrefix ?? 'the queue prefix'}<id>). Elsewhere put it in your report or use ravenseat finding.`,
+      `\`${NAMES.CLI_NAME} finding "<title>" --detail "<what and why>"\`, or put it in your report.`,
+    );
   return null;
 }
 
@@ -978,16 +997,19 @@ function trackAddFilesReason(call, where = {}) {
   const OFA = require('./ownedFilesAdd.js');
   const cli = NAMES.CLI_NAME;
   const form = `${cli} edit <your id> --add-files a,b`;
+  const ownForm = `\`${cli} edit ${ownIdOf(where)} --add-files <repo/relative/file.js>,<another/file.ts>\` on its own line, from your worktree.`;
   if (!OFA.trackAddFilesArgs(call.args))
-    return (
+    return withNext(
       `\`${cli} edit ${call.args.join(' ')}\`: a track adds files only in the form \`${form}\`: the id first, then one comma ` +
       'list of repo-relative files with plain characters (no space, no folder, no glob, no .., no --by or other flag). ' +
-      'A folder, a guard or config file or a file of another task is the owner\'s: ask with ravenseat question.'
+      'A folder, a guard or config file or a file of another task is the owner\'s: ask with ravenseat question.',
+      ownForm,
     );
   if (agentAddReason(call, where))
-    return (
+    return withNext(
       `\`${cli} edit ${call.args[0]} --add-files\` runs only from your own track worktree (a ${where.branchPrefix ?? 'queue/'}<id> branch), ` +
-      'on its own, with no cd or QUEUE_ variable in the same command. Elsewhere put the files in your report.'
+      'on its own, with no cd or QUEUE_ variable in the same command. Elsewhere put the files in your report.',
+      ownForm,
     );
   // The branch name's own id needs no queue read.
   if (OFA.ownTaskIds(where.branch, [], where.branchPrefix).includes(call.args[0])) return null;
@@ -1004,9 +1026,12 @@ function trackAddFilesReason(call, where = {}) {
     where.branchPrefix,
   );
   if (own.includes(call.args[0])) return null;
-  return (
+  return withNext(
     `\`${cli} edit ${call.args[0]} --add-files\`: ${call.args[0]} is not this track's task (branch ${where.branch}; its tasks: ` +
-    `${own.join(', ') || 'none'}). A track adds files only to its own task; put what ${call.args[0]} needs in your report.`
+    `${own.join(', ') || 'none'}). A track adds files only to its own task; put what ${call.args[0]} needs in your report.`,
+    own.length
+      ? `\`${cli} edit ${own[0]} --add-files ${call.args.slice(1).filter((x) => !x.startsWith('--add-files')).join(' ') || '<files>'}\` on its own line.`
+      : `put the files ${call.args[0]} needs in track-result.md.`,
   );
 }
 
@@ -1017,17 +1042,20 @@ const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 
 function agentQueueReason(call, where = {}) {
   const name = String(call.name);
   const shown = name ? `${NAMES.CLI_NAME} ${name}` : NAMES.CLI_NAME;
+  // GUARD-MSG-1: the plain words of the call (the shell's escapes dropped), for the Next: lines below.
+  const plain = (x) => String(x).replace(/[\\$'"`{}]/g, '');
+  const plainCall = (args) => `\`${[NAMES.CLI_NAME, plain(name), ...args.map(plain)].filter(Boolean).join(' ')}\` on its own line.`;
   // fr678 fix round 1 (review M1, also before fr678): the shell drops a backslash and reads `$'…'` and `${X:-…}`, the
   // reading here does not, so `--for\ce`, `$'--force'` and `se\ttings` passed the checks below. A command name must be
   // plain, and so must any flag once those characters are gone; --by takes only a plain name.
   if (name && !/^[A-Za-z0-9-]+$/.test(name))
-    return `\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`;
+    return withNext(`\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`, plainCall(call.args));
   const escaped = call.args.find((x) => {
     const flagName = String(x).split('=')[0];
     return /^[\\$'"`{]*-/.test(flagName) && /[\\$'"`{}]/.test(flagName);
   });
   if (escaped)
-    return `\`${escaped}\`: a queue agent writes its flags plainly (no backslash, \`$\`, quote or backtick in a flag) (\`${shown}\`).`;
+    return withNext(`\`${escaped}\`: a queue agent writes its flags plainly (no backslash, \`$\`, quote or backtick in a flag) (\`${shown}\`).`, plainCall(call.args));
   const flag = call.args.find(
     (x) =>
       x === '--allow-guard' ||
@@ -1038,18 +1066,21 @@ function agentQueueReason(call, where = {}) {
       /^--key-file(=|$)/.test(x),
   );
   if (flag)
-    return `\`${flag}\` is the orchestrator's and the owner's override; a queue agent never passes it (\`${shown}\`).`;
+    return withNext(
+      `\`${flag}\` is the orchestrator's and the owner's override; a queue agent never passes it (\`${shown}\`).`,
+      `${plainCall(call.args.filter((x) => x !== flag))} If it still stops, put the blocker in track-result.md.`,
+    );
   const by = call.args.findIndex((x) => x === '--by' || x.startsWith('--by='));
   if (by >= 0) {
     const who = call.args[by].startsWith('--by=') ? call.args[by].slice(5) : call.args[by + 1];
     if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()) || !PLAIN.test(String(who ?? '')))
-      return `A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`;
+      return withNext(`A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`, askNext(where));
   }
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed)
     return CONFIG_WRITERS.includes(name) && !(typeof AGENT_QUEUE_COMMANDS[name] === 'function' && AGENT_QUEUE_COMMANDS[name](call.args))
-      ? `\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`
+      ? withNext(`\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`, askNext(where))
       : null;
   if (name === 'add') return agentAddReason(call, where);
   // OF-1: a track adds free files to its own task, only as `edit <own id> --add-files <files>` (no --by, no folder).
@@ -1058,16 +1089,23 @@ function agentQueueReason(call, where = {}) {
   if (rule === true) return null;
   if (typeof rule === 'function') {
     if (rule(call.args)) return null;
-    return `\`${shown} ${call.args.join(' ')}\` writes; a queue agent only runs its read-only form (${AGENT_QUEUE_LIST}). Put what should change in your report: the owner decides.`;
+    return withNext(
+      `\`${shown} ${call.args.join(' ')}\` writes; a queue agent only runs its read-only form (${AGENT_QUEUE_LIST}). Put what should change in your report: the owner decides.`,
+      `put the change in track-result.md; to read, \`${shown}${name === 'setup' ? ' --dry' : ''}\` on its own line.`,
+    );
   }
   if (Array.isArray(rule)) {
     const sub = call.args.find((x) => !x.startsWith('-'));
     if (rule.includes(sub)) return null;
-    return `\`${shown} ${sub ?? ''}\`: a queue agent only reads here (\`${shown} ${rule.join('|')}\`).`;
+    return withNext(
+      `\`${shown} ${sub ?? ''}\`: a queue agent only reads here (\`${shown} ${rule.join('|')}\`).`,
+      `\`${shown} ${rule[0]}\` on its own line; put a change in track-result.md.`,
+    );
   }
-  return (
+  return withNext(
     `\`${shown}\` is not for queue agents: merging, status changes, edits, approvals, answers and undo belong to the ` +
-    `orchestrator and the owner. Allowed: ${AGENT_QUEUE_LIST}. Put what you need in track-result.md or ask with ravenseat question.`
+    `orchestrator and the owner. Allowed: ${AGENT_QUEUE_LIST}. Put what you need in track-result.md or ask with ravenseat question.`,
+    askNext(where),
   );
 }
 
@@ -1489,18 +1527,22 @@ function assess(command, context = {}) {
     if (hidden)
       findings.push({
         decision: 'deny', rule: 'queue-command',
-        reason:
+        reason: withNext(
           `A queue agent writes a ${NAMES.CLI_NAME} call word for word: \`${hidden}\` in it is evaluated by the shell, so the ` +
           'guard cannot read the call. Write the words plainly (text in single quotes is fine).',
+          `\`${NAMES.CLI_NAME} <command> <id> <plain args>\` on its own line, with the value typed out instead of \`${hidden}\`.`,
+        ),
       });
   }
   if (guarded && lostCalls(command, read, QUEUE_CALL_START, queueKey).length)
     findings.push({
       decision: 'deny', rule: 'queue-command',
-      reason:
+      reason: withNext(
         `A line starts with ${NAMES.CLI_NAME}, but the guard could not read that call (a quote, comment or heredoc it ` +
         `reads differently from the shell?). Run the call on its own, with no comment or heredoc beside it; text that ` +
         'only names the CLI goes in a file (the Edit or Write tool).',
+        `\`${NAMES.CLI_NAME} <command> <id> <plain args>\` alone in the Bash call (no comment, heredoc or second command).`,
+      ),
     });
   // gh1 fix round 1 item 5 (review M3): the same for a line that starts with gh: ask (main session) or
   // deny (guarded agents), since a gh write the reading lost got no rule at all.
@@ -1827,7 +1869,9 @@ function assess(command, context = {}) {
         reason:
           `The push guard cannot read this command (${why}): the program is only known at run time ` +
           '(guards.unreadCommand). Write the program by name' +
-          (guarded ? '.' : `, or confirm it does not push, or only baseBranch (${baseBranch}), never forced.`),
+          (guarded
+            ? '.\nNext: the same line with the program typed out (`git status`, `node <script>`, `npx vitest run <files>`), no variable or $( ) as the command word; if it cannot be typed out, put the need in track-result.md.'
+            : `, or confirm it does not push, or only baseBranch (${baseBranch}), never forced.`),
       });
   }
   // The backstop for queue agents (rest5 fix round 2, point 0): a git word with the push verb in the subcommand position,
