@@ -30,6 +30,9 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
   let lastOwner = null; // { at, text }
   let lastAnswerAt = '';
   const queued = [];
+  // V1 (P1-2): the entries a dequeue took that no queued_command attachment has matched yet. The attachment of a
+  // dequeued message takes its own entry here, so it never takes the next message still waiting in `queued`.
+  const taken = [];
   for (const line of String(jsonlText || '').split('\n')) {
     if (!line || line[0] !== '{') continue;
     let e;
@@ -41,7 +44,10 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
     const at = e.timestamp || '';
     if (e.type === 'queue-operation') {
       if (e.operation === 'enqueue') queued.push({ at, text: typeof e.content === 'string' ? e.content : '[message]' });
-      else if (e.operation === 'dequeue' || e.operation === 'remove') queued.shift();
+      else if (e.operation === 'dequeue') {
+        const q = queued.shift();
+        if (q) taken.push(q);
+      } else if (e.operation === 'remove') queued.shift();
       continue;
     }
     if (e.isSidechain) continue;
@@ -49,6 +55,7 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
       lastOwner = { at, text: textOf(e.message && e.message.content) };
       // A new owner turn has taken everything queued before it.
       while (queued.length && !(Date.parse(queued[0].at) > Date.parse(at))) queued.shift();
+      taken.length = 0;
     } else if (
       e.type === 'attachment' &&
       e.attachment &&
@@ -57,10 +64,18 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
     ) {
       lastOwner = { at: e.attachment.timestamp || at, text: textOf(e.attachment.prompt) };
       // A message that came in mid-turn was taken from the input queue: drop the oldest queued entry at or before it
-      // (its dequeue may be lost; self-heal instead of holding steps until the cap).
-      const inAt = Date.parse(at || lastOwner.at);
-      const firstAt = queued.length ? Date.parse(queued[0].at) : NaN;
-      if (Number.isFinite(inAt) && Number.isFinite(firstAt) && firstAt <= inAt) queued.shift();
+      // (its dequeue may be lost; self-heal instead of holding steps until the cap). V1 (P1-2): only when no dequeue took
+      // it already: a dequeued entry with the same text, else the oldest dequeued one, is this message's.
+      const ti = taken.findIndex((q) => q.text === lastOwner.text);
+      if (ti >= 0) taken.splice(ti, 1);
+      else if (taken.length) taken.shift();
+      else {
+        const qi = queued.findIndex((q) => q.text === lastOwner.text);
+        const inAt = Date.parse(at || lastOwner.at);
+        const firstAt = queued.length ? Date.parse(queued[0].at) : NaN;
+        if (qi >= 0) queued.splice(qi, 1);
+        else if (Number.isFinite(inAt) && Number.isFinite(firstAt) && firstAt <= inAt) queued.shift();
+      }
     } else if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
       if (e.message.content.some((c) => c && c.type === 'text' && String(c.text || '').trim())) lastAnswerAt = at;
     }

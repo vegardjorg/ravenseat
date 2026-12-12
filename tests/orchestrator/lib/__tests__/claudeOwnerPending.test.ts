@@ -66,6 +66,19 @@ describe('ownerPending', () => {
     expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T10:03:00Z') }).pending).toBe(false);
   });
 
+  it('V1 (P1-2): a dequeue and its queued_command take one message, so a second queued message still holds', () => {
+    const q = (at: string, op: string, content?: string) => J({ type: 'queue-operation', operation: op, timestamp: at, ...(content ? { content } : {}) });
+    const t = [
+      said('2026-12-11T10:00:00Z', 'ok'),
+      q('2026-12-11T10:01:00Z', 'enqueue', 'first'),
+      q('2026-12-11T10:01:10Z', 'enqueue', 'second'),
+      q('2026-12-11T10:02:00Z', 'dequeue'),
+      midTurn('2026-12-11T10:02:00Z', 'first'),
+      said('2026-12-11T10:02:30Z', 'Mottatt: first.'),
+    ];
+    expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T10:03:00Z') })).toMatchObject({ pending: true, waiting: true, text: 'second' });
+  });
+
   it('a cut first line and a compact summary are ignored', () => {
     const t = ['ype":"user","origin":{"kind":"human"}}', J({ type: 'user', origin: { kind: 'human' }, isCompactSummary: true, timestamp: '2026-12-11T11:00:00Z', message: { content: 'summary' } })];
     expect(ownerPending(t.join('\n')).pending).toBe(false);
@@ -155,6 +168,23 @@ describe('hook-owner-first.mjs', () => {
     const t3 = path.join(bare, 't.jsonl');
     fs.writeFileSync(t3, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:07:00Z', 'Hei')].join('\n') + '\n');
     expect(run({ cwd: bare, transcript_path: t3, tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } }).stdout).toBe('');
+  });
+
+  it('V1 (P1-3): a main session in a linked worktree finds the queue.json in the main tree', () => {
+    const main = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-main-'));
+    const git = (args: string[], cwd = main) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: childEnv() });
+    git(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(main, 'queue.config.json'), '{}');
+    git(['add', '--', 'queue.config.json']);
+    git(['commit', '-q', '-m', 'start']);
+    fs.mkdirSync(path.join(main, 'scripts', '.queue'), { recursive: true });
+    fs.writeFileSync(path.join(main, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
+    const wt = path.join(main, '.claude', 'worktrees', 'w1');
+    expect(git(['worktree', 'add', '-q', '-b', 'w1', wt]).status).toBe(0);
+    const t4 = path.join(main, 't.jsonl');
+    fs.writeFileSync(t4, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:08:00Z', 'Vent')].join('\n') + '\n');
+    const r = run({ cwd: wt, transcript_path: t4, tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } });
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
   });
 
   it('fails open on a missing transcript', () => {

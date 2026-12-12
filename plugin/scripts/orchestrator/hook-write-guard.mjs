@@ -259,9 +259,10 @@ export function decideWrite(input, ctx = {}) {
   const guardedTypes = c.guardedTypes();
   // Every subagent is guarded unless agentGuard excepts its type (owner decision B3, lib/agentGuard.js); agent_id is only
   // sent inside a subagent, so a main session started with --agent is not.
+  const AG = require('./lib/agentGuard.js');
   let policy = {};
   try {
-    policy = require('./lib/agentGuard.js').policyOf(c.config());
+    policy = AG.policyOf(c.config());
   } catch {
     policy = {}; // an unreadable config: the default, every subagent guarded
   }
@@ -280,6 +281,11 @@ export function decideWrite(input, ctx = {}) {
     budgetLogAnswer(input.agent.type, abs, folder, guardedTypes, agentGuard, stateFiles) ??
     controlAnswer(input.agent.type, abs, guardedTypes, agentGuard, c);
   if (answer) return { decision: 'deny', reason: answer.reason, rule: answer.rule ?? 'state-file' };
+  // V1 (P0-3, owner decision Q-U2): a subagent the agent guard leaves out (the default for the user's own subagents)
+  // gets the main session's rules, never weaker ones: its direct write to a main tree control file asks as the main
+  // session's does.
+  if (subagent && !AG.isGuarded(input.agent.type, { queueTypes: new Set(['track', 'track-d', ...(guardedTypes ?? [])]), policy, subagent }) && c.mainAsk(input))
+    return { answered: true };
   if (agentType !== 'track' && agentType !== 'track-d') return null;
   return { decision: null, warnFor: { abs, folder } };
 }

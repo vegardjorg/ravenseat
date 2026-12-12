@@ -37,9 +37,10 @@ try {
 } catch {
   // error-ignored: not sure, so the full check below decides
 }
-// Not a queue project (no queue.config.json, or no queue.json yet; U3): do nothing. A plugin's hooks run in every
-// project the user opens.
-if (!require('./lib/projectRoot.js').hasQueue()) process.exit(0);
+// Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
+// V1 (P1-3): queueActive, not hasQueue (U3): a project set up but with no queue.json yet keeps its privatePaths
+// read: false, which an agent (one the owner starts by hand) must never read.
+if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 
 const guard = setTimeout(() => process.exit(0), 5000);
 guard.unref();

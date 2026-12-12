@@ -107,6 +107,13 @@ describe('queue.config.example.json leaves the mode- and platform-dependent sett
     expect(full.features.focus).toBe(true);
   });
 
+  // V1 (P1-1): agentGuard.enabled true in the example turned owner decision Q-U2 (off by default: only the queue's own
+  // agent types are guarded) off again in every new project.
+  it('pins no agentGuard, so a new project gets the Q-U2 default', () => {
+    expect(example.agentGuard).toBeUndefined();
+    expect(QC.merge(QC.STANDARD, example).agentGuard.enabled).toBe(false);
+  });
+
   it('leaves the loadGuard memory limits to the platform default (null on macOS)', () => {
     expect(example.loadGuard.minFreeMemoryPct).toBeUndefined();
     expect(example.loadGuard.allSlotsFreeMemoryPct).toBeUndefined();
