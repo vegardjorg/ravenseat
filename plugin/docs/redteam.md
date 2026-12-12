@@ -11,7 +11,7 @@ npm run redteam:report   # every file, and rewrites the result section at the bo
 ```
 
 Which set runs where: the fast set (`agentGuardGaps`, `agentPushExec`, `agentPushExecAbbrev`, `ghCli`, `mergeTrackGaps`,
-`reviewGaps2`, `rt18-push-hook`, `rt23-board-guard`, `rt32-private-read`, `fixPlateau-cli`) runs locally before each
+`reviewGaps2`, `rt18-push-hook`, `rt23-board-guard`, `rt32-private-read`) runs locally before each
 push. Its one list is the `redteam` script in `package.json`. Every other red team file (the lab crash and concurrency
 scenarios and the heavy project scenarios) runs only in CI, through `redteam:all`.
 
