@@ -106,6 +106,22 @@ describe('fix round 3: live rounds and running reviewers keep the slot; red gate
     expect(RH.reviewWaitReason({ ...o, resumed: [] }, opt)).toMatch(/no activity/);
   });
 
+  it('round 5: a continue-mode round resumed 25 min ago keeps the slot until a newer report; 120 min ceiling', () => {
+    const resumedAt = now - 25 * MIN;
+    const o = task('K', {
+      status: 'review',
+      review_at: old,
+      report_received: now - 60 * MIN,
+      resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: iso(resumedAt) }],
+    });
+    expect(RH.reviewWaitReason(o, opt)).toBe(null);
+    // A newer report arrived 20 min ago: the normal rules again (idle past spinMin 15).
+    expect(RH.reviewWaitReason({ ...o, report_received: now - 20 * MIN }, opt)).toMatch(/no activity for 20 min/);
+    // Past the ceiling with no report: set aside.
+    const late = { ...o, resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: iso(now - 121 * MIN) }] };
+    expect(RH.reviewWaitReason(late, opt)).toMatch(/no activity/);
+  });
+
   it('H1: a merge-conflict block with a running attempt (the fix round) keeps the slot', () => {
     const o = task('M', {
       status: 'review',
@@ -157,6 +173,32 @@ describe('fix round 3: live rounds and running reviewers keep the slot; red gate
     expect(use.overLine).toBe('Over the slot limit: 2 of 1 slots in use (limit maxConcurrent).');
     expect(use.slotHolderIds).toEqual(['RUN', 'F']);
     expect(GU.spaceUse(queueOf([ownerWait('W')], { maxConcurrent: 1 }), { busy: null }).overLine).toBe(null);
+  });
+});
+
+describe('round 5: liveBusyIds never fails open on an unreadable run', () => {
+  it('a half-written run file: BUSY CHECK line (code only, no path) and its id words count as busy', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-slotfree-busy-'));
+    try {
+      const runs = path.join(folder, 'runs');
+      fs.mkdirSync(runs);
+      fs.writeFileSync(path.join(runs, 'receive-half1.json'), '{"id":"receive-half1","command":"receive","args":["R9","A.b-2","x/y"');
+      const ids = GU.liveBusyIds({ folder, fresh: true });
+      expect([...ids].sort()).toEqual(['A.b-2', 'R9']);
+      const line = GU.busyErrorLine();
+      expect(line).toContain('run receive-half1 (unreadable)');
+      expect(line).not.toContain(folder);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('L4: a future resume time is clamped to now; a bad date is expired', () => {
+    const base = { status: 'review', review_at: iso(now - 40 * MIN) };
+    const future = task('FU', { ...base, resumed: [{ round: 1, time: iso(now + 500 * MIN) }] });
+    expect(RH.reviewWaitReason(future, { now, spinMin: 15 })).toBe(null);
+    const bad = task('BD', { ...base, resumed: [{ round: 1, time: 'not a date' }] });
+    expect(RH.reviewWaitReason(bad, { now, spinMin: 15 })).toMatch(/no activity/);
   });
 });
 

@@ -80,8 +80,9 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
   if (!fresh && busyCache && busyCache.dir === dir && Math.abs(now - busyCache.at) < BUSY_TTL_MS) return busyCache.ids;
   const ids = new Set();
   const errors = [];
+  // Round 5 L2: the error code or a fixed word, never e.message (it can carry paths).
   const failed = (what, e) => {
-    if (!absent(e)) errors.push(`${what} (${e?.code ?? e?.message ?? e})`);
+    if (!absent(e)) errors.push(`${what} (${typeof e?.code === 'string' ? e.code : 'read error'})`);
   };
   const fs = require('node:fs');
   const path = require('node:path');
@@ -92,6 +93,20 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
       const m = /^((?:receive|merge)-[a-z0-9]+)\.json$/.exec(n);
       if (!m) continue;
       const s = WM.runState(runs, m[1], { now });
+      if (s.missing) {
+        // Round 5 (security M1): listed but not readable (EBUSY, EPERM, half written). Never fail open: the BUSY CHECK
+        // line says so, and the id words the partial text still shows count as busy.
+        failed(`run ${m[1]}`, { code: 'unreadable' });
+        let text = '';
+        try {
+          text = fs.readFileSync(path.join(runs, n), 'utf8');
+        } catch {
+          text = ''; // not readable at all: the line alone
+        }
+        const args = /"args"\s*:\s*\[([^\]]*)/.exec(text)?.[1] ?? '';
+        for (const w of args.match(/"([^"\\]*)"/g) ?? []) if (idWord(w.slice(1, -1))) ids.add(w.slice(1, -1));
+        continue;
+      }
       if (!s.running || !['receive', 'merge'].includes(s.meta?.command)) continue;
       for (const a of Array.isArray(s.meta.args) ? s.meta.args : []) if (idWord(a)) ids.add(a);
     }

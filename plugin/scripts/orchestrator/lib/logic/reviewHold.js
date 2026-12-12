@@ -170,6 +170,8 @@ const SPIN_FALLBACK_MIN = 15;
  * yet). The task keeps its slot for up to this many minutes after review_at.
  */
 const REVIEWERS_RUN_MIN = 30;
+/** Round 5: the longest a resumed round without a newer report keeps its slot (minutes after the resume). */
+const ROUND_CEILING_MIN = 120;
 
 const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
 
@@ -182,17 +184,30 @@ function roundLive(o, { now, spinMin }) {
   const AT = require('./attempt.js');
   const x = AT.current(o);
   if (x && (x.state === 'running' || (x.state === 'reserved' && !AT.isExpired(x, { now })))) return true;
-  const r = Array.isArray(o.resumed) ? o.resumed[o.resumed.length - 1] : null;
-  const t = msOf(r?.time);
+  // Round 5 L4: a bad date counts as expired; a time in the future is clamped to now (it never keeps the slot longer).
+  const raw = lastResumeMs(o);
+  if (!Number.isFinite(raw)) return false;
+  const t = Math.min(raw, now);
   const min = Number(spinMin) > 0 ? Number(spinMin) : SPIN_FALLBACK_MIN;
-  return Number.isFinite(t) && now - t <= min * 60_000;
+  if (now - t <= min * 60_000) return true;
+  // Round 5 (challenger M1): a continue-mode round opens no attempt, so the agent may work past spinMin. The slot stays
+  // until a report newer than the resume arrives, at most ROUND_CEILING_MIN after the resume.
+  const report = Math.max(msOf(o.report_seen) || 0, msOf(o.report_received) || 0);
+  return report <= t && now - t <= ROUND_CEILING_MIN * 60_000;
+}
+
+/** The time of the last `resumed` entry (a fix round or continuation) in ms, or NaN. */
+function lastResumeMs(o) {
+  const r = Array.isArray(o?.resumed) ? o.resumed[o.resumed.length - 1] : null;
+  return msOf(r?.time);
 }
 
 /** Fix round 3, M2: the reviewers of the last receive still run (a review package, no review item, review_at < 30 min). */
 function reviewersRun(o, now) {
   if (!o.review_package || (Array.isArray(o.review_items) && o.review_items.length)) return false;
   const t = msOf(o.review_at);
-  return Number.isFinite(t) && now - t <= REVIEWERS_RUN_MIN * 60_000;
+  // Round 5 L4: a bad date is expired; a future time is clamped to now.
+  return Number.isFinite(t) && now - Math.min(t, now) <= REVIEWERS_RUN_MIN * 60_000;
 }
 
 function resolvedSetOf(resolved) {
@@ -230,7 +245,10 @@ function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_F
   if (cards.length) return `waits on an owner card (${cards.join(', ')})`;
   const min = Number(spinMin);
   if (Number.isFinite(min) && min > 0) {
-    const last = RI.lastTouch(o);
+    // Round 5 (L1): reviewIdle.js lastTouch reads the `resumed` array as one date (NaN), so the last resume's time is
+    // added here (reviewIdle.js is protected for this track).
+    const resumedAt = lastResumeMs(o);
+    const last = Math.max(RI.lastTouch(o), Number.isFinite(resumedAt) ? resumedAt : 0);
     if (last > 0 && now - last > min * 60_000)
       return `no activity for ${Math.round((now - last) / 60_000)} min (over spinMin ${min})`;
   }

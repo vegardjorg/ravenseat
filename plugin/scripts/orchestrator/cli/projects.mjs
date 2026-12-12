@@ -578,8 +578,12 @@ export function cmdContinue() {
   if (undoHint()) console.log(undoHint());
   // SLOT-FREE-1 fix round 3 (M1): a continued review task takes its slot back, also when the slots are full. One
   // warning line then (run.mjs overSlotWarning has the same wording); no hard cap.
-  const over = L.spaceUse(read()).overLine;
-  if (over) console.log(`WARNING: ${over} Nothing new starts until it drops.`);
+  try {
+    const over = L.spaceUse(read()).overLine;
+    if (over) console.log(`WARNING: ${over} Nothing new starts until it drops.`);
+  } catch {
+    // error-ignored: only a hint; the continue itself is done
+  }
 }
 
 /**
