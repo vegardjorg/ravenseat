@@ -313,7 +313,9 @@ describe('RCV-1 fix round 1 (M3): a gate run that did not complete', () => {
 
   it('the wait for a gate queue slot ran out (NOT COMPLETED, exit 3): GATE TIMEOUT, not red, no fix round', () => {
     const g = modeGate('green');
-    const { p, A, scratch } = setup(BUDGET, [g.command]);
+    // U2 (audit P1-4): a slot wait no longer counts against the run's budget, so only gateQueue.maxWaitMin ends it; with
+    // maxWaitMin 0 the budget from the wait's start does (gateQueue.js waitEnd), which keeps this case at 2 s.
+    const { p, A, scratch } = setup({ ...BUDGET, gateQueue: { maxWaitMin: 0 } }, [g.command]);
     const root = heavyQueue(p);
     // Another run holds the one slot: a live process (this test's own) with a fresh start time.
     fs.mkdirSync(path.join(root, 'slot-0'), { recursive: true });
