@@ -342,7 +342,16 @@ function runGuards() {
 /** A phase's row in the test run log (none in CI, as the counting reporter). */
 const logRow = (row) => (process.env.CI ? false : appendRun(row, { root: ROOT }));
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+// Once per process (PHASE-RECURSE-1, 12.12): vitest.config.mjs imports sequencerClass from this file, and vite bundles the
+// config with this file's own import.meta.url kept. In the phase child (argv[1] is this file) every config load then ran
+// main again in the same process: a nested startVitest, whose config load nested another. About 107 vitest workers and
+// 1 GB free on a run with a 2-fork limit (runs 11.12 22:07, 23:00 and 12.12 01:28); `npx vitest` alone stayed at 40.
+if (
+  process.argv[1] &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url &&
+  !globalThis.__ravenseatTestPhasesMain
+) {
+  globalThis.__ravenseatTestPhasesMain = true;
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {
