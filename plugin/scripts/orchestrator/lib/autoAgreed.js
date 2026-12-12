@@ -123,13 +123,22 @@ function namedFiles(task) {
   return out;
 }
 
-/** Does the mission name the path (the whole path, or its end from a folder or file name on)? */
+/**
+ * Does the mission name the path? Only a name with at least one folder counts, matched as the whole path or its end
+ * at a "/" (AUTO-MERGE-1 review M1): a bare file name ("push.js", "index.js") would match files the mission never meant.
+ */
 function missionNames(task, p) {
   const s = String(p ?? '').toLowerCase();
   if (!s) return false;
-  for (const n of namedFiles(task)) if (s === n || s.endsWith(`/${n}`)) return true;
+  for (const n of namedFiles(task)) if (n.includes('/') && (s === n || s.endsWith(`/${n}`))) return true;
   return false;
 }
+
+/**
+ * Modules that carry the grant, guard and config rules themselves stay the owner's to grant, even when the mission
+ * names them (review M1, OF-1 H2: an existing module can carry a rule).
+ */
+const OWNER_ONLY = /(^|\/)lib\/(settings\/|ownedFilesAdd\.js$|autoAgreed\.js$|queueConfig\.js$|mergeGuard\.js$|hotspots\.js$|pushGuard\.js$|trackGuard\.js$)/i;
 
 /**
  * Why merge.autoAgreed grants a file the add refuses, or null. Only a path the add refuses because it already exists
@@ -146,6 +155,7 @@ function grantReason(task, p, { config, protectedPaths = [] } = {}) {
   if (!s || s.endsWith('/')) return null;
   // Granted only when the existing file at the base is the one reason to refuse it.
   if (OFA.mustConfirm(s, protectedPaths, { existsAtBase: () => false })) return null;
+  if (OWNER_ONLY.test(s)) return null;
   if (isTrackTest(s)) return 'a test file of the track';
   if (missionNames(task, s)) return 'named in the mission';
   return null;

@@ -30,7 +30,7 @@ const T = (extra: Record<string, unknown> = {}) => ({
   id: 'A',
   status: 'running',
   title: 'Setting for the merge',
-  mission: 'Change mergeChecks.mjs:331 and settings/push.js:218; see `queueConfig.js`.',
+  mission: 'Change merge/mergeChecks.mjs:331 and settings/push.js:218; see `lib/queueConfig.js`.',
   owned_files: [],
   ...extra,
 });
@@ -104,14 +104,14 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     expect(r.add).toEqual([
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
       'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs',
-      'plugin/scripts/orchestrator/lib/queueConfig.js',
     ]);
-    expect(r.granted.map((g: { reason: string }) => g.reason)).toEqual(['a test file of the track', 'named in the mission', 'named in the mission']);
-    expect(r.refused).toEqual([]);
+    expect(r.granted.map((g: { reason: string }) => g.reason)).toEqual(['a test file of the track', 'named in the mission']);
+    // Review M1: queueConfig.js is named but carries the config rules, so it stays the owner's.
+    expect(r.refused.map((x: { path: string }) => x.path)).toEqual(['plugin/scripts/orchestrator/lib/queueConfig.js']);
   });
 
   it('a bonus line names a file too', () => {
-    const t = T({ mission: 'x', bonus: [{ time: 't', text: 'also runOnce.mjs:134' }] });
+    const t = T({ mission: 'x', bonus: [{ time: 't', text: 'also cli/runOnce.mjs:134' }] });
     expect(plan(t, ['plugin/scripts/orchestrator/cli/runOnce.mjs']).granted).toHaveLength(1);
   });
 
@@ -154,10 +154,13 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     expect(h.add).toEqual([]);
   });
 
-  it('names: a :line suffix, quotes and a path from a folder on match; a bare word without an extension does not', () => {
-    const t = T({ mission: '"lib/settings/push.js:218-230", `doctor.mjs`. And merge.' });
+  it('names: a :line suffix, quotes and a path from a folder on match; a bare file name or word does not (review M1)', () => {
+    const t = T({ mission: '"lib/settings/push.js:218-230", `cli/doctor.mjs`, index.js. And merge.' });
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/lib/settings/push.js')).toBe(true);
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/cli/doctor.mjs')).toBe(true);
+    expect(AA.missionNames(t, 'plugin/scripts/orchestrator/lib/index.js')).toBe(false);
+    // Named, but a module that carries the grant, guard or config rules: never granted by the track.
+    expect(AA.grantReason(t, 'plugin/scripts/orchestrator/lib/settings/push.js', { config: ON, protectedPaths: PROT })).toBeNull();
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/cli/push.js')).toBe(false);
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/cli/merge.mjs')).toBe(false);
   });

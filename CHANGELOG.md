@@ -46,6 +46,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup --settings` writes the permission rules of the Permission prompts switches into .claude/settings.local.json, removes only what it recorded, and offers old hand rules for adoption (`--adopt-permissions`) (PERM-5).
 - `settings set permissions.*` (and the board's switch) syncs those rules in the same call and puts the switch back if the sync fails; turning a switch on from the Claude Code session asks you, also with approvals.ask off (rule permission-grant, PERM-6).
 - add and start check a mission's "Owned files:" statement against owned_files (planChecks.ownershipProse: warn, refuse or off), and the mission-path warning skips paths owned by suffix, gitignored paths, Source paragraphs and inline "Do NOT touch" sentences, naming at most 3 (OWN-1).
+- `merge.autoAgreed` (default on): a PARTIAL delivery of agreed work merges its finished part as partial-auto and stays in review, a track may add its own test files and the files its mission names by folder and name (never the grant, guard or config modules), and a track's small technical question is its own to decide; push still needs the owner (AUTO-MERGE-1).
 
 ### Fixed
 - A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
