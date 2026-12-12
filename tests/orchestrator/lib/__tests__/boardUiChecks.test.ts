@@ -494,7 +494,7 @@ describe('queueBoardChecksTabs', () => {
   //   6. How it works, the tally, the Important box and the category select are gone (also queueBoardChecksGroups).
   //   7. After a row button is pressed from the keyboard, focus is on the same control again after both draws.
   //   Markers: Checks counts what needs the owner (3 here) with the number in its accessible name; no marker at 0; the
-  //   view tabs are muted on Checks; the "Waiting on you" button is hidden.
+  //   view tabs are muted on Checks; the old button at the top is gone (CHK-UI-C).
   // The whole board runs in jsdom; CSS rules are read from board.css.
   // =============================================================
   beforeAll(() => resetBoardWindow());
@@ -764,8 +764,9 @@ describe('queueBoardChecksTabs', () => {
       for (const mode of ['light', 'dark']) expect(U.contrast(T.PALETTE[mode].surface, T.PALETTE[mode].error), mode).toBeGreaterThanOrEqual(4.5);
     });
 
-    it('the "Waiting on you" button is hidden, and the view tabs are muted on Checks', () => {
-      expect(css).toMatch(/\.top-row1 \.inbox-button\s*\{\s*display:\s*none;/);
+    it('the old button at the top is gone, and the view tabs are muted on Checks', () => {
+      expect(document.getElementById('inbox')).toBeNull();
+      expect(css).not.toMatch(/\.inbox-button\b/);
       expect($('tabs').classList.contains('is-muted')).toBe(true);
       expect(css).toMatch(/\.toggles\.is-muted \.toggles-button\s*\{[^}]*color:\s*var\(--color-on-surface-variant\)/);
     });
@@ -776,8 +777,9 @@ describe('queueBoardChecksTabs', () => {
       const base = /\.toggles\[role='tablist'\] \.toggles-button\[aria-selected='true'\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
       expect(base).toMatch(/box-shadow:\s*inset 0 -2px 0 var\(--color-primary\)/);
       expect(base).toMatch(/font-weight:\s*600/);
-      const tint = /\.toggles\[role='tablist'\] \.toggles-button\[aria-selected='true'\]:not\(\[hidden\]\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
-      expect(tint).toMatch(/background-color:\s*var\(--color-tone-info\)/);
+      // The tint is in the same rule (CHK-UI-C folded the separate tint rule into it).
+      expect(base).toMatch(/background-color:\s*var\(--color-tone-info\)/);
+      expect(base).not.toMatch(/background:\s*transparent/);
       // The Checks sub-tabs are such a tab list.
       expect(view().querySelector('.checks-tabs')?.classList.contains('toggles')).toBe(true);
     });

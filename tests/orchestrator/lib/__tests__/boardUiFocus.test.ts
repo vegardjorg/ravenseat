@@ -1428,10 +1428,10 @@ describe('queueBoardTopStable', () => {
       expect(base('.title').color).toBe('var(--color-on-surface)');
     });
 
-    it('the counter on "Waiting on you" is the warning tone, and the button has no accent frame', () => {
+    it('the counter on the Decisions group headings is the warning tone, and the old button has no rule left', () => {
       expect(base('.inbox-count').background).toBe('var(--color-tone-warn)');
       expect(base('.inbox-count').color).toBe('var(--color-on-tone-warn)');
-      expect(base('.inbox-button.active')['border-color'] ?? '').not.toMatch(/primary/);
+      expect(css).not.toMatch(/\.inbox-button\b/);
     });
 
     it('Decisions: the recommendation is filled on every card (owner 10.12); any other filled button looks secondary off focus', () => {
@@ -1550,11 +1550,11 @@ describe('queueBoardTopStable', () => {
   // ---- B27 --------------------------------------------------------------------------------------------------------------
 
   describe('B27: a stable layout', () => {
-    it('row 1: the room tabs, "Waiting on you" right after them, the title, then the status last before the gear', () => {
+    it('row 1: the room tabs, the title, then the status last before the gear', () => {
       const row1 = [...$('mascot').parentElement!.querySelector('.top-row1')!.children].map(
         (e) => e.id || e.className,
       );
-      expect(row1).toEqual(['room-option', 'inbox', 'title', 'top-fill', 'status', 'settings']);
+      expect(row1).toEqual(['room-option', 'title', 'top-fill', 'status', 'settings']);
     });
 
     it('the status text is clipped with an ellipsis and never pushes the gear', () => {
@@ -1566,10 +1566,9 @@ describe('queueBoardTopStable', () => {
       expect(s['max-width']).toMatch(/^\d+px$/);
       expect(base('.title')['min-width']).toBe('0');
       expect(base('.title')['text-overflow']).toBe('ellipsis');
-      for (const sel of ['#room-option', '.room-option', '.inbox-button', '#settings', '.button-icon'])
+      for (const sel of ['#room-option', '.room-option', '#settings', '.button-icon'])
         if (base(sel).flex !== undefined) expect(base(sel).flex, sel).toBe('none');
       expect(base('.room-option').flex).toBe('none');
-      expect(base('.inbox-button').flex).toBe('none');
     });
 
     it('choosing a room never widens its tab: the label keeps its bold width, the Checks dot is out of the flow', async () => {

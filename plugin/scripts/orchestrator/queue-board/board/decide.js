@@ -7,8 +7,8 @@
 // /ravenseat:decide make the same queue.mjs calls with the same --by. The cards are drawn with the one renderer for
 // owner questions and answer buttons (board/question.js), which Plans uses too.
 //
-// This is the only place on the board to answer (board step B24): the "Waiting on you" button at the top opens this
-// room and carries the only counter. What the old side panel had is here: QA ok and Approve for many (check the
+// This is the only place on the board to answer (board step B24): the Decisions tab opens this room and carries the
+// only counter (CHK-UI). What the old side panel had is here: QA ok and Approve for many (check the
 // cards, then "QA ok for selected" or "Approve selected"), the Sort cleanup (accept-suggestion), and the answers not
 // in the decision log yet.
 //
@@ -27,7 +27,6 @@
 'use strict';
 
 const decideTab = $('show-decisions');
-const waitingButton = $('inbox');
 /** The keys the owner last saw in this room (the landing rule). Per browser; a blocked storage reads as a first visit. */
 const SEEN_STORAGE = 'queue-board-decisions-seen';
 /** The room's own state: the card with focus, the answer waiting for its timer, and the open text form. */
@@ -57,28 +56,16 @@ function decisionItems() {
 }
 
 /**
- * The "Waiting on you" button at the top: the only counter on the board. It opens the Decisions room. "Seen" and an
- * answer still in its undo window leave the count first; ravenseat decide lists them until they are written.
+ * After every change to the decide list: the count in the tab title and on the Decisions tab (board/route.js
+ * drawTabTitle, which calls top.js drawMenuMarkers). "Seen" and an answer still in its undo window leave the count
+ * first; ravenseat decide lists them until they are written. The button this used to draw at the top is gone
+ * (CHK-UI-C, owner 10.12: it and the Decisions tab led to the same place); the name stays for api.js and panel.js.
  */
 function drawWaitingButton() {
-  if (!waitingButton) return;
-  const n = DV() ? decisionItems().length : (t.data?.inbox?.count ?? 0);
-  waitingButton.replaceChildren(
-    'Waiting on you',
-    ...(n ? [el('span', { class: 'inbox-count', text: String(n) })] : []),
-  );
-  waitingButton.setAttribute('aria-label', n ? `Waiting on you: ${n}, opens Decisions` : 'Waiting on you: nothing, opens Decisions');
-  waitingButton.classList.toggle('active', n > 0);
-  const out = DV() && t.data?.inbox ? DV().fromInbox(t.data.inbox).length - n : 0;
-  waitingButton.title = out
-    ? `Opens Decisions. ${out} set aside on this board until it is reloaded; ravenseat decide still lists them`
-    : 'Opens Decisions: questions, proposals to approve and checks that need you';
-  // The same number in the tab title (J1, board/route.js).
   if (typeof drawTabTitle === 'function') drawTabTitle();
 }
-waitingButton?.addEventListener('click', () => openDecisions());
 
-/** The tab next to Plans and Queue. No count here: the count is on "Waiting on you" (one counter). */
+/** The tab next to Plans and Queue. Its count is drawn by top.js drawMenuMarkers (the one counter). */
 function drawDecisionsTab() {
   if (!decideTab) return;
   decideTab.replaceChildren(icon('tab-decisions'), tabLabel('Decisions'));
@@ -529,7 +516,7 @@ function bulkBar(group) {
 /**
  * "Sort": tasks without a project, with an uncertain proposal, or where the project conflicts with the files and the
  * plan. Rows with a proposal can be accepted one by one or together (the bulk action accept-suggestion, with
- * preview). Not counted on "Waiting on you": it is cleanup, not something that stops the queue.
+ * preview). Not counted on the Decisions tab: it is cleanup, not something that stops the queue.
  */
 function sortPart(rows) {
   if (!rows?.length) return null;
@@ -1268,7 +1255,7 @@ document.addEventListener('keydown', (e) => {
 //
 // One row under the top bar on every tab but Decisions that says what to do next, first match wins:
 //   1. a decision waits on the owner: the top item in the Decisions room's own order (QueueDecisions.walkOrder), with
-//      its recommendation and "Open in Decisions". No count: "Waiting on you" stays the board's only counter.
+//      its recommendation and "Open in Decisions". No count: the Decisions tab keeps the board's only counter.
 //   2. the queue's next step from state.next (lib/queueBoard.js nextUp): "Next: <id> <title>", "When a slot frees
 //      up: ..." when no slot is free (the strip's words), with "Open task"; or the stop text with how to resume.
 //   3. only with board.nextStepHints on: a hint for the tab on screen (Plans: the first "now" plan with a next step;
@@ -1276,7 +1263,7 @@ document.addEventListener('keydown', (e) => {
 //   4. nothing applies: no bar (never an empty row).
 // It reads and links only; it never answers, writes or posts. Decisions stays the only place to answer.
 // Friction: one row of height on every tab while something applies, and nothing else: no tokens, no writes, never
-// stops work. Steps 1 and 2 repeat what Waiting on you and Next up already say, so they are always on; step 3 adds
+// stops work. Steps 1 and 2 repeat what the Decisions count and Next up already say, so they are always on; step 3 adds
 // a hint the owner did not ask for on tabs they open to read, so it is off by default (owner decision 05.12).
 // The bar is rebuilt only when what it says changes, so the 15-second poll never takes the focus from its button,
 // and it is not a live region (a poll must not talk).
