@@ -264,11 +264,11 @@ const notCompletedLine = (run) => {
 const deltaCommand = () =>
   `"${process.execPath}" "${path.join(HERE, 'gates.mjs')}" --delta --cwd "${GIT_ROOT}" --timeout-sec ${BASE_SETUP.timeoutSec}`;
 
-/** git in the main checkout: stdout, or null on a non-zero exit (for lib/deltaClass.js and lib/gateEvidence.js). */
-function gitOut(args) {
-  const r = spawnSync('git', ['-C', GIT_ROOT, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  return r.status === 0 ? r.stdout : null;
-}
+/**
+ * git in the main checkout: stdout, or null on a non-zero exit (for lib/deltaClass.js and lib/gateEvidence.js).
+ * EX-S10 (JAM-5 review): the shared helper of lib/gitExecSurface.js, not a third copy.
+ */
+const gitOut = (args) => require('./lib/gitExecSurface.js').gitOut(GIT_ROOT, args);
 
 /**
  * JAM-5: how the check on `tip` runs (BH.checkPlan): the newest green ancestor in the history as QUEUE_GATE_BASE, and
@@ -1003,6 +1003,21 @@ export function redLines({ entry, run, fix, causeId = null, stayedInReview = fal
  * (exit 9) while it is red, except for the open base fix task or with --force-red-base (logged in the time log).
  * @returns {object|null} the red record the merge goes on despite (forced, or the fix task), else null
  */
+/**
+ * EX-S10 (JAM-1 review L1): the recorded red entry `c` (an older tip) while its fix task is still open in the queue,
+ * else null. A red with no fix task, or one whose fix task is done, cancelled or gone, is not kept. Fail open to null:
+ * an unreadable queue never invents a red.
+ */
+function openRedOf(c) {
+  if (c?.status !== 'red' || !c.fix_task) return null;
+  try {
+    const t = (readQueueForPlan().tasks ?? []).find((x) => x.id === c.fix_task);
+    return t && !['done', 'cancelled'].includes(t.status) ? c : null;
+  } catch {
+    return null; // error-ignored: no queue to read, so no open fix task known
+  }
+}
+
 export function guardBeforeMerge({ id, force, folder }) {
   if (!BASE_SETUP.enabled) return null;
   const tip = baseTip();
@@ -1028,8 +1043,11 @@ export function guardBeforeMerge({ id, force, folder }) {
     // merge checks again.
     if (check.run.tampered)
       die(GB().tamperedMessage({ what: 'the base check', reason: check.run.tampered, ravenseat: CLI, again: `${CLI} merge ${id}` }));
+    // EX-S10 (JAM-1 review L1): an older tip recorded red with its fix task still open stays red here: a check on the new
+    // tip that stopped at its budget (unverified) or never completed proves nothing, so it never replaces that red.
+    const wasRed = openRedOf(c);
     const v = recordVerdict({
-      tip, ok: check.run.ok, run: check.run, file: check.file, note: `checked before merging ${id}`, unverified: check.run.unverified === true,
+      tip, ok: check.run.ok, run: check.run, file: check.file, wasRed, note: `checked before merging ${id}`, unverified: check.run.unverified === true,
     });
     if (v.entry.status === 'unverified') console.log(unverifiedLine(v.entry));
     else if (!check.run.ok) for (const l of redLines({ entry: v.entry, run: check.run, fix: v.fix })) console.log(l);
