@@ -257,8 +257,8 @@ has caught something ([repeated failures](orchestration.md#repeated-failures-and
 your machine and holds short masked excerpts, never a secret's value.
 
 **Verified by:** [`findingLog`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/findingLog.test.ts),
-[`findingSourcesFlow`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/findingSourcesFlow.test.ts),
-[`inspectionFlow`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/inspectionFlow.test.ts),
+[`findingSources`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/findingSources.test.ts),
+[`inspection`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/inspection.test.ts),
 [`guardRegistry`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/guardRegistry.test.ts).
 
 ### What does a task cost, and can I cap it?

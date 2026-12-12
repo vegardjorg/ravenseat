@@ -3,12 +3,12 @@
 // and a temporary queue (QUEUE_FOLDER, QUEUE_GIT). The pure rules are in lib/__tests__/attempt.test.ts.
 //
 // Split across files (TSP-5, TEST-SPLIT-1) so Vitest runs them across parallel workers instead of pinning one worker:
-//   - queueAttempt.test.ts: reservation, TTL
+//   - queueAttempt.test.ts: reservation, TTL, resume keeps the work where it is
 //   - queueAttempt-hook.test.ts: running hook rows, takeover, add
 //   - queueAttempt-records.test.ts: receive/attempt, ravenseat attempt
 //   - queueAttempt-compat.test.ts: agents cannot edit attempts, compatibility
 //   - queueAttemptReceive.test.ts: test round 2 (M2-M22, L1, L3)
-//   - queueAttemptRounds*.test.ts: test round 3 & 4 (N1-N32, P1, P2, IN-16)
+// The round 3 and 4 files were removed in TC-1b; their guard cases live here and in lib/__tests__/pushGuard.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -147,5 +147,63 @@ describe('a reservation does not block', () => {
     const r = p.run(['resume', 'A', '--reason', 'context']);
     expect(r.code, r.error).toBe(0);
     expect(p.find('A').attempts?.map((x) => x.state)).toEqual(['ended', 'reserved']);
+  });
+});
+
+// Moved from the round 4 and IN-16 files (TC-1b): resume never loses or moves the owner's work.
+describe('resume keeps the work where it is', () => {
+  const ASKS = 'RESULT status=PARTIAL branch=queue/A commits=1 migr=- gates=- probe=- ownerQuestions=1 edge=-\n\nOwner questions:\n1. Which name?';
+  const running = () => project([task('A', { status: 'running', branch: 'queue/A', started: new Date().toISOString() })]);
+
+  it('never detaches the main checkout', () => {
+    const p = running();
+    p.branch('A');
+    p.report('A', ASKS);
+    p.run(['receive', 'A']);
+    p.g(['checkout', '-q', 'queue/A']);
+    expect(p.run(['resume', 'A', '--reason', 'context']).out).toContain('NOTE: queue/A is checked out');
+    expect(p.g(['branch', '--show-current'], p.repo)).toBe('queue/A');
+  });
+
+  it('leaves a worktree with uncommitted work alone', () => {
+    const p = running();
+    p.branch('A');
+    const wt = p.worktree('A');
+    p.report('A', ASKS);
+    p.run(['receive', 'A']);
+    fs.writeFileSync(path.join(wt, 'half.txt'), 'half\n');
+    expect(p.run(['resume', 'A', '--reason', 'context']).out).toContain('NOTE: queue/A is checked out');
+    expect(p.g(['branch', '--show-current'], wt)).toBe('queue/A');
+    expect(fs.existsSync(path.join(wt, 'half.txt'))).toBe(true);
+  });
+
+  it('a dead attempt: its uncommitted work is saved as one WIP commit (pathspec, no ignored file)', () => {
+    const OLD = Date.now() - 3 * 3_600_000;
+    const p = project([task('A')]);
+    Object.assign(p.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' });
+    p.run(['start', 'A']);
+    p.branch('A');
+    const wt = p.worktree('A');
+    p.patch('A', (o) => {
+      o.attempts![0].reserved = new Date(OLD - 60_000).toISOString();
+      o.started = new Date(OLD - 60_000).toISOString();
+    });
+    const t = p.transcript('agent1', 'A');
+    fs.utimesSync(t, OLD / 1000, OLD / 1000);
+    const rows = [
+      { time: new Date(OLD).toISOString(), wave: 'queue', track: 'A', event: 'start', agent_id: 'agent1', agent_type: 'track' },
+      { time: new Date(OLD + 60_000).toISOString(), event: 'session', session_id: 'session', trigger: 'end' },
+    ];
+    fs.appendFileSync(p.timeLog, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const tip = p.g(['rev-parse', 'queue/A']);
+    fs.writeFileSync(path.join(wt, 'A.txt'), 'more work\n');
+    fs.appendFileSync(path.join(p.repo, '.git', 'info', 'exclude'), 'ignored.log\n');
+    fs.writeFileSync(path.join(wt, 'ignored.log'), 'noise\n');
+    const r = p.run(['resume', 'A', '--reason', 'context']);
+    expect(r.code, r.error).toBe(0);
+    expect(p.g(['rev-parse', 'queue/A~1'])).toBe(tip);
+    expect(p.g(['show', '--name-only', '--format=', 'queue/A']).split('\n')).toEqual(['A.txt']);
+    expect(fs.existsSync(path.join(wt, 'ignored.log'))).toBe(true);
+    expect(p.find('A').attempts![0]).toMatchObject({ state: 'ended', outcome: 'interrupted' });
   });
 });

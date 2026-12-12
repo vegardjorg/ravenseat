@@ -15,8 +15,7 @@
 // `done`). A test that reads those fields sets them in the spec too (example-RV15).
 // What it does not do: the add guards that need the CLI's context (the small-task guard, the batch queue, a track's
 // proposal rules, owned_files globs, moving a long mission to a file). A test of those runs `add` itself.
-// The contract test (__tests__/seedQueue.test.ts) seeds the same tasks here and through the CLI and compares the fields,
-// so a new default in add turns it red until this helper follows.
+// A new default in add must be copied here by hand (the CLI contract test was removed in TC-1b).
 // =============================================================
 import fs from 'node:fs';
 import { createRequire } from 'node:module';

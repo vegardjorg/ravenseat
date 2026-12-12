@@ -178,6 +178,24 @@ describe('several commands', () => {
   });
 });
 
+// L8 (test round 3, moved here from queueAttemptRounds-round3 by TC-1b): a forced push written as heredoc text into a
+// file or a commit message is not a command; every shape that could run it still stops.
+describe('a forced push in a heredoc', () => {
+  const FORCE = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+  const denied = (c: string) => assess(c, { branch: 'main', baseBranch: 'main', environment: null })?.decision === 'deny';
+  it('written to a file or a commit message, it is not a command', () => {
+    expect(denied(`cat >> report.md <<'EOF'\n${FORCE}\nEOF`)).toBe(false);
+    expect(denied(`git commit -F - <<'EOF'\n${FORCE}\nEOF`)).toBe(false);
+  });
+  it('anything that could run it still stops', () => {
+    expect(denied(`cat > a.md <<'EOF'\ntext\nEOF\n${FORCE}`)).toBe(true);
+    expect(denied(`cat > a.md <<EOF\n${FORCE}\nEOF`)).toBe(true);
+    expect(denied(`cat <<'EOF' | bash\n${FORCE}\nEOF`)).toBe(true);
+    expect(denied(`bash <<'EOF'\n${FORCE}\nEOF`)).toBe(true);
+    expect(denied(`cat > a.md <<'EOF'\n${FORCE}`)).toBe(true);
+  });
+});
+
 // DUP-1: the forms redteam/rt18-push-hook.test.ts used to spawn the hook for (44 runs), judged in-process here in the
 // context the hook gives a main session (no agent type) on main, for both tools. The forms the tests above already
 // judge (--force, +main, --force-with-lease, a cd first, queue/..., --all, --mirror) are not repeated. rt18 keeps the

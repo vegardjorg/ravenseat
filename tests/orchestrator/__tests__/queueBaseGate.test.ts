@@ -21,6 +21,7 @@
 // =============================================================
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
+import { seedQueue } from './helpers/seedQueue';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -160,7 +161,7 @@ function project(config: Record<string, unknown>, queueExtra: Record<string, unk
   const health = () => JSON.parse(fs.readFileSync(path.join(folder, 'base-health.json'), 'utf8'));
   const tip = () => g(['rev-parse', 'develop']);
   /** A track: branch queue/<id> from `from` (default: the base tip) with the files, and a task in review. */
-  const track = (id: string, files: Record<string, string>, from = 'develop') => {
+  const track = (id: string, files: Record<string, string>, from = 'develop', over: Record<string, unknown> = {}) => {
     g(['branch', `queue/${id}`, from]);
     const wt = path.join(folder, `wt-${id}`);
     g(['worktree', 'add', '-q', wt, `queue/${id}`]);
@@ -186,6 +187,7 @@ function project(config: Record<string, unknown>, queueExtra: Record<string, unk
       started: '2026-01-01T00:00:00.000Z',
       branch: `queue/${id}`,
       scratchpad: scratch,
+      ...over,
     };
     if (own) Object.assign(own, fields);
     else q.tasks.push({ id, ...fields } as Task);
@@ -386,10 +388,7 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
   // had told it to start the base fix.
   it('fill in the wind-down starts the red base fix task, and only it', async () => {
     const { p, fix } = await redThenFixedByHand();
-    p.track('N', { 'docs/n.md': 'n\n' });
-    const q = p.queue();
-    Object.assign(q.tasks.find((t) => t.id === 'N') as Task, { status: 'waiting', started: undefined, branch: undefined });
-    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    p.track('N', { 'docs/n.md': 'n\n' }, 'develop', { status: 'waiting', started: undefined, branch: undefined });
     const now = new Date().toISOString();
     fs.writeFileSync(
       path.join(p.folder, 'orchestrator.json'),
@@ -1180,9 +1179,7 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
   it('a not-completed recheck of a red base whose fix task is done keeps it red, never unverified', async () => {
     const p = project({ gates: { quick: [CHECK] } });
     const done = { id: 'A-BASE1', title: 'Fix the base', domain: 'dom', class: 'K', status: 'done', mission: 'm', value: 10, content_min: 30, depends_on: [], waiting_on: [], owned_files: [], done: '2026-01-02T00:00:00.000Z' };
-    const q = p.queue();
-    q.tasks.push(done as Task);
-    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(q));
+    seedQueue(p.folder, { tasks: [done] });
     const wasRed = { status: 'red', fix_task: 'A-BASE1', made_red_by: { task: 'A', merge_commit: p.tip() } };
     const mod = JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'baseHealth.mjs')).href);
     const script = [
