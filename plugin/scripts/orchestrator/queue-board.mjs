@@ -555,6 +555,8 @@ const json = (res, status, obj) =>
 // same list as index.html; see docs/board.md). Each file is allow-listed by name, like the rest of STATIC.
 const BOARD_SCRIPTS = [
   'core.js',
+  'helptexts.js',
+  'tips.js',
   'api.js',
   'cards.js',
   'draw.js',

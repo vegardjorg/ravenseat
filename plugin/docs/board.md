@@ -940,8 +940,9 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
 'self'`, no inline script).
 
 - `index.html`, `board.css` and `theme.css` (built by the server): the page.
-- `board/`: the board itself, 23 classic scripts that `index.html` loads in this order with `defer`:
-  `core.js` (constants, the state, helpers, toasts), `api.js` (key, API calls, fetching, the warning dialog),
+- `board/`: the board itself, 28 classic scripts that `index.html` loads in this order with `defer`:
+  `core.js` (constants, the state, helpers, toasts), `helptexts.js` (the `HELP_TEXTS` registry), `tips.js` (tips and
+  toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `settings.js` (the
   gear), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
@@ -951,6 +952,14 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   the start). They share the page's global scope, so a top-level name in one is visible in the others, as when they
   were one `board.js`. Code that runs while a script loads may only use names from the scripts before it; a new
   file goes into `BOARD_SCRIPTS` in `queue-board.mjs` and into `index.html` in the same place.
+- Tips and toggletips (`board/tips.js`, `board/helptexts.js`): to give an element a short hover and focus tip, add
+  `data-tip="text"` (data-driven text) or `data-tip-id="<room>.<thing>"` (a key in `HELP_TEXTS`); `tipAttrs(idOrText)`
+  gives either for `el()` or the SVG helper, and SVG elements work too. The tip shows after 400 ms of hover, at once on
+  keyboard focus, can be hovered, and Escape hides it without moving focus. For longer help, or help with buttons,
+  use `toggletip(id, { label, extra })`: a "?" button that opens a small non-modal popup with the entry's `tip`,
+  `more.text`, a button per `more.settings` key, the `extra` nodes and "More in the help" when the entry has `help`. A new
+  entry goes at the end of `HELP_TEXTS` (one block per track): `'stat.thing': { tip: '…' }`, plain text, at most about 200
+  characters in `tip`. `helpText(id)` reads an entry; `hideTips()` hides both.
 - `a11y.js`, `performance.js`, `graph.js`, `plan.js` and `mascot.js`: shared helpers and views with their own
   `window.Queue…` object; the pure rules they use are served from `lib/` (the same files the tests use).
 - `plans/`: the Plans room (see [plan register](plan-register.md)).
