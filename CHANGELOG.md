@@ -62,6 +62,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge.autoAgreed` (default on): a PARTIAL delivery of agreed work merges its finished part as partial-auto and stays in review, a track may add its own test files and the files its mission names by folder and name (never the grant, guard or config modules), and a track's small technical question is its own to decide; push still needs the owner (AUTO-MERGE-1).
 
 ### Fixed
+- When the configured board port is taken, every port tried is checked for a board of this queue, so a second board no longer starts beside the first, and the scan ends at port 65535 with a message instead of a crash (V4).
+- A decision card marked Seen shows again when a newer tool refusal or failure arrives or a new SILENT or SPINNING spell begins after the mark (V4).
 - A stalled gate step is now unverified in receive, merge and merge --batch (exit 3, named in timed_out_gates), and a silent step that keeps using CPU is no longer stopped as STALLED (RV-GWD).
 - A red quick gate names every failing test file (or "not known"), reruns only those files, and logs them in test-runs.jsonl (QUICK-FAIL, FR-26).
 - `ravenseat heavy` refuses a program path that does not exist (exit 127, no slot taken), and a command the shell could not start never ends green (HEAVY-EXIT).
