@@ -203,7 +203,11 @@ export function copyRepoWithWorktree(repoDest: string, worktreeDest: string, spe
   const slash = (p: string) => p.replace(/\\/g, '/');
   const admin = path.join(repoDest, '.git', 'worktrees', name);
   fs.writeFileSync(path.join(admin, 'gitdir'), `${slash(path.join(worktreeDest, '.git'))}\n`);
-  fs.writeFileSync(path.join(worktreeDest, '.git'), `gitdir: ${slash(admin)}\n`);
+  // Git for Windows marks a worktree's .git file hidden (core.hideDotFiles), and writing over a hidden file is EPERM:
+  // remove it first.
+  const dotGit = path.join(worktreeDest, '.git');
+  fs.rmSync(dotGit, { force: true });
+  fs.writeFileSync(dotGit, `gitdir: ${slash(admin)}\n`);
 }
 
 /**
