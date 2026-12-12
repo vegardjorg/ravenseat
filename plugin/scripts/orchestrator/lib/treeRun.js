@@ -51,11 +51,23 @@ const TIMED_OUT = 'timed-out';
 /** How often a guard (and the supervisor) looks whether the process it belongs to still lives. */
 const PARENT_POLL_MS = 1000;
 
-/** Ends a process and everything it started (taskkill /T on Windows, the process group on POSIX). */
-function killTree(pid, platform = process.platform) {
+/**
+ * HARD-2: the bound on one taskkill. Without it a taskkill that hangs (a busy WMI, a process that will not die) held
+ * the process that ends a tree for as long, so the end of a gate or a wait never came.
+ */
+const TASKKILL_TIMEOUT_MS = 15_000;
+
+/**
+ * Ends a process and everything it started (taskkill /T on Windows, the process group on POSIX). A taskkill that does
+ * not finish within TASKKILL_TIMEOUT_MS (or cannot start) is given up and the process itself is killed instead.
+ * `run`: spawnSync (the tests pass their own).
+ */
+function killTree(pid, platform = process.platform, run = spawnSync) {
   try {
-    if (platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    else process.kill(-pid, 'SIGKILL');
+    if (platform === 'win32') {
+      const r = run('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_TIMEOUT_MS, killSignal: 'SIGKILL' });
+      if (r?.error) throw r.error;
+    } else process.kill(-pid, 'SIGKILL');
   } catch {
     try {
       process.kill(pid, 'SIGKILL');
@@ -278,4 +290,4 @@ if (require.main === module) {
   else supervise(Number(argv[0]), argv[1], Number(argv[2]), argv[3] || null);
 }
 
-module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TIMED_OUT, alive, guardExecArgs, guardShellArgs, killTree, parentAlive, runBounded };
+module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TASKKILL_TIMEOUT_MS, TIMED_OUT, alive, guardExecArgs, guardShellArgs, killTree, parentAlive, runBounded };

@@ -104,10 +104,42 @@ function runsFolder(dataFolder) {
   return path.join(dataFolder || path.join(os.tmpdir(), 'ravenseat'), 'runs');
 }
 
-/** The key of a run: the same command, arguments, folder and commit is the same run. */
-function runKey({ command, args, cwd, sha }) {
+/** HARD-2: the commands whose run is about a track's branch, so its tip is part of the key. */
+const TRACK_COMMANDS = new Set(['receive', 'merge']);
+
+/**
+ * HARD-2: the tips of the track branches a receive or merge names (`<branchPrefix><id>` for each positional word that
+ * can be a task id), in order; null for a word with no such branch. [] for any other command. Never throws.
+ */
+function trackTipsOf({ command, args, cwd }) {
+  if (!TRACK_COMMANDS.has(command)) return [];
+  let prefix = 'queue/';
+  try {
+    const p = require('./queueConfig.js').config()?.branchPrefix;
+    if (typeof p === 'string') prefix = p;
+  } catch {
+    // error-ignored: no config to read, the default prefix
+  }
+  return (args ?? [])
+    .filter((w) => typeof w === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(w))
+    .map((id) => {
+      const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--verify', '-q', `refs/heads/${prefix}${id}^{commit}`], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+      return r.status === 0 ? r.stdout.trim() || null : null;
+    });
+}
+
+/**
+ * The key of a run: the same command, arguments, folder and commit is the same run. HARD-2: for receive and merge the
+ * tips of the named track branches count too, so a second `receive <id>` after the track committed again starts a run
+ * on the new tip instead of attaching to the run on the old one (the main HEAD alone did not move). `trackTips`: the
+ * tips when the caller has them (the tests: [] or a list); otherwise read with git (trackTipsOf).
+ */
+function runKey({ command, args, cwd, sha, trackTips }) {
   const folder = process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
-  return crypto.createHash('sha256').update(JSON.stringify([command, args, folder, sha ?? null])).digest('hex').slice(0, 24);
+  const tips = trackTips ?? trackTipsOf({ command, args, cwd });
+  // Commands without a track branch keep the key they always had.
+  const parts = tips.length ? [command, args, folder, sha ?? null, tips] : [command, args, folder, sha ?? null];
+  return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
 }
 
 const files = (folder, id) => ({

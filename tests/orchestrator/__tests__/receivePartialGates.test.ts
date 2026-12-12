@@ -17,8 +17,8 @@ const LINE = (status: string, gates: string, q = 0) =>
 const report = (extra = '', status = 'PARTIAL', gates = '-', q = 0) =>
   `${LINE(status, gates, q)}\n\nThe gate queue was full, so the gates never ran.\n${extra}`;
 const PARTIAL = { status: 'PARTIAL', gates: '-' };
-const GREEN = { status: 'green', record: { ok: true, kind: 'quick', tip: 'abc', ran: true, evidence_id: 'e1' } };
-const base = (o: object = {}) => ({ result: PARTIAL, reportText: report(), reply: '', asked: null, handover: false, commits: 2, ...o });
+const GREEN = { status: 'green', record: { ok: true, kind: 'quick', tip: 'abc1234', ran: true, evidence_id: 'e1' } };
+const base = (o: object = {}) => ({ result: PARTIAL, reportText: report(), reply: '', asked: null, handover: false, commits: 2, tip: 'abc1234', ...o });
 
 describe('partialUpgrade: a PARTIAL gates=- report with a green gate fixture', () => {
   it('upgrades when the only gap is gates and receive ran them green', () => {
@@ -26,7 +26,7 @@ describe('partialUpgrade: a PARTIAL gates=- report with a green gate fixture', (
   });
 
   it('stored evidence from ravenseat itself for the same tip (ran false) counts', () => {
-    const gate = { status: 'green', record: { ok: true, kind: 'quick', tip: 'abc', ran: false, evidence_id: 'e1' } };
+    const gate = { status: 'green', record: { ok: true, kind: 'quick', tip: 'abc1234', ran: false, evidence_id: 'e1' } };
     expect(SW.partialUpgrade(base({ gate })).upgrade).toBe(true);
   });
 
@@ -81,6 +81,19 @@ describe('partialUpgrade: the green gate must be for the delivered tip (when kno
     expect(SW.partialUpgrade(base({ gate: gate('abcdef1'), tip: 'abcdef1234567' })).upgrade).toBe(true);
     expect(SW.partialUpgrade(base({ gate: gate('1234567890'), tip: 'abcdef1234567' })).upgrade).toBe(false);
     expect(SW.partialUpgrade(base({ gate: gate(null), tip: 'abcdef1234567' })).upgrade).toBe(false);
+  });
+
+  it('EX-S10: the tip is required; a caller without it never upgrades, even on a green gate', () => {
+    const gate = { status: 'green', record: { ok: true, ran: false, tip: 'abcdef1234567' } };
+    for (const tip of [null, undefined, ''])
+      expect(SW.partialUpgrade(base({ gate, tip }))).toMatchObject({ upgrade: false, why: expect.stringMatching(/tip is not known/) });
+  });
+
+  it('EX-S10: unfinished work phrased otherwise (a TODO line, tests failing, a skipped part) keeps it PARTIAL', () => {
+    for (const extra of ['- TODO: wire the CLI part', 'Two tests failing in the merge file.', 'The CLI part was skipped for now.', 'Left as follow-up: the docs.'])
+      expect(SW.partialGatesCandidate(base({ reportText: report(extra) })).ok).toBe(false);
+    // The words in the gates-only gap itself do not count.
+    expect(SW.partialGatesCandidate(base()).ok).toBe(true);
   });
 });
 
@@ -188,5 +201,9 @@ describe.skipIf(!wired)('receiveEvidence calls the rule (on once the WIRE lines 
     expect(RC).toMatch(/partialGates\.run \? partialGates\.after\(gateCheck\)/);
     expect(RC).toMatch(/upgrade\?\.upgrade \? \{ result \} : \{\}/);
     expect(RC).toMatch(/partial-gates-upgraded/);
+  });
+
+  it('EX-S10 (JAM-9b review L2): receiveEvidence passes the delivered tip, so the required tip check can upgrade', () => {
+    expect(RC).toMatch(/partialGatesReceive\(\{[^)]*\btip:/);
   });
 });

@@ -416,6 +416,17 @@ describe('GQ-1 item 3: a holder alive but without progress is STUCK', () => {
     pr.stop();
   });
 
+  it('EX-S10 (GQ-1 review L1): progress.json holds the command with its secrets removed, never the token itself', () => {
+    const root = rootDir();
+    const got = GQ.tryAcquire({ root, slots: 1, who, now: NOW, alive });
+    const pr = GQ.startProgress(got.slot, { now: () => NOW, cpuOf: async () => 0, writeMs: 0, timer: false });
+    pr.command('API_TOKEN=fake-secret123abc npm test -- --password=fake-pw-value https://fake-user:fake-pass@example.test/x?key=fake-k', 1);
+    const text = fs.readFileSync(path.join(got.slot.dir, 'progress.json'), 'utf8');
+    for (const s of ['fake-secret123abc', 'fake-pw-value', 'fake-pass', 'fake-k']) expect(text).not.toContain(s);
+    expect(GQ.readProgress(got.slot.dir).command).toMatch(/npm test/);
+    pr.stop();
+  });
+
   it('sums the CPU of a process tree and reads ps times', () => {
     const list = [
       { pid: 1, ppid: 0, cpuMs: 5 },

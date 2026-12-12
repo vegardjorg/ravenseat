@@ -158,6 +158,11 @@ function project(extra: Record<string, unknown> = {}) {
       `    if (li >= 0 && fs.existsSync(args[li + 1])) fs.appendFileSync(${JSON.stringify(steps)}, 'stale-log\\n');`,
       `    const forcedFile = ${JSON.stringify(path.join(folder, 'gate-result.json'))};`,
       "    const forced = fs.existsSync(forcedFile) ? JSON.parse(fs.readFileSync(forcedFile, 'utf8')) : {};",
+      // EX-S10 (BM-2 L3): { moveBase: true } puts a commit on develop while the batch gate runs (the base moves mid-batch).
+      "    if (step === 'batch-gate' && forced.moveBase) {",
+      "      const c = spawnSync('git', ['-C', repo, ...ID, 'commit-tree', 'develop^{tree}', '-p', 'develop', '-m', 'moved mid-batch'], { encoding: 'utf8' }).stdout.trim();",
+      "      spawnSync('git', ['-C', repo, 'update-ref', 'refs/heads/develop', c]);",
+      '    }',
       '    if (forced[step]) return forced[step];',
       "    const broken = spawnSync('git', ['-C', repo, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
       "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
@@ -511,6 +516,33 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(r.out).toContain('No batch');
     expect(r.code).toBe(1);
     expect(p.find('A').status).toBe('review');
+  });
+
+  it('EX-S10 (BM-2 L4): under gateEvidence off, a gate_check on an older tip or none is no green, the task merges solo', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    (p.tasks.find((t) => t.id === 'B') as Task).gate_check = { ok: true, tip: 'f'.repeat(40) };
+    delete (p.tasks.find((t) => t.id === 'C') as Task).gate_check;
+    p.writeQueue();
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).toMatch(/SOLO B: [^\n]*no green gate on its tip/);
+    expect(r.out).toMatch(/SOLO C: [^\n]*no green gate on its tip/);
+    expect(r.out).toContain('No batch');
+    expect(p.find('B').status).toBe('review');
+  });
+
+  it('EX-S10 (BM-2 L3): the base moving while the batch gate runs lands nothing; the base keeps the new commit, the tasks stay in review', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.force({ moveBase: true });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/NOT MERGED: develop moved during the batch/);
+    expect(p.firstParent()).toEqual(['moved mid-batch']);
+    for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
   });
 });
 

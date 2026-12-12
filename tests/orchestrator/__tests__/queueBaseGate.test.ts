@@ -914,6 +914,34 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(p.find('A')?.status).toBe('done');
   });
 
+  it('EX-S10 (JAM-1 review L1): on a new tip, a check that never completed keeps an older red while its fix task is open', async () => {
+    const { p, hold, seen } = slotted({ maxWaitMin: 0.05 });
+    p.track('X-BASE1', { 'lib/x.js': 'exports.x = 1;\n' }); // the open fix task (in review)
+    const oldTip = p.tip();
+    fs.writeFileSync(
+      path.join(p.folder, 'base-health.json'),
+      JSON.stringify({
+        current: { tip: oldTip, branch: 'develop', status: 'red', at: new Date().toISOString(), commands: [], fix_task: 'X-BASE1', made_red_by: { task: 'Z', merge_commit: oldTip } },
+        history: [],
+      }),
+    );
+    // A commit by hand moves the tip, so the merge checks the base first, and that check cannot get a slot.
+    fs.writeFileSync(path.join(p.repo, 'lib', 'hand.js'), 'exports.h = 1;\n');
+    p.g(['add', '--', 'lib/hand.js']);
+    p.g(['commit', '-q', '-m', 'by hand']);
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    hold();
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(m.out).toContain('NOT COMPLETED');
+    expect(m.code).toBe(9);
+    expect(m.out).toContain('STOP: develop is red at');
+    expect(m.out).toContain('merge X-BASE1');
+    expect(seen()).toEqual([]);
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'red', fix_task: 'X-BASE1', made_red_by: { task: 'Z' } });
+    expect(p.queue().tasks.map((t) => t.id).sort()).toEqual(['A', 'X-BASE1']);
+    expect(p.find('A')?.status).toBe('review');
+  });
+
   /** A project whose base gate command records QUEUE_GATE_BASE and what it saw changed, with the base tip recorded as `status`. */
   const parentSeen = (status: string) => {
     const p = project({ gates: { quick: [CHECK] } });

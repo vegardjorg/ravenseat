@@ -269,7 +269,9 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
   const GE = require('./lib/gateEvidence.js');
   const commands = require('./lib/controls.js').commandsOf(CONFIG.gates?.quick);
-  if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : 'green';
+  // EX-S10 (review BM-2 L4): under off, only receive's gate_check ON THIS TIP counts as green; a missing or older one
+  // is 'missing' (the task merges solo, where mergeChecks reads it as before), never a free green in the batch.
+  if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : o.gate_check?.tip === tip && o.gate_check?.ok === true ? 'green' : 'missing';
   else if (!commands.length) f.gate = 'off';
   else {
     // RV-BM2: a receive gate deferred (wide) or stopped at its budget with nothing red, on this tip: the batch gate decides,

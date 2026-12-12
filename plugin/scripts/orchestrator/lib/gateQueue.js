@@ -757,6 +757,16 @@ const cut = (s, n = 120) => {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 
+/** A command with its secrets removed (lib/silentSnapshot.js redactCommand), null kept; never throws (fails closed). */
+function safeCommand(cmd) {
+  if (cmd == null) return null;
+  try {
+    return require('./silentSnapshot.js').redactCommand(String(cmd));
+  } catch {
+    return '[command not shown]';
+  }
+}
+
 /** A holder's progress note, or null. Never throws. */
 function readProgress(dir) {
   try {
@@ -881,7 +891,9 @@ function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SH
     if (!force && t - lastWrite < writeMs) return;
     try {
       if (!mine()) return;
-      const note = { command: state.command, commandAt: iso(state.commandAt), outputAt: iso(state.outputAt), cpuAt: iso(state.cpuAt) };
+      // EX-S10 (GQ-1 review L1): progress.json sits in the shared per-user store and its command is shown in other runs'
+      // STUCK lines, so the command is written with its secrets removed (the snapshot's rules, lib/silentSnapshot.js).
+      const note = { command: safeCommand(state.command), commandAt: iso(state.commandAt), outputAt: iso(state.outputAt), cpuAt: iso(state.cpuAt) };
       fs.writeFileSync(path.join(slot.dir, PROGRESS_FILE), `${JSON.stringify(note)}\n`);
       dirty = false;
       lastWrite = t;

@@ -1878,7 +1878,9 @@ function dynamicBudgetFor(t0) {
     commandPick = pick;
     let factor = 1;
     try {
-      factor = GBUD.loadFactor(LS.measure({ diskDir: cwd }));
+      // EX-S10 (GT-1 review gap L2): the CPU is sampled too (one 200 ms sample, once per run at the pick line), so the
+      // load factor reads the CPU as the load guard does, not free memory alone.
+      factor = GBUD.loadFactor(LS.measure({ diskDir: cwd, cpu: true }));
     } catch {
       // error-ignored: no load reading: factor 1
     }

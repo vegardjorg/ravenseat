@@ -15,7 +15,7 @@
 
 const fs = require('node:fs');
 const { renameWithRetry } = require('./stateFile.js');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 
 const argv = process.argv.slice(2);
 const sep = argv.indexOf('--');
@@ -79,7 +79,7 @@ function endTree() {
         // already gone
       }
     }, 5000).unref();
-  } else spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } else require('./treeRun.js').killTree(child.pid, 'win32'); // HARD-2: taskkill with a time limit (TASKKILL_TIMEOUT_MS)
 }
 
 const cap = hardSec > 0
