@@ -377,14 +377,18 @@ function trackWarnings(input, abs, folder) {
   let helperPaths = [];
   let tasks = [];
   try {
-    const queue = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
+    // HOOK-READ-1: the queue through the one cached hook read (lib/hookQueueRead.js). Missing or broken: null, the case
+    // where the inline parse threw before, so nothing below runs: no task, no helper paths, only the test warnings.
+    const HQ = require('./lib/hookQueueRead.js');
+    const queue = HQ.queueOf(folder);
+    if (!queue) throw new Error('queue.json could not be read');
     tasks = queue.tasks ?? [];
     // The custom helpers' agent files are protected like .claude/, as in merge-track.mjs.
     const HELP = require('./lib/queueHelpers.js');
     helperPaths = HELP.customPaths(HELP.helperSetup(K, queue));
     const tp = TG.subagentTranscript(input);
     const id = tp ? require('./lib/timeCost.js').trackFromText(TG.readHeader(tp)) : null;
-    if (id) task = (queue.tasks ?? []).find((o) => o.id === id || o.id === id.replace(/-(?:r|round)\d+$/i, '')) ?? null;
+    if (id) task = HQ.taskOf(queue, id, { rounds: true });
   } catch {
     task = null; // only the test warnings, which need no task
   }

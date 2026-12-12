@@ -10,7 +10,8 @@
 //   - Applies only to agent_type `track` and `track-d` (contextGuard.TRACK_AGENT_TYPES; "ravenseat:track" counts as "track");
 //     everything else passes at once.
 //   - The track is found from the mission at the top of the agent transcript (timeCost.trackFromText), and the branch
-//     and head_start from the queue file (<dataFolder>/queue.json in the main tree; QUEUE_FOLDER overrides).
+//     and head_start from the queue file (<dataFolder>/queue.json in the main tree; QUEUE_FOLDER overrides), read once
+//     through lib/hookQueueRead.js (the Store's cached read).
 //   - Own commits are counted with `git rev-list --count <branch> ^<head_start> ^<baseBranch>`: commits on the branch
 //     that were neither there at the start nor already in the configured base branch (prepare-track can have started the
 //     branch on a newer base than head_start, and those merge commits are not the track's own). QUEUE_GIT overrides the
@@ -59,8 +60,12 @@ const SAFE_REF = /^[\w][\w./-]*$/;
 /** The track's own commits on its branch since the start, or null when it cannot be decided (the gate then lets it pass). */
 function ownCommits(track) {
   const k = config();
-  const queue = JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8'));
-  const o = (queue.tasks ?? []).find((x) => x.id === track);
+  // HOOK-READ-1: the one cached hook read (lib/hookQueueRead.js). Missing or broken: null, so the gate lets it pass
+  // (fails open, as when the inline parse threw before).
+  const HQ = require('./lib/hookQueueRead.js');
+  const queue = HQ.queueOf(dataFolder());
+  if (!queue) return null;
+  const o = HQ.taskOf(queue, track);
   const branch = o?.branch ?? (o ? `${k.branchPrefix ?? 'queue/'}${o.id}` : null);
   const start = o?.head_start;
   const base = k.baseBranch;
