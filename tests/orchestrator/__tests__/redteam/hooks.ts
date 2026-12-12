@@ -13,11 +13,18 @@ import { SCRIPTS } from './project';
 const PLUGIN = path.resolve(SCRIPTS, '..', '..');
 type Hook = { matcher: string; hooks: { command: string; args: string[] }[] };
 
+/**
+ * Whether a hooks.json matcher takes this tool. Claude Code reads `*` and an empty matcher as every tool, and any
+ * other value as a regex over the tool name (hooks docs, Matchers). `*` as a regex would throw ("Nothing to repeat").
+ */
+export const matcherTakes = (matcher: string | undefined, tool: string) =>
+  !matcher || matcher === '*' || new RegExp(`^(?:${matcher})$`).test(tool);
+
 /** The PreToolUse hooks in hooks.json whose matcher takes this tool, with ${CLAUDE_PLUGIN_ROOT} filled in. */
 export function hooksFor(tool: string) {
   const all = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse as Hook[];
   return all
-    .filter((h) => new RegExp(`^(?:${h.matcher})$`).test(tool))
+    .filter((h) => matcherTakes(h.matcher, tool))
     .flatMap((h) => h.hooks)
     .map((h) => ({ command: h.command, args: h.args.map((x) => x.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN)) }));
 }

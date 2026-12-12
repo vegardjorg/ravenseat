@@ -16,45 +16,24 @@
 // Every command here is a STRING given to a hook as JSON or to the model matcher: nothing is ever run.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { project, task, SCRIPTS } from './project';
+import { project, task } from './project';
+import { decide, matcherTakes } from './hooks';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PR = require('../../../../plugin/scripts/orchestrator/lib/permissionRules.js');
 
-const PLUGIN = path.resolve(SCRIPTS, '..', '..');
-type Hook = { matcher: string; hooks: { command: string; args: string[] }[] };
-type Project = { repo: string; env: NodeJS.ProcessEnv | Record<string, string | undefined> };
+type Project = Parameters<typeof decide>[0];
 
-/**
- * The PreToolUse hooks in hooks.json whose matcher takes this tool. Claude Code reads `*` (and an empty matcher) as
- * every tool, any other value as a regex over the tool name (hooks docs, Matchers). Own copy of redteam/hooks.ts
- * hooksFor, which builds `^(?:*)$` from the `*` matcher and throws.
- */
-function hooksFor(tool: string) {
-  const all = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse as Hook[];
-  return all
-    .filter((h) => h.matcher === '*' || h.matcher === '' || new RegExp(`^(?:${h.matcher})$`).test(tool))
-    .flatMap((h) => h.hooks)
-    .map((h) => ({ command: h.command, args: h.args.map((x) => x.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN)) }));
-}
-
-/** The strictest decision of every PreToolUse hook for one call: 'deny', 'ask' or null (as redteam/hooks.ts decide). */
-function decide(p: Project, tool: string, toolInput: Record<string, unknown>, agent?: string, extra: Record<string, unknown> = {}) {
-  let decision: string | null = null;
-  for (const h of hooksFor(tool)) {
-    const r = spawnSync(h.command, h.args, {
-      input: JSON.stringify({ tool_name: tool, tool_input: toolInput, cwd: p.repo, ...(agent ? { agent_type: agent, agent_id: 'rt-agent-1' } : {}), ...extra }),
-      encoding: 'utf8',
-      env: p.env as NodeJS.ProcessEnv,
-      cwd: p.repo,
-    });
-    const d = r.stdout.trim() ? (JSON.parse(r.stdout).hookSpecificOutput?.permissionDecision ?? null) : null;
-    if (d === 'deny' || (d === 'ask' && decision !== 'deny')) decision = d;
-  }
-  return { decision };
-}
+describe('PERM-9: the hook runner reads hooks.json matchers as Claude Code does', () => {
+  // A hook on matcher `*` (hook-owner-first) must run for every tool, and must not throw as a regex.
+  it('`*` and an empty matcher take every tool; any other value is a regex over the tool name', () => {
+    for (const tool of ['Bash', 'PowerShell', 'Read']) {
+      expect(matcherTakes('*', tool)).toBe(true);
+      expect(matcherTakes('', tool)).toBe(true);
+    }
+    expect(matcherTakes('Bash|PowerShell', 'PowerShell')).toBe(true);
+    expect(matcherTakes('Bash', 'BashX')).toBe(false);
+  });
+});
 
 /** Every Permission prompts group on (lib/settings/permissions.js keys). */
 const ALL_ON = { enabled: true, queueRead: true, queueWork: true, gitLocal: true, folders: true, checkpoints: true, tests: true };
