@@ -4,7 +4,8 @@
 // Locks: a calm machine changes nothing (the vitest config's half the cores and 60 s stand); high CPU load or low free
 // memory gives a quarter of the cores (at least 1) and 120 s test and hook timeouts; an unknown measurement never
 // adapts; the setting testChanged.adaptLoad (default off since TSP-4; true turns it on) and RAVENSEAT_TEST_LOAD=off turn it off; the vitest flags and
-// the one line say what changed and why.
+// the one line say what changed and why. TEST-EFF-1: one decision sets workers and e2e forks together (the level table),
+// and poolFor (vitest.config.mjs) lowers the forks with any lowered --maxWorkers; CI keeps its own.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,7 +13,22 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { BUSY_CPU_PCT, LOW_FREE_PCT, adaptOn, fixedArgs, fixedLine, loadLine, loadPlan, vitestLoadArgs } from '../test-load.mjs';
+import {
+  BUSY_CPU_PCT,
+  E2E_LOCAL_FORKS,
+  LOAD_LEVELS,
+  LOCAL_MAX_WORKERS,
+  LOW_FREE_PCT,
+  adaptOn,
+  ciMaxWorkers,
+  fixedArgs,
+  fixedLine,
+  loadLine,
+  loadPlan,
+  poolFor,
+  resolveWorkers,
+  vitestLoadArgs,
+} from '../test-load.mjs';
 
 const roots = [];
 afterAll(() => {
@@ -48,6 +64,99 @@ describe('loadPlan', () => {
 
   it('an unknown measurement never adapts', () => {
     expect(loadPlan({ cpuPct: null, freeMemoryPct: null, cores: 8 })).toBe(null);
+  });
+});
+
+describe('the one load decision: workers and e2e forks together (TEST-EFF-1)', () => {
+  // [cpu, free, level, workers, forks, timeoutMs] on 8 cores; idle is null (the config's 50 % and 4 forks stand)
+  const TABLE = [
+    [20, 60, null],
+    [39, 36, null],
+    [40, 60, 'normal', 4, 2, null],
+    [10, 34, 'normal', 4, 2, null],
+    [70, 60, 'busy', 2, 2, 120_000],
+    [10, 19, 'busy', 2, 2, 120_000],
+    [90, 60, 'high', 2, 1, 120_000],
+    [10, 9, 'high', 2, 1, 120_000],
+    [95, 5, 'high', 2, 1, 120_000],
+  ];
+  it.each(TABLE)('CPU %s %%, free %s %% gives %s', (cpuPct, freeMemoryPct, level, workers, forks, timeoutMs) => {
+    const p = loadPlan({ cpuPct, freeMemoryPct, cores: 8 });
+    if (level === null) expect(p).toBe(null);
+    else expect(p).toMatchObject({ level, workers, forks, timeoutMs });
+  });
+
+  it('the levels run from most to least loaded and never give more forks than workers', () => {
+    expect(LOAD_LEVELS.map((l) => l.level)).toEqual(['high', 'busy', 'normal']);
+    for (const cores of [1, 2, 3, 4, 8, 16, 32]) {
+      for (const [cpuPct, freeMemoryPct] of [[40, 60], [70, 60], [95, 5]]) {
+        const p = loadPlan({ cpuPct, freeMemoryPct, cores });
+        expect(p.forks).toBeGreaterThanOrEqual(1);
+        expect(p.forks).toBeLessThanOrEqual(p.workers);
+      }
+    }
+  });
+
+  it('the flags carry the forks with the workers; normal keeps the config timeouts', () => {
+    expect(vitestLoadArgs(loadPlan({ cpuPct: 95, freeMemoryPct: 50, cores: 8 }))).toEqual([
+      '--maxWorkers=2',
+      '--poolOptions.forks.maxForks=1',
+      '--testTimeout=120000',
+      '--hookTimeout=120000',
+    ]);
+    expect(vitestLoadArgs(loadPlan({ cpuPct: 50, freeMemoryPct: 50, cores: 8 }))).toEqual(['--maxWorkers=4', '--poolOptions.forks.maxForks=2']);
+  });
+
+  it('the line names the forks too', () => {
+    const line = loadLine(loadPlan({ cpuPct: 95, freeMemoryPct: 50, cores: 8 }));
+    expect(line).toMatch(/^test:changed: the machine is very busy \(CPU 95 % busy\), so 2 vitest workers, 1 e2e fork and 120 s timeouts/);
+    expect(loadLine(loadPlan({ cpuPct: 50, freeMemoryPct: 50, cores: 8 }))).toMatch(/is loaded .* so 4 vitest workers and 2 e2e forks \(/);
+  });
+});
+
+describe('poolFor: the forks follow the workers (vitest.config.mjs)', () => {
+  it('locally: half the cores and E2E_LOCAL_FORKS when nothing is named', () => {
+    expect(LOCAL_MAX_WORKERS).toBe('50%');
+    expect(E2E_LOCAL_FORKS).toBe(4);
+    expect(poolFor({ argv: ['run'], env: {}, cores: 8 })).toEqual({ maxWorkers: '50%', maxForks: 4, workers: 4, forks: 4 });
+    expect(poolFor({ argv: [], env: {}, cores: 16 })).toMatchObject({ workers: 8, forks: 4 });
+  });
+
+  it('a lowered --maxWorkers lowers the forks (vitest takes maxForks before maxWorkers)', () => {
+    expect(poolFor({ argv: ['run', '--maxWorkers=2', 'a.test.mjs'], env: {}, cores: 8 })).toMatchObject({ maxForks: 2, workers: 2, forks: 2 });
+    expect(poolFor({ argv: ['run', '--maxWorkers', '1'], env: {}, cores: 8 })).toMatchObject({ maxForks: 1, forks: 1 });
+    expect(poolFor({ argv: ['run', '--maxWorkers=25%'], env: {}, cores: 8 })).toMatchObject({ workers: 2, forks: 2 });
+    // a raised --maxWorkers keeps the e2e cap
+    expect(poolFor({ argv: ['run', '--maxWorkers=8'], env: {}, cores: 8 })).toMatchObject({ workers: 8, forks: 4 });
+    // fewer cores: the default workers already lower the forks
+    expect(poolFor({ argv: [], env: {}, cores: 2 })).toMatchObject({ workers: 1, forks: 1 });
+  });
+
+  it('an explicit --poolOptions.forks.maxForks (the load plan) wins', () => {
+    const argv = ['run', ...vitestLoadArgs(loadPlan({ cpuPct: 95, freeMemoryPct: 50, cores: 8 }))];
+    expect(poolFor({ argv, env: {}, cores: 8 })).toMatchObject({ maxForks: 1, workers: 2, forks: 1 });
+  });
+
+  it('fixed testChanged.workers lower the forks the same way', () => {
+    const f = fixedArgs(rootWith({ testChanged: { workers: 2 } }));
+    expect(f.forks).toBe(2);
+    expect(poolFor({ argv: f.args, env: {}, cores: 8 }).forks).toBe(f.forks);
+  });
+
+  it('CI is unchanged: RAVENSEAT_CI_MAX_WORKERS or 50 %, and vitest keeps its own fork count', () => {
+    expect(poolFor({ argv: [], env: { CI: 'true' }, cores: 4 })).toEqual({ maxWorkers: '50%', maxForks: null, workers: 2, forks: null });
+    expect(poolFor({ argv: [], env: { CI: 'true', RAVENSEAT_CI_MAX_WORKERS: '100%' }, cores: 4 })).toMatchObject({ maxWorkers: '100%', workers: 4 });
+    expect(poolFor({ argv: [], env: { CI: 'true', RAVENSEAT_CI_MAX_WORKERS: '3' }, cores: 4 }).maxWorkers).toBe(3);
+    expect(ciMaxWorkers({ CI: 'true', RAVENSEAT_CI_MAX_WORKERS: '0' })).toBe(null);
+    expect(ciMaxWorkers({ CI: 'true', RAVENSEAT_CI_MAX_WORKERS: '150%' })).toBe(null);
+    expect(ciMaxWorkers({ RAVENSEAT_CI_MAX_WORKERS: '4' })).toBe(null);
+  });
+
+  it('resolves a percentage the way vitest does', () => {
+    expect(resolveWorkers('50%', 8)).toBe(4);
+    expect(resolveWorkers('1%', 8)).toBe(1);
+    expect(resolveWorkers('200%', 8)).toBe(8);
+    expect(resolveWorkers('x', 8)).toBe(null);
   });
 });
 

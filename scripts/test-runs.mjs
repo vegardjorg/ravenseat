@@ -11,7 +11,9 @@
 //
 // A row (fields left out when not known):
 //   { time (UTC ISO), via ('test:changed' | 'vitest'), ref, mode ('full' | 'some' | 'none'), reason, picked, total,
-//     changed, pick_s, run_s, exit, tests, failed, failed_files, failed_file_count }
+//     changed, pick_s, run_s, exit, tests, failed, failed_files, failed_file_count, workers, forks }
+//   workers and forks (TEST-EFF-1): the run's effective vitest workers and e2e forks (forks left out in CI, where vitest
+//   keeps its own count); test:changed sets them from its load plan, a plain vitest run gets them through withPool.
 //   failed_files (the first 50) and failed_file_count: the failing test files of a red quick gate run, added to the row by
 //   gates.mjs once it has read them from the output (QUICK-FAIL, FR-26): for a gate command gates.mjs names a file in
 //   RAVENSEAT_GATE_ROW_OUT, and appendRun writes the log's path and the exact line to it (gateRowNote).
@@ -63,7 +65,7 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
   try {
     if (!enabled(root, env)) return false;
     const target = file ?? logPath(root, env);
-    const clean = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined && v !== null));
+    const clean = Object.fromEntries(Object.entries(withPool(row, env)).filter(([, v]) => v !== undefined && v !== null));
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.appendFileSync(target, JSON.stringify(clean) + '\n');
     gateRowNote(target, clean, env);
@@ -76,6 +78,18 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
     // error-ignored: the log is a convenience; a run must never fail because of it
     return false;
   }
+}
+
+/**
+ * TEST-EFF-1: a plain vitest run's row (via 'vitest', a run with run_s) gets the run's effective workers and e2e forks
+ * from RAVENSEAT_TEST_POOL ("<workers>/<forks>", set by vitest.config.mjs in the same process; forks empty in CI). A row
+ * that names them already (test:changed sets its own), or any other row, is unchanged. Pure.
+ */
+export function withPool(row, env = process.env) {
+  if (row?.via !== 'vitest' || !Number.isFinite(row.run_s) || row.workers != null) return row;
+  const m = /^(\d+)?\/(\d+)?$/.exec(String(env.RAVENSEAT_TEST_POOL ?? ''));
+  if (!m) return row;
+  return { ...row, workers: m[1] ? Number(m[1]) : undefined, forks: m[2] ? Number(m[2]) : undefined };
 }
 
 /**

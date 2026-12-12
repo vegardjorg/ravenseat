@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { countTests, fileFilters } from '../test-run-reporter.mjs';
-import { appendRun, enabled, logPath, readRuns, runStats, statsLines } from '../test-runs.mjs';
+import { appendRun, enabled, logPath, readRuns, runStats, statsLines, withPool } from '../test-runs.mjs';
 
 let root;
 const NO_ENV = {};
@@ -55,6 +55,20 @@ describe('appendRun', () => {
     expect(fs.statSync(file).size).toBeLessThanOrEqual(600 + 60);
     expect(rows.length).toBeLessThanOrEqual(12);
     expect(rows.at(-1).i).toBe(29);
+  });
+
+  it('a plain vitest run row gets the effective workers and forks from RAVENSEAT_TEST_POOL (TEST-EFF-1)', () => {
+    const env = { RAVENSEAT_TEST_POOL: '4/2' };
+    expect(withPool({ via: 'vitest', run_s: 3 }, env)).toEqual({ via: 'vitest', run_s: 3, workers: 4, forks: 2 });
+    // CI: no forks
+    expect(withPool({ via: 'vitest', run_s: 3 }, { RAVENSEAT_TEST_POOL: '2/' })).toEqual({ via: 'vitest', run_s: 3, workers: 2, forks: undefined });
+    // test:changed names its own; rows without a run, or without the value, are unchanged
+    expect(withPool({ via: 'test:changed', run_s: 3 }, env)).toEqual({ via: 'test:changed', run_s: 3 });
+    expect(withPool({ via: 'vitest', run_s: 3, workers: 1, forks: 1 }, env)).toEqual({ via: 'vitest', run_s: 3, workers: 1, forks: 1 });
+    expect(withPool({ via: 'vitest' }, env)).toEqual({ via: 'vitest' });
+    expect(withPool({ via: 'vitest', run_s: 3 }, { RAVENSEAT_TEST_POOL: 'junk' })).toEqual({ via: 'vitest', run_s: 3 });
+    appendRun({ time: 't', via: 'vitest', run_s: 1 }, { root, env });
+    expect(readRuns(logPath(root, env))).toEqual([{ time: 't', via: 'vitest', run_s: 1, workers: 4, forks: 2 }]);
   });
 
   it('a failure to write gives false and never throws', () => {
