@@ -147,6 +147,8 @@ const LIST = [
   { name: 'journal', dir: '.journal', kind: 'collection', share: 'never', onCorrupt: 'skip', owner: 'lib/store/index.js', note: 'a commit of store.transaction() in progress, <txid>.json; one left behind is recovered (lib/store/index.js)' },
   // ---- Locks ------------------------------------------------------------------------------------------------------
   { name: 'locks', kind: 'lock', share: 'never', onCorrupt: 'skip', match: ['.lockState', '.storeLock', '.mergeLock', '.waitLock', 'merge.lock', 'wait.lock', /\.lock$/], note: 'locks: lib/queueLock.js folders (queue, store, merge, waiter) and the lock files of older versions' },
+  { name: 'receive-claims', dir: 'receive-claims', kind: 'lock', share: 'never', onCorrupt: 'skip', owner: 'cli/merge/receiveChecks.mjs', note: 'one receive per track: <project>--<id>.json with pid and start time, removed when that receive ends (HF-8b)' },
+  { name: 'queue-counts', file: 'queue-counts.json', kind: 'cache', share: 'never', onCorrupt: 'empty', owner: 'cli/context.mjs', note: 'track counts keyed by queue.json mtime and size, read by the status line (OWNER-KEYS-READ); rebuilt when stale' },
   // ---- Small state files and caches (one family each would be noise; they hold one small JSON each) ------------------
   {
     name: 'small-state',
