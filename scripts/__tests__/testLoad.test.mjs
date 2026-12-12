@@ -10,6 +10,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -157,6 +159,25 @@ describe('poolFor: the forks follow the workers (vitest.config.mjs)', () => {
     expect(resolveWorkers('1%', 8)).toBe(1);
     expect(resolveWorkers('200%', 8)).toBe(8);
     expect(resolveWorkers('x', 8)).toBe(null);
+  });
+});
+
+describe('vitest.config.mjs loads with the pool and string globs only (TEST-EFF-1 fix round 1)', () => {
+  it('every include and exclude entry of every project is a string, and the pool is poolFor', () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const code = [
+      `const { default: c } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'vitest.config.mjs')).href)});`,
+      'const t = c.test;',
+      'const lists = [t.include, t.exclude, ...t.projects.flatMap((p) => [p.test.include, p.test.exclude])].filter(Boolean);',
+      'console.log(JSON.stringify({ bad: lists.flat(Infinity).filter((x) => typeof x !== "string"), nested: lists.some((l) => !Array.isArray(l) || l.some(Array.isArray)), maxWorkers: t.maxWorkers, forks: t.poolOptions?.forks?.maxForks ?? null, n: t.projects.length }));',
+    ].join('\n');
+    const env = { ...process.env };
+    delete env.CI;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status, r.stderr).toBe(0);
+    const out = JSON.parse(r.stdout.trim().split('\n').at(-1));
+    expect(out).toMatchObject({ bad: [], nested: false, maxWorkers: LOCAL_MAX_WORKERS, n: 3 });
+    expect(out.forks).toBe(poolFor({ argv: [], env: {} }).forks);
   });
 });
 

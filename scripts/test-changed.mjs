@@ -2789,6 +2789,28 @@ function stats(argv) {
 }
 
 /**
+ * The vitest arguments without the heavy red-team test files: { args, heavy }. Only a named test file is dropped; an
+ * `--exclude <file>` pair (a FULL run, excludes()) stays whole, since excluding a heavy file is what we want anyway.
+ * Dropping only the file left a bare `--exclude` before the next flag, which vitest read as `true` and crashed in its
+ * glob (TypeError: result.replace is not a function; TEST-EFF-1 fix round 1). Pure apart from heavyRedteam's read.
+ */
+export function withoutHeavy(args, isHeavy = (f) => heavyRedteam(f)) {
+  const out = [];
+  const heavy = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--exclude' && i + 1 < args.length) {
+      out.push(a, args[++i]);
+      continue;
+    }
+    if (!String(a).startsWith('-') && isHeavy(a)) heavy.push(a);
+    else out.push(a);
+  }
+  // A run of only `--exclude` pairs is a FULL run, never "nothing left": it keeps its args even when every pair is heavy.
+  return { args: out, heavy };
+}
+
+/**
  * A heavy red-team file: in __tests__/redteam, builds a whole project (imports ./project, ./merge or ./lab). The same
  * rule as RED_HEAVY in vitest.config.mjs.
  */
@@ -2811,10 +2833,10 @@ export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT,
 function vitest(testFiles, row) {
   // Owner 11.12: the heavy red-team files never run with other tests. The fast set runs before push (gates.full: npm run
   // redteam), the rest in CI only (npm run redteam:all; TC-1d, owner 12.12).
-  const heavy = testFiles.filter((f) => heavyRedteam(f));
+  const { args: kept, heavy } = withoutHeavy(testFiles);
   if (heavy.length) {
     console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run in npm run redteam (before push) or redteam:all (CI): ${heavy.join(', ')}`);
-    testFiles = testFiles.filter((f) => !heavy.includes(f));
+    testFiles = kept;
     if (!testFiles.length) return 0;
   }
   const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
