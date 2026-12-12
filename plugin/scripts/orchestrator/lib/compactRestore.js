@@ -1,0 +1,335 @@
+// =============================================================
+// compactRestore.js: the extra blocks hook-after-compact.mjs adds back after a compaction (U5). Small, deterministic and
+// bounded, so a compacted session keeps what the summary tends to lose:
+//
+//   SHELL_GIT_BLOCK              the shell shape and git rules of CLAUDE.queue.md in six bullets (about 120 tokens), for
+//                                the bound orchestrator and for a queue track
+//   ownerMessages(text, o)       the owner's last real messages from a transcript tail, verbatim, each cut, total bounded,
+//                                secrets redacted (lib/askBundle.js redact); tool results, system and hook text skipped
+//   ownerBlock(list)             those messages as one block (at most about 250 tokens)
+//   trackTaskFor(queue, o)       the queue task a session in a worktree works on: RAVENSEAT_TASK_ID, else its branch
+//   trackBlock(task, git)        id, owned files, acceptance, done command, `git status --short` (bounded) and the last
+//                                three commits, for a track session after its compaction (about 200 tokens)
+//   snapshotLines(facts)         the deterministic 10-15 line snapshot PreCompact writes: branch, git status --short,
+//                                active wait runs (<dataFolder>/runs/) and the last three commits
+//   writeSnapshot / readSnapshot the snapshot per session in <dataFolder>/compact-snapshot.json (family compact-snapshot),
+//                                newest SNAPSHOT_KEEP sessions kept; independent of the handover note
+//   gitFacts(cwd)                the git reads above, each with a short timeout; never throws
+//
+// Why: the summary drifts with every compaction, and a track got nothing back at all (`if (!bound) return;`). Reading
+// these facts again from git, queue.json and the transcript costs no model tokens until they are injected, and each
+// block has a hard cap. Never throws: every reader fails open to "nothing".
+// Tested in tests/orchestrator/lib/__tests__/compactRestore.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+/** Six bullets from CLAUDE.queue.md ("Shell shape" and "Git"), fixed text so the cost is known (about 120 tokens). */
+const SHELL_GIT_BLOCK = [
+  'Shell shape and git (CLAUDE.queue.md):',
+  '- One command per call: no `&&` or `;`, no `cd` into the project or a worktree; absolute paths.',
+  '- Write or Edit for files, never a heredoc, `cat >`, `>>`, `tee` or `node -e`; Read for files, not `cat`.',
+  '- `ravenseat`, never `node …/queue.mjs`; queue data via `ravenseat info <id> --json`.',
+  '- Commit with a pathspec: `git commit -m "..." -- <paths>` (new files: `git add` first).',
+  '- Never push without the owner\'s word ("push"), never force push; `ravenseat merge`, never a hand `git merge`.',
+].join('\n');
+
+/** Limits of the owner block. */
+const OWNER_MAX = 5;
+const OWNER_EACH = 150;
+const OWNER_TOTAL = 1_000; // characters, about 250 tokens
+/** Bytes read from the end of the transcript for the owner messages. */
+const OWNER_TAIL_BYTES = 2 * 1024 * 1024;
+
+/** Limits of the track block and the snapshot. */
+const STATUS_LINES = 8;
+const TRACK_MAX = 900; // characters, about 225 tokens
+const SNAPSHOT_MAX_LINES = 15;
+const SNAPSHOT_KEEP = 10;
+const RUNS_MAX = 3;
+
+/** The family's file name (lib/store/families.js), never a literal of its own. */
+const SNAPSHOT_FILE = () => require('./store/families.js').family('compact-snapshot').file;
+
+/** A text that is not the owner's own words: hook output, system reminders, notifications, slash command echoes. */
+const NOT_OWNER = /^\s*(?:<[a-z][\w-]*[\s>]|\[hook-|\[Request interrupted|Caveat:|This session is being continued)/i;
+
+const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+/** About four characters per token: the estimate the hooks use elsewhere for the cost of an injected block. */
+const tokensOf = (s) => Math.ceil(String(s ?? '').length / 4);
+
+/** The last `bytes` of a file as text, or '' (and whether the read began at the start). Never throws. */
+function readTail(file, bytes = OWNER_TAIL_BYTES) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, bytes);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    return { text: buf.toString('utf8'), fromStart: len === size };
+  } catch {
+    return { text: '', fromStart: true };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // error-ignored: the read is done
+      }
+    }
+  }
+}
+
+/** The redacted text (lib/askBundle.js redact: the secretScan patterns, JWTs, Bearer values, the .env literals). */
+function redacted(s) {
+  try {
+    return require('./askBundle.js').redact(s).text;
+  } catch {
+    return '[REDACTED:unavailable]'; // fail closed: no redaction, no text
+  }
+}
+
+/**
+ * The owner's last real messages in a transcript (JSON lines), oldest first: user rows with plain text, not meta, not a
+ * notification, no tool result, not the compaction summary and not hook or system text. Each message is one line, cut
+ * at `each` characters and redacted; the newest come first under `total`.
+ * @param {string} text the transcript or its tail
+ * @param {{ fromStart?: boolean, max?: number, each?: number, total?: number }} [o]
+ * @returns {string[]}
+ */
+function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_EACH, total = OWNER_TOTAL } = {}) {
+  const lines = String(text ?? '').split('\n');
+  if (!fromStart) lines.shift(); // a partial line at the cut
+  let E;
+  try {
+    E = require('./clients/index.js').clientFor().entries;
+  } catch {
+    return [];
+  }
+  const found = [];
+  for (let i = lines.length - 1; i >= 0 && found.length < max; i--) {
+    const l = lines[i];
+    if (!l.includes('"user"')) continue;
+    const r = E.parse(l);
+    if (r === undefined) continue;
+    const e = E.entry(r);
+    if (e.kind !== 'user' || e.meta || e.notification) continue;
+    if (r?.isCompactSummary === true || r?.isSidechain === true) continue;
+    if (e.parts && e.parts.some((p) => p.kind !== 'text')) continue; // a tool result or an image
+    const t = oneLine(e.text);
+    if (!t || NOT_OWNER.test(e.text)) continue;
+    found.push(cut(redacted(t), each));
+  }
+  const out = [];
+  let used = 0;
+  for (const m of found) {
+    if (used + m.length > total) break;
+    out.push(m);
+    used += m.length;
+  }
+  return out.reverse();
+}
+
+/** The owner block, or '' with no messages. */
+function ownerBlock(list) {
+  const l = (list ?? []).filter(Boolean);
+  if (!l.length) return '';
+  return [`The owner's last ${l.length} message(s), verbatim (oldest first; answer any that has no answer yet):`, ...l.map((m) => `- "${m}"`)].join('\n');
+}
+
+/** The owner messages of a transcript file, as the block. '' on any error. */
+function ownerBlockFromFile(file) {
+  if (!file) return '';
+  const t = readTail(file);
+  return ownerBlock(ownerMessages(t.text, { fromStart: t.fromStart }));
+}
+
+/** A git call in `cwd`: trimmed stdout, or null. */
+function git(cwd, args, timeout = 3_000) {
+  try {
+    return execFileSync('git', ['-C', cwd, ...args], {
+      encoding: 'utf8',
+      timeout,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    }).trimEnd();
+  } catch {
+    return null;
+  }
+}
+
+/** Branch, `git status --short` lines and the last three commits of `cwd`. Every field null when git does not answer. */
+function gitFacts(cwd) {
+  const branch = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const status = git(cwd, ['status', '--short', '--untracked-files=normal']);
+  const log = git(cwd, ['log', '-3', '--format=%h %s']);
+  return {
+    branch: branch || null,
+    status: status == null ? null : status.split(/\r?\n/).filter(Boolean),
+    commits: log == null ? null : log.split(/\r?\n/).filter(Boolean),
+  };
+}
+
+/** The status lines cut to `n`, with a count of the rest. */
+function statusLines(list, n = STATUS_LINES) {
+  if (list == null) return ['  (git status unavailable)'];
+  if (!list.length) return ['  (clean)'];
+  const shown = list.slice(0, n).map((l) => `  ${cut(l, 100)}`);
+  return list.length > n ? [...shown, `  … ${list.length - n} more`] : shown;
+}
+
+/** The task a session works on: RAVENSEAT_TASK_ID (a launched track), else the task whose branch is checked out. */
+function trackTaskFor(queue, { branch = null, env = process.env } = {}) {
+  const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
+  const id = typeof env?.RAVENSEAT_TASK_ID === 'string' ? env.RAVENSEAT_TASK_ID.trim() : '';
+  if (id) {
+    const t = tasks.find((o) => o?.id === id);
+    if (t) return t;
+  }
+  if (!branch || branch === 'HEAD') return null;
+  const hits = tasks.filter((o) => o?.branch === branch && o.status !== 'done' && o.status !== 'cancelled');
+  return hits.find((o) => o.status === 'running' || o.status === 'picked') ?? hits[0] ?? null;
+}
+
+/** A list as one short line, or "none". */
+const listLine = (x, n = 8) => {
+  const l = Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()) : [];
+  if (!l.length) return 'none';
+  return l.length > n ? `${l.slice(0, n).join(', ')} +${l.length - n} more` : l.join(', ');
+};
+
+/**
+ * The track block (about 200 tokens): what the track owns and must meet, read from queue.json and git just now.
+ * @param {object} task the queue task
+ * @param {{ branch?: string|null, status?: string[]|null, commits?: string[]|null }} facts gitFacts
+ */
+function trackBlock(task, facts = {}) {
+  if (!task?.id) return '';
+  const accept = (Array.isArray(task.acceptance) ? task.acceptance : []).filter((c) => typeof c === 'string' && c.trim());
+  const done = typeof task.done_when === 'string' && task.done_when.trim() ? task.done_when.trim() : null;
+  const lines = [
+    `Your queue track after the compaction (read from queue.json and git just now; trust it over the summary):`,
+    `- Task ${task.id}: ${cut(oneLine(task.title ?? ''), 90)} (branch ${facts.branch ?? task.branch ?? 'unknown'})`,
+    `- Owned files: ${listLine(task.owned_files)}`,
+    ...(accept.length ? [`- Acceptance: ${accept.map((c, i) => `${i + 1}. ${cut(oneLine(c), 110)}`).join(' ')}`] : []),
+    ...(done ? [`- Done command: \`${cut(done, 140)}\``] : []),
+    '- git status --short:',
+    ...statusLines(facts.status),
+    `- Last commits: ${facts.commits == null ? 'unknown' : facts.commits.length ? facts.commits.map((c) => cut(c, 70)).join(' | ') : 'none'}`,
+    '- Re-read your mission file before the next change.',
+  ];
+  const text = lines.join('\n');
+  return text.length <= TRACK_MAX ? text : `${text.slice(0, TRACK_MAX - 1)}…`;
+}
+
+/** The active wait runs in <dataFolder>/runs/: a run file without its .done.json. Newest first, at most RUNS_MAX. */
+function activeRuns(folder) {
+  let names = [];
+  try {
+    names = fs.readdirSync(path.join(folder, 'runs'));
+  } catch {
+    return [];
+  }
+  const set = new Set(names);
+  const out = [];
+  for (const n of names) {
+    const m = /^([a-z]+-[a-z0-9]+)\.json$/.exec(n);
+    if (!m || set.has(`${m[1]}.done.json`)) continue;
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(folder, 'runs', n), 'utf8'));
+      out.push({ id: m[1], what: oneLine(meta?.what ?? meta?.command ?? '?'), at: String(meta?.startedAt ?? '') });
+    } catch {
+      // error-ignored: a run file being written
+    }
+  }
+  return out.sort((a, b) => b.at.localeCompare(a.at)).slice(0, RUNS_MAX);
+}
+
+/**
+ * The snapshot (at most SNAPSHOT_MAX_LINES lines): branch, git status --short (bounded), the active runs and the last
+ * three commits. Deterministic for the same facts.
+ */
+function snapshotLines({ branch = null, status = null, commits = null, runs = [], at = null } = {}) {
+  const lines = [
+    `Snapshot before the compaction${at ? ` (${String(at).slice(0, 16).replace('T', ' ')})` : ''}, branch ${branch ?? 'unknown'}:`,
+    '- git status --short:',
+    ...statusLines(status, 6),
+    `- Active runs: ${runs.length ? runs.map((r) => `${r.id} ${cut(r.what, 60)}`).join('; ') : 'none'}`,
+    '- Last commits:',
+    ...(commits == null ? ['  unknown'] : commits.length ? commits.map((c) => `  ${cut(c, 90)}`) : ['  none']),
+  ];
+  return lines.slice(0, SNAPSHOT_MAX_LINES);
+}
+
+/** Writes the snapshot of one session (newest SNAPSHOT_KEEP sessions kept, tmp + rename). Never throws. */
+function writeSnapshot(folder, sessionId, lines, { now = Date.now() } = {}) {
+  if (!folder || !sessionId) return false;
+  const file = path.join(folder, SNAPSHOT_FILE());
+  let doc = {};
+  try {
+    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    doc = {};
+  }
+  const sessions = doc && typeof doc.sessions === 'object' && doc.sessions ? { ...doc.sessions } : {};
+  sessions[String(sessionId)] = { at: new Date(now).toISOString(), lines };
+  const kept = Object.entries(sessions)
+    .sort((a, b) => String(b[1]?.at ?? '').localeCompare(String(a[1]?.at ?? '')))
+    .slice(0, SNAPSHOT_KEEP);
+  try {
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, sessions: Object.fromEntries(kept) }, null, 2) + '\n');
+    require('./stateFile.js').renameWithRetry(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The snapshot text of a session, or '' when there is none. Never throws. */
+function readSnapshot(folder, sessionId) {
+  if (!folder || !sessionId) return '';
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(folder, SNAPSHOT_FILE()), 'utf8'));
+    const s = doc?.sessions?.[String(sessionId)];
+    return Array.isArray(s?.lines) ? s.lines.slice(0, SNAPSHOT_MAX_LINES).map(String).join('\n') : '';
+  } catch {
+    return '';
+  }
+}
+
+/** PreCompact: take and write the snapshot of `cwd` for the session. Never throws. */
+function takeSnapshot({ folder, sessionId, cwd, now = Date.now() }) {
+  try {
+    const f = gitFacts(cwd);
+    return writeSnapshot(folder, sessionId, snapshotLines({ ...f, runs: activeRuns(folder), at: new Date(now).toISOString() }), { now });
+  } catch {
+    return false;
+  }
+}
+
+module.exports = {
+  SHELL_GIT_BLOCK,
+  OWNER_MAX,
+  OWNER_EACH,
+  OWNER_TOTAL,
+  SNAPSHOT_MAX_LINES,
+  SNAPSHOT_KEEP,
+  ownerMessages,
+  ownerBlock,
+  ownerBlockFromFile,
+  gitFacts,
+  trackTaskFor,
+  trackBlock,
+  activeRuns,
+  snapshotLines,
+  writeSnapshot,
+  readSnapshot,
+  takeSnapshot,
+  tokensOf,
+};

@@ -224,4 +224,34 @@ describe('make-mission.mjs writes the read-first block at the top', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('U5: every prompt ends with the checklist, filled from the queue task with the same id', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-checklist-mm-'));
+    try {
+      const common = path.join(root, 'common.md');
+      fs.writeFileSync(common, '## SHARED PROTOCOL FOR TRACKS (binding)\n\nTrack __TRACK__.\n');
+      const track = path.join(root, 'track.md');
+      fs.writeFileSync(track, ['=====T1=====', 'TITLE: TRACK T1 (one)', '', '## TRACK T1 (one; class K)', '', 'Do it.', '=====T2=====', 'TITLE: TRACK T2 (two)', '', '## TRACK T2 (two; class K)', '', 'Do that.', ''].join('\n'));
+      fs.writeFileSync(
+        path.join(root, 'queue.json'),
+        JSON.stringify({ tasks: [{ id: 'T1', owned_files: ['src/own.ts'], reads: ['src/base.ts'], acceptance: ['it works'], done_when: 'npm run check' }] }),
+      );
+      const r = spawnSync(process.execPath, [SCRIPT, '--common', common, '--track', track, '--head', 'abc1234'], {
+        encoding: 'utf8',
+        cwd: root,
+        env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_CONFIG: path.join(root, 'no-config.json') },
+      });
+      expect(r.status, r.stderr).toBe(0);
+      const t1 = fs.readFileSync(path.join(root, 'prompt-T1.md'), 'utf8').trimEnd();
+      const end = t1.slice(t1.indexOf('## Before you deliver (checklist)'));
+      expect(t1.indexOf('Do it.')).toBeLessThan(t1.indexOf('## Before you deliver'));
+      for (const w of ['src/own.ts', 'src/base.ts', '1. it works', 'gates --precheck', 'npm run check']) expect(end, w).toContain(w);
+      expect(t1.split('\n').at(-1)).toMatch(/^- \[ \] /); // the checklist is the very end
+      const t2 = fs.readFileSync(path.join(root, 'prompt-T2.md'), 'utf8');
+      expect(t2).toContain('## Before you deliver (checklist)');
+      expect(t2).toContain('what the mission names');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

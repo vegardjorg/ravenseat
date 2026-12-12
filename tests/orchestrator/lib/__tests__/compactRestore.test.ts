@@ -1,0 +1,136 @@
+// =============================================================
+// compactRestore.test.ts: the U5 blocks hook-after-compact.mjs adds back (lib/compactRestore.js): the shell and git
+// bullets, the owner's last messages (verbatim, cut, bounded, redacted, no tool or hook text), the track block, the
+// PreCompact snapshot and its per-session file. The hook's own run: __tests__/hookAfterCompactOnce.test.ts.
+// =============================================================
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import * as CR from '../../../../plugin/scripts/orchestrator/lib/compactRestore';
+
+const row = (o: object) => JSON.stringify(o);
+const user = (content: unknown, extra: object = {}) => row({ type: 'user', message: { role: 'user', content }, ...extra });
+
+describe('SHELL_GIT_BLOCK', () => {
+  it('names the shell shape and git rules in six lines, about 120 tokens', () => {
+    const t = CR.SHELL_GIT_BLOCK;
+    expect(t.split('\n')).toHaveLength(6);
+    for (const w of ['One command per call', '&&', 'cd', 'heredoc', 'node -e', 'git commit -m', '-- <paths>', 'push']) expect(t, w).toContain(w);
+    expect(CR.tokensOf(t)).toBeLessThanOrEqual(140);
+  });
+});
+
+describe('ownerMessages', () => {
+  const transcript = [
+    user('first owner message'),
+    user([{ type: 'tool_result', tool_use_id: 't1', content: 'TOOL OUTPUT' }]),
+    user('<system-reminder>hook text</system-reminder>'),
+    user('<task-notification>done</task-notification>'),
+    user('meta thing', { isMeta: true }),
+    user('This session is being continued from a previous conversation', { isCompactSummary: true }),
+    row({ type: 'assistant', message: { content: [{ type: 'text', text: 'assistant words' }] } }),
+    user('second: use the key AKIAIOSFODNN7EXAMPLE now'),
+    user([{ type: 'text', text: 'third ' + 'x'.repeat(400) }]),
+    user('fourth'),
+    user('fifth'),
+    user('sixth'),
+  ].join('\n');
+
+  it('keeps the last five real owner messages, oldest first, and skips tool, hook, meta and summary rows', () => {
+    const m = CR.ownerMessages(transcript, { fromStart: true });
+    expect(m).toHaveLength(5);
+    expect(m[0]).toMatch(/^second/);
+    expect(m[4]).toBe('sixth');
+    const all = m.join('\n');
+    for (const bad of ['TOOL OUTPUT', 'hook text', 'notification', 'meta thing', 'continued', 'assistant words', 'first owner']) expect(all).not.toContain(bad);
+  });
+
+  it('cuts each message at 150 characters and redacts secrets', () => {
+    const m = CR.ownerMessages(transcript, { fromStart: true });
+    expect(m.every((x) => x.length <= CR.OWNER_EACH)).toBe(true);
+    expect(m.join('\n')).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(m.join('\n')).toContain('[REDACTED');
+  });
+
+  it('keeps the total under the cap (newest kept first) and the block about 250 tokens at most', () => {
+    const many = Array.from({ length: 8 }, (_, i) => user(`${i} ${'y'.repeat(300)}`)).join('\n');
+    const m = CR.ownerMessages(many, { fromStart: true });
+    expect(m.join('').length).toBeLessThanOrEqual(CR.OWNER_TOTAL);
+    expect(m[m.length - 1]).toMatch(/^7 /);
+    expect(CR.tokensOf(CR.ownerBlock(m))).toBeLessThanOrEqual(300);
+  });
+
+  it('drops the partial first line of a tail, and gives no block without messages', () => {
+    expect(CR.ownerMessages(`{"type":"user","mess\n${user('whole')}`)).toEqual(['whole']);
+    expect(CR.ownerBlock([])).toBe('');
+  });
+});
+
+describe('trackTaskFor and trackBlock', () => {
+  const queue = {
+    tasks: [
+      { id: 'A-1', branch: 'queue/A-1', status: 'done' },
+      { id: 'A-2', title: 'the second', branch: 'queue/A-2', status: 'running', owned_files: ['lib/a.js', 'lib/b.js'], acceptance: ['a works', 'b works'], done_when: 'npx vitest run tests/a.test.ts' },
+    ],
+  };
+
+  it('finds the task by RAVENSEAT_TASK_ID first, else by the checked-out branch (not a done one)', () => {
+    expect(CR.trackTaskFor(queue, { branch: 'queue/A-2', env: {} })?.id).toBe('A-2');
+    expect(CR.trackTaskFor(queue, { branch: 'queue/A-1', env: {} })).toBeNull();
+    expect(CR.trackTaskFor(queue, { branch: 'other', env: { RAVENSEAT_TASK_ID: 'A-2' } })?.id).toBe('A-2');
+    expect(CR.trackTaskFor(queue, { branch: 'HEAD', env: {} })).toBeNull();
+    expect(CR.trackTaskFor(null, { branch: 'queue/A-2', env: {} })).toBeNull();
+  });
+
+  it('names id, owned files, acceptance, done command, a bounded git status and the last commits, about 200 tokens', () => {
+    const status = Array.from({ length: 20 }, (_, i) => ` M lib/f${i}.js`);
+    const t = CR.trackBlock(queue.tasks[1], { branch: 'queue/A-2', status, commits: ['abc123 one', 'def456 two', '789abc three'] });
+    for (const w of ['A-2', 'lib/a.js, lib/b.js', '1. a works', '2. b works', 'npx vitest run tests/a.test.ts', 'lib/f0.js', '12 more', 'abc123 one', '789abc three']) expect(t, w).toContain(w);
+    expect(t).not.toContain('lib/f19.js');
+    expect(CR.tokensOf(t)).toBeLessThanOrEqual(230);
+  });
+});
+
+describe('snapshot', () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'compact-restore-'));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('is 10-15 lines at most and deterministic for the same facts', () => {
+    const facts = { branch: 'main', status: [' M a.js', '?? b.js'], commits: ['abc one', 'def two', 'ghi three'], runs: [{ id: 'gates-1', what: 'gates --quick', at: '' }], at: '2026-12-12T10:00:00Z' };
+    const a = CR.snapshotLines(facts);
+    expect(a).toEqual(CR.snapshotLines(facts));
+    expect(a.length).toBeLessThanOrEqual(CR.SNAPSHOT_MAX_LINES);
+    expect(a.join('\n')).toContain('gates-1 gates --quick');
+    const big = CR.snapshotLines({ ...facts, status: Array.from({ length: 50 }, (_, i) => `?? f${i}`) });
+    expect(big.length).toBeLessThanOrEqual(CR.SNAPSHOT_MAX_LINES);
+  });
+
+  it('lists only the active runs in runs/ (no .done.json)', () => {
+    mkdirSync(join(folder, 'runs'));
+    writeFileSync(join(folder, 'runs', 'gates-aaa.json'), JSON.stringify({ what: 'gates --quick', startedAt: '2026-12-12T10:00:00Z' }));
+    writeFileSync(join(folder, 'runs', 'merge-bbb.json'), JSON.stringify({ what: 'merge X', startedAt: '2026-12-12T09:00:00Z' }));
+    writeFileSync(join(folder, 'runs', 'merge-bbb.done.json'), JSON.stringify({ exit: 0 }));
+    expect(CR.activeRuns(folder).map((r: { id: string }) => r.id)).toEqual(['gates-aaa']);
+  });
+
+  it('is written per session, read back for that session only, and keeps the newest ten sessions', () => {
+    expect(CR.writeSnapshot(folder, 's1', ['line one', 'line two'], { now: 1_000 })).toBe(true);
+    expect(CR.readSnapshot(folder, 's1')).toBe('line one\nline two');
+    expect(CR.readSnapshot(folder, 'other')).toBe('');
+    for (let i = 0; i < 12; i++) CR.writeSnapshot(folder, `n${i}`, [`n${i}`], { now: 2_000 + i });
+    const doc = JSON.parse(readFileSync(join(folder, 'compact-snapshot.json'), 'utf8'));
+    expect(Object.keys(doc.sessions)).toHaveLength(CR.SNAPSHOT_KEEP);
+    expect(CR.readSnapshot(folder, 's1')).toBe('');
+    expect(CR.readSnapshot(folder, 'n11')).toBe('n11');
+  });
+
+  it('takeSnapshot never throws, also outside a git repo', () => {
+    expect(() => CR.takeSnapshot({ folder, sessionId: 'x', cwd: folder })).not.toThrow();
+    expect(CR.readSnapshot(folder, 'x')).toMatch(/branch unknown/);
+  });
+});

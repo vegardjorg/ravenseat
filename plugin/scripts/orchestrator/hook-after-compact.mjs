@@ -37,7 +37,7 @@
 // output, and SessionStart with source `compact` is the event for context after a compaction.
 //
 // SessionStart only for the active orchestrator: the cursor <dataFolder>/orchestrator.json must be bound to this session (session_id =
-// session_id, see contextGuard.orchestratorBinding). All other sessions (tracks, reviewers, the owner's own) get nothing.
+// session_id, see contextGuard.orchestratorBinding). Other sessions get no queue view (a queue track gets the U5 block below).
 // If the orchestrator had gone into wind-down (the emergency brake at 350k), it is lifted for the session regardless of
 // the number of compactions: compaction is the normal way out of wind-down, and queue.mjs next/start/fill must then work again.
 //
@@ -46,6 +46,13 @@
 // (lib/timeLogRows.js), with orchestrator = this session is the bound one. Track compactions are logged by
 // hook-track-context.mjs. It also appends a `session` row (trigger compact) with the session's last cost reading the
 // status line saved in <dataFolder>/session-cost.json (lib/eventRows.js), when there is one.
+//
+// U5 (lib/compactRestore.js): PreCompact also writes a 10-15 line snapshot of the session (git status --short, active
+// runs in <dataFolder>/runs/, last 3 commits) to <dataFolder>/compact-snapshot.json. SessionStart(compact) adds, for the
+// bound orchestrator, the shell and git bullets (about 120 tokens), that snapshot (about 150) and the owner's last 5
+// messages verbatim and redacted (at most about 250). A session that works on a queue task (RAVENSEAT_TASK_ID, or a
+// linked worktree whose branch is a task's) gets the track block instead (id, owned files, acceptance, done command, git
+// status, last 3 commits; about 200 tokens) and the same bullets. Every other session still gets nothing.
 //
 // Fails OPEN: any internal error gives no output and exit 0.
 // =============================================================
@@ -174,6 +181,9 @@ async function main() {
     // The fixed focus for the summary, for every session (compact.focus). Never blocks (always exit 0).
     const text = KV.compactFocus({ customInstructions: input.customInstructions, on: K.compact?.focus !== false });
     if (text) process.stdout.write(text);
+    // U5 (lib/compactRestore.js): a 10-15 line snapshot (git status, active runs, last commits) for this session, read
+    // back below after the compaction, independent of the handover note. Fails open.
+    require('./lib/compactRestore.js').takeSnapshot({ folder: QUEUE_FOLDER, sessionId, cwd: process.env.QUEUE_GIT ?? input.cwd ?? MAIN_TREE });
     return;
   }
   // The matcher in hooks.json is `compact`; the check here makes the hook safe also without a matcher. `source` is a
@@ -190,7 +200,12 @@ async function main() {
     // error-ignored: the re-injection below is what matters
   }
   logSessionCost({ sessionId, orchestrator: bound });
-  if (!bound) return;
+  if (!bound) {
+    // U5: a queue track (a session in a worktree whose branch, or RAVENSEAT_TASK_ID, is a queue task) gets its own block.
+    const track = trackRestore(input);
+    if (track) process.stdout.write(JSON.stringify(HK.context('SessionStart', track)));
+    return;
+  }
 
   const revoke = KV.withoutWindDown(cursor, sessionId);
   if (revoke.changed) {
@@ -240,7 +255,37 @@ async function main() {
       path.join(HERE, '..', '..', 'CLAUDE.queue.md'),
     ]),
   });
-  process.stdout.write(JSON.stringify(HK.context('SessionStart', `${text}${waitingLine}${awayRule()}`)));
+  process.stdout.write(JSON.stringify(HK.context('SessionStart', `${text}${waitingLine}${awayRule()}${orchestratorRestore(input)}`)));
+}
+
+/**
+ * U5 (lib/compactRestore.js) for the bound orchestrator: the shell and git bullets, the PreCompact snapshot and the
+ * owner's last messages verbatim (redacted). Each part bounded; '' on any error.
+ */
+function orchestratorRestore(input) {
+  try {
+    const CR = require('./lib/compactRestore.js');
+    const parts = [CR.SHELL_GIT_BLOCK, CR.readSnapshot(QUEUE_FOLDER, input.session), CR.ownerBlockFromFile(input.transcript)];
+    return `\n\n${parts.filter(Boolean).join('\n\n')}`;
+  } catch {
+    return '';
+  }
+}
+
+/** U5: the track block and the shell and git bullets for a session that works on a queue task, or null. Never throws. */
+function trackRestore(input) {
+  try {
+    const OW = require('./lib/ownerWait.js');
+    if (!process.env.RAVENSEAT_TASK_ID && !OW.inTrackSession(input)) return null;
+    const CR = require('./lib/compactRestore.js');
+    const cwd = input.cwd ?? process.cwd();
+    const facts = CR.gitFacts(cwd);
+    const task = CR.trackTaskFor(readJson(QUEUE_FILE), { branch: facts.branch });
+    if (!task) return null;
+    return `[hook-after-compact] ${CR.trackBlock(task, facts)}\n\n${CR.SHELL_GIT_BLOCK}`;
+  } catch {
+    return null;
+  }
 }
 
 /**

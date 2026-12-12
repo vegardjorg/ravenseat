@@ -16,6 +16,8 @@
 //   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
 //   readFirstList(text, exists, o)  the same list with the task's links first, placed paths and private lines
 //                                (roadmap 0p2 B3), under the one cap; privateBlock(list) writes the private lines
+//   missionChecklist(task, o)    the 8-line checklist at the very end of every mission (U5): owned files, do-not list,
+//                                acceptance and the verify command
 // No I/O here (the read and exists functions and the config are injected; repoFileExists and repoFileRoot make the
 // real ones); tests: __tests__/missionText.test.ts, __tests__/missionReadFirst.test.ts and
 // lib/__tests__/missionLinks.test.ts.
@@ -567,8 +569,49 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } 
   ].join('\n');
 }
 
+// ---- U5: the checklist at the very end of every mission (recency) ----
+// Friction: none; 8-10 short lines (about 150 tokens) in each prompt. The rules they repeat are already in the mission;
+// the end of a long prompt is what a model weighs most, so the binding parts are said once more there.
+const CHECKLIST_HEADING = '## Before you deliver (checklist)';
+
+/**
+ * The closing checklist: owned files, the do-not list, the acceptance criteria and the verify command. 8 to 10 lines.
+ * Pure. `task` may be null (a wave mission without a queue task): the lines then point to the mission.
+ * @param {{ owned_files?: string[], reads?: string[], acceptance?: string[], done_when?: string }|null} task
+ * @param {{ cli?: string, tests?: string }} [o] `tests` = the targeted test command (tests.runFiles), {files} allowed
+ * @returns {string}
+ */
+function missionChecklist(task, { cli = 'ravenseat', tests = 'npx vitest run <files>' } = {}) {
+  const list = (x, n) => {
+    const l = Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : [];
+    if (!l.length) return null;
+    return l.length > n ? `${l.slice(0, n).join(', ')} +${l.length - n} more` : l.join(', ');
+  };
+  const cutTo = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const owned = list(task?.owned_files, 8);
+  const reads = list(task?.reads, 5);
+  const accept = (Array.isArray(task?.acceptance) ? task.acceptance : []).filter((c) => typeof c === 'string' && c.trim());
+  const done = typeof task?.done_when === 'string' && task.done_when.trim() ? task.done_when.trim() : null;
+  const testCmd = String(tests || 'npx vitest run <files>').split('{files}').join('<files>');
+  const acceptLine = accept.length
+    ? `- [ ] Acceptance met, each with file:line or test in track-result.md: ${accept.slice(0, 3).map((c, i) => `${i + 1}. ${cutTo(c.trim().replace(/\s+/g, ' '), 90)}`).join(' ')}${accept.length > 3 ? ` (+${accept.length - 3} more above)` : ''}`
+    : '- [ ] The mission\'s goal is met, and track-result.md says how (file:line or test).';
+  return [
+    CHECKLIST_HEADING,
+    `- [ ] Changed only your owned files: ${owned ?? 'what the mission names (list them in the report)'}.`,
+    `- [ ] Do not change${reads ? ` the reads (${reads}),` : ''} files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.`,
+    '- [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.',
+    acceptLine,
+    `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}, and targeted tests (${CODE}${testCmd}${CODE}) green.`,
+    '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.',
+    '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.',
+  ].join('\n');
+}
+
 module.exports = {
   CLASSES,
+  CHECKLIST_HEADING,
+  missionChecklist,
   toolCatalog,
   READ_FIRST_MAX,
   READ_FIRST_HEADING,

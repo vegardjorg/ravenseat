@@ -33,6 +33,8 @@
 //     not in git at --head (gitignored, or not committed) gets its absolute path in the tree that has it, and a file
 //     under privatePaths with read: false becomes a private line. Without git (or an unknown --head) paths stay as
 //     written. A track block without header lines and with only committed paths gives the same text as before.
+//   - U5: every prompt ends with an 8-line checklist (missionText.js missionChecklist): owned files, the do-not list,
+//     the acceptance criteria and the verify command, from the queue task with the same id when queue.json has one.
 //
 // Example:
 //   node scripts/orchestrator/make-mission.mjs --common scratch/queue-common.md --track scratch/queue-track.md --head 849a5773
@@ -160,6 +162,20 @@ const headerValues = (header, key) =>
     .map((l) => l.slice(key.length + 1).trim())
     .filter(Boolean);
 
+let queueTasks; // undefined = not read yet
+/** The queue task with this id (owned files, reads, acceptance, done command for the checklist), or null. */
+function queueTask(id) {
+  if (queueTasks === undefined) {
+    try {
+      const q = JSON.parse(fs.readFileSync(path.join(require('./lib/queueConfig.js').dataFolder(), 'queue.json'), 'utf8'));
+      queueTasks = Array.isArray(q?.tasks) ? q.tasks : [];
+    } catch {
+      queueTasks = []; // error-ignored: a wave without a queue; the checklist then points to the mission
+    }
+  }
+  return queueTasks.find((o) => o?.id === id) ?? null;
+}
+
 // Swaps placeholders with split/join, never String.replace (a replacement containing "$'" duplicates text).
 const swap = (s, from, to) => s.split(from).join(to);
 
@@ -214,7 +230,9 @@ for (let i = 0; i < parts.length; i += 2) {
   const blockLine = block === '(none)' ? '' : `Migration block: ${block}\n\n`;
   const readBlock = [readFirst, privateText].filter(Boolean).join('\n');
   const readLine = readBlock ? `${readBlock}\n\n` : '';
-  const prompt = `# ${title}\n\n${readLine}${blockLine}${text}\n\n${body}\n`;
+  // U5: the checklist last (recency), from the queue task when there is one (missionText.js missionChecklist).
+  const checklist = O.missionChecklist(queueTask(id), { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles });
+  const prompt = `# ${title}\n\n${readLine}${blockLine}${text}\n\n${body}\n\n${checklist}\n`;
   fs.writeFileSync(file, prompt);
   // FEEDBACK #77: the prompt is copied byte for byte, so a hidden bidi or control character in the mission reaches the
   // agent unseen. One WARNING line naming the code points (lib/helperScan.js); fill and resume pass it on.

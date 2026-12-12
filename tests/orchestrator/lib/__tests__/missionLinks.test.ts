@@ -308,20 +308,30 @@ const GOLDEN_NONE =
 const GOLDEN_ORIGIN =
   '# TRACK T-ORIGIN (Task T-ORIGIN)\n\nRead these in your first turn, all in the same turn:\n- src/a.js\n- docs/plan.md § 1 (line 3–4)\n- docs/spec.md\n- docs/plan.md § 2 (line 6–7)\n\nMigration block: none (the project has no migration flow)\n\nProtocol: branch queue/T-ORIGIN from <HEAD>, track T-ORIGIN, block none (the project has no migration flow).\n\n\n## TRACK T-ORIGIN (Task T-ORIGIN; source: docs/plan.md § 2 (line 6–7); class D, estimate 39 min)\n\n**Ownership in the queue:** files src/a.js; DB none; shared patch none. Do not touch anything other tasks in the queue own; if you need to, report it (SendMessage) instead of editing it.\n\n**WARNING from the queue (work outside the queue): your owned files have changed outside the queue since the task was added (unknown time).** The mission may be outdated. Read the diff before you build on, and write in the report what no longer holds:\n- `src/a.js` in <SHA> "start": `git show <SHA> -- src/a.js`\n\n## Mission\n\nChange src/a.js. Read docs/plan.md § 1 (line 3–4) and docs/spec.md first.\n';
 
+/**
+ * U5: every mission now ends with the checklist (missionText.js missionChecklist), added after the golden bytes; the
+ * golden part before it must stay byte-identical, and the checklist must be the very end.
+ */
+const beforeChecklist = (mission: string) => {
+  const at = mission.indexOf('\n\n## Before you deliver (checklist)\n');
+  expect(at).toBeGreaterThan(0);
+  return `${mission.slice(0, at)}\n`;
+};
+
 describe('make-mission: the task links in the read-first list (queue -> trackFile -> make-mission)', () => {
   const p = project();
   const abs = (rel: string) => path.join(p.root, rel).replace(/\\/g, '/');
 
   it('a task without links gives a byte-identical mission', () => {
     const m = p.missionFor('T-NONE');
-    expect(m.mission).toBe(GOLDEN_NONE);
+    expect(beforeChecklist(m.mission)).toBe(GOLDEN_NONE);
     // The track file has no link lines either.
     expect(m.track).not.toMatch(/^(READ|PRIVATE):/m);
   });
 
   it('a task with only an origin source reads nothing extra (byte-identical as well)', () => {
     const m = p.missionFor('T-ORIGIN');
-    expect(m.mission).toBe(GOLDEN_ORIGIN);
+    expect(beforeChecklist(m.mission)).toBe(GOLDEN_ORIGIN);
     expect(m.track).not.toMatch(/^(READ|PRIVATE):/m);
   });
 
@@ -388,6 +398,6 @@ describe('make-mission: a CLAUDE.queue.md the worktree lacks is named by its mai
 
   it('a tracked one changes nothing: the mission is byte-identical to the golden one', () => {
     const p = project('tracked');
-    expect(p.missionFor('T-NONE').mission).toBe(GOLDEN_NONE);
+    expect(beforeChecklist(p.missionFor('T-NONE').mission)).toBe(GOLDEN_NONE);
   });
 });

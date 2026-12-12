@@ -190,7 +190,8 @@ async function main() {
   // Not denied: a track (only track and track-d, not the reviewers) gets a soft warning for a write the merge guard or
   // receive would flag later (lib/writeWarn.js). Never a denial.
   if (!r.warnFor) return;
-  const warnings = trackWarnings(input, r.warnFor.abs, r.warnFor.folder);
+  // U5: + one soft "Read <file> before you change source." per track (lib/readFirstReminder.js), never a deny.
+  const warnings = [...trackWarnings(input, r.warnFor.abs, r.warnFor.folder), ...require('./lib/readFirstReminder.js').forWrite(input, r.warnFor.abs)];
   if (!warnings.length) return;
   reply(HK.context('PreToolUse', warnings.join('\n')));
 }

@@ -100,6 +100,49 @@ describe('one compaction (PreCompact, then SessionStart compact) for the bound o
     expect(ctx).toMatch(/Orchestrator rules/);
   }, 30_000);
 
+  it('U5: the bound orchestrator also gets the shell and git bullets, its PreCompact snapshot and the owner messages', () => {
+    const transcript = join(folder, 'orch.jsonl');
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ type: 'user', message: { role: 'user', content: 'OWNER-ONE: merge A-1 first' } }),
+        JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'TOOL-OUT' }] } }),
+        JSON.stringify({ type: 'user', message: { role: 'user', content: 'OWNER-TWO: then push' } }),
+      ].join('\n') + '\n',
+    );
+    run({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 'orch', custom_instructions: '' });
+    expect(existsSync(join(folder, 'compact-snapshot.json'))).toBe(true);
+    const ctx = JSON.parse(run({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'orch', transcript_path: transcript }))
+      .hookSpecificOutput.additionalContext as string;
+    expect(ctx).toContain('Shell shape and git');
+    expect(ctx).toContain('Snapshot before the compaction');
+    expect(ctx).toContain('"OWNER-ONE: merge A-1 first"');
+    expect(ctx).toContain('"OWNER-TWO: then push"');
+    expect(ctx).not.toContain('TOOL-OUT');
+  }, 30_000);
+
+  it('U5: a queue track session (RAVENSEAT_TASK_ID) gets its track block and the bullets, not the queue view', () => {
+    writeFileSync(
+      join(folder, 'queue.json'),
+      JSON.stringify({ tasks: [{ id: 'T-9', title: 'a track', status: 'running', branch: 'queue/T-9', owned_files: ['lib/x.js'], acceptance: ['x works'], done_when: 'npm run x' }] }),
+    );
+    const out = execFileSync(process.execPath, [join(ORCH, 'hook-after-compact.mjs')], {
+      env: childEnv({
+        QUEUE_ROOT: folder,
+        QUEUE_FOLDER: folder,
+        QUEUE_CONFIG: join(folder, 'queue.config.json'),
+        QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
+        QUEUE_GIT: folder,
+        RAVENSEAT_TASK_ID: 'T-9',
+      }),
+      encoding: 'utf8',
+      input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'track-session', cwd: folder }),
+    });
+    const ctx = JSON.parse(out).hookSpecificOutput.additionalContext as string;
+    for (const w of ['T-9', 'lib/x.js', '1. x works', 'npm run x', 'git status --short', 'Shell shape and git']) expect(ctx, w).toContain(w);
+    expect(ctx).not.toContain('The queue (ravenseat show)');
+  }, 30_000);
+
   it('an unbound session gets the focus on PreCompact and no resume context after it', () => {
     expect(run({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 'other' })).toBe(KV.COMPACT_FOCUS);
     expect(run({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'other' })).toBe('');
