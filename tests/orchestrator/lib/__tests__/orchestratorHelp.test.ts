@@ -9,11 +9,28 @@ import {
   continueDecision,
   gateType,
   branchDecision,
+  missingLinkWarning,
   pnpmRows,
   resultLine,
   trackLinks,
   worktreeWithBranch,
 } from '../../../../plugin/scripts/orchestrator/lib/orchestratorHelp';
+
+// U1 (P2): a Go, Rust or .NET project got "mainTree is missing node_modules" on every track from the default link.
+describe('missingLinkWarning', () => {
+  const has = (...paths: string[]) => (p: string) => paths.includes(p);
+  it('is quiet for node_modules without a package.json next to it', () => {
+    expect(missingLinkWarning('node_modules', has())).toBeNull();
+    expect(missingLinkWarning('web/node_modules', has('package.json'))).toBeNull();
+  });
+  it('warns when a package.json says node_modules belongs there', () => {
+    expect(missingLinkWarning('node_modules', has('package.json'))).toBe('WARNING mainTree is missing node_modules, no link');
+    expect(missingLinkWarning('web/node_modules', has('web/package.json'))).toMatch(/missing web\/node_modules/);
+  });
+  it('always warns for another shared link', () => {
+    expect(missingLinkWarning('.venv', has())).toBe('WARNING mainTree is missing .venv, no link');
+  });
+});
 
 describe('gateType', () => {
   it('recognizes common tools', () => {

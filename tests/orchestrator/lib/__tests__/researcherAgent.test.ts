@@ -31,12 +31,13 @@ const FILE = path.join(PLUGIN, 'agents', 'researcher.md');
 const read = (f: string) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
 
 describe('the researcher agent file', () => {
-  it('exists with its name, opus, effort medium and exactly Read, Grep, Glob, Bash, Write', () => {
+  it('exists with its name, sonnet, effort medium and exactly Read, Grep, Glob, Bash, Write', () => {
     expect(fs.existsSync(FILE)).toBe(true);
     const s = read(FILE);
     const front = /^---\n([\s\S]*?)\n---/.exec(s)?.[1] ?? '';
     expect(front).toMatch(/^name: researcher$/m);
-    expect(front).toMatch(/^model: opus$/m);
+    // U1: lookups run on Sonnet (owner rule 10.12; parallel-wave/SKILL.md already said so).
+    expect(front).toMatch(/^model: sonnet$/m);
     expect(front).toMatch(/^effort: medium$/m);
     expect(front).toMatch(/^tools: Read, Grep, Glob, Bash, Write$/m);
     expect(front).not.toMatch(/\b(Edit|NotebookEdit|WebFetch|WebSearch|Agent|Task)\b/);
@@ -130,5 +131,18 @@ describe('the benchmark cost class', () => {
     expect(C.classify({ kind: 'subagent', agent_type: 'researcher' })).toBe('planning');
     expect(C.classify({ kind: 'subagent', agent_type: 'researcher', label: 'measure' })).toBe('helper');
     expect(C.classify({ kind: 'subagent', agent_type: 'general-purpose' })).toBe('planning');
+  });
+});
+
+// U1 (P1-3): every shipped agent said opus. Owner rule since 10.12: Opus for core work, Sonnet for the checklist
+// reviewers and lookups. queue.config.json `models` still overrides either per agent.
+describe('the shipped agents\' models', () => {
+  const model = (name: string) => /^model: (\S+)$/m.exec(read(path.join(PLUGIN, 'agents', `${name}.md`)))?.[1];
+  it('lookups and checklist reviewers run on sonnet', () => {
+    for (const n of ['ask', 'triage', 'researcher', 'reviewer-light', 'reviewer-docs', 'reviewer-gap']) expect(model(n), n).toBe('sonnet');
+  });
+  it('tracks and the judging reviewers stay on opus', () => {
+    for (const n of ['track', 'track-d', 'reviewer', 'reviewer-security', 'reviewer-challenger', 'reviewer-tests', 'reviewer-design', 'reviewer-area'])
+      expect(model(n), n).toBe('opus');
   });
 });

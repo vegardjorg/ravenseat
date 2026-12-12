@@ -702,6 +702,12 @@ export function fillConfigFromProject(text, target) {
       ? `queue.config.json: gates.quick ${lists.quick.join(', ') || 'empty'}; gates.full ${lists.full.join(', ') || 'empty'} (found in the project; change them if they are wrong)`
       : 'queue.config.json: no check commands found, so the gates are empty and agents run no checks. Add your own, or see ravenseat kickstart.',
   );
+  // U1 (P0-1): the example's sample name, area and architecture rule are not the project's. The rule went into every
+  // mission as a binding rule (lib/missionText.js), so a new config starts with the folder name and none of them.
+  out = setJsonValue(out, 'projectName', path.basename(path.resolve(target)));
+  out = setJsonValue(out, 'architectureRules', []);
+  out = setJsonValue(out, 'areas', []);
+  out = setJsonValue(out, 'projectAreaSuggestion', {});
   return { text: out, notes };
 }
 
@@ -779,14 +785,22 @@ export function fillExampleFields(text, exampleText, target) {
     if (same(own.projectAreaSuggestion, ex.projectAreaSuggestion)) out = setJsonValue(out, 'projectAreaSuggestion', {});
     fields.push('areas');
   }
+  // U1 (P0-1): the sample rule ("Example rule: ...") would bind every mission (lib/missionText.js).
+  if (same(own.architectureRules, ex.architectureRules)) {
+    out = setJsonValue(out, 'architectureRules', []);
+    fields.push('architectureRules');
+  }
   const notes = fields.length
     ? [`queue.config.json: still on the example values, filled in: ${fields.join(', ')} (the rest is kept; check them, and ask the owner for the areas)`]
     : [];
   return { text: out, fields, notes };
 }
 
-/** The gate lists the project's files show (lib/kickstart.js, the same detector as ravenseat kickstart). */
-function projectGates(target) {
+/**
+ * The gate lists the project's files show (lib/kickstart.js, the same detector as ravenseat kickstart). `list` lets a
+ * workspace's package globs (packages/*) expand, as kickstart does (U1: setup left it out, so a monorepo got no checks).
+ */
+export function projectGates(target) {
   const K = require('./lib/kickstart.js');
   const { checks } = K.detectChecks({
     exists: (f) => fs.existsSync(path.join(target, f)),
@@ -795,6 +809,13 @@ function projectGates(target) {
         return fs.readFileSync(path.join(target, f), 'utf8');
       } catch {
         return null;
+      }
+    },
+    list: (d) => {
+      try {
+        return fs.readdirSync(path.join(target, d));
+      } catch {
+        return [];
       }
     },
   });
@@ -1073,10 +1094,10 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--record'];
+  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--target <dir>], or ravenseat setup --record`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record`);
     process.exit(2);
   }
   // --adopt-permissions (PERM-5, owner answer Q3): takes the old `Bash(ravenseat <sub>:*)` hand rules under the

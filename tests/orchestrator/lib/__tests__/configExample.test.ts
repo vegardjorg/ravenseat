@@ -28,16 +28,9 @@ const EXAMPLE_VALUES: Record<string, string> = {
   architectureRules: 'one sample rule to show the form',
   areas: 'the sample area, worded for a new user',
   projectAreaSuggestion: 'one sample link to show the form',
-  'loadGuard.minFreeMemoryPct': 'the default outside macOS (STANDARD is null on macOS, see queueConfig.js)',
-  'loadGuard.allSlotsFreeMemoryPct': 'the default outside macOS (STANDARD is null on macOS, see queueConfig.js)',
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const ON_MAC = process.platform === 'darwin';
-const NOT_MAC_DEFAULT: Record<string, unknown> = {
-  'loadGuard.minFreeMemoryPct': 10,
-  'loadGuard.allSlotsFreeMemoryPct': 15,
-};
 
 /** Every setting in the example (the `_` comment keys skipped) as [dotted key, example value, STANDARD value, known]. */
 function settings(own: Record<string, unknown>, std: Record<string, unknown>, prefix = '') {
@@ -79,13 +72,46 @@ describe('queue.config.example.json against STANDARD', () => {
       expect(why.trim().length, key).toBeGreaterThan(0);
       const r = byKey.get(key);
       expect(r, `${key} in the example`).toBeTruthy();
-      if (key in NOT_MAC_DEFAULT) {
-        // A platform default: the example holds the value STANDARD has outside macOS.
-        expect(r?.mine, key).toBe(NOT_MAC_DEFAULT[key]);
-        if (!ON_MAC) expect(r?.std, key).toBe(NOT_MAC_DEFAULT[key]);
-        continue;
-      }
       expect(JSON.stringify(r?.mine), `${key} differs from STANDARD`).not.toBe(JSON.stringify(r?.std));
     }
+  });
+});
+
+// U1 (P0-1): the example is a new project's config, and `ravenseat init` adds "mode": "lite". resolveOwn softens a
+// setting only when the file leaves it out, so a value pinned in the example turned lite into the full stop surface,
+// and the loadGuard numbers overrode the macOS null default.
+describe('queue.config.example.json leaves the mode- and platform-dependent settings to the code', () => {
+  it('pins none of the settings lite mode softens', () => {
+    expect(example.gitSurface).toBeUndefined();
+    expect(example.dependencyFiles).toBeUndefined();
+    expect(example.wiring?.stop).toBeUndefined();
+    expect(example.reviewItems?.stop).toBeUndefined();
+    expect(example.scopeNotes?.drift).toBeUndefined();
+    expect(example.features?.focus).toBeUndefined();
+    expect(example.board?.quickFilters).toBeUndefined();
+    expect(example.board?.timeline).toBeUndefined();
+  });
+
+  it('a lite config from the example gets the lite defaults; a full one keeps the full stops', () => {
+    const lite = QC.resolveOwn(QC.merge(QC.STANDARD, { ...example, mode: 'lite' }), { ...example, mode: 'lite' });
+    expect(lite.gitSurface).toBe('warn');
+    expect(lite.wiring.stop).toBe(false);
+    expect(lite.reviewItems.stop).toBe(false);
+    expect(lite.scopeNotes.drift).toBe(false);
+    expect(lite.features.focus).toBe(false);
+    const full = QC.resolveOwn(QC.merge(QC.STANDARD, { ...example, mode: 'full' }), { ...example, mode: 'full' });
+    expect(full.gitSurface).toBe('stop');
+    expect(full.wiring.stop).toBe(true);
+    expect(full.reviewItems.stop).toBe(true);
+    expect(full.scopeNotes.drift).toBe(true);
+    expect(full.features.focus).toBe(true);
+  });
+
+  it('leaves the loadGuard memory limits to the platform default (null on macOS)', () => {
+    expect(example.loadGuard.minFreeMemoryPct).toBeUndefined();
+    expect(example.loadGuard.allSlotsFreeMemoryPct).toBeUndefined();
+    const k = QC.resolveOwn(QC.merge(QC.STANDARD, example), example);
+    expect(k.loadGuard.minFreeMemoryPct).toBe(QC.STANDARD.loadGuard.minFreeMemoryPct);
+    expect(k.loadGuard.allSlotsFreeMemoryPct).toBe(QC.STANDARD.loadGuard.allSlotsFreeMemoryPct);
   });
 });

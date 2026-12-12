@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The permission rule generator refuses an allow or gate command that starts with `VAR=val` or names a forbidden program by its path (RV-SMALL).
 
 ### Changed
+- The ask, triage, researcher, reviewer-light, reviewer-docs and reviewer-gap agents run on Sonnet; tracks and the judging reviewers stay on Opus, and `models` in queue.config.json still overrides either (U1).
 - Setup no longer copies the plugin docs into the project, only the mission template; an old copy is left alone (SETUP-SRC-2).
 - The `N waiting on you` line in pulse and receive comes only when the set of open owner questions changed, again after compaction; `ownerQuestions.reminder full` keeps it every round (OQ-QUIET).
 - A quick gate run through a wrapper script that declares its file flag (`// gate-file-rerun: --files`, as scripts/test-changed.mjs) reruns only its red test files through the wrapper, and `test-changed --gate --files a b` runs only those files (QUICK-FAIL-2).
@@ -57,6 +58,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The dialog alert watches the main session for a main-session guard ask, and a dialog that opens while the waiter exits is still watched (RV-AUTO3).
 - `rescue off` ends only the rescue loop, not another live away loop (RV-SMALL).
 - `ravenseat setup` in the plugin source repo copies no docs or CLAUDE.queue.md and says so in one line (SETUP-SRC, FR-44).
+- A new lite config gets the lite defaults and macOS keeps its load guard default: the example config no longer pins gitSurface, wiring, reviewItems, scopeNotes.drift, features.focus or the loadGuard memory limits (U1).
+- `ravenseat setup` starts a new config with the folder name and no sample area or "Example rule" architecture rule, accepts `--root .ravenseat`, and expands monorepo `packages/*` when it detects the checks (U1).
+- The mission template says one command per call for commits (as CLAUDE.queue.md does), names the project's own test command instead of vitest, and writes paths with forward slashes; the setup skill's smoke test adds its demo task from a file, which also works in PowerShell (U1).
+- The test count and the "no tests ran" note read dotnet test, Maven, PHPUnit and Gradle (with testLogging) output, so the light review no longer runs on every .NET, Java or PHP task (U1).
+- Kickstart and setup find the gates of Go (`go vet`, `go test ./...`), Rust (`cargo test`) and .NET (`dotnet test`) projects, and prepare-track warns about a missing node_modules only where a package.json is (U1).
 
 ## 0.25.0 (2026-12-10)
 

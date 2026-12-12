@@ -36,7 +36,23 @@ describe('detectChecks', () => {
     expect(commands({ 'pyproject.toml': toml, 'uv.lock': '' })).toEqual(['uv run mypy .', 'uv run ruff check .']);
   });
   it('an unknown stack gives nothing, not a guess', () => {
-    expect(K.detectChecks(repo({ 'go.mod': '' }))).toEqual({ stacks: [], checks: [] });
+    expect(K.detectChecks(repo({ 'build.zig': '' }))).toEqual({ stacks: [], checks: [] });
+  });
+  // U1 (P2): Go, Rust and .NET got empty gates, so their tracks ran no checks.
+  it('Go, Rust and .NET get their toolchain commands from the marker file', () => {
+    expect(K.detectChecks(repo({ 'go.mod': 'module x\n' }))).toMatchObject({ stacks: ['Go'] });
+    expect(commands({ 'go.mod': 'module x\n' })).toEqual(['go vet ./...', 'go test ./...', 'go build ./...']);
+    expect(K.gateLists(K.detectChecks(repo({ 'go.mod': '' })).checks).quick).toEqual(['go vet ./...', 'go test ./...']);
+    expect(commands({ 'Cargo.toml': '[package]\n' })).toEqual(['cargo test', 'cargo build']);
+    const dotnet = { ...repo({}), list: (d: string) => (d === '' ? ['README.md', 'App.sln', 'src'] : []) };
+    const found = K.detectChecks(dotnet);
+    expect(found.stacks).toEqual(['.NET']);
+    expect(found.checks).toEqual([
+      { kind: 'test', command: 'dotnet test', source: 'App.sln' },
+      { kind: 'build', command: 'dotnet build', source: 'App.sln' },
+    ]);
+    // Without a folder listing there is no .NET marker to find: nothing, not a guess.
+    expect(K.detectChecks(repo({ 'App.csproj': '' })).checks).toEqual([]);
   });
 });
 

@@ -1,7 +1,7 @@
 ---
 name: researcher
 description: A narrow helper for the orchestrator's own analysis, measurement and research outside a queue task (instead of general-purpose, which loads every tool and MCP definition). Reads the repo, runs read-only commands and measurements, writes only to the scratchpad or the reports folder its prompt names. Never commits, pushes or tags. Answers short, with file:line.
-model: opus
+model: sonnet
 effort: medium
 tools: Read, Grep, Glob, Bash, Write
 ---

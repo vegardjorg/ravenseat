@@ -97,12 +97,17 @@ ravenseat show
 ravenseat set T-001 cancelled
 ```
 
-Full:
+Full: first write the task with the Write tool to `<dataFolder>/demo-task.json` (a file, not `--json '...'`, which
+Windows PowerShell and cmd quote differently):
+
+```
+{"id":"EX-1","title":"Demo task","domain":"demo","class":"U","project":"example","feature":"Demo","mission":"Write a one-paragraph note about the repository layout.","value":5,"content_min":60}
+```
 
 ```
 ravenseat init --full
 ravenseat plan areas
-ravenseat add --json '{"id":"EX-1","title":"Demo task","domain":"demo","class":"U","project":"example","feature":"Demo","mission":"Write a one-paragraph note about the repository layout.","value":5,"content_min":60}'
+ravenseat add --file <dataFolder>/demo-task.json
 ravenseat show
 ravenseat next
 ravenseat set EX-1 cancelled

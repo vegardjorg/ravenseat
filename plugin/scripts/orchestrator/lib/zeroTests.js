@@ -28,8 +28,13 @@
 //   rspec        "0 examples, 0 failures"
 //   unittest     "Ran 0 tests"
 //   node --test  "# tests 0" / "ℹ tests 0"
+//   dotnet test  "No test is available in", "Total tests: 0", "Passed: 0, Skipped: n, Total: 0", "Zero tests ran"
+//   maven        "Tests run: 0, Failures: 0", "No tests to run."
+//   phpunit      "No tests executed!"
 // A positive count anywhere in the same tail ("12 passed", "Ran 3 tests", "running 5 tests", "4 examples", a go "ok"
-// line) cancels the signal: then only some files or packages had no tests, and tests did run.
+// line, dotnet "Passed: 12", maven "Tests run: 12,", phpunit "OK (12 tests," or "Tests: 12,", gradle "> test PASSED"
+// lines) cancels the signal: then only some files or packages had no tests, and tests did run. Gradle prints no count
+// by default (only with testLogging events on), so a plain gradle run stays unknown, never a guess.
 // =============================================================
 
 /** How many lines from the end are read by default. The summary of every runner above is in its last lines. */
@@ -59,6 +64,13 @@ const RULES = [
   { runner: 'unittest', signal: 'Ran 0 tests', re: /^\s*Ran 0 tests\b/im },
   // node --test: "# tests 0" (TAP) or "ℹ tests 0" (spec reporter)
   { runner: 'node --test', signal: 'tests 0', re: /^\s*(?:#|ℹ)\s*tests 0\s*$/im },
+  // U1 (P2): .NET (VSTest and Microsoft.Testing.Platform), Maven Surefire and PHPUnit.
+  { runner: 'dotnet', signal: 'No test is available', re: /\bNo test is available in\b/i },
+  { runner: 'dotnet', signal: 'Total tests 0', re: /\bTotal tests:\s*0\b|\bPassed:\s+0,\s+Skipped:\s+\d+,\s+Total:\s+0\b/i },
+  { runner: 'dotnet', signal: 'Zero tests ran', re: /\bZero tests ran\b/i },
+  { runner: 'maven', signal: 'Tests run: 0', re: /\bTests run:\s*0, Failures:/i },
+  { runner: 'maven', signal: 'No tests to run', re: /^(?:\[\w+\]\s*)?No tests to run\.\s*$/im },
+  { runner: 'phpunit', signal: 'No tests executed', re: /^\s*No tests executed!/im },
 ];
 
 /** Proof that tests did run: any one of these in the tail cancels a zero-test signal. */
@@ -74,6 +86,16 @@ const POSITIVE = [
   // node --test: "# pass 4" (TAP) or "ℹ pass 4" (spec reporter); AVA: "2 tests passed"
   { re: /^\s*(?:#|ℹ)\s*pass ([1-9]\d*)\s*$/gim },
   { re: /\b([1-9]\d*) tests? passed\b/gi },
+  // dotnet: "Passed!  - Failed: 0, Passed: 12, ..." (VSTest) or "succeeded: 12" (Microsoft.Testing.Platform)
+  { re: /\bPassed:\s+([1-9]\d*)\b/g },
+  { re: /\bsucceeded:\s*([1-9]\d*)\b/gi },
+  // maven surefire: "Tests run: 12, Failures: 0, ..."
+  { re: /\bTests run:\s*([1-9]\d*),/gi },
+  // phpunit: "OK (12 tests, 30 assertions)" or "Tests: 12, Assertions: 30, Failures: 1."
+  { re: /^\s*OK \(([1-9]\d*) tests?,/gim },
+  { re: /^\s*Tests:\s*([1-9]\d*),\s*Assertions:/gim },
+  // gradle with testLogging events: "FooTest > adds() PASSED"
+  { re: /^.+ > .+ PASSED\s*$/gm, lines: true },
 ];
 
 /** Colour codes and other terminal escapes out, CRLF to LF. */

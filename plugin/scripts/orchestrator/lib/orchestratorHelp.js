@@ -260,6 +260,20 @@ function trackLinks(sharedLinks, opts = {}) {
   return out;
 }
 
+/**
+ * U1 (P2): the prepare-track warning for a shared link the main tree lacks, or null. A `node_modules` link is the
+ * default for every project, so a Go, Rust, .NET or Python project without a package.json next to it got
+ * "WARNING mainTree is missing node_modules" on every track; that one is quiet unless a package.json says it belongs.
+ * @param {string} rel the link path, with "/"
+ * @param {(rel: string) => boolean} exists whether a path relative to the main tree exists
+ * @returns {string|null}
+ */
+function missingLinkWarning(rel, exists) {
+  const parts = rel.split('/');
+  if (parts[parts.length - 1] === 'node_modules' && !exists([...parts.slice(0, -1), 'package.json'].join('/'))) return null;
+  return `WARNING mainTree is missing ${rel}, no link`;
+}
+
 /** The most links trackLinks gives (TTM-6): a wide `*` must never make thousands of junctions. */
 const MAX_LINKS = 500;
 
@@ -343,6 +357,7 @@ module.exports = {
   continueDecision,
   gateType,
   branchDecision,
+  missingLinkWarning,
   normalizePath,
   pnpmRows,
   resultLine,
