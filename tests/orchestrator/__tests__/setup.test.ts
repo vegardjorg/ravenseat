@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
@@ -494,6 +494,39 @@ describe('setup.mjs fillConfigFromProject', () => {
     expect(c.gates.full).toEqual([]);
     expect(notes.join('\n')).toContain('no check commands found');
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  // U1 (P0-1): the sample rule went into every mission as a binding rule (lib/missionText.js).
+  it('drops the example name, area and architecture rule from a new config', () => {
+    const dir = fresh('main');
+    const c = JSON.parse(fillConfigFromProject(example, dir).text);
+    expect(c.projectName).toBe(basename(dir));
+    expect(c.architectureRules).toEqual([]);
+    expect(c.areas).toEqual([]);
+    expect(c.projectAreaSuggestion).toEqual({});
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // U1 (P0-1): setup did not pass `list`, so a workspace's packages/* never expanded.
+  it('expands a workspace package glob (packages/*) the way kickstart does', () => {
+    const dir = fresh('main', { name: 'root', private: true, workspaces: ['packages/*'], scripts: {} });
+    mkdirSync(join(dir, 'packages', 'a'), { recursive: true });
+    writeFileSync(join(dir, 'packages', 'a', 'package.json'), JSON.stringify({ name: 'a', scripts: { test: 'vitest run' } }));
+    const c = JSON.parse(fillConfigFromProject(example, dir).text);
+    expect(c.gates.quick.join(' ')).toMatch(/packages\/a/);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+// U1 (P0-1): --root .ravenseat is documented in setup.mjs's header but was missing from the known flags (exit 2).
+describe('setup.mjs command line --root', () => {
+  it('accepts --root .ravenseat', () => {
+    const target = mkdtempSync(join(tmpdir(), 'queue-setup-rootcli-'));
+    execFileSync('git', ['init', '-q'], { cwd: target });
+    const r = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--dry', '--root', '.ravenseat', '--target', target], { encoding: 'utf8' });
+    expect(r.stderr).not.toMatch(/unknown option/);
+    expect(r.status).toBe(0);
+    rmSync(target, { recursive: true, force: true });
   });
 });
 

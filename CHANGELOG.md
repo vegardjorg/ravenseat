@@ -57,6 +57,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The dialog alert watches the main session for a main-session guard ask, and a dialog that opens while the waiter exits is still watched (RV-AUTO3).
 - `rescue off` ends only the rescue loop, not another live away loop (RV-SMALL).
 - `ravenseat setup` in the plugin source repo copies no docs or CLAUDE.queue.md and says so in one line (SETUP-SRC, FR-44).
+- A new lite config gets the lite defaults and macOS keeps its load guard default: the example config no longer pins gitSurface, wiring, reviewItems, scopeNotes.drift, features.focus or the loadGuard memory limits (U1).
+- `ravenseat setup` starts a new config with the folder name and no sample area or "Example rule" architecture rule, accepts `--root .ravenseat`, and expands monorepo `packages/*` when it detects the checks (U1).
 
 ## 0.25.0 (2026-12-10)
 
