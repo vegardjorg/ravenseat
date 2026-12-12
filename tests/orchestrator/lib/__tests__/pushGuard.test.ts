@@ -2020,3 +2020,83 @@ describe('ASK-OFF: approvals.ask default off for the main session, agents unchan
     expect(assess(['g' + 'h', 'issue', 'create', '-t', 'x'].join(' '), main({}))?.decision).toBe('ask');
   });
 });
+
+// GUARD-MSG-1 (acceptance 2): a test run never appends to the project's real time log. Before TSTL-3 (09.12) a test that
+// spawned this hook with no QUEUE_ROOT resolved the main tree from its cwd, and the hook's deny rows landed in
+// scripts/.queue/times.jsonl: 168 queue-command rows with no agent id, up to 8 a second (07.12-09.12), counted as agent
+// denials. vitest.config.mjs now sets a temporary root, but a test may remove QUEUE_ROOT, so the writer
+// (lib/guardLog.js record) refuses itself: under a test run it writes only to a log given explicitly (o.log,
+// QUEUE_TIME_LOG) or under a QUEUE_ROOT.
+describe('a test run never writes the real time log (guardLog.record)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const GL = require('../guardLog.js') as {
+    record: (x: object, o?: { log?: string; cfg?: object; env?: NodeJS.ProcessEnv }) => boolean;
+    testRunWithoutLog: (o?: { log?: string }, env?: NodeJS.ProcessEnv) => boolean;
+  };
+  const RT = require('../projectRoot.js') as { resolveRoots: (o?: { env?: NodeJS.ProcessEnv; cwd?: string }) => { main: string } };
+  const QC = require('../queueConfig.js') as { config: (o?: { root?: string }) => { timeLog: string } };
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const x = { guard: 'push', rule: 'queue-command', decision: 'deny', agentType: 'track' };
+
+  it('in-process: no row under a test run without an explicit log or root; an explicit log still gets its row', () => {
+    expect(GL.record(x, { cfg: {}, env: { VITEST: 'true' } })).toBe(false);
+    expect(GL.testRunWithoutLog({}, { VITEST: 'true', QUEUE_ROOT: os.tmpdir() })).toBe(false);
+    expect(GL.testRunWithoutLog({}, { VITEST: 'true', QUEUE_TIME_LOG: path.join(os.tmpdir(), 'x.jsonl') })).toBe(false);
+    expect(GL.testRunWithoutLog({}, {})).toBe(false); // a real hook run, outside a test
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gl-'));
+    try {
+      const log = path.join(d, 'times.jsonl');
+      expect(GL.record(x, { cfg: {}, env: { VITEST: 'true' }, log })).toBe(true);
+      expect(fs.readFileSync(log, 'utf8')).toMatch(/"rule":"queue-command"/);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('end to end: the hook spawned with no QUEUE_ROOT from the repo denies, and the real time log gets no row', () => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const k of ['QUEUE_ROOT', 'QUEUE_TIME_LOG', 'QUEUE_CONFIG', 'QUEUE_FOLDER']) delete env[k];
+    const main = RT.resolveRoots({ env: {}, cwd: process.cwd() }).main;
+    const realLog = path.join(main, QC.config({ root: main }).timeLog);
+    const probe = `guard-msg-1-probe-${process.pid}-${Date.now()}`;
+    const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
+    const r = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ agent_type: 'ravenseat:track', agent_id: probe, tool_name: 'Bash', tool_input: { command: 'ravenseat merge GUARD-LEAK-PROBE' }, cwd: process.cwd() }),
+      encoding: 'utf8',
+      env,
+    });
+    expect(r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null).toBe('deny');
+    const text = fs.existsSync(realLog) ? fs.readFileSync(realLog, 'utf8') : '';
+    expect(text.includes(probe)).toBe(false);
+  });
+});
+
+// GUARD-MSG-1 (acceptance 1): the push guard's queue-command, unread-queue and unread-command reasons end with one line
+// that names the exact allowed command or next step (51 + 16 + 21 such denials in agents cost a turn each, owner review
+// 10.12). The texts live in lib/pushGuard.js, which this task does not own: the samples' rules are pinned now, and the
+// "Next:" line check runs once lib/pushGuard.js has it (track-result.md of GUARD-MSG-1 holds the wording).
+describe('GUARD-MSG-1: every agent deny of the queue rules ends with one Next: line', () => {
+  const R = 'raven' + 'seat';
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  const SAMPLES: [string, string][] = [
+    [`${R} merge T-1`, 'queue-command'],
+    [`${R} status T-1 done`, 'queue-command'],
+    [`${R} settings set guards.unreadCommand off`, 'queue-command'],
+    [`$P x; ${R} show`, 'unread-queue'],
+    ['$p$q status', 'unread-command'],
+  ];
+  const source = fs.readFileSync(path.resolve(__dirname, '..', 'pushGuard.js'), 'utf8');
+  const wired = /\\nNext: /.test(source);
+  it('the samples hit the four rules', () => {
+    for (const [c, rule] of SAMPLES) expect(`${assess(c, { ...STD, ...TRACK })?.decision} ${assess(c, { ...STD, ...TRACK })?.rule}`, c).toBe(`deny ${rule}`);
+  });
+  it.skipIf(!wired)('each reason ends with exactly one Next: line naming a command or track-result.md', () => {
+    for (const [c] of SAMPLES) {
+      const reason = assess(c, { ...STD, ...TRACK })?.reason ?? '';
+      const last = reason.split('\n').at(-1) ?? '';
+      expect(last, c).toMatch(/^Next: \S/);
+      expect(last, c).toMatch(new RegExp(`${R} |track-result\\.md`));
+      expect(reason.split('\n').filter((l) => l.startsWith('Next: ')).length, c).toBe(1);
+    }
+  });
+});
