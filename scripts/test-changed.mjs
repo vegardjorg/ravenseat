@@ -178,13 +178,11 @@ export function slowSkips({ slow, changed, files }) {
  * up only at the end of a full run. Each was red in a full run on 09.12 or 10.12 (b0912f-0425/0805, batch-0912e,
  * JAM-3b); together they run in about 5 s. Keep each entry fast (under about 5 s) and read-only.
  */
+// TC-0 (owner 12.12): checksDocTable, redteam/docs, waitBounds and clientCouplingGate were cut (doc-table, allowlist and
+// map police that went red without a real fault, 35 % of consistency runs) and their files deleted.
 export const CONSISTENCY_TESTS = {
-  'scripts/__tests__/checksDocTable.test.mjs': 'the checks doc table',
-  'tests/orchestrator/__tests__/redteam/docs.test.ts': 'the red-team map',
   'tests/orchestrator/__tests__/redteam/hermeticEnv.test.ts': 'the hermetic env baseline',
-  'tests/orchestrator/__tests__/waitBounds.test.ts': 'the wait-bounds allowlist',
   'tests/orchestrator/lib/__tests__/claudeFolderGate.test.ts': 'the Claude folder gate',
-  'tests/orchestrator/lib/__tests__/clientCouplingGate.test.ts': 'the client coupling allowlist',
   'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
   'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
   'tests/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
@@ -2755,12 +2753,12 @@ function stats(argv) {
 }
 
 /**
- * A heavy red-team file: in __tests__/redteam, builds a whole project (imports ./project, ./merge or ./lab), not
- * docs.test.ts. The same rule as RED_HEAVY in vitest.config.mjs.
+ * A heavy red-team file: in __tests__/redteam, builds a whole project (imports ./project, ./merge or ./lab). The same
+ * rule as RED_HEAVY in vitest.config.mjs.
  */
 export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')) {
   const rel = String(file).replace(/\\/g, '/');
-  if (!/__tests__\/redteam\/[^/]+\.test\.(ts|mjs)$/.test(rel) || rel.endsWith('/docs.test.ts')) return false;
+  if (!/__tests__\/redteam\/[^/]+\.test\.(ts|mjs)$/.test(rel)) return false;
   try {
     return /from '\.\/(project|merge|lab)'/.test(read(rel));
   } catch {

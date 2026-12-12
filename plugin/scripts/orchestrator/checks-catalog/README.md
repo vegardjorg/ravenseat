@@ -53,7 +53,7 @@ red marker until the gap is fixed or the card is set aside.
 `medium_when` raises a low card to medium while it holds, without the red marker. Every condition, with what it reads,
 and every kind of check (`missing:`, `found:`, `not-in-ci:`, `none-in-ci:`) are listed in
 [plugin/docs/checks.md](../../../docs/checks.md#conditions), generated from the code with `npm run docs:checks`. The
-same page has a table of every card here: run `npm run docs:checks` after adding or changing one, or the test
-`scripts/__tests__/checksDocTable.test.mjs` fails.
+same page has a table of every card here: run `npm run docs:checks` after adding or changing one
+(`npm run docs:checks -- --check` says whether the page is out of date).
 
 A file with a mistake is left out, and `ravenseat checks` and the tab say what is wrong with it.
