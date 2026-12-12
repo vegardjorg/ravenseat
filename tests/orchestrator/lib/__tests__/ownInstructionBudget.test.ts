@@ -1,0 +1,68 @@
+// =============================================================
+// ownInstructionBudget.test.ts: Ravenseat's own share of what Claude loads stays small.
+//
+// Why: Ravenseat tells the owner when the project's instructions grow too large (doctor's instructions row, the chat
+// notice), so its own part of them must not be the cause. CLAUDE.queue.md is imported into the project's CLAUDE.md and loads
+// in every session, track and subagent; each skill's description loads at start (the body only when it is used); the
+// common track text goes into every track's prompt. Each budget has headroom over the size on 2026-11-12, so a normal edit
+// passes and a quiet doubling fails. Raise a budget only with a reason in the commit.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const PF = require('../../../../plugin/scripts/orchestrator/lib/projectFiles.js');
+const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+// CRLF counts as one line break, so a Windows checkout (core.autocrlf) measures the same as CI.
+const letters = (f: string) => [...fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n')].length;
+
+/** The description in a SKILL.md front matter (a folded or indented value counts with its continuation lines). */
+function description(file: string): string {
+  const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
+  return /^description:\s*(.*(?:\n[ \t]+.*)*)/m.exec(front)?.[1] ?? '';
+}
+
+const skills = fs
+  .readdirSync(path.join(PLUGIN, 'skills'))
+  .map((d) => path.join(PLUGIN, 'skills', d, 'SKILL.md'))
+  .filter((f) => fs.existsSync(f));
+
+describe("Ravenseat's own instructions stay within a budget", () => {
+  // Raised from 6,000 by EM-2 (the writing-style lines, 598 bytes; approved plan cap +600): the other lines of
+  // "Orchestrator rules" are pinned word for word (skillPaths.test.ts), so tightening freed only a few chars.
+  it('CLAUDE.queue.md (loads in every session, track and subagent) is under 6,550 chars', () => {
+    expect(letters(path.join(PLUGIN, 'CLAUDE.queue.md'))).toBeLessThan(6550);
+  });
+
+  // EM-2: the style lines communication.mode adds (coworker, the default, is the largest) stay at most 600 bytes;
+  // default removes them all, so it costs 0.
+  it('the writing-style lines (communication.mode) are at most 600 bytes', () => {
+    const text = fs.readFileSync(path.join(PLUGIN, 'CLAUDE.queue.md'), 'utf8').replace(/\r\n/g, '\n');
+    expect(PF.forMode(text, 'coworker')).toBe(text);
+    const style = Buffer.byteLength(text) - Buffer.byteLength(PF.forMode(text, 'default'));
+    expect(style).toBeGreaterThan(300);
+    expect(style).toBeLessThanOrEqual(600);
+    expect(Buffer.byteLength(PF.forMode(text, 'engineer'))).toBeLessThan(Buffer.byteLength(text));
+  });
+
+  it('each SKILL.md is under 500 lines (the limit in the Claude Code docs)', () => {
+    expect(skills.length).toBeGreaterThan(5);
+    for (const f of skills) expect(fs.readFileSync(f, 'utf8').split('\n').length, f).toBeLessThan(500);
+  });
+
+  it('the skill descriptions (loaded at start) are under 6,500 chars together', () => {
+    const sum = skills.reduce((s, f) => s + description(f).length, 0);
+    expect(sum).toBeGreaterThan(1000);
+    expect(sum).toBeLessThan(6500);
+  });
+
+  it("the common track text (in every track's prompt) is under 16,200 chars", () => {
+    // 05.12: 15,000 -> 15,500 for TC-1's "Tools here" block (about 430 chars), which stops agents asking for packages.
+    // 08.12: 15,500 -> 16,200 for GQ-2's K and U gate protocol (precheck and targeted tests, receive as the single quick
+    // gate run, about 700 chars) and TSP-4's targeted-test line (about 60): both replace a quick gate run per track.
+    expect(letters(path.join(__dirname, '__snapshots__', 'claudeDispatch', 'queue-common.md'))).toBeLessThan(16200);
+  });
+});

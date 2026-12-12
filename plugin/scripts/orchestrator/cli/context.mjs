@@ -13,7 +13,7 @@
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
 // Used by: queue.mjs and every module in cli/.
-// Tested in: every test that spawns queue.mjs (plugin/scripts/orchestrator/lib/__tests__/ and __tests__/).
+// Tested in: every test that spawns queue.mjs (tests/orchestrator/lib/__tests__/ and __tests__/).
 // =============================================================
 
 import fs from 'node:fs';
@@ -197,12 +197,19 @@ export function readMission(o) {
  * a stop. The mission is read from its file first, so the file's own path is not taken for a path the mission names.
  * A path "exists" when it is in the tree we run in or in the main tree. `skip`: paths another line already names.
  */
-export function startCheckLines(o, { skip = [] } = {}) {
-  const SC = require('./lib/startChecks.js');
-  const m = o?.mission == null ? { text: '' } : readMission(o);
+/** The exists / ignored probes the start checks read paths with (OWN-ADDQ at add uses the same; audit 11.12). */
+export function pathProbes() {
   const roots = [...new Set([ROOT, MAIN_TREE, GIT_ROOT])];
   const exists = (p) => roots.some((r) => fs.existsSync(path.resolve(r, p)));
   const ignored = (p) => roots.some((r) => { try { execFileSync('git', ['check-ignore', '-q', '--', p], { cwd: r, stdio: 'ignore' }); return true; } catch { return false; } });
+  return { exists, ignored };
+}
+
+export function startCheckLines(o, { skip = [] } = {}) {
+  const SC = require('./lib/startChecks.js');
+  const m = o?.mission == null ? { text: '' } : readMission(o);
+  const { exists, ignored } = pathProbes();
+  const roots = [...new Set([ROOT, MAIN_TREE, GIT_ROOT])];
   // FB-1 #76: the task's own mission file is never a path it should own, also when its text names itself (a source
   // line): skipped as the field says it and relative to each root. Friction: none, it only drops a WARNING.
   const own = [];
@@ -529,7 +536,25 @@ export function write(queue) {
   // they count as on disk, so a row put into the archive file by hand is still missing at a check.
   if (before) for (const id of restoredNow) for (const r of OL.rowsOf(queue, id)) before.add(r.key);
   restoredNow.clear();
-  const text = JSON.stringify(queue, null, 2) + '\n';
+  // PERF (11.12): an ended task no longer carries its start fingerprints (read only by receive; about 450 KB).
+  for (const o of queue.tasks ?? []) {
+    if (o && (o.status === 'done' || o.status === 'cancelled')) {
+      delete o.claude_fp;
+      delete o.control_fp;
+    }
+  }
+  // PERF (11.12): compact JSON; the indentation was about 1.2 MB of a 5 MB queue.json that every command parses.
+  const text = JSON.stringify(queue) + '\n';
+  // The changelog entries that fell out of the last CHANGELOG_MAX (lib/logic/edit.js) go to an append-only file.
+  if (Array.isArray(queue.__changelogDropped) && queue.__changelogDropped.length) {
+    try {
+      fs.mkdirSync(FOLDER, { recursive: true });
+      fs.appendFileSync(path.join(FOLDER, 'changelog-archive.jsonl'), queue.__changelogDropped.map((e) => JSON.stringify(e)).join('\n') + '\n');
+      queue.__changelogDropped = [];
+    } catch {
+      /* the entry is lost from the archive file, never the write */
+    }
+  }
   if (before) OL.recordWrite(FOLDER, { before, after: queue, inTrack: queueBranchId() !== null, save: (log) => (staged.ownerLog = OL.logText(log)) });
   // Pure: it only stages what was computed above (a database backend may run it again).
   const stage = (tx) => {

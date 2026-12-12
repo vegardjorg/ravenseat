@@ -70,8 +70,8 @@
 // comment; a `requires` goes into settings/requires.js. Nothing in this file changes for a new row.
 //
 // Pure data and small pure functions. Used by lib/settingsView.js (the CLI, the board's panel and doctor),
-// cli/settings.mjs, lib/queueBoard.js and queue-board.mjs. Tested in lib/__tests__/settingsRegistry.test.ts (coverage, complete rows) and
-// lib/__tests__/settingsRegistrySplit.test.ts (the assembled list equals the one from before the split).
+// cli/settings.mjs, lib/queueBoard.js and queue-board.mjs. Tested in lib/__tests__/settingsRegistry.test.ts (coverage, complete rows,
+// and the REQUIRES entries from the split).
 // =============================================================
 'use strict';
 

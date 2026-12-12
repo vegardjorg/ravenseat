@@ -20,14 +20,14 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
-  require, startCheckLines, readMission,
+  require, startCheckLines, readMission, pathProbes,
 } from './context.mjs';
 import { highestMigr } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { expandOwnedGlobs } from './add.mjs';
+import { expandOwnedGlobs, newPathsThatExist } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -319,6 +319,8 @@ export function cmdAdd() {
   // OWN-3: a glob in owned_files becomes the exact tracked paths; a glob that matches nothing refuses the whole add.
   const ownedGlobs = expandOwnedGlobs(newOnes);
   if (ownedGlobs.errors.length) die(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`);
+  const newExists = newPathsThatExist(newOnes);
+  if (newExists.length) die(`Nothing added:\n  ${newExists.join('\n  ')}`);
   const liteNotes = [];
   // The missions moved out of queue.json in this add (moveLongMission), for the NOTE lines and --answer-json.
   const missionMoved = [];
@@ -401,8 +403,9 @@ export function cmdAdd() {
     const after = [...queue.tasks, ...newOnes.map((n) => ({ status: 'waiting', ...n }))];
     // A dependency cycle (X1 waits on X2, X2 on X1) would leave every task in it waiting forever, without a word.
     // Checked in lite mode too: a cycle stalls the queue whatever the mode.
+    const cycles = L.dependencyCycles(after);
     for (const n of newOnes) {
-      const f = L.cycleError({ status: 'waiting', ...n }, after);
+      const f = L.cycleError({ status: 'waiting', ...n }, after, { cycles });
       if (f.length) error.push(`${n.id ?? '(without id)'}: ${f.join('; ')}`);
     }
     for (const n of LITE ? [] : newOnes) {
@@ -709,7 +712,8 @@ function registerFilesQuestions(queue, newOnes) {
       const o = queue.tasks.find((x) => x?.id === n?.id);
       if (!o || o.class === 'U') continue;
       const text = n?.mission == null ? '' : (readMission(n).text ?? '');
-      const files = SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths);
+      // The same exists / ignored probes as the start check: without them a gitignored path made a false question.
+      const files = SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths, pathProbes());
       const fq = SC.filesQuestion({ ...o, mission: text }, files);
       if (!fq) continue;
       const command = SC.filesQuestionCommandFor(fq, { ravenseat: CLI });

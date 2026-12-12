@@ -90,6 +90,13 @@ export function receiveRecord({
       result?.status !== 'PARTIAL' && reviewTip
         ? DR.reviewRecord({ tip: reviewTip, mergeBase: reviewBase, now: new Date().toISOString(), reviewers })
         : null;
+    // A receive again on the same tip with the same reviewers keeps review_at: a new time hid the reviews already
+    // written for this tip from the review gate (it counts only reports after review_at; audit 11.12).
+    const sameReview =
+      record &&
+      record.review_sha === o.review_sha &&
+      JSON.stringify([...record.review_reviewers].sort()) === JSON.stringify([...(o.review_reviewers ?? [])].sort());
+    if (record && sameReview && o.review_at) record.review_at = o.review_at;
     if (record) Object.assign(o, record);
     // The gates and the done command are green on this delivery: an earlier gate-red is over.
     if (result?.status !== 'PARTIAL' && L.openBlockOf(o)?.code === 'gate-red') L.closeBlock(o);
@@ -222,7 +229,11 @@ export function receiveRecord({
     console.log(
       `BATCH GATE DECIDES: ${id}'s quick gate ${gateCheck.status === 'timeout' ? 'stopped at its time budget with no failing test' : 'was deferred (wide)'} ` +
         `at receive, so it is neither green nor red here. The batch gate decides: ${CLI} merge runs the quick gates once on the ` +
-        'tip (merge --batch once for the whole batch), and that run is the verdict.',
+        'tip (merge --batch once for the whole batch), and that run is the verdict.' +
+        // REVIEW-PILE 11.12: with merge.autoBatch 0 no batch comes by itself, and AUTO-3b waited 19 h for one.
+        (Number(CONFIG.merge?.autoBatch ?? 0) > 0
+          ? ''
+          : ` merge.autoBatch is off, so no batch starts by itself: run ${CLI} merge ${id} when the review is done (pulse-check lists it as IDLE until then).`),
     );
   // The reviewers (D+: two, plus the helpers that hit) are started in the SAME turn.
   for (const x of reviewerList.filter((y) => !y.fixed))
@@ -252,6 +263,6 @@ export function receiveRecord({
   // The end of a track is a natural checkpoint for the parallelism.
   parallelWarning();
   // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
-  const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder });
+  const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder, quiet: { folder: require('./lib/queueConfig.js').dataFolder() } });
   if (waiting) console.log(waiting);
 }

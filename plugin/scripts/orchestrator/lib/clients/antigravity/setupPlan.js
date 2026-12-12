@@ -9,8 +9,11 @@
 //                    PreInvocation and Stop as flat handler lists; every handler runs ./bridge.cjs with a timeout
 //   buildPluginPlan  plugin.json (only documented keys), the hooks, the rule file source (./ORCHESTRATOR.md) and the
 //                    skill and agent names to port
-// Paths in the hook command are quoted for the platform; a Windows path with a character cmd would read (" % ! & | < >
-// ^) is refused rather than quoted. Pure. Tested in lib/__tests__/antigravityAdapter.test.ts.
+// Paths in the hook command are quoted for the platform; a Windows path with a character cmd or PowerShell would read
+// (" % ! & | < > ^ $ ` and the typographic quotes) is refused rather than quoted, and the plan names the shell it
+// assumes (cmd, or powershell with the & call operator; AG-INT-1b, review L3). The files the plan proposes (hooks.json,
+// the bridge, the policy) sit where policy.js denies agent writes (.agents/, .gemini/; review L2). Pure. Tested in
+// lib/__tests__/antigravityAdapter.test.ts.
 // =============================================================
 'use strict';
 
@@ -28,25 +31,51 @@ const AGENTS = Object.freeze([
   'reviewer-design', 'reviewer-docs', 'reviewer-challenger', 'reviewer-area', 'reviewer-light',
 ]);
 
+/** The shells a Windows hook command can be written for; the plan names the one it assumes (AG-INT-1b, review L3). */
+const WIN_SHELLS = Object.freeze(['cmd', 'powershell']);
+/**
+ * What either Windows shell would read inside a double-quoted path: cmd's " % ! & | < > ^, and PowerShell's $ (a
+ * variable or $(...)), the backtick (its escape) and the typographic quotes it reads as quote marks. One set for both,
+ * so a path the plan accepts is literal whichever shell runs it.
+ */
+const WIN_UNSAFE = /["%!&|<>^$`\u2018\u2019\u201A\u201B\u201C\u201D\u201E]/;
+
 function quote(value, platform) {
   if (typeof value !== 'string' || !path.isAbsolute(value) || /[\r\n\0]/.test(value)) throw new Error('Absolute local path required');
   if (platform === 'win32') {
-    if (/["%!&|<>^]/.test(value)) throw new Error('Path cannot be safely quoted for a Windows cmd /c hook command');
+    if (WIN_UNSAFE.test(value)) throw new Error('Path cannot be safely quoted for a Windows hook command (cmd or PowerShell)');
     return `"${value}"`;
   }
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/** The shell for the plan: on win32 cmd (default) or powershell, elsewhere sh; anything else throws. */
+function shellFor(platform, shell) {
+  if (platform === 'win32') {
+    const chosen = shell ?? 'cmd';
+    if (!WIN_SHELLS.includes(chosen)) throw new Error(`Hook shell on Windows must be one of ${WIN_SHELLS.join(', ')}`);
+    return chosen;
+  }
+  if (shell !== undefined && shell !== 'sh') throw new Error('Hook shell outside Windows is sh');
+  return 'sh';
+}
+
 /**
- * @param {{ node: string, bridge: string, policy: string, groupName?: string, timeout?: number, platform?: string }} o
- *   node, bridge, policy: absolute paths; timeout: seconds per hook run (1-120, default 10, above bridge.cjs's own cap)
+ * @param {{ node: string, bridge: string, policy: string, groupName?: string, timeout?: number, platform?: string,
+ *   shell?: string }} o
+ *   node, bridge, policy: absolute paths; timeout: seconds per hook run (1-120, default 10, above bridge.cjs's own cap);
+ *   shell: the shell Antigravity runs the hook command with. On win32 'cmd' (default, as the prototype read the hooks
+ *   doc) or 'powershell' (the command then starts with the call operator `&`: a quoted path alone is only a string
+ *   there); elsewhere 'sh'. Which one Antigravity really uses is a required check before B2 installs anything.
  */
-function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', timeout = 10, platform = process.platform }) {
+function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', timeout = 10, platform = process.platform, shell }) {
   if (typeof groupName !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(groupName)) throw new Error('Invalid hook groupName');
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 120) {
     throw new Error('timeout must be an integer between 1 and 120 seconds');
   }
-  const command = `${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
+  const hookShell = shellFor(platform, shell);
+  const call = hookShell === 'powershell' ? '& ' : '';
+  const command = `${call}${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
   const handler = Object.freeze({ type: 'command', command, timeout });
   // Fix round 1 (security M3): every tool reaches the hook, so MCP and unknown tools meet policy.js assessOtherTool
   // instead of passing unseen. A fixed list of names would let any tool not on it through.
@@ -55,6 +84,7 @@ function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', t
   return {
     installed: false,
     targetFile: PLUGIN_LAYOUT.hooks,
+    shell: hookShell,
     hooksJson: {
       [groupName]: {
         SessionStart: [handler],
@@ -71,6 +101,8 @@ function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', t
       'verify PreToolUse deny, ask and force_ask behavior, and what a bridge exit 2 does',
       'verify Stop continuationActive loop guard',
       'ensure hooks are not double-registered in both .agents/hooks.json and plugin/hooks.json (A4)',
+      `confirm the shell Antigravity runs a hook command with (this plan assumes ${hookShell})`,
+      'confirm the policy.js hook guard covers the install folder (.agents/ or ~/.gemini/) before B2 writes hooks.json there',
     ],
   };
 }

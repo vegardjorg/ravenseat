@@ -63,6 +63,9 @@ const CORE_PROTECTED = [
 ];
 
 /** The default list (STANDARD.protectedPaths), read lazily so this module stays pure for the tests. */
+/** Protected paths that only warn (mergeGuard.warnOnly): test folders. The floor (CORE_PROTECTED) still stops. */
+const WARN_ONLY = Object.freeze(['**/__tests__/']);
+
 function defaultProtected() {
   return require('./queueConfig.js').STANDARD.protectedPaths;
 }
@@ -351,6 +354,7 @@ function assessGuard({
   allowGuard = false,
   dependencyFiles = 'stop',
   mode = 'stop',
+  warnOnly = WARN_ONLY,
 }) {
   const owned = [...(ownedFiles || []), ...(sharedPatch || [])].map(norm).filter(Boolean);
   const hasOwnership = owned.length > 0 || Boolean(migrBlock);
@@ -376,7 +380,10 @@ function assessGuard({
         let reason = "protected path, not in the task's owned_files/shared_patch";
         if (move && e.status === 'R')
           reason += i === 1 ? ` (renamed from ${e.paths[0]})` : ` (renamed to ${e.paths[1]})`;
-        (mode === 'warn' && !isProtected(p, []) ? guardWarned : violations).push({ path: p, reason });
+        // REVIEW-PILE 11.12: a test file under a protected folder (warnOnly, default **/__tests__/) is a warning, not a
+        // stop: in this repo the whole product is protected, and a track that had to touch one test stopped at merge.
+        const soft = (mode === 'warn' || inList(p, warnOnly || [])) && !isProtected(p, []);
+        (soft ? guardWarned : violations).push({ path: p, reason });
       } else if (!migrBlock && (protectedPaths || []).length > 0 && isMigrationPath(p, migrations)) {
         // A migration changes a database, so it never goes in with an ordinary task. An empty list turns the guard off.
         violations.push({ path: p, reason: 'migration file, and the task has no migration block and does not own it' });
@@ -490,6 +497,7 @@ function ownershipPulseLines(tips, tasks, filesOf) {
 }
 
 module.exports = {
+  WARN_ONLY,
   ACTIVE_OWNER_STATUSES,
   foreignOwners,
   ownershipPulseLines,

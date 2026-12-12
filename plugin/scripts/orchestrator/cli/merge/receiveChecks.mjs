@@ -479,14 +479,29 @@ export function redOnBaseCheck(o, { branch }) {
   const mb = (git(['merge-base', BASE, branch]) ?? '').trim();
   if (!mb) return fail(`no merge base between ${BASE} and ${branch}`);
   const { tests, code, unsafe } = RB.split(gitLarge(['diff', '--name-status', '--no-renames', `${mb}..${branch}`]), CONFIG.testWeakening?.testPaths ?? []);
-  const run = (files) =>
-    DC.runDoneWhen({
+  // The track's own test code runs here, as in the done command (evidence.mjs runDoneCommand): with the scrubbed
+  // environment and the git-surface watch. Before, it got the full process.env and nothing watched (audit 11.12).
+  const spawn = require('./lib/gateEnv.js').trackCodeSpawn(process.env, {
+    storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER),
+    root: CONFIG.root,
+  });
+  const run = (files) => {
+    const watch = GB.watch(FOLDER, cwd);
+    const r = DC.runDoneWhen({
       command: RB.commandFor(set.command, files),
       cwd,
       timeoutSec: set.timeoutSec,
       tailLines: 1,
+      spawn,
       processGuard: { cfg: CONFIG, folder: FOLDER, kind: 'done', track: o.id }, // register, track tag, priority (lib/processGuard.js)
     });
+    const tamper = watch.finish();
+    if (tamper) {
+      console.log(`WARNING: the red-on-base check of ${o.id} changed the git surface: ${tamper}`);
+      return { ...r, ok: false };
+    }
+    return r;
+  };
   const record = (extra) => ({ command: set.command, tip, at, ...extra });
   if (!tests.length) return record({ verdict: 'no-tests', codeChanged: code.length > 0, files: [], skipped: unsafe });
   const tipRun = run(tests);

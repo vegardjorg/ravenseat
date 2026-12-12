@@ -46,6 +46,8 @@ const ACTIVE = new Set(['running', 'review', 'picked', 'external']);
 const DEMO_NAME = /-(demo|shots)$/i;
 /** A size walk stops after this many entries and says "at least". */
 const SIZE_CAP = 400_000;
+/** TIDY-FAST-1: untracked files at a worktree's root that never keep a merged worktree (scan's ignoreUntracked). */
+const IGNORE_UNTRACKED = Object.freeze(['track-result.md']);
 
 /** git, read only (GIT_OPTIONAL_LOCKS=0: git status does not rewrite the index). */
 function gitIn(cwd) {
@@ -94,7 +96,10 @@ function parseWorktrees(text) {
     else if (l.startsWith('branch ')) cur.branch = l.slice(7).replace(/^refs\/heads\//, '');
     else if (l === 'detached') cur.detached = true;
     else if (l === 'bare') cur.bare = true;
-    else if (l === 'locked' || l.startsWith('locked ')) cur.locked = true;
+    else if (l === 'locked' || l.startsWith('locked ')) {
+      cur.locked = true;
+      cur.lockReason = l.slice(7);
+    }
     else if (l === 'prunable' || l.startsWith('prunable ')) cur.prunable = true;
   }
   return out;
@@ -269,7 +274,18 @@ function scan(o) {
   const git = gitIn(main);
   const list = gitIn(main)(['worktree', 'list', '--porcelain']);
   if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
-  const all = parseWorktrees(list.out).filter((w) => !w.bare);
+  const listed = parseWorktrees(list.out).filter((w) => !w.bare);
+  // TIDY-FAST-1: `only` (one target path) inspects the main checkout and that worktree, not every worktree in the
+  // repo (git status and merge-base per worktree made tidy --execute O(N^2) over 100+ worktrees).
+  // onlyBranch (tidyBranch): the main checkout and the worktrees with that branch, so tidy.afterMerge does not probe
+  // every worktree after each merge (audit 11.12).
+  const all = o.only
+    ? listed.filter((w, i) => i === 0 || same(w.path, o.only))
+    : o.onlyBranch
+      ? listed.filter((w, i) => i === 0 || w.branch === o.onlyBranch)
+      : listed;
+  // TIDY-FAST-1: untracked files that never block removal of a merged worktree (a track's own report).
+  const ignoreUntracked = new Set((o.ignoreUntracked ?? IGNORE_UNTRACKED).map((x) => String(x).replace(/\\/g, '/')));
   const mainPath = all[0]?.path ?? main;
   const mainBranch = all[0]?.branch ?? null;
   const keep = protectedBranches({ base, production: o.production, exclude: o.exclude, mainBranch });
@@ -285,7 +301,10 @@ function scan(o) {
       isMain,
       isCurrent: !isMain && !missing && within(cwd, w.path),
       missing,
-      locked: w.locked,
+      // TIDY-LOCK-1: Claude Code locks an agent's worktree ("claude agent agent-<id> (pid N)") and never unlocks it; with
+      // unlockAgentLocked that lock alone no longer keeps a merged, clean worktree no active task uses. A manual lock does.
+      locked: w.locked && !(o.unlockAgentLocked && isAgentLock(w.lockReason)),
+      agentLock: w.locked && isAgentLock(w.lockReason) ? w.lockReason : null,
       baseCheckedOut: !!w.branch && keep.has(w.branch),
       activeTask: isMain ? null : activeTaskFor({ branch: w.branch, wtPath: w.path }, o.tasks, prefix),
       merged: isMain ? null : isAncestor(w.head),
@@ -296,7 +315,10 @@ function scan(o) {
     };
     if (!isMain && !missing) {
       const s = gitIn(w.path)(['status', '--porcelain']);
-      f.dirty = s.ok ? s.out.split('\n').filter(Boolean).length : -1;
+      // Only an untracked line (`?? <path>`) on the allowlist is left out, and only on a merged worktree; a tracked
+      // change or any other untracked file still counts.
+      const harmless = (l) => f.merged && l.startsWith('?? ') && ignoreUntracked.has(l.slice(3).trim().replace(/^"|"$/g, ''));
+      f.dirty = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)).length : -1;
       f.recent = minAgeHours > 0 && now - lastChangedMs(w.path) < minAgeHours * 3600e3;
     }
     f.reason = keepReason(f);
@@ -305,6 +327,11 @@ function scan(o) {
     if (sizes && !isMain && !missing && (sizes !== 'removable' || f.removable)) Object.assign(f, folderSize(w.path));
     return f;
   });
+
+  if (o.only) {
+    const removable = worktrees.filter((w) => w.removable);
+    return { worktrees, branches: [], demos: [], cleanCopies: null, totals: { worktrees: removable.length, worktreeBytes: 0, capped: false, branches: 0, demos: 0, demoBytes: 0 } };
+  }
 
   // Branches with the prefix, merged, with no worktree, of no active task.
   const checkedOut = new Set(all.map((w) => w.branch).filter(Boolean));
@@ -406,6 +433,28 @@ function removeLinkOnly(p) {
  * Removes one folder by the link rules: the shared links as links, then any other link inside stops it (named), then
  * the folder. Returns { status: 'removed' | 'skipped' | 'error', reason }.
  */
+/** TIDY-LOCK-1: the lock Claude Code puts on a subagent's worktree, "claude agent agent-<id> (pid N)"; never a manual one. */
+function isAgentLock(reason) {
+  return /^claude agent agent-[0-9a-z]+\b/i.test(String(reason ?? '').trim());
+}
+
+/**
+ * Removes one worktree's folder by the tidy rules. TIDY-LOCK-1: a worktree whose only keep reason was its agent lock
+ * (scan with unlockAgentLocked) is unlocked first, so git worktree prune clears its record, and locked again with the
+ * original reason when the removal does not go through.
+ */
+function removeWorktreeFolder(w, o) {
+  const unlock = !!(w.agentLock && !w.locked && o.unlockAgentLocked);
+  const git = gitIn(o.main);
+  if (unlock) {
+    const u = git(['worktree', 'unlock', w.path]);
+    if (!u.ok) return { status: 'kept', reason: `git worktree unlock failed: ${String(u.error).split('\n')[0]}` };
+  }
+  const r = removeFolderSafely(w.path, o.sharedLinks);
+  if (unlock && r.status !== 'removed' && fs.existsSync(w.path)) git(['worktree', 'lock', '--reason', w.agentLock, w.path]);
+  return r;
+}
+
 function removeFolderSafely(folder, sharedLinks) {
   const rels = sharedLinksOf(sharedLinks);
   // Looked at before anything is touched as well, so a folder that will be skipped is left exactly as it was.
@@ -474,7 +523,7 @@ function execute(o) {
       if (!w.isMain) skipped.push({ kind: 'worktree', name, reason: w.reason });
       continue;
     }
-    const r = removeFolderSafely(w.path, o.sharedLinks);
+    const r = removeWorktreeFolder(w, o);
     if (r.status !== 'removed') {
       skipped.push({ kind: 'worktree', name, reason: r.reason });
       if (r.status === 'error') {
@@ -505,7 +554,7 @@ function execute(o) {
  * worktrees with that branch checked out are looked at; everything else is left alone.
  */
 function tidyBranch(branch, o) {
-  const picture = scan({ ...o, sizes: false });
+  const picture = scan({ ...o, sizes: false, onlyBranch: branch });
   const git = gitIn(o.main);
   const out = [];
   for (const w of picture.worktrees.filter((x) => x.branch === branch && !x.isMain)) {
@@ -513,7 +562,7 @@ function tidyBranch(branch, o) {
       out.push(`Tidy: ${w.path} kept: ${w.reason}.`);
       continue;
     }
-    const r = removeFolderSafely(w.path, o.sharedLinks);
+    const r = removeWorktreeFolder(w, o);
     if (r.status !== 'removed') {
       out.push(`Tidy: ${w.path} kept: ${r.reason}.`);
       continue;
@@ -536,13 +585,13 @@ function tidyBranch(branch, o) {
  * 'error', reason, path, branch: null | 'deleted' | 'kept: <why>' }.
  */
 function tidyWorktree(target, o) {
-  const picture = scan({ ...o, minAgeHours: 0, sizes: false });
+  const picture = scan({ ...o, minAgeHours: 0, sizes: false, only: target });
   const w = picture.worktrees.find((x) => same(x.path, target));
   if (!w) return { status: 'unknown', reason: 'not a worktree git knows (git worktree list)', path: path.resolve(target), branch: null };
   const out = { path: w.path, branchName: w.branch, branch: null };
   if (!w.removable) return { ...out, status: 'kept', reason: w.reason };
   if (!o.execute) return { ...out, status: 'would-remove', reason: 'merged, clean, not locked, no active task' };
-  const r = removeFolderSafely(w.path, o.sharedLinks);
+  const r = removeWorktreeFolder(w, o);
   if (r.status !== 'removed') return { ...out, status: r.status === 'error' ? 'error' : 'kept', reason: r.reason };
   const git = gitIn(o.main);
   git(['worktree', 'prune']);
@@ -566,6 +615,7 @@ function doctorText(t, cli = 'ravenseat') {
 module.exports = {
   ACTIVE,
   DEMO_NAME,
+  IGNORE_UNTRACKED,
   parseWorktrees,
   linksInside,
   folderSize,
@@ -577,6 +627,8 @@ module.exports = {
   cleanCopiesIn,
   removeLinkOnly,
   removeFolderSafely,
+  isAgentLock,
+  removeWorktreeFolder,
   execute,
   tidyBranch,
   tidyWorktree,

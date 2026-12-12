@@ -26,8 +26,10 @@ export const CATALOG_DIR = path.join(ORCH, 'checks-catalog');
 export const DOC = path.join(ROOT, 'plugin', 'docs', 'checks.md');
 export const COMMAND = 'npm run docs:checks';
 const require = createRequire(import.meta.url);
-const CATALOG = require(path.join(ORCH, 'lib', 'checksCatalog.js'));
-const SCAN = require(path.join(ORCH, 'lib', 'checksScan.js'));
+// Fixed relative strings: scripts/test-changed.mjs follows them, while a computed path.join gave a false FULL for every
+// change that reached this file (test audit 11.12).
+const CATALOG = require('../plugin/scripts/orchestrator/lib/checksCatalog.js');
+const SCAN = require('../plugin/scripts/orchestrator/lib/checksScan.js');
 
 export const MARKERS = {
   table: ['<!-- checks-table:start -->', '<!-- checks-table:end -->'],

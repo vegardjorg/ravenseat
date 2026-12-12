@@ -78,6 +78,7 @@ const NO_ADVICE = Object.freeze({
   'limits.nightWindow': RHYTHM,
   'gates.quick': OWN_COMMANDS,
   'gates.full': OWN_COMMANDS,
+  'gates.quarantine': 'Which tests may count as quarantined is the owner\'s list (quarantine.json, each with a reason and an expiry); no machine or project fact shows that a red test is safe to pass.',
   'baseGate.timeoutSec': 'gates.timeoutSec carries the advice from the gate times; this wider limit is the fallback for receive and merge.',
   'permissions.enabled': 'Whether Ravenseat shapes permission prompts at all is a choice of how much the owner approves by hand, not a fact the machine shows.',
   'permissions.checkpoints': 'The checkpoint asks are a safety choice; turning them off is flagged as a weakened guard, so no advice argues for it.',

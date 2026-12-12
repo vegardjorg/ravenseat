@@ -1,0 +1,92 @@
+'use strict';
+// REVIEW-PILE (owner 11.12): pulse-check was blind to the review column. A task delivered, got its answer or its
+// reviews, and then sat in review for hours with nothing listing it (stuckSweep's staleReview waits 3 days and is no
+// ACTION). These are the ACTION lines for a review task nobody has touched for `idleMin` minutes:
+//   RESUME   every question it asked is answered, but no round runs (the answer is in its mission)
+//   STUCK    an open block that is not the owner's (gate-red, merge-guard, merge-stopped, ...)
+//   IDLE     no block: close its review items and merge it, or start the fix round its findings need
+// A task that waits on an unanswered owner question is the owner's, never an ACTION (pulse-check rule). Pure: the
+// queue in, lines out.
+
+const OWNER_CODES = new Set(['track-question', 'owner-question']);
+const RH = require('./logic/reviewHold.js');
+const AT = require('./logic/attempt.js');
+
+function lastTouch(o) {
+  const times = [o.review_at, o.report_received, o.started, o.resumed];
+  for (const b of Array.isArray(o.blocks) ? o.blocks : []) times.push(b.from, b.to);
+  // A remark is a string that starts with its ISO time ("2026-12-11T12:52:52.935Z merged ..."); an object keeps .time.
+  for (const r of Array.isArray(o.remarks) ? o.remarks.slice(-3) : [])
+    times.push(typeof r === 'string' ? r.split(' ', 1)[0] : r?.time);
+  for (const x of Array.isArray(o.attempts) ? o.attempts.slice(-1) : []) times.push(x?.reserved, x?.started, x?.ended);
+  let best = 0;
+  for (const t of times) {
+    const ms = typeof t === 'number' ? t : Date.parse(t ?? '');
+    if (Number.isFinite(ms) && ms > best) best = ms;
+  }
+  return best;
+}
+
+function openBlock(o) {
+  const list = Array.isArray(o.blocks) ? o.blocks : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) if (list[i] && !list[i].to) return list[i];
+  return null;
+}
+
+/**
+ * The newest block when it is a closed owner block whose registered questions are all answered and no round has
+ * started since it closed. `resolve` closes such a block at once (questions.js closeAnsweredBlocks), so an open-block
+ * check alone never saw an answered question (audit P0-1, 11.12).
+ */
+function answeredClosedBlock(o, resolved) {
+  const list = Array.isArray(o.blocks) ? o.blocks : [];
+  const b = list[list.length - 1];
+  if (!b || !b.to || !OWNER_CODES.has(b.code)) return null;
+  const reg = Array.isArray(b.registered) ? b.registered : [];
+  if (!reg.length || !reg.every((id) => resolved.has(id))) return null;
+  const closed = Date.parse(b.to);
+  const roundSince = (Array.isArray(o.attempts) ? o.attempts : []).some((x) => Date.parse(x?.started ?? '') > closed);
+  return roundSince ? null : b;
+}
+
+/**
+ * @param {object} queue
+ * @param {{ now?: number, idleMin?: number, cli?: string }} [opts]
+ * @returns {string[]} one ACTION line per idle review task
+ */
+function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravenseat' } = {}) {
+  // stuck.reviewIdleMin 0 (or less) turns the lines off.
+  if (!(Number(idleMin) > 0)) return [];
+  const resolved = new Set(queue?.resolved ?? []);
+  const out = [];
+  for (const o of queue?.tasks ?? []) {
+    if (o.status !== 'review' || o.picked_by) continue;
+    // Held in review (park): set aside on purpose until its time ends or someone continues it.
+    if (RH.heldInReview(o, now)) continue;
+    // A round that is reserved or running is not idle: RESUME or IDLE for it would start a second agent on the same
+    // task (recent-commits audit P0-1, 12.12).
+    if (AT.hasOpen(o.attempts)) continue;
+    const open = openBlock(o);
+    const block = open ?? answeredClosedBlock(o, resolved);
+    const reg = Array.isArray(block?.registered) ? block.registered : [];
+    const answered = !!block && OWNER_CODES.has(block.code) && reg.length > 0 && reg.every((id) => resolved.has(id));
+    if (open && OWNER_CODES.has(open.code) && !answered) continue;
+    // A question registered on the task without a block (waiting_on, merge_waiting_on) waits on the owner as well.
+    const waits = [...(Array.isArray(o.waiting_on) ? o.waiting_on : []), ...(Array.isArray(o.merge_waiting_on) ? o.merge_waiting_on : [])];
+    if (!answered && waits.some((q) => !resolved.has(q))) continue;
+    const touched = lastTouch(o);
+    const idle = touched ? Math.round((now - touched) / 60_000) : null;
+    // An answered question is reported at once: the round is ready and waits on nobody but the orchestrator.
+    if (!answered && idle != null && idle < idleMin) continue;
+    const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
+    if (answered)
+      out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
+    else if (open)
+      out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);
+    else
+      out.push(`IDLE ${o.id}${since}: in review, nothing open on it. Next: ${cli} review-item ${o.id} (close or map the findings), then ${cli} merge ${o.id}; or a fix round when a finding needs one.`);
+  }
+  return out;
+}
+
+module.exports = { reviewIdleItems, lastTouch };

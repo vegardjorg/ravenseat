@@ -1,0 +1,344 @@
+// =============================================================
+// orchestratorHelp.test.ts: pure decisions in the gate runner (gates.mjs), worktree preparation
+// (prepare-track.mjs) and the link list shared with cleanup-worktree.mjs.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+import {
+  firstErrorLine,
+  continueDecision,
+  gateType,
+  branchDecision,
+  pnpmRows,
+  resultLine,
+  trackLinks,
+  worktreeWithBranch,
+} from '../../../../plugin/scripts/orchestrator/lib/orchestratorHelp';
+
+describe('gateType', () => {
+  it('recognizes common tools', () => {
+    expect(gateType('npx tsc --noEmit')).toBe('tsc');
+    expect(gateType('npx eslint .')).toBe('eslint');
+    expect(gateType('npx prettier --check .')).toBe('prettier');
+    expect(gateType('npx vitest run')).toBe('test');
+    expect(gateType('npm test')).toBe('test');
+    expect(gateType('node --test')).toBe('test');
+    expect(gateType('make check')).toBe('other');
+  });
+});
+
+describe('first error line', () => {
+  const root = 'C:\\repo';
+
+  it('tsc', () => {
+    const text =
+      'something\nlib/a.ts(3,5): error TS2322: Type string is not assignable to type number.\nmore';
+    expect(firstErrorLine('tsc', text, root)).toBe(
+      'lib/a.ts(3,5): error TS2322: Type string is not assignable to type number.',
+    );
+  });
+
+  it('eslint: combines the file path with the first error (not warning), relative to the root', () => {
+    const text = [
+      '',
+      'C:\\repo\\lib\\a.ts',
+      '  2:1  warning  Unused  no-unused-vars',
+      '  4:9  error    x is not defined  no-undef',
+      '',
+      '✖ 2 problems',
+    ].join('\n');
+    expect(firstErrorLine('eslint', text, root)).toBe('lib\\a.ts:4:9 x is not defined no-undef');
+  });
+
+  it('prettier: the first file that is not formatted', () => {
+    const text =
+      'Checking formatting...\n[warn] lib/a.ts\n[warn] Code style issues found in the above file. Run Prettier with --write to fix.';
+    expect(firstErrorLine('prettier', text, root)).toBe('not formatted: lib/a.ts');
+  });
+
+  it('test: the first failing test, not console blocks', () => {
+    const text = '  ● Console\n\n    console.log x\n\n  ● date › offset in July is -120\n';
+    expect(firstErrorLine('test', text, root)).toBe('● date › offset in July is -120');
+    expect(firstErrorLine('test', 'ok\n FAIL  lib/a.test.ts\n', root)).toBe('FAIL lib/a.test.ts');
+  });
+
+  it('generic: removes colors, finds the ERROR line, otherwise the last line', () => {
+    expect(firstErrorLine('other', '\u001b[31mok\nERROR: 2 new violations\nend', root)).toBe(
+      'ERROR: 2 new violations',
+    );
+    expect(firstErrorLine('other', 'line 1\nlast line\n\n', root)).toBe('last line');
+  });
+
+  // SIG-PASSLINE (INSP-15): a passing vitest line with the word "failed" in its title was picked as the
+  // failure signature of test-changed.mjs gates, so unrelated red gates were lumped together.
+  const passThenFail = [
+    ' RUN  v3.2.4 C:/repo',
+    '',
+    ' ✓ lib/a.test.ts > JAM-3: a failed test before the budget stops the merge 4ms',
+    ' ✔ lib/c.test.ts > retries a failed fetch 2ms',
+    ' × lib/b.test.ts > parses the date 3ms',
+    '   → expected 1 to be 2',
+    '',
+    ' Test Files  1 failed | 1 passed (2)',
+  ].join('\n');
+
+  it('test-changed.mjs and test-phases.mjs gates: the failing test, not a passing line with "failed"', () => {
+    for (const cmd of ['node scripts/test-changed.mjs --gate', 'node scripts/test-phases.mjs']) {
+      expect(gateType(cmd)).toBe('test');
+      expect(firstErrorLine(gateType(cmd), passThenFail, root)).toBe(
+        '× lib/b.test.ts > parses the date 3ms',
+      );
+    }
+  });
+
+  it('generic: skips lines that start with a pass mark', () => {
+    expect(firstErrorLine('other', passThenFail, root)).toBe(
+      '× lib/b.test.ts > parses the date 3ms',
+    );
+  });
+});
+
+describe('resultLine', () => {
+  it('GREEN and RED', () => {
+    expect(resultLine({ name: 'tsc', status: 'GREEN', sec: 12.4 }, 5)).toBe('tsc   GREEN 12 s');
+    expect(resultLine({ name: 'test', status: 'RED', sec: 40, first: 'x' }, 5)).toBe(
+      'test  RED 40 s: x',
+    );
+    expect(resultLine({ name: 'test', status: 'RED', sec: 1 }, 5)).toBe('test  RED 1 s');
+  });
+});
+
+describe('preparation: branch choice', () => {
+  it('keeps the correct branch', () => {
+    expect(
+      branchDecision({ current: 'queue/A-1', branch: 'queue/A-1', dirty: true, ownCommits: 3 }),
+    ).toEqual({ action: 'keep' });
+  });
+  it('checks out a clean, new worktree branch', () => {
+    expect(
+      branchDecision({
+        current: 'worktree-agent-x',
+        branch: 'queue/A-1',
+        dirty: false,
+        ownCommits: 0,
+      }),
+    ).toEqual({ action: 'checkout' });
+  });
+  it('denies when work would be lost', () => {
+    expect(
+      branchDecision({ current: 'another', branch: 'queue/A-1', dirty: true, ownCommits: 0 })
+        .action,
+    ).toBe('deny');
+    expect(
+      branchDecision({ current: 'another', branch: 'queue/A-1', dirty: false, ownCommits: 2 })
+        .action,
+    ).toBe('deny');
+  });
+  // An existing queue/<id> with commits ahead of the base (after release) must never be reset with -B.
+  it('switches to an existing branch with commits ahead of the base instead of resetting it', () => {
+    expect(
+      branchDecision({
+        current: 'worktree-agent-x',
+        branch: 'queue/X',
+        dirty: false,
+        ownCommits: 0,
+        measureCommits: 3,
+      }),
+    ).toEqual({ action: 'switch', measureCommits: 3 });
+  });
+  it('denies taking over an existing branch with commits from a dirty worktree', () => {
+    const b = branchDecision({
+      current: 'worktree-agent-x',
+      branch: 'queue/X',
+      dirty: true,
+      ownCommits: 0,
+      measureCommits: 2,
+      base: 'main',
+    });
+    expect(b.action).toBe('deny');
+    expect(b.reason).toContain('queue/X exists with 2 commit(s) ahead of main');
+  });
+  it('still denies when the worktree branch has commits, even if the target branch has some too', () => {
+    expect(
+      branchDecision({
+        current: 'another',
+        branch: 'queue/X',
+        dirty: false,
+        ownCommits: 1,
+        measureCommits: 2,
+      }).action,
+    ).toBe('deny');
+  });
+  it('resets an existing branch without commits ahead of the base (nothing is lost)', () => {
+    expect(
+      branchDecision({
+        current: 'worktree-agent-x',
+        branch: 'queue/X',
+        dirty: false,
+        ownCommits: 0,
+        measureCommits: 0,
+      }),
+    ).toEqual({ action: 'checkout' });
+  });
+});
+
+// --continue takes over an existing branch (fix round or continuation in a new agent) without reset.
+describe('preparation: --continue', () => {
+  const basis = {
+    current: 'worktree-agent-x',
+    branch: 'queue/X',
+    exists: true,
+    dirty: false,
+    ownCommits: 0,
+    otherWorktree: null,
+  };
+  it('switches to the branch without reset when it exists and is available', () => {
+    expect(continueDecision(basis)).toEqual({ action: 'switch' });
+  });
+  it('keeps the branch when the worktree is already on it', () => {
+    expect(continueDecision({ ...basis, current: 'queue/X', dirty: true })).toEqual({
+      action: 'keep',
+    });
+  });
+  it('denies when the branch does not exist (nothing to continue)', () => {
+    const b = continueDecision({ ...basis, exists: false });
+    expect(b.action).toBe('deny');
+    expect(b.reason).toContain('queue/X does not exist');
+  });
+  it('denies with path and detach command when the branch is checked out in another worktree', () => {
+    const b = continueDecision({ ...basis, otherWorktree: 'C:/wt/old' });
+    expect(b.action).toBe('deny');
+    expect(b.reason).toContain('C:/wt/old');
+    expect(b.reason).toContain('git -C "C:/wt/old" switch --detach');
+  });
+  it('denies from a dirty worktree', () => {
+    expect(continueDecision({ ...basis, dirty: true }).action).toBe('deny');
+  });
+  it('denies from a detached HEAD with commits not on the base (they would be left dangling)', () => {
+    const b = continueDecision({ ...basis, current: '', ownCommits: 2 });
+    expect(b.action).toBe('deny');
+    expect(b.reason).toContain('2 commit(s)');
+  });
+  it('switches from a worktree branch with its own commits (they stay on that branch)', () => {
+    expect(continueDecision({ ...basis, ownCommits: 2 })).toEqual({ action: 'switch' });
+  });
+});
+
+describe('preparation: worktreeWithBranch', () => {
+  const porcelain = [
+    'worktree C:/repo/example',
+    'HEAD aaa',
+    'branch refs/heads/main',
+    '',
+    'worktree C:/repo/example/.claude/worktrees/agent-1',
+    'HEAD bbb',
+    'branch refs/heads/queue/X',
+    '',
+    'worktree C:/repo/example/.claude/worktrees/agent-2',
+    'HEAD ccc',
+    'detached',
+    '',
+  ].join('\n');
+  it('finds the worktree the branch is checked out in', () => {
+    expect(worktreeWithBranch(porcelain, 'queue/X')).toBe('C:/repo/example/.claude/worktrees/agent-1');
+  });
+  it('gives null when the branch is not checked out anywhere', () => {
+    expect(worktreeWithBranch(porcelain, 'queue/Y')).toBeNull();
+  });
+  it('does not confuse queue/X with queue/X-r1', () => {
+    expect(worktreeWithBranch(porcelain.replace('queue/X', 'queue/X-r1'), 'queue/X')).toBeNull();
+  });
+  it('tolerates CRLF from git on Windows', () => {
+    expect(worktreeWithBranch(porcelain.split('\n').join('\r\n'), 'main')).toBe('C:/repo/example');
+  });
+});
+
+describe('the link list (sharedLinks)', () => {
+  it('normalizes and removes invalid and duplicate paths', () => {
+    expect(
+      trackLinks(['node_modules', 'web\\node_modules/', './node_modules', '../out', '/abs', 'C:/x', '']),
+    ).toEqual(['node_modules', 'web/node_modules']);
+  });
+  it('tolerates an empty and an invalid list', () => {
+    expect(trackLinks([])).toEqual([]);
+    expect(trackLinks('node_modules' as unknown as string[])).toEqual([]);
+  });
+});
+
+describe('glob paths in sharedLinks (TTM-6)', () => {
+  // A main tree in memory: folder -> its sub folders. "" is the root.
+  const tree: Record<string, string[]> = {
+    '': ['packages', 'apps', 'node_modules'],
+    packages: ['a', 'b', 'c', '.cache'],
+    'packages/a': ['node_modules', 'src'],
+    'packages/b': ['src'],
+    'packages/c': ['node_modules'],
+    apps: ['web'],
+    'apps/web': ['node_modules'],
+  };
+  const listDirs = (rel: string) => tree[rel] ?? [];
+
+  it('expands packages/*/node_modules to the existing folders only', () => {
+    expect(trackLinks(['node_modules', 'packages/*/node_modules'], { listDirs })).toEqual([
+      'node_modules',
+      'packages/a/node_modules',
+      'packages/c/node_modules',
+    ]);
+  });
+  it('matches a * inside a segment, one level per *', () => {
+    expect(trackLinks(['*/*/node_modules'], { listDirs })).toEqual([
+      'apps/web/node_modules',
+      'packages/a/node_modules',
+      'packages/c/node_modules',
+    ]);
+    expect(trackLinks(['pack*/a/node_modules', 'packages/*/node_modules/x'], { listDirs })).toEqual([
+      'packages/a/node_modules',
+    ]);
+  });
+  it('drops "..", absolute, empty and ** paths with a glob', () => {
+    expect(
+      trackLinks(['packages/*/../node_modules', '../*/node_modules', '/x/*', 'C:/*', '**/node_modules', 'p/**'], {
+        listDirs,
+      }),
+    ).toEqual([]);
+  });
+  it('never matches hidden folders with *', () => {
+    expect(trackLinks(['packages/*'], { listDirs })).toEqual(['packages/a', 'packages/b', 'packages/c']);
+  });
+  it('stops at 500 links', () => {
+    const many: Record<string, string[]> = { '': ['p'], p: Array.from({ length: 700 }, (_, i) => `x${i}`) };
+    const out = trackLinks(['node_modules', 'p/*'], { listDirs: (r: string) => many[r] ?? [] });
+    expect(out).toHaveLength(500);
+    expect(out[0]).toBe('node_modules');
+  });
+  it('a folder that cannot be read gives no links', () => {
+    const broken = () => {
+      throw new Error('EACCES');
+    };
+    expect(trackLinks(['node_modules', 'packages/*/node_modules'], { listDirs: broken })).toEqual(['node_modules']);
+  });
+});
+
+describe('pnpmRows (TTM-6)', () => {
+  it('says nothing without pnpm-lock.yaml', () => {
+    expect(pnpmRows({ lockFile: false, worktreeDir: 'C:/r/.claude/worktrees', storeDir: 'D:/s', sameDisk: false })).toEqual([]);
+  });
+  it('gives the worktree tip as INFO', () => {
+    const rows = pnpmRows({ lockFile: true, worktreeDir: 'C:/r/.claude/worktrees', storeDir: 'C:/s', sameDisk: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('INFO');
+    expect(rows[0].message).toMatch(/virtualStoreType: global/);
+    expect(rows[0].fix).toMatch(/sharedLinks/);
+  });
+  it('warns when the worktree folder and the store are on different drives', () => {
+    const rows = pnpmRows({ lockFile: true, worktreeDir: 'C:/r/.claude/worktrees', storeDir: 'D:/pnpm-store', sameDisk: false });
+    expect(rows.map((r) => r.status)).toEqual(['INFO', 'WARN']);
+    expect(rows[1].message).toMatch(/D:\/pnpm-store/);
+    expect(rows[1].fix).toMatch(/store-dir/);
+  });
+  it('an unknown drive gives no WARN', () => {
+    expect(pnpmRows({ lockFile: true, worktreeDir: 'C:/r', storeDir: null, sameDisk: null }).map((r) => r.status)).toEqual([
+      'INFO',
+    ]);
+  });
+});

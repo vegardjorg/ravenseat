@@ -31,10 +31,10 @@ branch, merging and pushing; you only do your track.
   or it cannot start) or a command needs a Windows-only cmdlet (for example `Get-CimInstance`), and say why in
   `track-result.md`. The push guard denies PowerShell lines it cannot read (`$env:X = …`, `$LASTEXITCODE`, `$_` in a
   script block, a variable as the command); in Bash write `X=value command` instead.
-- Gates: run the precheck first (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at the
-  first red one). Only a green precheck goes on to the class's full gate, as the mission says (D and D+:
-  `ravenseat gates --full`, must be green before delivery). Never run the quick gate on top of it: `ravenseat receive`
-  runs it on your delivered tip. Never write your own check script. Read the log file of a red gate instead of running
+- Gates (TPL-1, every class): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files,
+  stops at the first red one), the task's done command and your targeted tests, then deliver with `gates=TARGETED`.
+  Never run the quick or the full gate yourself: `ravenseat receive` runs the gate on your delivered tip, and the full
+  suite runs at merge and before a push. Never write your own check script. Read the log file of a red gate instead of running
   it again.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
   your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.

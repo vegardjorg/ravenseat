@@ -652,6 +652,13 @@ function removeCleanCopy() {
 function onSignal(sig) {
   if (runningChild) killTree(runningChild);
   releaseSlot();
+  // Ending by the signal below fires no 'exit' on POSIX, so the evidence lock is given back here (audit P0-7). Before
+  // its variables exist (a signal during start-up) there is nothing to give back.
+  try {
+    releaseEvidenceLock();
+  } catch {
+    /* error-ignored: no lock taken yet */
+  }
   removeGateTemp(); // ending by the signal below fires no 'exit' on POSIX
   removeCleanCopy(); // after the tree is killed, so no process holds its files
   if (process.platform === 'win32') process.exit(3221225786);
@@ -1113,7 +1120,7 @@ if (mode === 'full' && require('./lib/gateEvidence.js').modeOf(K) === 'external'
           checks: c.checks,
           branch: (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null,
         });
-        if (file && GE.append(file, entry)) {
+        if (file && GE.append(file, entry, { waitMs: GE.lockWaitMs(K) })) {
           console.log(`EXTERNAL CI GREEN: ${c.reason}; recorded as the full gate for that commit (gateEvidence.mode external). Nothing ran here.`);
           process.exit(0);
         }
@@ -1349,7 +1356,8 @@ function releaseEvidenceLock() {
 process.on('exit', releaseEvidenceLock);
 if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
-  const lockRoot = `${evidenceFile()}.lock`;
+  const GE = require('./lib/gateEvidence.js');
+  const lockRoot = GE.lockRoot(evidenceFile()); // RACE-1b: the one lock root lib/gateEvidence.js uses
   const who = {
     project: K.projectName ?? path.basename(K.root),
     kind: mode,
@@ -1392,7 +1400,15 @@ if (evidenceWanted().wanted && evidenceFile()) {
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
     holdLock(got.slot);
     if (got.waitSec >= 1) START = startState();
-    if (gaveBack) await takeSlot();
+    if (gaveBack) {
+      // The lease ceiling counts from the lock, so a long wait for the slot again could pass it and end the run as
+      // NOT COMPLETED (audit 11.12): the ceiling is raised by that wait (leaseCeilingSec is 3 x budget + 10 min, so a
+      // third of the wait on the budget adds the whole wait).
+      const t = Date.now();
+      await takeSlot();
+      const waitedSec = Math.round((Date.now() - t) / 1000);
+      if (waitedSec > 0 && budgetSec > 0) raiseLease(budgetSec + waitedSec / 3);
+    }
   }
 }
 
@@ -1836,10 +1852,18 @@ function raiseLease(grantedSec) {
       fs.rmSync(tmp, { force: true });
       return;
     }
-    fs.renameSync(tmp, file);
+    // GT-LEASE-1: on Windows a rename over holder.json fails while a waiter has it open; retried a few times
+    // (stateFile.js), and a failure that remains is one line on stderr instead of silence.
+    try {
+      require('./lib/stateFile.js').renameWithRetry(tmp, file);
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw e;
+    }
     s.holder.ceilingSec = JSON.parse(text).ceilingSec;
-  } catch {
-    // error-ignored: the lease keeps its first ceiling; the run itself is not affected
+  } catch (e) {
+    // The lease keeps its first ceiling; the run itself is not affected.
+    process.stderr.write(`(gate slot: could not raise the lease ceiling: ${String(e?.message ?? e).split('\n')[0]})\n`);
   }
 }
 
@@ -1970,7 +1994,8 @@ if (FILE_PLAN?.runs.length) {
   const results = [];
   for (const run of FILE_PLAN.runs) {
     const t0 = Date.now();
-    const r = await runShell(run.rerun, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS });
+    // stallMs as on the main run: a hung rerun ends as STALLED instead of holding the slot for its whole budget (audit P0-7).
+    const r = await runShell(run.rerun, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
     const sec = (Date.now() - t0) / 1000;
     results.push(r);
     const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
@@ -2085,7 +2110,7 @@ if (RERUN.commands.length) {
   let rerunTimedOut = false;
   for (const command of RERUN.commands) {
     const t0 = Date.now();
-    const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS });
+    const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
     const sec = (Date.now() - t0) / 1000;
     // A rerun only follows a real red (a time-out is never rerun), so a stop here leaves the command red: the first run
     // failed. Only the verdict line names the stop; timedOutGates (the closing line's TIMEOUT count) stays first-run only.

@@ -2,8 +2,7 @@
 // clients/antigravity/index.js: the Antigravity adapter (AG-INT-1). Pure functions only: it builds what to start, it
 // never starts a process, registers a hook or writes a file.
 //
-// NOT REGISTERED: this folder is not in ADAPTERS in lib/clients/index.js, so nothing in the queue reaches it yet.
-// Registering it is one line there (owned by CLI-B1); until A1-A5 in plans/antigravity-orchestrator-build-plan-2026-12-07.md
+// Registered in lib/clients/index.js (ENTRIES). Until A1-A5 in plans/antigravity-orchestrator-build-plan-2026-12-07.md
 // are answered by a real Antigravity run, `readiness` says what is still unverified.
 //
 // What it does: turns a mission descriptor (lib/logic/missionDescriptor.js) into a dispatch intent, in one of two
@@ -278,15 +277,16 @@ function forExecution(execution) {
   };
 
   if (execution === 'native') {
-    /** A fix round continues the agent that delivered: send_message to its conversationId, one line each. */
+    /**
+     * A fix round continues the agent that delivered: send_message to its conversationId, one line each. Both fields
+     * are JSON-quoted (AG-INT-1b, review L4), so a message with " Recipient=" or a quote in it cannot add a field or end
+     * one early; U+2028 and U+2029, which JSON leaves as they are, are refused with the line breaks.
+     */
     adapter.continueLine = ({ agent, message }) => {
-      if (typeof agent !== 'string' || !agent.trim() || /[\r\n]/.test(agent)) {
-        throw new Error('Valid single-line conversationId required for continueLine');
-      }
-      if (typeof message !== 'string' || !message.trim() || /[\r\n]/.test(message)) {
-        throw new Error('Valid single-line message required for continueLine');
-      }
-      return `send_message Recipient=${agent} Message=${message}`;
+      const oneLine = (v) => typeof v === 'string' && v.trim() && !/[\r\n\u2028\u2029]/.test(v);
+      if (!oneLine(agent)) throw new Error('Valid single-line conversationId required for continueLine');
+      if (!oneLine(message)) throw new Error('Valid single-line message required for continueLine');
+      return `send_message Recipient=${JSON.stringify(agent)} Message=${JSON.stringify(message)}`;
     };
   }
   return Object.freeze(adapter);

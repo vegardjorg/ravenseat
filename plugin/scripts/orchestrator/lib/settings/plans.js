@@ -8,8 +8,7 @@
 // ./requires.js. The row's place in this list is its place on the board and in `ravenseat settings`.
 //
 // Used by: lib/settingsRegistry.js.
-// Tested in: lib/__tests__/settingsRegistry.test.ts (coverage, complete rows) and
-// lib/__tests__/settingsRegistrySplit.test.ts (no row lost, moved or changed by the split).
+// Tested in: lib/__tests__/settingsRegistry.test.ts (coverage, complete rows).
 // =============================================================
 'use strict';
 
@@ -134,7 +133,7 @@ const ROWS = Object.freeze([
   // once stage 1 is merged. That stops work, so the default only offers it, as the recommended answer for a gated plan
   // (L, XL or a zone) and for "smallest version first"; nothing is held without that choice. always stages every gated
   // plan without asking; off queues it all startable, as before.
-  // The board says "step" only for a focus step (queueFocusB17.test.ts), so this text says "first part".
+  // The board says "step" only for a focus step (boardUiFocus.test.ts), so this text says "first part".
   row('plans.checkpoint', 'plans', 'choice', 'Queue large plans in parts',
     'A large plan (L, XL or a sensitive zone), or "smallest version first": /add-to-queue offers to queue the first ' +
     'part and the rest waiting on one checkpoint question, which opens when the first part is done (Continue, Adjust ' +

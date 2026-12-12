@@ -11,7 +11,7 @@
 // viewRoutes(ctx) binds them, so queue-board.mjs calls them with the old arguments.
 //
 // Used by: queue-board.mjs (the GET routes, write() and the static pages).
-// Tested in: lib/__tests__/queueBoardState.test.ts, queueBoardServe.test.ts, queueBoardFeatures.test.ts and queueBoardMetrics.test.ts.
+// Tested in: lib/__tests__/queueBoardState.test.ts, queueBoardServe.test.ts, boardUiInteract.test.ts and boardUiStats.test.ts.
 // =============================================================
 import fs from 'node:fs';
 import { createRequire } from 'node:module';

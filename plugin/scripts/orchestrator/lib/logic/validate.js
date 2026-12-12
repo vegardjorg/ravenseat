@@ -35,7 +35,19 @@ function validate(o, existing = [], register) {
   for (const field of ['depends_on', 'waiting_on', 'merge_waiting_on', 'owned_files', 'owner_db', 'shared_patch', 'hotspot_patch', 'reads']) {
     if (o[field] != null && !Array.isArray(o[field])) error.push(`${field} must be a list`);
   }
-  if (o.value != null && !(o.value >= 1 && o.value <= 10)) error.push('value must be 1–10');
+  // Numbers as numbers: true and "5" passed the range test by coercion (audit 11.12).
+  const num = (v) => typeof v === 'number' && Number.isFinite(v);
+  if (o.value != null && !(num(o.value) && o.value >= 1 && o.value <= 10)) error.push('value must be 1–10');
+  for (const field of ['content_min', 'migr_tens', 'priority_bonus'])
+    if (o[field] != null && !num(o[field])) error.push(`${field} must be a number`);
+  // An external row (logic/external.js, status external) is a record, not work, and carries content_min 0 on purpose.
+  const externalRow = o.external === true && o.status === 'external';
+  if (o.content_min != null && num(o.content_min) && o.content_min <= 0 && !externalRow)
+    error.push('content_min must be above 0');
+  // hotspot_patch is checked by lib/hotspots.js.
+  for (const field of ['depends_on', 'waiting_on', 'merge_waiting_on', 'owned_files', 'owner_db', 'shared_patch', 'reads'])
+    if (Array.isArray(o[field]) && o[field].some((x) => typeof x !== 'string'))
+      error.push(`${field} must be a list of text`);
   // `fixes`: the task(s) this one fixes (lib/fixLinks.js). The shape here; add and edit also check that the ids exist.
   error.push(...require('../fixLinks.js').fixesShapeError(o));
   // `sources`: the task's own reading material ([{ path, anchor?, role? }], narrowing its plan entry), checked with the
@@ -151,9 +163,10 @@ function dependencyCycles(tasks = []) {
  * The error for a task whose depends_on would close a cycle in the queue as it will be (`after` holds the task in its
  * new form). Empty when there is no cycle through the task. A cycle is never started: every task in it waits on another.
  */
-function cycleError(o, after = []) {
+function cycleError(o, after = [], { cycles = null } = {}) {
   if (!o?.id) return [];
-  const own = dependencyCycles(after).filter((c) => c.includes(o.id));
+  // `cycles`: dependencyCycles(after) computed once by a caller that checks many tasks (bulk add; audit 11.12).
+  const own = (cycles ?? dependencyCycles(after)).filter((c) => c.includes(o.id));
   return own.map((c) => `depends_on would create a cycle: ${c.join(' -> ')} (none of them could ever start; remove one of the dependencies)`);
 }
 

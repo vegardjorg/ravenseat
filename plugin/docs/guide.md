@@ -16,7 +16,7 @@ instead, and the part that does it.
 | The plan lives in a chat that ends | Close it, crash, or start a second chat, and the plan is gone or split in two | The queue, each task, the plan register and accepted design choices are **plain files** in your repo | `queue.json`, [plan register](plan-register.md), [catalog](catalog.md) |
 | Two chats, one checkout | They edit the same files and undo each other | Each task has its **own worktree and branch**; merges go one at a time | [Worktrees and merge order](orchestration.md) |
 | "Tests passed," says the agent | You take its word, or check every run yourself | Ravenseat **runs your checks itself** on the exact commit, and only that record opens a merge | [Gates](queue.md), [guarantees](#guarantees-and-limits) |
-| Rules in `CLAUDE.md` hold most of the time | Now and then an agent pushes, edits its own config or skips a test | The rules that matter are **enforced by code**: agents cannot push, write control files or mark their own work tested | [Guards](#safety-baseline-in-full), [red team tests](redteam.md) |
+| Rules in `CLAUDE.md` hold most of the time | Now and then an agent pushes, edits its own config or skips a test | The rules that matter are **enforced by code**: agents cannot push, write control files or mark their own work tested | [Guards](#safety-baseline-in-full), [red team tests](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md) |
 | You are asked about everything, or about nothing | Small things interrupt you, big things are decided silently | Only what **needs a person** reaches you, with a recommendation and the work it blocks; each delivery lists what the agent assumed | [Decisions](board.md#a-tour) |
 | A red run is your evening | You debug each failure by hand | A **fresh agent** gets the findings and fixes it; still blocked, it becomes one decision while other tasks go on | [Fix rounds](orchestration.md) |
 | Last month's decision is forgotten | An agent brings back the library you rejected | Accepted choices go into every mission, and a proposal that matches something you **chose not to build** gets a note | [Catalog, Not building](catalog.md#not-building) |
@@ -568,7 +568,7 @@ cannot push at all, so these gaps only apply to your own pushes from the main se
 A focus marker (`.only(`, `fit(`, `fdescribe(`) added to a test file stops the merge (`--allow-focus` overrides, logged), since the other tests never ran. Deleted tests, skip markers and a test file left with no assertions do not stop a merge: a skip can be intended. `ravenseat receive` prints a `WARN test
 weakening` line and the reviewers decide; for a class K task with no reviewer agent, read that line yourself.
 Removing some assertions while one remains is not named. What the red team tests show, and cannot show, is on the
-[red team page](redteam.md).
+[red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md).
 
 ## Not included
 

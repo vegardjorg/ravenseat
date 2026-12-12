@@ -119,7 +119,7 @@ export function cmdShowSummary() {
   const wiringLine = require('./lib/wiringItems.js').summaryLine(queue.tasks, CLI);
   if (wiringLine) console.log(wiringLine);
   // The calibrated cost estimate (~$x) on the startable lines and the budget outlook (lib/costEstimate.js).
-  const costModel = CE.costModel(queue);
+  const costModel = CE.costModel(qa().withArchive(queue, FOLDER));
   for (const l of L.summaryView(queue, {
     uncommitted: uncommittedPaths(),
     dailyUsage: dailyUsageFor(queue),
@@ -173,7 +173,7 @@ export function cmdShow() {
   };
   const withStep = rk.applies || queue.tasks.some((o) => L.parkedNow(o, rk.now));
   // The calibrated cost estimate (~$x) next to the minute estimate (lib/costEstimate.js); the order is unchanged.
-  const costModel = CE.costModel(queue);
+  const costModel = CE.costModel(qa().withArchive(queue, FOLDER));
   const costCol = (o) => CE.costText(CE.calibratedCost(o, costModel));
   const rows = queue.tasks
     .filter((o) => o.status !== 'proposed' && !L.isExternalRow(o) && !L.inBatchQueue(o))

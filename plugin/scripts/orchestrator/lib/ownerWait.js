@@ -21,12 +21,13 @@
 //
 // The reminder line (IN-9 #61): waitingOnYouLine gives "N waiting on you: <ids>" for the open owner questions, which
 // `orchestrator pulse` and `receive` print so the orchestrator repeats it in the chat instead of asking in a blocking
-// dialog. Ids only, never question text.
+// dialog. Ids only, never question text. With `quiet` (OQ-QUIET) the line comes only when the set of open ids changed
+// since the last print in the session, after compaction (forgetQuiet) or when asked (force).
 //
 // Everything here is pure (queue in, list out) apart from the heartbeat reader, which the board calls.
 // Used by: cli/wait.mjs and queue-board.mjs (the "Orchestrator listening" line in "Waiting on you"); cli/orchestrator.mjs
-// and cli/merge/receiveRecord.mjs (waitingOnYouLine); hook-context.mjs and hook-after-compact.mjs (decideLine,
-// inTrackSession: the decide-list reminder, one copy for both hooks).
+// and cli/merge/receiveRecord.mjs (waitingOnYouLine, with quiet); hook-context.mjs and hook-after-compact.mjs (decideLine,
+// inTrackSession: the decide-list reminder, one copy for both hooks; hook-after-compact.mjs also forgetQuiet).
 // Tested in: lib/__tests__/ownerWait.test.ts.
 // =============================================================
 'use strict';
@@ -184,14 +185,21 @@ function heartbeatState(folder, now = Date.now()) {
  */
 const REMINDERS = ['ladder', 'full', 'off'];
 const RECOMMEND_MAX = 40;
-function waitingOnYouLine(queue, { max = 10, reminder = 'ladder' } = {}) {
+/**
+ * @param {object} queue
+ * @param {{ max?: number, reminder?: string, quiet?: QuietOptions|null }} [o]  quiet: print only when the open set
+ *   changed (see quietSays); without it, or with reminder "full", the line comes every time.
+ */
+function waitingOnYouLine(queue, { max = 10, reminder = 'ladder', quiet = null } = {}) {
   if (reminder === 'off') return null;
   // Lazy: statisticsSections pulls in queueLogic, which wait.mjs and the board's heartbeat reader do not need.
   const open = require('./statisticsSections.js').openQuestions(queue);
-  if (!open.length) return null;
   const ids = [...open]
     .sort((x, y) => (x.since ?? Infinity) - (y.since ?? Infinity) || String(x.id).localeCompare(String(y.id)))
     .map((x) => x.id);
+  // The quiet check sees the empty set too, so the line comes again when questions open after none were open.
+  if (quiet && reminder !== 'full' && !quietSays(ids, quiet)) return null;
+  if (!ids.length) return null;
   const shown = ids.slice(0, max).join(', ');
   const line = `${ids.length} waiting on you: ${shown}${ids.length > max ? ` (+${ids.length - max} more)` : ''}`;
   // The recommendation only when every open one has one; otherwise the owner must look, so ids only.
@@ -199,6 +207,100 @@ function waitingOnYouLine(queue, { max = 10, reminder = 'ladder' } = {}) {
   if (recs.some((r) => !r)) return line;
   const answer = ids.length > 1 ? 'as recommended' : recs[0].length > RECOMMEND_MAX ? `${recs[0].slice(0, RECOMMEND_MAX - 1)}…` : recs[0];
   return `${line}, I recommend "${answer}"`;
+}
+
+// ---- The quiet reminder (OQ-QUIET) ---------------------------------------------------------------------------------
+// Why: the same "7 waiting on you: ..." line came on 13 pulses in a row, and the orchestrator repeated it in the chat
+// each time (the HMS chat style review, 10.12: HMS names open items only in substantive messages). With `quiet`,
+// waitingOnYouLine prints the line only when the set of open ids differs from the one last printed in this session.
+// It comes again after compaction (hook-after-compact.mjs calls forgetQuiet) and when asked (`force`; `ravenseat decide`
+// always shows the full list). ownerQuestions.reminder "full" keeps the line every round, "off" gives none.
+// The session is the orchestrator cursor's pulse name and bound session id (<dataFolder>/orchestrator.json), unless the
+// caller names one, so pulse and receive share one record. The state (<dataFolder>/waiting-line.json, family
+// waiting-line): { lines: { "<kind> <session>": { ids: [sorted], at } } }, the QUIET_KEEP newest records kept.
+// Fail open: no family row yet, a broken file or a failed write all print the line (a repeated line costs one line, a
+// hidden one can hold tasks). Friction: none; one small write when the set changes, nothing on a quiet round.
+/** @typedef {{ folder?: string, file?: string, session?: string|null, kind?: string, force?: boolean, now?: number }} QuietOptions */
+const QUIET_KEEP = 20;
+
+/** The quiet state's file in the data folder, or null when the register has no waiting-line row (then every round prints). */
+function quietFile(folder) {
+  try {
+    if (!folder) return null;
+    return path.join(folder, require('./store/families.js').family('waiting-line').file);
+  } catch {
+    return null;
+  }
+}
+
+/** The orchestrator session from the cursor: "<pulse --session name>|<bound session id>", or "-" without a cursor. */
+function cursorSession(folder) {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(folder, 'orchestrator.json'), 'utf8'));
+    return c && typeof c === 'object' ? `${c.session ?? '-'}|${c.session_id ?? '-'}` : '-';
+  } catch {
+    return '-';
+  }
+}
+
+/**
+ * Pure: should the line for `ids` be printed under `key`, given the state? The set is compared without order. Nothing
+ * open never prints; an empty set is remembered, so the same ids opening again print again. `write` is true when the
+ * state changed (only when the set changed; a quiet round writes nothing).
+ * @param {object|null} state  @param {{ key: string, ids: string[], force?: boolean, now?: number }} o
+ * @returns {{ print: boolean, write: boolean, state: { lines: object } }}
+ */
+function quietStep(state, { key, ids, force = false, now = Date.now() }) {
+  const raw = state && typeof state === 'object' ? state.lines : null;
+  const lines = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  const set = [...new Set((ids ?? []).map(String))].sort();
+  const prev = lines[key];
+  const same = Array.isArray(prev?.ids)
+    ? prev.ids.length === set.length && prev.ids.every((x, i) => String(x) === set[i])
+    : set.length === 0;
+  const print = set.length > 0 && (force || !same);
+  if (same) return { print, write: false, state: { lines } };
+  lines[key] = { ids: set, at: new Date(now).toISOString() };
+  const keep = Object.entries(lines)
+    .sort((a, b) => String(b[1]?.at ?? '').localeCompare(String(a[1]?.at ?? '')))
+    .slice(0, QUIET_KEEP);
+  return { print, write: true, state: { lines: Object.fromEntries(keep) } };
+}
+
+/**
+ * Should the waiting line for `ids` be printed now? Reads and (when the set changed) writes the quiet state. `file`
+ * overrides the family file (tests); `kind` keeps lines of other kinds apart (default "waiting"). True on any error.
+ * @param {string[]} ids  @param {QuietOptions} o
+ */
+function quietSays(ids, o = {}) {
+  try {
+    const file = o.file ?? quietFile(o.folder);
+    if (!file) return true;
+    const session = o.session ?? cursorSession(o.folder ?? path.dirname(file));
+    let state = null;
+    try {
+      state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      state = null; // missing or broken: as if nothing was printed yet
+    }
+    const r = quietStep(state, { key: `${o.kind ?? 'waiting'} ${session}`, ids, force: o.force, now: o.now ?? Date.now() });
+    // A failed write only means the next round prints again (print is already true whenever the set changed).
+    if (r.write) writeJsonFile(file, r.state);
+    return r.print;
+  } catch {
+    return true; // error-ignored: fail open, the line is printed
+  }
+}
+
+/** Forgets every printed set (after compaction), so the next pulse or receive prints the line again. Never throws. */
+function forgetQuiet(folder, { file = null } = {}) {
+  try {
+    const f = file ?? quietFile(folder);
+    if (f) fs.rmSync(f, { force: true });
+    return !!f;
+  } catch {
+    return false;
+  }
 }
 
 // ---- The decide-list reminder (REMIND-HOOK, REMIND-LIB) -----------------------------------------------------------
@@ -376,13 +478,22 @@ function readAwayLoop(folder) {
 
 /** Writes the state atomically (tmp + renameWithRetry). False when it could not be written. */
 function writeAwayLoop(folder, state) {
-  const file = path.join(folder, AWAY_LOOP_FILE);
+  return writeJsonFile(path.join(folder, AWAY_LOOP_FILE), state);
+}
+
+/** Writes JSON atomically (tmp + renameWithRetry). False when it could not be written; the tmp file is then removed. */
+function writeJsonFile(file, state) {
+  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n');
     require('./stateFile.js').renameWithRetry(tmp, file);
     return true;
   } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // error-ignored: a leftover tmp file is listed by doctor and swept by the store's tmp cleanup
+    }
     return false;
   }
 }
@@ -400,6 +511,11 @@ module.exports = {
   readAwayLoop,
   writeAwayLoop,
   waitingOnYouLine,
+  QUIET_KEEP,
+  quietFile,
+  quietStep,
+  quietSays,
+  forgetQuiet,
   decideLine,
   inTrackSession,
   REMINDERS,

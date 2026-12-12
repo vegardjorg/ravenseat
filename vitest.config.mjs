@@ -1,4 +1,5 @@
-// Test setup for Ravenseat (locally and in .github/workflows/ci.yml). The tests live in plugin/scripts/orchestrator/**/__tests__.
+// Test setup for Ravenseat (locally and in .github/workflows/ci.yml). The orchestrator's tests live in tests/orchestrator/**/__tests__,
+// outside plugin/, so the plugin install does not carry them (owner 11.12).
 // One hermetic environment for the whole run (TSTL-3): the forks inherit this process's environment, and product code reads
 // many RAVENSEAT_*, QUEUE_* and CLAUDE_* names. A run started inside a gate, a track or a Claude session would otherwise
 // pass that run's own variables (RAVENSEAT_TRACK, QUEUE_SCRATCHPAD, QUEUE_ROOT, CLAUDE_PROJECT_DIR ...) to every child a
@@ -12,6 +13,8 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_RUN_OUT', // test:changed's count file for scripts/test-run-reporter.mjs
   'RAVENSEAT_TEST_RUNS', // the local test run log (scripts/test-runs.mjs)
   'RAVENSEAT_TEST_RUNS_LOG',
+  'RAVENSEAT_REDTEAM_REPORT',
+  'RAVENSEAT_REDTEAM', // 1: the heavy red-team files run too (npm run redteam, CI, test:changed)
 ]);
 for (const name of Object.keys(process.env)) {
   const up = name.toUpperCase();
@@ -46,10 +49,16 @@ if (!process.env.QUEUE_ROOT) {
 import { testEnv } from './scripts/test-env.mjs';
 Object.assign(process.env, testEnv(process.env));
 import { defineConfig } from 'vitest/config';
+// One order for every run (scripts/test-sequencer.mjs sequencerClass, SHARD-BAL; never import a runnable script here:
+// PHASE-RECURSE-1): consistency files first, then last run's
+// failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
+import { BaseSequencer } from 'vitest/node';
+import { sequencerClass } from './scripts/test-sequencer.mjs';
 // Workers per run. Locally half the cores: with one worker per core the tests that spawn git and node starve the machine.
 // In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise it (.github/workflows/ci.yml): a runner
 // does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts; anything else keeps the local value.
 const LOCAL_MAX_WORKERS = '50%';
+const E2E_LOCAL_FORKS = 4;
 function ciMaxWorkers(env) {
   const v = String(env.RAVENSEAT_CI_MAX_WORKERS || '').trim();
   if (!env.CI || !v) return null;
@@ -57,18 +66,84 @@ function ciMaxWorkers(env) {
   if (pct) return Number(pct[1]) >= 1 && Number(pct[1]) <= 100 ? v : null;
   return /^\d{1,2}$/.test(v) && Number(v) >= 1 ? Number(v) : null;
 }
+// P2 (test audit 11.12): the suite as projects.
+//   - unit: files in lib/__tests__ that start no process, mount no DOM, use no shared helper, fake timer, spy or mock
+//     (found by reading the files, UNIT_SIGNS): run in threads without isolation (no fork and no fresh module graph
+//     per file). The module caches they meet are kept per environment (queueConfig, projectRoot: P1).
+//   - e2e: everything else, in forks with isolation, as before.
+//   - the heavy red-team files (they build a whole project: ./project, ./merge or ./lab) run only with
+//     RAVENSEAT_REDTEAM=1 (npm run redteam, the CI redteam job, and test:changed when it picks one), not in a local
+//     npm test (variant A). docs.test.ts and the light red-team files stay in every run.
+const ROOT_DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const LIB_TESTS = 'tests/orchestrator/lib/__tests__';
+const RED_TESTS = 'tests/orchestrator/__tests__/redteam';
+const UNIT_SIGNS =
+  /child_process|spawn|execFile|jsdom|JSDOM|runNode|helpers\/|fixtures\/|redteam|cliRun|runCli|startServer|\bhttp\b|\bnet\b|Worker\(|useFakeTimers|process\.chdir|vi\.spyOn|vi\.mock|vi\.doMock|vi\.stubGlobal|vi\.stubEnv|globalThis\.|process\.on\(/;
+const RED_HEAVY_SIGNS = /from '\.\/(project|merge|lab)'/;
+const RED_ALWAYS = new Set(['docs.test.ts']);
+function testFilesIn(dir, test = () => true) {
+  try {
+    return fs
+      .readdirSync(path.join(ROOT_DIR, dir))
+      .filter((f) => /\.test\.(ts|mjs)$/.test(f))
+      .filter((f) => test(f, fs.readFileSync(path.join(ROOT_DIR, dir, f), 'utf8')))
+      .map((f) => `${dir}/${f}`);
+  } catch {
+    // error-ignored: a partial checkout without the folder has no such files
+    return [];
+  }
+}
+const UNIT_FILES = testFilesIn(LIB_TESTS, (f, text) => !UNIT_SIGNS.test(text));
+const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => !RED_ALWAYS.has(f) && RED_HEAVY_SIGNS.test(text));
+// LOAD-4 (owner 11.12): the e2e files that run several tests at once (vi.setConfig maxConcurrency, each test a
+// queue.mjs/gates.mjs process tree) run in a group of their own, after unit and before the other e2e files, so they
+// never overlap the ordinary files. Found by reading the files, like UNIT_FILES.
+const E2E_CONCURRENT = ['tests/orchestrator/__tests__', LIB_TESTS].flatMap((dir) =>
+  testFilesIn(dir, (f, text) => /vi\.setConfig\(\{\s*maxConcurrency/.test(text)),
+);
+// Owner 11.12: the heavy files run only before push (gates.full: npm run redteam), never with other tests. So also on
+// when every file named on the command line is a red-team path (npm run redteam, a red-team file by hand), and never
+// in a run that names other files or none (npm test, test:changed, which leaves them out with a line).
+const NAMED = process.argv.slice(2).filter((a) => !a.startsWith('-') && !/^(run|list|watch|related|bench)$/.test(a));
+const WITH_REDTEAM =
+  process.env.RAVENSEAT_REDTEAM === '1' || (NAMED.length > 0 && NAMED.every((a) => /__tests__[\\/]redteam/.test(a)));
+
 export default defineConfig({
   test: {
-    include: ['plugin/scripts/orchestrator/**/__tests__/**/*.test.{ts,mjs}', 'bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
+    // No include here: a project that extends the root adds to the root's list, so each project names its own. The e2e
+    // include below is the whole suite's (scripts/test-changed.mjs readConfig reads this first literal include list).
+    // groupOrder: vitest runs projects with different pools at the same time, each with maxWorkers of its own. Run at
+    // once, threads (unit) and forks (e2e) gave twice the workers, filled the 32 GB with about 330 node processes and
+    // failed 256 files on worker timeouts (main run 11.12 20:25). So unit runs first, alone, then the e2e files that run
+    // several tests at once (e2e-concurrent, LOAD-4), then the other e2e files.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'e2e',
+          sequence: { groupOrder: 2 },
+          include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}','bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}'],
+          exclude: [...UNIT_FILES, ...E2E_CONCURRENT, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
+        },
+      },
+      { extends: true, test: { name: 'e2e-concurrent', include: E2E_CONCURRENT, sequence: { groupOrder: 1 } } },
+      { extends: true, test: { name: 'unit', include: UNIT_FILES, pool: 'threads', isolate: false, sequence: { groupOrder: 0 } } },
+    ],
     testTimeout: 60000,
     // The same limit for hooks: an afterAll that removes many temporary git repos can take over the default 10 s on Windows
     // under load (fs.rmSync retries on EPERM), and then the file fails though every test in it passed.
     hookTimeout: 60000,
     pool: 'forks',
+    sequence: { sequencer: sequencerClass(BaseSequencer) },
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
-    setupFiles: ['plugin/scripts/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
-    globalSetup: ['plugin/scripts/orchestrator/__tests__/redteam/project.ts'],
+    setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
+    globalSetup: ['tests/orchestrator/__tests__/redteam/project.ts'],
     maxWorkers: ciMaxWorkers(process.env) ?? LOCAL_MAX_WORKERS,
+    // LOAD-2 (owner 11.12): locally at most 2 forks (the e2e project; unit runs in threads and keeps maxWorkers). Each e2e
+    // file spawns the CLI, git and at times a whole nested vitest, so 4 forks reached about 480 node processes and left
+    // 1 GB free (run 11.12 22:07). vitest reads poolOptions from the root config only, not per project. CI keeps its own.
+    // Any CI (also ci-weekly.yml, which sets no RAVENSEAT_CI_MAX_WORKERS) keeps vitest's own fork count.
+    ...(process.env.CI ? {} : { poolOptions: { forks: { minForks: 1, maxForks: E2E_LOCAL_FORKS } } }),
     // The default output, plus a reporter that only counts the tests for the local test run log (scripts/test-runs.mjs,
     // testRuns.log). It prints nothing and never fails a run; without the file (a partial checkout) only the default.
     reporters: fs.existsSync(new URL('./scripts/test-run-reporter.mjs', import.meta.url)) ? ['default', './scripts/test-run-reporter.mjs'] : ['default'],

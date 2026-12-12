@@ -58,7 +58,8 @@ export function triageState(queue, { now = Date.now(), uncommitted = [] } = {}) 
   const setup = T.triageSetup(CONFIG, queue);
   const planSetup = PR.setupOf(CONFIG);
   const zonesOf = planSetup.on ? zonesReader() : () => [];
-  const list = T.triageCandidates(queue, { now, setup, uncommitted, missionMtimeMs, planSetup, zonesOf });
+  // withIndex: blockers per task reuse one index instead of a scan each (audit 11.12).
+  const list = L.withIndex(queue.tasks, () => T.triageCandidates(queue, { now, setup, uncommitted, missionMtimeMs, planSetup, zonesOf }));
   return { setup, planSetup, list, skip: new Set(list.map((x) => x.id)) };
 }
 

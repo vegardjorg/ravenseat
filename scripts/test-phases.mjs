@@ -41,7 +41,8 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CONSISTENCY_TESTS, SLOW_LIST } from './test-changed.mjs';
+import { CONSISTENCY_TESTS } from './test-changed.mjs';
+import { sequencerClass } from './test-sequencer.mjs';
 import { upperDrive } from './test-changed.mjs';
 import { appendRun } from './test-runs.mjs';
 
@@ -60,54 +61,9 @@ export function consistencyFiles(root = ROOT, list = CONSISTENCY_TESTS) {
   return Object.keys(list).filter((f) => fs.existsSync(path.join(root, f)));
 }
 
-/** A repo-relative path with forward slashes. */
-const rel = (root, file) => path.relative(root, file).split(path.sep).join('/');
-
-/**
- * The run order of the main suite: the files with a measured time first, longest first; then the files without one,
- * largest first (a new file has no time yet); ties by path, so the order is stable. `timeOf(file)` gives ms or null,
- * `sizeOf(file)` bytes. Pure.
- */
-export function longestFirst(files, timeOf, sizeOf = () => 0) {
-  const rows = files.map((f) => ({ f, t: timeOf(f), s: sizeOf(f) }));
-  const known = (r) => Number.isFinite(r.t);
-  return rows
-    .sort((a, b) => {
-      if (known(a) !== known(b)) return known(a) ? -1 : 1;
-      if (known(a) && a.t !== b.t) return b.t - a.t;
-      if (!known(a) && a.s !== b.s) return b.s - a.s;
-      return a.f < b.f ? -1 : a.f > b.f ? 1 : 0;
-    })
-    .map((r) => r.f);
-}
-
-/** The measured time of a file in ms: vitest's results cache (the last run), else slow-e2e.json's median, else null. */
-export function measuredTime(relPath, { cached = null, slow = new Map() } = {}) {
-  if (cached && Number.isFinite(cached.duration)) return cached.duration;
-  const s = slow.get(relPath);
-  return Number.isFinite(s) ? s * 1000 : null;
-}
-
-/** The slow list's text (slow-e2e.json) as a Map of path to median seconds; empty when it cannot be read. Pure. */
-export function slowTimes(text) {
-  const out = new Map();
-  try {
-    const d = JSON.parse(text);
-    for (const e of Array.isArray(d?.files) ? d.files : []) if (typeof e?.file === 'string' && Number.isFinite(e.medianSec)) out.set(e.file, e.medianSec);
-  } catch {
-    // error-ignored: no slow list means no fallback times
-  }
-  return out;
-}
-
-function readSlowTimes(root = ROOT) {
-  try {
-    return slowTimes(fs.readFileSync(path.join(root, SLOW_LIST), 'utf8'));
-  } catch {
-    // error-ignored: a missing slow list means no fallback times
-    return new Map();
-  }
-}
+// The run order and shard split live in scripts/test-sequencer.mjs (no entry block), which vitest.config.mjs imports;
+// re-exported here for the callers that read them from this file.
+export { balancedShard, longestFirst, measuredTime, sequencerClass, shardEstimate, slowTimes } from './test-sequencer.mjs';
 
 const ANSI = /\u001b\[[0-9;]*m/g;
 
@@ -135,7 +91,13 @@ export function phaseOutput({ label = null } = {}) {
         held = [raw];
         return [];
       }
-      if (label && /^\s*[×✗] /.test(raw) && !raw.includes(`|${label}|`)) return [raw.replace(/^(\s*[×✗] )/, `$1|${label}| `)];
+      // Tested without the colour codes (FORCE_COLOR is on below), so a coloured failure line keeps its phase label
+      // (test audit 11.12). A coloured line gets the label after its leading codes.
+      if (label && /^\s*[×✗] /.test(raw.replace(ANSI, '')) && !raw.includes(`|${label}|`)) {
+        const plain = /^(\s*[×✗] )/;
+        if (plain.test(raw)) return [raw.replace(plain, `$1|${label}| `)];
+        return [raw.replace(/([×✗] )/, `$1|${label}| `)];
+      }
       return [raw];
     },
     end(verdict, { summary = true } = {}) {
@@ -160,7 +122,17 @@ export function verdictLine(name, r, { last = name === 'main' } = {}) {
  * run row (`runPhase(name, { last })`: last when no phase follows it); `say(line)` prints; `consistencyOnly` stops after phase 1 whatever its result. Gives the exit code. Pure
  * apart from what the callbacks do.
  */
-export async function runPhases({ runPhase, log = () => {}, say = console.log, now = () => new Date(), consistencyOnly = false }) {
+export async function runPhases({ runPhase, runGuards = null, log = () => {}, say = console.log, now = () => new Date(), consistencyOnly = false }) {
+  // The guard tests (npm run test:guards, node --test, under a second) go first, locally as in CI's lint job: a red one
+  // stops the run before the consistency phase (audit 11.12).
+  if (runGuards) {
+    const g = runGuards();
+    if (g !== 0) {
+      say('test-phases: RED in the guard tests (npm run test:guards); the consistency phase and the main suite were not started');
+      return g || 1;
+    }
+    say('test-phases: guard tests green');
+  }
   const row = (phase, r) => ({
     time: now().toISOString(),
     via: 'test-phases',
@@ -228,23 +200,7 @@ async function spawnPhase(name, { last = true } = {}) {
 async function phase(name, extra = []) {
   const { startVitest, BaseSequencer } = await import('vitest/node');
   const consistency = consistencyFiles();
-  const slow = readSlowTimes();
-  class LongestFirst extends BaseSequencer {
-    async sort(files) {
-      const root = this.ctx.config.root;
-      const key = (s) => rel(root, s.moduleId);
-      const time = new Map(files.map((s) => [s, measuredTime(key(s), { cached: this.ctx.cache.getFileTestResults(`${s.project.name}:${key(s)}`), slow })]));
-      const size = (s) => {
-        try {
-          return fs.statSync(s.moduleId).size;
-        } catch {
-          // error-ignored: an unreadable file sorts as empty
-          return 0;
-        }
-      };
-      return longestFirst(files, (s) => time.get(s), size);
-    }
-  }
+  const LongestFirst = sequencerClass(BaseSequencer);
   const options =
     name === 'consistency'
       ? { root: ROOT, run: true, watch: false, name: CONSISTENCY_LABEL }
@@ -265,17 +221,32 @@ function plainVitest(args) {
 
 async function main(argv) {
   if (argv[0] === '--phase' && (argv[1] === 'consistency' || argv[1] === 'main')) return phase(argv[1], argv.slice(2));
-  if (argv.length === 1 && argv[0] === '--consistency-only') return runPhases({ runPhase: spawnPhase, log: logRow, consistencyOnly: true });
+  if (argv.length === 1 && argv[0] === '--consistency-only') return runPhases({ runPhase: spawnPhase, runGuards, log: logRow, consistencyOnly: true });
   // --files a b: the gate's file rerun (gate-file-rerun above), one plain vitest run of exactly these files.
   if (argv[0] === '--files') return argv.length > 1 ? plainVitest(argv.slice(1)) : 2;
   if (argv.length) return plainVitest(argv);
-  return runPhases({ runPhase: spawnPhase, log: logRow });
+  return runPhases({ runPhase: spawnPhase, runGuards, log: logRow });
+}
+
+/** npm run test:guards (node --test on tests/guards/*.test.mjs), in the foreground. Gives its exit code. A folder as
+ * the argument fails on Windows (read as a module path), so a glob, which node --test expands itself. */
+function runGuards() {
+  return spawnSync(process.execPath, ['--test', 'tests/guards/*.test.mjs'], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
 }
 
 /** A phase's row in the test run log (none in CI, as the counting reporter). */
 const logRow = (row) => (process.env.CI ? false : appendRun(row, { root: ROOT }));
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+// Once per process (PHASE-RECURSE-1, 12.12): vitest.config.mjs imports sequencerClass from this file, and vite bundles the
+// config with this file's own import.meta.url kept. In the phase child (argv[1] is this file) every config load then ran
+// main again in the same process: a nested startVitest, whose config load nested another. About 107 vitest workers and
+// 1 GB free on a run with a 2-fork limit (runs 11.12 22:07, 23:00 and 12.12 01:28); `npx vitest` alone stayed at 40.
+if (
+  process.argv[1] &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url &&
+  !globalThis.__ravenseatTestPhasesMain
+) {
+  globalThis.__ravenseatTestPhasesMain = true;
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {

@@ -180,15 +180,14 @@ export function slowSkips({ slow, changed, files }) {
  */
 export const CONSISTENCY_TESTS = {
   'scripts/__tests__/checksDocTable.test.mjs': 'the checks doc table',
-  'plugin/scripts/orchestrator/__tests__/redteam/docs.test.ts': 'the red-team map',
-  'plugin/scripts/orchestrator/__tests__/redteam/hermeticEnv.test.ts': 'the hermetic env baseline',
-  'plugin/scripts/orchestrator/__tests__/waitBounds.test.ts': 'the wait-bounds allowlist',
-  'plugin/scripts/orchestrator/lib/__tests__/claudeFolderGate.test.ts': 'the Claude folder gate',
-  'plugin/scripts/orchestrator/lib/__tests__/clientCouplingGate.test.ts': 'the client coupling allowlist',
-  'plugin/scripts/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
-  'plugin/scripts/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
-  'plugin/scripts/orchestrator/lib/__tests__/settingsRegistrySplit.test.ts': 'the settings registry split',
-  'plugin/scripts/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
+  'tests/orchestrator/__tests__/redteam/docs.test.ts': 'the red-team map',
+  'tests/orchestrator/__tests__/redteam/hermeticEnv.test.ts': 'the hermetic env baseline',
+  'tests/orchestrator/__tests__/waitBounds.test.ts': 'the wait-bounds allowlist',
+  'tests/orchestrator/lib/__tests__/claudeFolderGate.test.ts': 'the Claude folder gate',
+  'tests/orchestrator/lib/__tests__/clientCouplingGate.test.ts': 'the client coupling allowlist',
+  'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
+  'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
+  'tests/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
 };
 
 /**
@@ -262,7 +261,7 @@ const unknownKind = (p) =>
 // (built, so this file names no index.js: a bare name would make it depend on every index.js in the repo)
 const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', ...['ts', 'mjs', 'js'].map((x) => `/index.${x}`)];
 /** Folder names too general to say "this test reads that folder". */
-const GENERIC_DIRS = new Set(['plugin', 'bench', 'scripts', 'orchestrator', '__tests__', '.', '..', '']);
+const GENERIC_DIRS = new Set(['plugin', 'bench', 'scripts', 'tests', 'orchestrator', '__tests__', '.', '..', '']);
 /** A test or helper that lists files, or loads a computed path. */
 const LISTS_FILES = /\breaddirSync\s*\(|\breaddir\s*\(|\bglobSync\s*\(|\bopendirSync\s*\(|\bls-files\b/;
 // `git ls-files --others` lists the untracked files of a worktree (a dirty check) and `--error-unmatch` asks about one
@@ -420,6 +419,21 @@ function templateParts(raw) {
 
 /** A literal module path: a quoted string, or a template literal without a ${...} part. */
 const literal = (t) => t && (t.t === 'str' || (t.t === 'tpl' && !t.interp));
+
+/**
+ * scanCode, kept per text for this process: readsDoc and the read facts lexed the same test text again for every doc
+ * and file they checked (test audit 11.12: about 34 MB lexed again per pick). Cleared when it grows large.
+ */
+const SCAN_MEMO = new Map();
+function scanMemo(text) {
+  let s = SCAN_MEMO.get(text);
+  if (!s) {
+    if (SCAN_MEMO.size > 4000) SCAN_MEMO.clear();
+    s = scanCode(text);
+    SCAN_MEMO.set(text, s);
+  }
+  return s;
+}
 
 /**
  * What a code file says about its dependencies: the module specifiers (literal), the other string literals (for name
@@ -1192,7 +1206,7 @@ export function pathFacts(text, file) {
     }
   }
   // git ls-files over the whole tree: as an argument (['ls-files']) or a command with no path after it
-  const lsFiles = scanCode(text).strings.some((s) => s === 'ls-files' || /(^|\s)ls-files(\s+-[-\w=]+)*\s*$/.test(s));
+  const lsFiles = scanMemo(text).strings.some((s) => s === 'ls-files' || /(^|\s)ls-files(\s+-[-\w=]+)*\s*$/.test(s));
   return { values: values.filter(located), readLits, listed, callLits, callVals, lsFiles };
 }
 
@@ -1218,7 +1232,7 @@ function readsDoc(facts, text, file, p, exists) {
   const b = base(p);
   if (namesRepoPath(text, p)) return true;
   // a relative literal that resolves to the file (from the file's folder or one above it)
-  const { strings } = scanCode(text);
+  const { strings } = scanMemo(text);
   for (const s of strings) if (/^\.\.?\//.test(s) && s.endsWith(b) && resolve(file, s, (x) => x === p || exists(x)).includes(p)) return true;
   for (const v of facts.values) {
     if (v.k === 'path' && v.p === p) return true;
@@ -1352,6 +1366,24 @@ export function runWords(text) {
   const tokens = lex(text);
   const cliIds = new Set();
   const isCli = (t) => (t.t === 'str' || t.t === 'tpl' ? NAMES_CLI.test(t.v) : t.t === 'id' && cliIds.has(t.v));
+  // A right-hand side names the CLI as a path only when the CLI token is not inside the arguments of a call other than
+  // a path builder (path.join, resolve, fileURLToPath, new URL, String, ...). `const r = spawnSync(node, [Q, 'x'])`
+  // made `r` a CLI name, then `const green = r.status === 0` and on through 200+ names in gates.mjs, until an unrelated
+  // spread gave null and every one-word string became a command word (test audit 11.12: cli/merge.mjs picked 349 tests).
+  const PATH_CALL = /path|url|file|join|resolve|normalize|relative|^String$|^require$/i;
+  const namesCliAsPath = (rhs) => {
+    const stack = [];
+    for (let j = 0; j < rhs.length; j++) {
+      const t = rhs[j];
+      if (isP(t, '(')) {
+        const callee = rhs[j - 1]?.t === 'id' ? rhs[j - 1].v : null;
+        stack.push(callee == null || PATH_CALL.test(callee));
+      } else if (isP(t, '[') || isP(t, '{')) stack.push(true);
+      else if (isP(t, ')') || isP(t, ']') || isP(t, '}')) stack.pop();
+      else if (isCli(t) && stack.every(Boolean)) return true;
+    }
+    return false;
+  };
   // names defined from a string that names the CLI (to a fixpoint: const Q = path.join(HERE, QUEUE))
   for (let more = true; more; ) {
     more = false;
@@ -1360,7 +1392,7 @@ export function runWords(text) {
       if (!(t.t === 'id' && DECL.has(t.v) && tokens[k + 1]?.t === 'id' && isP(tokens[k + 2], '='))) continue;
       const name = tokens[k + 1].v;
       if (cliIds.has(name)) continue;
-      if (tokens.slice(k + 3, exprEnd(tokens, k + 3, true)).some(isCli)) cliIds.add(name), (more = true);
+      if (namesCliAsPath(tokens.slice(k + 3, exprEnd(tokens, k + 3, true)))) cliIds.add(name), (more = true);
     }
   }
   const words = new Set();
@@ -1727,7 +1759,9 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
   const includeRes = config.include.map(globToRegex);
   const isTest = (p) => includeRes.some((r) => r.test(p));
   const tests = all.filter(isTest).sort();
-  const underTests = (p) => /(^|\/)__tests__\//.test(p);
+  // tests/ at the root (tests/guards: node --test files outside vitest) is test code too: read as a source, its
+  // computed import() for the red-first seam gave a false FULL on every change it reached (test audit 11.12).
+  const underTests = (p) => /(^|\/)__tests__\//.test(p) || /^tests\//.test(p);
   const isCode = (p) => CODE_EXT.test(p);
   const setupFiles = new Set(config.setupFiles.map((s) => s.replace(/^\.\//, '')));
 
@@ -1861,6 +1895,9 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
         for (const target of namedFiles(n, t, prose ? texts[i - 1] : null, p)) into.add(target);
       }
     });
+    // A code name that gives no edge here (neither runs nor reads) is dropped before keep, which can be costly (test
+    // audit 11.12: keep ran on every name first).
+    if (!use.runs && !use.reads) for (const n of [...names.keys()]) if (CODE_EXT.test(n)) names.delete(n);
     if (keep) {
       for (const [n, targets] of [...names]) {
         if (!targets.size) continue;
@@ -2102,7 +2139,7 @@ export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = 
     }
   }
   // A helper passes this on to everything that depends on it. A test file passes it on only to a file that imports it or
-  // names it in a string (runs it): "as in queueFocusB17.test.ts" in a comment loads nothing (loads, above).
+  // names it in a string (runs it): "as in queueFocusB18.test.ts" in a comment loads nothing (loads, above).
   for (const [h, why] of [...viaData]) {
     const users = isTest(h) ? [...(rev.get(h) ?? [])].filter((t) => loads(t, h)) : [h];
     for (const u of users) for (const t of u === h ? dependents(h, rev) : [u, ...dependents(u, rev)]) if (!viaData.has(t)) viaData.set(t, `uses ${base(h)}: ${why}`);
@@ -2578,8 +2615,10 @@ function main(argv) {
   const ref = gate ? gateBase ?? '(none)' : rest[0] ?? defaultRef();
   // As a gate without a base (no own commits, or git cannot tell): the whole suite, without asking git.
   const noBase = gate && !gateBase;
-  // A --gate run reads the files even without a base: the slow list (TSP-4) is checked against them.
-  const files = noBase && !gate ? null : repoFiles();
+  // A --gate run reads the files even without a base: the slow list (TSP-4) is checked against them. Not when that
+  // FULL pick will run nothing (skipsFull: NOT RUN at once); the old guard `noBase && !gate` was never true, so such a
+  // run read about 20 MB for nothing (test audit 11.12).
+  const files = noBase && skipsFull(ctx) ? null : repoFiles();
   const changed = files && !noBase ? changedFiles(ref) : null;
   let pick;
   let scanCounts = null;
@@ -2636,18 +2675,20 @@ function main(argv) {
     const kept = pick.tests.filter((t) => !skip.includes(t));
     pick = { ...pick, tests: kept, mode: kept.length ? 'some' : 'none' };
     row.picked = kept.length;
-    if (kept.length && kept.join(' ').length > MAX_ARGS_CHARS) {
-      console.log(`test:changed: ${kept.length} of ${pick.total} test files is too long a command line: running all but the slow files`);
-      if (skipLine) console.log(skipLine);
-      if (list) return logged(row, 0);
-      return vitest(excludes(skip), row);
-    }
   }
   // CONSIST-QUICK: every --gate pick also runs the repo-wide consistency tests (CONSISTENCY_TESTS), after the slow skip.
   if (gate) {
     pick = withConsistency(pick, files);
     row.picked = pick.tests.length;
     if (pick.added.length) row.consistency = pick.added.length;
+  }
+  // The command-line length is checked on the final list (after the consistency files) and also when nothing slow
+  // was skipped; it was checked only inside the skip branch and before those files (test audit 11.12).
+  if (pick.tests.length && pick.tests.join(' ').length > MAX_ARGS_CHARS) {
+    console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files is too long a command line: running all but the slow files`);
+    if (skipLine) console.log(skipLine);
+    if (list) return logged(row, 0);
+    return vitest(excludes(skip), row);
   }
   for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
   for (const f of pick.unreasonedStops ?? []) console.log(`test:changed: ${f} has a "test-pick: stop at" marker without a (reason): it stops nothing (TSTL-2)`);
@@ -2714,11 +2755,33 @@ function stats(argv) {
 }
 
 /**
+ * A heavy red-team file: in __tests__/redteam, builds a whole project (imports ./project, ./merge or ./lab), not
+ * docs.test.ts. The same rule as RED_HEAVY in vitest.config.mjs.
+ */
+export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')) {
+  const rel = String(file).replace(/\\/g, '/');
+  if (!/__tests__\/redteam\/[^/]+\.test\.(ts|mjs)$/.test(rel) || rel.endsWith('/docs.test.ts')) return false;
+  try {
+    return /from '\.\/(project|merge|lab)'/.test(read(rel));
+  } catch {
+    // error-ignored: an unreadable file is not left out
+    return false;
+  }
+}
+
+/**
  * Runs vitest from node_modules with node itself (no shell, so no quoting or .cmd differences). Gives its exit code.
  * The counting reporter (scripts/test-run-reporter.mjs) writes the test and failed counts to a temp file named in
  * RAVENSEAT_TEST_RUN_OUT, and the row of this run gets them with the run time and exit code.
  */
 function vitest(testFiles, row) {
+  // Owner 11.12: the heavy red-team files run only before push (gates.full: npm run redteam), never with other tests.
+  const heavy = testFiles.filter((f) => heavyRedteam(f));
+  if (heavy.length) {
+    console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run before push (npm run redteam): ${heavy.join(', ')}`);
+    testFiles = testFiles.filter((f) => !heavy.includes(f));
+    if (!testFiles.length) return 0;
+  }
   const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
   let out = null;
   try {

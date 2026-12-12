@@ -12,7 +12,7 @@
 //
 // Used by: queue-board.mjs (builds ctx; write() and demo mode clear the cache), queue-board/api/ (views.mjs, tasks.mjs,
 // settings.mjs, actions.mjs) and queue-board/data/statistics.mjs (sinceData counts the inbox).
-// Tested in: lib/__tests__/queueBoardState.test.ts, queueBoardFeatures.test.ts, queueBoardDemo.test.ts and
+// Tested in: lib/__tests__/queueBoardState.test.ts, boardUiInteract.test.ts, queueBoardDemo.test.ts and
 // __tests__/redteam/rt23-board-guard.test.ts (the mission path guard).
 // =============================================================
 import fs from 'node:fs';
@@ -334,8 +334,8 @@ export function stateData(ctx) {
         uncommitted: g.uncommitted,
         branches,
         branchPrefix: ctx.BRANCH_PREFIX,
-        // Aging work against p85 for the class (only from queue.json).
-        ageLimits: S.ageBounds(queue),
+        // Aging work against p85 for the class, with the archive's done tasks (archiveDoneAfterDays; audit 11.12).
+        ageLimits: S.ageBounds(require('../../lib/queueArchive.js').withArchive(queue, ctx.FOLDER)),
         // SILENT tracks (the badge on the card; cached 60 s).
         silent: ctx.silentNow(queue),
         // SPINNING tracks (a Decisions card after an hour; cached 60 s, as the silent ones).

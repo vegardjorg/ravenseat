@@ -748,12 +748,31 @@ function overrideFinding(command, o = {}) {
   // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
   // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
   if (o.ask === false) o = { ...o, outboundOnly: true };
+  // PLF-29 (fail closed): an alias that names the queue CLI, in a line that carries an override token anywhere
+  // (`alias m='ravenseat merge'; m A-1 --allow-guard`, or the token inside the alias), is the guarded call. The
+  // reading does not expand aliases, so the line is judged as one unread queue call.
+  if (!o.outboundOnly && aliasWrapsQueue(command)) {
+    return {
+      decision: 'ask',
+      rule: 'override-unread',
+      approval: true,
+      reason: `Approval: A queue command with an override flag behind an alias that the guard cannot read, from the main session. ${TAIL}`,
+    };
+  }
   const plain = dataWordsLine(command, o.platform ?? process.platform);
   if (plain != null) {
     const clean = findingOf(plain, o, true);
     if (clean !== UNREAD) return clean;
   }
   return findingOf(command, o, false);
+}
+
+/** PLF-29: a bash `alias` or a PowerShell Set-Alias / New-Alias whose value names the queue CLI, in a line with an override token. */
+function aliasWrapsQueue(command) {
+  const text = String(command ?? '');
+  if (!OVERRIDE_TOKEN.test(text)) return false;
+  if (!/(^|[\s;&|({])(?:alias|set-alias|new-alias|sal|nal)\s/i.test(text)) return false;
+  return QUEUE_SHAPED_OLD.test(text);
 }
 
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */

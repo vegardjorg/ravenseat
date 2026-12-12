@@ -82,6 +82,29 @@ function defaultRoot() {
  *   name in the lines when a task has no id (edit passes the task id)
  * @returns {{ errors: string[], notes: string[] }} errors: refuse the whole add or edit; notes: one line per expanded glob
  */
+/**
+ * NEW-EXISTS-1 (FR-71): a path the task marks as new ("lib/x.js (new)" in owned_files, the title or the mission text)
+ * that is already a tracked file. Twice on 10.12 a task asked for a new lib file that existed (TIMES-ROTATE-1
+ * lib/timeLogArchive.js), so the track would overwrite or duplicate it. Returns one refusal line per such path.
+ */
+export function newPathsThatExist(tasks, o = {}) {
+  const errors = [];
+  const NEW_RE = /([\w@.-]+(?:\/[\w@.-]+)+\.[A-Za-z0-9]+)\s*\((?:new|ny)\)/gi;
+  let tracked;
+  for (const t of tasks ?? []) {
+    if (!t || typeof t !== 'object') continue;
+    const text = [...(Array.isArray(t.owned_files) ? t.owned_files : []), t.title ?? '', typeof t.mission === 'string' ? t.mission : ''].join('\n');
+    const marked = [...new Set([...text.matchAll(NEW_RE)].map((m) => m[1].replace(/^\.\//, '')))];
+    if (!marked.length) continue;
+    if (tracked === undefined) tracked = o.tracked !== undefined ? o.tracked : trackedFiles(o.root ?? defaultRoot());
+    if (!tracked) return errors; // git could not list the files: no refusal on a guess
+    const set = new Set(tracked);
+    for (const p of marked)
+      if (set.has(p)) errors.push(`${t.id ?? '(without id)'}: ${p} is marked (new) but already exists; drop "(new)" and own the existing file, or name a new path.`);
+  }
+  return errors;
+}
+
 export function expandOwnedGlobs(tasks, o = {}) {
   const errors = [];
   const notes = [];

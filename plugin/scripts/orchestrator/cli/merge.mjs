@@ -39,6 +39,7 @@ import { pathToFileURL } from 'node:url';
 
 import {
   a, BASE, CLI, CONFIG, die, edit, FOLDER, GIT_ROOT, HERE, L, TK, branchFor, positional, read, require, saveOwnerLog, underLock, val,
+  uncommittedPaths,
 } from './context.mjs';
 import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor } from './tracks.mjs';
 import { BASE_SETUP, guardBeforeMerge, recordVerdict } from './baseHealth.mjs';
@@ -247,11 +248,14 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     protectedPaths: MG.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, shared.helperPaths),
     dependencyFiles: CONFIG.dependencyFiles,
     mode: CONFIG.mergeGuard?.mode === 'warn' ? 'warn' : 'stop',
+    ...(Array.isArray(CONFIG.mergeGuard?.warnOnly) ? { warnOnly: CONFIG.mergeGuard.warnOnly } : {}),
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;
   else if (guard.stop) f.guardStop = guard.violations.slice(0, 3).map((v) => v.path).join(', ');
-  f.foreign = MG.foreignOwners(files, o, tasks).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
+  // As merge-track.mjs: a copy's source is not changed, so it is no collision (audit 11.12).
+  const touched = [...new Set(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)))];
+  f.foreign = MG.foreignOwners(touched, o, tasks, { sharedPatchCollides: CONFIG.ownership?.sharedPatchCollides !== false }).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
   // A hotspot changed without the task's hotspot_patch (lib/hotspots.js unagreed, the paths merge-track.mjs reads).
   const H = require('./lib/hotspots.js');
   f.hotspots = H.unagreed(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)), o, H.hotspotsOf(CONFIG));
@@ -295,7 +299,10 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   const WI = require('./lib/wiringItems.js');
   if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE }))
     f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
-  const diff = gitRun(['diff', `refs/heads/${BASE}...${tip}`]).out;
+  const diffRun = gitRun(['diff', `refs/heads/${BASE}...${tip}`]);
+  // An unread diff read as empty gave focus 0 and no catalog stop (fail open; audit 11.12): stop as the guard above does.
+  if (diffRun.code !== 0 && !f.guardStop) f.guardStop = 'its diff could not be read';
+  const diff = diffRun.out;
   if (CONFIG.testWeakening?.enabled !== false && CONFIG.testWeakening?.focusStop !== false) {
     const TW = require('./lib/testWeakening.js');
     f.focus = TW.focusHits(TW.assess(diff, CONFIG.testWeakening)).length;
@@ -445,7 +452,8 @@ function stagingCopy() {
   const remove = () => {
     if (!copy) return;
     const r = GC.removeCopy({ base, name: copy.name, gitCwd: GIT_ROOT });
-    if (r && r.ok === false) console.log(`The batch copy ${copy.folder} stays (${r.error ?? 'not removed'}); the doctor sweeps it.`);
+    // removeCopy answers { removed, reason } (lib/gateClean.js); `ok` never came, so a copy left behind was not said.
+    if (r && r.removed === false) console.log(`The batch copy ${copy.folder} stays (${r.reason ?? 'not removed'}); the doctor sweeps it.`);
     copy = null;
   };
   return { at, remove };
@@ -517,6 +525,15 @@ async function cmdMergeBatch() {
     console.log(`Nothing was changed. Run it: ${CLI} merge --batch ${p.chain.map((c) => c.id).join(' ')}`);
     return;
   }
+  // Uncommitted changes in the main tree on a file the batch changes make the fast-forward fail at the end, after
+  // hours of gating: said now instead (audit 11.12).
+  const dirty = new Set((uncommittedPaths() ?? []).map((p) => String(p).replace(/\\/g, '/').toLowerCase()));
+  const inWay = [...new Set(candidates.flatMap((c) => c.files ?? []))].filter((p) => dirty.has(String(p).replace(/\\/g, '/').toLowerCase()));
+  if (inWay.length)
+    die(
+      `The main tree has uncommitted changes in ${inWay.slice(0, 5).join(', ')}${inWay.length > 5 ? ` and ${inWay.length - 5} more` : ''}, ` +
+        `which the batch changes: the fast-forward would fail after the gate. Commit or move them first. Nothing was done.`,
+    );
   const result = await runBatchGated({ candidates, setup, mainHead, folder, message });
   landBatch({ result, mainHead, lockCtl });
 }
@@ -750,8 +767,12 @@ function finishBatch(state, lockCtl) {
         ? gitRun(['merge', '--ff-only', '-q', state.tip])
         : gitRun(['update-ref', `refs/heads/${BASE}`, state.tip, state.base_before]);
       if (ff.code !== 0) {
-        ML.clearState(FOLDER, BATCH_KEY);
-        console.log(`NOT MERGED: the fast-forward of ${BASE} to ${short(state.tip)} failed: ${(ff.err || ff.out).trim().split('\n')[0]}. ${BASE} is untouched.`);
+        // The state is kept: the batch is green and the base has not moved, so once the main tree is settled (most
+        // often local changes in the way) --resume lands it without hours of gating again (audit 11.12).
+        console.log(
+          `NOT MERGED: the fast-forward of ${BASE} to ${short(state.tip)} failed: ${(ff.err || ff.out).trim().split('\n')[0]}. ` +
+            `${BASE} is untouched. Settle that, then ${CLI} merge --batch --resume lands the green batch.`,
+        );
         process.exitCode = 1;
         return;
       }

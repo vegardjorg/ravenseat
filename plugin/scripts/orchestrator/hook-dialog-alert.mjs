@@ -224,7 +224,17 @@ async function waiter() {
     } catch {
       if (alive(lockPid(dir))) return false; // another waiter runs
       try {
-        fs.rmSync(lock, { force: true });
+        // Rename, not remove: only one waiter's rename of the dead lock succeeds, so a second waiter can no longer
+        // delete the lock the first one has just taken (audit 11.12).
+        const gone = `${lock}.dead-${process.pid}`;
+        fs.renameSync(lock, gone);
+        const held = Number(String(fs.readFileSync(gone, 'utf8')).trim());
+        if (alive(held)) {
+          // Another waiter took it over between the check and the rename: give it back.
+          fs.renameSync(gone, lock);
+          return false;
+        }
+        fs.rmSync(gone, { force: true });
         fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
         return true;
       } catch {

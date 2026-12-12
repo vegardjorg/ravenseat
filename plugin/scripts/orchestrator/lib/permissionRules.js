@@ -41,7 +41,7 @@ const QUEUE_READ = Object.freeze([
 const QUEUE_WORK = Object.freeze([
   'add', 'edit', 'edit-many', 'fill', 'start', 'next', 'receive', 'merge', 'triage', 'gates', 'test', 'question',
   'resolve', 'block', 'unblock', 'park', 'pause', 'resume', 'rank', 'focus', 'finding', 'handover', 'prepare-track',
-  'review-item', 'qa', 'wait', 'ask',
+  'review-item', 'qa', 'wait', 'ask', 'relay',
 ]);
 
 /**

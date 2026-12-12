@@ -1275,7 +1275,23 @@ function checkSettings() {
   } catch {
     advised = null; // error-ignored: the advice row is display only and never stops doctor
   }
-  return [...SV.doctorRows({ config: CONFIG, queue, own: kind(own) === 'object' ? own : {}, cli: CLI, history }), ...(advised ? [advised] : [])];
+  // QUEUE-ARCHIVE-2: when the next archive pass moves something (the N-day clock starts when the archive first sees a
+  // task finished, queue.terminal_since), so "why did nothing move" has an answer. Display only; no row when it is off
+  // (the settings rows above say so) or nothing is finished.
+  let nextArchive = null;
+  try {
+    const QA = require('./lib/queueArchive.js');
+    const days = QA.daysOf(CONFIG);
+    const np = QA.nextPass(queue, { days });
+    if (!np.off && (np.now || np.count)) nextArchive = info('history', QA.nextPassText(np, CLI), `${CLI} archive --dry-run lists them`);
+  } catch {
+    nextArchive = null; // error-ignored: the line is display only and never stops doctor
+  }
+  return [
+    ...SV.doctorRows({ config: CONFIG, queue, own: kind(own) === 'object' ? own : {}, cli: CLI, history }),
+    ...(nextArchive ? [nextArchive] : []),
+    ...(advised ? [advised] : []),
+  ];
 }
 
 function checkCloud() {

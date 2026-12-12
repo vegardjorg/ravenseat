@@ -1485,6 +1485,9 @@ function queueCall(t, i0) {
   } else if (['node', 'bun', 'deno'].includes(w)) {
     let j = i0 + 1;
     while (j < t.length && (t[j].startsWith('-') || t[j] === 'run')) j++;
+    // `node --check` / `node -c` only parses the file, it never runs it: no call (owner 11.12, SLEEPS-1 was stopped
+    // syntax-checking queue-board.mjs).
+    if (w === 'node' && t.slice(i0 + 1, j).some((x) => x === '--check' || x === '-c')) return null;
     script = scriptOf(t[j]);
     rest = t.slice(j + 1);
   } else {

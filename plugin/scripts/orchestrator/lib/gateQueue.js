@@ -91,7 +91,12 @@ const POLL_MS = 3000;
  */
 const MAX_AGE_MS = 3 * 60 * 60 * 1000;
 /** How often a holder with a heartbeat touches its holder.json (the same pace as the memory sampling in gates.mjs). */
-const HOLD_BEAT_MS = 30_000;
+// QUEUE_GATE_BEAT_MS (a whole number of 200 ms or more) sets it, for the tests only: a lost-slot test waited a whole
+// 30 s beat (test audit 11.12). The beat is written in holder.json (beatSec), so a waiter reads the holder's own pace.
+const HOLD_BEAT_MS = (() => {
+  const v = Number(process.env.QUEUE_GATE_BEAT_MS);
+  return Number.isInteger(v) && v >= 200 ? v : 30_000;
+})();
 /**
  * The safety ceiling for a holder WITH a heartbeat: a run that still beats after this long is taken over all the same
  * (a hung gate in the main checkout has no time budget, and its own timer keeps beating).

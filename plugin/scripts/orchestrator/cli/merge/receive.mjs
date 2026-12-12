@@ -167,16 +167,20 @@ export function receiveIntake() {
     console.log(
       `Assumptions ${id}'s track made (read them before you merge; to change one: ${CLI} resume ${id} --reason fix --answer "<text>"):\n${assumptions}`,
     );
+  // The other live tasks, read once for both fingerprint checks (each parse of queue.json costs about 50 ms).
+  let othersCache = null;
+  const othersRunning = () =>
+    (othersCache ??= read().tasks.filter((x) => x.id !== id && ['running', 'review', 'picked'].includes(x.status)).map((x) => x.id));
   // The owner's own Claude setup: did a listed entry in ~/.claude change while the track ran (lib/claudeFingerprint.js)?
   if (o0.claude_fp && CONFIG?.claudeFingerprint !== false) {
     const CFP = require('./lib/claudeFingerprint.js');
     const changes = CFP.compare(o0.claude_fp, CFP.fingerprint({ dir: o0.claude_fp.dir }));
-    const others = read().tasks.filter((x) => x.id !== id && ['running', 'review', 'picked'].includes(x.status)).map((x) => x.id);
+    const others = othersRunning();
     for (const l of CFP.warningLines(id, changes, { dir: o0.claude_fp.dir, others })) console.log(l);
   }
   // The main tree's control files (lib/controlFiles.js): a change no commit explains while the track ran. Warns only.
   if (o0.control_fp && CONFIG?.controlFiles?.fingerprint !== false) {
-    const others = read().tasks.filter((x) => x.id !== id && ['running', 'review', 'picked'].includes(x.status)).map((x) => x.id);
+    const others = othersRunning();
     for (const l of controlFileLines(id, o0.control_fp, others)) console.log(l);
   }
   // A weakened setting no setting-weakened row explains: queue.config.json was edited outside the CLI (lib/guardLog.js).
@@ -315,7 +319,9 @@ export function receivePackage({
   const missionFile = path.join(scratch, `prompt-${id}.md`);
   let missionText = null;
   if (fs.existsSync(missionFile)) {
-    missionText = fs.readFileSync(missionFile, 'utf8');
+    // PERF (11.12): the shared track protocol (about 4,000 tokens) is for the track, not the reviewers, and its numbered
+    // points are not the mission's: the review copy keeps the title, the read-first list and the task's own block.
+    missionText = require('./lib/sharedProtocol.js').stripSharedProtocol(fs.readFileSync(missionFile, 'utf8'), id);
     fs.writeFileSync(path.join(folder, 'mission.md'), missionText);
     files.mission = true;
   }

@@ -6,12 +6,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Hardened
+- A new hook (hook-owner-first.mjs) holds back queue steps (fill, start, merge, receive, resume, approve, triage, batch pack, wait) and track, reviewer and triage agent starts while an owner message has no answer in the main session; `RAVENSEAT_OWNER_FIRST=off` turns it off (OWNER-FIRST).
+- A task in review holds its run slot until merged (`limits.reviewTakesSlot`), resolve closes an answered question block, pulse-check lists idle review tasks, and the merge guard only warns on a test file under a protected folder (REVIEW-PILE).
 - A quick gate's time limit is sized only from rows gates.mjs measured itself (gate-budget-runs.jsonl), takes a pick only from the exact test:changed: prefix, and its lease ceiling follows the granted budget; queue agents cannot write that history (GT-1b).
 - AGENTS.md, .agents/, .cursor/, .codex/ and .github/copilot-instructions.md are protected paths by default, so a track that changes them without owning them stops at the merge guard (TTM-3).
 - `merge --batch` applies the solo merge's guards to each task (git identity, helper paths, hotspots, deny reasons, owner rows); a task any of them refuses is merged alone (RV-BM1).
 - The permission rule generator refuses an allow or gate command that starts with `VAR=val` or names a forbidden program by its path (RV-SMALL).
 
 ### Changed
+- The `N waiting on you` line in pulse and receive comes only when the set of open owner questions changed, again after compaction; `ownerQuestions.reminder full` keeps it every round (OQ-QUIET).
 - A quick gate run through a wrapper script that declares its file flag (`// gate-file-rerun: --files`, as scripts/test-changed.mjs) reruns only its red test files through the wrapper, and `test-changed --gate --files a b` runs only those files (QUICK-FAIL-2).
 - approvals.ask is off by default: the main session's overrides and control file writes no longer open a dialog unless you turn it on (settings set approvals.ask on); queue agents stay denied, and GitHub writes and owner-mode pushes still ask.
 - Every track class, D and D+ included, delivers after its precheck, done command and targeted tests; receive runs the quick gate (TPL-1).
@@ -23,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The parallel-wave skill is a core with references read on need; the core names the full-gate push rule and says to read the push reference before every push and the review reference before the first review of a session (SKILL-SLIM-1, SKILL-SLIM-1-RV1).
 
 ### Added
+- `ravenseat relay <id> "<line>" --by owner` carries an owner decision to a running track with the mark of its current round, so the track reads it as the owner's word (RELAY-1).
 - kickstart and the checks scan read workspace layouts (pnpm, npm, yarn, Nx, Turborepo) and list packages with their scripts (TTM-4).
 - `ravenseat wait --pulse`: a background wait that wakes the orchestrator only when the pulse finds work (a delivery, a finished run, a package without reviewers, a new owner question, a stuck run), so a timed pulse prompt is no longer needed (WAIT-PULSE).
 - Board: cards slide to their new place when the queue changes, with a Board animations switch in Chat and board (reduced motion always wins).

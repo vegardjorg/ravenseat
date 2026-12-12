@@ -672,6 +672,12 @@ function readBody(req, limit = BODY_MAX) {
 
 /** The time of the last POST /open (one per 2 s). */
 let lastOpen = 0;
+// QUEUE_BOARD_OPEN_GAP_MS (a whole number of 100 ms or more) sets the gap, for the tests only: a test waited 2.1 s
+// before each open (SLEEPS-1, test audit 11.12).
+const OPEN_GAP_MS = (() => {
+  const v = Number(process.env.QUEUE_BOARD_OPEN_GAP_MS);
+  return Number.isInteger(v) && v >= 100 ? v : 2000;
+})();
 
 // ---- Demo mode (lib/demoMode.js, lib/demoOffer.js; docs/board.md "Demo mode") ---------------------------------------
 // useDemo(true) points every path the board reads and writes at <dataFolder>/demo/, puts the demo variables into this
@@ -885,7 +891,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== 'POST') return json(res, 405, { ok: false, message: 'POST only' });
       if (req.headers.origin != null)
         return json(res, 403, { ok: false, message: `only from the command line: ${require('./lib/projectRoot.js').cliCommand()} board open` });
-      if (Date.now() - lastOpen < 2000) return json(res, 429, { ok: false, message: 'opened a moment ago; try again in a few seconds' });
+      if (Date.now() - lastOpen < OPEN_GAP_MS) return json(res, 429, { ok: false, message: 'opened a moment ago; try again in a few seconds' });
       lastOpen = Date.now();
       let b = {};
       try {
@@ -905,6 +911,8 @@ const server = http.createServer(async (req, res) => {
         } catch {
           /* broken queue file: no task either (a missing file already reads as empty) */
         }
+        // An archived task is on the board too (api/tasks.mjs reads it with QARCH.lookup); /open gave 404 (audit 11.12).
+        if (!ids.includes(task) && QARCH.lookup(FOLDER, task)) ids.push(task);
         if (!ids.includes(task)) return json(res, 404, { ok: false, message: `There is no task ${task} in the queue.` });
         route = `view=flat&task=${encodeURIComponent(task)}`;
         // --no-open: only the link without the key, for the owner to paste into the board's tab (which keeps its key).

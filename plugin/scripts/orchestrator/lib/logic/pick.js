@@ -219,6 +219,12 @@ function setStatus(o, status, now = new Date().toISOString()) {
   }
   // A cancelled task blocks nothing any more, so an open block (gate-red, for example) must not stay open and count.
   if (status === 'cancelled') closeBlock(o, { now: Date.parse(now) });
+  // PERF (11.12): the start fingerprints are read only by receive (cli/merge/receive.mjs); on an ended task they were
+  // about 450 KB of queue.json that every command parses.
+  if (status === 'done' || status === 'cancelled') {
+    delete o.claude_fp;
+    delete o.control_fp;
+  }
   o.status = status;
   return { task: o, qa };
 }

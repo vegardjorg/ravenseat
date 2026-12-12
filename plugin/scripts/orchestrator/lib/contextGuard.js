@@ -456,7 +456,7 @@ const AFTER_COMPACT_NOW_MAX = 4_000;
 function resumeText(mode) {
   const ravenseat = require('./projectRoot.js').cliCommand();
   return [
-    'RESUME NOW, without waiting for the owner:',
+    'RESUME NOW (first answer any owner message from before the compaction that has no answer yet; a queue the owner stopped stays stopped):',
     `  1. Read the "Now" part of the handover note ${HANDOVER_NOTE} (below, or \`${ravenseat} handover now\`; the ` +
       `scratchpad path and open matters are there). Run \`${ravenseat} handover archive\` first; grep the rest of the ` +
       'note and handover-archive/ only when you need an old detail.',

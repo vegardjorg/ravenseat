@@ -732,12 +732,32 @@ const inNodeModules = (x) => /(^|[\\/])node_modules([\\/]|$)/i.test(String(x).re
 function writesNodeModules(t, i0) {
   const word = commandWord(t[i0]);
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(word)) {
-    const sub = t.slice(i0 + 1).find((x) => !x.startsWith('-'));
-    if (sub == null) return word === 'yarn';
-    return NODE_MODULES_WRITERS.has(String(sub).toLowerCase());
+    // pmSubcommand skips an option's value (`npm --prefix . ci` read "." as the subcommand and passed; audit 11.12). A
+    // subcommand it cannot place is read as a write (fail closed).
+    const p = pmSubcommand(t.slice(i0 + 1));
+    if (p.unplaced) return true;
+    if (p.sub == null) return word === 'yarn';
+    return NODE_MODULES_WRITERS.has(String(p.sub).toLowerCase());
   }
-  if (REMOVERS.has(word)) return t.slice(i0 + 1).some((x) => !x.startsWith('-') && inNodeModules(x));
+  if (REMOVERS.has(word)) {
+    const args = t.slice(i0 + 1);
+    if (unlinksOnly(word, args)) return false;
+    return args.some((x) => !x.startsWith('-') && inNodeModules(x));
+  }
   return false;
+}
+
+/**
+ * `rmdir node_modules` / `rd node_modules` without /s, -r or -p removes only the link itself, never what it points to:
+ * the one safe way to drop the worktree's link before `git worktree remove` (owner 11.12, DUP-1 and SLEEPS-1 were
+ * stopped here). Every target must be the link (a path ending in node_modules), not something under it.
+ */
+function unlinksOnly(word, args) {
+  if (word !== 'rmdir' && word !== 'rd') return false;
+  const plain = (x) => String(x).replace(/^['"]|['"]$/g, '');
+  if (args.some((x) => /^(\/s|-r|-p|--parents|--recursive)$/i.test(plain(x)) || /^-[a-z]*[rp]/i.test(plain(x)))) return false;
+  const targets = args.filter((x) => !/^(-|\/[a-z]$)/i.test(plain(x)));
+  return targets.length > 0 && targets.every((x) => /(^|[\\/])node_modules[\\/]?$/i.test(plain(x)));
 }
 
 /** Words that suggest a network call, for a line the reading could not see all of. */
@@ -1335,6 +1355,9 @@ function lostCalls(command, read, start, keyOf) {
     }
     const t = SC.stripRedirects(SC.tokens(SC.withoutComments(piece.trim(), 'posix')));
     const i0 = SC.firstWordIndex(t);
+    // `node --check` / `node -c` only parses the script (shellCommands queueCall gives null for it): no lost call.
+    if (SC.commandWord(t[i0]) === 'node' && t.slice(i0 + 1).some((x, k, a) => (x === '--check' || x === '-c') && a.slice(0, k).every((y) => y.startsWith('-'))))
+      continue;
     pieces.push({ t, i0, key: keyOf(t, i0) ?? '?' });
   }
   if (!pieces.length) return [];

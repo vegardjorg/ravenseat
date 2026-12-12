@@ -325,10 +325,30 @@ function entry(r) {
   return e;
 }
 
-/** The store with the entry appended (the oldest dropped over MAX_ENTRIES). Pure. */
+/** Full entries kept apart from the cap, so ~50 tasks' quick and done rows never push out the push evidence (audit P0-6). */
+const KEEP_FULL = 20;
+
+/**
+ * The store with the entry appended. Over MAX_ENTRIES the oldest entries go, except the newest KEEP_FULL full ones,
+ * which stay (the push check reads them). Order is kept. Pure.
+ */
 function add(store, e) {
   if (!e) return store;
-  return { version: 1, entries: [...(store?.entries ?? []), e].slice(-MAX_ENTRIES) };
+  const all = [...(store?.entries ?? []), e];
+  if (all.length <= MAX_ENTRIES) return { version: 1, entries: all };
+  const fullIdx = [];
+  for (let i = all.length - 1; i >= 0 && fullIdx.length < KEEP_FULL; i -= 1) if (all[i]?.kind === 'full') fullIdx.push(i);
+  const keepFull = new Set(fullIdx);
+  const drop = all.length - MAX_ENTRIES;
+  let dropped = 0;
+  const entries = all.filter((x, i) => {
+    if (dropped < drop && !keepFull.has(i)) {
+      dropped += 1;
+      return false;
+    }
+    return true;
+  });
+  return { version: 1, entries };
 }
 
 /** The evidence lock's folder for a store (the gate queue's slot mechanism, lib/gateQueue.js; gates.mjs takes the same). */
@@ -337,6 +357,11 @@ function lockRoot(file) {
 }
 /** How long append waits for the evidence lock by default: the gate queue's own ceiling (gateQueue.maxWaitMin). */
 const LOCK_WAIT_MS = 30 * 60_000;
+/** RACE-1b: the evidence-lock wait for a project, from gateQueue.maxWaitMin (minutes, default 30). */
+function lockWaitMs(config) {
+  const m = Number(config?.gateQueue?.maxWaitMin);
+  return Number.isFinite(m) && m > 0 ? m * 60_000 : LOCK_WAIT_MS;
+}
 /** How often append looks at the lock again while it waits. */
 const LOCK_POLL_MS = 200;
 /** A waiter goes on without the lock (fail open, as the gate queue) after this many rounds of only file errors. */
@@ -1108,8 +1133,11 @@ function shellForms(command) {
 const STATE_NAME = '(queue|base-health|ci-health|queue\\.config|permissions-managed)\\.json';
 /** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
 const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
-/** A redirection (> or >>, also &>) whose target is one of them; 2> and => are not, and >&2 targets no file. */
-const STATE_REDIRECT = new RegExp(`(?:^|[^0-9=>-])>>?\\s*(?:\\S*[/=:(])?${STATE_NAME}`);
+/**
+ * A redirection (>, >>, >|, also &>, *> and one with a file descriptor: 1>, 2>>) whose target is one of them; => is
+ * not, and >&2 targets no file. A digit before > used to pass (`echo {} 1> queue.json`; audit P0-5, as awayMode.js B3).
+ */
+const STATE_REDIRECT = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${STATE_NAME}`);
 /** Commands and calls that write, move, copy over or remove a file (sh, cmd, PowerShell, node, git). */
 const WRITE_WORDS = [
   'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
@@ -1248,6 +1276,7 @@ module.exports = {
   append,
   withStoreLock,
   lockRoot,
+  lockWaitMs,
   recordRun,
   isLegacy,
   trusted,

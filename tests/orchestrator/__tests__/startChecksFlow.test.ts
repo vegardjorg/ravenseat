@@ -1,0 +1,166 @@
+// =============================================================
+// startChecksFlow.test.ts: the checks before a task starts (PS-1..3, lib/startChecks.js) through `ravenseat add` and
+// `ravenseat start`.
+//
+// Locks: (1) add warns about a path the mission names outside the task's files, about a D task with no owned_files and
+// about a D task without content_min, and the task is added anyway; (2) such a D task is stored with content_min null
+// (the estimate still counts 30) and start says the size is a guess, and repeats the warnings; (3) with the
+// planChecks settings off, add is as before: no lines, and content_min 30 is stored.
+// Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+});
+
+function setup(config: Record<string, unknown> = {}) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-start-checks-'));
+  temporary.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(path.join(repo, 'src', 'widgets'), { recursive: true });
+  const g = (args: string[]) =>
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  g(['init', '-q', '-b', 'develop']);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+  fs.writeFileSync(path.join(repo, 'src', 'widgets', 'a.ts'), 'export {};\n');
+  g(['add', '--', 'README.md', 'src/widgets/a.ts']);
+  g(['commit', '-q', '-m', 'start']);
+  const queueFile = path.join(folder, 'queue.json');
+  fs.writeFileSync(queueFile, JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks: [] }));
+  const configFile = path.join(folder, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', ...config }));
+  const env = {
+    ...process.env,
+    QUEUE_FOLDER: folder,
+    QUEUE_CONFIG: configFile,
+    QUEUE_ROOT: repo,
+    QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    QUEUE_LOAD: 'free=100,cpu=5', // a free machine, so a start without --force is not stopped by the load guard
+  } as NodeJS.ProcessEnv;
+  delete env.QUEUE_SCRATCHPAD;
+  delete env.QUEUE_SESSION;
+  const run = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
+      encoding: 'utf8',
+      env,
+      cwd: repo,
+    });
+    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+  };
+  const tasks = () => (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
+  return { run, tasks, repo };
+}
+
+const dTask = (extra: Record<string, unknown> = {}) => ({
+  id: 'D1',
+  title: 'A database task',
+  domain: 'db',
+  class: 'D',
+  value: 6,
+  mission: 'Change lib/store.js, see https://example.com/x.js, and look in src/widgets/ and README.md.',
+  ...extra,
+});
+
+describe('the checks before a task starts, at add and start', () => {
+  it('add warns about named paths, empty ownership and the missing size, and adds the task', () => {
+    const p = setup();
+    const r = p.run('add', '--json', JSON.stringify(dTask()));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: the mission names paths the task does not own, share or read: lib/store.js, src/widgets/, README.md.');
+    expect(r.out).not.toContain('example.com');
+    expect(r.out).toContain('WARNING: D1: class D with no owned_files');
+    expect(r.out).toContain('WARNING: D1: class D without content_min (size not set)');
+    const t = p.tasks().find((x) => x.id === 'D1')!;
+    expect(t.content_min).toBeNull();
+  });
+
+  it('a task that owns what its mission names gets no path line', () => {
+    const p = setup();
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row'] })));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).not.toContain('WARNING: D1');
+    expect(p.tasks()[0].content_min).toBe(40);
+  });
+
+  it('a D task without criteria gets the line at add and start; --no-criteria-reason is stored and quiets it (PS-7)', () => {
+    const p = setup();
+    const owned = { owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 40 };
+    const r = p.run('add', '--json', JSON.stringify(dTask(owned)));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
+    const s = p.run('start', 'D1', '--force');
+    expect(s.code, s.error).toBe(0);
+    expect(s.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
+    const q = p.run('add', '--json', JSON.stringify(dTask({ ...owned, id: 'D2' })), '--no-criteria-reason', 'a spike: the report is the result');
+    expect(q.code, q.error).toBe(0);
+    expect(q.out, q.out).not.toContain('WARNING: D2');
+    expect(p.tasks().find((x) => x.id === 'D2')!.no_criteria_reason).toBe('a spike: the report is the result');
+  });
+
+  it('a task over the size limit gets the split line at add, and is added anyway (PS-6)', () => {
+    const p = setup();
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 240, done_when: 'node -v' })));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: content_min 240 is over the 180-minute task size');
+    expect(p.tasks()[0].content_min).toBe(240);
+  });
+
+  it('a mission file that names itself (a source line) is never a path the task should own (FB-1 #76)', () => {
+    const p = setup();
+    fs.mkdirSync(path.join(p.repo, 'missions'));
+    fs.writeFileSync(path.join(p.repo, 'missions', 'K2.md'), 'Source: missions/K2.md (this file). Edit README.md.\n');
+    const k = { id: 'K2', title: 'A small task', domain: 'docs', class: 'K', value: 5, content_min: 90, mission: 'missions/K2.md', owned_files: ['README.md'] };
+    const r = p.run('add', '--json', JSON.stringify(k));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).not.toContain('WARNING: K2: the mission names');
+    const s = p.run('start', 'K2', '--force');
+    expect(s.code, s.error).toBe(0);
+    expect(s.out).not.toContain('WARNING: K2: the mission names');
+  });
+
+  it('start repeats the warnings and marks the estimate as a guess', () => {
+    const p = setup();
+    expect(p.run('add', '--json', JSON.stringify(dTask())).code).toBe(0);
+    const r = p.run('start', 'D1', '--force');
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/estimate \d+ min \(size not set, a guess\)/);
+    expect(r.out).toContain('WARNING: D1: the mission names paths');
+    expect(r.out).toContain('WARNING: D1: class D with no owned_files');
+  });
+
+  it('start.uncommittedCheck: an owned file uncommitted in the main tree refuses start by default; false starts it (off switch)', () => {
+    const k = { id: 'K1', title: 'A small task', domain: 'docs', class: 'K', value: 5, content_min: 90, mission: 'Edit README.md.', owned_files: ['README.md'] };
+    for (const off of [false, true]) {
+      const p = setup(off ? { start: { uncommittedCheck: false } } : {});
+      expect(p.run('add', '--json', JSON.stringify(k)).code).toBe(0);
+      fs.writeFileSync(path.join(p.repo, 'README.md'), 'changed by another session\n');
+      const r = p.run('start', 'K1');
+      if (off) {
+        expect(r.error).not.toContain('uncommitted in the main tree');
+        expect(r.code, r.error).toBe(0);
+      } else {
+        expect(r.code).not.toBe(0);
+        expect(r.error).toContain('file README.md is uncommitted in the main tree');
+      }
+    }
+  });
+
+  it('with the settings off, add says nothing and stores 30 as before', () => {
+    const p = setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, criteriaClasses: [] } });
+    const r = p.run('add', '--json', JSON.stringify(dTask()));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).not.toContain('WARNING: D1');
+    expect(p.tasks()[0].content_min).toBe(30);
+  });
+});

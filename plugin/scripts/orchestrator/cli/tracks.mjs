@@ -167,7 +167,7 @@ export function nextCostUsd(queue, uncommitted, model = CE.costModel(queue)) {
  * model), the tasks that can start now with their estimate, the sum, and the daily budget outlook when a budget is set.
  */
 export function costEstimateState(queue, uncommitted, usage) {
-  const model = CE.costModel(queue);
+  const model = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
   // uncommitted null = a guard stops new starts: nothing would start, so no next list.
   const can = uncommitted == null ? [] : L.selectNext(queue, Date.now(), { uncommitted });
   const next = can.map((v) => {
@@ -455,6 +455,8 @@ export function findWithoutAgent(queue) {
       reportOf: (o) => trackReport(o).report,
       rows: () => readTimeLog({ from: activeFrom(queue.tasks) }),
       lastCommitMs,
+      // PULSE-AGENT-1: only asked for a task that would get the NO AGENT line.
+      activityMs: (o) => activityFor(queue, o).ms,
     });
   } catch (e) {
     console.error(`(The agent check failed: ${e?.message ?? e})`);

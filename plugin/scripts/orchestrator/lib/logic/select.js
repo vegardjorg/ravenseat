@@ -89,11 +89,14 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   for (const { o, s, r } of candidates) {
     // The review column is full (maxReview, JAM-3): nothing new starts but fix and unblock tasks, which empty it.
     if (use.reviewFull && !unblocks(o) && !isFixTask(o)) continue;
-    if (available <= 0 && !unblocks(o)) continue;
+    // A fix task empties review, which now holds its slots (reviewTakesSlot): it may not wait on those slots itself.
+    if (available <= 0 && !unblocks(o) && !isFixTask(o)) continue;
     if (o.class === 'D+' && dPlus >= g.maxDPlus) continue;
     if (hasMigr(o) && db >= g.maxDb) continue;
     if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) continue;
-    if (selected.some((v) => conflict(o, v.o) || conflict(v.o, o))) continue;
+    // conflict is symmetric (conflicts.js conflictPart: file, shared_patch, db, patch, hotspot and reads both ways), so
+    // one call per pair (audit 11.12).
+    if (selected.some((v) => conflict(o, v.o))) continue;
     selected.push({ o, s, r });
     available -= 1;
     if (o.class === 'D+') dPlus += 1;
@@ -309,6 +312,7 @@ function state(
   const batched = tasks.filter(inBatchQueue);
   const guard = startGuard(queue, dailyUsage, { now, cursor, load });
   const canStart = guard ? [] : selectNext(queue, now, { uncommitted, load });
+  const canStartIds = new Set(canStart.map((k) => k.id));
   // Load-aware slots: why fewer slots are open (only when a measurement was given and the adaptive rule applies).
   const ls = load && !guard ? loadSlotsFor(queue, load) : null;
   // A ready task held back only by the load says so (finding #40: show --full gave no reason at the waiting task).
@@ -318,7 +322,7 @@ function state(
   const reviewLine = spaceUse(queue).reviewLine;
   const rk = rankingContext(queue, now);
   const blocked = waiting
-    .filter((o) => !canStart.some((k) => k.id === o.id))
+    .filter((o) => !canStartIds.has(o.id))
     .map((o) => {
       const h = blockersWithPause(o, queue, rk);
       const u = h.length ? null : uncommittedCollision(o, uncommitted);
@@ -337,11 +341,13 @@ function state(
       };
     });
   const parked = waiting.filter((o) => parkedNow(o, now)).length;
+  const heldList = RH.reviewHeldList(tasks, now);
   // The owner question that unlocks the most tasks first. A checkpoint whose stage is not done (PG-4) is not asked yet.
   const question = new Map();
+  const resolvedSet = new Set(queue.resolved ?? []);
   for (const o of waiting) {
     for (const sp of o.waiting_on ?? []) {
-      if (!(queue.resolved ?? []).includes(sp) && !questionHidden(queue, sp))
+      if (!resolvedSet.has(sp) && !questionHidden(queue, sp))
         question.set(sp, (question.get(sp) ?? 0) + 1);
     }
   }
@@ -362,7 +368,7 @@ function state(
     ...(guard?.stop === 'load' ? { stop: 'load', load: guard.message } : {}),
     // Only when the review column is full (otherwise the same answer as before).
     ...(reviewLine ? { reviewFull: reviewLine } : {}),
-    ...(RH.reviewHeldList(tasks, now).length ? { reviewHeld: RH.reviewHeldList(tasks, now) } : {}),
+    ...(heldList.length ? { reviewHeld: heldList } : {}),
     // The effective slot count from the load (lib/loadSlots.js), e.g. "2 of 5 slots: free memory 18 % (...)".
     ...(ls?.active
       ? {

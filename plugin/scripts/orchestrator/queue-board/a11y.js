@@ -349,7 +349,7 @@
   // ---- Stale and error states (B29, S-stale) ----
   // When the board's data is old it must not look live: one banner says in plain words what is wrong and what to do,
   // the cards are dimmed, the times on them stop at the last update and writes are paused. The rules are here (pure,
-  // tested in queueBoardStale.test.ts); board/api.js draws them.
+  // tested in boardUiStats.test.ts); board/api.js draws them.
 
   /** "14:05" in local time (hours and minutes) for a fetch time in ms, or null without one. */
   function hhmm(ms) {

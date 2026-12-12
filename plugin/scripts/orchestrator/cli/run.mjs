@@ -232,7 +232,8 @@ export function cmdNext() {
   if (loadLine) console.log(loadLine);
   if (L.spaceUse(queue).reviewLine) console.log(L.spaceUse(queue).reviewLine);
   // The calibrated cost estimate per task (lib/costEstimate.js); the order is selectNext's, unchanged.
-  const costModel = CE.costModel(queue);
+  // The archive's done tasks feed the model too (archiveDoneAfterDays 1 left queue.json with almost none; audit 11.12).
+  const costModel = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
   const costFor = (v) => CE.calibratedCost(queue.tasks.find((o) => o.id === v.id), costModel);
   if (!selected.length) console.log('Nothing can start now (see `show` and `state`).');
   if (triage.list.length)
@@ -552,6 +553,10 @@ export async function cmdFill() {
           // The usage limit also stops new starts via --ids.
           const ul = L.usageLimitGuard();
           if (ul) die(`${ul.message} Nothing was started.`, ul.code);
+          // The day budget (exit 4) and the night pause (exit 5) also stop --ids; they were only checked without it
+          // (audit 11.12). The other startGuard codes are the guards above.
+          const sg = L.startGuard(queue, usage, { cursor: readCursor(), load });
+          if (sg && (sg.code === 4 || sg.code === 5)) die(`${sg.message} Nothing was started.`, sg.code);
           out.push({ o, new: true });
         } else {
           const loadLine = o.status === 'waiting' ? loadSlotsLine(queue, load) : null;
@@ -742,6 +747,18 @@ function continueExistingBranches(descriptors, head) {
     if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null) continue;
     const ahead = Number(git(['rev-list', '--count', `${head}..refs/heads/${branch}`]));
     if (!Number.isInteger(ahead) || ahead < 1 || !d.prompt_file) continue;
+    // Audit P0-12 (11.12): an old worktree that still holds the branch made prepare-track --continue fail at once. A
+    // clean one lets go of the branch (switch --detach, as the fix-round rule says); a dirty one stays and is named.
+    let holder = null;
+    const wt = (git(['worktree', 'list', '--porcelain']) ?? '').split(/\r?\n\r?\n/);
+    for (const blk of wt) {
+      if (!blk.split(/\r?\n/).includes(`branch refs/heads/${branch}`)) continue;
+      const dir = (/^worktree (.+)$/m.exec(blk) ?? [])[1];
+      if (!dir) continue;
+      const dirty = (git(['-C', dir, 'status', '--porcelain', '--untracked-files=no']) ?? 'x').trim();
+      if (!dirty && git(['-C', dir, 'switch', '--detach', '-q']) != null) continue;
+      holder = dir;
+    }
     let adjusted;
     try {
       adjusted = L.resumePromptAdjust(fs.readFileSync(d.prompt_file, 'utf8'), { trackId: d.track_id ?? d.task_id, branch, base: BASE });
@@ -753,7 +770,8 @@ function continueExistingBranches(descriptors, head) {
     lines.push(
       `CONTINUE ${d.task_id}: ${branch} has ${ahead} commit(s) ahead of ${BASE}, so its prompt continues the branch ` +
         `(prepare-track --continue, no reset) instead of a fresh start.` +
-        `${adjusted.swapped ? '' : `  WARNING: could not add --continue to the setup line in ${d.prompt_file}; add it by hand, or the commits are reset.`}`,
+        `${adjusted.swapped ? '' : `  WARNING: could not add --continue to the setup line in ${d.prompt_file}; add it by hand, or the commits are reset.`}` +
+        `${holder ? `  WARNING: the worktree ${holder} holds ${branch} with uncommitted changes; commit or save them there, then git -C "${holder}" switch --detach, before the agent starts.` : ''}`,
     );
   }
   return lines;
@@ -1085,6 +1103,8 @@ export function cmdResume() {
   const DC = require('./lib/doneCheck.js');
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(o, queue, CONFIG);
+    if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
+      die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started.`);
     if (!cap.allowed) {
       const last = o.done_check && !o.done_check.ok
         ? `the done command was red (${o.done_check.timed_out ? 'time budget' : `exit ${o.done_check.exit ?? '?'}`})`
@@ -1160,6 +1180,9 @@ export function cmdResume() {
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
     const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts }) : null;
+    // Resolved with "Take it over" or "Cancel the task" is no yes to a round (audit P0-10): stop without a new question.
+    if (p && (queue.resolved ?? []).includes(p.questionId) && !DC.answerAllowsRound(queue, p.questionId))
+      die(`${id}: the owner answered ${p.questionId} with "${queue.resolutions?.[p.questionId]?.answer}"; no fix round is started.`);
     if (p && !(queue.resolved ?? []).includes(p.questionId)) {
       edit((q) => {
         const x = q.tasks.find((y) => y.id === id);

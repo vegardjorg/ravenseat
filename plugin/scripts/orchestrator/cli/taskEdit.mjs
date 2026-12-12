@@ -14,10 +14,12 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 
 import {
   a, autoAcceptContext, autoCleanFocus, BASE, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
+  restoreArchived,
 } from './context.mjs';
 import { attemptRows, logTime, measurementLine, measureTask, minutes, readTimeLog, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
@@ -385,6 +387,9 @@ export function cmdEdit() {
     const fresh = { ...o, ...field };
     if (clientEdit && !('runner' in field)) delete fresh.runner;
     if (clientEdit && !('client' in field)) delete fresh.client;
+    // As add: an archived task the edit now depends on or fixes comes back first, so the checks below see it (audit 11.12).
+    if ('fixes' in field || 'depends_on' in field)
+      restoreArchived(queue, [fresh.depends_on, fresh.fixes].flat().filter((x) => x != null));
     const f = L.validate(
       fresh,
       queue.tasks.filter((x) => x.id !== id),
@@ -405,6 +410,17 @@ export function cmdEdit() {
     if ('owned_files' in field || 'hotspot_patch' in field) {
       const H = require('./lib/hotspots.js');
       f.push(...H.ownershipErrors(fresh, H.hotspotsOf(CONFIG)));
+    }
+    // The ownership prose check that refuses an add ("refuse"), also on an edit that changes the mission or the
+    // ownership lists; edit went around it (audit 11.12). A track's own edit is left out, as its add is.
+    if (!trackBranchHere() && ['mission', 'owned_files', 'shared_patch'].some((k) => k in field)) {
+      const LM = require('./lib/liteMode.js');
+      f.push(
+        ...require('./lib/startChecks.js').ownershipProseErrors(
+          { ...fresh, mission: fresh.mission == null ? '' : (readMission(fresh).text ?? '') },
+          { config: CONFIG, lite: LM.isLite(CONFIG), ravenseat: CLI },
+        ),
+      );
     }
     // A depends_on that closes a cycle leaves every task in it waiting forever. Checked only when the edit touches
     // depends_on or status, so a cycle made before this check existed never blocks an unrelated edit (doctor reports it).
@@ -548,6 +564,25 @@ function addFilesEdit(id) {
   const other = a.filter((x) => x.startsWith('--') && !['--add-files', '--by', '--answer-json'].includes(x));
   if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
   const files = OFA.splitFiles(val('--add-files'));
+  // REVIEW-PILE 11.12: a typo in a path (PERM-1B got queue-board/... for plugin/scripts/orchestrator/queue-board/...)
+  // was only caught by the merge guard hours later. Refused now: a path whose folder is not in the repo while a tracked
+  // file of the same name is (the likely meaning). A new file, also in a new folder, with a new name is fine.
+  const misplaced = [];
+  // Audit P0-12 (11.12): a new file in a new folder whose name is common (index.ts) was refused even for the owner.
+  // The owner's --add-files is taken as written; a path the track's own worktree (cwd) already has is no typo either.
+  const ownerAdds = OWNER_BY.has(String(byName() ?? '').trim()) && !trackBranchHere();
+  for (const p of files) {
+    if (ownerAdds) break;
+    const rel = String(p).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!rel || /[*?[\]]/.test(rel) || !GIT_ROOT || !rel.includes('/')) continue;
+    if (fs.existsSync(path.join(GIT_ROOT, rel)) || fs.existsSync(path.join(GIT_ROOT, rel.slice(0, rel.lastIndexOf('/'))))) continue;
+    if (fs.existsSync(path.resolve(rel))) continue;
+    const name = rel.split('/').pop();
+    const hits = (baseGit(['ls-files', '--', `*/${name}`, name]) ?? '').split('\n').filter(Boolean).slice(0, 3);
+    if (hits.length) misplaced.push(`  ${p}: its folder is not in the repo; did you mean ${hits.join(' or ')}?`);
+  }
+  if (misplaced.length)
+    die(`Not changed: ${misplaced.length} path(s) look misplaced (paths are from the repo root):\n${misplaced.join('\n')}`);
   const inTrack = trackBranchHere();
   const by = String(byName() ?? '').trim();
   const owner = OWNER_BY.has(by) && !inTrack;

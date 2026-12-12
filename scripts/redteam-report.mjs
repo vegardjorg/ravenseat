@@ -19,8 +19,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DIR = 'plugin/scripts/orchestrator/__tests__/redteam';
+// An upper-case drive letter on win32 (DRIVE-CASE-1, as scripts/test-changed.mjs upperDrive): a lower-case c: made vitest
+// load itself twice and fail every file (test audit 11.12).
+const HERE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = process.platform === 'win32' && /^[a-z]:/.test(HERE_ROOT) ? HERE_ROOT[0].toUpperCase() + HERE_ROOT.slice(1) : HERE_ROOT;
+const DIR = 'tests/orchestrator/__tests__/redteam';
 const PAGE = path.join(ROOT, 'plugin', 'docs', 'redteam.md');
 const START = '<!-- redteam-result:start -->';
 const END = '<!-- redteam-result:end -->';
@@ -55,7 +58,8 @@ const SELF_CHECK = 'the generated result covers every red team test file';
  */
 function vitest(args, report, quiet) {
   const out = path.join(os.tmpdir(), `ravenseat-redteam-${process.pid}-${Date.now()}.json`);
-  const env = { ...process.env };
+  // RAVENSEAT_REDTEAM=1: the heavy red-team files are left out of a plain run (vitest.config.mjs, variant A).
+  const env = { ...process.env, RAVENSEAT_REDTEAM: '1' };
   if (report) env.RAVENSEAT_REDTEAM_REPORT = '1';
   else delete env.RAVENSEAT_REDTEAM_REPORT;
   const run = spawnSync('npx', ['vitest', 'run', ...args, '--reporter=json', `--outputFile=${out}`], {

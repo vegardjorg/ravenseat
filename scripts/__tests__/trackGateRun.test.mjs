@@ -76,13 +76,16 @@ describe('a K or U track does not run the quick gate itself (receive is the sing
     expect(problems(read('agents/track.md'))).toEqual([]);
   });
 
-  it('agents/track-d.md never tells a track to run the quick gate; D and D+ keep their full gate', () => {
+  // TPL-1 (11.12): D and D+ deliver like K and U (precheck, done command, targeted tests, gates=TARGETED); the full
+  // suite runs at merge and before a push, never in a track.
+  it('agents/track-d.md and the D protocol run neither the quick nor the full gate; they name the precheck and gates=TARGETED', () => {
     const t = read('agents/track-d.md');
-    expect(t).not.toMatch(/ravenseat gates --quick/);
-    expect(t).toMatch(/ravenseat gates --full/);
+    expect(problems(t)).toEqual([]);
+    expect(t).not.toMatch(/run[^.]*`ravenseat gates --full`, must be green/);
     const d = protocolFor(template, 'D');
     expect(d).not.toMatch(/ravenseat gates --quick/);
-    expect(d).toMatch(/ravenseat gates --full --log/);
+    expect(d).not.toMatch(/ravenseat gates --full --log/);
+    expect(d).toMatch(/ravenseat gates --precheck/);
   });
 
   it('no protocol text says a track run counts as evidence', () => {

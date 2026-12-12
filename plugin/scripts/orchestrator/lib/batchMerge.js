@@ -569,7 +569,8 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
         waiting: [...packed.chain.map((x) => ({ id: x.id, reason: 'the batch gate did not complete' })), ...waiting],
         stop: `the gate did not complete: ${g.notRun}`,
       };
-    const known = filesRun && g.files?.length && g.commands?.length;
+    // Only a complete list of red files may stand for the whole red (audit P0-9): a partial list searches with full runs.
+    const known = filesRun && g.complete === true && g.files?.length && g.commands?.length;
     log(
       `RED batch tip ${short(packed.head)}${known ? `: ${g.files.length} red test file(s) after the gate's own rerun; ` +
         'searching with only those' : ': the red files are not known; searching with full gate runs'}`,
@@ -600,7 +601,11 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
   }
   return {
     landed: [], tip: null, culprits, gateRuns, fileRuns,
-    waiting: [...pool.map((x) => ({ id: x.id, reason: 'the batch was still red' })), ...waiting],
+    // `waiting` is part of `pool`: each id once, with its own reason when it has one (two NEXT BATCH lines; audit 11.12).
+    waiting: [
+      ...waiting,
+      ...pool.filter((x) => !waiting.some((w) => w.id === x.id)).map((x) => ({ id: x.id, reason: 'the batch was still red' })),
+    ],
     stop: `still red after ${setup.maxRounds} gate round(s)`,
   };
 }
@@ -787,8 +792,20 @@ function batchTrigger({ eligible, review, maxReview, cost }) {
 /** merge.autoBatch when it is missing or not a whole number from 0 to AUTO_MAX. */
 const AUTO_DEFAULT = 0; // off until the batch path guards (RV-BM1, RV-BM2) are on main; the owner then sets 3
 const AUTO_MAX = 50;
-/** A lock older than this is stale even when its pid is alive (a reused pid): a batch with solo merges is well under it. */
-const AUTO_STALE_MS = 6 * 60 * 60 * 1000;
+/** One gate run of the batch (cli/merge.mjs BATCH_TIMEOUT_MS.gate). */
+const AUTO_GATE_MS = 3 * 60 * 60 * 1000;
+/**
+ * How long one auto step may run: maxRounds gates and one more for the culprit search, plus half an hour. Before, a
+ * fixed 3 h killed a batch step part-way (audit 11.12).
+ */
+function autoStepMs(cfg = {}) {
+  return AUTO_GATE_MS * (setupOf(cfg).maxRounds + 1) + 30 * 60 * 1000;
+}
+/**
+ * A lock older than this is stale even when its pid is alive (a reused pid). It is refreshed per step, so it must be
+ * above the longest step (maxRounds at most 5): 3 h × 6 + 1 h.
+ */
+const AUTO_STALE_MS = AUTO_GATE_MS * 6 + 60 * 60 * 1000;
 /** A lock file that cannot be read yet (just created, not written) counts as held for this long. */
 const AUTO_FRESH_MS = 60 * 1000;
 const AUTO_LOCK = 'auto-batch.lock';
@@ -1125,6 +1142,7 @@ module.exports = {
   // AUTO-BATCH: the auto batch of the pulse
   AUTO_DEFAULT,
   AUTO_STALE_MS,
+  autoStepMs,
   autoBatchOf,
   receivedTip,
   partialReason,

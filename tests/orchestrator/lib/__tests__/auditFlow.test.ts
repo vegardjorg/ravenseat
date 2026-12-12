@@ -1,0 +1,358 @@
+// =============================================================
+// auditFlow.test.ts: `ravenseat audit` end to end on a fixture git repo (cli/audit.mjs, AU-2): init builds the unit
+// map, next hands out units within a cap and a token budget, record refuses a half answer as a whole, a thin answer is
+// shallow (never covered), resume continues where a session stopped, a confirmed finding also lands in the finding log
+// with stage audit, a re-run carries unchanged units, diff calls a fixed finding fixed only after a re-check, and the
+// report and SARIF are derived. Also the shipped checklist: every item has an id, CWE, ASVS ref and a version.
+// =============================================================
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import * as AU from '../../../../plugin/scripts/orchestrator/cli/audit.mjs';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
+
+/* eslint-disable-next-line @typescript-eslint/no-require-imports */
+const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLog.js');
+
+const CHECKLIST = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'audit-checklists', 'security.json');
+const DAY1 = Date.parse('2026-12-11T10:00:00Z');
+const DAY2 = Date.parse('2026-12-12T10:00:00Z');
+const FP = 'CWE-862:src/server.js:handleApprove';
+
+let root = '';
+let dataDir = '';
+
+function git(...args: string[]) {
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
+}
+
+function write(rel: string, text: string) {
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), text);
+}
+
+const opts = (over: Record<string, unknown> = {}) => ({ root, dataDir, flogRoot: root, maxFiles: 2, ...over });
+
+const authzCovered = (unit: string, file: string, over: Record<string, unknown> = {}) => ({
+  unit,
+  status: 'covered',
+  reviewed: [file],
+  steps: 8,
+  items: {
+    'SEC-AUTHZ-01': `ok@${file}:1`,
+    'SEC-AUTHZ-02': `ok@${file}:2`,
+    'SEC-AUTHZ-03': `ok@${file}:1`,
+    'SEC-AUTHZ-04': 'n/a:no request bodies',
+  },
+  ...over,
+});
+
+const srcFinding = () => ({
+  unit: 'sec:src:AUTHZ',
+  status: 'finding',
+  reviewed: ['src/server.js', 'src/auth.js'],
+  steps: 9,
+  agent: 'rv-1',
+  items: {
+    'SEC-AUTHZ-01': 'finding',
+    'SEC-AUTHZ-02': 'ok@src/auth.js:2',
+    'SEC-AUTHZ-03': 'n/a:no browser client',
+    'SEC-AUTHZ-04': 'ok@src/server.js:1',
+  },
+  fingerprints: [FP],
+  findings: [
+    {
+      fingerprint: FP,
+      verdict: 'confirmed',
+      title: 'Approve handler does not check the key',
+      severity: 'H',
+      severity_reason: 'Any local caller can approve a task.',
+      checklist_item: 'SEC-AUTHZ-01',
+      cwe: 'CWE-862',
+      class: 'access-control',
+      trace: [
+        { kind: 'entrypoint', file: 'src/server.js', line: 2, note: 'approve route' },
+        { kind: 'sink', file: 'src/server.js', line: 3, note: 'writes approved' },
+      ],
+      exploit: 'A local page posts to the approve route and the task is approved.',
+      fix: 'Check the key before the handler runs.',
+    },
+  ],
+});
+
+function units(runId: string) {
+  return JSON.parse(fs.readFileSync(path.join(dataDir, 'audit', runId, 'units.json'), 'utf8')) as {
+    id: string;
+    state: string;
+    shallow?: boolean;
+    carried?: boolean;
+  }[];
+}
+const stateOf = (runId: string, id: string) => units(runId).find((u) => u.id === id)?.state;
+
+beforeAll(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-flow-'));
+  dataDir = path.join(root, 'scripts', '.queue');
+  git('init', '-q');
+  git('config', 'user.email', 'audit@example.invalid');
+  git('config', 'user.name', 'Audit Test');
+  git('config', 'core.autocrlf', 'false');
+  write('README.md', 'fixture\nsecond line\n');
+  write('src/server.js', 'const auth = require("./auth");\nfunction handleApprove(req) {\n  return approve(req.id);\n}\n');
+  write('src/auth.js', 'module.exports = {\n  check: (k) => k === process.env.KEY,\n};\n');
+  write('lib/util.js', 'exports.x = 1;\nexports.y = 2;\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'fixture');
+});
+
+afterAll(() => {
+  if (root) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('the shipped security checklist', () => {
+  it('has a version, a pinned ASVS version, and per item an id, CWE ids, an ASVS ref and a version (acceptance 2)', () => {
+    const c = JSON.parse(fs.readFileSync(CHECKLIST, 'utf8'));
+    expect(c.lens).toBe('security');
+    expect(c.version).toBe('1.0.0');
+    expect(c.asvs_version).toMatch(/^\d+\.\d+(\.\d+)?$/);
+    expect(c.sections.length).toBeGreaterThanOrEqual(8);
+    const ids = new Set<string>();
+    for (const s of c.sections) {
+      expect(s.id).toMatch(/^[A-Z][A-Z0-9_]{1,31}$/);
+      expect(s.items.length).toBeGreaterThan(0);
+      for (const it of s.items) {
+        expect(it.id, it.id).toMatch(new RegExp(`^SEC-${s.id}-[0-9]{2}$`));
+        expect(ids.has(it.id), `${it.id} twice`).toBe(false);
+        ids.add(it.id);
+        expect(it.cwe.length, it.id).toBeGreaterThan(0);
+        for (const cwe of it.cwe) expect(cwe, it.id).toMatch(/^CWE-[1-9][0-9]*$/);
+        expect(it.asvs, it.id).toMatch(/^V[0-9]+\.[0-9]+\.[0-9]+$/);
+        expect(it.version, it.id).toMatch(/^\d+\.\d+\.\d+$/);
+        expect(String(it.text).length, it.id).toBeGreaterThan(20);
+      }
+    }
+  });
+
+  it('loads with a stable hash, and a project file adds items but cannot reuse a shipped id', () => {
+    const a = AU.loadChecklist({ root, lens: 'security' });
+    expect(a.version).toBe('1.0.0');
+    expect(a.hash).toMatch(/^[0-9a-f]{16}$/);
+    expect(AU.loadChecklist({ root, lens: 'security' }).hash).toBe(a.hash);
+    const extra = path.join(root, 'docs', 'queue', 'audit-checklists', 'security.json');
+    fs.mkdirSync(path.dirname(extra), { recursive: true });
+    fs.writeFileSync(extra, JSON.stringify({ sections: [{ id: 'AUTHZ', items: [{ id: 'SEC-AUTHZ-01', text: 'x'.repeat(30), cwe: ['CWE-1'], asvs: 'V1.1.1', version: '1.0.0' }] }] }));
+    expect(() => AU.loadChecklist({ root, lens: 'security' })).toThrow(/SEC-AUTHZ-01/);
+    fs.rmSync(path.join(root, 'docs'), { recursive: true, force: true });
+  });
+});
+
+describe('queue.mjs audit (spawned in a fixture repo): flags, and the bridge lands in the project log', () => {
+  const QUEUE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  let repo = '';
+  let answerDir = '';
+  const env = () => {
+    const e: Record<string, string | undefined> = { ...process.env };
+    for (const k of Object.keys(e)) if (k.startsWith('QUEUE_')) delete e[k];
+    return e;
+  };
+  const cli = (...args: string[]) => {
+    const r = execFileSync(process.execPath, [QUEUE, 'audit', ...args, '--json'], { cwd: repo, env: env(), encoding: 'utf8' });
+    return JSON.parse(r);
+  };
+
+  beforeAll(() => {
+    repo = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-cli-'));
+    answerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-answer-'));
+    const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore', env: childEnv() });
+    g('init', '-q');
+    g('config', 'user.email', 'audit@example.invalid');
+    g('config', 'user.name', 'Audit Test');
+    g('config', 'core.autocrlf', 'false');
+    fs.mkdirSync(path.join(repo, 'src'));
+    fs.writeFileSync(path.join(repo, 'src', 'server.js'), 'const auth = 1;\nfunction handleApprove(req) {\n  return approve(req.id);\n}\n');
+    g('add', '-A');
+    g('commit', '-q', '-m', 'fixture');
+  });
+
+  afterAll(() => {
+    for (const d of [repo, answerDir]) if (d) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  it('init, next --n/--tokens/--unit and record <file> parse their flags; the confirmed finding is in the repo\'s finding log', () => {
+    const init = cli('init');
+    expect(init.run).toMatch(/^AU-SEC-\d{8}$/);
+    expect(init.units).toBe(8);
+
+    const capped = cli('next', '--n', '2', '--tokens', '999999');
+    expect(capped.units.map((u: { id: string }) => u.id)).toEqual(['sec:.:AUTHZ', 'sec:.:AUTHN']);
+    expect(capped.stop).toBe('cap');
+    const budget = cli('next', '--n', '5', '--tokens', '10');
+    expect(budget.units).toHaveLength(1);
+    expect(budget.overBudget).toBe(true);
+    expect(cli('resume').reset).toHaveLength(3);
+    expect(cli('next', '--unit', 'sec:.:AUTHZ').units.map((u: { id: string }) => u.id)).toEqual(['sec:.:AUTHZ']);
+
+    const answer = { ...srcFinding(), unit: 'sec:.:AUTHZ', reviewed: ['src/server.js'], items: { ...srcFinding().items, 'SEC-AUTHZ-02': 'ok@src/server.js:2' } };
+    const file = path.join(answerDir, 'answer.json');
+    fs.writeFileSync(file, JSON.stringify(answer));
+    const rec = cli('record', file);
+    expect(rec.recorded).toEqual([{ unit: 'sec:.:AUTHZ', state: 'finding', shallow: false }]);
+    expect(rec.bridged).toHaveLength(1);
+    const rows = FL.read(repo).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit');
+    expect(rows.map((x: { id: string; stage: string }) => [x.id, x.stage])).toEqual([[rec.bridged[0], 'audit']]);
+  });
+});
+
+describe('ravenseat audit, end to end on a fixture repo (acceptance 1 and 3)', () => {
+  let run1 = '';
+
+  it('init builds the unit map: part x section, all planned, with the checklist version and hash', () => {
+    const r = AU.auditInit(opts({ now: DAY1 }));
+    run1 = r.run.id;
+    expect(run1).toBe('AU-SEC-20261211');
+    expect(r.run.checklist.version).toBe('1.0.0');
+    expect(Object.keys(r.run.parts).sort()).toEqual(['.', 'lib', 'src']);
+    const list = units(run1);
+    expect(list).toHaveLength(3 * 8);
+    expect(list.every((u) => u.state === 'planned')).toBe(true);
+    expect(fs.readFileSync(path.join(dataDir, 'audit', run1, 'log.jsonl'), 'utf8')).toMatch(/"event":"run-start"/);
+  });
+
+  it('next hands out the first planned units within the cap and marks them in progress', () => {
+    const r = AU.auditNext(opts({ n: 2, now: DAY1 }));
+    expect(r.units.map((u: { id: string }) => u.id)).toEqual(['sec:.:AUTHZ', 'sec:lib:AUTHZ']);
+    expect(r.stop).toBe('cap');
+    expect(r.units[0].items.map((i: { id: string }) => i.id)).toEqual(['SEC-AUTHZ-01', 'SEC-AUTHZ-02', 'SEC-AUTHZ-03', 'SEC-AUTHZ-04']);
+    expect(stateOf(run1, 'sec:.:AUTHZ')).toBe('in_progress');
+  });
+
+  it('record refuses a half answer as a whole: nothing is written', () => {
+    const before = fs.readFileSync(path.join(dataDir, 'audit', run1, 'units.json'), 'utf8');
+    const half = authzCovered('sec:.:AUTHZ', 'README.md');
+    delete (half.items as Record<string, string>)['SEC-AUTHZ-04'];
+    expect(() => AU.auditRecord(opts({ answers: [authzCovered('sec:lib:AUTHZ', 'lib/util.js'), half], now: DAY1 }))).toThrow(/missing SEC-AUTHZ-04/);
+    expect(fs.readFileSync(path.join(dataDir, 'audit', run1, 'units.json'), 'utf8')).toBe(before);
+  });
+
+  it('record stores a whole answer; resume puts the unanswered unit back and next continues there', () => {
+    const r = AU.auditRecord(opts({ answers: authzCovered('sec:.:AUTHZ', 'README.md'), now: DAY1 }));
+    expect(r.recorded).toEqual([{ unit: 'sec:.:AUTHZ', state: 'covered', shallow: false }]);
+    // The session ends here; sec:lib:AUTHZ was handed out but never answered.
+    const res = AU.auditResume(opts({ now: DAY1 }));
+    expect(res.reset).toEqual(['sec:lib:AUTHZ']);
+    expect(stateOf(run1, 'sec:lib:AUTHZ')).toBe('planned');
+    const n = AU.auditNext(opts({ n: 2, now: DAY1 }));
+    expect(n.units.map((u: { id: string }) => u.id)).toEqual(['sec:lib:AUTHZ', 'sec:src:AUTHZ']);
+    expect(stateOf(run1, 'sec:.:AUTHZ')).toBe('covered');
+  });
+
+  it('an all-ok answer after very few steps is shallow, never covered', () => {
+    const r = AU.auditRecord(opts({ answers: authzCovered('sec:lib:AUTHZ', 'lib/util.js', { steps: 1 }), now: DAY1 }));
+    expect(r.recorded[0]).toEqual({ unit: 'sec:lib:AUTHZ', state: 'deferred', shallow: true });
+    const u = units(run1).find((x) => x.id === 'sec:lib:AUTHZ');
+    expect(u?.shallow).toBe(true);
+    expect(u?.state).not.toBe('covered');
+  });
+
+  it('evidence outside the unit counts as none: most items without it is shallow too', () => {
+    AU.auditNext(opts({ n: 1, now: DAY1, only: 'sec:lib:AUTHN' }));
+    const answer = {
+      unit: 'sec:lib:AUTHN',
+      status: 'covered',
+      reviewed: ['lib/util.js'],
+      steps: 12,
+      items: {
+        'SEC-AUTHN-01': 'ok@lib/util.js:1',
+        'SEC-AUTHN-02': 'ok@lib/util.js:99',
+        'SEC-AUTHN-03': 'ok@src/auth.js:1',
+        'SEC-AUTHN-04': 'ok@lib/util.js:400',
+      },
+    };
+    expect(AU.auditRecord(opts({ answers: answer, now: DAY1 })).recorded[0].shallow).toBe(true);
+  });
+
+  it('a confirmed finding lands in findings.json and in the finding log with stage audit (acceptance 3)', () => {
+    const r = AU.auditRecord(opts({ answers: srcFinding(), now: DAY1 }));
+    expect(r.recorded[0].state).toBe('finding');
+    expect(r.bridged).toHaveLength(1);
+    const findings = JSON.parse(fs.readFileSync(path.join(dataDir, 'audit', run1, 'findings.json'), 'utf8'));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ fingerprint: FP, first_seen: run1, last_seen: run1, finding_log: r.bridged[0] });
+    const rows = FL.read(root).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: r.bridged[0], stage: 'audit', severity: 'H', class: 'access-control' });
+    expect(rows[0].where.files).toEqual(['src/server.js']);
+    expect(FL.STAGES).toContain('audit');
+  });
+
+  it('next stops cleanly at the token budget', () => {
+    const r = AU.auditNext(opts({ n: 10, tokens: 2600, now: DAY1 }));
+    expect(r.units).toHaveLength(1);
+    expect(r.stop).toBe('budget');
+    AU.auditResume(opts({ now: DAY1 }));
+  });
+
+  it('report and SARIF are derived from the run: honest coverage, the shallow list, a valid SARIF 2.1.0', () => {
+    const rep = AU.auditReport(opts({}));
+    expect(rep.text).toMatch(/partial/i);
+    expect(rep.text).toMatch(/Shallow/);
+    expect(rep.text).toContain('sec:lib:AUTHZ');
+    expect(rep.text).toContain(FP);
+    expect(fs.existsSync(path.join(dataDir, 'audit', run1, 'report.md'))).toBe(true);
+    const s = AU.auditSarif(opts({}));
+    expect(s.errors).toEqual([]);
+    expect(s.doc.version).toBe('2.1.0');
+    expect(s.doc.runs[0].results).toHaveLength(1);
+    expect(s.doc.runs[0].results[0].ruleId).toBe('SEC-AUTHZ-01');
+  });
+
+  it('a re-run carries unchanged units, re-plans changed and shallow ones, and diff calls the fix fixed only after a re-check', () => {
+    write('src/server.js', 'const auth = require("./auth");\nfunction handleApprove(req) {\n  if (!auth.check(req.key)) throw new Error("no");\n  return approve(req.id);\n}\n');
+    git('commit', '-q', '-am', 'fix approve');
+    const r = AU.auditInit(opts({ now: DAY2 }));
+    const run2 = r.run.id;
+    expect(run2).toBe('AU-SEC-20261212');
+    expect(r.run.prior).toBe(run1);
+    const u2 = units(run2);
+    expect(u2.find((u) => u.id === 'sec:.:AUTHZ')).toMatchObject({ state: 'covered', carried: true });
+    expect(u2.find((u) => u.id === 'sec:src:AUTHZ')?.state).toBe('planned');
+    expect(u2.find((u) => u.id === 'sec:lib:AUTHZ')?.state).toBe('planned');
+
+    // Before the re-check the finding is not called fixed.
+    let d = AU.auditDiff(opts({}));
+    expect(d.counts.fixed).toBe(0);
+    expect(d.not_rechecked.map((e: { fingerprint: string }) => e.fingerprint)).toEqual([FP]);
+
+    AU.auditNext(opts({ n: 1, now: DAY2, only: 'sec:src:AUTHZ' }));
+    AU.auditRecord(
+      opts({
+        now: DAY2,
+        answers: {
+          unit: 'sec:src:AUTHZ',
+          status: 'covered',
+          reviewed: ['src/server.js', 'src/auth.js'],
+          steps: 7,
+          items: {
+            'SEC-AUTHZ-01': 'ok@src/server.js:3',
+            'SEC-AUTHZ-02': 'ok@src/auth.js:2',
+            'SEC-AUTHZ-03': 'n/a:no browser client',
+            'SEC-AUTHZ-04': 'ok@src/server.js:1',
+          },
+        },
+      }),
+    );
+    d = AU.auditDiff(opts({}));
+    expect(d.fixed.map((e: { fingerprint: string }) => e.fingerprint)).toEqual([FP]);
+    expect(d.counts.new).toBe(0);
+    // The fix wrote no second finding log row.
+    expect(FL.read(root).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit')).toHaveLength(1);
+  });
+});

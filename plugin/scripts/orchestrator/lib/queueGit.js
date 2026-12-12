@@ -11,7 +11,7 @@
 // Read only, and always with --no-optional-locks: `git status` must never take index.lock from another session that
 // commits in mainTree concurrently. The decisions (classification, collisions, cutPoint, consistency) live in
 // queueLogic.js. Used by queue.mjs, queue-takeover.mjs and push-check.mjs. Tested against a temporary repo in
-// scripts/orchestrator/lib/__tests__/queueExternal.test.ts (never the main repo).
+// tests/orchestrator/lib/__tests__/queueExternal.test.ts (never the main repo).
 // =============================================================
 'use strict';
 

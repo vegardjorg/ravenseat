@@ -105,9 +105,13 @@ export const STEP_CAP_SEC = 600;
 export const PUSH_TIMEOUT_DEFAULT_SEC = 300;
 
 /** The longest a gates.mjs child with this time budget may take: the budget, the gate-queue wait cap and a margin (ms). */
+// gates.mjs gives the flaky-file rerun and the command rerun each a fresh budget after the main run (rerunDeadline), so
+// a child may take up to three budgets. The cap allowed one, and killed a run that was still within its own rules
+// (audit P0-7, 11.12).
+export const GATE_CHILD_BUDGETS = 3;
 export function gateChildTimeoutMs(budgetSec, config = CONFIG) {
   const waitMin = Number(require('./lib/gateQueue.js').setupFrom(config).maxWaitMin) || 0;
-  return (Math.max(0, Number(budgetSec) || 0) + waitMin * 60 + GATE_CHILD_MARGIN_SEC) * 1000;
+  return (Math.max(0, Number(budgetSec) || 0) * GATE_CHILD_BUDGETS + waitMin * 60 + GATE_CHILD_MARGIN_SEC) * 1000;
 }
 
 /** migrations.pushTimeoutSec (a positive number), else PUSH_TIMEOUT_DEFAULT_SEC. */
@@ -282,6 +286,8 @@ export function runDoneCommand(o, { branch, scratch, step }) {
       timedOut: run.timedOut,
       tampered: !!tamperReason,
     }),
+    // RACE-1b: a stuck gate run holding the lock no longer blocks merge and receive a fixed 30 min.
+    { waitMs: GE.lockWaitMs(CONFIG) },
   );
   console.log(`Done command ${run.ok ? 'GREEN' : 'RED'} (${run.timedOut ? 'time budget' : `exit ${run.exit ?? '?'}`}, ${run.durationSec} s).`);
   if (tamperReason) console.log(`TAMPERED: ${tamperReason}. ${GX.INSPECT}.`);

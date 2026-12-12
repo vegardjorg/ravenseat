@@ -58,7 +58,10 @@ function spaceUse(queue) {
   return {
     limits: g,
     agents: agents.length,
-    available: g.maxConcurrent - agents.length,
+    // REVIEW-PILE (owner 11.12, as HMS): a task in review still takes its slot until it is merged, so a pile in review
+    // stops new starts and review is emptied first. limits.reviewTakesSlot false gives the JAM-3 split back.
+    // A task held in review (park) was set aside on purpose and takes no slot (audit P0-2, 11.12).
+    available: g.maxConcurrent - agents.length - (g.reviewTakesSlot === false ? 0 : inReview.length),
     dPlus: agents.filter((o) => o.class === 'D+').length,
     db: owners.filter(hasMigr).length,
     perDomain,

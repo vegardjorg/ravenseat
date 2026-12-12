@@ -355,7 +355,9 @@ describe('the parts', () => {
     const text = fs.readFileSync(new URL('../../plugin/scripts/orchestrator/queue.mjs', import.meta.url), 'utf8');
     const { map, unmapped } = commandMap(text);
     expect(unmapped.size).toBe(0);
-    expect([...map.get('merge')]).toEqual([`${O}/cli/merge.mjs`]);
+    // merge also loads cli/pulseCheck.mjs: the JAM-9d stuck-sweep piggyback branch (merge --plan) comes before the
+    // command branches since HOTFIX-1211, and it is a real dependency of the merge command.
+    expect([...map.get('merge')].sort()).toEqual([`${O}/cli/merge.mjs`, `${O}/cli/pulseCheck.mjs`]);
     expect([...map.get('wiring')]).toEqual([`${O}/cli/wiring.mjs`]);
     // every import('./cli/x.mjs') in the file is in the map
     const imported = new Set([...text.matchAll(/import\('\.\/(cli\/[\w-]+\.mjs)'\)/g)].map((m) => `${O}/${m[1]}`));
@@ -938,7 +940,7 @@ describe('CONSIST-QUICK: every --gate pick runs the repo-wide consistency tests'
 describe('QUICK-FAIL-2: --files runs only the named test files, and the quick gate declares that form', () => {
   const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'test-changed.mjs');
   const TF = createRequire(import.meta.url)('../../plugin/scripts/orchestrator/lib/trackFlaky.js');
-  const A = 'plugin/scripts/orchestrator/lib/__tests__/a.test.ts';
+  const A = 'tests/orchestrator/lib/__tests__/a.test.ts';
   const B = 'scripts/__tests__/b.test.mjs';
 
   it('filesArg: the names after --files, once each; --gate and --list may stand beside it; anything else is an error', () => {
@@ -1112,7 +1114,7 @@ describe('PICK-GATEWAY-3: labels, the picker itself and test files are not depen
 
   it('a test file is a leaf for a source: a source that names it does not take on what it loads', () => {
     const files = repo({
-      [`${O}/lib/phases.js`]: "spawnSync('npx', ['vitest', 'run', 'plugin/scripts/orchestrator/__tests__/mergeFlow.test.ts']);",
+      [`${O}/lib/phases.js`]: "spawnSync('npx', ['vitest', 'run', 'tests/orchestrator/__tests__/mergeFlow.test.ts']);",
       [`${O}/lib/__tests__/phases.test.ts`]: "import P from '../phases.js';",
       // a helper under __tests__ that runs a test file still passes it on (it is test code, not a source)
       [`${O}/__tests__/runFlow.ts`]: "export const run = () => spawnSync('npx', ['vitest', 'run', 'mergeFlow.test.ts']);",

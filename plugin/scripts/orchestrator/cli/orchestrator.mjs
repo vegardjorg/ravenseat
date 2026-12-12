@@ -386,7 +386,7 @@ export function cmdOrchestrator() {
     // (command "pulse") per round, so the over-time hint counts pulse rounds as well as fill rounds.
     for (const l of pulseLimitLines()) console.log(l);
     // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).
-    const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder });
+    const waiting = require('./lib/ownerWait.js').waitingOnYouLine(read(), { reminder: CONFIG.ownerQuestions?.reminder, quiet: { folder: FOLDER } });
     if (waiting) console.log(waiting);
   } else if (under === 'stop') {
     fs.rmSync(CURSOR, { force: true });

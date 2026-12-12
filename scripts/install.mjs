@@ -4,10 +4,11 @@
 // for when you do not want it as a Claude Code plugin. The plugin is the recommended way: see README.md.
 //
 // Usage:
-//   node scripts/install.mjs <target-project> [--overwrite] [--with-tester] [--dry]
+//   node scripts/install.mjs <target-project> [--overwrite] [--dry]
 //
 // What it does (everything is "add to", nothing is deleted):
-//   1. Copies plugin/scripts/orchestrator/ -> <target>/scripts/orchestrator/ (without __tests__ unless --with-tester).
+//   1. Copies plugin/scripts/orchestrator/ -> <target>/scripts/orchestrator/. Ravenseat's own tests are not part of it:
+//      they live in this repo's tests/orchestrator/ (owner 11.12), for anyone who clones the repo.
 //      If a file already exists, it is skipped (with --overwrite it is replaced).
 //   2. Copies the skills (plugin/skills/*, except setup, which is this script's job) to <target>/.claude/skills/ and the
 //      agents (plugin/agents/*) to <target>/.claude/agents/ the same way.
@@ -31,12 +32,13 @@ const args = process.argv.slice(2);
 const flag = new Set(args.filter((a) => a.startsWith('--')));
 const targetArg = args.find((a) => !a.startsWith('--'));
 if (!targetArg) {
-  console.error('usage: node scripts/install.mjs <target-project> [--overwrite] [--with-tester] [--dry]');
+  console.error('usage: node scripts/install.mjs <target-project> [--overwrite] [--dry]');
   process.exit(2);
 }
 const TARGET = path.resolve(targetArg);
 const OVERWRITE = flag.has('--overwrite');
-const WITH_TESTS = flag.has('--with-tester');
+if (flag.has('--with-tester'))
+  console.log("--with-tester is gone: Ravenseat's tests live in the repo's tests/orchestrator/ and run there (npm test).");
 const DRY = flag.has('--dry');
 
 if (!fs.existsSync(TARGET) || !fs.statSync(TARGET).isDirectory()) {
@@ -85,7 +87,7 @@ function copyFile(from, to) {
   else fs.copyFileSync(from, to);
 }
 
-/** Copies a folder recursively. `skip(name)` can leave out folders (e.g. __tests__). */
+/** Copies a folder recursively. `skip(name)` can leave out folders. */
 function copyFolder(from, to, skip = () => false) {
   for (const e of fs.readdirSync(from, { withFileTypes: true })) {
     if (skip(e.name)) continue;
@@ -100,7 +102,6 @@ function copyFolder(from, to, skip = () => false) {
 copyFolder(
   path.join(PLUGIN, 'scripts', 'orchestrator'),
   path.join(TARGET, 'scripts', 'orchestrator'),
-  (name) => !WITH_TESTS && name === '__tests__',
 );
 // The libraries are CommonJS (.js with require). The folder's own package.json ("type": "commonjs") comes with the copy
 // above, so they work also when the target project itself has "type": "module" (__tests__/esmProject.test.ts).

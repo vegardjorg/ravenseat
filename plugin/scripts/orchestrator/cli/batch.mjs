@@ -180,7 +180,8 @@ function byFileId(pid, register, used) {
 function byFilePlan(queue) {
   const register = queue.projects ?? {};
   const tasks = queue.tasks ?? [];
-  const used = new Set(tasks.map((o) => o.id));
+  // An archived task's id is taken too (add refuses it; audit 11.12).
+  const used = new Set([...tasks.map((o) => o.id), ...Object.keys(queue.archived ?? {})]);
   const candidates = tasks.filter(byFileCandidate);
   const groups = new Map();
   for (const o of candidates) {
@@ -234,12 +235,19 @@ function byFilePlan(queue) {
       }
     }
   }
-  // Try each package on a copy: what batchPack would refuse is dropped here with its reason.
+  // Try the packages in order on ONE running copy, as --execute applies them: what batchPack would refuse is dropped
+  // here with its reason. Each on its own copy missed a cycle across two packages, which --execute then refused as a
+  // whole after the preview had listed it (audit 11.12).
   const kept = [];
+  let probe = structuredClone(queue);
   for (const p of packages) {
-    const r = L.batchPack(structuredClone(queue), p.parts, { newId: p.id, title: null, mission: 'x.md', by: 'probe' });
+    const trial = structuredClone(probe);
+    const r = L.batchPack(trial, p.parts, { newId: p.id, title: null, mission: 'x.md', by: 'probe' });
     if (r.error.length) dropped.push(`${p.parts.join(' ')}: ${r.error.join('; ')}`);
-    else kept.push(p);
+    else {
+      kept.push(p);
+      probe = trial;
+    }
   }
   return {
     packages: kept,

@@ -42,7 +42,10 @@ if (MODULE_COMMANDS[command] && !CLOUD_WHILE_OFF && !KK.featureOn(MODULE_COMMAND
 }
 
 // The stuck sweep's throttled run (JAM-9, lib/stuckPiggyback.js) rides on the commands that touch the queue.
-if (['show', 'fill', 'receive', 'merge', 'add', 'edit', 'wait'].includes(command)) {
+// JAM-9d: show and a merge plan only report; they never start a receive or edit the queue.
+if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'))) {
+  (await import('./cli/pulseCheck.mjs')).stuckPiggybackReport();
+} else if (['fill', 'receive', 'merge', 'add', 'edit', 'wait'].includes(command)) {
   (await import('./cli/pulseCheck.mjs')).stuckPiggyback();
 }
 
@@ -161,6 +164,8 @@ if (command === 'init') {
   (await import('./cli/unlock.mjs')).cmdUnlock();
 } else if (command === 'tidy') {
   await (await import('./cli/tidy.mjs')).cmdTidy();
+} else if (command === 'archive') {
+  (await import('./cli/archive.mjs')).cmdArchive();
 } else if (command === 'store') {
   (await import('./cli/store.mjs')).cmdStore();
 } else if (command === 'surface') {
@@ -281,6 +286,9 @@ if (command === 'init') {
 } else if (command === 'wiring') {
   // ---- The wiring spec's open items (lib/wiringItems.js) ----
   (await import('./cli/wiring.mjs')).cmdWiring();
+} else if (command === 'relay') {
+  // ---- RELAY-1: an owner line for a running track, with its round's owner mark (lib/ownerMark.js) ----
+  (await import('./cli/relay.mjs')).cmdRelay();
 } else if (command === 'review-item') {
   // ---- The reviewers' findings as items on the task (lib/reviewItems.js) ----
   (await import('./cli/reviewItem.mjs')).cmdReviewItem();

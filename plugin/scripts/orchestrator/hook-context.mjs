@@ -231,7 +231,8 @@ function costGuard(now) {
     }
   }
   // The task's own calibrated estimate: the baseline while its class has too little history (lib/costGuard.js baselineFor).
-  const model = CE.costModel(queue, { now });
+  // The archive's done tasks feed the model too (archiveDoneAfterDays; audit 11.12).
+  const model = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, QUEUE_FOLDER), { now });
   const measurements = running.map((o) => {
     const cls = classFor(o);
     return {

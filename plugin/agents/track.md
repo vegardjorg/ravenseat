@@ -32,12 +32,13 @@ branch, merging and pushing; you only do your track.
   `track-result.md`. The push guard denies PowerShell lines it cannot read (`$env:X = …`, `$LASTEXITCODE`, `$_` in a
   script block, a variable as the command); in Bash write `X=value command` instead.
 - Gates (K and U): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at
-  the first red one) and your targeted tests (only the test files your change reaches, as `npx vitest run <files>`
-  with at most 10 files per call, which runs at once; a larger run goes through `ravenseat heavy -- <command>`, so it
-  takes a turn in the machine's queue), then deliver with
+  the first red one) and your targeted tests (only the test files your change reaches, with the project's own test
+  runner: `ravenseat test <id> <files>` when `tests.runFiles` is set in queue.config.json, otherwise the project's test
+  command on those files; at most 10 files per call, which runs at once; a larger run goes through
+  `ravenseat heavy -- <command>`, so it takes a turn in the machine's queue), then deliver with
   `gates=TARGETED`. Never run the quick gate yourself: `ravenseat receive` runs it on your delivered tip, and that is
   the single gate run per delivery (a run of your own would be a second one in the machine's gate line, and it is never
-  evidence). Never write your own check script, and never run the whole suite (`npm test`). Read the log file of a red
+  evidence). Never write your own check script, and never run the whole suite (the project's full test command). Read the log file of a red
   check instead of running it again.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
   your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
