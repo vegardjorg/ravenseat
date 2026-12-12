@@ -28,6 +28,7 @@ import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
 import { inspectionPulseLines } from './inspection.mjs';
 import { logLoad, roundHintLines } from './events.mjs';
 import { pulseUpdateLines } from './update.mjs';
+import { stuckPiggyback } from './pulseCheck.mjs';
 
 const UL = require('./lib/usageLimit.js');
 
@@ -368,6 +369,10 @@ export function cmdOrchestrator() {
     for (const l of cloudPulseLines()) console.log(l);
     // The inspection queue (cli/inspection.mjs): failures that repeat become one proposal; a scan at most once an hour.
     for (const l of inspectionPulseLines()) console.log(l);
+    // JAM-9c: the stuck sweep's throttled run (cli/pulseCheck.mjs stuckPiggyback, lib/stuckPiggyback.js): the cheap
+    // detectors and safe fixes at most once per stuck.everyMin, and the PULSE STOPPED line when the full sweep's heartbeat
+    // is stale. It does not write the heartbeat itself: the heartbeat means "a full sweep ran" (ravenseat pulse-check).
+    stuckPiggyback();
     // The base branch's health (lib/baseHealth.js): one line every round, so a red base is never missed.
     const baseLine = baseHealthLine();
     if (baseLine) console.log(baseLine);

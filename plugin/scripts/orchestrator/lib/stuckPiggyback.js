@@ -115,11 +115,15 @@ function summary(r, { stale = null, cli = 'ravenseat' } = {}) {
   return lines;
 }
 
-/** The board's line: the pulse watchdog only (display), or null. Never throws. */
+/**
+ * The board's line: the pulse watchdog only (display), or null. Never throws. The board's status line shows it
+ * (queue-board/data/state.mjs stuckPulse, board/api.js stuckPulseText):
+ * "Pulse stopped: the pulse has not run for 2 h; start the recurring check again (ravenseat pulse-check)".
+ */
 function boardLine(folder, { cfg = {}, now = Date.now(), cli = 'ravenseat', read = SW.readMemory } = {}) {
   try {
-    const stale = SW.heartbeatStale(read(folder).heartbeat, { now, setup: SW.setupFrom(cfg), cli });
-    return stale ? `The pulse has not run: ${stale.text}. ${stale.next}.` : null;
+    const stale = SW.heartbeatStale(read(folder)?.heartbeat, { now, setup: SW.setupFrom(cfg), cli });
+    return stale ? `Pulse stopped: ${stale.text}; ${stale.next}` : null;
   } catch {
     return null;
   }

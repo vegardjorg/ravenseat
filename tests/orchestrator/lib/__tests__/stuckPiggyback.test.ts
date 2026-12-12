@@ -95,7 +95,11 @@ describe('stuck piggyback', () => {
   });
 
   it('the board line: only when the pulse has stopped', () => {
-    expect(PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(2 * 3_600_000) }) })).toMatch(/^The pulse has not run: the pulse has not run for 2 h/);
+    expect(PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(2 * 3_600_000) }) })).toBe(
+      'Pulse stopped: the pulse has not run for 2 h; start the recurring check again (ravenseat pulse-check)',
+    );
+    // No heartbeat yet (no full sweep has ever run) is not a stopped pulse.
+    expect(PB.boardLine('/x', { now: NOW, read: () => ({}) })).toBe(null);
     expect(PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(MIN) }) })).toBe(null);
     expect(PB.boardLine('/x', { now: NOW, read: () => { throw new Error('x'); } })).toBe(null);
   });

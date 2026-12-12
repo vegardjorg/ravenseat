@@ -528,6 +528,14 @@ function limitHintText(h) {
   return typeof h === 'string' && h ? ` · ${h}` : '';
 }
 
+/**
+ * JAM-9c: the stuck sweep's pulse watchdog (lib/stuckPiggyback.js boardLine, the server's state), null while the pulse
+ * runs: " · Pulse stopped: the pulse has not run for 2 h; start the recurring check again (ravenseat pulse-check)".
+ */
+function stuckPulseText(p) {
+  return typeof p === 'string' && p ? ` · ${p}` : '';
+}
+
 /** The push batch after the base health (null = no remote ref yet): " · Push: 4 of 10 tasks, NOT YET". */
 function pushBatchText(p) {
   if (!p || !p.text) return '';
@@ -684,5 +692,6 @@ function drawStatus() {
       baseHealthText(t.data?.baseHealth, t.data?.baseBranch) +
       pushBatchText(t.data?.pushBatch) +
       checksText(t.data?.checks) +
-      limitHintText(t.data?.limitHint);
+      limitHintText(t.data?.limitHint) +
+      stuckPulseText(t.data?.stuckPulse);
 }
