@@ -75,7 +75,6 @@ file, say) is written as a wiring item, and the task is not done until each item
 
 **Verified by:** [`queueNoAgent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueNoAgent.test.ts),
 [`queueSilent`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSilent.test.ts),
-[`boardUiDecisions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/boardUiDecisions.test.ts) (queueBoardSilent),
 [`explain`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/explain.test.ts).
 
 ### Can an agent fake a green result?
@@ -442,8 +441,7 @@ which needed an uninstall and a new install, and the hooks were off until that w
 says so at the top of that release.
 
 **Verified by:** [`setupMerge`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/setupMerge.test.ts),
-[`queueUpdate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueUpdate.test.ts),
-[`boardUiSettings`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/boardUiSettings.test.ts) (queueBoardUpdate).
+[`queueUpdate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueUpdate.test.ts).
 
 ### Are cloud sessions safe to turn on?
 
