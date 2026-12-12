@@ -11,6 +11,7 @@
 // resolutions) that a task moved to the archive still counts or shows (the end of this file).
 // =============================================================
 import { execFileSync, spawn } from 'node:child_process';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -364,7 +365,7 @@ describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', ()
     function project(q: any) {
       const repo = path.join(folder, 'repo');
       fs.mkdirSync(repo);
-      const g = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const g = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() });
       g(['init', '-q', '-b', 'main']);
       fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
       g(['add', '--', 'README.md']);

@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
 import { fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { cleanEnv } from './helpers/runNode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
 type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
@@ -254,6 +255,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     writeFileSync(settings, '{ "own": 1 }\n');
     const out = execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--record', '--target', target], {
       encoding: 'utf8',
+      env: cleanEnv(),
     });
     const rec = JSON.parse(readFileSync(recordFile(), 'utf8'));
     expect(rec.pluginVersion).toBe(version());
@@ -267,7 +269,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   it('--record with another write flag is refused (it records, nothing else)', () => {
     const r = (() => {
       try {
-        execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--record', '--settings', '--target', target], { stdio: 'pipe' });
+        execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--record', '--settings', '--target', target], { stdio: 'pipe', env: cleanEnv() });
         return 0;
       } catch (e) {
         return (e as { status: number }).status;
@@ -278,12 +280,12 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   });
 
   it('.gitignore: git really ignores local secret files but not the example, and a second run adds nothing', () => {
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     setupProject({ target });
     const first = readFileSync(join(target, '.gitignore'), 'utf8');
     const ignored = (file: string) => {
       try {
-        execFileSync('git', ['check-ignore', '-q', file], { cwd: target, stdio: 'ignore' });
+        execFileSync('git', ['check-ignore', '-q', file], { cwd: target, stdio: 'ignore', env: cleanEnv() });
         return true;
       } catch {
         return false;
@@ -297,7 +299,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   });
 
   it('.gitignore: a configured dataFolder, and a timeLog outside it, are added too (not only scripts/.queue/)', () => {
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ dataFolder: 'queue-data', timeLog: 'logs/times.jsonl' }));
     const log = setupProject({ target });
     const lines = readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
@@ -313,7 +315,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   });
 
   it('tips about each opt-in check that is off, once: a second setup gives none, and one turned on is never tipped', () => {
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ gitignoreCheck: { enabled: true } }));
     // Five: the two secret scans, the finding-log guard proposals (step 7) and the two scope drift guards (V6, V7, a
     // full mode project), each off by default. One question for all five: one TIP line, then one line per check.
@@ -331,14 +333,14 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   });
 
   it('a tip names how to say no: the same "set aside" as the Checks tab, so the card does not come back', () => {
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     const tips = setupProject({ target }).tips.join('\n');
     expect(tips).toMatch(/No: ravenseat checks dismiss allowlist-scan/);
     expect(tips).toMatch(/No: ravenseat checks dismiss secret-scan-receive/);
   });
 
   it('share: offered once and only in a repo known to be private (the cached visibility); never on its own', () => {
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     const folder = join(target, 'scripts', '.queue');
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'public', remote: null, checkedAt: new Date().toISOString() }));
@@ -353,7 +355,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   });
 
   it('.gitignore with share on: <dataFolder>/* and an exception per file instead of the folder line; off takes the exceptions out', () => {
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     setupProject({ target });
     expect(readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/)).toContain('scripts/.queue/');
     writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ share: { queueData: true, include: ['queue.json'] } }));
@@ -365,7 +367,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(log.notes.join(' | ')).toMatch(/removed scripts\/\.queue\//);
     const ignored = (file: string) => {
       try {
-        execFileSync('git', ['-c', 'core.excludesFile=', 'check-ignore', '-q', '--no-index', file], { cwd: target, stdio: 'ignore' });
+        execFileSync('git', ['-c', 'core.excludesFile=', 'check-ignore', '-q', '--no-index', file], { cwd: target, stdio: 'ignore', env: cleanEnv() });
         return true;
       } catch {
         return false;
@@ -381,7 +383,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   });
 
   it('.gitignore: every private path is added, in its own form', () => {
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ privatePaths: ['docs/notes/', { path: 'ops/keys', read: false }] }));
     setupProject({ target });
     const lines = readFileSync(join(target, '.gitignore'), 'utf8').split(/\r?\n/);
@@ -469,7 +471,7 @@ describe('setup.mjs fillConfigFromProject', () => {
   const example = readFileSync(join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
   const fresh = (branch: string, pkg?: object) => {
     const dir = mkdtempSync(join(tmpdir(), 'ravenseat-setup-fill-'));
-    execFileSync('git', ['-C', dir, 'init', '-q', '-b', branch]);
+    execFileSync('git', ['-C', dir, 'init', '-q', '-b', branch], { env: cleanEnv() });
     if (pkg) writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
     return dir;
   };
@@ -522,8 +524,8 @@ describe('setup.mjs fillConfigFromProject', () => {
 describe('setup.mjs command line --root', () => {
   it('accepts --root .ravenseat', () => {
     const target = mkdtempSync(join(tmpdir(), 'queue-setup-rootcli-'));
-    execFileSync('git', ['init', '-q'], { cwd: target });
-    const r = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--dry', '--root', '.ravenseat', '--target', target], { encoding: 'utf8' });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
+    const r = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--dry', '--root', '.ravenseat', '--target', target], { encoding: 'utf8', env: cleanEnv() });
     expect(r.stderr).not.toMatch(/unknown option/);
     expect(r.status).toBe(0);
     rmSync(target, { recursive: true, force: true });
@@ -562,7 +564,7 @@ describe('setup.mjs prechecks: git repo, first commit and identity', () => {
       else process.env[k] = saved[k];
     }
   });
-  const git = (...a: string[]) => execFileSync('git', ['-C', target, ...a], { stdio: 'ignore' });
+  const git = (...a: string[]) => execFileSync('git', ['-C', target, ...a], { stdio: 'ignore', env: cleanEnv() });
   const identity = () => {
     git('config', 'user.name', 'Test Person');
     git('config', 'user.email', 'test@example.invalid');
@@ -610,7 +612,7 @@ describe('setup.mjs --data-folder and a config still on the example values', () 
   const example = readFileSync(join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
   beforeEach(() => {
     target = mkdtempSync(join(tmpdir(), 'queue-setup-df-'));
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     delete process.env.QUEUE_FOLDER;
   });
   afterEach(() => {
@@ -780,7 +782,7 @@ describe('setup.mjs .gitignore: paths git already ignores are skipped', () => {
     process.env.GIT_CONFIG_GLOBAL = join(home, 'gitconfig');
     process.env.GIT_CONFIG_NOSYSTEM = '1';
     delete process.env.QUEUE_FOLDER;
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
   });
   afterEach(() => {
     rmSync(target, { recursive: true, force: true });
@@ -816,7 +818,7 @@ describe('setup.mjs .gitignore: paths git already ignores are skipped', () => {
     writeFileSync(join(target, '.gitignore'), 'queue.config.json\n');
     expect(gitWouldCommit(target, 'queue.config.json')).toBe(false);
     // Tracked although ignored: a change still needs a commit.
-    execFileSync('git', ['add', '-f', 'queue.config.json'], { cwd: target });
+    execFileSync('git', ['add', '-f', 'queue.config.json'], { cwd: target, env: cleanEnv() });
     expect(gitWouldCommit(target, 'queue.config.json')).toBe(true);
     // Not a git repo: no commit to remember.
     const plain = mkdtempSync(join(tmpdir(), 'queue-setup-plain-'));
@@ -834,7 +836,7 @@ describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
   const before = process.env.QUEUE_FOLDER;
   beforeEach(() => {
     target = mkdtempSync(join(tmpdir(), 'queue-setup-root-'));
-    execFileSync('git', ['init', '-q'], { cwd: target });
+    execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     delete process.env.QUEUE_FOLDER;
   });
   afterEach(() => {

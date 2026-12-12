@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from './helpers/runNode';
 
 import { readFirstPaths, readFirstBlock, repoFileExists, READ_FIRST_MAX } from '../../../plugin/scripts/orchestrator/missionText';
 
@@ -201,7 +202,7 @@ describe('make-mission.mjs writes the read-first block at the top', () => {
       const r = spawnSync(process.execPath, [SCRIPT, '--common', common, '--track', track, '--head', 'abc1234'], {
         encoding: 'utf8',
         cwd: root,
-        env: { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'no-config.json') },
+        env: cleanEnv({ QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'no-config.json') }),
       });
       expect(r.status, r.stderr).toBe(0);
       const t1 = fs.readFileSync(path.join(root, 'prompt-T1.md'), 'utf8');
@@ -239,7 +240,7 @@ describe('make-mission.mjs writes the read-first block at the top', () => {
       const r = spawnSync(process.execPath, [SCRIPT, '--common', common, '--track', track, '--head', 'abc1234'], {
         encoding: 'utf8',
         cwd: root,
-        env: { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_CONFIG: path.join(root, 'no-config.json') },
+        env: cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_CONFIG: path.join(root, 'no-config.json') }),
       });
       expect(r.status, r.stderr).toBe(0);
       const t1 = fs.readFileSync(path.join(root, 'prompt-T1.md'), 'utf8').trimEnd();

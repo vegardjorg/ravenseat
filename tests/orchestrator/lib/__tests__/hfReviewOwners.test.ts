@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +36,7 @@ describe('HF-6: foreignOwners with changedOf', () => {
 
 describe('HF-6b: branchChangedOf reads the task branch (prefix or own branch) with non-ASCII paths as written', () => {
   const git = (cwd: string, ...a: string[]) => {
-    const r = spawnSync('git', ['-C', cwd, ...a], { encoding: 'utf8' });
+    const r = spawnSync('git', ['-C', cwd, ...a], { encoding: 'utf8', env: cleanEnv() });
     if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
     return r.stdout;
   };

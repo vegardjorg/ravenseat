@@ -10,6 +10,7 @@
 // =============================================================
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -81,7 +82,7 @@ function project(tasks: Task[]) {
     execFileSync('git', ['-C', repo, ...ID, ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, GIT_COMMITTER_DATE: OLD_ISO, GIT_AUTHOR_DATE: OLD_ISO },
+      env: cleanEnv({ GIT_COMMITTER_DATE: OLD_ISO, GIT_AUTHOR_DATE: OLD_ISO }),
     }).trim();
   g(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
