@@ -33,8 +33,8 @@ const write = (rel: string, body: string) => {
   fs.writeFileSync(f, body);
 };
 
-const CHECK = "const ok = require('../../../../plugin/scripts/orchestrator/lib/src.js')(1) === 2; if (!ok) console.log('src wrong'); process.exit(ok ? 0 : 1);\n";
-const HANG = "if (require('../../../../plugin/scripts/orchestrator/lib/src.js')(1) !== 2) setInterval(() => {}, 1000); else process.exit(0);\n";
+const CHECK = "const ok = require('../src.js')(1) === 2; if (!ok) console.log('src wrong'); process.exit(ok ? 0 : 1);\n";
+const HANG = "if (require('../src.js')(1) !== 2) setInterval(() => {}, 1000); else process.exit(0);\n";
 
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-prove-'));
