@@ -49,7 +49,6 @@ import { appendRun } from './test-runs.mjs';
 // INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
 // switch) made vitest load itself twice under two spellings of one path and fail with "Vitest failed to find the
 // runner". So the root, the phase child's script path and vitest's root all get an upper-case drive letter on win32.
-// Pinned in tests/guards/vitestUpperDrive.test.mjs.
 const ROOT = upperDrive(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const SELF = upperDrive(fileURLToPath(import.meta.url));
 

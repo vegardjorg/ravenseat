@@ -164,6 +164,22 @@ describe('through the hooks as hooks.json wires them', () => {
     expect(decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, 'track').decision).toBe('deny');
   }, 60_000);
 
+  // Salvaged from controlFiles.test.ts (TC-1d); the pure cases are in lib/__tests__/controlFiles.test.ts.
+  it('a queue agent is denied a main tree control file through the write and the push hook, logged without the path', () => {
+    const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
+    const target = path.join(p.repo, 'CLAUDE.md');
+    expect(decide(p, 'Write', { file_path: target, content: 'x' }, 'track').decision).toBe('deny');
+    expect(decide(p, 'Bash', { command: `echo x > "${target}"` }, 'track').decision).toBe('deny');
+    expect(decide(p, 'Edit', { file_path: p.configFile, old_string: 'a', new_string: 'b' }, 'track').decision).toBe('deny');
+    const denied = rows(p).filter((r) => r.event === 'guard-deny');
+    expect(denied.map((r) => [r.guard, r.rule])).toEqual([
+      ['write', 'control-file'],
+      ['push', 'control-file'],
+      ['write', 'control-file'],
+    ]);
+    expect(JSON.stringify(denied)).not.toContain('CLAUDE.md');
+  }, 60_000);
+
   it('the main session writing CLAUDE.md or the queue config asks; an ordinary file does not; approvals.ask false turns it off', () => {
     const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
     const d = decide(p, 'Write', { file_path: path.join(p.repo, 'CLAUDE.md'), content: 'x' }, undefined, { permission_mode: 'acceptEdits' });

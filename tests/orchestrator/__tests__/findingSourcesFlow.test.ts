@@ -7,7 +7,7 @@
 // id that was not in `fixes` before; (3) `qa deviation` writes one `qa` row built from the ids, never the owner's
 // text; (4) a log that cannot be written gives one WARNING and the command still succeeds with its own output.
 // The gate, CI, base gate, done command, red on base, secret scan and GATE line sources are locked in the flow tests of
-// those features (trackFlakyGate, queueCiWatch, queueBaseGate, queueDoneCheck, redteam/redOnBase-cli,
+// those features (trackFlakyGate, queueCiWatch, queueBaseGate, queueDoneCheck,
 // redteam/secretAtReceive-cli, controlsFlow).
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================

@@ -101,7 +101,8 @@ const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => !RED_ALWAYS.has(f) && RED_
 const E2E_CONCURRENT = ['tests/orchestrator/__tests__', LIB_TESTS].flatMap((dir) =>
   testFilesIn(dir, (f, text) => /vi\.setConfig\(\{\s*maxConcurrency/.test(text)),
 );
-// Owner 11.12: the heavy files run only before push (gates.full: npm run redteam), never with other tests. So also on
+// Owner 11.12: the heavy files never run with other tests: the fast set before push (gates.full: npm run redteam, the
+// list in package.json), all of them in CI (npm run redteam:all; TC-1d, owner 12.12). So also on
 // when every file named on the command line is a red-team path (npm run redteam, a red-team file by hand), and never
 // in a run that names other files or none (npm test, test:changed, which leaves them out with a line).
 const NAMED = process.argv.slice(2).filter((a) => !a.startsWith('-') && !/^(run|list|watch|related|bench)$/.test(a));

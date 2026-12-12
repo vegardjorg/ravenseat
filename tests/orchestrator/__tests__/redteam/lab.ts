@@ -16,7 +16,6 @@
 //   - locks: a lock may be held (a scenario can leave a live process), but never by a process that is gone.
 //
 // Read only: snapshot and check run git commands that never write (no write-tree, no stash create).
-// Tested in redteam/lab.test.ts, which proves that each part goes red when its rule is broken.
 // =============================================================
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';

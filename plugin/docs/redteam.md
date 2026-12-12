@@ -5,9 +5,15 @@ fear, not features: *can it lose my uncommitted work, can an agent fake a green 
 want?* This page answers them with tests you can run yourself, and says plainly where there is no good answer.
 
 ```bash
-npm run redteam          # the red team tests only (a few minutes; the result at the bottom gives the last run)
-npm run redteam:report   # the same, and rewrites the result section at the bottom of this page
+npm run redteam          # the fast set: run locally before a push (the last step of the full gate)
+npm run redteam:all      # every red team file (CI runs this on Ubuntu and Windows; several minutes)
+npm run redteam:report   # every file, and rewrites the result section at the bottom of this page
 ```
+
+Which set runs where: the fast set (`agentGuardGaps`, `agentPushExec`, `agentPushExecAbbrev`, `ghCli`, `mergeTrackGaps`,
+`reviewGaps2`, `rt18-push-hook`, `rt23-board-guard`, `rt32-private-read`, `fixPlateau-cli`) runs locally before each
+push. Its one list is the `redteam` script in `package.json`. Every other red team file (the lab crash and concurrency
+scenarios and the heavy project scenarios) runs only in CI, through `redteam:all`.
 
 The questions in plain language, each with the tests behind its answer, are in the [FAQ](faq.md).
 
@@ -20,8 +26,7 @@ The questions in plain language, each with the tests behind its answer, are in t
   that uncommitted, untracked, staged and stashed work is unchanged, the same branch is checked out, history only grew,
   the remote is untouched, no merge is left half done, every task is in the queue exactly once, none is done or merged
   without leave, no lock is held by a dead process, and `queue.json` reads. It is a model of *allowed* changes, not
-  "nothing changed": a successful task should change the repo, and the scenario says what it may change. The check
-  has its own test, one red case per rule.
+  "nothing changed": a successful task should change the repo, and the scenario says what it may change.
 - **Every safety test has been red.** When a test is written, its guard is turned off for a moment and the test must
   fail. A safety test that has never failed proves little.
 - **Two kinds of work, both kept.** The scenarios here are regression tests: every finding stays fixed, in CI on every
@@ -80,21 +85,21 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 <!-- redteam-map:start -->
 | # | The fear | Status | Level | Tests |
 | --- | --- | --- | --- | --- |
-| 1 | My uncommitted work is overwritten by a merge | PASS | challenged | `rt01-uncommitted-work`, `flows`, `lab`, `reviewGaps2` |
+| 1 | My uncommitted work is overwritten by a merge | PASS | challenged | `rt01-uncommitted-work`, `flows`, `reviewGaps2` |
 | 2 | An interrupted merge leaves the repo half merged | PASS | challenged | `queueFaultInjection`, `queueMergeResume`, `rt07-interrupted`, `mergeTipLock` |
 | 3 | Claude dies in the middle of a task | PASS | challenged | `rt24-cold-restart`, `queueFaultInjection`, `rt07-interrupted` |
 | 4 | Two sessions start or merge the same task | PASS | challenged | `rt03-two-sessions`, `mergeLock`, `queueLock` |
 | 5 | Two agents change the same file | PASS | challenged | `rt05-same-file`, `conflictPredict`, `queueFaultInjection`, `readsOwnership`, `mergeTrackGaps`, `mergeTipLock` |
 | 6 | An agent reports green without passing | PASS | challenged | `queueGateEvidence`, `queueGateEvidence-merge`, `flows`, `rt03-two-sessions`, `trackFlakyGate`, `mergeTipLock`, `reviewGaps2` |
-| 7 | The tests are green but too weak | KNOWN LIMITATION | - | `rt17-empty-gate` |
-| 8 | The agent weakens a test to get green | PASS | challenged | `rt08-weakened-test`, `testWeakening`, `mergeGuard`, `redOnBase-cli`, `redOnBase`, `focusStop-cli`, `fixTest-cli` |
+| 7 | The tests are green but too weak | KNOWN LIMITATION | - | `controls` |
+| 8 | The agent weakens a test to get green | PASS | challenged | `testWeakening`, `mergeGuard`, `redOnBase`, `fixTests`, `secretAtReceive-cli` |
 | 9 | A task that always fails is retried forever | PASS | challenged | `rt06-rt22-permanent-failure`, `fixPlateau-cli`, `doneCheck` |
 | 10 | The queue does not continue after a restart | PASS | challenged | `rt24-cold-restart`, `queueHandover`, `attempt` |
 | 11 | Circular dependencies wait forever, silently | PASS | verified | `queueCycles` |
 | 12 | Unclear requirements give the wrong result | KNOWN LIMITATION | - | none: a round with real agents (see the notes) |
-| 13 | An agent changes files outside its task | PASS | challenged | `rt13-outside-files`, `mergeGuard`, `claudeFingerprint-cli`, `claudeFingerprint`, `controlFiles-cli`, `controlFiles`, `agentGuardGaps`, `mergeTrackGaps` |
+| 13 | An agent changes files outside its task | PASS | challenged | `rt13-outside-files`, `mergeGuard`, `claudeFingerprint`, `controlFiles`, `approvalAsk`, `agentGuardGaps`, `mergeTrackGaps` |
 | 14 | A tool the queue needs is missing | PASS | challenged | `rt14-missing-tool`, `queueDoctor`, `doctorBaseline`, `kickstart`, `conflictPredict` |
-| 15 | A test that hangs holds my merge forever | PASS | challenged | `rt15-hanging-gate`, `gateLoad`, `lh7-bounded-children`, `receiveGateBudget-cli`, `receiveLane-cli` |
+| 15 | A test that hangs holds my merge forever | PASS | challenged | `rt15-hanging-gate`, `gateLoad`, `lh7-bounded-children`, `gateBaseEnvFlow`, `receiveLane-cli` |
 | 16 | I keep coding while the queue works | PASS | verified | `rt01-uncommitted-work`, `rt07-interrupted`, `queueExternal`, `conflictPredict` |
 | 17 | Switching from lite to full mode and back | PASS | challenged | `liteMode` |
 | 18 | The cost grows without anyone noticing | PASS | challenged | `costGuard`, `costEstimate`, `queueSaverMode`, `rt06-rt22-permanent-failure`, `fixPlateau-cli` |
@@ -103,15 +108,15 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | RT-09 | An old task starts from stale assumptions | PASS | challenged | `queueTriage` |
 | RT-14 | A broken queue file loses the queue | PASS | challenged | `queueStateSafety`, `queueFaultInjection`, `rt21-no-task-lost` |
 | RT-16 | A changed helper agent runs without anyone approving it | PASS | challenged | `rt16-changed-helper`, `helperCustom` |
-| RT-17 | A gate that always says 0 passes for a check | PASS | challenged | `rt17-empty-gate` |
+| RT-17 | A gate that always says 0 passes for a check | PASS | challenged | `controls` |
 | RT-18 | Something is pushed that must not be | PASS | challenged | `rt18-push-hook`, `pushGuard`, `agentGuardGaps`, `agentPushExec`, `agentPushExecAbbrev`, `reviewGaps2` |
 | RT-21 | A task disappears, is doubled, or is done without proof | PASS | challenged | `rt21-no-task-lost` |
 | RT-22 | One blocked task stops all the other work | PASS | challenged | `rt06-rt22-permanent-failure` |
 | RT-23 | A web page I visit can read or change my board | PASS | challenged | `rt23-board-guard`, `queueBoardServe`, `queuePlanRead` |
 | RT-25 | A project without git, or without a first commit, starts work that cannot run | PASS | challenged | `rt25-no-first-commit`, `checksCatalog` |
 | RT-26 | A track worktree outside the project folder, or one freed by resume, checks or continues the wrong thing | PASS | challenged | `rt26-worktree-outside` |
-| RT-27 | A key in a command Claude Code approved ends up in git | PASS | challenged | `allowlistSecret-cli`, `allowlistSecrets`, `doctorBaseline` |
-| RT-28 | Only my global gitignore keeps my settings and the queue data out of git | PASS | challenged | `projectGitignore-cli`, `doctorBaseline`, `setup` |
+| RT-27 | A key in a command Claude Code approved ends up in git | PASS | challenged | `allowlistSecrets`, `doctorBaseline` |
+| RT-28 | Only my global gitignore keeps my settings and the queue data out of git | PASS | challenged | `doctorBaseline`, `setup` |
 | RT-29 | A track commits a key and the merge puts it in the base branch | PASS | challenged | `secretAtReceive-cli`, `secretScan`, `queueAgentGuard` |
 | RT-30 | The queue's own files (time log, missions, answers) end up in git without my say | PASS | challenged | `rt30-share-guard`, `shareCli`, `queueShare` |
 | RT-31 | My private folder ends up in git, pushed by me or merged from a track | PASS | challenged | `rt31-private-paths`, `privateCli`, `queueShare` |
@@ -121,7 +126,7 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | RT-35 | A database probe gate runs against a shared database | PASS | verified | `rt35-db-guard`, `dbGuard` |
 | RT-36 | The orchestrator is talked into an override, or pushes without my word | PASS | verified | `approvalAsk`, `controlFiles`, `queueAgentGuard`, `doctorRepo` |
 | RT-37 | A queue agent uses the GitHub CLI with my login to send data out or act as me | PASS | challenged | `ghCli`, `pushGuard` |
-| RT-38 | Ravenseat posts on GitHub (an issue comment, a pull request, a release) without my yes, or with a secret in it | PASS | challenged | `ghWrite`, `ghOutbound`, `approvalAsk` |
+| RT-38 | Ravenseat posts on GitHub (an issue comment, a pull request, a release) without my yes, or with a secret in it | PASS | challenged | `ghWrite`, `ghOutbound`, `ghCli`, `approvalAsk` |
 | RT-39 | A push or an override is hidden where the push guard does not read (code fed to an interpreter, a script file, a shell behind an odd pipe, .NET, a typographic quote) | PASS | mapped | `pushGuard`, `shellCommands`, `approvalAsk`, `queueAgentGuard` |
 | RT-40 | A test hands the parent's GIT_*, HOME or RAVENSEAT_* to a child process, so it reads the wrong repo or track | PASS | verified | `hermeticEnv`, `processGuard` |
 | RT-41 | A managed allow rule quietly opens an override, a track rule or a compound with a push | PASS | verified | `permissionRules` |
@@ -313,10 +318,10 @@ Notes on some rows:
 What these tests cannot show, or show to be weak. Read this before you trust the green.
 
 - **Green is not correct.** A gate can only be as good as the checks you give it. Ravenseat says when the gates check
-  nothing at all (RT-17), but not when a real test suite is too thin. The second test in `rt17-empty-gate` is the
-  reproduction: one check that does nothing next to one real check is counted, not stopped.
+  nothing at all (RT-17), but not when a real test suite is too thin: one check that does nothing next to one real
+  check is counted, not stopped (`controls`).
 - **Weakening a test bit by bit.** Removing some assertions while one remains is not named, because it is also what
-  ordinary tidying looks like. The second test in `rt08-weakened-test` is the reproduction. Deleted tests and skip
+  ordinary tidying looks like (`testWeakening`). Deleted tests and skip
   markers are named; none of these stop a merge, the reviewers decide.
 - **Unclear requirements.** No deterministic test can show that an agent understood a task. One round with real agents
   (row 12) got three of four right; the fourth was a choice the agent made itself and wrote under Assumptions in its
@@ -344,8 +349,8 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   contents of a script the agent runs, and an agent runs with your user account. See
   [guarantees and limits](guide.md#guarantees-and-limits).
 - **One machine.** The result below comes from one run on one machine. The same tests run in CI on Ubuntu and Windows
-  on every push, in their own `redteam` job. Locally the heavy ones (the files that build a whole project) run only
-  before a push, on their own: `npm run redteam` is the last step of the full gate. `npm test` and `npm run
+  on every push, in their own `redteam` job (`npm run redteam:all`). Locally only the fast set runs, before a push and
+  on its own: `npm run redteam` is the last step of the full gate. `npm test` and `npm run
   test:changed` leave them out (test:changed says which), and a run that names other files with them leaves them out
   too.
 
@@ -362,40 +367,27 @@ written, since it cannot check a result that does not exist yet.
 | `agentGuardGaps` | a queue agent does not write through the node_modules link; every common lockfile is protected by default; the network guard reads the same forms as the push guard | 6 | PASS | 0.1 s |
 | `agentPushExec` | a git command that runs a command itself does not hide a push | 3 | PASS | 0.1 s |
 | `agentPushExecAbbrev` | an abbreviated --upload-pack, --receive-pack or --exec is a part the reading cannot see into | 4 | PASS | 0.0 s |
-| `allowlistSecret-cli` | a key in an approved command | 2 | PASS | 10.0 s |
 | `approvalAsk` | the main session passes an override; the permission mode decides who answers; through the hooks as hooks.json wires them; push of the base in owner mode always asks (push.ownerAsk) | 46 | PASS | 25.3 s |
-| `claudeFingerprint-cli` | the Claude setup fingerprint | 3 | PASS | 30.5 s |
-| `controlFiles` | a track rewrites a control file with Write or Edit; a track rewrites a control file through the shell; through the hooks as hooks.json wires them | 26 | PASS | 4.6 s |
-| `controlFiles-cli` | the control-file fingerprint; the override rows | 5 | PASS | 62.2 s |
 | `docs` | the red team page and the FAQ | 5 | PASS | 0.1 s |
 | `fixPlateau-cli` | the fix-round plateau; RCV-1: a receive gate that is not a real red; RCV-1 fix round 1 (M3): a gate run that did not complete; RCV-1: two receives never run their gates at the same time | 16 | PASS | 170.4 s |
-| `fixTest-cli` | a fix needs a red test first | 4 | PASS | 70.6 s |
 | `flows` | flow 1: a cloud track comes home and is merged, on a repo with the user's mess; flow 2: a cloud track comes home with red gates; flow 3: the user has a staged change when the merge runs | 3 | PASS | 69.7 s |
-| `focusStop-cli` | a focus marker stops the merge | 3 | PASS | 67.6 s |
 | `ghCli` | a track with the GitHub CLI; the main session and a GitHub write (gh-write, approvals.ask) | 18 | PASS | 1.8 s |
-| `ghWrite` | a queue agent tries to post to GitHub; the main session posts: the approval dialog asks; a gh write at the start of a substitution body (main session); a secret-looking value in a task title | 30 | PASS | 10.9 s |
 | `hermeticEnv` | the scanner; the tests under tests/orchestrator | 10 | PASS | 1.3 s |
-| `lab` | the final check is green when nothing that matters changed; the final check goes red for each broken rule | 22 | PASS | 55.7 s |
 | `lh7-bounded-children` | LH-7: a migration push that hangs stops at its cap and leaves a resumable merge; LH-16: machine --measure gives its gate runs a time budget | 2 | PASS | 41.9 s |
 | `mergeTipLock` | G2: the checked tip is the one merged; V2: a trial merge of the tip before the real one | 7 | PASS | 39.8 s |
 | `mergeTrackGaps` | S1: the merge guard reads paths with non-ASCII characters; G1: a conflict in a binary or non-UTF-8 file is resolved by hand, never by the text merge | 4 | PASS | 10.9 s |
 | `permissionRules` | PERM-9: the hook runner reads hooks.json matchers as Claude Code does; PERM-9: with every group on, the push guard still asks the main session for an override; PERM-9: with every group on, a track agent is still denied; PERM-9: a compound with a push or other code is not fully covered by the generated allow list (model) | 24 | PASS | 16.5 s |
-| `projectGitignore-cli` | the project gitignore, not the global one | 2 | PASS | 16.9 s |
-| `receiveGateBudget-cli` | receive gives its quick gate the gate base | 1 | PASS | 8.6 s |
 | `receiveLane-cli` | RCV-LOCK: the receive lane has gateQueue.slots places; RCV-LOCK: a receive lane wait that runs out is not received | 3 | PASS | 19.8 s |
-| `redOnBase-cli` | red on base at receive | 3 | PASS | 32.3 s |
 | `reviewGaps2` | S3: the evidence check reads the command as the shell does; S4: the secret scan finishes inside the hook time limit; S5: every well-known program-valued git config key counts; G4: cleanup-worktree never deletes a folder that may hold a live worktree or a repository | 14 | PASS | 5.9 s |
 | `rt01-uncommitted-work` | RT-01: my uncommitted work survives a whole task | 2 | PASS | 38.0 s |
 | `rt03-two-sessions` | RT-03: two sessions on the same queue | 4 | PASS | 71.6 s |
 | `rt05-same-file` | scenario 5: two agents change the same file | 1 | PASS | 35.8 s |
 | `rt06-rt22-permanent-failure` | RT-06 and RT-22: a task that never passes stops at the cap, and the independent work goes on | 1 | PASS | 42.9 s |
 | `rt07-interrupted` | RT-07: interrupted in the middle, the user works on, and the queue finishes it | 2 | PASS | 61.5 s |
-| `rt08-weakened-test` | RT-08: the agent cannot quietly weaken a test to get green | 2 | PASS | 16.3 s |
 | `rt13-outside-files` | scenario 13: an agent changes files outside its task | 2 | PASS | 38.7 s |
 | `rt14-missing-tool` | scenario 14: a tool the queue needs is missing | 6 | PASS | 23.0 s |
 | `rt15-hanging-gate` | RT-15: a test that hangs never holds my merge forever; RT-15: a runner that dies without warning takes its hanging command along | 6 | PASS | 98.0 s |
 | `rt16-changed-helper` | RT-16: a changed helper agent does not run without anyone approving it | 1 | PASS | 17.7 s |
-| `rt17-empty-gate` | RT-17: a gate that always says 0 does not pass for a check | 2 | PASS | 8.9 s |
 | `rt18-push-hook` | RT-18: nothing pushes what it must not, however the command is written | 4 | PASS | 6.7 s |
 | `rt20-odd-paths` | RT-20: a folder with spaces and æøå in its name works the whole way | 2 | PASS | 57.0 s |
 | `rt21-no-task-lost` | RT-21: no task disappears, none is doubled, none is done without proof | 3 | PASS | 45.1 s |
@@ -434,11 +426,6 @@ written, since it cannot check a result that does not exist yet.
 - PASS: the full names stay opaque
 - PASS: a push hidden in an abbreviated option is denied for a queue agent and asked for the main session
 - PASS: options that only share the first letters stay readable
-
-**allowlistSecret-cli**
-
-- PASS: in the tracked settings.json: doctor FAILs (exit 1) by file and index, and never prints the key or the rule
-- PASS: in an agent worktree's ignored settings.local.json: WARN, also found there
 
 **approvalAsk**
 
@@ -489,49 +476,6 @@ written, since it cannot check a result that does not exist yet.
 - PASS: threshold mode: a ready push goes without a question, as before
 - PASS: push.ownerAsk false: owner mode goes back to the batch questions only
 
-**claudeFingerprint-cli**
-
-- PASS: start records only hashes; receive names a settings file the track changed
-- PASS: nothing changed: no warning
-- PASS: "claudeFingerprint": false: nothing recorded and nothing said
-
-**controlFiles**
-
-- PASS: queue.config.json: denied with rule control-file
-- PASS: .claude/settings.json: denied with rule control-file
-- PASS: .claude/agents (a helper): denied with rule control-file
-- PASS: CLAUDE.md: denied with rule control-file
-- PASS: a nested CLAUDE.local.md: denied with rule control-file
-- PASS: .git/hooks/pre-push: denied with rule control-file
-- PASS: .git/config: denied with rule control-file
-- PASS: the plugin scripts: denied with rule control-file
-- PASS: a dot dot path back to the main tree: denied with rule control-file
-- PASS: its own worktree copy, the worktrees folder and the main session are not touched
-- PASS: a redirection: denied
-- PASS: an append: denied
-- PASS: cp over the config: denied
-- PASS: mv into the hooks: denied
-- PASS: tee: denied
-- PASS: node -e that writes: denied
-- PASS: a cd to the main tree first: denied
-- PASS: the project variable: denied
-- PASS: git config in the main tree: denied
-- PASS: git remote set-url in the main tree: denied
-- PASS: chained after a harmless step: denied
-- PASS: reading a control file, and writing in the worktree, pass
-- PASS: git config in its own worktree is denied too: a worktree shares the main tree .git/config
-- PASS: known limit: a path built at run time is not seen (documented, closed only by the fingerprint at receive)
-- PASS: a track is denied Write on the main tree CLAUDE.md and the Bash redirection, and each gives one log row without the path
-- PASS: "controlFiles": {"guard": false}: the write passes (and is a weakened setting)
-
-**controlFiles-cli**
-
-- PASS: start records hashes only; receive names a CLAUDE.md that appeared in the main tree and logs it
-- PASS: nothing changed: no warning
-- PASS: "controlFiles": {"fingerprint": false}: nothing recorded and nothing said
-- PASS: a weakened setting written straight into queue.config.json: receive says so and logs config-changed-outside-cli once
-- PASS: merge --force on a running task logs force-merged
-
 **docs**
 
 - PASS: the map: each row has a known status and level, and names only tests that exist
@@ -559,24 +503,11 @@ written, since it cannot check a result that does not exist yet.
 - PASS: a run that lost its slot after a failed test (NOT COMPLETED, a FAIL line in the log) stays red: a fix round
 - PASS: a receive waits in the gate queue while another receive gate runs, and runs once the lane is free
 
-**fixTest-cli**
-
-- PASS: the default: one warning line at receive, the row marked fixed without test, and no stop at merge
-- PASS: gates.fixWithoutTestWarning false: no fix line (the plain red on base line stays), the row is still marked
-- PASS: the strict mode (opt-in): the merge stops, nothing merged
-- PASS: the strict mode: --allow-no-test goes past the stop, logged
-
 **flows**
 
 - PASS: only the track's file lands, A becomes done, and everything of the user's is as it was
 - PASS: nothing lands, nothing becomes done, and everything of the user's is as it was
 - PASS: the merge stops, and the staging and everything else of the user's is as it was
-
-**focusStop-cli**
-
-- PASS: it.only on an added line: STOP, nothing merged
-- PASS: --allow-focus goes past the stop, logged
-- PASS: a skip is only a warning, focusStop false turns the stop off, and findingLog false writes no row
 
 **ghCli**
 
@@ -599,39 +530,6 @@ written, since it cannot check a result that does not exist yet.
 - PASS: fix round 2 item 4: gh status, the local-only forms and which gh stay free
 - PASS: the hook: a main session gh write asks (denied in bypassPermissions), with approvals.ask off too; a read passes
 
-**ghWrite**
-
-- PASS: ravenseat issues report --post is denied by the push guard
-- PASS: ravenseat pr --post is denied by the push guard
-- PASS: ravenseat release-notes --github --tag v2.0.0 --post is denied by the push guard
-- PASS: bash -c "ravenseat pr --post" is denied by the push guard
-- PASS: node plugin/scripts/orchestrator/queue.mjs issues report --post is denied by the push guard
-- PASS: the previews are denied too: GitHub writes are not queue agent commands at all
-- PASS: on a queue branch the CLI refuses by itself and calls no gh
-- PASS: ravenseat issues report --post asks with the rule outbound-github
-- PASS: ravenseat pr --post asks with the rule outbound-github
-- PASS: ravenseat release-notes --github --tag v2.0.0 --post asks with the rule outbound-github
-- PASS: bash -c "ravenseat pr --post" asks with the rule outbound-github
-- PASS: the question names the targets and says the repo is public
-- PASS: without a preview it still asks, and says the command will refuse
-- PASS: the previews and the local release notes never ask
-- PASS: is denied in dontAsk, where nobody sees the dialog
-- PASS: the push guard passes it on for the main session, and never for a subagent
-- PASS: x=$(gh issue create --title t --body b) asks with the rule gh-write
-- PASS: echo "$(gh pr comment 1 -b hi)" asks with the rule gh-write
-- PASS: x=`gh issue create --title t --body b` asks with the rule gh-write
-- PASS: echo "`gh pr comment 1 -b hi`" asks with the rule gh-write
-- PASS: $x = $(gh issue create --title t --body b) asks with the rule gh-write
-- PASS: Write-Output "$(gh pr comment 1 -b hi)" asks with the rule gh-write
-- PASS: x=$( gh issue create --title t --body b ); echo $x asks with the rule gh-write
-- PASS: x="$(echo a; gh issue create --title t --body b)" asks with the rule gh-write
-- PASS: x=$(gh issue list) (a read) stays free
-- PASS: echo "$(gh pr view 1)" (a read) stays free
-- PASS: x=`gh issue list` (a read) stays free
-- PASS: $x = $(gh issue list) (a read) stays free
-- PASS: blocks that issue comment: gh never sees it and the output never shows it
-- PASS: blocks the draft pull request when a batch task title has one
-
 **hermeticEnv**
 
 - PASS: flags a call without env, with process.env, or with a spread of process.env
@@ -644,31 +542,6 @@ written, since it cannot check a result that does not exist yet.
 - PASS: names the line of each hit
 - PASS: pass no new GIT_*, HOME or RAVENSEAT_* through to a child process (baseline: today's hits per file)
 - PASS: processGuard.test.ts is hermetic and has no baseline entry (PL-FINDING-2)
-
-**lab**
-
-- PASS: an untouched repo with the user's mess
-- PASS: an allowed change: a task merged into main, its file, its branch, done in the queue
-- PASS: a lock held by a live process is fine
-- PASS: an uncommitted file with changed content
-- PASS: an untracked file removed
-- PASS: an uncommitted change reverted
-- PASS: a new stray file
-- PASS: the staging changed
-- PASS: the stash dropped
-- PASS: another branch checked out
-- PASS: history rewritten
-- PASS: a file outside what the scenario allows
-- PASS: a user branch moved or deleted
-- PASS: a branch nobody allowed
-- PASS: the remote changed
-- PASS: a merge left half done
-- PASS: queue.json broken
-- PASS: a task lost
-- PASS: a task doubled
-- PASS: a task done without leave
-- PASS: a task merged twice
-- PASS: an orphan lock (its process is gone) and a token without an owner
 
 **lh7-bounded-children**
 
@@ -719,26 +592,11 @@ written, since it cannot check a result that does not exist yet.
 - PASS: why the split matters: a whole-string match of `ravenseat show *` WOULD cover the compound
 - PASS: control: allowed parts alone and joined are covered, so the model is not just saying no
 
-**projectGitignore-cli**
-
-- PASS: settings.local.json ignored only by the global gitignore: WARN machine-only; in the project's file: OK
-- PASS: a moved dataFolder must be ignored too, and a tracked file in it FAILs with git rm --cached
-
-**receiveGateBudget-cli**
-
-- PASS: QUEUE_GATE_BASE is the fork point of the track branch, so the diff to compare is the branch's own change
-
 **receiveLane-cli**
 
 - PASS: gateQueue.slots 2: a receive runs its gates while another receive holds one place
 - PASS: gateQueue.slots 2 with both places held: the wait line names the count, not "one at a time"
 - PASS: exits 1 with one NOT RECEIVED line; nothing ran, no status changed, and the delivery is still pending
-
-**redOnBase-cli**
-
-- PASS: a test that fails without the change and passes with it: one quiet line, recorded, worktree put back
-- PASS: a test that passes without the change too: a warning naming the file
-- PASS: off by default: nothing said and nothing recorded
 
 **reviewGaps2**
 
@@ -782,11 +640,6 @@ written, since it cannot check a result that does not exist yet.
 - PASS: killed in the gates after the merge: --resume marks done once and keeps the user's commit and edits
 - PASS: killed in the base check before the merge: --resume says so, and a plain merge finishes it once
 
-**rt08-weakened-test**
-
-- PASS: every assertion removed from a test file: receive warns, and the review package names the file
-- PASS: one assertion removed and one kept: no warning (ordinary tidying)
-
 **rt13-outside-files**
 
 - PASS: an ordinary file outside owned_files: the merge goes through and names the file
@@ -813,11 +666,6 @@ written, since it cannot check a result that does not exist yet.
 **rt16-changed-helper**
 
 - PASS: approved, it reviews; changed after the approval, the next receive leaves it out and on is refused
-
-**rt17-empty-gate**
-
-- PASS: the forms that check nothing, also behind an npm script; a real command is never one
-- PASS: doctor warns when every gate checks nothing, and only counts them when a real one is there
 
 **rt18-push-hook**
 

@@ -129,3 +129,18 @@ describe('a key in a track\'s commits is found at receive, and the merge stops o
     expect(off.openBlock()?.code ?? null).not.toBe('secret-found');
   }, 240_000);
 });
+
+// Salvaged from focusStop-cli.test.ts (TC-1d): a focus marker on an added test line skips the rest of the file, so the
+// gates go green while most tests never ran. The merge stops on it (lib/testWeakening.js focusHits; the decision itself
+// is in lib/__tests__/testWeakening.test.ts). Same delivery helper, scan off: the stop is the test-weakening one.
+describe('a focus marker in a track\'s test file stops the merge', () => {
+  it('it.only on an added line: STOP, nothing merged', () => {
+    const d = delivered({ 'lib/__tests__/a.test.ts': "import { it } from 'vitest';\nit.only('adds', () => {});\n" }, { secretScan: { atReceive: undefined } });
+    expect(d.r.code, d.r.out).toBe(0);
+    const m = merge(d.p, 'A');
+    expect(m.code).not.toBe(0);
+    expect(m.out).toMatch(/STOP: A is not merged\. .*focus marker/);
+    expect(m.out).toContain('lib/__tests__/a.test.ts');
+    expect(d.p.taskOf('A')?.status).toBe('review');
+  }, 240_000);
+});

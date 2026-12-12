@@ -2775,10 +2775,11 @@ export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT,
  * RAVENSEAT_TEST_RUN_OUT, and the row of this run gets them with the run time and exit code.
  */
 function vitest(testFiles, row) {
-  // Owner 11.12: the heavy red-team files run only before push (gates.full: npm run redteam), never with other tests.
+  // Owner 11.12: the heavy red-team files never run with other tests. The fast set runs before push (gates.full: npm run
+  // redteam), the rest in CI only (npm run redteam:all; TC-1d, owner 12.12).
   const heavy = testFiles.filter((f) => heavyRedteam(f));
   if (heavy.length) {
-    console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run before push (npm run redteam): ${heavy.join(', ')}`);
+    console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run in npm run redteam (before push) or redteam:all (CI): ${heavy.join(', ')}`);
     testFiles = testFiles.filter((f) => !heavy.includes(f));
     if (!testFiles.length) return 0;
   }
