@@ -113,6 +113,31 @@ describe('first error line', () => {
       '× lib/b.test.ts > parses the date 3ms',
     );
   });
+
+  // GL-1: EX-S10 12.12 kept "✓ queue.mjs merge with the base gate > a flaky base gate ..." as its error line.
+  it('never a check-mark line, also as the last-line fallback and behind a cursor code', () => {
+    const onlyPasses = ' RUN  v3.2.4 C:/repo\n ✓ lib/a.test.ts > a flaky base gate: red, then green on a rerun 4ms\n';
+    expect(firstErrorLine('test', onlyPasses, root)).toBe('RUN v3.2.4 C:/repo');
+    expect(firstErrorLine('test', ' ✓ lib/a.test.ts > a flaky gate 4ms\n', root)).toBe('(no error line: only passing lines)');
+    const cursor = '\u001b[?25l ✓ lib/a.test.ts > a missing file is failed 4ms\nexit 1';
+    expect(firstErrorLine('other', cursor, root)).toBe('exit 1');
+  });
+
+  // GL-1: test-phases runs the guard tests first; node --test prints "✖ failing tests:" for a failing todo test on a
+  // green run (F-216), so 38 red test-phases rows named that header instead of the real failure after it.
+  it("test-phases: node --test's \"✖ failing tests:\" header of a todo is not the error line", () => {
+    const out = [
+      '⚠ sweep prunes a stale record # F-216: todo',
+      'ℹ fail 0',
+      'ℹ todo 1',
+      '✖ failing tests:',
+      '⚠ sweep prunes a stale record # F-216: todo',
+      'test-phases: guard tests green',
+      '⎯⎯⎯ Unhandled Errors ⎯⎯⎯',
+      'Error: worker exited unexpectedly',
+    ].join('\n');
+    expect(firstErrorLine(gateType('node scripts/test-phases.mjs'), out, root)).toBe('Error: worker exited unexpectedly');
+  });
 });
 
 describe('resultLine', () => {
