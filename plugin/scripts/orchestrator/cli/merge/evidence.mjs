@@ -415,8 +415,9 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
         `never evidence), so ${step} runs the quick gates now.`,
     );
   // HF-7 (flow audit 12.12): after a fix round the branch was gated before at review_sha; only the fix round's changes
-  // are new. When review_sha is an ancestor of the tip, the gate picks from review_sha..tip (a delta entry, which a solo
-  // merge never reuses as a whole-branch quick run, so the merge gate still checks the whole change).
+  // are new. When review_sha is an ancestor of the tip, the gate picks from review_sha..tip. It still records a plain
+  // quick entry for the tip, which a later merge may reuse: that is meant, since review_sha itself had a trusted green
+  // quick run (checked below) and the fix round's changes were picked on top of it.
   // Only when review_sha itself has a trusted GREEN quick run: a round that fixes a red gate runs the whole pick again.
   const reviewGreen = typeof o.review_sha === 'string' && o.review_sha && o.review_sha !== tip
     && GE.latest(GE.readStore(storeFile).entries, { sha: o.review_sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;

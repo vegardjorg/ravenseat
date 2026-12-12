@@ -351,20 +351,17 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * exclusively (pid, time) before the lane wait; a second receive of the same id while the first one's process lives
  * stops at once with one line naming it, instead of queueing a duplicate gate behind it (FR-87: the stuck sweep and the
  * orchestrator both started one). A claim whose process is gone is taken over. Removed when the process ends.
+ * HF-8b: the claim lives in the data folder (also with the gate queue off, and also when a green run is reused), and
+ * the holder is judged by lib/pidIdentity.js holderAlive with its start time, so a pid Windows reuses after a restart
+ * never holds the claim. A dead claim is removed only while it is still the one that was read.
  */
-function claimReceive(root, id) {
-  const dir = path.join(root, 'claims');
+function claimReceive(id) {
+  const dir = path.join(FOLDER, 'receive-claims');
   const project = String(CONFIG.projectName ?? path.basename(GIT_ROOT)).replace(/[^\w.-]+/g, '_');
   const file = path.join(dir, `${project}--${String(id).replace(/[^\w.-]+/g, '_')}.json`);
-  const body = JSON.stringify({ pid: process.pid, id, at: new Date().toISOString() });
-  const alive = (pid) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (e) {
-      return e?.code === 'EPERM';
-    }
-  };
+  const started = new Date(Date.now() - process.uptime() * 1000).toISOString();
+  const body = JSON.stringify({ pid: process.pid, id, started, at: new Date().toISOString() });
+  const alive = (held) => require('./lib/pidIdentity.js').holderAlive({ pid: held.pid, started: held.started ?? null });
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch {
@@ -384,20 +381,27 @@ function claimReceive(root, id) {
     } catch (e) {
       if (e?.code !== 'EEXIST') return; // error-ignored: a claim that cannot be written does not stop the receive
     }
+    let raw = null;
     let held = null;
     try {
-      held = JSON.parse(fs.readFileSync(file, 'utf8'));
+      raw = fs.readFileSync(file, 'utf8');
+      held = JSON.parse(raw);
     } catch {
       held = null;
     }
-    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held.pid))
+    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held))
       die(
         `ALREADY RECEIVING: ${id} is being received by pid ${held.pid} since ${held.at ?? '?'}; this second receive ` +
-          `stops so the same gate does not run twice. Wait for that run (${CLI} receive --wait <run-id>, or ${CLI} runs). ` +
+          `stops so the same gate does not run twice. Wait for that run to end (${CLI} receive --wait <run-id>). ` +
           'Nothing changed.',
         1,
       );
-    fs.rmSync(file, { force: true }); // a dead holder: take the claim over
+    // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
+    try {
+      if (raw == null || fs.readFileSync(file, 'utf8') === raw) fs.rmSync(file, { force: true });
+    } catch {
+      // error-ignored: gone already; the next exclusive write decides
+    }
   }
 }
 
@@ -406,7 +410,6 @@ function takeReceiveLane(id) {
   const setup = GQ.setupFrom(CONFIG);
   if (!setup.enabled) return null;
   const root = path.join(setup.root, RECEIVE_LANE);
-  claimReceive(root, id);
   // No heartbeat fields: the holder is judged by the old rule (its process gone, or older than 3 hours), since a sync
   // receive cannot beat while its gate runs.
   const who = { project: CONFIG.projectName ?? path.basename(GIT_ROOT), kind: 'receive', track: id };
@@ -458,6 +461,7 @@ function takeReceiveLane(id) {
 /** receiveGates in the receive lane (takeReceiveLane), unless nothing will run (no quick gates, or a green run to reuse). */
 function receiveGatesInLane(o, { branch, scratch }) {
   const commands = quickCommands();
+  claimReceive(o.id);
   const lane = commands.length && !greenKnown(branch, commands) ? takeReceiveLane(o.id) : null;
   try {
     return receiveGates(o, { branch, scratch });
