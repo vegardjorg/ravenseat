@@ -2029,12 +2029,12 @@ describe('ASK-OFF: approvals.ask default off for the main session, agents unchan
 // QUEUE_TIME_LOG) or under a QUEUE_ROOT.
 describe('a test run never writes the real time log (guardLog.record)', () => {
   /* eslint-disable @typescript-eslint/no-require-imports */
-  const GL = require('../guardLog.js') as {
+  const GL = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js') as {
     record: (x: object, o?: { log?: string; cfg?: object; env?: NodeJS.ProcessEnv }) => boolean;
     testRunWithoutLog: (o?: { log?: string }, env?: NodeJS.ProcessEnv) => boolean;
   };
-  const RT = require('../projectRoot.js') as { resolveRoots: (o?: { env?: NodeJS.ProcessEnv; cwd?: string }) => { main: string } };
-  const QC = require('../queueConfig.js') as { config: (o?: { root?: string }) => { timeLog: string } };
+  const RT = require('../../../../plugin/scripts/orchestrator/lib/projectRoot.js') as { resolveRoots: (o?: { env?: NodeJS.ProcessEnv; cwd?: string }) => { main: string } };
+  const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as { config: (o?: { root?: string }) => { timeLog: string } };
   /* eslint-enable @typescript-eslint/no-require-imports */
   const x = { guard: 'push', rule: 'queue-command', decision: 'deny', agentType: 'track' };
 
@@ -2059,7 +2059,7 @@ describe('a test run never writes the real time log (guardLog.record)', () => {
     const main = RT.resolveRoots({ env: {}, cwd: process.cwd() }).main;
     const realLog = path.join(main, QC.config({ root: main }).timeLog);
     const probe = `guard-msg-1-probe-${process.pid}-${Date.now()}`;
-    const hook = path.resolve(__dirname, '..', '..', 'hook-push-guard.mjs');
+    const hook = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
     const r = spawnSync(process.execPath, [hook], {
       input: JSON.stringify({ agent_type: 'ravenseat:track', agent_id: probe, tool_name: 'Bash', tool_input: { command: 'ravenseat merge GUARD-LEAK-PROBE' }, cwd: process.cwd() }),
       encoding: 'utf8',
@@ -2085,7 +2085,7 @@ describe('GUARD-MSG-1: every agent deny of the queue rules ends with one Next: l
     [`$P x; ${R} show`, 'unread-queue'],
     ['$p$q status', 'unread-command'],
   ];
-  const source = fs.readFileSync(path.resolve(__dirname, '..', 'pushGuard.js'), 'utf8');
+  const source = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'pushGuard.js'), 'utf8');
   const wired = /\\nNext: /.test(source);
   it('the samples hit the four rules', () => {
     for (const [c, rule] of SAMPLES) expect(`${assess(c, { ...STD, ...TRACK })?.decision} ${assess(c, { ...STD, ...TRACK })?.rule}`, c).toBe(`deny ${rule}`);
