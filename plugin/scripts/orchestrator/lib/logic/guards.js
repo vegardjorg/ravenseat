@@ -540,15 +540,23 @@ const LIMIT_NAME = [
  * minutes before a track marked running with no agent is NO AGENT (startedWithoutAgent); default 15, 0 = off. spinMin:
  * the minutes without real work before a busy track is SPINNING (lib/trackSpin.js); default 15, 0 = off.
  */
-const LIMIT_EXTRA = ['parallelThreshold', 'minFreeMemoryPct', 'allSlotsFreeMemoryPct', 'silentMin', 'noAgentMin', 'spinMin', 'maxReview'];
+const LIMIT_EXTRA = [
+  'parallelThreshold',
+  'minFreeMemoryPct',
+  'allSlotsFreeMemoryPct',
+  'silentMin',
+  'noAgentMin',
+  'spinMin',
+  'maxReview',
+];
 
 /** The review WIP limit's name (JAM-3, `ravenseat limit maxReview <n>`); parsed by parseLimit, read by maxReviewFor. */
 const LIMIT_REVIEW = 'maxReview';
 
 /**
  * Whether a review task that is being worked on takes a run slot (REVIEW-PILE; default on, "off" = the JAM-3 split).
- * SLOT-FREE-1: settable with `ravenseat limit reviewTakesSlot on|off`. Parsed apart from LIMIT_EXTRA until it has its
- * row in the settings registry (settings/project.js limits.*), which every LIMIT_EXTRA name needs.
+ * SLOT-FREE-1: settable with `ravenseat limit reviewTakesSlot on|off`. Kept apart from LIMIT_EXTRA until its settings
+ * row (settings/project.js) and its line in docs/queue/configuration.md land together (settingsRegistry.test needs both).
  */
 const LIMIT_REVIEW_SLOT = 'reviewTakesSlot';
 
@@ -576,14 +584,14 @@ function parseLimit(name, raw, current) {
     if (!/^\d+$/.test(s)) return { error: `${name} must be an integer ≥ 0 or "off"` };
     return { val: Number(s) };
   }
+  if (!LIMIT_NAME.includes(name) && !LIMIT_EXTRA.includes(name) && name !== LIMIT_REVIEW_SLOT)
+    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA, LIMIT_REVIEW_SLOT].join(', ')})` };
   if (name === LIMIT_REVIEW_SLOT) {
     const x = String(raw ?? '').trim().toLowerCase();
     if (['on', 'yes', 'true'].includes(x)) return { val: true };
     if (['off', 'no', 'false'].includes(x)) return { val: false };
     return { error: `${name} must be "on" (review work being received or merged holds a run slot) or "off"` };
   }
-  if (!LIMIT_NAME.includes(name) && !LIMIT_EXTRA.includes(name))
-    return { error: `unknown limit ${name} (${[...LIMIT_NAME, ...LIMIT_EXTRA, LIMIT_REVIEW_SLOT].join(', ')})` };
   // Interpreted in queueDiagnose (loaded here, not at the top, because queueDiagnose itself uses this file).
   if (name === 'parallelThreshold') return require('../queueDiagnose.js').parseThreshold(raw);
   const s = String(raw ?? '').trim();

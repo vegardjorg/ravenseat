@@ -7,7 +7,11 @@
 // is being received or merged still holds its slot. Pins logic/reviewHold.js (reviewWaitReason, setAsideList,
 // setAsideLines), guards.js (spaceUse, parseLimit, limitText) and limitHint.js (the maxConcurrent hint).
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js');
@@ -106,6 +110,58 @@ describe('limits.reviewTakesSlot is settable', () => {
     expect(use.available).toBe(1);
     expect(use.setAside).toEqual([]);
   });
+});
+
+describe('queue.mjs fill and next print the set-aside lines, and fill starts past waiting review work', () => {
+  const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+  const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+  const temporary: string[] = [];
+  afterAll(() => temporary.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
+  it('4 owner-waiting review tasks with maxConcurrent 4: SET ASIDE lines, and the ready task starts', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-slotfree-'));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    fs.mkdirSync(repo);
+    const g = (args: string[]) =>
+      execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    g(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+    g(['add', '--', 'README.md']);
+    g(['commit', '-q', '-m', 'start']);
+    const q = queueOf([ownerWait('R1'), ownerWait('R2'), ownerWait('R3'), ownerWait('R4'), task('NEW')]);
+    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ ...q, next_migr: 100 }));
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: null } }));
+    fs.mkdirSync(path.join(folder, 'docs'));
+    fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
+    const run = (args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          QUEUE_FOLDER: folder,
+          QUEUE_CONFIG: configFile,
+          QUEUE_ROOT: folder,
+          QUEUE_GIT: repo,
+          QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+          QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+          QUEUE_LOAD: 'free=100',
+        },
+      });
+      return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+    };
+    const line = 'SET ASIDE R1: waits on the owner (open block track-question); takes no run slot (counts only against maxReview)';
+    const n = run(['next']);
+    expect(n.code).toBe(0);
+    expect(n.out).toContain(line);
+    const f = run(['fill', '--scratchpad', path.join(folder, 'scratch')]);
+    expect(f.code, f.error).toBe(0);
+    expect(f.out).toContain(line);
+    expect(f.out).toContain('SET ASIDE R4:');
+    const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] };
+    expect(after.tasks.find((x) => x.id === 'NEW')?.status).toBe('running');
+  }, 180_000);
 });
 
 describe('the fill hint says what is true', () => {

@@ -233,7 +233,7 @@ export function cmdNext() {
   const selected = pass ? pass.startable : L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip });
   const loadLine = loadSlotsLine(queue, load);
   if (loadLine) console.log(loadLine);
-  if (L.spaceUse(queue).reviewLine) console.log(L.spaceUse(queue).reviewLine);
+  { const su = L.spaceUse(queue); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
   // The calibrated cost estimate per task (lib/costEstimate.js); the order is selectNext's, unchanged.
   // The archive's done tasks feed the model too (archiveDoneAfterDays 1 left queue.json with almost none; audit 11.12).
   const costModel = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
@@ -672,7 +672,7 @@ export async function cmdFill() {
   if (quotaMessage) console.log(quotaMessage);
   if (loadMessage) console.log(loadMessage);
   for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
-  { const rq = read(); if (L.spaceUse(rq).reviewLine) console.log(L.spaceUse(rq).reviewLine); }
+  { const su = L.spaceUse(read()); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
   const triageOut = writeTriageSteps(read(), triageSteps, { scratch, head });
