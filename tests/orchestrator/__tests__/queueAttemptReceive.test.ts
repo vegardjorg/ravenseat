@@ -232,7 +232,8 @@ describe('ravenseat decide gives the advice that fits (test round 2: M16, M17)',
     const p = project([task('A', { status: 'running', branch: 'queue/A', started })]);
     const item = items(p).find((x: { id: string }) => x.id === 'A');
     expect(item.kind).toBe('stuck-no-agent');
-    expect(item.options[0].cli).toMatch(/set A waiting$/);
+    // U2 (P0-5.1): the advice guards the status it saw, so a task that changed meanwhile is not moved back.
+    expect(item.options[0].cli).toMatch(/set A waiting --expect-status running$/);
   });
   it('a gate task with no file and line recommends declining; one with a place recommends approving', () => {
     const gate = (id: string, seen: string) =>

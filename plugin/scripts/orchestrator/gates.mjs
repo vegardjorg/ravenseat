@@ -1323,10 +1323,15 @@ function waitDeadline() {
 
 /** A wait that gave up: one line (in the log too), no gate command, no evidence, exit 3 (not completed, never red). */
 function notCompleted(what, got, end) {
+  const afterWait = GQ.budgetAfterWait(QUEUE_SETUP);
+  // With afterWait (every priority since U2) only maxWaitMin 0 lets the budget, counted from the wait's start, end the
+  // wait (GQ.waitEnd); name that budget then, not "maxWaitMin (0 min)".
   const because =
-    budgetSec > 0 && !GQ.budgetAfterWait(QUEUE_SETUP) && end >= GQ.budgetDeadline(RUN_T0, budgetSec)
+    budgetSec > 0 && !afterWait && end >= GQ.budgetDeadline(RUN_T0, budgetSec)
       ? `the time budget of this run (${budgetSec} s, ${budgetSource}) counts the wait and ran out`
-      : `the wait reached gateQueue.maxWaitMin (${QUEUE_SETUP.maxWaitMin} min)`;
+      : budgetSec > 0 && afterWait && !(QUEUE_SETUP.maxWaitMin > 0)
+        ? `the time budget of this run (${budgetSec} s, ${budgetSource}) ran out while it waited (gateQueue.maxWaitMin 0: the budget ends the wait)`
+        : `the wait reached gateQueue.maxWaitMin (${QUEUE_SETUP.maxWaitMin} min)`;
   const text = GQ.giveUpLine({ what, holders: got.holders ?? [], waitSec: got.waitSec, because });
   console.log(text);
   if (logFile) fs.writeFileSync(logFile, `gates --${mode} in ${cwd}\n${text}\n`);

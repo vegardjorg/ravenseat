@@ -45,6 +45,15 @@ describe('sweepState', () => {
     expect(fs.existsSync(path.join(dir, 'new-agent.json'))).toBe(true);
   });
 
+  it('V3 P1-10: sweeps the read-first .done markers too (old gone, new kept)', () => {
+    const now = Date.now();
+    file(path.join(dir, 'old-agent.done'), 8, now, '');
+    file(path.join(dir, 'new-agent.done'), 1, now, '');
+    expect(S.sweepState(dir, { now }).removed).toBe(1);
+    expect(fs.existsSync(path.join(dir, 'old-agent.done'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'new-agent.done'))).toBe(true);
+  });
+
   it('leaves other folders and entries the hooks do not write alone', () => {
     const now = Date.now();
     const other = path.join(root, 'someone-else');

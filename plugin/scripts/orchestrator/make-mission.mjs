@@ -163,7 +163,10 @@ const headerValues = (header, key) =>
     .filter(Boolean);
 
 let queueTasks; // undefined = not read yet
-/** The queue task with this id (owned files, reads, acceptance, done command for the checklist), or null. */
+/**
+ * The queue task of this track id (owned files, reads, acceptance, done command for the checklist), or null. A fix
+ * round's id (K1-r1) resolves to its base task (missionText.js checklistTask).
+ */
 function queueTask(id) {
   if (queueTasks === undefined) {
     try {
@@ -173,7 +176,7 @@ function queueTask(id) {
       queueTasks = []; // error-ignored: a wave without a queue; the checklist then points to the mission
     }
   }
-  return queueTasks.find((o) => o?.id === id) ?? null;
+  return O.checklistTask(queueTasks, id);
 }
 
 // Swaps placeholders with split/join, never String.replace (a replacement containing "$'" duplicates text).
@@ -231,7 +234,8 @@ for (let i = 0; i < parts.length; i += 2) {
   const readBlock = [readFirst, privateText].filter(Boolean).join('\n');
   const readLine = readBlock ? `${readBlock}\n\n` : '';
   // U5: the checklist last (recency), from the queue task when there is one (missionText.js missionChecklist).
-  const checklist = O.missionChecklist(queueTask(id), { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles });
+  // tests.runFiles null = no runner named (V3, P1-11); class U gets no test clause.
+  const checklist = O.missionChecklist(queueTask(id), { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls });
   const prompt = `# ${title}\n\n${readLine}${blockLine}${text}\n\n${body}\n\n${checklist}\n`;
   fs.writeFileSync(file, prompt);
   // FEEDBACK #77: the prompt is copied byte for byte, so a hidden bidi or control character in the mission reaches the

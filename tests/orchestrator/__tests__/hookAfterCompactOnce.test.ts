@@ -143,6 +143,50 @@ describe('one compaction (PreCompact, then SessionStart compact) for the bound o
     expect(ctx).not.toContain('The queue (ravenseat show)');
   }, 30_000);
 
+  it('V3 P0-5: with a large queue the whole context stays under 10,000 characters and keeps the U5 blocks', () => {
+    const long = 'x'.repeat(150);
+    writeFileSync(
+      join(folder, 'queue.json'),
+      JSON.stringify({
+        tasks: Array.from({ length: 120 }, (_, i) => ({ id: `W-${i}`, title: `waiting task ${i} ${long}`, status: 'waiting', owned_files: [`f${i}.js`] })),
+      }),
+    );
+    const transcript = join(folder, 'orch.jsonl');
+    writeFileSync(transcript, JSON.stringify({ type: 'user', message: { role: 'user', content: 'OWNER-BIG: keep going' } }) + '\n');
+    run({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 'orch', custom_instructions: '' });
+    const ctx = JSON.parse(run({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'orch', transcript_path: transcript }))
+      .hookSpecificOutput.additionalContext as string;
+    expect(ctx.length).toBeLessThanOrEqual(10_000);
+    expect(ctx).toContain('Shell shape and git');
+    expect(ctx).toContain('Snapshot before the compaction');
+    expect(ctx).toContain('"OWNER-BIG: keep going"');
+    expect(ctx.indexOf('Shell shape and git')).toBeLessThan(ctx.indexOf('The queue (ravenseat show):'));
+  }, 30_000);
+
+  it('V3 P0-5: afterCompactText keeps the restore block and trims the queue view under the limit', () => {
+    const CG = require(join(ORCH, 'lib', 'contextGuard.js'));
+    const text = CG.afterCompactText({ show: 'S'.repeat(30_000), question: [], unpushed: 0, compactions: 1, restore: 'RESTORE-MARKER '.repeat(150) });
+    expect(text.length).toBeLessThanOrEqual(10_000);
+    expect(text).toContain('RESTORE-MARKER');
+    expect(text).toMatch(/truncated; run ravenseat show\)$/);
+  });
+
+  it('V3 P0-6: a subagent with the orchestrator\'s session_id keeps its own snapshot, gets no resume and leaves the wind-down', () => {
+    writeFileSync(join(folder, 'orchestrator.json'), JSON.stringify({ session_id: 'orch', windDown: { session_id: 'orch', at: '2026-12-12T10:00:00Z' } }));
+    const before = readFileSync(join(folder, 'orchestrator.json'), 'utf8');
+    run({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 'orch', custom_instructions: '' });
+    const snap = () => JSON.parse(readFileSync(join(folder, 'compact-snapshot.json'), 'utf8')).sessions;
+    const orchSnap = snap().orch;
+    run({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 'orch', agent_id: 'sub-1', agent_type: 'ravenseat:track', custom_instructions: '' });
+    expect(snap().orch).toEqual(orchSnap);
+    expect(Object.keys(snap())).toHaveLength(2);
+    const out = run({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'orch', agent_id: 'sub-1', agent_type: 'ravenseat:track', cwd: folder });
+    expect(out).not.toContain('RESUME');
+    expect(out).not.toContain('The queue (ravenseat show)');
+    expect(readFileSync(join(folder, 'orchestrator.json'), 'utf8')).toBe(before);
+    expect(rows().filter((r) => r.event === 'compact').every((r) => r.orchestrator === false)).toBe(true);
+  }, 30_000);
+
   it('an unbound session gets the focus on PreCompact and no resume context after it', () => {
     expect(run({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 'other' })).toBe(KV.COMPACT_FOCUS);
     expect(run({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'other' })).toBe('');

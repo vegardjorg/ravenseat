@@ -271,29 +271,38 @@ function snapshotLines({ branch = null, status = null, commits = null, runs = []
  * Writes the snapshot of one session (newest SNAPSHOT_KEEP sessions kept) through the Store (lib/store: atomic tmp +
  * rename, a broken file read as empty). The snapshot holds git facts and run ids only, never transcript text. Never throws.
  */
-function writeSnapshot(folder, sessionId, lines, { now = Date.now() } = {}) {
+function writeSnapshot(folder, sessionId, lines, { now = Date.now(), agentId = null } = {}) {
   if (!folder || !sessionId) return false;
   try {
-    const st = storeOf(folder);
-    const doc = st.readJson(SNAPSHOT_FAMILY);
-    const sessions = doc && typeof doc.sessions === 'object' && doc.sessions ? { ...doc.sessions } : {};
-    sessions[String(sessionId)] = { at: new Date(now).toISOString(), lines };
-    const kept = Object.entries(sessions)
-      .sort((a, b) => String(b[1]?.at ?? '').localeCompare(String(a[1]?.at ?? '')))
-      .slice(0, SNAPSHOT_KEEP);
-    st.writeJson(SNAPSHOT_FAMILY, { version: 1, sessions: Object.fromEntries(kept) });
+    // V3 (P1-12): read, change and write under the store lock, so two PreCompact runs at once never lose a snapshot.
+    storeOf(folder).update(SNAPSHOT_FAMILY, (doc) => {
+      const sessions = doc && typeof doc.sessions === 'object' && doc.sessions ? { ...doc.sessions } : {};
+      sessions[snapshotKey(sessionId, agentId)] = { at: new Date(now).toISOString(), lines };
+      const kept = Object.entries(sessions)
+        .sort((a, b) => String(b[1]?.at ?? '').localeCompare(String(a[1]?.at ?? '')))
+        .slice(0, SNAPSHOT_KEEP);
+      return { version: 1, sessions: Object.fromEntries(kept) };
+    });
     return true;
   } catch {
     return false;
   }
 }
 
-/** The snapshot text of a session, or '' when there is none. Never throws. */
-function readSnapshot(folder, sessionId) {
+/**
+ * The snapshot key: the session id, and inside a subagent (agent_id set; it shares the parent's session_id) the agent id
+ * too, so a track's PreCompact never overwrites the orchestrator's snapshot (V3, P0-6).
+ */
+function snapshotKey(sessionId, agentId = null) {
+  return agentId ? `${String(sessionId)}#agent:${String(agentId)}` : String(sessionId);
+}
+
+/** The snapshot text of a session (of one of its subagents with agentId), or '' when there is none. Never throws. */
+function readSnapshot(folder, sessionId, { agentId = null } = {}) {
   if (!folder || !sessionId) return '';
   try {
     const doc = storeOf(folder).readJson(SNAPSHOT_FAMILY);
-    const s = doc?.sessions?.[String(sessionId)];
+    const s = doc?.sessions?.[snapshotKey(sessionId, agentId)];
     return Array.isArray(s?.lines) ? s.lines.slice(0, SNAPSHOT_MAX_LINES).map(String).join('\n') : '';
   } catch {
     return '';
@@ -301,10 +310,10 @@ function readSnapshot(folder, sessionId) {
 }
 
 /** PreCompact: take and write the snapshot of `cwd` for the session. Never throws. */
-function takeSnapshot({ folder, sessionId, cwd, now = Date.now() }) {
+function takeSnapshot({ folder, sessionId, agentId = null, cwd, now = Date.now() }) {
   try {
     const f = gitFacts(cwd);
-    return writeSnapshot(folder, sessionId, snapshotLines({ ...f, runs: activeRuns(folder), at: new Date(now).toISOString() }), { now });
+    return writeSnapshot(folder, sessionId, snapshotLines({ ...f, runs: activeRuns(folder), at: new Date(now).toISOString() }), { now, agentId });
   } catch {
     return false;
   }
@@ -326,6 +335,7 @@ module.exports = {
   activeRuns,
   snapshotLines,
   writeSnapshot,
+  snapshotKey,
   readSnapshot,
   takeSnapshot,
   tokensOf,

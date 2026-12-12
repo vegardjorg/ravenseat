@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
 
 import * as RF from '../../../../plugin/scripts/orchestrator/lib/readFirstReminder';
 
@@ -29,6 +32,23 @@ describe('the pure parts', () => {
     expect(RF.readFirstEntries(MISSION)).toEqual(['src/a.ts', 'docs/spec.md', 'C:/scratch/context-pack.md']);
     expect(RF.readFirstEntries('see /tmp/x/context-pack.md first')).toEqual(['/tmp/x/context-pack.md']);
     expect(RF.readFirstEntries('no list here')).toEqual([]);
+  });
+
+  it('V3 P1-10a: the template\'s `<folder>/context-pack.md` placeholder is not a read-first path', () => {
+    expect(RF.readFirstEntries('- Map: `<folder>/context-pack.md`\nother text')).toEqual([]);
+    expect(RF.readFirstEntries('see context-pack.md')).toEqual([]);
+  });
+
+  it('V3 P1-10c: keeps `path` § N and (line A–B) suffixes off the path, and quoted paths with spaces whole', () => {
+    expect(RF.entryPath('`docs/x.md` § 6.2')).toBe('docs/x.md');
+    expect(RF.entryPath('`docs/x.md` (line 3–9)')).toBe('docs/x.md');
+    expect(RF.entryPath('`C:/My Docs/a.md`')).toBe('C:/My Docs/a.md');
+    expect(RF.readFirstEntries('Map: `C:/Users/John Doe/scratch/T1/context-pack.md`')).toEqual(['C:/Users/John Doe/scratch/T1/context-pack.md']);
+  });
+
+  it('V3 P1-10c: an absolute entry matches a relative read path too', () => {
+    expect(RF.hasReadAny(['src/a.ts'], ['C:/w/src/a.ts'])).toBe(true);
+    expect(RF.hasReadAny(['src/b.ts'], ['C:/w/src/a.ts'])).toBe(false);
   });
 
   it('readPaths finds the Read calls only', () => {
@@ -92,6 +112,31 @@ describe('forWrite', () => {
   it('a write on documentation does not count; the first source write still gets the line', () => {
     expect(RF.forWrite(input(), join(root, 'repo', 'notes.md'), { env: env(), transcriptPath: transcript })).toEqual([]);
     expect(RF.forWrite(input(), src(), { env: env(), transcriptPath: transcript })).toHaveLength(1);
+  });
+
+  it('V3 P1-10c: the marker is made exclusively, so a write that finds it made says nothing', () => {
+    mkdirSync(state, { recursive: true });
+    // A parallel write made the marker between the existence check and the create: exclusive create fails, no line.
+    const fsMod = require('fs');
+    const real = fsMod.existsSync;
+    fsMod.existsSync = (p: string) => (String(p).endsWith('.done') ? false : real(p));
+    try {
+      writeFileSync(join(state, 'agent-p.done'), '');
+      expect(RF.forWrite(input('agent-p'), src(), { env: env(), transcriptPath: transcript })).toEqual([]);
+    } finally {
+      fsMod.existsSync = real;
+    }
+  });
+
+  it('V3 P1-10c: a prompt path with spaces in backticks is read whole', () => {
+    const spaced = join(root, 'scratch dir');
+    mkdirSync(spaced);
+    writeFileSync(join(spaced, 'prompt-T2.md'), MISSION);
+    writeFileSync(
+      transcript,
+      JSON.stringify({ type: 'user', message: { role: 'user', content: `Read \`${join(spaced, 'prompt-T2.md').replace(/\\/g, '/')}\` and do the work.` } }) + '\n',
+    );
+    expect(RF.forWrite(input('agent-s'), src(), { env: env(), transcriptPath: transcript })).toEqual([expect.stringMatching(/^Read src\/a\.ts/)]);
   });
 
   it('nothing without an agent id, outside a repo, or without a transcript; never throws', () => {

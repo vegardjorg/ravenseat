@@ -188,10 +188,10 @@ The full mission text: <ROOT>/scratch/mission-K1.md (read it only when a finding
 **Ownership in the queue:** files src/K1.ts; DB none; shared patch none. Do not touch anything other tasks in the queue own; if you need to, report it (SendMessage) instead of editing it.
 
 ## Before you deliver (checklist)
-- [ ] Changed only your owned files: what the mission names (list them in the report).
+- [ ] Changed only your owned files: src/K1.ts.
 - [ ] Do not change files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.
 - [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.
 - [ ] The mission's goal is met, and track-result.md says how (file:line or test).
-- [ ] Verify: `ravenseat gates --precheck` green, and targeted tests (`npx vitest run <files>`) green.
+- [ ] Verify: `ravenseat gates --precheck` green, and the targeted tests for what you changed green (the project's own test runner).
 - [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.
 - [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.

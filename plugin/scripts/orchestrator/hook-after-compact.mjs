@@ -48,7 +48,8 @@
 // status line saved in <dataFolder>/session-cost.json (lib/eventRows.js), when there is one.
 //
 // U5 (lib/compactRestore.js): PreCompact also writes a 10-15 line snapshot of the session (git status --short, active
-// runs in <dataFolder>/runs/, last 3 commits) to <dataFolder>/compact-snapshot.json. SessionStart(compact) adds, for the
+// runs in <dataFolder>/runs/, last 3 commits) to <dataFolder>/compact-snapshot.json, keyed by session and, inside a
+// subagent (which shares the parent's session_id), by its agent id too; a subagent is never bound. SessionStart(compact) adds, for the
 // bound orchestrator, the shell and git bullets (about 120 tokens), that snapshot (about 150) and the owner's last 5
 // messages verbatim and redacted (at most about 250). A session that works on a queue task (RAVENSEAT_TASK_ID, or a
 // linked worktree whose branch is a task's) gets the track block instead (id, owned files, acceptance, done command, git
@@ -183,7 +184,14 @@ async function main() {
     if (text) process.stdout.write(text);
     // U5 (lib/compactRestore.js): a 10-15 line snapshot (git status, active runs, last commits) for this session, read
     // back below after the compaction, independent of the handover note. Fails open.
-    require('./lib/compactRestore.js').takeSnapshot({ folder: QUEUE_FOLDER, sessionId, cwd: process.env.QUEUE_GIT ?? input.cwd ?? MAIN_TREE });
+    // A subagent (a track) shares its parent's session_id, so its snapshot is keyed by its agent id too and never
+    // overwrites the orchestrator's (V3, P0-6).
+    require('./lib/compactRestore.js').takeSnapshot({
+      folder: QUEUE_FOLDER,
+      sessionId,
+      agentId: input.agent?.id ?? null,
+      cwd: process.env.QUEUE_GIT ?? input.cwd ?? MAIN_TREE,
+    });
     return;
   }
   // The matcher in hooks.json is `compact`; the check here makes the hook safe also without a matcher. `source` is a
@@ -192,7 +200,8 @@ async function main() {
   L = require('./lib/queueLogic.js');
   TL = require('./lib/timeLogRows.js');
   const cursor = readJson(CURSOR);
-  const bound = KV.afterCompactBound({ cursor, sessionId });
+  // A subagent track has the orchestrator's session_id plus its own agent id: never bound (V3, P0-6).
+  const bound = KV.afterCompactBound({ cursor, sessionId, agentId: input.agent?.id ?? null });
   // One compaction row for every main session. Fail open: the log is for measurement only.
   try {
     TL.appendRows(timeLog(), TL.sessionCompactRow({ sessionId, orchestrator: bound }));
@@ -254,8 +263,10 @@ async function main() {
       require('./lib/projectRoot.js').configHome(MAIN_TREE).rulesFile,
       path.join(HERE, '..', '..', 'CLAUDE.queue.md'),
     ]),
+    // V3 (P0-5): inside the capped text, before the queue view, so Claude Code's 10,000-character limit never cuts them.
+    restore: `${waitingLine}${awayRule()}${orchestratorRestore(input)}`,
   });
-  process.stdout.write(JSON.stringify(HK.context('SessionStart', `${text}${waitingLine}${awayRule()}${orchestratorRestore(input)}`)));
+  process.stdout.write(JSON.stringify(HK.context('SessionStart', text)));
 }
 
 /**

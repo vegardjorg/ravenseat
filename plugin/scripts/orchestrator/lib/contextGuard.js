@@ -427,8 +427,14 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
   );
 }
 
-/** Should hook-after-compact.mjs add the queue state again? Only when the cursor is bound to exactly this session. */
-function afterCompactBound({ cursor, sessionId }) {
+/**
+ * Should hook-after-compact.mjs add the queue state again? Only when the cursor is bound to exactly this session and the
+ * hook does not run inside a subagent: a subagent (a track) shares its parent's session_id and carries agent_id
+ * (facts.js hook.commonInput), so without the agent check a track would get the orchestrator's resume and lift its
+ * wind-down (V3, P0-6).
+ */
+function afterCompactBound({ cursor, sessionId, agentId = null }) {
+  if (agentId) return false;
   return Boolean(sessionId && cursor?.session_id && cursor.session_id === sessionId);
 }
 
@@ -444,8 +450,12 @@ function withoutWindDown(cursor, sessionId) {
   return { cursor: fresh, changed: true };
 }
 
-/** Cap for additionalContext after compaction (about 3k tokens). */
-const AFTER_COMPACT_MAX_DRAW = 12_000;
+/**
+ * Cap for additionalContext after compaction (about 2.4k tokens). Under Claude Code's 10,000 characters per
+ * additionalContext string (lib/clients/claude/facts.js hook.output), which cuts the rest silently, so every block the
+ * hook adds goes inside this text and the queue view is trimmed first (V3, P0-5).
+ */
+const AFTER_COMPACT_MAX_DRAW = 9_500;
 /** Cap for the handover note's "Now" part inside that text (the queue view is cut first). */
 const AFTER_COMPACT_NOW_MAX = 4_000;
 
@@ -546,6 +556,8 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   before the "Now" part and the questions, so a cut at the cap never reaches it; null/undefined = no block. The
  *   skills that carry the rules are summarized away by compaction, so the bound orchestrator gets them back here.
  *   `ownerQuestions` = config().ownerQuestions; its mode is named in one line (ownerQuestionsModeLine).
+ *   `restore` = the hook's own blocks (owner reminder, away rule, U5 restore), placed before the queue view so the view
+ *   is trimmed first and the whole text stays under maxDraw (Claude Code's 10,000-character limit).
  */
 function afterCompactText({
   show,
@@ -562,6 +574,7 @@ function afterCompactText({
   ownerQuestions = undefined,
   drain = null,
   rescue = null,
+  restore = '',
 }) {
   const header = [
     `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
@@ -608,6 +621,9 @@ function afterCompactText({
       ? `Open owner questions (${openOnes.length}):\n${openOnes.join('\n')}`
       : 'No open owner questions.',
   );
+  // V3 (P0-5): the hook's own blocks (owner reminder, away rule, U5 restore) go before the queue view, so the view is
+  // what the cap trims, never them.
+  if (typeof restore === 'string' && restore.trim()) header.push(restore.trim());
   header.push('The queue (ravenseat show):');
   const start = header.join('\n') + '\n';
   const rest = Math.max(0, maxDraw - start.length);

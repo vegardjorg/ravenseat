@@ -19,6 +19,7 @@ import {
   classFromBlock,
   makeQueueCommon,
   missionChecklist,
+  checklistTask,
   sectionArea,
   sectionPointers,
   toolCatalog,
@@ -332,5 +333,22 @@ describe('missionChecklist (U5): the closing checklist', () => {
     expect(t).toContain("The mission's goal is met");
     expect(t).toContain('gates --precheck');
     expect(t).not.toContain('done command');
+  });
+
+  it('V3 P1-11: with tests.runFiles null no runner is guessed, and class U gets no test clause', () => {
+    const none = missionChecklist(task, { cli: 'ravenseat', tests: null });
+    expect(none).not.toContain('vitest run <files>');
+    expect(none).toContain("the project's own test runner");
+    const u = missionChecklist(task, { cli: 'ravenseat', tests: 'npx vitest run {files}', cls: 'U' });
+    expect(u).not.toContain('targeted tests');
+    expect(missionChecklist(task, { tests: 'pytest {files}', cls: 'K' })).toContain('`pytest <files>`');
+  });
+
+  it('V3 P1-11: a fix round id (K1-r1) resolves to its base task; an exact id wins', () => {
+    const tasks = [{ id: 'K1', owned_files: ['lib/k.js'] }, { id: 'X-r2', owned_files: ['lib/x.js'] }];
+    expect(checklistTask(tasks, 'K1-r1')?.id).toBe('K1');
+    expect(checklistTask(tasks, 'X-r2')?.id).toBe('X-r2');
+    expect(checklistTask(tasks, 'Z-r1')).toBeNull();
+    expect(checklistTask(null, 'K1')).toBeNull();
   });
 });
