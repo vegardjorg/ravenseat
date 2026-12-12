@@ -39,6 +39,7 @@ const OFA = require('../../lib/ownedFilesAdd.js');
 // A missing queue.json reads as an empty queue on the board (an empty board with the demo offer); a broken one throws.
 const SF = require('../../lib/stateFile.js');
 const PB = require('../../lib/stuckPiggyback.js');
+const DSEEN = require('../../lib/decideSeen.js');
 
 /** stateData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function stateData(ctx) {
@@ -117,23 +118,31 @@ export function stateData(ctx) {
   }
 
   // ---- The checks overview (`queue.mjs kickstart --json`, lib/kickstart.js) --------------------------------------------
-  // It reads git and the files, so it runs in the background at most once a minute, and the board shows the last answer.
-  let checksCache = { time: 0, data: null, running: false };
-  function checksNow() {
+  // It reads git and the files, so it runs in the background and the board shows the last answer. U4 (audit P1-2): it
+  // used to spawn every minute whatever happened; now at most once a minute only when its inputs moved (the queue file's
+  // time, the settings, the uncommitted files and the pushed head), and otherwise once every 10 minutes.
+  const CHECKS_EVERY_MS = 60_000;
+  const CHECKS_IDLE_MS = 600_000;
+  let checksCache = { time: 0, data: null, running: false, key: null };
+  /** What kickstart and checks read, as one key: the queue file's time, the settings, the uncommitted files, the pushed head. */
+  const checksInputKey = (fresh, mtime, g) =>
+    JSON.stringify([mtime ?? null, fresh ?? null, g?.uncommitted ?? null, g?.pushedHead ?? null]);
+  function checksNow(inputKey) {
     if (ctx.demoOn) return null; // kickstart reads the repo: never in the demo
-    if (!checksCache.running && Date.now() - checksCache.time > 60_000) {
-      checksCache.running = true;
-      ctx.queueMjs(['kickstart', '--json']).then((r) => {
-        let data = null;
-        try {
-          const j = r.ok ? JSON.parse(r.out) : null;
-          data = j && { steps: j.steps.map(({ key, state, title, why, how }) => ({ key, state, title, why, how })), next: j.next, knownBugs: j.knownBugs };
-        } catch {
-          /* no overview this round */
-        }
-        checksCache = { time: Date.now(), data, running: false };
-      });
-    }
+    const since = Date.now() - checksCache.time;
+    if (checksCache.running || since <= CHECKS_EVERY_MS) return checksCache.data;
+    if (checksCache.time && inputKey === checksCache.key && since <= CHECKS_IDLE_MS) return checksCache.data;
+    checksCache.running = true;
+    ctx.queueMjs(['kickstart', '--json']).then((r) => {
+      let data = null;
+      try {
+        const j = r.ok ? JSON.parse(r.out) : null;
+        data = j && { steps: j.steps.map(({ key, state, title, why, how }) => ({ key, state, title, why, how })), next: j.next, knownBugs: j.knownBugs };
+      } catch {
+        /* no overview this round */
+      }
+      checksCache = { time: Date.now(), data, running: false, key: inputKey };
+    });
     return checksCache.data;
   }
 
@@ -179,10 +188,22 @@ export function stateData(ctx) {
     }
   }
 
+  // ---- The parsed queue, kept on its file time (U4, audit P1-2) ---------------------------------------------------------
+  // checksPanelNow and limitHintNow run on every poll, before the state cache is checked; they used to parse queue.json
+  // each (two full JSON.parse every 15 s with nothing changed). They read it here, parsed again only when the file time
+  // moves. The full build reads it fresh and leaves its parse here. A missing file (time 0) is never kept.
+  let parsedQueue = { mtime: null, queue: null };
+  function queueOnMtime(mtime) {
+    if (mtime && parsedQueue.mtime === mtime && parsedQueue.queue) return parsedQueue.queue;
+    const queue = SF.readQueueOrEmpty(ctx.FILE);
+    parsedQueue = { mtime: mtime || null, queue };
+    return queue;
+  }
+
   /** The Checks tab's switch. Unreadable queue: on, so the tab is not lost to a passing read error. */
-  function checksPanelNow() {
+  function checksPanelNow(mtime) {
     try {
-      return require('../../lib/guidance.js').checksPanelOn(SF.readQueueOrEmpty(ctx.FILE));
+      return require('../../lib/guidance.js').checksPanelOn(queueOnMtime(mtime));
     } catch {
       return true;
     }
@@ -208,13 +229,18 @@ export function stateData(ctx) {
 
   /**
    * The red marker on the Checks tab: an open suggestion with high priority, unless checksPanel.marker is off. The report is
-   * read in the background (at most every two minutes), so the state never waits for it; null until the first answer.
+   * read in the background, so the state never waits for it; null until the first answer. U4 (audit P1-2): at most every
+   * two minutes and only when its inputs moved (checksInputKey), otherwise every 10 minutes; a failed read waits too.
    */
   let markerRunning = false;
-  function checksMarkerNow(panelOn) {
+  let markerTry = { time: 0, key: null };
+  function checksMarkerNow(panelOn, inputKey) {
     if (!panelOn || ctx.demoOn) return false; // no background checks run in the demo
-    if (!markerRunning && Date.now() - checksReport.time > 120_000) {
+    const since = Date.now() - Math.max(checksReport.time, markerTry.time);
+    const moved = !checksReport.report || inputKey !== markerTry.key;
+    if (!markerRunning && since > 120_000 && (moved || since > CHECKS_IDLE_MS)) {
       markerRunning = true;
+      markerTry = { time: Date.now(), key: inputKey };
       checksReportNow(false)
         .catch(() => null)
         .finally(() => {
@@ -229,11 +255,11 @@ export function stateData(ctx) {
    * LG-1: the over-time hint's short form for the status line (lib/limitHint.js overTimeHint over the cached time log
    * rows: the load rows of fill and pulse and the gate rows), or null. Never throws: no hint then.
    */
-  function limitHintNow() {
+  function limitHintNow(mtime) {
     try {
       const log = ctx.timeLogRows();
       const rows = [...(log.events ?? []).filter((r) => r?.event === 'load'), ...(log.gates ?? [])];
-      const queue = SF.readQueueOrEmpty(ctx.FILE);
+      const queue = queueOnMtime(mtime);
       const queueOwn = L.allSlotsFreeMemoryFor(queue) !== undefined;
       return require('../../lib/limitHint.js').overTimeHint(rows, { queueOwn })?.board ?? null;
     } catch {
@@ -259,12 +285,13 @@ export function stateData(ctx) {
     const pushBatch = ctx.pushBatchNow(baseHealth);
     // The Checks tab's switch (lib/guidance.js checksPanelOn: its own setting, otherwise the guidance). Off: no overview, so
     // the status line and the first-run card have nothing to say.
-    const checksPanel = checksPanelNow();
-    const checks = checksPanel ? checksNow() : null;
-    const checksMarker = checksMarkerNow(checksPanel);
+    const checksPanel = checksPanelNow(mtime);
+    const checksKey = checksInputKey(fresh, mtime, g);
+    const checks = checksPanel ? checksNow(checksKey) : null;
+    const checksMarker = checksMarkerNow(checksPanel, checksKey);
     // LG-1: a ceiling (memory, maxConcurrent, gate slots) that held work back in K of the last N rounds, as one short
     // line for the status line with the command that changes it (lib/limitHint.js), or null.
-    const limitHint = limitHintNow();
+    const limitHint = limitHintNow(mtime);
     // JAM-9c: the stuck sweep's watchdog on the pulse (lib/stuckPiggyback.js boardLine over <dataFolder>/stuck-sweep.json),
     // "Pulse stopped: the pulse has not run for 2 h; ..." for the status line, or null. One small file read per state;
     // its age text is in the key, so the line follows the clock and goes away on the next full sweep.
@@ -291,8 +318,11 @@ export function stateData(ctx) {
     const zonesDetect = ZONES.zonesSetup(fresh).detect;
     // mergeDanger.show (lib/doorShow.js): read fresh and part of the key; off hides a stored door and blast radius.
     const doorOn = DOOR.on(fresh);
+    // U4: the cards marked Seen (`ravenseat decide --seen`, lib/decideSeen.js) leave the inbox; the file's time is in the key.
+    const seenStamp = ctx.demoOn ? 0 : DSEEN.seenStamp(ctx.FOLDER);
     if (
       quick &&
+      quick.seenStamp === seenStamp &&
       quick.notBuildingKey === notBuilding.key &&
       quick.zonesDetect === zonesDetect &&
       quick.doorOn === doorOn &&
@@ -406,6 +436,7 @@ export function stateData(ctx) {
       // The Timeline tab: shown, its horizon in days and its default rows (lib/queueConfig.js boardTimeline).
       boardTimeline: timeline,
     };
+    if (seenStamp) data.inbox = DSEEN.hideSeen(data.inbox, DSEEN.readSeen(ctx.FOLDER), require('../../lib/queueDecisions.js'));
     // Each step gets status and rests; a step with only rests shows them in the title and the label (the focus line
     // reads the label, the cards and the panel the title), not as an empty step.
     if (focusEval && Array.isArray(data.focus?.stage))
@@ -430,6 +461,7 @@ export function stateData(ctx) {
     // The other catalog entries grouped by kind (board/decide.js catalogPart, roadmap 0å KD-0); the same cache key.
     data.catalogGroups = notBuilding.groups ?? [];
     quick = {
+      seenStamp,
       mtime,
       gitTime: g.time,
       logo,
@@ -510,7 +542,9 @@ export function stateData(ctx) {
     },
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
     resetState() {
-      checksCache = { time: 0, data: null, running: false };
+      checksCache = { time: 0, data: null, running: false, key: null };
+      parsedQueue = { mtime: null, queue: null };
+      markerTry = { time: 0, key: null };
       notBuildingCache = { key: null, list: [] };
       checksReport = { time: 0, report: null };
       changedCache = new Map();

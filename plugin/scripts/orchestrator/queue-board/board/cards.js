@@ -277,11 +277,17 @@ function footerFor(k, col) {
   } else if (col === 'review') {
     if (k.delivered)
       footer.push(
-        el('span', {
-          class: k.aging ? 'age-over' : null,
-          title: k.aging ? 'Waiting in review longer than 85 % of finished tasks of this class' : null,
-          text: `delivered ${age(k.delivered)} ago`,
-        }),
+        el(
+          'span',
+          {
+            class: k.aging ? 'age-over' : null,
+            title: k.aging ? 'Waiting in review longer than 85 % of finished tasks of this class' : null,
+          },
+          // The age alone in its own [data-start] span: the clock updates it in place (U4), so the card is not rebuilt.
+          'delivered ',
+          el('span', { 'data-start': k.delivered, text: age(k.delivered) }),
+          ' ago',
+        ),
       );
     // The merge gate as progress (lib/reviewItems.js progress): the chosen reviewers that reported after receive.
     // Warn while one is missing or the newest report has a HIGH: merge stops on either.
@@ -298,7 +304,7 @@ function footerFor(k, col) {
     else if (k.verification === 'audited')
       footer.push(el('span', { class: 'badge qa', title: 'An agent reviewed the change, but no check ran', text: 'Audited' }));
     if (k.zero_tests) footer.push(zeroTestsBadge(k));
-    if (k.done) footer.push(el('span', { text: `done ${age(k.done)} ago` }));
+    if (k.done) footer.push(el('span', {}, 'done ', el('span', { 'data-start': k.done, text: age(k.done) }), ' ago'));
   }
   // PG-5: a task in an accepted sensitive zone, on every open card (the server gives none for a done one).
   if (k.zone) footer.push(zoneBadge(k.zone));
@@ -514,9 +520,8 @@ function summarySignature(k, col) {
     // (QA-1e Q8), so neither is in the key: switching them reuses the card node.
     project(k.project)?.title ?? null,
     col === 'queue' && cloudFilterOn() && k.cloud?.suitable ? t.cloudSelected.has(k.id) : null,
-    // The age in the text (In progress is also updated by the clock, see setInterval at the bottom).
-    k.delivered ? age(k.delivered) : null,
-    k.done ? age(k.done) : null,
+    // The age text is not in the key (U4): every age sits in a [data-start] span that the clock (start.js) and
+    // syncSummary update in place, so a minute passing rebuilds no card.
   ]);
 }
 
@@ -532,6 +537,8 @@ function syncSummary(node) {
   const id = node.dataset.id;
   const x = t.perId.get(id);
   if (x) node.hidden = !searchMatch(x.k);
+  // A reused card's age text moves on to now (it may have been off the board while the clock ran).
+  for (const e of node.querySelectorAll('[data-start]')) e.textContent = age(e.dataset.start);
   if (!node.dataset.markable) return;
   const marked = t.marked.has(id);
   node.classList.toggle('marked', marked);

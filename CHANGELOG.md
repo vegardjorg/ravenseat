@@ -68,6 +68,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The mission template says one command per call for commits (as CLAUDE.queue.md does), names the project's own test command instead of vitest, and writes paths with forward slashes; the setup skill's smoke test adds its demo task from a file, which also works in PowerShell (U1).
 - The test count and the "no tests ran" note read dotnet test, Maven, PHPUnit and Gradle (with testLogging) output, so the light review no longer runs on every .NET, Java or PHP task (U1).
 - Kickstart and setup find the gates of Go (`go vet`, `go test ./...`), Rust (`cargo test`) and .NET (`dotnet test`) projects, and prepare-track warns about a missing node_modules only where a package.json is (U1).
+- The board's state poll no longer parses queue.json when nothing changed, and its kickstart and checks reads run only when their inputs move (or every 10 minutes) (U4).
+- The board takes the next free port when board.port is held by another program and prints it; a board already on the port still gives the old answer (U4).
+- The board updates the age text on Review and Done cards in place instead of rebuilding them every minute (U4).
+- "Seen" on a stuck decision card is recorded (`decide --seen <id> --by owner`), so the card stays out of `decide` and the board until its facts change, and `decide --apply-recommended --ids all` marks Seen cards instead of refusing them (U4).
+- `guidance: quiet` now hides every advice and status INFO row in `doctor` (and the settings advice), keeping FAIL, WARN problems and the safety rows (secrets, guards, hooks) (U4).
 
 ## 0.25.0 (2026-12-10)
 

@@ -24,9 +24,21 @@ import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
 const T = require('./lib/queueBoard.js');
 const DEC = require('./lib/queueDecisions.js');
 const OW = require('./lib/ownerWait.js');
+const DS = require('./lib/decideSeen.js');
 
-/** The board's inbox for the queue as it is now (the same inputs the board server gives queueBoard.board). */
-export function currentInbox(queue, { now = Date.now() } = {}) {
+/** The command that marks a Seen card (U4): kept until its facts change. */
+const seenArgs = (id) => ['decide', '--seen', id, '--by', 'owner'];
+
+/**
+ * The board's inbox for the queue as it is now (the same inputs the board server gives queueBoard.board), without the
+ * cards the owner marked Seen whose facts are unchanged (lib/decideSeen.js, U4). `raw: true` keeps them.
+ */
+export function currentInbox(queue, { now = Date.now(), raw = false } = {}) {
+  const inbox = rawInbox(queue, { now });
+  return raw ? inbox : DS.hideSeen(inbox, DS.readSeen(FOLDER), DEC);
+}
+
+function rawInbox(queue, { now }) {
   const branches = {};
   for (const o of queue.tasks ?? []) {
     if (o.status !== 'picked') continue;
@@ -65,7 +77,11 @@ export function decisionJson(inbox, { listening = false, ravenseat = CLI, baseRe
     // An answer that needs text (a QA deviation) shows `<text>` where the text goes, as `free` does.
     options: x.options.map((o) => ({
       ...o,
-      cli: DEC.cliText(DEC.cliArgs(o.needsText && !o.optionalText ? { ...o.action, text: '<text>' } : o.action), ravenseat),
+      // "Seen" on a card whose recommendation writes nothing is recorded (decide --seen, U4), so the card stays gone.
+      cli:
+        o.recommended && o.action?.type === 'keep' && DS.seenable(x)
+          ? DEC.cliText(seenArgs(x.id), ravenseat)
+          : DEC.cliText(DEC.cliArgs(o.needsText && !o.optionalText ? { ...o.action, text: '<text>' } : o.action), ravenseat),
     })),
     free: x.free ? { ...x.free, cli: DEC.cliText(DEC.cliArgs({ ...x.free.action, answer: '<text>' }), ravenseat) } : null,
   }));
@@ -220,14 +236,17 @@ export function decidedForYouLines(list, { width = WIDTH } = {}) {
 /**
  * Which items of the list can get their recommendation in bulk (IN-17 #3c). An item qualifies when it has a recommended
  * option, that option writes something with no text to fill in, and its command records the owner (`--by owner`): an
- * owner question, an approval or a QA check. Anything else (no recommendation, an answer that needs text, a "Seen" or
- * a requeue of stuck work) is refused by id with the reason. Ids not in the list are refused as not waiting.
- * @returns {{ apply: Array<{ id: string, args: string[] }>, refused: Array<{ id: string, why: string }> }}
+ * owner question, an approval or a QA check. A card whose recommendation is "Seen" (it writes nothing to the queue)
+ * is not refused: it goes to `seen` and is marked Seen (lib/decideSeen.js, U4). Anything else (no recommendation, an
+ * answer that needs text, a requeue of stuck work) is refused by id with the reason. Ids not in the list are refused as
+ * not waiting.
+ * @returns {{ apply: Array<{ id: string, args: string[] }>, refused: Array<{ id: string, why: string }>, seen: string[] }}
  */
 export function bulkPlan(j, ids, except = []) {
   const skip = new Set(except);
   const apply = [];
   const refused = [];
+  const seen = [];
   for (const id of [...new Set(ids)].filter((i) => !skip.has(i))) {
     const x = j.items.find((it) => it.id === id);
     if (!x) {
@@ -235,6 +254,10 @@ export function bulkPlan(j, ids, except = []) {
       continue;
     }
     const o = x.options.find((op) => op.recommended);
+    if (o?.action?.type === 'keep' && DS.seenable(x)) {
+      seen.push(id);
+      continue;
+    }
     const args = o && !(o.needsText && !o.optionalText) ? DEC.cliArgs(o.action) : null;
     if (!o) refused.push({ id, why: `no recommendation, needs your call (${CLI} resolve ${id} --answer "…" --by owner)` });
     // AUTO-2: a line queued in away mode runs as you once answered, so it is never answered in bulk (lib/awayMode.js).
@@ -245,7 +268,27 @@ export function bulkPlan(j, ids, except = []) {
       refused.push({ id, why: `its recommendation "${o.label}" is not an owner answer to apply in bulk; answer it on its own` });
     else apply.push({ id, args });
   }
-  return { apply, refused };
+  return { apply, refused, seen };
+}
+
+/**
+ * Marks the cards of `ids` Seen (U4): each must be a stuck card in the list now whose recommendation writes nothing.
+ * The marks of cards no longer in the list are dropped. @returns {{ marked: string[], refused: Array<{ id, why }>, error }}
+ */
+export function markSeenIds(queue, ids) {
+  const raw = currentInbox(queue, { raw: true });
+  const cards = DS.stuckCards(raw, DEC);
+  const marked = [];
+  const refused = [];
+  for (const id of [...new Set(ids)]) {
+    const c = cards.find((x) => x.h.id === id);
+    if (!c) refused.push({ id, why: 'not a stuck card waiting on you (not in ravenseat decide)' });
+    else if (!DS.seenable(c.item)) refused.push({ id, why: `its recommendation "${c.item.recommendation ?? 'none'}" is not "Seen"; answer it on its own` });
+    else marked.push(c);
+  }
+  if (!marked.length) return { marked: [], refused, error: null };
+  const r = DS.markSeen(FOLDER, marked, { currentKeys: cards.map((c) => c.key) });
+  return { marked: r.ok ? marked.map((c) => c.h.id) : [], refused, error: r.ok ? null : r.error };
 }
 
 /**
@@ -360,7 +403,7 @@ export function pickIds(idsText, exceptText, { current, printed, printedFrom = '
  * (pickIds: "1-5,7", "all", "all except 4"); `--ids "explain 2"` prints item 2 in full and applies nothing.
  * Friction: none; it only runs on the owner's own bulk answer and writes nothing the single commands would not.
  */
-function applyRecommended(j) {
+function applyRecommended(j, queue) {
   if (!String(val('--ids') ?? '').trim()) {
     console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...|1-5,7|all|"all except 4"|"explain 2"> [--except <id,...>] [--partial]`);
     process.exit(2);
@@ -380,13 +423,21 @@ function applyRecommended(j) {
     }
     return;
   }
-  const { apply, refused } = bulkPlan(j, pick.ids, pick.except);
+  const { apply, refused, seen } = bulkPlan(j, pick.ids, pick.except);
   for (const r of refused) console.error(`Refused ${r.id}: ${r.why}`);
   if (refused.length && !a.includes('--partial')) {
     console.error(`Nothing applied (${refused.length} refused). Answer those on their own, or add --partial to apply the rest.`);
     process.exit(1);
   }
   let failed = 0;
+  // "Seen" cards (U4): recorded in the data folder, nothing in the queue; hidden until their facts change.
+  if (seen.length) {
+    const s = markSeenIds(queue, seen);
+    for (const id of s.marked) console.log(`Seen ${id}: hidden until its facts change.`);
+    for (const r of s.refused) console.error(`Failed ${r.id}: ${r.why}`);
+    if (s.error) console.error(`Failed to record Seen (${s.error}): ${seen.join(', ')}`);
+    failed += s.refused.length + (s.error ? seen.length : 0);
+  }
   for (const p of apply) {
     try {
       execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
@@ -405,11 +456,42 @@ function applyRecommended(j) {
   if (refused.length || failed) process.exit(1);
 }
 
+/**
+ * `ravenseat decide --seen <id,...> --by owner` (U4): records "Seen" on stuck cards whose recommendation writes nothing,
+ * so they stay out of the list until their facts change. Ids or the numbers of the list decide printed last.
+ */
+function seenCommand(queue) {
+  const words = String(val('--seen') ?? '').trim();
+  if (!words || words.startsWith('--') || val('--by') !== 'owner') {
+    console.error(`Usage: ${CLI} decide --seen <id,...|1-3> --by owner`);
+    process.exit(2);
+  }
+  const last = readLastList();
+  const current = decisionJson(currentInbox(queue)).items.map((x) => x.id);
+  const pick = pickIds(words, '', { current, printed: last?.ids ?? null, printedFrom: last?.from });
+  if (pick.error) {
+    console.error(pick.error);
+    process.exit(1);
+  }
+  const s = markSeenIds(queue, pick.ids);
+  for (const id of s.marked) console.log(`Seen ${id}: hidden until its facts change.`);
+  for (const r of s.refused) console.error(`Refused ${r.id}: ${r.why}`);
+  if (s.error) console.error(`Could not record Seen (${s.error}).`);
+  if (s.refused.length || s.error) process.exit(1);
+}
+
 /** `ravenseat decide [--json] [--max N] [--today] [--apply-recommended ...]` (the usage is at the top of queue.mjs). */
 export function cmdDecide() {
   // mergeDanger.show off (lib/doorShow.js): a door and blast radius stored before is not shown.
   const queue = require('./lib/doorShow.js').hideStored(read(), CONFIG);
-  const inbox = currentInbox(queue);
+  if (a.includes('--seen')) {
+    seenCommand(queue);
+    return;
+  }
+  const raw = currentInbox(queue, { raw: true });
+  // A Seen mark whose card is no longer in the list goes, so a later stop of the same task shows again (U4).
+  DS.pruneSeen(FOLDER, DS.stuckCards(raw, DEC).map((c) => c.key));
+  const inbox = DS.hideSeen(raw, DS.readSeen(FOLDER), DEC);
   let listening = false;
   try {
     listening = OW.heartbeatState(FOLDER).listening === true;
@@ -418,7 +500,7 @@ export function cmdDecide() {
   }
   const j = decisionJson(inbox, { listening, baseRed: baseRedLine(), heldBack: L.uncommittedSkipped(queue, uncommittedPaths()), onCancelled: L.waitingOnCancelled(queue), decidedForYou: DEC.decidedForYou(queue, { ravenseat: CLI }) });
   if (a.includes('--apply-recommended')) {
-    applyRecommended(j);
+    applyRecommended(j, queue);
     return;
   }
   if (a.includes('--today')) {

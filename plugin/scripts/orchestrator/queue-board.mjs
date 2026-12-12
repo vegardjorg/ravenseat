@@ -320,12 +320,23 @@ if (!MASCOT_MODE) {
 }
 const HOST = '127.0.0.1';
 const KEY = crypto.randomBytes(24).toString('base64url');
-const VALID_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
-const VALID_ORIGIN = new Set([...VALID_HOSTS].map((v) => `http://${v}`));
+// The port the board listens on: PORT, or the next free one when the configured port is taken by something that is not
+// a board (U4, audit P1-2; an explicit --port is kept as asked). The hosts and origins follow it (setPort).
+let port = PORT;
+let VALID_HOSTS = new Set();
+let VALID_ORIGIN = new Set();
+function setPort(p) {
+  port = p;
+  VALID_HOSTS = new Set([`127.0.0.1:${p}`, `localhost:${p}`]);
+  VALID_ORIGIN = new Set([...VALID_HOSTS].map((v) => `http://${v}`));
+}
+setPort(PORT);
+/** How many ports after the configured one the board tries when it is taken. */
+const PORT_TRIES = 20;
 /** The link with the key (only for the browser, the key file, or the start line when board.hideKey is false). */
-const keyLink = (page = '/') => `http://${HOST}:${PORT}${page}#key=${KEY}`;
+const keyLink = (page = '/') => `http://${HOST}:${port}${page}#key=${KEY}`;
 /** The link without the key: safe to print. */
-const plainLink = (page = '/') => `http://${HOST}:${PORT}${page}`;
+const plainLink = (page = '/') => `http://${HOST}:${port}${page}`;
 /** --key-file: the link with the key, readable by this user only (best effort on Windows). route = a J2 deep link part. */
 function writeKeyFile(route = '') {
   fs.writeFileSync(KEY_FILE, `${keyLink()}${route ? `&${route}` : ''}\n`, { mode: 0o600 });
@@ -1035,20 +1046,58 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.on('error', (e) => {
-  console.error(
-    e?.code === 'EADDRINUSE'
-      ? `Port ${PORT} is in use. If a board already runs there, ${require('./lib/projectRoot.js').cliCommand()} board open ` +
-          'opens it; otherwise pick another port with --port <nr>.'
-      : `Board stopped: ${e?.message ?? e}`,
-  );
+/**
+ * Does a board answer on port p? GET /mascot needs no key and answers JSON with a mode (never the key). Resolves false
+ * on anything else, so a port held by another program is not taken for a board.
+ */
+function boardAnswersOn(p) {
+  return new Promise((done) => {
+    const req = http.get({ host: HOST, port: p, path: '/mascot', agent: false, timeout: 2000 }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => (text += d));
+      res.on('end', () => {
+        try {
+          done(res.statusCode === 200 && 'mode' in (JSON.parse(text) ?? {}));
+        } catch {
+          done(false);
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => done(false));
+  });
+}
+
+server.on('error', async (e) => {
+  const cli = require('./lib/projectRoot.js').cliCommand();
+  if (e?.code === 'EADDRINUSE') {
+    // U4 (audit P1-2): the configured port (board.port, no --port) taken by another program: try the next ones. A board
+    // already on it keeps the old answer (board open opens it), so a second board never starts beside the first.
+    const asked = val('--port') != null;
+    if (!asked && port < PORT + PORT_TRIES && !(port === PORT && (await boardAnswersOn(PORT)))) {
+      setPort(port + 1);
+      server.listen(port, HOST);
+      return;
+    }
+    console.error(
+      port === PORT
+        ? `Port ${PORT} is in use. If a board already runs there, ${cli} board open opens it; otherwise pick another ` +
+            'port with --port <nr>.'
+        : `Ports ${PORT} to ${port} are in use. Pick a free port with --port <nr>.`,
+    );
+  } else console.error(`Board stopped: ${e?.message ?? e}`);
   process.exit(1);
 });
 
-server.listen(PORT, HOST, () => {
+server.listen(PORT, HOST);
+server.on('listening', () => {
   if (!fs.existsSync(FILE)) console.log(`WARNING: could not find the queue ${FILE}.`);
   console.log(`Kanban board for the work queue is running (only on this machine).`);
   const cli = require('./lib/projectRoot.js').cliCommand();
+  // On another port than the configured one, board open needs that port too.
+  const portArg = port === PORT ? '' : ` --port ${port}`;
+  if (portArg) console.log(`Port ${PORT} was in use, so the board runs on port ${port}.`);
   if (KEY_FILE) writeKeyFile();
   if (!HIDE_KEY) {
     // board.hideKey false (a weakened guard): the link with the key, as before 0l bolk 5.
@@ -1056,9 +1105,9 @@ server.listen(PORT, HOST, () => {
     if (FEATURES.follow) console.log(`Follow up: ${keyLink('/follow')}`);
   } else {
     // The key is never printed: this output is what Claude reads when it starts the board.
-    const how = KEY_FILE ? 'the link with the key is in the --key-file file' : `it opens in your browser; ${cli} board open opens it again`;
+    const how = KEY_FILE ? 'the link with the key is in the --key-file file' : `it opens in your browser; ${cli} board open${portArg} opens it again`;
     console.log(`Open: ${plainLink()} (${how})`);
-    if (FEATURES.follow) console.log(`Follow up: ${plainLink('/follow')} (${cli} board open --follow)`);
+    if (FEATURES.follow) console.log(`Follow up: ${plainLink('/follow')} (${cli} board open --follow${portArg})`);
     // --no-open, and never under a test runner (VITEST): a forgotten --key-file in a test must not pop browser tabs.
     if (!KEY_FILE && !a.includes('--no-open') && !process.env.VITEST)
       openBrowser(keyLink())

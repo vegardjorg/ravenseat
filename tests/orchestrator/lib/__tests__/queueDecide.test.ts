@@ -98,8 +98,42 @@ describe('ravenseat decide', () => {
     expect(card).toMatchObject({ verb: 'unstick', kind: 'stopped', kindName: 'Stopped by the merge guard' });
     expect(card.context[0]).toContain('protected paths');
     expect(card.context[1]).toContain('ravenseat merge T-20 --allow-guard');
-    expect(card.options.map((o: any) => [o.label, o.cli])).toEqual([['Seen', null]]);
+    // U4: "Seen" is recorded (decide --seen), so the card stays gone until its facts change.
+    expect(card.options.map((o: any) => [o.label, o.cli])).toEqual([['Seen', 'ravenseat decide --seen T-20 --by owner']]);
     expect(j.items.some((x: any) => x.id === 'T-21')).toBe(false);
+  });
+
+  it('"Seen" stays gone across lists until the facts change (U4, audit 4.2)', () => {
+    const q = queue();
+    const from = new Date().toISOString();
+    q.tasks.push({ id: 'T-20', title: 'Guarded', status: 'review', class: 'K', blocks: [{ code: 'merge-guard', from, note: 'protected paths' }] });
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    expect(JSON.parse(run('decide', '--json')).items.some((x: any) => x.id === 'T-20')).toBe(true);
+    // An owner question cannot be marked Seen, and --by owner is needed.
+    expect(() => run('decide', '--seen', 'Q-1', '--by', 'owner')).toThrow();
+    expect(() => run('decide', '--seen', 'T-20')).toThrow();
+    expect(run('decide', '--seen', 'T-20', '--by', 'owner')).toContain('Seen T-20: hidden until its facts change.');
+    const after = JSON.parse(run('decide', '--json'));
+    expect(after.items.some((x: any) => x.id === 'T-20')).toBe(false);
+    expect(after.count).toBe(3);
+    // Another stop on the same task is a new fact: the card is back.
+    const q2 = queue();
+    q2.tasks.find((o: any) => o.id === 'T-20').blocks = [{ code: 'merge-guard', from, note: 'another path now' }];
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q2));
+    expect(JSON.parse(run('decide', '--json')).items.some((x: any) => x.id === 'T-20')).toBe(true);
+  });
+
+  it('--apply-recommended --ids all marks the Seen cards instead of refusing them (U4)', () => {
+    const q = queue();
+    const from = new Date().toISOString();
+    q.tasks.push({ id: 'T-20', title: 'Guarded', status: 'review', class: 'K', blocks: [{ code: 'merge-guard', from, note: 'protected paths' }] });
+    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    run('decide');
+    const out = run('decide', '--apply-recommended', '--ids', 'all');
+    expect(out).toContain('Seen T-20: hidden until its facts change.');
+    expect(out.split('\n').filter((l) => /^Applied /.test(l)).length).toBe(3);
+    expect(queue().tasks.find((o: any) => o.id === 'T-5').approved_by).toBe('owner');
+    expect(JSON.parse(run('decide', '--json')).count).toBe(0);
   });
 
   it('the commands it lists record the owner, and the answers show under --today', () => {
