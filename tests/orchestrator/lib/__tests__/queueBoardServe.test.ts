@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { CLIENT, boardScripts } from './boardClient';
+import { CLIENT, boardScripts, boardSource } from './boardClient';
 
 // The board never prints its key (0l bolk 5): it writes the link to this file.
 const KF = keyFileArgs();
@@ -530,3 +530,86 @@ describe('the board server: the Timeline (T-A) is read only', () => {
     expect(fs.statSync(queueFile).mtimeMs).toBe(stamp);
   }, 60_000);
 });
+
+// ---- Kept from the cut board UI tests (TC-1a): the key, the text-only client and the plan write routes ----
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+describe('the key, the text-only client and the plan write routes (from the cut board UI tests)', () => {
+  it('the key is read only from the # part of a link, never from the query', () => {
+    const U = require('../../../../plugin/scripts/orchestrator/queue-board/a11y.js') as any;
+    expect(U.keyFromLink('http://127.0.0.1:4310/#key=abc_DEF-123')).toBe('abc_DEF-123');
+    expect(U.keyFromLink('  http://127.0.0.1:4310/?x=1#a=1&key=xyz  ')).toBe('xyz');
+    expect(U.keyFromLink('http://127.0.0.1:4310/?key=abc')).toBeNull();
+    expect(U.keyFromLink('')).toBeNull();
+    expect(U.keyFromLink('http://127.0.0.1:4310/#other=1')).toBeNull();
+    expect(U.keyFromLink('A1b2C3d4E5f6G7h8')).toBe('A1b2C3d4E5f6G7h8');
+    expect(U.keyFromLink('summary')).toBeNull();
+  });
+
+  it('the board client never turns queue text into HTML (no innerHTML, outerHTML, insertAdjacentHTML or eval)', () => {
+    const code = boardSource().replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    expect(code).not.toMatch(/\.innerHTML\s*=|outerHTML\s*=|insertAdjacentHTML|\beval\(/);
+  });
+
+  it('POST /api/plan-proposal: boardCall builds the owner call and refuses a bad body (no flag as an id)', () => {
+    const R = require('../../../../plugin/scripts/orchestrator/lib/planProposal.js') as any;
+    const changed = '2026-11-20T08:30:00.000Z';
+    const ok = R.boardCall({ action: 'accept', id: 'PL-DARK-MODE-1', edits: { size: 'L' }, expect: changed });
+    expect(ok.error).toEqual([]);
+    expect(ok.args('/tmp/x.json')).toEqual([
+      'plan', 'accept', 'PL-DARK-MODE-1', '--file', '/tmp/x.json', '--set-by', 'owner', '--by', 'theBoard', '--json',
+      '--expect-changed', changed,
+    ]);
+    for (const bad of [
+      { action: 'apply', id: 'PL-A' },
+      { action: 'accept', id: '--all' },
+      { action: 'accept', id: 'PL-A', edits: 'x' },
+      { action: 'accept', id: 'PL-A', edits: { title: 'x' } },
+      { action: 'merge', id: 'PL-A' },
+      { action: 'merge', id: 'PL-A', to: 'PL-A' },
+      { action: 'decline', id: 'PL-A', reason: 7 },
+      { action: 'accept', id: 'PL-A', expect: 'yesterday' },
+    ])
+      expect(R.boardCall(bad).error.length).toBeGreaterThan(0);
+  });
+
+  describe('POST /api/plan-keep (api/plans.mjs)', () => {
+    const api = async (): Promise<any> => await import('../../../../plugin/scripts/orchestrator/queue-board/api/plans.mjs');
+    const fakeQueue = (answer: (args: string[]) => any) => {
+      const calls: string[][] = [];
+      return { calls, queueJson: async (args: string[]) => (calls.push(args), answer(args)) };
+    };
+
+    it('keepCall: bad, duplicate, flag-shaped or too many ids are refused', async () => {
+      const A = await api();
+      const { error, call } = A.keepCall(['PL-A', 'PL-B']);
+      expect(error).toEqual([]);
+      expect(call[0]).toEqual(['plan', 'verify', 'PL-A', '--findings', A.KEEP_FINDINGS, '--set-by', 'owner', '--by', 'theBoard', '--json']);
+      expect(A.keepCall([]).error[0]).toMatch(/no entries/);
+      expect(A.keepCall(['PL-A', 'PL-A']).error[0]).toMatch(/duplicate/);
+      expect(A.keepCall(['--dry']).error[0]).toMatch(/invalid/);
+      expect(A.keepCall(Array.from({ length: 101 }, (_, i) => `PL-K${i}`)).error[0]).toMatch(/too many/);
+    });
+
+    it('a failure undoes the written ones (all or nothing) and an outdated register gives 409', async () => {
+      const A = await api();
+      const q = fakeQueue((args) => {
+        if (args[1] === 'undo') return { ok: true, data: { ok: true } };
+        if (args[2] === 'PL-B') return { ok: false, code: 6, data: { ok: false, outdated: true } };
+        return { ok: true, data: { ok: true, changed: 'v2', log: 21 } };
+      });
+      const r = await A.planKeep(q, { ids: ['PL-A', 'PL-B'], expect: '2026-12-11T00:00:00Z' });
+      expect(r.status).toBe(409);
+      expect(r.answer.outdated).toBe(true);
+      expect(q.calls.at(-1)).toEqual(['plan', 'undo', '--nr', '21', '--json', '--by', 'theBoard']);
+    });
+
+    it('an invalid expect is refused before anything runs', async () => {
+      const A = await api();
+      const q = fakeQueue(() => ({ ok: true, data: { ok: true } }));
+      const r = await A.planKeep(q, { ids: ['PL-A'], expect: 'not a date' });
+      expect(r.status).toBe(400);
+      expect(q.calls).toHaveLength(0);
+    });
+  });
+});
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */

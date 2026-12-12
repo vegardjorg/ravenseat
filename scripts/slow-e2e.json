@@ -276,10 +276,6 @@
       "medianSec": 45
     },
     {
-      "file": "tests/orchestrator/lib/__tests__/queueBoardSettingsGroups.test.ts",
-      "medianSec": 45
-    },
-    {
       "file": "tests/orchestrator/__tests__/redteam/mergeTipLock.test.ts",
       "medianSec": 45
     },
@@ -369,10 +365,6 @@
     },
     {
       "file": "tests/orchestrator/__tests__/queueDoneCheck.test.ts",
-      "medianSec": 35
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/queueBoardSettingsSearch.test.ts",
       "medianSec": 35
     },
     {

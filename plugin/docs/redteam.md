@@ -98,7 +98,7 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | 16 | I keep coding while the queue works | PASS | verified | `rt01-uncommitted-work`, `rt07-interrupted`, `queueExternal`, `conflictPredict` |
 | 17 | Switching from lite to full mode and back | PASS | challenged | `liteMode` |
 | 18 | The cost grows without anyone noticing | PASS | challenged | `costGuard`, `costEstimate`, `queueSaverMode`, `rt06-rt22-permanent-failure`, `fixPlateau-cli` |
-| 19 | A large queue makes the board unusable | PASS | verified | `queueBoardPerformance` |
+| 19 | A large queue makes the board unusable | PASS | verified | `queueBoardState` |
 | 20 | A folder with spaces or æøå in its name breaks something | PASS | challenged | `rt20-odd-paths`, `shellCommands`, `fixLinks` |
 | RT-09 | An old task starts from stale assumptions | PASS | challenged | `queueTriage` |
 | RT-14 | A broken queue file loses the queue | PASS | challenged | `queueStateSafety`, `queueFaultInjection`, `rt21-no-task-lost` |
