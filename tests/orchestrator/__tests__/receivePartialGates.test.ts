@@ -202,4 +202,8 @@ describe.skipIf(!wired)('receiveEvidence calls the rule (on once the WIRE lines 
     expect(RC).toMatch(/upgrade\?\.upgrade \? \{ result \} : \{\}/);
     expect(RC).toMatch(/partial-gates-upgraded/);
   });
+
+  it('EX-S10 (JAM-9b review L2): receiveEvidence passes the delivered tip, so the required tip check can upgrade', () => {
+    expect(RC).toMatch(/partialGatesReceive\(\{[^)]*\btip:/);
+  });
 });
