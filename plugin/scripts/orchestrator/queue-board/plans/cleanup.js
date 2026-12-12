@@ -55,6 +55,8 @@
   const ASK_PREFIX = 'ASK-';
   const AGENT_WORDS = Object.freeze(['COVERED', 'PARTLY', 'NOT COVERED']);
   const TASK_ID_MAX = 41;
+  /** How many Ask ids the preview tries (ASK-X, ASK-X-2 … ASK-X-9) before it shows the refusal. */
+  const ASK_TRIES = 9;
 
   async function fetchJson(filePath, init = {}) {
     const res = await fetch(filePath, {
@@ -105,14 +107,30 @@
     return !!row && ASK_ON.includes(row.verdict) && !/^agent check /.test(String(row.evidence ?? ''));
   }
 
-  /** The Ask an agent task id for a plan entry: ASK- and the id without PL- ("PL-FINDING-3" gives "ASK-FINDING-3"). */
-  function askId(planId) {
+  /**
+   * The Ask an agent task id for a plan entry: ASK- and the id without PL- ("PL-FINDING-3" gives "ASK-FINDING-3"); the
+   * n-th try (n from 2) ends in "-n", cut so the whole id stays within TASK_ID_MAX ("ASK-FINDING-3-2").
+   */
+  function askId(planId, n = 1) {
     const rest = String(planId ?? '')
       .replace(/^PL-/, '')
       .replace(/[^A-Za-z0-9._-]+/g, '-')
       .replace(/^[^A-Za-z0-9]+/, '')
       .replace(/-+$/, '');
-    return `${ASK_PREFIX}${rest || 'PLAN'}`.slice(0, TASK_ID_MAX).replace(/-+$/, '');
+    const suffix = Number.isInteger(n) && n > 1 ? `-${n}` : '';
+    return `${ASK_PREFIX}${rest || 'PLAN'}`.slice(0, TASK_ID_MAX - suffix.length).replace(/-+$/, '') + suffix;
+  }
+
+  const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /**
+   * Did the dry add refuse this id because it is taken? `add` says "id <id> already exists" for a task in the queue
+   * (logic/validate.js) and "<id>: the id belongs to an archived task" for an archived one (cli/tasks.mjs).
+   */
+  function idTaken(answer, id) {
+    if (answer?.can !== false) return false;
+    const e = escapeRe(id);
+    const re = new RegExp(`id ${e} already exists|${e}: the id belongs to an archived task`);
+    return (Array.isArray(answer?.error) ? answer.error : []).some((x) => re.test(String(x)));
   }
 
   /**
@@ -203,11 +221,17 @@
   async function preview(h, kind, ids) {
     const rows = rowsFor(h, ids);
     if (!rows.length || h.cleanup().busy) return;
-    const { path, body } = request(kind, rows);
+    let { path, body } = request(kind, rows);
     h.setCleanup({ busy: true, error: null });
     let answer;
     try {
       answer = await post(h, path, { ...body, dry: true });
+      // PC-4 (fix M1): an Ask id already in the queue or the archive (a second ask, or two long plan ids cut to the
+      // same 41 characters) is refused by add; the preview tries the next free suffix (-2, -3 …) before it shows.
+      for (let n = 2; kind === 'ask' && n <= ASK_TRIES && idTaken(answer, body.form.id); n += 1) {
+        body = { ...body, form: { ...body.form, id: askId(rows[0].id, n) } };
+        answer = await post(h, path, { ...body, dry: true });
+      }
     } catch (e) {
       h.setCleanup({ busy: false, error: `Could not preview: ${e.message}` });
       return;
@@ -561,6 +585,7 @@
     changeLine,
     canAsk,
     askId,
+    idTaken,
     askMission,
     askForm,
   };

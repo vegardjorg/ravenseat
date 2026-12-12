@@ -238,6 +238,66 @@ describe('Ask an agent: the verdict read back (PC-4)', () => {
       expect(U.canAsk(x)).toBe(false);
     });
 
+    /** A fake board: the cleanup state and a POST that refuses the ids in `taken` the way `add --dry` does. */
+    function board(rows: object[], taken: Set<string>, archived = new Set<string>()) {
+      const st: any = { selected: new Set(), data: { rows }, busy: false, preview: null }; // eslint-disable-line @typescript-eslint/no-explicit-any
+      const posted: string[] = [];
+      const h = {
+        cleanup: () => st,
+        setCleanup: (c: object) => Object.assign(st, c),
+        post: async (_path: string, body: { form: { id: string } }) => {
+          const id = body.form.id;
+          posted.push(id);
+          if (taken.has(id)) return { ok: true, dry: true, changed: null, error: [`${id}: id ${id} already exists`], can: false };
+          if (archived.has(id))
+            return { ok: true, dry: true, changed: null, error: [`${id}: the id belongs to an archived task (done; x)`], can: false };
+          return { ok: true, dry: true, changed: 'v7', error: [], can: true };
+        },
+      };
+      return { h, st, posted };
+    }
+
+    it('askId adds a suffix within 41 characters; idTaken reads the queue and archive refusals', () => {
+      expect(U.askId('PL-FINDING-3', 2)).toBe('ASK-FINDING-3-2');
+      const long = `PL-${'X'.repeat(60)}`;
+      expect(U.askId(long, 3).length).toBeLessThanOrEqual(41);
+      expect(U.askId(long, 3).endsWith('-3')).toBe(true);
+      expect(U.idTaken({ can: false, error: ['ASK-A: id ASK-A already exists'] }, 'ASK-A')).toBe(true);
+      expect(U.idTaken({ can: false, error: ['ASK-A: the id belongs to an archived task (done)'] }, 'ASK-A')).toBe(true);
+      expect(U.idTaken({ can: false, error: ['ASK-A: id ASK-A already exists'] }, 'ASK-A-2')).toBe(false);
+      expect(U.idTaken({ can: false, error: ['Mission is missing'] }, 'ASK-A')).toBe(false);
+      expect(U.idTaken({ can: true, error: [] }, 'ASK-A')).toBe(false);
+    });
+
+    it('a second ask for the same entry previews the next free id (queue and archive)', async () => {
+      const b = board([r1], new Set(['ASK-FINDING-3']), new Set(['ASK-FINDING-3-2']));
+      await U.preview(b.h, 'ask', ['PL-FINDING-3']);
+      expect(b.posted).toEqual(['ASK-FINDING-3', 'ASK-FINDING-3-2', 'ASK-FINDING-3-3']);
+      expect(b.st.preview.body.form.id).toBe('ASK-FINDING-3-3');
+      expect(b.st.preview.can).toBe(true);
+      expect(b.st.preview.changed).toBe('v7');
+    });
+
+    it('two long plan ids cut to the same id: the second gets a suffix', async () => {
+      const a = { ...r1, id: `PL-${'A'.repeat(50)}-ONE` };
+      const c = { ...r1, id: `PL-${'A'.repeat(50)}-TWO` };
+      expect(U.askId(a.id)).toBe(U.askId(c.id));
+      const b = board([a, c], new Set([U.askId(a.id)]));
+      await U.preview(b.h, 'ask', [c.id]);
+      expect(b.st.preview.body.form.id).toBe(U.askId(c.id, 2));
+      expect(b.st.preview.body.form.id.length).toBeLessThanOrEqual(41);
+      expect(b.st.preview.can).toBe(true);
+    });
+
+    it('stops after nine tries and shows the refusal', async () => {
+      const all = new Set(['ASK-FINDING-3', ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `ASK-FINDING-3-${n}`)]);
+      const b = board([r1], all);
+      await U.preview(b.h, 'ask', ['PL-FINDING-3']);
+      expect(b.posted.length).toBe(9);
+      expect(b.st.preview.can).toBe(false);
+      expect(b.st.preview.error[0]).toContain('already exists');
+    });
+
     it('offers Ask only where the code question matters', () => {
       for (const v of ['built-close', 'maybe-fixed', 'add-task', 'stale', 'ok']) expect(U.canAsk({ ...r1, verdict: v })).toBe(true);
       for (const v of ['in-queue', 'dead-path', 'anchor-miss', 'duplicate']) expect(U.canAsk({ ...r1, verdict: v })).toBe(false);
