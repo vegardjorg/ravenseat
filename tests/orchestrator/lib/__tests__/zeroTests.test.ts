@@ -26,6 +26,13 @@ describe('detect: one signal per runner', () => {
     ['cargo', 'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n', 'running 0 tests'],
     ['rspec', 'Finished in 0.001 seconds\n0 examples, 0 failures\n', '0 examples'],
     ['unittest', '\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK\n', 'Ran 0 tests'],
+    // U1 (P2): .NET, Maven and PHPUnit.
+    ['dotnet', 'No test is available in C:\\src\\T\\bin\\Debug\\net8.0\\T.dll. Make sure that test discoverer & executors are registered\n', 'No test is available'],
+    ['dotnet', 'Passed!  - Failed:     0, Passed:     0, Skipped:     0, Total:     0, Duration: 1 ms - T.dll (net8.0)\n', 'Total tests 0'],
+    ['dotnet', 'Test run summary: Zero tests ran - T.dll (net9.0|x64)\n  total: 0\n', 'Zero tests ran'],
+    ['maven', '[INFO] Results:\n[INFO] \n[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n', 'Tests run: 0'],
+    ['maven', '[INFO] --- surefire:3.2.5:test (default-test) @ app ---\n[INFO] No tests to run.\n[INFO] BUILD SUCCESS\n', 'No tests to run'],
+    ['phpunit', 'PHPUnit 11.0.0 by Sebastian Bergmann and contributors.\n\nNo tests executed!\n', 'No tests executed'],
   ];
   for (const [runner, text, signal] of cases)
     it(`${runner}: ${signal}`, () => {
@@ -46,6 +53,8 @@ describe('detect: a real run does not match', () => {
     ['cargo: doc-tests with none', 'running 5 tests\ntest result: ok. 5 passed\n\n   Doc-tests demo\n\nrunning 0 tests\ntest result: ok. 0 passed\n'],
     ['rspec normal', '12 examples, 0 failures\n'],
     ['unittest normal', 'Ran 12 tests in 0.010s\n\nOK\n'],
+    ['maven: one module without tests', '[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\n[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0\n'],
+    ['dotnet normal', 'Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 45 ms - T.dll (net8.0)\n'],
     ['no test runner at all', 'Compiled 40 files.\nDone.\n'],
     ['empty', ''],
   ];
@@ -68,6 +77,13 @@ describe('testsSeen: the count in the tail', () => {
     ['node --test tap', '# tests 4\n# suites 0\n# pass 4\n# fail 0\n', 4],
     ['node --test spec', 'ℹ tests 8\nℹ suites 1\nℹ pass 8\nℹ fail 0\n', 8],
     ['ava', '  ✔ adds\n  ✔ subtracts\n  ─\n\n  2 tests passed\n', 2],
+    // U1 (P2): without these the light review ran on every task of a .NET, Java or PHP project (no count = unknown).
+    ['dotnet vstest', 'Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 45 ms - T.dll (net8.0)\n', 12],
+    ['dotnet mtp', 'Test run summary: Passed! - T.dll (net9.0|x64)\n  total: 7\n  failed: 0\n  succeeded: 7\n  skipped: 0\n', 7],
+    ['maven', '[INFO] Results:\n[INFO] \n[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 1\n[INFO] BUILD SUCCESS\n', 14],
+    ['phpunit ok', 'PHPUnit 11.0.0\n\n.....  5 / 5 (100%)\n\nOK (5 tests, 11 assertions)\n', 5],
+    ['phpunit with skipped', 'OK, but some tests were skipped!\nTests: 6, Assertions: 9, Skipped: 1.\n', 6],
+    ['gradle testLogging', 'CalcTest > adds() PASSED\nCalcTest > subtracts() PASSED\n\nBUILD SUCCESSFUL in 3s\n', 2],
   ];
   for (const [name, text, n] of counted) it(`${name}: ${n}`, () => expect(ZT.testsSeen(text)).toBe(n));
   it('a zero-test signal is 0', () => {

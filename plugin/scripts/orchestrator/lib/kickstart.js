@@ -7,7 +7,7 @@
 // a step the owner cancelled stays declined. Ravenseat holds no stack-specific setup code: the track agent writes it in
 // the user's own repo, from the mission below.
 //
-//   detectChecks({ exists, read, list? })  the project's own check commands (Node/TypeScript and Python), each with its
+//   detectChecks({ exists, read, list? })  the project's own check commands (Node/TypeScript, Python, Go, Rust, .NET), each with its
 //                                      source; in a monorepo also the packages' (TTM-4, lib/workspaces.js) and `workspace`
 //   gateLists(checks, targeted)        those commands as gates.quick and gates.full
 //   targetedTest({ exists, read })     the targeted vitest quick test gate (`--changed {base}`), or null (base1)
@@ -141,7 +141,38 @@ function detectChecks({ exists, read, list }) {
     stacks.push('Python');
     checks.push(...pythonChecks(exists, read));
   }
+  // U1 (P2): Go, Rust and .NET get their toolchain's own test and build commands (the marker file is all it needs:
+  // each toolchain finds its tests itself). Before, they got empty gates and the agents ran no checks.
+  if (exists('go.mod')) {
+    stacks.push('Go');
+    checks.push(
+      { kind: 'lint', command: 'go vet ./...', source: 'go.mod' },
+      { kind: 'test', command: 'go test ./...', source: 'go.mod' },
+      { kind: 'build', command: 'go build ./...', source: 'go.mod' },
+    );
+  }
+  if (exists('Cargo.toml')) {
+    stacks.push('Rust');
+    checks.push({ kind: 'test', command: 'cargo test', source: 'Cargo.toml' }, { kind: 'build', command: 'cargo build', source: 'Cargo.toml' });
+  }
+  const dotnet = dotnetMarker(list);
+  if (dotnet) {
+    stacks.push('.NET');
+    checks.push({ kind: 'test', command: 'dotnet test', source: dotnet }, { kind: 'build', command: 'dotnet build', source: dotnet });
+  }
   return { stacks, checks, ...(ws ? { workspace: workspaceFacts(ws) } : {}) };
+}
+
+/** The .NET solution or project file in the root (.sln, .slnx, .csproj, .fsproj, .vbproj), or null; needs `list`. */
+function dotnetMarker(list) {
+  if (typeof list !== 'function') return null;
+  let names;
+  try {
+    names = list('') ?? [];
+  } catch {
+    return null; // error-ignored: an unreadable root gives no .NET checks
+  }
+  return [...names].map(String).sort().find((n) => /\.(?:sln|slnx|csproj|fsproj|vbproj)$/i.test(n)) ?? null;
 }
 
 /**

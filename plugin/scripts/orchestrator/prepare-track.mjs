@@ -52,6 +52,7 @@ const {
   branchDecision,
   worktreeWithBranch,
   trackLinks,
+  missingLinkWarning,
 } = require('./lib/orchestratorHelp.js');
 const { config } = require('./lib/queueConfig.js');
 const K = config();
@@ -150,7 +151,9 @@ for (const rel of trackLinks(K.sharedLinks)) {
     continue;
   }
   if (!fs.existsSync(measure)) {
-    status.push(`WARNING mainTree is missing ${rel}, no link`);
+    // U1: a node_modules link in a project with no package.json there says nothing (lib/orchestratorHelp.js).
+    const warning = missingLinkWarning(rel, (p) => fs.existsSync(path.join(MAIN, ...p.split('/'))));
+    if (warning) status.push(warning);
     continue;
   }
   const error = makeLink(filePath, measure);
