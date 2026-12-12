@@ -165,7 +165,7 @@ describe('setup hash, writer and legacy entries', () => {
   const cmds = ['npm test'];
   const S1 = GE.setupHash({ quick: ['npm test'], full: ['npm run all'] });
   it('setupHash is stable for the same commands and changes with any change', () => {
-    expect(S1).toMatch(/^[0-9a-f]{64}$/);
+    expect(S1).toMatch(/^[0-9a-f]{64}\.q[0-9a-f]{32}\.f[0-9a-f]{32}$/); // HF-1: the v1 hash, then one per gate list
     expect(GE.setupHash({ quick: [' npm test '], full: ['npm run all', ''] })).toBe(S1);
     expect(GE.setupHash({ quick: ['npm test', 'npm run lint'], full: ['npm run all'] })).not.toBe(S1);
     expect(GE.setupHash({ quick: ['npm test'], full: [] })).not.toBe(S1);

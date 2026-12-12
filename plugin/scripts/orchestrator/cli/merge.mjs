@@ -270,12 +270,10 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : 'green';
   else if (!commands.length) f.gate = 'off';
   else {
-    const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, {
-      sha: tip, kinds: ['quick', 'full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
-    });
     // RV-BM2: a receive gate deferred (wide) or stopped at its budget with nothing red, on this tip: the batch gate decides,
-    // as receive's BATCH GATE DECIDES line says (lib/batchMerge.js receiveWaived).
-    f.gate = known?.ok === true ? 'green' : (BM.receiveWaived(o, tip, known) ?? (known ? 'red' : 'missing'));
+    // as receive's BATCH GATE DECIDES line says (lib/batchMerge.js receiveWaived). HF-1: so does a green entry on exactly
+    // this tip under an older gate setup ('stale', capped per batch with staleCap).
+    f.gate = BM.tipGate(o, tip, GE.readStore(GE.storeFile(FOLDER)).entries, { commands, setupHash: GE.setupHash(CONFIG.gates) });
   }
   const doneWhen = typeof o.done_when === 'string' ? o.done_when.trim() : '';
   if (!doneWhen) f.done = 'off';
@@ -407,9 +405,12 @@ export function batchPulseItem(queue) {
       .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
     const eligible = [];
     const shared = batchShared();
+    let stale = 0;
     for (const o of review) {
       const f = batchFacts(o, tasks, { register: false, shared });
-      if (BM.eligibility(o, f).ok) eligible.push({ id: o.id, pick: f.pick ?? null });
+      if (!BM.eligibility(o, f).ok || BM.staleCap(f.gate, stale, setup.maxStale)) continue;
+      if (f.gate === 'stale') stale++;
+      eligible.push({ id: o.id, pick: f.pick ?? null });
     }
     const first = eligible.slice(0, setup.maxSize);
     const t = runTimesNow();
@@ -496,9 +497,13 @@ async function cmdMergeBatch() {
   const shared = batchShared();
   const heldSplit = RH.splitHeld(chosen, { cli: CLI, what: 'merge --batch' });
   for (const l of heldSplit.lines) console.log(l);
+  let stale = 0;
   for (const o of heldSplit.keep) {
     const f = batchFacts(o, tasks, { register: !plan, shared });
-    const e = BM.eligibility(o, f);
+    let e = BM.eligibility(o, f);
+    const capped = e.ok ? BM.staleCap(f.gate, stale, setup.maxStale) : null;
+    if (capped) e = { ok: false, reason: capped };
+    else if (e.ok && f.gate === 'stale') stale++;
     if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null });
     else solo.push({ id: o.id, reason: e.reason });
   }

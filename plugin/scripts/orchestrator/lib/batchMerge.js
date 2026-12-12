@@ -59,7 +59,7 @@ const path = require('node:path');
 const RH = require('./logic/reviewHold.js');
 
 /** The defaults for config().mergeBatch. */
-const DEFAULTS = Object.freeze({ maxSize: 5, minSize: 2, unionFiles: ['CHANGELOG.md'], maxRounds: 3 });
+const DEFAULTS = Object.freeze({ maxSize: 5, minSize: 2, unionFiles: ['CHANGELOG.md'], maxRounds: 3, maxStale: 4 });
 const MAX_SIZE_CAP = 6; // BM-1 section 2: the prefix search grows with log2 N; 6 is about 3 file runs
 
 const short = (sha) => String(sha ?? '').slice(0, 12);
@@ -74,6 +74,7 @@ function setupOf(cfg = {}) {
     minSize: isInt(m.minSize, 2, MAX_SIZE_CAP) ? m.minSize : DEFAULTS.minSize,
     unionFiles: union ?? [...DEFAULTS.unionFiles],
     maxRounds: isInt(m.maxRounds, 1, 5) ? m.maxRounds : DEFAULTS.maxRounds,
+    maxStale: isInt(m.maxStale, 0, MAX_SIZE_CAP) ? m.maxStale : DEFAULTS.maxStale,
   };
 }
 
@@ -121,6 +122,41 @@ function receiveWaived(o, tip, known = null) {
 }
 
 /**
+ * The quick-gate fact of a task's tip from the trusted evidence entries (cli/merge.mjs batchFacts): 'green' (the newest
+ * trusted entry under the current setup is green), receiveWaived's 'deferred'/'timeout', 'red' (proven red), 'stale'
+ * (HF-1, BM-AUDIT-3 part 2: no entry under the current setup, and the newest orchestrator entry on exactly this tip
+ * under an older setup hash is green: the batch's full gate is its verdict, as for receiveWaived) or 'missing'. Before,
+ * a gates.full change voided every quick entry and such a task needed a serial receive gate first. Pure.
+ * @param {object} o the task
+ * @param {string|null} tip its branch tip
+ * @param {object[]} entries the evidence store's entries
+ * @param {{ commands: string[], setupHash: string }} q the quick commands and the current setup hash
+ * @returns {'green'|'red'|'missing'|'deferred'|'timeout'|'stale'}
+ */
+function tipGate(o, tip, entries, { commands, setupHash }) {
+  const GE = require('./gateEvidence.js');
+  const kinds = ['quick', 'full'];
+  const known = GE.latest(entries, { sha: tip, kinds, commands, setupHash, legacy: false });
+  if (known?.ok === true) return 'green';
+  const waived = receiveWaived(o, tip, known);
+  if (waived) return waived;
+  if (known) return 'red';
+  // Any orchestrator entry on the tip that ran every quick command, whatever setup it ran under.
+  const older = GE.latest(entries, { sha: tip, kinds, commands, setupHash: null, legacy: false });
+  if (!older) return 'missing';
+  return older.ok === true ? 'stale' : 'red';
+}
+
+/**
+ * HF-1: the cap on 'stale' tasks (tipGate) in one batch: null while fewer than `max` are taken, else the SOLO reason.
+ * Each one adds an untested tip to the batch gate, so a red batch has more to search. Pure.
+ */
+function staleCap(gate, taken, max = DEFAULTS.maxStale) {
+  if (gate !== 'stale' || taken < max) return null;
+  return `the batch already has ${max} tasks with green evidence under an older gate setup (mergeBatch.maxStale); receive it first or merge it in the next batch`;
+}
+
+/**
  * Whether a task may go in a batch, from the facts the CLI gathered. The first reason that holds wins; each one names
  * why the task merges solo instead. Pure.
  * @param {object} o the task
@@ -152,7 +188,8 @@ function eligibility(o, f = {}) {
   if (f.ownerWaits?.length) return no(`held by owner question(s) ${f.ownerWaits.join(', ')}`);
   if (f.gate === 'red') return no('the quick gates were red on its tip');
   if (f.gate === 'missing') return no('no green gate on its tip (receive it first)');
-  // RV-BM2: 'deferred' and 'timeout' (receiveWaived) go on: receive said the batch gate decides, and it does.
+  // RV-BM2: 'deferred' and 'timeout' (receiveWaived) go on: receive said the batch gate decides, and it does. HF-1: so
+  // does 'stale' (tipGate: green on exactly this tip under an older setup hash), capped per batch by staleCap.
   if (f.done === 'red') return no('the done command was red on its tip');
   if (f.done === 'missing') return no('the done command has not run green on its tip');
   if (f.guardStop) return no(`the merge guard stops its own diff: ${f.guardStop}`);
@@ -1133,6 +1170,8 @@ module.exports = {
   filesVerdict,
   teeArgs,
   receiveWaived,
+  tipGate,
+  staleCap,
   findCulprit,
   runBatch,
   // BM-2b: the one done record writer (solo and batch), the done step's way out on a resume

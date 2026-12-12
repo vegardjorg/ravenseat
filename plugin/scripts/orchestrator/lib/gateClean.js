@@ -169,10 +169,12 @@ function decide({ setup: s, kind, forced = false }) {
 
 /**
  * The gates setup hash (lib/gateEvidence.js setupHash) together with the clean setup, for the "gate cannot run" verdict
- * of a copy that could not be set up: changing gates.runner or gates.clean forgets that verdict. Pure.
+ * of a copy that could not be set up: changing gates.runner or gates.clean forgets that verdict. Only the hash's v1
+ * part goes in (HF-1 added per-list parts after it), so a verdict recorded before keeps its question id. Pure.
  */
 function verdictHash(gatesHash, config) {
-  return crypto.createHash('sha256').update(`${gatesHash}\n${JSON.stringify(setup(config))}`).digest('hex');
+  const v1 = String(gatesHash ?? '').split('.')[0];
+  return crypto.createHash('sha256').update(`${v1}\n${JSON.stringify(setup(config))}`).digest('hex');
 }
 
 // ---- dependencies ------------------------------------------------------------------------------------------------------

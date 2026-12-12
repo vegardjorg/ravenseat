@@ -158,12 +158,43 @@ const zeroTestsList = (v) =>
  * The hash of the control setup: the configured quick and full gate commands (config().gates), trimmed, in order. The
  * same commands in the same order give the same hash; any change (a command added, removed, edited or moved, in quick
  * or in full) gives another. Both lists go in, so a quick entry and a full entry from the same setup share the hash
- * (receive accepts a full run that covered the quick gates). sha256 hex. Pure.
+ * (receive accepts a full run that covered the quick gates). Pure.
+ * HF-1 (BM-AUDIT-3 part 1): `<v1>.q<quick>.f<full>`: the v1 hash of both lists (sha256 hex, what entries carried before,
+ * and still first, so a reader that takes its first characters sees the same value), then one hash per list (32 hex).
+ * trusted() compares an entry by its own kind's list (setupMatches): a change to gates.full alone no longer voids every
+ * quick entry, and an old v1-only entry still matches while the whole setup is the same.
  * @param {{ quick?: unknown, full?: unknown } | null | undefined} gates
  */
 function setupHash(gates) {
-  const text = JSON.stringify({ v: 1, quick: commandList(gates?.quick), full: commandList(gates?.full) });
-  return crypto.createHash('sha256').update(text).digest('hex');
+  const sha = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  const quick = commandList(gates?.quick);
+  const full = commandList(gates?.full);
+  const v1 = sha({ v: 1, quick, full });
+  return `${v1}.q${sha({ v: 2, quick }).slice(0, 32)}.f${sha({ v: 2, full }).slice(0, 32)}`;
+}
+
+/** A setup hash split in its parts: { v1, q, f } (q and f null for an old v1-only hash); null when it is neither. Pure. */
+function parseSetup(h) {
+  const m = /^([0-9a-f]{64})(?:\.q([0-9a-f]{32})\.f([0-9a-f]{32}))?$/.exec(String(h ?? ''));
+  return m ? { v1: m[1], q: m[2] ?? null, f: m[3] ?? null } : null;
+}
+
+/**
+ * Does an entry's setup hash speak for the one asked for (HF-1)? The same text always. With both per-list parts: a
+ * quick or delta entry needs the same quick list, a full entry the same full list (covers() still checks every command
+ * the caller needs ran). An old v1-only hash on either side: the whole setup must be the same (the v1 parts). Pure.
+ */
+function setupMatches(have, want, kind) {
+  if (have === want) return true;
+  const h = parseSetup(have);
+  const w = parseSetup(want);
+  if (!h || !w) return false;
+  if (h.q && w.q) {
+    if (kind === 'quick' || kind === 'delta') return h.q === w.q;
+    if (kind === 'full') return h.f === w.f;
+    return false;
+  }
+  return h.v1 === w.v1;
 }
 
 /** A new entry id (random, so two runs in the same millisecond differ). */
@@ -577,7 +608,7 @@ function trusted(e, { setupHash: want = null, legacy = true, external = null } =
     if (!want.length || !want.every((n) => had.has(n))) return false;
   }
   if (!want) return true;
-  if ('setup_hash' in e) return e.setup_hash === want;
+  if ('setup_hash' in e) return setupMatches(e.setup_hash, want, e.kind);
   return legacy;
 }
 
@@ -1264,6 +1295,8 @@ module.exports = {
   externalEntry,
   verdictFor,
   setupHash,
+  parseSetup,
+  setupMatches,
   storeFile,
   lockToken,
   lockHeldByParent,
