@@ -139,6 +139,7 @@
 // receive asks the owner through the "gate cannot run" path (lib/gateBroken.js). The evidence line says which runner ran;
 // a worktree run that saw ignored files or a shared folder from another lockfile gets one hint about gates.runner clean.
 //
+//   --class <U|K|D|D+>  (GL-6, --quick only) run gates.byClass's list for that class (lib/gateClass.js), else gates.quick.
 // Use: node scripts/orchestrator/gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder> | --in <task-id>] [--clean]
 //      node scripts/orchestrator/gates.mjs --precheck [--json] [--base <ref>] [--track <id>] [--log <file>] [--in <task-id>]
 //      node scripts/orchestrator/gates.mjs --health [--json]
@@ -1122,9 +1123,16 @@ async function precheckMode() {
 const mode = quick ? 'quick' : full ? 'full' : 'delta';
 // --delta runs the quick gate commands (against the proven base, see DELTA below).
 const gateList = mode === 'delta' ? 'quick' : mode;
-const gates = (Array.isArray(K.gates?.[gateList]) ? K.gates[gateList] : []).filter(
-  (g) => typeof g === 'string' && g.trim(),
-);
+// GL-6: --class <U|K|D|D+> (a --quick run that receive or merge starts for one track): gates.byClass's list for that
+// class (lib/gateClass.js; the caller already raised it to D+ on a protected path), else gates.quick.
+const GATE_CLASS = option('--class');
+if (GATE_CLASS != null && (mode !== 'quick' || !require('./lib/gateClass.js').CLASSES.includes(GATE_CLASS))) {
+  console.error(`gates: --class needs --quick and one of ${require('./lib/gateClass.js').CLASSES.join(', ')}.`);
+  process.exit(2);
+}
+const gates = GATE_CLASS
+  ? require('./lib/gateClass.js').classList(K.gates, GATE_CLASS).commands
+  : (Array.isArray(K.gates?.[gateList]) ? K.gates[gateList] : []).filter((g) => typeof g === 'string' && g.trim());
 if (gates.length === 0 && mode === 'delta') {
   console.log('DELTA: no quick gates are set up in queue.config.json, so a delta run has nothing to run; use --full.');
   process.exit(2);

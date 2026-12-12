@@ -28,7 +28,7 @@ import {
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
 import {
-  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackWordGates,
+  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackGates, trackWordGates,
 } from './evidence.mjs';
 
 const AT = require('./lib/logic/attempt.js');
@@ -46,7 +46,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // that claim receive runs them as in own.
   const trackSaidGreen = GE_MODE === 'off' && /^ok$/i.test(String(result?.gates ?? '').trim()) && result?.status !== 'PARTIAL';
   // FR-29: a branch no worktree holds gets one (git worktree add, prepare-track --continue) before anything runs on it.
-  if (result?.status !== 'PARTIAL' && (quickCommands().length || String(o0.done_when ?? '').trim()))
+  if (result?.status !== 'PARTIAL' && (quickCommands(o0, branch).length ||String(o0.done_when ?? '').trim()))
     ensureTrackWorktree(o0, { branch, scratch });
   if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
@@ -182,11 +182,9 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
 // parallel next to the tracks' own tests, and stopped on the 1800 s budget with no failing test. Receive called each one
 // red: no review package, no reviewers, and a fix round at once (which never ran, and the plateau then counted).
 
-/** The quick gate commands, as receiveGates reads them. */
-function quickCommands() {
-  return (Array.isArray(CONFIG.gates?.quick) ? CONFIG.gates.quick : [])
-    .filter((g) => typeof g === 'string' && g.trim())
-    .map((g) => g.trim());
+/** The quick gate commands for this track, as receiveGates reads them (GL-6: evidence.mjs trackGates). */
+function quickCommands(o, branch) {
+  return trackGates(o, { tip: git(['rev-parse', '--verify', `refs/heads/${branch}`]) }).commands;
 }
 
 /** Does ravenseat's own green run on this tip and gate setup exist? Then receiveGates reuses it and runs nothing. */
@@ -283,7 +281,7 @@ function wideGateDeferred(o, { branch }) {
   const probe = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
   if (!probe || GE_MODE === 'off') return null;
-  const commands = quickCommands();
+  const commands = quickCommands(o, branch);
   if (!commands.length || greenKnown(branch, commands)) return null;
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const cwd = trackCwd(branch, tip);
@@ -463,7 +461,7 @@ function takeReceiveLane(id) {
 
 /** receiveGates in the receive lane (takeReceiveLane), unless nothing will run (no quick gates, or a green run to reuse). */
 function receiveGatesInLane(o, { branch, scratch }) {
-  const commands = quickCommands();
+  const commands = quickCommands(o, branch);
   claimReceive(o.id);
   const lane = commands.length && !greenKnown(branch, commands) ? takeReceiveLane(o.id) : null;
   try {

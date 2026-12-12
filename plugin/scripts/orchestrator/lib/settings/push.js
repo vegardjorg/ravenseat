@@ -316,6 +316,17 @@ const ROWS = Object.freeze([
     'until answered), and asynchronously after a detected push (postPush), with a per-hook timeoutSec (1 to 300, ' +
     'default 60). Receives allowlisted RAVENSEAT_* env vars and JSON on stdin; exit 0 passes, 2 holds with an owner ' +
     'question (answered once, the step passes on the next run), any other code fails.', { edit: 'file' }),
+  // GL-6 (lib/gateClass.js). Here, not under Gates (at its cap of 25 rows): it is the gate receive and merge run on one
+  // track. Friction: none by default ({} runs gates.quick for every class). Set, a K track runs a lighter list at
+  // receive and merge; the full gate before push and CI still run everything, and a track whose diff touches a
+  // protected path runs the D+ list whatever its class, so no weakens.
+  row('gates.byClass', 'push', 'object', 'Quick gate per risk class',
+    'Optional command lists per task class ({ "U": [...], "K": [...], "D": [...], "D+": [...] }) for the quick gate ' +
+    'receive and merge run on one track. A class with no entry runs gates.quick. A track whose changes touch a ' +
+    'protected path runs the D+ list. The full gate, the base gate and pre-push never read it.', {
+      edit: 'file',
+      protects: 'A risky track that slips through on the lighter gate of a low class.',
+    }),
 ]);
 
 module.exports = { ROWS };

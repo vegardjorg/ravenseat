@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { CLI, CONFIG, die, FOLDER, git, GIT_ROOT, HERE, L, read, require, saveOwnerLog, underLock, val } from '../context.mjs';
+import { BASE, CLI, CONFIG, die, FOLDER, git, GIT_ROOT, HERE, L, read, require, saveOwnerLog, underLock, val } from '../context.mjs';
 import { BASE_SETUP, fileFlaky } from '../baseHealth.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -338,6 +338,27 @@ export function doneCommandRed(id, check, { scratch, what = 'done command' }) {
 
 // ---- The gate evidence at receive (lib/gateEvidence.js) -------------------------------------------------------------
 
+/** trackGates per task and tip: receive, merge and merge --batch ask more than once per run. */
+const trackGatesMemo = new Map();
+
+/**
+ * GL-6: the quick gate commands for one track at `tip` (lib/gateClass.js gatesForTask), the ONE list receive, merge,
+ * merge --batch and the gate evidence match use. The protected-path raise reads the real git diff of the branch tip
+ * against the base (BASE...tip), never owned_files. Without gates.byClass: gates.quick, and no git call.
+ * @returns {{ asked: string|null, cls: string|null, commands: string[], from: string, rule: string|null }}
+ */
+export function trackGates(o, { tip }) {
+  const GC = require('./lib/gateClass.js');
+  if (!GC.byClassOn(CONFIG.gates)) return GC.gatesForTask(o, [], { gates: CONFIG.gates });
+  const key = `${o?.id}\u0000${tip}`;
+  if (trackGatesMemo.has(key)) return trackGatesMemo.get(key);
+  const out = tip ? git(['diff', '--name-only', '--no-renames', `${BASE}...${tip}`]) : null;
+  const files = out == null ? null : out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const pick = GC.gatesForTask(o, files, { gates: CONFIG.gates, protectedPaths: CONFIG.protectedPaths });
+  trackGatesMemo.set(key, pick);
+  return pick;
+}
+
 /**
  * The quick gates bound to the delivered tip. The track's RESULT line (`gates=OK`) and its own gate rows in the time
  * log are informational only: what counts is a green, clean run of every quick gate on exactly the branch tip, recorded
@@ -359,11 +380,11 @@ export function doneCommandRed(id, check, { scratch, what = 'done command' }) {
 export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive' }) {
   const GE = require('./lib/gateEvidence.js');
   const DC = require('./lib/doneCheck.js');
-  const commands = (Array.isArray(CONFIG.gates?.quick) ? CONFIG.gates.quick : [])
-    .filter((g) => typeof g === 'string' && g.trim())
-    .map((g) => g.trim());
-  if (!commands.length) return { status: 'off' };
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  // GL-6: the track's own list (gates.byClass by its class, raised to D+ on a protected path; else gates.quick).
+  const pick = trackGates(o, { tip });
+  const commands = pick.commands;
+  if (!commands.length) return { status: 'off' };
   const storeFile = GE.storeFile(FOLDER);
   // Only the orchestrator's own entries for this exact control setup (legacy: false), see the comment above.
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
@@ -429,7 +450,9 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     ? o.review_sha
     : null;
   const deltaArgs = reviewed ? ['--track-base', reviewed, '--track-tip', tip] : [];
-  console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run${reviewed ? `; only the changes since the last review at ${reviewed.slice(0, 12)}` : ''})`);
+  const classed = require('./lib/gateClass.js').byClassOn(CONFIG.gates);
+  console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run${classed ? `; ${require('./lib/gateClass.js').line(pick)}` : ''}${reviewed ? `; only the changes since the last review at ${reviewed.slice(0, 12)}` : ''})`);
+  const classArgs = classed && pick.cls ? ['--class', pick.cls] : [];
   const t0 = Date.now();
   const capMs = gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec));
   const r = spawnCapped(
@@ -448,6 +471,7 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
       String(BASE_SETUP.timeoutSec),
       '--dynamic-budget',
       ...deltaArgs,
+      ...classArgs,
     ],
     { cwd, encoding: 'utf8', env: process.env, maxBuffer: 1 << 26 },
     capMs,

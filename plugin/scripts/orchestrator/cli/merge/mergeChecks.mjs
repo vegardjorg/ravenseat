@@ -22,7 +22,7 @@ import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GI
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
 import { BASE_SETUP, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
-import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
+import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
 import { containsCommit, gitPathOf, mergeCommitFor, ML, takeMergeLock } from './lock.mjs';
 import { tidyAfterMerge } from './afterMerge.mjs';
@@ -30,7 +30,6 @@ import { tidyAfterMerge } from './afterMerge.mjs';
 const GB = require('./lib/gitSurfaceBaseline.js');
 // The time-out rule (JAM-1): a run stopped only by its time budget is unverified, never a red stop (lib/baseHealth.js).
 const BH = require('./lib/baseHealth.js');
-const CONTROLS = require('./lib/controls.js');
 // The reviewers' findings as items that stop done, and the merge gate on the chosen reviewers (lib/reviewItems.js).
 const RI = require('./lib/reviewItems.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -45,9 +44,10 @@ let gateRunPending = false;
  * { stop: null | 'same-tip', run: boolean }: run = there is no evidence, so mergeGateRun runs the gates. No quick gates:
  * nothing to check.
  */
-function mergeGateKnown(tip) {
+function mergeGateKnown(o, tip) {
   const GE = require('./lib/gateEvidence.js');
-  const commands = CONTROLS.commandsOf(CONFIG.gates?.quick);
+  // GL-6: the same list receive ran for this track (gates.byClass by class and protected paths; else gates.quick).
+  const commands = trackGates(o, { tip }).commands;
   if (!commands.length) return { stop: null, run: false };
   const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, {
     sha: tip, kinds: ['quick', 'full'], commands, setupHash: GE.setupHash(CONFIG.gates), legacy: false,
@@ -398,7 +398,7 @@ export async function mergeChecks() {
     // gateEvidence.mode own and external: ravenseat's own evidence on the tip decides (mergeGateKnown); a red one stops
     // here, and with none the gates run after the base gate check below (mergeGateRun), so a red base gets its own stop
     // first. off, and --force-red-gate: the record in queue.json, as before (only a recorded red stops).
-    const known = GE_MODE === 'off' || a.includes('--force-red-gate') ? null : mergeGateKnown(trackTip);
+    const known = GE_MODE === 'off' || a.includes('--force-red-gate') ? null : mergeGateKnown(o, trackTip);
     const stop = known ? known.stop : require('./lib/gateEvidence.js').mergeStop(o.gate_check, trackTip);
     gateRunPending = known?.run === true;
     if (stop && !a.includes('--force-red-gate')) dieGateRed(id, stop, trackTip);
