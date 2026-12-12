@@ -241,6 +241,23 @@ describe('the flaky check on a track gate (gates.mjs)', () => {
     expect(rows[0].signature).toMatch(/^[0-9a-f]{12}$/);
   }, 120_000);
 
+  // GL-1b: only a cheap red quick command (first run under QUICK_COMMAND_RERUN_MAX_SEC, 60 s) is rerun whole; a heavy one
+  // whose failing files are not known is not (the 9-30 min test-changed run of EX-S10). The threshold 0 makes every
+  // command heavy here, so the flaky command that is green on a second run stays red.
+  it('GL-1b: a heavy red quick command with unknown failing files is not rerun whole; the red stands', () => {
+    const p = project({ gates: { quick: [LINT, TEST] } });
+    p.env.QUEUE_GATE_QUICK_RERUN_MAX_SEC = '0';
+    const r = p.gates();
+    expect(r.code).toBe(1);
+    expect(r.out).not.toContain('FLAKY');
+    expect(r.out).not.toContain('FLAKY CHECK: running the 1 red gate(s)');
+    expect(r.out).toMatch(/No flaky rerun: a --quick run .*never a whole command that took 0 s or more \(node gate\.js test flaky \(\d+ s\)\).*The red stands\./);
+    expect(p.counts()).toEqual({ lint: 1, test: 1 });
+    expect(p.rows('gate').at(-1)).toMatchObject({ ok: false, failed: [TEST] });
+    expect(p.rows('gate').at(-1)).not.toHaveProperty('rerun_durations');
+    expect(p.rows('flakyGate')).toHaveLength(0);
+  }, 120_000);
+
   it('gates.flakyRerun false: no rerun', () => {
     const p = project({ gates: { quick: [LINT, TEST], flakyRerun: false } });
     const r = p.gates();
