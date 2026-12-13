@@ -57,8 +57,8 @@ function readSlowTimes(root = ROOT) {
 // ---- HEAVY-CI-1 (owner 13.12): the heavy E2E files run in CI, not in the local full suite ----------------------------
 // Measured 13.12 (test-file-times.jsonl): 61 files with a median of HEAVY_E2E_SEC or more carry about 68 % of the
 // suite's worker time. With push.ciProof the whole suite runs on GitHub Actions before main moves, so a local run leaves
-// them out (vitest.config.mjs) and says so in one GATE PARTIAL line; gates.mjs then records the full run as partial,
-// which never counts as a complete full proof for push (lib/gateEvidence.js), so push needs the CI proof.
+// them out (vitest.config.mjs) and says so in one informative GATE PARTIAL line (owner 13.12: the gate evidence is not
+// changed by it).
 
 /** The variable that brings the heavy files back into a local run. */
 export const FULL_E2E_ENV = 'RAVENSEAT_FULL_E2E';
@@ -98,7 +98,7 @@ export function heavyE2eExcludes({ env = process.env, argv = process.argv.slice(
     .filter((file) => !named.some((n) => file.includes(n) || n.endsWith(file)));
 }
 
-/** The one line a run that leaves heavy files out prints (gates.mjs reads the GATE PARTIAL mark). */
+/** The one line a run that leaves heavy files out prints (informative only). */
 export function heavyE2eLine(count) {
   return `GATE PARTIAL: ${count} heavy E2E files run in CI; ${FULL_E2E_ENV}=1 includes them locally`;
 }

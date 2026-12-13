@@ -174,7 +174,7 @@ const WITH_REDTEAM =
   process.env.RAVENSEAT_REDTEAM === '1' || (NAMED.length > 0 && NAMED.every((a) => /__tests__[\\/]redteam/.test(a)));
 // HEAVY-CI-1 (owner 13.12): the heavy E2E files (scripts/slow-e2e.json, median HEAVY_E2E_SEC or more) run in CI, not in
 // a local run, unless RAVENSEAT_FULL_E2E=1 or the command line names them (heavyE2eExcludes). One GATE PARTIAL line says
-// how many, so a local full gate is recorded as partial and push needs the CI proof. In CI every file runs.
+// how many (informative). In CI every file runs.
 const HEAVY_E2E = heavyE2eExcludes({ env: process.env, argv: process.argv.slice(2), root: ROOT_DIR });
 // Once per process (vitest loads the config for the root and each project), and only for a run that names no file.
 const HEAVY_SHOWN = Symbol.for('ravenseat.heavyE2eLine');
