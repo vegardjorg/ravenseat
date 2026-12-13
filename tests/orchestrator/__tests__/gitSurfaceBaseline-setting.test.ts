@@ -1,12 +1,13 @@
 // =============================================================
 // gitSurfaceBaseline-setting.test.ts: ravenseat surface, the gitSurface setting and ravenseat doctor, split from
 // gitSurfaceBaseline.test.ts (TEST-SPLIT-1). Locks (7) and (10) there.
+// The pure rules that need no project (the push guard denies surface to agents, the file guards name the baseline,
+// modeOf) live in lib/__tests__/gitSurfaceBaselineLogic.test.ts (test speed hotfix 13.12).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import path from 'node:path';
 import { OK_GATE, PLANT_GATE, PUSH_CHECK, project, registerTempCleanup } from './helpers/gitSurfaceProject';
 
 const require = createRequire(import.meta.url);
@@ -33,7 +34,7 @@ describe('ravenseat surface', () => {
     expect(fs.readFileSync(p.baselineFile, 'utf8')).toBe(text);
   });
 
-  it('accept is refused without --by owner and from a track worktree; the push guard denies it to agents', () => {
+  it('accept is refused without --by owner and from a track worktree', () => {
     const p = project();
     for (const args of [['accept'], ['accept', '--by', 'agent'], ['accept', '--by']]) {
       const r = p.run(['surface', ...args]);
@@ -47,18 +48,6 @@ describe('ravenseat surface', () => {
     expect(fs.existsSync(p.baselineFile)).toBe(false);
     expect(p.run(['surface', 'accept', '--by', 'theBoard']).code).toBe(0);
     expect(p.run(['surface', 'nonsense']).code).toBe(1);
-
-    const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
-    for (const command of ['ravenseat surface', 'ravenseat surface accept --by owner', 'node scripts/orchestrator/queue.mjs surface accept --by owner']) {
-      expect(PG.assess(command, { agentType: 'track', branch: 'queue/A', environment: null })?.decision, command).toBe('deny');
-    }
-  });
-
-  it('the file guards name the baseline for queue agents, as they do the evidence store', () => {
-    const WG = require('../../../plugin/scripts/orchestrator/lib/writeGuard.js');
-    const GE = require('../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
-    expect(WG.assessWrite({ agentType: 'track', filePath: path.join('C:\\data', 'git-surface.json'), folder: 'C:\\data', guardedTypes: [] })).not.toBeNull();
-    expect(GE.tamperReason('rm .queue/git-surface.json')).toMatch(/git-surface/);
   });
 });
 
@@ -118,8 +107,10 @@ describe('the gitSurface setting', () => {
     const check = () => JSON.parse(p.run(['doctor', '--json']).out).checks.find((c: { name: string }) => c.name === 'surface');
     expect(check().status).toBe('WARN');
     p.setConfig({ ...OK, gitSurface: 'off' });
-    expect(check()).toMatchObject({ status: 'OK' });
-    expect(check().message ?? JSON.stringify(check())).toContain('gitSurface is off');
+    // One doctor run for both assertions on the off state (before: two runs of the same command on the same state).
+    const off = check();
+    expect(off).toMatchObject({ status: 'OK' });
+    expect(off.message ?? JSON.stringify(off)).toContain('gitSurface is off');
   });
 
   it('a gate that writes gitSurface off into the config during a stop run is named and red', () => {
@@ -145,9 +136,6 @@ describe('the gitSurface setting', () => {
     expect(r.err).toContain('"gitSurface": "warn"');
     const doctor = JSON.parse(p.run(['doctor', '--json']).out).checks.find((c: { name: string; status: string }) => c.name === 'config' && c.status === 'FAIL');
     expect(doctor.message).toContain('gitSurface is "nope"');
-    expect(baselineLib().modeOf({ gitSurface: 'nope' })).toBe('stop');
-    expect(baselineLib().modeOf({})).toBe('stop');
-    expect(baselineLib().modeOf({ gitSurface: 'off' })).toBe('off');
   });
 });
 
