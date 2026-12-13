@@ -240,6 +240,8 @@ describe('a red --quick gate names its failing test files (gates.mjs --quick)', 
     expect(tail).toContain(`FAIL ${B} > it works`);
     expect(tail).toContain('AssertionError: expected 1 to be 2');
     expect(tail).toContain(`full log: ${log}`);
+    // LOG-FULL-1: the kind line right under the digest's banner.
+    expect(text.slice(text.indexOf(head)).split('\n')[1]).toBe('KIND tests-failed 2 | timeout 0 | unhandled 0 () | vitest-rpc 0 | infra no');
     expect(tail).not.toMatch(/✓/);
     // The raw output is kept in full above the digest.
     expect(text).toContain('at frame59');

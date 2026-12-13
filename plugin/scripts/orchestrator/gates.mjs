@@ -1129,6 +1129,10 @@ function redDigestLines(command, output, logPath, stillRedFiles = null) {
     }
   }
   const lines = [`===== red gate digest: ${command} (lib/outputTrim.js; the full output is above in this log) =====`];
+  // LOG-FULL-1: the kind line first (format in lib/outputTrim.js kindLine; GATE-RPC-1 and FAILFAST-RERUN-1 read it), then
+  // the test file of each unhandled error vitest named, one per line as the FAIL names, so a file rerun can pick it.
+  if (res.kindLine) lines.push(res.kindLine);
+  for (const f of res.kind?.unhandledFiles ?? []) lines.push(`UNHANDLED ${f}`);
   if (leftOut) lines.push(`(${leftOut} FAIL name(s) of files green on the file rerun left out)`);
   if (names.length <= DIGEST_NAMES_ONE_PER_LINE) for (const n of names) lines.push(`FAIL ${n}`);
   else {

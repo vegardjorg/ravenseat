@@ -52,6 +52,104 @@ const SUMMARY_KEEP = new Set(['Test Files', 'Tests', 'Errors', 'Type Errors', 'D
 /** An error line: AssertionError: ..., TypeError: ..., Error: ..., SomeException: ... */
 const ERROR_LINE = /^\s*(?:Uncaught\s+)?(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)(?:\s*\[[^\]]*\])?:\s*\S/;
 
+// ---- LOG-FULL-1: the kind line of a red run ------------------------------------------------------------------------
+// One machine-readable line at the top of the red gate digest (gates.mjs redDigestLines), and test-phases prints the
+// same line before a red phase's summary (from its counts). The format, fixed (GATE-RPC-1 and FAILFAST-RERUN-1 read it):
+//   KIND tests-failed <n> | timeout <n> | unhandled <n> (<file>, <file>) | vitest-rpc <n> | infra yes|no
+//   tests-failed  the failed tests (vitest's FAIL names, one per test)
+//   timeout       the failures that are a test or hook time limit ("Test timed out in 60000ms")
+//   unhandled     vitest's unhandled errors that are NOT a Vitest RPC timeout; in brackets the test files they came from
+//                 ("This error originated in ... test file"), empty brackets when vitest named none
+//   vitest-rpc    vitest's own worker RPC timeouts ("[vitest-worker]: Timeout calling "onTaskUpdate""), the main process
+//                 too busy to answer a worker; a timeout of "onUnhandledError" carries a real error and is unhandled
+//   infra         yes only when the run's whole red is vitest-rpc: no failed test, no time limit, no other unhandled error
+// parseKind(line) reads it back. A node:test todo test's failure (the guard tests print it under "failing tests" with
+// its assertion, while node exits 0) is no error line: 'AssertionError removals: []' of the 13.12 full run was the todo
+// test F-216 in tests/guards/worktreeCanonicalPath.test.mjs, not a cause of the red.
+/** Vitest's worker RPC timeout (vitest/dist rpc: `[vitest-worker]: Timeout calling "<name>"`). */
+const VITEST_RPC_TIMEOUT = /\[vitest-(?:worker|pool)\]: Timeout calling "([^"]+)"/;
+/** One of vitest's unhandled error banners (`⎯⎯ Unhandled Error ⎯⎯`), not the plural "Unhandled Errors" head. */
+const UNHANDLED_HEAD = /^\s*⎯+\s+(Unhandled (?:Error|Rejection|Reporter Error|Source Error)|Uncaught Exception)\s+⎯+\s*$/;
+const UNHANDLED_FILE = /This error originated in "([^"]+)" test file/;
+const UNHANDLED_TOTAL = /Vitest caught (\d+) unhandled error/;
+const TIMED_OUT = /Error: (?:Test|Hook) timed out in \d+ms/;
+/** node:test's spec reporter: `test at <file>:<line>:<col>`, then the test's line; a todo test's line ends in `# <reason>`. */
+const NODE_TEST_AT = /^test at \S+:\d+:\d+\s*$/;
+const NODE_TODO = /^\s*⚠ .* # \S/;
+
+/** Is this error message a Vitest worker RPC timeout (and not one that carries another error)? Pure. */
+function isRpcTimeout(message) {
+  const m = VITEST_RPC_TIMEOUT.exec(String(message ?? ''));
+  return Boolean(m) && m[1] !== 'onUnhandledError';
+}
+
+/** The lines (ANSI stripped) that belong to a node:test todo test's failure block: their indexes. Pure. */
+function todoLines(lines) {
+  const out = new Set();
+  for (let i = 1; i < lines.length; i++) {
+    if (!NODE_TODO.test(lines[i]) || !NODE_TEST_AT.test(lines[i - 1])) continue;
+    out.add(i);
+    for (let j = i + 1; j < lines.length && /^\s/.test(lines[j]) && lines[j].trim() !== ''; j++) out.add(j);
+  }
+  return out;
+}
+
+/**
+ * The kind counts of a run's output (see the block above). Pure.
+ * @returns {{ testsFailed: number, timeout: number, unhandled: number, unhandledFiles: string[], rpc: number, infra: boolean }}
+ */
+function kindOf(text) {
+  const lines = stripAnsi(text).split('\n');
+  const names = new Set();
+  let timeout = 0;
+  let total = 0;
+  const blocks = [];
+  let cur = null;
+  let looseRpc = 0;
+  for (const l of lines) {
+    const f = FAIL_HEAD.exec(l);
+    if (f) names.add(nameKey(f[1]));
+    if (TIMED_OUT.test(l)) timeout++;
+    const t = UNHANDLED_TOTAL.exec(l);
+    if (t) total += Number(t[1]);
+    if (UNHANDLED_HEAD.test(l)) {
+      cur = { rpc: false, file: null, error: false };
+      blocks.push(cur);
+      continue;
+    }
+    if (cur) {
+      if (!cur.error && ERROR_LINE.test(l)) {
+        cur.error = true;
+        cur.rpc = isRpcTimeout(l);
+      }
+      const o = UNHANDLED_FILE.exec(l);
+      if (o && !cur.file) cur.file = o[1].replace(/\\/g, '/');
+    } else if (ERROR_LINE.test(l) && isRpcTimeout(l)) looseRpc++;
+  }
+  const rpc = blocks.length ? blocks.filter((b) => b.rpc).length : looseRpc;
+  // A caught-count above the banners seen (an error printed in another form) counts as unhandled: never hide one.
+  const unhandled = Math.max(blocks.filter((b) => !b.rpc).length, total - rpc, 0);
+  const unhandledFiles = [...new Set(blocks.filter((b) => !b.rpc && b.file).map((b) => b.file))];
+  const testsFailed = names.size;
+  return { testsFailed, timeout, unhandled, unhandledFiles, rpc, infra: testsFailed === 0 && timeout === 0 && unhandled === 0 && rpc > 0 };
+}
+
+/** The KIND line of kind counts (kindOf, or test-phases' own counts). Pure. */
+function kindLine(k) {
+  const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const files = Array.isArray(k?.unhandledFiles) ? k.unhandledFiles : [];
+  const infra = k?.infra ?? (n(k?.testsFailed) === 0 && n(k?.timeout) === 0 && n(k?.unhandled) === 0 && n(k?.rpc) > 0);
+  return `KIND tests-failed ${n(k?.testsFailed)} | timeout ${n(k?.timeout)} | unhandled ${n(k?.unhandled)} (${files.join(', ')}) | vitest-rpc ${n(k?.rpc)} | infra ${infra ? 'yes' : 'no'}`;
+}
+
+/** A KIND line read back (from anywhere in a line, e.g. after a `test-phases: ` prefix); null when there is none. Pure. */
+function parseKind(line) {
+  const m = /KIND tests-failed (\d+) \| timeout (\d+) \| unhandled (\d+) \(([^)]*)\) \| vitest-rpc (\d+) \| infra (yes|no)/.exec(String(line ?? ''));
+  if (!m) return null;
+  const files = m[4].trim() ? m[4].split(',').map((s) => s.trim()) : [];
+  return { testsFailed: Number(m[1]), timeout: Number(m[2]), unhandled: Number(m[3]), unhandledFiles: files, rpc: Number(m[5]), infra: m[6] === 'yes' };
+}
+
 /** The text without ANSI codes; a line with carriage returns keeps what was written last. */
 function stripAnsi(text) {
   return String(text ?? '')
@@ -77,10 +175,11 @@ function nameKey(s) {
  * The short form of a command's output.
  * @param {string} text the full output (ANSI and all)
  * @param {{ exitCode?: number|null, logPath?: string|null, blockMax?: number }} [o]
- * @returns {{ text: string, failNames: string[], errors: { line: string, count: number }[], dropped: number, summary: string }}
+ * @returns {{ text: string, failNames: string[], errors: { line: string, count: number }[], dropped: number, summary: string, kind: object, kindLine: string }}
  */
 function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = {}) {
   const lines = stripAnsi(text).split('\n');
+  const todo = todoLines(lines); // LOG-FULL-1: a node:test todo failure is kept as a line, never listed as an error
   const failNames = [];
   // A green vitest summary: a Test Files and a Tests line, neither with a failure, and no Errors line.
   const sums = { files: null, tests: null, errors: false };
@@ -117,8 +216,9 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
   // The deduplicated error list: error lines of what is kept, and of the cut tail of a long FAIL block (never of a
   // dropped console block of a passing test, which may log errors on purpose).
   const counts = new Map();
+  let inTodo = false; // the line in hand belongs to a node:test todo failure (todoLines)
   const note = (l) => {
-    if (!ERROR_LINE.test(l)) return;
+    if (inTodo || !ERROR_LINE.test(l)) return;
     let e = l.trim();
     if (e.length > ERROR_MAX) e = `${e.slice(0, ERROR_MAX)}...`;
     counts.set(e, (counts.get(e) ?? 0) + 1);
@@ -132,7 +232,9 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
     inFail = null;
   };
 
-  for (const l of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    inTodo = todo.has(i);
     if (inConsole) {
       if (l.trim() === '') {
         if (inConsole.keep) out.push(l);
@@ -215,7 +317,8 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
     text2.push('');
   }
   text2.push(summaryLine);
-  return { text: `${text2.join('\n')}\n`, failNames, errors, dropped, summary: summaryLine };
+  const kind = kindOf(text);
+  return { text: `${text2.join('\n')}\n`, failNames, errors, dropped, summary: summaryLine, kind, kindLine: kindLine(kind) };
 }
 
 /** Does `ravenseat heavy` get --verbose (or -v) before its `--`? Words after `--` belong to the command. */
@@ -311,4 +414,4 @@ function sink({ verbose = false, stdout = process.stdout, stderr = process.stder
   };
 }
 
-module.exports = { BLOCK_MAX, stripAnsi, trim, verboseFlag, logFile, prune, sink };
+module.exports = { BLOCK_MAX, VITEST_RPC_TIMEOUT, stripAnsi, trim, verboseFlag, logFile, prune, sink, kindOf, kindLine, parseKind, isRpcTimeout };
