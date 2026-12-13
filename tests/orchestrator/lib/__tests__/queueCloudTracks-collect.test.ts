@@ -1,47 +1,42 @@
 // =============================================================
-// queueCloudTracks-collect.test.ts: the cloud settings, cloud off, cloud collect, what stops cloud-go, cost figures and
-// merge removing the cloud branch, split from queueCloudTracks.test.ts (TEST-SPLIT-1).
+// queueCloudTracks-collect.test.ts: the cloud settings, cloud off, cloud collect, what stops cloud-go and
+// merge removing the cloud branch, split from queueCloudTracks.test.ts (TEST-SPLIT-1). The pure parts (settings parser,
+// setup script, cost figures) are in queueCloudTracksLogic.test.ts.
 //
 // Everything outward is a fake: a temporary bare origin and a small script for `claude`. No real session starts here.
+// A task that only needs to be out in the cloud before the step under test is seeded through seedQueue with the same
+// lib call `cloud start` makes (cloudStart); one test still runs the real `cloud start`.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { NOW, o, project, registerCleanup } from './helpers/queueCloudTracksProject';
+import { buildQueue, seedQueue } from '../../__tests__/helpers/seedQueue';
+import { o, project, registerCleanup, type Task } from './helpers/queueCloudTracksProject';
 
 registerCleanup();
 
+const LQ = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
+  cloudStart: (queue: object, ids: string[], opts: object) => { error?: string };
+};
+const PROJECTS = { app: { title: 'App', prefixes: [] } };
+
+/** The queue `cloud start <id> --force` leaves, one start per id (as separate commands, so no bundle). */
+function seedStarted(p: ReturnType<typeof project>, tasks: Task[], started: string[]) {
+  const queue = buildQueue({ tasks, projects: PROJECTS });
+  for (const id of started) {
+    const r = LQ.cloudStart(queue, [id], { force: true });
+    if (r.error) throw new Error(r.error);
+  }
+  seedQueue(p.folder, { tasks: queue.tasks, projects: PROJECTS });
+  for (const id of started) {
+    expect(p.task(id).status).toBe('picked');
+    expect(p.task(id).cloud).toBeDefined();
+    // The lib read this process's config for the branch; the CLI in the temporary repo uses the default prefix.
+    expect(p.task(id).branch).toBe(`queue/${id}`);
+  }
+}
+
 describe('the settings', () => {
-  const C = require('../../../../plugin/scripts/orchestrator/lib/cloudSetup') as {
-    parseCloudSetting: (key: string, text: string) => { value?: unknown; error?: string };
-    cloudSettingsView: (own?: object) => { key: string; value: unknown }[];
-    suggestSetupScript: (files: string[]) => string | null;
-  };
-
-  it('has no upper limit on a number, and refuses what is not a setting or a valid value', () => {
-    expect(C.parseCloudSetting('maxSessions', '500')).toEqual({ value: 500 });
-    expect(C.parseCloudSetting('maxSessions', '0').error).toBeTruthy();
-    expect(C.parseCloudSetting('collect', 'auto')).toEqual({ value: 'auto' });
-    expect(C.parseCloudSetting('collect', 'sometimes').error).toBeTruthy();
-    expect(C.parseCloudSetting('deleteBranch', 'off')).toEqual({ value: false });
-    expect(C.parseCloudSetting('nonsense', '1').error).toMatch(/unknown setting/);
-  });
-
-  it('shows the default for something invalid in the file', () => {
-    const value = (key: string, own: object) => C.cloudSettingsView(own).find((s) => s.key === key)?.value;
-    expect(value('collect', {})).toBe('ask');
-    expect(value('collect', { collect: 'oops' })).toBe('ask');
-    expect(value('deleteBranch', { deleteBranch: false })).toBe(false);
-    expect(value('maxSessions', { maxSessions: 12 })).toBe(12);
-  });
-
-  it('suggests a setup script from the lockfile, and nothing when none shows what to install', () => {
-    expect(C.suggestSetupScript(['README.md', 'package-lock.json'])).toBe('npm ci');
-    expect(C.suggestSetupScript(['pnpm-lock.yaml', 'package.json'])).toMatch(/^pnpm/);
-    expect(C.suggestSetupScript(['requirements.txt'])).toMatch(/^pip/);
-    expect(C.suggestSetupScript(['package.json', 'README.md'])).toBeNull();
-  });
-
   it('cloud set writes one setting and keeps the rest; a bad value changes nothing; settings shows it, also while off', () => {
     const p = project([o('A')], { features: { cloud: false }, maxConcurrent: 2, cloud: { maxSessions: 2 } });
     expect(p.run('cloud', 'set', 'collect', 'off').code).toBe(0);
@@ -69,7 +64,7 @@ describe('the settings', () => {
 describe('off hides it, but what is out there is not lost', () => {
   it('cloud off keeps the settings and names the tasks still out; check and cancel work while off; the pulse says so', () => {
     const p = project([o('A'), o('B')], { cloud: { collect: 'off' } });
-    expect(p.run('cloud', 'start', 'A', '--force').code).toBe(0);
+    seedStarted(p, [o('A'), o('B')], ['A']);
     const off = p.run('cloud', 'off');
     expect(off.out).toMatch(/Still out there: A/);
     expect(JSON.parse(fs.readFileSync(p.configFile, 'utf8')).cloud.collect).toBe('off');
@@ -88,10 +83,12 @@ describe('off hides it, but what is out there is not lost', () => {
 
 describe('cloud collect', () => {
   it('check says what comes next, by the setting', () => {
+    // One repo and one finished branch; check reads cloud.collect from the config file on each run.
+    const p = project([o('A')]);
+    seedStarted(p, [o('A')], ['A']);
+    p.cloudPush('queue/A', 'lib/A.ts', 'CLOUD-DONE A');
     const line = (collect: string) => {
-      const p = project([o('A')], { cloud: { collect } });
-      p.run('cloud', 'start', 'A', '--force');
-      p.cloudPush('queue/A', 'lib/A.ts', 'CLOUD-DONE A');
+      fs.writeFileSync(p.configFile, JSON.stringify({ features: { cloud: true }, cloud: { collect } }));
       return p.run('cloud', 'check').out;
     };
     expect(line('off')).not.toContain('cloud collect');
@@ -101,7 +98,10 @@ describe('cloud collect', () => {
 
   it('--dry-run changes nothing; a real run brings the finished one home and leaves the other in the cloud', () => {
     const p = project([o('A'), o('B')], { gates: { quick: ['node -e "process.exit(0)"'] } });
-    p.run('cloud', 'start', 'A', '--force');
+    // The real `cloud start` runs of this file; the other tests seed the state it leaves.
+    expect(p.run('cloud', 'start', 'A', '--force').code).toBe(0);
+    expect(p.task('A').status).toBe('picked');
+    expect(p.task('A').cloud).toBeDefined();
     p.run('cloud', 'start', 'B', '--force');
     const sha = p.cloudPush('queue/A', 'lib/A.ts', 'CLOUD-DONE A');
     p.cloudPush('queue/B', 'lib/B.ts', null);
@@ -123,7 +123,7 @@ describe('cloud collect', () => {
 
   it('red gates stop that task with a non-zero exit, and nothing is merged', () => {
     const p = project([o('A')], { gates: { quick: ['node -e "process.exit(1)"'] } });
-    p.run('cloud', 'start', 'A', '--force');
+    seedStarted(p, [o('A')], ['A']);
     p.cloudPush('queue/A', 'lib/A.ts', 'CLOUD-DONE A');
     const before = p.g(['rev-parse', 'main']);
     const r = p.run('cloud', 'collect');
@@ -135,7 +135,7 @@ describe('cloud collect', () => {
 
   it('says so when nothing has finished', () => {
     const p = project([o('A')]);
-    p.run('cloud', 'start', 'A', '--force');
+    seedStarted(p, [o('A')], ['A']);
     const r = p.run('cloud', 'collect');
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/Nothing finished/);
@@ -162,27 +162,10 @@ describe('cloud-go says what would stop it before the owner leaves', () => {
   }, 60_000);
 });
 
-describe('cost figures with cloud tracks', () => {
-  const R = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
-    costStatistics: (q: { tasks: object[] }, o?: object) => { total: { n: number }; cloudNotMeasured: number };
-  };
-  it('leaves a cloud track out of the figures and counts it', () => {
-    const cost = { usd: 0.01, measured: NOW, tokens: { sum: 10 }, agents: [] };
-    const s = R.costStatistics({
-      tasks: [
-        { id: 'L', class: 'K', status: 'done', done: NOW, cost: { ...cost, usd: 5 } },
-        { id: 'C', class: 'K', status: 'done', done: NOW, cost, cloud: { started: NOW } },
-      ],
-    });
-    expect(s.total.n).toBe(1);
-    expect(s.cloudNotMeasured).toBe(1);
-  });
-});
-
 describe('merge removes the cloud branch', () => {
   const mergeAll = (config: object) => {
     const p = project([o('A')], { gates: { quick: ['node -e "process.exit(0)"'] }, ...config });
-    p.run('cloud', 'start', 'A', '--force');
+    seedStarted(p, [o('A')], ['A']);
     p.cloudPush('claude/A', 'lib/A.ts', 'CLOUD-DONE A');
     const c = p.run('cloud', 'collect');
     expect(`${c.out}${c.error}`).toMatch(/Gates GREEN/);
