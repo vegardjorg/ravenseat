@@ -79,6 +79,52 @@ describe('ownerPending', () => {
     expect(ownerPending(t.join('\n'), { now: Date.parse('2026-12-11T10:03:00Z') })).toMatchObject({ pending: true, waiting: true, text: 'second' });
   });
 
+  describe('TOKEN-1: only a queued message of owner origin holds steps', () => {
+    const q = (at: string, op: string, content?: string) => J({ type: 'queue-operation', operation: op, timestamp: at, ...(content !== undefined ? { content } : {}) });
+    const now = Date.parse('2026-12-11T10:05:00Z');
+    const base = [said('2026-12-11T10:00:00Z', 'ok')];
+    const TN = '<task-notification>\n<task-id>b3qo8evlz</task-id>\n<status>completed</status>\n</task-notification>';
+    const AM = '<agent-message from="acdb03d5e86883bf0">\n[Subagent hand-back] RESULT status=DONE\n</agent-message>';
+
+    it('a queued task-notification alone does not pend', () => {
+      expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', TN)].join('\n'), { now }).pending).toBe(false);
+    });
+
+    it('a queued agent-message (or teammate-message) alone does not pend', () => {
+      expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', AM)].join('\n'), { now }).pending).toBe(false);
+      expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', '<teammate-message from="x">hi</teammate-message>')].join('\n'), { now }).pending).toBe(false);
+    });
+
+    it('an owner message queued behind a task-notification still pends, also after the notification is dequeued', () => {
+      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', TN), q('2026-12-11T10:01:10Z', 'enqueue', 'Stopp køen')];
+      expect(ownerPending(t.join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Stopp køen' });
+      expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'dequeue')].join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Stopp køen' });
+    });
+
+    it('a remove of the second entry leaves the first pending (matched by content, not the oldest)', () => {
+      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', 'first'), q('2026-12-11T10:01:10Z', 'enqueue', 'second'), q('2026-12-11T10:01:20Z', 'remove', 'second')];
+      expect(ownerPending(t.join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'first' });
+    });
+
+    it('a remove of a notification never takes the owner message queued before it', () => {
+      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', 'Hva nå?'), q('2026-12-11T10:01:10Z', 'enqueue', TN), q('2026-12-11T10:01:20Z', 'remove', TN)];
+      expect(ownerPending(t.join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Hva nå?' });
+    });
+
+    it('unknown content still pends (an enqueue with no content, or plain text)', () => {
+      expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue')].join('\n'), { now })).toMatchObject({ pending: true, waiting: true });
+      expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', 'Queue pulse tick')].join('\n'), { now })).toMatchObject({ pending: true, waiting: true });
+    });
+
+    it('a queued prompt the transcript shows is scheduled (CronCreate, or an earlier turnOrigin "scheduled" turn) does not pend', () => {
+      const P = 'Queue pulse tick: run ONLY `ravenseat pulse-check`';
+      const cron = J({ type: 'assistant', timestamp: '2026-12-11T09:00:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'CronCreate', input: { cron: '*/5 * * * *', prompt: P } }] } });
+      expect(ownerPending([cron, ...base, q('2026-12-11T10:01:00Z', 'enqueue', P)].join('\n'), { now }).pending).toBe(false);
+      const fired = J({ type: 'user', turnOrigin: 'scheduled', isMeta: true, timestamp: '2026-12-11T09:30:00Z', message: { role: 'user', content: P } });
+      expect(ownerPending([fired, ...base, q('2026-12-11T10:01:00Z', 'enqueue', P)].join('\n'), { now }).pending).toBe(false);
+    });
+  });
+
   it('ACK-HOOK-3: a receipt then a tool call in one message clears it; a tool call with no text before it does not', () => {
     // Claude Code writes one entry per content block, all with the same message id.
     const block = (at: string, id: string, c: object) => J({ type: 'assistant', timestamp: at, message: { id, role: 'assistant', content: [c] } });
