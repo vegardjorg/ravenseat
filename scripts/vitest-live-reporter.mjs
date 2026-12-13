@@ -58,10 +58,17 @@ export default class LiveReporter {
     this.failed = 0;
   }
 
+  /**
+   * P1-1 (review 13.12, DEVTEST-LOG-1 M1): every line is redacted before it is written, as gates.mjs writes its gate logs
+   * (lib/askBundle.js redact: the project's .env values, provider keys, JWTs, Bearer values, name = long secret). A
+   * failure message or a stack can carry a token, and the log stays on disk. When redact cannot be loaded nothing is
+   * written: never a line in clear text.
+   */
   write(lines) {
     if (!this.file) return;
     try {
-      fs.appendFileSync(this.file, `${[].concat(lines).join('\n')}\n`);
+      const { redact } = require('../plugin/scripts/orchestrator/lib/askBundle.js');
+      fs.appendFileSync(this.file, `${redact([].concat(lines).join('\n')).text}\n`);
     } catch {
       // error-ignored: the live log is a convenience, the run goes on
     }

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HEAVY_E2E_SEC, slowSkips } from '../../../../scripts/test-changed.mjs';
 import { FULL_E2E_ENV, heavyE2eExcludes, heavyE2eLine, namedPaths } from '../../../../scripts/test-sequencer.mjs';
+import { PROPOSE_THRESHOLD_SEC } from '../../../../scripts/test-runs.mjs';
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -80,5 +81,16 @@ describe('HEAVY-CI-1 A5: the slow list is measured, with the threshold in one co
     expect(list.thresholdSec).toBe(HEAVY_E2E_SEC);
     expect(list.files.length).toBeGreaterThan(40);
     for (const f of list.files) expect(f.medianSec).toBeGreaterThanOrEqual(HEAVY_E2E_SEC);
+  });
+  it('--propose-slow proposes at the same line (P1-5: it said 30)', () => {
+    expect(PROPOSE_THRESHOLD_SEC).toBe(HEAVY_E2E_SEC);
+  });
+  it('test-phases tells the per-file times row how many heavy files the run left out (P1-5)', () => {
+    const src = read('scripts/test-phases.mjs');
+    expect(src).toMatch(/const leftOut = [^\n]*heavyE2eExcludes\(/);
+    expect(src).toMatch(/fileTimesRow\([^\n]*leftOut \}/);
+  });
+  it('the GATE PARTIAL line is printed by the main phase only, never by the consistency phase (P1-5)', () => {
+    expect(read('vitest.config.mjs')).toMatch(/CONSISTENCY_PHASE/);
   });
 });

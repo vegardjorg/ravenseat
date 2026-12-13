@@ -71,7 +71,10 @@ const VITEST_RPC_TIMEOUT = /\[vitest-(?:worker|pool)\]: Timeout calling "([^"]+)
 /** One of vitest's unhandled error banners (`⎯⎯ Unhandled Error ⎯⎯`), not the plural "Unhandled Errors" head. */
 const UNHANDLED_HEAD = /^\s*⎯+\s+(Unhandled (?:Error|Rejection|Reporter Error|Source Error)|Uncaught Exception)\s+⎯+\s*$/;
 const UNHANDLED_FILE = /This error originated in "([^"]+)" test file/;
-const UNHANDLED_TOTAL = /Vitest caught (\d+) unhandled error/;
+// Only as the start of a line, as lib/deltaClass.js CUT_SHORT reads it (P1-6, review 13.12).
+const UNHANDLED_TOTAL = /^\s*Vitest caught (\d+) unhandled error/;
+/** A bare separator rule: the end of an unhandled error block. */
+const BARE_RULE = /^\s*⎯{3,}\s*$/;
 const TIMED_OUT = /Error: (?:Test|Hook) timed out in \d+ms/;
 /** node:test's spec reporter: `test at <file>:<line>:<col>`, then the test's line; a todo test's line ends in `# <reason>`. */
 const NODE_TEST_AT = /^test at \S+:\d+:\d+\s*$/;
@@ -95,7 +98,10 @@ function todoLines(lines) {
 }
 
 /**
- * The kind counts of a run's output (see the block above). Pure.
+ * The kind counts of a run's output (see the block above). A test's console block (`stdout | file > test` or
+ * `stderr | ...` up to the next blank line, as trim() reads it) is the test's own output, never the run's: a test that
+ * prints a nested run's FAIL or unhandled lines counted them (P1-6, review 13.12). An unhandled block ends at its
+ * closing rule. Pure.
  * @returns {{ testsFailed: number, timeout: number, unhandled: number, unhandledFiles: string[], rpc: number, infra: boolean }}
  */
 function kindOf(text) {
@@ -106,7 +112,20 @@ function kindOf(text) {
   const blocks = [];
   let cur = null;
   let looseRpc = 0;
+  let inConsole = false;
   for (const l of lines) {
+    if (inConsole) {
+      if (l.trim() === '') inConsole = false;
+      continue;
+    }
+    if (CONSOLE_HEAD.test(l)) {
+      inConsole = true;
+      continue;
+    }
+    if (cur && BARE_RULE.test(l)) {
+      cur = null;
+      continue;
+    }
     const f = FAIL_HEAD.exec(l);
     if (f) names.add(nameKey(f[1]));
     if (TIMED_OUT.test(l)) timeout++;

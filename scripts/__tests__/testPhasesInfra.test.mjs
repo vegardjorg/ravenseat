@@ -1,8 +1,12 @@
 // GATE-RPC-1 and LOG-FULL-1 (owner 13.12): a full run whose tests all passed and whose only errors are Vitest's worker
 // RPC timeouts runs the main suite once more instead of going red; any other cause stays red as before; a red phase
 // prints its KIND line (lib/outputTrim.js kindLine) before the verdict, and the verdict stays just before the summary.
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { infraRed, phaseCounts, phaseEndLines, phaseKind, phaseOutput, runPhases } from '../test-phases.mjs';
+import { infraRed, phaseCounts, phaseEndLines, phaseKind, phaseOutput, runPhases, takePhaseEnv, unhandledHold } from '../test-phases.mjs';
+
+const require = createRequire(import.meta.url);
 
 const RPC = { message: '[vitest-worker]: Timeout calling "onTaskUpdate"', type: 'Unhandled Rejection' };
 
@@ -102,5 +106,73 @@ describe('phaseEndLines: the KIND line and the held summary', () => {
     const lines = phaseEndLines('main', green, { filter: feed(), infraNote: 'INFRA vitest-rpc: the rerun after 1 Vitest worker RPC timeout(s)' });
     expect(lines[0]).toMatch(/main suite green .*\[INFRA vitest-rpc: the rerun/);
     expect(lines.some((l) => l.includes('KIND'))).toBe(false);
+  });
+});
+
+describe('P0-1: the phase child reads its cause file name before vitest loads the config', () => {
+  it('takePhaseEnv takes the live log and the cause file names out of the environment', () => {
+    const env = { RAVENSEAT_TEST_LIVE_LOG: 'live.log', RAVENSEAT_TEST_PHASE_OUT: 'cause.json', OTHER: 'x' };
+    expect(takePhaseEnv(env)).toEqual({ liveFile: 'live.log', causeOut: 'cause.json' });
+    expect(env).toEqual({ OTHER: 'x' });
+    expect(takePhaseEnv({})).toEqual({ liveFile: null, causeOut: null });
+  });
+  it('phase() takes them before startVitest (vitest.config.mjs deletes RAVENSEAT_* outside its allow-list in this process)', () => {
+    const src = fs.readFileSync(new URL('../test-phases.mjs', import.meta.url), 'utf8');
+    const body = src.slice(src.indexOf('async function phase('), src.indexOf('function freeMemoryPct'));
+    const at = body.indexOf("startVitest('test'");
+    expect(at).toBeGreaterThan(0);
+    expect(body.indexOf('takePhaseEnv(')).toBeGreaterThan(0);
+    expect(body.indexOf('takePhaseEnv(')).toBeLessThan(at);
+    expect(body.slice(at)).not.toMatch(/process\.env\.RAVENSEAT_TEST_(PHASE_OUT|LIVE_LOG)/);
+  });
+});
+
+describe('P1-6: the first main run held back by an infra rerun leaves no unhandled lines for the rerun output', () => {
+  const firstStderr = [
+    'GATE PARTIAL: 61 heavy E2E files run in CI; RAVENSEAT_FULL_E2E=1 includes them locally',
+    '⎯⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯⎯',
+    '',
+    'Vitest caught 1 unhandled error during the test run.',
+    'This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.',
+    '',
+    '⎯⎯⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯⎯',
+    'Error: [vitest-worker]: Timeout calling "onTaskUpdate"',
+    ' ❯ Object.onTimeoutError node_modules/vitest/dist/chunks/rpc.js:53:10',
+    '⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯',
+  ];
+  const rerun = [
+    ' ❯ tests/a.test.ts (2 tests | 1 failed) 20ms',
+    ' FAIL  tests/a.test.ts > x > y',
+    'AssertionError: expected 1 to be 2',
+    ' Test Files  1 failed | 569 passed (570)',
+    '      Tests  1 failed | 9549 passed (9550)',
+  ];
+  const pass = (again) => {
+    const h = unhandledHold();
+    const out = firstStderr.flatMap((l) => h.line(l));
+    return { now: out, end: h.end(again) };
+  };
+
+  it('lines before the section pass at once; the section is held', () => {
+    const { now } = pass(true);
+    expect(now).toEqual([firstStderr[0]]);
+  });
+
+  it('an infra rerun: the held section becomes one note, so the rerun red names its failing file (red first)', () => {
+    const DC = require('../../plugin/scripts/orchestrator/lib/deltaClass.js');
+    const OT = require('../../plugin/scripts/orchestrator/lib/outputTrim.js');
+    const { now, end } = pass(true);
+    expect(end).toHaveLength(1);
+    expect(end[0]).toMatch(/^test-phases: .*first main run.*left out/);
+    const output = [...now, ...end, ...rerun].join('\n');
+    expect(DC.failingTestFiles(output)).toEqual(['tests/a.test.ts']);
+    expect(OT.kindOf(output)).toMatchObject({ testsFailed: 1, unhandled: 0, rpc: 0, infra: false });
+    // Before: the first run's section went through as it was, and the red file list was lost.
+    expect(DC.failingTestFiles([...firstStderr, ...rerun].join('\n'))).toBeNull();
+  });
+
+  it('a red that is not infra: the held section comes back as it was', () => {
+    const { now, end } = pass(false);
+    expect([...now, ...end]).toEqual(firstStderr);
   });
 });

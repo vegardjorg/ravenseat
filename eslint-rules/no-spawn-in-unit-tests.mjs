@@ -11,7 +11,8 @@
 //     from helpers/, fixtures/ or redteam, a fake timer, ...) is an error unless the file says it is an E2E file with a
 //     /* e2e-ok: <reason> */ comment. The signs are read from scripts/test-pools.mjs, never copied, so the rule and the
 //     pool split agree. Files that were in the E2E pool when the rule came are listed in BASELINE (no mass edits).
-//   - unit-test-size (warn): a test file past 600 lines or with more than 5 process starts.
+//   - unit-test-size (warn): a test file past 600 lines or with more than 5 process starts (in code: a start in a
+//     string or a comment is not counted, codeOnly).
 // The .ts tests have no TypeScript parser in this repo, so textParser hands ESLint an empty program and the rules read
 // the file's text, as the pool split does. `configs` is the flat-config block for eslint.config.js.
 // =============================================================
@@ -24,7 +25,8 @@ import { LIB_TESTS, UNIT_SIGNS } from '../scripts/test-pools.mjs';
 
 const MAX_LINES = 600;
 const MAX_STARTS = 5;
-const E2E_OK = /\/\*\s*e2e-ok:\s*[^*\s][^*]*\*\//;
+// The reason may hold a * (a glob such as **/*.ts); it ends at the comment's first */ (P2, review 13.12).
+const E2E_OK = /\/\*\s*e2e-ok:\s*(?!\*\/)\S(?:(?!\*\/)[\s\S])*\*\//;
 
 /** A regex source split at its top-level `|` (outside groups and character classes). */
 export function topLevelAlternatives(source) {
@@ -55,9 +57,95 @@ const STARTS = new RegExp(
 );
 const SIGNS = new RegExp(UNIT_SIGNS.source, 'g');
 
-/** The repo path of the linted file, with forward slashes. */
-function repoPath(context) {
-  return path.relative(context.cwd, context.filename).replace(/\\/g, '/');
+/** This repo's root (the folder above eslint-rules/). */
+export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * The repo path of the linted file, with forward slashes: relative to the repo root, not to where eslint was started
+ * (P2, review 13.12: from a subfolder every path began with ../ and the rules said nothing). A relative filename is
+ * taken from context.cwd first.
+ */
+export function repoPath(context) {
+  return path.relative(REPO_ROOT, path.resolve(context.cwd ?? process.cwd(), context.filename)).replace(/\\/g, '/');
+}
+
+/**
+ * The code of a JS/TS text without its comments and the insides of its strings, regex literals and template text
+ * (the code in a template's ${...} stays), so unit-test-size counts only real process starts (P2, review 13.12). A
+ * regex literal is told from a division by what comes before it. Pure.
+ */
+export function codeOnly(text) {
+  const s = String(text ?? '');
+  let out = '';
+  let i = 0;
+  const stack = []; // open template literals: the brace depth inside each ${...}
+  let prev = ''; // the last significant character of code
+  const regexCanStart = () => prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev);
+  const skipString = (q) => {
+    i++;
+    while (i < s.length && s[i] !== q && s[i] !== '\n') i += s[i] === '\\' ? 2 : 1;
+    i++;
+    out += `${q}${q}`;
+    prev = q;
+  };
+  const templateText = () => {
+    // in a template's text: up to its end (`) or the next ${
+    while (i < s.length) {
+      if (s[i] === '\\') i += 2;
+      else if (s[i] === '`') {
+        i++;
+        out += '`';
+        prev = '`';
+        return;
+      } else if (s[i] === '$' && s[i + 1] === '{') {
+        i += 2;
+        out += '${';
+        stack.push(0);
+        prev = '{';
+        return;
+      } else i++;
+    }
+  };
+  while (i < s.length) {
+    const c = s[i];
+    const d = s[i + 1];
+    if (c === '/' && d === '/') {
+      while (i < s.length && s[i] !== '\n') i++;
+    } else if (c === '/' && d === '*') {
+      const end = s.indexOf('*/', i + 2);
+      i = end < 0 ? s.length : end + 2;
+      out += ' ';
+    } else if (c === "'" || c === '"') skipString(c);
+    else if (c === '`') {
+      i++;
+      out += '`';
+      templateText();
+    } else if (c === '/' && regexCanStart()) {
+      i++;
+      let inClass = false;
+      while (i < s.length && s[i] !== '\n' && (inClass || s[i] !== '/')) {
+        if (s[i] === '\\') i++;
+        else if (s[i] === '[') inClass = true;
+        else if (s[i] === ']') inClass = false;
+        i++;
+      }
+      i++;
+      out += '/r/';
+      prev = '/';
+    } else if (c === '}' && stack.length && stack[stack.length - 1] === 0) {
+      stack.pop();
+      i++;
+      out += '}';
+      templateText();
+    } else {
+      if (stack.length && c === '{') stack[stack.length - 1]++;
+      else if (stack.length && c === '}') stack[stack.length - 1]--;
+      out += c;
+      if (!/\s/.test(c)) prev = c;
+      i++;
+    }
+  }
+  return out;
 }
 
 function inLibTests(p) {
@@ -107,7 +195,7 @@ const size = {
     return {
       Program() {
         const lines = context.sourceCode.lines.length;
-        const starts = [...text.matchAll(STARTS)].length;
+        const starts = [...codeOnly(text).matchAll(STARTS)].length;
         if (lines > MAX_LINES || starts > MAX_STARTS) context.report({ loc: { line: 1, column: 0 }, messageId: 'size', data: { lines, starts } });
       },
     };

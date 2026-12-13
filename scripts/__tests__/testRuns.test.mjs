@@ -201,14 +201,14 @@ describe('per-file times and the slow list proposal', () => {
       row('2026-12-08', { 'a.test.ts': 999, 'b.test.ts': 999 }, { complete: false }),
       row('2026-12-09', { 'a.test.ts': 999, 'b.test.ts': 999 }, { overloaded: true }),
     ];
-    const p = proposeSlow(rows);
+    const p = proposeSlow(rows, { thresholdSec: 30 });
     // a: last 5 are 40 42 38 300 41 -> median 41 (the first row's 10 is older than the last 5); one slow outlier does not count
     expect(p.files).toEqual([
       { file: 'a.test.ts', medianSec: 41, runs: 5 },
       { file: 'c.test.ts', medianSec: 35, runs: 5 },
     ]);
     expect(p.used).toBe(6);
-    expect(p.skipped).toEqual({ incomplete: 1, overloaded: 1 });
+    expect(p.skipped).toEqual({ incomplete: 1, overloaded: 1, partial: 0 });
     // old.test.ts has one run only (fewer than 3): not proposed however slow
     expect(p.files.some((x) => x.file === 'old.test.ts')).toBe(false);
   });
@@ -219,13 +219,13 @@ describe('per-file times and the slow list proposal', () => {
     expect(slowDiff(current, proposed)).toEqual({ added: ['new.test.ts'], removed: ['gone.test.ts'], changed: [{ file: 'a.test.ts', from: 30, to: 41 }] });
     const text = slowListText(current, { files: proposed }, { today: '2026-12-12' });
     const d = JSON.parse(text);
-    expect(d).toMatchObject({ measured: '2026-12-12', thresholdSec: 30, files: proposed });
+    expect(d).toMatchObject({ measured: '2026-12-12', thresholdSec: 45, files: proposed });
     expect(d.about).toMatch(/--propose-slow/);
   });
 
   it('proposeSlowLines: a deleted test file is not proposed, though its old rows are still in the log (GEMINI-P2-1)', () => {
     const log = path.join(root, 'times.jsonl');
-    for (let i = 0; i < 3; i++) appendFileTimes(row(`2026-12-0${i + 1}`, { 'tests/kept.test.ts': 40, 'tests/deleted.test.ts': 60 }), { root, env: NO_ENV, file: log });
+    for (let i = 0; i < 3; i++) appendFileTimes(row(`2026-12-0${i + 1}`, { 'tests/kept.test.ts': 50, 'tests/deleted.test.ts': 60 }), { root, env: NO_ENV, file: log });
     fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
     fs.writeFileSync(path.join(root, 'tests', 'kept.test.ts'), '');
     const r = proposeSlowLines({ root, env: { RAVENSEAT_TEST_FILE_TIMES_LOG: log } });
@@ -234,6 +234,33 @@ describe('per-file times and the slow list proposal', () => {
     expect(r.lines.join('\n')).toMatch(/1 file\(s\) no longer in the repo left out/);
     // Pure: without an `exists` check every measured file counts, as before.
     expect(proposeSlow(readRuns(log)).files.map((x) => x.file)).toEqual(['tests/deleted.test.ts', 'tests/kept.test.ts']);
+  });
+
+  it('HEAVY-CI-1 (P1-5): a run that left the heavy files out is never complete, and never drops them from the list', () => {
+    const partialRow = fileTimesRow([f('tests/light.test.ts', 2_000)], { root, leftOut: 61 });
+    expect(partialRow).toMatchObject({ complete: false, heavy_left_out: 61 });
+    expect(fileTimesRow([f('tests/light.test.ts', 2_000)], { root }).heavy_left_out).toBeUndefined();
+    // 30 partial local runs (an old row with complete:true but heavy_left_out set counts as partial too)
+    const rows = Array.from({ length: 30 }, (_, i) => row(`2026-12-${String(i + 1).padStart(2, '0')}`, { 'tests/light.test.ts': 2 }, { heavy_left_out: 61 }));
+    const current = [{ file: 'tests/heavy.test.ts', medianSec: 120 }];
+    const p = proposeSlow(rows, { current });
+    expect(p.used).toBe(0);
+    expect(p.skipped.partial).toBe(30);
+    // with full runs beside them: a listed file without a row keeps its median, never removed
+    const full = [1, 2, 3].map((i) => row(`2027-01-0${i}`, { 'tests/light.test.ts': 2, 'tests/big.test.ts': 90 }));
+    const q = proposeSlow([...rows, ...full], { current });
+    expect(q.files).toEqual([
+      { file: 'tests/heavy.test.ts', medianSec: 120, runs: 0 },
+      { file: 'tests/big.test.ts', medianSec: 90, runs: 3 },
+    ]);
+    expect(q.kept).toEqual(['tests/heavy.test.ts']);
+    expect(slowDiff({ files: current }, q.files).removed).toEqual([]);
+  });
+
+  it('HEAVY-CI-1 (P1-5): the default threshold is 45 s, as HEAVY_E2E_SEC', () => {
+    const rows = [1, 2, 3].map((i) => row(`2026-12-0${i}`, { 'a.test.ts': 40, 'b.test.ts': 46 }));
+    expect(proposeSlow(rows).files.map((x) => x.file)).toEqual(['b.test.ts']);
+    expect(JSON.parse(slowListText(null, { files: [] }, { today: 'x' })).thresholdSec).toBe(45);
   });
 
   it('proposeSlowLines: no representative run yet proposes nothing', () => {

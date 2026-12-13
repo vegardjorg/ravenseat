@@ -177,8 +177,12 @@ const WITH_REDTEAM =
 // how many (informative). In CI every file runs.
 const HEAVY_E2E = heavyE2eExcludes({ env: process.env, argv: process.argv.slice(2), root: ROOT_DIR });
 // Once per process (vitest loads the config for the root and each project), and only for a run that names no file.
+// Once per full run too (P1-5, review 13.12): test-phases's consistency phase child (`--phase consistency`) names its
+// files to startVitest, not on its command line, and printed the line a second time; the main phase prints it.
 const HEAVY_SHOWN = Symbol.for('ravenseat.heavyE2eLine');
-if (HEAVY_E2E.length && !globalThis[HEAVY_SHOWN] && !namedPaths(process.argv.slice(2), ROOT_DIR).length) {
+const ARGV = process.argv.slice(2);
+const CONSISTENCY_PHASE = ARGV.some((a, i) => a === '--phase' && ARGV[i + 1] === 'consistency');
+if (HEAVY_E2E.length && !globalThis[HEAVY_SHOWN] && !CONSISTENCY_PHASE && !namedPaths(ARGV, ROOT_DIR).length) {
   globalThis[HEAVY_SHOWN] = true;
   process.stderr.write(`${heavyE2eLine(HEAVY_E2E.length)}\n`);
 }

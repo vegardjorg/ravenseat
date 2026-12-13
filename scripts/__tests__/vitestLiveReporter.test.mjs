@@ -55,6 +55,20 @@ describe('the live failure log', () => {
     expect(log).not.toContain('passes');
   });
 
+  it('P1-1: a secret in a failure message or a stack never reaches the log in clear text (the gate logs redact, red first)', () => {
+    const token = ['Bear', 'er ', 'abcdefghij', '0123456789', 'klmnop'].join('');
+    const errs = [];
+    const s = setup({ unhandled: errs });
+    const m = s.mod('tests/a.test.ts');
+    s.rep.onTestCaseResult(testCase(m, 'suite > leaks', 'failed', { errors: [{ name: 'Error', message: `auth failed: ${token}` }] }));
+    errs.push({ type: 'Unhandled Rejection', message: `boom ${token}`, stack: `Error: boom\n    at call (headers: Authorization: ${token})` });
+    s.rep.onTestRunEnd([], errs, 'failed');
+    const log = s.read();
+    expect(log).not.toContain('abcdefghij0123456789');
+    expect(log).toContain('FAIL tests/a.test.ts > suite > leaks | auth failed: Bearer [REDACTED:bearer]');
+    expect(log.match(/\[REDACTED:bearer\]/g)).toHaveLength(3);
+  });
+
   it('A2: an unhandled error is logged with its stack and test file, an RPC timeout marked vitest-rpc', () => {
     const errs = [];
     const s = setup({ unhandled: errs });
