@@ -46,8 +46,12 @@ const DEFAULTS = Object.freeze({
   askAgainMin: 60,
 });
 
-/** The task fields whose change counts as an edit of what the track would do (the changelog). */
-const CONTENT_FIELDS = new Set(['title', 'mission', 'owned_files', 'owner_db', 'shared_patch', 'done_when', 'acceptance', 'bonus']);
+/**
+ * The task fields whose change counts as an edit of what the track would do (the changelog). RETRIAGE-1 (13.12): not
+ * `bonus`: an addition to the mission (`ravenseat edit <id> --bonus`, often the triage notes right after a verdict)
+ * changes neither the mission nor the owned files, so it never voids a triage verdict or a plan review.
+ */
+const CONTENT_FIELDS = new Set(['title', 'mission', 'owned_files', 'owner_db', 'shared_patch', 'done_when', 'acceptance']);
 
 const DAY_MS = 86_400_000;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -89,18 +93,15 @@ function ruleSetup(config) {
   };
 }
 
-/** Is this bonus the queue's own triage bookkeeping (the adjust note, or the owner's answer to a triage question)? */
-const ownTriageText = (text) => /^(?:TRIAGE |PLAN REVIEW |OWNER_ANSWER (?:triage|planreview)-)/.test(String(text ?? ''));
-
 /**
  * When the task's content was last changed (ms), or NaN when nothing says. The latest of: added, approved (a
- * proposal), each addition to the mission (bonus) except the triage's own, the changelog entries that change a
- * content field (CONTENT_FIELDS) of this task, and `missionMtimeMs` (the mission file, when the caller read it).
+ * proposal), the owner's own edit (edited_at), the changelog entries that change a content field (CONTENT_FIELDS) of
+ * this task, and `missionMtimeMs` (the mission file, when the caller read it). RETRIAGE-1: an addition to the mission
+ * (bonus) is no edit, whoever added it (before, only the triage's own and the owner's triage answers were left out).
  */
 function lastEdit(o, queue, { missionMtimeMs = null } = {}) {
   // edited_at too: the changelog keeps only its last entries now (QUEUE-SIZE), so an older edit fell out (audit 11.12).
   const times = [ms(o?.added_at), ms(o?.approved), ms(o?.edited_at)];
-  for (const b of Array.isArray(o?.bonus) ? o.bonus : []) if (!ownTriageText(b?.text)) times.push(ms(b?.time));
   for (const e of Array.isArray(queue?.changelog) ? queue.changelog : []) {
     if (e?.undone) continue;
     if ((e?.changes ?? []).some((c) => c?.id === o?.id && CONTENT_FIELDS.has(c.field))) times.push(ms(e.at));

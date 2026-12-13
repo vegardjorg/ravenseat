@@ -20,8 +20,8 @@
 //   notes   the note goes into the mission as an addition (the bonus, "PLAN REVIEW notes"), then the task can start.
 //   ask     advisory (the default): the same as notes. block (planReview.mode, off by default since it stops work): an
 //           owner question planreview-<id> with choices (Keep and start anyway, Rewrite); the task waits on it.
-// A note without a file:line reference is dropped (recorded as ok with a remark): a vague note costs the track more than
-// it gives.
+// A note that names no file (RETRIAGE-1: a file:line or a path, the line number optional) is dropped (recorded as ok
+// with a remark): a vague note costs the track more than it gives.
 //
 // Pure logic (no file I/O). Used by lib/queueTriage.js and cli/triage.mjs. Tested in lib/__tests__/planReview.test.ts.
 // =============================================================
@@ -33,6 +33,18 @@ const RESULTS = Object.freeze(['ok', 'notes', 'ask']);
 const DEFAULTS = Object.freeze({ mode: 'advisory', classes: Object.freeze(['D+']) });
 /** A file:line reference: a path with an extension, a colon and a line number. */
 const FILE_LINE = /[\w./\\-]+\.[A-Za-z0-9]+:\d+/;
+/**
+ * RETRIAGE-1 (13.12): a note that names a file is kept, with or without a line number: a file:line, a path with a
+ * folder and an extension (cli/orchestrator.mjs), or a file name with a code or text extension (guards.js). Words like
+ * "e.g.", "3.5" or "and/or" name no file.
+ */
+const NAMES_FILE = new RegExp(
+  [
+    FILE_LINE.source,
+    String.raw`[\w.-]+(?:[\\/][\w.-]+)+\.[A-Za-z][A-Za-z0-9]*`,
+    String.raw`\b[\w-]+\.(?:m?[jt]sx?|c[jt]s|json|md|ya?ml|sql|py|sh|ps1|toml|css|html?)\b`,
+  ].join('|'),
+);
 const NOTE_MAX = 1500;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -157,10 +169,10 @@ function recordPlanReview(queue, id, { result, note = null, setup, by = null, no
   const day = String(now).slice(0, 10);
   // The review is in: the ask marker goes, as recordTriage clears it (audit 11.12).
   delete o.triage_asked;
-  // file:line or no note: a vague note is dropped, the review counts as ok.
-  if (result !== 'ok' && !FILE_LINE.test(text)) {
+  // A file named (RETRIAGE-1: file:line or a path) or no note: a vague note is dropped, the review counts as ok.
+  if (result !== 'ok' && !NAMES_FILE.test(text)) {
     o.plan_review = { result: 'ok', at: now, dropped: result, ...(by ? { by: String(by) } : {}) };
-    o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ${result} dropped: no file:line in the note`];
+    o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ${result} dropped: the note names no file`];
     return { error: null, question: null, dropped: true, task: o };
   }
   let question = null;
@@ -209,7 +221,7 @@ function summary(o) {
   const r = o?.plan_review;
   if (!isObject(r) || !RESULTS.includes(r.result)) return null;
   const day = typeof r.at === 'string' ? r.at.slice(0, 10) : '?';
-  const extra = r.dropped ? `, a ${r.dropped} note dropped (no file:line)` : r.question ? `, owner question ${r.question}` : '';
+  const extra = r.dropped ? `, a ${r.dropped} note dropped (it names no file)` : r.question ? `, owner question ${r.question}` : '';
   return `${r.result} (${day}${extra})${r.note ? `: ${r.note}` : ''}`;
 }
 

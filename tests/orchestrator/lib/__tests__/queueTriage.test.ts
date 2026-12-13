@@ -102,9 +102,27 @@ describe('when a task needs a triage verdict (needsTriage)', () => {
       ],
     });
     expect(T.lastEdit(o, { tasks: [o] })).toBe(Date.parse(ago(10)));
-    // Another addition counts.
-    const p = { ...o, bonus: [...(o.bonus as object[]), { time: ago(0.2), text: 'more' }] };
-    expect(T.lastEdit(p, { tasks: [p] })).toBe(Date.parse(ago(0.2)));
+  });
+
+  it('RETRIAGE-1: a bonus after the verdict keeps it; a mission or owned_files change voids it', () => {
+    // `ravenseat edit <id> --bonus "..."` right after `triage --verdict ready`: a bonus entry and a changelog row
+    // (fields bonus and remarks). An addition is no edit of what the track does, so the verdict holds.
+    const o = task('A', {
+      added_at: ago(10),
+      triage: { verdict: 'ready', at: ago(0.3) },
+      bonus: [{ time: ago(0.2), text: 'triage notes: see cli/orchestrator.mjs' }],
+    });
+    const bonusEdit: Queue = {
+      tasks: [o],
+      changelog: [{ nr: 1, at: ago(0.2), by: 'x', action: 'edit', changes: [{ id: 'A', field: 'bonus' }, { id: 'A', field: 'remarks' }] }],
+    };
+    expect(T.lastEdit(o, bonusEdit)).toBe(Date.parse(ago(10)));
+    expect(need(o, bonusEdit).need).toBe(false);
+    for (const field of ['mission', 'owned_files']) {
+      const edit: Queue = { tasks: [o], changelog: [{ nr: 1, at: ago(0.2), by: 'x', action: 'edit', changes: [{ id: 'A', field }] }] };
+      expect(T.lastEdit(o, edit)).toBe(Date.parse(ago(0.2)));
+      expect(need(o, edit, { triage: { minAgeDays: 0.1 } }).need).toBe(true);
+    }
   });
 
   it('config off: the helper switch (queue.json or config), minAgeDays null with agentAdded false', () => {
