@@ -45,7 +45,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS } from './test-changed.mjs';
-import { heavyE2eExcludes, sequencerClass } from './test-sequencer.mjs';
+import { heavyE2eExcludes, PHASE_EXCLUDE, sequencerClass } from './test-sequencer.mjs';
 import { devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 import { createRequire } from 'node:module';
@@ -393,6 +393,9 @@ async function phase(name, extra = []) {
   // TEST-EFF-3: the red-team files of `npm run redteam` run there (gates.full runs it right after this suite), so the
   // main suite leaves them out unless RAVENSEAT_REDTEAM=1: the six light ones ran twice in every full gate.
   const redteam = process.env.RAVENSEAT_REDTEAM === '1' ? [] : redteamScriptFiles();
+  // PHASE-EXCLUDE (review 13.12): cliExclude reaches vitest's root config only, never its projects, so the main phase ran
+  // the consistency and light red-team files again. vitest.config.mjs adds this list to every project (runExcludes).
+  globalThis[PHASE_EXCLUDE] = name === 'consistency' ? [] : [...consistency, ...redteam];
   const options =
     name === 'consistency'
       ? { root: ROOT, run: true, watch: false, name: CONSISTENCY_LABEL }

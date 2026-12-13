@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { afterAll, describe, expect, it } from 'vitest';
@@ -178,6 +179,30 @@ describe('vitest.config.mjs loads with the pool and string globs only (TEST-EFF-
     const out = JSON.parse(r.stdout.trim().split('\n').at(-1));
     expect(out).toMatchObject({ bad: [], nested: false, maxWorkers: LOCAL_MAX_WORKERS, n: 3 });
     expect(out.forks).toBe(poolFor({ argv: [], env: {} }).forks);
+  });
+
+  // PHASE-EXCLUDE (review 13.12): vitest gives --exclude to the root config only, so the projects listed the file anyway.
+  it('a --exclude on the command line leaves the file out of every project (vitest list)', () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const file = 'tests/orchestrator/__tests__/redteam/hermeticEnv.test.ts';
+    const bin = path.join(path.dirname(createRequire(import.meta.url).resolve('vitest/package.json')), 'vitest.mjs');
+    const env = { ...process.env };
+    delete env.CI;
+    const list = (...extra) => spawnSync(process.execPath, [bin, 'list', '--filesOnly', ...extra, file], { cwd: root, env, encoding: 'utf8', timeout: 120_000 });
+    const plain = list();
+    expect(plain.stdout, plain.stderr).toContain(file);
+    const left = list('--exclude', file);
+    expect(left.stdout, left.stderr).not.toContain(file);
+    // test-phases's main phase (in-process startVitest, no --exclude on its command line): the list it sets reaches
+    // every project's exclude when vitest loads the config.
+    const code = [
+      `globalThis[Symbol.for('ravenseat.phaseExclude')] = [${JSON.stringify(file)}];`,
+      `const { default: c } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'vitest.config.mjs')).href)});`,
+      `console.log(JSON.stringify(c.test.projects.map((p) => (p.test.exclude ?? []).includes(${JSON.stringify(file)}))));`,
+    ].join('\n');
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout.trim().split('\n').at(-1))).toEqual([true, true, true]);
   });
 });
 
