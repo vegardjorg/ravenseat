@@ -36,11 +36,13 @@
 // and writer "orchestrator" (`legacy: false`), so after the upgrade it runs the quick gates once more. An entry that HAS
 // a writer other than "orchestrator" is never accepted, by any caller.
 //
-// Tamper check (recordRun): gates.mjs reads the store's text before the first gate command starts and compares it when
-// the last one has exited. When it changed during the run (a gate command wrote to it, or another writer did at the
-// same moment), the store is put back as it was BEFORE the run (whatever was written during the run is dropped) and the
-// run's own entry is appended as RED with `tampered: true`. A concurrent orchestrator run then loses its entry and runs
-// again: the safe direction. A process that writes after gates.mjs has exited is not caught (no OS isolation, below).
+// Tamper check (recordRun): gates.mjs opens a window before the first gate command starts (openWindow: a snapshot of the
+// store in its own memory) and compares when the last one has exited. What changed during the run that no locked writer
+// sealed (a gate command wrote to it, or wrote outside the lock) is put back as it was BEFORE the run and the run's own
+// entry is appended as RED with `tampered: true`. EVIDENCE-LOCK-1 (see "run windows and run files" below): the lock is
+// held only to open the window and to record, so runs of one project run their commands side by side, and another
+// run's locked write during the window is no tampering. A process that writes after gates.mjs has exited is not caught
+// (no OS isolation, below).
 // recordRun also takes a `tamperReason` from the caller (gates.mjs: git hooks or executing config changed during the run,
 // lib/gitExecSurface.js): the run is then red with `tampered: true` and `tamper_reason` naming what changed.
 // RACE-1: every writer takes the evidence lock (`<store>.lock`, the slot gates.mjs holds for a recording run): append
@@ -111,8 +113,8 @@
 // "CI GREEN at T (CI), a run that already finished on exactly this commit". Friction: none added (it removes a local
 // full run where CI already proved the tip); one gh call per push-check and per guarded base push while it is on and
 // the tip has no local proof. Off by default because it trusts the remote CI setup in place of the local gates.
-// Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/pushProof (one small file, written
-// atomically; git through an injected runner).
+// Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/openWindow/extendWindow/closeWindow/
+// liveWindows/pushProof (one small file and the run folder beside it, written atomically; git through an injected runner).
 // Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts;
 // the lock in lib/__tests__/gateEvidenceAppendLock.test.ts.
 // =============================================================
@@ -254,8 +256,8 @@ function parseStore(text) {
   return { version: 1, entries: [] };
 }
 
-/** The store file's raw text, or null when it cannot be read (the tamper check compares it before and after a run). */
-function readStoreText(file) {
+/** The compacted store file's raw text, or null when it cannot be read. */
+function readRaw(file) {
   try {
     return fs.readFileSync(file, 'utf8');
   } catch {
@@ -263,9 +265,27 @@ function readStoreText(file) {
   }
 }
 
-/** The store's content; an empty store when the file is missing or broken (missing evidence is the safe direction). */
+/**
+ * The store's whole state as one text, for a whole-store compare (recordRun with a text `before`): the compacted file's
+ * raw text, null when there is neither it nor a run file; with run files (EVIDENCE-LOCK-1) a JSON text of the entries a
+ * reader sees plus every file of the run folder by name and hash, so any write anywhere in the store changes it.
+ */
+function readStoreText(file) {
+  const raw = readRaw(file);
+  const dir = readRunDir(file);
+  if (!Object.keys(dir.files).length && !dir.sealedText) return raw;
+  const files = Object.entries(dir.files).map(([n, t]) => `${n}:${textHash(t)}`);
+  return JSON.stringify({ version: 1, entries: [...parseStore(raw).entries, ...sealedEntries(dir)], run_files: files, sealed: dir.sealedText });
+}
+
+/**
+ * The store's content: the compacted file's entries, then the sealed run files' entries in the order they were written
+ * (EVIDENCE-LOCK-1). An empty store when nothing can be read (missing evidence is the safe direction).
+ */
 function readStore(file) {
-  return parseStore(readStoreText(file));
+  const store = parseStore(readRaw(file));
+  const dir = readRunDir(file);
+  return Object.keys(dir.sealed).length ? { version: 1, entries: [...store.entries, ...sealedEntries(dir)] } : store;
 }
 
 /**
@@ -419,12 +439,7 @@ function withStoreLock(file, fn, { lockHeld = false, waitMs = LOCK_WAIT_MS, poll
   const t0 = Date.now();
   const done = (value) => ({ ran: true, value, waitedMs: Date.now() - t0 });
   const GQ = require('./gateQueue.js');
-  const nested = () => {
-    if (lockHeldByParent(env, file)) return true;
-    const mark = GQ.parentMark(env);
-    return !!mark?.locks.includes(lockToken(file));
-  };
-  if (lockHeld || nested()) return done(fn());
+  if (lockHeld || isNested(env, file)) return done(fn());
   const root = lockRoot(file);
   let failedRounds = 0;
   let announced = false;
@@ -448,7 +463,7 @@ function withStoreLock(file, fn, { lockHeld = false, waitMs = LOCK_WAIT_MS, poll
       }
     }
     const left = t0 + waitMs - Date.now();
-    if (left <= 0) return { ran: false, gaveUp: true, waitedMs: Date.now() - t0 };
+    if (left <= 0) return { ran: false, gaveUp: true, holders: r.holders, waitedMs: Date.now() - t0 };
     pauseSync(Math.min(pollMs, left));
   }
 }
@@ -470,10 +485,16 @@ function defaultOnWait(holders, { waitMs }) {
 function append(file, e, o = {}) {
   try {
     if (!file || !e) return false;
+    // EVIDENCE-LOCK-1: a write inside a gate run that has a window open on this store (QUEUE_EVIDENCE_LOCK or the run
+    // mark) goes into the compacted file without the lock and unsealed, as before, so that run's tamper check sees it.
+    if (!o.lockHeld && isNested(o.env ?? process.env, file)) {
+      writeStore(file, add(parseStore(readRaw(file)), e));
+      return true;
+    }
     const r = withStoreLock(
       file,
       () => {
-        writeStore(file, add(readStore(file), e));
+        writeLocked(file, e);
         return true;
       },
       o,
@@ -484,29 +505,278 @@ function append(file, e, o = {}) {
   }
 }
 
-/**
- * Records a finished run (gates.mjs, in its own process after every gate command has exited). `before` is the store's
- * raw text from readStoreText before the first gate command started. When the text is the same now, the entry is
- * appended. When it changed during the run, the store is put back to `before` and the entry is appended as RED with
- * `tampered: true` (the tamper check at the top). A `tamperReason` from the caller also makes the entry red and tampered
- * (the store stays as it is unless it changed too); `tamper_reason` then names both, and so does `reason` in the result.
- * Never throws. The caller holds the evidence lock (gates.mjs takes it before `before` is read): the appends here never
- * wait for it, and every other writer waits for it (append, withStoreLock), so the compare sees only this run.
- * @param {{ file: string, before: string|null, entry: object|null, tamperReason?: string|null }} r
- * @returns {{ recorded: boolean, tampered: boolean, reason?: string }}
- */
-function recordRun({ file, before, entry: e, tamperReason = null }) {
+// ---- EVIDENCE-LOCK-1: run windows and run files ----
+// Measured 13.12: one merge's full run held the evidence lock for 1,605 s while three receives (plans of 30-120 s) waited
+// 20-30 min each. Now a recording run holds the lock only to open its window and to record (milliseconds):
+//   - openWindow (under the lock, before the first gate command): registers the run's window in <data>/gate-evidence.d/
+//     windows/<id>.json (pid, until) and keeps a snapshot IN THIS PROCESS's memory: the compacted file's text, every run
+//     file's text and the sealed list. Nothing a gate command can write is ever read back as "this was mine".
+//   - a locked write (writeLocked: recordRun, append) while another live window is open goes into a run file of its own,
+//     <data>/gate-evidence.d/<seq>-<id>.json, and its name and hash into the sealed list (sealed.json), both under the
+//     lock; with no other live window open it compacts: the compacted file gets the sealed entries and the new one, and
+//     the run folder is emptied (so the compacted file never changes while a window is open).
+//   - recordWindow (recordRun with a window, under the lock): tampered when the compacted file changed, a run file or a
+//     sealed line from before the window changed or went, or a run file appeared that no locked writer sealed. Those are
+//     put back (the window's snapshot) or removed, and the run's entry is red tampered, as before. A file another run
+//     sealed under the lock during the window stays and is no tampering.
+// Readers (readStore) see the compacted entries, then the sealed run files in the order they were written; an unsealed
+// file is never read. A window whose pid is gone or whose `until` passed is not live (a run that died leaves none that
+// counts). Limit, on purpose (owner question EVIDENCE-LOCK-1): the agents run as the same OS user, so a process that
+// takes the lock and writes both a run file and its sealed line by hand is not told from another run; the same class as a
+// process that writes after gates.mjs has exited, which the whole-run lock did not catch either.
+const RUN_DIR = 'gate-evidence.d';
+const SEALED_NAME = 'sealed.json';
+const WINDOWS_NAME = 'windows';
+/** The longest a window counts as live, whatever its run asked for. */
+const WINDOW_MAX_SEC = 24 * 3600;
+const textHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+/** A run file's name: not the sealed list, not the windows folder, not a tmp file of an atomic write. */
+const isRunFileName = (n) => n !== SEALED_NAME && n !== WINDOWS_NAME && !n.endsWith('.tmp') && !n.startsWith('.');
+
+/** The run folder of a store (EVIDENCE-LOCK-1). */
+function runDir(file) {
+  return path.join(path.dirname(path.resolve(String(file))), RUN_DIR);
+}
+/** The folder of the open run windows of a store. */
+function windowsDir(file) {
+  return path.join(runDir(file), WINDOWS_NAME);
+}
+
+/** The run folder now: { files: { name: text }, sealed: { name: hash }, sealedText }. Missing: all empty. */
+function readRunDir(file) {
+  const dir = runDir(file);
+  const out = { files: {}, sealed: {}, sealedText: null };
+  let names;
   try {
+    names = fs.readdirSync(dir).sort();
+  } catch {
+    return out; // no run folder: nothing written while a window was open
+  }
+  for (const n of names) {
+    if (!isRunFileName(n)) continue;
+    try {
+      out.files[n] = fs.readFileSync(path.join(dir, n), 'utf8');
+    } catch {
+      // error-ignored: a folder or a file that went: not a run file
+    }
+  }
+  out.sealedText = readRaw(path.join(dir, SEALED_NAME));
+  try {
+    const s = JSON.parse(String(out.sealedText));
+    if (isObject(s)) for (const [n, h] of Object.entries(s)) if (typeof h === 'string') out.sealed[n] = h;
+  } catch {
+    // error-ignored: no list or a broken one: nothing is sealed
+  }
+  return out;
+}
+
+/** The entries of the sealed run files whose text still has the sealed hash, in name (= write) order. Pure. */
+function sealedEntries(dir) {
+  const out = [];
+  for (const n of Object.keys(dir.files).sort()) {
+    if (dir.sealed[n] !== textHash(dir.files[n])) continue;
+    try {
+      const e = JSON.parse(dir.files[n]);
+      if (isObject(e)) out.push(e);
+    } catch {
+      // error-ignored: not an entry
+    }
+  }
+  return out;
+}
+
+/** Is an ancestor gate run of this process holding a window (or, before EVIDENCE-LOCK-1, the lock) on this store? */
+function isNested(env, file) {
+  if (lockHeldByParent(env, file)) return true;
+  const mark = require('./gateQueue.js').parentMark(env);
+  return !!mark?.locks.includes(lockToken(file));
+}
+
+/** The live windows of a store other than `except`: the pid runs and `until` has not passed. */
+function liveWindows(file, { except = null, now = Date.now() } = {}) {
+  const { pidAlive } = require('./mergeLock.js');
+  const out = [];
+  let names = [];
+  try {
+    names = fs.readdirSync(windowsDir(file));
+  } catch {
+    return out;
+  }
+  for (const n of names) {
+    if (!n.endsWith('.json') || n === `${except}.json`) continue;
+    try {
+      const w = JSON.parse(fs.readFileSync(path.join(windowsDir(file), n), 'utf8'));
+      if (Number.isInteger(w?.pid) && Date.parse(w.until) > now && pidAlive(w.pid)) out.push({ id: n.slice(0, -5), ...w });
+    } catch {
+      // error-ignored: a broken or vanished window is not live
+    }
+  }
+  return out;
+}
+
+/** Removes every run file and the sealed list (the windows stay). Caller holds the lock. */
+function clearRunFiles(file) {
+  const dir = runDir(file);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) if (n !== WINDOWS_NAME) fs.rmSync(path.join(dir, n), { force: true, recursive: true });
+}
+
+/**
+ * Writes one entry while this process holds the lock (EVIDENCE-LOCK-1): into a sealed run file of its own while another
+ * live window is open (`except`: the caller's own window), else compacted with the sealed run files into the store file.
+ */
+function writeLocked(file, e, { except = null } = {}) {
+  if (liveWindows(file, { except }).length) {
+    const dir = readRunDir(file);
+    const seqs = Object.keys(dir.files).map((n) => Number(/^(\d{12})-/.exec(n)?.[1] ?? 0));
+    const seq = String(Math.max(0, ...seqs) + 1).padStart(12, '0');
+    const name = `${seq}-${String(e.id ?? newId()).replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+    const text = JSON.stringify(e);
+    FB.writeText(path.join(runDir(file), name), text);
+    FB.writeJson(path.join(runDir(file), SEALED_NAME), { ...dir.sealed, [name]: textHash(text) });
+    return;
+  }
+  const dir = readRunDir(file);
+  let store = parseStore(readRaw(file));
+  for (const s of sealedEntries(dir)) store = add(store, s);
+  writeStore(file, add(store, e));
+  if (Object.keys(dir.files).length || dir.sealedText != null) clearRunFiles(file);
+}
+
+/** What a window keeps in memory: the compacted file's text, the run files' texts and the sealed list. */
+function stateNow(file) {
+  const dir = readRunDir(file);
+  return { raw: readRaw(file), files: dir.files, sealed: dir.sealed };
+}
+
+/**
+ * Opens a run's window before its first gate command (EVIDENCE-LOCK-1): under the lock (or `lockHeld`), registers the
+ * window (pid, until = now + ceilingSec, at most WINDOW_MAX_SEC; 0 = the most) and takes the snapshot recordRun compares.
+ * Bounded wait as append. Never throws: { opened: false, gaveUp?, holders?, waitedMs? } when it could not.
+ * @returns {{ opened: boolean, window?: object, gaveUp?: boolean, holders?: object[], waitedMs?: number }}
+ */
+function openWindow(file, { ceilingSec = 0, lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, now = Date.now() } = {}) {
+  try {
+    const id = `gw-${now.toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+    const sec = ceilingSec > 0 ? Math.min(ceilingSec, WINDOW_MAX_SEC) : WINDOW_MAX_SEC;
+    const r = withStoreLock(
+      file,
+      () => {
+        FB.writeJson(path.join(windowsDir(file), `${id}.json`), { pid: process.pid, started: new Date(now).toISOString(), until: new Date(now + sec * 1000).toISOString(), ceilingSec: sec });
+        return stateNow(file);
+      },
+      { lockHeld, waitMs, pollMs, env, onWait },
+    );
+    if (!r.ran) return { opened: false, gaveUp: r.gaveUp === true, holders: r.holders ?? [], waitedMs: r.waitedMs };
+    return { opened: true, waitedMs: r.waitedMs, window: { kind: 'window', id, file, ...r.value } };
+  } catch {
+    return { opened: false }; // error-ignored: no window means no evidence for this run (the safe direction)
+  }
+}
+
+/** Raises a window's `until` to now + ceilingSec (only up). Any error leaves it as it was. */
+function extendWindow(win, ceilingSec) {
+  try {
+    if (!win?.id || !(ceilingSec > 0)) return false;
+    const f = path.join(windowsDir(win.file), `${win.id}.json`);
+    const w = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const until = Date.now() + Math.min(ceilingSec, WINDOW_MAX_SEC) * 1000;
+    if (!(until > Date.parse(w.until))) return false;
+    FB.writeJson(f, { ...w, until: new Date(until).toISOString(), ceilingSec: Math.min(ceilingSec, WINDOW_MAX_SEC) });
+    return true;
+  } catch {
+    return false; // error-ignored: the window keeps its old until
+  }
+}
+
+/** Closes a window (its file goes); idempotent. */
+function closeWindow(win) {
+  try {
+    if (win?.id) fs.rmSync(path.join(windowsDir(win.file), `${win.id}.json`), { force: true });
+  } catch {
+    // error-ignored: a window left behind is not live once its pid is gone
+  }
+}
+
+/**
+ * The tamper check for a window (EVIDENCE-LOCK-1), under the lock: what changed in the store since the snapshot that no
+ * locked writer sealed. Returns the reason text or null, and puts the store back: the compacted file and the run files
+ * and sealed lines from before the window as they were, every unsealed new file removed; sealed new files stay.
+ */
+function windowTamper(file, win) {
+  const now = stateNow(file);
+  const changedRaw = now.raw !== win.raw;
+  const changedOld = Object.keys(win.files).filter((n) => now.files[n] !== win.files[n]);
+  const changedSealed = Object.keys(win.sealed).filter((n) => now.sealed[n] !== win.sealed[n]);
+  const isNew = (n) => !(n in win.files);
+  const unsealed = Object.keys(now.files).filter((n) => isNew(n) && now.sealed[n] !== textHash(now.files[n]));
+  if (!changedRaw && !changedOld.length && !changedSealed.length && !unsealed.length) return null;
+  const dir = runDir(file);
+  if (changedRaw) {
+    if (win.raw == null) fs.rmSync(file, { force: true });
+    else FB.writeText(file, win.raw);
+  }
+  for (const n of changedOld) FB.writeText(path.join(dir, n), win.files[n]);
+  for (const n of unsealed) fs.rmSync(path.join(dir, n), { force: true, recursive: true });
+  const kept = Object.fromEntries(Object.keys(now.files).filter((n) => isNew(n) && !unsealed.includes(n)).map((n) => [n, now.sealed[n]]));
+  if (Object.keys(win.sealed).length || Object.keys(kept).length) FB.writeJson(path.join(dir, SEALED_NAME), { ...win.sealed, ...kept });
+  else fs.rmSync(path.join(dir, SEALED_NAME), { force: true });
+  return 'the evidence store changed during the run';
+}
+
+/** recordRun with a window (EVIDENCE-LOCK-1): the lock only for the compare and the write, then the window closes. */
+function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait }) {
+  const r = withStoreLock(
+    file,
+    () => {
+      const changed = windowTamper(file, win);
+      const reason = [changed, tamperReason].filter(Boolean).join('; ');
+      writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : e, { except: win.id });
+      closeWindow(win);
+      return reason ? { recorded: true, tampered: true, ...(tamperReason ? { reason } : {}) } : { recorded: true, tampered: false };
+    },
+    { waitMs, pollMs, env, onWait },
+  );
+  closeWindow(win);
+  return r.ran ? r.value : { recorded: false, tampered: false, gaveUp: r.gaveUp === true };
+}
+
+/**
+ * Records a finished run (gates.mjs, in its own process after every gate command has exited). `before` is a window from
+ * openWindow (EVIDENCE-LOCK-1: the lock is taken here, only for the compare and the write; see recordWindow), or, as
+ * before, the store's text from readStoreText before the first gate command started, with the caller holding the lock
+ * for the whole run. Text: when it is the same now, the entry is appended; when it changed during the run, the store is
+ * put back to `before` and the entry is appended as RED with `tampered: true` (the tamper check at the top). A
+ * `tamperReason` from the caller also makes the entry red and tampered (the store stays as it is unless it changed too);
+ * `tamper_reason` then names both, and so does `reason` in the result. Never throws.
+ * @param {{ file: string, before: string|null|object, entry: object|null, tamperReason?: string|null, waitMs?: number,
+ *   pollMs?: number, env?: object, onWait?: Function }} r
+ * @returns {{ recorded: boolean, tampered: boolean, reason?: string, gaveUp?: boolean }}
+ */
+function recordRun({ file, before, entry: e, tamperReason = null, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait }) {
+  try {
+    if (before?.kind === 'window' && !e) closeWindow(before);
     if (!file || !e) return { recorded: false, tampered: false };
+    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, waitMs, pollMs, env, onWait });
     const storeChanged = readStoreText(file) !== before;
     // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
     if (!storeChanged && !tamperReason) return { recorded: append(file, e, { lockHeld: true }), tampered: false };
     const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
     const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
-    if (storeChanged) writeStore(file, add(parseStore(before), red));
+    if (storeChanged) {
+      // `before` holds every entry a reader saw then (readStoreText), so the run folder goes with the rest of the change.
+      writeStore(file, add(parseStore(before), red));
+      clearRunFiles(file);
+    }
     const recorded = storeChanged ? true : append(file, red, { lockHeld: true });
     return { recorded, tampered: true, ...(tamperReason ? { reason } : {}) };
   } catch {
+    if (before?.kind === 'window') closeWindow(before);
     return { recorded: false, tampered: false }; // error-ignored: no evidence is the safe direction
   }
 }
@@ -1311,6 +1581,13 @@ module.exports = {
   lockRoot,
   lockWaitMs,
   recordRun,
+  RUN_DIR,
+  runDir,
+  windowsDir,
+  openWindow,
+  extendWindow,
+  closeWindow,
+  liveWindows,
   isLegacy,
   trusted,
   coverage,
