@@ -1556,6 +1556,9 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats). GT-1b (review L3):
     // from the budget granted now, not the ceiling a pick could reach; a pick that raises the budget raises it
     // (raiseLease, from dynamicBudgetFor). GT-LEASE-1: never under one long full run (leaseStartSec).
+    // FAILFAST-RERUN-1: the pass over the commands a fail-fast run skipped (after a green file rerun, a fresh budget)
+    // takes the command rerun's place: a run with that pass never gets a command rerun (ranAfterFileRerun in RERUN), so
+    // it still fits in the three budgets (first run, file rerun, skipped commands).
     ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: leaseStartSec() }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).

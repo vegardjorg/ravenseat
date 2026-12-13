@@ -38,7 +38,8 @@ const FAKE_VITEST = [
   '  if (isRed) red.push(f);',
   "  console.log(isRed ? ` ❯ ${f} (1 test | 1 failed) 3ms` : ` ✓ ${f} (1 test) 2ms`);",
   '}',
-  "for (const f of red) console.log(` FAIL  ${f} > it works\\nAssertionError: expected 1 to be 2`);",
+  // No `AssertionError:` headline: the quarantine (lib/quarantine.js testsOnlyRed) reads one as a red beyond the files.
+  "for (const f of red) console.log(` FAIL  ${f} > it works\\n  expected 1 to be 2`);",
   'const ok = files.length - red.length;',
   "const parts = [red.length ? `${red.length} failed` : null, ok ? `${ok} passed` : null].filter(Boolean).join(' | ');",
   "console.log(`\\n Test Files  ${parts} (${files.length})\\n      Tests  ${parts} (${files.length})\\n   Start at  10:00:00\\n   Duration  1.00s`);",
@@ -62,7 +63,7 @@ afterAll(() => {
 });
 
 /** A main checkout with a bare remote, a data folder, the fake vitest on PATH, and gates.failFast on a full run. */
-function project(tests: Record<string, string>, full: string[]) {
+function project(tests: Record<string, string>, full: string[], gates: Record<string, unknown> = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-failfast-rerun-'));
   temporary.push(root);
   const bare = path.join(root, 'remote.git');
@@ -91,7 +92,7 @@ function project(tests: Record<string, string>, full: string[]) {
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(
     configFile,
-    JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, ownerAsk: false, minTasks: 1 }, gates: { full, failFast: true } }),
+    JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, ownerAsk: false, minTasks: 1 }, gates: { full, failFast: true, ...gates } }),
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -130,7 +131,7 @@ function project(tests: Record<string, string>, full: string[]) {
     const rows = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
     return rows.filter((r) => r.event === 'gate').at(-1) ?? {};
   };
-  return { gatesRun, calls, evidence, gateRow };
+  return { data, gatesRun, calls, evidence, gateRow };
 }
 
 describe('a fail-fast red full run: file rerun, then the skipped commands (FAILFAST-RERUN-1)', () => {
@@ -181,5 +182,20 @@ describe('a fail-fast red full run: file rerun, then the skipped commands (FAILF
     const entry = p.evidence().at(-1);
     expect(entry).toMatchObject({ kind: 'full', ok: false, exit: 1, failed: ['node redteam-red.js'], flaky_files: [A] });
     expect(p.gateRow()).toMatchObject({ exit: 1, failed: ['node redteam-red.js'], not_run: ['node last.js'] });
+  }, 120_000);
+
+  // Security M1 (fix round): the fail-closed guard after the quarantine step. A quarantined red file clears the suite's
+  // red, but the skipped command never ran on the commit, so the run is red with that command failing.
+  it('A4 fail closed: a quarantine that greens the red suite never ends the run green while a skipped command never ran', () => {
+    const p = project({ [A]: 'red' }, ['vitest run', 'node redteam.js'], { quarantine: 'report' });
+    fs.writeFileSync(
+      path.join(p.data, 'quarantine.json'),
+      JSON.stringify({ entries: [{ test: A, reason: 'fake-known flake', added_by: 'owner', expires: '2099-12-31' }] }),
+    );
+    const r = p.gatesRun();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('Not green: node redteam.js never ran on this commit (fail-fast skipped). The run stays red.');
+    expect(p.calls()).toEqual(['run', `run ${A}`]);
+    expect(p.evidence().at(-1)).toMatchObject({ kind: 'full', ok: false, exit: 1, failed: ['node redteam.js'] });
   }, 120_000);
 });
