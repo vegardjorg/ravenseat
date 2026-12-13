@@ -5,7 +5,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Added
+- Turns and tools counts whole Reads of saved tool outputs, and the read guard logs each with its size (measurement only).
+
+### Changed
+- Test files remove their temp folders, and a test run first sweeps our test folders older than one day.
+
 ### Fixed
+- The owner-wait tests start every command with an explicit clean environment, and a failing pulse names its exit code and output.
 - OWNER FIRST no longer holds queue steps for queued task notifications, agent hand-backs or scheduled prompts; a removed queued message is matched by its text.
 - The quick gate leaves out red-team files and picks a folder-reading test only for a change in a folder it reads.
 - A refused second receive no longer deletes the running receive's review package.
