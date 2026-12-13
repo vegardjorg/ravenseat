@@ -1,0 +1,161 @@
+/* e2e-ok: runs merge-track.mjs and queue.mjs add in temporary repos (the fold and the add call site of CHANGELOG-FRAG-1) */
+// =============================================================
+// changelogFrag.test.ts: CHANGELOG-FRAG-1 (owner 13.12). Tracks write changelog.d/<id>.md; the merge folds it into
+// CHANGELOG.md under `## Unreleased` in the merge commit and removes the fragment, so no task owns CHANGELOG.md.
+// Locks: (A1) merge-track.mjs folds a track's fragment and the fragment is gone; (A2) `ravenseat add` with CHANGELOG.md
+// in owned_files warns and drops it, and the one-time migration drops it from waiting tasks and tells running ones by
+// bonus; (A3) two tracks with fragments merged one after another give no conflict; (A4) the mission template says so.
+// Temporary repos and queues only. Never the main repo.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const CF = require('../../../../plugin/scripts/orchestrator/lib/changelogFrag.js');
+const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+const TEMPLATE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'mission-template.md');
+// merge-track.mjs refuses a test identity, so the merges here run as a plain one (as mergeOnce.test.ts does).
+const IDENT = { GIT_AUTHOR_NAME: 'Frag Merge', GIT_AUTHOR_EMAIL: 'frag-merge@test.local', GIT_COMMITTER_NAME: 'Frag Merge', GIT_COMMITTER_EMAIL: 'frag-merge@test.local' };
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) {
+    try { fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* left for the OS */ }
+  }
+});
+
+function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) env[k] = v;
+  return { ...env, ...IDENT, ...extra };
+}
+
+const LOG = ['# Changelog', '', 'Intro.', '', '## Unreleased', '', '### Changed', '- An older change.', '', '## 1.0.0 (2026-01-01)', '', '### Added', '- The start.', ''].join('\n');
+
+/** A temporary repo on develop with CHANGELOG.md, and track branches from it, each with its own file and fragment. */
+function repoWithTracks(tracks: Record<string, string>) {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-frag-')));
+  temporary.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(folder, 'queue.config.json'), QUEUE_ROOT: folder, QUEUE_GIT: repo });
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', identity: { allow: ['frag-merge@test.local'] } }));
+  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 1, resolved: [], tasks: [] }));
+  g(['init', '-q', '-b', 'develop']);
+  // The repo's own setting, so merge-track.mjs's git calls see the same line endings as these.
+  g(['config', 'core.autocrlf', 'false']);
+  fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), LOG);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+  g(['add', '--', 'CHANGELOG.md', 'README.md']);
+  g(['commit', '-q', '-m', 'start']);
+  for (const [id, line] of Object.entries(tracks)) {
+    g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
+    fs.mkdirSync(path.join(repo, 'lib'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'lib', `${id}.ts`), `export const x = '${id}';\n`);
+    fs.writeFileSync(path.join(repo, 'changelog.d', `${id}.md`), `${line}\n`);
+    g(['add', '--', `lib/${id}.ts`, `changelog.d/${id}.md`]);
+    g(['commit', '-q', '-m', `feat: ${id}`]);
+    g(['switch', '-q', 'develop']);
+  }
+  const mergeTrack = (id: string) => {
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'merge-track.mjs'), `queue/${id}`], { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
+    return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  };
+  return { folder, repo, g, mergeTrack };
+}
+
+describe('CHANGELOG-FRAG-1: fragments, folded at merge', { timeout: 240_000 }, () => {
+  it('A1: a track with changelog.d/X.md merges; CHANGELOG.md gains the line under the open release; the fragment is gone', () => {
+    const p = repoWithTracks({ X: 'Fixed: The thing X fixed.' });
+    const r = p.mergeTrack('X');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('CHANGELOG FOLDED: 1 line(s) from changelog.d/X.md');
+    const log = p.g(['show', 'HEAD:CHANGELOG.md']);
+    const unreleased = log.slice(log.indexOf('## Unreleased'), log.indexOf('## 1.0.0'));
+    expect(unreleased).toContain('### Fixed\n- The thing X fixed.');
+    expect(unreleased).toContain('- An older change.');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('');
+    // Still the merge commit itself, with the track's tip as its second parent.
+    expect(p.g(['rev-parse', 'HEAD^2'])).toBe(p.g(['rev-parse', 'queue/X']));
+    expect(p.g(['status', '--porcelain'])).toBe('');
+  });
+
+  it('A3: two tracks with fragments merged one after another give no conflict; both lines land', () => {
+    const p = repoWithTracks({ A: 'Changed: Change A.', B: 'Changed: Change B.' });
+    const a = p.mergeTrack('A');
+    expect(a.code, a.out).toBe(0);
+    const b = p.mergeTrack('B');
+    expect(b.code, b.out).toBe(0);
+    expect(b.out).not.toMatch(/MUST BE RESOLVED BY HAND|CONFLICT/);
+    const log = p.g(['show', 'HEAD:CHANGELOG.md']);
+    expect(log).toContain('### Changed\n- An older change.\n- Change A.\n- Change B.');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('');
+  });
+
+  it('a fragment in another form is not folded and stays', () => {
+    const p = repoWithTracks({ Y: 'just some text' });
+    const r = p.mergeTrack('Y');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('CHANGELOG NOT FOLDED');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('changelog.d/Y.md');
+  });
+
+  it('fold: a missing group or section is added; an entry is never added twice; a $ stays as it is', () => {
+    const plain = CF.fold('# Changelog\n\n## 1.0.0\n- x\n', [{ kind: 'Added', text: 'New $& thing.' }]);
+    expect(plain).toBe('# Changelog\n\n## Unreleased\n\n### Added\n- New $& thing.\n\n## 1.0.0\n- x\n');
+    const twice = CF.fold(LOG, [{ kind: 'Changed', text: 'An older change.' }]);
+    expect(twice).toBe(LOG);
+    expect(CF.fold(LOG.replace(/\n/g, '\r\n'), [{ kind: 'Hardened', text: 'H.' }])).toContain('\r\n### Hardened\r\n- H.\r\n');
+    expect(CF.isFragment('changelog.d/X-1.md')).toBe(true);
+    expect(CF.isFragment('changelog.d/README.md')).toBe(false);
+    expect(CF.isFragment('changelog.d/sub/X.md')).toBe(false);
+  });
+
+  it('A2: dropOwned and the one-time migration (waiting tasks dropped, running ones told by bonus)', () => {
+    const t = { id: 'T', owned_files: ['lib/a.ts', './CHANGELOG.md'] };
+    expect(CF.dropOwned(t)).toBe(true);
+    expect(t.owned_files).toEqual(['lib/a.ts']);
+    const q = {
+      tasks: [
+        { id: 'W', status: 'waiting', owned_files: ['CHANGELOG.md', 'lib/w.ts'] },
+        { id: 'R', status: 'running', owned_files: ['CHANGELOG.md'] },
+        { id: 'V', status: 'review', owned_files: ['CHANGELOG.md'] },
+      ],
+    };
+    const bonus: string[] = [];
+    const m = CF.migrateQueue(q, (task: { id: string }, text: string) => bonus.push(`${task.id}: ${text}`));
+    expect(m).toEqual({ dropped: ['W'], told: ['R'] });
+    expect(q.tasks[0].owned_files).toEqual(['lib/w.ts']);
+    expect(q.tasks[1].owned_files).toEqual(['CHANGELOG.md']);
+    expect(bonus[0]).toMatch(/^R: CHANGELOG-FRAG-1: write your changelog entry as changelog\.d\/R\.md/);
+  });
+
+  it('A2: ravenseat add with CHANGELOG.md in owned_files warns and drops it', () => {
+    const p = repoWithTracks({});
+    const file = path.join(p.folder, 'new.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify([{ id: 'N', title: 'Task N', domain: 'dom', class: 'K', mission: 'The mission for N, long enough.', value: 5, content_min: 120, owned_files: ['README.md', 'CHANGELOG.md'] }]),
+    );
+    const env = cleanEnv({ QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo, QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl') });
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'add', '--file', file], { cwd: p.repo, env, encoding: 'utf8', timeout: 120_000 });
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    expect(r.status, out).toBe(0);
+    expect(out).toContain('WARNING: N: CHANGELOG.md dropped from owned_files');
+    const q = JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    expect(q.tasks.find((x: { id: string }) => x.id === 'N').owned_files).toEqual(['README.md']);
+    expect(fs.existsSync(path.join(p.folder, 'changelog-frag-migrated'))).toBe(true);
+  });
+
+  it('A4: the mission template tells tracks to write a fragment, not CHANGELOG.md', () => {
+    const t = fs.readFileSync(TEMPLATE, 'utf8');
+    expect(t).toMatch(/write your entry as `changelog\.d\/<ID>\.md`/);
+    expect(t).toMatch(/never edit\s+CHANGELOG\.md/);
+  });
+});

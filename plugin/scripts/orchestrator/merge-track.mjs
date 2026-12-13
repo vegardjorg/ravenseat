@@ -1052,14 +1052,61 @@ const secondParentIsTip = () => {
   );
   process.exit(1);
 };
+/**
+ * CHANGELOG-FRAG-1: every changelog fragment in the merged tree (changelog.d/<id>.md, lib/changelogFrag.js) folded into
+ * CHANGELOG.md under `## Unreleased`, and the fragments removed, in the merge commit itself: staged before the commit
+ * when the merge is still open, else the merge commit is amended (same parents, same message). A fragment in another
+ * form leaves them all in place (one line says so); a git step that fails puts the files back and the merge stands.
+ */
+function foldChangelog({ amend }) {
+  const CF = require('./lib/changelogFrag.js');
+  const ls = gitOk('ls-files', '-z', '--', `${CF.FOLDER}/`);
+  if (ls.status !== 0) return;
+  const frags = ls.stdout.split('\0').filter(CF.isFragment).sort();
+  if (!frags.length) return;
+  const top = git('rev-parse', '--show-toplevel').trim();
+  const entries = [];
+  const bad = [];
+  for (const f of frags) {
+    let text = null;
+    try {
+      text = fs.readFileSync(path.join(top, f), 'utf8');
+    } catch {
+      bad.push(`${f}: not readable`); // error-ignored: named in the NOT FOLDED line below
+      continue;
+    }
+    const p = CF.parseFragment(text);
+    entries.push(...p.entries);
+    for (const e of p.errors) bad.push(`${f}: ${e}`);
+  }
+  if (bad.length) {
+    console.log(`CHANGELOG NOT FOLDED: ${bad.slice(0, 3).join('; ')}. The fragments stay in ${CF.FOLDER}/ for a later merge.`);
+    return;
+  }
+  const file = path.join(top, CF.FILE);
+  const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '# Changelog\n';
+  fs.writeFileSync(file, CF.fold(before, entries));
+  const steps = [['rm', '-q', '--', ...frags], ['add', '--', CF.FILE], ...(amend ? [['commit', '-q', '--amend', '--no-edit']] : [])];
+  for (const s of steps) {
+    const r = gitOk(...s);
+    if (r.status === 0) continue;
+    gitOk('reset', '-q', '--', CF.FILE, ...frags);
+    gitOk('checkout', '-q', 'HEAD', '--', CF.FILE, ...frags);
+    console.log(`CHANGELOG NOT FOLDED: git ${s[0]} failed (${`${r.stderr}${r.stdout}`.trim().split('\n')[0]}); the fragments stay.`);
+    return;
+  }
+  console.log(`CHANGELOG FOLDED: ${entries.length} line(s) from ${frags.join(', ')} into ${CF.FILE} under ${CF.OPEN}; the fragment(s) removed.`);
+}
 const mergeInProgress = gitOk('rev-parse', '-q', '--verify', 'MERGE_HEAD').status === 0;
 if (!mergeInProgress) {
+  foldChangelog({ amend: true });
   secondParentIsTip();
   console.log(`\nMerged and committed by git merge: ${git('log', '--oneline', '-1').trim()}`);
   printGateReuse();
   cleanupAfterMerge();
   process.exit(0);
 }
+foldChangelog({ amend: false });
 const c = gitOk('commit', '--no-edit');
 if (c.status !== 0 && !/nothing to commit/.test(`${c.stdout}${c.stderr}`)) {
   console.error(`commit failed:\n${c.stdout}${c.stderr}`);

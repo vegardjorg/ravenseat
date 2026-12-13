@@ -135,6 +135,8 @@ names the file, so the owner can add it to the task.
 **Git:** `prepare-track` runs `git checkout -B <BRANCH> <base>`; HEAD must be <HEAD> or newer.
 - Commit only on your own branch with `git commit -- <files>` (new files: `git add` first), one command per call (no
   `&&` or `;`: the guard reads each command on its own), after searching for conflict markers.
+- Changelog: write your entry as `changelog.d/<ID>.md` (one line `Added|Changed|Fixed|Hardened: <text>`); never edit
+  CHANGELOG.md: merge folds it in.
 - NEVER push, merge your branch into the base branch, deploy, run a dev server, open a preview or post on GitHub.
 - Stop only processes you started yourself, with the pid you got. NEVER kill by pattern (`taskkill /IM`, `pkill`,
   command line filters): other tracks run the same scripts.
