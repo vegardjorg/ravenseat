@@ -158,6 +158,16 @@ function holdActorError(by, tasks = []) {
 // or touched within spinMin) still holds its slot, so a review pile that is moving still stops new starts.
 // Unlike a hold (park) nothing is stored: the reason is read from the task each time, and it ends by itself when the
 // block closes, the question is answered or the task is touched again.
+//
+// SLOT-FREE-2 (owner 13.12, "the queue must keep working when something waits or hangs"): a run slot is an agent or a
+// gate that runs NOW. SLOT-FREE-1 kept a review task's slot for spinMin after every touch and for a fixed 30 min after
+// receive, so a task that was ready and only waited for the merge lock or a batch held a slot (TEST-CONSOL-1, 13.12).
+// Now a review task keeps its slot only while: a round is live (roundLive), a started reviewer of the current round has
+// not answered (reviewerRuns, read from the time log, 30 min only as the upper bound for one that never answers), or a
+// receive or merge run or gate runs for it (`busy`, guards.js liveBusyIds). Anything else is set aside at once, with
+// no spinMin wait: 'ready, waits for merge', 'waits for review items to be closed', or the open block or card it waits
+// on. Safety is unchanged: a set-aside task keeps its owned files in the conflict check (conflicts.js reads status,
+// never the slot) and counts against maxReview (guards.js spaceUse reviewFull).
 
 /** Open block codes that mean the task waits on the owner (monitor.js BLOCK_CODES). */
 const OWNER_WAIT_CODES = Object.freeze(['owner-question', 'track-question', 'merge-hold', 'merge-guard']);
@@ -166,8 +176,8 @@ const BASE_WAIT_CODES = Object.freeze(['merge-conflict']);
 /** Used when the queue gives no spinMin (lib/trackSpin.js SPIN_DEFAULT_MIN). */
 const SPIN_FALLBACK_MIN = 15;
 /**
- * Fix round 3, M2: right after receive the reviewers run (receive wrote the review package; no review item is recorded
- * yet). The task keeps its slot for up to this many minutes after review_at.
+ * SLOT-FREE-2: the upper bound for a started reviewer that never answers (minutes after its start). A reviewer that
+ * answered (a `done` row) frees the slot at once; before SLOT-FREE-2 this was a fixed window after review_at.
  */
 const REVIEWERS_RUN_MIN = 30;
 /** Round 5: the longest a resumed round without a newer report keeps its slot (minutes after the resume). */
@@ -202,12 +212,71 @@ function lastResumeMs(o) {
   return msOf(r?.time);
 }
 
-/** Fix round 3, M2: the reviewers of the last receive still run (a review package, no review item, review_at < 30 min). */
-function reviewersRun(o, now) {
-  if (!o.review_package || (Array.isArray(o.review_items) && o.review_items.length)) return false;
-  const t = msOf(o.review_at);
-  // Round 5 L4: a bad date is expired; a future time is clamped to now.
-  return Number.isFinite(t) && now - Math.min(t, now) <= REVIEWERS_RUN_MIN * 60_000;
+/** Does the task's last receive have chosen reviewers (a review package and review_reviewers)? Only then can one run. */
+function hasReviewers(o) {
+  return Boolean(o?.review_package) && Array.isArray(o.review_reviewers) && o.review_reviewers.length > 0;
+}
+
+/**
+ * SLOT-FREE-2: the reviewers of the current round, from the time-log rows (hook-time.mjs writes a `start` row per agent,
+ * labelled with the agent id until its transcript names the track, and a `done` row with the track when it answers).
+ * An agent counts for this task when it is of a chosen type (review_reviewers) and started at or after review_at; it is
+ * this task's when one of its rows carries the task's label (or a fix round of it, timeCost.taskIdFor), and another
+ * task's when a row carries another label. `answered`: the chosen types with an answer of this task after review_at.
+ * `running`: the agents with a start and no `done` row yet, not labelled for another task, started within
+ * REVIEWERS_RUN_MIN (the upper bound for one that never answers). An unlabelled running reviewer of a chosen type counts
+ * for every task that chose that type (it errs on keeping a slot, for at most REVIEWERS_RUN_MIN). Pure.
+ * @param {object} o the task
+ * @param {object[]} rows time-log rows (timeCost.readRows)
+ * @param {{ now?: number }} [opt]
+ * @returns {{ chosen: string[], answered: string[], running: { agent: string, type: string, start: string }[] }}
+ */
+function reviewerRuns(o, rows, { now = Date.now() } = {}) {
+  const chosen = hasReviewers(o) ? o.review_reviewers.map(String) : [];
+  const out = { chosen, answered: [], running: [] };
+  const from = msOf(o?.review_at ?? o?.t_receive);
+  if (!chosen.length || !Number.isFinite(from)) return out;
+  const TK = require('../timeCost.js');
+  const bare = (t) => require('../projectRoot.js').bareAgentType(t);
+  const isId = (s) => s === o.id;
+  const agents = new Map();
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r?.agent_id) continue;
+    const t = msOf(r.time);
+    if (!Number.isFinite(t)) continue;
+    let a = agents.get(r.agent_id);
+    if (!a) agents.set(r.agent_id, (a = { type: null, start: t, done: null, mine: false, other: false }));
+    if (r.agent_type) a.type = bare(r.agent_type);
+    if (t < a.start) a.start = t;
+    if (r.event === 'done' && (a.done == null || t > a.done)) a.done = t;
+    const track = typeof r.track === 'string' ? r.track : '';
+    // A start row carries the agent id's head as its label (no track known yet): neither this task's nor another's.
+    if (!track || String(r.agent_id).startsWith(track)) continue;
+    if (TK.taskIdFor(track, isId) === o.id) a.mine = true;
+    else a.other = true;
+  }
+  const answered = new Set();
+  for (const [agent, a] of agents) {
+    if (!chosen.includes(a.type) || a.start < from) continue;
+    if (a.done != null) {
+      if (a.mine && a.done >= from) answered.add(a.type);
+      continue;
+    }
+    // Round 5 L4 (kept): a start in the future is clamped to now; past the upper bound it no longer runs.
+    if (!a.other && now - Math.min(a.start, now) <= REVIEWERS_RUN_MIN * 60_000)
+      out.running.push({ agent, type: a.type, start: new Date(a.start).toISOString() });
+  }
+  out.answered = chosen.filter((t) => answered.has(t));
+  return out;
+}
+
+/**
+ * SLOT-FREE-2: does a started reviewer of the current round still run? Read from the time-log rows (reviewerRuns), never
+ * a fixed window. No rows given (null: not read): no reviewer is known to run.
+ */
+function reviewersRun(o, now, rows) {
+  if (!Array.isArray(rows) || !hasReviewers(o)) return false;
+  return reviewerRuns(o, rows, { now }).running.length > 0;
 }
 
 function resolvedSetOf(resolved) {
@@ -216,43 +285,44 @@ function resolvedSetOf(resolved) {
   return resolved && typeof resolved === 'object' ? new Set(Object.keys(resolved)) : new Set();
 }
 
+/** SLOT-FREE-2: the reason for a review task that only waits for the merge (no round, reviewer or gate runs for it). */
+const READY_REASON = 'ready, waits for merge';
+/** SLOT-FREE-2: the reason for one whose recorded review items are still open (review-item closes them). */
+const ITEMS_REASON = 'waits for review items to be closed';
+/** SLOT-FREE-2: the reason for a delivered track that waits for receive (no receive run for it yet). */
+const RECEIVE_REASON = 'delivered, waits for receive';
+
 /**
  * Why a review task waits now (so it takes no run slot), or null when it is worked on, is held (park; counted apart)
- * or is not a review task. In order: `busy` (the ids being received or merged now, gates running), a live round
- * (roundLive) and running reviewers (reviewersRun) keep the slot; then ANY open block sets it aside (the owner and base
- * lists only pick the wording); an unanswered owner card (merge_waiting_on or waiting_on not in resolved); no activity for more than spinMin
- * minutes (reviewIdle.js lastTouch; spinMin 0 = off; a task with no known time is not called idle). Pure.
+ * or is not a review task. SLOT-FREE-2: a run slot is work that runs now, so only these keep it: `busy` (the ids with a
+ * receive or merge run or gate running now, guards.js liveBusyIds), a live round (roundLive) and a started reviewer that
+ * has not answered (reviewersRun on `reviewRows`, the time-log rows; null = not read, no reviewer known to run).
+ * Everything else is set aside at once, with the reason: ANY open block (the owner and base lists only pick the
+ * wording); an unanswered owner card (merge_waiting_on or waiting_on not in resolved); open review items; a delivery
+ * not yet received; otherwise 'ready, waits for merge'. spinMin only bounds a live round now (roundLive). Pure.
  * @param {object} o the task
- * @param {{ now?: number, resolved?: string[]|Set<string>|object, spinMin?: number, busy?: Set<string>|null }} [opt]
+ * @param {{ now?: number, resolved?: string[]|Set<string>|object, spinMin?: number, busy?: Set<string>|null,
+ *   reviewRows?: object[]|null }} [opt]
  * @returns {string|null}
  */
-function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null } = {}) {
+function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null, reviewRows = null } = {}) {
   if (!o || !reviewHolder(o) || heldInReview(o, now)) return null;
   if (busy?.has?.(o.id)) return null;
-  // A live round (fix round 3, H1) or reviewers still running after receive (M2): worked on, so the slot stays.
-  if (roundLive(o, { now, spinMin }) || reviewersRun(o, now)) return null;
+  // A live round (fix round 3, H1) or a started reviewer that has not answered (SLOT-FREE-2): worked on, the slot stays.
+  if (roundLive(o, { now, spinMin }) || reviewersRun(o, now, reviewRows)) return null;
   // The shared open-block reader (base.js openBlockOf; a task has at most one open block, monitor.js openBlock).
   const b = openBlockOf(o);
-  // Loaded here: reviewIdle.js requires this file (its lastTouch is reused, not copied).
-  const RI = require('../reviewIdle.js');
   // Fix round 3 addendum (owner's external review): ANY open block sets the task aside (gate-red, gate-broken,
   // merge-stopped and every future code), unless an exception above kept the slot. The two lists only pick the wording.
   if (b && OWNER_WAIT_CODES.includes(b.code)) return `waits on the owner (open block ${b.code})`;
   if (b && BASE_WAIT_CODES.includes(b.code)) return `waits on a conflict with the base (open block ${b.code})`;
-  if (b) return `waits on an open block (${b.code ?? '?'})`;
+  if (b) return `waits on an open block (${b.code ?? '?'}${b.note ? `: ${String(b.note).slice(0, 80)}` : ''})`;
   const rs = resolvedSetOf(resolved);
   const cards = [...new Set([...(o.merge_waiting_on ?? []), ...(o.waiting_on ?? [])])].filter((id) => !rs.has(id));
   if (cards.length) return `waits on an owner card (${cards.join(', ')})`;
-  const min = Number(spinMin);
-  if (Number.isFinite(min) && min > 0) {
-    // Round 5 (L1): reviewIdle.js lastTouch reads the `resumed` array as one date (NaN), so the last resume's time is
-    // added here (reviewIdle.js is protected for this track).
-    const resumedAt = lastResumeMs(o);
-    const last = Math.max(RI.lastTouch(o), Number.isFinite(resumedAt) ? resumedAt : 0);
-    if (last > 0 && now - last > min * 60_000)
-      return `no activity for ${Math.round((now - last) / 60_000)} min (over spinMin ${min})`;
-  }
-  return null;
+  const items = Array.isArray(o.review_items) ? o.review_items.filter((x) => x?.status === 'open') : [];
+  if (items.length) return `${ITEMS_REASON} (${items.length} open)`;
+  return o.status === HOLD_STATUS ? READY_REASON : RECEIVE_REASON;
 }
 
 /**
@@ -278,6 +348,11 @@ module.exports = {
   OWNER_WAIT_CODES,
   BASE_WAIT_CODES,
   REVIEWERS_RUN_MIN,
+  READY_REASON,
+  ITEMS_REASON,
+  RECEIVE_REASON,
+  hasReviewers,
+  reviewerRuns,
   reviewWaitReason,
   setAsideList,
   setAsideLines,

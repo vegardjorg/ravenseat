@@ -5,8 +5,9 @@
 // to move them, so an owner ran with fewer slots than the machine could take without knowing the knob:
 //   - memory: the adaptive slots (lib/loadSlots.js) open fewer than maxConcurrent while free memory is below
 //     loadGuard.allSlotsFreeMemoryPct; below minFreeMemoryPct the hard stop starts nothing;
-//   - maxConcurrent: every slot is taken (review tasks being received or merged hold one until they are merged; a
-//     review task that waits on the owner, a base conflict or past spinMin is set aside and holds none, SLOT-FREE-1);
+//   - maxConcurrent: every slot is taken (a review task holds one only while work runs for it: a receive or merge run
+//     or gate, a reviewer that has not answered, a live fix round; one that waits is set aside and holds none,
+//     SLOT-FREE-1 and SLOT-FREE-2; a running merge --batch holds one slot, not one per task);
 //   - gateSlots: a gate run waits for a free slot in the machine's gate queue (lib/gateQueue.js, gateQueue.slots).
 //
 // The one message helper for all of them (pure, tested in lib/__tests__/limitHint.test.ts):
@@ -60,7 +61,8 @@ function ceilingLines(kind = 'memory', { cli = 'ravenseat', queueOwn = false } =
   if (kind === 'maxConcurrent')
     return [
       `${CHANGE_MARK}${set} (higher = more tracks at once).`,
-      // SLOT-FREE-1 (owner 12.12): a review task that waits (owner, base conflict, idle past spinMin) holds none.
+      // SLOT-FREE-1/2 (owner 12.12, 13.12): a review task with no receive, merge, gate, reviewer or fix round running
+      // for it (it waits on the owner, a base conflict, review items or the merge) holds none.
       'Review tasks being received or merged hold a slot; ones that wait (SET ASIDE lines) do not.',
     ];
   if (kind === 'gateSlots') return [`${CHANGE_MARK}${set} (more = gates side by side; each needs memory and CPU).`];

@@ -59,16 +59,78 @@ function busyErrorLine() {
   return `BUSY CHECK: could not read ${e.join('; ')}; a task being received or merged there may be shown as set aside.`;
 }
 
+/** SLOT-FREE-2 A4: the margin over a gate run's own budget before its slot counts as hung. */
+const RUN_BUDGET_MARGIN_MIN = 15;
+
 /**
- * SLOT-FREE-1 (review fix M1): the ids of the tasks being received or merged right now, so they keep their run slot.
- * Read from (each part fails open to "none"): the live receive and merge runs of the wait mode (<dataFolder>/runs,
- * lib/waitMode.js runState running; the id words of their command line), the merge lock (<dataFolder>/.mergeLock, a
- * live token's `task`), and the machine's gate queue (lib/gateQueue.js: the slot holders and waiters of this project
- * with a `track`). Reused for BUSY_TTL_MS per data folder.
- * @param {{ folder?: string, now?: number, fresh?: boolean }} [opt]
+ * SLOT-FREE-2 A4 (fix round 1, M1): the budget of ONE gate run that holds a gate slot, in ms, counted from the moment it
+ * got the slot (the holder's `started`), so a wait for the merge lock or a gate slot never counts. One `gates` call is
+ * one run with one budget for all its lists (gates.mjs --timeout-sec); a run in the main checkout gets baseGate.timeoutSec
+ * x 2. So: twice the largest gate budget of the setup (gates, base gate, done check; lib/waitMode.js setupFrom's list,
+ * with its 900 s when none is set) plus RUN_BUDGET_MARGIN_MIN. A receive or merge runs its gates one after another, each
+ * with a new slot, so each gets a fresh budget. Pure.
+ * @param {object|null} c the configuration
+ */
+function gateBudgetMs(c) {
+  const secs = [c?.gates?.timeoutSec, c?.baseGate?.timeoutSec, c?.doneCheck?.timeoutSec, 900]
+    .map(Number)
+    .filter((v) => Number.isFinite(v) && v > 0);
+  return (2 * Math.max(...secs) + RUN_BUDGET_MARGIN_MIN * 60) * 1000;
+}
+
+/**
+ * SLOT-FREE-2 A4: is this running receive or merge run a hang? Either a gate slot held for one of its ids for longer
+ * than gateBudgetMs (measured from the slot, not the run's start), or the whole run past its own hard cap (meta.hardSec,
+ * lib/waitMode.js setupFrom: the sum of the lists and the queue wait, where lib/waitRunner.js ends it). Waiting in a line
+ * is never a hang. Returns { ageMin, budgetMin, what } or null. Pure.
+ * @param {{ startedAt?: string, hardSec?: number }} meta
+ * @param {string[]} words the run's id words
+ * @param {{ track?: string, started?: string }[]} holders the gate slot holders of this project
+ * @param {{ c?: object|null, now?: number }} opt
+ */
+function runHang(meta, words, holders, { c = null, now = Date.now() } = {}) {
+  const gate = gateBudgetMs(c);
+  for (const h of holders ?? []) {
+    if (!words.includes(h?.track)) continue;
+    const age = now - Date.parse(h.started ?? '');
+    if (Number.isFinite(age) && age > gate) return { ageMin: Math.round(age / 60_000), budgetMin: Math.round(gate / 60_000), what: 'gate' };
+  }
+  const hard = Number(meta?.hardSec) * 1000;
+  const age = now - Date.parse(meta?.startedAt ?? '');
+  if (Number.isFinite(hard) && hard > 0 && Number.isFinite(age) && age > hard)
+    return { ageMin: Math.round(age / 60_000), budgetMin: Math.round(hard / 60_000), what: 'run' };
+  return null;
+}
+
+/**
+ * Fix round 1, L1: the task id a run's slot is counted on: the first argument that is a known task id (`known`), so a
+ * flag's value (`merge --batch --max 3 A B` gives "3") never takes it. Without `known` (a caller with no queue): the
+ * first id word with a letter, so a number-only value is skipped. Null when none.
+ * @param {string[]} args
+ * @param {Set<string>|null} known
+ */
+function slotId(args, known = null) {
+  const list = Array.isArray(args) ? args.map(String) : [];
+  if (known?.size) return list.find((w) => known.has(w)) ?? null;
+  return list.find((w) => idWord(w) && /[A-Za-z]/.test(w)) ?? null;
+}
+
+/**
+ * SLOT-FREE-1 (review fix M1), SLOT-FREE-2: the ids of the tasks with a receive or merge run or a gate RUNNING right
+ * now, so they keep their run slot. Read from (each part fails open to "none"): the live receive and merge runs of the
+ * wait mode (<dataFolder>/runs, lib/waitMode.js runState running; the id words of their command line), the merge lock
+ * (<dataFolder>/.mergeLock, a live token's `task`), and the machine's gate queue (lib/gateQueue.js: the slot holders
+ * of this project with a `track`). Reused for BUSY_TTL_MS per data folder.
+ * SLOT-FREE-2: what only waits takes no slot: a merge run whose task does not hold the merge lock while another task's
+ * live token holds it (it waits for the lock), and a ticket that waits in the gate queue line (no gate runs for it).
+ * A4: a receive or merge run that hangs (runHang) is not busy (so the task is set aside and never holds the queue), and
+ * the run is listed in hungRuns. A5: a run is counted once, on slotId (the first known task id of its arguments).
+ * @param {{ folder?: string, now?: number, fresh?: boolean, known?: Iterable<string>|null,
+ *   gate?: { holders?: object[], line?: object[] }|null }} [opt] known: the queue's task ids (slotId); gate: the gate
+ *   queue's slot holders and line as read (tests); left out, the machine's gate queue is read
  * @returns {Set<string>}
  */
-function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
+function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, gate = null } = {}) {
   let dir = folder;
   if (!dir) {
     try {
@@ -77,15 +139,55 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
       return new Set(); // no config: nothing to read
     }
   }
-  if (!fresh && busyCache && busyCache.dir === dir && Math.abs(now - busyCache.at) < BUSY_TTL_MS) return busyCache.ids;
+  const knownSet = known ? new Set(known) : null;
+  const key = knownSet ? [...knownSet].sort().join(' ') : '';
+  if (!fresh && !gate && busyCache && busyCache.dir === dir && busyCache.key === key && Math.abs(now - busyCache.at) < BUSY_TTL_MS)
+    return busyCache.ids;
   const ids = new Set();
   const errors = [];
+  const hung = [];
+  /** Every id word of the receive and merge runs counted (A5: the run holds one slot, on its first id). */
+  const runWords = new Set();
   // Round 5 L2: the error code or a fixed word, never e.message (it can carry paths).
   const failed = (what, e) => {
     if (!absent(e)) errors.push(`${what} (${typeof e?.code === 'string' ? e.code : 'read error'})`);
   };
   const fs = require('node:fs');
   const path = require('node:path');
+  let c = null;
+  try {
+    c = cfg();
+  } catch {
+    c = null; // no config: no gate queue to read, the fallback budget
+  }
+  // The merge lock first (SLOT-FREE-2): a merge run of another task waits for it.
+  const lockHolders = new Set();
+  try {
+    const QL = require('../queueLock.js');
+    const st = QL.readState(require('../mergeLock.js').lockFile(dir));
+    for (const t of st?.tokens ?? []) {
+      const o = t.owner;
+      if (!o || !idWord(o.task)) continue;
+      const here = o.hostname === require('node:os').hostname();
+      if (!here || QL.tokenAlive(o.pid, o)) lockHolders.add(o.task);
+    }
+  } catch (e) {
+    failed('the merge lock', e);
+  }
+  // The gate slot holders of this project (a gate RUNS for them); the line only waits (SLOT-FREE-2) and is not read.
+  let holders = [];
+  if (gate) holders = Array.isArray(gate.holders) ? gate.holders : [];
+  else if (c) {
+    try {
+      const GQ = require('../gateQueue.js');
+      const setup = GQ.setupFrom(c);
+      const project = c.projectName ?? (c.root ? path.basename(c.root) : null);
+      holders = GQ.heldBy(setup.root, setup.slots).filter((h) => !project || !h?.project || h.project === project);
+    } catch (e) {
+      failed('the gate queue', e);
+    }
+  }
+  holders = holders.filter((h) => idWord(h?.track));
   try {
     const WM = require('../waitMode.js');
     const runs = WM.runsFolder(dir);
@@ -108,43 +210,144 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
         continue;
       }
       if (!s.running || !['receive', 'merge'].includes(s.meta?.command)) continue;
-      for (const a of Array.isArray(s.meta.args) ? s.meta.args : []) if (idWord(a)) ids.add(a);
+      const words = (Array.isArray(s.meta.args) ? s.meta.args : []).filter(idWord);
+      // A4: a hang (its gate slot past the gate budget, or the run past its hard cap) is not work: listed, no slot.
+      const hang = runHang(s.meta, words, holders, { c, now });
+      if (hang) {
+        hung.push({ run: m[1], command: s.meta.command, ids: words, ageMin: hang.ageMin, budgetMin: hang.budgetMin, what: hang.what });
+        continue;
+      }
+      // SLOT-FREE-2: a merge run waits while another task holds the merge lock (its own ids are not holders).
+      const waitsForLock = s.meta.command === 'merge' && lockHolders.size > 0 && !words.some((w) => lockHolders.has(w));
+      // A5 (orchestrator addendum 13.12): one process takes at most ONE run slot, counted on its first task id, so a
+      // `merge --batch A B C` holds 1 slot, not 3. Its other ids are set aside (they wait in the batch); the lock token
+      // and gate slot of the same run (any of its ids) add nothing.
+      for (const w of words) runWords.add(w);
+      const first = slotId(words, knownSet);
+      if (!waitsForLock && first) ids.add(first);
     }
   } catch (e) {
     failed('the wait-mode runs', e); // no runs folder yet is no error
   }
-  try {
-    const QL = require('../queueLock.js');
-    const st = QL.readState(require('../mergeLock.js').lockFile(dir));
-    for (const t of st?.tokens ?? []) {
-      const o = t.owner;
-      if (!o || !idWord(o.task)) continue;
-      const here = o.hostname === require('node:os').hostname();
-      if (!here || QL.tokenAlive(o.pid, o)) ids.add(o.task);
-    }
-  } catch (e) {
-    failed('the merge lock', e);
-  }
-  let c = null;
-  try {
-    c = cfg();
-  } catch {
-    c = null; // no config: no gate queue to read
-  }
-  if (c) {
-    try {
-      const GQ = require('../gateQueue.js');
-      const setup = GQ.setupFrom(c);
-      const project = c.projectName ?? (c.root ? path.basename(c.root) : null);
-      const mine = (h) => idWord(h?.track) && (!project || !h.project || h.project === project);
-      for (const h of GQ.heldBy(setup.root, setup.slots)) if (mine(h)) ids.add(h.track);
-      for (const t of GQ.readLine(setup.root, { prune: false })) if (mine(t)) ids.add(t.track);
-    } catch (e) {
-      failed('the gate queue', e);
-    }
-  }
-  busyCache = { dir, at: now, ids, errors };
+  // A lock held by a process with no run file (a merge from a terminal) holds its one slot here.
+  for (const t of lockHolders) if (!runWords.has(t)) ids.add(t);
+  // SLOT-FREE-2: only the gate slot holders (a gate runs for them), and not again for a run counted above.
+  for (const h of holders) if (!runWords.has(h.track)) ids.add(h.track);
+  // A4: a hung run's ids are never busy, whatever else names them (its lock token or gate slot is the same hang).
+  for (const h of hung) for (const w of h.ids) ids.delete(w);
+  busyCache = { dir, key, at: now, ids, errors, hung };
   return ids;
+}
+
+/**
+ * SLOT-FREE-2 A4: the receive and merge runs past their budget at the last liveBusyIds reading (read now when `fresh`
+ * or when nothing was read): [{ run, command, ids, ageMin, budgetMin }].
+ * @param {{ folder?: string, now?: number, fresh?: boolean }} [opt]
+ */
+function hungRuns(opt = {}) {
+  if (opt.fresh || !busyCache) liveBusyIds({ ...opt, fresh: true });
+  return busyCache?.hung ?? [];
+}
+
+/** SLOT-FREE-2 A4: the note of the block a hung run opens (openHungBlocks); its head finds it again to close it. */
+const HUNG_NOTE = 'hung run';
+/** The whole note openHungBlocks writes, with the run's name (a wait-mode run file name) as group 1. */
+const HUNG_NOTE_RE = /^hung run ((?:receive|merge)-[a-z0-9]+) \((?:receive|merge), \d+ min, budget \d+ min\)$/;
+
+/** The line for one hung run: "HUNG <ids>: <command> run <run> has run <n> min, past its budget of <b> min; ...". */
+function hungLine(h, { cli = 'ravenseat' } = {}) {
+  const who = h.ids.length ? h.ids.join(', ') : '-';
+  return (
+    `HUNG ${who}: ${h.command} run ${h.run} ` +
+    `${h.what === 'gate' ? `has held a gate slot ${h.ageMin} min, past the gate budget` : `has run ${h.ageMin} min, past its budget`} ` +
+    `of ${h.budgetMin} min; ` +
+    `set aside, takes no run slot. Look: ${cli} ${h.command} --wait ${h.run}`
+  );
+}
+
+/**
+ * SLOT-FREE-2 A4, for the pulse (one queue write when hungRuns is not empty): every task a hung run names that is in
+ * review or delivered gets an open block `other` with the note "hung run <run> (<command>, <n> min, budget <b> min)",
+ * unless it already has an open block (it is set aside by that one). A block this function opened (the note is exactly
+ * "hung run <receive|merge>-<id> (" ...) whose run no longer hangs is closed again, but only when the reading had no
+ * error (fix round 1, security L1: a failed reading of the runs folder lists no hang, and must not close every block).
+ * Mutates `queue`; returns one HUNG line per hung run (empty when none).
+ * @param {object} queue
+ * @param {{ now?: number, cli?: string, hung?: object[]|null, errors?: string[]|null }} [opt] hung and errors: the
+ *   reading (default: hungRuns read fresh, and that reading's errors)
+ * @returns {string[]}
+ */
+function openHungBlocks(queue, { now = Date.now(), cli = 'ravenseat', hung = null, errors = null } = {}) {
+  const list = Array.isArray(hung) ? hung : hungRuns({ now, fresh: true });
+  const readErrors = Array.isArray(errors) ? errors : Array.isArray(hung) ? [] : (busyCache?.errors ?? []);
+  const M = require('./monitor.js');
+  const { openBlockOf } = require('./base.js');
+  const byId = new Map(list.flatMap((h) => h.ids.map((id) => [id, h])));
+  const hungNames = new Set(list.map((h) => h.run));
+  for (const o of queue?.tasks ?? []) {
+    const b = openBlockOf(o);
+    const h = byId.get(o.id);
+    if (!h) {
+      const run = b?.code === 'other' ? HUNG_NOTE_RE.exec(String(b.note ?? ''))?.[1] : null;
+      if (run && !readErrors.length && !hungNames.has(run)) M.closeBlock(o, { now });
+      continue;
+    }
+    if (b || !reviewHolder(o)) continue;
+    M.openBlock(o, 'other', { now, note: `${HUNG_NOTE} ${h.run} (${h.command}, ${h.ageMin} min, budget ${h.budgetMin} min)` });
+  }
+  return list.map((h) => hungLine(h, { cli }));
+}
+
+/** How long one reading of the time-log tail for running reviewers is reused (as BUSY_TTL_MS). */
+let reviewRowsCache = null;
+/** SLOT-FREE-2: the most of the time log's end read for running reviewers (bytes); a reviewer runs at most 30 min. */
+const REVIEW_TAIL_BYTES = 2 * 1024 * 1024;
+
+/**
+ * SLOT-FREE-2: the time-log rows of the last RH.REVIEWERS_RUN_MIN (and a margin), for reviewHold.js reviewerRuns. Read
+ * from the end of the current log (REVIEW_TAIL_BYTES), reused for BUSY_TTL_MS. Fails open to [] (no reviewer is known to
+ * run, so the task is set aside; the slot is taken back by the next reading that sees it).
+ * @param {{ now?: number, file?: string }} [opt]
+ * @returns {object[]}
+ */
+function reviewRowsNow({ now = Date.now(), file = null } = {}) {
+  let log = file;
+  if (!log) {
+    try {
+      log = require('../queueConfig.js').timeLog();
+    } catch {
+      return [];
+    }
+  }
+  if (reviewRowsCache && reviewRowsCache.log === log && Math.abs(now - reviewRowsCache.at) < BUSY_TTL_MS) return reviewRowsCache.rows;
+  const fs = require('node:fs');
+  let text = '';
+  let fd;
+  try {
+    fd = fs.openSync(log, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, REVIEW_TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    text = buf.toString('utf8');
+  } catch {
+    text = ''; // no log yet, or not readable: no reviewer known to run
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  const from = now - (RH.REVIEWERS_RUN_MIN + 5) * 60_000;
+  const rows = [];
+  for (const l of text.split('\n')) {
+    if (!l.includes('"agent_id"')) continue;
+    try {
+      const r = JSON.parse(l);
+      if (Date.parse(r?.time ?? '') >= from) rows.push(r);
+    } catch {
+      /* a half line at the cut or from a concurrent writer */
+    }
+  }
+  reviewRowsCache = { log, at: now, rows };
+  return rows;
 }
 
 /**
@@ -153,11 +356,15 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false } = {}) {
  * toward maxDb and maxPerDomain; review and delivered ones (reviewHolder) toward maxReview. `reviewLine` is the one line
  * fill and next print when the review column is full, otherwise null.
  * SLOT-FREE-1 (owner 12.12): a review task that waits (reviewHold.js reviewWaitReason: an open owner or base-conflict
- * block, an unanswered owner card, no activity past spinMin) is set aside: no run slot, only maxReview. `setAside` lists
+ * block, an unanswered owner card; SLOT-FREE-2: also ready, waiting for merge) is set aside: no run slot, only maxReview. `setAside` lists
  * them with the reason, `setAsideLines` is one line each for fill and next. `busy` (option): the ids being received or
  * merged now (gates running); they keep their slot whatever else they wait on. Left out, spaceUse reads them itself
  * (liveBusyIds: the live receive and merge runs, the merge lock, the gate queue), but only when some task would be set
  * aside, so every caller (fill, next, selectNext, state, the board) gets the same answer without passing it.
+ * SLOT-FREE-2 (owner 13.12): a review task keeps its slot only while work runs for it (a live round, a reviewer that
+ * has not answered, read from the time log's end by reviewRowsNow, or `busy`); everything else is set aside at once.
+ * The conflict check (conflicts.js) and maxReview (reviewFull below) count set-aside tasks as before. A hung receive or
+ * merge run (hungRuns) adds one HUNG line to setAsideLines.
  * @param {object} queue
  * @param {{ now?: number, busy?: Set<string>|null }} [opt] busy null: none is busy (no reading)
  * @returns {{ limits: object, agents: number, available: number, dPlus: number, db: number, perDomain: Map<string, number>,
@@ -179,11 +386,18 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const asideOpt = { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue) };
   let setAside = takesSlot ? RH.setAsideList(tasks, { ...asideOpt, busy: busy ?? null }) : [];
   // Review fix M1: a task under receive or merge keeps its slot. Read only when something would be set aside.
+  // SLOT-FREE-2: the same second pass reads the time log's end for running reviewers (only when a candidate chose
+  // reviewers) and names the hung runs (A4).
   let busyNote = null;
+  let hungNotes = [];
   if (setAside.length && busy === undefined) {
-    const live = liveBusyIds({ now });
+    const live = liveBusyIds({ now, known: tasks.map((o) => o.id) });
     busyNote = busyErrorLine();
-    if (setAside.some((x) => live.has(x.id))) setAside = setAside.filter((x) => !live.has(x.id));
+    hungNotes = (busyCache?.hung ?? []).map((h) => hungLine(h));
+    const aside = new Set(setAside.map((x) => x.id));
+    const candidates = tasks.filter((o) => aside.has(o.id));
+    const reviewRows = candidates.some(RH.hasReviewers) ? reviewRowsNow({ now }) : null;
+    setAside = RH.setAsideList(candidates, { ...asideOpt, busy: live, reviewRows });
   }
   const asideIds = new Set(setAside.map((x) => x.id));
   const reviewSlots = takesSlot ? inReview.filter((id) => !asideIds.has(id)).length : 0;
@@ -207,7 +421,7 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
     overLine:
       usedSlots > g.maxConcurrent ? `Over the slot limit: ${usedSlots} of ${g.maxConcurrent} slots in use (limit maxConcurrent).` : null,
     setAside,
-    setAsideLines: [...RH.setAsideLines(setAside), ...(busyNote ? [busyNote] : [])],
+    setAsideLines: [...RH.setAsideLines(setAside), ...hungNotes, ...(busyNote ? [busyNote] : [])],
     dPlus: agents.filter((o) => o.class === 'D+').length,
     db: owners.filter(hasMigr).length,
     perDomain,
@@ -771,6 +985,14 @@ module.exports = {
   spaceUse,
   liveBusyIds,
   busyErrorLine,
+  gateBudgetMs,
+  runHang,
+  slotId,
+  hungRuns,
+  hungLine,
+  openHungBlocks,
+  HUNG_NOTE,
+  reviewRowsNow,
   maxReviewFor,
   unblocks,
   fixesRedBase,
