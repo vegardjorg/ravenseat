@@ -644,7 +644,7 @@ function evidenceBefore(want) {
  * Fail open: a write error only means no evidence, so the caller runs the gate again or asks.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string }}
  */
-function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], quarantined = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null }) {
+function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], quarantined = [], zeroTests = [], testsSeen = null, partial = null, failingFiles = null, deltaFields = null }) {
   try {
     if (!want?.wanted) return { recorded: false, tampered: false };
     const GE = require('./lib/gateEvidence.js');
@@ -679,6 +679,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       quarantined,
       zeroTests,
       testsSeen,
+      partial,
       failingFiles,
       track,
       branch,
@@ -1820,6 +1821,16 @@ function dbRefusal(command) {
 // screen and in the evidence entry (zero_tests), never a stop: receive shows it, the board puts it on the card.
 const ZT = require('./lib/zeroTests.js');
 const zeroTests = [];
+// HEAVY-CI-1: the GATE PARTIAL reasons of a full run's green commands (lib/gateEvidence.js partialOf): a test command that
+// left files out on purpose. The entry is then partial, never a complete full proof for push.
+const partialNotes = [];
+// Every output of a full run counts, red ones too: a red run made green by a file rerun (which names its files, so it
+// leaves nothing out) still left the heavy files out of the first run.
+function notePartial(output) {
+  if (mode !== 'full') return;
+  const partial = require('./lib/gateEvidence.js').partialOf(output);
+  if (partial && !partialNotes.includes(partial)) partialNotes.push(partial);
+}
 // LR-1: the tests each green command showed (lib/zeroTests.js testsSeen: a number, or null for an unrecognised runner).
 // The run's `tests_seen` is their sum, or null when no command showed a count; the light review reads it at receive.
 // A no-op command (lib/kickstart.js noOpCommands, judged with the package.json of the tree the gate ran in) never
@@ -2190,6 +2201,7 @@ async function gateStep(command) {
     fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
   // QUICK-FAIL: the failing files into the command's test run log row (a green or NOT RUN one: the note is only removed).
   if (rowOut) addFilesToRunRow(rowOut, green || notRun ? null : shownByCommand.get(command), t0);
+  notePartial(r.out); // HEAVY-CI-1
   // Green, but did any test run (lib/zeroTests.js, GS-1)? Only the tail of this command's own output is read.
   if (green) noteZeroTests(command, r.out);
 }
@@ -2548,6 +2560,7 @@ const recorded = recordEvidence({
   quarantined: [...QUAR.files, ...QUAR.loadNotes],
   zeroTests,
   testsSeen: TESTS_SEEN,
+  partial: partialNotes.length ? partialNotes.join('; ') : null,
   // A --full entry only (QUICK-FAIL: a --quick file rerun's red files never reach the evidence).
   failingFiles: mode === 'full' ? (fileRerunRed ?? failingFilesOfRun()) : null,
   deltaFields: DELTA
@@ -2632,7 +2645,7 @@ else
         `reaches most of the suite, so the full run is left to ${require('./lib/projectRoot.js').cliCommand()} receive and ` +
         `the full suite before push. Not green and not red (${total} s)`
       : failedCount === 0
-      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}`
+      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}${partialNotes.length ? ` (PARTIAL: ${partialNotes.join('; ')}; not a complete full proof, so push needs another proof such as CI)` : ''}`
       : closingLine(),
   );
 // OUT-TRIM-2: a digest per command still red (redDigestLines), in the log only: its readers take the log's tail, and

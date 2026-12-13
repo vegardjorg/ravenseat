@@ -338,6 +338,9 @@ function entry(r) {
   // for receive and the board, never part of the verdict; only on a green entry.
   const zero = zeroTestsList(r.zeroTests);
   if (e.ok && zero.length) e.zero_tests = zero;
+  // HEAVY-CI-1: a full run whose test command left files out on purpose (a GATE PARTIAL line, partialOf). Only on a full
+  // entry; verdict() never takes a green partial entry for a complete full proof.
+  if (r.kind === 'full' && typeof r.partial === 'string' && r.partial.trim()) e.partial = r.partial.trim().slice(0, 300);
   // LR-1: how many tests the green commands showed (lib/zeroTests.js testsSeen), only on a green entry and only when a
   // runner's count was recognised; absent is read as null (unknown), which keeps the light review on.
   if (e.ok && Number.isInteger(r.testsSeen) && r.testsSeen >= 0) e.tests_seen = r.testsSeen;
@@ -689,7 +692,19 @@ function verdict(entries, { sha, kinds = ['quick', 'full'], commands = [], setup
   if (!commandList(commands).length) return 'off';
   const e = latest(entries, { sha, kinds, commands, setupHash: want, legacy, external });
   if (!e) return 'missing';
+  // HEAVY-CI-1: a green full run that left test files out (partial) is no complete proof: "missing", so push needs
+  // another proof (the CI proof under push.ciProof). A red partial run stays red: what ran was red.
+  if (e.ok === true && e.partial) return 'missing';
   return e.ok === true ? 'green' : 'red';
+}
+
+/**
+ * HEAVY-CI-1: the reason a gate command gives for leaving test files out on purpose: the text after a `GATE PARTIAL: `
+ * line in its output (Ravenseat's own vitest.config.mjs prints one when the heavy E2E files run in CI only), or null. Pure.
+ */
+function partialOf(output) {
+  const m = String(output ?? '').match(/(?:^|\n)[^\S\n]*GATE PARTIAL: ([^\r\n]+)/);
+  return m ? m[1].trim().slice(0, 300) || null : null;
 }
 
 /**
@@ -1315,6 +1330,7 @@ module.exports = {
   trusted,
   coverage,
   coverageLine,
+  partialOf,
   covers,
   latest,
   verdict,

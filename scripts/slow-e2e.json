@@ -1,331 +1,251 @@
 {
-  "about": "End-to-end test files whose median run time was 30 s or more over 4 full runs (plans/test-speed-granular-2026-12-07.md, TSP-4). The quick gate (test-changed --gate) skips them unless the file itself or a file it imports directly changed; the full gate (npm test) and CI always run them.",
-  "measured": "2026-12-07",
-  "thresholdSec": 30,
+  "about": "End-to-end test files whose median run time was 45 s or more over the last 5 representative local full runs (complete, not overloaded; node scripts/test-runs.mjs --propose-slow, TEST-EFF-3). The quick gate (test-changed --gate) skips them unless the file itself or a file it imports directly changed; the full gate (npm test) and CI always run them.",
+  "measured": "2026-12-13",
+  "thresholdSec": 45,
   "files": [
     {
-      "file": "tests/orchestrator/__tests__/queueAttempt.test.ts",
-      "medianSec": 49
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueAttempt-hook.test.ts",
-      "medianSec": 54
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueAttempt-records.test.ts",
-      "medianSec": 59
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueAttempt-compat.test.ts",
-      "medianSec": 38
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueAttemptReceive.test.ts",
-      "medianSec": 150
+      "file": "tests/orchestrator/__tests__/controlsFlow.test.ts",
+      "medianSec": 305
     },
     {
       "file": "tests/orchestrator/__tests__/queueBaseGate.test.ts",
-      "medianSec": 351
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/pushBatch.test.ts",
-      "medianSec": 345
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gitSurfaceBaseline.test.ts",
-      "medianSec": 71
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gitSurfaceBaseline-defaults.test.ts",
-      "medianSec": 103
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gitSurfaceBaseline-setting.test.ts",
-      "medianSec": 64
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gitSurfaceBaseline-legit.test.ts",
-      "medianSec": 51
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/queueCloudTracks.test.ts",
-      "medianSec": 92
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/queueCloudTracks-check.test.ts",
-      "medianSec": 85
+      "medianSec": 299
     },
     {
       "file": "tests/orchestrator/lib/__tests__/queueCloudTracks-collect.test.ts",
-      "medianSec": 92
+      "medianSec": 272
     },
     {
-      "file": "tests/orchestrator/__tests__/gateEvidenceFlow.test.ts",
-      "medianSec": 56
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gateEvidenceFlow-done.test.ts",
-      "medianSec": 74
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gateEvidenceFlow-lock.test.ts",
-      "medianSec": 84
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueGateEvidence.test.ts",
-      "medianSec": 80
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueGateEvidence-done.test.ts",
-      "medianSec": 80
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueGateEvidence-merge.test.ts",
-      "medianSec": 51
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/doctorBaseline.test.ts",
-      "medianSec": 201
-    },
-    {
-      "file": "tests/orchestrator/__tests__/controlsFlow.test.ts",
-      "medianSec": 146
-    },
-    {
-      "file": "tests/orchestrator/__tests__/checksFlow.test.ts",
-      "medianSec": 129
+      "file": "tests/orchestrator/lib/__tests__/batchMerge.test.ts",
+      "medianSec": 262
     },
     {
       "file": "tests/orchestrator/__tests__/reviewItemsFlow.test.ts",
-      "medianSec": 120
+      "medianSec": 249
     },
     {
-      "file": "tests/orchestrator/__tests__/trackFlakyGate.test.ts",
-      "medianSec": 108
+      "file": "tests/orchestrator/__tests__/checksFlow.test.ts",
+      "medianSec": 245
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/secretAtReceive-cli.test.ts",
-      "medianSec": 103
+      "file": "tests/orchestrator/__tests__/queueTimedOutMerge.test.ts",
+      "medianSec": 241
     },
     {
-      "file": "tests/orchestrator/lib/__tests__/queueDoctor.test.ts",
-      "medianSec": 103
+      "file": "tests/orchestrator/__tests__/gitSurfaceBaseline.test.ts",
+      "medianSec": 210
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts",
-      "medianSec": 99
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueMergeResume.test.ts",
-      "medianSec": 97
+      "file": "tests/orchestrator/lib/__tests__/pushBatch.test.ts",
+      "medianSec": 204
     },
     {
       "file": "tests/orchestrator/__tests__/storeJournalFlow.test.ts",
-      "medianSec": 96
+      "medianSec": 203
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts",
-      "medianSec": 95
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts",
-      "medianSec": 85
-    },
-    {
-      "file": "tests/orchestrator/__tests__/catalogFlow.test.ts",
-      "medianSec": 84
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueFaultInjection.test.ts",
-      "medianSec": 80
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueGateBroken.test.ts",
-      "medianSec": 79
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/flows.test.ts",
-      "medianSec": 73
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gateQueueFlow.test.ts",
-      "medianSec": 73
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/conflictPredict.test.ts",
-      "medianSec": 71
-    },
-    {
-      "file": "tests/orchestrator/__tests__/fileRerunGate.test.ts",
-      "medianSec": 70
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/tidy.test.ts",
-      "medianSec": 66
-    },
-    {
-      "file": "tests/orchestrator/__tests__/windowsPathsFlow.test.ts",
-      "medianSec": 65
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueIssues.test.ts",
-      "medianSec": 63
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts",
-      "medianSec": 61
-    },
-    {
-      "file": "tests/orchestrator/__tests__/queueUndoMerge.test.ts",
-      "medianSec": 61
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/rt20-odd-paths.test.ts",
-      "medianSec": 61
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/rootFolder.test.ts",
-      "medianSec": 59
-    },
-    {
-      "file": "tests/orchestrator/__tests__/settingsCli.test.ts",
-      "medianSec": 59
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/rt07-interrupted.test.ts",
-      "medianSec": 59
+      "file": "tests/orchestrator/__tests__/trackFlakyGate.test.ts",
+      "medianSec": 196
     },
     {
       "file": "tests/orchestrator/lib/__tests__/secretScan.test.ts",
-      "medianSec": 58
+      "medianSec": 192
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt31-private-paths.test.ts",
-      "medianSec": 58
+      "file": "tests/orchestrator/__tests__/queueMergeResume.test.ts",
+      "medianSec": 174
     },
     {
-      "file": "tests/orchestrator/__tests__/setup.test.ts",
-      "medianSec": 57
+      "file": "tests/orchestrator/__tests__/gateQueueFlow.test.ts",
+      "medianSec": 168
+    },
+    {
+      "file": "tests/orchestrator/__tests__/queueAttemptReceive.test.ts",
+      "medianSec": 166
+    },
+    {
+      "file": "tests/orchestrator/__tests__/queueGateEvidence-merge.test.ts",
+      "medianSec": 161
+    },
+    {
+      "file": "tests/orchestrator/__tests__/gitSurfaceBaseline-legit.test.ts",
+      "medianSec": 155
+    },
+    {
+      "file": "tests/orchestrator/__tests__/fileRerunGate.test.ts",
+      "medianSec": 143
     },
     {
       "file": "tests/orchestrator/__tests__/ghWrite.test.ts",
-      "medianSec": 53
+      "medianSec": 135
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt21-no-task-lost.test.ts",
-      "medianSec": 50
+      "file": "tests/orchestrator/__tests__/queueGateEvidence.test.ts",
+      "medianSec": 134
     },
     {
-      "file": "tests/orchestrator/__tests__/shareCli.test.ts",
-      "medianSec": 49
+      "file": "tests/orchestrator/__tests__/catalogFlow.test.ts",
+      "medianSec": 132
     },
     {
-      "file": "tests/orchestrator/__tests__/queueGuidance.test.ts",
-      "medianSec": 47
+      "file": "tests/orchestrator/lib/__tests__/doctorBaseline.test.ts",
+      "medianSec": 128
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/mergeTipLock.test.ts",
-      "medianSec": 45
+      "file": "tests/orchestrator/__tests__/queueFaultInjection.test.ts",
+      "medianSec": 127
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt05-same-file.test.ts",
-      "medianSec": 44
+      "file": "tests/orchestrator/__tests__/queueAttempt-records.test.ts",
+      "medianSec": 126
     },
     {
-      "file": "tests/orchestrator/lib/__tests__/queueDecide.test.ts",
-      "medianSec": 44
+      "file": "tests/orchestrator/lib/__tests__/processGuard.test.ts",
+      "medianSec": 122
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt13-outside-files.test.ts",
-      "medianSec": 44
+      "file": "tests/orchestrator/lib/__tests__/tidy.test.ts",
+      "medianSec": 117
     },
     {
-      "file": "tests/orchestrator/__tests__/catalogChecksFlow.test.ts",
-      "medianSec": 44
+      "file": "tests/orchestrator/__tests__/queueGateBroken.test.ts",
+      "medianSec": 114
+    },
+    {
+      "file": "tests/orchestrator/__tests__/gateEvidenceFlow-done.test.ts",
+      "medianSec": 110
+    },
+    {
+      "file": "tests/orchestrator/__tests__/queueIssues.test.ts",
+      "medianSec": 105
+    },
+    {
+      "file": "tests/orchestrator/__tests__/gateEvidenceFlow.test.ts",
+      "medianSec": 100
+    },
+    {
+      "file": "tests/orchestrator/__tests__/gitSurfaceBaseline-setting.test.ts",
+      "medianSec": 87
+    },
+    {
+      "file": "tests/orchestrator/__tests__/queueAttempt.test.ts",
+      "medianSec": 87
+    },
+    {
+      "file": "tests/orchestrator/__tests__/queueUndoMerge.test.ts",
+      "medianSec": 83
     },
     {
       "file": "tests/orchestrator/__tests__/waitModeFlow.test.ts",
-      "medianSec": 44
+      "medianSec": 82
     },
     {
-      "file": "tests/orchestrator/__tests__/gateCleanFlow.test.ts",
-      "medianSec": 43
+      "file": "tests/orchestrator/lib/__tests__/queueDecide.test.ts",
+      "medianSec": 80
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/queueCloudTracks-check.test.ts",
+      "medianSec": 73
+    },
+    {
+      "file": "tests/orchestrator/__tests__/queueGateEvidence-done.test.ts",
+      "medianSec": 70
+    },
+    {
+      "file": "tests/orchestrator/__tests__/quickFailGate.test.ts",
+      "medianSec": 70
     },
     {
       "file": "tests/orchestrator/lib/__tests__/contextGuard.test.ts",
-      "medianSec": 43
+      "medianSec": 66
     },
     {
-      "file": "tests/orchestrator/lib/__tests__/queuePlan.test.ts",
-      "medianSec": 42
+      "file": "tests/orchestrator/__tests__/trackAddFlow.test.ts",
+      "medianSec": 65
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt06-rt22-permanent-failure.test.ts",
-      "medianSec": 41
+      "file": "tests/orchestrator/__tests__/gateCleanFlow.test.ts",
+      "medianSec": 63
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt26-worktree-outside.test.ts",
-      "medianSec": 41
+      "file": "tests/orchestrator/__tests__/catalogChecksFlow.test.ts",
+      "medianSec": 61
     },
     {
-      "file": "tests/orchestrator/__tests__/wiringFlow.test.ts",
-      "medianSec": 41
+      "file": "tests/orchestrator/__tests__/queueAttempt-hook.test.ts",
+      "medianSec": 60
     },
     {
-      "file": "tests/orchestrator/lib/__tests__/mergeGuard.test.ts",
-      "medianSec": 41
+      "file": "tests/orchestrator/__tests__/queueGuidance.test.ts",
+      "medianSec": 60
     },
     {
-      "file": "tests/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts",
-      "medianSec": 40
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/queueUpdateNotice.test.ts",
-      "medianSec": 39
-    },
-    {
-      "file": "tests/orchestrator/__tests__/depsAuditFlow.test.ts",
-      "medianSec": 38
-    },
-    {
-      "file": "tests/orchestrator/__tests__/gateCoverageTamper.test.ts",
-      "medianSec": 36
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/queueOrchestrator.test.ts",
-      "medianSec": 36
-    },
-    {
-      "file": "tests/orchestrator/__tests__/redteam/rt14-missing-tool.test.ts",
-      "medianSec": 36
+      "file": "tests/orchestrator/lib/__tests__/queueDoctor.test.ts",
+      "medianSec": 58
     },
     {
       "file": "tests/orchestrator/lib/__tests__/doctorRepo.test.ts",
-      "medianSec": 35
+      "medianSec": 55
     },
     {
-      "file": "tests/orchestrator/__tests__/queueDoneCheck.test.ts",
-      "medianSec": 35
+      "file": "tests/orchestrator/lib/__tests__/queueOrchestrator.test.ts",
+      "medianSec": 55
     },
     {
-      "file": "tests/orchestrator/__tests__/agentPushBlock.test.ts",
-      "medianSec": 35
-    },
-    {
-      "file": "tests/orchestrator/__tests__/zeroTestsGate.test.ts",
-      "medianSec": 34
-    },
-    {
-      "file": "tests/orchestrator/lib/__tests__/taskLinksCli.test.ts",
-      "medianSec": 33
+      "file": "tests/orchestrator/lib/__tests__/gatesWatchdog.test.ts",
+      "medianSec": 54
     },
     {
       "file": "tests/orchestrator/lib/__tests__/ownerWait.test.ts",
-      "medianSec": 32
+      "medianSec": 54
     },
     {
-      "file": "tests/orchestrator/lib/__tests__/liteMode.test.ts",
-      "medianSec": 31
+      "file": "tests/orchestrator/lib/__tests__/queueUpdateNotice.test.ts",
+      "medianSec": 54
+    },
+    {
+      "file": "tests/orchestrator/__tests__/depsAuditFlow.test.ts",
+      "medianSec": 53
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/queueCloudTracks.test.ts",
+      "medianSec": 52
+    },
+    {
+      "file": "tests/orchestrator/__tests__/wiringFlow.test.ts",
+      "medianSec": 50
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/mergeGuard.test.ts",
+      "medianSec": 50
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/projectFiles.test.ts",
+      "medianSec": 50
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/missionInlineMax.test.ts",
+      "medianSec": 49
+    },
+    {
+      "file": "tests/orchestrator/__tests__/gateTempFlow.test.ts",
+      "medianSec": 48
+    },
+    {
+      "file": "tests/orchestrator/__tests__/gateCoverageTamper.test.ts",
+      "medianSec": 46
+    },
+    {
+      "file": "tests/orchestrator/__tests__/receiveChecks.test.ts",
+      "medianSec": 46
+    },
+    {
+      "file": "tests/orchestrator/__tests__/ciParityFlow.test.ts",
+      "medianSec": 45
+    },
+    {
+      "file": "tests/orchestrator/__tests__/queueDoneCheck.test.ts",
+      "medianSec": 45
     }
   ]
 }

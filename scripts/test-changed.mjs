@@ -151,6 +151,13 @@ export const FULL_SHARE = 0.6;
 /** TSP-4: the list of slow end-to-end test files the quick gate skips (repo path). */
 export const SLOW_LIST = 'scripts/slow-e2e.json';
 
+/**
+ * HEAVY-CI-1 (owner 13.12): the median in seconds from which a slow-e2e.json file is heavy: it runs in CI, never in a
+ * local full suite unless RAVENSEAT_FULL_E2E=1 (scripts/test-sequencer.mjs heavyE2eExcludes). THE one threshold; refresh
+ * the list with `node scripts/test-runs.mjs --propose-slow --threshold 45 --write`.
+ */
+export const HEAVY_E2E_SEC = 45;
+
 /** Over this many characters of test file arguments, a --gate run passes excludes instead (the Windows command line). */
 export const MAX_ARGS_CHARS = 24_000;
 
@@ -3295,7 +3302,9 @@ function vitest(testFiles, row) {
   } catch {
     // error-ignored: no counts then
   }
-  const env = out ? { ...process.env, RAVENSEAT_TEST_RUN_OUT: out } : process.env;
+  // HEAVY-CI-1: test-changed picks the heavy E2E files itself (a --gate run skips the slow list unless the change touches
+  // a file or a file it imports directly, slowSkips), so vitest.config.mjs must not leave them out a second time.
+  const env = { ...process.env, RAVENSEAT_FULL_E2E: '1', ...(out ? { RAVENSEAT_TEST_RUN_OUT: out } : {}) };
   // Load-adaptive (scripts/test-load.mjs, testChanged.adaptLoad): fewer workers and longer timeouts on a busy machine.
   const { plan, load } = measurePlan(ROOT);
   if (plan) {
