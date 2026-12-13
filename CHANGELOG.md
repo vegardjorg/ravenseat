@@ -6,6 +6,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Fixed
+- OWNER FIRST no longer holds queue steps for queued task notifications, agent hand-backs or scheduled prompts; a removed queued message is matched by its text.
+- The quick gate leaves out red-team files and picks a folder-reading test only for a change in a folder it reads.
 - A refused second receive no longer deletes the running receive's review package.
 - `receive --rerun-gates` always runs the gates anew and says when no new result came.
 - `merge --batch` stops on staged or uncommitted work before any gate and before its fast-forward.
