@@ -203,6 +203,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-11",
+      "title": "Lock holder from first usable token",
+      "explain": "Lock code must not read the holder from tokens[0], because an unreadable newer token then hides a live holder below it.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "Reading the holder from tokens[0] lets an unreadable newer token hide a live holder below it; pick t"
+      },
+      "command": "node --test tests/guards/lockHolderFirstToken.test.mjs",
+      "task": "GATE-5",
+      "built": "2026-12-13",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
