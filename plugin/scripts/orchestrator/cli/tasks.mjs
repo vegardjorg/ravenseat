@@ -38,6 +38,8 @@ const desc = () => require('./lib/taskDescription.js');
 const sc = () => require('./lib/startChecks.js');
 // GRANT-FILTER-1: the time log event of an automatic grant (lib/autoAgreed.js), the same as edit --add-files writes.
 const AA_FILES_GRANTED_EVENT = require('./lib/autoAgreed.js').FILES_GRANTED_EVENT;
+// depends_on on another repo's task, `<repo>:<id>` (XREPO-DEP-1, lib/crossRepo.js).
+const xr = () => require('./lib/crossRepo.js');
 
 /**
  * Adds the data folder and the agents' worktrees to the repo's .gitignore on a fresh init, so a new user does not have to.
@@ -226,7 +228,11 @@ export function cmdAdd() {
     // An archived task (lib/queueArchive.js) is known too: it comes back to the queue in the write.
     const now = read();
     const known = new Set([...now.tasks.map((x) => x.id), ...Object.keys(now.archived ?? {})]);
-    const unknown = (q.task.depends_on ?? []).filter((d) => !known.has(d));
+    // A `<repo>:<id>` entry is another repo's task (lib/crossRepo.js): its repo name is checked here, the task itself
+    // only when this one could start (it waits until that task is done there, which may not exist yet).
+    const repoErrors = xr().errorsFromConfig(q.task, CONFIG);
+    if (repoErrors.length) die(`Nothing added: ${repoErrors.join('; ')}`);
+    const unknown = (q.task.depends_on ?? []).filter((d) => !known.has(d) && !xr().isRepoDep(d));
     if (unknown.length) die(`Nothing added: --depends names unknown task(s): ${unknown.join(', ')}`);
     source = JSON.stringify(q.task);
   }

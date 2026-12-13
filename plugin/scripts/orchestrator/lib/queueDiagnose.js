@@ -273,6 +273,9 @@ function parallelDiagnose(queue, { now = Date.now(), load = null } = {}) {
   // 1 and 2: dependency on a cancelled or unknown task.
   for (const o of opened) {
     for (const dep of o.depends_on ?? []) {
+      // `<repo>:<id>` is another repo's task (lib/crossRepo.js, XREPO-DEP-1): never "unknown" here, and no near id in
+      // this queue replaces it; blockerParts gives its wait reason.
+      if (require('./crossRepo.js').isRepoDep(dep)) continue;
       const d = perId.get(dep);
       if (d && d.status === 'cancelled') {
         const cand = replacers(dep, perId, all).filter((x) => x !== o.id);
