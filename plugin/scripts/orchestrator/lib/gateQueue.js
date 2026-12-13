@@ -81,9 +81,16 @@ const DEFAULTS = Object.freeze({ enabled: true, slots: 1, heavyAfterSec: 120, ag
  * LH-T2 FAST LANE (owner 07.12): `ravenseat heavy` on a vitest run naming at most fastMaxFiles test files gets its own
  * fastSlots slots (0 = no lane), so it never waits behind quick or full gates; a run there longer than fastMaxMin is ended.
  */
-const FAST_DEFAULTS = Object.freeze({ fastSlots: 1, fastMaxFiles: 5, fastMaxMin: 5 });
+const FAST_DEFAULTS = Object.freeze({ fastSlots: 1, fastMaxFiles: 5, fastMaxMin: 5, fastReceiveMaxFiles: 10 });
 /** The folder under the root that holds the fast lane's slots and line. */
 const FAST_DIR = 'fast';
+/**
+ * GATE-FASTLANE-1: the variable receive sets for its gates.mjs child when the plan is small (receiveLane): `fast` makes
+ * setupFrom give that run the fast lane's root and slots, and gates.mjs caps its budget at fastMaxMin.
+ */
+const LANE_ENV = 'QUEUE_GATE_LANE';
+/** The receive lane's folder under the root (cli/merge/receiveChecks.mjs takeReceiveLane). */
+const RECEIVE_DIR = 'receive';
 /** How often a waiter looks for a free slot. */
 const POLL_MS = 3000;
 /**
@@ -165,12 +172,22 @@ function setupFrom(cfg = {}, env = process.env) {
   const fastSlots = own.fastSlots;
   const fastFiles = own.fastMaxFiles;
   const fastMin = Number(own.fastMaxMin);
-  return {
+  const fastReceive = own.fastReceiveMaxFiles;
+  const fast = {
     fastSlots: Number.isInteger(fastSlots) && fastSlots >= 0 ? fastSlots : FAST_DEFAULTS.fastSlots,
     fastMaxFiles: Number.isInteger(fastFiles) && fastFiles >= 1 ? fastFiles : FAST_DEFAULTS.fastMaxFiles,
     fastMaxMin: own.fastMaxMin != null && Number.isFinite(fastMin) && fastMin > 0 ? fastMin : FAST_DEFAULTS.fastMaxMin,
+    // GATE-FASTLANE-1: the most picked test files of a receive quick gate plan that takes the fast lane (receiveLane).
+    fastReceiveMaxFiles: Number.isInteger(fastReceive) && fastReceive >= 1 ? fastReceive : FAST_DEFAULTS.fastReceiveMaxFiles,
+  };
+  // GATE-FASTLANE-1: a run receive put in the fast lane (QUEUE_GATE_LANE=fast) takes the fast lane's slots, under
+  // <root>/fast, never the machine's gate slots; with the lane off (fastSlots 0, QUEUE_FAST_LANE=off) the normal ones.
+  const inFast = String(env?.[LANE_ENV] ?? '').trim().toLowerCase() === 'fast' && fast.fastSlots >= 1 && onOff(env?.QUEUE_FAST_LANE) !== false;
+  return {
+    ...fast,
+    lane: inFast ? 'fast' : 'normal',
     enabled: onOff(env?.QUEUE_GATE_QUEUE) ?? own.enabled !== false,
-    slots,
+    slots: inFast ? fast.fastSlots : slots,
     heavyAfterSec: own.heavyAfterSec != null && Number.isFinite(heavy) && heavy >= 0 ? heavy : DEFAULTS.heavyAfterSec,
     agingMin: own.agingMin != null && Number.isFinite(aging) && aging >= 0 ? aging : DEFAULTS.agingMin,
     staleMin: own.staleMin != null && Number.isFinite(stale) && stale >= 0 ? stale : DEFAULTS.staleMin,
@@ -180,7 +197,7 @@ function setupFrom(cfg = {}, env = process.env) {
     stuckMin: own.stuckMin != null && Number.isFinite(stuck) && stuck >= 0 ? stuck : DEFAULTS.stuckMin,
     // GQ-PRIO: the order in line and whether the slot wait counts against the run's time budget (budgetAfterWait).
     priority: PRIORITIES.includes(own.priority) ? own.priority : PRIORITIES[0],
-    root: defaultRoot(env),
+    root: inFast ? path.join(defaultRoot(env), FAST_DIR) : defaultRoot(env),
   };
 }
 
@@ -995,16 +1012,18 @@ function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SH
  * gateQueue.slots reaches runs that already wait. `fallback` (the count at the start) when the file has no valid value
  * or cannot be read.
  */
-function slotsReader(file, fallback) {
+function slotsReader(file, fallback, { env = process.env } = {}) {
   let seenMs = null;
   let value = fallback;
+  // GATE-FASTLANE-1: a run in the fast lane (setupFrom lane 'fast') reads gateQueue.fastSlots, not gateQueue.slots.
+  const key = setupFrom({}, env).lane === 'fast' ? 'fastSlots' : 'slots';
   return () => {
     try {
       const m = fs.statSync(file).mtimeMs;
       if (m !== seenMs) {
         seenMs = m;
         const cfg = JSON.parse(fs.readFileSync(file, 'utf8').trim());
-        const n = cfg?.gateQueue?.slots;
+        const n = cfg?.gateQueue?.[key];
         value = Number.isInteger(n) && n >= 1 ? n : fallback;
       }
     } catch {
@@ -1209,6 +1228,112 @@ function heavyLane(words, setup, env = process.env) {
   };
 }
 
+// ---- GATE-FASTLANE-1 (13.12: two class K receive gates of about 6 s each waited 12 min behind a merge's full run) ----
+
+/**
+ * The lane of a receive quick gate from its plan (cli/merge/evidence.mjs trackPlan, its estimate from receive's probe):
+ * { fast, line } . Fast when the queue and the fast lane are on, the plan's estimate is under gateQueue.fastMaxMin, and
+ * it picked at most gateQueue.fastReceiveMaxFiles test files or runs unit tests only (`unitOnly`, --unit-only). Then
+ * receive skips the receive lane and gives its gates.mjs QUEUE_GATE_LANE=fast: the fast lane's own slots, and a budget
+ * capped at fastMaxMin (a run over it stops over budget, as a heavy fast-lane run is ended). Anything else, or a plan
+ * without an estimate, keeps the normal lane. Pure.
+ * @param {{ estimate?: { seconds?: number, files?: number|null }|null, unitOnly?: boolean, setup: ReturnType<typeof setupFrom>, env?: object, id?: string }} x
+ */
+function receiveLane({ estimate = null, unitOnly = false, setup, env = process.env, id = null }) {
+  const normal = (why) => ({ fast: false, why, line: null });
+  if (!setup?.enabled) return normal('the gate queue is off');
+  const slots = Number.isInteger(setup.fastSlots) ? setup.fastSlots : FAST_DEFAULTS.fastSlots;
+  if (slots < 1 || onOff(env?.QUEUE_FAST_LANE) === false) return normal('the fast lane is off');
+  const maxMin = Number(setup.fastMaxMin) > 0 ? Number(setup.fastMaxMin) : FAST_DEFAULTS.fastMaxMin;
+  const maxFiles = Number.isInteger(setup.fastReceiveMaxFiles) ? setup.fastReceiveMaxFiles : FAST_DEFAULTS.fastReceiveMaxFiles;
+  const sec = Number(estimate?.seconds);
+  if (!Number.isFinite(sec) || sec < 0) return normal('the plan has no time estimate');
+  if (sec >= maxMin * 60) return normal(`the plan's estimate (${sec} s) is not under gateQueue.fastMaxMin (${maxMin} min)`);
+  const files = Number(estimate?.files);
+  const fewFiles = Number.isInteger(files) && files >= 0 && files <= maxFiles;
+  if (!fewFiles && !unitOnly)
+    return normal(
+      Number.isInteger(files)
+        ? `the plan picks ${files} test files, over gateQueue.fastReceiveMaxFiles (${maxFiles})`
+        : 'the plan does not say how many test files it picks',
+    );
+  const what = fewFiles ? `${files} test file${files === 1 ? '' : 's'}, estimated ${sec} s` : `unit tests only, estimated ${sec} s`;
+  return {
+    fast: true,
+    why: what,
+    line:
+      `FAST LANE: ${id ? `${id}'s` : 'the'} quick gate plan is small (${what}), so it runs in the fast lane ` +
+      `(${slots} slot${slots === 1 ? '' : 's'} of its own, never behind a merge's or another receive's gate); ` +
+      `it stops over budget after ${maxMin} min (gateQueue.fastMaxMin).`,
+  };
+}
+
+/** Seconds as a short phrase: "5.9 s", "11 min". Pure. */
+function secText(s) {
+  const n = Math.max(0, Number(s) || 0);
+  return n < 120 ? `${Math.round(n * 10) / 10} s` : `${Math.round(n / 60)} min`;
+}
+
+/**
+ * GATE-FASTLANE-1 item 2: receive's gate time with the run apart from the waits: "ran 5.9 s after 11 min in the gate
+ * queue (receive lane 0 s, gate slot 11 min)", or "ran 5.9 s, no wait". `ranSec` is the run's own time (the gate row's
+ * duration_s), `slotWaitSec` its wait for a gate slot (wait_sec), `laneWaitSec` receive's wait for the receive lane. Pure.
+ */
+function gateTimeLine({ id = null, ranSec, slotWaitSec = 0, laneWaitSec = 0, fast = false }) {
+  const slot = Math.max(0, Number(slotWaitSec) || 0);
+  const lane = Math.max(0, Number(laneWaitSec) || 0);
+  const lead = `GATE TIME${id ? ` (${id})` : ''}: ran ${secText(ranSec)}${fast ? ' in the fast lane' : ''}`;
+  if (slot + lane < 1) return `${lead}, no wait for the gate queue.`;
+  return `${lead} after ${secText(slot + lane)} in the gate queue (receive lane ${secText(lane)}, gate slot ${secText(slot)}).`;
+}
+
+/**
+ * GATE-FASTLANE-1 item 3: every line of the machine queue a gate run can wait in: the gate slots (<root>), the receive
+ * lane (<root>/receive, cli/merge/receiveChecks.mjs) and the fast lane (<root>/fast). The pulse's GATE QUEUE line read
+ * only the first, so receives waiting in the receive lane (and runs waiting for the evidence lock, which has no line)
+ * showed as "0 waiting". Pure.
+ * @param {ReturnType<typeof setupFrom>} setup a setup without a lane (setupFrom with no QUEUE_GATE_LANE)
+ */
+function laneRoots(setup) {
+  const base = setup.lane === 'fast' ? path.dirname(setup.root) : setup.root;
+  const fastSlots = Number.isInteger(setup.fastSlots) ? setup.fastSlots : FAST_DEFAULTS.fastSlots;
+  return [
+    { name: 'gate', root: base, slots: setup.slots },
+    { name: RECEIVE_DIR, root: path.join(base, RECEIVE_DIR), slots: setup.slots },
+    ...(fastSlots >= 1 ? [{ name: FAST_DIR, root: path.join(base, FAST_DIR), slots: fastSlots }] : []),
+  ];
+}
+
+/**
+ * The holders and waiters of every lane (laneRoots), merged for one view: `snapshot` is lib/gateQueueView.js snapshot
+ * (passed in, as that module requires this one). A holder or waiter outside the gate slots is named with its lane.
+ * Never throws. Reads the folders only.
+ */
+function machineSnapshot(setup, snapshot, { now = Date.now() } = {}) {
+  const holders = [];
+  const waiters = [];
+  for (const lane of laneRoots(setup)) {
+    let s = { holders: [], waiters: [] };
+    try {
+      s = snapshot({ root: lane.root, slots: lane.slots, agingMin: setup.agingMin, now });
+    } catch {
+      // error-ignored: a lane that cannot be read is an empty lane
+    }
+    const tag = (x) => (lane.name === 'gate' ? x : { ...x, kind: `${x.kind ?? '?'} (${lane.name} lane)` });
+    holders.push(...s.holders.map(tag));
+    waiters.push(...s.waiters.map(tag));
+  }
+  return { holders, waiters: waiters.map((w, k) => ({ ...w, position: k + 1 })) };
+}
+
+/**
+ * GATE-FASTLANE-1 item 3: a receive waiting for the receive lane puts a ticket in that lane's line (display only: the lane
+ * keeps its own first-free rule), so the pulse's GATE QUEUE line counts it. Returns the ticket file, or null.
+ */
+function receiveTicket(laneRoot, who, { pid = process.pid, now = Date.now() } = {}) {
+  return joinLine(laneRoot, { ...who, kind: 'receive', class: 'receive', pid, arrived: new Date(now).toISOString() }, { now });
+}
+
 /**
  * The cap of a fast-lane run: after lane.maxMs it says one line and calls onOver (the caller ends the command's tree and
  * exits 124). A normal lane has no cap. The timer is unref'd. Returns { stop, overran }.
@@ -1243,6 +1368,15 @@ function startLaneCap(lane, { onOver = () => {}, say = (l) => console.error(l) }
 module.exports = {
   DEFAULTS,
   FAST_DEFAULTS,
+  FAST_DIR,
+  LANE_ENV,
+  RECEIVE_DIR,
+  receiveLane,
+  gateTimeLine,
+  laneRoots,
+  machineSnapshot,
+  receiveTicket,
+  heartbeat,
   heavyLane,
   isTargetedRun,
   startLaneCap,

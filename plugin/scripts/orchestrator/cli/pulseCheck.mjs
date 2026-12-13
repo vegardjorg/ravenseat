@@ -417,10 +417,13 @@ function ownerLine(queue, cloudOwner) {
 function gateQueueLine() {
   try {
     const { config } = require('./lib/queueConfig.js');
-    const setup = require('./lib/gateQueue.js').setupFrom(config());
+    const GQ = require('./lib/gateQueue.js');
+    const setup = GQ.setupFrom(config());
     if (!setup.enabled) return null;
     const V = require('./lib/gateQueueView.js');
-    return V.pulseLine(V.snapshot({ root: setup.root, slots: setup.slots, agingMin: setup.agingMin }), { slots: setup.slots });
+    // GATE-FASTLANE-1 item 3: every lane (gate slots, receive lane, fast lane), so a receive waiting for the receive
+    // lane is counted; the gate slots alone said "0 waiting" while two receives waited.
+    return V.pulseLine(GQ.machineSnapshot(setup, V.snapshot), { slots: setup.slots });
   } catch {
     return null; // error-ignored: a line that cannot be read is no line
   }

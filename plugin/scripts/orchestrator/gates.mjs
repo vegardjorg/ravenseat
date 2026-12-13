@@ -1435,7 +1435,19 @@ const MAX_BUDGET_SEC = DYNAMIC_BUDGET ? GBUD.capSec(K, budgetSec) : budgetSec;
 const BUDGET_FLOOR_SEC = budgetSec;
 
 // Waiting comes first: everything below binds this run to the state when its commands start, not when it was asked for.
-const QUEUE_SETUP = GQ.setupFrom(K);
+// GATE-FASTLANE-1: the fast lane (QUEUE_GATE_LANE) is for a --quick run only; any other mode reads it as unset.
+const LANE_ENV_NOW = mode === 'quick' ? process.env : { ...process.env, [GQ.LANE_ENV]: '' };
+const QUEUE_SETUP = GQ.setupFrom(K, LANE_ENV_NOW);
+// GATE-FASTLANE-1: receive put this run in the fast lane (QUEUE_GATE_LANE=fast, lib/gateQueue.js receiveLane): its slot
+// is one of the fast lane's (setupFrom), and its budget is capped at gateQueue.fastMaxMin, so a run that overruns it
+// stops over budget (receive reads that as a budget stop, never as a red test). Only a --quick run; the full gate and
+// `ravenseat heavy` keep their lanes.
+const LANE_CAP_SEC = QUEUE_SETUP.lane === 'fast' && mode === 'quick' ? Math.round(QUEUE_SETUP.fastMaxMin * 60) : null;
+if (LANE_CAP_SEC && (!(budgetSec > 0) || budgetSec > LANE_CAP_SEC)) {
+  budgetSec = LANE_CAP_SEC;
+  budgetSource = 'gateQueue.fastMaxMin, the fast lane';
+}
+if (LANE_CAP_SEC) console.log(`FAST LANE: this quick gate runs in the fast lane; its budget is at most ${LANE_CAP_SEC} s (gateQueue.fastMaxMin).`);
 // GQ-1 item 2: a run inside another gate run (the mark its parent put in the environment) never waits for the slot an
 // ancestor holds: it runs at once, and says so. Only an explicit QUEUE_GATE_QUEUE=on (a caller with its own queue folder,
 // such as a test of the queue) still queues; that wait ends too (waitDeadline).
@@ -1508,7 +1520,7 @@ async function takeSlot() {
   // GQ-1 item 4: the slot count is read again on every poll, so raising gateQueue.slots reaches this wait.
   let slotsNow = () => QUEUE_SETUP.slots;
   try {
-    slotsNow = GQ.slotsReader(require('./lib/queueConfig.js').configFile(), QUEUE_SETUP.slots);
+    slotsNow = GQ.slotsReader(require('./lib/queueConfig.js').configFile(), QUEUE_SETUP.slots, { env: LANE_ENV_NOW });
   } catch {
     // error-ignored: no config file to read again; the count at the start stays
   }
@@ -1958,10 +1970,12 @@ function dynamicBudgetFor(t0) {
     const line = GBUD.budgetLine(b, pick);
     console.log(line);
     if (logFile) fs.appendFileSync(logFile, `${line}\n`);
-    const end = t0 + b.sec * 1000;
+    // GATE-FASTLANE-1: a fast-lane run never gets past its cap (gateQueue.fastMaxMin).
+    const sec = LANE_CAP_SEC ? Math.min(b.sec, LANE_CAP_SEC) : b.sec;
+    const end = t0 + sec * 1000;
     if (end <= deadline) return null;
     deadline = end;
-    budgetSec = b.sec;
+    budgetSec = sec;
     budgetSource = 'gates.dynamicBudget';
     return Math.max(1000, deadline - Date.now());
   };
