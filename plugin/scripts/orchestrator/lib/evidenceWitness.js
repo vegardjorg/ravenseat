@@ -15,7 +15,8 @@
 //               a descendant of its run, so its write is refused whether it used the library or wrote the files itself;
 //               a pid it names that is not its own has no witness of its own.
 // Read the process list once per check: Windows one PowerShell CIM query (about a second; the owner accepted about 1 s
-// per locked write), elsewhere `ps`. A list that cannot be read confirms nobody (the safe direction: the run goes red).
+// per locked write), Linux /proc, elsewhere `ps`. A list that cannot be read confirms nobody (the safe direction: the
+// run goes red).
 // Limits, on purpose: a process that left the run's process tree (detached, its parent gone) before it writes is not
 // tied to the run any more, and a run killed by its own gate command never checks; both are the class "a write after the
 // run has ended" that the whole-run lock did not catch either.
@@ -76,10 +77,47 @@ function parsePs(text, now = Date.now()) {
   return out;
 }
 
+/**
+ * Linux: the list from /proc (no child process, and a container without `ps` still has it); null when /proc is not there.
+ * The parent from /proc/<pid>/stat (field 4, after the command name in parentheses), the start time from
+ * lib/pidIdentity.js processStartMs, the command line with its NULs as spaces.
+ */
+function procTable() {
+  const fs = require('node:fs');
+  const { processStartMs } = require('./pidIdentity.js');
+  let names;
+  try {
+    names = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n));
+  } catch {
+    return null;
+  }
+  const out = [];
+  for (const n of names) {
+    try {
+      const stat = fs.readFileSync(`/proc/${n}/stat`, 'utf8');
+      const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      let cmd = '';
+      try {
+        cmd = fs.readFileSync(`/proc/${n}/cmdline`, 'utf8').replace(/\0+$/, '').replace(/\0/g, ' ');
+      } catch {
+        // error-ignored: a process without a readable command line has none
+      }
+      out.push({ pid: Number(n), ppid, startMs: processStartMs(Number(n)), cmd });
+    } catch {
+      // error-ignored: the process ended while the list was read
+    }
+  }
+  return out;
+}
+
 /** The machine's process list now (synchronous), or null when it cannot be read. */
 function processTableSync({ platform = process.platform } = {}) {
   try {
     if (platform === 'win32') return parseWin(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN_QUERY], { ...EXEC, stdio: ['ignore', 'pipe', 'ignore'] }));
+    if (platform === 'linux') {
+      const t = procTable();
+      if (t) return t;
+    }
     return parsePs(execFileSync('ps', PS_ARGS, { ...EXEC, stdio: ['ignore', 'pipe', 'ignore'] }));
   } catch {
     return null;
@@ -88,6 +126,10 @@ function processTableSync({ platform = process.platform } = {}) {
 
 /** The machine's process list (asynchronous, so a gate run's event loop stays free), or null. Never rejects. */
 function processTable({ platform = process.platform } = {}) {
+  if (platform === 'linux') {
+    const t = procTable();
+    if (t) return Promise.resolve(t);
+  }
   return new Promise((resolve) => {
     const [cmd, args, parse] = platform === 'win32' ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN_QUERY], parseWin] : ['ps', PS_ARGS, (t) => parsePs(t)];
     try {
