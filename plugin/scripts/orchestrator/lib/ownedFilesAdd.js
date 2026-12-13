@@ -236,14 +236,21 @@ function addedRemark(files, { by = 'track' } = {}) {
   return `${FILES_ADDED_PREFIX} ${files.join(', ')} (by ${by})`;
 }
 
-/** The files added during the track, read back from the task's remarks (in order, no duplicates). */
-function addedDuringTrack(task) {
+/**
+ * The files added during the track, read back from the task's remarks (in order, no duplicates).
+ * notByOwner (GRANT-FILTER-1 review L1, round 2): leave out the adds the owner made ("(by owner)"), so an owner
+ * grant never reads as an automatic one.
+ */
+function addedDuringTrack(task, { notByOwner = false } = {}) {
   const out = [];
   for (const r of task?.remarks ?? []) {
     const s = String(r ?? '');
     const at = s.indexOf(FILES_ADDED_PREFIX);
     if (at < 0) continue;
-    const rest = s.slice(at + FILES_ADDED_PREFIX.length).replace(/\s*\(by [^)]*\)\s*$/, '');
+    const tail = s.slice(at + FILES_ADDED_PREFIX.length);
+    const by = /\(by ([^)]*)\)\s*$/.exec(tail)?.[1] ?? '';
+    if (notByOwner && /^owner\b/i.test(by.trim())) continue;
+    const rest = tail.replace(/\s*\(by [^)]*\)\s*$/, '');
     for (const p of splitFiles(rest)) if (!out.includes(p)) out.push(p);
   }
   return out;
@@ -288,7 +295,7 @@ function grantedOf(task) {
 function autoGranted(task, { protectedPaths = [], autoGrant = null } = {}) {
   const out = grantedOf(task);
   if (typeof autoGrant !== 'function') return out;
-  for (const p of addedDuringTrack(task)) {
+  for (const p of addedDuringTrack(task, { notByOwner: true })) {
     if (out.some((x) => x.path.toLowerCase() === p.toLowerCase()) || !isProtected(p, protectedPaths)) continue;
     const why = autoGrant(p);
     if (why) out.push({ path: p, reason: why });

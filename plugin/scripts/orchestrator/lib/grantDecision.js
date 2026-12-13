@@ -13,11 +13,12 @@
 //           permission and settings files, CI workflows, secrets and env files, migrations, the queue config, the
 //           agent and editor setup, the modules that carry the grant, guard and config rules, red team tests, and
 //           every protected bare name or glob (manifests and lockfiles, test/lint/type configs, CLAUDE.md ...). An
-//           owner-approved task (approved or added by the owner) whose mission names exactly that hard-list file is
-//           granted instead, with the reason logged.
-//   grant   everything else that is plausible for the task: a free file, a new file in the code folder, a file the
-//           title or mission names, a test file, a doc, a usage or help text, the CHANGELOG, a file next to an owned
-//           file, or any non-guard file under plugin/ or scripts/. merge.autoAgreed off: protected paths are asked.
+//           owner-approved task (`approve --by owner` on record, never a JSON field) whose mission names exactly that
+//           hard-list file, outside a "do not touch" sentence, is granted instead, with the reason logged.
+//   grant   everything else that is plausible for agreed work (a proposal is asked): a free file, a new file in the
+//           code folder, a file the title or mission names, a test file, a doc, a usage or help text, the CHANGELOG, a
+//           file next to an owned file, or any non-guard file under plugin/ or scripts/. merge.autoAgreed off:
+//           protected paths are asked.
 // Callers: lib/autoAgreed.js grantReason (the autoGrant of addFilesPlan, missingProtected and receiveLines, used by
 // `edit --add-files` and receive), lib/startChecks.js warningLines (the start and fill question) and cli/tasks.mjs
 // registerFilesQuestions (add). Every automatic grant is logged (time log "files-auto-granted", the remark
@@ -102,10 +103,29 @@ function hardReason(p, protectedPaths) {
   return null;
 }
 
-/** Did the owner add or approve the task (and it is past the proposal)? */
+/**
+ * Did the owner approve the task (and it is past the proposal)? Only the record `ravenseat approve --by owner` writes
+ * counts (cli/owner.mjs cmdApprove: approved_by and the `approved` time together; the push guard denies a queue agent
+ * both `approve` and `--by owner`). Never the free-text `added_by` (review M1, round 2): a task added with
+ * {"added_by":"owner"} in its JSON is not an owner approval, and `add` drops an approved_by in the JSON
+ * (cli/tasks.mjs cmdAdd).
+ */
 function ownerApproved(task) {
   if (!AA.agreed(task)) return false;
-  return [task.approved_by, task.added_by].some((x) => /^owner$/i.test(String(x ?? '').trim()));
+  return /^owner$/i.test(String(task.approved_by ?? '').trim()) && typeof task.approved === 'string' && !!task.approved.trim();
+}
+
+/**
+ * Does the task text name the path only in a sentence that forbids a change ("do not touch X";
+ * lib/startChecks.js forbiddenPaths)? Read over the shortest form the mission names it in (a path named as
+ * "lib/x.js" is found in every sentence that names it in a longer form too), with the bonus lines (review M1, round 2).
+ */
+function forbidsChange(task, s) {
+  const low = s.toLowerCase();
+  let key = low;
+  for (const n of AA.namedFiles(task)) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
+  const text = { ...task, mission: AA.missionText({ mission: task?.mission, bonus: task?.bonus }) };
+  return require('./startChecks.js').forbiddenPaths(text, [key]).length > 0;
 }
 
 /** The folder of a path ('' at the root). */
@@ -119,7 +139,8 @@ const dirOf = (s) => (s.includes('/') ? s.slice(0, s.lastIndexOf('/') + 1).toLow
 function plausibleReason(task, s) {
   const low = s.toLowerCase();
   const name = low.split('/').pop();
-  if (AA.missionNames(task, s)) return 'named in the mission';
+  // A name only in a "do not touch X" sentence is no reason (the other reasons below still are).
+  if (AA.missionNames(task, s) && !forbidsChange(task, s)) return 'named in the mission';
   if (AA.isTrackTest(s)) return 'a test file of the track';
   if (/^changelog(\.[a-z]+)?$/.test(name)) return 'the CHANGELOG';
   if (/(^|\/)docs?\//.test(low) || /\.(md|mdx|markdown|txt|rst|adoc)$/.test(name)) return 'a doc';
@@ -152,13 +173,18 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, the owner adds a folder', rule: 'folder' };
   const hard = hardReason(s, protectedPaths);
   if (hard) {
-    if (AA.on(config) && ownerApproved(task) && AA.missionNames(task, s))
+    // The exception needs an owner approval on record and a mission that names the file in a sentence that does not
+    // forbid changing it (review M1, round 2: "do not touch X" names X to keep it out).
+    if (AA.on(config) && ownerApproved(task) && AA.missionNames(task, s) && !forbidsChange(task, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' };
     return { decision: ASK, reason: `${hard}: the owner adds it`, rule: 'hard' };
   }
   if (!OFA.mustConfirm(s, listOf(protectedPaths), { existsAtBase }))
     return { decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' };
   if (!AA.on(config)) return { decision: ASK, reason: 'merge.autoAgreed off: the owner adds a protected path', rule: 'setting-off' };
+  // A proposal (or a cancelled task) is not agreed work: its protected files wait for the owner (review M2, round 2), so
+  // a track's own proposal gets no plugin/ file before the owner approves it.
+  if (!AA.agreed(task)) return { decision: ASK, reason: 'a proposal, not agreed work yet: the owner adds a protected path', rule: 'not-agreed' };
   const why = plausibleReason(task, s);
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
   return { decision: ASK, reason: 'a protected path the task does not name, test or sit next to: the owner adds it', rule: 'not-plausible' };
@@ -193,6 +219,7 @@ module.exports = {
   GRANT_BY,
   hardReason,
   ownerApproved,
+  forbidsChange,
   plausibleReason,
   grantDecision,
   isAutoGrant,

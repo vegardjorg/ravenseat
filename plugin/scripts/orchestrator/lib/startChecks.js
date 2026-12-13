@@ -615,11 +615,18 @@ function estimateText(task, minutes) {
  * @param {{ config?: object, exists?: (p: string) => boolean, ignored?: (p: string) => boolean, skip?: string[], ravenseat?: string, lite?: boolean }} o
  *   lite: lite mode has no ownership, so PS-1, PS-2 and PS-5 say nothing there. PS-5 is a WARNING in refuse mode too:
  *   at start and fill the task is already in the queue (add refuses through ownershipProseErrors).
+ *   tasks / isHotspot (GRANT-FILTER-1): the queue's tasks and the hotspot test for the owned-files question; a named
+ *   file another active task owns, or a hotspot, is refused and never asked (isHotspot defaults to config.hotspots).
  */
 function warningLines(
   task,
-  { config = {}, exists = () => false, ignored = () => false, skip = [], ravenseat = 'ravenseat', lite = false } = {},
+  { config = {}, exists = () => false, ignored = () => false, skip = [], ravenseat = 'ravenseat', lite = false, tasks = [], isHotspot } = {},
 ) {
+  // GRANT-FILTER-1 review L1 (round 2): the named files a hotspot or another active task holds are refused, not asked.
+  // The hotspots come from the config when the caller gives no test; the queue's tasks from the caller.
+  const H = require('./hotspots.js');
+  const hotspots = H.hotspotsOf(config);
+  const hot = typeof isHotspot === 'function' ? isHotspot : (p) => H.isHotspot(p, hotspots);
   const on = setup(config);
   const prose = on.ownershipProse !== 'off' && !lite;
   const lines = [];
@@ -632,7 +639,11 @@ function warningLines(
   // Only with a protected list in the config (the loaded config always has one).
   if (on.missionPaths && !lite && Array.isArray(config?.protectedPaths))
     lines.push(
-      filesQuestionLine(task, filesNeedingOwner(task, protectedNamedPaths(task, config.protectedPaths, { exists, ignored, skip }), { config }), { ravenseat }),
+      filesQuestionLine(
+        task,
+        filesNeedingOwner(task, protectedNamedPaths(task, config.protectedPaths, { exists, ignored, skip }), { config, tasks, isHotspot: hot }),
+        { ravenseat },
+      ),
     );
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));

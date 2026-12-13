@@ -212,6 +212,7 @@ module.exports = {
   partialLine,
   partialHow,
   isTrackTest,
+  missionText,
   namedFiles,
   missionNames,
   grantReason,

@@ -250,6 +250,9 @@ export function cmdAdd() {
   const newQuestion = combined ? (content.question ?? {}) : {};
   // A new task has no attempts: they are the queue's own record of what ran (lib/logic/attempt.js), never input.
   for (const n of newOnes) if (n && typeof n === 'object') delete n.attempts;
+  // GRANT-FILTER-1 review M1 (round 2): who approved a task is written only by `approve --by` (cli/owner.mjs
+  // cmdApprove), never by the add's JSON: lib/grantDecision.js ownerApproved reads it, so a task cannot approve itself.
+  for (const n of newOnes) if (n && typeof n === 'object') delete n.approved_by;
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     die('Nothing to add (both tasks and question are empty).');
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once
