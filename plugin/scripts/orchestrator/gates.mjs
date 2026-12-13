@@ -688,6 +688,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       ...(deltaFields ?? {}),
     });
     // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
+    stopEvidenceWatch(); // recordRun checks the names the watch has not judged, under the lock
     const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
     evidenceWindow = null; // recordRun closed it
     return { ...result, covered: result.recorded ? GE.coverageLine(entry) : '', entry: result.recorded ? entry : null };
@@ -1574,7 +1575,15 @@ process.on('exit', releaseEvidenceLock);
 // EVIDENCE-LOCK-1: this run's window on the store (lib/gateEvidence.js openWindow): its snapshot for the tamper check,
 // kept in this process only. recordRun closes it; any other end of the run closes it here.
 let evidenceWindow = null;
+// Review r1: the OS check of other writers' sealed run files while this run's commands run (lib/gateEvidence.js
+// watchWindow); its verdicts stay in this process, and recordRun checks what it has not seen yet.
+let evidenceWatch = null;
+function stopEvidenceWatch() {
+  evidenceWatch?.stop();
+  evidenceWatch = null;
+}
 function closeEvidenceWindow() {
+  stopEvidenceWatch();
   if (evidenceWindow) require('./lib/gateEvidence.js').closeWindow(evidenceWindow);
   evidenceWindow = null;
 }
@@ -1585,6 +1594,7 @@ function openEvidenceWindow() {
   const o = GE.openWindow(evidenceFile(), { lockHeld: true, ceilingSec: leaseStartSec() });
   releaseEvidenceLock();
   evidenceWindow = o.opened ? o.window : null;
+  if (evidenceWindow) evidenceWatch = GE.watchWindow(evidenceWindow);
   if (!o.opened) console.log('EVIDENCE: this run could not open its window on the evidence store, so it records no evidence.');
 }
 if (evidenceWanted().wanted && evidenceFile()) {
