@@ -16,7 +16,7 @@
 // Pure: no file access; the hook passes the text.
 // =============================================================
 
-const { isSystemMessage, scheduledPrompts } = require('./entries.js');
+const { isSystemMessage, isLoopPrompt, scheduledPrompts } = require('./entries.js');
 
 function textOf(content) {
   if (typeof content === 'string') return content;
@@ -34,11 +34,18 @@ const QUEUED_MAX_MS = 10 * 60 * 1000;
 
 // The queued entry a dequeue or remove takes (TOKEN-1): the one with the same text, else the oldest of the same kind
 // (system or not), else the oldest. A remove names its text, so it no longer takes an older owner message by mistake.
-function takeQueued(queued, content) {
+// H12: a known system text (`isSystem`) with no system entry queued (its enqueue row was before the tail) takes
+// nothing: falling back to the oldest could take a waiting owner message and let a queue step through.
+function takeQueued(queued, content, isSystem) {
   if (!queued.length) return null;
-  let i = typeof content === 'string' ? queued.findIndex((q) => q.text === content) : -1;
-  if (i < 0 && typeof content === 'string') i = queued.findIndex((q) => q.system === isSystemMessage(content));
-  return queued.splice(i < 0 ? 0 : i, 1)[0];
+  if (typeof content === 'string') {
+    let i = queued.findIndex((q) => q.text === content);
+    const system = isSystem(content);
+    if (i < 0) i = queued.findIndex((q) => q.system === system);
+    if (i >= 0) return queued.splice(i, 1)[0];
+    if (system) return null;
+  }
+  return queued.splice(0, 1)[0];
 }
 
 function ownerPending(jsonlText, { now = Date.now() } = {}) {
@@ -59,6 +66,9 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
     }
   }
   for (const e of rows) for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
+  // H12: a Ravenseat loop prompt (pulse-check --until) is known by its text, so it never holds even when its CronCreate
+  // row is no longer in the tail; any other unknown text stays cautious.
+  const isSystem = (text) => isSystemMessage(text) || isLoopPrompt(text) || scheduled.has(text.trim());
   const queued = [];
   // V1 (P1-2): the entries a dequeue took that no queued_command attachment has matched yet. The attachment of a
   // dequeued message takes its own entry here, so it never takes the next message still waiting in `queued`.
@@ -69,11 +79,11 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
       if (e.operation === 'enqueue') {
         const known = typeof e.content === 'string';
         const text = known ? e.content : '[message]';
-        queued.push({ at, text, system: known && (isSystemMessage(text) || scheduled.has(text.trim())) });
+        queued.push({ at, text, system: known && isSystem(text) });
       } else if (e.operation === 'dequeue') {
-        const q = takeQueued(queued, e.content);
+        const q = takeQueued(queued, e.content, isSystem);
         if (q && !q.system) taken.push(q); // a system entry never has an owner attachment to match
-      } else if (e.operation === 'remove') takeQueued(queued, e.content);
+      } else if (e.operation === 'remove') takeQueued(queued, e.content, isSystem);
       continue;
     }
     if (e.isSidechain) continue;

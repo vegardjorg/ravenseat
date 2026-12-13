@@ -24,8 +24,15 @@ const { spawnSync } = require('node:child_process');
 // core.quotepath=off: a path with non-ASCII characters comes as it is, not quoted with octal escapes.
 const QUOTE_OFF = ['-c', 'core.quotepath=off'];
 
-/** One spelling of a repo path for comparing: forward slashes, lower case (Windows and macOS file names ignore case). */
-const normPath = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+/**
+ * One spelling of a repo path for comparing: forward slashes, and lower case only where file names ignore case (Windows
+ * and macOS, H12). On Linux "Lib/A.ts" and "lib/a.ts" are two files, so folding them gave a false block.
+ */
+const CASE_INSENSITIVE = new Set(['win32', 'darwin']);
+const normPath = (p, platform = process.platform) => {
+  const s = String(p).replace(/\\/g, '/');
+  return CASE_INSENSITIVE.has(platform) ? s.toLowerCase() : s;
+};
 
 /**
  * The incoming paths (files a merge writes) that the checkout's own work is in the way of. `dirty` are git status
@@ -33,21 +40,21 @@ const normPath = (p) => String(p).replace(/\\/g, '/').toLowerCase();
  * --untracked-files=all names it once). An incoming file matches a dirty path exactly (after normPath), or lies under a
  * dirty folder AND exists on disk (`exists(path)`, asked only for those incoming paths, so the check stays bounded by
  * the merge's own file list). Gives [{ path, untracked }] in the incoming spelling, each path once. Pure apart from
- * `exists`.
+ * `exists`. `platform` (process.platform by default) decides whether case is folded (normPath).
  */
-function conflictingLocalPaths({ dirty, incoming, exists = () => true }) {
+function conflictingLocalPaths({ dirty, incoming, exists = () => true, platform = process.platform }) {
   const exact = new Map();
   const dirs = [];
   for (const d of dirty ?? []) {
     const e = typeof d === 'string' ? { path: d, untracked: false } : d;
-    const n = normPath(e.path);
+    const n = normPath(e.path, platform);
     if (n.endsWith('/')) dirs.push(n);
     else if (!exact.has(n)) exact.set(n, e);
   }
   const out = [];
   const seen = new Set();
   for (const p of incoming ?? []) {
-    const n = normPath(p);
+    const n = normPath(p, platform);
     if (seen.has(n)) continue;
     seen.add(n);
     const hit = exact.get(n);

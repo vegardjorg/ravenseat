@@ -137,4 +137,11 @@ describe('clientFor().entries', () => {
     expect(E.parse('null')).toBeNull();
     expect(E.parse('{"a":1}')).toEqual({ a: 1 });
   });
+
+  it('H12: isLoopPrompt knows a loop prompt (pulse-check --until) by its text; other text is not one', () => {
+    expect(E.isLoopPrompt('Rescue pulse: Run `ravenseat pulse-check --include-owner --until 2026-12-11T20:00Z` now')).toBe(true);
+    expect(E.isLoopPrompt('Queue pulse tick: run ONLY `ravenseat pulse-check`')).toBe(false);
+    expect(E.isLoopPrompt('pulse-check\n--until is on another line')).toBe(false);
+    expect(E.isLoopPrompt(undefined)).toBe(false);
+  });
 });

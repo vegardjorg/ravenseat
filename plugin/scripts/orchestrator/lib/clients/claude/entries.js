@@ -38,6 +38,7 @@
 //             <teammate-message>), never the owner's (TOKEN-1: the input queue's enqueue rows carry no origin field)
 // scheduledPrompts(raw)  the prompt texts a parsed row shows are scheduled: a user row with turnOrigin "scheduled", or
 //             the prompt of a CronCreate call; [] for anything else (a queued cron prompt has no marker of its own)
+// isLoopPrompt(text)  the text is a Ravenseat loop prompt (it runs `pulse-check --until`): scheduled whatever the tail holds
 // MARK        the strings a reader may look for in a line before it parses it (a cheap pre-check, never a decision)
 //
 // THE API ERROR, in both forms (F1):
@@ -137,6 +138,15 @@ function isNotification(r, text) {
 const SYSTEM_MESSAGE = /^\s*<(?:task-notification|agent-message|teammate-message)\b/;
 function isSystemMessage(text) {
   return typeof text === 'string' && SYSTEM_MESSAGE.test(text);
+}
+
+/**
+ * H12: a scheduled loop prompt known by its text alone: Ravenseat's away loop and rescue pulse prompts run
+ * `pulse-check --until` (lib/ownerWait.js isLoopPrompt, the same rule), so they are known even when the CronCreate row
+ * or the scheduled turn has left the transcript tail. Any other prompt text stays unknown (the caller is cautious).
+ */
+function isLoopPrompt(text) {
+  return typeof text === 'string' && /pulse-check\b[^\n]*--until\b/.test(text);
 }
 
 /** The scheduled prompt texts a row shows: the text of a turnOrigin "scheduled" user row, or each CronCreate prompt. */
@@ -254,4 +264,4 @@ function toolsUsedOf(r) {
   return tu.toolsUsed.filter((x) => typeof x === 'string' && x);
 }
 
-module.exports = { SYNTHETIC_MODEL, HANDBACK_TOOL, MARK, parse, usage, resultText, entry, isSystemMessage, scheduledPrompts };
+module.exports = { SYNTHETIC_MODEL, HANDBACK_TOOL, MARK, parse, usage, resultText, entry, isSystemMessage, isLoopPrompt, scheduledPrompts };

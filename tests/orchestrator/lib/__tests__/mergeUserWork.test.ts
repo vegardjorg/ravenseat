@@ -20,6 +20,7 @@ describe('conflictingLocalPaths (LOG-11)', () => {
       dirty: [{ path: 'Lib\\A.ts', untracked: false }, { path: 'docs/new.md', untracked: true }],
       incoming: ['lib/a.ts', 'docs/new.md', 'other.ts'],
       exists: () => true,
+      platform: 'win32',
     });
     expect(hits).toEqual([
       { path: 'lib/a.ts', untracked: false },
@@ -45,13 +46,23 @@ describe('conflictingLocalPaths (LOG-11)', () => {
   });
 
   it('each incoming path once, and plain strings as dirty entries', () => {
-    const hits = UW.conflictingLocalPaths({ dirty: ['a.txt', 'a.txt'], incoming: ['a.txt', 'A.txt'] });
+    const hits = UW.conflictingLocalPaths({ dirty: ['a.txt', 'a.txt'], incoming: ['a.txt', 'A.txt'], platform: 'darwin' });
     expect(hits).toEqual([{ path: 'a.txt', untracked: false }]);
   });
 
   it('nothing dirty or nothing incoming gives nothing', () => {
     expect(UW.conflictingLocalPaths({ dirty: [], incoming: ['a'] })).toEqual([]);
     expect(UW.conflictingLocalPaths({ dirty: ['a'], incoming: [] })).toEqual([]);
-    expect(UW.normPath('A\\B/c.TS')).toBe('a/b/c.ts');
+    expect(UW.normPath('A\\B/c.TS', 'win32')).toBe('a/b/c.ts');
+  });
+
+  it('H12: case folds only on case-insensitive file systems (win32, darwin); on Linux two spellings are two files', () => {
+    const args = { dirty: ['Lib/A.ts', 'src/New/'], incoming: ['lib/a.ts', 'src/new/x.ts'], exists: () => true };
+    expect(UW.conflictingLocalPaths({ ...args, platform: 'linux' })).toEqual([]);
+    expect(UW.conflictingLocalPaths({ ...args, platform: 'win32' }).map((h: { path: string }) => h.path)).toEqual(['lib/a.ts', 'src/new/x.ts']);
+    expect(UW.conflictingLocalPaths({ ...args, platform: 'darwin' }).map((h: { path: string }) => h.path)).toEqual(['lib/a.ts', 'src/new/x.ts']);
+    // The same spelling still clashes on Linux, with slashes normalised.
+    expect(UW.conflictingLocalPaths({ dirty: ['Lib\\A.ts'], incoming: ['Lib/A.ts'], platform: 'linux' })).toEqual([{ path: 'Lib/A.ts', untracked: false }]);
+    expect(UW.normPath('A\\B/c.TS', 'linux')).toBe('A/B/c.TS');
   });
 });
