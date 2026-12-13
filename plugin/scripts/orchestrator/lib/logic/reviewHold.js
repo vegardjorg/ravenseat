@@ -164,7 +164,9 @@ function holdActorError(by, tasks = []) {
 // receive, so a task that was ready and only waited for the merge lock or a batch held a slot (TEST-CONSOL-1, 13.12).
 // Now a review task keeps its slot only while: a round is live (roundLive), a started reviewer of the current round has
 // not answered (reviewerRuns, read from the time log, 30 min only as the upper bound for one that never answers), or a
-// receive or merge run or gate runs for it (`busy`, guards.js liveBusyIds). Anything else is set aside at once, with
+// merge runs for it (`busy`, guards.js liveMergeIds; SLOT-FREE-3, owner 13.12: a receive run or gate and a running
+// reviewer no longer count when spaceUse reads them, since the track's agent has delivered and the gate queue has its
+// own slot limit). Anything else is set aside at once, with
 // no spinMin wait: 'ready, waits for merge', 'waits for review items to be closed', or the open block or card it waits
 // on. Safety is unchanged: a set-aside task keeps its owned files in the conflict check (conflicts.js reads status,
 // never the slot) and counts against maxReview (guards.js spaceUse reviewFull).
@@ -294,9 +296,10 @@ const RECEIVE_REASON = 'delivered, waits for receive';
 
 /**
  * Why a review task waits now (so it takes no run slot), or null when it is worked on, is held (park; counted apart)
- * or is not a review task. SLOT-FREE-2: a run slot is work that runs now, so only these keep it: `busy` (the ids with a
- * receive or merge run or gate running now, guards.js liveBusyIds), a live round (roundLive) and a started reviewer that
- * has not answered (reviewersRun on `reviewRows`, the time-log rows; null = not read, no reviewer known to run).
+ * or is not a review task. SLOT-FREE-2: a run slot is work that runs now, so only these keep it: `busy` (the ids being
+ * merged now, guards.js liveMergeIds since SLOT-FREE-3), a live round (roundLive) and a started reviewer that has not
+ * answered (reviewersRun on `reviewRows`, the time-log rows; null = not read, no reviewer known to run; spaceUse no
+ * longer passes them since SLOT-FREE-3).
  * Everything else is set aside at once, with the reason: ANY open block (the owner and base lists only pick the
  * wording); an unanswered owner card (merge_waiting_on or waiting_on not in resolved); open review items; a delivery
  * not yet received; otherwise 'ready, waits for merge'. spinMin only bounds a live round now (roundLive). Pure.
