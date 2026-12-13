@@ -9,6 +9,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Turns and tools counts whole Reads of saved tool outputs, and the read guard logs each with its size (measurement only).
 
 ### Changed
+- The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. Another run's sealed write counts only when the OS confirms its writer runs this install's gates or CLI script; a write from another install means "no evidence, run again", never red.
 - Test files remove their temp folders, and a test run first sweeps our test folders older than one day.
 
 ### Fixed
