@@ -1,0 +1,319 @@
+// =============================================================
+// batchMergeAudit.test.ts: the P0 findings of the batch merge audit (plans/batch-merge-audit-2026-12-12.md), BM-AUDIT-1.
+//
+// Locks: (P0-1) runTimes gives F from test-phases rows (phase main) and adds the other full gate commands (lint,
+// redteam) from the time log's full gate rows, and pulse-check raises MERGE BATCH on a seeded log with only test-phases
+// suite rows; (P0-2, P0-3) a real merge --batch (no injected runner, gates.mjs in the staging copy): a red lint in a
+// batch of three names the culprit with lint runs only (the suite and redteam commands never start before the culprit
+// is named), an untracked file a step leaves in the staging copy is gone before the next step, and the node_modules
+// junction stays; (P0-4) a base the culprit search proves red is recorded red in base-health.json, and a green batch
+// records BASE GREEN only when the batch gate ran every baseGate command.
+// Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT). Never the main repo.
+// =============================================================
+
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+
+type Task = Record<string, unknown> & { id: string; status: string };
+
+const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) {
+    try { fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* left for the OS */ }
+  }
+});
+
+/** spawnSync's result without blocking the worker. */
+function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number }) {
+  const { timeout, ...rest } = options;
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    // hermetic-env: options.env is required by this helper's signature and goes in through `rest` (every caller passes cleanEnv)
+    const child = spawn(cmd, args, { ...rest, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = timeout ? setTimeout(() => child.kill(), timeout) : null;
+    child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
+    child.on('error', (e) => { if (timer) clearTimeout(timer); resolve({ status: null, stdout, stderr: stderr + String(e) }); });
+    child.on('close', (status) => { if (timer) clearTimeout(timer); resolve({ status, stdout, stderr }); });
+  });
+}
+
+/** The environment a child gets: the test identity, and none of the caller's GIT_* or QUEUE_* settings. */
+function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) continue;
+    env[k] = v;
+  }
+  return {
+    ...env,
+    GIT_AUTHOR_NAME: 'queue-test',
+    GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
+    GIT_COMMITTER_NAME: 'queue-test',
+    GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
+    ...extra,
+  };
+}
+
+/**
+ * A temporary project on develop with tracks in review. `runner`: the injected gate (QUEUE_MERGE_RUNNING) red on a tip
+ * whose tree has broken.txt, as in batchMerge.test.ts; without it the real staging copy and gates.mjs run.
+ * `baseFiles` are committed on develop before the tracks branch off.
+ */
+function project({ extra = {}, runner = true, baseFiles = {} }: { extra?: Record<string, unknown>; runner?: boolean; baseFiles?: Record<string, string> } = {}) {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-audit-')));
+  temporary.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  const g = (args: string[]) =>
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}) }).trim();
+  g(['init', '-q', '-b', 'develop']);
+  const files = { 'shared.txt': 'base\n', ...baseFiles };
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, f), text);
+  g(['add', '--', ...Object.keys(files)]);
+  g(['commit', '-q', '-m', 'start']);
+  const tasks: Task[] = [];
+  const writeQueue = () =>
+    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks }));
+  writeQueue();
+  const configFile = path.join(folder, 'queue.config.json');
+  const cfg: Record<string, unknown> = {
+    baseBranch: 'develop', gates: { quick: ['node check.js'] }, baseGate: { enabled: false }, gateEvidence: { mode: 'off' },
+    identity: { allow: ['queue-test@example.invalid'] },
+    ...extra,
+  };
+  fs.writeFileSync(configFile, JSON.stringify(cfg));
+  const steps = path.join(folder, 'steps.log');
+  const runnerFile = path.join(folder, 'runner.mjs');
+  fs.writeFileSync(
+    runnerFile,
+    [
+      "import { spawnSync } from 'node:child_process';",
+      "import fs from 'node:fs';",
+      'export default ({ step, tip }) => {',
+      `  fs.appendFileSync(${JSON.stringify(steps)}, step + '\\n');`,
+      '  const repo = process.env.QUEUE_GIT;',
+      "  if (step === 'batch-gate' || step === 'batch-files') {",
+      "    const broken = spawnSync('git', ['-C', repo, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
+      "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
+      "    return { code: 1, out: 'RED: 1 of 1 gate(s) failed\\nRed test files (1): test/broken.test.ts. Run only them: npx vitest run test/broken.test.ts\\n' };",
+      '  }',
+      "  return { code: 0, out: 'ALL GREEN' };",
+      '};',
+      '',
+    ].join('\n'),
+  );
+  const env = cleanEnv({
+    QUEUE_FOLDER: folder,
+    QUEUE_CONFIG: configFile,
+    QUEUE_ROOT: folder,
+    QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    QUEUE_LOAD: 'free=100,cpu=5',
+    QUEUE_WAIT: 'off',
+    QUEUE_GATE_QUEUE: 'off',
+    QUEUE_GATE_QUEUE_DIR: path.join(folder, 'gate-queue'),
+    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'),
+    ...(runner ? { QUEUE_MERGE_RUNNING: runnerFile } : {}),
+  });
+  const run = async (...args: string[]) => {
+    const r = await spawnAsync(process.execPath, [QUEUE, ...args], { env, cwd: repo, timeout: 200_000 });
+    return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+  };
+  const ranSteps = () => (fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8') : '').split('\n').filter(Boolean);
+  const find = (id: string) =>
+    (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((t) => t.id === id) as Task;
+  /** A track in review: branch queue/<id> from develop with the files committed, its quick gate green on its tip. */
+  const track = (id: string, files: Record<string, string>) => {
+    g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
+    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, f), text);
+    g(['add', '--', ...Object.keys(files)]);
+    g(['commit', '-q', '-m', `feat: ${id}`]);
+    g(['switch', '-q', 'develop']);
+    const tip = g(['rev-parse', `queue/${id}`]);
+    tasks.push({
+      id, title: `Task ${id}`, domain: 'dom', class: 'K', status: 'review', mission: `The mission for ${id}.`, value: 5,
+      depends_on: [], waiting_on: [], owned_files: Object.keys(files), started: '2026-01-01T00:00:00.000Z',
+      delivered: `2026-01-01T00:0${tasks.length}:00.000Z`, branch: `queue/${id}`, gate_check: { ok: true, tip },
+    } as Task);
+    writeQueue();
+    return tip;
+  };
+  /** base-health.json with one green record on the current develop tip (the base gate's guard then lets the batch go). */
+  const seedGreenBase = () => {
+    const tip = g(['rev-parse', 'develop']);
+    const entry = { tip, branch: 'develop', status: 'green', at: new Date().toISOString(), commands: ['node check.js'] };
+    fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: entry, history: [entry] }));
+    return tip;
+  };
+  const health = () => JSON.parse(fs.readFileSync(path.join(folder, 'base-health.json'), 'utf8'));
+  return { folder, repo, g, run, ranSteps, find, track, tasks, env, seedGreenBase, health };
+}
+
+// ---- P0-1: run times from test-phases rows, redteam counted --------------------------------------------------------
+
+const FULL = ['npm run lint', 'node scripts/test-phases.mjs', 'npm run redteam'];
+/** A full gate row of the time log, as gates.mjs writes it (lib/timeLogRows.js gateRow). */
+const gateRow = (durations: Record<string, number>, failed: string[] = []) => ({
+  event: 'gate', kind: 'full', gates: Object.keys(durations), failed, durations, duration_s: Object.values(durations).reduce((t, s) => t + s, 0), exit: failed.length ? 1 : 0,
+});
+/** test-runs.jsonl as the repo writes it since CONSIST-PHASE-1: test-phases rows, no direct vitest full rows. */
+function phaseRows(quick: number, suite: number): string {
+  const rows = [
+    { via: 'test:changed', mode: 'full', gate: true, run_s: quick },
+    { via: 'test-phases', phase: 'consistency', mode: 'some', run_s: 12 },
+    { via: 'test-phases', phase: 'main', mode: 'full', run_s: suite, exit: 1 },
+    { via: 'vitest', mode: 'some', picked: 9, run_s: 20 }, // npm run redteam: a vitest run on nine files
+  ];
+  return `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+}
+
+describe('BM-AUDIT-1 P0-1: runTimes reads the test-phases rows and counts the whole batch gate', { concurrent: true, timeout: 240_000 }, () => {
+  it('F is non-null from test-phases rows alone', () => {
+    const rows = phaseRows(600, 2400).trim().split('\n').map((l) => JSON.parse(l));
+    expect(BM.runTimes(rows)).toEqual({ Q: 600, F: 2400 });
+  });
+
+  it('with the full gate rows, F adds lint and redteam to the suite (red runs of the suite still count its time)', () => {
+    const rows = phaseRows(600, 2400).trim().split('\n').map((l) => JSON.parse(l));
+    const gateRows = [
+      gateRow({ 'npm run lint': 10, 'node scripts/test-phases.mjs': 2600, 'npm run redteam': 20 }, ['node scripts/test-phases.mjs']),
+      gateRow({ 'npm run lint': 12, 'node scripts/test-phases.mjs': 2700, 'npm run redteam': 24 }, ['node scripts/test-phases.mjs']),
+      { event: 'gate', kind: 'quick', durations: { 'npm run lint': 999 } },
+    ];
+    // The suite (2400 s from test-phases main) + lint median 11 + redteam median 22.
+    expect(BM.runTimes(rows, { gateRows, commands: FULL }).F).toBe(2433);
+    // Without any suite row, F is the sum only when every command has a green time.
+    expect(BM.runTimes([], { gateRows, commands: FULL }).F).toBeNull();
+    const green = [gateRow({ 'npm run lint': 10, 'node scripts/test-phases.mjs': 2000, 'npm run redteam': 30 })];
+    expect(BM.runTimes([], { gateRows: green, commands: FULL }).F).toBe(2040);
+    // No gate rows: the suite alone, as before.
+    expect(BM.runTimes(rows, { gateRows: [], commands: FULL }).F).toBe(2400);
+  });
+
+  it('pulse-check raises MERGE BATCH on a seeded log that has only test-phases suite rows', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), phaseRows(600, 600));
+    const r = await p.run('pulse-check');
+    expect(r.out).toMatch(/MERGE BATCH A B C: 3 task\(s\) in review/);
+  });
+});
+
+// ---- P0-2 and P0-3: the real staging copy and gates.mjs, a red lint in a batch of three ----------------------------
+
+describe('BM-AUDIT-1 P0-2 and P0-3: a real merge --batch with a red lint (staging copy, gates.mjs, heavy)', { timeout: 300_000 }, () => {
+  it('names the culprit with lint runs only, cleans what a step left in the copy, and keeps the node_modules junction', async () => {
+    const steps = path.join(os.tmpdir(), `bm-audit-steps-${process.pid}-${Date.now()}.jsonl`);
+    temporary.push(steps);
+    // Each command logs what it saw: the file an earlier step left in its folder, and the linked node_modules.
+    const script = (name: string, red: string | null) =>
+      [
+        "const fs = require('fs');",
+        `fs.appendFileSync(${JSON.stringify(steps)}, JSON.stringify({ step: ${JSON.stringify(name)}, left: fs.existsSync('left-by-step.txt'), nm: fs.existsSync('node_modules/marker.txt') }) + '\\n');`,
+        "fs.writeFileSync('left-by-step.txt', 'x');",
+        red ? `process.exit(fs.existsSync(${JSON.stringify(red)}) ? 1 : 0);` : 'process.exit(0);',
+        '',
+      ].join('\n');
+    const p = project({
+      runner: false,
+      extra: {
+        gates: { quick: ['node lint.js'], full: ['node lint.js', 'node suite.js', 'node redteam.js'] },
+        sharedLinks: ['node_modules'],
+      },
+      baseFiles: { 'lint.js': script('lint', 'lintbad.txt'), 'suite.js': script('suite', null), 'redteam.js': script('redteam', null) },
+    });
+    fs.mkdirSync(path.join(p.repo, 'node_modules'));
+    fs.writeFileSync(path.join(p.repo, 'node_modules', 'marker.txt'), 'shared\n');
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n', 'lintbad.txt': 'x\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C', '--without-fill');
+    expect(r.out, r.out).toContain('CULPRIT B');
+    expect(r.code, r.out).toBe(0);
+    const rows = fs.readFileSync(steps, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) as { step: string; left: boolean; nm: boolean }[];
+    // Round 1: the gate's lint (red, fail-fast), then lint alone on the tip, the base and the prefixes. Round 2 (A and C):
+    // lint, the suite and redteam, green. So the suite and redteam ran once each, after every lint run of the search.
+    const firstOther = rows.findIndex((x) => x.step !== 'lint');
+    expect(rows.filter((x) => x.step === 'suite')).toHaveLength(1);
+    expect(rows.filter((x) => x.step === 'redteam')).toHaveLength(1);
+    expect(rows.slice(0, firstOther).filter((x) => x.step === 'lint').length).toBeGreaterThanOrEqual(5);
+    // Every step after the first starts in a clean copy: the file the step before left is gone; the junction stays.
+    const lintRuns = rows.filter((x) => x.step === 'lint');
+    expect(lintRuns.map((x) => x.left)).toEqual(lintRuns.map(() => false));
+    expect(rows.every((x) => x.nm)).toBe(true);
+    // The main tree's node_modules is still there (the copy's junction was never followed).
+    expect(fs.existsSync(path.join(p.repo, 'node_modules', 'marker.txt'))).toBe(true);
+    expect(p.find('B').status).toBe('review');
+    expect(p.find('A').status).toBe('done');
+    expect(p.find('C').status).toBe('done');
+  });
+});
+
+// ---- P0-4: base-health.json after a batch -------------------------------------------------------------------------
+
+describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, green only when baseGate ran', { concurrent: true, timeout: 240_000 }, () => {
+  const on = (commands: string[]) => ({
+    gates: { quick: ['node check.js'], full: ['node check.js'] },
+    baseGate: { enabled: true, commands },
+  });
+
+  it('a base the culprit search proves red is recorded red on that tip', async () => {
+    const p = project({ extra: on(['node check.js']), baseFiles: { 'broken.txt': 'on the base\n' } });
+    const base = p.seedGreenBase();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('NOT MERGED');
+    expect(r.out).toContain('BASE RED');
+    const h = p.health();
+    expect(h.current).toMatchObject({ tip: base, status: 'red' });
+    expect(String(h.current.note)).toMatch(/merge --batch: .*the base, not a task/);
+    expect(p.find('A').status).toBe('review');
+  });
+
+  it('a green batch whose gate ran every baseGate command records BASE GREEN on the tip', async () => {
+    const p = project({ extra: on(['node check.js']) });
+    p.seedGreenBase();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code, r.out).toBe(0);
+    const tip = p.g(['rev-parse', 'develop']);
+    expect(p.health().current).toMatchObject({ tip, status: 'green' });
+  });
+
+  it('a green batch whose gate did not run a baseGate command records no green: the base stays unchecked', async () => {
+    const p = project({ extra: on(['node check.js', 'node smoke.js']) });
+    const before = p.seedGreenBase();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/BASE UNCHECKED: develop at \w+: the batch gate did not run the base gate command\(s\) node smoke\.js/);
+    const tip = p.g(['rev-parse', 'develop']);
+    expect(tip).not.toBe(before);
+    expect(p.health().current.tip).not.toBe(tip);
+  });
+
+  it('baseCovered: each base gate command must be one of the full gate commands', () => {
+    expect(BM.baseCovered(['npm run lint'], ['npm  run lint ', 'npm test'])).toEqual({ covered: true, missing: [] });
+    expect(BM.baseCovered(['npm run lint', 'node smoke.js'], ['npm run lint'])).toEqual({ covered: false, missing: ['node smoke.js'] });
+    expect(BM.baseCovered([], ['npm run lint']).covered).toBe(false);
+  });
+});

@@ -541,7 +541,7 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
     const atBase = filesRed(base);
     if (atBase == null) return noVerdict(`the base ${short(base)}`, runs, 0);
     if (atBase)
-      return { id: null, index: -1, how: `the failing files are red on the base ${short(base)} too: the base, not a task`, runs, fullRuns: 0 };
+      return { id: null, index: -1, how: `the failing files are red on the base ${short(base)} too: the base, not a task`, runs, fullRuns: 0, atBase: true };
     if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch (red on it, green on the base)', runs, fullRuns: 0 };
     const mapped = mapFailing(failing, chain, filesOf);
     if (mapped.length === 1) {
@@ -575,7 +575,7 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
     const atBase = gateRed(base);
     if (atBase == null) return noVerdict(`the base ${short(base)} (full gate)`, 0, fullRuns);
     if (atBase)
-      return { id: null, index: -1, how: `the full gate is red on the base ${short(base)} too: the base, not a task`, runs: 0, fullRuns };
+      return { id: null, index: -1, how: `the full gate is red on the base ${short(base)} too: the base, not a task`, runs: 0, fullRuns, atBase: true };
     baseChecked = true;
   }
   // BM-2b L3: the red on the batch tip is one run (the batch gate), and firstRed never runs the tip itself. When the
@@ -661,7 +661,12 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     gateRuns += c.fullRuns;
     if (!c.id) {
       const why = c.notRun ? 'the culprit search did not complete' : 'the batch was red';
-      return { landed: [], tip: null, waiting: [...packed.chain.map((x) => ({ id: x.id, reason: why })), ...waiting], culprits, gateRuns, fileRuns, stop: c.how };
+      // BM-AUDIT-1 (P0-4): a red proven on the base itself goes back to the caller, which records the base red.
+      const baseRed = c.atBase ? { how: c.how, files: g.files ?? [], commands: g.commands ?? [] } : null;
+      return {
+        landed: [], tip: null, waiting: [...packed.chain.map((x) => ({ id: x.id, reason: why })), ...waiting], culprits, gateRuns, fileRuns, stop: c.how,
+        ...(baseRed ? { baseRed } : {}),
+      };
     }
     log(`CULPRIT ${c.id}: ${c.how}`);
     culprits.push({ id: c.id, how: c.how, files: g.files ?? [], commands: g.commands ?? [], tip: packed.chain[c.index].tip });
@@ -796,20 +801,70 @@ const median = (xs) => {
 };
 
 /**
+ * BM-AUDIT-1 (P0-1): the seconds of each full gate command, from the time log's gate rows (event gate, kind full,
+ * oldest first): per command the median of its `durations` in the newest RUN_ROWS rows that ran it, apart for the runs
+ * where it was green (`green`) and all of them (`any`). A command never measured is { green: null, any: null }. Pure.
+ * @returns {Record<string, { green: number|null, any: number|null }>}
+ */
+function fullGateSec(gateRows, commands) {
+  const rows = (gateRows ?? []).filter((r) => r && r.event === 'gate' && r.kind === 'full' && r.durations && typeof r.durations === 'object');
+  const out = {};
+  for (const c of commands ?? []) {
+    const ran = rows.filter((r) => Number.isFinite(r.durations[c]) && r.durations[c] >= 0 && !(Array.isArray(r.not_run) && r.not_run.includes(c)));
+    const green = ran.filter((r) => !(Array.isArray(r.failed) && r.failed.includes(c)));
+    out[c] = {
+      green: median(green.slice(-RUN_ROWS).map((r) => r.durations[c])),
+      any: median(ran.slice(-RUN_ROWS).map((r) => r.durations[c])),
+    };
+  }
+  return out;
+}
+
+/**
  * Q and F in seconds from test-runs.jsonl rows (oldest first, as the log appends): Q = the median run_s of the newest
  * RUN_ROWS quick gate runs with a full pick (via test:changed, gate true, mode full, not a --list); F = the median of the
  * newest RUN_ROWS whole-suite runs (via vitest, or via test-phases with phase main; mode full). null when there is no
- * such row. Pure.
+ * such row.
+ * BM-AUDIT-1 (P0-1): F is the batch gate, which runs every command of gates.full (`commands`), not the suite alone. With
+ * the time log's full gate rows (`gateRows`), the other commands (lint, redteam) are added to the suite's time: the
+ * suite command is the one that takes the most time in those rows (its own time comes from test-runs.jsonl, which a red
+ * full gate still measures), each other command adds its median green time (else its median time). Without a suite row
+ * F is the sum of the commands' green times when every one has one, else null. Pure.
+ * @param {object[]} rows test-runs.jsonl rows
+ * @param {{ gateRows?: object[], commands?: string[] }} [x]
  */
-function runTimes(rows) {
+function runTimes(rows, { gateRows = null, commands = null } = {}) {
   const ok = (r) => r && typeof r === 'object' && Number.isFinite(r.run_s) && r.run_s > 0 && r.mode === 'full';
   const newest = (pred) => median((rows ?? []).filter((r) => ok(r) && pred(r)).slice(-RUN_ROWS).map((r) => r.run_s));
-  return {
-    Q: newest((r) => r.via === 'test:changed' && r.gate === true && !r.list),
-    // HF-2: the whole suite runs through scripts/test-phases.mjs now, which logs via 'test-phases' with phase 'main'
-    // (mode full); only the old direct vitest rows said via 'vitest'. Without them F went stale or null.
-    F: newest((r) => r.via === 'vitest' || (r.via === 'test-phases' && r.phase === 'main')),
-  };
+  const Q = newest((r) => r.via === 'test:changed' && r.gate === true && !r.list);
+  // HF-2: the whole suite runs through scripts/test-phases.mjs now, which logs via 'test-phases' with phase 'main'
+  // (mode full); only the old direct vitest rows said via 'vitest'. Without them F went stale or null.
+  const suite = newest((r) => r.via === 'vitest' || (r.via === 'test-phases' && r.phase === 'main'));
+  const list = (commands ?? []).filter((c) => typeof c === 'string' && c);
+  if (!list.length || !gateRows?.length) return { Q, F: suite };
+  const per = fullGateSec(gateRows, list);
+  if (suite == null) {
+    const all = list.map((c) => per[c].green);
+    return { Q, F: all.every((s) => s != null) ? all.reduce((t, s) => t + s, 0) : null };
+  }
+  const measured = list.filter((c) => per[c].any != null);
+  const suiteCmd = measured.length ? measured.reduce((m, c) => (per[c].any > per[m].any ? c : m)) : null;
+  const rest = list.filter((c) => c !== suiteCmd).reduce((t, c) => t + (per[c].green ?? per[c].any ?? 0), 0);
+  return { Q, F: Math.round((suite + rest) * 10) / 10 };
+}
+
+/**
+ * BM-AUDIT-1 (P0-4): does a green batch gate (every command of gates.full ran, fail-fast stops only on red) stand for
+ * the base gate on its tip? Only when each base gate command is one of the full gate's commands (trimmed, inner spaces
+ * folded); otherwise the base gate's own commands did not run and the tip is not green under the base gate. Pure.
+ * @returns {{ covered: boolean, missing: string[] }}
+ */
+function baseCovered(baseCommands, gateCommands) {
+  const key = (c) => String(c ?? '').trim().replace(/\s+/g, ' ');
+  const ran = new Set((gateCommands ?? []).map(key).filter(Boolean));
+  const want = (baseCommands ?? []).map(key).filter(Boolean);
+  const missing = want.filter((c) => !ran.has(c));
+  return { covered: want.length > 0 && !missing.length, missing };
 }
 
 /**
@@ -1178,6 +1233,8 @@ module.exports = {
   COST_FACTOR,
   pickShare,
   runTimes,
+  fullGateSec,
+  baseCovered,
   batchCost,
   verdictLine,
   batchTrigger,
