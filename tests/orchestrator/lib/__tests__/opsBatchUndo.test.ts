@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
@@ -116,7 +117,7 @@ describe('queue.mjs apply --file --by owner (against a copy)', () => {
   };
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-apply-'));
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...queueOf(), changed: ISO, next_migr: 1000 }, null, 2));
+    seedQueue(folder, { tasks: queueOf().tasks, projects: queueOf().projects, now: ISO, extra: { next_migr: 1000 } });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
