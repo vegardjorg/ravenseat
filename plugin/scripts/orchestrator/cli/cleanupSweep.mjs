@@ -46,6 +46,7 @@ import * as CW from '../cleanup-worktree.mjs';
 const require = createRequire(import.meta.url);
 const WM = require('../lib/waitMode.js');
 const QL = require('../lib/queueLock.js');
+const { renameWithRetry } = require('../lib/stateFile.js');
 
 /** The sweep runs at most this often from the pulse (the owner's 15 minutes). */
 export const SWEEP_EVERY_MS = 15 * 60 * 1000;
@@ -492,7 +493,7 @@ function writeMarker(folder, value) {
   const file = path.join(folder, MARKER);
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`);
-  fs.renameSync(tmp, file);
+  renameWithRetry(tmp, file);
 }
 
 /** One row per removal; the log keeps its last LOG_KEEP_ROWS rows when it passes LOG_MAX_BYTES. */
@@ -505,7 +506,7 @@ function appendLog(folder, rows) {
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-LOG_KEEP_ROWS);
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, `${lines.join('\n')}\n`);
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   } catch {
     // error-ignored: the trim runs again on the next removal
   }

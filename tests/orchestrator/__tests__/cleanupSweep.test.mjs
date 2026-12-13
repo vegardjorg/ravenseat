@@ -8,6 +8,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 
 import { RULES, LOG, MARKER, reportLines, sweep } from '../../../plugin/scripts/orchestrator/cli/cleanupSweep.mjs';
+import { cacheOnlyFolder } from '../../../plugin/scripts/orchestrator/cleanup-worktree.mjs';
 
 const made = [];
 afterEach(() => {
@@ -25,8 +26,15 @@ afterEach(() => {
   }
 });
 
+// Hermetic (HE-1): a child this test starts never inherits the parent's GIT_*, HOME or RAVENSEAT_* (a gate run sets them).
+const hermeticEnv = () => {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  return env;
+};
+
 function git(cwd, ...args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: hermeticEnv() });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -134,6 +142,27 @@ describe('the worktree rule', () => {
     expect(fs.existsSync(path.join(wts, 't5', 'node_modules', 'left-pad'))).toBe(true);
     expect(k.kept['node_modules is not a link']).toBe(1);
     expect(fs.existsSync(path.join(repo, 'node_modules', 'pkg', 'index.js'))).toBe(true);
+  });
+
+  test('a junction is never a cache-only folder: it is unlinked as a link, and its target (even caches only) survives', () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-cache-')));
+    made.push(root);
+    const target = path.join(root, 'main-node_modules');
+    fs.mkdirSync(path.join(target, '.vite', 'vitest'), { recursive: true });
+    fs.writeFileSync(path.join(target, '.vite', 'vitest', 'results.json'), '{}');
+    const link = path.join(root, 'wt-node_modules');
+    fs.symlinkSync(target, link, 'junction');
+    // The target alone is a cache folder; the junction to it is not (lstat sees a link), so the sweep unlinks it first.
+    expect(cacheOnlyFolder(target)).toBe(true);
+    expect(cacheOnlyFolder(link)).toBe(false);
+    // A cache folder with a link anywhere inside is no cache folder either (the delete could reach through it).
+    const real = path.join(root, 'real-node_modules');
+    fs.mkdirSync(path.join(real, '.vite'), { recursive: true });
+    fs.symlinkSync(target, path.join(real, '.vite', 'deps'), 'junction');
+    expect(cacheOnlyFolder(real)).toBe(false);
+    fs.unlinkSync(path.join(real, '.vite', 'deps'));
+    fs.unlinkSync(link);
+    expect(fs.existsSync(path.join(target, '.vite', 'vitest', 'results.json'))).toBe(true);
   });
 
   test('no worktree is touched when the queue could not be read', () => {
