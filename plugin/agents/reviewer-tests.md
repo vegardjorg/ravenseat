@@ -37,7 +37,11 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
    failure (is an error swallowed?), state and order (the second call, concurrent writes, a stale cache), time and
    time zones, encodings and line endings on Windows and POSIX.
 4. **The right level.** Unit where the logic is pure, an integration test where the rule lives in a boundary (a
-   database, a file, a process). Brittle tests that pin implementation details, and redundant tests, are LOW at most.
+   database, a file, a process). A process or end-to-end test (a CLI run, a child process, a server) for logic that
+   belongs in a unit test, or a spawn added to a pure unit file, is MEDIUM with mark `mechanical` (the orchestrator
+   moves it, no fix round). Brittle tests that pin implementation details, and redundant tests, are LOW at most.
+
+Ask for a missing edge case as a unit test where the logic allows it, not as a new process or end-to-end test.
 
 Do not ask for tests of theoretical inputs no caller passes; drop those and say why in one line if they are tempting.
 A finding you could not check says so on its own last line: `Unverified: <what>, because <why>.`
@@ -66,6 +70,7 @@ Classes: unchecked-error, access-control, injection, secret-leak, contract-drift
 
 The place is the code under test; the sentence gives the missing or weak test, the caller or trigger that makes it
 real, and the test to add. HIGH means the central behavior or the bug fix has no test that
-would fail if it broke; MEDIUM is a real edge case or error path without a test; LOW is a nice-to-have.
+would fail if it broke; MEDIUM is a real edge case or error path without a test, or a test at the wrong level
+(point 4, mark `mechanical`); LOW is a nice-to-have.
 
 Adapted from testdouble/han (MIT).

@@ -40,6 +40,9 @@ branch, merging and pushing; you only do your track.
   the single gate run per delivery (a run of your own would be a second one in the machine's gate line, and it is never
   evidence). Never write your own check script, and never run the whole suite (the project's full test command). Read the log file of a red
   check instead of running it again.
+- **Test level:** test pure logic in a unit test file that starts no process (no CLI run, no child process, no
+  server); a CLI or process check is one or two smoke tests in a separate end-to-end file. Never mix a spawn into a
+  unit file: the reviewer rates a wrong test level as MEDIUM.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
   your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
 - **Decide or ask:** fix technical failures yourself (red tests, lint, type errors, a red gate, bugs in your own
