@@ -47,7 +47,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS } from './test-changed.mjs';
 import { sequencerClass } from './test-sequencer.mjs';
 import { devRepoRefusal, upperDrive } from './test-changed.mjs';
-import { appendFileTimes, appendRun, fileTimesRow } from './test-runs.mjs';
+import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 
 // INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
 // switch) made vitest load itself twice under two spellings of one path and fail with "Vitest failed to find the
@@ -266,16 +266,18 @@ async function phase(name, extra = []) {
       : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: [...consistency, ...redteam], sequence: { sequencer: LongestFirst } };
   const filters = name === 'consistency' ? consistency : extra;
   if (name === 'consistency' && !filters.length) return 0;
-  const freeAtStart = freeMemoryPct();
+  // The free memory at the start, every 5 s and at the end (review 12.12: a dip in the middle marks the run overloaded too).
+  const memory = freeMemorySampler({ read: freeMemoryPct });
   const t0 = Date.now();
   const ctx = await startVitest('test', filters, options);
+  const freePct = memory.stop();
   if (!ctx) return 1;
   // TEST-EFF-3: a whole main suite (no file filters) writes its per-file times (scripts/test-runs.mjs, never in CI), the
   // input of `node scripts/test-runs.mjs --propose-slow`.
   if (name === 'main' && !extra.length) {
     const failedNow = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
     appendFileTimes(
-      fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct: [freeAtStart, freeMemoryPct()] }),
+      fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct, samples: memory.count() }),
       { root: ROOT },
     );
   }
