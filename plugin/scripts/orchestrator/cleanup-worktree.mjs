@@ -30,6 +30,11 @@
 //       --min-age-hours is the minimum age in hours.
 //   node scripts/orchestrator/cleanup-worktree.mjs <branch> [--execute] [--against <ref>]     (one branch, default against baseBranch)
 //       --abandon: also when the branch is not merged (a cancelled task). The branch and its commits stay.
+//   node scripts/orchestrator/cleanup-worktree.mjs --sweep [--dry | --execute]
+//       CLEANUP-1: the one sweep over every kind the queue leaves behind (cli/cleanupSweep.mjs RULES: worktrees, runs,
+//       run keys, gate logs, tmp files, and the report-only kinds). A dry run is the default and --dry always wins: it
+//       lists what would go per kind and changes nothing. --execute runs it now (no 15-minute throttle; pulse-check runs
+//       the same sweep throttled) and logs one row per removal in <dataFolder>/cleanup-log.jsonl.
 //   import { cleanupWorktree } from './cleanup-worktree.mjs'                            (merge-track.mjs, against HEAD)
 // Test: npx vitest run tests/orchestrator/__tests__/cleanup-worktree.test.mjs
 // =============================================================
@@ -270,10 +275,49 @@ function lastChangedMs(wt) {
 const forNewTime = (wt, minAgeHours) =>
   minAgeHours > 0 && Date.now() - lastChangedMs(wt) < minAgeHours * 3600e3;
 
+/** Tool caches a test or build run writes into node_modules when the link is missing (vitest/vite, babel and friends). */
+const CACHE_ONLY = new Set(['.vite', '.vite-temp', '.vitest', '.cache']);
+
+/**
+ * CLEANUP-1: a real folder where a shared link belongs that holds nothing but tool caches (CACHE_ONLY) and no link at
+ * any depth (never followed). On 13.12, 14 of 30 worktrees were kept for ever as "node_modules is not a link" because a
+ * vitest run had made node_modules/.vite after the link was gone. Such a folder is no installed package tree: it is
+ * deleted with the worktree. Anything else in it (a package, a link, an unreadable folder) keeps the old refusal.
+ */
+export function cacheOnlyFolder(p) {
+  let names;
+  try {
+    if (linkType(p) !== 'folder') return false;
+    names = fs.readdirSync(p);
+  } catch {
+    return false;
+  }
+  if (!names.every((n) => CACHE_ONLY.has(n))) return false;
+  const stack = names.map((n) => path.join(p, n));
+  while (stack.length) {
+    const q = stack.pop();
+    let st;
+    try {
+      st = fs.lstatSync(q);
+    } catch {
+      return false;
+    }
+    if (st.isSymbolicLink()) return false;
+    if (!st.isDirectory()) continue;
+    try {
+      for (const n of fs.readdirSync(q)) stack.push(path.join(q, n));
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function realLinkFolderIn(wt) {
   for (const rel of links()) {
-    const t = linkType(path.join(wt, ...rel.split('/')));
-    if (t === 'folder' || t === 'other') return rel;
+    const p = path.join(wt, ...rel.split('/'));
+    const t = linkType(p);
+    if (t === 'other' || (t === 'folder' && !cacheOnlyFolder(p))) return rel;
   }
   return null;
 }
@@ -339,12 +383,16 @@ function deleteRest(filePath, main, before, name) {
   };
 }
 
-/** Removes the links (sharedLinks) as links. Returns null when all went well, otherwise a result that stops the cleanup. */
-function removeTrackLinks(filePath, main, before, name) {
+/**
+ * Removes the links (sharedLinks) as links. Returns null when all went well, otherwise a result that stops the cleanup.
+ * `unlinked` (optional) gets each link it removed, in order, so the caller's removal row can show they went first (CLEANUP-1).
+ */
+function removeTrackLinks(filePath, main, before, name, unlinked = []) {
   for (const rel of links()) {
     const p = path.join(filePath, ...rel.split('/'));
     const t = linkType(p);
     if (t === 'missing') continue;
+    if (t === 'folder' && cacheOnlyFolder(p)) continue; // caches only: removed with the worktree (CLEANUP-1)
     if (t !== 'link')
       return { status: 'skipped', message: `${name}: ${rel} is not a link` };
     try {
@@ -355,31 +403,38 @@ function removeTrackLinks(filePath, main, before, name) {
         message: `${name}: could not remove link ${rel}: ${e.message}`,
       };
     }
+    unlinked.push(rel);
   }
   const after = fingerprint(main);
   if (!equalFingerprint(before, after)) return alarm(name, before, after);
   return null;
 }
 
-function cleanupRegistered(w, { against, minAgeHours, main, abandon = false }) {
+/**
+ * Cleans up one registered worktree when assess says so: links first, then `git worktree remove` without --force, then
+ * the leftovers. The result carries `unlinked` (the links removed before the remove, CLEANUP-1's removal row).
+ */
+export function cleanupRegistered(w, { against, minAgeHours, main, abandon = false }) {
   const name = label(w);
   const v = assess(w, { against, minAgeHours, main, abandon });
   if (!v.cleanup) return { status: 'skipped', message: `${name}: ${v.reason}` };
   const before = fingerprint(main);
-  const stop = removeTrackLinks(w.path, main, before, name);
-  if (stop) return stop;
+  const unlinked = [];
+  const stop = removeTrackLinks(w.path, main, before, name, unlinked);
+  if (stop) return { ...stop, unlinked };
   const r = git(['worktree', 'remove', w.path], main);
   if (!fs.existsSync(w.path)) {
     const after = fingerprint(main);
-    if (!equalFingerprint(before, after)) return alarm(name, before, after);
-    return { status: 'removed', message: `${name}: removed` };
+    if (!equalFingerprint(before, after)) return { ...alarm(name, before, after), unlinked };
+    return { status: 'removed', message: `${name}: removed`, reason: v.reason, unlinked };
   }
   if (worktreeList(main).some((x) => same(x.path, w.path)))
     return {
       status: 'skipped',
       message: `${name}: git worktree remove refused (${r.error || 'unknown reason'}); the links are removed, run prepare-track.mjs to recreate them`,
+      unlinked,
     };
-  return deleteRest(w.path, main, before, name);
+  return { ...deleteRest(w.path, main, before, name), unlinked };
 }
 
 /**
@@ -456,13 +511,24 @@ export function cleanupUnregistered(filePath, { minAgeHours, main, execute }) {
   if (!execute)
     return { status: 'would remove', message: `${name}: leftovers after an earlier cleanup` };
   const before = fingerprint(main);
-  const stop = removeTrackLinks(filePath, main, before, name);
-  if (stop) return stop;
-  return deleteRest(filePath, main, before, name);
+  const unlinked = [];
+  const stop = removeTrackLinks(filePath, main, before, name, unlinked);
+  if (stop) return { ...stop, unlinked };
+  return { ...deleteRest(filePath, main, before, name), unlinked };
+}
+
+/** `--sweep [--dry | --execute]` (CLEANUP-1): the registry's sweep by hand. --dry wins over --execute. */
+async function sweepProgram(args) {
+  const execute = args.includes('--execute') && !args.includes('--dry');
+  const CS = await import('./cli/cleanupSweep.mjs');
+  const report = CS.sweep(CS.contextFor({ main: mainTree() }), { execute, force: true });
+  for (const l of CS.reportLines(report)) console.log(l);
+  process.exit(report.kinds.some((k) => k.error) ? 1 : 0);
 }
 
 function mainProgram() {
   const args = process.argv.slice(2);
+  if (args.includes('--sweep')) return sweepProgram(args);
   const val = (n, s) => (args.includes(n) ? args[args.indexOf(n) + 1] : s);
   const execute = args.includes('--execute');
   const baseBranch = config().baseBranch;
@@ -503,7 +569,7 @@ function mainProgram() {
     const branch = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--against');
     if (!branch) {
       console.error(
-        'use: cleanup-worktree.mjs --all [--execute] [--min-age-hours 3] | <branch> [--execute] [--against <ref>] [--abandon]',
+        'use: cleanup-worktree.mjs --all [--execute] [--min-age-hours 3] | <branch> [--execute] [--against <ref>] [--abandon] | --sweep [--dry | --execute]',
       );
       process.exit(2);
     }
