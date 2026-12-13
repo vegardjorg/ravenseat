@@ -317,8 +317,9 @@ export function appendFileTimes(row, { root, env = process.env, file = null, kee
  * there are fewer representative rows in all). Gives { files: [{ file, medianSec, runs }], used, skipped: { incomplete,
  * overloaded, partial }, gone, kept }. `exists` (file -> boolean, optional): a file it says is gone (deleted or renamed,
  * review 12.12) is left out and named in `gone`, since its old rows stay in the log until they age out. `current` (the
- * list's files, optional): a listed file with no representative row is kept at its listed median (named in `kept`),
- * never dropped for want of a measurement (HEAVY-CI-1: a local run leaves the heavy files out). A row that left heavy
+ * list's files, optional): a listed file with no representative row, or fewer than `minRuns` (OPT-1), is kept at its
+ * listed median (named in `kept`), never dropped for want of a measurement (HEAVY-CI-1: a local run leaves the heavy
+ * files out; an old complete:true row from before heavy_left_out may lack them too). A row that left heavy
  * files out (`heavy_left_out`) is never representative, also an old one without complete:false. Pure apart from `exists`.
  */
 export function proposeSlow(rows, { runs = PROPOSE_RUNS, thresholdSec = PROPOSE_THRESHOLD_SEC, minRuns = null, exists = null, current = null } = {}) {
@@ -333,22 +334,31 @@ export function proposeSlow(rows, { runs = PROPOSE_RUNS, thresholdSec = PROPOSE_
   const need = minRuns ?? Math.min(3, Math.max(1, good.length));
   const per = new Map();
   for (const r of good) for (const [f, s] of Object.entries(r.files)) if (Number.isFinite(s)) per.set(f, [...(per.get(f) ?? []), s]);
+  const listed = new Map((Array.isArray(current) ? current : []).filter((f) => f?.file).map((f) => [f.file, f]));
   const files = [];
   const gone = [];
+  const kept = [];
   for (const [file, all] of per) {
     if (typeof exists === 'function' && !exists(file)) {
       gone.push(file);
       continue;
     }
     const last = all.slice(-runs);
-    if (last.length < need) continue;
+    if (last.length < need) {
+      // OPT-1: too few rows to judge a listed file keeps it at its listed median (an old complete:true row written
+      // before heavy_left_out existed may have left it out: such a row gives the file no time, so it only counts less).
+      if (listed.has(file)) {
+        kept.push(file);
+        files.push({ file, medianSec: Number(listed.get(file).medianSec) || 0, runs: last.length });
+      }
+      continue;
+    }
     const m = median(last);
     if (m >= thresholdSec) files.push({ file, medianSec: Math.round(m), runs: last.length });
   }
-  const kept = [];
   if (good.length) {
-    for (const f of Array.isArray(current) ? current : []) {
-      if (!f?.file || per.has(f.file) || files.some((x) => x.file === f.file)) continue;
+    for (const f of listed.values()) {
+      if (per.has(f.file) || files.some((x) => x.file === f.file)) continue;
       if (typeof exists === 'function' && !exists(f.file)) {
         if (!gone.includes(f.file)) gone.push(f.file);
         continue;
@@ -402,7 +412,7 @@ export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS,
   else {
     lines.push(`  ${p.files.length} file(s) proposed; ${d.added.length} added, ${d.removed.length} removed, ${d.changed.length} with a changed median.`);
     if (p.gone.length) lines.push(`  ${p.gone.length} file(s) no longer in the repo left out: ${p.gone.join(', ')}`);
-    if (p.kept.length) lines.push(`  ${p.kept.length} listed file(s) with no representative run kept at their listed median.`);
+    if (p.kept.length) lines.push(`  ${p.kept.length} listed file(s) with too few representative runs kept at their listed median.`);
     for (const f of d.added) lines.push(`  + ${f} (${p.files.find((x) => x.file === f).medianSec} s)`);
     for (const f of d.removed) lines.push(`  - ${f}`);
     for (const c of d.changed) lines.push(`  ~ ${c.file}: ${c.from} s -> ${c.to} s`);
