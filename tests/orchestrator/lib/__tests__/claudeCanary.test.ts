@@ -23,7 +23,7 @@ const TR = C.transcripts as any;
 const CC = require('../../../../plugin/scripts/orchestrator/lib/clientCanary.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
-const DIR = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'claude', 'fixtures', 'formats');
+const DIR = path.join(__dirname, '..', '..', '..', 'fixtures', 'clients', 'claude', 'formats');
 const FILES = fs.readdirSync(DIR).filter((f) => f.endsWith('.jsonl'));
 const rowsOf = (f: string) =>
   fs

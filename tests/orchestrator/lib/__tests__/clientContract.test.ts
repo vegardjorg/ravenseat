@@ -2,7 +2,7 @@
 // clientContract.test.ts: the shared contract every client adapter in lib/clients/index.js must keep.
 //
 // Each adapter has an id, its capabilities as data (the six boolean keys), the interface functions, and dispatches
-// its own sample descriptor (lib/clients/<id>/fixtures/descriptor.json) into its format. A new client is done when it
+// its own sample descriptor (tests/fixtures/clients/<id>/descriptor.json) into its format. A new client is done when it
 // passes here. The registry gives the default client for a missing id and a clear error for an unknown one. B1: each
 // client declares its execution facts, and host(), worker(id) and source(row) name the three roles apart.
 // =============================================================
@@ -27,11 +27,12 @@ type Adapter = {
 };
 
 const CLIENTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients');
+const FIXTURES = path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients');
 const CAPABILITIES = ['cloud', 'hooks', 'resume', 'sandbox', 'structuredOutput', 'usage'];
 const FUNCTIONS = ['dispatch', 'fillEntry', 'agentLabel', 'startLine', 'resumeLine', 'sameTurnBlock', 'missionAddendum'];
 const adapters: Adapter[] = CL.adapters;
 const fixture = (id: string) =>
-  JSON.parse(fs.readFileSync(path.join(CLIENTS, id, 'fixtures', 'descriptor.json'), 'utf8'));
+  JSON.parse(fs.readFileSync(path.join(FIXTURES, id, 'descriptor.json'), 'utf8'));
 
 describe('client adapters: the shared contract', () => {
   it('the registry has at least one adapter, each id once', () => {

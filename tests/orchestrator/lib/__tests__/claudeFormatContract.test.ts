@@ -2,7 +2,7 @@
 // claudeFormatContract.test.ts: the Claude Code formats per version family, run through the client adapter and the
 // readers that use it (roadmap 0w W3).
 //
-// The fixtures are lib/clients/claude/fixtures/formats/ (one JSONL file per version family and hooks.json; the README
+// The fixtures are tests/fixtures/clients/claude/formats/ (one JSONL file per version family and hooks.json; the README
 // there says where each shape comes from and which ones are assumed). Every row has a label as its uuid, and every
 // test name carries the file and the label, so a format change shows as a red test that names the form and the version.
 //
@@ -35,7 +35,7 @@ const TT = require('../../../../plugin/scripts/orchestrator/lib/turnTools.js');
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const DIR = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'claude', 'fixtures', 'formats');
+const DIR = path.join(__dirname, '..', '..', '..', 'fixtures', 'clients', 'claude', 'formats');
 const PRE = 'pre-2.1.317.jsonl';
 const NOW = '2.1.317.jsonl';
 const FILES = [PRE, NOW];
