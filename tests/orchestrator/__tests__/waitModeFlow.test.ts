@@ -156,7 +156,9 @@ describe('wait mode for long calls', () => {
     // The gate sleeps 30 s and the cap is 3 s: anything well under 30 s proves the run was stopped (room for a loaded machine).
     expect(second.sec).toBeLessThan(25);
     expect(`${second.out}${second.err}`).toMatch(/RED: .*stopped after the time budget of 3 s/);
-    expect(p.ran('ran.txt')).toBe('start ');
+    // The gate never reached its end. Under full-suite load its node may not even have started within the 3 s cap
+    // (RED-1213: ran.txt was empty), so 'start ' is not required; the RED line above is what proves the cap stopped it.
+    expect(p.ran('ran.txt')).toMatch(/^(start )?$/);
   }, 60_000);
 
   it('wait.blockSec 0 and QUEUE_WAIT=off keep the old blocking call', async () => {

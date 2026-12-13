@@ -28,6 +28,21 @@ const JWT = ['ey', 'JhbGciOiJIUzI1NiJ9', '.', 'ey', 'Jyb2xlIjoic2VydmljZV9yb2xlI
 const SB_SECRET = ['sb_', 'secret_', 'a1B2c3D4e5F6g7H8i9J0kL'].join('');
 const DB_URI = ['postgres://app', ':', 'Zq8rT2', 'wLm9vX', '@db.internal:5432/app'].join('');
 
+/**
+ * True when the scan used gitleaks. Under full-suite load (RED-1213) gitleaks can run past the fixed whole-scan
+ * deadline (DEADLINE_MS, not a setting on purpose); the scan then falls back by design and, out of time, says so. That
+ * fallback is accepted only when the call really took the whole deadline and the answer is incomplete (never a silent
+ * pass); a fallback before the deadline means gitleaks was not used at all, and stays red.
+ */
+function usedGitleaksOrRanOutOfTime(out: ReturnType<typeof scanRange>, ms: number): boolean {
+  if (out?.scanner === 'gitleaks') return true;
+  expect(out?.scanner).toBe('built-in');
+  expect(ms, `fell back after ${ms} ms, before the ${DEADLINE_MS} ms deadline: gitleaks was not used`).toBeGreaterThanOrEqual(DEADLINE_MS - 500);
+  expect(out?.incomplete).toMatch(/too long/);
+  expect(question(out)).toMatch(/did not finish/);
+  return false;
+}
+
 const temporary: string[] = [];
 afterAll(() => {
   for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
@@ -277,9 +292,9 @@ describe('scanPush (temporary repos)', () => {
     const prev = process.env.QUEUE_SECRET_SCANNER;
     delete process.env.QUEUE_SECRET_SCANNER;
     try {
+      const t0 = Date.now();
       const out = scanPush({ cwd: r.work, remote: 'origin', branch: 'main', setup: { timeoutMs: 15000 } });
-      expect(out?.scanner).toBe('gitleaks');
-      expect(out?.hits.length).toBeGreaterThan(0);
+      if (usedGitleaksOrRanOutOfTime(out, Date.now() - t0)) expect(out?.hits.length).toBeGreaterThan(0);
       expect(question(out)).not.toContain('MIIEowIBAAKCAQEA');
     } finally {
       process.env.QUEUE_SECRET_SCANNER = prev;
@@ -569,16 +584,19 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     const prev = process.env.QUEUE_SECRET_SCANNER;
     delete process.env.QUEUE_SECRET_SCANNER;
     try {
+      const t0 = Date.now();
       const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-', setup: { timeoutMs: 15000 } });
-      expect(out?.scanner).toBe('gitleaks');
-      expect(sorted(out?.hits)).toEqual(['src/a.ts']);
-      expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/a.test.ts']);
+      if (usedGitleaksOrRanOutOfTime(out, Date.now() - t0)) {
+        expect(sorted(out?.hits)).toEqual(['src/a.ts']);
+        expect(sorted(out?.testFakes)).toEqual(['lib/__tests__/a.test.ts']);
+      }
       expect(JSON.stringify(out)).not.toContain(FAKE_JWT);
     } finally {
       process.env.QUEUE_SECRET_SCANNER = prev;
     }
   // Wall time: a cold gitleaks start can pass the 6 s whole-scan deadline (secretScan.DEADLINE_MS caps every caller),
   // and the scan then falls back to the built-in scanner. One retry covers a slow first start; a real fault fails all three.
+  // Under full-suite load all three can run out of time (RED-1213): usedGitleaksOrRanOutOfTime accepts only that case.
   }, { timeout: 30_000, retry: 2 });
 });
 
