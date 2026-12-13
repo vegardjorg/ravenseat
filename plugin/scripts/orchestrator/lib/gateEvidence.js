@@ -534,7 +534,10 @@ function append(file, e, o = {}) {
 // inside ANOTHER window's tree is removed without making this run red: that window's own watch saw it (its verdict names
 // itself as the owner) and that run goes red. A tamper note (notes.json) is only a warning for the other windows.
 // A process list that cannot be read gives no verdict and is asked again (F-H1); a run that still has an unchecked
-// sealed name at its record records no evidence and says to run the gate again, never "tampered".
+// sealed name at its record records no evidence and says to run the gate again, never "tampered". Review r3 M1: the
+// same for a writer found gone when this window may not have checked while it waited (the list failed for the name
+// before, or the watch did not beat), and for a writer whose relative script the OS gives no folder for. Such a file is
+// still removed: no window confirmed its writer, and a kept file would stay read as evidence (and compacted later).
 // Limits (all same-user, on purpose): the acks and notes are plain files, so a gate command can forge an ack (a writer
 // then stops waiting early and its file is refused: that run's evidence is lost and its gate runs again, never green
 // for a forger) or delete a note (only a warning); a write removed within one watch tick (WATCH_MS) by another window's
@@ -803,17 +806,25 @@ function unjudged(win, dir) {
 
 /**
  * Judges `names` against one process list and keeps the verdicts on the window; returns them. A list that could not be
- * read gives no verdict at all (review r2 F-H1): the name stays unjudged and is asked again, never stored as refused.
+ * read gives no verdict at all (review r2 F-H1): the name stays unjudged, is marked `missed` and is asked again, never
+ * stored as refused. Review r3 M1: a writer (or its witness) found gone is `unverified` (no evidence, run again; never
+ * red) when this window may not have checked while the writer waited: the list failed for the name before, or the
+ * window's watch was not beating (`win.stalled`), so the writer stopped waiting for it. A writer whose script cannot be
+ * told (`unsure`) is unverified too.
  */
 function judgeNames(file, win, dir, names, table) {
   const W = require('./evidenceWitness.js');
-  if (!Array.isArray(table)) return [];
+  if (!Array.isArray(table)) {
+    for (const n of names) win.missed?.add(n);
+    return [];
+  }
   const owners = windowOwners(file, win);
   const out = [];
   for (const n of names) {
-    const v = W.judge({ table, name: n, seal: dir.seals[n], owners });
+    const v = W.judge({ table, name: n, seal: dir.seals[n], owners, ...(win.writers ? { writers: win.writers } : {}) });
     if (v.retry) continue;
-    const j = { hash: dir.sealed[n], ok: !v.why, why: v.why, owner: v.owner };
+    const late = v.gone === true && v.owner == null && (win.missed?.has(n) || win.stalled === true);
+    const j = { hash: dir.sealed[n], ok: !v.why, why: v.why, owner: v.owner, ...(late || v.unsure ? { unverified: true } : {}) };
     win.judged?.set(n, j);
     out.push({ name: n, ...j });
   }
@@ -840,14 +851,17 @@ function oldChanged(win, now) {
  * passes it). Returns { drain, stop }; stop drains first. Never throws (no watch: the record checks under the lock).
  */
 function watchWindow(win, { everyMs = WATCH_MS, tableFrom = null } = {}) {
-  const none = { drain() {}, stop() {} };
+  const none = { drain() {}, stop() {}, lastBeat: () => 0 };
   if (!win?.id || !win.judged) return none;
   try {
     const { Worker, MessageChannel, receiveMessageOnPort } = require('node:worker_threads');
     const { port1, port2 } = new MessageChannel();
+    // The worker's last beat (epoch ms), shared memory: the record reads whether its watch was beating (review r3 M1).
+    const beatBuf = new SharedArrayBuffer(8);
+    const beatAt = new BigInt64Array(beatBuf);
     const worker = new Worker(`require(${JSON.stringify(__filename)}).runWatch(require('node:worker_threads').workerData)`, {
       eval: true,
-      workerData: { port: port2, file: win.file, id: win.id, self: win.self ?? null, raw: win.raw, files: win.files, sealed: win.sealed, owners: [...(win.owners?.values() ?? [])], everyMs, tableFrom },
+      workerData: { port: port2, beatBuf, file: win.file, id: win.id, self: win.self ?? null, raw: win.raw, files: win.files, sealed: win.sealed, owners: [...(win.owners?.values() ?? [])], writers: win.writers ?? null, everyMs, tableFrom },
       transferList: [port2],
     });
     worker.on('error', () => {}); // error-ignored: no watch; the record checks under the lock
@@ -856,12 +870,14 @@ function watchWindow(win, { everyMs = WATCH_MS, tableFrom = null } = {}) {
     const drain = () => {
       for (let m = receiveMessageOnPort(port1); m; m = receiveMessageOnPort(port1)) {
         const x = m.message;
-        if (x?.type === 'judged' && typeof x.name === 'string') win.judged.set(x.name, { hash: x.hash, ok: x.ok === true, why: x.why ?? null, owner: x.owner ?? null });
+        if (x?.type === 'judged' && typeof x.name === 'string') win.judged.set(x.name, { hash: x.hash, ok: x.ok === true, why: x.why ?? null, owner: x.owner ?? null, ...(x.unverified === true ? { unverified: true } : {}) });
+        else if (x?.type === 'missed' && typeof x.name === 'string') win.missed?.add(x.name);
         else if (x?.type === 'changed' && !win.changedSeen) win.changedSeen = String(x.why);
       }
     };
     const watch = {
       drain,
+      lastBeat: () => Number(Atomics.load(beatAt, 0)),
       stop() {
         if (stopped) return;
         stopped = true;
@@ -881,8 +897,23 @@ function watchWindow(win, { everyMs = WATCH_MS, tableFrom = null } = {}) {
 function runWatch(d) {
   const W = require('./evidenceWitness.js');
   const table = d.tableFrom ? require(d.tableFrom).processTable : W.processTable;
-  const win = { file: d.file, id: d.id, self: d.self, raw: d.raw, files: d.files, sealed: d.sealed, judged: new Map(), owners: new Map((d.owners ?? []).map((o) => [`${o.pid}:${o.start ?? ''}`, o])) };
+  const win = { file: d.file, id: d.id, self: d.self, raw: d.raw, files: d.files, sealed: d.sealed, writers: d.writers ?? null, judged: new Map(), missed: new Set(), stalled: false, owners: new Map((d.owners ?? []).map((o) => [`${o.pid}:${o.start ?? ''}`, o])) };
+  const beatAt = d.beatBuf ? new BigInt64Array(d.beatBuf) : null;
+  let last = 0;
+  let stalls = 0;
+  // Review r3 M1: a gap in the beat (this thread stood still) let writers stop waiting: what the next scan finds gone
+  // may have been honest (judgeNames: unverified, not refused).
+  const gap = (t) => {
+    if (last && t - last > BEAT_STALE_MS) {
+      win.stalled = true;
+      stalls += 1;
+    }
+  };
   const beat = () => {
+    const t = Date.now();
+    gap(t);
+    last = t;
+    if (beatAt) Atomics.store(beatAt, 0, BigInt(t));
     try {
       fs.mkdirSync(path.join(runDir(win.file), ACKS_NAME), { recursive: true });
       fs.writeFileSync(beatFile(win.file, win.id), '');
@@ -895,6 +926,8 @@ function runWatch(d) {
   setInterval(beat, d.everyMs);
   let told = false;
   const tick = async () => {
+    gap(Date.now());
+    const seen = stalls;
     try {
       const dir = readRunDir(win.file);
       if (!told) {
@@ -905,11 +938,17 @@ function runWatch(d) {
         }
       }
       const names = unjudged(win, dir);
+      let read = true;
       if (names.length) {
-        const done = judgeNames(win.file, win, dir, names, await table());
+        const list = await table();
+        read = Array.isArray(list);
+        if (!read) for (const n of names) d.port.postMessage({ type: 'missed', name: n });
+        const done = judgeNames(win.file, win, dir, names, list);
         for (const v of done) d.port.postMessage({ type: 'judged', ...v });
         ackNames(win.file, win.id, done.map((v) => v.name));
       }
+      // Every name written during a stall was judged in this scan: the next ones are judged as usual.
+      if (read && stalls === seen) win.stalled = false;
     } catch {
       // error-ignored: the next tick, and the record under the lock, check again
     }
@@ -976,9 +1015,11 @@ function prepareWindow(file) {
  * window (pid, OS start time, until = now + ceilingSec, at most WINDOW_MAX_SEC; 0 = the most) and takes the snapshot
  * recordRun compares. The OS queries (prepareWindow) run before the lock; `prune: false` when the caller made them.
  * Bounded wait as append. Never throws: { opened: false, gaveUp?, holders?, waitedMs? } when it could not.
+ * `writers` (tests only; gates.mjs never passes it): the known writers' script paths the OS check accepts, instead of
+ * this install's gates.mjs and ravenseat.mjs (lib/evidenceWitness.js writerOf).
  * @returns {{ opened: boolean, window?: object, gaveUp?: boolean, holders?: object[], waitedMs?: number }}
  */
-function openWindow(file, { ceilingSec = 0, lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, now = Date.now(), prune = true } = {}) {
+function openWindow(file, { ceilingSec = 0, lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, now = Date.now(), prune = true, writers = null } = {}) {
   try {
     const id = `gw-${now.toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
     const sec = ceilingSec > 0 ? Math.min(ceilingSec, WINDOW_MAX_SEC) : WINDOW_MAX_SEC;
@@ -994,7 +1035,7 @@ function openWindow(file, { ceilingSec = 0, lockHeld = false, waitMs = LOCK_WAIT
     );
     if (!r.ran) return { opened: false, gaveUp: r.gaveUp === true, holders: r.holders ?? [], waitedMs: r.waitedMs };
     // judged, owners, changedSeen and watch live in this process only (watchWindow and the record fill them).
-    const win = { kind: 'window', id, file, self, ...r.value, judged: new Map(), owners: new Map(), changedSeen: null, watch: null };
+    const win = { kind: 'window', id, file, self, ...r.value, openedAt: Date.now(), writers: Array.isArray(writers) ? writers.map(String) : null, judged: new Map(), missed: new Set(), stalled: false, owners: new Map(), changedSeen: null, watch: null };
     windowOwners(file, win);
     return { opened: true, waitedMs: r.waitedMs, window: win };
   } catch {
@@ -1063,6 +1104,7 @@ function windowTamper(file, win, { tableSync = null } = {}) {
   // Review r1 H: a new sealed name counts only when the OS confirmed its writer (the watch, or here). r2 F-H1: a list
   // that cannot be read is asked again, and a name still unchecked then is no verdict.
   let pending = win.judged ? unjudged(win, dirNow) : [];
+  if (pending.length) markStalled(win);
   for (let i = 0; pending.length && i < TABLE_TRIES; i++) {
     if (i) pauseSync(500);
     judgeNames(file, win, dirNow, pending, (tableSync ?? W.processTableSync)());
@@ -1071,8 +1113,9 @@ function windowTamper(file, win, { tableSync = null } = {}) {
   const self = win.self?.pid ?? process.pid;
   const verdict = (n) => win.judged?.get(n);
   const check = win.judged ? fresh.filter((n) => WROTE.get(n) !== now.sealed[n] && verdict(n)?.ok !== true) : [];
-  const unverified = check.filter((n) => pending.includes(n));
-  const refused = check.filter((n) => !pending.includes(n));
+  // Review r3 M1: a name no list could judge, or judged gone after its writer may have stopped waiting, is unverified.
+  const unverified = check.filter((n) => pending.includes(n) || verdict(n)?.unverified === true);
+  const refused = check.filter((n) => !unverified.includes(n));
   const others = refused.filter((n) => verdict(n).owner != null && verdict(n).owner !== self);
   const ownOrNobody = refused.filter((n) => !others.includes(n));
   // A write from this run's own tree the watch saw, that another window's record removed since: still this run's.
@@ -1121,8 +1164,37 @@ function windowTamper(file, win, { tableSync = null } = {}) {
   return {
     reason: reasons.length ? reasons.join('; ') : null,
     warning,
-    unverified: !reasons.length && unverified.length ? "another run's sealed write could not be checked (the OS process list could not be read)" : null,
+    unverified: !reasons.length && unverified.length ? `another run's sealed write could not be checked (${unverified.map((n) => verdict(n)?.why).find(Boolean) ?? 'the OS process list could not be read'})` : null,
   };
+}
+
+/**
+ * Review r3 M1: before this process judges names itself (the record), notes whether its watch was beating: no beat for
+ * BEAT_STALE_MS (the worker never started or stood still; without a watch, since the window opened) means a writer may
+ * have stopped waiting for this window, so a writer found gone is unverified, not refused.
+ */
+function markStalled(win, now = Date.now()) {
+  const beat = Number(win.watch?.lastBeat?.() ?? 0);
+  const at = beat > 0 ? beat : Number(win.openedAt);
+  if (Number.isFinite(at) && now - at > BEAT_STALE_MS) win.stalled = true;
+}
+
+/**
+ * Review r3 L1: judges the new sealed names already there BEFORE the record takes the lock (one OS query), so the lock
+ * waits for a query only for a name written since. Never throws; a failed query only marks the names missed.
+ */
+function judgeBeforeLock(file, win, tableSync) {
+  try {
+    if (!win?.judged) return;
+    win.watch?.drain();
+    const dir = readRunDir(file);
+    const names = unjudged(win, dir);
+    if (!names.length) return;
+    markStalled(win);
+    judgeNames(file, win, dir, names, (tableSync ?? require('./evidenceWitness.js').processTableSync)());
+  } catch {
+    // error-ignored: the record judges them under the lock
+  }
 }
 
 /** Writes the tamper notes (an empty set removes the file). Caller holds the lock. */
@@ -1138,6 +1210,7 @@ function writeNotes(file, notes) {
  */
 function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs, tableSync }) {
   let r;
+  judgeBeforeLock(file, win, tableSync);
   try {
     r = withStoreLock(
       file,

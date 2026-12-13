@@ -10,7 +10,9 @@
 // its window over (the fast lane's cap) is no owner for the gates.mjs it started itself, only for that one; (5) a reused
 // pid confirms nobody; (6) an unreadable list is no verdict (retry), never a refusal; (7) the Windows listing (raw WMI
 // time with its own UTC offset, review r2 F-L2) and the ps listing parse into the same rows, keeping only the command
-// lines of witnesses and known writers.
+// lines of witnesses and known writers; (8) review r3 H1/L2: a known writer is node running THIS install's gates.mjs or
+// ravenseat.mjs as its script (resolved paths, case folded on Windows), never after a code option such as -e (the
+// grandchild exploit), and a relative script without a folder is "cannot tell"; a writer that ended is marked gone.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
@@ -21,22 +23,31 @@ const W = require('../../../../plugin/scripts/orchestrator/lib/evidenceWitness.j
   parsePs: (t: string, now?: number) => Row[];
   etimeMs: (t: string) => number;
   dmtfMs: (t: string) => number;
-  writerKind: (c: string) => string | null;
+  writerKind: (c: string, o?: { writers?: string[]; platform?: string }) => string | null;
+  writerOf: (row: Partial<Row>, o?: { writers?: string[]; platform?: string }) => { kind: string | null; why?: string; unsure?: boolean };
+  scriptArg: (args: string[]) => { script: string | null; why?: string };
+  splitWinCmd: (t: string) => string[];
   startMatches: (row: Row, start: number) => boolean;
   liveOwners: (table: Row[] | null, owners: Owner[]) => { pid: number }[];
   ownerAbove: (table: Row[], pid: number, owners: Set<number>) => number | null;
-  judge: (x: { table: Row[] | null; name: string; seal: unknown; owners?: Owner[] }) => { why: string | null; owner: number | null; retry?: boolean };
-  judgeSeal: (x: { table: Row[] | null; name: string; seal: unknown; owners?: Owner[] }) => string | null;
+  judge: (x: JudgeIn) => Verdict;
 };
-type Row = { pid: number; ppid: number; startMs: number; cmd: string };
+type Row = { pid: number; ppid: number; startMs: number; cmd: string; args?: string[]; cwd?: string };
 type Owner = { pid: number; start?: number | null; handedOver?: boolean };
+type JudgeIn = { table: Row[] | null; name: string; seal: unknown; owners?: Owner[]; writers?: string[]; platform?: string };
+type Verdict = { why: string | null; owner: number | null; retry?: boolean; unsure?: boolean; gone?: boolean };
 
 const T0 = 1_800_000_000_000;
 const NAME = '000000000001-ge-abc.json';
 const HASH = 'f'.repeat(64);
 const witnessCmd = (name = NAME, hash = HASH) => `node.exe -e "setTimeout(() => {}, 60000)" ${W.MARK} ${name} ${hash}`;
+/** The install the window judges for (review r3 H1: its own gates.mjs and ravenseat.mjs, as resolved paths). */
+const WRITERS = ['/p/plugin/scripts/orchestrator/gates.mjs', '/p/plugin/scripts/orchestrator/ravenseat.mjs'];
 const GATES = 'node /p/plugin/scripts/orchestrator/gates.mjs --full --evidence';
-const CLI = 'node.exe "C:\\p\\plugin\\scripts\\orchestrator\\ravenseat.mjs" receive T-1';
+const CLI = 'node /p/plugin/scripts/orchestrator/ravenseat.mjs receive T-1';
+/** The judge for that install on Linux command lines (the Windows rules have their own tests below). */
+const judge = (x: JudgeIn) => W.judge({ writers: WRITERS, platform: 'linux', ...x });
+const judgeSeal = (x: JudgeIn) => judge(x).why;
 
 /**
  * init (1) > claude (5) > merge (10, ravenseat) > gates.mjs window owner (20) > shell (30) > gate command (40) > its
@@ -61,17 +72,17 @@ const seal = (pid: number, start: number) => ({ hash: HASH, pid, start });
 
 describe('judge: the writer of a sealed run file, from the OS list', () => {
   it('confirms a known writer outside every window, with its start time, its witness and a live parent', () => {
-    expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toBeNull();
+    expect(judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toBeNull();
     // A start time a little off (two OS readings) is the same process.
-    expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 6000 + 1500), owners: [owner] })).toBeNull();
+    expect(judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 6000 + 1500), owners: [owner] })).toBeNull();
     // Another gate run (gates.mjs) outside the window's tree is a known writer too.
     const other: Row = { pid: 70, ppid: 5, startMs: T0 + 7000, cmd: GATES };
-    expect(W.judgeSeal({ table: table([other, witnessOf(70)]), name: NAME, seal: seal(70, T0 + 7000), owners: [owner] })).toBeNull();
+    expect(judgeSeal({ table: table([other, witnessOf(70)]), name: NAME, seal: seal(70, T0 + 7000), owners: [owner] })).toBeNull();
   });
 
   it('refuses a gate command of a window owner, and its child, even with a witness of its own, and names that owner', () => {
     for (const pid of [40, 50]) {
-      const v = W.judge({ table: table([witnessOf(pid)]), name: NAME, seal: seal(pid, T0 + (pid / 10) * 1000), owners: [owner] });
+      const v = judge({ table: table([witnessOf(pid)]), name: NAME, seal: seal(pid, T0 + (pid / 10) * 1000), owners: [owner] });
       expect(v.why).toMatch(/inside a gate run/);
       expect(v.owner).toBe(20);
     }
@@ -80,30 +91,30 @@ describe('judge: the writer of a sealed run file, from the OS list', () => {
   it('refuses a name with no witness of the claimed writer: another pid\'s witness, another name or hash, none', () => {
     const t = table([{ ...witnessOf(40), ppid: 40 }]);
     // The gate command (40) started the witness but claims the receive (60) as the writer.
-    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
-    expect(W.judgeSeal({ table: table([witnessOf(60, 'other.json')]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
-    expect(W.judgeSeal({ table: table([witnessOf(60, NAME, 'e'.repeat(64))]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
-    expect(W.judgeSeal({ table: table(), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
+    expect(judgeSeal({ table: t, name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
+    expect(judgeSeal({ table: table([witnessOf(60, 'other.json')]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
+    expect(judgeSeal({ table: table([witnessOf(60, NAME, 'e'.repeat(64))]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
+    expect(judgeSeal({ table: table(), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
     // An unattributed refusal names no owner.
-    expect(W.judge({ table: table(), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] }).owner).toBeNull();
+    expect(judge({ table: table(), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] }).owner).toBeNull();
   });
 
   it('refuses a writer that is gone or whose pid runs another process now, and a line that names nobody', () => {
-    expect(W.judgeSeal({ table: table(), name: NAME, seal: seal(77, T0), owners: [owner] })).toMatch(/not running/);
-    expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 60_000), owners: [owner] })).toMatch(/another process/);
-    expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: { hash: HASH }, owners: [owner] })).toMatch(/names no writer/);
-    expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: null, owners: [owner] })).toMatch(/names no writer/);
+    expect(judgeSeal({ table: table(), name: NAME, seal: seal(77, T0), owners: [owner] })).toMatch(/not running/);
+    expect(judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 60_000), owners: [owner] })).toMatch(/another process/);
+    expect(judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: { hash: HASH }, owners: [owner] })).toMatch(/names no writer/);
+    expect(judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: null, owners: [owner] })).toMatch(/names no writer/);
   });
 
   it('an unreadable process list is no verdict (asked again), never a refusal', () => {
-    const v = W.judge({ table: null, name: NAME, seal: seal(60, T0 + 6000), owners: [owner] });
+    const v = judge({ table: null, name: NAME, seal: seal(60, T0 + 6000), owners: [owner] });
     expect(v.retry).toBe(true);
     expect(v.why).toMatch(/could not be read/);
   });
 
   it('a window owner whose pid now runs another process does not count, so its old tree is not refused for it', () => {
     const t = table([witnessOf(40)]);
-    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(40, T0 + 4000), owners: [{ pid: 20, start: T0 - 3_600_000 }] })).not.toMatch(/inside/);
+    expect(judgeSeal({ table: t, name: NAME, seal: seal(40, T0 + 4000), owners: [{ pid: 20, start: T0 - 3_600_000 }] })).not.toMatch(/inside/);
     expect(W.liveOwners(t, [{ pid: 20, start: T0 - 3_600_000 }, { pid: 99 }, { pid: 10 }])).toEqual([{ pid: 10 }]);
   });
 });
@@ -111,17 +122,17 @@ describe('judge: the writer of a sealed run file, from the OS list', () => {
 describe('judge, review r2: orphans and unknown writers are refused', () => {
   it('Windows path: a known writer whose parent died (an intermediate that exited) is refused', () => {
     const orphan: Row = { pid: 80, ppid: 77, startMs: T0 + 8000, cmd: CLI };
-    expect(W.judgeSeal({ table: table([orphan, witnessOf(80)]), name: NAME, seal: seal(80, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
+    expect(judgeSeal({ table: table([orphan, witnessOf(80)]), name: NAME, seal: seal(80, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
     // A parent pid now held by a newer process is a dead parent too.
     const newer: Row = { pid: 77, ppid: 5, startMs: T0 + 50_000, cmd: '' };
-    expect(W.judgeSeal({ table: table([orphan, newer, witnessOf(80)]), name: NAME, seal: seal(80, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
+    expect(judgeSeal({ table: table([orphan, newer, witnessOf(80)]), name: NAME, seal: seal(80, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
   });
 
   it('Linux path: a sealed line naming pid 1 with an orphaned witness under it, and a writer adopted by pid 1, are refused', () => {
     const t = table([{ pid: 300, ppid: 1, startMs: T0 + 9000, cmd: witnessCmd() }]);
-    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(1, T0 - 1000), owners: [owner] })).toMatch(/lost its parent|neither a gate run/);
+    expect(judgeSeal({ table: t, name: NAME, seal: seal(1, T0 - 1000), owners: [owner] })).toMatch(/lost its parent|neither a gate run/);
     const adopted: Row = { pid: 81, ppid: 1, startMs: T0 + 8000, cmd: GATES };
-    expect(W.judgeSeal({ table: table([adopted, witnessOf(81)]), name: NAME, seal: seal(81, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
+    expect(judgeSeal({ table: table([adopted, witnessOf(81)]), name: NAME, seal: seal(81, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
   });
 
   it('a subreaper named as the writer (its own command line is no known writer) is refused', () => {
@@ -130,29 +141,76 @@ describe('judge, review r2: orphans and unknown writers are refused', () => {
       { pid: 400, ppid: 5, startMs: T0 + 500, cmd: '' },
       { pid: 301, ppid: 400, startMs: T0 + 9000, cmd: witnessCmd() },
     ]);
-    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(400, T0 + 500), owners: [owner] })).toMatch(/neither a gate run/);
+    expect(judgeSeal({ table: t, name: NAME, seal: seal(400, T0 + 500), owners: [owner] })).toMatch(/neither a gate run/);
   });
 
   it('a `node -e` writer outside every window, with a witness and a live parent, is refused', () => {
     const script: Row = { pid: 82, ppid: 5, startMs: T0 + 8000, cmd: '' };
-    expect(W.judgeSeal({ table: table([script, witnessOf(82)]), name: NAME, seal: seal(82, T0 + 8000), owners: [owner] })).toMatch(/neither a gate run/);
+    expect(judgeSeal({ table: table([script, witnessOf(82)]), name: NAME, seal: seal(82, T0 + 8000), owners: [owner] })).toMatch(/neither a gate run/);
   });
 
   it('a handed-over window owner is no owner for the gates.mjs it started itself, but still for its gate commands', () => {
     const rerun: Row = { pid: 25, ppid: 20, startMs: T0 + 2500, cmd: GATES };
     const t = table([rerun, witnessOf(25), witnessOf(40)]);
-    expect(W.judge({ table: t, name: NAME, seal: seal(25, T0 + 2500), owners: [owner] }).owner).toBe(20);
-    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(25, T0 + 2500), owners: [{ ...owner, handedOver: true }] })).toBeNull();
-    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(40, T0 + 4000), owners: [{ ...owner, handedOver: true }] })).toMatch(/inside a gate run/);
+    expect(judge({ table: t, name: NAME, seal: seal(25, T0 + 2500), owners: [owner] }).owner).toBe(20);
+    expect(judgeSeal({ table: t, name: NAME, seal: seal(25, T0 + 2500), owners: [{ ...owner, handedOver: true }] })).toBeNull();
+    expect(judgeSeal({ table: t, name: NAME, seal: seal(40, T0 + 4000), owners: [{ ...owner, handedOver: true }] })).toMatch(/inside a gate run/);
   });
 
-  it('knows the writers by their command line only', () => {
-    expect(W.writerKind(GATES)).toBe('gates');
-    expect(W.writerKind(CLI)).toBe('ravenseat');
-    expect(W.writerKind('node C:\\x\\orchestrator\\gates.mjs')).toBe('gates');
-    expect(W.writerKind('node /x/orchestrator/gates.mjs.bak')).toBeNull();
-    expect(W.writerKind('node /x/gates.mjs')).toBeNull();
-    expect(W.writerKind('node -e "x"')).toBeNull();
+  it('marks a writer or witness that has ended as gone (the window decides whether that was late), nothing else', () => {
+    expect(judge({ table: table(), name: NAME, seal: seal(77, T0), owners: [owner] }).gone).toBe(true);
+    expect(judge({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 60_000), owners: [owner] }).gone).toBe(true);
+    expect(judge({ table: table(), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] }).gone).toBe(true);
+    expect(judge({ table: table([witnessOf(40)]), name: NAME, seal: seal(40, T0 + 4000), owners: [owner] }).gone).toBeUndefined();
+  });
+});
+
+describe('judge, review r3 H1 and L2: a known writer is THIS install\'s gates.mjs or ravenseat.mjs, as node\'s script', () => {
+  const L = { writers: WRITERS, platform: 'linux' };
+  it('takes the script after node and its options, and compares resolved paths', () => {
+    expect(W.writerKind(GATES, L)).toBe('gates');
+    expect(W.writerKind(CLI, L)).toBe('ravenseat');
+    expect(W.writerKind('node --max-old-space-size=4096 /p/plugin/scripts/orchestrator/../orchestrator/gates.mjs --quick', L)).toBe('gates');
+    expect(W.writerKind('node /p/plugin/scripts/orchestrator/gates.mjs.bak', L)).toBeNull();
+    // Another folder's orchestrator/gates.mjs (the r2 name rule accepted it) is no known writer of this install.
+    expect(W.writerKind('node /x/orchestrator/gates.mjs', L)).toBeNull();
+    expect(W.writerKind('node -e "x"', L)).toBeNull();
+  });
+  it('refuses a node option that runs other code before the script, wherever the name appears on the line', () => {
+    for (const opt of ['-e "GE.append()"', '--eval=x', '-p 1', '--print x', '-r ./hook.js', '--require=./hook.js', '--import ./h.mjs', '--loader ./l.mjs', '--env-file=.env', '-pe 1']) {
+      const v = W.writerOf({ cmd: `node ${opt} /p/plugin/scripts/orchestrator/gates.mjs` }, L);
+      expect(v.kind).toBeNull();
+      expect(v.why).toMatch(/node option -/);
+    }
+    expect(W.writerOf({ cmd: 'python /p/plugin/scripts/orchestrator/gates.mjs' }, L).why).toMatch(/not started by node/);
+    expect(W.scriptArg(['node', '--', '/p/x.mjs'])).toEqual({ script: '/p/x.mjs', at: 2 });
+    expect(W.scriptArg(['node', '-']).script).toBeNull();
+  });
+  it('RT (the r3 grandchild exploit): a live-parented `node -e <forged append> <dir>/orchestrator/gates.mjs` writer is refused', () => {
+    const forged = `node -e "require('/p/plugin/scripts/orchestrator/lib/gateEvidence.js').append(f, e)" /p/plugin/scripts/orchestrator/gates.mjs`;
+    const keepalive: Row = { pid: 85, ppid: 1, startMs: T0 + 8000, cmd: '' };
+    const writer: Row = { pid: 86, ppid: 85, startMs: T0 + 8500, cmd: forged };
+    const v = judge({ table: table([keepalive, writer, witnessOf(86)]), name: NAME, seal: seal(86, T0 + 8500), owners: [owner] });
+    expect(v.why).toMatch(/node option -e before the script/);
+  });
+  it('Linux: a relative script resolves against the writer\'s folder from /proc; without one it cannot be told (unsure)', () => {
+    const inside: Row = { pid: 87, ppid: 5, startMs: T0 + 8000, cmd: 'node gates.mjs --quick', args: ['node', 'gates.mjs', '--quick'], cwd: '/p/plugin/scripts/orchestrator' };
+    expect(judgeSeal({ table: table([inside, witnessOf(87)]), name: NAME, seal: seal(87, T0 + 8000), owners: [owner] })).toBeNull();
+    expect(W.writerOf({ ...inside, cwd: '/x' }, L).kind).toBeNull();
+    const v = judge({ table: table([{ ...inside, cwd: undefined }, witnessOf(87)]), name: NAME, seal: seal(87, T0 + 8000), owners: [owner] });
+    expect(v.unsure).toBe(true);
+    expect(v.why).toMatch(/relative path/);
+  });
+  it('Windows: the command line splits by the Windows rules, letter case is folded, a relative script is unsure', () => {
+    const WIN = { writers: ['C:\\Users\\Me\\plugin\\scripts\\orchestrator\\gates.mjs', 'C:\\Users\\Me\\plugin\\scripts\\orchestrator\\ravenseat.mjs'], platform: 'win32' };
+    expect(W.splitWinCmd('"C:\\Program Files\\nodejs\\node.exe" "C:\\a b\\x.mjs" --k "say \\"hi\\"" c:\\d\\\\')).toEqual(['C:\\Program Files\\nodejs\\node.exe', 'C:\\a b\\x.mjs', '--k', 'say "hi"', 'c:\\d\\\\']);
+    expect(W.writerKind('"C:\\Program Files\\nodejs\\node.exe" "c:\\users\\me\\PLUGIN\\scripts\\orchestrator\\gates.mjs" --quick', WIN)).toBe('gates');
+    expect(W.writerKind('node.exe C:/Users/Me/plugin/scripts/orchestrator/ravenseat.mjs receive T-1', WIN)).toBe('ravenseat');
+    expect(W.writerKind('node.exe -e "x" C:\\Users\\Me\\plugin\\scripts\\orchestrator\\gates.mjs', WIN)).toBeNull();
+    const rel = W.writerOf({ cmd: 'node gates.mjs --quick' }, WIN);
+    expect(rel).toMatchObject({ kind: null, unsure: true });
+    // On Linux the same letter case difference is another file.
+    expect(W.writerKind('node /P/plugin/scripts/orchestrator/gates.mjs', L)).toBeNull();
   });
 });
 

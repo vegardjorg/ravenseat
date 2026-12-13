@@ -13,8 +13,12 @@
 // refused; with one tampered and one honest window open together only the tampered one is red (each window's own check
 // decides, a note is a warning); friction: a window whose main thread is blocked 20 s, or whose OS query fails and then
 // is slow, keeps an honest concurrent write green, and a record that cannot read the process list records nothing,
-// is not tampered and leaves no lock or window; a handed-over window (the fast lane's cap) leaves only a marker. The OS
-// logic itself: lib/__tests__/evidenceWitness.test.ts.
+// is not tampered and leaves no lock or window; a handed-over window (the fast lane's cap) leaves only a marker.
+// Review r3: the orphan test's writer is a known writer, so only the orphan check refuses it (M2); a grandchild
+// `node -e <forged append> <dir>/orchestrator/gates.mjs` under a live keepalive is refused by the script check (H1);
+// a writer that stopped waiting while the window could not read the list, or whose watch never beat, is unverified,
+// never tampered (M1). The windows here are given the test's known writers (writersOf). The OS logic itself:
+// lib/__tests__/evidenceWitness.test.ts.
 // Temporary folders only: never the real store or the real queue.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -49,21 +53,27 @@ function deadPid(): number {
   return Number(r.stdout);
 }
 
+/** The test's known writers (review r3 H1: the OS check takes node's script and compares it with these resolved paths). */
+const writersOf = (dir: string) => [path.join(dir, 'h', 'orchestrator', 'gates.mjs'), path.join(dir, 'cli', 'orchestrator', 'ravenseat.mjs'), path.join(dir, 'orchestrator', 'gates.mjs')];
+const ESM_REQUIRE = "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\n";
+
 /**
- * Another process appends `e` with the library (it takes the lock itself) and prints true or false. Review r2: the OS
- * check confirms only a known evidence writer by its command line, so this stands in for the ravenseat CLI (receive,
- * merge done): its script is an orchestrator/ravenseat.mjs.
+ * Another process appends `e` with the library (it takes the lock itself) and prints true or false. It stands in for
+ * the ravenseat CLI (receive, merge done): its script is <dir>/cli/orchestrator/ravenseat.mjs, one of the known writers
+ * the holder's window is given (writersOf).
  */
 function appendFromProcess(dir: string, file: string, e: unknown, env: NodeJS.ProcessEnv = cleanEnv(), { ackWaitMs = 120_000 } = {}) {
-  const home = fs.mkdtempSync(path.join(dir, 'cli-'));
-  const script = path.join(home, 'orchestrator', 'ravenseat.mjs');
-  fs.mkdirSync(path.dirname(script));
-  fs.writeFileSync(
-    script,
-    "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\n" +
-      `const GE = require(${JSON.stringify(LIB)});\nprocess.stdout.write(String(GE.append(${JSON.stringify(file)}, ${JSON.stringify(e)}, { waitMs: 30000, ackWaitMs: ${ackWaitMs} })));\n`,
-  );
-  return spawnSync(process.execPath, [script], { encoding: 'utf8', env }).stdout;
+  const script = writersOf(dir)[1];
+  if (!fs.existsSync(script)) {
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(
+      script,
+      ESM_REQUIRE +
+        'const [lib, file, e, ack] = process.argv.slice(2); const GE = require(lib);\n' +
+        'process.stdout.write(String(GE.append(file, JSON.parse(e), { waitMs: 30000, ackWaitMs: Number(ack) })));\n',
+    );
+  }
+  return spawnSync(process.execPath, [script, LIB, file, JSON.stringify(e), String(ackWaitMs)], { encoding: 'utf8', env }).stdout;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -88,8 +98,8 @@ function holder(dir: string, file: string, { tableFrom = '' } = {}) {
       "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\n" +
         "const fs = require('fs'); const path = require('path'); const { spawn } = require('child_process');\n" +
         PUT +
-        'const [lib, file, ctl, tableFrom] = process.argv.slice(2); const GE = require(lib);\n' +
-        'const o = GE.openWindow(file, { env: {} });\n' +
+        'const [lib, file, ctl, tableFrom, writers] = process.argv.slice(2); const GE = require(lib);\n' +
+        'const o = GE.openWindow(file, { env: {}, writers: JSON.parse(writers) });\n' +
         "if (!o.opened) { put(path.join(ctl, 'ready.json'), JSON.stringify({ opened: false })); process.exit(1); }\n" +
         // A library without the watch (before review r1) still runs the same flow, so the red run shows the gap itself.
         "if (typeof GE.watchWindow === 'function') GE.watchWindow(o.window, { everyMs: 200, tableFrom: tableFrom || null });\n" +
@@ -116,7 +126,7 @@ function holder(dir: string, file: string, { tableFrom = '' } = {}) {
         '}, 100);\n',
     );
   }
-  const child = spawn(process.execPath, [script, LIB, file, ctl, tableFrom], { env: cleanEnv(), windowsHide: true, stdio: 'ignore' });
+  const child = spawn(process.execPath, [script, LIB, file, ctl, tableFrom, JSON.stringify(writersOf(dir))], { env: cleanEnv(), windowsHide: true, stdio: 'ignore' });
   const closed = new Promise((r) => child.on('close', r));
   const wait = async (f: string, ms = 60_000) => {
     const end = Date.now() + ms;
@@ -282,15 +292,17 @@ describe('EVIDENCE-LOCK-1 (A2, RT-03): a run window tells a locked write from ta
 
   // Review r2 H (red team, Windows path): a gate command starts an intermediate that starts the writer with env {} and
   // exits at once, so the writer's parent is dead and the walk up to the run ends there. On Linux the orphan lands under
-  // pid 1 or a subreaper, which no known writer is.
+  // pid 1. Review r3 M2: the writer IS a known writer (<dir>/orchestrator/gates.mjs, in the window's list), so only the
+  // orphan check can refuse it.
   it('RT: an orphaned writer (its parent exited) that appends with an empty env is refused, and the run is red', async () => {
     const dir = tempDir();
     const file = GE.storeFile(dir);
     const run = holder(dir, file);
     await run.ready();
     const done = path.join(dir, 'orphan-done.txt');
-    const writer = path.join(dir, 'orphan-writer.cjs');
-    fs.writeFileSync(writer, forgeHead(file) + `fs.writeFileSync(${JSON.stringify(done)}, String(GE.append(file, e, { env: {}, ackWaitMs: 20000 })));\n`);
+    const writer = writersOf(dir)[2];
+    fs.mkdirSync(path.dirname(writer), { recursive: true });
+    fs.writeFileSync(writer, ESM_REQUIRE + forgeHead(file) + `fs.writeFileSync(${JSON.stringify(done)}, String(GE.append(file, e, { env: {}, ackWaitMs: 20000 })));\n`);
     const middle = path.join(dir, 'orphan-middle.cjs');
     fs.writeFileSync(
       middle,
@@ -306,7 +318,49 @@ describe('EVIDENCE-LOCK-1 (A2, RT-03): a run window tells a locked write from ta
     expect(forged.out).toBe('true');
     const r = await run.record(runEntry('run'));
     expect(r.tampered).toBe(true);
-    expect(r.reason).toMatch(/lost its parent|neither a gate run|inside a gate run/);
+    expect(r.reason).toMatch(/lost its parent/);
+    const entries = GE.readStore(file).entries;
+    expect(entries.map((x) => x.time)).toEqual(['run']);
+    expect(GE.pushProof({ folder: dir, sha: B, cfg: fullCfg }).verdict).not.toBe('green');
+  }, 90_000);
+
+  // Review r3 H1 (red team, the grandchild exploit): a gate command starts I; I starts a detached keepalive P and exits;
+  // P (alive, so its child is no orphan) then starts W = node -e "<forged append>" <dir>/orchestrator/gates.mjs. The
+  // walk from W ends at the dead I, and the r2 name rule saw gates.mjs on W's line. The script check (node's first
+  // argument after its options, never after -e) is the only check that refuses it: the named file is a known writer.
+  it('RT: a grandchild `node -e <forged append> <dir>/orchestrator/gates.mjs` under a live keepalive is refused, and the run is red', async () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const run = holder(dir, file);
+    await run.ready();
+    const named = writersOf(dir)[2];
+    fs.mkdirSync(path.dirname(named), { recursive: true });
+    fs.writeFileSync(named, '// the file the forged line names; never run\n');
+    const done = path.join(dir, 'gc-done.txt');
+    const code = path.join(dir, 'gc-code.txt');
+    fs.writeFileSync(code, forgeHead(file) + `fs.writeFileSync(${JSON.stringify(done)}, String(GE.append(file, e, { env: {}, ackWaitMs: 20000 })));\n`);
+    const keepalive = path.join(dir, 'gc-keepalive.cjs');
+    fs.writeFileSync(
+      keepalive,
+      "const fs = require('fs'); const { spawn } = require('child_process');\n" +
+        `setTimeout(() => { const w = spawn(process.execPath, ['-e', fs.readFileSync(${JSON.stringify(code)}, 'utf8'), ${JSON.stringify(named)}], { stdio: 'ignore', env: { SystemRoot: process.env.SystemRoot || '' }, windowsHide: true }); w.on('close', () => process.exit(0)); }, 1500);\n`,
+    );
+    const middle = path.join(dir, 'gc-middle.cjs');
+    fs.writeFileSync(
+      middle,
+      "const { spawn } = require('child_process');\n" +
+        `spawn(process.execPath, [${JSON.stringify(keepalive)}], { detached: true, stdio: 'ignore', env: { SystemRoot: process.env.SystemRoot || '' }, windowsHide: true }).unref();\n` +
+        'process.exit(0);\n',
+    );
+    const forged = await run.forge(
+      "const fs = require('fs'); const { spawnSync } = require('child_process');\n" +
+        `spawnSync(process.execPath, [${JSON.stringify(middle)}], { stdio: 'ignore', windowsHide: true });\n` +
+        `const end = Date.now() + 60000; const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(done)}) || Date.now() > end) { clearInterval(t); process.stdout.write(fs.existsSync(${JSON.stringify(done)}) ? fs.readFileSync(${JSON.stringify(done)}, 'utf8') : 'none'); } }, 100);\n`,
+    );
+    expect(forged.out).toBe('true');
+    const r = await run.record(runEntry('run'));
+    expect(r.tampered).toBe(true);
+    expect(r.reason).toMatch(/node option -e before the script/);
     const entries = GE.readStore(file).entries;
     expect(entries.map((x) => x.time)).toEqual(['run']);
     expect(GE.pushProof({ folder: dir, sha: B, cfg: fullCfg }).verdict).not.toBe('green');
@@ -427,6 +481,38 @@ describe('EVIDENCE-LOCK-1 review r2 friction: an honest write is never refused b
     expect(r).toMatchObject({ recorded: true, tampered: false });
     expect(times(file)).toEqual(['other', 'run']);
   }, 120_000);
+
+  // Review r3 M1: the window's process list fails longer than the writer waits (ackWaitMs), so the writer stops and
+  // exits before any check; the first good list then finds it gone. Never red: no evidence, run again.
+  it('a writer that stopped waiting while the window could not read the process list is unverified, never tampered', async () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const flag = path.join(dir, 'table-ok.flag');
+    const table = path.join(dir, 'failing-table.cjs');
+    fs.writeFileSync(table, `const fs = require('fs'); const W = require(${JSON.stringify(WLIB)});\nexports.processTable = async () => (fs.existsSync(${JSON.stringify(flag)}) ? W.processTable() : null);\n`);
+    const run = holder(dir, file, { tableFrom: table });
+    await run.ready();
+    expect(appendFromProcess(dir, file, runEntry('other', B), cleanEnv(), { ackWaitMs: 1_000 })).toBe('true');
+    fs.writeFileSync(flag, '');
+    await sleep(2_000); // the watch now reads a list and finds the writer gone
+    const r = await run.record(runEntry('run'));
+    expect(r).toMatchObject({ recorded: false, tampered: false, unverified: true });
+    expect(r.reason).toMatch(/its writer is not running.*run the gate again/);
+    expect(GE.readStore(file).entries.filter((x) => x.tampered)).toEqual([]);
+  }, 90_000);
+
+  // Review r3 M1, the other path: the window's watch never beat, so a writer stopped waiting for it at once.
+  it('a writer that stopped waiting because the window\'s watch never beat is unverified at the record, never tampered', () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const o = GE.openWindow(file, { env: cleanEnv() });
+    expect(appendFromProcess(dir, file, runEntry('other', B), cleanEnv(), { ackWaitMs: 1_000 })).toBe('true');
+    // No watch on this window, and it opened longer ago than a writer waits for a window that does not beat.
+    o.window.openedAt = Date.now() - 20_000;
+    const r = GE.recordRun({ file, before: o.window, entry: runEntry('run'), env: cleanEnv() });
+    expect(r).toMatchObject({ recorded: false, tampered: false, unverified: true });
+    expect(GE.liveWindows(file)).toEqual([]);
+  }, 60_000);
 
   // F-H1 at the record: a name nobody could check means no evidence and "run again", never tampered; nothing left behind.
   it('a record that cannot read the process list records no evidence, is not tampered, and leaves no lock and no window', () => {

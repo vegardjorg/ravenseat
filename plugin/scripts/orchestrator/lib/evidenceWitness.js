@@ -18,9 +18,16 @@
 //               - it is not an orphan: its parent runs and started before it (ppid 1, a dead ppid or a reused one
 //                 means the OS adopted it, so its run cannot be told; the review r2 orphan paths: an intermediate
 //                 that exits, an orphaned witness under pid 1 or a subreaper named as the writer);
-//               - its OS command line is a known evidence writer: gates.mjs (a gate run, which records only after its own
-//                 window, and the external CI entry) or the ravenseat CLI (ravenseat.mjs: the merge done entry, the
-//                 receive entry). A `node -e` or any other script is never one.
+//               - its OS command line is a known evidence writer (review r3 H1): node runs, as its script (the first
+//                 argument after node and its options), THIS install's gates.mjs (a gate run, which records only after
+//                 its own window, and the external CI entry) or ravenseat.mjs (the ravenseat CLI: the merge done entry,
+//                 the receive entry), compared as resolved real paths (letter case folded on Windows and macOS). A node
+//                 option that runs other code before the script (-e, --eval, -p, --print, -r, --require, --import,
+//                 --loader, --env-file, any short option) is never one, nor any other script, wherever its name appears
+//                 on the line. A relative script resolves against the writer's folder (Linux /proc); where the OS gives
+//                 no folder (Windows, ps), the verdict is "cannot tell" (`unsure`): no evidence for the window, never
+//                 green. So a double fork (a gate command's grandchild whose parent outlived the run) that runs the real
+//                 gates.mjs cannot write forged evidence through it: gates.mjs records only its own run's entry.
 //               The fast lane's cap (gates.mjs reruns itself in the normal lane and waits for it): the capped run
 //               closes its window with a hand-over marker, and as the DIRECT parent of a gates.mjs writer it then does
 //               not count as an owner (`handedOver`).
@@ -31,15 +38,18 @@
 // Command lines are kept in memory only, and only those of witnesses and known writers.
 // Limits, on purpose (all same-user): a process can change its own command line (process.title on Linux, the PEB on
 // Windows) or name a parent pid it does not have only through what the OS reports, so a process that renames itself to
-// gates.mjs AND has left the run's process tree before it writes is confirmed; a subreaper (Linux prctl) that adopts an
-// orphan looks like an ordinary parent; a run killed by its own gate command never checks. These are the class "a write
-// from outside the run" that the whole-run lock did not catch either.
+// gates.mjs AND has left the run's process tree before it writes is confirmed; NODE_OPTIONS (--require in the
+// environment) does not show on the command line, so a gates.mjs started with it and outside the run's tree is
+// confirmed; a subreaper (Linux prctl) that adopts an orphan looks like an ordinary parent; a run killed by its own gate
+// command never checks. These are the class "a write from outside the run" that the whole-run lock did not catch either.
 // Pure apart from processTable/processTableSync/osStartMs (one OS query) and startWitness (one child process).
 // Used by lib/gateEvidence.js. Tested in lib/__tests__/evidenceWitness.test.ts (pure) and
 // __tests__/gateEvidenceRunFiles.test.ts (real processes).
 // =============================================================
 
 const { execFile, execFileSync, spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 
 /** The first word after `node -e <code>` in a witness's command line. */
 const MARK = 'ravenseat-evidence-witness';
@@ -49,15 +59,131 @@ const START_SLACK_MS = 5_000;
 const WITNESS_LIFE_MS = 180_000;
 /** The longest parent chain walked (a loop in a stale list ends here). */
 const WALK_MAX = 64;
-/** The known evidence writers by their OS command line: gates.mjs and the ravenseat CLI, in the orchestrator folder. */
-const KNOWN_WRITER = /[\\/]orchestrator[\\/](gates|ravenseat)\.mjs(?=["'\s]|$)/;
+/** A command line that may be a known writer's (a cheap filter for what is kept; the writer check reads its script). */
+const KNOWN_WRITER = /(gates|ravenseat)\.mjs/i;
+/** Long node options that run code other than the script (review r3 H1). Every short option is refused too. */
+const CODE_OPTIONS = new Set(['--eval', '--print', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--env-file-if-exists', '--interactive']);
 
-/** 'gates', 'ravenseat' or null for a command line. Pure. */
-function writerKind(cmd) {
-  return KNOWN_WRITER.exec(String(cmd ?? ''))?.[1] ?? null;
+/** The command line as kept: only a witness's or a possible known writer's, else ''. Pure. */
+const keepCmd = (c) => (String(c ?? '').includes(MARK) || KNOWN_WRITER.test(String(c ?? '')) ? String(c) : '');
+
+/**
+ * A Windows command line split into its arguments, by the CommandLineToArgvW rules: the program up to its closing quote
+ * or a space; then 2n backslashes before a quote are n and the quote toggles, 2n+1 are n and a literal quote. Pure.
+ */
+function splitWinCmd(text) {
+  const s = String(text ?? '');
+  const out = [];
+  const space = (c) => c === ' ' || c === '\t';
+  let i = 0;
+  while (i < s.length && space(s[i])) i++;
+  if (i >= s.length) return out;
+  let a = '';
+  if (s[i] === '"') {
+    for (i++; i < s.length && s[i] !== '"'; i++) a += s[i];
+    i++;
+  } else for (; i < s.length && !space(s[i]); i++) a += s[i];
+  out.push(a);
+  for (;;) {
+    while (i < s.length && space(s[i])) i++;
+    if (i >= s.length) return out;
+    let cur = '';
+    let quoted = false;
+    while (i < s.length && (quoted || !space(s[i]))) {
+      if (s[i] === '\\') {
+        let n = 0;
+        for (; s[i] === '\\'; i++) n++;
+        if (s[i] === '"') {
+          cur += '\\'.repeat(n >> 1);
+          if (n % 2) cur += s[i++];
+        } else cur += '\\'.repeat(n);
+      } else if (s[i] === '"') {
+        if (quoted && s[i + 1] === '"') {
+          cur += '"';
+          i += 2;
+        } else {
+          quoted = !quoted;
+          i++;
+        }
+      } else cur += s[i++];
+    }
+    out.push(cur);
+  }
 }
-/** The command line as kept: only a witness's or a known writer's, else ''. Pure. */
-const keepCmd = (c) => (String(c ?? '').includes(MARK) || writerKind(c) ? String(c) : '');
+
+/** A row's arguments: the exact list when the listing had one (Linux /proc), else split from its command line. Pure. */
+function argsOf(row, platform = process.platform) {
+  if (Array.isArray(row?.args)) return row.args;
+  const c = String(row?.cmd ?? '');
+  return platform === 'win32' ? splitWinCmd(c) : c.split(/\s+/).filter(Boolean);
+}
+
+/**
+ * The script node runs, from its arguments (review r3 H1): the first argument after node and its options. A node option
+ * that runs other code before it, or any short option, means none. { script } or { script: null, why }. Pure.
+ */
+function scriptArg(args) {
+  const a = Array.isArray(args) ? args.map(String) : [];
+  const prog = (a[0] ?? '').split(/[\\/]/).pop();
+  if (!/^node(js)?(\.exe)?$/i.test(prog)) return { script: null, why: 'not started by node' };
+  for (let i = 1; i < a.length; i++) {
+    const x = a[i];
+    if (x === '--') return a[i + 1] ? { script: a[i + 1], at: i + 1 } : { script: null, why: 'no script' };
+    if (x === '-') return { script: null, why: 'its script comes from stdin' };
+    if (!x.startsWith('-')) return { script: x, at: i };
+    if (!x.startsWith('--')) return { script: null, why: `node option ${x} before the script` };
+    const name = x.split('=')[0];
+    if (CODE_OPTIONS.has(name)) return { script: null, why: `node option ${name} before the script` };
+  }
+  return { script: null, why: 'no script' };
+}
+
+/** A path as compared: absolute, real when it exists here, letter case folded on Windows and macOS; null without a folder. */
+function comparable(p, { platform = process.platform, cwd = null } = {}) {
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  let full;
+  if (P.isAbsolute(p)) full = P.resolve(p);
+  else if (cwd) full = P.resolve(cwd, p);
+  else return null;
+  try {
+    if (platform === process.platform) full = fs.realpathSync.native(full);
+  } catch {
+    // error-ignored: a path that is not here compares as written
+  }
+  return platform === 'win32' || platform === 'darwin' ? full.toLowerCase() : full;
+}
+
+let installWriters = null;
+/** THIS install's known evidence writers: gates.mjs and ravenseat.mjs beside lib/. */
+function ownWriters() {
+  if (!installWriters) installWriters = ['gates.mjs', 'ravenseat.mjs'].map((n) => path.join(__dirname, '..', n));
+  return installWriters;
+}
+
+/**
+ * Which known writer a process row is (review r3 H1, L2): its script (scriptArg) compared with `writers` (default: this
+ * install's) as resolved paths. { kind: 'gates'|'ravenseat' } or { kind: null, why, unsure? }; unsure when its script is
+ * relative and the listing gave no folder to resolve it (Windows): no verdict either way. Pure apart from realpath.
+ */
+function writerOf(row, { writers = ownWriters(), platform = process.platform } = {}) {
+  const args = argsOf(row, platform);
+  const s = scriptArg(args);
+  if (!s.script) return { kind: null, why: s.why };
+  const cwd = row?.cwd ?? null;
+  if (comparable(s.script, { platform, cwd }) == null) return { kind: null, why: `its script ${s.script} is a relative path and the OS gives no folder for it`, unsure: true };
+  // `ps` splits on spaces only, so there a script path with spaces is tried with the words that follow it too.
+  const exact = Array.isArray(row?.args) || platform === 'win32';
+  const tries = (exact ? [s.script] : args.slice(s.at).map((_, k) => args.slice(s.at, s.at + k + 1).join(' '))).map((t) => comparable(t, { platform, cwd }));
+  const own = writers.map((w) => comparable(String(w), { platform }));
+  const hit = writers.find((w, k) => tries.includes(own[k]));
+  if (!hit) return { kind: null, why: `its script ${s.script} is not this install's gates.mjs or ravenseat.mjs` };
+  return { kind: /ravenseat\.mjs$/i.test(hit) ? 'ravenseat' : 'gates' };
+}
+
+/** 'gates', 'ravenseat' or null for a command line (writerOf on a row with only that line). Pure apart from realpath. */
+function writerKind(cmd, o = {}) {
+  return writerOf({ cmd: String(cmd ?? '') }, o).kind;
+}
 
 /**
  * A WMI time text (DMTF, `yyyymmddHHMMSS.ffffff+UUU`: local time and its offset from UTC in minutes) as epoch ms, or NaN.
@@ -74,7 +200,7 @@ const WIN_QUERY =
   '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
   'Get-WmiObject Win32_Process -Property ProcessId,ParentProcessId,CreationDate,CommandLine | ForEach-Object { ' +
   '[pscustomobject]@{ p = [int]$_.ProcessId; q = [int]$_.ParentProcessId; s = [string]$_.CreationDate; ' +
-  `c = $(if ($_.CommandLine -like '*${MARK}*' -or $_.CommandLine -like '*orchestrator?gates.mjs*' -or $_.CommandLine -like '*orchestrator?ravenseat.mjs*') { $_.CommandLine } else { $null }) } } | ConvertTo-Json -Compress`;
+  `c = $(if ($_.CommandLine -like '*${MARK}*' -or $_.CommandLine -like '*gates.mjs*' -or $_.CommandLine -like '*ravenseat.mjs*') { $_.CommandLine } else { $null }) } } | ConvertTo-Json -Compress`;
 const winSelfQuery = (pid) => `Get-WmiObject Win32_Process -Filter 'ProcessId=${Number(pid)}' -Property CreationDate | ForEach-Object { [string]$_.CreationDate }`;
 const PS_ARGS = ['-A', '-o', 'pid=,ppid=,etime=,args='];
 const EXEC = { encoding: 'utf8', timeout: 20_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 };
@@ -114,10 +240,10 @@ function parsePs(text, now = Date.now()) {
 /**
  * Linux: the list from /proc (no child process, and a container without `ps` still has it); null when /proc is not there.
  * The parent from /proc/<pid>/stat (field 4, after the command name in parentheses), the start time from
- * lib/pidIdentity.js processStartMs, the command line with its NULs as spaces.
+ * lib/pidIdentity.js processStartMs, the command line with its NULs as spaces. A possible known writer also keeps its
+ * exact arguments and its folder (/proc/<pid>/cwd), so its script resolves as node resolved it (review r3 L2).
  */
 function procTable() {
-  const fs = require('node:fs');
   const { processStartMs } = require('./pidIdentity.js');
   let names;
   try {
@@ -130,13 +256,23 @@ function procTable() {
     try {
       const stat = fs.readFileSync(`/proc/${n}/stat`, 'utf8');
       const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-      let cmd = '';
+      let raw = '';
       try {
-        cmd = fs.readFileSync(`/proc/${n}/cmdline`, 'utf8').replace(/\0+$/, '').replace(/\0/g, ' ');
+        raw = fs.readFileSync(`/proc/${n}/cmdline`, 'utf8').replace(/\0+$/, '');
       } catch {
         // error-ignored: a process without a readable command line has none
       }
-      out.push({ pid: Number(n), ppid, startMs: processStartMs(Number(n)), cmd: keepCmd(cmd) });
+      const cmd = keepCmd(raw.replace(/\0/g, ' '));
+      const row = { pid: Number(n), ppid, startMs: processStartMs(Number(n)), cmd };
+      if (cmd && KNOWN_WRITER.test(cmd)) {
+        row.args = raw.split('\0');
+        try {
+          row.cwd = fs.readlinkSync(`/proc/${n}/cwd`);
+        } catch {
+          // error-ignored: no folder: a relative script cannot be told (writerOf)
+        }
+      }
+      out.push(row);
     } catch {
       // error-ignored: the process ended while the list was read
     }
@@ -245,31 +381,35 @@ function ownerAbove(table, pid, ownerPids) {
 /**
  * The OS verdict on one sealed run file (rule in the header). Pure.
  * @param {{ table: object[]|null, name: string, seal: { hash?: string, pid?: number, start?: number }|null|undefined,
- *   owners?: { pid: number, start?: number|null, handedOver?: boolean }[] }} x  owners: the window owners of the store
- *   (live or not; checked here)
- * @returns {{ why: string|null, owner: number|null, retry?: boolean }}  why null = confirmed; owner = the window owner
- *   whose run the writer is inside; retry = no verdict (the list could not be read)
+ *   owners?: { pid: number, start?: number|null, handedOver?: boolean }[], writers?: string[], platform?: string }} x
+ *   owners: the window owners of the store (live or not; checked here); writers: the known writers' script paths (default
+ *   this install's gates.mjs and ravenseat.mjs; tests give their own); platform: whose command line rules apply
+ * @returns {{ why: string|null, owner: number|null, retry?: boolean, unsure?: boolean, gone?: boolean }}  why null =
+ *   confirmed; owner = the window owner whose run the writer is inside; retry = no verdict (the list could not be read);
+ *   unsure = no verdict (the writer's script cannot be told); gone = the writer or its witness has ended (review r3 M1:
+ *   the window decides whether that came after the writer stopped waiting for it)
  */
-function judge({ table, name, seal, owners = [] }) {
-  const no = (why, owner = null) => ({ why, owner });
+function judge({ table, name, seal, owners = [], writers = undefined, platform = process.platform }) {
+  const no = (why, owner = null, more = {}) => ({ why, owner, ...more });
   if (!Array.isArray(table)) return { why: 'the process list could not be read', owner: null, retry: true };
   if (!seal || typeof seal.hash !== 'string' || !Number.isInteger(seal.pid)) return no('its sealed line names no writer');
   const byPid = indexed(table);
   const writer = byPid.get(seal.pid);
-  if (!writer) return no('its writer is not running');
-  if (!startMatches(writer, seal.start)) return no('its writer pid belongs to another process now');
-  const kind = writerKind(writer.cmd);
+  if (!writer) return no('its writer is not running', null, { gone: true });
+  if (!startMatches(writer, seal.start)) return no('its writer pid belongs to another process now', null, { gone: true });
+  const w = writerOf(writer, { ...(writers ? { writers } : {}), platform });
+  const kind = w.kind;
   // Review r2 F-H3: a run that handed its window to its own normal-lane rerun is no owner for that rerun (its direct child).
   const live = liveOwners(table, owners).filter((o) => !(o.handedOver && kind === 'gates' && Number(o.pid) === writer.ppid));
   const above = ownerAbove(table, seal.pid, new Set(live.map((o) => Number(o.pid))));
   if (above != null) return no('its writer runs inside a gate run that has a window open', above);
   const tag = `${MARK} ${name} ${seal.hash}`;
   const witness = table.some((p) => p.ppid === seal.pid && String(p.cmd ?? '').includes(tag) && !(Number(p.startMs) < Number(writer.startMs) - START_SLACK_MS));
-  if (!witness) return no('no witness process of its writer names it');
+  if (!witness) return no('no witness process of its writer names it', null, { gone: true });
   const parent = byPid.get(writer.ppid);
   const adopted = !(writer.ppid > 1) || !parent || (Number.isFinite(parent.startMs) && Number.isFinite(writer.startMs) && parent.startMs > writer.startMs + START_SLACK_MS);
   if (adopted) return no('its writer lost its parent (an orphan the OS adopted), so its run cannot be told');
-  if (!kind) return no('its writer is neither a gate run (gates.mjs) nor a known evidence writer (the ravenseat CLI)');
+  if (!kind) return no(`its writer is neither a gate run (gates.mjs) nor a known evidence writer (the ravenseat CLI): ${w.why}`, null, w.unsure ? { unsure: true } : {});
   return no(null);
 }
 
@@ -308,6 +448,9 @@ module.exports = {
   START_SLACK_MS,
   KNOWN_WRITER,
   writerKind,
+  writerOf,
+  scriptArg,
+  splitWinCmd,
   dmtfMs,
   selfStartMs,
   osStartMs,
