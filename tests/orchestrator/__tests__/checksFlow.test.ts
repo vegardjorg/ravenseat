@@ -100,6 +100,8 @@ const LONG = Array.from({ length: 201 }, (_, i) => `- rule ${i}`).join('\n') + '
 const OPT_IN = ['allowlist-scan', 'gitignore-own-rules', 'secret-scan-receive'];
 const SECRET = 'PRIVATE-CONTENT-do-not-leak';
 const TURN = { type: 'assistant', version: '2.1.400', message: { id: 'm1', model: 'x', content: [], usage: { input_tokens: 1 } } };
+/** A chain test runs many CLI processes in one project: room for a loaded machine (the default is 60 s). */
+const CHAIN_MS = 120_000;
 const BUSY = { type: 'system', subtype: 'api_error', version: '2.1.400', error: { status: 500, message: SECRET } };
 
 describe('ravenseat checks: read-only views', () => {
@@ -191,23 +193,24 @@ describe('ravenseat checks: read-only views', () => {
     expect(show.all).toContain('Nothing written');
     expect(p.config().review).toBeUndefined();
     expect(p.task('KS-PLAN-SLIM-INSTRUCTIONS')).toBeUndefined();
-  });
+  }, CHAIN_MS);
 });
 
 describe('ravenseat checks: the card lifecycle', () => {
-  it('set aside and back, plan once, opt-in cards and their tips, share-backup, a card that no longer applies, and --approved in full mode', () => {
+  it('set aside and back, plan once, opt-in cards and their tips, a card that no longer applies, and --approved in full mode', () => {
     const p = project({
       files: {
         [`${OWN}/suggestions/backups.md`]: TEMPLATE('title: Check the backups\ncategory: ops\npriority: high\nwhy: W'),
         [`${OWN}/suggestions/audit.md`]: TEMPLATE('title: Audit the logs\ncategory: ops\npriority: low\nwhy: W'),
       },
     });
+    /** One `checks --json` read serves several expects (each read is a CLI process). */
+    const of = (report: { suggestions: Card[] }, key: string) => report.suggestions.find((s) => s.key === key);
     // Set aside, stays aside after a new scan, comes back.
     p.run('checks', 'dismiss', 'first-test');
     expect(p.card('first-test')?.state).toBe('dismissed');
     expect(p.run('checks').all).toContain('1 set aside');
     p.run('checks', 'restore', 'first-test');
-    expect(p.card('first-test')?.state).toBe('open');
 
     // Plan: a proposed investigation from the project's own template, and not twice.
     expect(p.run('checks', 'plan', 'backups').code).toBe(0);
@@ -215,17 +218,17 @@ describe('ravenseat checks: the card lifecycle', () => {
     expect(p.task('KS-PLAN-BACKUPS').mission).toContain('Do not build it');
     expect(p.task('KS-PLAN-BACKUPS').mission).toContain('Find out.');
     expect(p.run('checks', 'plan', 'backups').all).toContain('already there');
-    expect(p.card('backups')).toMatchObject({ state: 'queued', taskId: 'KS-PLAN-BACKUPS' });
-
+    const planned = p.json();
+    expect(of(planned, 'first-test')?.state).toBe('open');
+    expect(of(planned, 'backups')).toMatchObject({ state: 'queued', taskId: 'KS-PLAN-BACKUPS' });
     // The opt-in cards (lib/optInChecks.js): plan points at turn-on; only a card with action setting turns anything on.
-    expect(p.keys()).toEqual(expect.arrayContaining(OPT_IN));
+    expect(planned.suggestions.map((s: Card) => s.key)).toEqual(expect.arrayContaining(OPT_IN));
     expect(p.run('checks', 'plan', 'secret-scan-receive').all).toContain('checks turn-on secret-scan-receive');
     expect(p.run('checks', 'turn-on', 'first-test').code).toBe(1);
     const on = p.run('checks', 'turn-on', 'secret-scan-receive');
     expect(on.code, on.all).toBe(0);
     expect(p.config().secretScan).toEqual({ atReceive: true });
     expect(p.config().baseBranch).toBe('main');
-    expect(p.keys()).not.toContain('secret-scan-receive');
     // A no to a setup tip runs the tip's own "No:" command, which sets the card aside for good.
     for (const key of OPT_IN) {
       const tip = OI.tipLine(OI.bySuggestion(key));
@@ -233,23 +236,13 @@ describe('ravenseat checks: the card lifecycle', () => {
       expect(no, tip).toEqual(['checks', 'dismiss', key]);
       if (key !== 'secret-scan-receive') expect(p.run(...no).code).toBe(0);
     }
-    expect(['allowlist-scan', 'gitignore-own-rules'].map((k) => p.card(k)?.state)).toEqual(['dismissed', 'dismissed']);
-
-    // share-backup: a card only in a repo known to be private; Turn on writes share and the .gitignore.
-    fs.writeFileSync(path.join(p.folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'private', remote: 'https://github.com/x/y.git', checkedAt: new Date().toISOString() }));
-    expect(p.card('share-backup')?.priority).toBeDefined();
-    expect(p.card('share-backup')?.priority).not.toBe('high');
-    const share = p.run('checks', 'turn-on', 'share-backup');
-    expect(share.code, share.all).toBe(0);
-    expect(p.config().share).toMatchObject({ queueData: true, include: ['queue.json', 'plans.json'] });
-    expect(fs.readFileSync(path.join(p.repo, '.gitignore'), 'utf8')).toContain('!scripts/.queue/queue.json');
-    expect(p.keys()).not.toContain('share-backup');
-
     // A card set aside that no longer applies is still listed and can be brought back, but not planned.
     p.run('checks', 'dismiss', 'first-test');
     p.write('package.json', NODE['package.json']);
-    expect(p.card('first-test')).toMatchObject({ state: 'dismissed', applies: false });
     const report = p.json();
+    expect(of(report, 'secret-scan-receive')).toBeUndefined();
+    expect(['allowlist-scan', 'gitignore-own-rules'].map((k) => of(report, k)?.state)).toEqual(['dismissed', 'dismissed']);
+    expect(of(report, 'first-test')).toMatchObject({ state: 'dismissed', applies: false });
     expect(report.important).toBe(report.suggestions.filter((s: Card) => s.applies && s.state === 'open' && s.priority === 'high').length);
     const plan = p.run('checks', 'plan', 'first-test');
     expect(plan.code).not.toBe(0);
@@ -263,11 +256,11 @@ describe('ravenseat checks: the card lifecycle', () => {
     p.setConfig({ mode: 'full' });
     expect(p.run('checks', 'plan', 'audit', '--approved').code).toBe(0);
     expect(p.task('KS-PLAN-AUDIT')).toMatchObject({ status: 'waiting', project: 'cicd' });
-  });
+  }, CHAIN_MS);
 });
 
 describe('ravenseat checks: the switches', () => {
-  it('a project pack, the red marker, packs --apply, instructionSize and client.canary off, quiet guidance and checks off and on', () => {
+  it('a project pack, the red marker, packs --apply, instructionSize and client.canary off, share-backup, quiet guidance and checks off and on', () => {
     const WORD = String.raw`\breply\.setCookie\s*\(`;
     const own = {
       id: 'fastify',
@@ -320,6 +313,15 @@ describe('ravenseat checks: the switches', () => {
     const keys = p.keys();
     expect(keys).not.toContain('slim-instructions');
     expect(keys).not.toContain('client-format');
+    expect(keys).not.toContain('share-backup');
+    // share-backup (from the lifecycle chain): a card only in a repo known to be private; Turn on writes share and the .gitignore.
+    fs.writeFileSync(path.join(p.folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'private', remote: 'https://github.com/x/y.git', checkedAt: new Date().toISOString() }));
+    expect(p.card('share-backup')?.priority).toMatch(/^(low|medium)$/);
+    const share = p.run('checks', 'turn-on', 'share-backup');
+    expect(share.code, share.all).toBe(0);
+    expect(p.config().share).toMatchObject({ queueData: true, include: ['queue.json', 'plans.json'] });
+    expect(fs.readFileSync(path.join(p.repo, '.gitignore'), 'utf8')).toContain('!scripts/.queue/queue.json');
+    expect(p.keys()).not.toContain('share-backup');
     // Quiet guidance stops the overview; checks off stops it too and on brings it back, and its own "on" wins over quiet.
     p.run('guidance', 'quiet');
     expect(p.json()).toEqual({ off: true });
@@ -328,5 +330,5 @@ describe('ravenseat checks: the switches', () => {
     expect(p.json()).toEqual({ off: true });
     expect(p.run('checks', 'on').code).toBe(0);
     expect(p.json().suggestions.length).toBeGreaterThan(0);
-  });
+  }, CHAIN_MS);
 });
