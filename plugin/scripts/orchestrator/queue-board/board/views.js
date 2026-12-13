@@ -494,7 +494,55 @@ focusLine.addEventListener('focusout', (e) => {
 if (typeof ResizeObserver === 'function') new ResizeObserver(() => fitFocusLine()).observe(focusLine);
 else window.addEventListener('resize', () => fitFocusLine());
 
+/**
+ * The focus as one small chip in the Decisions room's head (DEC-UI-2). The full line there was a stale copy of the queue
+ * view's band, pink (error-container) when the focus had nothing ready, with "What happens now", its buttons and "Edit
+ * focus": a whole row that new owners could not place. The chip says in plain words what the focus is and how to change
+ * or end it; the warning keeps its meaning in the calmer tone-warn token, with the full text in the tooltip.
+ */
+function focusChip() {
+  if (!t.data) return null;
+  const f = t.data.focus ?? null;
+  const stuck = !!f?.notice;
+  const what = !f
+    ? 'No focus: the most valuable work starts first'
+    : `${f.name ? `Focus "${f.name}"` : 'A focus'} picks what starts first${stuck ? '; nothing in it is ready' : ''}`;
+  const title = [
+    f
+      ? 'A focus tells the queue which areas and projects start first.'
+      : 'With a focus you decide which areas and projects start first.',
+    stuck ? f.notice : null,
+    f ? 'Open Focus to change the steps, or press "Clear focus" there to end it.' : 'Open Focus to set one.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return el(
+    'p',
+    { class: `decide-focus${stuck ? ' warn' : ''}`, title },
+    el('span', { class: 'decide-focus-text', text: what }),
+    el('button', {
+      type: 'button',
+      class: 'link-button decide-focus-edit',
+      'data-focus': 'focus-edit',
+      text: f ? 'Change or end' : 'Set focus',
+      'aria-label': f ? 'Change or end the focus (opens Focus)' : 'Set a focus (opens Focus)',
+      onclick: () => {
+        setView('plan');
+        draw();
+      },
+    }),
+  );
+}
+
 function drawFocusLine() {
+  // On Decisions the focus is a chip in the room's head (focusChip), so the line takes no row there.
+  if (t.data && t.view === 'decisions') {
+    closeFocusMore(false);
+    focusLine.replaceChildren();
+    focusLine.hidden = true;
+    drawFocusTab(t.data.focus);
+    return;
+  }
   // Before the first state the line stays in the layout, empty, with its one-row height (B27): hiding it and showing
   // it when the data arrived pushed the board 45 px down after the first paint.
   focusLine.hidden = false;
