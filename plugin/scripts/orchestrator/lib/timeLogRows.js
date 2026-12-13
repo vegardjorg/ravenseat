@@ -120,9 +120,11 @@ function gateRow(r) {
   }
   // GL-1: the seconds of a flaky rerun (file or command) per command, kept apart from `durations` (the first run's), so
   // duration_s is accounted for (EX-S10 12.12: 4,042 s against 2,347 s in durations). Left out without a rerun.
+  // In milliseconds' precision (the clock's): a file rerun of one small file can take under 0.05 s, and a tenth of a
+  // second rounded a rerun that did run to 0 (CI 13.12, quickFailGate GL-1 on a fast runner).
   if (r.rerunDurations && typeof r.rerunDurations === 'object') {
     const d = {};
-    for (const [k, v] of Object.entries(r.rerunDurations)) if (Number.isFinite(Number(v))) d[k] = Math.round(Number(v) * 10) / 10;
+    for (const [k, v] of Object.entries(r.rerunDurations)) if (Number.isFinite(Number(v))) d[k] = Math.round(Number(v) * 1000) / 1000;
     if (Object.keys(d).length) row.rerun_durations = d;
   }
   // The commit the run checked and whether the tree had uncommitted tracked changes (for measurement: reruns per

@@ -102,7 +102,9 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     const m = merge(p, 'A');
     expect(m.ms, 'the merge must end within the budget, not hang').toBeLessThan(60_000);
     expect(m.code).toBe(0);
-    expect(m.out).toMatch(/UNVERIFIED: the quick gates after the merge stopped at the time budget \(5 s\)/);
+    // MERGE-ONCE-1: the quick gates run once on the merge commit in a staging copy before main moves, so the merge step
+    // says the unverified verdict (cli/merge/mergeSteps.mjs, "UNVERIFIED: <id> merged at"), not a gate run after it.
+    expect(m.out).toMatch(/UNVERIFIED: A merged at \w+; the quick gate stopped at the time budget \(5 s\) with no failed test/);
     expect(p.taskOf('A')?.status).toBe('done');
     // JAM-1: a run stopped only by the time budget, with no failed test, is unverified: the merge goes on to done and
     // the next full run or CI decides. The user's own things may not change.

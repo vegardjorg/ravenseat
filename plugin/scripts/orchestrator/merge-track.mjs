@@ -410,51 +410,15 @@ const now = intoArg || git('rev-parse', '--abbrev-ref', 'HEAD').trim();
 // The base tip before the merge (MRG-R1): a branch that already holds it gives a merge commit with the tip's own tree.
 const HEAD_BEFORE = git('rev-parse', '--verify', 'HEAD').trim();
 console.log(`Merging ${branch} at ${TIP.slice(0, 12)} into ${now} …`);
-// Stale index after `git commit -- <files>` with a pre-commit hook: the file equals HEAD in the working tree, but
-// the index has an older version, and then merge refuses ("local changes would be overwritten"). Clean up only such files.
-for (const f of git('diff', '--cached', '--name-only').split('\n').filter(Boolean)) {
-  if (gitOk('diff', '--quiet', 'HEAD', '--', f).status === 0) {
-    gitOk('reset', '-q', '--', f);
-    console.log(`  cleaned stale index for ${f} (equal to HEAD)`);
-  }
-}
-// The user's own staged changes: git merge refuses to merge on top of them, but first saves and restores the working tree
-// itself, and with core.autocrlf (on by default in Git for Windows) that rewrites the user's uncommitted files with other
-// line endings. Stop before git touches anything, and say what to do (red team flow 3, __tests__/redteam/flows.test.ts).
-const staged = git('diff', '--cached', '--name-only').split('\n').filter(Boolean);
-if (staged.length) {
-  console.error(
-    `Not merged: the checkout has staged changes that are not committed: ${staged.slice(0, 10).join(', ')}` +
-      `${staged.length > 10 ? ` and ${staged.length - 10} more` : ''}.\n` +
-      'git merge refuses to merge on top of them. Nothing was touched. Commit them, or unstage them with ' +
-      '"git restore --staged <file>" (the change stays in the file), then merge again.',
-  );
-  process.exit(1);
-}
-// The same for the user's uncommitted work in a file the branch changes (a changed tracked file, or an untracked file at
-// a path the branch adds): git merge would refuse, after the same save and restore. Stop first, and name the files
-// (red team RT-01, __tests__/redteam/rt01-uncommitted-work.test.ts).
+// The user's own work in this checkout (lib/mergeUserWork.js, one check with the staged merge in cli/merge/mergeSteps.mjs):
+// stale index entries equal to HEAD are cleaned, then a stop before git touches anything on staged changes, or on
+// uncommitted work in a file the branch changes. git merge would refuse either, after its own save and restore of the
+// working tree, which with core.autocrlf rewrites the user's other files (red team flow 3 and RT-01).
 {
-  const base = gitOk('merge-base', 'HEAD', TIP);
-  const theirs =
-    base.status === 0
-      ? new Set(git('diff', '--name-only', '-z', base.stdout.trim(), TIP).split('\0').filter(Boolean))
-      : new Set();
-  const mine = git('status', '--porcelain=v1', '-z', '--untracked-files=all').split('\0').filter(Boolean);
-  const blocked = [];
-  for (let i = 0; i < mine.length; i++) {
-    const code = mine[i].slice(0, 2);
-    const p = mine[i].slice(3);
-    if (code.startsWith('R') || code.startsWith('C')) i++;
-    if (theirs.has(p)) blocked.push(`${p}${code === '??' ? ' (untracked)' : ''}`);
-  }
-  if (blocked.length) {
-    console.error(
-      `Not merged: ${branch} changes files that have uncommitted work in this checkout: ${blocked.slice(0, 10).join(', ')}` +
-        `${blocked.length > 10 ? ` and ${blocked.length - 10} more` : ''}.\n` +
-        'git merge would refuse to overwrite them. Nothing was touched. Commit them, or move them aside ' +
-        '(git stash push -- <file>, or rename an untracked file), then merge again.',
-    );
+  const own = require('./lib/mergeUserWork.js').checkUserWork({ cwd: process.cwd(), tip: TIP, branch });
+  for (const f of own.cleaned) console.log(`  cleaned stale index for ${f} (equal to HEAD)`);
+  if (own.stop) {
+    console.error(own.stop);
     process.exit(1);
   }
 }

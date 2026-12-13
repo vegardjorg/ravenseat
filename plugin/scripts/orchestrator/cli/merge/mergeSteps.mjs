@@ -546,6 +546,15 @@ export async function mergeSteps({
     const before = git(['rev-parse', '--verify', `refs/heads/${BASE}`]);
     if (!before) return { code: 1, out: `NOT MERGED: ${BASE} has no commit.` };
     const untouched = `${BASE} is untouched at ${short(before)}`;
+    // The user's own work in the main checkout: merge-track runs in the clean staging copy and never sees it there, so
+    // the same check as a merge in the main checkout, before the copy is made or anything is touched (lib/mergeUserWork.js;
+    // red team flow 3 and RT-01: staged changes, or uncommitted work in a file the branch changes, stop with the old texts).
+    const own = require('./lib/mergeUserWork.js').checkUserWork({ cwd: GIT_ROOT, tip: trackTip, branch });
+    for (const f of own.cleaned) console.log(`  cleaned stale index for ${f} (equal to HEAD)`);
+    if (own.stop) {
+      writeLog(`===== merge: stopped before the staging copy (the user's own work in the main checkout) =====\n${own.stop}`);
+      return { code: 1, out: own.stop };
+    }
     const copy = stagingCopy({ what: 'merge' });
     let v;
     try {

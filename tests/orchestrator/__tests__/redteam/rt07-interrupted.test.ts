@@ -47,10 +47,19 @@ async function waitFor(file: string, ms = 60_000) {
   }
 }
 
-/** A received local track A, and its merge started as its own process tree and killed once the holding gate runs. */
+/**
+ * A received local track A, and its merge started as its own process tree and killed once the holding gate runs.
+ * afterMerge: the holding gate is the base gate's own command (baseGate.commands), so it holds in the base-gate step after
+ * the merge. Since MERGE-ONCE-1 the quick gates run once on the merge commit in a staging copy, and main moves only
+ * after they are green: a kill there leaves nothing merged (that is the before-the-merge case below). The base-gate step
+ * is the gate run that still comes after main has moved. Before the merge its check runs in the main checkout without
+ * lib/A.ts, so it passes there.
+ */
 async function killedMerge(afterMerge: boolean) {
   const gate = holdingGate({ afterMerge });
-  const p = project({ gates: [gate.command] });
+  const p = afterMerge
+    ? project({ config: { baseGate: { commands: [gate.command] } } })
+    : project({ gates: [gate.command] });
   const scratch = p.localDelivers('A');
   // receive runs the same gate in the worktree: let it pass there.
   fs.rmSync(gate.hold);
