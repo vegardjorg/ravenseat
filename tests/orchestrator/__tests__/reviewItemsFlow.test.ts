@@ -300,7 +300,8 @@ describe('the merge gate and the review items', () => {
     const m3 = p.run(['merge', 'A', '--without-fill']);
     expect(m3.code, m3.all).toBe(0);
     expect(p.find().status).toBe('done');
-  });
+    // About 14 s alone, but some 20 CLI runs in a row: 67.6 s in the 13.12 full gate under load went past the 60 s default.
+  }, 180_000);
 
   it('--allow-unreviewed merges past a missing review and logs it', () => {
     const p = project();
