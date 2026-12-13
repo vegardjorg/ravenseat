@@ -266,7 +266,7 @@ describe('the hooks (smoke test)', () => {
     }
   });
 
-  it('readGuard denies CLAUDE.md for track and fails open on garbage input', () => {
+  it('readGuard denies CLAUDE.md for track and fails closed on garbage input (HOOK-FAILCLOSED-1)', () => {
     const r = run('hook-read-guard.mjs', {
       agent_type: 'track',
       tool_input: { file_path: '/r/db/CLAUDE.md' },
@@ -280,8 +280,10 @@ describe('the hooks (smoke test)', () => {
       encoding: 'utf8',
       env: { ...process.env, QUEUE_ROOT: os.tmpdir() },
     });
+    // Stdin that does not parse is a broken hook call: a deny with one reason line, not a silent allow.
     expect(s.status).toBe(0);
-    expect(s.stdout).toBe('');
+    expect(JSON.parse(s.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(JSON.parse(s.stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/internal error/);
   });
 
   it('readGuard.enabled false: CLAUDE.md goes through, a privatePaths read:false entry is still denied', () => {

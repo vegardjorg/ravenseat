@@ -2,7 +2,7 @@
 // hookFailure.test.ts: C2 (Code Mode candidates, owner 23.11). The push guard and the write guard fail CLOSED when the
 // hook process itself fails: `"onFailure": "block"` on their PreToolUse command hooks (Claude Code v2.1.295+; since
 // v2.1.329 a call from Code Mode runs by default after a hook failure, https://code.claude.com/docs/en/code-mode).
-// The read guard and the measurement hooks keep no onFailure. guards.onHookFailure (block | allow, default block) picks
+// HOOK-FAILCLOSED-1 (c): the read guard (its privatePaths deny) blocks too. The measurement hooks keep no onFailure. guards.onHookFailure (block | allow, default block) picks
 // the value; allow writes the documented "continue".
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
@@ -28,12 +28,13 @@ function onFailureByScript(hooks: Record<string, any[]>) {
 }
 
 describe('the shipped hook files', () => {
-  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: push and write guard block on failure, nothing else sets it', (f) => {
+  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: push, write and read guard block on failure, nothing else sets it', (f) => {
     const by = onFailureByScript(readJson(f).hooks);
     expect(by['hook-push-guard.mjs']).toBe('block');
     expect(by['hook-write-guard.mjs']).toBe('block');
+    expect(by['hook-read-guard.mjs']).toBe('block');
+    expect([...HF.GUARD_SCRIPTS].sort()).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
     for (const [script, v] of Object.entries(by)) if (!HF.GUARD_SCRIPTS.includes(script)) expect(v, script).toBeUndefined();
-    expect(by['hook-read-guard.mjs']).toBeUndefined();
   });
 });
 
@@ -61,26 +62,27 @@ describe('applyOnFailure (the vendored install, setup writes it)', () => {
     ],
   });
 
-  it('block: sets "block" on the two guards only and names what changed', () => {
+  it('block: sets "block" on the three guards only and names what changed', () => {
     const h = hooks();
-    expect(HF.applyOnFailure(h, 'block')).toEqual(['hook-push-guard.mjs', 'hook-write-guard.mjs']);
+    expect(HF.applyOnFailure(h, 'block')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
     const by = onFailureByScript(h);
-    expect(by).toEqual({ 'hook-push-guard.mjs': 'block', 'hook-read-guard.mjs': undefined, 'hook-write-guard.mjs': 'block' });
+    expect(by).toEqual({ 'hook-push-guard.mjs': 'block', 'hook-read-guard.mjs': 'block', 'hook-write-guard.mjs': 'block' });
     expect(h.PreToolUse[3].hooks[0]).toEqual({ type: 'command', command: 'my-own-hook.sh' });
     expect(HF.applyOnFailure(h, 'block')).toEqual([]);
   });
 
-  it('allow: "continue" on the two guards', () => {
+  it('allow: "continue" on the three guards', () => {
     const h = hooks();
-    expect(HF.applyOnFailure(h, 'allow')).toEqual(['hook-push-guard.mjs']);
+    expect(HF.applyOnFailure(h, 'allow')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs']);
     expect(onFailureByScript(h)['hook-push-guard.mjs']).toBe('continue');
+    expect(onFailureByScript(h)['hook-read-guard.mjs']).toBe('continue');
     expect(onFailureByScript(h)['hook-write-guard.mjs']).toBe('continue');
   });
 
   it('mismatches names a guard whose onFailure differs from the setting, or is missing', () => {
-    expect(HF.mismatches(hooks(), 'block')).toEqual(['hook-push-guard.mjs', 'hook-write-guard.mjs']);
+    expect(HF.mismatches(hooks(), 'block')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
     expect(HF.mismatches(readJson('hooks/hooks.json').hooks, 'block')).toEqual([]);
-    expect(HF.mismatches(readJson('hooks/hooks.json').hooks, 'allow')).toEqual(['hook-push-guard.mjs', 'hook-write-guard.mjs']);
+    expect(HF.mismatches(readJson('hooks/hooks.json').hooks, 'allow')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
   });
 });
 

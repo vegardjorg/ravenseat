@@ -44,7 +44,38 @@ try {
 // read: false, which an agent (one the owner starts by hand) must never read.
 if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 
-const guard = setTimeout(() => process.exit(0), 5000);
+// HOOK-FAILCLOSED-1 (c): hooks.json marks this hook `"onFailure": "block"` with a 30 s limit (its privatePaths deny
+// guards data), so a run too slow to decide must not let the read through. Before the privatePaths decision the budget
+// timer answers with a deny that says what happened and how to retry (guards.onHookFailure "allow": no answer); after
+// it, only the read-hygiene rules are left, and the timer lets the read run. READ_GUARD_BUDGET_MS only shortens the
+// budget (the tests use it). Keep BUDGET_CAP_MS at least 3 s below the hook timeout (hookFailMode.test.ts checks it).
+const BUDGET_CAP_MS = 25_000;
+const BUDGET_MS = Math.min(BUDGET_CAP_MS, Math.max(50, Number(process.env.READ_GUARD_BUDGET_MS) || BUDGET_CAP_MS));
+let finished = false;
+const guard = setTimeout(() => {
+  if (finished) return;
+  finished = true;
+  if (!deciding) process.exit(0); // the privatePaths decision is made: the hygiene rules fail open
+  let mode = 'block';
+  try {
+    mode = require('./lib/hookFailure.js').settingOf(require('./lib/queueConfig.js').config());
+  } catch {
+    mode = 'block'; // fail-closed: an unreadable setting reads as the default
+  }
+  if (mode === 'allow') process.exit(0);
+  const reason =
+    `read-guard (hook-read-guard.mjs): the check did not finish in ${Math.round(BUDGET_MS / 1000)} s (a busy machine or ` +
+    'a stalled hook), so the read was stopped instead of let through unchecked. Try the same read again; if it keeps ' +
+    'happening, run `ravenseat doctor` (guards.onHookFailure "allow" lets such reads through).';
+  let text;
+  try {
+    text = JSON.stringify(require('./lib/clients/claude/hookInput.js').deny('PreToolUse', reason));
+  } catch {
+    process.stderr.write(reason, () => process.exit(2));
+    return;
+  }
+  process.stdout.write(text, () => process.exit(0));
+}, BUDGET_MS);
 guard.unref();
 
 // Loaded in main() only once the payload shows an agent (U3, audit 12.12 P1-1): the main session, which never gets a
@@ -241,5 +272,9 @@ main()
   // HOOK-FAILCLOSED-1: an error before the privatePaths decision is a deny (decideFailed); one in the read-hygiene
   // rules after it stays open (they only shape how an agent reads).
   .catch((e) => {
-    if (deciding) decideFailed(e);
+    if (deciding && !finished) decideFailed(e);
+  })
+  .finally(() => {
+    finished = true;
+    clearTimeout(guard);
   });

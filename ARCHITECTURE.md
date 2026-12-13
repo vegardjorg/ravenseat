@@ -200,9 +200,9 @@ load, a rule that throws) fails open in the push guard and the notice hooks, bec
 work; the push guard still denies a forced push, a branch delete and `--mirror` through `lib/pushGuardFallback.js`. The
 write guard, and the read guard up to its privatePaths decision, fail closed on such an error: a deny with one reason
 line (guards.onHookFailure "allow" lets the call run). When the guard process itself fails
-(cannot start, crashes, times out, invalid output), the push guard and the write guard block the call
+(cannot start, crashes, times out, invalid output), the push, write and read guards block the call
 (`"onFailure": "block"` in `hooks/hooks.json`, setting `guards.onHookFailure`); the other hooks let it run. A blocking
-guard never fails open on a timer: the write guard that has not decided after 25 s answers with a deny that says the
+guard never fails open on a timer: the write guard, or the read guard before its privatePaths decision, that has not decided after 25 s answers with a deny that says the
 check did not finish and to try again (`lib/__tests__/hookFailMode.test.ts` checks every `onFailure: block` script for
 a timer that exits 0). Details:
 `plugin/docs/orchestration.md`. And a hook only runs while the plugin loads:

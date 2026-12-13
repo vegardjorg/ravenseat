@@ -149,6 +149,33 @@ describe('read guard: an internal error before the privatePaths decision is a de
     expect(after.run(readPayload(after.project)).out).toBeNull();
   });
 
+  it('(c) a read guard too slow to decide denies instead of letting the read run (no exit-0 timer)', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-failclosed-slow-'));
+    temporary.push(root);
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data);
+    seedQueue(data, { projects: {} });
+    const configFile = path.join(root, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+    const env = { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root, READ_GUARD_BUDGET_MS: '300' };
+    const { spawn } = await import('node:child_process');
+    const out = await new Promise<string>((resolve) => {
+      const child = spawn(process.execPath, [path.join(ORCH, 'hook-read-guard.mjs')], { cwd: root, env, stdio: ['pipe', 'pipe', 'ignore'] });
+      let text = '';
+      child.stdout.on('data', (d) => (text += d));
+      // Half a payload and no end: a stalled pipe or a machine under load.
+      child.stdin.write('{"agent_type":"track","tool_name":"Read",');
+      const stop = setTimeout(() => child.kill(), 20000);
+      child.on('exit', () => {
+        clearTimeout(stop);
+        resolve(text);
+      });
+    });
+    const answer = JSON.parse(out).hookSpecificOutput;
+    expect(answer.permissionDecision).toBe('deny');
+    expect(answer.permissionDecisionReason).toMatch(/did not finish/);
+  });
+
   it('guards.onHookFailure "allow": no answer, the read runs', () => {
     const { run, project } = hookCopy('hook-read-guard.mjs', { 'privatePaths.js': THROW_ON_LOAD }, { baseBranch: 'main', guards: { onHookFailure: 'allow' } });
     const r = run(readPayload(project));
