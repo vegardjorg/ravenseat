@@ -344,7 +344,10 @@ function wideGateDeferred(o, { branch }) {
       `GATE DEFERRED: ${o.id}'s quick gate would be wide (${line}), so receive does not run it: deferred to batch gate. ` +
         'The review package and the reviewers go on.',
     );
-    const record = { ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate', reason: line };
+    const record = {
+      ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate', reason: line,
+      ...deferredSetup(commands),
+    };
     return { status: 'deferred', record };
   }
   // TEST-EFF-2: a narrow pick whose estimate is over the class's budget (receiveChecks.planBudgetSec; 298 of 654 files
@@ -359,8 +362,17 @@ function wideGateDeferred(o, { branch }) {
   const record = {
     ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'pre-push gate',
     unverified: true, reason: over, estimate_s: plan.estimate.seconds, budget_s: plan.budgetSec, class: plan.cls,
+    ...deferredSetup(commands),
   };
   return { status: 'deferred', record };
+}
+
+/**
+ * DEFER-MERGE-1: the gate setup a deferral was made under (the gate setup hash and the track's command list), so
+ * `ravenseat merge` honours it only for the same tip and the same setup (mergeChecks.mjs mergeDeferred).
+ */
+function deferredSetup(commands) {
+  return { setup_hash: require('./lib/gateEvidence.js').setupHash(CONFIG.gates), commands: [...commands] };
 }
 
 /** The receive lane: a folder of its own in the gate queue's root, so it never meets the slots gates.mjs takes. */

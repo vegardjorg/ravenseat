@@ -87,7 +87,7 @@ export function stagingCopy({ what = 'batch' } = {}) {
 /** The plan, the state and the steps of `ravenseat merge`, after mergeChecks (everything it found is passed in). */
 export async function mergeSteps({
   id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-  beforeMerge, wasRed, unverified = null, staged = false, tipGreen = false,
+  beforeMerge, wasRed, unverified = null, staged = false, tipGreen = false, deferred = null,
 }) {
   // JAM-1: set by mergeChecks (the tip run) or by the staged merge's own run (MERGE-ONCE-1): merged unverified.
   let unverifiedNow = unverified;
@@ -279,10 +279,10 @@ export async function mergeSteps({
   let baseSettled = false;
   const baseLines = [];
   const short = (sha) => String(sha ?? '').slice(0, 12);
-  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false }) => {
+  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false, note = null }) => {
     if (baseSettled || !mergeCommit) return null;
     baseSettled = true;
-    const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped, unverified: timedOut });
+    const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped, unverified: timedOut, note });
     // JAM-1: stopped only by the time budget: one line, nothing frozen (recordVerdict keeps a base already red, red, and
     // makes a second stop in a row on the same command red).
     if (v.entry.status === 'unverified') {
@@ -597,6 +597,19 @@ export async function mergeSteps({
       logEvent(MH.mergeHookRow({ step: hookStep, task: id, tip: payload.sha, outcome, code: r.code ?? 1, note: outcome === 'hold' ? MH.holdQuestionText(r.stdout ?? r.out, { step: hookStep, taskId: id }) : null }));
       writeLog(`===== ${x.step} (${outcome}, exit ${r.code}) =====\n${r.out ?? ''}`);
       return { code: r.code ?? 1, out: r.out ?? '', stdout: r.stdout ?? r.out ?? '' };
+    }
+    // DEFER-MERGE-1: receive deferred the quick gate on this tip (mergeChecks mergeDeferred): not run here either. No
+    // green for the base: base-health says unverified on the merge commit (base gate = quick gate), so push-check never
+    // counts it green and the next base check or the pre-push gate runs it.
+    if (x.step === 'gates' && deferred) {
+      const what = `the quick gate was deferred at receive (${deferred.reason ?? 'deferred'}) to the batch/pre-push gate; push-check / CI proof covers it`;
+      writeLog(`===== gates: unverified, ${what} =====`);
+      if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
+        const check = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, durationSec: null, tail: [] };
+        settleBase({ ok: false, check, unverified: true, stayedInReview: true, note: `unverified: ${what}` });
+      }
+      if (!BASE_SETUP.enabled || !mergeCommit || BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) !== 'red') return { code: 0, out: `unverified: ${what}` };
+      return { code: 1, out: `unverified: ${what}; the base stays red` };
     }
     // MERGE-ONCE-1: the quick gates ran once on this merge commit, in the staging copy, before the base moved.
     if (x.step === 'gates' && stagedGate && stagedGate.kind !== 'reused') {

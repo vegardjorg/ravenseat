@@ -40,6 +40,8 @@ const RH = require('./lib/logic/reviewHold.js');
 let gateRunPending = false;
 /** Set by cmdMerge when mergeGateKnown found a green run for the tip (MERGE-ONCE-1: the merged-tree run's scope). */
 let tipGreen = false;
+/** Set by cmdMerge when receive's deferral on this tip stands (DEFER-MERGE-1, mergeDeferred): no quick gate runs. */
+let deferred = null;
 
 /**
  * merge in mode own or external, before the merge: the quick gates on the track tip come from ravenseat's own evidence
@@ -70,6 +72,24 @@ function mergeGateKnown(o, tip) {
   const covered = GE.coverageLine(known);
   console.log(`Gates green at ${String(tip).slice(0, 12)} (${known.kind}, ravenseat's own run at ${known.time}${covered ? `, ${covered}` : ''}); not run again.`);
   return { stop: null, run: false };
+}
+
+/**
+ * DEFER-MERGE-1 (owner 13.12): receive deferred the quick gate on this tip (wide, or its plan over the class's time
+ * budget: receiveChecks.mjs wideGateDeferred, record.state 'deferred', 'deferred to the batch/pre-push gate'). Merge
+ * honours that instead of running the same 15-40 min gate inside its lock. Only for exactly this tip, under the same
+ * gate setup (the record's setup hash and command list), with no open gate-red block. The deferral is no evidence of
+ * green: the merge goes on UNVERIFIED and base-health is left unverified on the merge commit (mergeSteps), so the next
+ * base check or the pre-push gate runs it. Returns the record, or null (the gate runs as before).
+ */
+function mergeDeferred(o, tip) {
+  const rc = o?.gate_check;
+  if (!rc || typeof rc !== 'object' || rc.state !== 'deferred' || rc.ok !== null || rc.ran !== false || !tip || rc.tip !== tip) return null;
+  if (rc.setup_hash !== require('./lib/gateEvidence.js').setupHash(CONFIG.gates)) return null;
+  const commands = trackGates(o, { tip }).commands;
+  if (!Array.isArray(rc.commands) || rc.commands.join('\n') !== commands.join('\n')) return null;
+  if ((o.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to)) return null;
+  return rc;
 }
 
 /**
@@ -456,6 +476,15 @@ export async function mergeChecks() {
     // MERGE-ONCE-1: a green run on the tip lets the merged-tree run test only what the base added since the tip.
     tipGreen = !!known && !known.stop && known.run === false;
     if (stop && !a.includes('--force-red-gate')) dieGateRed(id, stop, trackTip);
+    // DEFER-MERGE-1: no evidence because receive deferred the gate on this tip and setup: merge does not run it.
+    deferred = gateRunPending ? mergeDeferred(o, trackTip) : null;
+    if (deferred) {
+      gateRunPending = false;
+      console.log(
+        `UNVERIFIED: ${id}'s quick gate at ${String(trackTip).slice(0, 12)} was deferred at receive (${deferred.reason}): ` +
+          `deferred to the batch/pre-push gate; push-check / CI proof covers it. Merge does not run it, and ${BASE} stays unverified.`,
+      );
+    }
     // A focus marker (.only, fit, fdescribe) on an added line in a test file (lib/testWeakening.js focusHits): the gates
     // were green while most tests never ran. The one test-weakening finding that stops; testWeakening.focusStop false = off.
     if (CONFIG.testWeakening?.enabled !== false && CONFIG.testWeakening?.focusStop !== false) {
@@ -547,7 +576,8 @@ export async function mergeChecks() {
   let unverified = null;
   // MERGE-ONCE-1: with the merged-tree run (stagedGateOn) the tip run is dropped: that one run decides, before the base
   // moves. A red receive run on the same tip has already stopped above (mergeGateKnown, no run).
-  const staged = resume ? false : await stagedGateOn(o, { tip: trackTip, branch });
+  // DEFER-MERGE-1: a deferred gate is not run in the staging copy either.
+  const staged = resume || deferred ? false : await stagedGateOn(o, { tip: trackTip, branch });
   if (!resume && gateRunPending && staged)
     console.log(
       `No gate evidence for ${String(trackTip).slice(0, 12)} under this gate setup: the quick gates run once, on the ` +
@@ -610,6 +640,6 @@ export async function mergeChecks() {
   }
   return {
     id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-    beforeMerge, wasRed, unverified, staged, tipGreen,
+    beforeMerge, wasRed, unverified, staged, tipGreen, deferred: resume ? null : deferred,
   };
 }
