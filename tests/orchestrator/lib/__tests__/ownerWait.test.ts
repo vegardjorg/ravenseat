@@ -17,10 +17,22 @@
 // (again after compaction through forgetQuiet, or when asked with force), from a small state file.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+// TSTL-6: every command this file starts gets an explicit, clean environment: only what the OS and node need to start
+// a process, the test's own QUEUE_* paths, and a home folder inside the test's temp folder. Before, each child got the
+// whole inherited process.env: inside a gate run or a track that carries RAVENSEAT_*, GIT_*, QUEUE_* and the owner's
+// home (installed plugin, settings), so the child ran another setup than the test meant. VITEST stays set on purpose:
+// the product reads it to stay off the network and away from the browser under a test runner.
+const OS_KEYS = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|LANG)$/i;
+function cleanEnv(root: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (OS_KEYS.test(k) && v != null) env[k] = v;
+  return { ...env, HOME: root, USERPROFILE: root, VITEST: '1', NODE_ENV: 'test', DISABLE_UPDATES: '1', ...extra };
+}
 
 type Change = { id?: string; pid?: string; field: string; before: unknown; after: unknown };
 type Entry = { nr: number; at: string; by: string; action: string; changes: Change[]; undone?: { at: string; by: string } };
@@ -220,15 +232,13 @@ describe('queue.mjs wait', () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wait-'));
     folder = path.join(root, 'q');
     fs.mkdirSync(folder);
-    env = {
-      ...process.env,
+    env = cleanEnv(root, {
       QUEUE_ROOT: root,
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: path.join(root, 'no-config.json'),
       QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
       QUEUE_GIT: root,
-      DISABLE_UPDATES: '1',
-    };
+    });
   });
   afterEach(async () => {
     // A waiter still running holds the folder open (its cwd) on Windows: stop it and wait for it to close first.
@@ -363,7 +373,7 @@ describe('queue.mjs wait', () => {
   });
 
   it('a track without an agent wakes it with exit 11, and the same finding never wakes it twice', async () => {
-    execFileSync('git', ['init', '-q', '-b', 'main', root]);
+    execFileSync('git', ['init', '-q', '-b', 'main', root], { env });
     const q = baseQueue();
     q.tasks = [task('G1', { status: 'running', branch: 'queue/G1', started: T0 })];
     writeQueue(q);
@@ -521,19 +531,23 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
   it('queue.mjs orchestrator pulse prints the line, and none without open questions', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-waiting-'));
     try {
-      const env = {
-        ...process.env,
+      const env = cleanEnv(root, {
         QUEUE_ROOT: root,
         QUEUE_FOLDER: root,
         QUEUE_CONFIG: path.join(root, 'no-config.json'),
         QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
         QUEUE_GIT: root,
-        DISABLE_UPDATES: '1',
-      };
-      const pulse = () =>
-        execFileSync(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
-          cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      // TSTL-6: the CI red (run 47687681688, 06.12, third pulse) said only "Command failed" with no stderr. A failing
+      // pulse now names its exit code, signal, stderr and the tail of stdout, and a hung one stops at its own budget.
+      const pulse = () => {
+        const r = spawnSync(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
+          cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, windowsHide: true,
         });
+        if (r.status !== 0 || r.error)
+          throw new Error(`pulse failed: exit ${r.status}, signal ${r.signal}, error ${r.error?.message ?? '-'}\nstderr: ${r.stderr}\nstdout (tail): ${String(r.stdout).slice(-2000)}`);
+        return r.stdout;
+      };
       fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q()));
       expect(pulse()).toContain('2 waiting on you: Q-1, Q-2');
       fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(q({ resolved: ['Q-1', 'Q-2'] })));
@@ -544,6 +558,22 @@ describe('waitingOnYouLine: the reminder the orchestrator repeats in the chat', 
       expect(pulse()).not.toContain('waiting on you');
     } finally {
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 200_000);
+
+  it('TSTL-6: the children get an explicit clean environment, never the run around them', () => {
+    const before = { ...process.env };
+    try {
+      Object.assign(process.env, { RAVENSEAT_TRACK: 'X-1', GIT_DIR: 'C:/elsewhere/.git', QUEUE_FOLDER: 'C:/real/queue', HOME: 'C:/owner' });
+      const env = cleanEnv('C:/tmp/t', { QUEUE_ROOT: 'C:/tmp/t' });
+      expect(Object.keys(env).filter((k) => /^(RAVENSEAT_|GIT_)/i.test(k))).toEqual([]);
+      expect(env.QUEUE_FOLDER).toBeUndefined();
+      expect(env.HOME).toBe('C:/tmp/t');
+      expect(env.QUEUE_ROOT).toBe('C:/tmp/t');
+      expect(env.VITEST).toBe('1');
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in before)) delete process.env[k];
+      Object.assign(process.env, before);
     }
   });
 });
