@@ -5,12 +5,19 @@
 //
 //   - tests/orchestrator/lib/__tests__/*.test.(ts|mjs) that start no process, mount no DOM, use no shared helper, fake
 //     timer, spy or mock (UNIT_SIGNS, P2 test audit 11.12; TC-0: real use only, never a word in a comment or a string);
+//   - scripts/__tests__/*.test.(ts|mjs) by the same UNIT_SIGNS rule, and with no direct process.env write either
+//     (ENV_WRITE, TEST-LEVEL-3: the pure ones, such as testChangedEstimate, each got an e2e fork of their own). The
+//     unit pool has no isolation, so a value a file sets would reach the next file in the same thread. The lib files
+//     keep their P2 rule: the ones that write process.env save and restore it, as the audit checked;
 //   - eslint-rules/*.test.(ts|mjs) that import only vitest, eslint, node:module and relative files, and use no vi.*
 //     (GL-2b: RuleTester runs in memory; the spawn calls in them are code strings the rule reads).
 // =============================================================
 
 export const LIB_TESTS = 'tests/orchestrator/lib/__tests__';
+export const SCRIPT_TESTS = 'scripts/__tests__';
 export const RULE_TESTS = 'eslint-rules';
+/** The folders whose test files are read with UNIT_SIGNS (vitest.config.mjs builds the unit list from these). */
+export const SIGN_DIRS = [LIB_TESTS, SCRIPT_TESTS];
 
 export const UNIT_SIGNS = new RegExp(
   [
@@ -23,15 +30,22 @@ export const UNIT_SIGNS = new RegExp(
   ].join('|'),
 );
 
+/** A direct process.env write: process.env.X = (also ||=, ??=, &&=), process.env[k] =, delete process.env..., or
+ *  Object.assign(process.env, ...). A comparison (==, ===) is a read and is not matched; a copy ({ ...process.env }) neither. */
+export const ENV_WRITE =
+  /process\.env(?:\.[\w$]+|\[[^\]]*\])\s*(?:\|\||\?\?|&&)?=(?!=)|\bdelete\s+process\.env\b|Object\.assign\(\s*process\.env\b/;
+
 const RULE_IMPORTS = /^(?:vitest|eslint|node:module|\.{1,2}\/.+)$/;
 const TEST_FILE = /^[^/]+\.test\.(ts|mjs)$/;
+const inDir = (p, dir) => p.startsWith(`${dir}/`) && TEST_FILE.test(p.slice(dir.length + 1));
 
 /** Is this test file (a repo path with forward slashes) in the unit pool? Pure. */
 export function isUnitFile(file, text) {
   const p = String(file).replace(/\\/g, '/');
   const t = String(text ?? '');
-  if (p.startsWith(`${LIB_TESTS}/`) && TEST_FILE.test(p.slice(LIB_TESTS.length + 1))) return !UNIT_SIGNS.test(t);
-  if (p.startsWith(`${RULE_TESTS}/`) && TEST_FILE.test(p.slice(RULE_TESTS.length + 1)))
+  if (inDir(p, LIB_TESTS)) return !UNIT_SIGNS.test(t);
+  if (inDir(p, SCRIPT_TESTS)) return !UNIT_SIGNS.test(t) && !ENV_WRITE.test(t);
+  if (inDir(p, RULE_TESTS))
     return !/\bvi\./.test(t) && [...t.matchAll(/(?:from\s+|require\(\s*|import\(\s*)['"]([^'"]+)['"]/g)].every((m) => RULE_IMPORTS.test(m[1]));
   return false;
 }
