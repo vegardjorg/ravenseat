@@ -3,6 +3,11 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## Unreleased
+
+### Changed
+- Ravenseat's client test fixtures moved out of plugin/ to tests/fixtures/clients/; a guard keeps tests, fixtures, new media and size growth out of the plugin install.
+
 ## 0.26.1 (2026-12-13)
 
 ### Changed

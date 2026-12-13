@@ -7,4 +7,4 @@ plugin/bin/*.cmd -text
 # Test snapshots are compared byte for byte: keep LF in every checkout (autocrlf would turn them into CRLF).
 **/__snapshots__/** text eol=lf
 # The transcript format fixtures are JSONL as Claude Code writes it (LF): the contract tests read tails by byte offset.
-plugin/scripts/orchestrator/lib/clients/claude/fixtures/** text eol=lf
+tests/fixtures/clients/claude/** text eol=lf

@@ -8,7 +8,7 @@
 // registry position.
 //
 // Why one file: adding a client is a new folder lib/clients/<client>/ (index.js, its facts with source and date, and
-// fixtures/descriptor.json) plus ONE line in ENTRIES below (the adapter and its execution facts). The core asks an adapter for its format and its
+// a sample descriptor in tests/fixtures/clients/<client>/descriptor.json) plus ONE line in ENTRIES below (the adapter and its execution facts). The core asks an adapter for its format and its
 // capabilities, never for the client name (the gate in lib/__tests__/clientNameGate.test.ts).
 //
 // Every adapter exports { id, capabilities: { sandbox, resume, usage, hooks, cloud, structuredOutput } (booleans),

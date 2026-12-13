@@ -35,7 +35,7 @@
 
 const E = require('./entries.js');
 
-/** The newest Claude Code version the fixtures (./fixtures/formats) hold; the test keeps the two in step. */
+/** The newest Claude Code version the fixtures (tests/fixtures/clients/claude/formats) hold; the test keeps the two in step. */
 const COVERED_VERSION = '2.1.337';
 
 /**
