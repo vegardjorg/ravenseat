@@ -10,7 +10,7 @@
 //
 // Used by: queue.mjs (dispatch).
 // Tested in: lib/__tests__/queueForecast.test.ts, queueLoadLimit.test.ts, queueNight.test.ts, costEstimate.test.ts, queuePlan.test.ts,
-//   costMeasureEffects.test.ts (the expected against measured block).
+//   costMeasureEffects.test.ts (the expected against measured block), costMeasures.test.ts (`cost --by-model`).
 // =============================================================
 
 import fs from 'node:fs';
@@ -231,6 +231,8 @@ export function cmdCost() {
   // ---- Cost per task. `cost measure <id...>` measures and saves again (e.g. older finished ones). ----
   // `cost --reads`: only the whole-file reads view (lib/wholeReads.js), not the full cost report.
   if (a.includes('--reads')) return cmdCostReads();
+  // `cost --by-model` (or `--split <row field>`, e.g. effort): only the by-model view (MODEL-AB-1).
+  if (a.includes('--by-model') || a.includes('--split')) return cmdCostByModel();
   if (a[1] === 'measure') {
     const ids = positional(2, ['--findings', '--result']);
     if (!ids.length) die('cost measure <id> [...]');
@@ -386,6 +388,45 @@ export function cmdCost() {
         );
     }
   }
+}
+
+/**
+ * `ravenseat cost --by-model [--split <row field>] [--since ...] [--json]` (MODEL-AB-1, lib/costMeasures.js splitBy):
+ * per model and class the tasks, USD per merged task, fix rounds per task by cause and findings H/M per task; then the
+ * fix rounds and the reviewers by their own model. The model (or the `--split` field, e.g. effort) is read from each
+ * agent's own time log rows, never from the config. All time unless --since (by start date). Display only.
+ */
+function cmdCostByModel() {
+  const key = a.includes('--split') ? val('--split') : 'model';
+  if (!key || key.startsWith('--') || !/^[A-Za-z_][\w.]*$/.test(key)) die('--split <row field>, e.g. --split effort');
+  const queue = require('./lib/queueArchive.js').withArchive(read(), FOLDER);
+  const since = sinceTime(val('--since'));
+  // The post-merge defects per merged task, as the right-first-time figure counts them (lib/eventStatistics.js).
+  let plans = null;
+  try {
+    plans = readPlans();
+  } catch {
+    plans = null; // error-ignored: the findings are one input of the defect count
+  }
+  // git() gives null on an error: then no reverts are counted.
+  const reverted = ES.revertedCommitsIn(git(['log', BASE, '--grep=This reverts commit', '--format=%B']));
+  const merged = queue.tasks.filter((o) => o?.status === 'done' && o.cost);
+  const rft = ES.rightFirstTime(merged, queue, plans, (o) => !!o.merge_commit && reverted.has(o.merge_commit));
+  const defects = new Map(rft.misses.map((m) => [m.id, m.defects.length]));
+  const split = CM.splitBy({
+    queue,
+    rows: readTimeLog(),
+    key,
+    isReviewer: (t) => L.REVIEWER_TYPES.includes(t),
+    from: since ? Date.parse(since) : null,
+    defectsOf: (o) => defects.get(o.id) ?? 0,
+  });
+  if (a.includes('--json')) {
+    console.log(JSON.stringify(split, null, 2));
+    return;
+  }
+  const label = since ? `since ${since.slice(0, 10)}` : 'all time';
+  for (const l of CM.splitLines(split, label)) console.log(cut(l, WIDTH));
 }
 
 /** A dotted key's value in queue.config.json (defaults included), e.g. `fixRound.continueWithinMin`. */

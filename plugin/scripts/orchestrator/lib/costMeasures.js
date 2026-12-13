@@ -29,6 +29,8 @@
 //      share split by why it could not be attributed.
 //   6. EXPECTED AGAINST MEASURED (COST_MEASURES, measureEffects, effectLines): each cost measure's expected effect as
 //      data, and the measured median before and after it shipped, "not enough runs yet" under MIN_N on either side.
+//   7. BY MODEL (splitBy, splitLines; MODEL-AB-1): per model (or any time log row field) and class the tasks, USD per
+//      merged task, fix rounds per task by cause and findings H/M per task; fix rounds and reviewers by their own model.
 //
 // Pure functions without I/O. Must not require queueLogic.js (logic/results.js requires this file). Tested in
 // lib/__tests__/costMeasures.test.ts.
@@ -972,7 +974,185 @@ function agentTypeLines(list, label, { max = 12 } = {}) {
   return out;
 }
 
+// ---- 7. By model (MODEL-AB-1) -------------------------------------------------------------------------------------
+// Before a class moves to a cheaper model (or effort, compaction window, cache TTL), the queue must show whether fix
+// rounds rise: one extra fix round eats the saving of a cheaper track. So per setting value and class: tasks, USD per
+// merged task, fix rounds per task by cause (RES-CAUSE-1, lib/roundCause.js) and review findings H/M per task; then the
+// fix rounds by their own setting value (a Sonnet fix round inside an Opus task), and per reviewer type and value the
+// findings per review and the defects after merge in the tasks it reviewed (a reviewer that misses things shows there).
+// The value is read from each agent's own time log rows (the `model` field, or any row field via `key`), never from
+// the config, so a per-task override counts right. Display only.
+
+/** The value no row recorded. */
+const UNRECORDED = 'unrecorded';
+
+/** One row's value of `key`; for `model` a row without it but with one model in byModel counts that model. */
+function rowValue(r, key) {
+  const v = r?.[key];
+  if (v != null && v !== '') return String(v);
+  if (key === 'model' && r?.byModel && typeof r.byModel === 'object') {
+    const models = Object.keys(r.byModel);
+    if (models.length === 1) return models[0];
+  }
+  return null;
+}
+
+/** Per agent id its value of `key` (the latest row that records it) and its track label, from the time log rows. */
+function agentSettings(rows, key = 'model') {
+  const out = new Map();
+  for (const r of rows ?? []) {
+    if (!r?.agent_id) continue;
+    const p = out.get(r.agent_id) ?? { value: null, track: null };
+    const v = rowValue(r, key);
+    if (v != null) p.value = v;
+    if (r.track) p.track = String(r.track);
+    out.set(r.agent_id, p);
+  }
+  return out;
+}
+
+/**
+ * The split by model (or any row setting) and class over the measured tasks (cost.agents, saved at set done), by start
+ * date like the per-class lines (`from` in epoch ms).
+ * @param {{ queue: object, rows: object[], isReviewer: (type: string) => boolean, key?: string, from?: number|null,
+ *   defectsOf?: (task: object) => number }} input  defectsOf: the post-merge defects of a merged task
+ *   (eventStatistics.rightFirstTime's definition), 0 when not given.
+ */
+function splitBy({ queue, rows, isReviewer, key = 'model', from = null, defectsOf = () => 0 }) {
+  const info = agentSettings(rows, key);
+  const valueOf = (agent) => info.get(agent)?.value ?? UNRECORDED;
+  const groups = new Map();
+  const fixes = new Map();
+  const reviewers = new Map();
+  for (const o of queue?.tasks ?? []) {
+    const agents = Array.isArray(o?.cost?.agents) ? o.cost.agents.filter(Boolean) : null;
+    if (!agents?.length || !['done', 'cancelled'].includes(o.status)) continue;
+    if (from != null && !(Date.parse(o.started ?? o.done ?? '') >= from)) continue;
+    const merged = o.status === 'done';
+    // The task's value: its highest-cost build agent (not a reviewer, not a fix round); else any non-reviewer.
+    const workers = agents.filter((x) => !isReviewer(x.type));
+    const isFix = (x) => x.phase === 'fix' || (TK.roundOf(info.get(x.agent)?.track) ?? 0) > 0;
+    const builders = workers.filter((x) => !isFix(x));
+    const top = [...(builders.length ? builders : workers)].sort((x, y) => (Number(y.usd) || 0) - (Number(x.usd) || 0))[0];
+    const value = top ? valueOf(top.agent) : UNRECORDED;
+    const cls = String(o.class ?? '?');
+    const gk = `${value}\u0000${cls}`;
+    const g = groups.get(gk) ?? { value, class: cls, tasks: 0, merged: 0, usd: 0, fix_rounds: 0, causes: {}, H: 0, M: 0 };
+    g.tasks += 1;
+    if (merged) g.merged += 1;
+    g.usd += Number(o.cost.usd) || agents.reduce((s, x) => s + (Number(x.usd) || 0), 0);
+    const resumedFix = (Array.isArray(o.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix');
+    const fixRounds = resumedFix.length || Number(o.cost.phases?.fix_rounds) || 0;
+    g.fix_rounds += fixRounds;
+    if (resumedFix.length) for (const r of resumedFix) g.causes[r.cause ?? UNRECORDED] = (g.causes[r.cause ?? UNRECORDED] ?? 0) + 1;
+    else if (fixRounds) g.causes[UNRECORDED] = (g.causes[UNRECORDED] ?? 0) + fixRounds;
+    g.H += Number(o.findings?.H) || 0;
+    g.M += Number(o.findings?.M) || 0;
+    groups.set(gk, g);
+    // Fix rounds by their own value: was another fix round needed after this one?
+    const lastFix = Math.max(0, ...resumedFix.map((r) => Number(r.round) || 0));
+    for (const x of workers.filter(isFix)) {
+      const v = valueOf(x.agent);
+      const f = fixes.get(v) ?? { value: v, rounds: 0, usd: 0, again: 0 };
+      const n = TK.roundOf(info.get(x.agent)?.track);
+      f.rounds += 1;
+      f.usd += Number(x.usd) || 0;
+      if (n != null && lastFix > n) f.again += 1;
+      fixes.set(v, f);
+    }
+    // Reviewers per type and value; the defects after merge count once per task the reviewer type and value saw.
+    const seen = new Set();
+    for (const x of agents.filter((y) => isReviewer(y.type))) {
+      const v = valueOf(x.agent);
+      const rk = `${x.type}\u0000${v}`;
+      const r = reviewers.get(rk) ?? { type: x.type, value: v, runs: 0, reviewed: 0, H: 0, M: 0, tasks: 0, defects: 0 };
+      r.runs += 1;
+      if (x.findings && typeof x.findings === 'object') {
+        r.reviewed += 1;
+        r.H += Number(x.findings.H) || 0;
+        r.M += Number(x.findings.M) || 0;
+      }
+      if (merged && !seen.has(rk)) {
+        seen.add(rk);
+        r.tasks += 1;
+        r.defects += Number(defectsOf(o)) || 0;
+      }
+      reviewers.set(rk, r);
+    }
+  }
+  const per = (x, n) => (n > 0 ? round2(x / n) : null);
+  return {
+    key,
+    groups: [...groups.values()]
+      .map((g) => ({
+        ...g,
+        usd: round2(g.usd),
+        usd_per_merged: per(g.usd, g.merged),
+        fix_per_task: per(g.fix_rounds, g.tasks),
+        h_per_task: per(g.H, g.tasks),
+        m_per_task: per(g.M, g.tasks),
+      }))
+      .sort((x, y) => x.class.localeCompare(y.class) || y.tasks - x.tasks || x.value.localeCompare(y.value)),
+    fixRounds: [...fixes.values()]
+      .map((f) => ({ ...f, usd: round2(f.usd), usd_per_round: per(f.usd, f.rounds) }))
+      .sort((x, y) => y.rounds - x.rounds || x.value.localeCompare(y.value)),
+    reviewers: [...reviewers.values()]
+      .map((r) => ({
+        type: r.type,
+        value: r.value,
+        runs: r.runs,
+        reviewed: r.reviewed,
+        H: r.H,
+        M: r.M,
+        h_per_review: per(r.H, r.reviewed),
+        m_per_review: per(r.M, r.reviewed),
+        tasks: r.tasks,
+        defects: r.defects,
+        defects_per_task: per(r.defects, r.tasks),
+      }))
+      .sort((x, y) => x.type.localeCompare(y.type) || y.runs - x.runs || x.value.localeCompare(y.value)),
+  };
+}
+
+/** splitBy as lines for `ravenseat cost --by-model` (or `--split <key>`). */
+function splitLines(s, label) {
+  const name = s.key === 'model' ? 'model' : s.key;
+  if (!s.groups?.length) return [`By ${name} and class (${label}): no measured tasks in the window.`];
+  const n2 = (x) => (x == null ? '-' : Number(x).toFixed(2));
+  const width = Math.min(28, Math.max(10, ...s.groups.map((g) => g.value.length), ...s.reviewers.map((r) => r.value.length)));
+  const out = [
+    `By ${name} and class (${label}): the ${name} of each task's build agent, read from its own time log rows; ` +
+      'USD per merged task is all spend of the group over its merged tasks',
+  ];
+  for (const g of s.groups) {
+    const causes = Object.entries(g.causes).map(([c, k]) => `${c} ${k}`).join(', ');
+    out.push(
+      `  ${g.value.padEnd(width)} ${g.class.padEnd(2)} ${g.tasks} task(s), ${g.merged} merged, ` +
+        `${g.usd_per_merged == null ? 'none merged' : `${usd(g.usd_per_merged)} per merged`}, ` +
+        `${n2(g.fix_per_task)} fix round(s) per task${causes ? ` (${causes})` : ''}, H/M per task ${n2(g.h_per_task)}/${n2(g.m_per_task)}`,
+    );
+  }
+  if (s.fixRounds.length) {
+    out.push(`Fix rounds by ${name} (the round's own agent; "again" = another fix round followed it):`);
+    for (const f of s.fixRounds)
+      out.push(`  ${f.value.padEnd(width)} ${f.rounds} round(s), ${usd(f.usd_per_round ?? 0)} per round, again ${f.again}`);
+  }
+  if (s.reviewers.length) {
+    out.push(`Reviewers by type and ${name} (findings per review with a FINDINGS line; defects after merge in the merged tasks it reviewed):`);
+    for (const r of s.reviewers)
+      out.push(
+        `  ${r.type.padEnd(18)} ${r.value.padEnd(width)} ${r.runs} run(s), H/M per review ${n2(r.h_per_review)}/${n2(r.m_per_review)}, ` +
+          `${r.defects} defect(s) after merge in ${r.tasks} task(s)`,
+      );
+  }
+  return out;
+}
+
 module.exports = {
+  UNRECORDED,
+  agentSettings,
+  splitBy,
+  splitLines,
   ORCH_WARN_PCT,
   orchestratorSplit,
   orchestratorSplitLines,
