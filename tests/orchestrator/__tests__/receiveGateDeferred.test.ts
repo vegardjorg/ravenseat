@@ -84,6 +84,10 @@ describe('DEFER-MERGE-1: a quick gate receive deferred never runs inside ravense
     const h = health();
     expect(h?.current?.tip).toBe(head);
     expect(h?.current?.status).toBe('unverified');
+    // P2: a deferral is no time-budget stop: no timed_out (which kept the next merge off the staged gate, MERGE-ONCE-1).
+    expect(h?.current?.timed_out).toBeUndefined();
+    expect(h?.current?.not_completed).toBe(true);
+    expect(m.out).toMatch(/BASE UNVERIFIED: main at \w+: the quick gate was deferred at receive/);
   }, 240_000);
 
   it('A2: a new commit on the tip after the deferral: merge runs the gate as before', () => {

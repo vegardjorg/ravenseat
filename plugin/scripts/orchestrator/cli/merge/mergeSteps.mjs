@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK } from '../context.mjs';
+import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK, uncommittedPaths } from '../context.mjs';
 import { logTime, reviewerFindingsLines } from '../tracks.mjs';
 import { logEvent } from '../events.mjs';
 import {
@@ -54,7 +54,12 @@ export function stagingCopy({ what = 'batch' } = {}) {
   const at = (sha) => {
     if (!copy) {
       const made = GC.make({ base, cwd: GIT_ROOT, sha, copy: 'worktree' });
-      if (made.name) copy = { name: made.name, folder: made.folder };
+      if (made.name) {
+        copy = { name: made.name, folder: made.folder };
+        // Review 13.12 P2: Ctrl-C or a kill (a step's child, or the lock's signal handler) ends with process.exit(130),
+        // which skips the callers' finally; the 'exit' event still runs, so the copy goes then too.
+        process.on('exit', remove);
+      }
       if (!made.ok) throw new Error(`the ${what} copy could not be made: ${made.error}`);
       const links = require('./lib/orchestratorHelp.js').trackLinks(CONFIG.sharedLinks);
       const linked = GC.linkShared({ base, name: made.name, folder: made.folder, links, from: [GIT_ROOT, CONFIG.root].filter(Boolean) });
@@ -76,13 +81,14 @@ export function stagingCopy({ what = 'batch' } = {}) {
     if (c.status !== 0) throw new Error(`the ${what} copy could not be cleaned at ${short(sha)}: ${(c.stderr ?? '').trim()}`);
     return copy.folder;
   };
-  const remove = () => {
+  function remove() {
     if (!copy) return;
+    process.off('exit', remove);
     const r = GC.removeCopy({ base, name: copy.name, gitCwd: GIT_ROOT });
     // removeCopy answers { removed, reason } (lib/gateClean.js); `ok` never came, so a copy left behind was not said.
     if (r && r.removed === false) console.log(`The ${what} copy ${copy.folder} stays (${r.reason ?? 'not removed'}); the doctor sweeps it.`);
     copy = null;
-  };
+  }
   return { at, remove };
 }
 
@@ -281,14 +287,14 @@ export async function mergeSteps({
   let baseSettled = false;
   const baseLines = [];
   const short = (sha) => String(sha ?? '').slice(0, 12);
-  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false, note = null }) => {
+  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false, note = null, line = null }) => {
     if (baseSettled || !mergeCommit) return null;
     baseSettled = true;
     const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped, unverified: timedOut, note });
     // JAM-1: stopped only by the time budget: one line, nothing frozen (recordVerdict keeps a base already red, red, and
-    // makes a second stop in a row on the same command red).
+    // makes a second stop in a row on the same command red). `line`: the caller's own wording (a deferral).
     if (v.entry.status === 'unverified') {
-      baseLines.push(unverifiedLine(v.entry));
+      baseLines.push(line ?? unverifiedLine(v.entry));
       return v;
     }
     if (!ok) {
@@ -444,7 +450,9 @@ export async function mergeSteps({
     if (t?.only) {
       // M1: never twice in a row on the same command (the track's or the base's run before this one).
       const prev = BH.previousEntry(rows, entry, (e) => e.sha !== entry.sha && (e.track === id || e.branch === BASE));
-      if (!BH.repeatedTimeout({ commands: t.commands, previous: prev })) return { kind: 'unverified', budgetSec: t.budgetSec ?? BASE_SETUP.timeoutSec };
+      // P1-3 (review 13.12): the stopped commands go on to base-health (timed_out_gates), so JAM-1 M1 can compare the next stop.
+      if (!BH.repeatedTimeout({ commands: t.commands, previous: prev }))
+        return { kind: 'unverified', budgetSec: t.budgetSec ?? BASE_SETUP.timeoutSec, commands: t.commands };
     }
     return { kind: 'red', text };
   };
@@ -466,6 +474,26 @@ export async function mergeSteps({
       return {
         kind: 'fail',
         r: { code: 1, out: `${m.out}\nNOT MERGED: the merge commit in the staging copy (${short(merged)}) does not have ${short(trackTip)} as its second parent; ${untouched}.` },
+      };
+    // Review 13.12 P2: uncommitted changes in the main tree on a file the fast-forward changes would make it fail after
+    // the gate (minutes to hours): said now, before the gate, as merge --batch does.
+    const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+    const dirtyList = (uncommittedPaths() ?? []).map(norm);
+    const dirty = new Set(dirtyList);
+    // git status names a wholly untracked folder once, as "lib/": every file under it is in the way too.
+    const dirtyDirs = dirtyList.filter((p) => p.endsWith('/'));
+    const ffFiles = (git(['diff', '--name-only', before, merged]) ?? '').split(/\r?\n/).filter(Boolean);
+    const inWay = ffFiles.filter((p) => dirty.has(norm(p)) || dirtyDirs.some((d) => norm(p).startsWith(d)));
+    if (inWay.length)
+      return {
+        kind: 'fail',
+        r: {
+          code: 1,
+          out:
+            `${m.out}\nNOT MERGED: the main tree has uncommitted changes in ${inWay.slice(0, 5).join(', ')}` +
+            `${inWay.length > 5 ? ` and ${inWay.length - 5} more` : ''}, which the merge changes: the fast-forward would fail ` +
+            `after the gate. Commit or move them first; ${untouched}.`,
+        },
       };
     const reuse = /^REUSED (?:RECEIVE|TIP) EVIDENCE (\S+) \| /m.exec(m.out);
     let gate = { kind: 'reused' };
@@ -626,8 +654,13 @@ export async function mergeSteps({
       const what = `the quick gate was deferred at receive (${deferred.reason ?? 'deferred'}) to the batch/pre-push gate; push-check / CI proof covers it`;
       writeLog(`===== gates: unverified, ${what} =====`);
       if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
-        const check = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, durationSec: null, tail: [] };
-        settleBase({ ok: false, check, unverified: true, stayedInReview: true, note: `unverified: ${what}` });
+        // Review 13.12 P2: a deferral is no run, so no time-budget stop either: recorded as not completed (no timed_out),
+        // which kept the next merge off the staged gate (mergeChecks timeOutFlow) and could count as a JAM-1 stop.
+        const check = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, notCompleted: true, durationSec: null, tail: [] };
+        const line =
+          `BASE UNVERIFIED: ${BASE} at ${short(mergeCommit)}: the quick gate was deferred at receive (${deferred.reason ?? 'deferred'}), ` +
+          'so no gate verdict. Not red: no fix task, merges go on. The batch/pre-push gate or CI decides.';
+        settleBase({ ok: false, check, unverified: true, stayedInReview: true, note: `unverified: ${what}`, line });
       }
       if (!BASE_SETUP.enabled || !mergeCommit || BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) !== 'red') return { code: 0, out: `unverified: ${what}` };
       return { code: 1, out: `unverified: ${what}; the base stays red` };
@@ -643,7 +676,10 @@ export async function mergeSteps({
       const what = `${why}, and stopped at the time budget (${stagedGate.budgetSec} s) with no failed test`;
       writeLog(`===== gates: unverified, ${what} =====`);
       if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
-        const check = { ok: false, failed: null, exit: 1, timedOut: true, unverified: true, durationSec: null, tail: [] };
+        const stopped = Array.isArray(stagedGate.commands) ? stagedGate.commands : [];
+        const check = {
+          ok: false, failed: stopped.join(' ; ') || null, timedOutGates: stopped, exit: 1, timedOut: true, unverified: true, durationSec: null, tail: [],
+        };
         settleBase({ ok: false, check, unverified: true, stayedInReview: true });
       }
       if (!BASE_SETUP.enabled || !mergeCommit || BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) !== 'red') return { code: 0, out: `unverified: ${what}` };

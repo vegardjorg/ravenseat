@@ -143,6 +143,89 @@ describe('CHANGELOG-FRAG-1: fragments, folded at merge', { timeout: 240_000 }, (
     expect(p.g(['show', 'HEAD:CHANGELOG.md'])).not.toContain('Read through a link.');
   });
 
+  it('P1-4: a repeat merge of the same task never folds its fragment twice (the base already folded and removed it)', () => {
+    const p = repoWithTracks({ X: 'Fixed: The thing X fixed.' });
+    expect(p.mergeTrack('X').code).toBe(0);
+    // A release between the two merges: the folded line is no longer under ## Unreleased.
+    const released = p.g(['show', 'HEAD:CHANGELOG.md']).replace('## Unreleased', '## 1.1.0 (2026-02-01)');
+    fs.writeFileSync(path.join(p.repo, 'CHANGELOG.md'), `${released}\n`);
+    p.g(['add', '--', 'CHANGELOG.md']);
+    p.g(['commit', '-q', '-m', 'release 1.1.0']);
+    // A fix round on the track that never synced the base: its tip still holds changelog.d/X.md.
+    p.g(['switch', '-q', 'queue/X']);
+    fs.writeFileSync(path.join(p.repo, 'lib', 'X.ts'), "export const x = 'X2';\n");
+    p.g(['add', '--', 'lib/X.ts']);
+    p.g(['commit', '-q', '-m', 'fix: X again']);
+    p.g(['switch', '-q', 'develop']);
+    const r = p.mergeTrack('X');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toMatch(/CHANGELOG (NOT )?FOLDED/);
+    const log = p.g(['show', 'HEAD:CHANGELOG.md']);
+    expect(log.split('- The thing X fixed.').length - 1).toBe(1);
+    expect(p.g(['status', '--porcelain'])).toBe('');
+  });
+
+  it('P1-4: a failed git step after a clean merge (CHANGELOG.md not on HEAD) puts everything back; the fragment stays', () => {
+    const p = repoWithTracks({ X: 'Fixed: The thing X fixed.' });
+    // The base drops CHANGELOG.md and ignores it, so the fold's `git add CHANGELOG.md` fails.
+    p.g(['rm', '-q', '--', 'CHANGELOG.md']);
+    fs.writeFileSync(path.join(p.repo, '.gitignore'), 'CHANGELOG.md\n');
+    p.g(['add', '--', '.gitignore']);
+    p.g(['commit', '-q', '-m', 'base: no changelog']);
+    const r = p.mergeTrack('X');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('CHANGELOG NOT FOLDED: git add failed');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('changelog.d/X.md');
+    expect(p.g(['status', '--porcelain', '--ignored'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, 'CHANGELOG.md'))).toBe(false);
+    expect(p.g(['rev-parse', 'HEAD^2'])).toBe(p.g(['rev-parse', 'queue/X']));
+  });
+
+  it('P1-4: a failed git step while the merge is still open (amend false) puts everything back; the fragment lands', () => {
+    const p = repoWithTracks({});
+    // Both sides add a line at the end of README.md: a conflict merge-track resolves itself, so the merge is still open.
+    p.g(['switch', '-q', '-c', 'queue/X', 'develop']);
+    fs.mkdirSync(path.join(p.repo, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'changelog.d', 'X.md'), 'Fixed: The thing X fixed.\n');
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'start\ntrack\n');
+    p.g(['add', '--', 'changelog.d/X.md', 'README.md']);
+    p.g(['commit', '-q', '-m', 'feat: X']);
+    p.g(['switch', '-q', 'develop']);
+    p.g(['rm', '-q', '--', 'CHANGELOG.md']);
+    fs.writeFileSync(path.join(p.repo, '.gitignore'), 'CHANGELOG.md\n');
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'start\nbase\n');
+    p.g(['add', '--', '.gitignore', 'README.md']);
+    p.g(['commit', '-q', '-m', 'base: no changelog']);
+    const r = p.mergeTrack('X');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Resolved automatically: README.md');
+    expect(r.out).toContain('CHANGELOG NOT FOLDED: git add failed');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('changelog.d/X.md');
+    expect(p.g(['status', '--porcelain', '--ignored'])).toBe('');
+    expect(p.g(['rev-parse', 'HEAD^2'])).toBe(p.g(['rev-parse', 'queue/X']));
+  });
+
+  it('P2: add says nothing about the migration when validation refuses the add (nothing was changed)', () => {
+    const p = repoWithTracks({});
+    seedQueue(p.folder, {
+      tasks: [{ id: 'W', title: 'Task W', domain: 'dom', class: 'K', status: 'waiting', mission: 'The mission for W, long enough.', value: 5, depends_on: [], waiting_on: [], owned_files: ['CHANGELOG.md'] }],
+      projects: {}, now: '2026-01-01T00:00:00.000Z', extra: { limits: {}, next_migr: 1 },
+    });
+    const file = path.join(p.folder, 'bad.json');
+    const n = { id: 'N', title: 'Task N', domain: 'dom', class: 'K', mission: 'The mission for N, long enough.', value: 5, content_min: 120, owned_files: ['README.md', 'CHANGELOG.md'] };
+    fs.writeFileSync(file, JSON.stringify([n, n]));
+    const env = cleanEnv({ QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo, QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl') });
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'add', '--file', file], { cwd: p.repo, env, encoding: 'utf8', timeout: 120_000 });
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    expect(r.status, out).not.toBe(0);
+    expect(out).toContain('Nothing added');
+    expect(out).not.toContain('CHANGELOG-FRAG-1: CHANGELOG.md dropped');
+    expect(out).not.toContain('WARNING: N: CHANGELOG.md dropped');
+    expect(fs.existsSync(path.join(p.folder, 'changelog-frag-migrated'))).toBe(false);
+    const q = JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    expect(q.tasks.find((x: { id: string }) => x.id === 'W').owned_files).toEqual(['CHANGELOG.md']);
+  });
+
   it('fold: a missing group or section is added; an entry is never added twice; a $ stays as it is', () => {
     const plain = CF.fold('# Changelog\n\n## 1.0.0\n- x\n', [{ kind: 'Added', text: 'New $& thing.' }]);
     expect(plain).toBe('# Changelog\n\n## Unreleased\n\n### Added\n- New $& thing.\n\n## 1.0.0\n- x\n');

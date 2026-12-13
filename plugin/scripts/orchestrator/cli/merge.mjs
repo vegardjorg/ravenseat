@@ -544,7 +544,9 @@ function batchGateSet(candidates) {
     const raised = !Array.isArray(c.files) ? 'its changed files are not known' : hit ? `${hit.path} (${hit.entry})` : null;
     return { id: c.id, class: c.class ?? null, migr_block: c.migr_block ?? null, raised };
   });
-  const k = BM.gateKindFor(tasks, { ciProof: require('./lib/ciWatch.js').ciProofSetup(CONFIG).enabled });
+  // Review 13.12 P2: ciProof without a workflow list proves nothing (gateEvidence ciProof), so it counts as off here.
+  const ci = require('./lib/ciWatch.js').ciProofSetup(CONFIG);
+  const k = BM.gateKindFor(tasks, { ciProof: ci.enabled, workflows: ci.workflows });
   if (k.kind !== 'quick') return { ...k, args: ['--full'], commands: GC.commandsOf(CONFIG.gates?.full) };
   const byClass = GC.byClassOn(CONFIG.gates);
   return { ...k, args: ['--quick', ...(byClass ? ['--class', k.cls] : [])], commands: GC.classList(CONFIG.gates, byClass ? k.cls : null).commands };
@@ -607,7 +609,11 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
     const outFile = path.join(folder, `merge-batch-gates-${gateNo}.stdout.log`);
     for (const f of [logFile, outFile]) fs.rmSync(f, { force: true });
     // BATCH-QUICK-1: gateSet.args (--full, or --quick [--class X]) on the tip and in every culprit search step alike.
-    const args = [path.join(HERE, 'gates.mjs'), ...gateSet.args, '--evidence', '--log', logFile, '--track-base', mainHead, '--track-tip', sha];
+    // P1-2 (review 13.12): the culprit search's run on the base head itself gets no --track-base/--track-tip. Its diff
+    // against itself is empty, so a quick gate (test-changed from QUEUE_GATE_BASE) would pick no test and pass on a broken
+    // base, and the first task would be blamed. Without them gates.mjs gives no gate base there and test-changed runs FULL.
+    const track = sha === mainHead ? [] : ['--track-base', mainHead, '--track-tip', sha];
+    const args = [path.join(HERE, 'gates.mjs'), ...gateSet.args, '--evidence', '--log', logFile, ...track];
     // HF-3: fail-fast, so a red lint ends the batch gate in seconds and names itself for the culprit search.
     const env = { ...process.env, QUEUE_GATE_BASE: mainHead, QUEUE_GATE_FAIL_FAST: '1' };
     let code;

@@ -23,11 +23,11 @@ registerTempCleanup();
  * and record nothing), capped (the gate step reaches its cap), tamper (a tampered entry for the track appears during a
  * red run), base-moves (a commit lands on the base during a green run), no-merge (the staging "merge" is a plain commit).
  */
-type Mode = 'real' | 'green-no-entry' | 'capped' | 'tamper' | 'base-moves' | 'no-merge';
+type Mode = 'real' | 'green-no-entry' | 'capped' | 'tamper' | 'base-moves' | 'no-merge' | 'interrupt';
 
 /** The staged runner: merge-track.mjs and gates.mjs run for real in the staging copy; every step is logged. */
-function stagedProject() {
-  const p = project({ gates: { quick: [GATE] } });
+function stagedProject(config: Record<string, unknown> = { gates: { quick: [GATE] } }) {
+  const p = project(config);
   const steps = path.join(p.folder, 'steps.log');
   const modeFile = path.join(p.folder, 'runner-mode');
   fs.writeFileSync(
@@ -49,6 +49,7 @@ function stagedProject() {
       "  if (x.step === 'staged-merge' && mode === 'no-merge') { gitIn(x.cwd, ['commit', '-q', '--allow-empty', '-m', 'not a merge']); return { code: 0, out: 'merged' }; }",
       "  if (x.step === 'staged-gates' && mode === 'green-no-entry') return { code: 0, out: 'all green' };",
       "  if (x.step === 'staged-gates' && mode === 'capped') return { code: 1, out: '', timedOut: true };",
+      "  if (x.step === 'staged-gates' && mode === 'interrupt') return { code: 1, out: '', signal: 'SIGINT' };",
       "  if (x.step === 'staged-gates' && mode === 'tamper') {",
       "    let s = { version: 1, entries: [] };",
       "    try { s = JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch {}",
@@ -209,6 +210,23 @@ describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the b
   }, 180_000);
 });
 
+describe('MERGE-ONCE-1 P1-3: a staged run stopped only at the time budget leaves base-health naming the command', () => {
+  // Green in the main checkout (the base check before the merge); in the staging copy it runs past the 2 s budget.
+  const SLEEPY = 'node -e "if(/clean-gate/.test(process.cwd()))setTimeout(()=>{},20000)"';
+
+  it('the unverified base-health entry carries timed_out_gates, so the next stop on the same command is red (JAM-1 M1)', () => {
+    const p = stagedProject({ gates: { quick: [SLEEPY] }, baseGate: { enabled: true, timeoutSec: 2 } });
+    p.commitOk();
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    p.toReview();
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.stepsRun()).toContain('staged-gates');
+    const h = JSON.parse(fs.readFileSync(path.join(p.folder, 'base-health.json'), 'utf8')) as { current: Record<string, unknown> };
+    expect(h.current).toMatchObject({ status: 'unverified', timed_out: true, unverified_by: 'A', timed_out_gates: [SLEEPY] });
+  }, 180_000);
+});
+
 describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where it was', () => {
   /** A track whose merged tree needs a gate run (no tip evidence, the base moved), ready to merge. */
   const ready = (mode: Mode) => {
@@ -260,6 +278,27 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(p.g(['rev-parse', 'develop^'])).toBe(before);
     expect(() => p.g(['merge-base', '--is-ancestor', tip, 'develop'])).toThrow();
     expect(p.stepsRun()).not.toContain('done');
+  }, 180_000);
+
+  it('P2: uncommitted changes in the main tree on a file the merge changes stop it before the gate, not at the fast-forward', () => {
+    const { p, before } = ready('real');
+    // An untracked lib/OK.ts in the main checkout: the fast-forward that brings the track's lib/OK.ts would fail.
+    fs.mkdirSync(path.join(p.repo, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'lib', 'OK.ts'), 'export const local = 1;\n');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    // git status names the wholly untracked lib/ once, so every file the merge brings under it is named.
+    expect(m.out + m.error).toMatch(/uncommitted changes in [^\n]*lib\/OK\.ts[^\n]*the fast-forward would fail after the gate/);
+    expect(p.stepsRun()).toEqual(['staged-merge']);
+    expect(p.head()).toBe(before);
+  }, 180_000);
+
+  it('P2: Ctrl-C during the staged gate (exit 130) removes the staging copy', () => {
+    const { p, before } = ready('interrupt');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).toBe(130);
+    expect(p.head()).toBe(before);
+    expect(p.g(['worktree', 'list', '--porcelain'])).not.toMatch(/clean-gate/);
   }, 180_000);
 
   it('a staging merge without the track tip as its second parent never lands', () => {

@@ -334,7 +334,10 @@ export function cmdAdd() {
   if (newExists.length) die(`Nothing added:\n  ${newExists.join('\n  ')}`);
   // CHANGELOG-FRAG-1: no task owns CHANGELOG.md; the track writes changelog.d/<id>.md and merge folds it in.
   const CF = require('./lib/changelogFrag.js');
-  for (const t of newOnes) if (t && typeof t === 'object' && CF.dropOwned(t)) console.log(CF.addWarning(t.id ?? '(new task)'));
+  // Review 13.12 P2: these lines are said after the add has passed validation and been saved, never before a
+  // "Nothing added" (the migration's changes are then not written either).
+  const fragLines = [];
+  for (const t of newOnes) if (t && typeof t === 'object' && CF.dropOwned(t)) fragLines.push(CF.addWarning(t.id ?? '(new task)'));
   const fragMarker = path.join(FOLDER, 'changelog-frag-migrated');
   // Set inside the edit when the migration ran; the marker is written only after the edit has been saved.
   let fragMigrated = null;
@@ -355,8 +358,8 @@ export function cmdAdd() {
     if (!dry && !fs.existsSync(fragMarker)) {
       const now = new Date().toISOString();
       const m = CF.migrateQueue(queue, (t, text) => L.addToBonus(t, text, now));
-      if (m.dropped.length) console.log(`CHANGELOG-FRAG-1: CHANGELOG.md dropped from the owned_files of ${m.dropped.join(', ')}.`);
-      if (m.told.length) console.log(`CHANGELOG-FRAG-1: ${m.told.join(', ')} told by bonus to write ${CF.FOLDER}/<id>.md instead.`);
+      if (m.dropped.length) fragLines.push(`CHANGELOG-FRAG-1: CHANGELOG.md dropped from the owned_files of ${m.dropped.join(', ')}.`);
+      if (m.told.length) fragLines.push(`CHANGELOG-FRAG-1: ${m.told.join(', ')} told by bonus to write ${CF.FOLDER}/<id>.md instead.`);
       fragMigrated = now;
     }
     const error = [];
@@ -526,6 +529,7 @@ export function cmdAdd() {
       changedBefore,
     };
   });
+  for (const l of fragLines) console.log(l);
   if (fragMigrated)
     try {
       fs.writeFileSync(fragMarker, `${fragMigrated}\n`);

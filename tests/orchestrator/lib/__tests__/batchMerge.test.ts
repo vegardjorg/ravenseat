@@ -504,6 +504,22 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(log).not.toMatch(/<<<<<<<|>>>>>>>/);
   });
 
+  it("P1-4: each landed task's own changelog.d/<id>.md is folded into CHANGELOG.md; another id's fragment stays", async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n', 'changelog.d/A.md': 'Added: Line A.\n' });
+    const tipC = p.track('C', { 'c.txt': 'C\n', 'changelog.d/C.md': 'Fixed: Line C.\n', 'changelog.d/Z.md': 'Added: Not C.\n' });
+    const r = await p.run('merge', '--batch', 'A', 'C', '--without-fill');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/CHANGELOG FOLDED A: 1 line/);
+    const log = p.g(['show', 'develop:CHANGELOG.md']);
+    expect(log).toContain('### Added\n- Line A.');
+    expect(log).toContain('### Fixed\n- Line C.');
+    expect(log).not.toContain('Not C.');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'develop', '--', 'changelog.d'])).toBe('changelog.d/Z.md');
+    // Each merge commit still has the task's received tip as its second parent.
+    expect(p.g(['rev-parse', 'develop^2'])).toBe(tipC);
+  });
+
   it('tasks that may not go in a batch are named SOLO with the reason, and fewer than two eligible is no batch', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
@@ -698,6 +714,22 @@ describe('lib/batchMerge.js: the pure rules', { concurrent: true, timeout: 240_0
     // A full gate run that did not complete (gates.mjs exit 3 or 4) is null, never red: no blame on T1.
     expect(BM.findCulprit({ base: 'base', chain, gateRed: () => null })).toMatchObject({ id: null, notRun: true });
     expect(BM.firstRed(0, 4, () => null)).toEqual({ k: null, runs: 1, notRun: true });
+  });
+
+  it('P1-4: foldFragment refuses a symlink fragment and never folds one the merged tree no longer holds', async () => {
+    const calls: string[][] = [];
+    const row = (mode: string) => `${mode} blob ${'c'.repeat(40)}\tchangelog.d/A.md\u0000`;
+    const stub = (tipMode: string, inTree: boolean) => (args: string[]) => {
+      calls.push(args);
+      if (args[0] === 'ls-tree' && args[2] === 'tip') return { code: 0, out: row(tipMode), err: '' };
+      if (args[0] === 'ls-tree' && args[2] === 'tree') return { code: 0, out: inTree ? row('100644') : '', err: '' };
+      return { code: 0, out: 'Added: x\n', err: '' };
+    };
+    const link = BM.foldFragment(stub('120000', true), { tree: 'tree', tip: 'tip', id: 'A' });
+    expect(link.tree).toBeNull();
+    expect(link.line).toMatch(/CHANGELOG NOT FOLDED A: changelog\.d\/A\.md: mode 120000 \(a symlink\)/);
+    expect(calls.some((c) => c[0] === 'cat-file')).toBe(false);
+    expect(BM.foldFragment(stub('100644', false), { tree: 'tree', tip: 'tip', id: 'A' })).toEqual({ tree: null, line: null });
   });
 
   it('runBatch: a culprit search cut off by a gate without a verdict lands nothing and blames nobody', async () => {
