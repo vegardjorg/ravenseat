@@ -54,7 +54,7 @@ import { defineConfig } from 'vitest/config';
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
 import { BaseSequencer } from 'vitest/node';
 import { sequencerClass } from './scripts/test-sequencer.mjs';
-import { isUnitFile, LIB_TESTS, RULE_TESTS } from './scripts/test-pools.mjs';
+import { isUnitFile, LIB_TESTS, RULE_TESTS, SIGN_DIRS } from './scripts/test-pools.mjs';
 // Workers and e2e forks per run: one decision, in scripts/test-load.mjs poolFor (TEST-EFF-1). Locally half the cores as
 // workers (LOCAL_MAX_WORKERS): with one worker per core the tests that spawn git and node starve the machine. The e2e
 // forks are an explicit --poolOptions.forks.maxForks (test:changed's load plan), else min(E2E_LOCAL_FORKS, the effective
@@ -68,7 +68,7 @@ const POOL = poolFor({ argv: process.argv.slice(2), env: process.env });
 // hermetic clean-up above, so a nested run never reads its parent's value.
 process.env.RAVENSEAT_TEST_POOL = `${POOL.workers ?? ''}/${POOL.forks ?? ''}`;
 // P2 (test audit 11.12): the suite as projects.
-//   - unit: files in lib/__tests__ that start no process, mount no DOM, use no shared helper, fake timer, spy or mock
+//   - unit: files in lib/__tests__ and scripts/__tests__ (TEST-LEVEL-3) that start no process, mount no DOM, use no shared helper, fake timer, spy or mock
 //     (found by reading the files, UNIT_SIGNS): run in threads without isolation (no fork and no fresh module graph
 //     per file). The module caches they meet are kept per environment (queueConfig, projectRoot: P1).
 //   - e2e: everything else, in forks with isolation, as before.
@@ -139,7 +139,7 @@ function testFilesIn(dir, test = () => true) {
 // GL-2b: the eslint rule tests are RuleTester runs in memory; the spawn calls in them are code strings the rule reads,
 // which UNIT_SIGNS (plain text) would take for real use. So they are found by what they import instead: only vitest,
 // eslint, node:module and relative files, and no vi.* (a file that imports anything else stays in e2e).
-const UNIT_FILES = [LIB_TESTS, RULE_TESTS].flatMap((dir) => testFilesIn(dir, (f, text) => isUnitFile(`${dir}/${f}`, text)));
+const UNIT_FILES = [...SIGN_DIRS, RULE_TESTS].flatMap((dir) => testFilesIn(dir, (f, text) => isUnitFile(`${dir}/${f}`, text)));
 const RED_HEAVY = testFilesIn(RED_TESTS, (f, text) => RED_HEAVY_SIGNS.test(text));
 // LOAD-4 (owner 11.12): the e2e files that run several tests at once (vi.setConfig maxConcurrency, each test a
 // queue.mjs/gates.mjs process tree) run in a group of their own, after unit and before the other e2e files, so they
