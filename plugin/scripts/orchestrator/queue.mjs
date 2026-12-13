@@ -223,7 +223,7 @@ if (command === 'init') {
 } else if (command === 'qa') {
   (await import('./cli/owner.mjs')).cmdQa();
 } else if (command === 'external') {
-  (await import('./cli/cloud.mjs')).cmdExternal();
+  (await import('./cli/external.mjs')).cmdExternal();
 } else if (command === 'rescue') {
   (await import('./cli/rescuePulse.mjs')).cmdRescue();
 } else if (command === 'pulse-check') {
