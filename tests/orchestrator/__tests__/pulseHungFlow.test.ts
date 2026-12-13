@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from './helpers/runNode';
+import { seedQueue } from './helpers/seedQueue';
 
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -60,8 +61,8 @@ function project(tasks: Task[]) {
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', '--', 'README.md']);
   g(['commit', '-q', '-m', 'start']);
-  const queueFile = path.join(folder, 'queue.json');
-  fs.writeFileSync(queueFile, JSON.stringify({ created: OLD_ISO, limits: {}, next_migr: 3600, resolved: [], tasks }, null, 2));
+  // seedQueue validates each task as `add` would and writes the queue file the way the CLI does (SEED-QUEUE-2).
+  const { file: queueFile } = seedQueue(folder, { tasks, projects: {}, now: OLD_ISO, extra: { limits: {}, next_migr: 3600 } });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
   const env = {

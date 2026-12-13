@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const CF = require('../../../../plugin/scripts/orchestrator/lib/changelogFrag.js');
@@ -45,7 +46,8 @@ function repoWithTracks(tracks: Record<string, string>) {
   const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(folder, 'queue.config.json'), QUEUE_ROOT: folder, QUEUE_GIT: repo });
   const g = (args: string[]) => execFileSync('git', ['-C', repo, '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', identity: { allow: ['frag-merge@test.local'] } }));
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 1, resolved: [], tasks: [] }));
+  // seedQueue writes the queue file the way the CLI does (SEED-QUEUE-2).
+  seedQueue(folder, { projects: {}, now: '2026-01-01T00:00:00.000Z', extra: { limits: {}, next_migr: 1 } });
   g(['init', '-q', '-b', 'develop']);
   // The repo's own setting, so merge-track.mjs's git calls see the same line endings as these.
   g(['config', 'core.autocrlf', 'false']);

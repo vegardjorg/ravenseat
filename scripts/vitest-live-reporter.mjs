@@ -21,7 +21,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { isRpcTimeout } = require('../plugin/scripts/orchestrator/lib/outputTrim.js');
+// Required where it is used, never at load (DEVTEST-ISOLATE-1): a copy without plugin/ beside it must not crash on import.
+const isRpcTimeout = (text) => require('../plugin/scripts/orchestrator/lib/outputTrim.js').isRpcTimeout(text);
 
 /** A test slower than this is a SLOW line. */
 export const SLOW_MS = 60_000;
