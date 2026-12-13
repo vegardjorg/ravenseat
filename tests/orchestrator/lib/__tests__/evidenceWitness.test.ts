@@ -11,8 +11,9 @@
 // pid confirms nobody; (6) an unreadable list is no verdict (retry), never a refusal; (7) the Windows listing (raw WMI
 // time with its own UTC offset, review r2 F-L2) and the ps listing parse into the same rows, keeping only the command
 // lines of witnesses and known writers; (8) review r3 H1/L2: a known writer is node running THIS install's gates.mjs or
-// ravenseat.mjs as its script (resolved paths, case folded on Windows), never after a code option such as -e (the
-// grandchild exploit), and a relative script without a folder is "cannot tell"; a writer that ended is marked gone.
+// ravenseat.mjs (or queue.mjs) as its script (resolved paths, case folded on Windows), never after any node option such
+// as -e (the grandchild exploit); a relative script without a folder, and another install's Ravenseat script, are
+// "cannot tell" (follow-up M1); a writer that ended is marked gone.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
@@ -170,14 +171,29 @@ describe('judge, review r3 H1 and L2: a known writer is THIS install\'s gates.mj
   it('takes the script after node and its options, and compares resolved paths', () => {
     expect(W.writerKind(GATES, L)).toBe('gates');
     expect(W.writerKind(CLI, L)).toBe('ravenseat');
-    expect(W.writerKind('node --max-old-space-size=4096 /p/plugin/scripts/orchestrator/../orchestrator/gates.mjs --quick', L)).toBe('gates');
+    expect(W.writerKind('node /p/plugin/scripts/orchestrator/../orchestrator/gates.mjs --quick', L)).toBe('gates');
     expect(W.writerKind('node /p/plugin/scripts/orchestrator/gates.mjs.bak', L)).toBeNull();
     // Another folder's orchestrator/gates.mjs (the r2 name rule accepted it) is no known writer of this install.
     expect(W.writerKind('node /x/orchestrator/gates.mjs', L)).toBeNull();
     expect(W.writerKind('node -e "x"', L)).toBeNull();
   });
-  it('refuses a node option that runs other code before the script, wherever the name appears on the line', () => {
-    for (const opt of ['-e "GE.append()"', '--eval=x', '-p 1', '--print x', '-r ./hook.js', '--require=./hook.js', '--import ./h.mjs', '--loader ./l.mjs', '--env-file=.env', '-pe 1']) {
+  it('follow-up M1: another install\'s orchestrator/gates.mjs, ravenseat.mjs or queue.mjs cannot be told (unsure), never confirmed', () => {
+    for (const s of ['/home/u/.claude/plugins/cache/ravenseat/ravenseat/0.27.0/scripts/orchestrator/ravenseat.mjs', '/repo/plugin/scripts/orchestrator/gates.mjs', '/x/scripts/orchestrator/queue.mjs']) {
+      const v = W.writerOf({ cmd: `node ${s} merge T-1 --done` }, L);
+      expect(v).toMatchObject({ kind: null, unsure: true });
+      expect(v.why).toMatch(/another install's Ravenseat script/);
+    }
+    // The same name outside an orchestrator folder, or after a node option, is refused, not unsure.
+    expect(W.writerOf({ cmd: 'node /x/gates.mjs' }, L).unsure).toBeUndefined();
+    expect(W.writerOf({ cmd: 'node -e x /x/orchestrator/gates.mjs' }, L).unsure).toBeUndefined();
+    // This install's queue.mjs (merge starts `queue.mjs set ... done`) is a known writer.
+    expect(W.writerKind('node /p/plugin/scripts/orchestrator/queue.mjs set T-1 done', { writers: [...WRITERS, '/p/plugin/scripts/orchestrator/queue.mjs'], platform: 'linux' })).toBe('ravenseat');
+    // Through judge: an outside writer of another install is no verdict either way.
+    const other: Row = { pid: 88, ppid: 5, startMs: T0 + 8000, cmd: 'node /repo/plugin/scripts/orchestrator/ravenseat.mjs merge T-1' };
+    expect(judge({ table: table([other, witnessOf(88)]), name: NAME, seal: seal(88, T0 + 8000), owners: [owner] })).toMatchObject({ owner: null, unsure: true });
+  });
+  it('refuses any node option before the script (follow-up L1: not a list), wherever the name appears on the line', () => {
+    for (const opt of ['-e "GE.append()"', '--eval=x', '-p 1', '--print x', '-r ./hook.js', '--require=./hook.js', '--import ./h.mjs', '--loader ./l.mjs', '--env-file=.env', '-pe 1', '--max-old-space-size=4096', '--no-warnings']) {
       const v = W.writerOf({ cmd: `node ${opt} /p/plugin/scripts/orchestrator/gates.mjs` }, L);
       expect(v.kind).toBeNull();
       expect(v.why).toMatch(/node option -/);

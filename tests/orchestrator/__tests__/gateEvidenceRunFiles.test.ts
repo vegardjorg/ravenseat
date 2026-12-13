@@ -88,7 +88,7 @@ const PUT = "const put = (f, t) => { fs.writeFileSync(f + '.part', t); fs.rename
  * when told to (block.json: the clean copy's setup, a long synchronous step), and records the entry in go.json. Driven
  * through files in its control folder. `tableFrom`: a module whose processTable replaces the watch's OS query.
  */
-function holder(dir: string, file: string, { tableFrom = '' } = {}) {
+function holder(dir: string, file: string, { tableFrom = '', writers = writersOf(dir) } = {}) {
   const ctl = fs.mkdtempSync(path.join(dir, 'ctl-'));
   const script = path.join(dir, 'h', 'orchestrator', 'gates.mjs');
   if (!fs.existsSync(script)) {
@@ -126,7 +126,7 @@ function holder(dir: string, file: string, { tableFrom = '' } = {}) {
         '}, 100);\n',
     );
   }
-  const child = spawn(process.execPath, [script, LIB, file, ctl, tableFrom, JSON.stringify(writersOf(dir))], { env: cleanEnv(), windowsHide: true, stdio: 'ignore' });
+  const child = spawn(process.execPath, [script, LIB, file, ctl, tableFrom, JSON.stringify(writers)], { env: cleanEnv(), windowsHide: true, stdio: 'ignore' });
   const closed = new Promise((r) => child.on('close', r));
   const wait = async (f: string, ms = 60_000) => {
     const end = Date.now() + ms;
@@ -498,6 +498,21 @@ describe('EVIDENCE-LOCK-1 review r2 friction: an honest write is never refused b
     const r = await run.record(runEntry('run'));
     expect(r).toMatchObject({ recorded: false, tampered: false, unverified: true });
     expect(r.reason).toMatch(/its writer is not running.*run the gate again/);
+    expect(GE.readStore(file).entries.filter((x) => x.tampered)).toEqual([]);
+  }, 90_000);
+
+  // Review r3 follow-up M1: a session on one plugin version has a window open while the CLI of another install (the next
+  // version, the repo copy) writes a merge done entry. That writer cannot be told: no evidence, run again, never red.
+  it('a write by another install\'s ravenseat.mjs is unverified for the window, never tampered and never confirmed', async () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    // This window's install has only its own gates.mjs; <dir>/cli/orchestrator/ravenseat.mjs is another install's CLI.
+    const run = holder(dir, file, { writers: [writersOf(dir)[0]] });
+    await run.ready();
+    expect(appendFromProcess(dir, file, runEntry('other', B))).toBe('true');
+    const r = await run.record(runEntry('run'));
+    expect(r).toMatchObject({ recorded: false, tampered: false, unverified: true });
+    expect(r.reason).toMatch(/another install's Ravenseat script.*run the gate again/);
     expect(GE.readStore(file).entries.filter((x) => x.tampered)).toEqual([]);
   }, 90_000);
 

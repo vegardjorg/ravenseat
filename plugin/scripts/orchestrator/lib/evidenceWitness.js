@@ -20,14 +20,18 @@
 //                 that exits, an orphaned witness under pid 1 or a subreaper named as the writer);
 //               - its OS command line is a known evidence writer (review r3 H1): node runs, as its script (the first
 //                 argument after node and its options), THIS install's gates.mjs (a gate run, which records only after
-//                 its own window, and the external CI entry) or ravenseat.mjs (the ravenseat CLI: the merge done entry,
-//                 the receive entry), compared as resolved real paths (letter case folded on Windows and macOS). A node
-//                 option that runs other code before the script (-e, --eval, -p, --print, -r, --require, --import,
-//                 --loader, --env-file, any short option) is never one, nor any other script, wherever its name appears
-//                 on the line. A relative script resolves against the writer's folder (Linux /proc); where the OS gives
-//                 no folder (Windows, ps), the verdict is "cannot tell" (`unsure`): no evidence for the window, never
-//                 green. So a double fork (a gate command's grandchild whose parent outlived the run) that runs the real
-//                 gates.mjs cannot write forged evidence through it: gates.mjs records only its own run's entry.
+//                 its own window, and the external CI entry), ravenseat.mjs or queue.mjs (the ravenseat CLI and its
+//                 commands: the merge done entry, the receive entry), compared as resolved real paths (letter case
+//                 folded on Windows and macOS). Any node option before the script (-e, --require, ...) means none, and
+//                 so does any other script, wherever its name appears on the line. A relative script resolves against
+//                 the writer's folder (Linux /proc); where the OS gives no folder (Windows, ps), and for ANOTHER
+//                 install's orchestrator/gates.mjs, ravenseat.mjs or queue.mjs (another plugin version, the repo copy:
+//                 review r3 follow-up M1), the verdict is "cannot tell" (`unsure`): no evidence for the window, run
+//                 again, never red and never green. So a double fork (a gate command's grandchild whose parent
+//                 outlived the run) that runs the real gates.mjs cannot write forged evidence through it: gates.mjs
+//                 records only its own run's entry. Ravenseat starts its own scripts with absolute paths and adds no
+//                 node option (path.join(HERE, ...); gates.mjs's rerun takes process.argv[1], which node made absolute,
+//                 and passes on only the options it was started with itself).
 //               The fast lane's cap (gates.mjs reruns itself in the normal lane and waits for it): the capped run
 //               closes its window with a hand-over marker, and as the DIRECT parent of a gates.mjs writer it then does
 //               not count as an owner (`handedOver`).
@@ -60,9 +64,9 @@ const WITNESS_LIFE_MS = 180_000;
 /** The longest parent chain walked (a loop in a stale list ends here). */
 const WALK_MAX = 64;
 /** A command line that may be a known writer's (a cheap filter for what is kept; the writer check reads its script). */
-const KNOWN_WRITER = /(gates|ravenseat)\.mjs/i;
-/** Long node options that run code other than the script (review r3 H1). Every short option is refused too. */
-const CODE_OPTIONS = new Set(['--eval', '--print', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--env-file-if-exists', '--interactive']);
+const KNOWN_WRITER = /(gates|ravenseat|queue)\.mjs/i;
+/** The known writers' file names: gates.mjs, the ravenseat CLI and queue.mjs (the CLI's commands; merge starts it). */
+const WRITER_NAMES = ['gates.mjs', 'ravenseat.mjs', 'queue.mjs'];
 
 /** The command line as kept: only a witness's or a possible known writer's, else ''. Pure. */
 const keepCmd = (c) => (String(c ?? '').includes(MARK) || KNOWN_WRITER.test(String(c ?? '')) ? String(c) : '');
@@ -131,9 +135,8 @@ function scriptArg(args) {
     if (x === '--') return a[i + 1] ? { script: a[i + 1], at: i + 1 } : { script: null, why: 'no script' };
     if (x === '-') return { script: null, why: 'its script comes from stdin' };
     if (!x.startsWith('-')) return { script: x, at: i };
-    if (!x.startsWith('--')) return { script: null, why: `node option ${x} before the script` };
-    const name = x.split('=')[0];
-    if (CODE_OPTIONS.has(name)) return { script: null, why: `node option ${name} before the script` };
+    // Review r3 follow-up L1: any node option before the script, not a list (Ravenseat starts its scripts with none).
+    return { script: null, why: `node option ${x.split('=')[0]} before the script` };
   }
   return { script: null, why: 'no script' };
 }
@@ -154,16 +157,26 @@ function comparable(p, { platform = process.platform, cwd = null } = {}) {
 }
 
 let installWriters = null;
-/** THIS install's known evidence writers: gates.mjs and ravenseat.mjs beside lib/. */
+/** THIS install's known evidence writers: gates.mjs, ravenseat.mjs and queue.mjs beside lib/. */
 function ownWriters() {
-  if (!installWriters) installWriters = ['gates.mjs', 'ravenseat.mjs'].map((n) => path.join(__dirname, '..', n));
+  if (!installWriters) installWriters = WRITER_NAMES.map((n) => path.join(__dirname, '..', n));
   return installWriters;
+}
+
+/** Is a comparable path a known writer's file name in an orchestrator folder (of any install)? Pure. */
+function writerNamed(full, platform) {
+  if (!full) return false;
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  return WRITER_NAMES.includes(P.basename(full).toLowerCase()) && P.basename(P.dirname(full)).toLowerCase() === 'orchestrator';
 }
 
 /**
  * Which known writer a process row is (review r3 H1, L2): its script (scriptArg) compared with `writers` (default: this
- * install's) as resolved paths. { kind: 'gates'|'ravenseat' } or { kind: null, why, unsure? }; unsure when its script is
- * relative and the listing gave no folder to resolve it (Windows): no verdict either way. Pure apart from realpath.
+ * install's) as resolved paths. { kind: 'gates'|'ravenseat' } or { kind: null, why, unsure? }. unsure (no verdict either
+ * way: no evidence for the window, never red, never green) when its script is relative and the listing gave no folder
+ * to resolve it (Windows, macOS), or (review r3 follow-up M1) when it is ANOTHER install's orchestrator/gates.mjs,
+ * ravenseat.mjs or queue.mjs, run as the script with no option before it (another plugin version, the repo copy).
+ * Pure apart from realpath.
  */
 function writerOf(row, { writers = ownWriters(), platform = process.platform } = {}) {
   const args = argsOf(row, platform);
@@ -176,8 +189,9 @@ function writerOf(row, { writers = ownWriters(), platform = process.platform } =
   const tries = (exact ? [s.script] : args.slice(s.at).map((_, k) => args.slice(s.at, s.at + k + 1).join(' '))).map((t) => comparable(t, { platform, cwd }));
   const own = writers.map((w) => comparable(String(w), { platform }));
   const hit = writers.find((w, k) => tries.includes(own[k]));
-  if (!hit) return { kind: null, why: `its script ${s.script} is not this install's gates.mjs or ravenseat.mjs` };
-  return { kind: /ravenseat\.mjs$/i.test(hit) ? 'ravenseat' : 'gates' };
+  if (!hit && tries.some((t) => writerNamed(t, platform))) return { kind: null, why: `its script ${s.script} is another install's Ravenseat script, which this install cannot tell`, unsure: true };
+  if (!hit) return { kind: null, why: `its script ${s.script} is not this install's gates.mjs, ravenseat.mjs or queue.mjs` };
+  return { kind: /gates\.mjs$/i.test(hit) ? 'gates' : 'ravenseat' };
 }
 
 /** 'gates', 'ravenseat' or null for a command line (writerOf on a row with only that line). Pure apart from realpath. */
@@ -200,7 +214,7 @@ const WIN_QUERY =
   '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
   'Get-WmiObject Win32_Process -Property ProcessId,ParentProcessId,CreationDate,CommandLine | ForEach-Object { ' +
   '[pscustomobject]@{ p = [int]$_.ProcessId; q = [int]$_.ParentProcessId; s = [string]$_.CreationDate; ' +
-  `c = $(if ($_.CommandLine -like '*${MARK}*' -or $_.CommandLine -like '*gates.mjs*' -or $_.CommandLine -like '*ravenseat.mjs*') { $_.CommandLine } else { $null }) } } | ConvertTo-Json -Compress`;
+  `c = $(if ($_.CommandLine -like '*${MARK}*' -or $_.CommandLine -like '*gates.mjs*' -or $_.CommandLine -like '*ravenseat.mjs*' -or $_.CommandLine -like '*queue.mjs*') { $_.CommandLine } else { $null }) } } | ConvertTo-Json -Compress`;
 const winSelfQuery = (pid) => `Get-WmiObject Win32_Process -Filter 'ProcessId=${Number(pid)}' -Property CreationDate | ForEach-Object { [string]$_.CreationDate }`;
 const PS_ARGS = ['-A', '-o', 'pid=,ppid=,etime=,args='];
 const EXEC = { encoding: 'utf8', timeout: 20_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 };
