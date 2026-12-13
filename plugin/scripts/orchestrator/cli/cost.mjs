@@ -513,7 +513,8 @@ function turnsAndToolsFor({ rows, from, to }) {
       }
       let detail;
       try {
-        detail = TK.analyzeTranscript(TR.readLines(f.file), { detail: true }).detail;
+        // OPT-11: strict, so a read error part way is skipped as unreadable, never counted as the whole transcript.
+        detail = TK.analyzeTranscript(TR.readLines(f.file, { strict: true }), { detail: true }).detail;
       } catch {
         scan.skipped++;
         continue; // error-ignored: an unreadable transcript is counted as skipped
@@ -571,7 +572,7 @@ function cmdCostReads() {
       }
       let r;
       try {
-        r = TK.analyzeTranscript(TR.readLines(f.file), { detail: true });
+        r = TK.analyzeTranscript(TR.readLines(f.file, { strict: true }), { detail: true }); // OPT-11: a partial read is skipped
       } catch {
         scan.skipped++;
         continue; // error-ignored: an unreadable transcript is counted as skipped

@@ -11,7 +11,8 @@
 //
 // slug, transcriptsDir, agentFileName, agentOfFile, agentTranscriptPath, subagentsDirOf and sessionOfTranscript are pure; findAgentTranscript,
 // readAgentTranscript, listSubagents, listTranscripts, newestTranscript, readSlice, readTail and readLines read the disk and never
-// throw (a read error gives null or an empty list, as the callers did before the move). readLines is the streaming reader
+// throw (a read error gives null or an empty list, as the callers did before the move; readLines with strict: true is the
+// one opt-in exception, OPT-11). readLines is the streaming reader
 // (TM-1): a transcript is read in chunks, never whole (the guard is in lib/__tests__/transcriptMetrics.test.ts).
 //
 // Why one file: the core had five copies of the folder rule and four of the agent-<id>.jsonl search (cli/ask.mjs,
@@ -214,16 +215,20 @@ const LINE_CHUNK = 64 * 1024;
  * generator, so only one chunk and the current line are in memory, never the whole transcript. The lines are without
  * their "\n"; a multibyte character cut by a chunk edge is kept whole (StringDecoder). A file that cannot be opened or
  * read gives no more lines (never throws, like the other readers here); the file is closed when the loop ends or breaks.
+ * OPT-11: `strict: true` (the cost paths that need complete data: cli/cost.mjs, the hook-context.mjs cost guard) throws
+ * instead: a file that cannot be opened, and a read error part way ("partial read"), so the caller reports the
+ * transcript as unreadable and never counts a partial read as whole.
  * @param {string} filePath
- * @param {{ start?: number, chunkBytes?: number }} [o]
+ * @param {{ start?: number, chunkBytes?: number, strict?: boolean }} [o]
  * @returns {Generator<string>}
  */
-function* readLines(filePath, { start = 0, chunkBytes = LINE_CHUNK } = {}) {
+function* readLines(filePath, { start = 0, chunkBytes = LINE_CHUNK, strict = false } = {}) {
   const { StringDecoder } = require('node:string_decoder');
   let fd;
   try {
     fd = fs.openSync(filePath, 'r');
-  } catch {
+  } catch (e) {
+    if (strict) throw e;
     return; // error-ignored: a missing or unreadable transcript has no lines
   }
   try {
@@ -235,8 +240,9 @@ function* readLines(filePath, { start = 0, chunkBytes = LINE_CHUNK } = {}) {
       let n;
       try {
         n = fs.readSync(fd, buf, 0, buf.length, pos);
-      } catch {
-        break; // error-ignored: the lines read so far stand
+      } catch (e) {
+        if (strict) throw new Error(`partial read of ${filePath} at byte ${pos}: ${e?.message ?? e}`, { cause: e });
+        break; // error-ignored: the lines read so far stand (strict: false only)
       }
       if (n <= 0) break;
       pos += n;
