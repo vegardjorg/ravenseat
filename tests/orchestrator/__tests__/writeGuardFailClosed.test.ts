@@ -192,3 +192,27 @@ describe('read guard: an internal error before the privatePaths decision is a de
     expect(r.out).toBeNull();
   });
 });
+
+// HOOK-FAILCLOSED-1 review M1: setup --settings removes every rule recorded in <dataFolder>/permissions-deny-managed.json
+// that it no longer ships (setup.mjs mergeDeny), so a forged record would make it remove the owner's own deny rule. The
+// record is a protected state file like permissions-managed.json.
+describe('the deny-rule record is a protected state file', () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const WG = require('../../../plugin/scripts/orchestrator/lib/writeGuard.js') as {
+    assessWrite: (x: { agentType: string | null; filePath: string; folder: string; guardedTypes?: Set<string>; platform?: string }) => { reason: string } | null;
+  };
+  const FOLDER = path.resolve(os.tmpdir(), 'ravenseat-wg-deny', 'q');
+  const types = new Set(['reviewer']);
+  const at = (f: string) => path.join(FOLDER, f);
+
+  it('denies a queue agent the record and its temporary file; lets the orchestrator and look-alikes through', () => {
+    for (const agentType of ['track', 'ravenseat:track', 'track-d', 'ravenseat:reviewer']) {
+      expect(WG.assessWrite({ agentType, filePath: at('permissions-deny-managed.json'), folder: FOLDER, guardedTypes: types })?.reason).toMatch(/deny rules/);
+      expect(WG.assessWrite({ agentType, filePath: at('permissions-deny-managed.json.3.tmp'), folder: FOLDER, guardedTypes: types })).not.toBeNull();
+      expect(WG.assessWrite({ agentType, filePath: at('PERMISSIONS-DENY-MANAGED.json'), folder: FOLDER, guardedTypes: types, platform: 'win32' })).not.toBeNull();
+    }
+    expect(WG.assessWrite({ agentType: null, filePath: at('permissions-deny-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'app', 'permissions-deny-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+    expect(WG.assessWrite({ agentType: 'track', filePath: at('my-permissions-deny-managed.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+  });
+});

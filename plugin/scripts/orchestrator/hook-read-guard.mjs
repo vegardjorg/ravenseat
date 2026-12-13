@@ -23,8 +23,10 @@
 //     report or a transcript. The main session is never stopped (it has no agent_type).
 // Every denial is one row in the time log (lib/guardLog.js, guardLog.enabled): guard, rule, agent type, task, never the path.
 // Fails CLOSED on an internal error up to the privatePaths decision (HOOK-FAILCLOSED-1: stdin that does not parse, a
-// rule that throws): a deny with one reason line (guards.onHookFailure "allow": no answer). The main session (no
-// agent_type) and the read-hygiene rules after that decision fail OPEN: no output and exit 0.
+// rule that throws): a deny with one reason line (guards.onHookFailure "allow": no answer). Stdin that does not parse is
+// denied for every caller, the main session too, since agent_type is not known at that point. Once the payload parses,
+// the main session (no agent_type) and the read-hygiene rules after the privatePaths decision fail OPEN: no output and
+// exit 0.
 // Smoke test: echo '{"agent_type":"track","tool_input":{"file_path":"CLAUDE.md"}}' | node scripts/orchestrator/hook-read-guard.mjs
 // =============================================================
 import fs from 'node:fs';
