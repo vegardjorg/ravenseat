@@ -42,6 +42,12 @@ describe('GATE-FASTLANE-1: receiveLane, the decision from the plan', () => {
     expect(r.fast).toBe(true);
     expect(r.line).toMatch(/^FAST LANE: MODEL-AB-1's quick gate plan is small \(8 test files, estimated 5 s\)/);
     expect(r.line).toMatch(/gateQueue\.fastMaxMin/);
+    // Hotfix 13.12 (P0-2): the lane has gate slots of its own, not an evidence lock of its own, so the line never
+    // promises that it skips a merge's full run of the same project; a run that reaches the cap runs again in the
+    // normal lane (it does not stop).
+    expect(r.line).not.toMatch(/never behind a merge/);
+    expect(r.line).toMatch(/still waits for this project's evidence lock while another run of this project records evidence/);
+    expect(r.line).toMatch(/runs again in the normal lane/);
     // Unit tests only counts as small whatever the file count, while the estimate is under the cap.
     expect(GQ.receiveLane({ estimate: { seconds: 40, files: 300 }, unitOnly: true, setup: setup(), env: {} }).fast).toBe(true);
   });
@@ -73,6 +79,18 @@ describe('GATE-FASTLANE-1 (A3): the gate time apart from the waits', () => {
       'GATE TIME (K-1): ran 5.9 s after 11 min in the gate queue (receive lane 0 s, gate slot 11 min).',
     );
     expect(GQ.gateTimeLine({ id: 'K-1', ranSec: 5.7, fast: true })).toBe('GATE TIME (K-1): ran 5.7 s in the fast lane, no wait for the gate queue.');
+  });
+
+  it('P0-2: time outside the gate queue (the evidence lock a same-project run holds, set-up) is named, never hidden', () => {
+    // A fast-lane run that waited 30 min for the evidence lock: "no wait for the gate queue" alone hid that.
+    expect(GQ.gateTimeLine({ id: 'K-1', ranSec: 5.7, fast: true, wallSec: 1805.7 })).toBe(
+      "GATE TIME (K-1): ran 5.7 s in the fast lane, no wait for the gate queue; 30 min more went to set-up and other waits (such as this project's evidence lock, held while another run of it records evidence).",
+    );
+    expect(GQ.gateTimeLine({ id: 'K-1', ranSec: 5.9, slotWaitSec: 660, wallSec: 1265.9 })).toBe(
+      "GATE TIME (K-1): ran 5.9 s after 11 min in the gate queue (receive lane 0 s, gate slot 11 min); 10 min more went to set-up and other waits (such as this project's evidence lock, held while another run of it records evidence).",
+    );
+    // Under a minute of set-up is noise: the line stays short.
+    expect(GQ.gateTimeLine({ id: 'K-1', ranSec: 5.7, fast: true, wallSec: 30 })).toBe('GATE TIME (K-1): ran 5.7 s in the fast lane, no wait for the gate queue.');
   });
 });
 
