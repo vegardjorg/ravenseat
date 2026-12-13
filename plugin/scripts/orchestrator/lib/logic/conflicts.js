@@ -224,6 +224,13 @@ function blockerParts(o, tasks, resolved = []) {
   const h = [];
   const perId = perIdFor(tasks);
   for (const dep of o.depends_on ?? []) {
+    // `<repo>:<id>`: a task in another repo's queue (lib/crossRepo.js, XREPO-DEP-1), read only and cached; it waits
+    // until that task is done there, and on any doubt (unknown repo, unreadable file, unknown id) with its reason.
+    if (require('../crossRepo.js').isRepoDep(dep)) {
+      const b = require('../crossRepo.js').blockerFromConfig(dep, cfg());
+      if (b) h.push(b);
+      continue;
+    }
     const d = perId.get(dep);
     if (!d) h.push({ type: 'depends_on', id: dep, status: null, text: `depends on unknown ${dep}` });
     else if (d.status !== 'done')

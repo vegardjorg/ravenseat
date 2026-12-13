@@ -241,10 +241,65 @@ describe('lite add --depends (cli/tasks.mjs)', () => {
       expect(bad.stderr + bad.stdout).toContain('names unknown repo repo-c (known repos: repo-b)');
       const typo = run('add', 'Later', '--depends', 'T-999');
       expect(typo.stderr + typo.stdout).toContain('unknown task(s): T-999');
+      // edit goes through validate (logic/validate.js): an unknown repo name is refused, a known one is kept.
+      const id = tasks.at(-1).id;
+      const editBad = run('edit', id, '--json', JSON.stringify({ depends_on: ['repo-c:T-2'] }));
+      expect(editBad.status).not.toBe(0);
+      expect(editBad.stderr + editBad.stdout).toContain('names unknown repo repo-c (known repos: repo-b)');
+      const editOk = run('edit', id, '--json', JSON.stringify({ depends_on: ['repo-b:T-2'] }));
+      expect(editOk.status, editOk.stderr + editOk.stdout).toBe(0);
+      // Full add (--json) also goes through validate.
+      const jsonBad = run('add', '--json', JSON.stringify({ title: 'J', depends_on: ['repo-c:T-3'] }));
+      expect(jsonBad.status).not.toBe(0);
+      expect(jsonBad.stderr + jsonBad.stdout).toContain('names unknown repo repo-c');
     } finally {
       fs.rmSync(q, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   }, 60000);
+});
+
+describe('wired: blockerParts and validate read repos from queue.config.json', () => {
+  type Blocker = { type: string; id?: string; text: string };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
+    blockerParts: (o: object, tasks: object[], resolved?: string[]) => Blocker[];
+    validate: (o: object, existing?: object[], register?: object) => string[];
+    resetConfig: () => void;
+  };
+  const saved = { root: process.env.QUEUE_ROOT, config: process.env.QUEUE_CONFIG };
+  const put = (k: 'QUEUE_ROOT' | 'QUEUE_CONFIG', v: string | undefined) => {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  };
+  beforeAll(() => {
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ repos }));
+    put('QUEUE_ROOT', root);
+    put('QUEUE_CONFIG', path.join(root, 'queue.config.json'));
+    L.resetConfig();
+  });
+  afterAll(() => {
+    put('QUEUE_ROOT', saved.root);
+    put('QUEUE_CONFIG', saved.config);
+    L.resetConfig();
+  });
+  const task = (depends_on: string[]) => ({ id: 'A-1', title: 'a', domain: 'a', class: 'K', mission: 'm', status: 'waiting', depends_on });
+  const deps = (o: object) => L.blockerParts(o, [o]).filter((b) => b.type === 'depends_on');
+
+  it('blockerParts: waits with the repo and status while not done, nothing once done', () => {
+    writeQueue({ tasks: [{ id: 'T-012', status: 'review' }, { id: 'T-013', status: 'done' }] });
+    expect(deps(task(['repo-b:T-012'])).map((b) => b.text)).toEqual(['waiting on repo-b:T-012 (review)']);
+    expect(deps(task(['repo-b:T-013']))).toEqual([]);
+  });
+  it('blockerParts: an unknown repo or id waits with its reason, never "met"', () => {
+    writeQueue({ tasks: [{ id: 'T-013', status: 'done' }] });
+    expect(deps(task(['repo-c:T-013']))[0]?.text).toMatch(/repo-c is not in repos/);
+    expect(deps(task(['repo-b:T-999']))[0]?.text).toBe('waiting on repo-b:T-999 (unknown task in repo-b)');
+  });
+  it('validate (add and edit): refuses an unknown repo name with the known ones, takes a known one', () => {
+    expect(L.validate(task(['repo-c:T-1']))).toContain('depends_on repo-c:T-1 names unknown repo repo-c (known repos: repo-b)');
+    expect(L.validate(task(['repo-b:T-1']))).toEqual([]);
+    expect(L.validate(task(['Repo-B:T-1']))).toContain('depends_on Repo-B:T-1 is not <repo>:<id>');
+  });
 });
 
 describe('doctor and diagnose: a repo entry is never an unknown dependency', () => {

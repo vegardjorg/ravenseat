@@ -48,6 +48,9 @@ function validate(o, existing = [], register) {
   for (const field of ['depends_on', 'waiting_on', 'merge_waiting_on', 'owned_files', 'owner_db', 'shared_patch', 'reads'])
     if (Array.isArray(o[field]) && o[field].some((x) => typeof x !== 'string'))
       error.push(`${field} must be a list of text`);
+  // depends_on `<repo>:<id>` (lib/crossRepo.js, XREPO-DEP-1): a malformed entry, or a repo name not in `repos` (with
+  // the known names). The other repo's task itself is not checked here: it waits in blockerParts until done there.
+  error.push(...require('../crossRepo.js').errorsFromConfig(o, require('./base.js').cfg()));
   // `fixes`: the task(s) this one fixes (lib/fixLinks.js). The shape here; add and edit also check that the ids exist.
   error.push(...require('../fixLinks.js').fixesShapeError(o));
   // `sources`: the task's own reading material ([{ path, anchor?, role? }], narrowing its plan entry), checked with the
