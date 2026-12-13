@@ -4,7 +4,8 @@
 //   2. the WARN at 2x an agent type's 14-day median per turn (a minimum n, measurement only),
 //   3. the split into build, review and fix round (`<id>-rN`, and a continuation of the same agent after receive),
 //   4. the per-task statistics by start date,
-//   5. the cost breakdown: orchestrator line, the unknown share with its source, week over week.
+//   5. the cost breakdown: orchestrator line, the unknown share with its source, week over week,
+//   7. by model (MODEL-AB-1): per model (or any row setting) and class, fix rounds by model, reviewers by type and model.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 
@@ -377,6 +378,95 @@ describe('5. the breakdown: orchestrator, unknown with its source, week over wee
   });
 });
 
+// ---- 7. By model (MODEL-AB-1): cost and fix rounds per model and class, read from the agents' own rows ----
+describe('7. by model: the split per model (or any row setting) and class', () => {
+  const isReviewer = (t: string) => String(t).startsWith('reviewer');
+  const opus = 'claude-opus-5-5';
+  const sonnet = 'claude-sonnet-5';
+  // The time log: each agent's own rows name its model. B runs on Sonnet by a per-task override although the config
+  // would say Opus for K: the rows decide, never the config.
+  const rows = [
+    done({ time: at(1), agent_id: 'a1', agent_type: 'track', track: 'A-1', model: opus, effort: 'high', tokens: { output: 1 } }),
+    done({ time: at(2), agent_id: 'a1r', agent_type: 'track', track: 'A-1-r1', model: sonnet, effort: 'medium', tokens: { output: 1 } }),
+    done({ time: at(3), agent_id: 'rv1', agent_type: 'reviewer-gap', track: 'A-1', model: sonnet, effort: 'medium', tokens: { output: 1 } }),
+    done({ time: at(4), agent_id: 'b1', agent_type: 'track', track: 'B-1', model: sonnet, tokens: { output: 1 } }),
+    done({ time: at(5), agent_id: 'rv2', agent_type: 'reviewer-gap', track: 'B-1', model: sonnet, tokens: { output: 1 } }),
+    // C has no model field, only byModel: its one model counts.
+    { event: 'done', time: at(6), agent_id: 'c1', agent_type: 'track', track: 'C-1', byModel: { [sonnet]: { tokens: { output: 1 } } }, tokens: { output: 1 } },
+    done({ time: at(7), agent_id: 'd1', agent_type: 'track', track: 'D-1', model: opus, tokens: { output: 1 } }),
+  ];
+  const queue = {
+    tasks: [
+      {
+        id: 'A-1', class: 'K', status: 'done', started: at(0), findings: { H: 1, M: 2, L: 0 },
+        resumed: [{ round: 1, reason: 'fix', cause: 'review-H' }],
+        cost: { usd: 4.5, agents: [
+          { agent: 'a1', type: 'track', usd: 3, phase: 'build' },
+          { agent: 'a1r', type: 'track', usd: 1, phase: 'fix' },
+          { agent: 'rv1', type: 'reviewer-gap', usd: 0.5, findings: { H: 1, M: 2, L: 0 }, phase: 'review' },
+        ] },
+      },
+      {
+        id: 'B-1', class: 'K', status: 'done', started: at(0), findings: { H: 0, M: 0, L: 1 },
+        cost: { usd: 1.2, agents: [
+          { agent: 'b1', type: 'track', usd: 1 },
+          { agent: 'rv2', type: 'reviewer-gap', usd: 0.2, findings: { H: 0, M: 0, L: 1 } },
+        ] },
+      },
+      { id: 'C-1', class: 'K', status: 'cancelled', started: at(0), cost: { usd: 2, agents: [{ agent: 'c1', type: 'track', usd: 2 }] } },
+      { id: 'D-1', class: 'D', status: 'done', started: at(0), cost: { usd: 5, agents: [{ agent: 'd1', type: 'track', usd: 5 }] } },
+      // Not measured yet: left out.
+      { id: 'E-1', class: 'K', status: 'running', started: at(0) },
+    ],
+  };
+  const defectsOf = (o: { id: string }) => (o.id === 'A-1' ? 1 : 0);
+
+  it('mixed opus and sonnet rows give the right split per model and class (the rows decide, not the config)', () => {
+    const s = C.splitBy({ queue, rows, isReviewer, defectsOf });
+    expect(s.key).toBe('model');
+    const g = (value: string, cls: string) => s.groups.find((x: { value: string; class: string }) => x.value === value && x.class === cls);
+    expect(s.groups).toHaveLength(3);
+    expect(g(opus, 'K')).toMatchObject({
+      tasks: 1, merged: 1, usd: 4.5, usd_per_merged: 4.5, fix_rounds: 1, fix_per_task: 1, causes: { 'review-H': 1 },
+      H: 1, M: 2, h_per_task: 1, m_per_task: 2,
+    });
+    // B (done) and C (cancelled): all their spend over the one merged task.
+    expect(g(sonnet, 'K')).toMatchObject({ tasks: 2, merged: 1, usd: 3.2, usd_per_merged: 3.2, fix_rounds: 0, fix_per_task: 0, H: 0, M: 0 });
+    expect(g(opus, 'D')).toMatchObject({ tasks: 1, merged: 1, usd: 5, usd_per_merged: 5 });
+  });
+
+  it('fix rounds by their own model, and reviewers per type and model with findings and defects after merge', () => {
+    const s = C.splitBy({ queue, rows, isReviewer, defectsOf });
+    // A's fix round ran on Sonnet inside an Opus task: it counts under Sonnet here, with no further round after it.
+    expect(s.fixRounds).toEqual([{ value: sonnet, rounds: 1, usd: 1, usd_per_round: 1, again: 0 }]);
+    expect(s.reviewers).toEqual([
+      { type: 'reviewer-gap', value: sonnet, runs: 2, reviewed: 2, H: 1, M: 2, h_per_review: 0.5, m_per_review: 1, tasks: 2, defects: 1, defects_per_task: 0.5 },
+    ]);
+  });
+
+  it('splits on any setting the rows record (effort here); an agent without it is "unrecorded"', () => {
+    const s = C.splitBy({ queue, rows, isReviewer, key: 'effort' });
+    const values = s.groups.map((x: { value: string; class: string; tasks: number }) => `${x.value}/${x.class}/${x.tasks}`).sort();
+    expect(values).toEqual(['high/K/1', 'unrecorded/D/1', 'unrecorded/K/2']);
+    expect(s.fixRounds[0].value).toBe('medium');
+  });
+
+  it('--since keeps the tasks started in the window; the lines name the key and the groups', () => {
+    const late = { tasks: [...queue.tasks, { id: 'F-1', class: 'K', status: 'done', started: at(60), cost: { usd: 9, agents: [{ agent: 'f1', type: 'track', usd: 9 }] } }] };
+    const s = C.splitBy({ queue: late, rows, isReviewer, from: T0 + 30 * 60_000 });
+    expect(s.groups).toEqual([expect.objectContaining({ value: 'unrecorded', class: 'K', tasks: 1, usd: 9 })]);
+    const text = C.splitLines(C.splitBy({ queue, rows, isReviewer, defectsOf }), 'all time').join('\n');
+    expect(text).toMatch(/By model and class \(all time\)/);
+    expect(text).toMatch(/claude-opus-5-5\s+K\s+1 task\(s\), 1 merged, \$4\.50 per merged, 1\.00 fix round\(s\) per task \(review-H 1\), H\/M per task 1\.00\/2\.00/);
+    expect(text).toMatch(/Fix rounds by model/);
+    expect(text).toMatch(/Reviewers by type and model/);
+    expect(text).toMatch(/reviewer-gap\s+claude-sonnet-5\s+2 run\(s\), H\/M per review 0\.50\/1\.00, 1 defect\(s\) after merge in 2 task\(s\)/);
+    expect(C.splitLines({ key: 'model', groups: [], fixRounds: [], reviewers: [] }, 'x')).toEqual([
+      'By model and class (x): no measured tasks in the window.',
+    ]);
+  });
+});
+
 // ---- Process: `set <id> done` prints the WARN, stores the new fields, and `cost` shows the new sections ----
 describe('queue.mjs set done and cost with the new measurements', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -466,6 +556,13 @@ describe('queue.mjs set done and cost with the new measurements', () => {
       expect(cost.out).toMatch(/Week over week/);
       expect(cost.out).toMatch(/Per turn/);
       expect(cost.out).toMatch(/by start date/);
+
+      // MODEL-AB-1: the model comes from the agent's own rows (the done row says claude-opus-5-5).
+      const byModel = run('cost', '--by-model');
+      expect(byModel.code, byModel.error).toBe(0);
+      expect(byModel.out).toMatch(/By model and class/);
+      expect(byModel.out).toMatch(/claude-opus-5-5\s+K\s+1 task\(s\), 1 merged/);
+      expect(byModel.out).not.toMatch(/Where the cost went/);
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }
