@@ -123,17 +123,9 @@ describe('a gate command and the shared .git', () => {
     expect(fs.readFileSync(hookOut, 'utf8').trim()).toBe(TOKEN);
   });
 
-  it('a gate that leaves hooks and config alone stays green; the entry has no tamper fields', () => {
-    const p = project({ gates: { quick: ['node -e "process.exit(0)"'] } });
-    const r = p.gates();
-    expect(r.code).toBe(0);
-    expect(r.out).toContain('ALL GREEN');
-    expect(p.evidence().at(-1)).toMatchObject({ ok: true });
-    expect(p.evidence().at(-1)).not.toHaveProperty('tampered');
-    expect(p.evidence().at(-1)).not.toHaveProperty('tamper_reason');
-  });
-
-  it('a config value that runs a program is red and named, never with its value; other config is not watched', () => {
+  // TEST-TRIM-1: three cases on two projects (was four projects): the green one with an unwatched config change and no
+  // tamper fields, then a moved hooks folder on the same project with the gate list written again.
+  it('a config value that runs a program is red and named, never with its value; other config is not watched and leaves no tamper fields; a moved hooks folder is red and named', () => {
     const SECRET = 'value-that-must-not-be-echoed';
     const p = project({ gates: { quick: [`git config core.sshCommand ${SECRET}`, 'git config alias.st status'] } });
     const r = p.gates();
@@ -144,15 +136,17 @@ describe('a gate command and the shared .git', () => {
     expect(p.evidence().at(-1)).toMatchObject({ ok: false, tampered: true });
 
     const q = project({ gates: { quick: ['git config user.nickname someone'] } });
-    expect(q.gates().code).toBe(0);
-  });
-
-  it('a moved hooks folder (core.hooksPath) is red and named', () => {
-    const p = project({ gates: { quick: ['git config core.hooksPath elsewhere'] } });
-    const r = p.gates();
-    expect(r.code).toBe(1);
-    expect(r.out).toContain('the effective hooks folder moved');
-    expect(r.out).toContain('core.hookspath');
+    const green = q.gates();
+    expect(green.code).toBe(0);
+    expect(green.out).toContain('ALL GREEN');
+    expect(q.evidence().at(-1)).toMatchObject({ ok: true });
+    expect(q.evidence().at(-1)).not.toHaveProperty('tampered');
+    expect(q.evidence().at(-1)).not.toHaveProperty('tamper_reason');
+    fs.writeFileSync(path.join(q.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', gates: { quick: ['git config core.hooksPath elsewhere'] } }));
+    const moved = q.gates();
+    expect(moved.code).toBe(1);
+    expect(moved.out).toContain('the effective hooks folder moved');
+    expect(moved.out).toContain('core.hookspath');
   });
 
   it('a track\'s own run is red too and records nothing', () => {
