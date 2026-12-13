@@ -113,9 +113,10 @@
 // "CI GREEN at T (CI), a run that already finished on exactly this commit". Friction: none added (it removes a local
 // full run where CI already proved the tip); one gh call per push-check and per guarded base push while it is on and
 // the tip has no local proof. Off by default because it trusts the remote CI setup in place of the local gates.
-// Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/openWindow/watchWindow/extendWindow/
-// closeWindow/liveWindows/pushProof (one small file and the run folder beside it, written atomically; git through an
-// injected runner; a sealed write and a window's check ask the OS through lib/evidenceWitness.js).
+// Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/openWindow/prepareWindow/pruneWindows/
+// watchWindow (a worker thread, runWatch)/extendWindow/closeWindow/liveWindows/pushProof (one small file and the run
+// folder beside it, written atomically; git through an injected runner; a sealed write and a window's check ask the OS
+// through lib/evidenceWitness.js).
 // Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts;
 // the lock in lib/__tests__/gateEvidenceAppendLock.test.ts; the run windows and run files (EVIDENCE-LOCK-1) and their
 // forgery red team (review r1) in __tests__/gateEvidenceRunFiles.test.ts.
@@ -493,6 +494,8 @@ function append(file, e, o = {}) {
       writeStore(file, add(parseStore(readRaw(file)), e));
       return true;
     }
+    // Review r2 L3: this process's OS start time is read before the lock (once; a sealed line names it).
+    if (liveWindows(file).length) require('./evidenceWitness.js').selfStartMs();
     const r = withStoreLock(file, () => ({ pending: writeLocked(file, e) }), o);
     // A sealed write waits, with the lock back, until the other windows' OS checks have seen it (review r1).
     if (r.ran) awaitChecks(file, r.value?.pending ?? null, { ackWaitMs: o.ackWaitMs });
@@ -519,24 +522,41 @@ function append(file, e, o = {}) {
 // Readers (readStore) see the compacted entries, then the sealed run files in the order they were written; an unsealed
 // file is never read. A window whose pid is gone or whose `until` passed is not live (a run that died leaves none that
 // counts); openWindow removes such windows, and those whose pid now runs another process (pid and start time from the OS).
-// Who wrote a sealed file (review r1, owner answer 13.12 [om-08418d709dc0]: an OS process check, never env): the sealed
-// line names the writer's pid and start time, and the writer keeps a witness child naming the file alive until every
-// other live window has checked it (lib/evidenceWitness.js judgeSeal). A window checks each new sealed name while its
-// commands run (watchWindow, in gates.mjs) and again when it records; a name the OS does not confirm, or whose writer runs
-// inside a gate run with a window open (a gate command, with or without its env, by hand or through append), is removed
-// and the run is red tampered. A run that finds the store changed leaves a tamper note for every other live window
-// (notes.json), so a tamper is not pinned only on whichever run records first. Limits: lib/evidenceWitness.js header.
+// Who wrote a sealed file (review r1, owner 13.12, OS writer check: never env): the sealed line names the writer's pid
+// and OS start time, and the writer keeps a witness child naming the file alive until every other live window has
+// checked it (lib/evidenceWitness.js judge: also a known writer by its OS command line, never an orphan). A window checks
+// each new sealed name while its commands run (watchWindow: a worker thread, so a busy or blocked main thread of the run,
+// such as the clean copy's setup or the wait for the lock to record, never stops it) and again under the lock when it
+// records; that run's watch is stopped only there, after the check.
+// Review r2, each window's own check decides (owner 13.12, F-M1): a run is red tampered for what IT saw: its compacted
+// file or its old run files changed, an unsealed new file, a sealed name whose writer runs inside THIS run's tree, or one
+// the OS cannot tie to any run (writer gone, no witness, an orphan, not a known writer). A sealed name whose writer runs
+// inside ANOTHER window's tree is removed without making this run red: that window's own watch saw it (its verdict names
+// itself as the owner) and that run goes red. A tamper note (notes.json) is only a warning for the other windows.
+// A process list that cannot be read gives no verdict and is asked again (F-H1); a run that still has an unchecked
+// sealed name at its record records no evidence and says to run the gate again, never "tampered".
+// Limits (all same-user, on purpose): the acks and notes are plain files, so a gate command can forge an ack (a writer
+// then stops waiting early and its file is refused: that run's evidence is lost and its gate runs again, never green
+// for a forger) or delete a note (only a warning); a write removed within one watch tick (WATCH_MS) by another window's
+// record is not seen by the run it came from, which then stays green with a warning; lib/evidenceWitness.js header.
 const RUN_DIR = 'gate-evidence.d';
 const SEALED_NAME = 'sealed.json';
 const WINDOWS_NAME = 'windows';
 const NOTES_NAME = 'notes.json';
 const ACKS_NAME = 'acks';
+/** A window file's hand-over marker (the fast lane's capped run reran itself in the normal lane), beside <id>.json. */
+const HANDED_OVER = '.closed';
 /** The longest a window counts as live, whatever its run asked for. */
 const WINDOW_MAX_SEC = 24 * 3600;
-/** How long a sealed writer waits for the other windows' checks (each normally answers in about a second). */
-const ACK_WAIT_MS = 20_000;
-/** A window whose check has not beaten for this long is not waited for (its run is busy or gone). */
+/**
+ * How long a sealed writer waits at most for the other windows' checks (each normally answers in about a second; the
+ * watch runs in a worker thread, so only a process list that keeps failing makes it longer).
+ */
+const ACK_WAIT_MS = 120_000;
+/** A window whose watch has not beaten for this long is not waited for (its process hangs or is gone). */
 const BEAT_STALE_MS = 15_000;
+/** How often the record asks the OS again for its process list when it cannot be read (review r2 F-H1). */
+const TABLE_TRIES = 3;
 /** How often a window looks for new sealed names while its commands run. */
 const WATCH_MS = 500;
 const textHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -627,7 +647,8 @@ function liveWindows(file, { except = null, now = Date.now() } = {}) {
     if (!n.endsWith('.json') || n === `${except}.json`) continue;
     try {
       const w = JSON.parse(fs.readFileSync(path.join(windowsDir(file), n), 'utf8'));
-      if (Number.isInteger(w?.pid) && Date.parse(w.until) > now && pidAlive(w.pid)) out.push({ id: n.slice(0, -5), ...w });
+      const until = Date.parse(w?.until);
+      if (Number.isInteger(w?.pid) && Number.isFinite(until) && until > now && pidAlive(w.pid)) out.push({ id: n.slice(0, -5), ...w });
     } catch {
       // error-ignored: a broken or vanished window is not live
     }
@@ -682,7 +703,7 @@ function writeLocked(file, e, { except = null } = {}) {
 const ackFile = (file, name, windowId) => path.join(runDir(file), ACKS_NAME, `${name}@${windowId}`);
 const beatFile = (file, windowId) => path.join(runDir(file), ACKS_NAME, `${windowId}.beat`);
 
-/** Does window `w` still check (its file is there, its pid runs, its check beat lately)? */
+/** Does window `w` still check (its file is there, its pid runs, its watch beat lately)? */
 function stillChecking(file, w, now = Date.now()) {
   const { pidAlive } = require('./mergeLock.js');
   if (!fs.existsSync(path.join(windowsDir(file), `${w.id}.json`)) || !pidAlive(w.pid)) return false;
@@ -697,7 +718,8 @@ function stillChecking(file, w, now = Date.now()) {
 
 /**
  * After a sealed write, with the lock back: waits (bounded) until every other window that checks has checked the name
- * (its ack), then ends the witness. A window that stops checking is not waited for; it checks again when it records.
+ * (its ack), then ends the witness. A window that stops checking (its file gone, its process gone or hung) is not
+ * waited for. The watch beats from a worker thread (watchWindow), so a run busy on its main thread is still waited for.
  */
 function awaitChecks(file, pending, { ackWaitMs = ACK_WAIT_MS, pollMs = 100 } = {}) {
   if (!pending) return;
@@ -716,6 +738,7 @@ function awaitChecks(file, pending, { ackWaitMs = ACK_WAIT_MS, pollMs = 100 } = 
 /** Writes this window's ack for each name (the writers waiting in awaitChecks go on). Any error: they stop at the time limit. */
 function ackNames(file, windowId, names) {
   try {
+    if (!names.length) return;
     fs.mkdirSync(path.join(runDir(file), ACKS_NAME), { recursive: true });
     for (const n of names) fs.writeFileSync(ackFile(file, n, windowId), '');
   } catch {
@@ -723,7 +746,7 @@ function ackNames(file, windowId, names) {
   }
 }
 
-/** The tamper notes ({ windowId: reason }), {} when none. */
+/** The tamper notes ({ windowId: text }), {} when none. Warnings only (review r2 F-M1). */
 function readNotes(file) {
   try {
     const n = JSON.parse(fs.readFileSync(path.join(runDir(file), NOTES_NAME), 'utf8'));
@@ -733,12 +756,17 @@ function readNotes(file) {
   }
 }
 
+/** This process as a window owner: its pid and OS start time. */
+function selfOwner() {
+  return { pid: process.pid, start: require('./evidenceWitness.js').selfStartMs() };
+}
+
 /**
  * The window owners a writer must not run under: every window file of the store, every owner this window saw before
- * (a window file a gate command removed still counts) and this process (the run being checked). { pid, start }.
+ * (a window file a gate command removed still counts) and this window's own process. { pid, start, handedOver? }:
+ * handedOver when the owner left a hand-over marker (the fast lane's capped run, closeWindow).
  */
 function windowOwners(file, win) {
-  const W = require('./evidenceWitness.js');
   const seen = new Map(win.owners ?? []);
   let names = [];
   try {
@@ -747,14 +775,20 @@ function windowOwners(file, win) {
     // error-ignored: no window files
   }
   for (const n of names) {
+    const handedOver = n.endsWith(HANDED_OVER);
+    if (!handedOver && !n.endsWith('.json')) continue;
     try {
       const w = JSON.parse(fs.readFileSync(path.join(windowsDir(file), n), 'utf8'));
-      if (Number.isInteger(w?.pid)) seen.set(`${w.pid}:${w.pidStart ?? ''}`, { pid: w.pid, start: Number.isFinite(w.pidStart) ? w.pidStart : null });
+      if (!Number.isInteger(w?.pid)) continue;
+      const start = Number.isFinite(w.pidStart) ? w.pidStart : null;
+      const k = `${w.pid}:${start ?? ''}`;
+      seen.set(k, { pid: w.pid, start, ...(handedOver || seen.get(k)?.handedOver ? { handedOver: true } : {}) });
     } catch {
       // error-ignored: a broken window file names nobody
     }
   }
-  seen.set(`${process.pid}:${W.selfStartMs()}`, { pid: process.pid, start: W.selfStartMs() });
+  const self = win.self ?? selfOwner();
+  seen.set(`${self.pid}:${self.start ?? ''}`, { pid: self.pid, start: self.start });
   if (win.owners) for (const [k, v] of seen) win.owners.set(k, v);
   return [...seen.values()];
 }
@@ -767,59 +801,121 @@ function unjudged(win, dir) {
   return Object.keys(dir.files).filter((n) => !(n in win.files) && dir.sealed[n] === textHash(dir.files[n]) && WROTE.get(n) !== dir.sealed[n] && win.judged?.get(n)?.hash !== dir.sealed[n]);
 }
 
-/** Judges `names` against one process list and keeps the verdicts on the window. */
+/**
+ * Judges `names` against one process list and keeps the verdicts on the window; returns them. A list that could not be
+ * read gives no verdict at all (review r2 F-H1): the name stays unjudged and is asked again, never stored as refused.
+ */
 function judgeNames(file, win, dir, names, table) {
   const W = require('./evidenceWitness.js');
+  if (!Array.isArray(table)) return [];
   const owners = windowOwners(file, win);
+  const out = [];
   for (const n of names) {
-    const why = W.judgeSeal({ table, name: n, seal: dir.seals[n], owners });
-    win.judged?.set(n, { hash: dir.sealed[n], ok: !why, why });
+    const v = W.judge({ table, name: n, seal: dir.seals[n], owners });
+    if (v.retry) continue;
+    const j = { hash: dir.sealed[n], ok: !v.why, why: v.why, owner: v.owner };
+    win.judged?.set(n, j);
+    out.push({ name: n, ...j });
   }
+  return out;
+}
+
+/** What changed since the window's snapshot in what was there before it: the compacted file, old run files, old sealed lines. Pure. */
+function oldChanged(win, now) {
+  return {
+    changedRaw: now.raw !== win.raw,
+    // A file another window removed (it refused its writer) is not a change here: only a file that is there and differs.
+    changedOld: Object.keys(win.files).filter((n) => n in now.files && now.files[n] !== win.files[n]),
+    changedSealed: Object.keys(win.sealed).filter((n) => n in now.files && now.sealed[n] !== win.sealed[n]),
+  };
 }
 
 /**
- * Checks new sealed names while this window's commands run (gates.mjs, review r1): every `everyMs` it beats, reads the
- * tamper notes and judges the new sealed names with one asynchronous process list, then acks them, so a writer waits
- * about a second and the verdict is in this process's memory when the run records. Timer unref'd; never throws.
+ * Checks new sealed names while this window's commands run (gates.mjs, review r1; review r2 F-H2 and M2: in a WORKER
+ * THREAD, so the run's main thread may block, as in the clean copy's setup or the wait for the lock to record, and the
+ * watch still beats and answers). Every `everyMs` the worker beats; it looks for a change in what was there before the
+ * window and judges the new sealed names with one asynchronous process list, then acks them, so a writer waits about a
+ * second. Its verdicts reach this window's memory through a message port the main thread reads synchronously (drain),
+ * never through a file. `tableFrom`: a module path whose processTable replaces the OS query (tests only; gates.mjs never
+ * passes it). Returns { drain, stop }; stop drains first. Never throws (no watch: the record checks under the lock).
  */
-function watchWindow(win, { everyMs = WATCH_MS } = {}) {
-  if (!win?.id || !win.judged) return { stop() {}, tick: async () => {} };
+function watchWindow(win, { everyMs = WATCH_MS, tableFrom = null } = {}) {
+  const none = { drain() {}, stop() {} };
+  if (!win?.id || !win.judged) return none;
+  try {
+    const { Worker, MessageChannel, receiveMessageOnPort } = require('node:worker_threads');
+    const { port1, port2 } = new MessageChannel();
+    const worker = new Worker(`require(${JSON.stringify(__filename)}).runWatch(require('node:worker_threads').workerData)`, {
+      eval: true,
+      workerData: { port: port2, file: win.file, id: win.id, self: win.self ?? null, raw: win.raw, files: win.files, sealed: win.sealed, owners: [...(win.owners?.values() ?? [])], everyMs, tableFrom },
+      transferList: [port2],
+    });
+    worker.on('error', () => {}); // error-ignored: no watch; the record checks under the lock
+    worker.unref();
+    let stopped = false;
+    const drain = () => {
+      for (let m = receiveMessageOnPort(port1); m; m = receiveMessageOnPort(port1)) {
+        const x = m.message;
+        if (x?.type === 'judged' && typeof x.name === 'string') win.judged.set(x.name, { hash: x.hash, ok: x.ok === true, why: x.why ?? null, owner: x.owner ?? null });
+        else if (x?.type === 'changed' && !win.changedSeen) win.changedSeen = String(x.why);
+      }
+    };
+    const watch = {
+      drain,
+      stop() {
+        if (stopped) return;
+        stopped = true;
+        drain();
+        worker.terminate().catch(() => {}); // error-ignored: it has ended already
+        port1.close();
+      },
+    };
+    win.watch = watch;
+    return watch;
+  } catch {
+    return none; // error-ignored: no worker: the record checks under the lock
+  }
+}
+
+/** The watch's worker thread (watchWindow). Not for other callers. */
+function runWatch(d) {
   const W = require('./evidenceWitness.js');
-  let busy = false;
-  let stopped = false;
-  const tick = async () => {
-    if (busy || stopped) return;
-    busy = true;
+  const table = d.tableFrom ? require(d.tableFrom).processTable : W.processTable;
+  const win = { file: d.file, id: d.id, self: d.self, raw: d.raw, files: d.files, sealed: d.sealed, judged: new Map(), owners: new Map((d.owners ?? []).map((o) => [`${o.pid}:${o.start ?? ''}`, o])) };
+  const beat = () => {
     try {
       fs.mkdirSync(path.join(runDir(win.file), ACKS_NAME), { recursive: true });
       fs.writeFileSync(beatFile(win.file, win.id), '');
-      const note = readNotes(win.file)[win.id];
-      if (note) win.noted = String(note);
-      const dir = readRunDir(win.file);
-      const names = unjudged(win, dir);
-      if (names.length) {
-        const table = await W.processTable();
-        if (!stopped) {
-          judgeNames(win.file, win, dir, names, table);
-          ackNames(win.file, win.id, names);
-        }
-      }
     } catch {
-      // error-ignored: the run checks again when it records
-    } finally {
-      busy = false;
+      // error-ignored: a writer stops waiting for this window once its beat is stale
     }
   };
-  const timer = setInterval(tick, everyMs);
-  timer.unref?.();
-  tick();
-  return {
-    tick,
-    stop() {
-      stopped = true;
-      clearInterval(timer);
-    },
+  beat();
+  // The beat has its own timer: a slow process list (up to 20 s under load) never stops it.
+  setInterval(beat, d.everyMs);
+  let told = false;
+  const tick = async () => {
+    try {
+      const dir = readRunDir(win.file);
+      if (!told) {
+        const c = oldChanged(win, { raw: readRaw(win.file), files: dir.files, sealed: dir.sealed });
+        if (c.changedRaw || c.changedOld.length || c.changedSealed.length) {
+          told = true;
+          d.port.postMessage({ type: 'changed', why: 'the evidence store changed during the run' });
+        }
+      }
+      const names = unjudged(win, dir);
+      if (names.length) {
+        const done = judgeNames(win.file, win, dir, names, await table());
+        for (const v of done) d.port.postMessage({ type: 'judged', ...v });
+        ackNames(win.file, win.id, done.map((v) => v.name));
+      }
+    } catch {
+      // error-ignored: the next tick, and the record under the lock, check again
+    }
+    setTimeout(tick, d.everyMs);
   };
+  tick();
 }
 
 /** What a window keeps in memory: the compacted file's text, the run files' texts and the sealed list. */
@@ -829,25 +925,33 @@ function stateNow(file) {
 }
 
 /**
- * Removes the window files of runs that are gone (review r1 L): the pid does not run, or runs a process that started at
- * another time than the window's owner (a reused pid), or its `until` passed. Caller holds the lock. Without a process
- * list only the pid and `until` count.
+ * Removes the window files (and hand-over markers) of runs that are gone (review r1 L): the pid does not run, or runs a
+ * process that started at another time than the window's owner (a reused pid), or its `until` passed. Review r2 F-L1:
+ * needs no lock and runs only when a window file exists, so the OS query never holds the lock. A window opened after the
+ * list was read counts by its pid only. `table` (tests): the list to use; left out, one OS query.
  */
-function pruneWindows(file, table, now = Date.now()) {
+function pruneWindows(file, { table, now = Date.now() } = {}) {
   const W = require('./evidenceWitness.js');
   const { pidAlive } = require('./mergeLock.js');
   let names = [];
   try {
-    names = fs.readdirSync(windowsDir(file));
+    names = fs.readdirSync(windowsDir(file)).filter((n) => n.endsWith('.json') || n.endsWith(HANDED_OVER));
   } catch {
     return;
   }
+  if (!names.length) return;
+  const at = Date.now();
+  const list = table !== undefined ? table : W.processTableSync();
   for (const n of names) {
     const f = path.join(windowsDir(file), n);
     try {
       const w = JSON.parse(fs.readFileSync(f, 'utf8'));
-      const byOs = Array.isArray(table) && Number.isFinite(w?.pidStart) ? W.liveOwners(table, [{ pid: w.pid, start: w.pidStart }]).length > 0 : pidAlive(w?.pid);
-      if (!(Date.parse(w?.until) > now) || !byOs) fs.rmSync(f, { force: true });
+      // A broken time: `started` counts as newer (only the pid then), `until` as passed.
+      const started = Date.parse(w?.started);
+      const until = Date.parse(w?.until);
+      const newer = !Number.isFinite(started) || started >= at - 2000;
+      const byOs = Array.isArray(list) && !newer && Number.isFinite(w?.pidStart) ? W.liveOwners(list, [{ pid: w.pid, start: w.pidStart }]).length > 0 : pidAlive(w?.pid);
+      if (!Number.isFinite(until) || until <= now || !byOs) fs.rmSync(f, { force: true });
     } catch {
       // error-ignored: a broken window is not live anyway (liveWindows)
     }
@@ -855,29 +959,42 @@ function pruneWindows(file, table, now = Date.now()) {
 }
 
 /**
+ * What a run does before it takes the evidence lock to open its window (review r2 F-L1, L3): reads its own OS start time
+ * once and removes the windows of runs that are gone, so neither OS query is ever made while the lock is held. Never throws.
+ */
+function prepareWindow(file) {
+  try {
+    require('./evidenceWitness.js').selfStartMs();
+    pruneWindows(file);
+  } catch {
+    // error-ignored: openWindow still opens; a gone window is only not pruned
+  }
+}
+
+/**
  * Opens a run's window before its first gate command (EVIDENCE-LOCK-1): under the lock (or `lockHeld`), registers the
- * window (pid, until = now + ceilingSec, at most WINDOW_MAX_SEC; 0 = the most) and takes the snapshot recordRun compares.
+ * window (pid, OS start time, until = now + ceilingSec, at most WINDOW_MAX_SEC; 0 = the most) and takes the snapshot
+ * recordRun compares. The OS queries (prepareWindow) run before the lock; `prune: false` when the caller made them.
  * Bounded wait as append. Never throws: { opened: false, gaveUp?, holders?, waitedMs? } when it could not.
  * @returns {{ opened: boolean, window?: object, gaveUp?: boolean, holders?: object[], waitedMs?: number }}
  */
-function openWindow(file, { ceilingSec = 0, lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, now = Date.now() } = {}) {
+function openWindow(file, { ceilingSec = 0, lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, now = Date.now(), prune = true } = {}) {
   try {
     const id = `gw-${now.toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
     const sec = ceilingSec > 0 ? Math.min(ceilingSec, WINDOW_MAX_SEC) : WINDOW_MAX_SEC;
-    const W = require('./evidenceWitness.js');
+    if (prune) prepareWindow(file);
+    const self = selfOwner();
     const r = withStoreLock(
       file,
       () => {
-        // Review r1 L: windows of runs that are gone go first (one process list per run, about a second on Windows).
-        pruneWindows(file, W.processTableSync(), now);
-        FB.writeJson(path.join(windowsDir(file), `${id}.json`), { pid: process.pid, pidStart: W.selfStartMs(), started: new Date(now).toISOString(), until: new Date(now + sec * 1000).toISOString(), ceilingSec: sec });
+        FB.writeJson(path.join(windowsDir(file), `${id}.json`), { pid: self.pid, pidStart: self.start, started: new Date(now).toISOString(), until: new Date(now + sec * 1000).toISOString(), ceilingSec: sec });
         return stateNow(file);
       },
       { lockHeld, waitMs, pollMs, env, onWait },
     );
     if (!r.ran) return { opened: false, gaveUp: r.gaveUp === true, holders: r.holders ?? [], waitedMs: r.waitedMs };
-    // judged, owners and noted live in this process only (watchWindow and the record fill them).
-    const win = { kind: 'window', id, file, ...r.value, judged: new Map(), owners: new Map(), noted: null };
+    // judged, owners, changedSeen and watch live in this process only (watchWindow and the record fill them).
+    const win = { kind: 'window', id, file, self, ...r.value, judged: new Map(), owners: new Map(), changedSeen: null, watch: null };
     windowOwners(file, win);
     return { opened: true, waitedMs: r.waitedMs, window: win };
   } catch {
@@ -892,7 +1009,8 @@ function extendWindow(win, ceilingSec) {
     const f = path.join(windowsDir(win.file), `${win.id}.json`);
     const w = JSON.parse(fs.readFileSync(f, 'utf8'));
     const until = Date.now() + Math.min(ceilingSec, WINDOW_MAX_SEC) * 1000;
-    if (!(until > Date.parse(w.until))) return false;
+    const was = Date.parse(w.until);
+    if (Number.isFinite(was) && until <= was) return false;
     FB.writeJson(f, { ...w, until: new Date(until).toISOString(), ceilingSec: Math.min(ceilingSec, WINDOW_MAX_SEC) });
     return true;
   } catch {
@@ -900,63 +1018,111 @@ function extendWindow(win, ceilingSec) {
   }
 }
 
-/** Closes a window (its file goes); idempotent. */
-function closeWindow(win) {
+/**
+ * Closes a window (its watch stops, its file goes); idempotent. `handOver` (review r2 F-H3, the fast lane's cap: this
+ * run reruns itself in the normal lane and waits for it): leaves a marker <id>.closed with the same owner, so the other
+ * windows no longer count this process as an owner above the gates.mjs rerun it starts itself (lib/evidenceWitness.js
+ * judge). The marker goes with the process (pruneWindows). A marker for a window that still records makes that run red.
+ */
+function closeWindow(win, { handOver = false } = {}) {
   try {
-    if (win?.id) fs.rmSync(path.join(windowsDir(win.file), `${win.id}.json`), { force: true });
+    win?.watch?.stop();
+    if (!win?.id) return;
+    const f = path.join(windowsDir(win.file), `${win.id}.json`);
+    if (handOver) {
+      const w = JSON.parse(fs.readFileSync(f, 'utf8'));
+      FB.writeJson(path.join(windowsDir(win.file), `${win.id}${HANDED_OVER}`), w);
+    }
+    fs.rmSync(f, { force: true });
   } catch {
     // error-ignored: a window left behind is not live once its pid is gone
   }
 }
 
 /**
- * The tamper check for a window (EVIDENCE-LOCK-1), under the lock: what changed in the store since the snapshot that no
- * locked writer sealed. Returns the reason text or null, and puts the store back: the compacted file and the run files
- * and sealed lines from before the window as they were, every unsealed new file removed; sealed new files stay.
+ * The tamper check for a window (EVIDENCE-LOCK-1), under the lock, with this window's own memory (review r2 F-M1: each
+ * window's own check decides). Returns { reason, warning, unverified }:
+ *   reason      (red tampered) the compacted file, an old run file or an old sealed line changed (now or as the watch
+ *               saw it), an unsealed new file, a sealed name whose writer runs inside this run's tree or that the OS
+ *               ties to no run, or this window's file went or was handed over by someone else;
+ *   warning     another window's tamper note for this one (never red by itself);
+ *   unverified  no reason, but a new sealed name could not be checked (the process list could not be read, TABLE_TRIES
+ *               times): this run records no evidence and runs again (F-H1).
+ * Puts the store back: the compacted file and the old run files as they were, every unsealed, refused or unchecked new
+ * file removed (a name refused because its writer runs inside ANOTHER window's tree too, with a warning note for that
+ * window, but it does not make this run red); confirmed sealed new files stay.
  */
-function windowTamper(file, win) {
+function windowTamper(file, win, { tableSync = null } = {}) {
+  const W = require('./evidenceWitness.js');
   const dirNow = readRunDir(file);
   const now = { raw: readRaw(file), files: dirNow.files, sealed: dirNow.sealed, seals: dirNow.seals };
-  const changedRaw = now.raw !== win.raw;
-  const changedOld = Object.keys(win.files).filter((n) => now.files[n] !== win.files[n]);
-  const changedSealed = Object.keys(win.sealed).filter((n) => now.sealed[n] !== win.sealed[n]);
+  const { changedRaw, changedOld, changedSealed } = oldChanged(win, now);
   const isNew = (n) => !(n in win.files);
   const unsealed = Object.keys(now.files).filter((n) => isNew(n) && now.sealed[n] !== textHash(now.files[n]));
-  // Review r1 H: a new sealed name counts only when the OS confirmed its writer (watchWindow, or here with one list).
-  const pending = win.judged ? unjudged(win, dirNow) : [];
-  if (pending.length) judgeNames(file, win, dirNow, pending, require('./evidenceWitness.js').processTableSync());
   const fresh = Object.keys(now.files).filter((n) => isNew(n) && !unsealed.includes(n));
-  const refused = win.judged ? fresh.filter((n) => WROTE.get(n) !== now.sealed[n] && win.judged.get(n)?.ok !== true) : [];
-  if (fresh.length) ackNames(file, win.id, fresh);
+  // Review r1 H: a new sealed name counts only when the OS confirmed its writer (the watch, or here). r2 F-H1: a list
+  // that cannot be read is asked again, and a name still unchecked then is no verdict.
+  let pending = win.judged ? unjudged(win, dirNow) : [];
+  for (let i = 0; pending.length && i < TABLE_TRIES; i++) {
+    if (i) pauseSync(500);
+    judgeNames(file, win, dirNow, pending, (tableSync ?? W.processTableSync)());
+    pending = unjudged(win, dirNow);
+  }
+  const self = win.self?.pid ?? process.pid;
+  const verdict = (n) => win.judged?.get(n);
+  const check = win.judged ? fresh.filter((n) => WROTE.get(n) !== now.sealed[n] && verdict(n)?.ok !== true) : [];
+  const unverified = check.filter((n) => pending.includes(n));
+  const refused = check.filter((n) => !pending.includes(n));
+  const others = refused.filter((n) => verdict(n).owner != null && verdict(n).owner !== self);
+  const ownOrNobody = refused.filter((n) => !others.includes(n));
+  // A write from this run's own tree the watch saw, that another window's record removed since: still this run's.
+  const seenOwn = win.judged ? [...win.judged.entries()].filter(([n, j]) => !j.ok && j.owner === self && !(n in now.files)).map(([n]) => n) : [];
+  ackNames(file, win.id, fresh.filter((n) => !unverified.includes(n)));
   const notes = readNotes(file);
-  const noted = win.noted ?? notes[win.id] ?? null;
+  const warning = notes[win.id] != null ? String(notes[win.id]) : null;
   const ownGone = win.judged ? !fs.existsSync(path.join(windowsDir(file), `${win.id}.json`)) : false;
+  const handedAway = win.judged ? fs.existsSync(path.join(windowsDir(file), `${win.id}${HANDED_OVER}`)) : false;
   const reasons = [];
-  if (changedRaw || changedOld.length || changedSealed.length || unsealed.length) reasons.push('the evidence store changed during the run');
-  if (refused.length) reasons.push(`a run file whose writer the OS did not confirm (${win.judged.get(refused[0])?.why ?? 'not checked'})`);
-  if (ownGone) reasons.push("this run's window file went during the run");
-  if (noted) reasons.push(`another run found the evidence store changed while this run's window was open (${noted})`);
-  const dir = runDir(file);
-  if (notes[win.id] != null) {
+  if (changedRaw || changedOld.length || changedSealed.length || unsealed.length || win.changedSeen) reasons.push('the evidence store changed during the run');
+  const firstWhy = [...ownOrNobody, ...seenOwn].map((n) => verdict(n)?.why).find(Boolean);
+  if (ownOrNobody.length || seenOwn.length) reasons.push(`a run file whose writer the OS did not confirm (${firstWhy ?? 'not checked'})`);
+  if (ownGone || handedAway) reasons.push("this run's window file went during the run");
+  if (warning != null) {
     delete notes[win.id];
     writeNotes(file, notes);
   }
-  if (!reasons.length) return null;
-  if (changedRaw) {
+  const dir = runDir(file);
+  const remove = [...unsealed, ...refused, ...unverified];
+  if (reasons.length && changedRaw) {
     if (win.raw == null) fs.rmSync(file, { force: true });
     else FB.writeText(file, win.raw);
   }
-  for (const n of changedOld) FB.writeText(path.join(dir, n), win.files[n]);
-  for (const n of [...unsealed, ...refused]) fs.rmSync(path.join(dir, n), { force: true, recursive: true });
-  const kept = Object.fromEntries(fresh.filter((n) => !refused.includes(n)).map((n) => [n, now.seals[n]]));
-  if (Object.keys(win.sealed).length || Object.keys(kept).length) FB.writeJson(path.join(dir, SEALED_NAME), { ...(win.seals ?? {}), ...kept });
-  else fs.rmSync(path.join(dir, SEALED_NAME), { force: true });
-  // Review r1 M: the change is not pinned on one run; every other live window is red too when it records.
-  if (!noted || reasons.length > 1) {
-    const others = liveWindows(file, { except: win.id });
-    if (others.length) writeNotes(file, { ...readNotes(file), ...Object.fromEntries(others.map((w) => [w.id, reasons[0]])) });
+  if (reasons.length) for (const n of changedOld) FB.writeText(path.join(dir, n), win.files[n]);
+  for (const n of remove) fs.rmSync(path.join(dir, n), { force: true, recursive: true });
+  if (remove.length || (reasons.length && (changedOld.length || changedSealed.length))) {
+    const seals = {};
+    for (const n of Object.keys(now.files)) {
+      if (remove.includes(n)) continue;
+      const s = isNew(n) ? now.seals[n] : (win.seals?.[n] ?? now.seals[n]);
+      if (s) seals[n] = s;
+    }
+    if (Object.keys(seals).length) FB.writeJson(path.join(dir, SEALED_NAME), seals);
+    else fs.rmSync(path.join(dir, SEALED_NAME), { force: true });
   }
-  return reasons.join('; ');
+  // Warnings for the other live windows (F-M1: a note never makes a window red; its own check does).
+  const live = liveWindows(file, { except: win.id });
+  const add = {};
+  if (reasons.length) for (const w of live) add[w.id] = `another run found: ${reasons[0]}`;
+  for (const n of others) {
+    const w = live.find((x) => x.pid === verdict(n).owner);
+    if (w) add[w.id] = `another run removed a run file a process of this run wrote (${verdict(n).why})`;
+  }
+  if (Object.keys(add).length) writeNotes(file, { ...readNotes(file), ...add });
+  return {
+    reason: reasons.length ? reasons.join('; ') : null,
+    warning,
+    unverified: !reasons.length && unverified.length ? "another run's sealed write could not be checked (the OS process list could not be read)" : null,
+  };
 }
 
 /** Writes the tamper notes (an empty set removes the file). Caller holds the lock. */
@@ -966,20 +1132,35 @@ function writeNotes(file, notes) {
   else fs.rmSync(f, { force: true });
 }
 
-/** recordRun with a window (EVIDENCE-LOCK-1): the lock only for the compare and the write, then the window closes. */
-function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs }) {
-  const r = withStoreLock(
-    file,
-    () => {
-      const changed = windowTamper(file, win);
-      const reason = [changed, tamperReason].filter(Boolean).join('; ');
-      const pending = writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : e, { except: win.id });
-      closeWindow(win);
-      return { pending, result: reason ? { recorded: true, tampered: true, ...(tamperReason || changed !== 'the evidence store changed during the run' ? { reason } : {}) } : { recorded: true, tampered: false } };
-    },
-    { waitMs, pollMs, env, onWait },
-  );
-  closeWindow(win);
+/**
+ * recordRun with a window (EVIDENCE-LOCK-1): the lock only for the compare and the write, then the window closes.
+ * Review r2 F-H2: the window's watch beats (and answers writers) until this run's own check under the lock is done.
+ */
+function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs, tableSync }) {
+  let r;
+  try {
+    r = withStoreLock(
+      file,
+      () => {
+        win.watch?.drain();
+        const t = windowTamper(file, win, { tableSync });
+        win.watch?.stop();
+        const warn = t.warning ? { warning: t.warning } : {};
+        if (t.unverified) {
+          closeWindow(win);
+          return { pending: null, result: { recorded: false, tampered: false, unverified: true, reason: `${t.unverified}; no evidence recorded, run the gate again`, ...warn } };
+        }
+        const reason = [t.reason, tamperReason].filter(Boolean).join('; ');
+        const pending = writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : e, { except: win.id });
+        closeWindow(win);
+        const plain = !tamperReason && t.reason === 'the evidence store changed during the run';
+        return { pending, result: reason ? { recorded: true, tampered: true, ...(plain ? {} : { reason }), ...warn } : { recorded: true, tampered: false, ...warn } };
+      },
+      { waitMs, pollMs, env, onWait },
+    );
+  } finally {
+    closeWindow(win);
+  }
   if (!r.ran) return { recorded: false, tampered: false, gaveUp: r.gaveUp === true };
   awaitChecks(file, r.value.pending, { ackWaitMs });
   return r.value.result;
@@ -992,16 +1173,18 @@ function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, 
  * for the whole run. Text: when it is the same now, the entry is appended; when it changed during the run, the store is
  * put back to `before` and the entry is appended as RED with `tampered: true` (the tamper check at the top). A
  * `tamperReason` from the caller also makes the entry red and tampered (the store stays as it is unless it changed too);
- * `tamper_reason` then names both, and so does `reason` in the result. Never throws.
+ * `tamper_reason` then names both, and so does `reason` in the result. Never throws. With a window: `unverified` (no
+ * entry, run again; review r2 F-H1) and `warning` (another window's tamper note) as windowTamper says; `tableSync`
+ * replaces the OS query (tests only).
  * @param {{ file: string, before: string|null|object, entry: object|null, tamperReason?: string|null, waitMs?: number,
- *   pollMs?: number, env?: object, onWait?: Function }} r
- * @returns {{ recorded: boolean, tampered: boolean, reason?: string, gaveUp?: boolean }}
+ *   pollMs?: number, env?: object, onWait?: Function, ackWaitMs?: number, tableSync?: Function|null }} r
+ * @returns {{ recorded: boolean, tampered: boolean, reason?: string, gaveUp?: boolean, unverified?: boolean, warning?: string }}
  */
-function recordRun({ file, before, entry: e, tamperReason = null, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, ackWaitMs = ACK_WAIT_MS }) {
+function recordRun({ file, before, entry: e, tamperReason = null, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, ackWaitMs = ACK_WAIT_MS, tableSync = null }) {
   try {
     if (before?.kind === 'window' && !e) closeWindow(before);
     if (!file || !e) return { recorded: false, tampered: false };
-    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs });
+    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, waitMs, pollMs, env, onWait, ackWaitMs, tableSync });
     const storeChanged = readStoreText(file) !== before;
     // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
     if (!storeChanged && !tamperReason) return { recorded: append(file, e, { lockHeld: true }), tampered: false };
@@ -1824,6 +2007,9 @@ module.exports = {
   windowsDir,
   openWindow,
   watchWindow,
+  runWatch,
+  prepareWindow,
+  pruneWindows,
   extendWindow,
   closeWindow,
   liveWindows,

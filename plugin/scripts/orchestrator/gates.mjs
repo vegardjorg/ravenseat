@@ -688,7 +688,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       ...(deltaFields ?? {}),
     });
     // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
-    stopEvidenceWatch(); // recordRun checks the names the watch has not judged, under the lock
+    // Review r2 F-H2: the window's watch keeps answering while this waits for the lock; recordRun stops it there.
     const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
     evidenceWindow = null; // recordRun closed it
     return { ...result, covered: result.recorded ? GE.coverageLine(entry) : '', entry: result.recorded ? entry : null };
@@ -1576,30 +1576,28 @@ process.on('exit', releaseEvidenceLock);
 // kept in this process only. recordRun closes it; any other end of the run closes it here.
 let evidenceWindow = null;
 // Review r1: the OS check of other writers' sealed run files while this run's commands run (lib/gateEvidence.js
-// watchWindow); its verdicts stay in this process, and recordRun checks what it has not seen yet.
-let evidenceWatch = null;
-function stopEvidenceWatch() {
-  evidenceWatch?.stop();
-  evidenceWatch = null;
-}
-function closeEvidenceWindow() {
-  stopEvidenceWatch();
-  if (evidenceWindow) require('./lib/gateEvidence.js').closeWindow(evidenceWindow);
+// watchWindow, review r2: in a worker thread, so the clean copy's setup or the lock wait here never stops it). It hangs
+// on the window (window.watch): recordRun stops it under the lock, after this run's own check.
+/** `handOver`: the fast lane's cap (this run reruns itself in the normal lane, lib/gateEvidence.js closeWindow). */
+function closeEvidenceWindow({ handOver = false } = {}) {
+  if (evidenceWindow) require('./lib/gateEvidence.js').closeWindow(evidenceWindow, { handOver });
   evidenceWindow = null;
 }
-process.on('exit', closeEvidenceWindow);
+process.on('exit', () => closeEvidenceWindow());
 /** Opens this run's window while it holds the lock (or failed open without it), then gives the lock back at once. */
 function openEvidenceWindow() {
   const GE = require('./lib/gateEvidence.js');
-  const o = GE.openWindow(evidenceFile(), { lockHeld: true, ceilingSec: leaseStartSec() });
+  // Review r2 F-L1: the OS queries (own start time, gone windows) ran before the lock (prepareWindow below).
+  const o = GE.openWindow(evidenceFile(), { lockHeld: true, ceilingSec: leaseStartSec(), prune: false });
   releaseEvidenceLock();
   evidenceWindow = o.opened ? o.window : null;
-  if (evidenceWindow) evidenceWatch = GE.watchWindow(evidenceWindow);
+  if (evidenceWindow) GE.watchWindow(evidenceWindow);
   if (!o.opened) console.log('EVIDENCE: this run could not open its window on the evidence store, so it records no evidence.');
 }
 if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
   const GE = require('./lib/gateEvidence.js');
+  GE.prepareWindow(evidenceFile());
   const lockRoot = GE.lockRoot(evidenceFile()); // RACE-1b: the one lock root lib/gateEvidence.js uses
   const who = {
     project: K.projectName ?? path.basename(K.root),
@@ -2269,7 +2267,8 @@ if (LANE_CAP_SEC && laneCapBinds && timedOutGates.size) {
   sampler?.stop();
   releaseSlot();
   releaseEvidenceLock();
-  closeEvidenceWindow();
+  // Review r2 F-H3: handed over, so the other windows do not count this process above the rerun it starts.
+  closeEvidenceWindow({ handOver: true });
   removeCleanCopy();
   removeGateTemp();
   console.log(
@@ -2680,6 +2679,10 @@ if (loadRemark) {
   if (logFile) fs.appendFileSync(logFile, `\n${loadRemark}\n`);
 }
 if (recorded.covered) console.log(`Evidence for ${String(START.sha).slice(0, 12)}: ${recorded.covered}.`);
+// Review r2 F-H1, F-M1: an unchecked write of another run means no evidence (never red), and a note is only a warning.
+if (recorded.unverified)
+  console.log(`EVIDENCE NOT RECORDED: ${recorded.reason}. Next: ${require('./lib/projectRoot.js').cliCommand()} gates --${mode} (the gates themselves were not judged).`);
+if (recorded.warning && !recorded.tampered) console.log(`EVIDENCE WARNING: ${recorded.warning} (this run's own check found nothing; its result stands).`);
 // A run in place that saw ignored files or a shared folder from another lockfile: the one hint (lib/gateClean.js).
 const cleanHint = recorded.entry ? GC.hint(recorded.entry, CLEAN_SETUP) : null;
 if (cleanHint) console.log(cleanHint);
@@ -2704,8 +2707,8 @@ if (surfaceChange) {
   console.log(`${text}${logFile ? `, full log: ${logFile}` : ''}`);
 } else if (recorded.tampered)
   console.log(
-    `RED: the gate evidence store changed while the gate commands ran (a gate wrote to it); the change was dropped and ` +
-      `the run recorded as red (tampered) (${total} s)${logFile ? `, full log: ${logFile}` : ''}`,
+    `RED: the gate evidence store changed while the gate commands ran (${recorded.reason ?? 'a gate wrote to it'}); the change was dropped and ` +
+      `the run recorded as red (tampered). Next: run the gate again (${require('./lib/projectRoot.js').cliCommand()} gates --${mode}) (${total} s)${logFile ? `, full log: ${logFile}` : ''}`,
   );
 else if (deltaProblem) console.log(`DELTA NOT PROVEN: ${deltaProblem} (${total} s)${logFile ? `, full log: ${logFile}` : ''}`);
 else if (mode === 'delta' && failedCount === 0 && DELTA)

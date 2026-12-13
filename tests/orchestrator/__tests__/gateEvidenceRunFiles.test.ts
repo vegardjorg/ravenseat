@@ -9,8 +9,12 @@
 // the run folder) is still red tampered and dropped, while another run's locked write during the window is kept and not
 // flagged; (A3) a run that died while recording leaves no lock and no window that blocks. Review r1 red team: a gate
 // command (a child of the recording run) that hand-writes a run file and its sealed line, or appends through the library
-// with an empty env, is red tampered and its entry never read; a tamper seen by the run that records first is flagged on
-// the tampering run too (tamper note). The OS logic itself: lib/__tests__/evidenceWitness.test.ts.
+// with an empty env, is red tampered and its entry never read. Review r2: an orphaned writer (its parent exited) is
+// refused; with one tampered and one honest window open together only the tampered one is red (each window's own check
+// decides, a note is a warning); friction: a window whose main thread is blocked 20 s, or whose OS query fails and then
+// is slow, keeps an honest concurrent write green, and a record that cannot read the process list records nothing,
+// is not tampered and leaves no lock or window; a handed-over window (the fast lane's cap) leaves only a marker. The OS
+// logic itself: lib/__tests__/evidenceWitness.test.ts.
 // Temporary folders only: never the real store or the real queue.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -45,10 +49,20 @@ function deadPid(): number {
   return Number(r.stdout);
 }
 
-/** Another process appends `e` with the library (it takes the lock itself) and prints true or false. */
-function appendFromProcess(dir: string, file: string, e: unknown, env: NodeJS.ProcessEnv = cleanEnv()) {
-  const script = path.join(dir, `append-${Date.now()}-${Math.random().toString(36).slice(2)}.cjs`);
-  fs.writeFileSync(script, `const GE = require(${JSON.stringify(LIB)});\nprocess.stdout.write(String(GE.append(${JSON.stringify(file)}, ${JSON.stringify(e)}, { waitMs: 30000 })));\n`);
+/**
+ * Another process appends `e` with the library (it takes the lock itself) and prints true or false. Review r2: the OS
+ * check confirms only a known evidence writer by its command line, so this stands in for the ravenseat CLI (receive,
+ * merge done): its script is an orchestrator/ravenseat.mjs.
+ */
+function appendFromProcess(dir: string, file: string, e: unknown, env: NodeJS.ProcessEnv = cleanEnv(), { ackWaitMs = 120_000 } = {}) {
+  const home = fs.mkdtempSync(path.join(dir, 'cli-'));
+  const script = path.join(home, 'orchestrator', 'ravenseat.mjs');
+  fs.mkdirSync(path.dirname(script));
+  fs.writeFileSync(
+    script,
+    "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\n" +
+      `const GE = require(${JSON.stringify(LIB)});\nprocess.stdout.write(String(GE.append(${JSON.stringify(file)}, ${JSON.stringify(e)}, { waitMs: 30000, ackWaitMs: ${ackWaitMs} })));\n`,
+  );
   return spawnSync(process.execPath, [script], { encoding: 'utf8', env }).stdout;
 }
 
@@ -58,25 +72,29 @@ const WLIB = path.join(ORCH, 'lib', 'evidenceWitness.js');
 const PUT = "const put = (f, t) => { fs.writeFileSync(f + '.part', t); fs.renameSync(f + '.part', f); };\n";
 
 /**
- * A recording run in a process of its own, as gates.mjs: it opens its window, checks new sealed names while it waits
- * (watchWindow), runs a "gate command" (forge.cjs, a CHILD of the run) when the test hands one over, and records the
- * entry in go.json. Driven through files in its control folder.
+ * A recording run in a process of its own, as gates.mjs (review r2: the OS check reads the command line, so the script
+ * is an orchestrator/gates.mjs): it opens its window, checks new sealed names while it waits (watchWindow, a worker
+ * thread), runs a "gate command" (forge.cjs, a CHILD of the run) when the test hands one over, blocks its main thread
+ * when told to (block.json: the clean copy's setup, a long synchronous step), and records the entry in go.json. Driven
+ * through files in its control folder. `tableFrom`: a module whose processTable replaces the watch's OS query.
  */
-function holder(dir: string, file: string) {
+function holder(dir: string, file: string, { tableFrom = '' } = {}) {
   const ctl = fs.mkdtempSync(path.join(dir, 'ctl-'));
-  const script = path.join(dir, 'holder.cjs');
+  const script = path.join(dir, 'h', 'orchestrator', 'gates.mjs');
   if (!fs.existsSync(script)) {
+    fs.mkdirSync(path.dirname(script), { recursive: true });
     fs.writeFileSync(
       script,
-      "const fs = require('fs'); const path = require('path'); const { spawn } = require('child_process');\n" +
+      "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\n" +
+        "const fs = require('fs'); const path = require('path'); const { spawn } = require('child_process');\n" +
         PUT +
-        'const [lib, file, ctl] = process.argv.slice(2); const GE = require(lib);\n' +
+        'const [lib, file, ctl, tableFrom] = process.argv.slice(2); const GE = require(lib);\n' +
         'const o = GE.openWindow(file, { env: {} });\n' +
         "if (!o.opened) { put(path.join(ctl, 'ready.json'), JSON.stringify({ opened: false })); process.exit(1); }\n" +
         // A library without the watch (before review r1) still runs the same flow, so the red run shows the gap itself.
-        "const watch = typeof GE.watchWindow === 'function' ? GE.watchWindow(o.window, { everyMs: 200 }) : { stop() {} };\n" +
+        "if (typeof GE.watchWindow === 'function') GE.watchWindow(o.window, { everyMs: 200, tableFrom: tableFrom || null });\n" +
         "put(path.join(ctl, 'ready.json'), JSON.stringify({ opened: true, id: o.window.id, pid: process.pid }));\n" +
-        'let forging = false;\n' +
+        'let forging = false; let blocked = false;\n' +
         'const t = setInterval(() => {\n' +
         "  if (!forging && fs.existsSync(path.join(ctl, 'forge.cjs'))) {\n" +
         "    forging = true; let out = '';\n" +
@@ -84,15 +102,21 @@ function holder(dir: string, file: string) {
         "    c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (out += d));\n" +
         "    c.on('close', (code) => put(path.join(ctl, 'forged.json'), JSON.stringify({ code, out })));\n" +
         '  }\n' +
+        "  if (!blocked && fs.existsSync(path.join(ctl, 'block.json'))) {\n" +
+        "    blocked = true; const ms = JSON.parse(fs.readFileSync(path.join(ctl, 'block.json'), 'utf8')).ms;\n" +
+        "    put(path.join(ctl, 'blocking.json'), '{}');\n" +
+        '    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n' +
+        '  }\n' +
         "  if (fs.existsSync(path.join(ctl, 'go.json'))) {\n" +
-        '    clearInterval(t); watch.stop();\n' +
+        // The watch stays on: recordRun stops it under the lock, after this run's own check (review r2 F-H2).
+        '    clearInterval(t);\n' +
         "    const r = GE.recordRun({ file, before: o.window, entry: JSON.parse(fs.readFileSync(path.join(ctl, 'go.json'), 'utf8')), env: {} });\n" +
         "    put(path.join(ctl, 'result.json'), JSON.stringify(r)); process.exit(0);\n" +
         '  }\n' +
         '}, 100);\n',
     );
   }
-  const child = spawn(process.execPath, [script, LIB, file, ctl], { env: cleanEnv(), windowsHide: true, stdio: 'ignore' });
+  const child = spawn(process.execPath, [script, LIB, file, ctl, tableFrom], { env: cleanEnv(), windowsHide: true, stdio: 'ignore' });
   const closed = new Promise((r) => child.on('close', r));
   const wait = async (f: string, ms = 60_000) => {
     const end = Date.now() + ms;
@@ -114,11 +138,16 @@ function holder(dir: string, file: string) {
       put('forge.cjs', code);
       return wait('forged.json') as Promise<{ code: number; out: string }>;
     },
+    /** Blocks the run's main thread for `ms` (its watch runs on in its worker thread); resolves when the block starts. */
+    block: (ms: number) => {
+      put('block.json', JSON.stringify({ ms }));
+      return wait('blocking.json');
+    },
     record: async (e: unknown) => {
       put('go.json', JSON.stringify(e));
       const r = await wait('result.json');
       await closed;
-      return r as { recorded: boolean; tampered: boolean; reason?: string };
+      return r as { recorded: boolean; tampered: boolean; reason?: string; warning?: string; unverified?: boolean };
     },
   };
 }
@@ -202,8 +231,9 @@ describe('EVIDENCE-LOCK-1 (A2, RT-03): a run window tells a locked write from ta
     expect(GE.pushProof({ folder: dir, sha: B, cfg: fullCfg }).verdict).not.toBe('green');
   }, 90_000);
 
-  // Review r1 M: with two windows open, the run that records first must not be the only one flagged.
-  it('a tamper by one run is flagged on both: the other run records first and leaves a note, the tampering run is red too', async () => {
+  // Review r2 F-M1 (owner 13.12): each window's own check decides; another window's note is only a warning. A gate
+  // command of `bad` appends through the library with an empty env, so the OS ties the write to `bad`'s tree.
+  it('one tampered window and one honest window open together: only the tampered one is red, the honest one keeps its green', async () => {
     const dir = tempDir();
     const file = GE.storeFile(dir);
     GE.append(file, runEntry('old'), { env: cleanEnv() });
@@ -211,17 +241,75 @@ describe('EVIDENCE-LOCK-1 (A2, RT-03): a run window tells a locked write from ta
     await bad.ready();
     const good = holder(dir, file);
     await good.ready();
-    // A gate command of `bad` writes the compacted file directly.
+    const forged = await bad.forge(forgeHead(file) + 'process.stdout.write(String(GE.append(file, e, { env: {} })));\n');
+    expect(forged.out).toBe('true');
+    // The honest run records first: it removes the forged file, but its own snapshot and writers are intact.
+    const first = await good.record(runEntry('good'));
+    expect(first).toMatchObject({ recorded: true, tampered: false });
+    // The tampering run's own watch saw its gate command's write, though the file is gone now.
+    const second = await bad.record(runEntry('bad'));
+    expect(second.tampered).toBe(true);
+    expect(second.reason).toMatch(/runs inside a gate run/);
+    const entries = GE.readStore(file).entries;
+    expect(entries.map((x) => [x.time, x.ok, x.tampered ?? false])).toEqual([
+      ['old', true, false],
+      ['good', true, false],
+      ['bad', false, true],
+    ]);
+    expect(GE.verdict(entries, { sha: B, kinds: ['full'], commands: ['npm test'] })).toBe('missing');
+  }, 90_000);
+
+  // A change no OS check can tie to a run (a direct write to the compacted file) is seen by each window's own watch, so
+  // the tampering run is red even when the other run records first and puts the store back.
+  it('a direct write by one run\'s gate command: each window that saw it is red by its own check, the store put back', async () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    GE.append(file, runEntry('old'), { env: cleanEnv() });
+    const bad = holder(dir, file);
+    await bad.ready();
+    const good = holder(dir, file);
+    await good.ready();
     await bad.forge(forgeHead(file) + 'GE.writeStore(file, GE.add(GE.readStore(file), e));\n');
+    await sleep(1_500); // a few watch ticks
     const first = await good.record(runEntry('good'));
     expect(first.tampered).toBe(true);
     const second = await bad.record(runEntry('bad'));
     expect(second.tampered).toBe(true);
-    expect(second.reason).toMatch(/another run found the evidence store changed/);
     const entries = GE.readStore(file).entries;
     expect(entries.map((x) => x.time)).toEqual(['old', 'good', 'bad']);
-    expect(entries.slice(1).every((x) => x.tampered === true && x.ok === false)).toBe(true);
     expect(GE.verdict(entries, { sha: B, kinds: ['full'], commands: ['npm test'] })).toBe('missing');
+  }, 90_000);
+
+  // Review r2 H (red team, Windows path): a gate command starts an intermediate that starts the writer with env {} and
+  // exits at once, so the writer's parent is dead and the walk up to the run ends there. On Linux the orphan lands under
+  // pid 1 or a subreaper, which no known writer is.
+  it('RT: an orphaned writer (its parent exited) that appends with an empty env is refused, and the run is red', async () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const run = holder(dir, file);
+    await run.ready();
+    const done = path.join(dir, 'orphan-done.txt');
+    const writer = path.join(dir, 'orphan-writer.cjs');
+    fs.writeFileSync(writer, forgeHead(file) + `fs.writeFileSync(${JSON.stringify(done)}, String(GE.append(file, e, { env: {}, ackWaitMs: 20000 })));\n`);
+    const middle = path.join(dir, 'orphan-middle.cjs');
+    fs.writeFileSync(
+      middle,
+      "const { spawn } = require('child_process');\n" +
+        `spawn(process.execPath, [${JSON.stringify(writer)}], { detached: true, stdio: 'ignore', env: { SystemRoot: process.env.SystemRoot || '' }, windowsHide: true }).unref();\n` +
+        'process.exit(0);\n',
+    );
+    const forged = await run.forge(
+      "const fs = require('fs'); const { spawnSync } = require('child_process');\n" +
+        `spawnSync(process.execPath, [${JSON.stringify(middle)}], { stdio: 'ignore', windowsHide: true });\n` +
+        `const end = Date.now() + 60000; const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(done)}) || Date.now() > end) { clearInterval(t); process.stdout.write(fs.existsSync(${JSON.stringify(done)}) ? fs.readFileSync(${JSON.stringify(done)}, 'utf8') : 'none'); } }, 100);\n`,
+    );
+    expect(forged.out).toBe('true');
+    const r = await run.record(runEntry('run'));
+    expect(r.tampered).toBe(true);
+    expect(r.reason).toMatch(/lost its parent|neither a gate run|inside a gate run/);
+    const entries = GE.readStore(file).entries;
+    expect(entries.map((x) => x.time)).toEqual(['run']);
+    expect(GE.pushProof({ folder: dir, sha: B, cfg: fullCfg }).verdict).not.toBe('green');
   }, 90_000);
 
   it('a direct write to the store during the window is dropped and the run is red tampered', () => {
@@ -302,6 +390,74 @@ describe('EVIDENCE-LOCK-1 (A3): a run that dies while recording leaves nothing t
     // Compacted at once: the dead window does not hold the store open.
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).entries.map((x: { time: string }) => x.time)).toEqual(['after']);
     expect(fs.existsSync(path.join(GE.lockRoot(file), 'slot-0'))).toBe(false);
+  });
+});
+
+describe('EVIDENCE-LOCK-1 review r2 friction: an honest write is never refused because a window was busy or the OS slow', () => {
+  // F-H2, M2: the clean copy's setup (spawnSync git worktree/tar) or the lock wait blocks the run's main thread.
+  it('a window whose main thread is blocked for 20 s still answers, and an honest concurrent write stays green', async () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const run = holder(dir, file);
+    await run.ready();
+    await run.block(20_000);
+    const t0 = Date.now();
+    expect(appendFromProcess(dir, file, runEntry('other', B))).toBe('true');
+    // The watch (a worker thread) acked it while the main thread was blocked: no wait for the block to end.
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    const r = await run.record(runEntry('run'));
+    expect(r).toMatchObject({ recorded: true, tampered: false });
+    expect(times(file)).toEqual(['other', 'run']);
+  }, 120_000);
+
+  // F-H1: a process list that fails, then comes slowly, gives no verdict until it is read; never a false red.
+  it('an honest pair with the OS query failing three times and then slow (3 s) stays green, the write kept', async () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const table = path.join(dir, 'slow-table.cjs');
+    fs.writeFileSync(
+      table,
+      `const W = require(${JSON.stringify(WLIB)}); let n = 0;\n` +
+        'exports.processTable = async () => { n += 1; if (n <= 3) return null; await new Promise((r) => setTimeout(r, 3000)); return W.processTable(); };\n',
+    );
+    const run = holder(dir, file, { tableFrom: table });
+    await run.ready();
+    expect(appendFromProcess(dir, file, runEntry('other', B))).toBe('true');
+    const r = await run.record(runEntry('run'));
+    expect(r).toMatchObject({ recorded: true, tampered: false });
+    expect(times(file)).toEqual(['other', 'run']);
+  }, 120_000);
+
+  // F-H1 at the record: a name nobody could check means no evidence and "run again", never tampered; nothing left behind.
+  it('a record that cannot read the process list records no evidence, is not tampered, and leaves no lock and no window', () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const o = GE.openWindow(file, { env: cleanEnv() });
+    // No watch on this window; the other run's writer stops waiting after 1 s.
+    expect(appendFromProcess(dir, file, runEntry('other', B), cleanEnv(), { ackWaitMs: 1_000 })).toBe('true');
+    const r = GE.recordRun({ file, before: o.window, entry: runEntry('run'), env: cleanEnv(), tableSync: () => null });
+    expect(r).toMatchObject({ recorded: false, tampered: false, unverified: true });
+    expect(r.reason).toMatch(/run the gate again/);
+    expect(times(file)).toEqual([]);
+    expect(GE.liveWindows(file)).toEqual([]);
+    expect(fs.existsSync(path.join(GE.lockRoot(file), 'slot-0'))).toBe(false);
+  }, 60_000);
+
+  // F-H3: the fast lane's capped run closes its window with a hand-over marker before it reruns itself.
+  it('a handed-over window leaves a marker with its owner, is not live, and the marker goes with its process', () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const o = GE.openWindow(file, { env: cleanEnv() });
+    GE.closeWindow(o.window, { handOver: true });
+    expect(GE.liveWindows(file)).toEqual([]);
+    const marker = JSON.parse(fs.readFileSync(path.join(GE.windowsDir(file), `${o.window.id}.closed`), 'utf8'));
+    expect(marker.pid).toBe(process.pid);
+    // A marker of a process that is gone is pruned.
+    const gone = deadPid();
+    fs.writeFileSync(path.join(GE.windowsDir(file), 'gw-gone.closed'), JSON.stringify({ ...marker, pid: gone }));
+    GE.pruneWindows(file);
+    expect(fs.existsSync(path.join(GE.windowsDir(file), 'gw-gone.closed'))).toBe(false);
+    expect(fs.existsSync(path.join(GE.windowsDir(file), `${o.window.id}.closed`))).toBe(true);
   });
 });
 

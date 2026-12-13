@@ -1,12 +1,16 @@
 // =============================================================
 // evidenceWitness.test.ts: the OS check of who wrote a sealed gate evidence run file (lib/evidenceWitness.js,
-// EVIDENCE-LOCK-1 review r1). Pure logic on given process lists: no process is started here.
+// EVIDENCE-LOCK-1 review r1 and r2). Pure logic on given process lists: no process is started here.
 //
-// Locks: (1) a writer is confirmed only with its pid running at the sealed start time and a witness child of that very
-// pid naming the file and hash; (2) a writer inside a live window owner's tree (a gate command, also a grandchild) is
-// refused, while a process outside every window is confirmed; (3) a reused pid (another start time) confirms nobody,
-// as a writer, as a window owner and as a parent in the walk; (4) an unreadable list confirms nobody; (5) the Windows
-// and ps listings parse into the same rows.
+// Locks: (1) a writer is confirmed only with its pid running at the sealed start time, a witness child of that very pid
+// naming the file and hash, a live parent that started before it, and a known writer's command line (gates.mjs or the
+// ravenseat CLI); (2) a writer inside a live window owner's tree (a gate command, also a grandchild) is refused and the
+// verdict names that owner, while a known writer outside every window is confirmed; (3) review r2 orphan paths: a
+// writer whose parent died, a writer under pid 1 or a subreaper, a `node -e` writer, are refused; (4) a run that handed
+// its window over (the fast lane's cap) is no owner for the gates.mjs it started itself, only for that one; (5) a reused
+// pid confirms nobody; (6) an unreadable list is no verdict (retry), never a refusal; (7) the Windows listing (raw WMI
+// time with its own UTC offset, review r2 F-L2) and the ps listing parse into the same rows, keeping only the command
+// lines of witnesses and known writers.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
@@ -16,28 +20,38 @@ const W = require('../../../../plugin/scripts/orchestrator/lib/evidenceWitness.j
   parseWin: (t: string) => Row[] | null;
   parsePs: (t: string, now?: number) => Row[];
   etimeMs: (t: string) => number;
+  dmtfMs: (t: string) => number;
+  writerKind: (c: string) => string | null;
   startMatches: (row: Row, start: number) => boolean;
-  liveOwners: (table: Row[] | null, owners: { pid: number; start?: number | null }[]) => { pid: number }[];
+  liveOwners: (table: Row[] | null, owners: Owner[]) => { pid: number }[];
   ownerAbove: (table: Row[], pid: number, owners: Set<number>) => number | null;
-  judgeSeal: (x: { table: Row[] | null; name: string; seal: unknown; owners?: { pid: number; start?: number | null }[] }) => string | null;
+  judge: (x: { table: Row[] | null; name: string; seal: unknown; owners?: Owner[] }) => { why: string | null; owner: number | null; retry?: boolean };
+  judgeSeal: (x: { table: Row[] | null; name: string; seal: unknown; owners?: Owner[] }) => string | null;
 };
 type Row = { pid: number; ppid: number; startMs: number; cmd: string };
+type Owner = { pid: number; start?: number | null; handedOver?: boolean };
 
 const T0 = 1_800_000_000_000;
 const NAME = '000000000001-ge-abc.json';
 const HASH = 'f'.repeat(64);
 const witnessCmd = (name = NAME, hash = HASH) => `node.exe -e "setTimeout(() => {}, 60000)" ${W.MARK} ${name} ${hash}`;
+const GATES = 'node /p/plugin/scripts/orchestrator/gates.mjs --full --evidence';
+const CLI = 'node.exe "C:\\p\\plugin\\scripts\\orchestrator\\ravenseat.mjs" receive T-1';
 
-/** claude (1) > merge (10) > gates.mjs window owner (20) > shell (30) > gate command (40) > its child (50); receive (60). */
+/**
+ * init (1) > claude (5) > merge (10, ravenseat) > gates.mjs window owner (20) > shell (30) > gate command (40) > its
+ * child (50); receive (60, ravenseat) under claude.
+ */
 function table(extra: Row[] = []): Row[] {
   return [
-    { pid: 1, ppid: 0, startMs: T0, cmd: '' },
-    { pid: 10, ppid: 1, startMs: T0 + 1000, cmd: '' },
-    { pid: 20, ppid: 10, startMs: T0 + 2000, cmd: '' },
+    { pid: 1, ppid: 0, startMs: T0 - 1000, cmd: '' },
+    { pid: 5, ppid: 1, startMs: T0, cmd: '' },
+    { pid: 10, ppid: 5, startMs: T0 + 1000, cmd: CLI },
+    { pid: 20, ppid: 10, startMs: T0 + 2000, cmd: GATES },
     { pid: 30, ppid: 20, startMs: T0 + 3000, cmd: '' },
     { pid: 40, ppid: 30, startMs: T0 + 4000, cmd: '' },
     { pid: 50, ppid: 40, startMs: T0 + 5000, cmd: '' },
-    { pid: 60, ppid: 1, startMs: T0 + 6000, cmd: '' },
+    { pid: 60, ppid: 5, startMs: T0 + 6000, cmd: CLI },
     ...extra,
   ];
 }
@@ -45,16 +59,21 @@ const owner = { pid: 20, start: T0 + 2000 };
 const witnessOf = (pid: number, name = NAME, hash = HASH): Row => ({ pid: 900 + pid, ppid: pid, startMs: T0 + 9000, cmd: witnessCmd(name, hash) });
 const seal = (pid: number, start: number) => ({ hash: HASH, pid, start });
 
-describe('judgeSeal: the writer of a sealed run file, from the OS list', () => {
-  it('confirms a writer outside every window, with its start time and its witness', () => {
+describe('judge: the writer of a sealed run file, from the OS list', () => {
+  it('confirms a known writer outside every window, with its start time, its witness and a live parent', () => {
     expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toBeNull();
-    // A start time a little off (the process's own reading against the OS list) is the same process.
+    // A start time a little off (two OS readings) is the same process.
     expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: seal(60, T0 + 6000 + 1500), owners: [owner] })).toBeNull();
+    // Another gate run (gates.mjs) outside the window's tree is a known writer too.
+    const other: Row = { pid: 70, ppid: 5, startMs: T0 + 7000, cmd: GATES };
+    expect(W.judgeSeal({ table: table([other, witnessOf(70)]), name: NAME, seal: seal(70, T0 + 7000), owners: [owner] })).toBeNull();
   });
 
-  it('refuses a gate command of a window owner, and its child, even with a witness of its own', () => {
+  it('refuses a gate command of a window owner, and its child, even with a witness of its own, and names that owner', () => {
     for (const pid of [40, 50]) {
-      expect(W.judgeSeal({ table: table([witnessOf(pid)]), name: NAME, seal: seal(pid, T0 + (pid / 10) * 1000), owners: [owner] })).toMatch(/inside a gate run/);
+      const v = W.judge({ table: table([witnessOf(pid)]), name: NAME, seal: seal(pid, T0 + (pid / 10) * 1000), owners: [owner] });
+      expect(v.why).toMatch(/inside a gate run/);
+      expect(v.owner).toBe(20);
     }
   });
 
@@ -65,6 +84,8 @@ describe('judgeSeal: the writer of a sealed run file, from the OS list', () => {
     expect(W.judgeSeal({ table: table([witnessOf(60, 'other.json')]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
     expect(W.judgeSeal({ table: table([witnessOf(60, NAME, 'e'.repeat(64))]), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
     expect(W.judgeSeal({ table: table(), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/no witness/);
+    // An unattributed refusal names no owner.
+    expect(W.judge({ table: table(), name: NAME, seal: seal(60, T0 + 6000), owners: [owner] }).owner).toBeNull();
   });
 
   it('refuses a writer that is gone or whose pid runs another process now, and a line that names nobody', () => {
@@ -74,14 +95,64 @@ describe('judgeSeal: the writer of a sealed run file, from the OS list', () => {
     expect(W.judgeSeal({ table: table([witnessOf(60)]), name: NAME, seal: null, owners: [owner] })).toMatch(/names no writer/);
   });
 
-  it('an unreadable process list confirms nobody', () => {
-    expect(W.judgeSeal({ table: null, name: NAME, seal: seal(60, T0 + 6000), owners: [owner] })).toMatch(/could not be read/);
+  it('an unreadable process list is no verdict (asked again), never a refusal', () => {
+    const v = W.judge({ table: null, name: NAME, seal: seal(60, T0 + 6000), owners: [owner] });
+    expect(v.retry).toBe(true);
+    expect(v.why).toMatch(/could not be read/);
   });
 
   it('a window owner whose pid now runs another process does not count, so its old tree is not refused for it', () => {
     const t = table([witnessOf(40)]);
-    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(40, T0 + 4000), owners: [{ pid: 20, start: T0 - 3_600_000 }] })).toBeNull();
+    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(40, T0 + 4000), owners: [{ pid: 20, start: T0 - 3_600_000 }] })).not.toMatch(/inside/);
     expect(W.liveOwners(t, [{ pid: 20, start: T0 - 3_600_000 }, { pid: 99 }, { pid: 10 }])).toEqual([{ pid: 10 }]);
+  });
+});
+
+describe('judge, review r2: orphans and unknown writers are refused', () => {
+  it('Windows path: a known writer whose parent died (an intermediate that exited) is refused', () => {
+    const orphan: Row = { pid: 80, ppid: 77, startMs: T0 + 8000, cmd: CLI };
+    expect(W.judgeSeal({ table: table([orphan, witnessOf(80)]), name: NAME, seal: seal(80, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
+    // A parent pid now held by a newer process is a dead parent too.
+    const newer: Row = { pid: 77, ppid: 5, startMs: T0 + 50_000, cmd: '' };
+    expect(W.judgeSeal({ table: table([orphan, newer, witnessOf(80)]), name: NAME, seal: seal(80, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
+  });
+
+  it('Linux path: a sealed line naming pid 1 with an orphaned witness under it, and a writer adopted by pid 1, are refused', () => {
+    const t = table([{ pid: 300, ppid: 1, startMs: T0 + 9000, cmd: witnessCmd() }]);
+    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(1, T0 - 1000), owners: [owner] })).toMatch(/lost its parent|neither a gate run/);
+    const adopted: Row = { pid: 81, ppid: 1, startMs: T0 + 8000, cmd: GATES };
+    expect(W.judgeSeal({ table: table([adopted, witnessOf(81)]), name: NAME, seal: seal(81, T0 + 8000), owners: [owner] })).toMatch(/lost its parent/);
+  });
+
+  it('a subreaper named as the writer (its own command line is no known writer) is refused', () => {
+    // A subreaper (systemd --user, 400) adopted the orphaned witness; the forged line names it as the writer.
+    const t = table([
+      { pid: 400, ppid: 5, startMs: T0 + 500, cmd: '' },
+      { pid: 301, ppid: 400, startMs: T0 + 9000, cmd: witnessCmd() },
+    ]);
+    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(400, T0 + 500), owners: [owner] })).toMatch(/neither a gate run/);
+  });
+
+  it('a `node -e` writer outside every window, with a witness and a live parent, is refused', () => {
+    const script: Row = { pid: 82, ppid: 5, startMs: T0 + 8000, cmd: '' };
+    expect(W.judgeSeal({ table: table([script, witnessOf(82)]), name: NAME, seal: seal(82, T0 + 8000), owners: [owner] })).toMatch(/neither a gate run/);
+  });
+
+  it('a handed-over window owner is no owner for the gates.mjs it started itself, but still for its gate commands', () => {
+    const rerun: Row = { pid: 25, ppid: 20, startMs: T0 + 2500, cmd: GATES };
+    const t = table([rerun, witnessOf(25), witnessOf(40)]);
+    expect(W.judge({ table: t, name: NAME, seal: seal(25, T0 + 2500), owners: [owner] }).owner).toBe(20);
+    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(25, T0 + 2500), owners: [{ ...owner, handedOver: true }] })).toBeNull();
+    expect(W.judgeSeal({ table: t, name: NAME, seal: seal(40, T0 + 4000), owners: [{ ...owner, handedOver: true }] })).toMatch(/inside a gate run/);
+  });
+
+  it('knows the writers by their command line only', () => {
+    expect(W.writerKind(GATES)).toBe('gates');
+    expect(W.writerKind(CLI)).toBe('ravenseat');
+    expect(W.writerKind('node C:\\x\\orchestrator\\gates.mjs')).toBe('gates');
+    expect(W.writerKind('node /x/orchestrator/gates.mjs.bak')).toBeNull();
+    expect(W.writerKind('node /x/gates.mjs')).toBeNull();
+    expect(W.writerKind('node -e "x"')).toBeNull();
   });
 });
 
@@ -104,22 +175,32 @@ describe('ownerAbove: the walk up the parent chain', () => {
 });
 
 describe('the process listings', () => {
-  it('reads the Windows query and the ps listing into the same rows', () => {
-    const win = W.parseWin(JSON.stringify([{ p: 4, q: 0, s: 0, c: null }, { p: 40, q: 30, s: T0, c: witnessCmd() }]));
+  it('reads the Windows query and the ps listing into the same rows, keeping only witness and known writer lines', () => {
+    const win = W.parseWin(JSON.stringify([{ p: 4, q: 0, s: '', c: null }, { p: 40, q: 30, s: '20270115083000.000000+060', c: witnessCmd() }]));
     expect(win).toEqual([
       { pid: 4, ppid: 0, startMs: NaN, cmd: '' },
-      { pid: 40, ppid: 30, startMs: T0, cmd: witnessCmd() },
+      { pid: 40, ppid: 30, startMs: Date.UTC(2027, 0, 15, 7, 30), cmd: witnessCmd() },
     ]);
     expect(W.parseWin(JSON.stringify({ p: 7, q: 1, s: T0, c: 'x' }))).toEqual([{ pid: 7, ppid: 1, startMs: T0, cmd: 'x' }]);
     expect(W.parseWin('not json')).toBeNull();
     const now = T0 + 90_061_000;
-    const ps = W.parsePs(`    1     0 1-01:01:01 /sbin/init\n   40    30      00:05 node -e x ${W.MARK} ${NAME} ${HASH}\n   41    30   01:00\n`, now);
+    const ps = W.parsePs(`    1     0 1-01:01:01 /sbin/init\n   40    30      00:05 node -e x ${W.MARK} ${NAME} ${HASH}\n   41    30   01:00\n   20    10   02:00 ${GATES}\n`, now);
     expect(ps).toEqual([
-      { pid: 1, ppid: 0, startMs: now - 90_061_000, cmd: '/sbin/init' },
+      { pid: 1, ppid: 0, startMs: now - 90_061_000, cmd: '' },
       { pid: 40, ppid: 30, startMs: now - 5000, cmd: `node -e x ${W.MARK} ${NAME} ${HASH}` },
       { pid: 41, ppid: 30, startMs: now - 60_000, cmd: '' },
+      { pid: 20, ppid: 10, startMs: now - 120_000, cmd: GATES },
     ]);
     expect(W.etimeMs('bad')).toBeNaN();
+  });
+
+  it('a WMI time uses its own UTC offset: the two 02:30 of the autumn fall-back hour are an hour apart', () => {
+    // Central Europe, 25 Oct 2026: 02:30 summer time (+120) comes before 02:30 winter time (+060).
+    expect(W.dmtfMs('20261025023000.000000+120')).toBe(Date.UTC(2026, 9, 25, 0, 30));
+    expect(W.dmtfMs('20261025023000.000000+060')).toBe(Date.UTC(2026, 9, 25, 1, 30));
+    expect(W.dmtfMs('20261025023000.500000-300')).toBe(Date.UTC(2026, 9, 25, 7, 30, 0, 500));
+    expect(W.dmtfMs('')).toBeNaN();
+    expect(W.dmtfMs('2026-10-25')).toBeNaN();
   });
 
   it('a start time matches only when both are known and within the slack', () => {
