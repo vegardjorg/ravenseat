@@ -56,10 +56,11 @@ async function killedMerge(afterMerge: boolean) {
   fs.rmSync(gate.hold);
   expect(p.run('receive', 'A', '--scratchpad', scratch).code).toBe(0);
   // main moved on while the track ran, so the merged tree is new and the gates after the merge really run (on the same
-  // tree as the track tip they are skipped: that run was green already).
-  fs.writeFileSync(path.join(p.repo, 'base.txt'), 'main moved on\n');
-  p.g(['add', '--', 'base.txt']);
-  p.g(['commit', '-q', '-m', 'main moved on', '--', 'base.txt']);
+  // tree as the track tip they are skipped: that run was green already). It moves on with a tool config every run
+  // depends on: a clean merge where only an unrelated file moved reuses the tip's green run (MERGE-REUSE-1).
+  fs.writeFileSync(path.join(p.repo, 'tsconfig.base.json'), '{}\n');
+  p.g(['add', '--', 'tsconfig.base.json']);
+  p.g(['commit', '-q', '-m', 'main moved on', '--', 'tsconfig.base.json']);
   fs.writeFileSync(gate.hold, 'x');
   const child = spawn(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'merge', 'A', '--scratchpad', scratch], {
     cwd: p.repo,
