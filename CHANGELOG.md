@@ -6,6 +6,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ## Unreleased
 
 ### Fixed
+- A refused second receive no longer deletes the running receive's review package.
+- `receive --rerun-gates` always runs the gates anew and says when no new result came.
+- `merge --batch` stops on staged or uncommitted work before any gate and before its fast-forward.
 - The full suite no longer runs the consistency and light red-team files twice, and the quick gate now skips the slow files it says it skips.
 - A receive gate with an unknown test count or with e2e files no longer takes the fast lane; cost reports skip a transcript that was only partly read.
 - The slow-file list keeps a listed file that has too few representative rows, at its listed median.
