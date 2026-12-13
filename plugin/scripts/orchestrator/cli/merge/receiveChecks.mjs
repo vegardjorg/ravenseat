@@ -391,7 +391,7 @@ function recordDeferral(o, record) {
     ran: false, task: String(o.id), gate_setup: record.setup_hash, commands: [...record.commands],
     deferred: record.deferred, reason: String(record.reason ?? ''),
   };
-  if (!GE.append(GE.storeFile(FOLDER), e))
+  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) }))
     console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
 }
 

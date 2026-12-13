@@ -24,6 +24,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A full run that is red only on Vitest worker RPC timeouts runs once more instead of going red (GATE-RPC-1).
 - A fast-lane gate that reaches its cap runs again in the normal lane instead of ending as a timeout (GATE-FASTLANE-1).
 - `npx vitest run` works in a track worktree started from a lower-case drive letter (WT-VITEST-1).
+- A fast-lane gate's budget ceilings follow the lane cap, a shorter --timeout-sec ends as a timeout instead of a rerun, and the clean copy is removed before the rerun (GATE-FASTLANE-1).
+- merge --batch folds each task's changelog fragment, a failed fold rolls back cleanly, and the batch culprit search no longer passes a broken base (BATCH-QUICK-1, CHANGELOG-FRAG-1).
+- A running merge --batch holds exactly one run slot, a solo merge behind it waits, and tasks the owner holds are not named in HUNG lines (SLOT-FREE-2).
 
 ### Hardened
 - Merge reads a receive gate deferral only from Ravenseat's evidence store, and the changelog fold takes only the task's own fragment from the tip and refuses symlinks (DEFER-MERGE-1, CHANGELOG-FRAG-1).
