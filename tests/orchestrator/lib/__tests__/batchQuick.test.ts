@@ -93,7 +93,7 @@ function project(extra: Record<string, unknown>) {
       "import { spawnSync } from 'node:child_process';",
       "import fs from 'node:fs';",
       'export default ({ step, tip, args }) => {',
-      `  fs.appendFileSync(${JSON.stringify(steps)}, JSON.stringify({ step, args: args ?? [] }) + '\\n');`,
+      `  fs.appendFileSync(${JSON.stringify(steps)}, JSON.stringify({ step, tip, args: args ?? [] }) + '\\n');`,
       "  if (step === 'batch-gate' || step === 'batch-files') {",
       "    const broken = spawnSync('git', ['-C', process.env.QUEUE_GIT, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
       "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
@@ -115,10 +115,11 @@ function project(extra: Record<string, unknown>) {
     const r = await spawnAsync(process.execPath, [QUEUE, ...args], { env, cwd: repo, timeout: 200_000 });
     return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
   };
-  const gateArgs = () =>
+  const gateRuns = () =>
     (fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8') : '')
-      .split('\n').filter(Boolean).map((l) => JSON.parse(l) as { step: string; args: string[] })
-      .filter((s) => s.step === 'batch-gate').map((s) => s.args);
+      .split('\n').filter(Boolean).map((l) => JSON.parse(l) as { step: string; tip: string; args: string[] })
+      .filter((s) => s.step === 'batch-gate');
+  const gateArgs = () => gateRuns().map((s) => s.args);
   const find = (id: string) =>
     (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((t) => t.id === id) as Task;
   const track = (id: string, files: Record<string, string>, cls = 'K') => {
@@ -139,7 +140,7 @@ function project(extra: Record<string, unknown>) {
     writeQueue();
     return tip;
   };
-  return { folder, g, run, gateArgs, find, track };
+  return { folder, g, run, gateArgs, gateRuns, find, track };
 }
 
 const CI = { push: { ciProof: true, ciProofWorkflows: ['CI'] } };
@@ -216,5 +217,34 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
       expect(a).not.toContain('--full');
     }
     expect(r.out).toMatch(/Gate runs: \d+ quick/);
+  });
+
+  it('P1-2: the culprit search checks the base head without --track-base/--track-tip (an empty diff would pick no test and pass)', async () => {
+    const p = project(CI);
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n', 'broken.txt': 'red\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    const base = p.g(['rev-parse', 'develop']);
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C', '--without-fill');
+    expect(r.out).toMatch(/CULPRIT B/);
+    const onBase = p.gateRuns().filter((s) => s.tip === base);
+    expect(onBase.length).toBe(1);
+    expect(onBase[0].args).toContain('--quick');
+    expect(onBase[0].args).not.toContain('--track-base');
+    expect(onBase[0].args).not.toContain('--track-tip');
+    // Every other step keeps its own diff from the base head.
+    for (const s of p.gateRuns().filter((x) => x.tip !== base)) expect(s.args[s.args.indexOf('--track-base') + 1]).toBe(base);
+  });
+
+  it('P2: push.ciProof on with an empty ciProofWorkflows list proves nothing, so the batch keeps --full', async () => {
+    const p = project({ push: { ciProof: true, ciProofWorkflows: [] } });
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/BATCH GATE full: push\.ciProofWorkflows is empty/);
+    expect(p.gateArgs()[0]).toContain('--full');
+    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: true, workflows: [] }).kind).toBe('full');
+    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: true, workflows: ['CI'] }).kind).toBe('quick');
   });
 });

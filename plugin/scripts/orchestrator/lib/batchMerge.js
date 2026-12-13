@@ -341,16 +341,67 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
       continue;
     }
     const subject = message ? message(c) : subjectFor(c.branch, into);
-    const r = git(['commit-tree', m.tree, '-p', head, '-p', c.tip, '-F', '-'], { input: `${subject}\n` });
+    // P1-4 (review 13.12): the task's own changelog fragment folded into CHANGELOG.md in its merge commit, as the solo merge does.
+    const f = foldFragment(git, { tree: m.tree, tip: c.tip, id: c.id });
+    const r = git(['commit-tree', f.tree ?? m.tree, '-p', head, '-p', c.tip, '-F', '-'], { input: `${subject}\n` });
     const commit = r.out.trim();
     if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) {
       waiting.push({ id: c.id, reason: `the merge commit could not be written: ${(r.err || '').trim().split('\n')[0]}` });
       continue;
     }
-    chain.push({ ...c, commit, union: m.union });
+    chain.push({ ...c, commit, union: m.union, ...(f.line ? { changelog: f.line } : {}) });
     head = commit;
   }
   return { head, chain, waiting };
+}
+
+/**
+ * P1-4 (review 13.12, CHANGELOG-FRAG-1 for merge --batch): the merged `tree` with this task's own fragment
+ * (changelog.d/<id>.md, lib/changelogFrag.js) folded into CHANGELOG.md under `## Unreleased` and the fragment removed,
+ * the rules of merge-track.mjs foldChangelog: only the fragment named after this task, read from the received `tip`
+ * (never a working tree), only as a regular file (a symlink, mode 120000, is refused), and only while the merged tree
+ * still holds it (a merge whose base already folded and removed it never folds it twice). A fragment in another form,
+ * or a CHANGELOG.md that is no regular file, leaves the tree as it is with a NOT FOLDED line.
+ * @returns {{ tree: string|null, line: string|null }} tree null: unchanged
+ */
+function foldFragment(git, { tree, tip, id }) {
+  const CF = require('./changelogFrag.js');
+  const none = { tree: null, line: null };
+  const f = `${CF.FOLDER}/${id}.md`;
+  if (!id || !CF.isFragment(f)) return none;
+  const entryAt = (ref, p) => {
+    const r = git(['ls-tree', '-z', ref, '--', p]);
+    if (r.code !== 0) return null;
+    const row = String(r.out ?? '').split('\0').find((l) => l.endsWith(`\t${p}`));
+    if (!row) return null;
+    const [mode, type, oid] = row.slice(0, row.indexOf('\t')).split(' ');
+    return { mode, type, oid };
+  };
+  const regular = (e) => e.type === 'blob' && (e.mode === '100644' || e.mode === '100755');
+  const atTip = entryAt(tip, f);
+  if (!atTip || !entryAt(tree, f)) return none;
+  const no = (why) => ({ tree: null, line: `CHANGELOG NOT FOLDED ${id}: ${why}. The fragment stays in ${CF.FOLDER}/.` });
+  if (!regular(atTip)) return no(`${f}: mode ${atTip.mode}${atTip.mode === '120000' ? ' (a symlink)' : ''}, not a regular file`);
+  const shown = git(['cat-file', 'blob', atTip.oid]);
+  if (shown.code !== 0) return no(`${f}: not readable at ${short(tip)}`);
+  const p = CF.parseFragment(shown.out);
+  if (p.errors.length) return no(`${f}: ${p.errors.slice(0, 3).join('; ')}`);
+  const log = entryAt(tree, CF.FILE);
+  if (log && !regular(log)) return no(`${CF.FILE} is not a regular file`);
+  const before = log ? git(['cat-file', 'blob', log.oid]) : { code: 0, out: '# Changelog\n' };
+  if (before.code !== 0) return no(`${CF.FILE} could not be read`);
+  const blob = git(['hash-object', '-w', '--stdin'], { input: CF.fold(before.out, p.entries) }).out.trim();
+  if (!/^[0-9a-f]{40,64}$/.test(blob)) return no('the folded CHANGELOG.md could not be written');
+  const out = withTempIndex((index) => {
+    const env = { GIT_INDEX_FILE: index };
+    if (git(['read-tree', tree], { env }).code !== 0) return null;
+    if (git(['update-index', '--add', '--cacheinfo', `${log?.mode ?? '100644'},${blob},${CF.FILE}`], { env }).code !== 0) return null;
+    if (git(['update-index', '--force-remove', '--', f], { env }).code !== 0) return null;
+    const w = git(['write-tree'], { env });
+    return w.code === 0 ? w.out.trim() : null;
+  });
+  if (!out) return no('the folded tree could not be written');
+  return { tree: out, line: `CHANGELOG FOLDED ${id}: ${p.entries.length} line(s) from ${f} into ${CF.FILE} under ${CF.OPEN}; the fragment removed.` };
 }
 
 /** The commit after the first k merges of the chain (0 = the base). Pure. */
@@ -626,6 +677,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     if (!packed.chain.length)
       return { landed: [], tip: null, waiting, culprits, gateRuns, fileRuns, stop: 'nothing left to merge in this batch' };
     for (const c of packed.chain) if (c.union.length) log(`UNION ${c.id}: ${c.union.join(', ')} merged as the union of both sides (append-only)`);
+    for (const c of packed.chain) if (c.changelog) log(c.changelog);
     log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})`);
     const g = gate(packed.head);
     gateRuns++;
@@ -898,9 +950,12 @@ const QUICK_CLASSES = Object.freeze(['U', 'K', 'D']);
  * @param {{ id: string, class?: string|null, migr_block?: string|null, raised?: string|null }[]} tasks
  * @returns {{ kind: 'quick'|'full', cls: string|null, why: string }}
  */
-function gateKindFor(tasks, { ciProof = false } = {}) {
+function gateKindFor(tasks, { ciProof = false, workflows = null } = {}) {
   const full = (why) => ({ kind: 'full', cls: null, why });
   if (ciProof !== true) return full('push.ciProof is off, so the full gate proves the batch');
+  // Review 13.12 P2: with no workflow named no CI run ever proves the push (gateEvidence.js ciProof), so it is off.
+  if (Array.isArray(workflows) && !workflows.length)
+    return full('push.ciProofWorkflows is empty, so no CI run proves the push and the full gate proves the batch');
   let top = -1;
   for (const t of tasks ?? []) {
     const cls = typeof t?.class === 'string' ? t.class.trim() : '';
@@ -1290,6 +1345,7 @@ module.exports = {
   baseRedCovered,
   QUICK_CLASSES,
   gateKindFor,
+  foldFragment,
   batchCost,
   verdictLine,
   batchTrigger,

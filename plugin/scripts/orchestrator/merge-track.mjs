@@ -1071,6 +1071,10 @@ function foldChangelog({ amend }) {
   if (ls.status !== 0) return;
   const row = ls.stdout.split('\0').find((l) => l.endsWith(`\t${f}`));
   if (!row) return;
+  // P1-4 (review 13.12): never twice. Only while the merged result (the index: the open merge, or the merge commit) still
+  // holds the fragment; a repeat or partial merge of the same task whose base already folded and removed it has it deleted.
+  const inMerge = gitOk('ls-files', '-s', '-z', '--', f);
+  if (inMerge.status !== 0 || !inMerge.stdout.split('\0').some((l) => l.endsWith(`\t${f}`))) return;
   const frags = [f];
   const entries = [];
   const bad = [];
@@ -1101,14 +1105,51 @@ function foldChangelog({ amend }) {
     console.log(`CHANGELOG NOT FOLDED: ${CF.FILE} is not a regular file (a symlink?). The fragment stays in ${CF.FOLDER}/.`);
     return;
   }
+  // P1-4 (review 13.12): the rollback puts back exactly what was there before the fold, index entry and file, path by
+  // path. `git checkout HEAD -- <paths>` failed (exit 128, nothing restored) when CHANGELOG.md or the fragment was not on
+  // HEAD, and with the merge still open (amend false) HEAD is the base side, so the fragment fell out of the merge.
+  const snap = [];
+  for (const p of [CF.FILE, ...frags]) {
+    const s = gitOk('ls-files', '-s', '-z', '--', p);
+    if (s.status !== 0) {
+      console.log(`CHANGELOG NOT FOLDED: the index entry of ${p} could not be read. The fragment stays in ${CF.FOLDER}/.`);
+      return;
+    }
+    const idx = s.stdout.split('\0').find((l) => l.endsWith(`\t${p}`)) ?? null;
+    const abs = path.join(top, p);
+    let work = null;
+    try {
+      if (fs.lstatSync(abs).isFile()) work = fs.readFileSync(abs);
+    } catch {
+      work = null; // error-ignored: no file there, the rollback leaves none
+    }
+    snap.push({ p, idx, abs, work });
+  }
+  const rollback = () => {
+    for (const s of snap) {
+      if (s.idx) {
+        const [mode, oid] = s.idx.slice(0, s.idx.indexOf('\t')).split(' ');
+        gitOk('update-index', '--add', '--cacheinfo', `${mode},${oid},${s.p}`);
+      } else gitOk('update-index', '--force-remove', '--', s.p);
+      try {
+        if (s.work == null) fs.rmSync(s.abs, { force: true });
+        else {
+          fs.mkdirSync(path.dirname(s.abs), { recursive: true });
+          fs.writeFileSync(s.abs, s.work);
+        }
+      } catch (e) {
+        console.log(`(the rollback could not restore ${s.p}: ${e.message}; check git status)`);
+      }
+    }
+  };
   const before = st ? fs.readFileSync(file, 'utf8') : '# Changelog\n';
   fs.writeFileSync(file, CF.fold(before, entries));
-  const steps = [['rm', '-q', '--', ...frags], ['add', '--', CF.FILE], ...(amend ? [['commit', '-q', '--amend', '--no-edit']] : [])];
+  // --force: with the merge still open the fragment's index entry differs from HEAD (the base side), which plain rm refuses.
+  const steps = [['rm', '-q', '--force', '--', ...frags], ['add', '--', CF.FILE], ...(amend ? [['commit', '-q', '--amend', '--no-edit']] : [])];
   for (const s of steps) {
     const r = gitOk(...s);
     if (r.status === 0) continue;
-    gitOk('reset', '-q', '--', CF.FILE, ...frags);
-    gitOk('checkout', '-q', 'HEAD', '--', CF.FILE, ...frags);
+    rollback();
     console.log(`CHANGELOG NOT FOLDED: git ${s[0]} failed (${`${r.stderr}${r.stdout}`.trim().split('\n')[0]}); the fragments stay.`);
     return;
   }

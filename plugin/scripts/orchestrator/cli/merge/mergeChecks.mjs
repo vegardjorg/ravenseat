@@ -142,7 +142,10 @@ function timeOutFlow(o, branch) {
   if (newest && newest.ok !== true && BH.timeoutOnly({ entry: newest }).only)
     return `the track's newest run (${String(newest.sha ?? '').slice(0, 12)}) stopped at the time budget`;
   const base = BH.readState(HEALTH_FILE).current;
-  if (base?.status === 'unverified') return `${BASE} is unverified at ${String(base.tip ?? '').slice(0, 12)} (time budget)`;
+  // Review 13.12 P2: only a base left unverified by a time-budget stop (timed_out). One unverified for another reason (a
+  // gate deferred at receive, a wait that ran out: not_completed) stopped at no command, so there is nothing to compare.
+  if (base?.status === 'unverified' && base.timed_out === true)
+    return `${BASE} is unverified at ${String(base.tip ?? '').slice(0, 12)} (time budget)`;
   return null;
 }
 
