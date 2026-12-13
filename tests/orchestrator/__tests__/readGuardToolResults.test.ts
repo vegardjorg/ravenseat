@@ -11,14 +11,14 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 const HOOK = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-read-guard.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tok3-'));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 const folder = path.join(root, 'q');
-fs.mkdirSync(folder);
-fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+seedQueue(folder);
 const saved = path.join(root, 'home', '.claude', 'projects', 'p', 'sess-1', 'tool-results', 'toolu_01abc.txt');
 fs.mkdirSync(path.dirname(saved), { recursive: true });
 fs.writeFileSync(saved, 'line\n'.repeat(400));
