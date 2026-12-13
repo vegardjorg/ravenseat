@@ -132,15 +132,18 @@ function slotId(args, known = null) {
  */
 function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, gate = null } = {}) {
   let dir = folder;
+  const knownSet = known ? new Set(known) : null;
+  const key = knownSet ? [...knownSet].sort().join(' ') : '';
   if (!dir) {
     try {
       dir = dataFolder();
-    } catch {
-      return new Set(); // no config: nothing to read
+    } catch (e) {
+      // No data folder: nothing to read. Hotfix 13.12 (review L1): recorded, so the pulse never closes HUNG blocks on it.
+      const errors = absent(e) ? [] : [`the data folder (${typeof e?.code === 'string' ? e.code : 'read error'})`];
+      busyCache = { dir: null, key, at: now, ids: new Set(), errors, hung: [] };
+      return busyCache.ids;
     }
   }
-  const knownSet = known ? new Set(known) : null;
-  const key = knownSet ? [...knownSet].sort().join(' ') : '';
   if (!fresh && !gate && busyCache && busyCache.dir === dir && busyCache.key === key && Math.abs(now - busyCache.at) < BUSY_TTL_MS)
     return busyCache.ids;
   const ids = new Set();
@@ -157,9 +160,12 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, ga
   let c = null;
   try {
     c = cfg();
-  } catch {
+  } catch (e) {
     c = null; // no config: no gate queue to read, the fallback budget
+    failed('the configuration', e); // hotfix 13.12 (review L1): a config that cannot be read is a failed reading
   }
+  // A config file that does not parse falls back to the defaults (queueConfig.js configError): also a failed reading.
+  if (c?.configError) errors.push('the configuration (parse error)');
   // The merge lock first (SLOT-FREE-2): a merge run of another task waits for it.
   const lockHolders = new Set();
   try {
@@ -214,7 +220,9 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, ga
       // A4: a hang (its gate slot past the gate budget, or the run past its hard cap) is not work: listed, no slot.
       const hang = runHang(s.meta, words, holders, { c, now });
       if (hang) {
-        hung.push({ run: m[1], command: s.meta.command, ids: words, ageMin: hang.ageMin, budgetMin: hang.budgetMin, what: hang.what });
+        // Hotfix 13.12 (review L2): only task ids are named, never a flag value (`--max 3`).
+        const named = words.filter((w) => (knownSet ? knownSet.has(w) : /[A-Za-z]/.test(w)));
+        hung.push({ run: m[1], command: s.meta.command, ids: named, ageMin: hang.ageMin, budgetMin: hang.budgetMin, what: hang.what });
         continue;
       }
       // SLOT-FREE-2: a merge run waits while another task holds the merge lock (its own ids are not holders).
@@ -253,6 +261,24 @@ function hungRuns(opt = {}) {
 const HUNG_NOTE = 'hung run';
 /** The whole note openHungBlocks writes, with the run's name (a wait-mode run file name) as group 1. */
 const HUNG_NOTE_RE = /^hung run ((?:receive|merge)-[a-z0-9]+) \((?:receive|merge), \d+ min, budget \d+ min\)$/;
+
+/** Hotfix 13.12 (review L2): the read errors of the last liveBusyIds reading (a copy), for openHungBlocks' `errors`. */
+function busyErrors() {
+  return [...(busyCache?.errors ?? [])];
+}
+
+/**
+ * Hotfix 13.12 (review L1): does a task carry an open block openHungBlocks wrote? Then the pulse calls openHungBlocks
+ * even with no hung run now, so the block is closed once the run no longer hangs.
+ * @param {object} queue
+ */
+function hasOpenHungBlock(queue) {
+  const { openBlockOf } = require('./base.js');
+  return (queue?.tasks ?? []).some((o) => {
+    const b = openBlockOf(o);
+    return b?.code === 'other' && HUNG_NOTE_RE.test(String(b.note ?? ''));
+  });
+}
 
 /** The line for one hung run: "HUNG <ids>: <command> run <run> has run <n> min, past its budget of <b> min; ...". */
 function hungLine(h, { cli = 'ravenseat' } = {}) {
@@ -989,6 +1015,8 @@ module.exports = {
   runHang,
   slotId,
   hungRuns,
+  busyErrors,
+  hasOpenHungBlock,
   hungLine,
   openHungBlocks,
   HUNG_NOTE,
