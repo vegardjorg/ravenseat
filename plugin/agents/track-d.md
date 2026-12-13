@@ -36,6 +36,9 @@ branch, merging and pushing; you only do your track.
   Never run the quick or the full gate yourself: `ravenseat receive` runs the gate on your delivered tip, and the full
   suite runs at merge and before a push. Never write your own check script. Read the log file of a red gate instead of running
   it again.
+- **Test level:** test pure logic in a unit test file that starts no process (no CLI run, no child process, no
+  server); a CLI or process check is one or two smoke tests in a separate end-to-end file. Never mix a spawn into a
+  unit file: the reviewer rates a wrong test level as MEDIUM.
 - The done command and the acceptance criteria in the mission are fixed: never change them (`ravenseat edit` refuses from
   your worktree). One that is wrong or impossible goes in the report (or SendMessage), so the owner decides.
 - **Decide or ask:** fix technical failures yourself (red tests, lint, type errors, a red gate, bugs in your own
