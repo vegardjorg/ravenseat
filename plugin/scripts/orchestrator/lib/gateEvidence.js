@@ -116,7 +116,8 @@
 // Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/openWindow/extendWindow/closeWindow/
 // liveWindows/pushProof (one small file and the run folder beside it, written atomically; git through an injected runner).
 // Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts;
-// the lock in lib/__tests__/gateEvidenceAppendLock.test.ts.
+// the lock in lib/__tests__/gateEvidenceAppendLock.test.ts; the run windows and run files (EVIDENCE-LOCK-1) in
+// __tests__/gateEvidenceRunFiles.test.ts.
 // =============================================================
 'use strict';
 
