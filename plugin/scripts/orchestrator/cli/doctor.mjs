@@ -24,6 +24,8 @@
 //   tidy        only when there is something: one INFO row with how many merged, clean worktrees (anywhere on disk) and
 //               merged queue branches with no worktree `ravenseat tidy --execute` would remove, and their size
 //               (lib/tidy.js). Never WARN or FAIL; off with tidy.doctor false
+//   cleanup     only when there is something: one INFO row with what the cleanup sweep (CLEANUP-1, cli/cleanupSweep.mjs,
+//               run by pulse-check at most every 15 min) would remove per kind, from a dry run. Never WARN or FAIL
 //   machine     cores and memory against maxConcurrent (lib/machineAdvice.js, an estimate): OK, or WARN when maxConcurrent
 //               is above the suggestion; never FAIL
 //   processes   the process guard (lib/processGuard.js): WARN per process Ravenseat started that outlived its starter or
@@ -101,6 +103,7 @@ import { doctorDepsAudit } from './depsAudit.mjs';
 import { doctorUpdateRows } from './update.mjs';
 import { checkLinks } from './taskLinksCheck.mjs';
 import { tidyOptions } from './tidy.mjs';
+import { doctorRow as cleanupDoctorRow } from './cleanupSweep.mjs';
 // keyscan: the last `secrets scan` from its file (roadmap 6b); never a scan here.
 import { doctorKeyScan } from './secrets.mjs';
 
@@ -1332,6 +1335,15 @@ function checkTidy() {
 }
 
 /**
+ * Cleanup (CLEANUP-1, cli/cleanupSweep.mjs): one INFO row with what the cleanup sweep would remove per kind (a dry run:
+ * reads only), only when there is something. Never WARN or FAIL.
+ */
+function checkCleanup() {
+  const d = cleanupDoctorRow({ main: MAIN_TREE, cli: CLI });
+  return d ? [info('cleanup', d.message, d.fix)] : [];
+}
+
+/**
  * The gh row (TH-1, lib/ghStatus.js): whether gh is missing, not signed in, or a GH_TOKEN / GITHUB_TOKEN is the one
  * GitHub rejects. Zero rows, and no gh call at all, when no gh feature is in use. A crash is no row: gh is optional.
  */
@@ -1382,7 +1394,7 @@ export async function cmdDoctor() {
   const allChecks = [
     ['node', checkNode], ['hooks', checkHooks], ['config', checkConfig], ['issues', checkIssues], ['queue', checkState],
     ['store', checkStore], ['surface', checkSurface], ['push', checkPushBlock], ['lock', checkLock], ['worktrees', checkWorktrees],
-    ['branches', checkBranches], ['tidy', checkTidy], ['files', checkProjectFiles], ['session rows', checkSessionRows], ['plugin', checkPluginInstall],
+    ['branches', checkBranches], ['tidy', checkTidy], ['cleanup', checkCleanup], ['files', checkProjectFiles], ['session rows', checkSessionRows], ['plugin', checkPluginInstall],
     ['settings', checkSettings], ['taxonomy', checkTaxonomy], ['catalog', checkCatalog], ['not-building', checkNotBuilding],
     ['deps', checkDepsAudit], ['links', checkLinks], ['guards', checkGuards], ['guard-decisions', checkGuardDecisions],
     // AUTO-MERGE-1: merge.autoAgreed in one INFO row (lib/autoAgreed.js doctorRow); neither value is a weakened guard.

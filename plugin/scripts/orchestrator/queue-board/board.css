@@ -6311,6 +6311,46 @@ body.stale .summary.stuck::before {
   margin: 0;
   flex-basis: 100%;
 }
+/* DEC-UI-2: the focus as one small chip in the room's head (board/views.js focusChip), in place of the focus line's
+   whole row (a pink error-container band when the focus had nothing ready). Neutral by default; tone-warn when nothing
+   in the focus is ready, so the warning keeps its meaning in a calmer token. */
+.decide-focus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--distance-xs);
+  max-width: 100%;
+  min-width: 0;
+  margin: 0 0 0 auto;
+  padding: 0 0 0 var(--distance-sm);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+.decide-focus.warn {
+  border-color: var(--color-tone-warn);
+  background: var(--color-tone-warn);
+  color: var(--color-on-tone-warn);
+}
+.decide-focus-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.decide-focus .link-button {
+  flex: none;
+  min-height: 32px;
+  margin: 0;
+  border-radius: var(--radius-md);
+}
+.decide-focus.warn .link-button {
+  color: var(--color-on-tone-warn);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .decide-group {
   display: flex;
   flex-direction: column;

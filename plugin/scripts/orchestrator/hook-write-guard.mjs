@@ -18,8 +18,10 @@
 // a protected path the task does not own, a new skip or focus marker in a test file, a test file that loses its last
 // assertion (lib/writeWarn.js), and with scopeNotes.driftWarn on (off by default) a file outside the task's files and
 // reads. Once per agent, file and kind.
-// Fails OPEN on an internal error (a rule that throws): no output and exit 0. Fails CLOSED on the slow path: no answer
-// within 25 s is a deny with how to retry (guards.onHookFailure "allow": no answer), never a timer that exits 0.
+// Fails CLOSED on an internal error while it decides (HOOK-FAILCLOSED-1: stdin that does not parse, a rule that throws):
+// a deny with one reason line (guards.onHookFailure "allow": no answer). An error in the soft warnings after the
+// decision stays open. Fails CLOSED on the slow path too: no answer within 25 s is a deny with how to retry
+// (guards.onHookFailure "allow": no answer), never a timer that exits 0.
 // Smoke test: echo '{"agent_type":"track","tool_input":{"file_path":"gate-evidence.json"}}' | node scripts/orchestrator/hook-write-guard.mjs
 // =============================================================
 import fs from 'node:fs';
@@ -118,13 +120,13 @@ function logDecision(rule, decision, input) {
  * agent type and task when the payload was read ("unknown" when not), never the path or the content. Called only after
  * the deny is on its way, and it never throws: a log that cannot be written leaves the block standing.
  */
-function logTimeout() {
+function logTimeout(rule = 'timeout') {
   try {
     const GL = require('./lib/guardLog.js');
     logged = true;
     const ms = GL.elapsedMs();
-    if (seenInput) GL.recordHook({ guard: 'write', rule: 'timeout', decision: 'deny', input: seenInput, ms });
-    else GL.record({ guard: 'write', rule: 'timeout', decision: 'deny', agentType: 'unknown', ms });
+    if (seenInput) GL.recordHook({ guard: 'write', rule, decision: 'deny', input: seenInput, ms });
+    else GL.record({ guard: 'write', rule, decision: 'deny', agentType: 'unknown', ms });
   } catch {
     // error-ignored: the row is measurement; the deny stands without it
   }
@@ -181,12 +183,52 @@ async function readIn() {
   return JSON.parse(s || '{}');
 }
 
+// True until decideWrite has returned: an error in that stretch fails closed (decideFailed), one after it stays open.
+let deciding = true;
+
+/**
+ * HOOK-FAILCLOSED-1 (a): an internal error while the guard decides (stdin that does not parse, a rule that throws) is a
+ * deny with one reason line, like the time-out, never a silent allow: Claude Code runs the call on any exit but 2 or a
+ * JSON deny. guards.onHookFailure "allow" keeps the owner's choice (no answer). The error's class goes in the reason,
+ * never its message (it can hold a path). The guard log row (rule internal-error) is written after the answer.
+ */
+function decideFailed(error) {
+  if (answered) return;
+  answered = true;
+  clearTimeout(guard);
+  let mode = 'block';
+  try {
+    mode = require('./lib/hookFailure.js').settingOf(require('./lib/queueConfig.js').config());
+  } catch {
+    mode = 'block'; // fail-closed: an unreadable setting reads as the default
+  }
+  if (mode === 'allow') return;
+  // This run's row is the internal-error row (logTimeout below): main's end writes no guard-slow row as well.
+  logged = true;
+  const kind = String(error?.code ?? error?.name ?? 'Error').replace(/[^\w.-]/g, '').slice(0, 40) || 'Error';
+  const reason =
+    `Ravenseat's write guard (hook-write-guard.mjs): its check failed with an internal error (${kind}), so the write was ` +
+    'stopped instead of let through unchecked. Nothing was written. Run `ravenseat doctor` and report it; ' +
+    'guards.onHookFailure "allow" lets such writes through.';
+  let text;
+  try {
+    text = JSON.stringify(require('./lib/clients/claude/hookInput.js').deny('PreToolUse', reason));
+  } catch {
+    // The adapter would not load: exit 2 with the reason on stderr, which also blocks the call.
+    process.exitCode = 2;
+    process.stderr.write(reason, () => logTimeout('internal-error'));
+    return;
+  }
+  process.stdout.write(text, () => logTimeout('internal-error'));
+}
+
 async function main() {
   // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
   const HK = require('./lib/clients/index.js').clientFor().hooks;
   const input = HK.read(await readIn());
   seenInput = input;
   const r = decideWrite(input, { mainAsk: (i) => mainSessionAsk(HK, i) });
+  deciding = false;
   if (!r || r.answered) return;
   if (r.decision === 'deny') {
     reply(HK.deny('PreToolUse', r.reason));
@@ -455,7 +497,10 @@ function trackWarnings(input, abs, folder) {
 
 if (!AS_LIBRARY) main()
   // No process.exit here: stdout must be flushed before the process exits (the guard timer is unref'd).
-  .catch(() => undefined) // error-ignored: an internal error fails open and must never stop an agent
+  // HOOK-FAILCLOSED-1: an error while deciding is a deny (decideFailed); one in the soft warnings after it stays open.
+  .catch((e) => {
+    if (deciding) decideFailed(e);
+  })
   // Decided (an answer or none): the budget timer may no longer answer.
   .finally(() => {
     answered = true;

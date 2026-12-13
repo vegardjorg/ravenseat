@@ -442,22 +442,96 @@ function applyRecommended(j, queue) {
     if (s.error) console.error(`Failed to record Seen (${s.error}): ${seen.join(', ')}`);
     failed += s.refused.length + (s.error ? seen.length : 0);
   }
-  for (const p of apply) {
-    try {
-      execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        encoding: 'utf8',
-        timeout: CHILD_TIMEOUT_MS,
-        killSignal: 'SIGKILL',
-      });
-      console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
-    } catch (e) {
-      failed += 1;
-      const why = e.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); run it again on its own` : String(e.stderr || e.message).trim().split('\n')[0];
-      console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${why}`);
+  for (const p of apply) if (!runChild(p)) failed += 1;
+  if (refused.length || failed) process.exit(1);
+}
+
+/**
+ * One decision through the very command the single answer runs (queue.mjs as a child: the same lock, log and --by
+ * owner), with its time cap. Prints "Applied <id>: <command>" or "Failed <id>: ...". @returns {boolean} applied
+ */
+function runChild(p) {
+  try {
+    execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: CHILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
+    console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
+    return true;
+  } catch (e) {
+    const why = e.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); run it again on its own` : String(e.stderr || e.message).trim().split('\n')[0];
+    console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${why}`);
+    return false;
+  }
+}
+
+/**
+ * `ravenseat decide --apply <file> --by owner` (PERM-10): the owner's answers of a whole /decide round in ONE call, so
+ * the permission dialog comes once per round, not once per item. The file is JSON the skill writes with Write:
+ * `[{ "id": "Q-1", "answer": "recommended" | "<option number or label>" | "<own words>", "note": "<text>" }]`; an id
+ * may also be a number of the list decide printed last (pickIds, the same stale-list check). Every entry is checked
+ * first (DEC.answerPlan): one bad entry stops it all before anything is written and is named by its place and id. Then
+ * each answer runs as its own queue.mjs child, the command the single answer runs, so every answer is its own owner
+ * row with the same actor. A "Seen" answer is recorded as Seen (U4). Exit 1 when anything failed.
+ * Friction: none for the owner; one write file for the skill.
+ */
+function applyAnswers(j, queue) {
+  const file = val('--apply');
+  if (!file || file.startsWith('--') || val('--by') !== 'owner') {
+    console.error(`Usage: ${CLI} decide --apply <answers.json> --by owner   (the file: [{ "id": "Q-1", "answer": "recommended", "note": "..." }])`);
+    process.exit(2);
+  }
+  let entries;
+  try {
+    // A byte order mark (a PowerShell write) is dropped before parsing.
+    const text = fs.readFileSync(file, 'utf8');
+    entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  } catch (e) {
+    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
+    process.exit(1);
+  }
+  // List numbers as ids map through the list decide printed last, refused when that list is stale (pickIds).
+  if (Array.isArray(entries) && entries.some((e) => /^\d+$/.test(String(e?.id ?? '').trim()))) {
+    const last = readLastList();
+    const current = j.items.map((x) => x.id);
+    for (const e of entries) {
+      if (!/^\d+$/.test(String(e?.id ?? '').trim())) continue;
+      const pick = pickIds(String(e.id).trim(), '', { current, printed: last?.ids ?? null, printedFrom: last?.from });
+      if (pick.error) {
+        console.error(`Nothing applied: ${pick.error}`);
+        process.exit(1);
+      }
+      e.id = pick.ids[0];
     }
   }
-  if (refused.length || failed) process.exit(1);
+  const plan = DEC.answerPlan(j.items, entries);
+  if (plan.errors.length) {
+    for (const r of plan.errors) console.error(`Refused ${r.at ? `answer ${r.at}` : 'the file'}${r.id ? ` (${r.id})` : ''}: ${r.why}`);
+    const count = Array.isArray(entries) && entries.length ? ` (${plan.errors.length} of ${entries.length} refused)` : '';
+    console.error(`Nothing applied${count}. Fix the file and run it again.`);
+    process.exit(1);
+  }
+  let failed = 0;
+  const seen = [];
+  for (const p of plan.apply) {
+    if (p.args) {
+      if (!runChild(p)) failed += 1;
+      continue;
+    }
+    const x = j.items.find((it) => it.id === p.id);
+    if (p.action?.type === 'keep' && DS.seenable(x)) seen.push(p.id);
+    else console.log(`Left ${p.id} as is: "${p.label}" writes nothing.`);
+  }
+  if (seen.length) {
+    const s = markSeenIds(queue, seen);
+    for (const id of s.marked) console.log(`Seen ${id}: hidden until its facts change.`);
+    for (const r of s.refused) console.error(`Failed ${r.id}: ${r.why}`);
+    if (s.error) console.error(`Failed to record Seen (${s.error}): ${seen.join(', ')}`);
+    failed += s.refused.length + (s.error ? seen.length : 0);
+  }
+  if (failed) process.exit(1);
 }
 
 /**
@@ -484,7 +558,7 @@ function seenCommand(queue) {
   if (s.refused.length || s.error) process.exit(1);
 }
 
-/** `ravenseat decide [--json] [--max N] [--today] [--apply-recommended ...]` (the usage is at the top of queue.mjs). */
+/** `ravenseat decide [--json] [--max N] [--today] [--apply-recommended ...] [--apply <file> --by owner]` (usage: queue.mjs). */
 export function cmdDecide() {
   // mergeDanger.show off (lib/doorShow.js): a door and blast radius stored before is not shown.
   const queue = require('./lib/doorShow.js').hideStored(read(), CONFIG);
@@ -505,6 +579,10 @@ export function cmdDecide() {
   const j = decisionJson(inbox, { listening, baseRed: baseRedLine(), heldBack: L.uncommittedSkipped(queue, uncommittedPaths()), onCancelled: L.waitingOnCancelled(queue), decidedForYou: DEC.decidedForYou(queue, { ravenseat: CLI }) });
   if (a.includes('--apply-recommended')) {
     applyRecommended(j, queue);
+    return;
+  }
+  if (a.includes('--apply')) {
+    applyAnswers(j, queue);
     return;
   }
   if (a.includes('--today')) {

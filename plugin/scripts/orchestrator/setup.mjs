@@ -881,8 +881,10 @@ export function settingsChoice(target) {
     }
   };
   const fresh = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8'));
-  // The status line always goes to the local file, so it says nothing about the choice.
-  const keys = Object.keys(fresh).filter((k) => !k.startsWith('_') && !k.startsWith('$') && k !== 'hooks' && k !== 'statusLine');
+  // The status line always goes to the local file, so it says nothing about the choice. Nor does `permissions`
+  // (HOOK-FAILCLOSED-1 M1): Claude Code writes the owner's own permissions.allow into settings.local.json, so a local
+  // permissions key says nothing about where the owner keeps Ravenseat's settings.
+  const keys = Object.keys(fresh).filter((k) => !k.startsWith('_') && !k.startsWith('$') && !['hooks', 'statusLine', 'permissions'].includes(k));
   const local = read('settings.local.json');
   const shared = read('settings.json');
   if (keys.some((k) => local[k] !== undefined) && !keys.some((k) => shared[k] !== undefined))
@@ -916,6 +918,57 @@ export function recordSetupVersion(target, o = {}) {
     }
   }
   return `setup record: plugin ${version} (${rel})`;
+}
+
+/** The record of the deny rules setup added (HOOK-FAILCLOSED-1 M2): <dataFolder>/permissions-deny-managed.json. */
+export function denyRecordFile(target) {
+  return path.join(path.dirname(setupRecordFile(target)), 'permissions-deny-managed.json');
+}
+
+/**
+ * HOOK-FAILCLOSED-1 (M2): the shipped permissions.deny rules (settings.queue.json, a second layer under the push guard)
+ * join the project's own deny list as a union, also when the project already has one: no duplicates, the owner's rules
+ * keep their place, ours are appended. Setup records the rules it added in denyRecordFile (like permissions-managed.json
+ * for the allow rules), so a rule a later plugin no longer ships is taken out again; a rule the file already had is the
+ * owner's, never recorded and never removed. A deny that is not a list is left alone with a note. Changes `existing`
+ * (the settings object mergeSettings writes) only with o.keys; adds to `wanted` and `changes`.
+ */
+function mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes) {
+  const ship = Array.isArray(fresh.permissions?.deny) ? fresh.permissions.deny.filter((r) => typeof r === 'string') : [];
+  const recordPath = denyRecordFile(target);
+  let recorded = [];
+  try {
+    const r = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+    if (Array.isArray(r?.deny)) recorded = r.deny.filter((x) => typeof x === 'string');
+  } catch {
+    // error-ignored: no record yet means nothing of ours to take out
+  }
+  const own = existing.permissions;
+  if (own !== undefined && (typeof own !== 'object' || own === null || Array.isArray(own) || (own.deny !== undefined && !Array.isArray(own.deny)))) {
+    if (ship.length) changes.push('permissions.deny: not a list in this file; not changed');
+    return;
+  }
+  const list = Array.isArray(own?.deny) ? own.deny : [];
+  const sharedDeny = Array.isArray(sharedFile.permissions?.deny) ? sharedFile.permissions.deny : [];
+  const present = new Set([...list, ...sharedDeny]);
+  const stale = recorded.filter((r) => !ship.includes(r) && list.includes(r));
+  const add = ship.filter((r) => !present.has(r));
+  if (!add.length && !stale.length) return;
+  if (add.length) wanted.push(`permissions.deny+=${JSON.stringify(add)}`);
+  if (stale.length) changes.push(`${o.keys ? 'removed' : 'would remove'} permissions.deny rules no longer shipped: ${stale.join(', ')}`);
+  if (!o.keys) return;
+  const next = [...list.filter((r) => !stale.includes(r)), ...add];
+  const keep = recorded.filter((r) => ship.includes(r) && list.includes(r));
+  if (!o.dry) {
+    try {
+      fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+      fs.writeFileSync(recordPath, JSON.stringify({ version: 1, deny: [...new Set([...keep, ...add])] }, null, 2) + '\n');
+    } catch (e) {
+      changes.push(`permissions.deny: could not write ${path.basename(recordPath)} (${e.message}); not changed`);
+      return;
+    }
+  }
+  existing.permissions = { ...(own ?? {}), deny: next };
 }
 
 /**
@@ -1000,8 +1053,9 @@ export function mergeSettings(target, o = {}) {
       }
     } else changes.push('statusLine: kept your own (the queue status line is scripts/orchestrator/statusline.mjs)');
   }
+  mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes);
   for (const [key, val] of Object.entries(fresh)) {
-    if (key.startsWith('_') || key.startsWith('$') || key === 'hooks' || key === 'statusLine') continue; // comments; hooks below
+    if (key.startsWith('_') || key.startsWith('$') || key === 'hooks' || key === 'statusLine' || key === 'permissions') continue; // comments; hooks below; permissions in mergeDeny
     // A key counts as set when this file or (local mode) the shared file sets it.
     const set = existing[key] !== undefined ? existing[key] : sharedFile[key];
     if (set === undefined) {
@@ -1051,8 +1105,9 @@ export function mergeSettings(target, o = {}) {
         changes.push(`hook ${event}: ${added.map(hookKey).join(', ')}`);
       }
     }
-    // HOOK-TIMEOUT: an older install's 10 s guard timeout follows the 25 s budget (raise only, to 30 s).
-    for (const gs of Object.values(existing.hooks)) for (const g of gs ?? []) for (const h of g.hooks ?? []) if (/^hook-(?:push|write)-guard\.mjs$/.test(hookKey(h)) && typeof h.timeout === 'number' && h.timeout < 30) { changes.push(`guard timeout ${h.timeout} s to 30 s: ${hookKey(h)}`); h.timeout = 30; }
+    // HOOK-TIMEOUT: an older install's 10 s guard timeout follows the 25 s budget (raise only, to 30 s); the read guard
+    // too since HOOK-FAILCLOSED-1 (c).
+    for (const gs of Object.values(existing.hooks)) for (const g of gs ?? []) for (const h of g.hooks ?? []) if (/^hook-(?:push|write|read)-guard\.mjs$/.test(hookKey(h)) && typeof h.timeout === 'number' && h.timeout < 30) { changes.push(`guard timeout ${h.timeout} s to 30 s: ${hookKey(h)}`); h.timeout = 30; }
     // C2 (lib/hookFailure.js, guards.onHookFailure): the push and write guard's onFailure follows the project's setting,
     // also on an older install whose guard hooks have none. A config that does not read gives the default (block).
     const HF = require('./lib/hookFailure.js');
@@ -1065,7 +1120,7 @@ export function mergeSettings(target, o = {}) {
     const failing = HF.applyOnFailure(existing.hooks, setting);
     if (failing.length) changes.push(`hook onFailure ${HF.onFailureFor(setting)}: ${failing.join(', ')}`);
   }
-  const touched = (o.keys && wanted.length) || changes.some((c) => c.startsWith('hook'));
+  const touched = (o.keys && wanted.length) || changes.some((c) => c.startsWith('hook') || c.startsWith('removed permissions.deny'));
   if (touched && !o.dry) {
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
     // Only the local status line changed: rewriting this file would change nothing but its line endings, and git would

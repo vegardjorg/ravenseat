@@ -73,12 +73,18 @@
 //   AUTO BATCH running: ...                         a run holds the lock (the MERGE BATCH item is left out meanwhile)
 //   AUTO BATCH <ids>: ... started once already       the same set on the same base: the plan command for what is left
 //
+// The cleanup sweep (CLEANUP-1, cli/cleanupSweep.mjs pulseSweep): at most every 15 min (<dataFolder>/cleanup-sweep.json)
+// the one registry of cleanup rules runs: merged, clean worktrees (links unlinked first; never an active task's),
+// finished runs, stale run-key pointers, old gate logs and tmp files go, one cleanup-log.jsonl row each. Display only:
+//   CLEANUP: removed <kind> <n>, ...    what it removed (nothing said when it removed nothing)
+// Off with QUEUE_CLEANUP_SWEEP=off, and under the test runner unless QUEUE_CLEANUP_SWEEP=on.
+//
 // Writes, apart from the sweep's fixes: the orchestrator marker (the same update `orchestrator pulse` makes, so the
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
 // one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
 // memory pulse-check-said.json when a RUN line is said or a said run's files are gone (FR-57), and the time log's
 // offset sidecar <time log>.pulse.idx when an active task made the pulse read the log (PULSE-PARSE, pulseLog). Outside the sweep and the auto batch it
-// never starts, receives, merges, accepts, collects, deletes or marks anything, and writes no cache the pulse keeps.
+// never starts, receives, merges, accepts, collects, deletes or marks anything (the cleanup sweep's removals aside), and writes no cache the pulse keeps.
 // Runs in-process through ravenseat.mjs like every queue command.
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then).
 //
@@ -90,6 +96,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { pulseSweep } from './cleanupSweep.mjs';
 import { cloudPulseItems } from './cloud.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
@@ -1067,6 +1074,8 @@ export function cmdPulseCheck() {
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...waiting.lines, ...sweep.lines, ...auto.lines);
+  // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
+  lines.push(...pulseSweep({ main: MAIN_TREE }));
   if (items.length || args.includeOwner) lines.push(...auto.quiet);
   lines.push(...require('./lib/rescuePulse.js').pulseOffer({ folder: FOLDER, cfg: CONFIG, sweepItems: sweep.items, found, gate, cli: CLI })); // RESCUE-1: one offer line per stall (display, never the exit code)
   if (items.length || args.includeOwner) {

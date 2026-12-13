@@ -946,6 +946,97 @@
     }
   }
 
+  // ---- A round of answers in one call (PERM-10: `ravenseat decide --apply <file> --by owner`) ---------------------------
+
+  /** The words that pick the recommended option in an answer file. */
+  const RECOMMENDED_WORDS = new Set(['recommended', 'as recommended', 'recommendation']);
+  /** Where each kind of option takes its text (the note of an answer file). */
+  const TEXT_FIELD = { 'qa-deviation': 'text', 'track-answer': 'text', decline: 'reason', resolve: 'answer' };
+  const oneLine = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  /** One entry of an answer file as an action, or { why } (the option it names does not fit the item or the note). */
+  function answerAction(x, answer, note) {
+    const options = Array.isArray(x.options) ? x.options : [];
+    const word = answer.toLowerCase();
+    let o = null;
+    if (RECOMMENDED_WORDS.has(word)) {
+      o = options.find((op) => op.recommended);
+      if (!o) return { why: 'has no recommendation; name an option or answer in words' };
+    } else {
+      const byLabel = options.find((op) => String(op.label ?? '').trim().toLowerCase() === word) ?? null;
+      const byNumber = /^\d+$/.test(answer) ? (options[Number(answer) - 1] ?? null) : null;
+      // A choice "80" beside a choice list of two: the label and the number name different options, so it is refused.
+      if (byLabel && byNumber && byLabel !== byNumber) return { why: `"${answer}" is option ${answer} by number and another option by its label; answer this one on its own with its command` };
+      if (/^\d+$/.test(answer) && !byLabel && !byNumber) return { why: `has no option ${answer} (1-${options.length})` };
+      o = byLabel ?? byNumber;
+    }
+    if (!o) {
+      if (!x.free?.action) return { why: `"${answer.slice(0, 40)}" is not one of its options (${options.map((op, i) => `${i + 1}) ${op.label}`).join(', ')})` };
+      if (note) return { why: 'an answer in your own words takes no note; put it all in "answer"' };
+      return { action: { ...x.free.action, answer: freeAnswer(x, answer) }, label: 'own words' };
+    }
+    const field = TEXT_FIELD[o.action?.type];
+    if (o.needsText && !o.optionalText && !note) return { why: `"${o.label}" needs a note (${o.needsText})` };
+    if (note && !field) return { why: `"${o.label}" takes no note` };
+    return { action: note ? { ...o.action, [field]: note } : o.action, label: o.label, option: o };
+  }
+
+  /**
+   * Checks a whole answer file against the list `ravenseat decide` shows (PERM-10) before anything is written. `items` are
+   * decide's items (decisionJson: options with their action, free); `entries` the file: [{ id, answer, note? }], ids as
+   * the list shows them. `answer` is "recommended", an option's number or label, or (an item with `free`) the owner's
+   * own words; `note` is the text of an option that takes one (a deviation, a decline reason, a comment on a choice).
+   * Any error means nothing may be applied: every bad entry is named by its place and id.
+   * @returns {{ apply: Array<{ id, args: string[]|null, label, action }>, errors: Array<{ at: number, id: string|null, why: string }> }}
+   *   args null: the option writes nothing (a "Seen" or "keep" card; cli/decide.mjs records Seen where it can).
+   */
+  function answerPlan(items, entries) {
+    const apply = [];
+    const errors = [];
+    if (!Array.isArray(entries) || !entries.length) {
+      errors.push({ at: 0, id: null, why: 'the file must hold a JSON list of answers: [{ "id": "...", "answer": "..." }]' });
+      return { apply, errors };
+    }
+    const seen = new Set();
+    entries.forEach((e, i) => {
+      const at = i + 1;
+      const id = e && typeof e === 'object' && typeof e.id === 'string' ? e.id.trim() : null;
+      const fail = (why) => errors.push({ at, id, why });
+      if (!id) return fail('no "id"');
+      if (seen.has(id)) return fail('answered twice in the file');
+      seen.add(id);
+      const answer = typeof e.answer === 'string' || typeof e.answer === 'number' ? oneLine(e.answer) : '';
+      if (!answer) return fail('no "answer"');
+      if (e.note != null && typeof e.note !== 'string') return fail('"note" must be text');
+      const note = oneLine(e.note);
+      const x = (items ?? []).find((it) => it.id === id);
+      if (!x) return fail('not waiting on you (not in ravenseat decide)');
+      // AUTO-2: a line queued in away mode is answered on its own, never in a batch (the same rule as --apply-recommended).
+      if (/^ask-\d+$/.test(id) || (x.options ?? []).some((op) => String(op.label ?? '').trim().startsWith('Run it')))
+        return fail('a line queued while you were away; answer it on its own');
+      const r = answerAction(x, answer, note);
+      if (r.why) return fail(r.why);
+      apply.push({ id, args: cliArgs(r.action), label: r.label, action: r.action });
+    });
+    return { apply: errors.length ? [] : apply, errors };
+  }
+
+  /**
+   * The answer file in one short line for a permission dialog (PERM-10): each id with its answer, cut, and "+ note"
+   * where there is one (never the note's text). Ids that are no id shape are shown as "?". Pure; the caller reads the file.
+   */
+  function answerSummary(entries, { max = 12, width = 40 } = {}) {
+    if (!Array.isArray(entries)) return 'not a list of answers';
+    const cut = (s) => (s.length > width ? `${s.slice(0, width - 1)}…` : s);
+    const parts = entries.slice(0, max).map((e) => {
+      const id = e && typeof e.id === 'string' && /^[A-Za-z0-9][\w.:-]{0,39}$/.test(e.id.trim()) ? e.id.trim() : '?';
+      const answer = cut(oneLine(e?.answer)) || '(none)';
+      return `${id} = "${answer.replace(/"/g, "'")}"${oneLine(e?.note) ? ' + note' : ''}`;
+    });
+    const more = entries.length > max ? `; and ${entries.length - max} more` : '';
+    return `${entries.length} ${entries.length === 1 ? 'answer' : 'answers'}: ${parts.join('; ')}${more}`;
+  }
+
   /** The arguments as one command line to show or paste (double quotes where needed). */
   function cliText(args, ravenseat = 'ravenseat') {
     if (!args) return null;
@@ -1210,6 +1301,8 @@
     declineRemark,
     cliArgs,
     cliText,
+    answerPlan,
+    answerSummary,
     boardCall,
     doneText,
     dayStart,

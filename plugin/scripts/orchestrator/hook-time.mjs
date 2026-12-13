@@ -12,7 +12,11 @@
 //             turns that came after an expiry: their cache write minus the read it replaced),
 //             cost_usd, tokens { input, output, cache_read, cache_written, cache_written_5m, cache_written_1h },
 //             context {...}, first_change_s, call_for_first_change, remark,
-//             thinking_tokens (null when the transcript reports none: unknown, not 0), thinking_turns, cc_version }
+//             thinking_tokens (null when the transcript reports none: unknown, not 0), thinking_turns,
+//             output_split { thinking, text, tool_args } (estimated, timeCost.analyzeTranscript),
+//             cache_read_after_5m (the reads of turns more than 5 min after the previous one), cc_version }
+// COST-ORCH-1: after the row, one step of the PARENT session's usage from its own transcript (transcript_path), into
+// <dataFolder>/session-usage.json (lib/eventRows.js updateSessionUsage); the session rows take their token columns from it.
 //   (killed: true marks a done row ravenseat wrote itself for an agent that never stopped normally: cli/tracks.mjs.)
 // The numbers for "done" are computed from the agent's transcript (agent_transcript_path) in lib/timeCost.js.
 //
@@ -81,15 +85,16 @@ function idleGapMin() {
  * The hook passes the file as a stream (readLines, TM-1): a whole read of a 25 MB transcript on every SubagentStop was
  * the memory spike in the review of 2026-12-10, section 6.2.
  */
-export const analyser = (text) => T.analyzeTranscript(text, { idleGapMin: idleGapMin() });
+export const analyser = (text) => T.analyzeTranscript(text, { idleGapMin: idleGapMin(), outputSplit: true });
 /** The transcript file as a stream of lines (lib/clients/claude/transcript.js readLines, through the adapter). */
 const linesOf = (file) => require('./lib/clients/index.js').clientFor().transcripts.readLines(file);
 
 async function main() {
-  // Manual analysis of a transcript (for checking): node hook-time.mjs --analyser <file>
+  // Manual analysis of a transcript (for checking): node hook-time.mjs --analyser <file>. It prints analyzeTranscript's
+  // default fields (the same as every other reader); the done row adds output_split and cache_read_after_5m.
   const i = process.argv.indexOf('--analyser');
   if (i >= 0) {
-    console.log(JSON.stringify(analyser(linesOf(process.argv[i + 1])), null, 1));
+    console.log(JSON.stringify(T.analyzeTranscript(linesOf(process.argv[i + 1]), { idleGapMin: idleGapMin() }), null, 1));
     return;
   }
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
@@ -167,6 +172,18 @@ async function main() {
       `${counts.cache_expiry} cache-expiry, about $${counts.cost_usd} (cumulative)`;
   }
   TA.appendText(log, JSON.stringify(row) + '\n');
+  // COST-ORCH-1: one step of the parent (main) session's own usage from its transcript (lib/eventRows.js
+  // updateSessionUsage, at most 16 MB per call), so its session rows carry tokens, cost by kind and pulse turns.
+  try {
+    if (input.session && input.transcript && input.transcript !== tp)
+      require('./lib/eventRows.js').updateSessionUsage(dataFolder(), {
+        session: input.session,
+        transcript: input.transcript,
+        idleGapMin: idleGapMin(),
+      });
+  } catch {
+    // error-ignored: measurement only; the next subagent event reads the same bytes
+  }
 }
 
 main()

@@ -37,6 +37,7 @@ async function main() {
   } catch {
     orchestrator = false; // no cursor: not the orchestrator
   }
+  if (input.transcript) ER.updateSessionUsage(folder, { session: sessionId, transcript: input.transcript });
   const row = ER.sessionRowFromState(ER.readSessionState(path.join(folder, ER.SESSION_FILE)), sessionId, {
     trigger: 'end',
     orchestrator,

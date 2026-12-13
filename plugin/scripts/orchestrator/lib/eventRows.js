@@ -28,9 +28,13 @@
 //   load          { command, free_memory_pct, cpu_pct, slots, max_slots, running, limited_by, reason, stopped,
 //                   stop_reason? }                           one per ravenseat fill and ravenseat start (cli/events.mjs logLoad)
 //   session       { session_id, usd, duration_s, api_duration_s, context_tokens, model, five_hour_pct, seven_day_pct,
-//                   orchestrator, trigger }
+//                   orchestrator, trigger, + usage columns }
 //                                                            the main session's cost from the status line payload;
-//                                                            CUMULATIVE per session_id (see sessionDecision)
+//                                                            CUMULATIVE per session_id (see sessionDecision). COST-ORCH-1
+//                                                            usage columns (only when the session's transcript has been
+//                                                            read, see updateSessionUsage): tokens, own_usd, cost_by_kind,
+//                                                            model_turns, cache_expiry, cache_expiry_usd, active_s,
+//                                                            cache_read_after_5m, pulse, usage_at; also cumulative
 //   queue-start   { command, running }                      the first start or fill after the queue was idle (AW-5)
 //   queue-idle    { since, duration_s }                     pulse-check answered SILENT with no running track while a
 //                                                            session was open (queueSessionStep; QUEUE_SESSION_FILE)
@@ -42,6 +46,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 
 /** Stable integer schema version on every row written to times.jsonl (SEAM-3, plugin/docs/events.md). */
 const EVENT_SCHEMA_VERSION = 1;
@@ -266,7 +271,13 @@ function sessionDecision(previous, reading, now = Date.now()) {
   return { log, save: log || reading.usd !== previous.usd };
 }
 
-function sessionRow({ time, reading, orchestrator = false, trigger }) {
+/**
+ * A session row. `usage` (COST-ORCH-1) is the session's usage state (SESSION_USAGE_FILE, updateSessionUsage): its
+ * columns (timeCost.sessionUsageFields) are ADDED after the old ones, which keep their names (a stored format: cost.mjs
+ * and lib/trackActivity.js read them). No usage, no extra columns.
+ */
+function sessionRow({ time, reading, orchestrator = false, trigger, usage = null }) {
+  const extra = usageColumns(usage);
   return {
     schema_v: EVENT_SCHEMA_VERSION,
     time: iso(time ?? reading.time),
@@ -281,26 +292,157 @@ function sessionRow({ time, reading, orchestrator = false, trigger }) {
     seven_day_pct: reading.seven_day_pct ?? null,
     orchestrator: orchestrator === true,
     trigger,
+    ...extra,
   };
+}
+
+/** The usage columns of a saved usage entry ({ usage, time }), or {} when there is none. */
+function usageColumns(entry) {
+  if (!entry || typeof entry !== 'object') return {};
+  let fields = null;
+  try {
+    fields = require('./timeCost.js').sessionUsageFields(entry.usage);
+  } catch {
+    fields = null; // error-ignored: a broken state only leaves the columns out
+  }
+  if (!fields) return {};
+  return { ...fields, usage_at: typeof entry.time === 'string' ? entry.time : null };
 }
 
 /**
  * The session row for a hook (compact, end) from the last saved reading of the session, or null when the status
  * line has saved none (it is not set up, or the session has had no answer yet). The hook input has no cost of its own.
+ * COST-ORCH-1: with the session's usage in `state.usage` (readSessionState), the row has the usage columns too.
  */
 function sessionRowFromState(state, sessionId, { trigger, orchestrator = false, time } = {}) {
   const reading = sessionId ? state?.sessions?.[sessionId] : null;
   if (!reading || num(reading.usd) == null) return null;
-  return sessionRow({ time: iso(time), reading, orchestrator, trigger });
+  return sessionRow({ time: iso(time), reading, orchestrator, trigger, usage: state?.usage?.[sessionId] ?? null });
 }
 
-/** The saved state ({ sessions: { <id>: reading + logged_usd, logged_at } }); an empty one when missing or broken. */
-function readSessionState(file) {
+/**
+ * The saved state ({ sessions: { <id>: reading + logged_usd, logged_at } }); an empty one when missing or broken.
+ * COST-ORCH-1: `usage` = the sessions of SESSION_USAGE_FILE in the same folder, when that file has any (so the compact
+ * and end hooks get the usage columns without a change). withSession never writes it back into SESSION_FILE.
+ */
+function readSessionState(file, { usage = true } = {}) {
+  let state;
+  try {
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    state = s && typeof s.sessions === 'object' && s.sessions ? s : { sessions: {} };
+  } catch {
+    state = { sessions: {} };
+  }
+  if (usage) {
+    const u = readSessionUsage(path.join(path.dirname(file), SESSION_USAGE_FILE));
+    if (Object.keys(u.sessions).length) return { ...state, usage: u.sessions };
+  }
+  return state;
+}
+
+// ---- Session usage from the transcript (COST-ORCH-1) -------------------------------------------------------------
+//
+// The status line payload has no token counts, so the main session's tokens, its cost by kind and its pulse turns are
+// read from its own transcript, in steps from a saved byte offset (timeCost.sessionUsageStep), at most
+// SESSION_USAGE_STEP_BYTES per call so a hook never stalls on a large transcript (the next call goes on from there).
+// hook-time.mjs calls it for the parent session on every SubagentStart and SubagentStop. The state lives in
+// SESSION_USAGE_FILE in the data folder: { sessions: { <id>: { file, offset, usage, time } } }. A lock file
+// (SESSION_USAGE_LOCK, made with 'wx') keeps two hooks from reading the same bytes twice; a busy lock skips the step
+// (the offset is unchanged, so the next call reads those bytes), and a lock older than SESSION_USAGE_LOCK_STALE_MS is
+// taken over (a hook that died).
+
+const SESSION_USAGE_FILE = 'session-usage.json';
+const SESSION_USAGE_LOCK = 'session-usage.lock';
+const SESSION_USAGE_LOCK_STALE_MS = 60_000;
+const SESSION_USAGE_STEP_BYTES = 16 * 1024 * 1024;
+
+/** The usage state; an empty one when missing or broken. */
+function readSessionUsage(file) {
   try {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
     return s && typeof s.sessions === 'object' && s.sessions ? s : { sessions: {} };
   } catch {
     return { sessions: {} };
+  }
+}
+
+/** Takes the lock (true) or reports it busy (false); a stale lock is removed and taken. */
+function takeUsageLock(lock, now) {
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.closeSync(fs.openSync(lock, 'wx'));
+      return true;
+    } catch (e) {
+      if (e?.code !== 'EEXIST') return false;
+      try {
+        if (now - fs.statSync(lock).mtimeMs < SESSION_USAGE_LOCK_STALE_MS) return false;
+        fs.unlinkSync(lock);
+      } catch {
+        return false; // error-ignored: someone else took or removed it; skip this step
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The complete lines of `file` from byte `start` up to byte `end` and the size the file had at the start (`size`), with
+ * the byte offset after the last complete line in `pos.offset`. A last line without its "\n" (still being written) is
+ * left for the next step. The first line is always taken when complete, even past `end`, so one line longer than the
+ * step never stalls the reader.
+ */
+function* completeLines(readLines, file, start, end, size, pos) {
+  let at = start;
+  for (const line of readLines(file, { start })) {
+    const next = at + Buffer.byteLength(line, 'utf8') + 1;
+    if (next > size || (next > end && at > start)) break;
+    at = next;
+    pos.offset = at;
+    yield line;
+  }
+}
+
+/**
+ * One step for a main session: reads the new bytes of its transcript and saves the usage. Returns the saved entry
+ * ({ file, offset, usage, time }), or null when it did nothing (no id or file, the lock busy, nothing new, an error).
+ * Never throws.
+ * @param {string} folder  the data folder
+ * @param {{ session: string, transcript: string, idleGapMin?: number, now?: number, maxBytes?: number,
+ *   readLines?: (file: string, o: { start: number }) => Iterable<string> }} x
+ */
+function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Date.now(), maxBytes = SESSION_USAGE_STEP_BYTES, readLines = null }) {
+  if (!folder || !session || !transcript) return null;
+  const lock = path.join(folder, SESSION_USAGE_LOCK);
+  if (!takeUsageLock(lock, Date.now())) return null; // the lock's age is real time, never the caller's `now`
+  try {
+    const size = fs.statSync(transcript).size;
+    const file = path.join(folder, SESSION_USAGE_FILE);
+    const state = readSessionUsage(file);
+    let entry = state.sessions[session];
+    // Another file for the session, or a file that shrank (rewritten): start over.
+    if (!entry || entry.file !== transcript || !(entry.offset <= size)) entry = { file: transcript, offset: 0, usage: null };
+    if (entry.offset >= size) return null;
+    const read = readLines ?? require('./clients/index.js').clientFor().transcripts.readLines;
+    const pos = { offset: entry.offset };
+    const end = Math.min(size, entry.offset + Math.max(1, Number(maxBytes) || SESSION_USAGE_STEP_BYTES));
+    const TK = require('./timeCost.js');
+    const usage = TK.sessionUsageStep(entry.usage, completeLines(read, transcript, entry.offset, end, size, pos), { idleGapMin });
+    if (pos.offset === entry.offset) return null;
+    const next = { file: transcript, offset: pos.offset, usage, time: new Date(now).toISOString() };
+    const all = { ...state.sessions, [session]: next };
+    const kept = Object.entries(all)
+      .sort((x, y) => Date.parse(y[1]?.time ?? '') - Date.parse(x[1]?.time ?? ''))
+      .slice(0, SESSION_KEEP);
+    require('./store/fileBackend.js').writeText(file, JSON.stringify({ sessions: Object.fromEntries(kept) }) + '\n');
+    return next;
+  } catch {
+    return null; // error-ignored: measurement only; the offset is unchanged, so the next call tries again
+  } finally {
+    try {
+      fs.unlinkSync(lock);
+    } catch {
+      // error-ignored: a lock left behind goes stale and is taken over
+    }
   }
 }
 
@@ -452,4 +594,9 @@ module.exports = {
   parseReflog,
   pushesFromReflog,
   pushRow,
+  SESSION_USAGE_FILE,
+  SESSION_USAGE_LOCK,
+  SESSION_USAGE_STEP_BYTES,
+  readSessionUsage,
+  updateSessionUsage,
 };

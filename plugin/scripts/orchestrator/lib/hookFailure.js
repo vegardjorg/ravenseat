@@ -13,8 +13,8 @@
 // OPEN on their own internal errors (exit 0, the push guard keeps a no-require fallback deny for forced pushes), so
 // "block" changes only the case where the guard process itself breaks. That is the case a guard must not wave through.
 //
-// The setting: guards.onHookFailure "block" (default) or "allow" ("continue" in the hook). Only the two guards get it;
-// the read guard and the measurement hooks (track context, time, effort, ...) keep no onFailure: a broken measurement
+// The setting: guards.onHookFailure "block" (default) or "allow" ("continue" in the hook). Only the guards get it (push,
+// write and, since HOOK-FAILCLOSED-1, the read guard for its privatePaths deny); the measurement hooks (track context, time, effort, ...) keep no onFailure: a broken measurement
 // hook must not stop work. The plugin's hooks/hooks.json and settings.queue.json ship "block". A vendored install gets
 // the project's value written by setup (setup.mjs mergeSettings). A plugin's hooks.json cannot be changed per project,
 // so "allow" in a plugin install has no effect there; doctor says so (doctorLine).
@@ -33,7 +33,9 @@
 'use strict';
 
 /** The hook scripts that guard calls: they get onFailure. */
-const GUARD_SCRIPTS = Object.freeze(['hook-push-guard.mjs', 'hook-write-guard.mjs']);
+// HOOK-FAILCLOSED-1 (c): the read guard too, for its privatePaths deny (a private file must not reach an agent
+// because the guard broke).
+const GUARD_SCRIPTS = Object.freeze(['hook-push-guard.mjs', 'hook-write-guard.mjs', 'hook-read-guard.mjs']);
 /** The setting's values, strongest first. */
 const VALUES = Object.freeze(['block', 'allow']);
 const DEFAULT = 'block';
@@ -100,8 +102,8 @@ function doctorLine({ hooks, setting, mode }) {
     return {
       status: 'INFO',
       message:
-        'guards.onHookFailure is allow, but the plugin\'s hooks/hooks.json always blocks a call when the push or write ' +
-        'guard itself fails (a plugin cannot change its hooks per project)',
+        'guards.onHookFailure is allow, but the plugin\'s hooks/hooks.json always blocks a call when the push, write or ' +
+        'read guard itself fails (a plugin cannot change its hooks per project)',
       fix: 'nothing to do; allow only takes effect in a vendored install',
     };
   const want = onFailureFor(setting);
@@ -116,7 +118,7 @@ function doctorLine({ hooks, setting, mode }) {
 }
 
 /** The guards' short names in the failure text. */
-const LABELS = Object.freeze({ 'hook-push-guard.mjs': 'push guard', 'hook-write-guard.mjs': 'write guard' });
+const LABELS = Object.freeze({ 'hook-push-guard.mjs': 'push guard', 'hook-write-guard.mjs': 'write guard', 'hook-read-guard.mjs': 'read guard' });
 
 /**
  * The line a guard prints on stderr when it fails before it can decide (a library that does not load). Claude Code

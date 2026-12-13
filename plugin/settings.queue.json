@@ -9,6 +9,31 @@
   "env": {
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"
   },
+  "_permissions": "A second layer under the push guard (HOOK-FAILCLOSED-1): Claude Code's own deny rules refuse a forced push, a +refspec push, a branch delete and --mirror even when the hook does not run (plugin not loaded, node missing). A plain push (git push, git push -u origin x, git push origin HEAD:main) matches none of them: -f, -d, + and : count only right after a space, so a branch name such as feat-docs never does. The Bash and PowerShell rules are twins. setup --settings adds them to an existing deny list too and records them (permissions-deny-managed.json), so a rule a later version drops is taken out again. The push guard stays the main check: it also reads short flag groups (-uf), git -C, wrappers and variables, which a glob rule cannot.",
+  "permissions": {
+    "deny": [
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push * +*)",
+      "Bash(git push *:+*)",
+      "Bash(git push *--delete*)",
+      "Bash(git push -d*)",
+      "Bash(git push * -d*)",
+      "Bash(git push * :*)",
+      "Bash(git push *--mirror*)",
+      "PowerShell(git push *--force*)",
+      "PowerShell(git push -f*)",
+      "PowerShell(git push * -f*)",
+      "PowerShell(git push * +*)",
+      "PowerShell(git push *:+*)",
+      "PowerShell(git push *--delete*)",
+      "PowerShell(git push -d*)",
+      "PowerShell(git push * -d*)",
+      "PowerShell(git push * :*)",
+      "PowerShell(git push *--mirror*)"
+    ]
+  },
   "_statusLine": "Context, session cost, 5h/7d quota and active tracks (scripts/orchestrator/statusline.mjs). A plugin cannot set statusLine itself; setup --settings writes it with the plugin's absolute path (run it again after a plugin update). An existing status line of your own is kept.",
   "statusLine": {
     "type": "command",
@@ -21,7 +46,7 @@
       { "matcher": "Bash|PowerShell|Monitor", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-push-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
       { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-prompt-shape.mjs"], "timeout": 10 }] },
       { "matcher": "*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-owner-first.mjs"], "timeout": 10 }] },
-      { "matcher": "Read", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-read-guard.mjs"], "timeout": 10 }] },
+      { "matcher": "Read", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-read-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
       { "matcher": "Write|Edit|NotebookEdit", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-write-guard.mjs"], "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [

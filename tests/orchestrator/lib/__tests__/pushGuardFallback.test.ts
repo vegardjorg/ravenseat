@@ -14,6 +14,7 @@ describe('fallbackAnswer: deny on the irreversible pushes', () => {
     'git push -uf origin feature',
     'git push origin +main',
     'git push origin +HEAD:main',
+    'git push origin HEAD:+main', // HOOK-FAILCLOSED-1 (d)
     'git push --delete origin feature',
     'git push -d origin feature',
     'git push origin :feature',
@@ -38,6 +39,7 @@ describe('fallbackAnswer: no decision otherwise (the guard still fails open)', (
     'git push origin main',
     'git push',
     'git push -u origin feature',
+    'git push origin HEAD:main',
     'git status',
     'git commit -m "push -f later"',
     'echo git push --force',

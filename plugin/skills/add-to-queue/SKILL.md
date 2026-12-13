@@ -104,7 +104,9 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
 5b. **Acceptance criteria:** a task with user-visible behaviour gets 1-3 short, checkable criteria
    (`"acceptance": ["..."]` in the file, or `ravenseat add ... --accept "..."`); they are locked once the task starts.
 6. **Add and check:** `ravenseat add --file <file.json>` and `ravenseat show --project <pid>`.
-   `add` rejects the whole file on error: fix and retry.
+   `add` rejects the whole file on error: fix and retry. One intake is ONE `add --file` with every task and question
+   in it, never one `add` per task: with `--by owner` (the owner asked for the intake in this conversation) that is
+   one permission dialog for the owner, not one per task.
 7. **Report briefly:** the ids added, project and feature, dependencies, and owner questions (with recommendation).
    No commit needed: `<dataFolder>/` is gitignored.
 8. **Investigations and proposals become plan entries:** if it is an idea or proposal not ready to build, register it
