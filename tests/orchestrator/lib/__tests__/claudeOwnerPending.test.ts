@@ -123,6 +123,23 @@ describe('ownerPending', () => {
       const fired = J({ type: 'user', turnOrigin: 'scheduled', isMeta: true, timestamp: '2026-12-11T09:30:00Z', message: { role: 'user', content: P } });
       expect(ownerPending([fired, ...base, q('2026-12-11T10:01:00Z', 'enqueue', P)].join('\n'), { now }).pending).toBe(false);
     });
+
+    it('H12: a dequeue or remove of a system message with no system entry queued takes nothing (the owner message stays)', () => {
+      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', 'Hva nå?')];
+      expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'remove', TN)].join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Hva nå?' });
+      expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'dequeue', AM)].join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Hva nå?' });
+      // Unknown or plain content still takes the oldest (a lost enqueue text must not keep the entry forever).
+      expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'dequeue', 'other text')].join('\n'), { now }).pending).toBe(false);
+      expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'dequeue')].join('\n'), { now }).pending).toBe(false);
+    });
+
+    it('H12: a loop prompt that runs pulse-check --until never holds, also with no CronCreate row in the tail', () => {
+      const P = 'Rescue pulse: go through docs/pulse-checklist.md in order. Run `ravenseat pulse-check --include-owner --until 2026-12-11T20:00Z` and act on its lines.';
+      expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', P)].join('\n'), { now }).pending).toBe(false);
+      // Its dequeue takes nothing else when the enqueue row was cut off.
+      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', 'Stopp')];
+      expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'dequeue', P)].join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Stopp' });
+    });
   });
 
   it('ACK-HOOK-3: a receipt then a tool call in one message clears it; a tool call with no text before it does not', () => {
