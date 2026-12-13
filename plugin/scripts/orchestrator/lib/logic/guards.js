@@ -46,6 +46,13 @@ let busyCache = null;
  */
 const idWord = (w) => typeof w === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(w);
 
+/**
+ * Hotfix 13.12 (P1-8a): the key `merge --batch` locks and keys its state with (cli/merge.mjs BATCH_KEY, never a task id),
+ * and the marker liveBusyIds puts in its set for a live batch that holds a run slot on no task (no task id in its
+ * arguments, none in review, or a batch holding the lock with no run file). spaceUse counts the marker as one slot.
+ */
+const BATCH_RUN = '--batch';
+
 /** A read error that means "nothing there" (no folder or file yet), not a failed reading. */
 const absent = (e) => e?.code === 'ENOENT' || e?.code === 'ENOTDIR';
 
@@ -173,7 +180,8 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, ga
     const st = QL.readState(require('../mergeLock.js').lockFile(dir));
     for (const t of st?.tokens ?? []) {
       const o = t.owner;
-      if (!o || !idWord(o.task)) continue;
+      // Hotfix 13.12 (P1-8a): a batch merge's token names BATCH_RUN, not a task: the lock is held all the same.
+      if (!o || !(idWord(o.task) || o.task === BATCH_RUN)) continue;
       const here = o.hostname === require('node:os').hostname();
       if (!here || QL.tokenAlive(o.pid, o)) lockHolders.add(o.task);
     }
@@ -204,40 +212,49 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, ga
       if (s.missing) {
         // Round 5 (security M1): listed but not readable (EBUSY, EPERM, half written). Never fail open: the BUSY CHECK
         // line says so, and the id words the partial text still shows count as busy.
-        failed(`run ${m[1]}`, { code: 'unreadable' });
         let text = '';
         try {
           text = fs.readFileSync(path.join(runs, n), 'utf8');
-        } catch {
+        } catch (e) {
+          // Hotfix 13.12 (P1-8c): swept between the listing and the read (ENOENT): the run is gone, no read error.
+          if (absent(e)) continue;
           text = ''; // not readable at all: the line alone
         }
+        failed(`run ${m[1]}`, { code: 'unreadable' });
         const args = /"args"\s*:\s*\[([^\]]*)/.exec(text)?.[1] ?? '';
         for (const w of args.match(/"([^"\\]*)"/g) ?? []) if (idWord(w.slice(1, -1))) ids.add(w.slice(1, -1));
         continue;
       }
       if (!s.running || !['receive', 'merge'].includes(s.meta?.command)) continue;
-      const words = (Array.isArray(s.meta.args) ? s.meta.args : []).filter(idWord);
+      const args = Array.isArray(s.meta.args) ? s.meta.args : [];
+      const words = args.filter(idWord);
+      const batch = s.meta.command === 'merge' && args.includes(BATCH_RUN);
       // A4: a hang (its gate slot past the gate budget, or the run past its hard cap) is not work: listed, no slot.
       const hang = runHang(s.meta, words, holders, { c, now });
       if (hang) {
         // Hotfix 13.12 (review L2): only task ids are named, never a flag value (`--max 3`).
         const named = words.filter((w) => (knownSet ? knownSet.has(w) : /[A-Za-z]/.test(w)));
         hung.push({ run: m[1], command: s.meta.command, ids: named, ageMin: hang.ageMin, budgetMin: hang.budgetMin, what: hang.what });
+        if (batch) runWords.add(BATCH_RUN); // its batch lock token is the same hang: no slot
         continue;
       }
-      // SLOT-FREE-2: a merge run waits while another task holds the merge lock (its own ids are not holders).
-      const waitsForLock = s.meta.command === 'merge' && lockHolders.size > 0 && !words.some((w) => lockHolders.has(w));
+      // SLOT-FREE-2: a merge run waits while another task holds the merge lock (its own ids are not holders). Hotfix
+      // 13.12 (P1-8a): a batch run holds a batch lock (BATCH_RUN) itself; a solo merge waits behind it.
+      const ownLock = words.some((w) => lockHolders.has(w)) || (batch && lockHolders.has(BATCH_RUN));
+      const waitsForLock = s.meta.command === 'merge' && lockHolders.size > 0 && !ownLock;
       // A5 (orchestrator addendum 13.12): one process takes at most ONE run slot, counted on its first task id, so a
       // `merge --batch A B C` holds 1 slot, not 3. Its other ids are set aside (they wait in the batch); the lock token
-      // and gate slot of the same run (any of its ids) add nothing.
+      // and gate slot of the same run (any of its ids) add nothing. Hotfix 13.12 (P1-8a): a batch with no known task id
+      // (`merge --batch` picks its own, or its first ids are done) still holds its one slot, as BATCH_RUN.
       for (const w of words) runWords.add(w);
+      if (batch) runWords.add(BATCH_RUN);
       const first = slotId(words, knownSet);
-      if (!waitsForLock && first) ids.add(first);
+      if (!waitsForLock && (first || batch)) ids.add(first ?? BATCH_RUN);
     }
   } catch (e) {
     failed('the wait-mode runs', e); // no runs folder yet is no error
   }
-  // A lock held by a process with no run file (a merge from a terminal) holds its one slot here.
+  // A lock held by a process with no run file (a merge from a terminal) holds its one slot here (a batch: BATCH_RUN).
   for (const t of lockHolders) if (!runWords.has(t)) ids.add(t);
   // SLOT-FREE-2: only the gate slot holders (a gate runs for them), and not again for a run counted above.
   for (const h of holders) if (!runWords.has(h.track)) ids.add(h.track);
@@ -367,7 +384,8 @@ function reviewRowsNow({ now = Date.now(), file = null } = {}) {
     if (!l.includes('"agent_id"')) continue;
     try {
       const r = JSON.parse(l);
-      if (Date.parse(r?.time ?? '') >= from) rows.push(r);
+      const at = Date.parse(r?.time ?? '');
+      if (Number.isFinite(at) && at >= from) rows.push(r); // a row with no readable time is left out
     } catch {
       /* a half line at the cut or from a concurrent writer */
     }
@@ -416,8 +434,12 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   // reviewers) and names the hung runs (A4).
   let busyNote = null;
   let hungNotes = [];
+  let reading = busy ?? null;
   if (setAside.length && busy === undefined) {
-    const live = liveBusyIds({ now, known: tasks.map((o) => o.id) });
+    // Hotfix 13.12 (P1-8a): a run's slot is counted on its first task id in review, so a done first id of a batch
+    // never takes it (the batch would then hold no slot).
+    const live = liveBusyIds({ now, known: tasks.filter(reviewHolder).map((o) => o.id) });
+    reading = live;
     busyNote = busyErrorLine();
     hungNotes = (busyCache?.hung ?? []).map((h) => hungLine(h));
     const aside = new Set(setAside.map((x) => x.id));
@@ -426,7 +448,9 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
     setAside = RH.setAsideList(candidates, { ...asideOpt, busy: live, reviewRows });
   }
   const asideIds = new Set(setAside.map((x) => x.id));
-  const reviewSlots = takesSlot ? inReview.filter((id) => !asideIds.has(id)).length : 0;
+  // Hotfix 13.12 (P1-8a): a live batch counted on no task (BATCH_RUN) holds its one slot here.
+  const batchSlot = takesSlot && reading?.has?.(BATCH_RUN) ? 1 : 0;
+  const reviewSlots = takesSlot ? inReview.filter((id) => !asideIds.has(id)).length + batchSlot : 0;
   const usedSlots = agents.length + reviewSlots;
   return {
     limits: g,

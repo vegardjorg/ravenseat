@@ -378,6 +378,68 @@ describe('SLOT-FREE-2: only work that runs holds a run slot', () => {
     }
   });
 
+  /** A live merge lock token (lib/queueLock.js folder) for `task` in the data folder. */
+  function lockToken(folder: string, task: string) {
+    const lock = join(folder, '.mergeLock');
+    require('fs').mkdirSync(lock, { recursive: true });
+    writeFileSync(join(lock, 'owner-1.json'), JSON.stringify({ pid: process.pid, hostname: require('os').hostname(), task, started: iso(now), nonce: 'fake-n' }));
+  }
+
+  it('hotfix 13.12 P1-8a (red first): the batch lock (`--batch`) makes a solo merge wait; the batch holds its slot', () => {
+    const folder = runFolder([
+      { id: 'merge-batch2', command: 'merge', args: ['--batch', 'A-1', 'B-1'], startedAt: iso(now), hardSec: 3600 },
+      { id: 'merge-solo2', command: 'merge', args: ['D-1'], startedAt: iso(now), hardSec: 3600 },
+    ]);
+    try {
+      lockToken(folder, '--batch');
+      const live = GU.liveBusyIds({ folder, now, fresh: true, known: ['A-1', 'B-1', 'D-1'], gate: { holders: [], line: [] } });
+      expect(['A-1', 'B-1', 'D-1'].filter((id) => live.has(id))).toEqual(['A-1']);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('hotfix 13.12 P1-8a (red first): an empty batch and a batch whose first id is done still hold one slot', () => {
+    const folder = runFolder([{ id: 'merge-batch3', command: 'merge', args: ['--batch'], startedAt: iso(now), hardSec: 3600 }]);
+    const before = process.env.QUEUE_FOLDER;
+    try {
+      lockToken(folder, '--batch');
+      process.env.QUEUE_FOLDER = folder;
+      const ready = (id: string) => reviewTask(id, { review_items: [], review_at: iso(now - 30 * MIN) });
+      const q = queueWith([ready('B-1'), ready('C-1')], { maxConcurrent: 4 });
+      expect(L.spaceUse(q, { now: now + 10_000 }).reviewSlots).toBe(1);
+      // `merge --batch A-1 B-1 C-1` with A-1 done: counted on B-1, not on the done task.
+      writeFileSync(
+        join(folder, 'runs', 'merge-batch3.json'),
+        JSON.stringify({ id: 'merge-batch3', command: 'merge', args: ['--batch', 'A-1', 'B-1', 'C-1'], startedAt: iso(now), hardSec: 3600 }),
+      );
+      const q2 = queueWith([task('A-1', { status: 'done' }), ready('B-1'), ready('C-1')], { maxConcurrent: 4 });
+      const use = L.spaceUse(q2, { now: now + 20_000 });
+      expect(use.reviewSlots).toBe(1);
+      expect(use.slotHolderIds).toEqual(['B-1']);
+    } finally {
+      if (before === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = before;
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('hotfix 13.12 P1-8c (red first): a run file swept between the listing and the read is no read error', () => {
+    const fs = require('fs');
+    const folder = mkdtempSync(join(tmpdir(), 'queue-slotfree2-gone-'));
+    fs.mkdirSync(join(folder, 'runs'));
+    const orig = fs.readdirSync;
+    fs.readdirSync = (p: string, ...rest: unknown[]) => (String(p) === join(folder, 'runs') ? ['receive-gone1.json'] : orig(p, ...rest));
+    try {
+      GU.liveBusyIds({ folder, now, fresh: true, gate: { holders: [], line: [] } });
+      expect(GU.busyErrors()).toEqual([]);
+      expect(GU.busyErrorLine()).toBeNull();
+    } finally {
+      fs.readdirSync = orig;
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it('fix round 1 security L1: a failed reading never closes hung blocks; only its own note is closed', () => {
     const note = 'hung run receive-hang1 (receive, 15 min, budget 10 min)';
     const q = queueWith([

@@ -143,6 +143,19 @@ describe('TC-CONFIG-1 A1/A4: a change that only moves test files between unit an
   it('without the old text (no git, or a caller that gives none) the config stays FULL as before', () => {
     expect(pick([CFG]).mode).toBe('full');
   });
+
+  it('hotfix 13.12 P1-9 (red first): the pool rule without its old text is FULL too, never a graph pick', () => {
+    const r = pick([POOLS]);
+    expect(r.mode).toBe('full');
+    expect(r.reason).toMatch(/test-pools\.mjs/);
+  });
+
+  it('hotfix 13.12 P1-9 (red first): a literal test path outside the pool include/exclude lists stays FULL', () => {
+    const cfg = config({ setup: "tests/setup.mjs', 'scripts/__tests__/p2.test.mjs" });
+    const r = pick([CFG], { files: repo({ cfg, pools: POOLS_OLD }), before: { [CFG]: config() } });
+    expect(r.mode).toBe('full');
+    expect(r.reason).toMatch(/changed beyond the unit\/e2e file lists/);
+  });
 });
 
 describe('TC-CONFIG-1 A2: any other config change stays FULL with its reason', () => {

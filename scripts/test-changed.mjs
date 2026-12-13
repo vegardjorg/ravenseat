@@ -330,6 +330,9 @@ export const HUB_MIN = 10;
 /** Changed files that every test depends on (or that change how the tests run). Paths from the repo root. */
 const FULL_FILES = {
   'vitest.config.mjs': 'the vitest config',
+  // Hotfix 13.12 (P1-9): the pool rule the config builds its unit list from; with its old text a pool move is read
+  // first (selectTests), without it the whole suite, as for the config.
+  'scripts/test-pools.mjs': 'scripts/test-pools.mjs (the unit/e2e pool rule the vitest config reads)',
   'package.json': 'package.json',
   'package-lock.json': 'package-lock.json',
   'scripts/test-env.mjs': 'scripts/test-env.mjs (the test environment the vitest config sets)',
@@ -1472,7 +1475,14 @@ export function poolRules(text) {
   }
 }
 
-/** The tokens without the literal test paths (and their comma), and each path with the number of its list. */
+/** The keys of the lists a pool move may change: a project's `include` (the unit list) and `exclude` (the e2e one). */
+const POOL_KEYS = new Set(['include', 'exclude']);
+
+/**
+ * The tokens without the literal test paths (and their comma), and each path with the number of its list. Hotfix 13.12
+ * (P1-9): only a path directly in an `include: [...]` or `exclude: [...]` list is stripped; one anywhere else (setupFiles,
+ * a const list) stays in the tokens, so a change there reads as a change beyond the file lists (FULL).
+ */
 function stripLiterals(tokens) {
   const rest = [];
   const lits = [];
@@ -1480,14 +1490,18 @@ function stripLiterals(tokens) {
   let lists = 0;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t.t === 'str' && LITERAL_TEST.test(t.v)) {
-      lits.push(`${open.at(-1) ?? -1}\t${t.v}`);
+    const list = open.at(-1);
+    if (list?.pool && t.t === 'str' && LITERAL_TEST.test(t.v)) {
+      lits.push(`${list.n}\t${t.v}`);
       if (isP(tokens[i + 1], ',')) i++;
       else if (isP(rest.at(-1), ',')) rest.pop();
       continue;
     }
-    if (isP(t, '[')) open.push(lists++);
-    else if (isP(t, ']')) open.pop();
+    if (isP(t, '[')) {
+      const key = rest.at(-2);
+      const pool = isP(rest.at(-1), ':') && (key?.t === 'id' || key?.t === 'str') && POOL_KEYS.has(key.v);
+      open.push({ n: lists++, pool });
+    } else if (isP(t, ']')) open.pop();
     rest.push(t);
   }
   return { rest, lits };
