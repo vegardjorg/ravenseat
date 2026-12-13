@@ -59,7 +59,9 @@
 //
 // FULL (the whole suite, with the reason) when a changed file is vitest.config.mjs, package.json, package-lock.json, a
 // setup file from the config, scripts/test-env.mjs (the config's test environment), queue.mjs, lib/queueLogic.js or
-// cli/context.mjs (every command loads those); when a changed file is of a type the pick has no rule for (not code,
+// cli/context.mjs (every command loads those), except (TC-CONFIG-1) a vitest.config.mjs or scripts/test-pools.mjs change
+// that only moves test files between the unit and e2e pools (the moved files and CONSISTENCY_TESTS run) and a
+// package.json or package-lock.json change to the version only (nothing extra runs); when a changed file is of a type the pick has no rule for (not code,
 // data, a shim or a doc, and not under a __tests__ or fixtures folder: .gitattributes, .npmrc, .nvmrc, .gitignore,
 // LICENSE); when an
 // affected source file has an import()/require() with a computed argument (it can load anything); when the config's
@@ -148,6 +150,13 @@ export const FULL_SHARE = 0.6;
 
 /** TSP-4: the list of slow end-to-end test files the quick gate skips (repo path). */
 export const SLOW_LIST = 'scripts/slow-e2e.json';
+
+/**
+ * HEAVY-CI-1 (owner 13.12): the median in seconds from which a slow-e2e.json file is heavy: it runs in CI, never in a
+ * local full suite unless RAVENSEAT_FULL_E2E=1 (scripts/test-sequencer.mjs heavyE2eExcludes). THE one threshold; refresh
+ * the list with `node scripts/test-runs.mjs --propose-slow --threshold 45 --write`.
+ */
+export const HEAVY_E2E_SEC = 45;
 
 /** Over this many characters of test file arguments, a --gate run passes excludes instead (the Windows command line). */
 export const MAX_ARGS_CHARS = 24_000;
@@ -384,7 +393,7 @@ const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in'
 
 /**
  * A small JS/TS lexer: enough to tell code from comments, strings, template literals and regular expressions.
- * Gives the tokens (id, str, tpl, punc). A template literal is one token: its value is the raw text and `interp` says
+ * Gives the tokens (id, str, tpl, punc, and regex and num with their `raw` text). A template literal is one token: its value is the raw text and `interp` says
  * whether it has a ${...} part. It does not need to be exact: a misread only changes which strings are seen, and the
  * test text is matched whole anyway.
  */
@@ -466,7 +475,7 @@ export function lex(text) {
       }
       j++;
       while (j < n && /[a-z]/i.test(text[j])) j++;
-      tokens.push({ t: 'regex' });
+      tokens.push({ t: 'regex', raw: text.slice(i, j) });
       i = j;
     } else if (/[A-Za-z_$]/.test(c)) {
       let j = i + 1;
@@ -478,7 +487,7 @@ export function lex(text) {
     } else if (/\d/.test(c)) {
       let j = i + 1;
       while (j < n && /[\w.]/.test(text[j])) j++;
-      tokens.push({ t: 'num' });
+      tokens.push({ t: 'num', raw: text.slice(i, j) });
       i = j;
     } else {
       const two = text.slice(i, i + 2);
@@ -1390,6 +1399,236 @@ export function readConfig(text) {
   return { include, setupFiles: block('setupFiles') ?? [] };
 }
 
+// ---- TC-CONFIG-1: a pool move and a version bump are not a whole-suite change ---------------------------------
+//
+// Owner 13.12: TEST-LEVEL-3 only moved test files from the e2e pool to the unit pool (scripts/test-pools.mjs and the
+// unit list in vitest.config.mjs), yet the config rule made its merge gate the whole suite. The old and new texts are
+// read (selectTests `before`); when the only difference is which test files sit in the unit list (built from the pool
+// rule, or written out as literal paths), the pick is those files plus CONSISTENCY_TESTS. Any other difference stays
+// FULL with its reason. PL-FINDING-116: a package.json or package-lock.json change to the version fields only picks
+// nothing extra.
+
+/** The config and the pool rule whose change may only move test files between the unit and e2e pools. */
+export const POOL_CONFIG = 'vitest.config.mjs';
+export const POOL_RULES = 'scripts/test-pools.mjs';
+/** The files whose old text selectTests reads (`before`). */
+export const BEFORE_FILES = [POOL_CONFIG, POOL_RULES, 'package.json', 'package-lock.json'];
+/** The config's unit list, built from the pool rule's folders (its unit project's include and the e2e exclude). */
+const POOL_LIST = 'UNIT_FILES';
+/** The one form of the step after the unit list's folders that the pick reads (vitest.config.mjs since GL-2b). */
+const POOL_LIST_STEP = '.flatMap((dir) => testFilesIn(dir, (f, text) => isUnitFile(`${dir}/${f}`, text)))';
+/** The test file filter of the config's folder reader (testFilesIn): one level, .ts or .mjs. */
+const POOL_FILE = /^[^/]+\.test\.(ts|mjs)$/;
+/** A literal test file path in a list (no glob). */
+const LITERAL_TEST = /^[^*?{}[\]!]+\.test\.[cm]?[jt]sx?$/;
+/** Words a pool rule never needs: anything that loads, reads, runs, waits, loops or reaches outside its own values. */
+const POOL_RULES_FORBIDDEN = new Set([
+  'import', 'require', 'process', 'globalThis', 'global', 'eval', 'Function', 'constructor', 'module', 'exports', 'this',
+  'await', 'async', 'class', 'let', 'var', 'while', 'do', 'for', 'setTimeout', 'setInterval', 'setImmediate', 'fetch',
+]);
+
+const tokKey = (t) => `${t.t}:${t.v ?? t.raw ?? ''}${t.interp ? '$' : ''}`;
+const sameTokens = (a, b) => a.length === b.length && a.every((t, i) => tokKey(t) === tokKey(b[i]));
+const words = (st) => st.map((t) => t.v ?? t.raw ?? '').join(' ').slice(0, 80);
+const sameValue = (a, b) => {
+  const show = (v) => (v instanceof RegExp || typeof v === 'function' ? String(v) : JSON.stringify(v));
+  return show(a) === show(b);
+};
+
+/**
+ * The pool rule's top-level values (its declarations, `export` dropped), or `{ reason }` when the text is more than
+ * const and function declarations that touch nothing outside their own values (POOL_RULES_FORBIDDEN). Runs the text,
+ * which is the rule vitest.config.mjs runs anyway; nothing else is reachable from it.
+ */
+export function poolRules(text) {
+  if (typeof text !== 'string') return { reason: `${POOL_RULES} cannot be read` };
+  const tokens = lex(text);
+  const bad = tokens.find((t) => t.t === 'id' && POOL_RULES_FORBIDDEN.has(t.v));
+  if (bad) return { reason: `${POOL_RULES} uses \`${bad.v}\` (more than the pool rule's values and functions)` };
+  const names = [];
+  for (const st of topStatements(tokens)) {
+    const k = st[0]?.v === 'export' ? 1 : 0;
+    // a declaration ends at its block: a call after `function f() {}` (no semicolon) would join that statement
+    let depth = 0;
+    const closes = st.findIndex((t) => {
+      if (isP(t, '(') || isP(t, '[') || isP(t, '{')) depth++;
+      else if (isP(t, ')') || isP(t, ']') || isP(t, '}')) return --depth === 0 && t.v === '}';
+      return false;
+    });
+    const trailing = closes < 0 ? [] : st.slice(closes + 1).filter((t) => !isP(t, ';'));
+    if (!(st[k]?.t === 'id' && (st[k].v === 'const' || st[k].v === 'function')) || trailing.length) {
+      return { reason: `${POOL_RULES} has a top-level statement that is not a const or function declaration (${words(st)})` };
+    }
+    names.push(...declNames(st));
+  }
+  try {
+    const body = text.replace(/^export\s+/gm, '');
+    // the pool rule's own pure text (checked above), which vitest.config.mjs runs anyway
+    const values = new Function(`'use strict';\n${body}\nreturn { ${names.join(', ')} };`)();
+    if (typeof values.isUnitFile !== 'function') return { reason: `${POOL_RULES} has no isUnitFile function` };
+    return { values };
+  } catch (e) {
+    return { reason: `${POOL_RULES} cannot be evaluated (${e.message})` };
+  }
+}
+
+/** The tokens without the literal test paths (and their comma), and each path with the number of its list. */
+function stripLiterals(tokens) {
+  const rest = [];
+  const lits = [];
+  const open = [];
+  let lists = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.t === 'str' && LITERAL_TEST.test(t.v)) {
+      lits.push(`${open.at(-1) ?? -1}\t${t.v}`);
+      if (isP(tokens[i + 1], ',')) i++;
+      else if (isP(rest.at(-1), ',')) rest.pop();
+      continue;
+    }
+    if (isP(t, '[')) open.push(lists++);
+    else if (isP(t, ']')) open.pop();
+    rest.push(t);
+  }
+  return { rest, lits };
+}
+
+/** `import { a, b } from './scripts/test-pools.mjs'`: the names, else null (another import, or an alias). */
+function poolImportNames(st) {
+  if (st[0]?.v !== 'import' || !st.some((t) => t.t === 'str' && t.v === `./${POOL_RULES}`)) return null;
+  if (!st.every((t) => t.t === 'str' || t.t === 'id' || ['{', '}', ',', ';'].some((p) => isP(t, p)))) return null;
+  const names = st.filter((t) => t.t === 'id' && t.v !== 'import' && t.v !== 'from');
+  return names.some((t) => t.v === 'as') ? null : names.map((t) => t.v);
+}
+
+const declaresPoolList = (st) => declNames(st).includes(POOL_LIST);
+
+/** The unit list's folders as items (a string, or a pool rule name, spread or not), or `{ reason }`. */
+function poolListItems(st, imported) {
+  const k = st[0]?.v === 'export' ? 1 : 0;
+  const bad = { reason: `the unit list in ${POOL_CONFIG} is not in the form the pick reads (${words(st)})` };
+  if (st[k]?.v !== 'const' || st[k + 1]?.v !== POOL_LIST || !isP(st[k + 2], '=') || !isP(st[k + 3], '[')) return bad;
+  const items = [];
+  let i = k + 4;
+  while (i < st.length && !isP(st[i], ']')) {
+    const spread = isP(st[i], '.') && isP(st[i + 1], '.') && isP(st[i + 2], '.');
+    if (spread) i += 3;
+    const t = st[i];
+    if (t?.t === 'str' && !spread) items.push({ str: t.v });
+    else if (t?.t === 'id' && imported.has(t.v)) items.push({ name: t.v, spread });
+    else return bad;
+    i++;
+    if (isP(st[i], ',')) i++;
+  }
+  const step = st.slice(i + 1).filter((t, j, a) => !(j === a.length - 1 && isP(t, ';')));
+  return isP(st[i], ']') && sameTokens(step, lex(POOL_LIST_STEP)) ? { items } : bad;
+}
+
+/** One side (old or new) of the config: its statements apart from the pool import and the unit list, and those two. */
+function configSide(text) {
+  if (typeof text !== 'string') return { reason: `${POOL_CONFIG} cannot be read` };
+  const { rest, lits } = stripLiterals(lex(text));
+  const sts = topStatements(rest);
+  const imp = sts.map(poolImportNames).find(Boolean);
+  if (!imp) return { reason: `${POOL_CONFIG} does not import its pool rule from ${POOL_RULES} in a form the pick reads` };
+  const imported = new Set(imp);
+  const listSt = sts.find(declaresPoolList);
+  if (!listSt) return { reason: `${POOL_CONFIG} has no ${POOL_LIST} list` };
+  const list = poolListItems(listSt, imported);
+  if (list.reason) return list;
+  const others = sts.filter((st) => st !== listSt && !poolImportNames(st));
+  const usedOutside = new Set(others.flat().filter((t) => t.t === 'id' && imported.has(t.v)).map((t) => t.v));
+  return { lits, items: list.items, others, usedOutside };
+}
+
+/** The unit list's folders from its items and the pool rule's values, or null when one is not a folder name. */
+function poolFolders(items, values) {
+  const out = [];
+  for (const it of items) {
+    const v = it.str ?? values[it.name];
+    const list = it.spread ? v : [v];
+    if (!Array.isArray(list) || !list.every((d) => typeof d === 'string')) return null;
+    out.push(...list);
+  }
+  return out;
+}
+
+/**
+ * TC-CONFIG-1: does a vitest.config.mjs or scripts/test-pools.mjs change only move test files between the unit and
+ * e2e pools? `before` holds the old text of each changed one (the other is the same on both sides). Gives
+ * `{ moved }` (the test files whose pool differs, sorted) or `{ reason }` (FULL). Pure apart from running the pool
+ * rule's text (poolRules).
+ */
+export function poolMove({ before, files }) {
+  const oldText = (p) => (before.has(p) ? before.get(p) : files.get(p));
+  const sides = [oldText(POOL_CONFIG), files.get(POOL_CONFIG)].map(configSide);
+  const failed = sides.find((s) => s.reason);
+  if (failed) return failed;
+  const [co, cn] = sides;
+  if (co.others.length !== cn.others.length) return { reason: `${POOL_CONFIG} changed beyond the unit/e2e file lists (a statement was added or removed)` };
+  const diff = cn.others.findIndex((st, i) => !sameTokens(st, co.others[i]));
+  if (diff >= 0) return { reason: `${POOL_CONFIG} changed beyond the unit/e2e file lists (${words(cn.others[diff])})` };
+  const rules = [oldText(POOL_RULES), files.get(POOL_RULES)].map(poolRules);
+  const bad = rules.find((r) => r.reason);
+  if (bad) return bad;
+  const [ro, rn] = rules.map((r) => r.values);
+  for (const name of new Set([...co.usedOutside, ...cn.usedOutside])) {
+    if (!sameValue(ro[name], rn[name])) return { reason: `${POOL_RULES}'s ${name} changed, and ${POOL_CONFIG} uses it outside the unit list` };
+  }
+  const unitSet = (items, values) => {
+    const dirs = poolFolders(items, values);
+    if (!dirs) return null;
+    const out = new Set();
+    for (const [p, text] of files) {
+      if (!dirs.some((d) => p.startsWith(`${d}/`) && POOL_FILE.test(p.slice(d.length + 1)))) continue;
+      try {
+        if (values.isUnitFile(p, text ?? '')) out.add(p);
+      } catch {
+        return null;
+      }
+    }
+    return out;
+  };
+  const uo = unitSet(co.items, ro);
+  const un = unitSet(cn.items, rn);
+  if (!uo || !un) return { reason: `the unit list in ${POOL_CONFIG} cannot be worked out from ${POOL_RULES}` };
+  const moved = new Set([...uo].filter((p) => !un.has(p)).concat([...un].filter((p) => !uo.has(p))));
+  // literal paths: each one whose count in a list differs between the sides
+  const count = (lits) => lits.reduce((m, l) => m.set(l, (m.get(l) ?? 0) + 1), new Map());
+  const [lo, ln] = [count(co.lits), count(cn.lits)];
+  for (const l of new Set([...lo.keys(), ...ln.keys()])) if (lo.get(l) !== ln.get(l)) moved.add(l.split('\t')[1]);
+  return { moved: [...moved].filter((p) => files.has(p)).sort() };
+}
+
+/**
+ * PL-FINDING-116: is the change to package.json or package-lock.json only its version fields (the top-level version;
+ * in the lock also packages[""].version)? False when either text is not JSON.
+ */
+export function versionOnlyChange(file, oldText, newText) {
+  try {
+    const strip = (text) => {
+      const j = JSON.parse(text);
+      if (j && typeof j === 'object') {
+        delete j.version;
+        if (file === 'package-lock.json' && j.packages?.['']) delete j.packages[''].version;
+      }
+      return JSON.stringify(j);
+    };
+    return strip(oldText) === strip(newText);
+  } catch {
+    // error-ignored: not JSON (or no text) is not a version-only change; the file stays FULL
+    return false;
+  }
+}
+
+/** The vitest test files (the config's include list), sorted; null when the list cannot be read. */
+function testList(files) {
+  const config = readConfig(files.get(POOL_CONFIG));
+  if (!config) return null;
+  const res = config.include.map(globToRegex);
+  return [...files.keys()].filter((p) => res.some((r) => r.test(p))).sort();
+}
+
 /** A vitest glob (with ** , * and {a,b}) as a regular expression on a repo path. */
 export function globToRegex(glob) {
   let re = '';
@@ -1840,9 +2079,57 @@ function stmtsInside(tokens) {
  * The pick.
  * changed: [{ path, status }] (status A, M, D or R; paths from the repo root with /). files: Map path -> text (null for a
  * file whose text is not needed, e.g. an image). Gives { mode: 'full' | 'some' | 'none', reason, tests, total, why }.
- * `why` maps each picked test to one short reason.
+ * `why` maps each picked test to one short reason. before: Map path -> old text of the changed BEFORE_FILES
+ * (TC-CONFIG-1: a pool move or a version bump is read from it; a file without its old text keeps the FULL rule).
  */
-export function selectTests({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE, hubMin = HUB_MIN, cache = null }) {
+export function selectTests({ changed, files, before = new Map(), maxShare = FULL_SHARE, ...rest }) {
+  // PL-FINDING-116: a version-only package.json or package-lock.json change picks nothing extra
+  const bumped = changed.filter((c) => c.status === 'M' && before.has(c.path) && /^package(-lock)?\.json$/.test(c.path) && versionOnlyChange(c.path, before.get(c.path), files.get(c.path)));
+  const left = changed.filter((c) => !bumped.includes(c));
+  const bumpLine = bumped.length ? `${bumped.map((c) => c.path).join(' and ')}: only the version changed` : null;
+  // TC-CONFIG-1: the config or the pool rule with its old text: a pool move picks the moved files and the consistency
+  // tests; anything more is FULL. Without the old text (no git, a caller that gives none) the config stays FULL.
+  const pools = left.filter((c) => c.path === POOL_CONFIG || c.path === POOL_RULES);
+  const readable = pools.length && pools.every((c) => c.status === 'M' && before.has(c.path));
+  const move = readable ? poolMove({ before, files }) : null;
+  if (move?.reason) return full(move.reason, testList(files) ?? []);
+  if (!move && !bumped.length) return graphPick({ changed, files, maxShare, ...rest });
+  const all = testList(files);
+  if (!all) return full('the include list in vitest.config.mjs cannot be read', []);
+  if (!left.length) return { mode: 'none', reason: `${bumpLine}, so no test is affected`, tests: [], total: all.length, why: new Map() };
+  // A pool move changes only which pool a test file runs in: the config and the pool rule pass it on to the tests that
+  // load or name them directly (their own tests), not through every source that loads them (test-changed.mjs imports
+  // the rule, and prepare-track.mjs imports test-changed.mjs; the test projects copy the config).
+  const graphChanged = move ? left.filter((c) => c.path !== POOL_RULES && c.path !== POOL_CONFIG) : left;
+  const r = graphChanged.length
+    ? graphPick({ changed: graphChanged, files, maxShare, ...rest })
+    : { mode: 'none', reason: null, tests: [], total: all.length, why: new Map() };
+  if (r.mode === 'full') return r;
+  if (!move) return { ...r, reason: `${bumpLine}; ${r.reason}` };
+  const why = new Map(r.why);
+  const exists = (p) => files.has(p);
+  for (const { path: pool } of pools) {
+    const poolName = pool.slice(pool.lastIndexOf('/') + 1);
+    for (const t of all) {
+      const text = files.get(t);
+      if (why.has(t) || typeof text !== 'string') continue;
+      const scan = scanCode(text);
+      const loads = scan.specs.some((sp) => resolve(t, sp, exists).includes(pool));
+      if (loads || scan.strings.some((s) => s.includes(poolName))) why.set(t, `depends on ${pool} directly`);
+    }
+  }
+  for (const p of move.moved) if (!why.has(p)) why.set(p, 'moved between the unit and e2e pools');
+  for (const [t, label] of Object.entries(CONSISTENCY_TESTS)) if (files.has(t) && !why.has(t)) why.set(t, `consistency: ${label} (a pool move)`);
+  const base = (p) => p.slice(p.lastIndexOf('/') + 1);
+  const shown = move.moved.slice(0, 10).map(base).join(', ') + (move.moved.length > 10 ? ` and ${move.moved.length - 10} more` : '');
+  const moveLine = move.moved.length
+    ? `${pools.map((c) => c.path).join(' and ')} only move ${move.moved.length} test files between the unit and e2e pools (${shown}), run with the consistency tests`
+    : `${pools.map((c) => c.path).join(' and ')} move no test file between the unit and e2e pools, the consistency tests run`;
+  const note = [bumpLine, moveLine, r.mode === 'none' ? null : r.reason].filter(Boolean).join('; ');
+  return result([...why.keys()], all, why, note, maxShare);
+}
+
+function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE, hubMin = HUB_MIN, cache = null }) {
   const all = [...files.keys()];
   // TC-CACHE-1: each file's scan once a run, from the scan cache when one is given (keyed by path and blob sha)
   const scans = new Map();
@@ -2426,6 +2713,23 @@ function changedFiles(ref) {
   return [...byPath.values()];
 }
 
+/**
+ * TC-CONFIG-1: the old text (at the fork point with `ref`) of each changed BEFORE_FILES file, for selectTests. A file
+ * git cannot give is left out, so the pick keeps its FULL rule for it.
+ */
+function beforeTexts(ref, changed) {
+  const out = new Map();
+  const want = changed.filter((c) => c.status === 'M' && BEFORE_FILES.includes(c.path));
+  if (!want.length) return out;
+  const forkPoint = git(['merge-base', ref, 'HEAD'])?.trim();
+  if (!forkPoint) return out;
+  for (const c of want) {
+    const text = git(['show', `${forkPoint}:${c.path}`]);
+    if (text !== null) out.set(c.path, text);
+  }
+  return out;
+}
+
 /** The repo's files (tracked and new, not ignored) with the text of the ones the pick reads. */
 function repoFiles() {
   const listed = git(['ls-files', '--cached', '--others', '--exclude-standard']);
@@ -2807,7 +3111,7 @@ function main(argv) {
   else {
     const cacheFile = scanCacheFile();
     const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
-    pick = selectTests({ changed, files, maxShare: gate ? 1 : FULL_SHARE, cache });
+    pick = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: gate ? 1 : FULL_SHARE, cache });
     if (cache) {
       saveScanCache(cacheFile, cache);
       pruneScanCaches(cacheFile);
@@ -2998,7 +3302,9 @@ function vitest(testFiles, row) {
   } catch {
     // error-ignored: no counts then
   }
-  const env = out ? { ...process.env, RAVENSEAT_TEST_RUN_OUT: out } : process.env;
+  // HEAVY-CI-1: test-changed picks the heavy E2E files itself (a --gate run skips the slow list unless the change touches
+  // a file or a file it imports directly, slowSkips), so vitest.config.mjs must not leave them out a second time.
+  const env = { ...process.env, RAVENSEAT_FULL_E2E: '1', ...(out ? { RAVENSEAT_TEST_RUN_OUT: out } : {}) };
   // Load-adaptive (scripts/test-load.mjs, testChanged.adaptLoad): fewer workers and longer timeouts on a busy machine.
   const { plan, load } = measurePlan(ROOT);
   if (plan) {

@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONSISTENCY_TESTS, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
+import { CONSISTENCY_TESTS, HEAVY_E2E_SEC, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
 
 // TEST-EFF-2: the time table (slowTimes, shardEstimate) lives in test-changed.mjs, so its --list estimate and the shard
 // split below read the same times with no import cycle; re-exported here for test-phases.mjs and the tests.
@@ -52,6 +52,55 @@ function readSlowTimes(root = ROOT) {
     // error-ignored: a missing slow list means no fallback times
     return new Map();
   }
+}
+
+// ---- HEAVY-CI-1 (owner 13.12): the heavy E2E files run in CI, not in the local full suite ----------------------------
+// Measured 13.12 (test-file-times.jsonl): 61 files with a median of HEAVY_E2E_SEC or more carry about 68 % of the
+// suite's worker time. With push.ciProof the whole suite runs on GitHub Actions before main moves, so a local run leaves
+// them out (vitest.config.mjs) and says so in one informative GATE PARTIAL line (owner 13.12: the gate evidence is not
+// changed by it).
+
+/** The variable that brings the heavy files back into a local run. */
+export const FULL_E2E_ENV = 'RAVENSEAT_FULL_E2E';
+
+/**
+ * The path-like filters on a vitest command line (a path or a test file name, never a flag, a flag's value or a bare
+ * word such as test-phases's `--phase main`), repo-relative with forward slashes. Pure.
+ */
+export function namedPaths(argv, root = ROOT) {
+  return (argv ?? [])
+    .map(String)
+    .filter((a) => !a.startsWith('-') && (/[\\/]/.test(a) || /\.test\.|\.[cm]?[jt]s$/.test(a)))
+    .map((a) => (path.isAbsolute(a) ? path.relative(root, a) : a).split(path.sep).join('/').replace(/\\/g, '/').replace(/^\.\//, ''))
+    .filter(Boolean);
+}
+
+/**
+ * The heavy E2E files a local run leaves out: the slow list's files with a median of HEAVY_E2E_SEC or more, except one a
+ * path on the command line names (a targeted `vitest run <file>`, test-changed's pick, a red file's rerun). None in CI
+ * (CI set) or with RAVENSEAT_FULL_E2E=1: there every file runs. `slowText` is the slow list's text (read when null).
+ * Pure apart from that read.
+ */
+export function heavyE2eExcludes({ env = process.env, argv = process.argv.slice(2), root = ROOT, slowText = null } = {}) {
+  if (env.CI || env[FULL_E2E_ENV] === '1') return [];
+  let text = slowText;
+  if (text == null) {
+    try {
+      text = fs.readFileSync(path.join(root, SLOW_LIST), 'utf8');
+    } catch {
+      return []; // error-ignored: no slow list, nothing left out
+    }
+  }
+  const named = namedPaths(argv, root);
+  return [...slowTimes(text)]
+    .filter(([, sec]) => sec >= HEAVY_E2E_SEC)
+    .map(([file]) => file)
+    .filter((file) => !named.some((n) => file.includes(n) || n.endsWith(file)));
+}
+
+/** The one line a run that leaves heavy files out prints (informative only). */
+export function heavyE2eLine(count) {
+  return `GATE PARTIAL: ${count} heavy E2E files run in CI; ${FULL_E2E_ENV}=1 includes them locally`;
 }
 
 /**

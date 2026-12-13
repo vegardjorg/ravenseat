@@ -15,10 +15,28 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_RUNS_LOG',
   'RAVENSEAT_REDTEAM_REPORT',
   'RAVENSEAT_REDTEAM', // 1: the heavy red-team files run too (npm run redteam, CI, test:changed)
+  'RAVENSEAT_FULL_E2E', // 1: the heavy E2E files run locally too (HEAVY-CI-1, scripts/test-sequencer.mjs)
 ]);
 for (const name of Object.keys(process.env)) {
   const up = name.toUpperCase();
   if (/^(RAVENSEAT|QUEUE|CLAUDE)_/.test(up) && !KEEP_ENV.has(up)) delete process.env[name];
+}
+// WT-VITEST-1 (13.12): in a track worktree whose node_modules is a junction to the main checkout's, a run started from a
+// lower-case drive (c:\..., as a Claude session's shell often has) failed every file with "Vitest failed to find the
+// runner": node loaded vitest under the junction's real path (C:\...) while the root said c:\, two spellings of one
+// module (as INSP-18 / DRIVE-CASE-1 in scripts/test-phases.mjs). So the working folder takes the drive letter of
+// vitest's real path. Only the case of the letter differs, never the folder: a plain node_modules keeps c:\ as it is
+// (upper-casing that one broke it the other way round).
+{
+  const cwd = process.cwd();
+  let real = null;
+  try {
+    real = process.platform === 'win32' ? fs.realpathSync(path.join(cwd, 'node_modules', 'vitest')) : null;
+  } catch {
+    // error-ignored: no vitest beside the working folder, nothing to match
+  }
+  if (real && /^[a-zA-Z]:/.test(real) && /^[a-zA-Z]:/.test(cwd) && real[0] !== cwd[0] && real[0].toLowerCase() === cwd[0].toLowerCase())
+    process.chdir(real[0] + cwd.slice(1));
 }
 // TZ is fixed because several rules (night window, day, weekly quota) are computed in Europe/Oslo.
 process.env.TZ = 'Europe/Oslo';
@@ -53,7 +71,7 @@ import { defineConfig } from 'vitest/config';
 // PHASE-RECURSE-1): consistency files first, then last run's
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
 import { BaseSequencer } from 'vitest/node';
-import { sequencerClass } from './scripts/test-sequencer.mjs';
+import { heavyE2eExcludes, heavyE2eLine, namedPaths, sequencerClass } from './scripts/test-sequencer.mjs';
 import { isUnitFile, LIB_TESTS, RULE_TESTS, SIGN_DIRS } from './scripts/test-pools.mjs';
 // Workers and e2e forks per run: one decision, in scripts/test-load.mjs poolFor (TEST-EFF-1). Locally half the cores as
 // workers (LOCAL_MAX_WORKERS): with one worker per core the tests that spawn git and node starve the machine. The e2e
@@ -154,6 +172,16 @@ const E2E_CONCURRENT = ['tests/orchestrator/__tests__', LIB_TESTS].flatMap((dir)
 const NAMED = process.argv.slice(2).filter((a) => !a.startsWith('-') && !/^(run|list|watch|related|bench)$/.test(a));
 const WITH_REDTEAM =
   process.env.RAVENSEAT_REDTEAM === '1' || (NAMED.length > 0 && NAMED.every((a) => /__tests__[\\/]redteam/.test(a)));
+// HEAVY-CI-1 (owner 13.12): the heavy E2E files (scripts/slow-e2e.json, median HEAVY_E2E_SEC or more) run in CI, not in
+// a local run, unless RAVENSEAT_FULL_E2E=1 or the command line names them (heavyE2eExcludes). One GATE PARTIAL line says
+// how many (informative). In CI every file runs.
+const HEAVY_E2E = heavyE2eExcludes({ env: process.env, argv: process.argv.slice(2), root: ROOT_DIR });
+// Once per process (vitest loads the config for the root and each project), and only for a run that names no file.
+const HEAVY_SHOWN = Symbol.for('ravenseat.heavyE2eLine');
+if (HEAVY_E2E.length && !globalThis[HEAVY_SHOWN] && !namedPaths(process.argv.slice(2), ROOT_DIR).length) {
+  globalThis[HEAVY_SHOWN] = true;
+  process.stderr.write(`${heavyE2eLine(HEAVY_E2E.length)}\n`);
+}
 
 export default defineConfig({
   test: {
@@ -170,10 +198,10 @@ export default defineConfig({
           name: 'e2e',
           sequence: { groupOrder: 2 },
           include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}','bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}', 'eslint-rules/**/*.test.mjs'],
-          exclude: [...UNIT_FILES, ...E2E_CONCURRENT, ...(WITH_REDTEAM ? [] : RED_HEAVY), '**/node_modules/**'],
+          exclude: [...UNIT_FILES, ...E2E_CONCURRENT, ...(WITH_REDTEAM ? [] : RED_HEAVY), ...HEAVY_E2E, '**/node_modules/**'],
         },
       },
-      { extends: true, test: { name: 'e2e-concurrent', include: E2E_CONCURRENT, sequence: { groupOrder: 1 } } },
+      { extends: true, test: { name: 'e2e-concurrent', include: E2E_CONCURRENT, exclude: [...HEAVY_E2E, '**/node_modules/**'], sequence: { groupOrder: 1 } } },
       { extends: true, test: { name: 'unit', include: UNIT_FILES, pool: 'threads', isolate: false, sequence: { groupOrder: 0 } } },
     ],
     testTimeout: 60000,
