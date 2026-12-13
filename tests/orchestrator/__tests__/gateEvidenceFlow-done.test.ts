@@ -34,8 +34,10 @@ describe('the done command at merge (B2 follow-up): done_check in queue.json is 
     expect(p.find().done_check).toMatchObject({ ok: false, step: 'merge' });
   });
 
-  it("own: no double run: merge reuses the green run receive recorded in ravenseat's own evidence, and only that", () => {
-    const p = project({});
+  // TEST-TRIM-1: the quick gate's no double run and "merge runs the quick gates itself with no evidence" (both from
+  // gateEvidenceFlow.test.ts) ride on the same two receive -> merge runs, with a quick gate beside the done command.
+  it("own: no double run: merge reuses the green gate and done command runs receive recorded in ravenseat's own evidence, and only that", () => {
+    const p = project({ gates: { quick: [GATE] } });
     p.commitOk();
     const q = p.queue();
     q.tasks[0].done_when = DONE;
@@ -43,14 +45,19 @@ describe('the done command at merge (B2 follow-up): done_check in queue.json is 
     p.report('A', `${RES}\n\n# Report A\n`);
     const rc = p.run('receive', 'A');
     expect(rc.code, rc.error).toBe(0);
+    expect(rc.out).toContain('GATES (receive) for A');
     expect(rc.out).toContain('Done command GREEN');
     const r = p.run('merge', 'A', '--without-fill');
     expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/Gates green at [0-9a-f]{12} \(quick, ravenseat's own run at [^)]*\); not run again\./);
+    expect(r.out).not.toContain('GATES (');
     expect(r.out).toMatch(/Done command green at [0-9a-f]{12} \(receive, ravenseat's own run at [^)]*\); not run again\./);
     expect(r.out).not.toContain('DONE COMMAND (merge)');
+    expect(p.stepsRun()).toContain('merge');
 
-    // The same receive, then the own evidence is gone: the record in queue.json alone is not enough.
-    const p2 = project({});
+    // The same receive, then the own evidence is gone: the records in queue.json alone are not enough, so merge runs
+    // the quick gates and the done command itself, green, and merges.
+    const p2 = project({ gates: { quick: [GATE] } });
     p2.commitOk();
     const q2 = p2.queue();
     q2.tasks[0].done_when = DONE;
@@ -59,8 +66,10 @@ describe('the done command at merge (B2 follow-up): done_check in queue.json is 
     expect(p2.run('receive', 'A').code).toBe(0);
     fs.rmSync(path.join(p2.folder, 'gate-evidence.json'));
     const r2 = p2.run('merge', 'A', '--without-fill');
+    expect(r2.out).toContain('GATES (merge) for A');
     expect(r2.out).toContain('DONE COMMAND (merge) for A');
     expect(r2.code, r2.error).toBe(0);
+    expect(p2.stepsRun()).toContain('merge');
   });
 
   it('doneCheck.enabled false: a red done command runs neither at receive nor at merge (off switch)', () => {

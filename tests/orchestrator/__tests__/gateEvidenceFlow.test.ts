@@ -25,10 +25,18 @@ import { GATE, RES, RES_NO_GATES, project, registerTempCleanup } from './helpers
 registerTempCleanup();
 
 describe('gateEvidence.mode own (the default)', () => {
-  it('merge does not believe a green gate_check written into queue.json', () => {
+  // TEST-TRIM-1: one red receive feeds three merges (was three projects). The green paths (merge runs the gates itself
+  // with no evidence for the tip, and no double run) are in gateEvidenceFlow-done.test.ts "own: no double run".
+  it('red at receive stops the merge; a green gate_check forged into queue.json is not believed; with no evidence merge runs the gates itself, red stops it before any step', () => {
     const p = project({ gates: { quick: [GATE] } });
     p.report('A', `${RES}\n\n# Report A\n`);
     expect(p.run('receive', 'A').code).toBe(1); // red: a fix round
+    // Merge right after the red receive: stopped, with the override named.
+    const plain = p.run('merge', 'A', '--without-fill');
+    expect(plain.code).toBe(1);
+    expect(plain.error).toContain('The quick gates were red on this exact commit');
+    expect(plain.error).toContain('--force-red-gate');
+    expect(p.stepsRun()).toEqual([]);
     // The forgery: the record receive wrote, turned green by hand, and the blocker closed.
     const q = p.queue();
     q.tasks[0].gate_check = { ok: true, kind: 'quick', tip: p.tip(), at: new Date().toISOString(), ran: true };
@@ -38,47 +46,16 @@ describe('gateEvidence.mode own (the default)', () => {
     expect(r.code).toBe(1);
     expect(r.error).toContain('The quick gates were red on this exact commit');
     expect(p.stepsRun()).toEqual([]);
-  });
-
-  it('merge runs the quick gates itself when there is no evidence for the tip', () => {
-    const p = project({ gates: { quick: [GATE] } });
-    p.commitOk();
-    p.report('A', `${RES}\n\n# Report A\n`);
-    expect(p.run('receive', 'A').code).toBe(0);
-    // The evidence store is gone (or never had this tip): the record in queue.json is not enough.
+    // No evidence and no record: merge runs the quick gates itself, and red stops it with the record in the queue.
     fs.rmSync(path.join(p.folder, 'gate-evidence.json'));
-    const r = p.run('merge', 'A', '--without-fill');
-    expect(r.error).toBe('');
-    expect(r.out).toContain('GATES (merge) for A');
-    expect(r.code).toBe(0);
-    expect(p.stepsRun()).toContain('merge');
-  });
-
-  it('no double run: merge reuses the evidence receive recorded on the same tip and setup', () => {
-    const p = project({ gates: { quick: [GATE] } });
-    p.commitOk();
-    p.report('A', `${RES}\n\n# Report A\n`);
-    expect(p.run('receive', 'A').out).toContain('GATES (receive) for A');
-    const r = p.run('merge', 'A', '--without-fill');
-    expect(r.code).toBe(0);
-    expect(r.out).toMatch(/Gates green at [0-9a-f]{12} \(quick, ravenseat's own run at [^)]*\); not run again\./);
-    expect(r.out).not.toContain('GATES (');
-    expect(p.stepsRun()).toContain('merge');
-  });
-
-  it('a red quick gate found at merge stops it before any step, with the record in the queue', () => {
-    const p = project({ gates: { quick: [GATE] } });
-    p.report('A', `${RES}\n\n# Report A\n`);
-    expect(p.run('receive', 'A').code).toBe(1);
-    fs.rmSync(path.join(p.folder, 'gate-evidence.json'));
-    const q = p.queue();
-    delete q.tasks[0].gate_check;
-    q.tasks[0].blocks = [];
-    p.setQueue(q);
-    const r = p.run('merge', 'A', '--without-fill');
-    expect(r.out).toContain('GATES (merge) for A');
-    expect(r.code).toBe(1);
-    expect(r.error).toContain('STOP: A is not merged');
+    const q2 = p.queue();
+    delete q2.tasks[0].gate_check;
+    q2.tasks[0].blocks = [];
+    p.setQueue(q2);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.out).toContain('GATES (merge) for A');
+    expect(m.code).toBe(1);
+    expect(m.error).toContain('STOP: A is not merged');
     expect(p.stepsRun()).toEqual([]);
     expect(p.find().gate_check).toMatchObject({ ok: false, tip: p.tip() });
   });

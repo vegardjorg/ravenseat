@@ -90,6 +90,11 @@ describe('a gate run\'s own temp folder', () => {
     // The leak went with the folder, and the temp folder has nothing new at all.
     expect(fs.existsSync(first)).toBe(false);
     expect(fs.readdirSync(p.tempBase)).toEqual([]);
+    // TEST-TRIM-1 (was its own project): a second run gets a different folder.
+    expect(p.run().status).toBe(0);
+    const [, , third, fourth] = p.folders();
+    expect(third).toBe(fourth);
+    expect(third).not.toBe(first);
   });
 
   it('a red run cleans up too, and stays red', () => {
@@ -97,14 +102,6 @@ describe('a gate run\'s own temp folder', () => {
     const r = p.run();
     expect(r.status).toBe(1);
     expect(fs.readdirSync(p.tempBase)).toEqual([]);
-  });
-
-  it('two runs get different folders', () => {
-    const p = project([[]]);
-    p.run();
-    p.run();
-    const [a, b] = p.folders();
-    expect(a).not.toBe(b);
   });
 
   it('a link in the folder: the folder stays, the run says so, the target is untouched and the result does not change', () => {

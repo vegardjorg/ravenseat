@@ -14,19 +14,8 @@ describe('ravenseat merge respects what ravenseat receive found', () => {
   const TRACK_RED = `node -e "const f=require('fs').existsSync;process.exit(f('lib/A.ts')&&!f('lib/OK.ts')?1:0)"`;
   const merged = (p: ReturnType<typeof project>) => p.g(['branch', '--contains', 'queue/A', '--list', 'develop']) !== '';
 
-  it('red at receive: merge stops, nothing is merged, also when receive and merge are run in a row', () => {
-    const p = project({ gates: { quick: [TRACK_RED] } });
-    p.g(['config', 'user.name', 'Queue Owner']);
-    p.g(['config', 'user.email', 'owner@company.no']);
-    p.report('A', `${RES}\n`);
-    expect(p.run('receive', 'A').code).toBe(1);
-    const r = p.run('merge', 'A', '--without-fill');
-    expect(r.code).toBe(1);
-    expect(r.error).toContain('The quick gates were red on this exact commit');
-    expect(r.error).toContain('--force-red-gate');
-    expect(merged(p)).toBe(false);
-  });
-
+  // TEST-TRIM-1: "red at receive: merge stops" is the first merge of gateEvidenceFlow.test.ts's red chain, and "a project
+  // that removed its quick gates" is the end of queueGateEvidence.test.ts's forged-rows chain.
   it('a commit after the red result: merge checks the new commit itself (gateEvidence.mode own, owner decision B2)', () => {
     const p = project({ gates: { quick: [TRACK_RED] } });
     p.g(['config', 'user.name', 'Queue Owner']);
@@ -79,16 +68,5 @@ describe('ravenseat merge respects what ravenseat receive found', () => {
     expect(r.out).toContain('WARNING: --force-red-gate');
     expect(fs.readFileSync(p.timeLog, 'utf8')).toContain('gate-red-overridden');
     expect(merged(p)).toBe(true);
-  });
-
-  it('a project that removed its quick gates is not stopped by an old red result', () => {
-    const p = project({ gates: { quick: [TRACK_RED] } });
-    p.g(['config', 'user.name', 'Queue Owner']);
-    p.g(['config', 'user.email', 'owner@company.no']);
-    p.report('A', `${RES}\n`);
-    expect(p.run('receive', 'A').code).toBe(1);
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3 }));
-    expect(p.run('receive', 'A').code).toBe(0);
-    expect(p.find()).not.toHaveProperty('gate_check');
   });
 });
