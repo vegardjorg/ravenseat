@@ -93,6 +93,10 @@ exports[`turnTools: the context of a turn from its usage > the context of each t
   },
   "runTurns": 3,
   "runs": 1,
+  "savedReads": {
+    "chars": 0,
+    "count": 0,
+  },
   "toolTurns": 3,
   "tools": {},
   "transcripts": 1,
