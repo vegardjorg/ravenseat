@@ -71,7 +71,7 @@ import { defineConfig } from 'vitest/config';
 // PHASE-RECURSE-1): consistency files first, then last run's
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
 import { BaseSequencer } from 'vitest/node';
-import { heavyE2eExcludes, heavyE2eLine, namedPaths, sequencerClass } from './scripts/test-sequencer.mjs';
+import { heavyE2eExcludes, heavyE2eLine, namedPaths, runExcludes, sequencerClass } from './scripts/test-sequencer.mjs';
 import { isUnitFile, LIB_TESTS, RULE_TESTS, SIGN_DIRS } from './scripts/test-pools.mjs';
 // Workers and e2e forks per run: one decision, in scripts/test-load.mjs poolFor (TEST-EFF-1). Locally half the cores as
 // workers (LOCAL_MAX_WORKERS): with one worker per core the tests that spawn git and node starve the machine. The e2e
@@ -186,6 +186,10 @@ if (HEAVY_E2E.length && !globalThis[HEAVY_SHOWN] && !CONSISTENCY_PHASE && !named
   globalThis[HEAVY_SHOWN] = true;
   process.stderr.write(`${heavyE2eLine(HEAVY_E2E.length)}\n`);
 }
+// PHASE-EXCLUDE (review 13.12): vitest gives --exclude (cliExclude) to the root config only, never to these projects, so
+// every project adds the run's excludes itself: test-changed's --exclude pairs and test-phases's main phase list
+// (scripts/test-sequencer.mjs runExcludes).
+const RUN_EXCLUDE = runExcludes({ argv: ARGV });
 
 export default defineConfig({
   test: {
@@ -202,11 +206,11 @@ export default defineConfig({
           name: 'e2e',
           sequence: { groupOrder: 2 },
           include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}','bench/**/__tests__/**/*.test.{ts,mjs}', 'scripts/__tests__/**/*.test.{ts,mjs}', 'eslint-rules/**/*.test.mjs'],
-          exclude: [...UNIT_FILES, ...E2E_CONCURRENT, ...(WITH_REDTEAM ? [] : RED_HEAVY), ...HEAVY_E2E, '**/node_modules/**'],
+          exclude: [...UNIT_FILES, ...E2E_CONCURRENT, ...(WITH_REDTEAM ? [] : RED_HEAVY), ...HEAVY_E2E, ...RUN_EXCLUDE, '**/node_modules/**'],
         },
       },
-      { extends: true, test: { name: 'e2e-concurrent', include: E2E_CONCURRENT, exclude: [...HEAVY_E2E, '**/node_modules/**'], sequence: { groupOrder: 1 } } },
-      { extends: true, test: { name: 'unit', include: UNIT_FILES, pool: 'threads', isolate: false, sequence: { groupOrder: 0 } } },
+      { extends: true, test: { name: 'e2e-concurrent', include: E2E_CONCURRENT, exclude: [...HEAVY_E2E, ...RUN_EXCLUDE, '**/node_modules/**'], sequence: { groupOrder: 1 } } },
+      { extends: true, test: { name: 'unit', include: UNIT_FILES, exclude: [...RUN_EXCLUDE, '**/node_modules/**'], pool: 'threads', isolate: false, sequence: { groupOrder: 0 } } },
     ],
     testTimeout: 60000,
     // The same limit for hooks: an afterAll that removes many temporary git repos can take over the default 10 s on Windows

@@ -166,7 +166,8 @@ function agentTranscript(agentId) {
   try {
     const p = TR.findAgentTranscript(TRANSCRIPTS, agentId);
     if (!p || fs.statSync(p).size > MAX_TRANSCRIPT) return null;
-    const d = TK.transcriptDigest(TR.readLines(p));
+    // OPT-11: strict, so a read error part way falls back to the time log instead of a cost from part of the file.
+    const d = TK.transcriptDigest(TR.readLines(p, { strict: true }));
     return d.lines > 0 ? d : null;
   } catch {
     return null; // error-ignored: the caller falls back to the time log

@@ -10,7 +10,7 @@
 //   - TM-1 streaming: readLines (chunk edges, multibyte, offset), analyzeTranscript over lines = over the text,
 //     transcriptDigest gives the text readers the same answers, and hook-time.mjs streams the file
 // =============================================================
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -566,7 +566,7 @@ describe('TM-3 guard: whole-file transcript reads', () => {
 // ---- TM-1: the streaming reader (lib/clients/claude/transcript.js readLines) and its readers ----
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const TRS = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/transcript.js') as {
-  readLines: (f: string, o?: { start?: number; chunkBytes?: number }) => Generator<string>;
+  readLines: (f: string, o?: { start?: number; chunkBytes?: number; strict?: boolean }) => Generator<string>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js') as {
@@ -617,6 +617,32 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     const f = tmpFile('a\nbb\nccc\n');
     expect([...TRS.readLines(f, { start: 2 })]).toEqual(['bb', 'ccc']);
     expect([...TRS.readLines(f + '.missing')]).toEqual([]);
+  });
+
+  it('OPT-11: a read error part way gives the lines so far, or with strict: true an error, so a cost path never counts a partial read as whole', () => {
+    const f = tmpFile('a\nbb\nccc\ndddd\n');
+    const real = fs.readSync;
+    let calls = 0;
+    const spy = vi.spyOn(fs, 'readSync').mockImplementation(((...a: Parameters<typeof fs.readSync>) => {
+      if (++calls === 2) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+      return (real as (...x: unknown[]) => number)(...a);
+    }) as typeof fs.readSync);
+    try {
+      expect([...TRS.readLines(f, { chunkBytes: 4 })]).toEqual(['a', 'bb']);
+      calls = 0;
+      expect(() => [...TRS.readLines(f, { chunkBytes: 4, strict: true })]).toThrow(/partial read.*EIO/);
+    } finally {
+      spy.mockRestore();
+    }
+    // strict: a missing file is an error too (the default gives no lines, as before)
+    expect(() => [...TRS.readLines(f + '.missing', { strict: true })]).toThrow();
+    expect([...TRS.readLines(f, { strict: true })]).toEqual(['a', 'bb', 'ccc', 'dddd']);
+    // the cost paths that need complete data ask for strict reads (a partial transcript is skipped, never counted)
+    const orch = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+    const cost = fs.readFileSync(path.join(orch, 'cli', 'cost.mjs'), 'utf8');
+    expect(cost.match(/TR\.readLines\(f\.file, \{ strict: true \}\)/g)).toHaveLength(2);
+    expect(cost).not.toMatch(/TR\.readLines\(f\.file\)/);
+    expect(fs.readFileSync(path.join(orch, 'hook-context.mjs'), 'utf8')).toMatch(/TR\.readLines\(p, \{ strict: true \}\)/);
   });
 
   it('readLines closes the file when the loop breaks early (the file can be removed at once)', () => {

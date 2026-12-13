@@ -98,6 +98,31 @@ export function heavyE2eExcludes({ env = process.env, argv = process.argv.slice(
     .filter((file) => !named.some((n) => file.includes(n) || n.endsWith(file)));
 }
 
+/**
+ * PHASE-EXCLUDE (review 13.12): the globalThis key under which scripts/test-phases.mjs hands vitest.config.mjs the main
+ * phase's excludes (the consistency files and npm run redteam's files). In-process (test-phases runs startVitest in its
+ * phase child, where vitest loads the config), so no variable leaks to the workers or a nested run.
+ */
+export const PHASE_EXCLUDE = Symbol.for('ravenseat.phaseExclude');
+
+/**
+ * The excludes of this run, for every project of vitest.config.mjs: the `--exclude <file>` pairs and `--exclude=<file>`
+ * on the command line (test-changed's skipped slow files) and the list test-phases set under PHASE_EXCLUDE, with forward
+ * slashes, each once. Needed because vitest gives its cliExclude to the root config only, never to inline projects
+ * (vitest resolveProjects passes a short list of overrides, exclude not among them): the main phase ran the consistency
+ * and light red-team files a second time, and test-changed ran the slow files it said it skipped. Pure.
+ */
+export function runExcludes({ argv = process.argv.slice(2), phase = globalThis[PHASE_EXCLUDE] } = {}) {
+  const out = [];
+  const args = (argv ?? []).map(String);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--exclude' && i + 1 < args.length) out.push(args[++i]);
+    else if (args[i].startsWith('--exclude=')) out.push(args[i].slice('--exclude='.length));
+  }
+  for (const f of Array.isArray(phase) ? phase : []) if (typeof f === 'string') out.push(f);
+  return [...new Set(out.filter(Boolean).map((f) => f.replace(/\\/g, '/')))];
+}
+
 /** The one line a run that leaves heavy files out prints (informative only). */
 export function heavyE2eLine(count) {
   return `GATE PARTIAL: ${count} heavy E2E files run in CI; ${FULL_E2E_ENV}=1 includes them locally`;

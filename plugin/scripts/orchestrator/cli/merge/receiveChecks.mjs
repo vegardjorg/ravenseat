@@ -337,7 +337,8 @@ function wideGateDeferred(o, { branch }) {
   const GC = require('./lib/gateClass.js');
   const estimate = GC.planEstimate(run.tail);
   const picked = (run.tail ?? []).map((l) => PICK_LINE.exec(String(l).trim())).find(Boolean);
-  if (estimate) plan.estimate = { seconds: estimate.seconds, files: picked ? Number(picked[1]) : null, line: estimate.line };
+  // OPT-3: the pick's makeup (unit, e2e, heavy) when the picker names it, so the lane choice reads real counts.
+  if (estimate) plan.estimate = { ...estimate, files: picked ? Number(picked[1]) : null };
   const line = wideLine(run.tail, CONFIG.receiveChecks?.wideShare);
   if (line) {
     console.log(

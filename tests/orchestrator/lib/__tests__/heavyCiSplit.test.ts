@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HEAVY_E2E_SEC, slowSkips } from '../../../../scripts/test-changed.mjs';
-import { FULL_E2E_ENV, heavyE2eExcludes, heavyE2eLine, namedPaths } from '../../../../scripts/test-sequencer.mjs';
+import { FULL_E2E_ENV, heavyE2eExcludes, heavyE2eLine, namedPaths, PHASE_EXCLUDE, runExcludes } from '../../../../scripts/test-sequencer.mjs';
 import { PROPOSE_THRESHOLD_SEC } from '../../../../scripts/test-runs.mjs';
 
 const ROOT = path.resolve(__dirname, '../../../..');
@@ -36,6 +36,30 @@ describe('HEAVY-CI-1 A1: a local run leaves the heavy files out, with one line',
     expect(cfg).toMatch(/exclude: \[[^\]]*\.\.\.HEAVY_E2E[^\]]*\]/);
     expect(cfg).toMatch(/include: E2E_CONCURRENT, exclude: \[\.\.\.HEAVY_E2E/);
     expect(cfg).toMatch(/'RAVENSEAT_FULL_E2E',/);
+  });
+});
+
+// Review 13.12 (redteam duplicate): vitest applies cliExclude (startVitest's option, the CLI's --exclude) to the root
+// config only, never to the inline projects (vitest resolveProjects passes a short list of overrides, exclude not among
+// them). So the main phase ran the consistency and light red-team files again, and test-changed's --exclude ran the
+// slow files it said it skipped. The excludes reach every project through runExcludes.
+describe('PHASE-EXCLUDE: the run excludes reach every project', () => {
+  it('runExcludes reads --exclude pairs, --exclude=, and the list test-phases sets, as forward-slash paths', () => {
+    expect(runExcludes({ argv: ['run', '--exclude', 'a.test.ts', '--exclude=b\\c.test.ts', 'x.test.ts'], phase: null })).toEqual(['a.test.ts', 'b/c.test.ts']);
+    expect(runExcludes({ argv: ['--phase', 'main'], phase: ['tests\\orchestrator\\__tests__\\redteam\\ghCli.test.ts', 'a.test.ts', 7] })).toEqual([
+      'tests/orchestrator/__tests__/redteam/ghCli.test.ts',
+      'a.test.ts',
+    ]);
+    // a bare --exclude at the end has no value
+    expect(runExcludes({ argv: ['--exclude'], phase: undefined })).toEqual([]);
+    expect(PHASE_EXCLUDE).toBe(Symbol.for('ravenseat.phaseExclude'));
+  });
+  it('vitest.config.mjs adds them to every project, and test-phases sets its list before startVitest', () => {
+    const cfg = read('vitest.config.mjs');
+    expect(cfg).toMatch(/const RUN_EXCLUDE = runExcludes\(/);
+    expect(cfg.match(/exclude: \[.*\.\.\.RUN_EXCLUDE, '\*\*\/node_modules\/\*\*'\]/g)).toHaveLength(3);
+    const phases = read('scripts/test-phases.mjs');
+    expect(phases).toMatch(/globalThis\[PHASE_EXCLUDE\] = name === 'consistency' \? \[\] : \[\.\.\.consistency, \.\.\.redteam\];\r?\n[\s\S]{0,4000}await startVitest\(/);
   });
 });
 

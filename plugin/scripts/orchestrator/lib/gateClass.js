@@ -152,12 +152,20 @@ function planBudget(cls, receiveChecks) {
 /** The estimate line of a --list probe, after optional `name:` prefixes: `test:changed: estimate 123 s ...`. */
 const ESTIMATE_LINE = /^(?:[\w.-]+:\s*)*estimate (\d+(?:\.\d+)?) s\b/;
 
-/** The first estimate line in the probe's output: { seconds, line }, or null when it printed none. Pure. */
+/** OPT-3: the pick's makeup on the estimate line (scripts/test-changed.mjs estimateLine): `: 3 unit, 1 e2e, 0 heavy (`. */
+const MAKEUP = /\btest files: (\d+) unit, (\d+) e2e, (\d+) heavy\b/;
+
+/**
+ * The first estimate line in the probe's output: { seconds, line }, plus { unit, e2e, heavy } when the line names the
+ * pick's makeup (OPT-3; an older picker's line has none, so the makeup stays unknown), or null when it printed none. Pure.
+ */
 function planEstimate(lines) {
   for (const raw of lines ?? []) {
     const l = String(raw).trim();
     const m = ESTIMATE_LINE.exec(l);
-    if (m) return { seconds: Number(m[1]), line: l };
+    if (!m) continue;
+    const k = MAKEUP.exec(l);
+    return { seconds: Number(m[1]), line: l, ...(k ? { unit: Number(k[1]), e2e: Number(k[2]), heavy: Number(k[3]) } : {}) };
   }
   return null;
 }

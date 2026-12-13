@@ -257,6 +257,24 @@ describe('per-file times and the slow list proposal', () => {
     expect(slowDiff({ files: current }, q.files).removed).toEqual([]);
   });
 
+  it('OPT-1: a listed file with too few representative rows is kept, also when old complete rows (no heavy_left_out) lack it', () => {
+    // The live log on 13.12: 2 complete rows with the heavy files, then 3 old complete:true rows written before
+    // heavy_left_out existed that left them out. need = 3, the heavy files have 2 rows: they were dropped from both loops.
+    const withHeavy = [1, 2].map((i) => row(`2026-12-0${i}`, { 'tests/heavy.test.ts': 300, 'tests/light.test.ts': 2, 'tests/newslow.test.ts': 50 }));
+    const oldRows = [3, 4, 5].map((i) => row(`2026-12-0${i}`, { 'tests/light.test.ts': 2, 'tests/newslow.test.ts': 50 }));
+    const current = [{ file: 'tests/heavy.test.ts', medianSec: 305 }];
+    const p = proposeSlow([...withHeavy, ...oldRows], { current });
+    expect(p.files).toEqual([
+      { file: 'tests/heavy.test.ts', medianSec: 305, runs: 2 },
+      { file: 'tests/newslow.test.ts', medianSec: 50, runs: 5 },
+    ]);
+    expect(p.kept).toEqual(['tests/heavy.test.ts']);
+    expect(slowDiff({ files: current }, p.files).removed).toEqual([]);
+    // a file not on the list still needs `need` rows to be proposed
+    const q = proposeSlow([...withHeavy, ...oldRows]);
+    expect(q.files.map((x) => x.file)).toEqual(['tests/newslow.test.ts']);
+  });
+
   it('HEAVY-CI-1 (P1-5): the default threshold is 45 s, as HEAVY_E2E_SEC', () => {
     const rows = [1, 2, 3].map((i) => row(`2026-12-0${i}`, { 'a.test.ts': 40, 'b.test.ts': 46 }));
     expect(proposeSlow(rows).files.map((x) => x.file)).toEqual(['b.test.ts']);
