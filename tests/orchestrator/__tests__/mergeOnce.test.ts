@@ -280,17 +280,31 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(p.stepsRun()).not.toContain('done');
   }, 180_000);
 
-  it('P2: uncommitted changes in the main tree on a file the merge changes stop it before the gate, not at the fast-forward', () => {
+  it('P2: uncommitted work in the main tree on a file the merge changes stops it before the staging copy, with the old text', () => {
     const { p, before } = ready('real');
     // An untracked lib/OK.ts in the main checkout: the fast-forward that brings the track's lib/OK.ts would fail.
     fs.mkdirSync(path.join(p.repo, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(p.repo, 'lib', 'OK.ts'), 'export const local = 1;\n');
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code).not.toBe(0);
-    // git status names the wholly untracked lib/ once, so every file the merge brings under it is named.
-    expect(m.out + m.error).toMatch(/uncommitted changes in [^\n]*lib\/OK\.ts[^\n]*the fast-forward would fail after the gate/);
-    expect(p.stepsRun()).toEqual(['staged-merge']);
+    // The same stop as a merge in the main checkout (lib/mergeUserWork.js, red team RT-01): nothing runs, not even the
+    // staged merge, and the user's file is as it was.
+    expect(m.out + m.error).toMatch(/uncommitted work in this checkout: lib\/OK\.ts \(untracked\)[^\n]*\n[^\n]*Nothing was touched/);
+    expect(p.stepsRun()).toEqual([]);
     expect(p.head()).toBe(before);
+    expect(fs.readFileSync(path.join(p.repo, 'lib', 'OK.ts'), 'utf8')).toBe('export const local = 1;\n');
+  }, 180_000);
+
+  it('a staged change in the main tree stops the merge before the staging copy, with the old text (red team flow 3)', () => {
+    const { p, before } = ready('real');
+    fs.writeFileSync(path.join(p.repo, 'staged.txt'), 'staged by the user\n');
+    p.g(['add', '--', 'staged.txt']);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    expect(m.out + m.error).toMatch(/staged changes that are not committed: staged\.txt[^\n]*\n[^\n]*Nothing was touched/);
+    expect(p.stepsRun()).toEqual([]);
+    expect(p.head()).toBe(before);
+    expect(p.g(['diff', '--cached', '--name-only'])).toBe('staged.txt');
   }, 180_000);
 
   it('P2: Ctrl-C during the staged gate (exit 130) removes the staging copy', () => {

@@ -117,6 +117,12 @@ describe('gateRow', () => {
     const bare = TL.gateRow({ ...r, tree: null, setupHash: '', toolchain: undefined });
     for (const k of ['tree', 'setup_hash', 'toolchain']) expect(bare).not.toHaveProperty(k);
   });
+
+  it('rerun_durations keeps a rerun under 0.05 s (GL-1, CI 13.12: a tenth of a second rounded it to 0)', () => {
+    const row = TL.gateRow({ kind: 'quick', durationSec: 1, exit: 1, rerunDurations: { 'vitest run': 0.034, lint: 12.3456 } });
+    expect(row.rerun_durations).toEqual({ 'vitest run': 0.034, lint: 12.346 });
+    expect(TL.gateRow({ kind: 'quick', durationSec: 1, exit: 0 })).not.toHaveProperty('rerun_durations');
+  });
 });
 
 describe('compaction rows', () => {

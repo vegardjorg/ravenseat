@@ -28,7 +28,10 @@ describe('ravenseat merge respects what ravenseat receive found', () => {
     p.g(['add', '--', 'lib/OK.ts'], p.worktree);
     p.g(['commit', '-q', '-m', 'fix'], p.worktree);
     const r = p.run('merge', 'A', '--without-fill');
-    expect(r.out).toContain('GATES (merge) for A');
+    // MERGE-ONCE-1: the new commit has no evidence, so its quick gates run once on the merged tree in a staging copy
+    // (cli/merge/mergeSteps.mjs stagedIn), not as the separate tip run "GATES (merge)" before the merge.
+    expect(r.out).toContain('No gate evidence for');
+    expect(r.out).toContain('GATES (merged tree) for A');
     expect(r.error).not.toContain('The quick gates were red');
     expect(merged(p)).toBe(true);
   });
