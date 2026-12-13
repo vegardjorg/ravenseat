@@ -16,7 +16,9 @@
 // line. Never "met" on doubt.
 // CACHE: blockers are computed for every card on every board refresh, so a read is kept for CACHE_MS per queue file.
 //
-// Used by: logic/conflicts.js (blockerParts), logic/validate.js (unknown repo name at add/edit), cli/tasks.mjs (lite add).
+// Used by: logic/conflicts.js (blockerParts, blockerFromConfig), logic/validate.js (unknown repo name at add/edit,
+// errorsFromConfig), cli/tasks.mjs (lite add --depends), queueDiagnose.js (no "unknown dependency" finding for a repo
+// entry), queue-board/board/panel.js (a repo entry is a label, not a card button).
 // Tested in: tests/orchestrator/lib/__tests__/crossRepo.test.ts.
 // =============================================================
 'use strict';
@@ -38,8 +40,15 @@ function parseRepoDep(dep) {
   return m ? { repo: m[1], id: m[2] } : null;
 }
 
-/** Does this depends_on entry name another repo's task? */
-const isRepoDep = (dep) => typeof dep === 'string' && dep.includes(':');
+/**
+ * Does this depends_on entry name another repo's task? Strict, the same rule as parseRepoDep (review r0 L2): a text
+ * with a colon that does not parse (`C:\x`, `Repo:T-1`) is not a repo entry, so it stays a local id that no task has
+ * and waits as "depends on unknown" (blockerParts), and add/edit refuse it (repoDepErrors, through looksLikeRepoDep).
+ */
+const isRepoDep = (dep) => parseRepoDep(dep) !== null;
+
+/** Any text with a colon: the entries repoDepErrors checks, so a malformed `<repo>:<id>` gets its own error. */
+const looksLikeRepoDep = (dep) => typeof dep === 'string' && dep.includes(':');
 
 /** The `repos` map from a config, only string values; {} when unset or not an object. */
 function reposOf(config) {
@@ -63,7 +72,7 @@ function knownText(repos) {
 function repoDepErrors(o, repos) {
   const out = [];
   for (const dep of Array.isArray(o?.depends_on) ? o.depends_on : []) {
-    if (!isRepoDep(dep)) continue;
+    if (!looksLikeRepoDep(dep)) continue;
     const p = parseRepoDep(dep);
     if (!p) out.push(`depends_on ${dep} is not <repo>:<id>`);
     else if (!Object.hasOwn(repos, p.repo))
@@ -201,9 +210,25 @@ function repoDepLookup(tasks, o = {}) {
   return out;
 }
 
+/**
+ * The blocker for one `<repo>:<id>` entry with the repos and root taken from a config (queueConfig.config(), whose
+ * `root` is the main tree): the one call logic/conflicts.js blockerParts makes. null when met.
+ */
+function blockerFromConfig(dep, config, o = {}) {
+  return repoDepBlocker(dep, { ...o, root: o.root ?? config?.root, repos: reposOf(config) });
+}
+
+/** repoDepErrors with the repos from a config: the one call logic/validate.js validate makes. */
+function errorsFromConfig(task, config) {
+  return repoDepErrors(task, reposOf(config));
+}
+
 module.exports = {
   parseRepoDep,
   isRepoDep,
+  looksLikeRepoDep,
+  blockerFromConfig,
+  errorsFromConfig,
   reposOf,
   repoDepErrors,
   readOtherQueue,

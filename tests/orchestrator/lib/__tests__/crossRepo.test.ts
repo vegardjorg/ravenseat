@@ -7,12 +7,18 @@
 // Real temp folders, no mocks of fs.
 // =============================================================
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { parallelDiagnose } from '../../../../plugin/scripts/orchestrator/lib/queueDiagnose';
 import {
   parseRepoDep,
+  isRepoDep,
+  looksLikeRepoDep,
+  blockerFromConfig,
+  errorsFromConfig,
   reposOf,
   repoDepErrors,
   repoDepBlocker,
@@ -177,5 +183,78 @@ describe('repoDepErrors: add and edit refuse an unknown repo name', () => {
   it('accepts a known repo and plain ids, refuses a malformed entry', () => {
     expect(repoDepErrors({ depends_on: ['repo-b:T-1', 'A-1'] }, repos)).toEqual([]);
     expect(repoDepErrors({ depends_on: ['repo-b:'] }, repos)).toEqual(['depends_on repo-b: is not <repo>:<id>']);
+  });
+  it('errorsFromConfig takes the repos from a config (the validate.js call)', () => {
+    expect(errorsFromConfig({ depends_on: ['repo-c:T-1'] }, { repos })[0]).toMatch(/unknown repo repo-c \(known repos: repo-b\)/);
+    expect(errorsFromConfig({ depends_on: ['repo-b:T-1'] }, { repos })).toEqual([]);
+    expect(errorsFromConfig({ depends_on: ['repo-b:T-1'] }, {})[0]).toMatch(/known repos: none/);
+  });
+});
+
+describe('isRepoDep is as strict as parseRepoDep (review r0 L2)', () => {
+  it('a colon that does not parse is no repo entry, but repoDepErrors still names it', () => {
+    for (const d of ['repo-b:T-1', 'x:1']) expect(isRepoDep(d)).toBe(true);
+    for (const d of ['C:\\repo', 'Repo-B:T-1', 'repo-b:', 'a:b:c', 'T-1', 42, null]) expect(isRepoDep(d)).toBe(false);
+    expect(looksLikeRepoDep('C:\\repo')).toBe(true);
+    expect(looksLikeRepoDep('T-1')).toBe(false);
+    for (const d of ['C:\\repo', 'Repo-B:T-1', 'repo-b:', 'a:b:c'])
+      expect(repoDepErrors({ depends_on: [d] }, repos)[0]).toBe(`depends_on ${d} is not <repo>:<id>`);
+  });
+  it('repoDepLookup only takes parsed entries', () => {
+    expect([...repoDepLookup([{ depends_on: ['C:\\repo', 'repo-b:T-012'] }], { root, repos }).keys()]).toEqual(['repo-b:T-012']);
+  });
+});
+
+describe('blockerFromConfig: the blockerParts call', () => {
+  it('takes repos and the main-tree root from the config', () => {
+    writeQueue({ tasks: [{ id: 'T-012', status: 'review' }, { id: 'T-013', status: 'done' }] });
+    const config = { root, repos };
+    expect(blockerFromConfig('repo-b:T-012', config)?.text).toBe('waiting on repo-b:T-012 (review)');
+    expect(blockerFromConfig('repo-b:T-013', config)).toBeNull();
+    expect(blockerFromConfig('repo-b:T-013', {})?.text).toMatch(/repo-b is not in repos/);
+  });
+});
+
+describe('lite add --depends (cli/tasks.mjs)', () => {
+  const DIR = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+  it('takes repo-b:T-1 with a known repo, refuses an unknown repo with the known names, still refuses a local typo', () => {
+    const q = fs.mkdtempSync(path.join(os.tmpdir(), 'xrepo-cli-'));
+    try {
+      const env = {
+        ...process.env,
+        QUEUE_ROOT: q,
+        QUEUE_FOLDER: path.join(q, 'q'),
+        QUEUE_CONFIG: path.join(q, 'queue.config.json'),
+        QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
+        QUEUE_GIT: q,
+        DISABLE_UPDATES: '1',
+      };
+      const run = (...args: string[]) => spawnSync(process.execPath, [path.join(DIR, 'queue.mjs'), ...args], { cwd: q, env, encoding: 'utf8' });
+      expect(run('init').status).toBe(0);
+      fs.writeFileSync(env.QUEUE_CONFIG, JSON.stringify({ mode: 'lite', repos }));
+      const ok = run('add', 'After the API', '--depends', 'repo-b:T-1');
+      expect(ok.status, ok.stderr).toBe(0);
+      const tasks = JSON.parse(fs.readFileSync(path.join(q, 'q', 'queue.json'), 'utf8')).tasks;
+      expect(tasks.at(-1).depends_on).toEqual(['repo-b:T-1']);
+      const bad = run('add', 'Later', '--depends', 'repo-c:T-1');
+      expect(bad.status).not.toBe(0);
+      expect(bad.stderr + bad.stdout).toContain('names unknown repo repo-c (known repos: repo-b)');
+      const typo = run('add', 'Later', '--depends', 'T-999');
+      expect(typo.stderr + typo.stdout).toContain('unknown task(s): T-999');
+    } finally {
+      fs.rmSync(q, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  }, 60000);
+});
+
+describe('doctor and diagnose: a repo entry is never an unknown dependency', () => {
+  it('no depends-on-unknown finding for repo-b:T-1, while a mistyped local id still gets one', () => {
+    const up = (id: string, f: Record<string, unknown> = {}) => ({ id, status: 'waiting', title: id, domain: id, class: 'K', ...f });
+    const d = parallelDiagnose(
+      { tasks: [up('R-1', { status: 'running' }), up('A-1', { depends_on: ['repo-b:T-1', 'A-ZZZ'] })], limits: { maxConcurrent: 6 }, resolved: [] },
+      { now: Date.parse('2026-10-10T12:00:00.000Z') },
+    ) as { findings: { type: string; id: string; dep?: string }[] };
+    const unknown = d.findings.filter((f) => f.type === 'depends-on-unknown' && f.id === 'A-1').map((f) => f.dep);
+    expect(unknown).toEqual(['A-ZZZ']);
   });
 });

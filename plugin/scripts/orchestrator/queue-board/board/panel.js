@@ -530,7 +530,16 @@ function drawPanel(fresh) {
         })
       : el('code', { text: id });
   };
-  const depends_on = k.depends_on.map(idButton);
+  // `<repo>:<id>` (XREPO-DEP-1, lib/crossRepo.js): another repo's task has no card here, so it is a label, with the wait
+  // reason from the blocker line ("waiting on repo-b:T-012 (review)") when there is one. A local id never has a colon.
+  const repoDep = (id) => {
+    const line = (k.blockers ?? []).find((b) => typeof b === 'string' && b.startsWith(`waiting on ${id} (`));
+    return el('code', {
+      text: line ? line.slice('waiting on '.length) : id,
+      title: `A task in the ${id.split(':')[0]} repo's queue, read only`,
+    });
+  };
+  const depends_on = k.depends_on.map((id) => (String(id).includes(':') ? repoDep(String(id)) : idButton(id)));
   // "Unlocks": the direct successors as clickable ids, and the whole chain as numbers.
   const lockState = col !== 'built' ? k.unlocks : null;
   const unlocksOf = lockState
