@@ -720,6 +720,116 @@ function assessTrackContext({
   return null;
 }
 
+// ----- Soft checkpoint for long tracks (hook-track-context.mjs, CTX-SOFT-1) -----
+// WHY: the most expensive track agents ran 200-400 turns and spent most of them at 150k-265k context, below the hard
+// PARTIAL limit, so every late turn re-read the large context. Measured 13.12 on the 408 track transcripts kept
+// (Opus 5.5 list prices; a fresh continuation starts at about 30k and costs about $1 in re-orientation): for the 10
+// most expensive tracks a handover at 150k/80 turns would have saved about $22-30 of a $148 tail; across all 102 tracks
+// that pass the limit a handover pays only when much work remains (handing over a short tail loses the $1). So the
+// soft checkpoint is ONE reminder, never a stop: commit what works, write handover.md, then finish when the rest is
+// short or deliver PARTIAL with the rest as a continuation. The hard limit (assessTrackContext) is unchanged.
+// OFF by default (fix round 1): summed over all tracks the saving was net negative in the measurement, so the reminder
+// ships switched off and logs a "softCheckpoint" time log row when it fires, so its effect can be measured first.
+// Settings: trackContext.softK (thousand tokens) and trackContext.softTurns (model turns) in queue.config.json, both
+// default 0 (off); the suggested on values are softK 150 and softTurns 80 (SOFT_ON_CONTEXT / SOFT_ON_TURNS); whichever
+// comes first triggers; 0 switches that trigger off, both 0 = no soft checkpoint.
+// trackContext.partialK 0 (PARTIAL off) switches the soft checkpoint off too, unless softK/softTurns are set.
+// TRACK_SOFT_CONTEXT (tokens) and TRACK_SOFT_TURNS win over the settings when they are positive numbers.
+
+/** Default soft limits: context in tokens and model turns; 0 = off (the soft checkpoint is off by default). */
+const TRACK_SOFT_CONTEXT = 0;
+const TRACK_SOFT_TURNS = 0;
+/** The suggested values to switch it on with (trackContext.softK 150 / softTurns 80); from the measurement above. */
+const SOFT_ON_CONTEXT = 150_000;
+const SOFT_ON_TURNS = 80;
+/** The marker in hook-track-context.mjs's triggered list. A string, so partialSaid (numbers = old PARTIAL) never sees it. */
+const KEY_SOFT = 'soft';
+/** Turns a continuation pays off after: below this many remaining turns finishing is cheaper (the measurement above). */
+const SOFT_FINISH_TURNS = 30;
+
+/**
+ * The soft checkpoint setting: env (TRACK_SOFT_CONTEXT tokens, TRACK_SOFT_TURNS) wins when positive, else
+ * trackContext.softK / softTurns (0 = that trigger off), else the defaults. A value that is not a number: the default.
+ * @returns {{ context: number, turns: number, off: boolean }} context/turns 0 = that trigger is off
+ */
+function trackSoft(env = {}, cfg = {}) {
+  const pick = (envValue, cfgValue, scale, std) => {
+    const e = Number(envValue);
+    if (Number.isFinite(e) && e > 0) return e;
+    if (cfgValue === 0) return 0;
+    if (typeof cfgValue === 'number' && Number.isFinite(cfgValue) && cfgValue > 0) return cfgValue * scale;
+    return std;
+  };
+  const tc = cfg?.trackContext ?? {};
+  // PARTIAL switched off (trackContext.partialK 0) and no soft setting of its own: the soft checkpoint, which also
+  // speaks of PARTIAL, is off too, so the owner's off switch is not undone by a second message.
+  const own = (x) => x !== undefined && x !== null;
+  const ownEnv = (x) => Number.isFinite(Number(x)) && Number(x) > 0;
+  if (
+    trackPartial(env, cfg).off &&
+    !own(tc.softK) &&
+    !own(tc.softTurns) &&
+    !ownEnv(env.TRACK_SOFT_CONTEXT) &&
+    !ownEnv(env.TRACK_SOFT_TURNS)
+  )
+    return { context: 0, turns: 0, off: true };
+  const context = pick(env.TRACK_SOFT_CONTEXT, tc.softK, 1000, TRACK_SOFT_CONTEXT);
+  const turns = pick(env.TRACK_SOFT_TURNS, tc.softTurns, 1, TRACK_SOFT_TURNS);
+  return { context, turns, off: context === 0 && turns === 0 };
+}
+
+/**
+ * Model turns in transcript text: assistant rows with usage, one per message id (the streamed rows of one turn share
+ * it). `last` is the id of the last turn counted before this text, so a turn split over two reads counts once. A row
+ * without an id (another client) counts on its own. Cut or broken lines are skipped.
+ * @returns {{ n: number, last: string|null }}
+ */
+function countTurns(text, last = null) {
+  const E = client().entries;
+  let n = 0;
+  let id = last ?? null;
+  for (const l of String(text ?? '').split('\n')) {
+    if (!l.includes(E.MARK.usage)) continue;
+    const o = E.parse(l);
+    if (o === undefined) continue;
+    const e = E.entry(o);
+    if (e.kind !== 'assistant' || !e.usage) continue;
+    const mid = e.messageId ?? null;
+    if (mid !== null && mid === id) continue;
+    id = mid;
+    n++;
+  }
+  return { n, last: id };
+}
+
+/**
+ * Should the track get the soft checkpoint reminder now? Once per agent (KEY_SOFT), never after PARTIAL, and only for
+ * track agents. Context or turns, whichever reaches its limit first; a limit of 0 is off.
+ * @param {{ agentType?: string|null, context?: number|null, turns?: number, triggered?: Array<string|number>,
+ *   soft?: { context: number, turns: number, off?: boolean } }} a
+ * @returns {null | { key: 'soft', cause: 'context'|'turns', message: string }}
+ */
+function assessSoftCheckpoint({ agentType, context = null, turns = 0, triggered = [], soft = trackSoft() } = {}) {
+  if (!agentType || !TRACK_AGENT_TYPES.has(agentType)) return null;
+  if (!soft || soft.off || triggered.includes(KEY_SOFT) || partialSaid(triggered)) return null;
+  const overContext =
+    soft.context > 0 && typeof context === 'number' && Number.isFinite(context) && context >= soft.context;
+  const overTurns = soft.turns > 0 && Number.isFinite(turns) && turns >= soft.turns;
+  if (!overContext && !overTurns) return null;
+  const why = overContext
+    ? `your context is about ${k(context)} tokens (soft limit ${k(soft.context)})`
+    : `you have run ${turns} turns (soft limit ${soft.turns})`;
+  return {
+    key: KEY_SOFT,
+    cause: overContext ? 'context' : 'turns',
+    message:
+      `[contextGuard] Soft checkpoint: ${why}, and every further turn re-reads all of it. Commit what works now and ` +
+      'write handover.md (what is done, what remains, next command). If you can finish within about ' +
+      `${SOFT_FINISH_TURNS} turns, finish and deliver; otherwise deliver PARTIAL with the rest as a continuation. ` +
+      'This reminder comes once.',
+  };
+}
+
 // ----- Pause advice (hook-context.mjs, the orchestrator only) -----
 
 /** The pause advice is given from this context size (tokens). Overridden with CONTEXT_PAUSE. */
@@ -850,6 +960,15 @@ module.exports = {
   partialSaid,
   trackPartial,
   assessTrackContext,
+  TRACK_SOFT_CONTEXT,
+  TRACK_SOFT_TURNS,
+  SOFT_ON_CONTEXT,
+  SOFT_ON_TURNS,
+  KEY_SOFT,
+  SOFT_FINISH_TURNS,
+  trackSoft,
+  countTurns,
+  assessSoftCheckpoint,
   PAUSE_THRESHOLD,
   PAUSE_TIP,
   isPauseMessage,
