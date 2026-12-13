@@ -72,12 +72,13 @@ describe('hook timeouts (HOOK-TIMEOUT)', () => {
   it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the guards 30 s and block, the notice hooks 10 s and open', (file) => {
     const all = allHooks(file);
     const blocking = all.filter((x) => x.hook.onFailure === 'block');
-    expect(blocking.map((x) => HF.scriptOf(x.hook)).sort()).toEqual(['hook-push-guard.mjs', 'hook-write-guard.mjs']);
+    // HOOK-FAILCLOSED-1 (c): the read guard (its privatePaths deny) is a blocking guard too.
+    expect(blocking.map((x) => HF.scriptOf(x.hook)).sort()).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
     for (const { event, hook } of blocking) {
       expect(event).toBe('PreToolUse');
       expect(hook.timeout, HF.scriptOf(hook)).toBe(30);
     }
-    const notices = all.filter((x) => NOTICE_EVENTS.has(x.event) || HF.scriptOf(x.hook) === 'hook-read-guard.mjs');
+    const notices = all.filter((x) => NOTICE_EVENTS.has(x.event));
     expect(notices.length).toBeGreaterThan(5);
     for (const { event, hook } of notices) {
       expect(hook.timeout, `${event} ${HF.scriptOf(hook)}`).toBe(10);

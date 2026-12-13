@@ -196,16 +196,20 @@ at run time (a variable, `$( )`, backticks, `& (gcm git)`) next to a push word a
 push, and fails closed on any other part it cannot read in a line that may push (ask in the main session, deny for a
 queue agent). The write guard covers the
 file tools, not a Bash redirect. Failures have two levels. An internal error inside a hook (a module that does not
-load, a rule that throws) fails open, because a bug in a guard must not stop normal work; the push guard still denies a
-forced push, a branch delete and `--mirror` through `lib/pushGuardFallback.js`. When the guard process itself fails
-(cannot start, crashes, times out, invalid output), the push guard and the write guard block the call
+load, a rule that throws) fails open in the push guard and the notice hooks, because a bug there must not stop normal
+work; the push guard still denies a forced push, a branch delete and `--mirror` through `lib/pushGuardFallback.js`. The
+write guard, and the read guard up to its privatePaths decision, fail closed on such an error: a deny with one reason
+line (guards.onHookFailure "allow" lets the call run). When the guard process itself fails
+(cannot start, crashes, times out, invalid output), the push, write and read guards block the call
 (`"onFailure": "block"` in `hooks/hooks.json`, setting `guards.onHookFailure`); the other hooks let it run. A blocking
-guard never fails open on a timer: the write guard that has not decided after 8 s answers with a deny that says the
+guard never fails open on a timer: the write guard, or the read guard before its privatePaths decision, that has not decided after 25 s answers with a deny that says the
 check did not finish and to try again (`lib/__tests__/hookFailMode.test.ts` checks every `onFailure: block` script for
 a timer that exits 0). Details:
 `plugin/docs/orchestration.md`. And a hook only runs while the plugin loads:
 the 0.8.24 changelog warns that after the rename an old `cq` install failed to load, and its hooks, the push guard among
-them, were off.
+them, were off. So `plugin/settings.queue.json` (what `setup --settings` writes) also carries Claude Code
+`permissions.deny` rules for a forced push, a `+refspec` push, a branch delete and `--mirror`: a second layer that holds
+when no hook runs. The glob rules cannot read short flag groups (`-uf`), `git -C` or wrappers; the push guard does.
 
 So the hooks are guard rails against mistakes and against an agent that follows a bad instruction. A real boundary needs
 Claude Code's permission rules or sandbox, a separate OS user, or branch protection on the remote. The guide says this

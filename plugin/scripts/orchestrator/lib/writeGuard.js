@@ -10,8 +10,8 @@
 // Protected (PROTECTED):
 //   - gate-evidence.json and its temporary files (gate-evidence.json.<n>.tmp), ANYWHERE: no track needs such a file.
 //   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
-//     catalog-index.json and permissions-managed.json in the data folder only (a project may have its own queue.json
-//     elsewhere).
+//     catalog-index.json, permissions-managed.json and permissions-deny-managed.json in the data folder only (a project
+//     may have its own queue.json elsewhere).
 // Guarded agents: every subagent (owner decision B3, lib/agentGuard.js): track and track-d and the given types
 // (trackGuard.queueAgentTypes(): the reviewers and helpers) always, any other agent type unless agentGuard.except names it
 // or agentGuard.enabled is false. The orchestrator (no agent_type) is never stopped.
@@ -70,6 +70,12 @@ const PROTECTED = Object.freeze([
   {
     re: /^permissions-managed\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the record of the permission rules Ravenseat wrote', how: 'only ravenseat setup --settings writes it',
     next: 'put the permission rule you need in track-result.md; the owner runs ravenseat setup --settings',
+  },
+  // The record of the deny rules setup added (setup.mjs denyRecordFile, HOOK-FAILCLOSED-1): setup --settings removes every
+  // recorded deny rule it no longer ships, so an edited record would make it remove the owner's own deny rules.
+  {
+    re: /^permissions-deny-managed\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the record of the deny rules Ravenseat wrote', how: 'only ravenseat setup --settings writes it',
+    next: 'put the deny rule you need in track-result.md; the owner runs ravenseat setup --settings',
   },
 ]);
 

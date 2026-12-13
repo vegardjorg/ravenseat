@@ -295,7 +295,8 @@ describe('setup --settings and the managed permission rules', () => {
     const allow = JSON.parse(fs.readFileSync(local(), 'utf8')).permissions.allow;
     expect(allow).toContain('Bash(ravenseat show *)');
     const shared = path.join(target, '.claude', 'settings.json');
-    if (fs.existsSync(shared)) expect(JSON.parse(fs.readFileSync(shared, 'utf8')).permissions).toBeUndefined();
+    // HOOK-FAILCLOSED-1: the shared file carries only the shipped deny rules (settings.queue.json), never an allow rule.
+    if (fs.existsSync(shared)) expect(Object.keys(JSON.parse(fs.readFileSync(shared, 'utf8')).permissions ?? {})).toEqual(['deny']);
     expect(JSON.parse(fs.readFileSync(managed(), 'utf8')).allow).toEqual(allow);
   });
 
@@ -339,8 +340,8 @@ describe('setup --settings and the managed permission rules', () => {
     const r = spawnSync(process.execPath, [SETUP, '--settings', 'local', '--target', target], { encoding: 'utf8', env: env() });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/permission rules not written: queue\.json .*could not be read/);
-    // Step 6 may still add its keys (status line); the permission rules stay exactly the owner's.
-    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions).toEqual({ allow: HAND });
+    // Step 6 may still add its keys (status line, the shipped deny rules); the allow rules stay exactly the owner's.
+    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions.allow).toEqual(HAND);
     expect(fs.existsSync(managed())).toBe(false);
   });
 
@@ -353,7 +354,8 @@ describe('setup --settings and the managed permission rules', () => {
     const log = setupProject({ target, settings: 'local' });
     expect(log.permissions.ok).toBe(false);
     expect(log.permissions.error).toMatch(/queue\.config\.json does not parse/);
-    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions).toEqual({ allow: HAND });
+    // The allow rules stay exactly the owner's (step 6 may add the shipped deny rules).
+    expect(JSON.parse(fs.readFileSync(local(), 'utf8')).permissions.allow).toEqual(HAND);
     expect(fs.existsSync(managed())).toBe(false);
     const r = spawnSync(process.execPath, [SETUP, '--settings', 'local', '--target', target], { encoding: 'utf8', env: env() });
     expect(r.status).toBe(1);

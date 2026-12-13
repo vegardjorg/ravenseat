@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, settingsChoice, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
 import { cleanEnv } from './helpers/runNode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
@@ -65,12 +65,13 @@ describe('setup.mjs mergeSettings', () => {
   });
 
   // C2 (guards.onHookFailure, lib/hookFailure.js): the vendored install writes the push and write guard's onFailure from
-  // the project's setting, on a new install and on an older one whose guard hooks have none. Never the read guard.
+  // the project's setting, on a new install and on an older one whose guard hooks have none. HOOK-FAILCLOSED-1 (c): the
+  // read guard too, and an older read guard's 10 s timeout goes to 30 s.
   it.each([
     [undefined, 'block'],
     ['block', 'block'],
     ['allow', 'continue'],
-  ])('guards.onHookFailure %s writes onFailure "%s" on the two guards', (setting, want) => {
+  ])('guards.onHookFailure %s writes onFailure "%s" on the three guards', (setting, want) => {
     if (setting) writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ guards: { onHookFailure: setting } }));
     mkdirSync(join(target, '.claude'));
     const file = join(target, '.claude', 'settings.json');
@@ -81,19 +82,22 @@ describe('setup.mjs mergeSettings', () => {
         hooks: {
           PreToolUse: [
             { matcher: 'Bash|PowerShell|Monitor', hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-push-guard.mjs'], timeout: 10 }] },
+            { matcher: 'Read', hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-read-guard.mjs'], timeout: 10 }] },
           ],
         },
       }),
     );
     const notes = mergeSettings(target, { hooks: true }).join('\n');
-    expect(notes).toContain(`onFailure ${want}: hook-push-guard.mjs`);
+    expect(notes).toContain(`onFailure ${want}: hook-push-guard.mjs, hook-read-guard.mjs`);
     const after: Settings = JSON.parse(readFileSync(file, 'utf8'));
     const by: Record<string, unknown> = {};
     for (const g of after.hooks.PreToolUse)
       for (const h of g.hooks) by[/(hook-[\w-]+\.mjs)/.exec(line(h))?.[1] ?? line(h)] = (h as Hook & { onFailure?: string }).onFailure;
     expect(by['hook-push-guard.mjs']).toBe(want);
     expect(by['hook-write-guard.mjs']).toBe(want);
-    expect(by['hook-read-guard.mjs']).toBeUndefined();
+    expect(by['hook-read-guard.mjs']).toBe(want);
+    const readGuard = after.hooks.PreToolUse.flatMap((g) => g.hooks).find((h) => line(h).includes('hook-read-guard.mjs'));
+    expect(readGuard?.timeout).toBe(30);
     // A second run changes nothing.
     const before = readFileSync(file, 'utf8');
     expect(mergeSettings(target, { hooks: true }).join('\n')).not.toContain('onFailure');
@@ -947,4 +951,121 @@ describe('setup.mjs in the plugin source repo (SETUP-SRC)', () => {
     expect(after.startsWith('OWNER LINE\n')).toBe(true);
     expect(after).toContain(lines[lines.length - 1]);
   });
+});
+
+// HOOK-FAILCLOSED-1: the shipped permissions.deny rules (a second layer under the push guard). The rules stop a forced
+// push, a +refspec, a branch delete and --mirror and no plain push; setup merges them into an existing deny list as a
+// union and records them, takes a rule the plugin no longer ships out again, and a local permissions key alone does not
+// send plain --settings to the local file (settingsChoice).
+describe('setup.mjs: the shipped permissions.deny rules', () => {
+  let target: string;
+  const before = process.env.QUEUE_FOLDER;
+  const shipped: string[] = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8')).permissions.deny;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-deny-'));
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+  });
+  const settings = () => JSON.parse(readFileSync(join(target, '.claude', 'settings.json'), 'utf8'));
+
+  /** Claude Code's wildcard: `*` is any text, spaces too; the rule matches the whole command. */
+  const matches = (tool: string, command: string) =>
+    shipped.some((rule) => {
+      const m = /^(\w+)\((.*)\)$/.exec(rule);
+      if (!m || m[1] !== tool) return false;
+      const re = new RegExp(`^${m[2].replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+      return re.test(command);
+    });
+
+  it.each([
+    'git push --force',
+    'git push --force origin main',
+    'git push origin main --force-with-lease',
+    'git push -f origin main',
+    'git push origin main -f',
+    'git push origin +main',
+    'git push origin HEAD:+main',
+    'git push --delete origin feature',
+    'git push -d origin feature',
+    'git push origin -d feature',
+    'git push origin :feature',
+    'git push --mirror origin',
+  ])('denies %s (Bash and PowerShell)', (command) => {
+    expect(matches('Bash', command)).toBe(true);
+    expect(matches('PowerShell', command)).toBe(true);
+  });
+
+  it.each([
+    'git push',
+    'git push origin main',
+    'git push -u origin feature',
+    'git push -u origin feat-docs',
+    'git push origin feat-fix',
+    'git push origin HEAD:main',
+    'git push --follow-tags origin main',
+    'git push --dry-run origin main',
+    'git push origin v1.2+build',
+  ])('lets %s through', (command) => {
+    expect(matches('Bash', command)).toBe(false);
+    expect(matches('PowerShell', command)).toBe(false);
+  });
+
+  it('every Bash rule has its PowerShell twin', () => {
+    const bash = shipped.filter((r) => r.startsWith('Bash(')).map((r) => r.slice(5));
+    const ps = shipped.filter((r) => r.startsWith('PowerShell(')).map((r) => r.slice(11));
+    expect(bash.length).toBeGreaterThan(0);
+    expect(ps).toEqual(bash);
+  });
+
+  it('adds the rules to an existing deny list as a union, keeps the owner rules, and records only its own', () => {
+    mkdirSync(join(target, '.claude'));
+    const owner = ['Bash(rm -rf *)', shipped[0]];
+    writeFileSync(join(target, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ls)'], deny: owner } }));
+    mergeSettings(target, { keys: true });
+    const deny: string[] = settings().permissions.deny;
+    expect(deny.slice(0, 2)).toEqual(owner);
+    expect(new Set(deny).size).toBe(deny.length);
+    for (const r of shipped) expect(deny).toContain(r);
+    expect(settings().permissions.allow).toEqual(['Bash(ls)']);
+    const record = JSON.parse(readFileSync(denyRecord(), 'utf8'));
+    expect(record.deny).toEqual(shipped.slice(1)); // shipped[0] was the owner's already: never recorded
+    // A second run adds nothing.
+    expect(mergeSettings(target, { keys: true }).join('\n')).not.toContain('permissions.deny');
+  });
+
+  it('takes out a recorded rule the plugin no longer ships, never an owner rule', () => {
+    mkdirSync(join(target, '.claude'));
+    const old = 'Bash(git push --old-rule*)';
+    writeFileSync(join(target, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Bash(rm -rf *)', old, 'Bash(owner rule)'] } }));
+    mkdirSync(dirname(denyRecord()), { recursive: true });
+    writeFileSync(denyRecord(), JSON.stringify({ version: 1, deny: [old] }));
+    const notes = mergeSettings(target, { keys: true }).join('\n');
+    expect(notes).toContain(`removed permissions.deny rules no longer shipped: ${old}`);
+    const deny: string[] = settings().permissions.deny;
+    expect(deny).not.toContain(old);
+    expect(deny.slice(0, 2)).toEqual(['Bash(rm -rf *)', 'Bash(owner rule)']);
+    expect(JSON.parse(readFileSync(denyRecord(), 'utf8')).deny).not.toContain(old);
+  });
+
+  it('a deny that is not a list is left alone with a note', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(join(target, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: 'x' } }));
+    expect(mergeSettings(target, { keys: true }).join('\n')).toContain('permissions.deny: not a list');
+    expect(settings().permissions.deny).toBe('x');
+  });
+
+  it('a local permissions key alone does not send plain --settings to the local file (settingsChoice)', () => {
+    mkdirSync(join(target, '.claude'));
+    writeFileSync(join(target, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }));
+    expect(settingsChoice(target).local).toBe(false);
+    // A recommended key of ours in the local file still does.
+    writeFileSync(join(target, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, autoCompactWindow: 1 }));
+    expect(settingsChoice(target).local).toBe(true);
+  });
+
+  const denyRecord = () => denyRecordFile(target);
 });
