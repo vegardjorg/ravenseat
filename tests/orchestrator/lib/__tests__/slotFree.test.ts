@@ -199,7 +199,8 @@ describe('round 5: liveBusyIds never fails open on an unreadable run', () => {
       const runs = path.join(folder, 'runs');
       fs.mkdirSync(runs);
       fs.writeFileSync(path.join(runs, 'receive-half1.json'), '{"id":"receive-half1","command":"receive","args":["R9","A.b-2","x/y"');
-      const ids = GU.liveBusyIds({ folder, fresh: true });
+      // Hermetic: the gate queue is given (empty), never the machine's own.
+      const ids = GU.liveBusyIds({ folder, fresh: true, gate: { holders: [], line: [] } });
       expect([...ids].sort()).toEqual(['A.b-2', 'R9']);
       const line = GU.busyErrorLine();
       expect(line).toContain('run receive-half1 (unreadable)');
@@ -322,7 +323,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(during.out).not.toContain('SET ASIDE R1');
     expect(during.out).not.toMatch(/^NEW\b/m);
     // The same reading as a unit: liveBusyIds sees R1.
-    const live = [...GU.liveBusyIds({ folder, fresh: true })];
+    const live = [...GU.liveBusyIds({ folder, fresh: true, gate: { holders: [], line: [] } })];
     expect(live).toContain('R1');
     // External 4: ids with dots count too; a path word does not.
     expect(live).toContain('V1.2');

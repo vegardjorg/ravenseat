@@ -281,7 +281,7 @@ describe('SLOT-FREE-2: only work that runs holds a run slot', () => {
       const later = now + 15 * MIN;
       expect([...GU.liveBusyIds({ folder, now: later, fresh: true })]).not.toContain('R-1');
       const hung = GU.hungRuns();
-      expect(hung).toEqual([{ run: 'receive-hang1', command: 'receive', ids: ['R-1'], ageMin: 15, budgetMin: 10 }]);
+      expect(hung).toEqual([{ run: 'receive-hang1', command: 'receive', ids: ['R-1'], ageMin: 15, budgetMin: 10, what: 'run' }]);
       expect(GU.hungLine(hung[0])).toBe(
         'HUNG R-1: receive run receive-hang1 has run 15 min, past its budget of 10 min; set aside, takes no run slot. ' +
           'Look: ravenseat receive --wait receive-hang1',
@@ -310,9 +310,85 @@ describe('SLOT-FREE-2: only work that runs holds a run slot', () => {
       const use = L.spaceUse(q, { now, busy: live });
       expect(use.reviewSlots).toBe(1);
       expect(use.available).toBe(3);
+      // Fix round 1 (security L2): the batch's own gate slot and lock token add no second slot.
+      const os = require('os');
+      const lock = join(folder, '.mergeLock');
+      require('fs').mkdirSync(lock);
+      writeFileSync(join(lock, 'owner-1.json'), JSON.stringify({ pid: process.pid, hostname: os.hostname(), task: 'B-1', started: iso(now), nonce: 'fake-n' }));
+      const gate = { holders: [{ track: 'C-1', started: iso(now) }], line: [] };
+      const again = GU.liveBusyIds({ folder, now, fresh: true, gate });
+      expect(['A-1', 'B-1', 'C-1'].filter((id) => again.has(id))).toEqual(['A-1']);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+
+  it('fix round 1 M1 (red first): the hang budget counts from the gate slot, never the wait for the lock or a slot', () => {
+    // A healthy merge that waited 80 min (lock, gate line) and holds no slot: not hung, still busy.
+    const folder = runFolder([{ id: 'merge-wait1', command: 'merge', args: ['M-1'], startedAt: iso(now), hardSec: 6300 }]);
+    try {
+      const later = now + 80 * MIN;
+      expect([...GU.liveBusyIds({ folder, now: later, fresh: true, gate: { holders: [], line: [] } })]).toContain('M-1');
+      expect(GU.hungRuns()).toEqual([]);
+      // Its gate slot held for a just-started gate: busy. Held past the gate budget: a hang, named and not busy.
+      const fresh = { holders: [{ track: 'M-1', started: iso(later - 5 * MIN) }], line: [] };
+      expect([...GU.liveBusyIds({ folder, now: later, fresh: true, gate: fresh })]).toContain('M-1');
+      const stale = { holders: [{ track: 'M-1', started: iso(later - 10_000 * MIN) }], line: [] };
+      expect([...GU.liveBusyIds({ folder, now: later, fresh: true, gate: stale })]).not.toContain('M-1');
+      expect(GU.hungRuns()).toMatchObject([{ run: 'merge-wait1', what: 'gate', ageMin: 10_000 }]);
+      expect(GU.hungLine(GU.hungRuns()[0])).toMatch(/has held a gate slot 10000 min, past the gate budget of \d+ min/);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+    // Twice the largest gate budget plus 15 min; 900 s when none is set.
+    expect(GU.gateBudgetMs(null)).toBe((2 * 900 + 15 * 60) * 1000);
+    expect(GU.gateBudgetMs({ gates: { timeoutSec: 3600 } })).toBe((2 * 3600 + 15 * 60) * 1000);
+  });
+
+  it('fix round 1 L1: a run is counted on its first task id, never a flag value', () => {
+    const args = ['--batch', '--max', '3', 'A-1', 'B-1'];
+    expect(GU.slotId(args, new Set(['A-1', 'B-1']))).toBe('A-1');
+    expect(GU.slotId(args, null)).toBe('A-1');
+    expect(GU.slotId(['--max', '3'], new Set(['A-1']))).toBeNull();
+    const folder = runFolder([{ id: 'merge-max1', command: 'merge', args, startedAt: iso(now), hardSec: 3600 }]);
+    try {
+      const live = GU.liveBusyIds({ folder, now, fresh: true, known: ['A-1', 'B-1'], gate: { holders: [], line: [] } });
+      expect(live.has('3')).toBe(false);
+      expect(live.has('A-1')).toBe(true);
+      expect(live.has('B-1')).toBe(false);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('fix round 1 security L2: a merge waiting for another task\'s lock and a gate-line ticket are not busy', () => {
+    const folder = runFolder([{ id: 'merge-wait2', command: 'merge', args: ['B-1'], startedAt: iso(now), hardSec: 3600 }]);
+    try {
+      const lock = join(folder, '.mergeLock');
+      require('fs').mkdirSync(lock);
+      writeFileSync(
+        join(lock, 'owner-1.json'),
+        JSON.stringify({ pid: process.pid, hostname: require('os').hostname(), task: 'A-1', started: iso(now), nonce: 'fake-n' }),
+      );
+      const gate = { holders: [{ track: 'G-1', started: iso(now) }], line: [{ track: 'L-1' }] };
+      const live = GU.liveBusyIds({ folder, now, fresh: true, gate });
+      expect(['A-1', 'B-1', 'G-1', 'L-1'].filter((id) => live.has(id))).toEqual(['A-1', 'G-1']);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('fix round 1 security L1: a failed reading never closes hung blocks; only its own note is closed', () => {
+    const note = 'hung run receive-hang1 (receive, 15 min, budget 10 min)';
+    const q = queueWith([
+      reviewTask('R-1', { review_items: [], blocks: [{ code: 'other', from: iso(now), note }] }),
+      reviewTask('R-2', { review_items: [], blocks: [{ code: 'other', from: iso(now), note: 'hung run, the owner looks at it' }] }),
+    ]);
+    GU.openHungBlocks(q, { now, hung: [], errors: ['the wait-mode runs (EPERM)'] });
+    expect(q.tasks[0].blocks[0].to).toBeUndefined();
+    GU.openHungBlocks(q, { now, hung: [], errors: [] });
+    expect(q.tasks[0].blocks[0].to).toBe(iso(now));
+    expect(q.tasks[1].blocks[0].to).toBeUndefined();
   });
 });
 

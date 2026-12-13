@@ -61,7 +61,8 @@ function ceilingLines(kind = 'memory', { cli = 'ravenseat', queueOwn = false } =
   if (kind === 'maxConcurrent')
     return [
       `${CHANGE_MARK}${set} (higher = more tracks at once).`,
-      // SLOT-FREE-1 (owner 12.12): a review task that waits (owner, base conflict, idle past spinMin) holds none.
+      // SLOT-FREE-1/2 (owner 12.12, 13.12): a review task with no receive, merge, gate, reviewer or fix round running
+      // for it (it waits on the owner, a base conflict, review items or the merge) holds none.
       'Review tasks being received or merged hold a slot; ones that wait (SET ASIDE lines) do not.',
     ];
   if (kind === 'gateSlots') return [`${CHANGE_MARK}${set} (more = gates side by side; each needs memory and CPU).`];
