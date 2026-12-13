@@ -12,12 +12,18 @@
 // error as WARN while catalog.doctor is on, and not when it is off; (7) plan new warns about a link to a choice the
 // catalog does not have while catalog.planLinks is on.
 // Runs queue.mjs against a temporary repo and queue folder. Never the main repo or the real queue.
+//
+// TEST-CONSOL-1: the catalog's life (no catalog -> init -> check -> show -> propose -> accept -> supersede) is a chain of
+// `it`s on ONE project per describe (made in beforeAll), run in the fixed order they are written: a step goes on from the
+// state the one before left, so run such a describe whole, never one of its tests alone with -t. A test whose fixture
+// must be there before the first init (KD-1, KD-3) or that needs a fresh numbering keeps its own project.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from './fixtures/gitTemplate';
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -47,12 +53,14 @@ const DECISION = [
   '',
 ].join('\n');
 
+const PACKAGE = JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { dayjs: '1.11.0' } });
+const LIB_A = 'function norm(p) { return p; }\nmodule.exports = { norm };\n';
+
 function project(config: Record<string, unknown> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-catalog-flow-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
   const worktree = path.join(folder, 'wt-A');
-  fs.mkdirSync(repo);
   const globalConfig = path.join(folder, 'global-gitconfig');
   fs.writeFileSync(globalConfig, '');
   const configFile = path.join(folder, 'queue.config.json');
@@ -81,27 +89,26 @@ function project(config: Record<string, unknown> = {}) {
     fs.writeFileSync(path.join(root, f), text);
   };
   const g = (args: string[], cwd = repo) => execFileSync('git', ['-C', cwd, ...ID, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  write('package.json', JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { dayjs: '1.11.0' } }));
-  write('lib/a.js', 'function norm(p) { return p; }\nmodule.exports = { norm };\n');
-  g(['init', '-q', '-b', 'main']);
-  g(['add', '--', 'package.json', 'lib/a.js']);
-  g(['commit', '-q', '-m', 'start']);
+  // TEST-CONSOL-1: a copy of the per-worker template (main with package.json and lib/a.js) instead of init + add + commit.
+  copyRepo(repo, { branch: 'main', files: { 'package.json': PACKAGE, 'lib/a.js': LIB_A }, message: 'start' });
   g(['branch', 'queue/A']);
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
   fs.writeFileSync(
     path.join(folder, 'queue.json'),
     JSON.stringify({ limits: {}, resolved: [], projects: { p: { title: 'P' } }, tasks: [] }),
   );
-  const run = (args: string[], cwd = repo) => {
-    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd });
+  /** `more`: extra environment for this run only (QUEUE_DOCTOR_CHECKS for a doctor run about one check). */
+  const run = (args: string[], cwd = repo, more: Record<string, string> = {}) => {
+    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env: { ...env, ...more }, cwd });
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '', all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const read = (f: string) => fs.readFileSync(path.join(repo, f), 'utf8');
   const ledger = path.join(folder, 'catalog-accepted.json');
   return { folder, repo, worktree, run, write, read, ledger, setConfig };
 }
+type Project = ReturnType<typeof project>;
 
-describe('ravenseat catalog init, show and check', () => {
+describe('ravenseat catalog init', () => {
   it('init writes the three parts with the generated block, never over a file, and refreshes only the block', () => {
     const p = project();
     const r = p.run(['catalog', 'init']);
@@ -125,83 +132,6 @@ describe('ravenseat catalog init, show and check', () => {
     expect(p.read(`${CAT}/stack.md`)).toMatch(/Python/);
     expect(p.read(`${CAT}/stack.md`)).toMatch(/- dates: use dayjs, not moment/);
     expect(again.out).toMatch(/kept reuse\.md/);
-  });
-
-  it('a fresh init gives no warnings in check (its own template is a valid stack.md)', () => {
-    const p = project();
-    expect(p.run(['catalog', 'init']).code).toBe(0);
-    const r = JSON.parse(p.run(['catalog', 'check', '--json']).out);
-    expect(r.errors).toEqual([]);
-    expect(r.warnings).toEqual([]);
-  });
-
-  it('an older init with the intro sentence as plain text does not warn either', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
-    const stack = p.read(`${CAT}/stack.md`);
-    // The template before this fix had the intro as a plain line under ## Prefer.
-    p.write(
-      `${CAT}/stack.md`,
-      stack.replace(
-        /## Prefer\n/,
-        '## Prefer\n\nOne line per job: what to use, and what not to add. A track gets these lines before it picks a library.\n',
-      ),
-    );
-    const r = JSON.parse(p.run(['catalog', 'check', '--json']).out);
-    expect(r.warnings).toEqual([]);
-  });
-
-  it('check is fine without a catalog, exits 1 on an error and 0 on warnings only', () => {
-    const p = project();
-    const none = p.run(['catalog', 'check']);
-    expect(none.code).toBe(0);
-    expect(none.out).toMatch(/no catalog/i);
-    p.run(['catalog', 'init']);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION.replace('status: proposed', 'status: maybe'));
-    const bad = p.run(['catalog', 'check']);
-    expect(bad.code).toBe(1);
-    expect(bad.all).toMatch(/status must be one of/);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION.replace('["lib/**"]', '["nowhere/**"]'));
-    const warnOnly = p.run(['catalog', 'check']);
-    expect(warnOnly.code, warnOnly.all).toBe(0);
-    expect(warnOnly.all).toMatch(/match no tracked file/);
-    expect(JSON.parse(p.run(['catalog', 'check', '--json']).out)).toMatchObject({ ok: true, exists: true });
-  });
-
-  it('show lists the parts and one choice in full, with the plan entries that link to it', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION);
-    fs.writeFileSync(
-      path.join(p.folder, 'plans.json'),
-      JSON.stringify({ entries: [{ id: 'PL-DATES', title: 'Dates', project: 'p', priority: 'later', priority_set_by: 'owner', maturity: 'idea', decisions: ['D-0001'] }] }),
-    );
-    const list = p.run(['catalog', 'show']);
-    expect(list.code, list.all).toBe(0);
-    expect(list.out).toMatch(/D-0001\s+proposed\s+Dates through one library/);
-    const one = p.run(['catalog', 'show', 'D-0001']);
-    expect(one.out).toMatch(/invariant: Code under lib\/ handles dates with dayjs only\./);
-    expect(one.out).toMatch(/linked from plan entries: PL-DATES/);
-    expect(p.run(['catalog', 'show', 'D-0099']).code).toBe(1);
-  });
-
-  it('KD-0: propose --kind and --except write the fields, and show groups the entries by kind', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION);
-    const r = p.run(['catalog', 'propose', '--kind', 'design', '--title', 'Colours from tokens', '--invariant', 'Only tokens.', '--paths', 'lib/**', '--except', 'lib/a.js']);
-    expect(r.code, r.all).toBe(0);
-    const text = p.read(`${CAT}/decisions/D-0002-colours-from-tokens.md`);
-    expect(text).toMatch(/\nkind: design\n/);
-    expect(text).toMatch(/\nexcept: \["lib\/a\.js"\]\n/);
-    const list = p.run(['catalog', 'show']).out;
-    expect(list).toMatch(/Design language \(decisions\/\):\s*\n\s+D-0002\s+proposed\s+Colours from tokens/);
-    expect(list).toMatch(/Design choices \(decisions\/\):\s*\n\s+D-0001\s+proposed/);
-    expect(p.run(['catalog', 'show', 'D-0002']).out).toMatch(/kind: design[\s\S]*except: lib\/a\.js/);
-    expect(JSON.parse(p.run(['catalog', 'show', '--json']).out).decisions.map((d: { kind: string }) => d.kind)).toEqual(['decision', 'design']);
-    const wrong = p.run(['catalog', 'propose', '--kind', 'theme', '--title', 'X', '--invariant', 'Y.', '--paths', 'lib/**']);
-    expect(wrong.code).toBe(1);
-    expect(wrong.err).toMatch(/--kind must be one of decision, design, stack, dependency/);
   });
 
   it('KD-6: propose --applies writes the categories, show names them in plain words, check warns on an unknown value', () => {
@@ -285,11 +215,89 @@ describe('ravenseat catalog init, show and check', () => {
   });
 });
 
-describe('the owner lock on accepted', () => {
-  it('accept needs --by owner, is refused from a track worktree, and records the owner accept', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
+// TEST-CONSOL-1 chain 1: one project from no catalog to a superseded choice (was 9 projects, one per test).
+describe('a catalog from none to accepted and superseded: check, show, propose, accept, plan links', () => {
+  let p: Project;
+  beforeAll(() => {
+    p = project();
+  });
+  const keys = () => JSON.parse(p.run(['checks', '--json']).out).suggestions.map((s: { key: string }) => s.key);
+
+  it('check is fine without a catalog; the Checks tab offers the catalog card for a known stack until the folder exists', () => {
+    const none = p.run(['catalog', 'check']);
+    expect(none.code).toBe(0);
+    expect(none.out).toMatch(/no catalog/i);
+    expect(keys()).toContain('project-catalog');
+    expect(p.run(['catalog', 'init']).code).toBe(0);
+    expect(keys()).not.toContain('project-catalog');
+  });
+
+  it('a fresh init gives no warnings in check (its own template is a valid stack.md)', () => {
+    const r = JSON.parse(p.run(['catalog', 'check', '--json']).out);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('an older init with the intro sentence as plain text does not warn either', () => {
+    const stack = p.read(`${CAT}/stack.md`);
+    // The template before this fix had the intro as a plain line under ## Prefer.
+    p.write(
+      `${CAT}/stack.md`,
+      stack.replace(
+        /## Prefer\n/,
+        '## Prefer\n\nOne line per job: what to use, and what not to add. A track gets these lines before it picks a library.\n',
+      ),
+    );
+    const r = JSON.parse(p.run(['catalog', 'check', '--json']).out);
+    expect(r.warnings).toEqual([]);
+    // The fresh template back for the steps below.
+    p.write(`${CAT}/stack.md`, stack);
+  });
+
+  it('check exits 1 on an error and 0 on warnings only', () => {
+    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION.replace('status: proposed', 'status: maybe'));
+    const bad = p.run(['catalog', 'check']);
+    expect(bad.code).toBe(1);
+    expect(bad.all).toMatch(/status must be one of/);
+    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION.replace('["lib/**"]', '["nowhere/**"]'));
+    const warnOnly = p.run(['catalog', 'check']);
+    expect(warnOnly.code, warnOnly.all).toBe(0);
+    expect(warnOnly.all).toMatch(/match no tracked file/);
+    expect(JSON.parse(p.run(['catalog', 'check', '--json']).out)).toMatchObject({ ok: true, exists: true });
+  });
+
+  it('show lists the parts and one choice in full, with the plan entries that link to it', () => {
     p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION);
+    fs.writeFileSync(
+      path.join(p.folder, 'plans.json'),
+      JSON.stringify({ entries: [{ id: 'PL-DATES', title: 'Dates', project: 'p', priority: 'later', priority_set_by: 'owner', maturity: 'idea', decisions: ['D-0001'] }] }),
+    );
+    const list = p.run(['catalog', 'show']);
+    expect(list.code, list.all).toBe(0);
+    expect(list.out).toMatch(/D-0001\s+proposed\s+Dates through one library/);
+    const one = p.run(['catalog', 'show', 'D-0001']);
+    expect(one.out).toMatch(/invariant: Code under lib\/ handles dates with dayjs only\./);
+    expect(one.out).toMatch(/linked from plan entries: PL-DATES/);
+    expect(p.run(['catalog', 'show', 'D-0099']).code).toBe(1);
+  });
+
+  it('KD-0: propose --kind and --except write the fields, and show groups the entries by kind', () => {
+    const r = p.run(['catalog', 'propose', '--kind', 'design', '--title', 'Colours from tokens', '--invariant', 'Only tokens.', '--paths', 'lib/**', '--except', 'lib/a.js']);
+    expect(r.code, r.all).toBe(0);
+    const text = p.read(`${CAT}/decisions/D-0002-colours-from-tokens.md`);
+    expect(text).toMatch(/\nkind: design\n/);
+    expect(text).toMatch(/\nexcept: \["lib\/a\.js"\]\n/);
+    const list = p.run(['catalog', 'show']).out;
+    expect(list).toMatch(/Design language \(decisions\/\):\s*\n\s+D-0002\s+proposed\s+Colours from tokens/);
+    expect(list).toMatch(/Design choices \(decisions\/\):\s*\n\s+D-0001\s+proposed/);
+    expect(p.run(['catalog', 'show', 'D-0002']).out).toMatch(/kind: design[\s\S]*except: lib\/a\.js/);
+    expect(JSON.parse(p.run(['catalog', 'show', '--json']).out).decisions.map((d: { kind: string }) => d.kind)).toEqual(['decision', 'design']);
+    const wrong = p.run(['catalog', 'propose', '--kind', 'theme', '--title', 'X', '--invariant', 'Y.', '--paths', 'lib/**']);
+    expect(wrong.code).toBe(1);
+    expect(wrong.err).toMatch(/--kind must be one of decision, design, stack, dependency/);
+  });
+
+  it('accept needs --by owner, is refused from a track worktree, and records the owner accept', () => {
     for (const args of [['accept', 'D-0001'], ['accept', 'D-0001', '--by', 'agent'], ['accept', 'D-0001', '--by']]) {
       const r = p.run(['catalog', ...args]);
       expect(r.code, args.join(' ')).toBe(1);
@@ -312,43 +320,83 @@ describe('the owner lock on accepted', () => {
     expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+accepted/);
   });
 
-  it('a status set to accepted by hand, or an invariant changed after the accept, is unconfirmed until the owner accepts it', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
+  it('Z-C: propose --supersedes takes the old paths and plan, and its accept marks the old one superseded', () => {
+    const nowhere = p.run(['catalog', 'propose', '--title', 'X', '--invariant', 'Y.', '--supersedes', 'D-0042']);
+    expect(nowhere.code).toBe(1);
+    expect(nowhere.err).toMatch(/D-0042 is not in/);
+    // D-0002 is the design entry above: the new one is D-0003.
+    const r = p.run(['catalog', 'propose', '--title', 'Dates with the platform', '--invariant', 'Code under lib/ handles dates with Temporal.', '--supersedes', 'D-0001']);
+    expect(r.code, r.all).toBe(0);
+    const text = p.read(`${CAT}/decisions/D-0003-dates-with-the-platform.md`);
+    expect(text).toMatch(/\npaths: \["lib\/\*\*"\]\n/);
+    expect(text).toMatch(/\nsupersedes: D-0001\nplan: PL-DATES\n/);
+    // Until the accept, the old one holds; the accept of the new one sets it to superseded in the same step.
+    expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+accepted/);
+    const ok = p.run(['catalog', 'accept', 'D-0003', '--by', 'owner']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(ok.out).toMatch(/D-0001 is now superseded/);
+    expect(p.read(`${CAT}/decisions/D-0001-dates.md`)).toMatch(/\nstatus: superseded\n/);
+    const check = p.run(['catalog', 'check']);
+    expect(check.code, check.all).toBe(0);
+    expect(check.all).not.toMatch(/is not marked status: superseded/);
+    expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+superseded/);
+  });
+
+  it('plan new warns about a link to a choice the catalog does not have while catalog.planLinks is on', () => {
+    const entry = (id: string, decisions: string[]) => {
+      const f = path.join(p.folder, `${id}.json`);
+      fs.writeFileSync(f, JSON.stringify({ id, title: id, project: 'p', priority: 'later', priority_reason: 'Later: no deadline.', maturity: 'idea', decisions }));
+      return p.run(['plan', 'new', '--file', f]);
+    };
+    const known = entry('PL-ONE', ['D-0001']);
+    expect(known.code, known.all).toBe(0);
+    expect(known.all).not.toMatch(/is not in docs\/queue\/catalog/);
+    const unknown = entry('PL-TWO', ['D-0042']);
+    expect(unknown.code, unknown.all).toBe(0);
+    expect(unknown.all).toMatch(/decision D-0042 is not in docs\/queue\/catalog/);
+    p.setConfig({ catalog: { planLinks: false } });
+    expect(entry('PL-THREE', ['D-0043']).all).not.toMatch(/is not in docs\/queue\/catalog/);
+  });
+});
+
+// TEST-CONSOL-1 chain 2: a status set to accepted by hand, what check, show and doctor say about it, the owner's accept,
+// and then a proposal next to it (was 3 projects).
+describe('a choice accepted by hand, doctor, and catalog propose', () => {
+  let p: Project;
+  beforeAll(() => {
+    p = project();
+    expect(p.run(['catalog', 'init']).code).toBe(0);
     p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION.replace('status: proposed', 'status: accepted'));
+  });
+
+  it('a status set to accepted by hand is unconfirmed in check and show', () => {
     const forged = p.run(['catalog', 'check']);
     expect(forged.code).toBe(1);
     expect(forged.all).toMatch(/D-0001 says accepted, but the owner did not accept this version/);
     expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+unconfirmed/);
+  });
+
+  it('doctor names a catalog error as WARN while catalog.doctor is on, and not when it is off', () => {
+    // Only the catalog check runs (QUEUE_DOCTOR_CHECKS): the row is all this test reads.
+    const rows = () =>
+      JSON.parse(p.run(['doctor', '--json', '--all'], p.repo, { QUEUE_DOCTOR_CHECKS: 'catalog' }).out).checks.filter((c: { name: string }) => c.name === 'catalog');
+    expect(rows()).toEqual([expect.objectContaining({ status: 'WARN', message: expect.stringMatching(/D-0001 says accepted/) })]);
+    p.setConfig({ catalog: { doctor: false } });
+    expect(rows()).toEqual([]);
+    p.setConfig({});
+  });
+
+  it('the owner accept confirms it, and an invariant changed after the accept is unconfirmed again', () => {
     expect(p.run(['catalog', 'accept', 'D-0001', '--by', 'owner']).code).toBe(0);
     expect(p.run(['catalog', 'check']).code).toBe(0);
     const text = p.read(`${CAT}/decisions/D-0001-dates.md`);
     p.write(`${CAT}/decisions/D-0001-dates.md`, text.replace('dayjs only', 'dayjs or moment'));
     expect(p.run(['catalog', 'check']).code).toBe(1);
+    // The accepted text back for the step below.
+    p.write(`${CAT}/decisions/D-0001-dates.md`, text);
   });
 
-  it('the push guard lets a queue agent read the catalog, never accept; the write guard keeps it off the record', () => {
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
-    const WG = require('../../../plugin/scripts/orchestrator/lib/writeGuard.js');
-    const GE = require('../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
-    /* eslint-enable @typescript-eslint/no-require-imports */
-    const ctx = { agentType: 'track', branch: 'queue/A', environment: null };
-    for (const command of ['ravenseat catalog show', 'ravenseat catalog check', 'ravenseat catalog show D-0001'])
-      expect(PG.assess(command, ctx)?.decision ?? 'allow', command).not.toBe('deny');
-    for (const command of ['ravenseat catalog accept D-0001 --by owner', 'ravenseat catalog init', 'ravenseat catalog accept D-0001'])
-      expect(PG.assess(command, ctx)?.decision, command).toBe('deny');
-    expect(WG.assessWrite({ agentType: 'track', filePath: path.join('C:\\data', 'catalog-accepted.json'), folder: 'C:\\data', guardedTypes: [] })).not.toBeNull();
-    expect(GE.tamperReason('rm .queue/catalog-accepted.json')).toBeTruthy();
-  });
-});
-
-// Roadmap 0z Z-B: `catalog propose` writes the next free id as proposed and runs check, from the main tree only.
-describe('ravenseat catalog propose', () => {
-  it('writes the next free id as proposed, runs check, and is refused from a track worktree', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION);
+  it('propose writes the next free id as proposed, runs check, and is refused from a track worktree', () => {
     const args = ['catalog', 'propose', '--title', 'Paths with forward slashes', '--invariant', 'Code under lib/ joins paths with path.posix.', '--paths', 'lib/**'];
     const inTrack = p.run(args, p.worktree);
     expect(inTrack.code).toBe(1);
@@ -378,8 +426,28 @@ describe('ravenseat catalog propose', () => {
     const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
     expect(PG.assess('ravenseat catalog propose --title X --invariant Y --paths a', { agentType: 'track', branch: 'queue/A', environment: null })?.decision).toBe('deny');
   });
+});
 
-  const withQuestion = (p: ReturnType<typeof project>) =>
+describe('the owner lock on accepted: the guards', () => {
+  it('the push guard lets a queue agent read the catalog, never accept; the write guard keeps it off the record', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
+    const WG = require('../../../plugin/scripts/orchestrator/lib/writeGuard.js');
+    const GE = require('../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const ctx = { agentType: 'track', branch: 'queue/A', environment: null };
+    for (const command of ['ravenseat catalog show', 'ravenseat catalog check', 'ravenseat catalog show D-0001'])
+      expect(PG.assess(command, ctx)?.decision ?? 'allow', command).not.toBe('deny');
+    for (const command of ['ravenseat catalog accept D-0001 --by owner', 'ravenseat catalog init', 'ravenseat catalog accept D-0001'])
+      expect(PG.assess(command, ctx)?.decision, command).toBe('deny');
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join('C:\\data', 'catalog-accepted.json'), folder: 'C:\\data', guardedTypes: [] })).not.toBeNull();
+    expect(GE.tamperReason('rm .queue/catalog-accepted.json')).toBeTruthy();
+  });
+});
+
+// Roadmap 0z Z-B: `catalog propose` writes the next free id as proposed and runs check, from the main tree only.
+describe('ravenseat catalog propose', () => {
+  const withQuestion = (p: Project) =>
     fs.writeFileSync(
       path.join(p.folder, 'queue.json'),
       JSON.stringify({
@@ -390,7 +458,7 @@ describe('ravenseat catalog propose', () => {
         tasks: [{ id: 'A-1', title: 'Dates', status: 'waiting', waiting_on: ['Q-1'], owned_files: ['lib/'], plan: 'PL-DATES', project: 'p' }],
       }),
     );
-  const queueFile = (p: ReturnType<typeof project>) => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+  const queueFile = (p: Project) => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
 
   it('Z-A: resolve --keep stores the answer and writes a proposed draft; never accepted', () => {
     const p = project();
@@ -432,31 +500,6 @@ describe('ravenseat catalog propose', () => {
     expect(p.run(['catalog', 'propose', '--from-answer', 'Q-9']).err).toMatch(/no stored answer/);
   });
 
-  it('Z-C: propose --supersedes takes the old paths and plan, and its accept marks the old one superseded', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION);
-    expect(p.run(['catalog', 'accept', 'D-0001', '--by', 'owner']).code).toBe(0);
-    const nowhere = p.run(['catalog', 'propose', '--title', 'X', '--invariant', 'Y.', '--supersedes', 'D-0042']);
-    expect(nowhere.code).toBe(1);
-    expect(nowhere.err).toMatch(/D-0042 is not in/);
-    const r = p.run(['catalog', 'propose', '--title', 'Dates with the platform', '--invariant', 'Code under lib/ handles dates with Temporal.', '--supersedes', 'D-0001']);
-    expect(r.code, r.all).toBe(0);
-    const text = p.read(`${CAT}/decisions/D-0002-dates-with-the-platform.md`);
-    expect(text).toMatch(/\npaths: \["lib\/\*\*"\]\n/);
-    expect(text).toMatch(/\nsupersedes: D-0001\nplan: PL-DATES\n/);
-    // Until the accept, the old one holds; the accept of the new one sets it to superseded in the same step.
-    expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+accepted/);
-    const ok = p.run(['catalog', 'accept', 'D-0002', '--by', 'owner']);
-    expect(ok.code, ok.all).toBe(0);
-    expect(ok.out).toMatch(/D-0001 is now superseded/);
-    expect(p.read(`${CAT}/decisions/D-0001-dates.md`)).toMatch(/\nstatus: superseded\n/);
-    const check = p.run(['catalog', 'check']);
-    expect(check.code, check.all).toBe(0);
-    expect(check.all).not.toMatch(/is not marked status: superseded/);
-    expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+superseded/);
-  });
-
   it('works before catalog init: it makes the decisions folder', () => {
     const p = project();
     const r = p.run(['catalog', 'propose', '--title', 'One', '--invariant', 'Code under lib/ stays small.', '--paths', 'lib/**', '--json']);
@@ -466,7 +509,8 @@ describe('ravenseat catalog propose', () => {
   });
 });
 
-// Bolk B5: the generated index (lib/catalogIndex.js) and `catalog find`.
+// Bolk B5: the generated index (lib/catalogIndex.js) and `catalog find`. TEST-CONSOL-1: one project in a fixed order
+// (was 3): the index, then find over it and the catalog, then a tag on a name that is not exported.
 describe('ravenseat catalog index and find', () => {
   const TAGGED = [
     '/**',
@@ -478,9 +522,12 @@ describe('ravenseat catalog index and find', () => {
     'module.exports = { parseDate, norm };',
     '',
   ].join('\n');
+  let p: Project;
+  beforeAll(() => {
+    p = project();
+  });
 
   it('index builds the cache once and reads only changed files after that', () => {
-    const p = project();
     p.write('lib/dates.js', TAGGED);
     const first = p.run(['catalog', 'index']);
     expect(first.code, first.all).toBe(0);
@@ -492,14 +539,7 @@ describe('ravenseat catalog index and find', () => {
     expect(JSON.parse(p.run(['catalog', 'index', '--json']).out).stats).toMatchObject({ scanned: 1, reused: 1 });
   });
 
-  it('a @shared tag on a name that is not exported is named by index', () => {
-    const p = project();
-    p.write('lib/x.js', '/** @shared hidden helper */\nfunction hidden() {}\nmodule.exports = {};\n');
-    expect(p.run(['catalog', 'index']).out).toMatch(/lib\/x\.js: @shared on hidden \(line 2\), but hidden is not exported/);
-  });
-
   it('find searches the code index and the catalog, in short lines, and says when nothing matches', () => {
-    const p = project();
     p.write('lib/dates.js', TAGGED);
     p.run(['catalog', 'init']);
     p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION);
@@ -518,6 +558,11 @@ describe('ravenseat catalog index and find', () => {
     expect(j.rows[0]).toMatchObject({ kind: 'shared', name: 'parseDate', file: 'lib/dates.js' });
   });
 
+  it('a @shared tag on a name that is not exported is named by index', () => {
+    p.write('lib/x.js', '/** @shared hidden helper */\nfunction hidden() {}\nmodule.exports = {};\n');
+    expect(p.run(['catalog', 'index']).out).toMatch(/lib\/x\.js: @shared on hidden \(line 2\), but hidden is not exported/);
+  });
+
   it('a queue agent may run find, never index; the cache is kept off its writes', () => {
     /* eslint-disable @typescript-eslint/no-require-imports */
     const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
@@ -529,44 +574,5 @@ describe('ravenseat catalog index and find', () => {
     expect(PG.assess('ravenseat catalog index', ctx)?.decision).toBe('deny');
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join('C:\\data', 'catalog-index.json'), folder: 'C:\\data', guardedTypes: [] })).not.toBeNull();
     expect(GE.tamperReason('rm .queue/catalog-index.json')).toBeTruthy();
-  });
-});
-
-describe('the Checks card, doctor and plan links', () => {
-  it('the Checks tab offers the catalog card for a known stack until the folder exists', () => {
-    const p = project();
-    const keys = () => JSON.parse(p.run(['checks', '--json']).out).suggestions.map((s: { key: string }) => s.key);
-    expect(keys()).toContain('project-catalog');
-    p.run(['catalog', 'init']);
-    expect(keys()).not.toContain('project-catalog');
-  });
-
-  it('doctor names a catalog error as WARN while catalog.doctor is on, and not when it is off', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION.replace('status: proposed', 'status: accepted'));
-    const rows = () => JSON.parse(p.run(['doctor', '--json', '--all']).out).checks.filter((c: { name: string }) => c.name === 'catalog');
-    expect(rows()).toEqual([expect.objectContaining({ status: 'WARN', message: expect.stringMatching(/D-0001 says accepted/) })]);
-    p.setConfig({ catalog: { doctor: false } });
-    expect(rows()).toEqual([]);
-  });
-
-  it('plan new warns about a link to a choice the catalog does not have while catalog.planLinks is on', () => {
-    const p = project();
-    p.run(['catalog', 'init']);
-    p.write(`${CAT}/decisions/D-0001-dates.md`, DECISION);
-    const entry = (id: string, decisions: string[]) => {
-      const f = path.join(p.folder, `${id}.json`);
-      fs.writeFileSync(f, JSON.stringify({ id, title: id, project: 'p', priority: 'later', priority_reason: 'Later: no deadline.', maturity: 'idea', decisions }));
-      return p.run(['plan', 'new', '--file', f]);
-    };
-    const known = entry('PL-ONE', ['D-0001']);
-    expect(known.code, known.all).toBe(0);
-    expect(known.all).not.toMatch(/is not in docs\/queue\/catalog/);
-    const unknown = entry('PL-TWO', ['D-0042']);
-    expect(unknown.code, unknown.all).toBe(0);
-    expect(unknown.all).toMatch(/decision D-0042 is not in docs\/queue\/catalog/);
-    p.setConfig({ catalog: { planLinks: false } });
-    expect(entry('PL-THREE', ['D-0043']).all).not.toMatch(/is not in docs\/queue\/catalog/);
   });
 });

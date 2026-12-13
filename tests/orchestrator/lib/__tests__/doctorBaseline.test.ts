@@ -5,8 +5,13 @@
 // Why: users have very different stacks; the checks must work with plain git and file names, name each risk in one
 // line with one fix, FAIL only on a secret file in git, and never change anything. Temporary git repos only; the fake
 // key header is built at run time.
+//
+// TEST-CONSOL-1: a test that needs no committed file shares ONE project (`bare`, made in beforeAll) and starts with
+// bare.reset({ config, loose, queue, userClaude }): it writes that test's config, queue.json, the user's CLAUDE.md and
+// its loose files, and removes the loose files of the test before. Every test sets its own state, so the order does not
+// matter. A test whose fixture needs committed files (or changes git: branches, remotes) keeps its own project.
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -43,12 +48,35 @@ function project({ config = {}, files = {}, loose = {}, env: extra = {} }: { con
   }
   g('branch', 'staging');
   write(loose);
+  let written = Object.keys(loose);
   const data = path.join(os.tmpdir(), `queue-baseline-data-${path.basename(root)}`);
   temporary.push(data);
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  const queueFile = path.join(data, 'queue.json');
+  fs.writeFileSync(queueFile, JSON.stringify({ tasks: [], projects: {} }));
   const configFile = path.join(data, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: null }, ...config }));
+  const setConfig = (c: object) => fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: null }, ...c }));
+  setConfig(config);
+  /**
+   * TEST-CONSOL-1: puts the project in the state one test needs, whatever the test before left: the loose files of the
+   * last reset are removed (and the folders they leave empty), then `loose`, the config, queue.json and the user's
+   * CLAUDE.md (none when not given) are written.
+   */
+  const reset = ({ config: c = {}, loose: l = {}, queue, userClaude }: { config?: object; loose?: Record<string, string>; queue?: object; userClaude?: string } = {}) => {
+    for (const f of written) {
+      fs.rmSync(path.join(root, f), { force: true });
+      for (let d = path.dirname(path.join(root, f)); d !== root && fs.existsSync(d) && fs.readdirSync(d).length === 0; d = path.dirname(d)) fs.rmdirSync(d);
+    }
+    write(l);
+    written = Object.keys(l);
+    setConfig(c);
+    fs.writeFileSync(queueFile, JSON.stringify(queue ?? { tasks: [], projects: {} }));
+    fs.rmSync(path.join(data, 'claude'), { recursive: true, force: true });
+    if (userClaude !== undefined) {
+      fs.mkdirSync(path.join(data, 'claude'), { recursive: true });
+      fs.writeFileSync(path.join(data, 'claude', 'CLAUDE.md'), userClaude);
+    }
+  };
   const env = {
     ...process.env,
     QUEUE_ROOT: root,
@@ -66,21 +94,30 @@ function project({ config = {}, files = {}, loose = {}, env: extra = {} }: { con
     RAVENSEAT_INSTRUCTIONS_TOP: root,
     ...extra,
   };
-  const run = (...more: string[]) => {
-    const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json', ...more], { encoding: 'utf8', env, cwd: root });
-    return { code: r.status, checks: (JSON.parse(r.stdout).checks as Check[]) };
-  };
-  const text = () => spawnSync(process.execPath, [QUEUE, 'doctor'], { encoding: 'utf8', env, cwd: root }).stdout;
-  const lines = (name: string) => {
-    const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], {
-      encoding: 'utf8',
-      env: { ...env, QUEUE_DOCTOR_CHECKS: name },
-      cwd: root,
-    });
-    return (JSON.parse(r.stdout).checks as Check[]).filter((c) => c.name === name);
-  };
-  return { root, g, env, run, text, lines };
+  /** The doctor runs, with `e` as the environment (withEnv adds to the project's own). */
+  const doctor = (e: NodeJS.ProcessEnv) => ({
+    run: (...more: string[]) => {
+      const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json', ...more], { encoding: 'utf8', env: e, cwd: root });
+      return { code: r.status, checks: (JSON.parse(r.stdout).checks as Check[]) };
+    },
+    text: () => spawnSync(process.execPath, [QUEUE, 'doctor'], { encoding: 'utf8', env: e, cwd: root }).stdout,
+    lines: (name: string) => {
+      const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], {
+        encoding: 'utf8',
+        env: { ...e, QUEUE_DOCTOR_CHECKS: name },
+        cwd: root,
+      });
+      return (JSON.parse(r.stdout).checks as Check[]).filter((c) => c.name === name);
+    },
+  });
+  return { root, g, env, ...doctor(env), withEnv: (more: Record<string, string>) => doctor({ ...env, ...more }), reset };
 }
+
+/** TEST-CONSOL-1: the shared project of every test without committed files (each starts with bare.reset). */
+let bare: ReturnType<typeof project>;
+beforeAll(() => {
+  bare = project();
+});
 
 describe('ravenseat doctor: the safety baseline', () => {
   it('a missing base branch and a gate naming a missing script are FAIL', () => {
@@ -177,11 +214,12 @@ describe('ravenseat doctor: the safety baseline', () => {
 
   it('largefile: WARN over largeFileMb (configurable), and no prod line when productionBranch is not set', () => {
     const big = Buffer.alloc(2 * 1024 * 1024, 7);
-    let p = project({ config: { largeFileMb: 1 }, files: { 'data/dump.bin': big } });
+    const p = project({ config: { largeFileMb: 1 }, files: { 'data/dump.bin': big } });
     const l = p.lines('largefile');
     expect(l[0]).toMatchObject({ status: 'WARN', message: expect.stringMatching(/^1 tracked file\(s\) over 1 MB: data\/dump\.bin \(2\.0 MB\)/) });
     expect(p.lines('prod')).toEqual([]);
-    p = project({ files: { 'data/dump.bin': big } });
+    // The same tracked file under the default limit (TEST-CONSOL-1: the config changes, not the project).
+    p.reset();
     expect(p.lines('largefile')[0].status).toBe('OK');
   }, 60_000);
 
@@ -200,9 +238,9 @@ describe('ravenseat doctor: the safety baseline', () => {
   }, 60_000);
 
   it('identity: a test identity WARNs with the repo-local command', () => {
-    const p = project();
-    expect(p.lines('identity')[0].status).toBe('OK');
-    const bad = project({ env: { GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@example.com' } });
+    bare.reset();
+    expect(bare.lines('identity')[0].status).toBe('OK');
+    const bad = bare.withEnv({ GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@example.com' });
     const c = bad.lines('identity')[0];
     expect(c).toMatchObject({ status: 'WARN', message: expect.stringMatching(/x@example\.com.*ravenseat merge will refuse/) });
     expect(c.fix).toContain('git config user.email');
@@ -225,9 +263,10 @@ describe('ravenseat doctor: the safety baseline', () => {
   }, 60_000);
 
   it('config: the new keys are known, and bad values FAIL', () => {
-    let p = project({ config: { productionBranch: 'main', deployCommands: ['fly deploy'], secretScan: { enabled: true, maxBytes: 1000, timeoutMs: 500 }, largeFileMb: 2 } });
+    const p = bare;
+    p.reset({ config: { productionBranch: 'main', deployCommands: ['fly deploy'], secretScan: { enabled: true, maxBytes: 1000, timeoutMs: 500 }, largeFileMb: 2 } });
     expect(p.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]);
-    p = project({ config: { productionBranch: 'my branch', deployCommands: ['', 3], secretScan: { maxBytes: -1, timeoutMs: 1.5, enable: true }, largeFileMb: 0 } });
+    p.reset({ config: { productionBranch: 'my branch', deployCommands: ['', 3], secretScan: { maxBytes: -1, timeoutMs: 1.5, enable: true }, largeFileMb: 0 } });
     const c = p.lines('config');
     expect(c[0].status).toBe('FAIL');
     expect(c[0].message).toMatch(/productionBranch must be a branch name or null/);
@@ -235,12 +274,12 @@ describe('ravenseat doctor: the safety baseline', () => {
     expect(c[0].message).toMatch(/secretScan\.maxBytes must be a whole number > 0; secretScan\.timeoutMs must be a whole number > 0/);
     expect(c[0].message).toMatch(/largeFileMb must be a number > 0/);
     expect(c[1]).toMatchObject({ status: 'WARN', message: 'unknown key(s) ignored: secretScan.enable' });
-    p = project({ config: { productionBranch: 5 } });
+    p.reset({ config: { productionBranch: 5 } });
     expect(p.lines('config')[0].message).toMatch(/productionBranch must be a branch name or null/);
     // focus.continueWhenEmpty (continue the regular queue when the focus has ended): known, boolean, closed object.
-    p = project({ config: { focus: { continueWhenEmpty: true } } });
+    p.reset({ config: { focus: { continueWhenEmpty: true } } });
     expect(p.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]);
-    p = project({ config: { focus: { continueWhenEmpty: 'yes', continueWhenEmty: true } } });
+    p.reset({ config: { focus: { continueWhenEmpty: 'yes', continueWhenEmty: true } } });
     const fc = p.lines('config');
     expect(fc[0]).toMatchObject({ status: 'FAIL' });
     expect(fc[0].message).toMatch(/focus\.continueWhenEmpty is string, expected boolean/);
@@ -250,17 +289,19 @@ describe('ravenseat doctor: the safety baseline', () => {
   it('config: an unset timeLog after dataFolder moved WARNs while the old time log is still there (IN-5 delta review L2)', () => {
     // Doctor passes the main tree, so the old scripts/.queue/times.jsonl on disk is seen; without it there is no row.
     const leftBehind = (c: Check) => c.status === 'WARN' && /old time log scripts\/\.queue\/times\.jsonl still exists/.test(c.message);
-    let p = project({ config: { dataFolder: 'queue-data' }, loose: { 'scripts/.queue/times.jsonl': '{}\n' } });
+    const p = bare;
+    p.reset({ config: { dataFolder: 'queue-data' }, loose: { 'scripts/.queue/times.jsonl': '{}\n' } });
     const hit = p.lines('config').filter(leftBehind);
     expect(hit).toHaveLength(1);
     expect(hit[0].fix).toContain('queue-data/times.jsonl');
-    p = project({ config: { dataFolder: 'queue-data' } });
+    p.reset({ config: { dataFolder: 'queue-data' } });
     expect(p.lines('config').filter(leftBehind)).toEqual([]);
   }, 60_000);
 
   it("catalog: the row names the folder layout's docs folder, not docs/queue/ (IN-5 delta review L3)", () => {
     const decision = ['---', 'id: D-0001', 'title: One date library', 'status: accepted', 'paths: ["lib/**"]', 'invariant: Dates through one library.', '---', 'Why: one job.', ''].join('\n');
-    const p = project({ loose: { '.ravenseat/queue.config.json': '{}\n', '.ravenseat/queue/catalog/decisions/D-0001-dates.md': decision } });
+    const p = bare;
+    p.reset({ loose: { '.ravenseat/queue.config.json': '{}\n', '.ravenseat/queue/catalog/decisions/D-0001-dates.md': decision } });
     const rows = p.run('--all').checks.filter((c) => c.name === 'catalog');
     expect(rows).toEqual([expect.objectContaining({ status: 'WARN' })]);
     expect(rows[0].message).toContain('error(s) in .ravenseat/queue/catalog/:');
@@ -277,52 +318,56 @@ describe('ravenseat doctor: the settings row', () => {
   const guards = (rows: Check[]) => rows.filter((c) => !/differ from the advice for this machine and project/.test(c.message));
 
   it('protectedPaths: [] gives a WARN naming it, and the line shows with guidance quiet too', () => {
-    const p = project({ config: { protectedPaths: [] } });
+    const p = bare;
+    p.reset({ config: { protectedPaths: [] } });
     const s = guards(p.lines('settings'));
     expect(s).toHaveLength(1);
     expect(s[0].status).toBe('WARN');
     expect(s[0].message).toContain('protectedPaths leaves out every default path');
     // Quiet guidance hides advice, never this row (it is not in ADVICE_CHECKS).
-    fs.writeFileSync(path.join(p.env.QUEUE_FOLDER, 'queue.json'), JSON.stringify({ tasks: [], projects: {}, guidance: 'quiet' }));
+    p.reset({ config: { protectedPaths: [] }, queue: { tasks: [], projects: {}, guidance: 'quiet' } });
     expect(guards(p.lines('settings'))).toEqual([expect.objectContaining({ status: 'WARN' })]);
     expect(p.text()).toMatch(/WARN {2}settings +1 guard\(s\) weaker than the default: protectedPaths/);
   }, 60_000);
 
   it('the secret scan off is in the settings row now (WARN), not an INFO line under secrets', () => {
-    const p = project({ config: { secretScan: { enabled: false } } });
+    const p = bare;
+    p.reset({ config: { secretScan: { enabled: false } } });
     expect(p.lines('secrets').filter((c) => c.status === 'INFO')).toEqual([]);
     expect(p.lines('settings')[0]).toMatchObject({ status: 'WARN' });
     expect(p.lines('settings')[0].message).toContain('secretScan.enabled off');
   }, 60_000);
 
   it('auto-accept switched on in queue.json is reported, as its warning text promises', () => {
-    const p = project();
-    fs.writeFileSync(path.join(p.env.QUEUE_FOLDER, 'queue.json'), JSON.stringify({ tasks: [], projects: {}, proposals: { autoAccept: { enabled: true } } }));
+    const p = bare;
+    p.reset({ queue: { tasks: [], projects: {}, proposals: { autoAccept: { enabled: true } } } });
     expect(p.lines('settings')[0].message).toContain('proposals.autoAccept.enabled on');
   }, 60_000);
 
   it('nothing weakened: one OK line', () => {
-    expect(guards(project().lines('settings'))).toEqual([expect.objectContaining({ status: 'OK', message: 'no guard is weaker than its default' })]);
+    bare.reset();
+    expect(guards(bare.lines('settings'))).toEqual([expect.objectContaining({ status: 'OK', message: 'no guard is weaker than its default' })]);
   }, 60_000);
 
   it('protectedPaths { add, remove }: known to the config check, an INFO line per removed path; a bad shape FAILs', () => {
-    let p = project({ config: { protectedPaths: { add: ['secrets/'], remove: ['Makefile', 'CLAUDE.md'] } } });
+    const p = bare;
+    p.reset({ config: { protectedPaths: { add: ['secrets/'], remove: ['Makefile', 'CLAUDE.md'] } } });
     expect(p.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]);
     const s = guards(p.lines('settings'));
     expect(s.map((c) => c.status)).toEqual(['WARN', 'INFO', 'INFO']);
     expect(s[1].message).toBe('protectedPaths.remove: Makefile is no longer protected');
     expect(s[2].message).toMatch(/CLAUDE\.md stays protected \(it is in the floor/);
-    p = project({ config: { protectedPaths: { remove: 'Makefile', drop: [] } } });
+    p.reset({ config: { protectedPaths: { remove: 'Makefile', drop: [] } } });
     const c = p.lines('config');
     expect(c[0].status).toBe('FAIL');
     expect(c[0].message).toMatch(/protectedPaths must be a list of paths or \{ "add": \[\.\.\.\], "remove": \[\.\.\.\] \}/);
   }, 60_000);
 
   it('gates.timeoutSec: a whole number of seconds (0 = no budget) or null; anything else FAILs', () => {
-    expect(project({ config: { gates: { quick: [], full: [], timeoutSec: 60 } } }).lines('config')).toEqual([
-      expect.objectContaining({ status: 'OK' }),
-    ]);
-    const c = project({ config: { gates: { quick: [], full: [], timeoutSec: -1 } } }).lines('config');
+    bare.reset({ config: { gates: { quick: [], full: [], timeoutSec: 60 } } });
+    expect(bare.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]);
+    bare.reset({ config: { gates: { quick: [], full: [], timeoutSec: -1 } } });
+    const c = bare.lines('config');
     expect(c[0]).toMatchObject({ status: 'FAIL' });
     expect(c[0].message).toMatch(/gates\.timeoutSec must be a whole number >= 0 or null/);
   }, 60_000);
@@ -334,21 +379,23 @@ describe('ravenseat doctor: the instruction size rows', () => {
   const lines = (count: number) => Array.from({ length: count }, (_, i) => `- rule ${i}`).join('\n') + '\n';
 
   it('a CLAUDE.md of 201 lines WARNs and names it; 200 lines and a small set are OK', () => {
-    const big = project({ files: { 'CLAUDE.md': lines(201) } });
-    const w = big.lines('instructions');
+    // TEST-CONSOL-1: the CLAUDE files are loose in the shared project (the rows read them from disk, nested ones through
+    // git ls-files --others), not committed in a project each.
+    const p = bare;
+    p.reset({ loose: { 'CLAUDE.md': lines(201) } });
+    const w = p.lines('instructions');
     expect(w).toEqual([expect.objectContaining({ status: 'WARN' })]);
     expect(w[0].message).toContain('CLAUDE.md (201 lines)');
     expect(w[0].fix).toMatch(/ravenseat instructions/);
     expect(w[0].fix).toMatch(/costs\.md#claudes-instructions/);
-    const fine = project({ files: { 'CLAUDE.md': lines(200) } });
-    expect(fine.lines('instructions')).toEqual([expect.objectContaining({ status: 'OK' })]);
-    expect(fine.lines('instructions-cut')).toEqual([]);
+    p.reset({ loose: { 'CLAUDE.md': lines(200) } });
+    expect(p.lines('instructions')).toEqual([expect.objectContaining({ status: 'OK' })]);
+    expect(p.lines('instructions-cut')).toEqual([]);
   }, 60_000);
 
   it('40,001 characters in all WARN with the limit Claude Code warns at; the user file counts on its own', () => {
-    const p = project({ files: { 'CLAUDE.md': 'x'.repeat(30000) + '\n' } });
-    fs.mkdirSync(path.join(p.env.QUEUE_FOLDER, 'claude'), { recursive: true });
-    fs.writeFileSync(path.join(p.env.QUEUE_FOLDER, 'claude', 'CLAUDE.md'), 'u'.repeat(10000));
+    const p = bare;
+    p.reset({ loose: { 'CLAUDE.md': 'x'.repeat(30000) + '\n' }, userClaude: 'u'.repeat(10000) });
     const w = p.lines('instructions');
     expect(w[0].status).toBe('WARN');
     expect(w[0].message).toMatch(/^about 10,000 tokens load in every session, track and subagent \(40,001 chars in 2 files: project 30,001, your ~\/\.claude 10,000, Ravenseat 0\)/);
@@ -356,35 +403,56 @@ describe('ravenseat doctor: the instruction size rows', () => {
   }, 60_000);
 
   it('Ravenseat\'s share (CLAUDE.queue.md through the import) is shown', () => {
-    const p = project({ files: { 'CLAUDE.md': 'Rules\n@CLAUDE.queue.md\n', 'CLAUDE.queue.md': 'q'.repeat(99) + '\n' } });
+    const p = bare;
+    p.reset({ loose: { 'CLAUDE.md': 'Rules\n@CLAUDE.queue.md\n', 'CLAUDE.queue.md': 'q'.repeat(99) + '\n' } });
     expect(p.lines('instructions')[0].message).toContain('Ravenseat 100');
   }, 60_000);
 
   it('quiet hides the advice row but never the fact row about a cut file', () => {
-    const p = project({ files: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
+    const p = bare;
+    const files = { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) };
+    p.reset({ loose: files });
     const cut = p.lines('instructions-cut');
     expect(cut).toEqual([expect.objectContaining({ status: 'WARN' })]);
     expect(cut[0].message).toContain('src/CLAUDE.md (40,001 chars)');
-    fs.writeFileSync(path.join(p.env.QUEUE_FOLDER, 'queue.json'), JSON.stringify({ tasks: [], projects: {}, guidance: 'quiet' }));
+    p.reset({ loose: files, queue: { tasks: [], projects: {}, guidance: 'quiet' } });
     expect(p.lines('instructions')).toEqual([]);
     expect(p.lines('instructions-cut')).toEqual([expect.objectContaining({ status: 'WARN' })]);
   }, 60_000);
 
   // TTM-1: a CLAUDE file stops Claude Code from reading AGENTS.md, unless it imports it.
   it('AGENTS.md that no CLAUDE file imports gives one INFO row with the fix; imported or alone, no row', () => {
-    const p = project({ files: { 'AGENTS.md': 'Agent rules\n', 'CLAUDE.md': '@CLAUDE.queue.md\n' } });
+    const p = bare;
+    p.reset({ loose: { 'AGENTS.md': 'Agent rules\n', 'CLAUDE.md': '@CLAUDE.queue.md\n' } });
     const r = p.lines('agents-md');
     expect(r).toEqual([expect.objectContaining({ status: 'INFO' })]);
     expect(r[0].message).toMatch(/AGENTS\.md/);
     expect(r[0].fix).toContain('@AGENTS.md');
-    expect(project({ files: { 'AGENTS.md': 'a\n', 'CLAUDE.md': '@AGENTS.md\n@CLAUDE.queue.md\n' } }).lines('agents-md')).toEqual([]);
-    expect(project({ files: { 'AGENTS.md': 'a\n' } }).lines('agents-md')).toEqual([]);
+    p.reset({ loose: { 'AGENTS.md': 'a\n', 'CLAUDE.md': '@AGENTS.md\n@CLAUDE.queue.md\n' } });
+    expect(p.lines('agents-md')).toEqual([]);
+    p.reset({ loose: { 'AGENTS.md': 'a\n' } });
+    expect(p.lines('agents-md')).toEqual([]);
+  }, 60_000);
+
+  // TEST-CONSOL-1 fix round 1: the tests above write the CLAUDE files loose in `bare`; this one commits them, so the
+  // rows are proven once on tracked files too (nested CLAUDE files come from git ls-files --cached --others,
+  // lib/instructionSize.js:340-343; the root file is read from disk, lib/instructionSize.js:136-139).
+  it('committed CLAUDE files: the 201-line CLAUDE.md WARNs and the 40,001-char src/CLAUDE.md is a cut-file row', () => {
+    const p = project({ files: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
+    const w = p.lines('instructions');
+    expect(w).toEqual([expect.objectContaining({ status: 'WARN' })]);
+    expect(w[0].message).toContain('CLAUDE.md (201 lines)');
+    const cut = p.lines('instructions-cut');
+    expect(cut).toEqual([expect.objectContaining({ status: 'WARN' })]);
+    expect(cut[0].message).toContain('src/CLAUDE.md (40,001 chars)');
   }, 60_000);
 
   it('mode off gives no row at all, and a bad value is named by the config row', () => {
-    const p = project({ config: { instructionSize: { mode: 'off' } }, files: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
+    const p = bare;
+    p.reset({ config: { instructionSize: { mode: 'off' } }, loose: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
     expect(p.run().checks.filter((c) => c.name.startsWith('instructions'))).toEqual([]);
-    const bad = project({ config: { instructionSize: { mode: 'loud', maxLines: 0 } } }).lines('config');
+    p.reset({ config: { instructionSize: { mode: 'loud', maxLines: 0 } } });
+    const bad = p.lines('config');
     expect(bad[0].status).toBe('FAIL');
     expect(bad[0].message).toMatch(/instructionSize\.mode must be "warn" or "off"/);
     expect(bad[0].message).toMatch(/instructionSize\.maxLines must be a whole number > 0/);
@@ -429,19 +497,21 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     const shown = JSON.stringify(r.checks) + p.text();
     expect(shown).not.toContain(GH);
     expect(shown).not.toContain('curl -H');
+    // TEST-CONSOL-1 (was its own test and project): the same tracked file with no key in any approved command is one OK line.
+    fs.writeFileSync(path.join(p.root, '.claude', 'settings.json'), allow(['Bash(npm test)']));
+    expect(p.lines('allowlist')).toEqual([expect.objectContaining({ status: 'OK' })]);
   }, 60_000);
 
   it('allowlist: a key in an ignored settings.local.json (also in an agent worktree) WARNs: clear text on disk', () => {
-    const p = project({
+    bare.reset({
       config: ON,
-      files: { '.gitignore': SETUP_IGNORES },
       loose: {
+        '.gitignore': SETUP_IGNORES,
         '.claude/settings.local.json': allow([`Bash(gh api -H "token ${GH}")`]),
         '.claude/worktrees/agent-A/.claude/settings.local.json': allow(['Bash(ls)', `Bash(echo ${GH})`]),
       },
-      env: globalConfig(),
     });
-    const r = p.run();
+    const r = bare.withEnv(globalConfig()).run();
     const a = r.checks.filter((c) => c.name === 'allowlist');
     expect(a.map((c) => c.status)).toEqual(['WARN']);
     expect(a[0].message).toContain('.claude/settings.local.json: permissions.allow[0]');
@@ -451,14 +521,9 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     expect(JSON.stringify(r.checks)).not.toContain(GH);
   }, 60_000);
 
-  it('allowlist: no key in any approved command is one OK line', () => {
-    const p = project({ config: ON, files: { '.gitignore': SETUP_IGNORES, '.claude/settings.json': allow(['Bash(npm test)']) }, env: globalConfig() });
-    expect(p.lines('allowlist')).toEqual([expect.objectContaining({ status: 'OK' })]);
-  }, 60_000);
-
   it('gitignore: what only the global gitignore holds WARNs as machine-only; what nothing holds WARNs as not ignored', () => {
-    const p = project({ config: ON, files: { '.gitignore': '.env\n' }, env: globalConfig(['.claude/settings.local.json', '.claude/worktrees/']) });
-    const g = p.lines('gitignore');
+    bare.reset({ config: ON, loose: { '.gitignore': '.env\n' } });
+    const g = bare.withEnv(globalConfig(['.claude/settings.local.json', '.claude/worktrees/'])).lines('gitignore');
     expect(g.map((c) => c.status)).toEqual(['WARN', 'WARN']);
     expect(g[0].message).toMatch(/only ignored on your machine \(global gitignore\)/);
     expect(g[0].message).toContain('.claude/settings.local.json');
@@ -472,14 +537,28 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
 
   it('gitignore: the configured dataFolder and a timeLog outside it are required too; all there is OK', () => {
     const config = { ...ON, dataFolder: 'queue-data', timeLog: 'logs/times.jsonl' };
-    let p = project({ config, files: { '.gitignore': SETUP_IGNORES }, env: globalConfig() });
+    const p = bare.withEnv(globalConfig());
+    bare.reset({ config, loose: { '.gitignore': SETUP_IGNORES } });
     let g = p.lines('gitignore');
     expect(g.map((c) => c.status)).toEqual(['WARN']);
     expect(g[0].message).toContain('queue-data/');
     expect(g[0].message).toContain('logs/times.jsonl');
-    p = project({ config, files: { '.gitignore': `${SETUP_IGNORES}queue-data/\nlogs/times.jsonl\n` }, env: globalConfig() });
+    bare.reset({ config, loose: { '.gitignore': `${SETUP_IGNORES}queue-data/\nlogs/times.jsonl\n` } });
     g = p.lines('gitignore');
     expect(g).toEqual([expect.objectContaining({ status: 'OK' })]);
+  }, 60_000);
+
+  // TEST-CONSOL-1 fix round 1: the two tests above use a loose .gitignore in `bare`; this one commits it, so the row is
+  // proven once on a tracked .gitignore: all there is OK, and the same tracked file without the two lines WARNs.
+  it('gitignore with a committed .gitignore: all there is OK; the dataFolder and timeLog lines missing WARN', () => {
+    const config = { ...ON, dataFolder: 'queue-data', timeLog: 'logs/times.jsonl' };
+    const p = project({ config, files: { '.gitignore': `${SETUP_IGNORES}queue-data/\nlogs/times.jsonl\n` }, env: globalConfig() });
+    expect(p.lines('gitignore')).toEqual([expect.objectContaining({ status: 'OK' })]);
+    fs.writeFileSync(path.join(p.root, '.gitignore'), SETUP_IGNORES);
+    const g = p.lines('gitignore');
+    expect(g.map((c) => c.status)).toEqual(['WARN']);
+    expect(g[0].message).toContain('queue-data/');
+    expect(g[0].message).toContain('logs/times.jsonl');
   }, 60_000);
 
   it('gitignore: a tracked file in the data folder or a tracked settings.local.json FAILs with git rm --cached', () => {
@@ -498,10 +577,11 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
   }, 60_000);
 
   it('off by default: no line without a gap (only --all shows one INFO line each, naming the setting); an important gap is said, never what', () => {
-    let p = project({
-      files: { '.gitignore': SETUP_IGNORES, '.claude/settings.json': allow(['Bash(npm test)']) },
-      env: { ...globalConfig(), QUEUE_DOCTOR_CHECKS: 'allowlist,gitignore' },
-    });
+    bare.reset({ loose: { '.gitignore': SETUP_IGNORES, '.claude/settings.json': allow(['Bash(npm test)']) } });
+    let p: { run: ReturnType<typeof project>['run']; text: () => string; env: NodeJS.ProcessEnv } = {
+      ...bare.withEnv({ ...globalConfig(), QUEUE_DOCTOR_CHECKS: 'allowlist,gitignore' }),
+      env: bare.env,
+    };
     // Off is the normal state: plain doctor says nothing about it (the Checks tab keeps the card).
     expect(p.run().checks.filter((c) => c.name === 'allowlist' || c.name === 'gitignore')).toEqual([]);
     expect(p.text()).not.toMatch(/gitignoreCheck|secretScan\.allowlist/);
@@ -537,21 +617,26 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
   }, 60_000);
 });
 
+// TEST-CONSOL-1 fix round 1: loose files only here, on purpose. The row reads the main tree from disk and never asks git
+// (cli/doctorBaseline.mjs checkDockerignore, fs.readdirSync and fs.readFileSync at lines 673 and 679), so a committed
+// Dockerfile or .dockerignore takes the same path.
 describe('ravenseat doctor: a container build and its .dockerignore (roadmap 1c SEC-T item 3)', () => {
   it('no container file: no row; a Dockerfile without .dockerignore WARNs (never FAIL); one that keeps .claude/ out is OK', () => {
-    const p = project({ files: { '.gitignore': '.claude/\n' } });
+    const p = bare;
+    const dockerfile = 'FROM scratch\nCOPY . .\n';
+    p.reset({ loose: { '.gitignore': '.claude/\n' } });
     expect(p.lines('dockerignore')).toEqual([]);
-    fs.writeFileSync(path.join(p.root, 'Dockerfile'), 'FROM scratch\nCOPY . .\n');
+    p.reset({ loose: { '.gitignore': '.claude/\n', Dockerfile: dockerfile } });
     let rows = p.lines('dockerignore');
     expect(rows.map((c) => c.status)).toEqual(['WARN']);
     expect(rows[0].message).toContain('Dockerfile');
     expect(rows[0].message).toContain('no .dockerignore');
     expect(rows[0].fix).toContain('.claude/');
-    fs.writeFileSync(path.join(p.root, '.dockerignore'), 'node_modules\n');
+    p.reset({ loose: { '.gitignore': '.claude/\n', Dockerfile: dockerfile, '.dockerignore': 'node_modules\n' } });
     rows = p.lines('dockerignore');
     expect(rows.map((c) => c.status)).toEqual(['WARN']);
     expect(rows[0].message).toContain('.claude/');
-    fs.writeFileSync(path.join(p.root, '.dockerignore'), 'node_modules\n.claude/\n');
+    p.reset({ loose: { '.gitignore': '.claude/\n', Dockerfile: dockerfile, '.dockerignore': 'node_modules\n.claude/\n' } });
     rows = p.lines('dockerignore');
     expect(rows.map((c) => c.status)).toEqual(['OK']);
     expect(p.run().code).toBe(0);

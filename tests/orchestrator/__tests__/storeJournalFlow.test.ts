@@ -23,6 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { seedQueue } from './helpers/seedQueue';
+import { copyRepo } from './fixtures/gitTemplate';
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const CRASH_PRELOAD = path.resolve(__dirname, 'journalCrashPreload.cjs');
@@ -58,15 +59,14 @@ function project(config: object = {}) {
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     RAVENSEAT_INSTRUCTIONS_TOP: repo,
     DISABLE_UPDATES: '1',
+    // TEST-CONSOL-1: every doctor run here is about the store journal row (and doctor --fix, which finishes the journal
+    // before any check runs): only the store checks run, not all ~40 (a full doctor run was 3 to 6 s of each test).
+    QUEUE_DOCTOR_CHECKS: 'store',
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
-  const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
-  const g = (args: string[]) => spawnSync('git', ['-C', repo, ...ID, ...args], { env, encoding: 'utf8' });
-  fs.writeFileSync(path.join(repo, 'package.json'), '{}');
-  g(['init', '-q', '-b', 'main']);
-  g(['add', '--', 'package.json']);
-  g(['commit', '-q', '-m', 'start']);
+  // TEST-CONSOL-1: a copy of the per-worker template (main with package.json) instead of git init + add + commit.
+  copyRepo(repo, { branch: 'main', files: { 'package.json': '{}' }, message: 'start' });
   seedQueue(data, { projects: { p: { title: 'P' } } });
   // crash: a JRN_CRASH point of __tests__/journalCrashPreload.cjs (the process is killed there), or none.
   const run = (args: string[], crash?: string) => {
@@ -127,7 +127,8 @@ describe('store transactions through the CLI', () => {
     expect(r.all).toMatch(/finished a store commit that stopped part way/);
   });
 
-  it('doctor names the journal; doctor --fix finishes it', () => {
+  // TEST-CONSOL-1: also holds the "forward" plan of the test below (the same stopped commit, the same doctor run).
+  it('doctor names the journal and says --fix makes the rest of its renames; doctor --fix finishes it', () => {
     const p = project();
     stopAfterJournal(p.data, ['owner-log', 'queue'], (tx) => {
       tx.put('queue', queueWith(p.data, 'T-1'));
@@ -137,6 +138,9 @@ describe('store transactions through the CLI', () => {
     const d = p.run(['doctor']);
     expect(d.all).toMatch(/store journal/);
     expect(d.all).toContain(id);
+    // Forward: the tmp files wait, the targets hold their content from before.
+    expect(d.all).toMatch(/the rest of its renames are made/);
+    expect(d.all).toMatch(/doctor --fix makes the rest of its renames now/);
     expect(p.journal().length).toBe(1); // doctor without --fix changes nothing
     p.run(['doctor', '--fix']);
     expect(p.journal()).toEqual([]);
@@ -155,22 +159,12 @@ describe('store transactions through the CLI', () => {
     expect(d.all).not.toMatch(/doctor --fix finishes it now/);
   });
 
-  it('doctor says what --fix does for each plan: forward, remove only, and back with a removed file (fix round 1)', () => {
+  it('doctor says what --fix does for each plan: remove only, and back with a removed file (fix round 1; forward is above)', () => {
     const journalOf = (data: string) => {
       const dir = path.join(data, '.journal');
       const name = fs.readdirSync(dir).find((n) => n.endsWith('.json'))!;
       return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
     };
-    // Forward: the tmp files wait, the targets hold their content from before.
-    const f = project();
-    stopAfterJournal(f.data, ['owner-log', 'queue'], (tx) => {
-      tx.put('queue', queueWith(f.data, 'T-1'));
-      tx.put('owner-log', { version: 1, since: null, entries: [] });
-    });
-    const df = f.run(['doctor']).all;
-    expect(df).toMatch(/the rest of its renames are made/);
-    expect(df).toMatch(/doctor --fix makes the rest of its renames now/);
-
     // Remove only: every rename landed, only the journal is left.
     const d = project();
     stopAfterJournal(d.data, ['owner-log', 'queue'], (tx) => {
