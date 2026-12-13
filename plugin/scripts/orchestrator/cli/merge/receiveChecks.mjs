@@ -618,17 +618,30 @@ function takeReceiveLane(id) {
   } catch {
     // error-ignored: no config file to read again; the count at the start stays
   }
+  // GATE-FASTLANE-1 item 3: a ticket in the lane's line while this receive waits (display only), so the pulse's GATE
+  // QUEUE line counts it; touched on every poll, taken out when the wait ends.
+  let ticket = null;
+  const leave = () => {
+    GQ.leaveLine(ticket);
+    ticket = null;
+  };
+  process.on('exit', leave);
   for (;;) {
     const r = GQ.tryAcquire({ root, slots: slotsNow(), who });
     if (r.ok) {
+      leave();
       process.on('exit', () => GQ.release(r.slot));
       if (Date.now() - t0 >= 1000) console.log(`RECEIVE GATE QUEUE: ${id} has the lane after ${Math.round((Date.now() - t0) / 1000)} s; its gates start now.`);
+      r.slot.waitSec = Math.round((Date.now() - t0) / 100) / 10;
       return r.slot;
     }
     if (r.failed && !r.holders.length) {
+      leave();
       console.log(`NOTE: the receive lane ${root} cannot be used, so ${id}'s gates run without it.`);
       return null;
     }
+    if (!ticket) ticket = GQ.receiveTicket(root, who);
+    else GQ.heartbeat(ticket);
     const held = r.holders.map((h) => `${h.track ?? '?'} of ${h.project ?? '?'}, pid ${h.pid ?? '?'}`).join('; ') || 'a receive that is starting';
     const now = Date.now();
     if (now >= end)
@@ -651,14 +664,60 @@ function takeReceiveLane(id) {
   }
 }
 
-/** receiveGates in the receive lane (takeReceiveLane), unless nothing will run (no quick gates, or a green run to reuse). */
+/**
+ * receiveGates in the receive lane (takeReceiveLane), unless nothing will run (no quick gates, or a green run to reuse).
+ * GATE-FASTLANE-1 (13.12: two class K gates of about 6 s waited 12 min each behind a merge's full run): a small plan
+ * (lib/gateQueue.js receiveLane: the probe's estimate under gateQueue.fastMaxMin, at most fastReceiveMaxFiles test files
+ * or unit tests only) skips the receive lane and runs its gates.mjs in the fast lane (QUEUE_GATE_LANE=fast): the fast
+ * lane's own slots, a budget capped at fastMaxMin. Afterwards one GATE TIME line gives the run time apart from the waits.
+ */
 function receiveGatesInLane(o, { branch, scratch }) {
+  const GQ = require('./lib/gateQueue.js');
   const commands = quickCommands(o, branch);
-  const lane = commands.length && !greenKnown(branch, commands) ? takeReceiveLane(o.id) : null;
+  const runs = commands.length && !greenKnown(branch, commands);
+  const fast = runs ? fastLaneFor(o, { branch, commands }) : null;
+  if (fast?.line) console.log(fast.line);
+  const lane = runs && !fast?.fast ? takeReceiveLane(o.id) : null;
+  const laneWaitSec = lane?.waitSec ?? 0;
+  const before = process.env[GQ.LANE_ENV];
+  if (fast?.fast) process.env[GQ.LANE_ENV] = 'fast';
+  const t0 = new Date().toISOString();
   try {
     return receiveGates(o, { branch, scratch });
   } finally {
-    if (lane) require('./lib/gateQueue.js').release(lane);
+    if (fast?.fast) {
+      if (before === undefined) delete process.env[GQ.LANE_ENV];
+      else process.env[GQ.LANE_ENV] = before;
+    }
+    if (lane) GQ.release(lane);
+    if (runs) gateTimeSay(o.id, { from: t0, laneWaitSec, fast: !!fast?.fast });
+  }
+}
+
+/** The fast-lane decision for a track's receive gate (lib/gateQueue.js receiveLane), from its plan. Never throws. */
+function fastLaneFor(o, { branch, commands }) {
+  try {
+    const GQ = require('./lib/gateQueue.js');
+    const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+    const cwd = trackCwd(branch, tip);
+    const plan = tip ? trackPlan(o, { tip, cwd }) : null;
+    const unitOnly = [plan?.probe?.command, ...commands].some((c) => /(^|\s)--unit-only(\s|$)/.test(String(c ?? '')));
+    return GQ.receiveLane({ estimate: plan?.estimate ?? null, unitOnly, setup: GQ.setupFrom(CONFIG), id: o.id });
+  } catch {
+    return null; // error-ignored: no plan, so the normal lane
+  }
+}
+
+/** GATE-FASTLANE-1 item 2: the GATE TIME line from this run's gate row (time log: duration_s, wait_sec). Never throws. */
+function gateTimeSay(id, { from, laneWaitSec = 0, fast = false }) {
+  try {
+    const row = readTimeLog({ from })
+      .filter((r) => r?.event === 'gate' && r.track === id && r.kind === 'quick' && String(r.time ?? '') >= from)
+      .at(-1);
+    if (!row) return;
+    console.log(require('./lib/gateQueue.js').gateTimeLine({ id, ranSec: row.duration_s, slotWaitSec: row.wait_sec ?? 0, laneWaitSec, fast }));
+  } catch {
+    // error-ignored: display only
   }
 }
 

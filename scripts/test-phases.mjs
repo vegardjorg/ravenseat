@@ -48,6 +48,10 @@ import { CONSISTENCY_TESTS } from './test-changed.mjs';
 import { sequencerClass } from './test-sequencer.mjs';
 import { devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { isRpcTimeout, kindLine } = require('../plugin/scripts/orchestrator/lib/outputTrim.js');
 
 // INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
 // switch) made vitest load itself twice under two spellings of one path and fail with "Vitest failed to find the
@@ -145,22 +149,64 @@ export function verdictLine(name, r, { last = name === 'main' } = {}) {
  * tests): unhandled errors, the test files with an error of their own or of a suite in them (an import, setup or hook
  * error), and a non-zero process.exitCode vitest set. From vitest 3's state (`getUnhandledErrors`, `getFiles`). Pure.
  */
-export function phaseCounts(state, exitCode = 0) {
+export function phaseCounts(state, exitCode = 0, root = ROOT) {
   const own = (t) => Array.isArray(t?.result?.errors) && t.result.errors.length > 0;
   const suiteError = (t) => own(t) || (t?.type === 'suite' && Array.isArray(t.tasks) && t.tasks.some((x) => x?.type === 'suite' && suiteError(x)));
   let unhandled = 0;
   let failedFiles = 0;
+  // LOG-FULL-1 / GATE-RPC-1: of the unhandled errors, vitest's own worker RPC timeouts (rpc) apart, and the test files
+  // the others came from; and the failed tests that hit a time limit (timeout).
+  let rpc = 0;
+  const unhandledFiles = [];
+  let timeout = 0;
   try {
-    unhandled = (state?.getUnhandledErrors?.() ?? []).length;
+    const errs = state?.getUnhandledErrors?.() ?? [];
+    unhandled = errs.length;
+    for (const e of errs) {
+      if (isRpcTimeout(e?.message ?? e)) rpc++;
+      else if (e?.VITEST_TEST_PATH) {
+        const f = path.relative(root, String(e.VITEST_TEST_PATH)).replace(/\\/g, '/');
+        if (!unhandledFiles.includes(f)) unhandledFiles.push(f);
+      }
+    }
   } catch {
     unhandled = 0; // error-ignored: a count less, never a changed exit
   }
   try {
-    failedFiles = (state?.getFiles?.() ?? []).filter((f) => suiteError(f)).length;
+    const files = state?.getFiles?.() ?? [];
+    failedFiles = files.filter((f) => suiteError(f)).length;
+    const walk = (t) => {
+      if (t?.type === 'test' && t.result?.state === 'fail' && (t.result.errors ?? []).some((e) => /timed out in \d+ms/.test(String(e?.message ?? '')))) timeout++;
+      for (const x of t?.tasks ?? []) walk(x);
+    };
+    files.forEach(walk);
   } catch {
     failedFiles = 0; // error-ignored: as above
   }
-  return { unhandled, failedFiles, exitCode: Number(exitCode) || 0 };
+  return { unhandled, failedFiles, exitCode: Number(exitCode) || 0, rpc, unhandledFiles, timeout };
+}
+
+/**
+ * LOG-FULL-1: a phase's kind counts (lib/outputTrim.js kindLine reads them) from its counts. `unhandled` leaves the RPC
+ * timeouts out; infra only when the whole red is RPC timeouts: no failed test, no failed file, no time limit and no
+ * other unhandled error. Pure.
+ */
+export function phaseKind(counts) {
+  const c = counts ?? {};
+  const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const rpc = n(c.rpc);
+  const k = { testsFailed: n(c.failed), timeout: n(c.timeout), unhandled: Math.max(0, n(c.unhandled) - rpc), unhandledFiles: Array.isArray(c.unhandledFiles) ? c.unhandledFiles : [], rpc };
+  k.infra = k.testsFailed === 0 && k.timeout === 0 && k.unhandled === 0 && n(c.failedFiles) === 0 && rpc > 0 && c.failed !== undefined;
+  return k;
+}
+
+/**
+ * GATE-RPC-1: is this red phase run red ONLY on Vitest's worker RPC timeouts (the main process too busy to answer a
+ * worker: 'Timeout calling "onTaskUpdate"'), every test passed? Then it is infra, not a test result, and the phase runs
+ * once more. Unknown counts (the child died before it wrote them) are never infra. Pure.
+ */
+export function infraRed(r) {
+  return Boolean(r) && r.exit !== 0 && phaseKind(r.counts).infra;
 }
 
 /**
@@ -197,9 +243,17 @@ export async function runPhases({ runPhase, runGuards = null, log = () => {}, sa
   if (c.exit !== 0) return c.exit || 1;
   if (consistencyOnly) return 0;
   say(`test-phases: phase 2 of 2, the main suite (never bails: it reports every failure)`);
-  const m = await runPhase('main', { last: true });
+  const m = await runPhase('main', { last: true, infraRerun: true });
   log(row('main', m));
-  return m.exit;
+  if (!infraRed(m)) return m.exit;
+  // GATE-RPC-1: every test passed and the only errors were Vitest's worker RPC timeouts: infra, not a test result. The
+  // main suite runs once more (never a bisect); its result is the run's. runPhase held the first summary back.
+  const k = phaseKind(m.counts);
+  say(`test-phases: INFRA: the main suite was red only on ${k.rpc} Vitest worker RPC timeout(s), with 0 failed tests (${kindLine(k)}); it runs once more`);
+  // The INFRA note goes in the rerun's own verdict line (before its summary: nothing may follow vitest's summary).
+  const m2 = await runPhase('main', { last: true, infraRerun: false, infraNote: `INFRA vitest-rpc: the rerun after ${k.rpc} Vitest worker RPC timeout(s) on the first main run` });
+  log({ ...row('main', m2), infra_rerun: true });
+  return m2.exit;
 }
 
 /**
@@ -208,7 +262,7 @@ export async function runPhases({ runPhase, runGuards = null, log = () => {}, sa
  * phaseOutput (the verdict before vitest's summary), its stderr straight through. Colours stay on when this process
  * writes to a terminal. Gives { exit, sec, counts }.
  */
-async function spawnPhase(name, { last = true } = {}) {
+async function spawnPhase(name, { last = true, infraRerun = false, infraNote = null } = {}) {
   const out = path.join(os.tmpdir(), `ravenseat-test-phase-${name}-${process.pid}-${Date.now()}.json`);
   const causeOut = `${out}.cause.json`; // DEVTEST-LOG-1: phaseCounts, written by the phase child
   const t0 = Date.now();
@@ -247,9 +301,25 @@ async function spawnPhase(name, { last = true } = {}) {
     // error-ignored: the cause counts are optional too
   }
   const r = { exit: status, sec, counts };
-  // A green phase that another follows (the consistency phase): its summary block is left out (one summary per run).
-  for (const x of filter.end(verdictLine(name, r, { last }), { summary: last || status !== 0 })) process.stdout.write(x + '\n');
+  for (const x of phaseEndLines(name, r, { last, infraRerun, infraNote, filter })) process.stdout.write(x + '\n');
   return r;
+}
+
+/**
+ * The lines a phase ends with, before nothing else (vitest's summary block, when kept, is last). A red phase gets its
+ * KIND line (LOG-FULL-1, lib/outputTrim.js kindLine) before the verdict. A green phase that another follows (the
+ * consistency phase) leaves its summary out (one summary per run); so does a main run red only on Vitest RPC timeouts
+ * that runs once more (GATE-RPC-1, `infraRerun`), whose verdict says so. `infraNote` goes in the verdict line. Pure
+ * apart from the filter's held lines.
+ */
+export function phaseEndLines(name, r, { last = true, infraRerun = false, infraNote = null, filter = phaseOutput() } = {}) {
+  const again = infraRerun && infraRed(r);
+  let verdict = again
+    ? `test-phases: main suite red only on Vitest worker RPC timeouts (0 failed tests, ${r.sec} s): infra, not a test result`
+    : verdictLine(name, r, { last });
+  if (infraNote) verdict += ` [${infraNote}]`;
+  const lines = filter.end(verdict, { summary: !again && (last || r.exit !== 0) });
+  return r.exit !== 0 ? [`test-phases: ${kindLine(phaseKind(r.counts))}`, ...lines] : lines;
 }
 
 /** One phase in this process, through vitest's node API. Gives the exit code. */
@@ -266,6 +336,15 @@ async function phase(name, extra = []) {
       : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: [...consistency, ...redteam], sequence: { sequencer: LongestFirst } };
   const filters = name === 'consistency' ? consistency : extra;
   if (name === 'consistency' && !filters.length) return 0;
+  // LOG-FULL-1: the live failure log. The file's name leaves the environment here, so no vitest worker and no nested
+  // vitest a test starts inherits it; vitest gets the reporter as an instance beside its configured ones.
+  const liveFile = process.env.RAVENSEAT_TEST_LIVE_LOG;
+  delete process.env.RAVENSEAT_TEST_LIVE_LOG;
+  if (liveFile) {
+    const { default: LiveReporter } = await import('./vitest-live-reporter.mjs');
+    const counting = fs.existsSync(path.join(ROOT, 'scripts', 'test-run-reporter.mjs')) ? ['./scripts/test-run-reporter.mjs'] : [];
+    options.reporters = ['default', ...counting, new LiveReporter({ file: liveFile })];
+  }
   // The free memory at the start, every 5 s and at the end (review 12.12: a dip in the middle marks the run overloaded too).
   const memory = freeMemorySampler({ read: freeMemoryPct });
   const t0 = Date.now();
@@ -284,7 +363,7 @@ async function phase(name, extra = []) {
   const causeOut = process.env.RAVENSEAT_TEST_PHASE_OUT;
   if (causeOut) {
     try {
-      fs.writeFileSync(causeOut, JSON.stringify(phaseCounts(ctx.state, process.exitCode)));
+      fs.writeFileSync(causeOut, JSON.stringify(phaseCounts(ctx.state, process.exitCode, ROOT)));
     } catch {
       // error-ignored: the verdict line then names no cause beyond the failed tests
     }
@@ -327,7 +406,59 @@ async function main(argv) {
   // --guards: only the guard tests (npm run test:guards), with the file list Node 20 needs.
   if (argv.length === 1 && argv[0] === '--guards') return runGuards();
   if (argv.length) return plainVitest(argv);
+  const live = startLiveLog();
+  if (live) console.log(`test-phases: live failure log ${live} (FAIL, SLOW, UNHANDLED and RUNNING lines as they happen)`);
   return runPhases({ runPhase: spawnPhase, runGuards, log: logRow });
+}
+
+/** Live logs kept in gate-logs/ (the newest; older ones are removed when a full run starts). */
+const LIVE_KEEP = 20;
+
+/**
+ * LOG-FULL-1: the live failure log of this full run, <dataFolder>/gate-logs/<run>-live.log (the run: a UTC stamp and
+ * this pid, as gates.mjs names its gate logs), or the file RAVENSEAT_TEST_LIVE_LOG already names. Sets that variable,
+ * so the phase children hand it to their vitest. The data folder comes from lib/queueConfig.js; when it cannot be read,
+ * or it lies inside this tree and git does not ignore it (a file there would make the checked tree unclean), the log
+ * goes to the temp folder. Fail open: null, and the run goes on without a live log.
+ */
+function startLiveLog() {
+  try {
+    if (process.env.RAVENSEAT_TEST_LIVE_LOG) return process.env.RAVENSEAT_TEST_LIVE_LOG;
+    let dir = path.join(os.tmpdir(), 'ravenseat-gate-logs');
+    try {
+      const data = require('../plugin/scripts/orchestrator/lib/queueConfig.js').dataFolder();
+      const d = path.join(data, 'gate-logs');
+      const rel = path.relative(ROOT, d);
+      const inside = rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+      const ignored = !inside || spawnSync('git', ['-C', ROOT, 'check-ignore', '-q', '--no-index', path.join(d, 'x-live.log')], { timeout: 10000, windowsHide: true }).status === 0;
+      if (ignored) dir = d;
+    } catch {
+      // error-ignored: the temp folder
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    pruneLiveLogs(dir);
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+    const file = path.join(dir, `${stamp}-${process.pid}-live.log`);
+    fs.writeFileSync(file, '');
+    process.env.RAVENSEAT_TEST_LIVE_LOG = file;
+    return file;
+  } catch {
+    return null; // error-ignored: no live log
+  }
+}
+
+/** Keeps the newest LIVE_KEEP live logs in dir. Fail open. */
+function pruneLiveLogs(dir) {
+  try {
+    const live = fs
+      .readdirSync(dir)
+      .filter((n) => /^\d{8}T\d{6}Z-\d+-live\.log$/.test(n))
+      .sort()
+      .reverse();
+    for (const n of live.slice(LIVE_KEEP - 1)) fs.rmSync(path.join(dir, n), { force: true });
+  } catch {
+    // error-ignored: nothing pruned
+  }
 }
 
 /** npm run test:guards (node --test on tests/guards/*.test.mjs), in the foreground. Gives its exit code. A folder as
