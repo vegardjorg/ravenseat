@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { parallelDiagnose } from '../../../../plugin/scripts/orchestrator/lib/queueDiagnose';
 import {
   parseRepoDep,
@@ -28,11 +30,21 @@ import {
   clearCache,
 } from '../../../../plugin/scripts/orchestrator/lib/crossRepo';
 
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* or HOME (hermeticEnv.test.ts). */
+function childEnv(set: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|HOME$)/i.test(k))));
+}
+
 let base = '';
 let root = '';
 let other = '';
 const queueFile = () => path.join(other, 'q-data', 'queue.json');
-const writeQueue = (q: unknown) => fs.writeFileSync(queueFile(), JSON.stringify(q));
+/** The other repo's queue, seeded as add stores it (SEED-QUEUE-2): each task gets the fields add requires. */
+const writeQueue = (q: { tasks: Record<string, unknown>[]; archived?: Record<string, string> }) =>
+  seedQueue(path.dirname(queueFile()), {
+    tasks: q.tasks.map((t) => ({ title: String(t.id), domain: 'b', class: 'K', mission: 'm', ...t })),
+    extra: q.archived ? { archived: q.archived } : {},
+  });
 
 beforeAll(() => {
   base = fs.mkdtempSync(path.join(os.tmpdir(), 'xrepo-'));
@@ -220,18 +232,18 @@ describe('lite add --depends (cli/tasks.mjs)', () => {
   it('takes repo-b:T-1 with a known repo, refuses an unknown repo with the known names, still refuses a local typo', () => {
     const q = fs.mkdtempSync(path.join(os.tmpdir(), 'xrepo-cli-'));
     try {
-      const env = {
-        ...process.env,
+      const configFile = path.join(q, 'queue.config.json');
+      const env = childEnv({
         QUEUE_ROOT: q,
         QUEUE_FOLDER: path.join(q, 'q'),
-        QUEUE_CONFIG: path.join(q, 'queue.config.json'),
+        QUEUE_CONFIG: configFile,
         QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
         QUEUE_GIT: q,
         DISABLE_UPDATES: '1',
-      };
+      });
       const run = (...args: string[]) => spawnSync(process.execPath, [path.join(DIR, 'queue.mjs'), ...args], { cwd: q, env, encoding: 'utf8' });
       expect(run('init').status).toBe(0);
-      fs.writeFileSync(env.QUEUE_CONFIG, JSON.stringify({ mode: 'lite', repos }));
+      fs.writeFileSync(configFile, JSON.stringify({ mode: 'lite', repos }));
       const ok = run('add', 'After the API', '--depends', 'repo-b:T-1');
       expect(ok.status, ok.stderr).toBe(0);
       const tasks = JSON.parse(fs.readFileSync(path.join(q, 'q', 'queue.json'), 'utf8')).tasks;
