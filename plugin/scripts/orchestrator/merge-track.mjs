@@ -83,7 +83,12 @@ const args = process.argv.slice(2);
 const val = (n) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
 const waveBase = val('--wave-base');
 const tipArg = val('--tip');
-const branch = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--wave-base' && args[i - 1] !== '--tip');
+// MERGE-REUSE-1: the track's gate class (lib/gateClass.js, the list receive ran), so the evidence match asks for the
+// same commands. Without it: gates.quick, as before.
+const gateClass = val('--gate-class');
+const branch = args.find(
+  (a, i) => !a.startsWith('--') && args[i - 1] !== '--wave-base' && args[i - 1] !== '--tip' && args[i - 1] !== '--gate-class',
+);
 const WITHOUT_COMMIT = args.includes('--without-commit');
 const KEEP_WORKTREE = args.includes('--keep-worktree');
 const ALLOW_GUARD = args.includes('--allow-guard');
@@ -906,22 +911,52 @@ function gateReuseLine() {
   const t0 = Date.now();
   const ms = () => `${Date.now() - t0} ms`;
   try {
-    const commands = require('./lib/controls.js').commandsOf(K.gates?.quick);
+    const GC = require('./lib/gateClass.js');
+    const commands =
+      gateClass && GC.byClassOn(K.gates) ? GC.classList(K.gates, gateClass).commands : require('./lib/controls.js').commandsOf(K.gates?.quick);
     if (!commands.length) return null;
     const head = git('rev-parse', '--verify', 'HEAD').trim();
-    // The merge commit must hold exactly TIP as its second parent (checked by secondParentIsTip before this runs).
-    const heldBase = gitOk('merge-base', '--is-ancestor', HEAD_BEFORE, TIP).status === 0;
-    if (!heldBase)
-      return (
-        `GATE SCOPE base-delta ${TIP} ${head} | the base moved since ${branch} was last synced (${HEAD_BEFORE.slice(0, 12)} ` +
-        `is not in ${TIP.slice(0, 12)}): only the base's changes since the tip are new (${ms()})`
-      );
     const GE = require('./lib/gateEvidence.js');
     const BH = require('./lib/baseHealth.js');
     const trust = { setupHash: GE.setupHash(K.gates), legacy: false };
     const rows = GE.readStore(GE.storeFile(require('./lib/queueConfig.js').dataFolder())).entries.filter((e) =>
       GE.trusted(e, trust),
     );
+    // The merge commit must hold exactly TIP as its second parent (checked by secondParentIsTip before this runs).
+    const heldBase = gitOk('merge-base', '--is-ancestor', HEAD_BEFORE, TIP).status === 0;
+    if (!heldBase) {
+      // MERGE-REUSE-1 (owner 13.12: tests once at merge, once before push): a clean merge (no conflict: this runs after
+      // the conflict step) whose track files do not overlap what landed on the base since the track's merge base reuses
+      // the tip's own green run; the full gate before push tests the tracks together. An overlap, or no green trusted run
+      // on the tip for the track's commands, runs the base delta as before.
+      const mb = gitOk('merge-base', HEAD_BEFORE, TIP);
+      const names = (from, to) => {
+        const r = gitOk('diff', '--name-only', '--no-renames', from, to);
+        return r.status === 0 ? r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : null;
+      };
+      const base0 = mb.status === 0 ? mb.stdout.trim() : null;
+      const trackFiles = base0 ? names(base0, TIP) : null;
+      const baseFiles = base0 ? names(base0, HEAD_BEFORE) : null;
+      // A base change to a file every test run depends on (manifests, lockfiles, tool configs) counts as an overlap.
+      const GLOBAL = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|tsconfig[^/]*\.json|[^/]*\.config\.[cm]?[jt]s|queue\.config\.json)$/i;
+      const shared =
+        trackFiles && baseFiles ? [...new Set([...trackFiles.filter((f) => baseFiles.includes(f)), ...baseFiles.filter((f) => GLOBAL.test(f))])] : null;
+      const newest = GE.latest(rows, { sha: TIP, commands });
+      if (shared && shared.length === 0 && newest?.ok === true)
+        return (
+          `REUSED TIP EVIDENCE ${TIP} | clean merge, none of the track's ${trackFiles.length} file(s) changed on the base since ` +
+          `${base0.slice(0, 12)}; ravenseat's own ${newest.kind} gate run on the tip was green at ${newest.time ?? '?'} (${ms()})`
+        );
+      const why = !shared
+        ? 'the file lists could not be read'
+        : shared.length
+          ? `${shared.length} file(s) changed on both sides or every run depends on (${shared.slice(0, 3).join(', ')})`
+          : `no green trusted run of the track's commands on ${TIP.slice(0, 12)}`;
+      return (
+        `GATE SCOPE base-delta ${TIP} ${head} | the base moved since ${branch} was last synced (${HEAD_BEFORE.slice(0, 12)} ` +
+        `is not in ${TIP.slice(0, 12)}) and ${why}: only the base's changes since the tip are new (${ms()})`
+      );
+    }
     const treeOf = (sha) => {
       const r = gitOk('rev-parse', '--verify', `${sha}^{tree}`);
       return r.status === 0 ? r.stdout.trim() : null;

@@ -88,8 +88,13 @@ describe('RT-15: a test that hangs never holds my merge forever', () => {
     p.cloudDelivers('A');
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
     // MRG-R1: a branch that holds the base tip reuses receive's green run and never starts the gates. The base moves on
-    // here, so the gates after the merge must run, and they hang.
-    const moved = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'base moves on'], { cwd: p.repo, encoding: 'utf8', env: cleanEnv({ GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined }) });
+    // here with a tool config every run depends on (MERGE-REUSE-1: a clean merge with no such file would reuse the tip's
+    // run too), so the gates after the merge must run, and they hang.
+    const gitEnv = cleanEnv({ GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined });
+    fs.writeFileSync(path.join(p.repo, 'tsconfig.base.json'), '{}\n');
+    const added = spawnSync('git', ['add', 'tsconfig.base.json'], { cwd: p.repo, encoding: 'utf8', env: gitEnv });
+    expect(added.status, added.stderr).toBe(0);
+    const moved = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-m', 'base moves on'], { cwd: p.repo, encoding: 'utf8', env: gitEnv });
     expect(moved.status, moved.stderr).toBe(0);
     userMess(p.repo);
     const before = snapshot(p.repo, p.folder);

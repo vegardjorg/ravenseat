@@ -24,6 +24,7 @@ This release is mostly about the internal development tests and the safety aroun
 - The read guard keeps privatePaths `read: false` closed in a project set up before its queue.json exists (V1).
 
 ### Changed
+- A clean merge whose track files did not change on the base (and no manifest, lockfile or tool config changed there) reuses the tip's green gate instead of testing again; merge also uses the track's class gate list, as receive does (MERGE-REUSE-1).
 - `gates.raisePaths` names the paths that raise a track to the D+ gate when `protectedPaths` covers most of the code; the merge guard still reads `protectedPaths` (RAISE-1).
 - `/decide` applies a whole round of answers in one call (`ravenseat decide --apply <file> --by owner`), so the owner gets one permission dialog per round that lists the ids and answers; add-to-queue adds an intake with one `add --file` (PERM-10).
 - The ask, triage, researcher, reviewer-light, reviewer-docs and reviewer-gap agents run on Sonnet; tracks and the judging reviewers stay on Opus, and `models` in queue.config.json still overrides either (U1).

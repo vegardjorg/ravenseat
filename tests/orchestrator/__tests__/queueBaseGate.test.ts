@@ -132,7 +132,7 @@ function project(config: Record<string, unknown>, queueExtra: Record<string, unk
       "    : spawnSync(cmd, args, { cwd: repo, encoding: 'utf8', env: process.env });",
       // MRG-R1: TEST_REUSE=same|other makes the merge step print the merge script's reuse line for the tip or a foreign sha.
       "  const reuse = step === 'merge' && r.status === 0 && process.env.TEST_REUSE",
-      "    ? '\\nREUSED RECEIVE EVIDENCE ' + (process.env.TEST_REUSE === 'same' ? spawnSync('git', ['-C', repo, 'rev-parse', args[1]], { encoding: 'utf8' }).stdout.trim() : '0'.repeat(40)) + ' | test reuse'",
+      "    ? '\\n' + (process.env.TEST_REUSE_LINE || 'REUSED RECEIVE EVIDENCE') + ' ' + (process.env.TEST_REUSE === 'same' ? spawnSync('git', ['-C', repo, 'rev-parse', args[1]], { encoding: 'utf8' }).stdout.trim() : '0'.repeat(40)) + ' | test reuse'",
       "    : '';",
       "  return { code: r.status ?? 1, out: (r.stdout ?? '') + (r.stderr ?? '') + (step === 'merge' && r.status === 0 ? '\\nMerged by the test runner' : '') + reuse };",
       '};',
@@ -535,6 +535,29 @@ describe('queue.mjs merge with the base gate', { concurrent: true, timeout: 240_
     p.env.TEST_REUSE = 'same';
     const same = await p.run('merge', 'C', '--without-fill');
     delete p.env.TEST_REUSE;
+    expect(same.code).toBe(0);
+    expect(p.stepsRun()).not.toContain('gates');
+    expect(p.find('C')?.status).toBe('done');
+  });
+
+  // MERGE-REUSE-1 (owner 13.12): a clean merge with no overlapping files reuses the tip's green run, never another sha's.
+  it('MERGE-REUSE-1: REUSED TIP EVIDENCE for this tip skips the quick gate after the merge; for another sha it runs', async () => {
+    const p = project({ gates: { quick: [CHECK] }, baseGate: { enabled: false } });
+    p.track('A', { 'lib/a.js': "exports.newName = () => 'a';\n" });
+    p.track('B', { 'lib/b.js': "require('./a.js').name();\n" });
+    p.track('C', { 'lib/c.js': "require('./a.js').name();\n" });
+    expect((await p.run('merge', 'A', '--without-fill')).code).toBe(0);
+    p.env.TEST_REUSE_LINE = 'REUSED TIP EVIDENCE';
+    p.clearSteps();
+    p.env.TEST_REUSE = 'other';
+    const foreign = await p.run('merge', 'B', '--without-fill');
+    expect(foreign.code).toBe(1);
+    expect(p.stepsRun()).toContain('gates');
+    p.clearSteps();
+    p.env.TEST_REUSE = 'same';
+    const same = await p.run('merge', 'C', '--without-fill');
+    delete p.env.TEST_REUSE;
+    delete p.env.TEST_REUSE_LINE;
     expect(same.code).toBe(0);
     expect(p.stepsRun()).not.toContain('gates');
     expect(p.find('C')?.status).toBe('done');

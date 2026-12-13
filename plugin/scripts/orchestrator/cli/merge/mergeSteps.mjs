@@ -25,7 +25,7 @@ import { logEvent } from '../events.mjs';
 import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
 } from '../baseHealth.mjs';
-import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC } from './evidence.mjs';
+import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC, trackGates } from './evidence.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
 import { gatesNotCompletedAfterMerge } from './mergeChecks.mjs';
 
@@ -129,6 +129,18 @@ export async function mergeSteps({
   };
   const queueMjs = path.join(HERE, 'queue.mjs');
   const gatesLog = path.join(logFolder, `merge-${id}-gates`);
+  // MERGE-REUSE-1: the track's gate class (GL-6, the list receive ran, raised to D+ on a raise path). Passed to the
+  // merge script (its evidence match) and to the gates step, so merge asks for the same commands as receive.
+  const gateClass = (() => {
+    try {
+      const GC = require('./lib/gateClass.js');
+      if (!GC.byClassOn(CONFIG.gates)) return null;
+      const cls = trackGates(o, { tip: trackTip })?.cls;
+      return GC.CLASSES.includes(cls) ? cls : null;
+    } catch {
+      return null;
+    }
+  })();
   const remark =`merged with ravenseat merge${plan.migrPush ? ' (migrations pushed)' : ''}`;
   /** The command for one step: [program, arguments, shell?]. The migration command is a shell line from the config. */
   const command = ({ step }) => {
@@ -143,6 +155,7 @@ export async function mergeSteps({
           trackTip,
           ...(o.head_start ? ['--wave-base', o.head_start] : []),
           ...(allowGuard ? ['--allow-guard'] : []),
+          ...(gateClass ? ['--gate-class', gateClass] : []),
           // A partial merge: the rest is continued on the same branch, so the track's worktree stays (resume frees it).
           ...(keepReview ? ['--keep-worktree'] : []),
         ],
@@ -154,6 +167,7 @@ export async function mergeSteps({
         [
           path.join(HERE, 'gates.mjs'),
           '--quick',
+          ...(gateClass ? ['--class', gateClass] : []),
           // Trusted evidence for the merge commit (lib/gateEvidence.js); the main checkout records it anyway.
           '--evidence',
           ...(/^GATE SCOPE base-delta (\S+) (\S+) /m.exec(mergeOut)?.slice(1, 3).flatMap((v, i) => [i ? '--track-tip' : '--track-base', v]) ?? trackArgs),
@@ -377,6 +391,14 @@ export async function mergeSteps({
         const r = BASE_SETUP.enabled && BASE_SETUP.sameAsQuick ? skipped(why) : { code: 0, out: `skipped: ${why}` };
         writeLog(`===== gates (${why}) =====\n${r.out}`);
         return r;
+      }
+      // MERGE-REUSE-1: a clean merge with no overlap reuses the tip's green run. The merge commit's own tree was not
+      // tested, so nothing is recorded for the base gate; the full gate before push covers it.
+      const tipReuse = /^REUSED TIP EVIDENCE (\S+) \| (.*)$/m.exec(mergeOut);
+      if (tipReuse && tipReuse[1] === trackTip) {
+        const why = `reused the tip's green gate ${short(tipReuse[1])}: ${tipReuse[2]}`;
+        writeLog(`===== gates (${why}) =====`);
+        return { code: 0, out: `skipped: ${why}` };
       }
     }
     const [cmd, args, shell = false] = command(x);
