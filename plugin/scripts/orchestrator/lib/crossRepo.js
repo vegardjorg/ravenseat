@@ -1,0 +1,141 @@
+// =============================================================
+// crossRepo.js: depends_on entries that name a task in ANOTHER repo's queue, `<repo>:<id>` (XREPO-DEP-1, issue 12).
+//
+// A project split across several repos runs one queue per repo. The setting `repos` in queue.config.json maps short
+// names to the other repos' folders, relative to this repo's root: { "repo-b": "../repo-b" }. A task may then list
+// "repo-b:T-012" in depends_on next to plain ids (a plain id never holds a colon, logic/validate.js). The entry counts as
+// met only when that task is done in repo-b's queue.
+//
+// READ ONLY: the other repo's queue.config.json is read for its dataFolder (default scripts/.queue, its .ravenseat/
+// layout too, projectRoot.configHome), then <dataFolder>/queue.json. Nothing in the other repo is ever written, and
+// no lock is taken (a half-written file is just unreadable for one round: the task waits).
+// SAFE SIDE: a repo name not in `repos`, a missing folder, a missing or unreadable config or queue file, or an id the
+// other queue does not know (neither as a task nor in its `archived` list) all keep the task waiting, with one reason
+// line. Never "met" on doubt.
+// CACHE: blockers are computed for every card on every board refresh, so a read is kept for CACHE_MS per queue file.
+//
+// Used by: logic/conflicts.js (blockerParts), logic/validate.js (unknown repo name at add/edit), cli/tasks.mjs (lite add).
+// Tested in: tests/orchestrator/lib/__tests__/crossRepo.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const NAME = '[A-Za-z0-9][A-Za-z0-9._-]{0,40}';
+const REPO_DEP = new RegExp(`^(${NAME}):(${NAME})$`);
+const CACHE_MS = 2000;
+const cache = new Map();
+
+/** `repo-b:T-012` -> { repo: 'repo-b', id: 'T-012' }; anything else (a plain id included) -> null. */
+function parseRepoDep(dep) {
+  const m = REPO_DEP.exec(String(dep ?? ''));
+  return m ? { repo: m[1], id: m[2] } : null;
+}
+
+/** Does this depends_on entry name another repo's task? */
+const isRepoDep = (dep) => typeof dep === 'string' && dep.includes(':');
+
+/** The `repos` map from a config, only string values; {} when unset or not an object. */
+function reposOf(config) {
+  const r = config?.repos;
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return {};
+  return Object.fromEntries(Object.entries(r).filter(([, v]) => typeof v === 'string' && v.trim()));
+}
+
+/** The known repo names as one text for an error: "a, b" or "none (set repos in queue.config.json)". */
+function knownText(repos) {
+  const names = Object.keys(repos);
+  return names.length ? names.join(', ') : 'none (set repos in queue.config.json)';
+}
+
+/**
+ * The add/edit errors for depends_on entries with a colon: a malformed one, or a repo name not in `repos` (with the
+ * list of known names). [] when all are fine.
+ * @param {{ depends_on?: unknown }} o the task
+ * @param {Record<string,string>} repos reposOf(config)
+ */
+function repoDepErrors(o, repos) {
+  const out = [];
+  for (const dep of Array.isArray(o?.depends_on) ? o.depends_on : []) {
+    if (!isRepoDep(dep)) continue;
+    const p = parseRepoDep(dep);
+    if (!p) out.push(`depends_on ${dep} is not <repo>:<id>`);
+    else if (!Object.hasOwn(repos, p.repo))
+      out.push(`depends_on ${dep} names unknown repo ${p.repo} (known repos: ${knownText(repos)})`);
+  }
+  return out;
+}
+
+function readJson(f, file) {
+  return JSON.parse(String(f.readFileSync(file, 'utf8')).replace(/^﻿/, ''));
+}
+
+/**
+ * Reads the other repo's queue (read-only). { queue } or { error: '<why, one short phrase>' }.
+ * @param {string} folder the other repo's root (absolute)
+ */
+function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
+  let stat = null;
+  try {
+    stat = f.statSync(folder);
+  } catch {
+    stat = null;
+  }
+  if (!stat?.isDirectory?.()) return { error: `folder ${folder} not found` };
+  const home = require('./projectRoot.js').configHome(folder, { fs: f });
+  if (!home.exists) return { error: 'no queue.config.json there' };
+  let config;
+  try {
+    config = readJson(f, home.configFile);
+  } catch {
+    return { error: 'its queue.config.json cannot be read' };
+  }
+  const data = typeof config?.dataFolder === 'string' && config.dataFolder.trim() ? config.dataFolder : 'scripts/.queue';
+  const file = path.resolve(folder, data, 'queue.json');
+  const hit = cache.get(file);
+  if (hit && now - hit.at < CACHE_MS) return hit.value;
+  let value;
+  try {
+    const queue = readJson(f, file);
+    value = queue && typeof queue === 'object' && Array.isArray(queue.tasks) ? { queue } : { error: 'its queue.json has no task list' };
+  } catch {
+    value = { error: 'its queue.json cannot be read' };
+  }
+  cache.set(file, { at: now, value });
+  return value;
+}
+
+/** Forgets the cached reads (tests, and a caller that must see a change at once). */
+function clearCache() {
+  cache.clear();
+}
+
+/**
+ * The blocker for one `<repo>:<id>` entry, or null when that task is done in the other repo's queue.
+ * Shape as logic/conflicts.js blockerParts: { type: 'depends_on', id, repo, status, text }.
+ * @param {string} dep the depends_on entry
+ * @param {{ root?: string, repos?: Record<string,string>, fs?: typeof fs, now?: number }} o
+ */
+function repoDepBlocker(dep, { root, repos = {}, fs: f = fs, now } = {}) {
+  const p = parseRepoDep(dep);
+  const block = (status, why) => ({
+    type: 'depends_on',
+    id: dep,
+    repo: p?.repo ?? null,
+    status,
+    text: `waiting on ${dep} (${why})`,
+  });
+  if (!p) return block(null, 'not <repo>:<id>');
+  if (!Object.hasOwn(repos, p.repo)) return block(null, `${p.repo} is not in repos in queue.config.json`);
+  const folder = path.resolve(root ?? process.cwd(), repos[p.repo]);
+  const r = readOtherQueue(folder, { fs: f, now });
+  if (r.error) return block(null, `cannot read ${p.repo}'s queue: ${r.error}`);
+  const task = r.queue.tasks.find((x) => x && x.id === p.id);
+  const status = task ? task.status : r.queue.archived?.[p.id];
+  if (status === 'done') return null;
+  if (typeof status !== 'string') return block(null, `unknown task in ${p.repo}`);
+  return block(status, status);
+}
+
+module.exports = { parseRepoDep, isRepoDep, reposOf, repoDepErrors, readOtherQueue, repoDepBlocker, clearCache, CACHE_MS };
