@@ -5,8 +5,28 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Added
+- The full test run writes a live failure log, and the red gate digest starts with a KIND line (LOG-FULL-1).
+- A soft checkpoint for long tracks (`trackContext.softK`, `trackContext.softTurns`, off by default) gives one reminder to commit and hand over before the slow tail (CTX-SOFT-1).
+
 ### Changed
 - Ravenseat's client test fixtures moved out of plugin/ to tests/fixtures/clients/; a guard keeps tests, fixtures, new media and size growth out of the plugin install.
+- Merge tests the merged result once in a staging copy before the base moves, and green needs that run's own evidence; the separate tip run is gone (MERGE-ONCE-1).
+- A run slot counts only work that runs: a review task whose reviewers answered is set aside, a merge --batch holds one slot, and a hung receive or merge run is shown and blocked (SLOT-FREE-2).
+- Small receive gates take a fast lane, receive shows run time apart from slot wait, and pulse-check counts receives that wait (GATE-FASTLANE-1).
+- test:changed runs only the moved test files and the consistency tests when vitest.config.mjs or test-pools.mjs only moves files between pools, and nothing extra for a version-only package.json change (TC-CONFIG-1).
+- Heavy E2E test files (median 45 s or more) run in CI, not in the local full suite; `RAVENSEAT_FULL_E2E=1` includes them locally (HEAVY-CI-1).
+- merge --batch of quick-class tracks runs the quick gate set when CI proves the push, and the culprit search uses the same set (BATCH-QUICK-1).
+- Merge honours a quick gate receive deferred on the same tip and gate setup; the base stays unverified until the pre-push gate (DEFER-MERGE-1).
+- Tracks write changelog.d/<id>.md and merge folds the task's own fragment into CHANGELOG.md, so no task owns CHANGELOG.md (CHANGELOG-FRAG-1).
+
+### Fixed
+- A full run that is red only on Vitest worker RPC timeouts runs once more instead of going red (GATE-RPC-1).
+- A fast-lane gate that reaches its cap runs again in the normal lane instead of ending as a timeout (GATE-FASTLANE-1).
+- `npx vitest run` works in a track worktree started from a lower-case drive letter (WT-VITEST-1).
+
+### Hardened
+- Merge reads a receive gate deferral only from Ravenseat's evidence store, and the changelog fold takes only the task's own fragment from the tip and refuses symlinks (DEFER-MERGE-1, CHANGELOG-FRAG-1).
 
 ## 0.26.1 (2026-12-13)
 
