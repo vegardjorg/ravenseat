@@ -41,6 +41,10 @@
 // same moment), the store is put back as it was BEFORE the run (whatever was written during the run is dropped) and the
 // run's own entry is appended as RED with `tampered: true`. A concurrent orchestrator run then loses its entry and runs
 // again: the safe direction. A process that writes after gates.mjs has exited is not caught (no OS isolation, below).
+// EVIDENCE-LOCK-1: a run takes the evidence lock only to record (recordRun, seconds), so two runs of one project run
+// their commands at the same time. Every write under the lock adds a line to the write journal (`<store>.journal`,
+// writeLocked), and the compare accepts a change made only by such writes (lockedPath); a change outside the lock
+// (no journal line) still makes the run red tampered and puts the store back.
 // recordRun also takes a `tamperReason` from the caller (gates.mjs: git hooks or executing config changed during the run,
 // lib/gitExecSurface.js): the run is then red with `tampered: true` and `tamper_reason` naming what changed.
 // RACE-1: every writer takes the evidence lock (`<store>.lock`, the slot gates.mjs holds for a recording run): append
@@ -270,10 +274,91 @@ function readStore(file) {
 
 /**
  * Writes the store atomically (lib/store/fileBackend.js: a unique tmp file and a rename, the tmp removed on any
- * failure), so a reader never sees half a file and a full disk leaves nothing behind.
+ * failure), so a reader never sees half a file and a full disk leaves nothing behind. Writes no journal line: a write
+ * through here is not a locked write, so a run whose window it falls in reads it as a change outside the lock.
  */
 function writeStore(file, store) {
   FB.writeJson(file, store);
+}
+
+// ---- EVIDENCE-LOCK-1: the write journal ----
+// A recording run holds the evidence lock only while it records (seconds), not while its commands run. So the store can
+// change during a run's window by a legitimate writer: another run recording, the done command's entry, the external CI
+// entry. Each such write is made under the lock and first adds one line to the journal (`<store>.journal`): the hash
+// of the store's text before and after it. A run's tamper check (recordRun) then follows the journal from the text it
+// read before its commands to the text it finds when it records: every step on that path was a locked write; a store
+// change with no journal line (a gate command, a second session or anything else writing outside the lock) breaks the
+// path, and the run is red tampered as before. A write that skips the lock because an ancestor gate run holds it (a gate
+// command's own append, withStoreLock nested) writes no line, so the run that started that command still catches it.
+// Same limits as the store: a hostile process running as the same user can write the journal too.
+
+/** The journal file beside a store. */
+function journalFile(file) {
+  return `${file}.journal`;
+}
+/** The journal keeps the newest lines only; a run's window never spans more than this many locked writes. */
+const JOURNAL_MAX = 500;
+
+/** A short hash of a store's raw text ("missing" for no file), the journal's key. Pure. */
+function textHash(text) {
+  return text == null ? 'missing' : crypto.createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
+}
+
+/** The journal's lines ([{ prev, next, ... }]); none when it is missing or unreadable (a broken line is skipped). */
+function readJournal(file) {
+  let text = '';
+  try {
+    text = fs.readFileSync(journalFile(file), 'utf8');
+  } catch {
+    return []; // error-ignored: no journal, so any change reads as outside the lock (the safe direction)
+  }
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const j = JSON.parse(line);
+      if (isObject(j) && typeof j.prev === 'string' && typeof j.next === 'string') out.push(j);
+    } catch {
+      // error-ignored: a broken line is no step
+    }
+  }
+  return out;
+}
+
+/**
+ * Did every change from `before` to `now` come from locked writes? Follows the journal's steps from the hash of
+ * `before`; true when the hash of `now` is reached (also when the texts are equal). Pure apart from reading the journal.
+ */
+function lockedPath(file, before, now, journal = readJournal(file)) {
+  const from = textHash(before);
+  const to = textHash(now);
+  if (from === to) return true;
+  const seen = new Set([from]);
+  let frontier = [from];
+  while (frontier.length) {
+    const nextFrontier = [];
+    for (const j of journal) {
+      if (!frontier.includes(j.prev) || seen.has(j.next)) continue;
+      if (j.next === to) return true;
+      seen.add(j.next);
+      nextFrontier.push(j.next);
+    }
+    frontier = nextFrontier;
+  }
+  return false;
+}
+
+/**
+ * A write under the evidence lock: the journal line first (prev = the raw text now, next = the text written), then the
+ * store. A crash between the two leaves a step nobody walks, never a locked write without its line. Throws on a write
+ * error (the callers catch it: no evidence).
+ */
+function writeLocked(file, store, { prevText = readStoreText(file), by = 'append', id = null } = {}) {
+  const text = FB.jsonText(store);
+  const line = { prev: textHash(prevText), next: textHash(text), by, pid: process.pid, time: new Date().toISOString(), ...(id ? { id } : {}) };
+  const kept = readJournal(file).slice(-(JOURNAL_MAX - 1));
+  FB.writeText(journalFile(file), `${[...kept, line].map((j) => JSON.stringify(j)).join('\n')}\n`);
+  FB.writeText(file, text, { json: true });
 }
 
 /**
@@ -413,9 +498,12 @@ const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * Synchronous (the callers are); `onWait` gets the holders once, when the wait starts.
  * NOT for a caller that holds the lock in this same process without saying so: the gate queue reads a slot with this
  * process's pid as a leftover and takes it over.
+ * EVIDENCE-LOCK-1: `fn(locked)` is told whether this write is a locked one (the lock taken here, or `lockHeld`): only
+ * then does it add a journal line (writeLocked). A nested write (an ancestor holds the lock) and a fail-open write add
+ * none, so a recording run reads them as changes outside the lock (the safe direction). `who` names the holder.
  * @returns {{ ran: boolean, value?: unknown, gaveUp?: boolean, waitedMs: number }}
  */
-function withStoreLock(file, fn, { lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait } = {}) {
+function withStoreLock(file, fn, { lockHeld = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, who = null } = {}) {
   const t0 = Date.now();
   const done = (value) => ({ ran: true, value, waitedMs: Date.now() - t0 });
   const GQ = require('./gateQueue.js');
@@ -424,21 +512,22 @@ function withStoreLock(file, fn, { lockHeld = false, waitMs = LOCK_WAIT_MS, poll
     const mark = GQ.parentMark(env);
     return !!mark?.locks.includes(lockToken(file));
   };
-  if (lockHeld || nested()) return done(fn());
+  if (lockHeld) return done(fn(true));
+  if (nested()) return done(fn(false));
   const root = lockRoot(file);
   let failedRounds = 0;
   let announced = false;
   for (;;) {
-    const r = GQ.tryAcquire({ root, slots: 1, who: { kind: 'evidence-append' } });
+    const r = GQ.tryAcquire({ root, slots: 1, who: { kind: 'evidence-append', ...(who ?? {}) } });
     if (r.ok) {
       try {
-        return done(fn());
+        return done(fn(true));
       } finally {
         GQ.release(r.slot);
       }
     }
     failedRounds = r.failed && !r.holders.length ? failedRounds + 1 : 0;
-    if (failedRounds >= LOCK_FAILED_ROUNDS) return done(fn());
+    if (failedRounds >= LOCK_FAILED_ROUNDS) return done(fn(false));
     if (!announced && r.holders.length) {
       announced = true;
       try {
@@ -472,8 +561,11 @@ function append(file, e, o = {}) {
     if (!file || !e) return false;
     const r = withStoreLock(
       file,
-      () => {
-        writeStore(file, add(readStore(file), e));
+      (locked) => {
+        const prevText = readStoreText(file);
+        const next = add(parseStore(prevText), e);
+        if (locked) writeLocked(file, next, { prevText, by: 'append', id: e.id ?? null });
+        else writeStore(file, next);
         return true;
       },
       o,
@@ -486,29 +578,43 @@ function append(file, e, o = {}) {
 
 /**
  * Records a finished run (gates.mjs, in its own process after every gate command has exited). `before` is the store's
- * raw text from readStoreText before the first gate command started. When the text is the same now, the entry is
- * appended. When it changed during the run, the store is put back to `before` and the entry is appended as RED with
- * `tampered: true` (the tamper check at the top). A `tamperReason` from the caller also makes the entry red and tampered
- * (the store stays as it is unless it changed too); `tamper_reason` then names both, and so does `reason` in the result.
- * Never throws. The caller holds the evidence lock (gates.mjs takes it before `before` is read): the appends here never
- * wait for it, and every other writer waits for it (append, withStoreLock), so the compare sees only this run.
- * @param {{ file: string, before: string|null, entry: object|null, tamperReason?: string|null }} r
- * @returns {{ recorded: boolean, tampered: boolean, reason?: string }}
+ * raw text from readStoreText before the first gate command started. EVIDENCE-LOCK-1: the evidence lock is taken here,
+ * only for this compare and write (withStoreLock, bounded by `waitMs`; `lockHeld` when the caller holds it already), so
+ * the run's commands never hold it. When the text is the same now, or every change since `before` was a locked write
+ * (the journal, lockedPath: another run recording, the done command's entry), the entry is appended. When it changed
+ * outside the lock, the store is put back to `before` and the entry is appended as RED with `tampered: true` (the tamper
+ * check at the top). A `tamperReason` from the caller also makes the entry red and tampered (the store stays as it is
+ * unless it changed too); `tamper_reason` then names both, and so does `reason` in the result.
+ * A wait for the lock that ends first records nothing ({ recorded: false, lockWait: true }). Never throws.
+ * @param {{ file: string, before: string|null, entry: object|null, tamperReason?: string|null, lockHeld?: boolean,
+ *   waitMs?: number, pollMs?: number, env?: object, onWait?: Function, who?: object }} r
+ * @returns {{ recorded: boolean, tampered: boolean, reason?: string, lockWait?: boolean }}
  */
-function recordRun({ file, before, entry: e, tamperReason = null }) {
+function recordRun({ file, before, entry: e, tamperReason = null, ...lockOptions }) {
   try {
     if (!file || !e) return { recorded: false, tampered: false };
-    const storeChanged = readStoreText(file) !== before;
-    // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
-    if (!storeChanged && !tamperReason) return { recorded: append(file, e, { lockHeld: true }), tampered: false };
-    const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
-    const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
-    if (storeChanged) writeStore(file, add(parseStore(before), red));
-    const recorded = storeChanged ? true : append(file, red, { lockHeld: true });
-    return { recorded, tampered: true, ...(tamperReason ? { reason } : {}) };
+    const r = withStoreLock(file, (locked) => recordLocked({ file, before, e, tamperReason, locked }), lockOptions);
+    if (!r.ran) return { recorded: false, tampered: false, lockWait: true };
+    return r.value;
   } catch {
     return { recorded: false, tampered: false }; // error-ignored: no evidence is the safe direction
   }
+}
+
+/** recordRun's compare and write, while the evidence lock is held (`locked`: journal the write). */
+function recordLocked({ file, before, e, tamperReason, locked }) {
+  const nowText = readStoreText(file);
+  const storeChanged = nowText !== before && !lockedPath(file, before ?? null, nowText);
+  const write = (store) => (locked ? writeLocked(file, store, { prevText: nowText, by: 'record', id: e.id ?? null }) : writeStore(file, store));
+  if (!storeChanged && !tamperReason) {
+    write(add(parseStore(nowText), e));
+    return { recorded: true, tampered: false };
+  }
+  const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
+  const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
+  // A change outside the lock: the store goes back to what this run saw before its commands.
+  write(add(parseStore(storeChanged ? before : nowText), red));
+  return { recorded: true, tampered: true, ...(tamperReason ? { reason } : {}) };
 }
 
 /**
@@ -1311,6 +1417,11 @@ module.exports = {
   lockRoot,
   lockWaitMs,
   recordRun,
+  journalFile,
+  textHash,
+  readJournal,
+  lockedPath,
+  writeLocked,
   isLegacy,
   trusted,
   coverage,
