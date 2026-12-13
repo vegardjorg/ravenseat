@@ -9,7 +9,8 @@
 // long heavy run without a track tag is shown apart, nothing else; (5) the automatic stop is off by default and never
 // ends a process it cannot confirm as Ravenseat's own guard; (6) overtime per track against factor x estimate;
 // (7) priority: BELOW_NORMAL, never IDLE, and a failure is no error; (8) a real guard run registers itself while it
-// runs, removes the file at the end, lowers its command's priority and tags it. Only processes this test starts run.
+// runs, removes the file at the end and tags its command; with lowerPriority on it is BELOW_NORMAL by the time it
+// registers (read from outside, FLAKY-GUARD-1). Only processes this test starts run.
 // =============================================================
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -390,9 +391,15 @@ describe('a real guard run', () => {
     });
   const why = (r: Run) => `status ${r.status}, signal ${r.signal}, ${r.ms} ms${r.hung ? ', hit the ceiling' : ''}, stderr: ${r.stderr.slice(0, 500)}`;
 
-  it('registers while it runs, removes the file after, lowers the command and tags it', async () => {
+  // FLAKY-GUARD-1: a run with lowerPriority on is BELOW_NORMAL from the guard's lowerSelf to its exit, so its length
+  // was the machine's load, not the code (0.5 s idle, 25 s under two vitest runs and busy threads, 257 s and the
+  // ceiling in PERM-10's receive gate). The register run below stays at normal priority, and the priority run is read
+  // from outside: the test waits on the guard's priority class turning BELOW_NORMAL, gives it the normal class back
+  // and then waits on its register file, so no step waits on CPU time a BELOW_NORMAL process gets only when the
+  // machine is idle.
+  it('registers while it runs, removes the file after and tags the command', async () => {
     const data = tempDir();
-    const meta = PG.metaFor({ processGuard: { lowerPriority: true } }, { folder: data, kind: 'gate', track: 'T-REAL', maxMs: 60_000, command: 'node -e probe' });
+    const meta = PG.metaFor({}, { folder: data, kind: 'gate', track: 'T-REAL', maxMs: 60_000, command: 'node -e probe' });
     const dir = path.join(data, 'processes');
     // The command: its own priority, its environment's tag and meta, and the register as it sees it while running.
     const script =
@@ -405,9 +412,67 @@ describe('a real guard run', () => {
     expect(seen.files).toHaveLength(1);
     expect(seen.track).toBe('T-REAL');
     expect(seen.meta).toBeNull();
-    expect(seen.prio).toBe(os.constants.priority.PRIORITY_BELOW_NORMAL);
+    expect(seen.prio).toBe(os.getPriority()); // lowerPriority is off by default: the command keeps the caller's
     expect(fs.readdirSync(dir)).toEqual([]);
   }, CEILING_MS + 30_000);
+  it('with lowerPriority on, the guard lowers itself to BELOW_NORMAL and registers', async () => {
+    const data = tempDir();
+    const meta = PG.metaFor({ processGuard: { lowerPriority: true } }, { folder: data, kind: 'gate', track: 'T-LOW', maxMs: 60_000, command: 'node -e wait' });
+    const dir = path.join(data, 'processes');
+    const g = spawn(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', 'setInterval(()=>{},1000)'], {
+      stdio: 'ignore',
+      env: PG.withMeta(hermeticEnv(), meta),
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    let exited = false;
+    g.once('exit', () => (exited = true));
+    try {
+      // The signals, read from outside at normal priority: first the guard's priority class turns BELOW_NORMAL (its
+      // lowerSelf, which runs before it registers and spawns the command, so the command inherits the class), then its
+      // register file. The ceiling only ends a guard that never gets there; an early exit fails at once.
+      const pid = g.pid as number;
+      const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL;
+      const file = path.join(dir, `${pid}.json`);
+      const prioOf = () => {
+        try {
+          return os.getPriority(pid);
+        } catch {
+          return null; // not started yet, or gone (then `exited` ends the wait)
+        }
+      };
+      const until = async (done: () => boolean) => {
+        const t0 = Date.now();
+        while (!done() && !exited && Date.now() - t0 < CEILING_MS) await new Promise((res) => setTimeout(res, 50));
+        return Date.now() - t0;
+      };
+      const msLow = await until(() => prioOf() === LOW);
+      expect(prioOf(), `not BELOW_NORMAL after ${msLow} ms, guard exited: ${exited}`).toBe(LOW);
+      // Give the guard its normal class back, so the rest (register, spawn) does not wait on the machine's load. POSIX
+      // may refuse a non-root caller to raise it again; the rest then runs at nice 10, which still gets its share there.
+      try {
+        os.setPriority(pid, os.constants.priority.PRIORITY_NORMAL);
+      } catch {
+        // see above
+      }
+      const msFile = await until(() => fs.existsSync(file));
+      expect(fs.existsSync(file), `no register file after ${msFile} ms, guard exited: ${exited}`).toBe(true);
+      const row = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(row).toMatchObject({ pid, parentPid: process.pid, track: 'T-LOW', kind: 'gate' });
+    } finally {
+      TR.killTree(g.pid as number);
+    }
+    if (!exited) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, CEILING_MS);
+        g.once('exit', () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    }
+    expect(TR.alive(g.pid as number)).toBe(false);
+  }, 2 * CEILING_MS + 30_000);
   it('identify confirms a real guard (one this test started, and ends)', async () => {
     const g = spawn(process.execPath, [TR_PATH, 'guard', String(process.pid), 'exec', process.execPath, '-e', 'setTimeout(()=>{},60000)'], {
       stdio: 'ignore',
