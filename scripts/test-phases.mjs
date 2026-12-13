@@ -51,7 +51,11 @@ import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './t
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { isRpcTimeout, kindLine } = require('../plugin/scripts/orchestrator/lib/outputTrim.js');
+// DEVTEST-ISOLATE-1: required where it is used, never at load. A copy of this script in another project has no
+// plugin/ beside it, and a load-time require there crashed with MODULE_NOT_FOUND before the one-line refusal in main().
+const outputTrim = () => require('../plugin/scripts/orchestrator/lib/outputTrim.js');
+const isRpcTimeout = (text) => outputTrim().isRpcTimeout(text);
+const kindLine = (k) => outputTrim().kindLine(k);
 
 // INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
 // switch) made vitest load itself twice under two spellings of one path and fail with "Vitest failed to find the
