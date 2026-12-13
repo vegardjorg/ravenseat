@@ -477,13 +477,12 @@ export async function mergeSteps({
       };
     // Review 13.12 P2: uncommitted changes in the main tree on a file the fast-forward changes would make it fail after
     // the gate (minutes to hours): said now, before the gate, as merge --batch does.
-    const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
-    const dirtyList = (uncommittedPaths() ?? []).map(norm);
-    const dirty = new Set(dirtyList);
-    // git status names a wholly untracked folder once, as "lib/": every file under it is in the way too.
-    const dirtyDirs = dirtyList.filter((p) => p.endsWith('/'));
+    // LOG-11: the one match merge --batch uses too (lib/mergeUserWork.js conflictingLocalPaths). git status names a wholly
+    // untracked folder once, as "lib/": an incoming file under it is in the way only when it is really there.
     const ffFiles = (git(['diff', '--name-only', before, merged]) ?? '').split(/\r?\n/).filter(Boolean);
-    const inWay = ffFiles.filter((p) => dirty.has(norm(p)) || dirtyDirs.some((d) => norm(p).startsWith(d)));
+    const inWay = require('./lib/mergeUserWork.js')
+      .conflictingLocalPaths({ dirty: uncommittedPaths() ?? [], incoming: ffFiles, exists: (p) => fs.existsSync(path.join(GIT_ROOT, p)) })
+      .map((x) => x.path);
     if (inWay.length)
       return {
         kind: 'fail',

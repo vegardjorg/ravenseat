@@ -32,9 +32,9 @@ function countingGate(red: boolean) {
 }
 
 /** A project with task A delivered on queue/A and the given quick gate. */
-function setup(red: boolean) {
+function setup(red: boolean, config: Record<string, unknown> = {}) {
   const g = countingGate(red);
-  const p = project({ gates: [g.command], tasks: [task('A')] });
+  const p = project({ gates: [g.command], tasks: [task('A')], config });
   const scratch = p.localDelivers('A');
   // The report is written just before the task's start time is set: move it after the start, as a real delivery is.
   const later = Date.now() / 1000 + 60;
@@ -89,6 +89,85 @@ describe('RCV-DEDUP-1 (1): a second receive of the same id attaches to the live 
     expect(r.out).toMatch(/no wait-mode run to attach to/);
     expect(g.runs()).toBe(0);
     expect(A().status).toBe('running');
+  }, 240_000);
+});
+
+describe('LOG-6: a refused second receive leaves the live receive\'s review package alone', () => {
+  it('with a live receive of A, a second receive is refused and rev-A is unchanged (not removed and made again)', () => {
+    const { p, g, scratch } = setup(false);
+    const pkg = path.join(scratch, 'rev-A');
+    fs.mkdirSync(path.join(pkg, 'files'), { recursive: true });
+    fs.writeFileSync(path.join(pkg, '00-package.md'), 'the live receive\'s package\n');
+    liveReceive(p, { run: false });
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/ALREADY RECEIVING: A/);
+    expect(g.runs()).toBe(0);
+    expect(fs.readFileSync(path.join(pkg, '00-package.md'), 'utf8')).toBe('the live receive\'s package\n');
+    expect(fs.readdirSync(pkg).sort()).toEqual(['00-package.md', 'files']);
+  }, 240_000);
+
+  it('a delivery from another attempt (CLW-1) is refused before the last package is replaced', () => {
+    const { p, g, scratch } = setup(false);
+    const qf = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(qf, 'utf8'));
+    const t = q.tasks.find((x: { id: string }) => x.id === 'A');
+    t.attempts = [{ id: 'a2', state: 'running', reserved_at: new Date().toISOString() }];
+    fs.writeFileSync(qf, JSON.stringify(q));
+    const pkg = path.join(scratch, 'rev-A');
+    fs.mkdirSync(path.join(pkg, 'files'), { recursive: true });
+    fs.writeFileSync(path.join(pkg, '00-package.md'), 'the last package\n');
+    const r = p.run('receive', 'A', '--result', 'RESULT status=DONE branch=queue/A commits=1 attempt=a1');
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toMatch(/the delivery is from another attempt \(--result names attempt a1\), not from the current attempt a2/);
+    expect(g.runs()).toBe(0);
+    expect(fs.readFileSync(path.join(pkg, '00-package.md'), 'utf8')).toBe('the last package\n');
+  }, 240_000);
+});
+
+describe('LOG-10: --rerun-gates reuses no earlier result and defers nothing', () => {
+  it('a green run on the unchanged tip is reused without the flag and run anew with it', () => {
+    const { p, g, A } = setup(false);
+    const first = p.run('receive', 'A');
+    expect(first.code, first.out).toBe(0);
+    expect(g.runs()).toBe(1);
+    const again = p.run('receive', 'A');
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toMatch(/not run again/);
+    expect(g.runs()).toBe(1);
+    const rerun = p.run('receive', 'A', '--rerun-gates');
+    expect(rerun.code, rerun.out).toBe(0);
+    expect(rerun.out).toMatch(/--rerun-gates: A's quick gates run anew/);
+    expect(g.runs(), rerun.out).toBe(2);
+    expect(A().gate_check).toMatchObject({ ok: true });
+    expect(A().gate_check?.ran).not.toBe(false);
+  }, 240_000);
+
+  it('a wide gate (receiveChecks.wideProbe says FULL) is deferred without the flag and runs with it', () => {
+    const probe = path.join(tmp('rcvdedup-probe-'), 'probe.cjs');
+    fs.writeFileSync(probe, "console.log('test:changed: FULL: lib/A.ts reaches a core file (0.1 s)');\n");
+    const { p, g, A } = setup(false, { receiveChecks: { wideProbe: `node "${probe}"` } });
+    const first = p.run('receive', 'A');
+    expect(first.code, first.out).toBe(0);
+    expect(first.out).toMatch(/GATE DEFERRED/);
+    expect(g.runs()).toBe(0);
+    const rerun = p.run('receive', 'A', '--rerun-gates');
+    expect(rerun.code, rerun.out).toBe(0);
+    expect(rerun.out).not.toMatch(/GATE DEFERRED/);
+    expect(g.runs(), rerun.out).toBe(1);
+    expect(A().gate_check).toMatchObject({ ok: true });
+  }, 240_000);
+
+  it('a rerun the time budget stops says plainly that no new result was recorded', () => {
+    const dir = tmp('rcvdedup-sleep-');
+    const file = path.join(dir, 'gate.cjs');
+    fs.writeFileSync(file, "console.log('RUN  v3.2.4'); setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 20000);\n");
+    const p = project({ gates: [`node "${file}"`], tasks: [task('A')], config: { baseGate: { timeoutSec: 2 } } });
+    p.localDelivers('A');
+    const r = p.run('receive', 'A', '--rerun-gates');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/GATE TIMEOUT: A's quick gates stopped/);
+    expect(r.out).toMatch(/NO NEW GATE RESULT: --rerun-gates asked for a fresh run of A's quick gates, but the run stopped at its time budget/);
   }, 240_000);
 });
 

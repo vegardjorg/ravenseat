@@ -21,7 +21,7 @@ import { attemptRows, gitLarge, gitShowAt, lastTrackReply, missionMark, readTime
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
 import {
-  catalogRulesFor, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, reviewNewNames, scopeNotesFor,
+  catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, reviewNewNames, scopeNotesFor,
   logSecretTestFakes, secretScanLines,
 } from './receiveChecks.mjs';
 
@@ -53,6 +53,9 @@ export function receiveIntake() {
   const branch = o0.branch ?? branchFor(id);
   const gi = branchInfo(branch);
   if (!gi.exists) die(`Branch ${branch} does not exist.`);
+  // LOG-6 (RCV-DEDUP-1): one receive per track, claimed before the first write (the queue, the package folder rev-<id>
+  // below), so a second receive of the same id is refused with ALREADY RECEIVING and leaves the live one's package alone.
+  claimReceive(id);
   /** Prints the track's owner questions. They would otherwise stay in a file nobody opens. */
   const printQuestion = (asked) => {
     console.log(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
@@ -114,6 +117,23 @@ export function receiveIntake() {
   }
   const scope = `${BASE}...${branch}`;
   const folder = path.join(scratch, `rev-${id}`);
+  // The track's answer (from the transcript), track-result.md and handover.md from the track folder in the scratchpad.
+  const agents = taskAgents(o0);
+  // The attempt (lib/logic/attempt.js): its rows are read here, before the lock and after taskAgents wrote any killed
+  // agent's row. Every way out of receive below records on it, so the fix round a red check starts is a new attempt.
+  const attemptLog = attemptRows([o0]);
+  const trackReply = lastTrackReply(agents);
+  // Adoption: the newest report in the orchestrator's and the task's scratchpad, also from a fix round (<id>-r<N>/).
+  const trackFound = trackReport(o0, [scratch, o0.scratchpad ?? null]);
+  const reportPath = trackFound.report?.path && fs.existsSync(trackFound.report.path) ? trackFound.report.path : null;
+  const reportText = reportPath ? fs.readFileSync(reportPath, 'utf8') : null;
+  const result =
+    L.parseResult(val('--result')) ??
+    L.parseResult(trackReply) ??
+    L.parseResult(reportText);
+  // CLW-1: a delivery that names another attempt stops here, before anything is printed as its word or recorded.
+  // LOG-6: also before the package folder below is replaced, so a refused delivery leaves the last package as it was.
+  stopOnForeignAttempt(o0, { reply: trackReply, reportText, reportPath: trackFound.report?.path ?? null });
   // The package is made again every time (a new round after a fix replaces the old one). Only files we made ourselves.
   fs.rmSync(folder, { recursive: true, force: true });
   fs.mkdirSync(path.join(folder, 'files'), { recursive: true });
@@ -125,22 +145,14 @@ export function receiveIntake() {
     gitLarge(['diff', '--name-status', '--no-renames', scope]),
     gitLarge(['diff', '--numstat', '--no-renames', scope]),
   );
-  // The track's answer (from the transcript), track-result.md and handover.md from the track folder in the scratchpad.
-  const agents = taskAgents(o0);
-  // The attempt (lib/logic/attempt.js): its rows are read here, before the lock and after taskAgents wrote any killed
-  // agent's row. Every way out of receive below records on it, so the fix round a red check starts is a new attempt.
-  const attemptLog = attemptRows([o0]);
-  const trackReply = lastTrackReply(agents);
   const files = {};
   if (trackReply) {
     // Agent text: redacted before it is stored, withheld if that fails (lib/storeText.js, lib/sinkRegister.js).
     fs.writeFileSync(path.join(folder, 'trackReply.md'), require('./lib/storeText.js').storeText(trackReply));
     files.trackReply = true;
   }
-  // Adoption: the newest report in the orchestrator's and the task's scratchpad, also from a fix round (<id>-r<N>/).
-  const trackFound = trackReport(o0, [scratch, o0.scratchpad ?? null]);
   for (const [k, measure, n] of [
-    [trackFound.report?.path, 'trackReport.md', 'report'],
+    [reportPath, 'trackReport.md', 'report'],
     [trackFound.handover?.path, 'handover.md', 'handover'],
   ]) {
     if (k && fs.existsSync(k)) {
@@ -148,15 +160,6 @@ export function receiveIntake() {
       files[n] = true;
     }
   }
-  const reportText = files.report
-    ? fs.readFileSync(path.join(folder, 'trackReport.md'), 'utf8')
-    : null;
-  const result =
-    L.parseResult(val('--result')) ??
-    L.parseResult(trackReply) ??
-    L.parseResult(reportText);
-  // CLW-1: a delivery that names another attempt stops here, before anything is printed as its word or recorded.
-  stopOnForeignAttempt(o0, { reply: trackReply, reportText, reportPath: trackFound.report?.path ?? null });
   const asked = L.trackQuestion({ result, reportText, reply: trackReply });
   // Owner claims without this mission's owner mark (lib/ownerMark.js, roadmap 0æ N4): a line and a package section.
   const OM = require('./lib/ownerMark.js');
