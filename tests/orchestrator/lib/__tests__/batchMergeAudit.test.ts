@@ -105,8 +105,18 @@ function project({ extra = {}, runner = true, baseFiles = {} }: { extra?: Record
       `  fs.appendFileSync(${JSON.stringify(steps)}, step + '\\n');`,
       '  const repo = process.env.QUEUE_GIT;',
       "  if (step === 'batch-gate' || step === 'batch-files') {",
+      // move-base: a commit lands on develop while the first batch gate runs (the base moves mid-batch).
+      `    const move = ${JSON.stringify(path.join(folder, 'move-base'))};`,
+      "    if (step === 'batch-gate' && fs.existsSync(move)) {",
+      '      fs.rmSync(move);',
+      "      const c = spawnSync('git', ['-C', repo, 'commit-tree', 'develop^{tree}', '-p', 'develop', '-m', 'moved'], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } }).stdout.trim();",
+      "      spawnSync('git', ['-C', repo, 'update-ref', 'refs/heads/develop', c]);",
+      '    }',
       "    const broken = spawnSync('git', ['-C', repo, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
       "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
+      // red-out.txt: the gate's own red line (else a red test file and its vitest run-only command).
+      `    const redFile = ${JSON.stringify(path.join(folder, 'red-out.txt'))};`,
+      "    if (step === 'batch-gate' && fs.existsSync(redFile)) return { code: 1, out: fs.readFileSync(redFile, 'utf8') };",
       "    return { code: 1, out: 'RED: 1 of 1 gate(s) failed\\nRed test files (1): test/broken.test.ts. Run only them: npx vitest run test/broken.test.ts\\n' };",
       '  }',
       "  return { code: 0, out: 'ALL GREEN' };",
@@ -201,6 +211,9 @@ describe('BM-AUDIT-1 P0-1: runTimes reads the test-phases rows and counts the wh
     expect(BM.runTimes([], { gateRows: green, commands: FULL }).F).toBe(2040);
     // No gate rows: the suite alone, as before.
     expect(BM.runTimes(rows, { gateRows: [], commands: FULL }).F).toBe(2400);
+    // Review L1: the suite has no gate-row times (only lint and redteam ran): redteam is still added, not taken as the suite.
+    const noSuite = [gateRow({ 'npm run lint': 10, 'npm run redteam': 20 })];
+    expect(BM.runTimes(rows, { gateRows: noSuite, commands: FULL }).F).toBe(2430);
   });
 
   it('pulse-check raises MERGE BATCH on a seeded log that has only test-phases suite rows', async () => {
@@ -287,6 +300,57 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     expect(p.find('A').status).toBe('review');
   });
 
+  // Review M1: red is recorded only when the base gate would see it, as green is recorded only when it ran.
+  const wider = { gates: { quick: ['node check.js'], full: ['node check.js', 'node redteam.js'] }, baseGate: { enabled: true, commands: ['node check.js'] } };
+
+  it('M1: a base red in a base gate command (named by the gate) is recorded red, though the full gate runs more', async () => {
+    const p = project({ extra: wider, baseFiles: { 'broken.txt': 'on the base\n' } });
+    const base = p.seedGreenBase();
+    fs.writeFileSync(path.join(p.folder, 'red-out.txt'), 'RED: 1 of 2 gate(s) failed\nRed test files (1): node check.js. Run only them: node check.js\n');
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('BASE RED');
+    expect(p.health().current).toMatchObject({ tip: base, status: 'red', failed: 'node check.js' });
+  });
+
+  it('M1: a base red in a command the base gate never runs (redteam) is not recorded: BASE UNCHECKED', async () => {
+    const p = project({ extra: wider, baseFiles: { 'broken.txt': 'on the base\n' } });
+    const base = p.seedGreenBase();
+    fs.writeFileSync(path.join(p.folder, 'red-out.txt'), 'RED: 1 of 2 gate(s) failed\nRed test files (1): node redteam.js. Run only them: node redteam.js\n');
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/BASE UNCHECKED: develop at \w+ is red under the batch gate \(node redteam\.js\)/);
+    expect(r.out).not.toContain('BASE RED');
+    expect(p.health().current).toMatchObject({ tip: base, status: 'green' });
+    // A red test file (no command the base gate names) under a full gate the base gate does not cover: not recorded.
+    expect(BM.baseRedCovered({ commands: ['npx vitest run test/broken.test.ts'] }, ['node check.js'], wider.gates.full).covered).toBe(false);
+  });
+
+  it('nothing is recorded with the base gate off, or when the base moved during the batch', async () => {
+    const off = project({ extra: { gates: { quick: ['node check.js'], full: ['node check.js'] } }, baseFiles: { 'broken.txt': 'on the base\n' } });
+    off.track('A', { 'a.txt': 'A\n' });
+    off.track('B', { 'b.txt': 'B\n' });
+    const r1 = await off.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r1.out).toContain('NOT MERGED');
+    expect(r1.out).not.toContain('BASE RED');
+    expect(fs.existsSync(path.join(off.folder, 'base-health.json'))).toBe(false);
+
+    const moved = project({ extra: on(['node check.js']), baseFiles: { 'broken.txt': 'on the base\n' } });
+    const base = moved.seedGreenBase();
+    moved.track('A', { 'a.txt': 'A\n' });
+    moved.track('B', { 'b.txt': 'B\n' });
+    fs.writeFileSync(path.join(moved.folder, 'move-base'), '');
+    const r2 = await moved.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r2.out).toContain('NOT MERGED');
+    expect(moved.g(['rev-parse', 'develop'])).not.toBe(base);
+    expect(r2.out).not.toContain('BASE RED');
+    expect(moved.health().current).toMatchObject({ tip: base, status: 'green' });
+  });
+
   it('a green batch whose gate ran every baseGate command records BASE GREEN on the tip', async () => {
     const p = project({ extra: on(['node check.js']) });
     p.seedGreenBase();
@@ -315,5 +379,11 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     expect(BM.baseCovered(['npm run lint'], ['npm  run lint ', 'npm test'])).toEqual({ covered: true, missing: [] });
     expect(BM.baseCovered(['npm run lint', 'node smoke.js'], ['npm run lint'])).toEqual({ covered: false, missing: ['node smoke.js'] });
     expect(BM.baseCovered([], ['npm run lint']).covered).toBe(false);
+    // baseRedCovered (review M1): a named red base gate command, or a base gate that runs every full gate command.
+    const full = ['npm run lint', 'node scripts/test-phases.mjs', 'npm run redteam'];
+    expect(BM.baseRedCovered({ commands: ['npm run lint'] }, ['npm run lint'], full)).toEqual({ covered: true, red: ['npm run lint'] });
+    expect(BM.baseRedCovered({ commands: ['npm run redteam'] }, ['npm run lint'], full).covered).toBe(false);
+    expect(BM.baseRedCovered({ commands: [] }, ['npm run lint'], full).covered).toBe(false);
+    expect(BM.baseRedCovered({ commands: [] }, full, full).covered).toBe(true);
   });
 });

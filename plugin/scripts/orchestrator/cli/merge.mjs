@@ -738,11 +738,20 @@ function landBatch({ result, mainHead, lockCtl }) {
  * BM-AUDIT-1 (P0-4): the culprit search proved the base itself red (lib/batchMerge.js runBatch baseRed): base-health.json
  * says so, as a red base gate would (recordVerdict: the red record and its fix task, or the open one reused), so the next
  * merge does not pay another full run to learn it. Only while the base is still at the head the batch was packed on, and
- * only with the base gate on.
+ * only with the base gate on. Review M1: only a red the base gate would see (lib/batchMerge.js baseRedCovered); a red in a
+ * command the base gate never runs is said (BASE UNCHECKED) and not recorded, as finishBatch does for green.
  */
 function recordBaseRed(result, mainHead) {
   if (!result.baseRed || !BASE_SETUP.enabled) return;
   if (gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]) !== mainHead) return;
+  const cover = BM.baseRedCovered(result.baseRed, BASE_SETUP.commands, require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
+  if (!cover.covered) {
+    console.log(
+      `BASE UNCHECKED: ${BASE} at ${short(mainHead)} is red under the batch gate (${cover.red.join(' ; ') || 'the full gate'}), ` +
+        'which the base gate commands do not cover, so no red is recorded; fix it as a task, or let the base gate decide.',
+    );
+    return;
+  }
   const cur = readHealth().current;
   const wasRed = cur?.status === 'red' ? cur : null;
   const failed = result.baseRed.commands.length ? result.baseRed.commands.join(' ; ') : null;

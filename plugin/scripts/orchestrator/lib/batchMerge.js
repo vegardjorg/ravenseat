@@ -827,8 +827,9 @@ function fullGateSec(gateRows, commands) {
  * such row.
  * BM-AUDIT-1 (P0-1): F is the batch gate, which runs every command of gates.full (`commands`), not the suite alone. With
  * the time log's full gate rows (`gateRows`), the other commands (lint, redteam) are added to the suite's time: the
- * suite command is the one that takes the most time in those rows (its own time comes from test-runs.jsonl, which a red
- * full gate still measures), each other command adds its median green time (else its median time). Without a suite row
+ * suite command is the test-phases command, else the one that takes the most time in those rows (its own time comes
+ * from test-runs.jsonl, which a red full gate still measures); each other command adds its median green time (else its
+ * median time). Without a suite row
  * F is the sum of the commands' green times when every one has one, else null. Pure.
  * @param {object[]} rows test-runs.jsonl rows
  * @param {{ gateRows?: object[], commands?: string[] }} [x]
@@ -847,8 +848,11 @@ function runTimes(rows, { gateRows = null, commands = null } = {}) {
     const all = list.map((c) => per[c].green);
     return { Q, F: all.every((s) => s != null) ? all.reduce((t, s) => t + s, 0) : null };
   }
+  // The suite's time is the test-phases rows': its command is the one that runs scripts/test-phases.mjs (review L1: by
+  // name, so a suite with no gate-row times never makes redteam the suite and drops it from F); else the longest one.
   const measured = list.filter((c) => per[c].any != null);
-  const suiteCmd = measured.length ? measured.reduce((m, c) => (per[c].any > per[m].any ? c : m)) : null;
+  const suiteCmd = list.find((c) => /\btest-phases(?:\.mjs)?\b/.test(c)) ??
+    (measured.length ? measured.reduce((m, c) => (per[c].any > per[m].any ? c : m)) : null);
   const rest = list.filter((c) => c !== suiteCmd).reduce((t, c) => t + (per[c].green ?? per[c].any ?? 0), 0);
   return { Q, F: Math.round((suite + rest) * 10) / 10 };
 }
@@ -865,6 +869,20 @@ function baseCovered(baseCommands, gateCommands) {
   const want = (baseCommands ?? []).map(key).filter(Boolean);
   const missing = want.filter((c) => !ran.has(c));
   return { covered: want.length > 0 && !missing.length, missing };
+}
+
+/**
+ * BM-AUDIT-1 (P0-4, review M1): is a red the culprit search proved on the base (runBatch baseRed) a red of the base
+ * gate? The same coverage rule as baseCovered, the other way: yes when every red command it names is a base gate command
+ * (a red lint, gates.mjs's RED_COMMANDS_ONLY line), or when the base gate runs every full gate command (then any red of
+ * the full gate is one of the base gate). Else the red is in a command the base gate never runs (redteam, a suite file
+ * the base gate does not reach): recorded red, the base fix task's own base check would go green without a fix. Pure.
+ * @returns {{ covered: boolean, red: string[] }} red: the red commands as named, for the note
+ */
+function baseRedCovered(baseRed, baseCommands, gateCommands) {
+  const red = (baseRed?.commands ?? []).filter((c) => typeof c === 'string' && c.trim());
+  if (red.length && baseCovered(red, baseCommands).covered) return { covered: true, red };
+  return { covered: baseCovered(gateCommands, baseCommands).covered, red };
 }
 
 /**
@@ -1235,6 +1253,7 @@ module.exports = {
   runTimes,
   fullGateSec,
   baseCovered,
+  baseRedCovered,
   batchCost,
   verdictLine,
   batchTrigger,
