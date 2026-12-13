@@ -93,7 +93,7 @@ import { execFileSync } from 'node:child_process';
 
 import { a, branchFor, CONFIG, CLI, FILE, FOLDER, FOLLOW_FILE, git, GIT_ROOT, HERE, KK, L, LOCK, MAIN_TREE, planCount, require, SF } from './context.mjs';
 import { storeDoctorRows, storeJournalFix, storeJournalRows } from './store.mjs';
-import { cloudSetupFacts } from './cloud.mjs';
+import { cloudSetupFacts } from './cloudParts.mjs';
 import { BASELINE_CHECKS } from './doctorBaseline.mjs';
 import { REPO_CHECKS } from './doctorRepo.mjs';
 import { fixtureDoctorLine, idleGuardLines } from './inspection.mjs';
