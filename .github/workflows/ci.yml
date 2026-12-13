@@ -1,4 +1,6 @@
-# CI for Ravenseat: the full test suite on Linux and Windows, on every push to main and every pull request.
+# CI for Ravenseat: the full test suite on Linux and Windows, on every push to main or a batch/ branch and every pull request.
+# A batch/<date>-<n> branch holds the exact tip that goes to main next: a green push run on it is the push proof
+# (push.ciProof, owner 13.12), so the full suite runs here instead of for 45 min on the owner's machine.
 # Actions are pinned by commit SHA (the tag in the comment), so a moved tag cannot change what runs here.
 # Windows node 22 runs as 3 shards (the whole suite in one Windows job took about 25 min); `shards-complete` fails
 # unless every test file ran in one of them and every shard passed. Windows node 20 runs weekly (ci-weekly.yml).
@@ -6,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'batch/**']
   pull_request:
   workflow_dispatch:
     inputs:
