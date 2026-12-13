@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SWEEP_AGE_MS, sweepOldTempFolders } from './redteam/project';
+import { SWEEP_AGE_MS, sweepOldTempFolders, sweepTakes } from './redteam/project';
 
 const NOW = Date.now();
 const OLD = (NOW - SWEEP_AGE_MS - 3_600_000) / 1000;
@@ -35,8 +35,8 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
     fake = fs.mkdtempSync(path.join(os.tmpdir(), 'tstl7-'));
     const root = path.join(fake, 'tmp');
     folder('ravenseat-wait-abc123', OLD);
-    folder('rs-recipes-xyz', OLD);
-    folder('queue-ct-repo-1', OLD);
+    folder('rs-recipes-xyz789', OLD);
+    folder('queue-ct-repo-Ab12Cd', OLD);
     folder('ravenseat-fresh-1', NEW);
     folder('other-tool-old', OLD);
     folder('ravenseatish-old', OLD);
@@ -47,7 +47,7 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
 
     const r = sweepOldTempFolders({ root, now: NOW });
 
-    expect(r.removed.sort()).toEqual(['queue-ct-repo-1', 'ravenseat-wait-abc123', 'rs-recipes-xyz']);
+    expect(r.removed.sort()).toEqual(['queue-ct-repo-Ab12Cd', 'ravenseat-wait-abc123', 'rs-recipes-xyz789']);
     expect(r.failed).toEqual([]);
     expect(fs.readdirSync(root).sort()).toEqual(['kept-target', 'other-tool-old', 'ravenseat-fresh-1', 'ravenseatish-old', 'rs-link-old', 'rs-rtrun-a.ledger']);
   });
@@ -58,16 +58,65 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
     const target = path.join(fake, 'main-node_modules');
     fs.mkdirSync(target);
     fs.writeFileSync(path.join(target, 'keep.js'), 'x');
-    const dir = folder('queue-wt-old', NEW);
+    const dir = folder('queue-wt-old123', NEW);
     fs.symlinkSync(target, path.join(dir, 'node_modules'), 'junction');
     fs.utimesSync(dir, OLD, OLD);
 
-    expect(sweepOldTempFolders({ root, now: NOW }).removed).toEqual(['queue-wt-old']);
+    expect(sweepOldTempFolders({ root, now: NOW }).removed).toEqual(['queue-wt-old123']);
     expect(fs.existsSync(dir)).toBe(false);
     expect(fs.readFileSync(path.join(target, 'keep.js'), 'utf8')).toBe('x');
   });
 
   it('a missing root is no error', () => {
     expect(sweepOldTempFolders({ root: path.join(os.tmpdir(), 'tstl7-none', 'gone'), now: NOW })).toEqual({ removed: [], failed: [] });
+  });
+
+  // Review EX-S7 r1 M1: the product keeps long-lived state in os.tmpdir() under the same prefixes (track scratchpads,
+  // hook state, the gate queue). Old as they may be, the sweep never takes them.
+  it('the product state folders stay, however old', () => {
+    fake = fs.mkdtempSync(path.join(os.tmpdir(), 'tstl7-'));
+    const root = path.join(fake, 'tmp');
+    const product = [
+      'queue-track', 'queue-track-end', 'queue-track-context-guard', 'queue-write-warn', 'queue-read-hint', 'queue-loop-hint',
+      'queue-skill-hint', 'queue-read-first', 'ravenseat-heavy', 'ravenseat-gate-queue-vegard', 'ravenseat-gate-queue-abcdef',
+      'ravenseat-owner-ack-a1b2c3', 'ravenseat-kickstart-Ab12Cd', 'ravenseat-issues-Ab12Cd', 'ravenseat-review-rest-Ab12Cd',
+      'ravenseat-setup-merge-Ab12Cd', 'rs-away-Ab12Cd', 'rs-batch-Ab12Cd',
+    ];
+    for (const n of product) folder(n, OLD);
+    expect(sweepOldTempFolders({ root, now: NOW }).removed).toEqual([]);
+    expect(fs.readdirSync(root).sort()).toEqual([...product].sort());
+  });
+
+  it('a folder whose content changed within the day stays, though the folder itself looks old', () => {
+    fake = fs.mkdtempSync(path.join(os.tmpdir(), 'tstl7-'));
+    const root = path.join(fake, 'tmp');
+    const dir = folder('ravenseat-wait-Zz9Yy8', OLD);
+    fs.utimesSync(path.join(dir, 'f.txt'), NEW, NEW);
+    expect(sweepOldTempFolders({ root, now: NOW }).removed).toEqual([]);
+  });
+
+  // Guard for new product folders: every temp name literal in the product code with our prefixes, plain or as a
+  // mkdtemp prefix with a random tail, is never taken. A new product folder that would be swept turns this red.
+  it('no temp folder name in the product code can be swept', () => {
+    const repo = path.resolve(__dirname, '..', '..', '..');
+    const files: string[] = [];
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.name === 'node_modules' || e.name === '__tests__' || e.name.startsWith('.')) continue;
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(m?js|cjs)$/.test(e.name)) files.push(p);
+      }
+    };
+    for (const d of ['plugin/scripts', 'scripts']) if (fs.existsSync(path.join(repo, d))) walk(path.join(repo, d));
+    const names = new Set<string>();
+    for (const f of files) {
+      const t = fs.readFileSync(f, 'utf8');
+      if (!t.includes('tmpdir')) continue;
+      for (const m of t.matchAll(/['"`]((?:ravenseat|rs|queue)-[A-Za-z0-9_.-]*)/g)) names.add(m[1]);
+    }
+    expect(names.size).toBeGreaterThan(10);
+    const taken = [...names].filter((n) => [n, `${n}Ab12Cd`, `${n}-Ab12Cd`].some((x) => sweepTakes(x)));
+    expect(taken).toEqual([]);
   });
 });
