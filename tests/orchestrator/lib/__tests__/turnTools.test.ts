@@ -549,3 +549,43 @@ describe('TOK-1: first-turn context per agent type', () => {
     expect(s.first_turn).toEqual({ agents: 0, median: null, max: null, skipped: 0 });
   });
 });
+
+// TOK-3 step 1: a whole Read (no offset, no limit) of a saved tool output (<session>/tool-results/<id>.txt) is counted
+// per group, with the characters it brought back. Measurement only: the owner decides on a deny rule with the numbers.
+describe('TOK-3: whole Reads of saved tool outputs', () => {
+  const SAVED = '/home/u/.claude/projects/p/sess-1/tool-results/toolu_01abc.txt';
+  const WIN_SAVED = 'C:\\Users\\u\\.claude\\projects\\p\\sess-1\\tool-results\\b2.txt';
+  const agent = () =>
+    [
+      prompt(0, 'go'),
+      ...turn('k1', 1, [read('k-u1', SAVED)]),
+      results(2, [['k-u1', 'x'.repeat(20_000)]]),
+      ...turn('k2', 3, [use('k-u2', 'Read', { file_path: SAVED, offset: 1, limit: 100 })]),
+      results(4, [['k-u2', 'y'.repeat(3_000)]]),
+      ...turn('k3', 5, [read('k-u3', WIN_SAVED), read('k-u4', `${ROOT}/src/a.js`)]),
+      results(6, [['k-u3', 'z'.repeat(8_000)], ['k-u4', 'w'.repeat(9_000)]]),
+      ...turn('k4', 7, [use('k-u5', 'Read', { file_path: SAVED, limit: 50 })]),
+      results(8, [['k-u5', 'v'.repeat(500)]]),
+    ].join('\n') + '\n';
+
+  it('counts only whole Reads under tool-results/, with their characters; offset or limit, or another file, do not count', () => {
+    expect(summaryOf(agent()).tool_output_reads).toEqual({ count: 2, chars: 28_000, approx_tokens: 7_000 });
+  });
+
+  it('the group line says the count and the size; none gives no line', () => {
+    const rep = TT.turnsAndTools({
+      transcripts: [
+        { group: 'track', session: null, main: false, detail: detailOf(agent()) },
+        { group: 'track', session: null, main: false, detail: detailOf(agent()) },
+      ],
+      roots: [ROOT],
+    });
+    expect(rep.groups[0].tool_output_reads).toEqual({ count: 4, chars: 56_000, approx_tokens: 14_000 });
+    const lines = TT.turnsToolsLines(rep, 'x').join('\n');
+    expect(lines).toMatch(/whole reads of saved tool outputs 4, 56k chars \(~14k tokens\)/);
+    expect(lines).not.toMatch(/[–—]/);
+    const none = TT.turnsAndTools({ transcripts: [{ group: 'track', session: null, main: false, detail: detailOf(session()) }], roots: [ROOT] });
+    expect(none.groups[0].tool_output_reads).toEqual({ count: 0, chars: 0, approx_tokens: 0 });
+    expect(TT.turnsToolsLines(none, 'x').join('\n')).not.toMatch(/saved tool outputs/);
+  });
+});
