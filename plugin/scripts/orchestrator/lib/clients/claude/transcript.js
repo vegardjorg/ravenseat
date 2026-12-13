@@ -83,12 +83,17 @@ function findAgentTranscript(dir, agentId) {
   return null;
 }
 
-/** The text of an agent's transcript, or null when it is missing, unreadable or larger than maxBytes. */
+/**
+ * The text of an agent's transcript, or null when it is missing, unreadable or larger than maxBytes. It holds the whole
+ * file, so product code does not call it (TM-STREAM-2: the hook-context cost guard streams with findAgentTranscript +
+ * readLines); it stays for the client contract and reads only below maxBytes, through readSlice.
+ */
 function readAgentTranscript(dir, agentId, { maxBytes = Infinity } = {}) {
   try {
     const p = findAgentTranscript(dir, agentId);
     if (!p) return null;
-    return fs.statSync(p).size > maxBytes ? null : fs.readFileSync(p, 'utf8');
+    const size = fs.statSync(p).size;
+    return size > maxBytes ? null : readSlice(p, 0, size);
   } catch {
     return null; // error-ignored: the caller falls back to the time log
   }

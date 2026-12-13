@@ -476,10 +476,10 @@ describe('queue.mjs cost measure: a killed agent is measured from its transcript
 // and that is not the read of a .json file (JSON.parse on the line). Plain heuristics, on purpose: a site the guard
 // cannot see is a gap to close here, never a reason to make the reader cleverer.
 const WHOLE_TRANSCRIPT_READS: Record<string, number> = {
-  'orchestrator/cli/cost.mjs': 2, // ravenseat cost: analyzeTranscript(fs.readFileSync(f.file)) per agent (detail)
-  'orchestrator/lib/clients/claude/transcript.js': 1, // readAgentTranscript (hook-context.mjs cost guard)
   // TM-1 (streamed, now 0): hook-time.mjs (SubagentStop and --analyser), cli/tracks.mjs readTranscript, the board's
   // readSmallTranscript (queue-board/data/tracks.mjs).
+  // TM-STREAM-2 (streamed, now 0): cli/cost.mjs "Turns and tools" and --reads (TR.readLines), the hook-context.mjs cost
+  // guard (findAgentTranscript + transcriptDigest(readLines)); readAgentTranscript has no product caller left.
 };
 
 /** The whole-file transcript reads in one source text: the 1-based line numbers. */
