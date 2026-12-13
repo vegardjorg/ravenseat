@@ -7,7 +7,7 @@
 // builds on, so B waits until A is done (the default), or starts with a warning (`reads.mode: "warn"`). It works both
 // ways: a task that would change a file an active task reads waits too. Two readers never block each other.
 // =============================================================
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,8 +42,14 @@ const running = (id: string, over: Record<string, unknown> = {}) =>
 const queueOf = (tasks: object[]) => ({ created: '2026-01-01T00:00:00.000Z', limits: {}, resolved: [], tasks });
 
 const oldConfig = process.env.QUEUE_CONFIG;
+// TSTL-7: every folder this file makes is removed after it.
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 function withConfig(cfg: object) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reads-cfg-'));
+  made.push(dir);
   const file = path.join(dir, 'queue.config.json');
   fs.writeFileSync(file, JSON.stringify(cfg));
   process.env.QUEUE_CONFIG = file;

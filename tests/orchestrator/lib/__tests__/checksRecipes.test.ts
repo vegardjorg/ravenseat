@@ -10,7 +10,7 @@
 // stack and the recipe, shows at most three, leaves out a class the owner declined or that has a gate, and never lights
 // the red marker.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,9 +25,21 @@ const NONE = path.join(BUILTIN, 'does-not-exist');
 const kinds = (...list: [string, string][]) => list.map(([key, where]) => ({ key, places: [{ where }] }));
 type Recipe = { id: string; class: string; when: string; title: string; text: string; cards: string[] };
 
+// TSTL-7: every folder this file makes is removed after it.
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+/** A fresh temp folder, removed after the file. */
+function tempDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-recipes-'));
+  made.push(dir);
+  return dir;
+}
+
 /** A temporary docs/queue/checks folder with a recipes.json. */
 function ownFolder(recipes: unknown) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-recipes-'));
+  const dir = tempDir();
   fs.writeFileSync(path.join(dir, 'recipes.json'), JSON.stringify(recipes));
   return dir;
 }
@@ -135,7 +147,7 @@ describe('a project changes the recipes in docs/queue/checks/recipes.json', () =
   });
 
   it('a broken file is one error and the plugin\'s recipes', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-recipes-'));
+    const dir = tempDir();
     fs.writeFileSync(path.join(dir, 'recipes.json'), '{ not json');
     const catalog = C.loadCatalog({ builtin: BUILTIN, own: dir });
     expect(catalog.errors.some((e: string) => /recipes\.json/.test(e))).toBe(true);
@@ -143,7 +155,7 @@ describe('a project changes the recipes in docs/queue/checks/recipes.json', () =
   });
 
   it('a card the project turned off drops the link, not the recipe', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-recipes-'));
+    const dir = tempDir();
     fs.mkdirSync(path.join(dir, 'suggestions'));
     fs.writeFileSync(path.join(dir, 'suggestions', 'lint.md'), '---\noff: true\n---\n');
     const catalog = C.loadCatalog({ builtin: BUILTIN, own: dir });

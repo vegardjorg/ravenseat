@@ -214,11 +214,133 @@ if (vt)
   }, 90_000);
 
 /**
+ * TSTL-7: the temp folder names our tests make: mkdtemp with a ravenseat-, rs- or queue- prefix that ends in "-", then
+ * exactly the six random characters mkdtemp adds. Nothing else is ever swept.
+ */
+export const SWEEP_NAME = /^(ravenseat|rs|queue)-[A-Za-z0-9_.-]*-[A-Za-z0-9]{6}$/;
+/**
+ * The product's own folders in os.tmpdir() with the same prefixes (track scratchpads, hook state, the gate queue, its own
+ * mkdtemp work folders): never swept, however old (review EX-S7 r1 M1). tempSweep.test.ts reads the product code and
+ * goes red when a new product temp name could be swept, so a new one is added here.
+ */
+export const PRODUCT_TEMP = [
+  'queue-track', // prepare-track.mjs (the track scratchpads), and queue-track-end, queue-track-context-guard (hook state)
+  'queue-write-warn',
+  'queue-read-hint',
+  'queue-read-first',
+  'queue-loop-hint',
+  'queue-skill-hint',
+  'queue-statusline',
+  'ravenseat-heavy',
+  'ravenseat-gate-',
+  'ravenseat-owner-ack-',
+  'ravenseat-base-slot-',
+  'ravenseat-no-global-gitignore-',
+  'ravenseat-issues-',
+  'ravenseat-kickstart-',
+  'ravenseat-review-rest-',
+  'ravenseat-setup-merge-',
+  'rs-away-',
+  'rs-batch-',
+  'queue-board-',
+  'queue-counts',
+  'ravenseat-context-warned-',
+  'ravenseat-redteam-',
+  'ravenseat-test-run-',
+  'ravenseat-test-phase-',
+  'ravenseat-node-compile-cache',
+];
+/** Would the sweep take a folder with this name (age aside)? */
+export function sweepTakes(name: string): boolean {
+  return SWEEP_NAME.test(name) && !PRODUCT_TEMP.some((p) => name.startsWith(p));
+}
+/** Only folders untouched for longer than this go: a run that is still going is never older than a day. */
+export const SWEEP_AGE_MS = 24 * 3_600_000;
+
+/**
+ * Removes the folder without following a link: a symlink or junction inside (a worktree's node_modules link to the main
+ * tree) is unlinked, never entered, so nothing outside the folder is touched.
+ */
+function removeNoFollow(p: string) {
+  const st = fs.lstatSync(p);
+  if (st.isSymbolicLink()) {
+    try {
+      fs.unlinkSync(p);
+    } catch {
+      fs.rmdirSync(p); // a Windows junction to a folder
+    }
+  } else if (st.isDirectory()) {
+    for (const name of fs.readdirSync(p)) removeNoFollow(path.join(p, name));
+    fs.rmdirSync(p);
+  } else fs.unlinkSync(p);
+}
+
+/**
+ * The newest change time of the folder and the entries directly in it (a write inside a subfolder changes that
+ * subfolder's time). A folder that cannot be listed counts as changed now, so it stays.
+ */
+function newestChange(dir: string, own: number): number {
+  let newest = own;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      try {
+        const st = fs.lstatSync(path.join(dir, name));
+        // A link's own time is when it was made (and cannot be set on a Windows junction): not activity in the folder.
+        if (!st.isSymbolicLink()) newest = Math.max(newest, st.mtimeMs);
+      } catch {
+        return Infinity;
+      }
+    }
+  } catch {
+    return Infinity;
+  }
+  return newest;
+}
+
+/**
+ * TSTL-7: the sweep at the start of a test run (setup below): removes the folders directly in `root` that sweepTakes
+ * (a test mkdtemp name, never a PRODUCT_TEMP one) and where neither the folder nor an entry directly in it changed in
+ * the last `maxAgeMs`. Files, links, other names and newer folders stay.
+ * Never throws: a folder that cannot be removed (held by a live process) is listed in `failed` and left.
+ */
+export function sweepOldTempFolders({ root = os.tmpdir(), now = Date.now(), maxAgeMs = SWEEP_AGE_MS } = {}): { removed: string[]; failed: string[] } {
+  const removed: string[] = [];
+  const failed: string[] = [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return { removed, failed };
+  }
+  for (const name of names) {
+    if (!sweepTakes(name)) continue;
+    const full = path.join(root, name);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory() || now - newestChange(full, st.mtimeMs) <= maxAgeMs) continue;
+    try {
+      removeNoFollow(full);
+      removed.push(name);
+    } catch {
+      failed.push(name);
+    }
+  }
+  return { removed, failed };
+}
+
+/**
  * The run-wide leak check, as a vitest globalSetup (vitest.config.mjs `globalSetup`): gives the run its id and returns
  * the teardown that lists every process of the run once, after the last file. A run without a red team file (no ledger)
  * skips the listing. A leak is ended, printed with its file, and fails the run (exit code 1 and the thrown error).
  */
 export function setup(project: { provide: (key: 'rsRtRun', value: string) => void }) {
+  // TSTL-7: a killed run (a time-out) skips every afterAll, so the leftovers of older runs go first. Never throws.
+  const swept = sweepOldTempFolders();
+  if (swept.removed.length) console.log(`Temp sweep: removed ${swept.removed.length} test folder(s) older than one day.`);
   const run = `rs-rtrun-${crypto.randomBytes(6).toString('hex')}`;
   project.provide('rsRtRun', run);
   return async () => {

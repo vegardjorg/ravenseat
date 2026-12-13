@@ -43,6 +43,9 @@
 //      the agents counted, median and max. Only a first turn inside the window counts (an agent that started earlier
 //      is left out); a first turn without input figures, or a transcript without any usage, is skipped and counted as
 //      skipped, never as 0.
+//   9. WHOLE READS OF SAVED TOOL OUTPUTS (TOK-3 step 1): Read calls of a file directly in a tool-results folder (a large
+//      tool output Claude Code saved) without offset and limit, and the characters they brought back. Counted to decide
+//      on a guard rule with numbers; nothing is denied (hook-read-guard.mjs logs the same reads with their file size).
 //
 // Measurement only: nothing here stops the queue. Pure functions without I/O (cli/cost.mjs reads the transcripts).
 // Tested in lib/__tests__/turnTools.test.ts.
@@ -151,7 +154,16 @@ function emptyStats() {
     notif: { episodes: 0, turns: 0, usd: 0 },
     repl: { calls: 0, turns: 0, listed: 0, inner: 0, tools: {}, byId: 0, usd: 0 },
     first: { sizes: [], skipped: 0 },
+    savedReads: { count: 0, chars: 0 },
   };
+}
+
+/** A saved large tool output in Claude Code's session layout: projects/<project>/<session>/tool-results/<id>.txt. */
+const TOOL_RESULTS_FILE = /[\\/]projects[\\/][^\\/]+[\\/][^\\/]+[\\/]tool-results[\\/][^\\/]+$/i;
+/** 9. (TOK-3) A Read of a saved tool output without offset and limit: the whole file came back into the context. */
+function isWholeSavedRead(c) {
+  const i = c?.input ?? {};
+  return c?.name === 'Read' && typeof i.file_path === 'string' && TOOL_RESULTS_FILE.test(i.file_path) && i.offset == null && i.limit == null;
 }
 
 /** The tool_use id prefixes of a call made from code (the Code Mode docs, OpenTelemetry section). */
@@ -231,6 +243,12 @@ function transcriptStats(detail, { from = -Infinity, to = Infinity, thresholdTok
       x.chars += n;
       x.sizes.push(n);
     }
+    // 9. TOK-3: whole Reads of saved tool outputs, with the characters they brought back.
+    for (const c of calls) {
+      if (!isWholeSavedRead(c)) continue;
+      s.savedReads.count++;
+      s.savedReads.chars += detail.resultChars?.[c.id] ?? 0;
+    }
   }
   close();
   s.notif.episodes = episodes.size;
@@ -256,6 +274,10 @@ function mergeStats(a, b) {
     if (x.first) {
       s.first.sizes.push(...x.first.sizes);
       s.first.skipped += x.first.skipped;
+    }
+    if (x.savedReads) {
+      s.savedReads.count += x.savedReads.count;
+      s.savedReads.chars += x.savedReads.chars;
     }
     for (const [name, t] of Object.entries(x.tools)) {
       const y = (s.tools[name] ??= { results: 0, chars: 0, sizes: [] });
@@ -325,6 +347,11 @@ function summarize(s, { thresholdK = null } = {}) {
       median: median(s.first.sizes),
       max: s.first.sizes.length ? Math.max(...s.first.sizes) : null,
       skipped: s.first.skipped,
+    },
+    tool_output_reads: {
+      count: s.savedReads.count,
+      chars: s.savedReads.chars,
+      approx_tokens: Math.round(s.savedReads.chars / CHARS_PER_TOKEN),
     },
     ...(s.repl.calls || s.repl.byId
       ? {
@@ -501,6 +528,9 @@ function turnsToolsLines(rep, label) {
         `${pad}output: ` +
           g.tool_output.top.map((t) => `${t.name} ${short(t.chars)} (median ${short(t.median_chars)})`).join(', '),
       );
+    const sr = g.tool_output_reads;
+    if (sr?.count)
+      out.push(`${pad}whole reads of saved tool outputs ${sr.count}, ${short(sr.chars)} chars (~${short(sr.approx_tokens)} tokens)`);
     const r = g.repl;
     if (r) {
       const inner = Object.entries(r.inner_tools).map(([n, c]) => `${n} ${c}`).join(', ');

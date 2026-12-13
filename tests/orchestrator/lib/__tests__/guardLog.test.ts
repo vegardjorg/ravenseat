@@ -6,11 +6,23 @@
 // approval with presence, plans/ekstern-saas-vurdering-2026-11-15.md bolk 10) waits on that number. A row names the
 // guard, the rule, the agent type and the task, never the command or a file's content.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+// TSTL-7: every folder this file makes is removed after it.
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+/** A fresh temp folder with the prefix, removed after the file. */
+function tempDir(prefix: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const GL = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js') as any;
@@ -47,7 +59,7 @@ describe('a guard row', () => {
   });
 
   it('record appends one line to the log, and does nothing while guardLog.enabled is false', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gl-'));
+    const dir = tempDir('gl-');
     const log = path.join(dir, 'times.jsonl');
     GL.record({ guard: 'read', rule: 'private-path', decision: 'deny', agentType: 'track', task: 'A', now: NOW }, { log, cfg: {} });
     GL.record({ guard: 'read', rule: 'private-path', decision: 'deny', agentType: 'track', task: 'A', now: NOW }, { log, cfg: { guardLog: { enabled: false } } });
@@ -152,7 +164,7 @@ describe('the task a fix round works on', () => {
 // FL-9: the same guard question again and again in one session goes against the point of the queue. On the Nth ask of
 // one pattern (guard, rule, command shape) the ask gets one line with the smallest fix. It never allows anything.
 describe('the repeat hint on a guard ask (FL-9)', () => {
-  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fl9-')), 'guard-asks.json');
+  const tmp = () => path.join(tempDir('fl9-'), 'guard-asks.json');
   const ask = (file: string, o: Record<string, unknown> = {}) =>
     GL.askHint({ guard: 'push', rule: 'deploy', shape: 'vercel deploy', session: 's1', file, cfg: {}, ...o });
 
@@ -250,7 +262,7 @@ describe('the repeat hint on a guard ask (FL-9)', () => {
   });
 
   it('through the push guard hook: the third deploy ask in a session carries the hint, still an ask', () => {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fl9-hook-'));
+    const folder = tempDir('fl9-hook-');
     const env = {
       ...process.env,
       QUEUE_FOLDER: folder,

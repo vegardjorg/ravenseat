@@ -2,7 +2,7 @@
 // failureClasses.test.ts: the failure class taxonomy as data (lib/failureClasses.js): the core list, a project's own
 // additions and switches in docs/queue/failure-classes.json, and the rules that keep a bad file from breaking anything.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,9 +10,16 @@ import path from 'node:path';
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
 const FC = require('../../../../plugin/scripts/orchestrator/lib/failureClasses.js');
 
+// TSTL-7: every folder this file makes is removed after it.
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 /** A temp project root with docs/queue/failure-classes.json holding `content` (a string is written as is). */
 function project(content?: unknown) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-'));
+  made.push(root);
   if (content !== undefined) {
     fs.mkdirSync(path.join(root, 'docs', 'queue'), { recursive: true });
     fs.writeFileSync(

@@ -22,6 +22,8 @@
 //     readDenied, H4), also through an agent worktree's copy of the path, so its content never reaches a mission, a
 //     report or a transcript. The main session is never stopped (it has no agent_type).
 // Every denial is one row in the time log (lib/guardLog.js, guardLog.enabled): guard, rule, agent type, task, never the path.
+// TOK-3 step 1 (measurement only): an allowed Read of a saved tool output (tool-results/<id>.txt) without offset and limit
+// is one guard-log row with its size in bytes (rule tool-output-whole); it is never denied for that.
 // Fails CLOSED on an internal error up to the privatePaths decision (HOOK-FAILCLOSED-1: stdin that does not parse, a
 // rule that throws): a deny with one reason line (guards.onHookFailure "allow": no answer). Stdin that does not parse is
 // denied for every caller, the main session too, since agent_type is not known at that point. Once the payload parses,
@@ -226,7 +228,10 @@ async function main() {
   deciding = false; // the privatePaths decision is made; the read-hygiene rules below fail open
 
   // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
-  if (rules.enabled === false) return;
+  if (rules.enabled === false) {
+    logToolOutputRead(input, abs, ti);
+    return;
+  }
   // The line count is needed when limit is missing (large files, the block limit and the read hint).
   const countLines = ti.limit == null ? tallyLines(abs) : null;
   const answer = V.assessReading({
@@ -239,6 +244,7 @@ async function main() {
     rules,
   });
   if (!answer) {
+    logToolOutputRead(input, abs, ti);
     readHint(input, agentType, abs, ti, countLines);
     return;
   }
@@ -257,6 +263,33 @@ function denyText(answer, abs, cfg) {
     return require('./lib/readOutline.js').withOutline(answer.reason, abs, { enabled: cfg?.readGuard?.outline !== false });
   } catch {
     return answer.reason; // error-ignored: the outline only adds text and must never change a denial
+  }
+}
+
+/** A saved large tool output in Claude Code's session layout: projects/<project>/<session>/tool-results/<id>.txt. */
+const TOOL_RESULTS_FILE = /[\\/]projects[\\/][^\\/]+[\\/][^\\/]+[\\/]tool-results[\\/][^\\/]+$/i;
+
+/**
+ * TOK-3 step 1 (measurement only, never a deny): an allowed Read of a saved tool output without offset and limit is one
+ * guard-log row (guard read, rule tool-output-whole) with the file size in bytes, never the path. Same switches as the
+ * other guard rows (guardLog.enabled, and no row from a test run without its own log). Never throws.
+ */
+function logToolOutputRead(input, abs, ti) {
+  try {
+    if (ti.offset != null || ti.limit != null || !TOOL_RESULTS_FILE.test(abs)) return;
+    const GL = require('./lib/guardLog.js');
+    if (GL.testRunWithoutLog()) return;
+    const QC = require('./lib/queueConfig.js');
+    if (!GL.enabled(QC.config())) return;
+    const row = GL.row({ guard: 'read', rule: 'tool-output-whole', decision: 'log', agentType: input.agent.type, agentId: input.agent.id, task: GL.taskFor(input) });
+    try {
+      row.bytes = fs.statSync(abs).size;
+    } catch {
+      // no size (the file is gone): the row still counts the read
+    }
+    require('./lib/timeLogArchive.js').appendText(QC.timeLog(), `${JSON.stringify(row)}\n`);
+  } catch {
+    // error-ignored: measurement only, the read goes on
   }
 }
 

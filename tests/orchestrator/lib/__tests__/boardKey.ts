@@ -6,6 +6,7 @@
 // the same shape as the old match on "Open: http://...#key=...". `boardOrigin` is the Origin a browser sends on a POST
 // from the board; a write without it is refused while the key is hidden.
 // =============================================================
+import { afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,9 +14,17 @@ import path from 'node:path';
 /** The start line without the key: "Open: http://127.0.0.1:<port>/ (...)". */
 export const START_LINE = /Open: (http:\/\/[^/\s]+)\//;
 
+// TSTL-7: the key folders are removed after the test file that made them (the board files run isolated, one per fork).
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 /** The board's extra arguments with a fresh key file, and that file. */
 export function keyFileArgs(): { args: string[]; file: string } {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'board-key-')), 'link.txt');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-key-'));
+  made.push(dir);
+  const file = path.join(dir, 'link.txt');
   return { args: ['--key-file', file], file };
 }
 
