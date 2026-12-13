@@ -28,13 +28,15 @@ function effortFor(cls) {
 }
 
 /**
- * The mission descriptor for a track. The optional fields (worktree, model, sandbox, attempt_id) are left out when
- * they are not given, so the descriptor only says what is known. `attempt_id` is the attempt that start, fill and resume
- * reserved (lib/logic/attempt.js); the Claude format does not print it.
+ * The mission descriptor for a track. The optional fields (worktree, model, sandbox, attempt_id, report_file) are left
+ * out when they are not given, so the descriptor only says what is known. `attempt_id` is the attempt that start, fill,
+ * resume and (for a hand-run client, CLW-1) pick reserved (lib/logic/attempt.js); the Claude format does not print it.
+ * `report_file` is that attempt's own report path (attempt.artifacts.report); a hand-run adapter names it instead of
+ * <scratch>/<track>/track-result.md.
  * @param {object} task the queue task (id, class, branch, migr_block ...)
  * @param {{ client: string, trackId?: string, role?: string, branch?: string|null, promptFile?: string|null, baseSha?: string|null,
  *   worktree?: string|null, isNew?: boolean, warning?: boolean, model?: string|null, sandbox?: string|null,
- *   attemptId?: string|null }} o
+ *   attemptId?: string|null, reportFile?: string|null }} o
  *   `client` is the adapter id (lib/clients/index.js clientFor resolves it). `trackId` is the track label, `<id>` for
  *   a start and `<id>-r<N>` for a resume round (the report folder and the agent message use it).
  */
@@ -51,6 +53,7 @@ function missionDescriptor(task, o) {
     branch: o.branch ?? task.branch ?? null,
     base_sha: o.baseSha ?? null,
     prompt_file: o.promptFile ?? null,
+    ...opt('report_file', o.reportFile),
     expects: [...EXPECTS],
     ...opt('model', o.model),
     effort: o.effort ?? effortFor(task.class),

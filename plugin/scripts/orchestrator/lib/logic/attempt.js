@@ -25,7 +25,9 @@
 //      (hook-track-end.mjs) can refuse a stop after hook-time wrote its row, and recordKilledAgents can write a killed
 //      row for an agent that is only quiet. The attempt reads as ended, and a new one is allowed.
 //   5. The rows are read before the lock (the log is large; see cmdStart), so a row written in that moment is missed.
-//   6. The paths with no attempt at all: ravenseat pick and ravenseat cloud.
+//   6. The paths with no attempt at all: ravenseat pick of a Claude task, and ravenseat cloud. (CLW-1: pick of a task for
+//      a hand-run client, Codex or Antigravity, reserves a fresh attempt with its own report path; receive refuses a
+//      RESULT line that names another attempt, foreignReports.)
 // A false block is the other direction: an agent killed without a stop row stays running until `ravenseat attempt close`.
 //
 // Everything here is pure: no file system, no exit. Text for the caller to print, values in and values out.
@@ -60,12 +62,13 @@ function guardFor(capabilities) {
 
 /**
  * Where the attempt's report and handover belong: <scratch>/<id>/a<N>/, only for a client that declares
- * `attemptFolder` (its runner moves the files there). Claude does not: its agent writes where the mission says
+ * `attemptFolder` (its runner moves the files there), or when the caller asks for it (`asked`, CLW-1: a hand-run
+ * Codex or Antigravity line names this report path). Claude does not: its agent writes where the mission says
  * (<scratch>/<id>/ or <id>-r<N>/) and the mission text must stay byte-identical, so both are null and findTrackReport
  * uses its mtime rule.
  */
-function artifactsFor({ capabilities, scratch, taskId, n }) {
-  if (capabilities?.attemptFolder !== true || !scratch) return { report: null, handover: null };
+function artifactsFor({ capabilities, scratch, taskId, n, asked = false }) {
+  if ((capabilities?.attemptFolder !== true && asked !== true) || !scratch) return { report: null, handover: null };
   const folder = path.join(scratch, taskId, `a${n}`);
   return { report: path.join(folder, 'track-result.md'), handover: path.join(folder, 'handover.md') };
 }
@@ -103,9 +106,11 @@ const ended = (x, outcome, now) => ({ ...x, state: 'ended', ended: now, outcome 
  * Reserves an attempt (the caller holds the queue lock). A running attempt blocks: `{ blocked }`. A live reservation for
  * the same round is the same attempt, so two starts give one. Any other reservation never ran and is closed (`expired`
  * or `superseded`), so it never stops the next start.
+ * CLW-1: `fresh` never reuses a live reservation (a new `pick` is a new hand run, so an earlier run's report is not this
+ * one's), and `attemptFolder` gives the attempt its own report path (artifactsFor) for a client without one.
  * @param {object[]|undefined} attempts the task's list, after deriveRunning
  * @param {{ client: string, role?: string, round: number, baseSha?: string|null, now: string, capabilities: object,
- *   scratch?: string|null, taskId: string, ttlMin?: number }} o
+ *   scratch?: string|null, taskId: string, ttlMin?: number, fresh?: boolean, attemptFolder?: boolean }} o
  * @returns {{ attempts: object[], attempt?: object, created?: boolean, blocked?: object }}
  */
 function reserve(attempts, o) {
@@ -113,7 +118,7 @@ function reserve(attempts, o) {
   const blocked = startBlock(list);
   if (blocked) return { attempts: list, blocked };
   const nowMs = Date.parse(o.now);
-  const live = list.find(
+  const live = o.fresh ? null : list.find(
     (x) => x.state === 'reserved' && x.round === o.round && !isExpired(x, { now: nowMs, ttlMin: o.ttlMin }),
   );
   if (live) return { attempts: list, attempt: live, created: false };
@@ -127,7 +132,7 @@ function reserve(attempts, o) {
     reserved: o.now,
     base_sha: o.baseSha ?? null,
     guard: guardFor(o.capabilities),
-    artifacts: artifactsFor({ capabilities: o.capabilities, scratch: o.scratch, taskId: o.taskId, n }),
+    artifacts: artifactsFor({ capabilities: o.capabilities, scratch: o.scratch, taskId: o.taskId, n, asked: o.attemptFolder }),
   };
   const closed = list.map((x) =>
     x.state === 'reserved' ? ended(x, isExpired(x, { now: nowMs, ttlMin: o.ttlMin }) ? 'expired' : 'superseded', o.now) : x,
@@ -339,6 +344,42 @@ function receiveOutcome({ status = null, gateRed = false, doneRed = false }) {
 }
 
 /**
+ * CLW-1: the attempt a RESULT line names (`attempt=a<N>`; lib/logic/results.js parseResult keeps unknown keys in
+ * `extra`), lowercased, or null when it names none. The hand-run Codex and Antigravity lines ask for it.
+ */
+function resultAttempt(result) {
+  const v = result?.extra?.attempt;
+  return typeof v === 'string' && v.trim() ? v.trim().toLowerCase() : null;
+}
+
+/**
+ * CLW-1: the parts of a delivery that name another attempt than the task's current one. A RESULT line without an
+ * attempt is never foreign (Claude tracks and every report from before CLW-1 name none), and a task without attempts
+ * (an old one, or picked before CLW-1) has nothing to compare with, so nothing is foreign there either.
+ * @param {object|null} attempt the task's current attempt (current(o))
+ * @param {{ from: string, result: object|null }[]} said each source receive reads a RESULT line from
+ * @returns {{ from: string, named: string }[]} empty when the delivery is this attempt's (or names none)
+ */
+function foreignReports(attempt, said) {
+  if (!attempt?.id) return [];
+  const own = String(attempt.id).toLowerCase();
+  return (said ?? [])
+    .map((s) => ({ from: s.from, named: resultAttempt(s?.result) }))
+    .filter((x) => x.named && x.named !== own);
+}
+
+/** The refusal for foreignReports (`ravenseat` is the command word). Receive stops on it before it records anything. */
+function foreignReportMessage(taskId, attempt, foreign, ravenseat) {
+  const list = foreign.map((x) => `${x.from} names attempt ${x.named}`).join('; ');
+  const where = attempt.artifacts?.report ? `; its report goes to ${attempt.artifacts.report}` : '';
+  return (
+    `${taskId}: the delivery is from another attempt (${list}), not from the current attempt ${attempt.id}${where}. ` +
+    `Nothing was received. Next: run attempt ${attempt.id} (its line names the attempt and the report path), then ` +
+    `${ravenseat} receive ${taskId} again.`
+  );
+}
+
+/**
  * What receive knows goes on the current attempt: the delivered commit, the outcome, the end and the evidence id. A new
  * receive of the same attempt updates them, keeps the first end and adds new evidence. `report` and `handover` are the
  * files receive actually read. No attempts (an old task or a picked one): nothing is written.
@@ -423,6 +464,9 @@ module.exports = {
   porcelainPaths,
   reportMissingLines,
   receiveOutcome,
+  resultAttempt,
+  foreignReports,
+  foreignReportMessage,
   recordReceive,
   markLaunched,
   markLaunchFailed,
