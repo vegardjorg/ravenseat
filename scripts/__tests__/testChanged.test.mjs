@@ -185,9 +185,12 @@ describe('the pick: import graph and process graph', () => {
     expect(names(r)).toEqual(expect.arrayContaining(['hook.test.ts', 'viaHelper.test.ts']));
   });
 
-  it('a test or helper that lists folders of the repo is picked for every change', () => {
+  it('a test or helper that lists a folder of the repo is picked for a change in that folder (H10)', () => {
     const files = repo({ [`${O}/__tests__/scan.test.ts`]: "for (const f of fs.readdirSync(path.join(__dirname, '..'))) check(f);" });
-    expect(names(pick([`${O}/lib/other.js`], files))).toContain('scan.test.ts');
+    expect(names(pick([`${O}/hook-guard.mjs`], files, { maxShare: 1 }))).toContain('scan.test.ts');
+    expect(names(pick([{ path: `${O}/lib/new.js`, status: 'A' }], files, { maxShare: 1 }))).toContain('scan.test.ts');
+    // a flat listing of the orchestrator folder shows lib/ by name only: a changed file in it is not seen
+    expect(names(pick([`${O}/lib/other.js`], files))).not.toContain('scan.test.ts');
   });
 });
 
@@ -281,8 +284,12 @@ describe('the pick: docs', () => {
     expect(r).toEqual(['scanAll.test.ts', 'scanDocs.test.ts', 'walkRoot.test.ts']);
     // a flat listing of a folder above the doc sees it only when it is added or removed
     expect(names(pick([{ path: 'plugin/docs/new.md', status: 'A' }], files))).toContain('flatPlugin.test.ts');
-    // a code change still picks every folder reader
-    expect(names(pick([`${O}/lib/other.js`], files))).toEqual(expect.arrayContaining(['scanOrch.test.ts', 'scanDocs.test.ts', 'scanAll.test.ts']));
+    // a code change picks the readers of its folder (H10): git ls-files and the walkers above it, not a flat listing
+    // of the folder above it nor one of plugin/docs
+    const code = names(pick([`${O}/lib/other.js`], files));
+    expect(code).toEqual(expect.arrayContaining(['scanAll.test.ts', 'walkOrch.test.ts', 'walkRoot.test.ts']));
+    expect(code).not.toContain('scanOrch.test.ts');
+    expect(code).not.toContain('scanDocs.test.ts');
   });
 });
 
