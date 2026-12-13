@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // Hermetic (HE-1): a child this test starts never inherits the parent's GIT_*, HOME or RAVENSEAT_* (a gate run sets them).
 const hermeticEnv = (): NodeJS.ProcessEnv => {
@@ -246,7 +247,8 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
     g(['add', '--', 'README.md']);
     g(['commit', '-q', '-m', 'start']);
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ ...q, next_migr: 100 }));
+    // Seeded the way init and add write it (SEED-QUEUE-2), with the test's limits and its review tasks' fields kept.
+    seedQueue(folder, { tasks: q.tasks, limits: q.limits, extra: { next_migr: 100 } });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: null } }));
     fs.mkdirSync(path.join(folder, 'docs'));
