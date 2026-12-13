@@ -434,6 +434,19 @@ describe('ravenseat doctor: the instruction size rows', () => {
     expect(p.lines('agents-md')).toEqual([]);
   }, 60_000);
 
+  // TEST-CONSOL-1 fix round 1: the tests above write the CLAUDE files loose in `bare`; this one commits them, so the
+  // rows are proven once on tracked files too (nested CLAUDE files come from git ls-files --cached --others,
+  // lib/instructionSize.js:340-343; the root file is read from disk, lib/instructionSize.js:136-139).
+  it('committed CLAUDE files: the 201-line CLAUDE.md WARNs and the 40,001-char src/CLAUDE.md is a cut-file row', () => {
+    const p = project({ files: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
+    const w = p.lines('instructions');
+    expect(w).toEqual([expect.objectContaining({ status: 'WARN' })]);
+    expect(w[0].message).toContain('CLAUDE.md (201 lines)');
+    const cut = p.lines('instructions-cut');
+    expect(cut).toEqual([expect.objectContaining({ status: 'WARN' })]);
+    expect(cut[0].message).toContain('src/CLAUDE.md (40,001 chars)');
+  }, 60_000);
+
   it('mode off gives no row at all, and a bad value is named by the config row', () => {
     const p = bare;
     p.reset({ config: { instructionSize: { mode: 'off' } }, loose: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
@@ -535,6 +548,19 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     expect(g).toEqual([expect.objectContaining({ status: 'OK' })]);
   }, 60_000);
 
+  // TEST-CONSOL-1 fix round 1: the two tests above use a loose .gitignore in `bare`; this one commits it, so the row is
+  // proven once on a tracked .gitignore: all there is OK, and the same tracked file without the two lines WARNs.
+  it('gitignore with a committed .gitignore: all there is OK; the dataFolder and timeLog lines missing WARN', () => {
+    const config = { ...ON, dataFolder: 'queue-data', timeLog: 'logs/times.jsonl' };
+    const p = project({ config, files: { '.gitignore': `${SETUP_IGNORES}queue-data/\nlogs/times.jsonl\n` }, env: globalConfig() });
+    expect(p.lines('gitignore')).toEqual([expect.objectContaining({ status: 'OK' })]);
+    fs.writeFileSync(path.join(p.root, '.gitignore'), SETUP_IGNORES);
+    const g = p.lines('gitignore');
+    expect(g.map((c) => c.status)).toEqual(['WARN']);
+    expect(g[0].message).toContain('queue-data/');
+    expect(g[0].message).toContain('logs/times.jsonl');
+  }, 60_000);
+
   it('gitignore: a tracked file in the data folder or a tracked settings.local.json FAILs with git rm --cached', () => {
     const p = project({
       config: ON,
@@ -591,6 +617,9 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
   }, 60_000);
 });
 
+// TEST-CONSOL-1 fix round 1: loose files only here, on purpose. The row reads the main tree from disk and never asks git
+// (cli/doctorBaseline.mjs checkDockerignore, fs.readdirSync and fs.readFileSync at lines 673 and 679), so a committed
+// Dockerfile or .dockerignore takes the same path.
 describe('ravenseat doctor: a container build and its .dockerignore (roadmap 1c SEC-T item 3)', () => {
   it('no container file: no row; a Dockerfile without .dockerignore WARNs (never FAIL); one that keeps .claude/ out is OK', () => {
     const p = bare;
