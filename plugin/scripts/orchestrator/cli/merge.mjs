@@ -48,7 +48,7 @@ import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
 import { mergeChecks } from './merge/mergeChecks.mjs';
-import { mergeSteps } from './merge/mergeSteps.mjs';
+import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
@@ -437,46 +437,8 @@ export function batchPulseItem(queue) {
   }
 }
 
-/** The copy of the repo the batch gate and the file runs use: one worktree, its dependencies linked (lib/gateClean.js). */
-function stagingCopy() {
-  const GC = require('./lib/gateClean.js');
-  const base = path.join(FOLDER, GC.FOLDER);
-  const noHooks = path.join(base, '.no-hooks');
-  let copy = null;
-  const at = (sha) => {
-    if (!copy) {
-      const made = GC.make({ base, cwd: GIT_ROOT, sha, copy: 'worktree' });
-      if (made.name) copy = { name: made.name, folder: made.folder };
-      if (!made.ok) throw new Error(`the batch copy could not be made: ${made.error}`);
-      const links = require('./lib/orchestratorHelp.js').trackLinks(CONFIG.sharedLinks);
-      const linked = GC.linkShared({ base, name: made.name, folder: made.folder, links, from: [GIT_ROOT, CONFIG.root].filter(Boolean) });
-      if (!linked.ok) throw new Error(`the batch copy's dependencies could not be linked: ${linked.error}`);
-      return copy.folder;
-    }
-    const r = spawnSync('git', ['-c', `core.hooksPath=${noHooks}`, '-C', copy.folder, 'checkout', '-q', '--force', '--detach', sha], {
-      encoding: 'utf8', windowsHide: true,
-    });
-    if (r.status !== 0) throw new Error(`the batch copy could not check out ${short(sha)}: ${(r.stderr ?? '').trim()}`);
-    // HF-2 (BM-AUDIT-1 P0-2): a red step can leave untracked files that colour the next bisect step. Clean them; no -x,
-    // so ignored paths (node_modules and the other shared-link junctions) are never touched, and the links are excluded
-    // by name as well.
-    const links = Array.isArray(CONFIG.sharedLinks) ? CONFIG.sharedLinks.filter((p) => typeof p === 'string' && p) : [];
-    const keep = [...new Set([...links, 'node_modules'])].flatMap((p) => ['-e', p]);
-    const c = spawnSync('git', ['-c', `core.hooksPath=${noHooks}`, '-C', copy.folder, 'clean', '-fdq', ...keep], {
-      encoding: 'utf8', windowsHide: true,
-    });
-    if (c.status !== 0) throw new Error(`the batch copy could not be cleaned at ${short(sha)}: ${(c.stderr ?? '').trim()}`);
-    return copy.folder;
-  };
-  const remove = () => {
-    if (!copy) return;
-    const r = GC.removeCopy({ base, name: copy.name, gitCwd: GIT_ROOT });
-    // removeCopy answers { removed, reason } (lib/gateClean.js); `ok` never came, so a copy left behind was not said.
-    if (r && r.removed === false) console.log(`The batch copy ${copy.folder} stays (${r.reason ?? 'not removed'}); the doctor sweeps it.`);
-    copy = null;
-  };
-  return { at, remove };
-}
+// The copy of the repo the batch gate and the file runs use (stagingCopy) is in merge/mergeSteps.mjs since MERGE-ONCE-1:
+// a solo merge stages its merge and its one gate run in the same kind of copy.
 
 /** `ravenseat merge --batch` (the usage is at the top of queue.mjs). */
 async function cmdMergeBatch() {
