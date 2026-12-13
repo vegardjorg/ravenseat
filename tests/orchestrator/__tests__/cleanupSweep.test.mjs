@@ -183,8 +183,9 @@ describe('the data folder kinds and the throttle', () => {
     const logs = path.join(data, 'gate-logs');
     fs.mkdirSync(runs, { recursive: true });
     fs.mkdirSync(logs);
-    const now = Date.now();
-    const age = (file, ms) => fs.utimesSync(file, new Date(now - ms), new Date(now - ms));
+    let now = Date.now();
+    const t0 = now;
+    const age = (file, ms) => fs.utimesSync(file, new Date(t0 - ms), new Date(t0 - ms));
     fs.writeFileSync(path.join(runs, 'key-old.run'), 'gates-gone1');
     age(path.join(runs, 'key-old.run'), 13 * 3600e3);
     fs.writeFileSync(path.join(runs, 'key-new.run'), 'gates-gone2');
@@ -205,7 +206,17 @@ describe('the data folder kinds and the throttle', () => {
       '20261201T000000Z-1-1.log',
       '20261201T000001Z-1-1.log',
     ]);
+    // A throttled sweep removes at most 100 run-key pointers; the rest wait for the next one.
+    for (let i = 0; i < 105; i += 1) {
+      const f = path.join(runs, `key-bulk${i}.run`);
+      fs.writeFileSync(f, `gates-bulk${i}`);
+      age(f, 13 * 3600e3);
+    }
+    const capped = kindOf(sweep(ctx, { execute: true, now: now + 16 * 60_000, rules: RULES.filter((r) => r.kind === 'run-keys') }), 'run-keys');
+    expect(capped.removed).toHaveLength(100);
+    expect(capped.kept['left for the next sweep (at most 100 a sweep)']).toBe(5);
     // Within 15 minutes the next sweep is skipped; force (the hand-run CLI) runs it.
+    now += 16 * 60_000;
     expect(sweep(ctx, { execute: true, now: now + 60_000 }).skipped).toBe('throttled');
     expect(sweep(ctx, { execute: true, now: now + 16 * 60_000, rules: [] }).skipped).toBeNull();
     expect(sweep(ctx, { execute: true, force: true, now: now + 17 * 60_000, rules: [] }).skipped).toBeNull();

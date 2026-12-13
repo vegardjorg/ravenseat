@@ -65,6 +65,10 @@ const GATE_LOG_KEEP_DAYS = 7;
 const GATE_LOG_NAME = /^(\d{8}T\d{6}Z-\d+)-\d+\.log$/;
 const RUN_NAME = /^([a-z]+-[a-z0-9]+)\.json$/;
 const KEY_NAME = /^key-(.+)\.run$/;
+/** The most run-key pointers one sweep removes (each under its own lock). */
+const RUN_KEYS_PER_SWEEP = 100;
+/** The most worktrees one sweep removes (a git worktree remove takes seconds on Windows; the pulse waits for it). */
+const WORKTREES_PER_SWEEP = 5;
 
 function emptyResult() {
   return { found: 0, remove: [], removed: [], kept: {}, error: null, note: null };
@@ -104,7 +108,7 @@ function gitOut(args, cwd) {
 
 // ---- The rules ---------------------------------------------------------------------------------------------------
 
-function worktreeRule(ctx, { execute }) {
+function worktreeRule(ctx, { execute, force = false }) {
   const out = emptyResult();
   if (!Array.isArray(ctx.tasks)) {
     out.note = 'the queue could not be read, so no worktree is touched (a running task could not be told apart)';
@@ -141,6 +145,10 @@ function worktreeRule(ctx, { execute }) {
       continue;
     }
     const opts = { against: ctx.base, minAgeHours, main: ctx.main, abandon: !!task && ENDED.has(task.status) };
+    if (execute && !force && out.removed.length >= WORKTREES_PER_SWEEP) {
+      keep(out, `left for the next sweep (at most ${WORKTREES_PER_SWEEP} a sweep)`);
+      continue;
+    }
     if (!execute) {
       const v = CW.assess(w, opts);
       if (v.cleanup) out.remove.push({ path: w.path, reason: v.reason });
@@ -162,6 +170,10 @@ function worktreeRule(ctx, { execute }) {
     const st = lstat(p);
     if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
     out.found += 1;
+    if (execute && !force && out.removed.length >= WORKTREES_PER_SWEEP) {
+      keep(out, `left for the next sweep (at most ${WORKTREES_PER_SWEEP} a sweep)`);
+      continue;
+    }
     const r = CW.cleanupUnregistered(p, { minAgeHours, main: ctx.main, execute });
     if (r.status === 'would remove') out.remove.push({ path: p, reason: reasonOf(r.message) });
     else if (r.status === 'removed') out.removed.push({ path: p, reason: 'leftovers after an earlier cleanup', unlinked: r.unlinked ?? [] });
@@ -233,7 +245,7 @@ function staleKey(dir, file, now) {
   return { id };
 }
 
-function runKeyRule(ctx, { execute, now }) {
+function runKeyRule(ctx, { execute, now, force = false }) {
   const out = emptyResult();
   const dir = WM.runsFolder(ctx.folder);
   for (const n of list(dir)) {
@@ -249,6 +261,11 @@ function runKeyRule(ctx, { execute, now }) {
     const reason = 'its run is over and the pointer is older than 12 h';
     if (!execute) {
       out.remove.push({ path: file, reason });
+      continue;
+    }
+    // Each removal takes and gives back a lock: a backlog (1,080 on 13.12) is spread over sweeps, so a pulse stays short.
+    if (!force && out.removed.length >= RUN_KEYS_PER_SWEEP) {
+      keep(out, `left for the next sweep (at most ${RUN_KEYS_PER_SWEEP} a sweep)`);
       continue;
     }
     // Under the key's own lock (waitMode.startOrAttach reads and writes the pointer under it), checked again there.
@@ -377,7 +394,7 @@ export const RULES = Object.freeze([
   {
     kind: 'worktrees',
     where: '<mainTree>/.claude/worktrees/*',
-    keep: 'not merged into the base (unless its task is done or cancelled), uncommitted work, locked, the current directory, its task active, under 3 h old, a real node_modules folder',
+    keep: `not merged into the base (unless its task is done or cancelled), uncommitted work, locked, the current directory, its task active, under 3 h old, a real node_modules folder with more than tool caches; at most ${WORKTREES_PER_SWEEP} go per throttled sweep (a forced one has no cap)`,
     safety: 'shared links (node_modules) unlinked first, then git worktree remove without --force; main tree fingerprint unchanged',
     owner: 'this sweep (cleanup-worktree.mjs; merge-track.mjs also removes a merged track at once)',
     action: 'remove',
@@ -404,7 +421,7 @@ export const RULES = Object.freeze([
   {
     kind: 'run-keys',
     where: '<dataFolder>/runs/key-<key>.run',
-    keep: 'pointers younger than 12 h and pointers whose run is running',
+    keep: `pointers younger than 12 h and pointers whose run is running; at most ${RUN_KEYS_PER_SWEEP} go per throttled sweep (a forced one has no cap)`,
     safety: "taken under the key's own lock (key-<key>.lockState) and checked again there",
     owner: 'this sweep',
     action: 'remove',
@@ -494,12 +511,12 @@ function appendLog(folder, rows) {
   }
 }
 
-function runRules(ctx, { execute, now, rules }) {
+function runRules(ctx, { execute, now, rules, force = false }) {
   const kinds = [];
   for (const rule of rules) {
     let r;
     try {
-      r = rule.run(ctx, { execute, now });
+      r = rule.run(ctx, { execute, now, force });
     } catch (e) {
       r = { ...emptyResult(), error: String(e?.message ?? e).split('\n')[0] };
     }
@@ -524,7 +541,7 @@ export function sweep(ctx, { execute = false, force = false, rules = RULES, now 
     if (!force && !due(ctx.folder, now)) return { at, execute: true, skipped: 'throttled', kinds: [] };
     // The marker first, so a sweep that dies part way is not retried on every pulse.
     writeMarker(ctx.folder, { at, running: true });
-    const kinds = runRules(ctx, { execute: true, now, rules });
+    const kinds = runRules(ctx, { execute: true, now, rules, force });
     const rows = [];
     for (const k of kinds)
       for (const r of k.removed) rows.push({ at, kind: k.kind, path: r.path, reason: r.reason, ...(r.unlinked ? { unlinked: r.unlinked } : {}) });
