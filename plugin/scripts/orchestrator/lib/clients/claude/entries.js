@@ -34,6 +34,10 @@
 // usage(raw)  { input, output, cacheRead, cacheWritten, cache5m, cache1h, raw }, or null for a falsy value
 // resultText(content)  the text of a tool_result's content (a string, or text blocks; other blocks add nothing)
 // parse(line) JSON.parse, or undefined for a line that is not JSON (a half line at the cut, a line being written)
+// isSystemMessage(text)  the text is one Claude Code queues by itself (<task-notification>, <agent-message>,
+//             <teammate-message>), never the owner's (TOKEN-1: the input queue's enqueue rows carry no origin field)
+// scheduledPrompts(raw)  the prompt texts a parsed row shows are scheduled: a user row with turnOrigin "scheduled", or
+//             the prompt of a CronCreate call; [] for anything else (a queued cron prompt has no marker of its own)
 // MARK        the strings a reader may look for in a line before it parses it (a cheap pre-check, never a decision)
 //
 // THE API ERROR, in both forms (F1):
@@ -123,6 +127,31 @@ function messageText(m) {
 function isNotification(r, text) {
   if (r?.origin?.kind === 'task-notification' || r?.turnOrigin === 'task_notification') return true;
   return /^\s*<task-notification>/.test(text) || /^\s*Background command\b[^\n]*\b(?:completed|failed|killed)\b/i.test(text);
+}
+
+/**
+ * TOKEN-1: a message Claude Code queues by itself, not the owner: a background task done (<task-notification>), a
+ * subagent's hand-back (<agent-message ...>) or a teammate's message. The input queue's enqueue rows carry only the
+ * text, so the leading tag is all that tells.
+ */
+const SYSTEM_MESSAGE = /^\s*<(?:task-notification|agent-message|teammate-message)\b/;
+function isSystemMessage(text) {
+  return typeof text === 'string' && SYSTEM_MESSAGE.test(text);
+}
+
+/** The scheduled prompt texts a row shows: the text of a turnOrigin "scheduled" user row, or each CronCreate prompt. */
+function scheduledPrompts(r) {
+  if (!r || typeof r !== 'object') return [];
+  if (r.type === 'user' && r.turnOrigin === 'scheduled') {
+    const text = messageText(r.message);
+    return text ? [text] : [];
+  }
+  if (r.type === 'assistant' && Array.isArray(r.message?.content)) {
+    return r.message.content
+      .filter((c) => c?.type === 'tool_use' && c.name === 'CronCreate' && typeof c.input?.prompt === 'string' && c.input.prompt)
+      .map((c) => c.input.prompt);
+  }
+  return [];
 }
 
 /** A non-empty string, or null. */
@@ -225,4 +254,4 @@ function toolsUsedOf(r) {
   return tu.toolsUsed.filter((x) => typeof x === 'string' && x);
 }
 
-module.exports = { SYNTHETIC_MODEL, HANDBACK_TOOL, MARK, parse, usage, resultText, entry };
+module.exports = { SYNTHETIC_MODEL, HANDBACK_TOOL, MARK, parse, usage, resultText, entry, isSystemMessage, scheduledPrompts };

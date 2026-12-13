@@ -9,8 +9,14 @@
 //   - the newest assistant text (an assistant entry with a non-empty text block), which is what the owner reads.
 // Owner message newer than the last assistant text, or a queued prompt still waiting: pending. The hook
 // (hook-owner-first.mjs) then denies the next queue step until the session has written to the owner.
+// TOKEN-1 (13.12): a queued entry holds steps only when it may be the owner's. What Claude Code queues by itself (a
+// <task-notification>, an <agent-message> hand-back, a prompt the transcript shows is scheduled) never holds; the
+// classification lives in the adapter (./entries.js isSystemMessage, scheduledPrompts). A dequeue or remove takes the
+// entry with its text when it names one, not simply the oldest.
 // Pure: no file access; the hook passes the text.
 // =============================================================
+
+const { isSystemMessage, scheduledPrompts } = require('./entries.js');
 
 function textOf(content) {
   if (typeof content === 'string') return content;
@@ -26,28 +32,48 @@ function textOf(content) {
 // message that has come in (a queued_command attachment or a new owner turn) also takes the queued entries before it.
 const QUEUED_MAX_MS = 10 * 60 * 1000;
 
+// The queued entry a dequeue or remove takes (TOKEN-1): the one with the same text, else the oldest of the same kind
+// (system or not), else the oldest. A remove names its text, so it no longer takes an older owner message by mistake.
+function takeQueued(queued, content) {
+  if (!queued.length) return null;
+  let i = typeof content === 'string' ? queued.findIndex((q) => q.text === content) : -1;
+  if (i < 0 && typeof content === 'string') i = queued.findIndex((q) => q.system === isSystemMessage(content));
+  return queued.splice(i < 0 ? 0 : i, 1)[0];
+}
+
 function ownerPending(jsonlText, { now = Date.now() } = {}) {
   let lastOwner = null; // { at, text }
   let lastAnswerAt = '';
+  // TOKEN-1: the input queue also carries what Claude Code queues by itself (a task notification, a subagent's
+  // hand-back, a scheduled prompt). The enqueue row has only the text, so such entries are kept (a dequeue or remove
+  // must take the right one) but marked `system` and never hold steps. A text no rule knows stays cautious: it holds.
+  const rows = [];
+  const scheduled = new Set();
+  for (const line of String(jsonlText || '').split('\n')) {
+    if (!line || line[0] !== '{') continue;
+    try {
+      const e = JSON.parse(line);
+      if (e && typeof e === 'object') rows.push(e);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+  }
+  for (const e of rows) for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
   const queued = [];
   // V1 (P1-2): the entries a dequeue took that no queued_command attachment has matched yet. The attachment of a
   // dequeued message takes its own entry here, so it never takes the next message still waiting in `queued`.
   const taken = [];
-  for (const line of String(jsonlText || '').split('\n')) {
-    if (!line || line[0] !== '{') continue;
-    let e;
-    try {
-      e = JSON.parse(line);
-    } catch {
-      continue; // the first line of a tail read is usually cut
-    }
+  for (const e of rows) {
     const at = e.timestamp || '';
     if (e.type === 'queue-operation') {
-      if (e.operation === 'enqueue') queued.push({ at, text: typeof e.content === 'string' ? e.content : '[message]' });
-      else if (e.operation === 'dequeue') {
-        const q = queued.shift();
-        if (q) taken.push(q);
-      } else if (e.operation === 'remove') queued.shift();
+      if (e.operation === 'enqueue') {
+        const known = typeof e.content === 'string';
+        const text = known ? e.content : '[message]';
+        queued.push({ at, text, system: known && (isSystemMessage(text) || scheduled.has(text.trim())) });
+      } else if (e.operation === 'dequeue') {
+        const q = takeQueued(queued, e.content);
+        if (q && !q.system) taken.push(q); // a system entry never has an owner attachment to match
+      } else if (e.operation === 'remove') takeQueued(queued, e.content);
       continue;
     }
     if (e.isSidechain) continue;
@@ -72,9 +98,10 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
       else {
         const qi = queued.findIndex((q) => q.text === lastOwner.text);
         const inAt = Date.parse(at || lastOwner.at);
-        const firstAt = queued.length ? Date.parse(queued[0].at) : NaN;
+        const oi = queued.findIndex((q) => !q.system); // the oldest owner entry, never a system one before it
+        const firstAt = oi >= 0 ? Date.parse(queued[oi].at) : NaN;
         if (qi >= 0) queued.splice(qi, 1);
-        else if (Number.isFinite(inAt) && Number.isFinite(firstAt) && firstAt <= inAt) queued.shift();
+        else if (Number.isFinite(inAt) && Number.isFinite(firstAt) && firstAt <= inAt) queued.splice(oi, 1);
       }
     } else if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
       if (e.message.content.some((c) => c && c.type === 'text' && String(c.text || '').trim())) lastAnswerAt = at;
@@ -82,6 +109,7 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
   }
   // A time that does not parse never holds steps (NaN compared with anything is false, which kept such an entry forever).
   const live = queued.filter((q) => {
+    if (q.system) return false;
     const t = Date.parse(q.at);
     return Number.isFinite(t) && now - t <= QUEUED_MAX_MS;
   });
