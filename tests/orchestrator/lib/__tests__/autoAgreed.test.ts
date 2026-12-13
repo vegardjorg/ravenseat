@@ -115,7 +115,7 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     expect(plan(t, ['plugin/scripts/orchestrator/cli/runOnce.mjs']).granted).toHaveLength(1);
   });
 
-  it('refuses what the mission does not name, a guard file, a red team test, a folder and a path outside the code folder', () => {
+  it('refuses a guard file, a red team test, a folder and the hard list; GRANT-FILTER-1 grants an unnamed non-guard file under plugin/', () => {
     const t = T({ mission: 'Change pushGuard.js and the hooks/ folder, plugin/hooks/hooks.json, package.json.' });
     const r = plan(t, [
       'plugin/scripts/orchestrator/lib/doctorRepo.js',
@@ -125,10 +125,11 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
       'plugin/hooks/hooks.json',
       'package.json',
     ]);
-    expect(r.add).toEqual([]);
-    expect(r.granted).toEqual([]);
+    // Owner 13.12 (GRANT-FILTER-1): a file the mission does not name is granted when it is plausible (here: a
+    // non-guard file under plugin/), with the reason; before, it was the owner's.
+    expect(r.add).toEqual(['plugin/scripts/orchestrator/lib/doctorRepo.js']);
+    expect(r.granted).toEqual([{ path: 'plugin/scripts/orchestrator/lib/doctorRepo.js', reason: 'a non-guard file under plugin/ or scripts/' }]);
     expect(r.refused.map((x: { path: string }) => x.path)).toEqual([
-      'plugin/scripts/orchestrator/lib/doctorRepo.js',
       'plugin/scripts/orchestrator/lib/pushGuard.js',
       'plugin/scripts/orchestrator/__tests__/redteam/approvalAsk.test.ts',
       'plugin/scripts/orchestrator/lib/',
