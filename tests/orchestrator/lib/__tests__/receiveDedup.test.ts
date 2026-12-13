@@ -114,6 +114,35 @@ describe('RCV-DEDUP-1 (2): a red gate on an unchanged tip is not run again', () 
     expect(g.runs(), rerun.out).toBeGreaterThan(ran);
     expect(rerun.out).not.toMatch(/reused ravenseat's own red run/);
   }, 240_000);
+
+  it('a later receive with another --scratchpad still finds the red run\'s log in the task\'s saved scratchpad (GEMINI-P2-1)', () => {
+    const { p, g } = setup(true);
+    const first = p.run('receive', 'A');
+    expect(first.code, first.out).toBe(1);
+    const ran = g.runs();
+    const other = tmp('rcvdedup-other-');
+    const again = p.run('receive', 'A', '--scratchpad', other);
+    expect(g.runs(), again.out).toBe(ran);
+    expect(again.out).toMatch(/reused ravenseat's own red run at \S+ on this commit/);
+    expect(again.out).toMatch(/FAIL lib\/A\.test\.ts > A works/);
+  }, 240_000);
+});
+
+describe('RCV-DEDUP-1 (1b): the receive leaves its own wait-mode run out by its run id, not by its parent pid (GEMINI-P2-1)', () => {
+  it('a live run whose id is this receive\'s own (RAVENSEAT_WAIT_RUN) is never named as the other receive to wait for', () => {
+    const { p, g, A } = setup(false);
+    // The run file's runner pid is a live process that is not this receive's parent (on Windows an extra shell or the
+    // tree guard sits between the runner and the receive), so only the run id says that the run is this receive's own.
+    const runId = liveReceive(p, { run: true });
+    p.env.RAVENSEAT_WAIT_RUN = runId!;
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/ALREADY RECEIVING: A is being received by pid \d+/);
+    expect(r.out).not.toContain(runId!);
+    expect(r.out).toMatch(/no wait-mode run to attach to/);
+    expect(g.runs()).toBe(0);
+    expect(A().status).toBe('running');
+  }, 240_000);
 });
 
 describe('RCV-DEDUP-1 (3): the stuck sweep never starts a receive for an id with a live receive run', () => {

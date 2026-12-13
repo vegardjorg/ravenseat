@@ -13,6 +13,7 @@ import {
   enabled,
   fileTimesPath,
   fileTimesRow,
+  freeMemorySampler,
   logPath,
   proposeSlow,
   proposeSlowLines,
@@ -169,6 +170,22 @@ describe('per-file times and the slow list proposal', () => {
     expect(fileTimesRow([f('tests/a.test.ts', 10)], { root, freePct: [50, 12] }).overloaded).toBe(true);
   });
 
+  it('freeMemorySampler: a dip in the middle of the run marks it overloaded, not only the start and the end (GEMINI-P2-1)', () => {
+    const values = [60, 50, 8, 45, 70];
+    let tick = null;
+    const timers = { setInterval: (fn) => ((tick = fn), { unref() {} }), clearInterval: () => (tick = null) };
+    const s = freeMemorySampler({ read: () => values.shift(), timers });
+    tick();
+    tick();
+    tick();
+    const freePct = s.stop();
+    expect(tick).toBeNull();
+    expect(freePct).toEqual([60, 8, 70]);
+    expect(s.count()).toBe(5);
+    const r = fileTimesRow([f('tests/a.test.ts', 10)], { root, freePct, samples: s.count() });
+    expect(r).toMatchObject({ overloaded: true, min_free_pct: 8, free_samples: 5 });
+  });
+
   it('appendFileTimes keeps the newest rows, and writes nothing in CI or when the log is off', () => {
     const file = path.join(root, 'times.jsonl');
     for (let i = 0; i < 5; i++) expect(appendFileTimes(row(`t${i}`, { a: i }), { root, env: NO_ENV, file, keep: 3 })).toBe(true);
@@ -204,6 +221,19 @@ describe('per-file times and the slow list proposal', () => {
     const d = JSON.parse(text);
     expect(d).toMatchObject({ measured: '2026-12-12', thresholdSec: 30, files: proposed });
     expect(d.about).toMatch(/--propose-slow/);
+  });
+
+  it('proposeSlowLines: a deleted test file is not proposed, though its old rows are still in the log (GEMINI-P2-1)', () => {
+    const log = path.join(root, 'times.jsonl');
+    for (let i = 0; i < 3; i++) appendFileTimes(row(`2026-12-0${i + 1}`, { 'tests/kept.test.ts': 40, 'tests/deleted.test.ts': 60 }), { root, env: NO_ENV, file: log });
+    fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'tests', 'kept.test.ts'), '');
+    const r = proposeSlowLines({ root, env: { RAVENSEAT_TEST_FILE_TIMES_LOG: log } });
+    expect(r.proposal.files.map((x) => x.file)).toEqual(['tests/kept.test.ts']);
+    expect(r.proposal.gone).toEqual(['tests/deleted.test.ts']);
+    expect(r.lines.join('\n')).toMatch(/1 file\(s\) no longer in the repo left out/);
+    // Pure: without an `exists` check every measured file counts, as before.
+    expect(proposeSlow(readRuns(log)).files.map((x) => x.file)).toEqual(['tests/deleted.test.ts', 'tests/kept.test.ts']);
   });
 
   it('proposeSlowLines: no representative run yet proposes nothing', () => {

@@ -193,15 +193,60 @@ export function statsLines(stats, file) {
 // with a last run of 30 s or more were missing (Codex review 12.12). So every local full run of the main suite
 // (scripts/test-phases.mjs, never in CI: CI timings are another machine's) writes one row of per-file times to
 // <dataFolder>/test-file-times.jsonl, and `node scripts/test-runs.mjs --propose-slow` proposes the list from the median
-// of each file's last 5 representative runs: complete (every file ended) and not overloaded (free memory 20 % or more at
-// the start and the end of the run). It prints the proposal and how it differs from the list; `--write` applies it, which
-// the owner or the orchestrator does (the list changes what the quick gate runs). RAVENSEAT_TEST_FILE_TIMES_LOG names
-// another file (tests).
+// of each file's last 5 representative runs: complete (every file ended) and not overloaded (free memory 20 % or more in
+// every sample: the start, every 5 s during the run and the end; review 12.12: start and end alone missed a dip in the
+// middle). It prints the proposal and how it differs from the list; `--write` applies it, which the owner or the
+// orchestrator does (the list changes what the quick gate runs). RAVENSEAT_TEST_FILE_TIMES_LOG names another file
+// (tests).
 
 export const FILE_TIMES_KEEP = 30;
 export const PROPOSE_RUNS = 5;
 export const OVERLOAD_FREE_PCT = 20;
 const SLOW_FILE = 'scripts/slow-e2e.json';
+
+/** How often freeMemorySampler reads the free memory during a run. */
+export const FREE_SAMPLE_MS = 5000;
+
+/**
+ * Reads the free memory (`read`, in %) now and every `everyMs` until stop(), so a dip in the middle of a run counts for
+ * the overload mark (review 12.12: start and end alone let it pass). stop() ends the timer, takes the last reading and
+ * gives [start, lowest during the run, end] (the middle left out when no reading came between); count() is the number
+ * of readings. The timer never keeps the process alive. `timers` is for tests.
+ */
+export function freeMemorySampler({ read, everyMs = FREE_SAMPLE_MS, timers = { setInterval, clearInterval } } = {}) {
+  const sample = () => {
+    try {
+      const v = Number(read());
+      return Number.isFinite(v) ? v : null;
+    } catch {
+      return null; // error-ignored: a missed reading only weakens the mark
+    }
+  };
+  let n = 0;
+  const take = () => {
+    const v = sample();
+    if (v != null) n++;
+    return v;
+  };
+  const start = take();
+  let low = null;
+  const timer = timers.setInterval(() => {
+    const v = take();
+    if (v != null && (low == null || v < low)) low = v;
+  }, everyMs);
+  timer?.unref?.();
+  let result = null;
+  return {
+    stop() {
+      if (result) return result;
+      timers.clearInterval(timer);
+      const end = take();
+      result = [start, low, end].filter((v) => v != null);
+      return result;
+    },
+    count: () => n,
+  };
+}
 
 /** The per-file times log: RAVENSEAT_TEST_FILE_TIMES_LOG, else beside test-runs.jsonl. */
 export function fileTimesPath(root, env = process.env) {
@@ -212,10 +257,11 @@ export function fileTimesPath(root, env = process.env) {
 /**
  * One run's row of per-file times from vitest's files (`filepath`, `result.duration` in ms, as vitest's results cache
  * keeps them), with the repo-relative path. `complete`: every file has a result in a final state (pass, fail or skip):
- * a run stopped part way leaves files without one. `overloaded`: the lower of the free memory at the start and the end
- * under OVERLOAD_FREE_PCT. Pure.
+ * a run stopped part way leaves files without one. `overloaded`: the lowest of the free memory values in `freePct`
+ * (freeMemorySampler: start, lowest during the run, end) under OVERLOAD_FREE_PCT; `free_samples` says how many readings
+ * that lowest value came from. Pure.
  */
-export function fileTimesRow(files, { root, now = new Date(), runS = null, exit = null, freePct = [] } = {}) {
+export function fileTimesRow(files, { root, now = new Date(), runS = null, exit = null, freePct = [], samples = null } = {}) {
   const times = {};
   let complete = Array.isArray(files) && files.length > 0;
   for (const f of files ?? []) {
@@ -232,6 +278,7 @@ export function fileTimesRow(files, { root, now = new Date(), runS = null, exit 
     complete,
     overloaded: minFree != null && minFree < OVERLOAD_FREE_PCT,
     min_free_pct: minFree ?? undefined,
+    free_samples: samples ?? undefined,
     run_s: runS ?? undefined,
     exit: exit ?? undefined,
     files: times,
@@ -259,9 +306,10 @@ export function appendFileTimes(row, { root, env = process.env, file = null, kee
  * The slow list proposal: each file's median over its last `runs` representative rows (complete, not overloaded),
  * listed when it is `thresholdSec` or more, slowest first. A file needs `minRuns` such rows (default: 3, or fewer when
  * there are fewer representative rows in all). Gives { files: [{ file, medianSec, runs }], used, skipped: { incomplete,
- * overloaded } }. Pure.
+ * overloaded }, gone }. `exists` (file -> boolean, optional): a file it says is gone (deleted or renamed, review
+ * 12.12) is left out and named in `gone`, since its old rows stay in the log until they age out. Pure apart from it.
  */
-export function proposeSlow(rows, { runs = PROPOSE_RUNS, thresholdSec = 30, minRuns = null } = {}) {
+export function proposeSlow(rows, { runs = PROPOSE_RUNS, thresholdSec = 30, minRuns = null, exists = null } = {}) {
   const ordered = [...(rows ?? [])].filter((r) => r && typeof r.files === 'object').sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const skipped = { incomplete: ordered.filter((r) => !r.complete).length, overloaded: ordered.filter((r) => r.complete && r.overloaded).length };
   const good = ordered.filter((r) => r.complete === true && !r.overloaded);
@@ -269,14 +317,19 @@ export function proposeSlow(rows, { runs = PROPOSE_RUNS, thresholdSec = 30, minR
   const per = new Map();
   for (const r of good) for (const [f, s] of Object.entries(r.files)) if (Number.isFinite(s)) per.set(f, [...(per.get(f) ?? []), s]);
   const files = [];
+  const gone = [];
   for (const [file, all] of per) {
+    if (typeof exists === 'function' && !exists(file)) {
+      gone.push(file);
+      continue;
+    }
     const last = all.slice(-runs);
     if (last.length < need) continue;
     const m = median(last);
     if (m >= thresholdSec) files.push({ file, medianSec: Math.round(m), runs: last.length });
   }
   files.sort((a, b) => b.medianSec - a.medianSec || a.file.localeCompare(b.file));
-  return { files, used: good.length, skipped };
+  return { files, used: good.length, skipped, gone: gone.sort() };
 }
 
 /** What the proposal changes in the current list: { added, removed, changed: [{ file, from, to }] } (changed: 25 % or more). Pure. */
@@ -304,7 +357,7 @@ export function slowListText(current, proposal, { thresholdSec = 30, today = new
 export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS, thresholdSec = 30 } = {}) {
   const file = fileTimesPath(root, env);
   const rows = readRuns(file);
-  const p = proposeSlow(rows, { runs, thresholdSec });
+  const p = proposeSlow(rows, { runs, thresholdSec, exists: (f) => fs.existsSync(path.join(root, f)) });
   let current = null;
   try {
     current = JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8'));
@@ -318,6 +371,7 @@ export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS,
   if (!p.used) lines.push('  no representative run yet: a local full run (node scripts/test-phases.mjs) writes one; nothing is proposed.');
   else {
     lines.push(`  ${p.files.length} file(s) proposed; ${d.added.length} added, ${d.removed.length} removed, ${d.changed.length} with a changed median.`);
+    if (p.gone.length) lines.push(`  ${p.gone.length} file(s) no longer in the repo left out: ${p.gone.join(', ')}`);
     for (const f of d.added) lines.push(`  + ${f} (${p.files.find((x) => x.file === f).medianSec} s)`);
     for (const f of d.removed) lines.push(`  - ${f}`);
     for (const c of d.changed) lines.push(`  ~ ${c.file}: ${c.from} s -> ${c.to} s`);

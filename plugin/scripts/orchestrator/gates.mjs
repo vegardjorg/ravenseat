@@ -270,7 +270,7 @@ function gateLogFolder() {
     for (const tree of new Set([cwd, runCwd])) {
       if (!inside(tree)) continue;
       // exit 0: ignored. 1: not ignored, 128: not a repo or an error; both leave the logs out.
-      const r = spawnSync('git', ['-C', tree, 'check-ignore', '-q', '--no-index', path.join(dir, 'x.log')], { encoding: 'utf8', timeout: 10000 });
+      const r = spawnSync('git', ['-C', tree, 'check-ignore', '-q', '--no-index', path.join(dir, 'x.log')], { encoding: 'utf8', timeout: 10000, windowsHide: true });
       if (r.status !== 0) return gateLogDir;
     }
     gateLogDir = dir;
@@ -348,7 +348,7 @@ require('./lib/queueConfig.js').stopIfConfigUnreadable(K);
 /** The repo's shared git folder as seen from `dir` (the same for the main checkout and all its worktrees), or null. */
 function commonGitDir(dir) {
   return GF.run(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'], (list) => {
-    const r = spawnSync('git', ['-C', dir, ...list], { encoding: 'utf8' });
+    const r = spawnSync('git', ['-C', dir, ...list], { encoding: 'utf8', windowsHide: true });
     return r.status === 0 && r.stdout.trim() ? path.resolve(r.stdout.trim()).toLowerCase() : null;
   });
 }
@@ -461,7 +461,7 @@ function startState(at = cwd) {
           // fu1 review L1: read the copy, not a tree the parent's GIT_* variables name (that would fail open).
           const env = { ...process.env };
           for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[k];
-          const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env });
+          const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env, windowsHide: true });
           return r.status === 0 ? r.stdout : null;
         };
   // The tree id comes in the same call (GF-6 measurement, lib/gateReuse.js): no extra process start.
@@ -792,7 +792,7 @@ if (precheck) process.exit(await precheckMode());
  */
 function git(...a) {
   return GF.run(cwd, a, (list) => {
-    const r = spawnSync('git', ['-C', cwd, ...list], { encoding: 'utf8', maxBuffer: 64 << 20 });
+    const r = spawnSync('git', ['-C', cwd, ...list], { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true });
     return r.status === 0 ? r.stdout : null;
   });
 }
@@ -1701,7 +1701,7 @@ function cleanCoverageNow(want) {
       top: runCwd,
       links,
       git: (...a) => {
-        const r = spawnSync('git', ['-C', runCwd, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20 });
+        const r = spawnSync('git', ['-C', runCwd, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true });
         return r.status === 0 ? r.stdout : null;
       },
     });

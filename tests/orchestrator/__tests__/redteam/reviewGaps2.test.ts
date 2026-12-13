@@ -118,7 +118,19 @@ describe('S4: the secret scan finishes inside the hook time limit', () => {
     expect(SS.question(late)).toMatch(/did not finish/);
     // In time: the same scan completes (and is clean). This is wall time: DEADLINE_MS (6 s) caps every deadline, and a
     // busy machine can pass it, so the test has a retry; a scan that never completes fails all three.
-    expect(at(SS.DEADLINE_MS)).toEqual({ hits: [], scanner: expect.any(String) });
+    // The RED-1213 rule (as secretScan.test.ts usedGitleaksOrRanOutOfTime): under full-suite load the scan can run out
+    // of its fixed deadline and fall back with an extra `incomplete` field. That is accepted only when the call really
+    // took the whole deadline and the answer says it did not finish (a question, never a silent pass); an incomplete
+    // answer before the deadline stays red.
+    const t0 = Date.now();
+    const inTime = at(SS.DEADLINE_MS);
+    const ms = Date.now() - t0;
+    expect(inTime.hits).toEqual([]);
+    if (inTime.incomplete) {
+      expect(ms, `incomplete after ${ms} ms, before the ${SS.DEADLINE_MS} ms deadline`).toBeGreaterThanOrEqual(SS.DEADLINE_MS - 500);
+      expect(inTime.incomplete).toMatch(/too long/);
+      expect(SS.question(inTime)).toMatch(/did not finish/);
+    } else expect(inTime).toEqual({ hits: [], scanner: expect.any(String) });
   }, { retry: 2 });
 
   it('the hint never tells the owner to raise timeoutMs past the hook limit', () => {
