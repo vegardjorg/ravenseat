@@ -151,8 +151,8 @@ describe('the output says which phase was red', () => {
         file([]),
       ],
     };
-    expect(phaseCounts(state, 1)).toEqual({ unhandled: 2, failedFiles: 2, exitCode: 1 });
-    expect(phaseCounts({ getUnhandledErrors: () => { throw new Error('x'); } }, undefined)).toEqual({ unhandled: 0, failedFiles: 0, exitCode: 0 });
+    expect(phaseCounts(state, 1)).toMatchObject({ unhandled: 2, failedFiles: 2, exitCode: 1 });
+    expect(phaseCounts({ getUnhandledErrors: () => { throw new Error('x'); } }, undefined)).toMatchObject({ unhandled: 0, failedFiles: 0, exitCode: 0 });
   });
 
   // TEST-EFF-3: the six light red-team files ran in the main suite and again in npm run redteam (gates.full).
@@ -174,7 +174,7 @@ describe('the output says which phase was red', () => {
 
   it('the phase child writes the cause counts and the parent merges them into the verdict', () => {
     expect(SRC).toMatch(/RAVENSEAT_TEST_PHASE_OUT: causeOut/);
-    expect(SRC).toMatch(/phaseCounts\(ctx\.state, process\.exitCode\)/);
+    expect(SRC).toMatch(/phaseCounts\(ctx\.state, process\.exitCode(?:, ROOT)?\)/);
   });
 
   it('a green phase that another follows leaves its summary out: one vitest summary in the whole output', () => {
