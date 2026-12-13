@@ -14,6 +14,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - The owner-wait tests start every command with an explicit clean environment, and a failing pulse names its exit code and output.
 - OWNER FIRST no longer holds queue steps for queued task notifications, agent hand-backs or scheduled prompts; a removed queued message is matched by its text.
+- OWNER FIRST no longer lets a system message's dequeue or remove take a waiting owner message, and loop prompts (`pulse-check --until`) never hold queue steps.
+- The merge's user-work check ignores letter case only on Windows and macOS, so on Linux two paths that differ only in case no longer block a batch merge.
 - The quick gate leaves out red-team files and picks a folder-reading test only for a change in a folder it reads.
 - A refused second receive no longer deletes the running receive's review package.
 - `receive --rerun-gates` always runs the gates anew and says when no new result came.
