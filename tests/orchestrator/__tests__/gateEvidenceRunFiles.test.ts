@@ -70,7 +70,8 @@ function holder(dir: string, file: string) {
         'const [lib, file, ctl] = process.argv.slice(2); const GE = require(lib);\n' +
         'const o = GE.openWindow(file, { env: {} });\n' +
         "if (!o.opened) { put(path.join(ctl, 'ready.json'), JSON.stringify({ opened: false })); process.exit(1); }\n" +
-        'const watch = GE.watchWindow(o.window, { everyMs: 200 });\n' +
+        // A library without the watch (before review r1) still runs the same flow, so the red run shows the gap itself.
+        "const watch = typeof GE.watchWindow === 'function' ? GE.watchWindow(o.window, { everyMs: 200 }) : { stop() {} };\n" +
         "put(path.join(ctl, 'ready.json'), JSON.stringify({ opened: true, id: o.window.id, pid: process.pid }));\n" +
         'let forging = false;\n' +
         'const t = setInterval(() => {\n' +
