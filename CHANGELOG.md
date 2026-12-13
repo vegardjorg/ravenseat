@@ -3,6 +3,13 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
+## 0.26.1 (2026-12-13)
+
+### Changed
+- A clean merge whose track files did not change on the base (and no manifest, lockfile or tool config changed there) reuses the tip's green gate instead of testing again, unless the last base check was red or unverified; merge also uses the track's class gate list, as receive does (MERGE-REUSE-1).
+- `gates.raisePaths` names the paths that raise a track to the D+ gate when `protectedPaths` covers most of the code; the merge guard still reads `protectedPaths` (RAISE-1).
+- `depends_on` can name a task in another repo's queue (`repo:id`, the new `repos` setting), read only (XREPO-DEP-1).
+
 ## 0.26.0 (2026-12-12)
 
 This release is mostly about the internal development tests and the safety around merging and pushing. The dev tests were improved and moved out of the shipped plugin into the repo's own tests folder, so the plugin folder is about 36 % smaller (19.3 MB to 12.3 MB). The merge logic and the gate queue are sturdier, with batch merges that keep every solo check, gate time limits sized from measured runs, and a red base that stays red until it is fixed. The push and agent guards are tighter, and the context restored after a compaction fits Claude Code's limit and now also works for tracks.
@@ -24,8 +31,6 @@ This release is mostly about the internal development tests and the safety aroun
 - The read guard keeps privatePaths `read: false` closed in a project set up before its queue.json exists (V1).
 
 ### Changed
-- A clean merge whose track files did not change on the base (and no manifest, lockfile or tool config changed there) reuses the tip's green gate instead of testing again; merge also uses the track's class gate list, as receive does (MERGE-REUSE-1).
-- `gates.raisePaths` names the paths that raise a track to the D+ gate when `protectedPaths` covers most of the code; the merge guard still reads `protectedPaths` (RAISE-1).
 - `/decide` applies a whole round of answers in one call (`ravenseat decide --apply <file> --by owner`), so the owner gets one permission dialog per round that lists the ids and answers; add-to-queue adds an intake with one `add --file` (PERM-10).
 - The ask, triage, researcher, reviewer-light, reviewer-docs and reviewer-gap agents run on Sonnet; tracks and the judging reviewers stay on Opus, and `models` in queue.config.json still overrides either (U1).
 - The compaction focus adds one line: session state (branch, failing tests, worktrees) goes to the handover note, never into memory (U5).
