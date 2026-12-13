@@ -110,6 +110,12 @@ function postCheckFor(id) {
   }
 }
 
+/** The note when --by owner was not needed (PERM-APPLY-1): the change needs no owner, so the owner dialog was spare. */
+export const OWNER_NOT_NEEDED =
+  'Note: --by owner was not needed here. Priority, depends_on, a bonus on a task not started and every field that is not ' +
+  'locked after the start need no owner; --by owner only marks the change as yours (edited_at). Leave it out next time ' +
+  'to skip the owner dialog.';
+
 /** `ravenseat set` (the usage is at the top of queue.mjs). */
 export function cmdSet() {
   const [, id, status] = a;
@@ -375,6 +381,7 @@ export function cmdEdit() {
   let newFixes = [];
   // The mission this edit moved out of queue.json (moveLongMission), for the NOTE line and --answer-json.
   const missionMoved = [];
+  let ownerNotNeeded = false;
   editLogged('edit', (queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -384,6 +391,10 @@ export function cmdEdit() {
     // The finish line is fixed once the task has started (only the owner moves it, never a track).
     const locked = lockError(o, field);
     if (locked) die(`Not changed: ${locked}`);
+    // PERM-APPLY-1 (bonus 08.12 part 2): --by owner on an edit that needs none (no field locked after the start, and a
+    // bonus only on a task not started) is said, not accepted silently: the owner dialog was not needed for it.
+    if (OWNER_BY.has(String(byName()).trim()) && !D.doneLockError(o, field, { by: null }) && (bonus == null || ['proposed', 'waiting'].includes(o.status)))
+      ownerNotNeeded = true;
     // CX-0a: `client` (alias `runner`) is set as one field: an edit of either replaces both. It is fixed once the task
     // has started or been picked, since an agent or a person already runs it in that client.
     const clientEdit = 'client' in field || 'runner' in field;
@@ -503,10 +514,12 @@ export function cmdEdit() {
         // Only when the description is over the soft limit, for the same reason (a list, as in add).
         ...(descriptionLine ? { descriptionWarning: [descriptionLine] } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
+        ...(ownerNotNeeded ? { ownerNotNeeded: true } : {}),
       }),
     );
   else {
     console.log(`${id} changed: ${changedField.join(', ')}`);
+    if (ownerNotNeeded) console.log(OWNER_NOT_NEEDED);
     for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
     for (const m of missionMoved) console.log(missionMovedLine(m));
     printLinkWarning(links, 'changed');
@@ -778,8 +791,9 @@ export function cmdUndo() {
   // ---- Undo the last change ----
   // Rolls back the last changelog entry that is not undone, when the fields still have the values the entry set.
   const json = a.includes('--json');
+  // An apply batch (PERM-APPLY-1, lib/logic/edit.js undoGroup) is one unit: its entry names every no. in it.
   const entryText = (p) =>
-    `no. ${p.nr} ${p.action} by ${p.by} ${p.at} (${p.changes.length} field(s))`;
+    `no. ${p.nrs?.length > 1 ? p.nrs.join(', ') : p.nr} ${p.action} by ${p.by} ${p.at} (${p.changes.length} field(s))`;
   // --nr <n> = undo only when the last undoable entry is no. n (the board's "Undo" after a bulk action;
   // if someone else has written a logged change since, theirs is not undone instead).
   const nrError = (queue) => {

@@ -88,6 +88,9 @@ if (command === 'init') {
   (await import('./cli/wait.mjs')).cmdWait();
 } else if (command === 'decide') {
   (await import('./cli/decide.mjs')).cmdDecide();
+} else if (command === 'apply') {
+  // ---- PERM-APPLY-1: a batch of owner operations in one call (one owner dialog, one changelog group) ----
+  (await import('./cli/decide.mjs')).cmdApply();
 } else if (command === 'approve') {
   (await import('./cli/owner.mjs')).cmdApprove();
 } else if (command === 'forecast') {

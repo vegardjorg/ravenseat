@@ -1,0 +1,10 @@
+node scripts/orchestrator/queue.mjs apply --file <ops.json> --by owner   (a batch of owner operations in one call, so
+     the owner dialog comes once per batch. The file is a JSON list; each entry is one single command:
+     {"op":"set","id":"A-1","status":"waiting","remark":"..."}
+     {"op":"edit","id":"A-1","json":{"priority_bonus":50},"files":["a.js"],"accept":["..."],"bonus":"..."}
+     {"op":"cancel","id":"A-1","remark":"declined: ...","keep":true}
+     {"op":"resolve","id":"Q-1","choice":2,"answer":"note"}
+     {"op":"review-item","id":"A-1","item":"reviewer-gap#1:M1","commit":"<sha>"|"task":"B-2"|"batch":true|"reject":"wont-fix","note":"..."}
+     Every entry is checked first: one bad entry (unknown op, key or id) applies nothing. Then each runs in order
+     with --by owner; the first failure stops the rest. The batch is one changelog group: ravenseat undo rolls it back
+     as one unit (set's status changes are not in the changelog). The dialog lists the ids and operations, never a text.)

@@ -350,13 +350,37 @@ function answerFileText(file) {
   }
 }
 
+/**
+ * PERM-APPLY-1: what an `apply --file <ops.json>` batch approves, read from the file the call names (lib/opsBatch.js
+ * opsSummary: the ids and operations, never a remark, answer, note or bonus). Unreadable: a fixed text, the question stays.
+ */
+function opsFileText(file) {
+  try {
+    const t = require('node:fs').readFileSync(require('node:path').resolve(String(file)), 'utf8');
+    return require('./opsBatch.js').opsSummary(JSON.parse(t.charCodeAt(0) === 0xfeff ? t.slice(1) : t));
+  } catch {
+    return 'an operations file the guard could not read';
+  }
+}
+
 /** The text of the reason for one override. */
-function callText(call, o, tip, answersOf = answerFileText) {
+function callText(call, o, tip, answersOf = answerFileText, opsOf = opsFileText) {
   const ids = idsOf(call.args ?? []);
   const shown = [NAMES.CLI_NAME, call.name === 'merge-track' ? 'merge' : call.name, ...ids].filter(Boolean).join(' ');
   const flags = o.flags.length ? ` with ${o.flags.join(', ')}` : '';
   const at = tip ? ` (track tip ${String(tip).slice(0, 7)})` : '';
   if (o.rule === 'permission-grant') return `\`${shown}\`${flags}: ${grantText(o)}`;
+  // PERM-APPLY-1: one dialog for the orchestrator's whole batch, listing the ids and operations it approves.
+  const opsFile = o.rule === 'override-by-owner' && call.name === 'apply' ? valueOf(call.args ?? [], '--file') : null;
+  if (opsFile) {
+    let s;
+    try {
+      s = String(opsOf(opsFile));
+    } catch {
+      s = 'an operations file the guard could not read';
+    }
+    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.`;
+  }
   const answerFile = o.rule === 'override-by-owner' && call.name === 'decide' ? valueOf(call.args ?? [], '--apply') : null;
   if (answerFile) {
     let s;
@@ -821,7 +845,7 @@ function aliasWrapsQueue(command) {
 const UNREAD = Symbol('unread');
 
 /** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
-function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, answersOf, outboundOnly = false } = {}, cleanOnly = false) {
+function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, answersOf, opsOf, outboundOnly = false } = {}, cleanOnly = false) {
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
@@ -837,7 +861,7 @@ function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, answersO
     } catch {
       tip = null; // no tip in the reason; the question stays
     }
-    texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip, answersOf));
+    texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip, answersOf, opsOf));
   }
   if (!outboundOnly && boardApi(command, boardPort)) {
     rule = rule ?? 'override-board-api';

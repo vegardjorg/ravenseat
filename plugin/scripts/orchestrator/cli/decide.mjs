@@ -450,13 +450,14 @@ function applyRecommended(j, queue) {
  * One decision through the very command the single answer runs (queue.mjs as a child: the same lock, log and --by
  * owner), with its time cap. Prints "Applied <id>: <command>" or "Failed <id>: ...". @returns {boolean} applied
  */
-function runChild(p) {
+function runChild(p, { env = null } = {}) {
   try {
     execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       timeout: CHILD_TIMEOUT_MS,
       killSignal: 'SIGKILL',
+      ...(env ? { env: { ...process.env, ...env } } : {}),
     });
     console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
     return true;
@@ -532,6 +533,64 @@ function applyAnswers(j, queue) {
     failed += s.refused.length + (s.error ? seen.length : 0);
   }
   if (failed) process.exit(1);
+}
+
+/** The ids a batch may name: the tasks, and the questions (registered, or waited on by a task). */
+export function knownIds(queue) {
+  const tasks = (queue?.tasks ?? []).map((o) => o.id);
+  const questions = new Set(Object.keys(queue?.question ?? {}));
+  for (const o of queue?.tasks ?? []) for (const q of [...(o.waiting_on ?? []), ...(o.merge_waiting_on ?? [])]) questions.add(q);
+  return { taskIds: tasks, questionIds: [...questions] };
+}
+
+/**
+ * `ravenseat apply --file <ops.json> --by owner` (PERM-APPLY-1, the 08.12 bonus of PERM-10): the orchestrator's batch of
+ * owner operations (set, edit, cancel, resolve, review-item; lib/opsBatch.js) in ONE call, so the permission dialog
+ * comes once per batch (approvalAsk shows the ids and operations, never a text). Every entry is checked first: one bad
+ * entry stops it all before anything is written. Then each runs in order as its own queue.mjs child (runChild, the
+ * single command with --by owner) with one changelog group (RAVENSEAT_CHANGE_GROUP), so `ravenseat undo` rolls the
+ * batch back as one unit. The first failure stops the rest; what ran stays, and the answer names the undo.
+ * Friction: none for the owner (one dialog instead of one per command); one write file for the orchestrator.
+ */
+export function cmdApply() {
+  const file = val('--file');
+  if (!file || file.startsWith('--') || val('--by') !== 'owner') {
+    console.error(`Usage: ${CLI} apply --file <ops.json> --by owner   (the file: [{ "op": "set", "id": "A-1", "status": "waiting" }, ...]; ${CLI} help apply)`);
+    process.exit(2);
+  }
+  let entries;
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  } catch (e) {
+    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
+    process.exit(1);
+  }
+  const OB = require('./lib/opsBatch.js');
+  const { plan, errors } = OB.opsPlan(entries, knownIds(read()));
+  if (errors.length) {
+    for (const r of errors) console.error(`Refused ${r.at ? `operation ${r.at}` : 'the file'}${r.id ? ` (${r.id})` : ''}: ${r.why}`);
+    const count = Array.isArray(entries) && entries.length ? ` (${errors.length} of ${entries.length} refused)` : '';
+    console.error(`Nothing applied${count}. Fix the file and run it again.`);
+    process.exit(1);
+  }
+  const group = OB.newGroupId();
+  let done = 0;
+  for (const p of plan) {
+    if (!runChild({ id: `${p.at}. ${p.id}`, args: p.args }, { env: { RAVENSEAT_CHANGE_GROUP: group } })) {
+      const rest = plan.length - done - 1;
+      if (rest) console.error(`Stopped: ${rest} operation(s) after it not run.`);
+      break;
+    }
+    done += 1;
+  }
+  const logged = (read().changelog ?? []).filter((p) => p?.group === group && !p.undone).map((p) => p.nr);
+  console.log(
+    logged.length
+      ? `Changelog group ${group}: no. ${logged.join(', ')}; undo: ${CLI} undo rolls the batch back as one unit (set's status changes are not in the changelog).`
+      : `Nothing in the changelog for this batch (set's status changes have their own commands).`,
+  );
+  if (done < plan.length) process.exit(1);
 }
 
 /**

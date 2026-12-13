@@ -483,6 +483,50 @@ describe('PERM-10: one ask per batch call', () => {
     expect(g.reason).toContain('acting as the owner, from the main session.');
     expect(seen).toHaveLength(1);
   });
+  // PERM-APPLY-1: the orchestrator's batch of owner operations is one ask, listing the ids and operations, never a text.
+  it('apply --file <ops.json> --by owner is one ask whose reason lists the ids and operations, never a text', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ravenseat-opsfile-'));
+    try {
+      const file = join(dir, 'ops.json');
+      const ops = [
+        { op: 'set', id: 'A-1', status: 'waiting', remark: 'fake-remark-text' },
+        { op: 'edit', id: 'B-2', json: { priority_bonus: 50, depends_on: ['A-1'] }, bonus: 'fake-bonus-text' },
+        { op: 'cancel', id: 'C-3', remark: 'declined: fake-reason' },
+        { op: 'resolve', id: 'Q-4', choice: 2, answer: 'fake-answer-text' },
+        { op: 'review-item', id: 'D-5', item: 'reviewer-gap#1:M1', reject: 'wont-fix', note: 'fake-note-text' },
+      ];
+      writeFileSync(file, '\uFEFF' + JSON.stringify(ops));
+      const f = AA.overrideFinding(`${R} apply --file "${file}" --by owner`, ON);
+      expect(f).toMatchObject({ decision: 'ask', rule: 'override-by-owner', approval: true });
+      expect(f.reason).toContain('acting as the owner on 5 operations: set A-1 waiting (+ remark); ');
+      expect(f.reason).toContain('edit B-2 (--json priority_bonus,depends_on, --bonus); cancel C-3 (+ remark); ');
+      expect(f.reason).toContain('resolve Q-4 (--choice 2, + answer); review-item D-5 reviewer-gap#1:M1 (--reject wont-fix, + note)');
+      for (const secret of ['fake-remark-text', 'fake-bonus-text', 'fake-reason', 'fake-answer-text', 'fake-note-text'])
+        expect(f.reason).not.toContain(secret);
+      // One ask and one text for the whole batch.
+      expect(f.reason.match(/from the main session/g)).toHaveLength(1);
+      writeFileSync(file, 'not json');
+      expect(AA.overrideFinding(`${R} apply --file "${file}" --by owner`, ON).reason).toContain('an operations file the guard could not read');
+      // Off (ASK-OFF, the default) it asks nothing, as every --by owner; the single commands keep their own ask.
+      expect(AA.overrideFinding(`${R} apply --file "${file}" --by owner`, { ...ON, ask: false })).toBeNull();
+      expect(AA.overrideFinding(`${R} set A-1 waiting --by owner`, ON)).toMatchObject({ decision: 'ask', rule: 'override-by-owner' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('the operations reader is injectable, and only apply reads it', () => {
+    const seen: string[] = [];
+    const opsOf = (f: string) => {
+      seen.push(f);
+      return '1 operation: set A-1 done';
+    };
+    const f = AA.overrideFinding(`${R} apply --file batch.json --by owner`, { ...ON, opsOf });
+    expect(seen).toEqual(['batch.json']);
+    expect(f.reason).toContain('acting as the owner on 1 operation: set A-1 done, from the main session.');
+    AA.overrideFinding(`${R} decide --apply batch.json --by owner`, { ...ON, opsOf, answersOf: () => '0 answers' });
+    AA.overrideFinding(`${R} add --file batch.json --by owner`, { ...ON, opsOf });
+    expect(seen).toHaveLength(1);
+  });
   it('add --file with several tasks and one --by owner is one ask for the whole file', () => {
     const f = AA.overrideFinding(`${R} add --file tasks.json --by owner`, ON);
     expect(f).toMatchObject({ decision: 'ask', rule: 'override-by-owner', approval: true });
