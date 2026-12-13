@@ -112,7 +112,8 @@
 // the same reporter logs a plain `npm test`. A failure to log never changes the exit code.
 //
 // The scan cache (TC-CACHE-1): each code and json file's scan (scanCode: its import specifiers and string literals) is
-// kept in <git common dir>/ravenseat/test-pick-scan.json, keyed by path and git blob sha, at most 4 texts a path, 30 days.
+// kept in <git common dir>/ravenseat/test-pick-scan-<salt8>.json, keyed by path and git blob sha, at most 4 texts a path,
+// 30 days. One file per version of this script (SCAN-SALT-1), the newest 2 kept, so an older worktree never wipes main's.
 // Only the scan is cached: the edges are built again from the current files on every run, so a stale entry can never
 // drop a test; a changed text, another version of this script or a broken entry is parsed again. The row gets
 // scan_hits and scan_misses. RAVENSEAT_TEST_PICK_CACHE=off turns it off for one run.
@@ -2455,7 +2456,65 @@ function repoFiles() {
 function scanCacheFile() {
   if (/^(off|0|false|no)$/i.test(process.env.RAVENSEAT_TEST_PICK_CACHE ?? '')) return null;
   const dir = String(git(['rev-parse', '--path-format=absolute', '--git-common-dir']) ?? '').trim();
-  return dir ? path.join(dir, 'ravenseat', 'test-pick-scan.json') : null;
+  return dir ? scanCacheFileIn(dir, ownSalt()) : null;
+}
+
+/** Scan cache files kept in the folder: the current script version's and the most recently used other one. */
+const SCAN_CACHE_KEEP = 2;
+const SCAN_CACHE_NAME = /^test-pick-scan(-[0-9a-z]{1,8})?\.json$/;
+
+/**
+ * SCAN-SALT-1: the scan cache file for one script version (`salt`), in the git common dir `dir`. Each version has its
+ * own file (the first 8 characters of the salt in the name), so a run from an older worktree, with another
+ * test-changed.mjs, no longer rewrites the file the run on main reads (which then parsed every file again).
+ */
+export function scanCacheFileIn(dir, salt) {
+  const tag = String(salt).toLowerCase().replace(/[^0-9a-z]/g, '').slice(0, 8) || 'none';
+  return path.join(dir, 'ravenseat', `test-pick-scan-${tag}.json`);
+}
+
+/**
+ * SCAN-SALT-1: keeps the newest SCAN_CACHE_KEEP scan cache files next to `file` (the current one always, touched so
+ * that a run with only hits counts as recent use) and deletes the rest, the old unsalted test-pick-scan.json too.
+ * Never throws: the cache is an optimization.
+ */
+export function pruneScanCaches(file, keep = SCAN_CACHE_KEEP) {
+  const dir = path.dirname(file);
+  const own = path.basename(file);
+  let names;
+  try {
+    names = fs.readdirSync(dir).filter((n) => SCAN_CACHE_NAME.test(n));
+  } catch {
+    return; // error-ignored: no cache folder yet: nothing to prune
+  }
+  if (names.includes(own)) {
+    try {
+      const now = new Date();
+      fs.utimesSync(file, now, now);
+    } catch {
+      // error-ignored: an untouched current file is still kept by this run; only its age is older
+    }
+  }
+  const mtime = (n) => {
+    try {
+      return fs.statSync(path.join(dir, n)).mtimeMs;
+    } catch {
+      return 0; // error-ignored: gone since the listing: sorts last, its removal below is a no-op
+    }
+  };
+  const others = names
+    .filter((n) => n !== own && n !== 'test-pick-scan.json')
+    .map((n) => ({ n, t: mtime(n) }))
+    .sort((a, b) => b.t - a.t)
+    .map((x) => x.n);
+  const drop = [...others.slice(Math.max(0, keep - 1)), ...names.filter((n) => n === 'test-pick-scan.json')];
+  for (const n of drop) {
+    try {
+      fs.rmSync(path.join(dir, n), { force: true });
+    } catch {
+      // error-ignored: another run may hold or have removed it; the next prune tries again
+    }
+  }
 }
 
 /** The cache salt: this script's own text (the lexer lives here), so a change to it parses everything again. */
@@ -2751,6 +2810,7 @@ function main(argv) {
     pick = selectTests({ changed, files, maxShare: gate ? 1 : FULL_SHARE, cache });
     if (cache) {
       saveScanCache(cacheFile, cache);
+      pruneScanCaches(cacheFile);
       scanCounts = cache.stats;
     }
   }
