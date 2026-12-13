@@ -223,6 +223,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-12",
+      "title": "Fake timers keep setImmediate real",
+      "explain": "Every vi.useFakeTimers() names a literal toFake list without setImmediate, because the shared afterEach awaits a real setImmediate and hangs otherwise.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "vi.useFakeTimers() without toFake fakes setImmediate and hangs the shared afterEach yield"
+      },
+      "command": "node --test tests/guards/fakeTimersKeepSetImmediate.test.mjs",
+      "task": "GATE-6",
+      "built": "2026-12-13",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
