@@ -95,12 +95,15 @@ describe('assessTrackContext', () => {
   });
 });
 
-// CTX-SOFT-1: one soft checkpoint reminder at 150k context or 80 turns (trackContext.softK / softTurns, 0 = off).
+// CTX-SOFT-1: one soft checkpoint reminder at softK context or softTurns turns (trackContext; 0 = off, off by default;
+// suggested on values 150k / 80 turns).
 describe('the soft checkpoint', () => {
   type Soft = { context: number; turns: number; off: boolean };
   const S = KV as unknown as {
     TRACK_SOFT_CONTEXT: number;
     TRACK_SOFT_TURNS: number;
+    SOFT_ON_CONTEXT: number;
+    SOFT_ON_TURNS: number;
     KEY_SOFT: string;
     trackSoft: (env: object, cfg: object) => Soft;
     countTurns: (text: string, last?: string | null) => { n: number; last: string | null };
@@ -115,25 +118,36 @@ describe('the soft checkpoint', () => {
   };
   const on = { context: 150_000, turns: 80, off: false };
 
-  it('defaults 150k / 80 turns; the settings, 0 per trigger and both 0 = off; the env vars win', () => {
-    expect(S.TRACK_SOFT_CONTEXT).toBe(150_000);
-    expect(S.TRACK_SOFT_TURNS).toBe(80);
-    expect(S.trackSoft({}, {})).toEqual(on);
-    expect(S.trackSoft({}, { trackContext: { partialK: 280 } })).toEqual(on);
+  const off = { context: 0, turns: 0, off: true };
+  const onCfg = { trackContext: { softK: 150, softTurns: 80 } };
+
+  it('off by default; on with the suggested softK 150 / softTurns 80; 0 per trigger and both 0 = off; the env vars win', () => {
+    // Fix round 1: the measurement was net negative over all tracks, so the defaults are 0 (off).
+    expect(S.TRACK_SOFT_CONTEXT).toBe(0);
+    expect(S.TRACK_SOFT_TURNS).toBe(0);
+    expect(S.SOFT_ON_CONTEXT).toBe(150_000);
+    expect(S.SOFT_ON_TURNS).toBe(80);
+    expect(S.trackSoft({}, {})).toEqual(off);
+    expect(S.trackSoft({}, { trackContext: { partialK: 280 } })).toEqual(off);
+    expect(S.trackSoft({}, onCfg)).toEqual(on);
+    expect(S.trackSoft({}, { trackContext: { partialK: 280, ...onCfg.trackContext } })).toEqual(on);
     expect(S.trackSoft({}, { trackContext: { softK: 120, softTurns: 60 } })).toEqual({ context: 120_000, turns: 60, off: false });
-    expect(S.trackSoft({}, { trackContext: { softK: 0 } })).toEqual({ context: 0, turns: 80, off: false });
-    expect(S.trackSoft({}, { trackContext: { softK: 0, softTurns: 0 } })).toEqual({ context: 0, turns: 0, off: true });
-    expect(S.trackSoft({}, { trackContext: { softK: 'x' } })).toEqual(on);
+    expect(S.trackSoft({}, { trackContext: { softK: 0, softTurns: 80 } })).toEqual({ context: 0, turns: 80, off: false });
+    expect(S.trackSoft({}, { trackContext: { softK: 150 } })).toEqual({ context: 150_000, turns: 0, off: false });
+    expect(S.trackSoft({}, { trackContext: { softK: 0, softTurns: 0 } })).toEqual(off);
+    expect(S.trackSoft({}, { trackContext: { softK: 'x' } })).toEqual(off);
     expect(S.trackSoft({ TRACK_SOFT_CONTEXT: '90000', TRACK_SOFT_TURNS: '40' }, { trackContext: { softK: 0, softTurns: 0 } })).toEqual({
       context: 90_000,
       turns: 40,
       off: false,
     });
-    expect(S.trackSoft({ TRACK_SOFT_CONTEXT: '', TRACK_SOFT_TURNS: '0' }, {})).toEqual(on);
+    expect(S.trackSoft({ TRACK_SOFT_CONTEXT: '150000' }, {})).toEqual({ context: 150_000, turns: 0, off: false });
+    expect(S.trackSoft({ TRACK_SOFT_CONTEXT: '', TRACK_SOFT_TURNS: '0' }, onCfg)).toEqual(on);
+    expect(S.trackSoft({ TRACK_SOFT_CONTEXT: '', TRACK_SOFT_TURNS: '0' }, {})).toEqual(off);
     // PARTIAL off (partialK 0) takes the soft checkpoint with it, unless it has its own setting.
-    expect(S.trackSoft({}, { trackContext: { partialK: 0 } })).toEqual({ context: 0, turns: 0, off: true });
-    expect(S.trackSoft({}, { trackContext: { partialK: 0, softTurns: 50 } })).toEqual({ context: 150_000, turns: 50, off: false });
-    expect(S.trackSoft({ TRACK_CONTEXT_WARNING: '200000' }, { trackContext: { partialK: 0 } })).toEqual(on);
+    expect(S.trackSoft({}, { trackContext: { partialK: 0 } })).toEqual(off);
+    expect(S.trackSoft({}, { trackContext: { partialK: 0, softTurns: 50 } })).toEqual({ context: 0, turns: 50, off: false });
+    expect(S.trackSoft({ TRACK_CONTEXT_WARNING: '200000' }, { trackContext: { partialK: 0, ...onCfg.trackContext } })).toEqual(on);
   });
 
   it('context or turns, whichever first; once; never after PARTIAL; only tracks', () => {
@@ -314,7 +328,23 @@ describe('the track hooks as processes (echoed payload)', () => {
     expect(readFileSync(join(folder, 'times.jsonl'), 'utf8').trim().split('\n')).toHaveLength(3);
   });
 
-  it('hook-track-context: the soft checkpoint once at 150k, the hard PARTIAL unchanged after it, nothing logged for it', () => {
+  const softOn = () =>
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ trackContext: { softK: 150, softTurns: 80 } }));
+  const timeRows = () =>
+    readFileSync(join(folder, 'times.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+
+  it('hook-track-context: the soft checkpoint is off by default (no config, 190k and 100 turns give nothing)', () => {
+    const tp = join(folder, 'agent-d1.jsonl');
+    writeFileSync(tp, [...Array.from({ length: 99 }, () => usage(20_000)), usage(190_000)].join('\n') + '\n');
+    expect(run('hook-track-context.mjs', { agent_type: 'track', agent_id: 'd1', agent_transcript_path: tp })).toBe('');
+    expect(() => readFileSync(join(folder, 'times.jsonl'), 'utf8')).toThrow();
+  });
+
+  it('hook-track-context: switched on, the soft checkpoint once at 150k (one softCheckpoint row), the hard PARTIAL unchanged after it', () => {
+    softOn();
     const tp = join(folder, 'agent-s1.jsonl');
     const input = { agent_type: 'track', agent_id: 's1', agent_transcript_path: tp };
     writeFileSync(tp, usage(140_000) + '\n');
@@ -327,11 +357,44 @@ describe('the track hooks as processes (echoed payload)', () => {
     const state = JSON.parse(readFileSync(join(folder, 'cg', 's1.json'), 'utf8'));
     expect(state.triggered).toEqual(['soft']);
     expect(state.compact).toMatchObject({ n: 0, turns: 3 });
-    expect(() => readFileSync(join(folder, 'times.jsonl'), 'utf8')).toThrow(); // the soft reminder is not logged
+    // One row to measure its effect, not repeated.
+    expect(timeRows()).toEqual([
+      expect.objectContaining({
+        event: 'softCheckpoint',
+        agent_id: 's1',
+        agent_type: 'track',
+        context: 160_000,
+        turns: 2,
+        cause: 'context',
+        threshold: 150_000,
+      }),
+    ]);
     appendFileSync(tp, usage(285_000) + '\n');
     const hard = JSON.parse(run('hook-track-context.mjs', input)).hookSpecificOutput.additionalContext;
     expect(hard).toMatch(/about 285k tokens \(hard limit 280k\).*deliver PARTIAL/);
     expect(hard).not.toMatch(/Soft checkpoint/);
+    expect(timeRows().map((r) => r.event)).toEqual(['softCheckpoint', 'contextGuard']);
+  });
+
+  it('hook-track-context: a shrunk transcript starts the turn count AND the last message id over', () => {
+    writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ trackContext: { softK: 0, softTurns: 3 } }));
+    const turn = (id: string) =>
+      JSON.stringify({ type: 'assistant', message: { id, content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1 } } });
+    const tp = join(folder, 'agent-r1.jsonl');
+    const input = { agent_type: 'track', agent_id: 'r1', agent_transcript_path: tp };
+    // A long first file: two turns, the last one m2 with a long text.
+    const long = JSON.stringify({
+      type: 'assistant',
+      message: { id: 'm2', content: [{ type: 'text', text: 'x'.repeat(2000) }], usage: { input_tokens: 1 } },
+    });
+    writeFileSync(tp, [turn('m1'), long].join('\n') + '\n');
+    expect(run('hook-track-context.mjs', input)).toBe('');
+    expect(JSON.parse(readFileSync(join(folder, 'cg', 'r1.json'), 'utf8')).compact).toMatchObject({ turns: 2, last: 'm2' });
+    // A new, shorter file under the same name that starts with the same message id: counted as a new turn (1), not
+    // skipped as the rest of the old m2, and the old count is gone.
+    writeFileSync(tp, turn('m2') + '\n');
+    expect(run('hook-track-context.mjs', input)).toBe('');
+    expect(JSON.parse(readFileSync(join(folder, 'cg', 'r1.json'), 'utf8')).compact).toMatchObject({ turns: 1, last: 'm2' });
   });
 
   it('hook-track-context: 80 turns (one per message id) trigger it; trackContext.softK/softTurns 0 switch it off', () => {
@@ -340,6 +403,7 @@ describe('the track hooks as processes (echoed payload)', () => {
         type: 'assistant',
         message: { id, content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, cache_read_input_tokens: 19_999 } },
       });
+    softOn();
     const tp = join(folder, 'agent-s2.jsonl');
     const input = { agent_type: 'track', agent_id: 's2', agent_transcript_path: tp };
     // 79 turns, each streamed as two rows with the same id: no trigger.
@@ -360,6 +424,7 @@ describe('the track hooks as processes (echoed payload)', () => {
   });
 
   it('hook-track-context: a state file from before the soft checkpoint still parses (no turns field; a number = PARTIAL said)', () => {
+    softOn();
     const tp = join(folder, 'agent-o1.jsonl');
     writeFileSync(tp, usage(160_000) + '\n');
     mkdirSync(join(folder, 'cg'), { recursive: true });

@@ -728,14 +728,20 @@ function assessTrackContext({
 // that pass the limit a handover pays only when much work remains (handing over a short tail loses the $1). So the
 // soft checkpoint is ONE reminder, never a stop: commit what works, write handover.md, then finish when the rest is
 // short or deliver PARTIAL with the rest as a continuation. The hard limit (assessTrackContext) is unchanged.
-// Settings: trackContext.softK (thousand tokens, default 150) and trackContext.softTurns (model turns, default 80) in
-// queue.config.json; whichever comes first triggers; 0 switches that trigger off, both 0 = no soft checkpoint.
+// OFF by default (fix round 1): summed over all tracks the saving was net negative in the measurement, so the reminder
+// ships switched off and logs a "softCheckpoint" time log row when it fires, so its effect can be measured first.
+// Settings: trackContext.softK (thousand tokens) and trackContext.softTurns (model turns) in queue.config.json, both
+// default 0 (off); the suggested on values are softK 150 and softTurns 80 (SOFT_ON_CONTEXT / SOFT_ON_TURNS); whichever
+// comes first triggers; 0 switches that trigger off, both 0 = no soft checkpoint.
 // trackContext.partialK 0 (PARTIAL off) switches the soft checkpoint off too, unless softK/softTurns are set.
 // TRACK_SOFT_CONTEXT (tokens) and TRACK_SOFT_TURNS win over the settings when they are positive numbers.
 
-/** Default soft limits: context in tokens and model turns. */
-const TRACK_SOFT_CONTEXT = 150_000;
-const TRACK_SOFT_TURNS = 80;
+/** Default soft limits: context in tokens and model turns; 0 = off (the soft checkpoint is off by default). */
+const TRACK_SOFT_CONTEXT = 0;
+const TRACK_SOFT_TURNS = 0;
+/** The suggested values to switch it on with (trackContext.softK 150 / softTurns 80); from the measurement above. */
+const SOFT_ON_CONTEXT = 150_000;
+const SOFT_ON_TURNS = 80;
 /** The marker in hook-track-context.mjs's triggered list. A string, so partialSaid (numbers = old PARTIAL) never sees it. */
 const KEY_SOFT = 'soft';
 /** Turns a continuation pays off after: below this many remaining turns finishing is cheaper (the measurement above). */
@@ -956,6 +962,8 @@ module.exports = {
   assessTrackContext,
   TRACK_SOFT_CONTEXT,
   TRACK_SOFT_TURNS,
+  SOFT_ON_CONTEXT,
+  SOFT_ON_TURNS,
   KEY_SOFT,
   SOFT_FINISH_TURNS,
   trackSoft,
