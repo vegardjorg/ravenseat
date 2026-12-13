@@ -20,19 +20,9 @@ describe('what receive says about the run, and the done command', () => {
     fs.writeFileSync(file, JSON.stringify(q));
   };
 
-  it('the receive lines say the gates ran locally, and how many other files were there', () => {
-    const p = project({ gates: { quick: ['node -e "process.exit(0)"'] } });
-    fs.writeFileSync(path.join(p.worktree, 'scratch-note.txt'), 'not committed\n');
-    p.report('A', REPORT);
-    const r1 = p.run('receive', 'A');
-    expect(r1.code).toBe(0);
-    expect(r1.out).toContain("recorded as evidence for that commit; ran locally in the track's worktree, 1 untracked.");
-    const r2 = p.run('receive', 'A');
-    expect(r2.out).toMatch(/Gates green at [0-9a-f]{12} \(quick, ravenseat's own run at [^,]+, ran locally in the track's worktree, 1 untracked\); not run again\./);
-    expect(p.evidence().at(-1)).toMatchObject({ runner: 'local-worktree', untracked: 1, ignored_present: 0, shared_links: [] });
-  });
-
-  it("a track's own green run in its worktree is no evidence: it says so, and receive says why it runs the gates", () => {
+  // TEST-TRIM-1: one project for what was four (the track's own run, the receive lines, an entry from before the
+  // coverage fields, and the done command's environment): each step is the next receive on the same tip.
+  it("a track's own green run is no evidence; the receive lines say where the gates ran; an older entry is reused without a phrase; the done command runs scrubbed", () => {
     const p = project({ gates: { quick: ['node -e "process.exit(0)"'] } });
     // The track's own `gates --quick` in its worktree, on exactly the tip it delivers: green, but not the orchestrator's run.
     const own = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'gates.mjs'), '--quick'], {
@@ -44,29 +34,7 @@ describe('what receive says about the run, and the done command', () => {
     expect(own.stdout).toContain('ALL GREEN');
     expect(own.stdout).toContain("not gate evidence: a track's own run in its worktree is informational");
     expect(p.evidence()).toHaveLength(0);
-    p.report('A', REPORT);
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
-    expect(r.out).toMatch(/No green run of ravenseat's own on [0-9a-f]{12} with the current gate setup \(a track's own run is never evidence\)/);
-    expect(r.out).toContain('GATES (receive) for A');
-  });
-
-  it('an entry from before the coverage fields is reused without a phrase', () => {
-    const p = project({ gates: { quick: ['node -e "process.exit(0)"'] } });
-    p.report('A', REPORT);
-    expect(p.run('receive', 'A').code).toBe(0);
-    const file = path.join(p.folder, 'gate-evidence.json');
-    const store = JSON.parse(fs.readFileSync(file, 'utf8'));
-    for (const k of ['runner', 'shared_links', 'untracked', 'ignored_present']) delete store.entries.at(-1)[k];
-    fs.writeFileSync(file, JSON.stringify(store));
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
-    expect(r.out).toMatch(/\(quick, ravenseat's own run at [^)]+\); not run again\./);
-    expect(r.out).not.toContain('ran locally');
-  });
-
-  it('the done command gets neither QUEUE_FOLDER nor GITHUB_TOKEN', () => {
-    const p = project({});
+    // The done command gets neither QUEUE_FOLDER nor GITHUB_TOKEN.
     const seen = path.join(p.folder, 'done-saw.json');
     const script = path.join(p.folder, 'done.cjs');
     fs.writeFileSync(
@@ -75,11 +43,28 @@ describe('what receive says about the run, and the done command', () => {
     );
     setTask(p, { done_when: `node "${script.split(path.sep).join('/')}"` });
     p.env.GITHUB_TOKEN = 'test-token-not-for-done';
+    fs.writeFileSync(path.join(p.worktree, 'scratch-note.txt'), 'not committed\n');
     p.report('A', REPORT);
-    const r = p.run('receive', 'A');
-    expect(r.out).toContain('Done command GREEN');
-    expect(r.code).toBe(0);
+    const r1 = p.run('receive', 'A');
+    expect(r1.code).toBe(0);
+    expect(r1.out).toMatch(/No green run of ravenseat's own on [0-9a-f]{12} with the current gate setup \(a track's own run is never evidence\)/);
+    expect(r1.out).toContain('GATES (receive) for A');
+    expect(r1.out).toContain("recorded as evidence for that commit; ran locally in the track's worktree, 1 untracked.");
+    expect(r1.out).toContain('Done command GREEN');
     expect(JSON.parse(fs.readFileSync(seen, 'utf8'))).toEqual({ queue: null, token: null, path: true });
+    const r2 = p.run('receive', 'A');
+    expect(r2.out).toMatch(/Gates green at [0-9a-f]{12} \(quick, ravenseat's own run at [^,]+, ran locally in the track's worktree, 1 untracked\); not run again\./);
+    // The quick gate's entry (the done command's run has an entry of its own).
+    expect(p.evidence().filter((e) => e.kind === 'quick').at(-1)).toMatchObject({ runner: 'local-worktree', untracked: 1, ignored_present: 0, shared_links: [] });
+    // An entry from before the coverage fields is reused without a phrase.
+    const file = path.join(p.folder, 'gate-evidence.json');
+    const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const e of store.entries) for (const k of ['runner', 'shared_links', 'untracked', 'ignored_present']) delete e[k];
+    fs.writeFileSync(file, JSON.stringify(store));
+    const r3 = p.run('receive', 'A');
+    expect(r3.code).toBe(0);
+    expect(r3.out).toMatch(/\(quick, ravenseat's own run at [^)]+\); not run again\./);
+    expect(r3.out).not.toContain('ran locally');
   });
 
   it('a done command that changes the executing git config is red and an owner stop, with no record on the task', () => {

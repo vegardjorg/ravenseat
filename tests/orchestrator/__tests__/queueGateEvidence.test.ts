@@ -53,6 +53,11 @@ describe('ravenseat receive with gate evidence', () => {
     expect(p.evidence().at(-1)).toMatchObject({ sha: tipA, kind: 'quick', ok: false, clean: true, by: 'gates.mjs' });
     // No review package reviewers were started.
     expect(r.out).not.toContain('A: review ·');
+    // TEST-TRIM-1 (from queueGateEvidence-merge.test.ts): a project that removed its quick gates is not stopped by the
+    // old red result.
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3 }));
+    expect(p.run('receive', 'A').code).toBe(0);
+    expect(p.find()).not.toHaveProperty('gate_check');
   });
 
   it('green records evidence on the tip; the same tip is not run again, a new commit is', () => {
@@ -197,21 +202,8 @@ describe('the gate commands cannot write their own evidence', () => {
     expect(ev.at(-1)).not.toHaveProperty('tampered');
   });
 
-  it('the same tip with a changed gate setup runs again; both entries stay', () => {
-    const p = project({ gates: { quick: [GATE] } });
-    addOk(p);
-    p.report('A', REPORT);
-    expect(p.run('receive', 'A').out).toContain('Gates GREEN');
-    setGates(p.folder, [GATE, 'node -e "process.exit(0)"']);
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
-    expect(r.out).toContain('GATES (receive) for A');
-    const ev = p.evidence().filter((x) => x.sha === p.tip() && x.ok === true);
-    expect(ev).toHaveLength(2);
-    expect(ev[0].setup_hash).not.toBe(ev[1].setup_hash);
-  });
-
-  it('a legacy green entry for the tip is read but not reused by receive', () => {
+  // TEST-TRIM-1: one project for the legacy entry and the changed setup (was two).
+  it('a legacy green entry for the tip is read but not reused by receive; the same tip with a changed gate setup runs again, and every entry stays', () => {
     const p = project({ gates: { quick: [GATE] } });
     addOk(p);
     fs.writeFileSync(
@@ -230,5 +222,14 @@ describe('the gate commands cannot write their own evidence', () => {
     expect(ev[1]).toMatchObject({ writer: 'orchestrator', ok: true });
     // The task's gate record points to the evidence entry (the later attempt's `evidence: [id]`).
     expect(p.find().gate_check).toMatchObject({ ok: true, ran: true, evidence_id: ev[1].id });
+    // A changed gate setup on the same tip runs again.
+    setGates(p.folder, [GATE, 'node -e "process.exit(0)"']);
+    const r2 = p.run('receive', 'A');
+    expect(r2.code).toBe(0);
+    expect(r2.out).toContain('GATES (receive) for A');
+    const own = p.evidence().filter((x) => x.sha === p.tip() && x.ok === true && x.writer === 'orchestrator');
+    expect(own).toHaveLength(2);
+    expect(own[0].setup_hash).not.toBe(own[1].setup_hash);
+    expect(p.evidence()).toHaveLength(3);
   });
 });
