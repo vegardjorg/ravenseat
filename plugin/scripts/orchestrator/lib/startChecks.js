@@ -445,9 +445,30 @@ function protectedNamedPaths(task, protectedPaths, { exists = () => false, ignor
   const out = [];
   for (const p of paths) {
     const s = OFA.splitFiles(p)[0];
-    if (s && !OFA.pathError(s) && prot(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
+    // GRANT-FILTER-1 (5): files only. A folder word ("Plugin", "plugin/", "tests", "docs", "migrations",
+    // "scripts/orchestrator") is protected only in its folder form, and never becomes an owned-files question for a
+    // whole folder; the track adds the files it needs (lib/grantDecision.js decides each one).
+    if (!s || s.endsWith('/') || OFA.pathError(s) || !OFA.isProtected(s, list)) continue;
+    // A name without an extension whose folder form is protected ("scripts/orchestrator" under "scripts/") is a
+    // folder too; a bare file name without one (Makefile, Gemfile) has no protected folder form and stays.
+    if (!s.split('/').pop().includes('.') && OFA.isProtected(`${s}/`, list)) continue;
+    if (!out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
   }
   return out.slice(0, ACTION_MAX_FILES);
+}
+
+/**
+ * GRANT-FILTER-1: the named protected files that still need the owner (lib/grantDecision.js decides `ask`), for the
+ * start and fill question. A file the decision grants is the track's to add (edit --add-files grants it, logged); a
+ * refused one (a hotspot, another active task's file) never becomes a question. Pure.
+ * @param {object} task
+ * @param {string[]} files protectedNamedPaths
+ * @param {{ config?: object, tasks?: object[], isHotspot?: (p: string) => boolean }} o
+ * @returns {string[]}
+ */
+function filesNeedingOwner(task, files, { config = {}, tasks = [], isHotspot } = {}) {
+  const GD = require('./grantDecision.js');
+  return GD.splitNamed(task, files, { config, tasks, isHotspot, protectedPaths: config?.protectedPaths }).ask;
 }
 
 /**
@@ -610,7 +631,9 @@ function warningLines(
   // OWN-ADDQ: at start and fill, the ready ownership question for named protected paths (add registers it itself).
   // Only with a protected list in the config (the loaded config always has one).
   if (on.missionPaths && !lite && Array.isArray(config?.protectedPaths))
-    lines.push(filesQuestionLine(task, protectedNamedPaths(task, config.protectedPaths, { exists, ignored, skip }), { ravenseat }));
+    lines.push(
+      filesQuestionLine(task, filesNeedingOwner(task, protectedNamedPaths(task, config.protectedPaths, { exists, ignored, skip }), { config }), { ravenseat }),
+    );
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
   if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
@@ -665,6 +688,7 @@ module.exports = {
   filesQuestionId,
   FILES_CHOICES,
   protectedNamedPaths,
+  filesNeedingOwner,
   forbiddenPaths,
   filesQuestion,
   filesQuestionCommandFor,

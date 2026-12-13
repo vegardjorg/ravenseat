@@ -10,10 +10,11 @@
 //      override); the task stays in review for the rest, the same as --allow-partial. merge.partialStop then holds only
 //      a task that is not agreed or that waits on the owner's answer (an open track or owner question). Off: today's
 //      stop until --allow-partial.
-//   2. grantReason: `edit <id> --add-files` grants a file the add would refuse only because it already exists in the
-//      protected code folder (ownedFilesAdd.js mustConfirm), when it is a test file of the track (not a red team test)
-//      or a file the title, mission or a bonus line names. Logged as "files-auto-granted" and in the files remark. A
-//      guard, hook, settings or config file, a folder and anything outside the code folder stay the owner's.
+//   2. grantReason: `edit <id> --add-files` and receive grant a protected file the add would refuse when
+//      lib/grantDecision.js grants it (GRANT-FILTER-1: plausible for the task and not on the short hard list). Logged
+//      as "files-auto-granted" and listed at receive (AUTO-GRANTED). A folder and the hard list (guard and hook core,
+//      permission and settings, CI, secrets and env, migrations, the queue config, rule modules, red team tests,
+//      protected config names) stay the owner's.
 //   3. questionRefusal: a track's question in the category "technical" (small technical choices, the agent's own
 //      judgment in ask-catalog/categories.json) is refused with "decide it and record it under Assumptions"; one that
 //      carries an owner action (--action, the file grant the owner applies; cli/owner.mjs cmdQuestion) is not. Genuine
@@ -23,8 +24,6 @@
 // Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/autoAgreed.test.ts.
 // =============================================================
 'use strict';
-
-const OFA = require('./ownedFilesAdd.js');
 
 /** The time log event of a PARTIAL delivery merged by merge.autoAgreed (not an override: the setting decided it). */
 const PARTIAL_AUTO_EVENT = 'partial-auto';
@@ -134,31 +133,28 @@ function missionNames(task, p) {
   return false;
 }
 
-/**
- * Modules that carry the grant, guard and config rules themselves stay the owner's to grant, even when the mission
- * names them (review M1, OF-1 H2: an existing module can carry a rule).
- */
-const OWNER_ONLY = /(^|\/)lib\/(settings\/|ownedFilesAdd\.js$|autoAgreed\.js$|queueConfig\.js$|mergeGuard\.js$|hotspots\.js$|pushGuard\.js$|trackGuard\.js$)/i;
 
 /**
- * Why merge.autoAgreed grants a file the add refuses, or null. Only a path the add refuses because it already exists
- * in the protected code folder (mustConfirm with no base file says no): never a folder, a guard, hook, settings or
- * config file, a red team test or a path outside the code folder. Then a test file of the track, or a file the
- * mission names.
- * @param {object} task the task (title, mission, bonus)
+ * Why merge.autoAgreed grants a protected file the add refuses, or null. GRANT-FILTER-1: the decision is
+ * lib/grantDecision.js grantDecision (owner 13.12, "let almost everything that looks reasonable through"): a file the
+ * mission names, a test file, a doc, a usage or help text, the CHANGELOG, a file next to an owned file, or any
+ * non-guard file under plugin/ or scripts/; never a folder or a file on the short hard list (guard and hook core,
+ * permission and settings files, CI, secrets and env, migrations, the queue config, the modules that carry the grant,
+ * guard and config rules (grantDecision.js RULE_MODULE, review M1 and OF-1 H2), red team tests, protected config
+ * names), unless the owner approved the task and its mission names that file.
+ * @param {object} task the task (title, mission, bonus, owned_files, approved_by, added_by)
  * @param {string} p a normalised entry (ownedFilesAdd.splitFiles)
  * @param {{ config?: object, protectedPaths?: string[] }} o
  */
 function grantReason(task, p, { config, protectedPaths = [] } = {}) {
   if (!on(config) || !agreed(task)) return null;
-  const s = String(p ?? '');
-  if (!s || s.endsWith('/')) return null;
-  // Granted only when the existing file at the base is the one reason to refuse it.
-  if (OFA.mustConfirm(s, protectedPaths, { existsAtBase: () => false })) return null;
-  if (OWNER_ONLY.test(s)) return null;
-  if (isTrackTest(s)) return 'a test file of the track';
-  if (missionNames(task, s)) return 'named in the mission';
-  return null;
+  const GD = require('./grantDecision.js');
+  // Why the path is granted, whether or not the task owns it already (receive asks for the files added during the
+  // track, which are owned by then).
+  const key = String(p ?? '').toLowerCase();
+  const owned = (task?.owned_files ?? []).filter((e) => String(e ?? '').toLowerCase() !== key);
+  const d = GD.grantDecision({ ...task, owned_files: owned }, p, { config, protectedPaths });
+  return GD.isAutoGrant(d) ? d.reason : null;
 }
 
 /** The function addFilesPlan and receiveLines take as `autoGrant`: (p) => reason or null. */
@@ -190,7 +186,7 @@ function doctorRow(config) {
       name: 'auto-agreed',
       message:
         'merge.autoAgreed on: a PARTIAL delivery of agreed work merges its finished part as partial-auto (logged; the ' +
-        'task stays in review), a track\'s own test files and files its mission names are granted (logged), and small ' +
+        'task stays in review), files plausible for the task are granted (lib/grantDecision.js; logged, listed at receive), and small ' +
         'technical choices are the track\'s; merge.partialStop holds only tasks that are not agreed. Push still needs the owner',
       fix: 'to turn it off: ravenseat settings set merge.autoAgreed off',
     };

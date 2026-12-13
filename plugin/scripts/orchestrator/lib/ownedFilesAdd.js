@@ -16,8 +16,11 @@
 //               files (mustConfirm) are never self-added, so the merge still stops on them.
 //   3. receive: receiveLines, the files added during the track, and for protected paths the branch changes and the
 //               task still does not own, ONE ready owner command with the exact list (ownerAddCommand).
+// GRANT-FILTER-1 (owner 13.12): the grant, ask and refuse rules are one decision, lib/grantDecision.js. addFilesPlan
+// takes its refusals from it, and autoGrant (lib/autoAgreed.js grantFor) asks it; every automatic grant is a remark
+// (grantedRemark, by auto-grant) and an AUTO-GRANTED line at receive (autoGranted).
 // Pure: no file or process access; the callers pass the task, the queue's tasks and the config lists.
-// Tested in lib/__tests__/ownedFilesAdd.test.ts.
+// Tested in lib/__tests__/ownedFilesAdd.test.ts and lib/__tests__/grantDecision.test.ts.
 // =============================================================
 'use strict';
 
@@ -201,13 +204,11 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
       out.already.push(p);
       continue;
     }
-    if (isHotspot(p)) {
-      out.refused.push({ path: p, reason: 'a hotspot: no task owns one (hotspot_patch, or a WIRE line in the report)', owner: false });
-      continue;
-    }
-    const holder = others.find((x) => [...(x.owned_files ?? []), ...(x.shared_patch ?? [])].some((e) => overlap(e, p)));
-    if (holder) {
-      out.refused.push({ path: p, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, owner: false });
+    // GRANT-FILTER-1: the refusals (a hotspot, another active task's file) come from the one decision
+    // (lib/grantDecision.js grantDecision), the same for the owner and the track.
+    const d = require('./grantDecision.js').grantDecision({ ...task, owned_files: mine }, p, { tasks: others, protectedPaths, isHotspot });
+    if (d.decision === 'refuse') {
+      out.refused.push({ path: p, reason: d.reason, owner: false });
       continue;
     }
     if (!owner && mustConfirm(p, protectedPaths, { existsAtBase })) {
@@ -248,6 +249,53 @@ function addedDuringTrack(task) {
   return out;
 }
 
+/** GRANT-FILTER-1: the remark prefix that records an automatic grant (lib/grantDecision.js), with its reasons. */
+const GRANTED_PREFIX = 'files auto-granted';
+
+/**
+ * The remark for automatic grants: `files auto-granted (<when>, by auto-grant): a.js [reason]; b.js [reason]`. The
+ * reason is in brackets (a reason can hold parentheses and commas); a "]" or ";" in it is replaced.
+ * @param {{ path: string, reason: string }[]} granted
+ */
+function grantedRemark(granted, { when = 'during the track', by = 'auto-grant' } = {}) {
+  const items = (granted ?? []).map((g) => `${norm(g.path)} [${String(g.reason ?? '').replace(/[\];[]/g, ',')}]`);
+  return `${GRANTED_PREFIX} (${when}, by ${by}): ${items.join('; ')}`;
+}
+
+/** The automatic grants read back from the task's remarks (grantedRemark), in order, one per path. */
+function grantedOf(task) {
+  const out = [];
+  for (const r of task?.remarks ?? []) {
+    const s = String(r ?? '');
+    const at = s.indexOf(GRANTED_PREFIX);
+    if (at < 0) continue;
+    const colon = s.indexOf('):', at);
+    if (colon < 0) continue;
+    for (const m of s.slice(colon + 2).matchAll(/([^\s;[\]]+) \[([^\]]*)\]/g)) {
+      const p = norm(m[1]);
+      if (p && !out.some((x) => x.path === p)) out.push({ path: p, reason: m[2] });
+    }
+  }
+  return out;
+}
+
+/**
+ * GRANT-FILTER-1 (receive): every automatic grant with its reason, so the owner sees and can undo it: the ones in the
+ * remarks (grantedRemark, at add or during the track), and the protected files added during the track that the
+ * decision grants (autoGrant), for an add logged before the remark carried the reason.
+ * @returns {{ path: string, reason: string }[]}
+ */
+function autoGranted(task, { protectedPaths = [], autoGrant = null } = {}) {
+  const out = grantedOf(task);
+  if (typeof autoGrant !== 'function') return out;
+  for (const p of addedDuringTrack(task)) {
+    if (out.some((x) => x.path.toLowerCase() === p.toLowerCase()) || !isProtected(p, protectedPaths)) continue;
+    const why = autoGrant(p);
+    if (why) out.push({ path: p, reason: why });
+  }
+  return out;
+}
+
 /**
  * The changed protected paths the task does not own (owned_files or shared_patch) and no other active task owns:
  * the ones the merge guard stops on and the owner can add with one command. A file another task owns is receive's
@@ -278,13 +326,20 @@ function receiveLines(task, changed, { tasks = [], protectedPaths = [], cli = 'r
   const out = [];
   const added = addedDuringTrack(task);
   if (added.length) out.push(`OWNED FILES: ${task.id} added ${added.length} file(s) during the track: ${added.join(', ')}. The review reads them as part of the task.`);
+  // GRANT-FILTER-1: every automatic grant with its reason, so the owner can see and undo it.
+  const granted = autoGranted(task, { protectedPaths, autoGrant });
+  if (granted.length)
+    out.push(
+      `AUTO-GRANTED: ${task.id} got ${granted.length} file(s) without the owner (by auto-grant, lib/grantDecision.js): ` +
+        `${granted.map((g) => `${g.path} (${g.reason})`).join(', ')}. Read them in the diff; to take one back: ${cli} edit ${task.id} --files <the list without it>.`,
+    );
   // merge.autoAgreed (autoGrant): the protected paths the task may add itself get a plain command, never a question.
   if (typeof autoGrant === 'function') {
     const own = missingProtected(task, changed, { tasks, protectedPaths }).filter((p) => autoGrant(p));
     if (own.length)
       out.push(
-        `AUTO-GRANT: ${task.id} changes ${own.length} protected path(s) it may add without the owner (merge.autoAgreed: ` +
-          `its own tests or files its mission names): ${cli} edit ${task.id} --add-files ${own.join(',')}`,
+        `AUTO-GRANT: ${task.id} changes ${own.length} protected path(s) it may add without the owner (merge.autoAgreed, ` +
+          `lib/grantDecision.js: ${own.map((p) => `${p} (${autoGrant(p)})`).join(', ')}): ${cli} edit ${task.id} --add-files ${own.join(',')}`,
       );
   }
   const missing = missingProtected(task, changed, { tasks, protectedPaths, autoGrant });
@@ -357,7 +412,14 @@ function ownTaskIds(branch, tasks, branchPrefix) {
 
 module.exports = {
   FILES_ADDED_PREFIX,
+  GRANTED_PREFIX,
   CODE_FOLDERS,
+  norm,
+  overlap,
+  covered,
+  grantedRemark,
+  grantedOf,
+  autoGranted,
   splitFiles,
   pathError,
   isProtected,
