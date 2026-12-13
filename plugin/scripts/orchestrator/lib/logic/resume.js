@@ -283,6 +283,20 @@ function fixWorkLines({ o, reviewFiles = [], doneCheck = null, gateCheck = null,
   ];
 }
 
+/** The "Read also" line of a fix round: the files the findings file names (at most 8), as [line] or [] (never throws). */
+function findingsReadAlso(findingsFile, o, original) {
+  try {
+    const M = require('../../missionText.js');
+    const text = require('node:fs').readFileSync(findingsFile, 'utf8');
+    const owned = Array.isArray(o?.owned_files) ? o.owned_files.filter((x) => typeof x === 'string') : [];
+    const fromMission = [...String(original ?? '').matchAll(/[^\s`'"()<>,;|=§]+/g)].map((m) => m[0].replace(/[.,;:!?]+$/, ''));
+    const files = M.findingFiles(text, [...owned, ...fromMission.filter((w) => w.includes('/'))]).slice(0, 8);
+    return files.length ? [`Read also (the files the findings name): ${files.join(' ')}`] : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The track block (make-mission.mjs format) for a NEW agent that continues a track on the same branch: a fix round after
  * review (`fix`) or a continuation after the context guard or PARTIAL (`context`). The track id is `<id>-r<round>`, so the
@@ -330,6 +344,10 @@ function resumeBlock({
         (reviewFiles.length ? `; the reviewers' files there: ${reviewFiles.join(', ')}` : ''),
     );
   if (findingsFile) read.push(`${reviewFolder ? 5 : 4}. The findings to fix: ${findingsFile}`);
+  // A fix round's read-first list starts with the files the findings name (missionText.js readFirstItems: a "Read also"
+  // line comes first, and the gate log tail adds nothing). A bare name in a finding ("gateEvidence.js:724") is resolved
+  // against the task's owned files and the paths of its mission. An unreadable findings file adds no line.
+  const findingsRead = fix && findingsFile ? findingsReadAlso(findingsFile, o, original) : [];
   const work = fix
     ? fixWorkLines({ o, reviewFiles, doneCheck, gateCheck, base, branch })
     : handoverPath
@@ -360,6 +378,7 @@ function resumeBlock({
     'Read first (excerpts, not whole files):',
     ...read,
     '',
+    ...(findingsRead.length ? [...findingsRead, ''] : []),
     ...work,
     '',
     `Report: write track-result.md in your own folder (\`<folder>\`, that is ${trackId}) with the RESULT line as the FIRST line;`,

@@ -382,12 +382,74 @@ function readFirstPaths(text, exists, max = READ_FIRST_MAX) {
   return readFirstItems(text, exists, max).map((x) => x.entry);
 }
 
+// A fix round's text (lib/logic/resume.js resumeBlock heading). Only a fix round gets the gate noise removed below.
+const FIX_ROUND_HEADING = /^## Fix round \d+ for /m;
+// The lines of a fix round that name the gate commands to rerun (lib/fixRound.js gateLines, resume.js fixWorkLines).
+const GATE_NOISE_LINE = /^(?:The quick gates are RED\b|The done command is RED\b|Rerun before you report\b)/;
+
+/**
+ * A fix round's text without the gate noise: the ~~~~ blocks (the gate or done-command log tail, whose test file names
+ * are only what happened to run) and the lines that list the gate commands (their script paths are no work to read).
+ * Another text comes back as it is.
+ */
+function withoutGateNoise(text) {
+  const s = String(text);
+  return FIX_ROUND_HEADING.test(s) ? dropGateLog(s) : s;
+}
+
+// The findings of a gate-red round are the gate log itself: a "Commands:" line, ~~~~ blocks and the digest lines.
+const GATE_FINDING_LINE = /^(?:- Commands:|Red test files of\b|No file rerun\b|=====\s*red gate digest\b)/;
+
+/** A text without its ~~~~ blocks and the lines that name gate commands or the red files of a gate log. */
+function dropGateLog(s) {
+  const out = [];
+  let fenced = false;
+  for (const l of s.split(/\r?\n/)) {
+    if (/^~{4,}\s*$/.test(l)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced || GATE_NOISE_LINE.test(l) || GATE_FINDING_LINE.test(l)) continue;
+    out.push(l);
+  }
+  return out.join('\n');
+}
+
+/**
+ * The files a review findings text names, for a fix round's "Read also" line: a repo path as written, or a bare file name
+ * ("evidenceWitness.js:270") resolved against the candidate paths (the task's owned files, the paths of its mission).
+ * In order of first mention, one entry per file, only files in `candidates` or with a folder part; never throws.
+ * @param {string} findings the findings text
+ * @param {string[]} candidates repo-relative paths a bare name may stand for
+ * @returns {string[]}
+ */
+function findingFiles(findings, candidates = []) {
+  const byName = new Map();
+  for (const c of Array.isArray(candidates) ? candidates : []) {
+    if (typeof c !== 'string' || !c) continue;
+    const name = c.slice(c.lastIndexOf('/') + 1);
+    if (!byName.has(name)) byName.set(name, c);
+  }
+  const out = [];
+  for (const m of dropGateLog(String(findings ?? '')).matchAll(WORD)) {
+    const w = m[0].replace(/[.,;:!?]+$/, '').replace(/^\*+|\*+$/g, '');
+    const bare = w.match(/^([\w@+.-]+)(?::\d+(?:-\d+)?)?$/);
+    const e = entryFromWord(w, '');
+    let file = null;
+    if (e && e.file.includes('/')) file = e.file;
+    else if (bare && byName.has(bare[1])) file = byName.get(bare[1]);
+    if (file && !out.includes(file)) out.push(file);
+  }
+  return out;
+}
+
 /** readFirstPaths with the file of each entry kept ({ file, entry }), for readFirstList's placing. */
 function readFirstItems(text, exists, max = READ_FIRST_MAX) {
   const seen = new Set();
   const known = new Map();
   const out = [];
-  const { own, queue } = splitQueueLines(text);
+  // A fix round: the gate log tail and the gate commands name no files to read (acceptance 1).
+  const { own, queue } = splitQueueLines(withoutGateNoise(text));
   for (const { file, entry } of [...entriesIn(readAlsoSection(own)), ...entriesIn(own), ...entriesIn(queue)]) {
     if (out.length >= max) break;
     if (seen.has(entry)) continue;
@@ -640,6 +702,8 @@ module.exports = {
   READ_FIRST_MAX,
   READ_FIRST_HEADING,
   readFirstPaths,
+  findingFiles,
+  withoutGateNoise,
   readFirstList,
   readFirstBlock,
   privateBlock,
