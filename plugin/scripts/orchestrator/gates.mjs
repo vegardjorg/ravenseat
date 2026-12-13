@@ -1556,6 +1556,9 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats). GT-1b (review L3):
     // from the budget granted now, not the ceiling a pick could reach; a pick that raises the budget raises it
     // (raiseLease, from dynamicBudgetFor). GT-LEASE-1: never under one long full run (leaseStartSec).
+    // FAILFAST-RERUN-1: the pass over the commands a fail-fast run skipped (after a green file rerun, a fresh budget)
+    // takes the command rerun's place: a run with that pass never gets a command rerun (ranAfterFileRerun in RERUN), so
+    // it still fits in the three budgets (first run, file rerun, skipped commands).
     ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: leaseStartSec() }),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
@@ -2097,7 +2100,11 @@ function raiseLease(grantedSec) {
   }
 }
 
-for (const command of gates) {
+/**
+ * One gate command of the run (FAILFAST-RERUN-1: a function, so the commands a fail-fast run skipped can run the same
+ * way after a green file rerun). Not started after a red one (fail-fast) or after a stall, as in the main loop.
+ */
+async function gateStep(command) {
   if (FAIL_FAST && failedGates.length && !stalledGates.size) {
     // HF-3: a fail-fast run (the batch gate sets QUEUE_GATE_FAIL_FAST=1) starts nothing after the first red command:
     // the verdict is red already, and the culprit search runs only the red command per step. TC-0: gates.failFast too.
@@ -2105,14 +2112,14 @@ for (const command of gates) {
     const skipped = require('./lib/gateRun.js').skippedLine(command, failedGates[0]);
     console.log(skipped);
     if (logFile) fs.appendFileSync(logFile, `\n${skipped}\n`);
-    continue;
+    return;
   }
   if (stalledGates.size) {
     // After a stall the rest is not started, so the slot is not held by more hung commands.
     skippedAfterStall.push(command);
     failedCount++;
     failedGates.push(command);
-    continue;
+    return;
   }
   const t0 = Date.now();
   const refused = dbRefusal(command);
@@ -2139,7 +2146,7 @@ for (const command of gates) {
     if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${logQuoted(r.out)}\n${line}\n`);
     // The slot goes back at once: nothing else of this run needs it (no further command, no rerun after a stall).
     releaseSlot();
-    continue;
+    return;
   }
   // The first run's time per command (a flaky rerun's time is not added: the health view compares like with like).
   durations[command] = sec;
@@ -2186,6 +2193,7 @@ for (const command of gates) {
   // Green, but did any test run (lib/zeroTests.js, GS-1)? Only the tail of this command's own output is read.
   if (green) noteZeroTests(command, r.out);
 }
+for (const command of gates) await gateStep(command);
 
 const TF = require('./lib/trackFlaky.js');
 let flakyGates = [];
@@ -2216,15 +2224,15 @@ const quickHeavyText = () => quickHeavy.map((c) => `${c} (${Math.round(durations
 // its file rerun cannot run (the failing files not known, a wrapper with no command for only them, a red linter), a
 // --full run's red stands; a --quick run gets the command rerun below only when every red command was cheap (GL-1b).
 const FILE_SETUP = TF.fileSetup(K);
-// TC-0: a fail-fast run that left commands unstarted gets no file rerun: a flaky-green rerun would end the run green
-// though those commands (npm run redteam after the suite) never ran on this commit. The red stands.
-if (skippedAfterRed.length && failedGates.length && !stalledGates.size) {
-  const text = `No file rerun: ${skippedAfterRed.length} command(s) were not started after the first red one (fail-fast: ${skippedAfterRed.join(' ; ')}). The red stands.`;
-  console.log(text);
-  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
-}
+/** FAILFAST-RERUN-1: the tail of a line where the red stands, naming the commands a fail-fast run left unstarted. */
+const skippedTail = () =>
+  skippedAfterRed.length ? ` The ${skippedAfterRed.length} command(s) not started after the first red one stay not started (fail-fast: ${skippedAfterRed.join(' ; ')}).` : '';
+// TC-0 / FAILFAST-RERUN-1: a fail-fast run that left commands unstarted (npm run redteam after the suite) still gets the
+// file rerun, but a green rerun alone never ends the run green: the skipped commands then run in order on the same
+// commit (below), and the run is green only when the rerun and every one of them are green. A red rerun: the red
+// stands and they stay unstarted.
 const FILE_PLAN =
-  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !stalledGates.size && !skippedAfterRed.length
+  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
     ? TF.filePlan({
         ...FILE_SETUP,
         failed: failedGates,
@@ -2243,9 +2251,16 @@ let fileRerunRed = null;
 // The test files that were red, then green on the file rerun (all of them on a green run, some on a partial one): the
 // evidence entry's and the gate row's `flaky_files`, push-check's FLAKY line and a finding each (after the tamper checks).
 let flakyFiles = [];
+// FAILFAST-RERUN-1: the file rerun was green (every red file green alone), so the skipped commands may run.
+let fileRerunGreen = false;
 if (FILE_PLAN?.reason) {
   const heavyTail = quickHeavy.length ? ` The red stands (a --quick run never reruns a whole command that took ${QUICK_COMMAND_RERUN_MAX_SEC} s or more: ${quickHeavyText()}).` : '';
-  const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : mode === 'quick' ? heavyTail : ''}`;
+  const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : mode === 'quick' ? heavyTail : ''}${skippedTail()}`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+} else if (!FILE_PLAN && skippedAfterRed.length && failedGates.length && !stalledGates.size) {
+  // TC-0: no file rerun possible here (off, or the red files of a --quick command not known): the red stands.
+  const text = `No file rerun: ${skippedAfterRed.length} command(s) were not started after the first red one (fail-fast: ${skippedAfterRed.join(' ; ')}). The red stands.`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
@@ -2304,16 +2319,49 @@ if (FILE_PLAN?.runs.length) {
     failedGates.length = 0;
     failedCount = 0;
     for (const f of flakyFiles) console.log(TF.fileFlakyLine(f, { at, changed: trackChanged }));
+    fileRerunGreen = true;
   } else {
     if (result.stopped.length) timedOutAny = true;
     if (result.accounted && result.red.length) fileRerunRed = result.red;
     // SEC-M2: a partial rerun (some files green, some red again) still names the green ones as flaky; the run stays red.
     flakyFiles = result.passed ?? [];
     for (const f of flakyFiles) console.log(TF.fileFlakyLine(f, { at, partial: true, changed: trackChanged }));
-    const text = `Not flaky: ${result.reason}. The run stays red.`;
+    // FAILFAST-RERUN-1 (A2): the red stands, and the commands fail-fast skipped are not started.
+    const text = `Not flaky: ${result.reason}. The run stays red.${skippedTail()}`;
     console.log(text);
     if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
   }
+}
+
+// ---- FAILFAST-RERUN-1: the commands a fail-fast run skipped, after a green file rerun ----
+// Owner 13.12 (merge-mxlxdyuv0bdcf8: one file timed out under load, the red stood, and merge --batch bisected with new
+// 28-min full runs for over an hour): a green file rerun no longer leaves the red standing because commands were not
+// started (TC-0), nor turns the run green without them (redteam never ran on the commit). They run now, in order, on
+// the same commit with a fresh budget, through the same step as the main loop (fail-fast and stall rules included): the
+// first red one makes the run red and names it, and the ones after it stay not started. The evidence entry's `gates`
+// lists them, `flaky`/`flaky_files` the file rerun; the gate row has their seconds in `durations` (a first run) and the
+// file rerun's in `rerun_durations`.
+const ranAfterFileRerun = [];
+if (fileRerunGreen && skippedAfterRed.length) {
+  const toRun = skippedAfterRed.splice(0);
+  console.log(
+    `AFTER THE FILE RERUN: running the ${toRun.length} command(s) the fail-fast run did not start, in order, on the same commit ` +
+      `${String(START.sha).slice(0, 12)}: ${toRun.join(' ; ')}`,
+  );
+  if (logFile) fs.appendFileSync(logFile, `\nAFTER THE FILE RERUN: ${toRun.join(' ; ')}\n`);
+  // A fresh budget, as the file rerun gets: the first run's budget went to the red suite.
+  deadline = GQ.budgetDeadline(Date.now(), budgetSec);
+  for (const command of toRun) {
+    const before = skippedAfterRed.length + skippedAfterStall.length;
+    await gateStep(command);
+    if (skippedAfterRed.length + skippedAfterStall.length === before) ranAfterFileRerun.push(command);
+  }
+  const red = ranAfterFileRerun.filter((c) => failedGates.includes(c));
+  const text = red.length
+    ? `Red after the file rerun: ${red.join(' ; ')} (a command the fail-fast run had skipped). The run stays red.${skippedTail()}`
+    : `After the file rerun: ${ranAfterFileRerun.length} skipped command(s) ran green on the same commit: ${ranAfterFileRerun.join(' ; ')}.`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
 
 /**
@@ -2369,7 +2417,7 @@ const RERUN = TF.rerunPlan({
   // rerun (QUICK-FAIL's fallback reran it with a fresh budget when its red files were not known). GL-1b: when every red
   // command took under QUICK_COMMAND_RERUN_MAX_SEC, the cheap whole rerun stays (a flaky linter or small script).
   // TC-0: a fail-fast run that left commands unstarted is never rerun either (the red stands, see the file rerun).
-  failed: (mode === 'quick' && (quickHeavy.length || FILE_PLAN?.runs.length)) || (FILE_PLAN && mode === 'full') || stalledGates.size || skippedAfterRed.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  failed: (mode === 'quick' && (quickHeavy.length || FILE_PLAN?.runs.length)) || (FILE_PLAN && mode === 'full') || stalledGates.size || skippedAfterRed.length || ranAfterFileRerun.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
@@ -2441,6 +2489,15 @@ if (RERUN.commands.length) {
 }
 
 const QUAR = require('./lib/quarantine.js').applyToRun({ config: K, folder: require('./lib/queueConfig.js').dataFolder(), failed: failedGates, filesOf: (c) => { const f = failingByCommand.get(c); if (!Array.isArray(f)) return null; const still = f.filter((x) => !fileRerunRed || fileRerunRed.includes(x)); return still.length ? still : null; }, outputOf: (c) => outputByCommand.get(c) ?? null, notEligible: (c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c) || Boolean(dbRefusal(c)), timedOut: timedOutAny }); for (const t of QUAR.lines) { console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); } if (QUAR.green) { failedGates.length = 0; failedCount = 0; fileRerunRed = null; }
+// FAILFAST-RERUN-1 (A4), fail closed: a run never ends green while a command its fail-fast skipped never ran (a
+// quarantine that greened the red command, or any path that cleared the red without the skipped commands running).
+if (!failedGates.length && skippedAfterRed.length) {
+  failedGates.push(...skippedAfterRed);
+  failedCount += skippedAfterRed.length;
+  const text = `Not green: ${skippedAfterRed.join(' ; ')} never ran on this commit (fail-fast skipped). The run stays red.`;
+  console.log(text);
+  if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+}
 const total = Math.round((Date.now() - start) / 1000);
 const minFreeMemoryPct = sampler ? sampler.stop() : null;
 // The free memory when the commands started (the sampler's first sample): the gate health view's calm or busy run.
