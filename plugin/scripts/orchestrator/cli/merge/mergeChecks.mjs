@@ -79,15 +79,45 @@ function mergeGateKnown(o, tip) {
  * in queue.json decides there, as before), for a task with a migration block (its gates run after the migration push),
  * or with no quick gates. An injected test runner (QUEUE_MERGE_RUNNING) takes part only when it exports `staged = true`,
  * so the runners of the older tests keep the flow they were written for.
+ * JAM-1 stays on the flow it was built for (timeOutFlow): when the track's newest run or the base stopped only at the
+ * time budget, the merge reruns the gates on the track tip and the base gate after the merge judges the base (M1).
  */
-export async function stagedGateOn(o, { resume = false, tip = null } = {}) {
+export async function stagedGateOn(o, { resume = false, tip = null, branch = null } = {}) {
   if (resume || GE_MODE === 'off' || a.includes('--force-red-gate')) return false;
   if (o?.migr_block != null && o.migr_block !== '') return false;
   if (!trackGates(o, { tip }).commands.length) return false;
+  const jam = timeOutFlow(o, branch);
+  if (jam) {
+    console.log(`The quick gates run on the track tip, then after the merge, as before MERGE-ONCE-1: ${jam}.`);
+    return false;
+  }
   if (!process.env.QUEUE_MERGE_RUNNING) return true;
   const { pathToFileURL } = await import('node:url');
   const mod = await import(pathToFileURL(path.resolve(process.env.QUEUE_MERGE_RUNNING)).href);
   return mod.staged === true;
+}
+
+/**
+ * MERGE-ONCE-1 r1: why this merge keeps the JAM-1 flow (the tip run in the track's worktree, the base gate after the
+ * merge), or null. The JAM-1 rules compare a run with the one before it in the same place: the track's previous run
+ * (M1: a stop on the previous tip and again on the new one is red) and the base's previous run (a base left unverified
+ * is red when it stops again on the same command, with a base fix task). A merged-tree run in a staging copy is neither
+ * place, so it could not say whether the track or the base stopped twice. Two cases: the track's newest gate evidence
+ * (any tip) stopped only at the time budget, or the base is unverified now (lib/baseHealth.js).
+ */
+function timeOutFlow(o, branch) {
+  const GE = require('./lib/gateEvidence.js');
+  let newest = null;
+  for (const e of GE.readStore(GE.storeFile(FOLDER)).entries ?? []) {
+    if (!e || !['quick', 'full'].includes(e.kind)) continue;
+    if (e.track !== o.id && !(branch && e.branch === branch)) continue;
+    if (!newest || Date.parse(e.time) >= Date.parse(newest.time)) newest = e;
+  }
+  if (newest && newest.ok !== true && BH.timeoutOnly({ entry: newest }).only)
+    return `the track's newest run (${String(newest.sha ?? '').slice(0, 12)}) stopped at the time budget`;
+  const base = BH.readState(HEALTH_FILE).current;
+  if (base?.status === 'unverified') return `${BASE} is unverified at ${String(base.tip ?? '').slice(0, 12)} (time budget)`;
+  return null;
 }
 
 /** The stop for a red quick gate before the merge (nothing was done). */
@@ -517,7 +547,7 @@ export async function mergeChecks() {
   let unverified = null;
   // MERGE-ONCE-1: with the merged-tree run (stagedGateOn) the tip run is dropped: that one run decides, before the base
   // moves. A red receive run on the same tip has already stopped above (mergeGateKnown, no run).
-  const staged = resume ? false : await stagedGateOn(o, { tip: trackTip });
+  const staged = resume ? false : await stagedGateOn(o, { tip: trackTip, branch });
   if (!resume && gateRunPending && staged)
     console.log(
       `No gate evidence for ${String(trackTip).slice(0, 12)} under this gate setup: the quick gates run once, on the ` +
