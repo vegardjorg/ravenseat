@@ -25,6 +25,15 @@
 //     is no longer counted, so later compactions of that agent are not logged.
 //   - The PARTIAL trigger is logged as one line in the time log (config().timeLog, event "contextGuard", with
 //     `compactions` and `cause`; QUEUE_TIME_LOG overrides the file, as in hook-time.mjs). The reminder is not logged.
+//   - Soft checkpoint (CTX-SOFT-1): at 150k context or 80 model turns, whichever comes first, ONE reminder to commit what
+//     works, write handover.md and either finish (when the rest is short) or deliver PARTIAL with the rest as a
+//     continuation. Never a stop, never after PARTIAL; the hard limit above is unchanged. trackContext.softK (thousand
+//     tokens) and trackContext.softTurns in queue.config.json set it, 0 switches a trigger off (both 0 = off);
+//     TRACK_SOFT_CONTEXT (tokens) and TRACK_SOFT_TURNS win; partialK 0 switches it off too unless it has its own
+//     setting. The turns (one per message id) are counted in the same
+//     incremental pass as the compactions (state file: compact.turns / compact.last; older state files count from
+//     their position on). Marker "soft" in the state file; not logged in the time log. Rules and the measurement
+//     behind the defaults: lib/contextGuard.js assessSoftCheckpoint.
 //   - At about 200k (TRACK_REPORT_WARNING overrides) one reminder comes that the long content belongs in track-result.md and the
 //     reply under the report cap (readHint.js, assessReportHint). The marker "report" in the same state file prevents
 //     repetition; the reminder is not logged in the time log.
@@ -90,6 +99,14 @@ try {
   PARTIAL = KV.trackPartial(process.env, {});
 }
 const THRESHOLD = PARTIAL.hardLimit;
+// Soft checkpoint (one reminder, lib/contextGuard.js trackSoft): trackContext.softK / softTurns, the TRACK_SOFT_*
+// variables win. An unreadable config: the defaults (150k or 80 turns).
+let SOFT;
+try {
+  SOFT = KV.trackSoft(process.env, config());
+} catch {
+  SOFT = KV.trackSoft(process.env, {});
+}
 const REPORT_THRESHOLD = Number(process.env.TRACK_REPORT_WARNING) || H.REPORT_THRESHOLD;
 const REPORT_KEY = 'report'; // marker in the triggered list for the report reminder
 const BASH_THRESHOLD = Number(process.env.TRACK_BASH_WARNING) || H.BASH_THRESHOLD;
@@ -105,25 +122,48 @@ async function readIn() {
 const stateFile = (id) => path.join(STATE, `${String(id).replace(/[^\w.-]/g, '_')}.json`);
 
 function readState(id) {
+  const empty = { pos: 0, n: 0, turns: 0, last: null };
   try {
     const o = JSON.parse(fs.readFileSync(stateFile(id), 'utf8'));
     const c = o.compact;
     return {
       triggered: Array.isArray(o.triggered) ? o.triggered : [],
-      compact: c && Number.isFinite(c.pos) && Number.isFinite(c.n) ? c : { pos: 0, n: 0 },
+      // State files from before the soft checkpoint have no turns/last: the turns then count from that position on.
+      compact:
+        c && Number.isFinite(c.pos) && Number.isFinite(c.n)
+          ? {
+              pos: c.pos,
+              n: c.n,
+              turns: Number.isFinite(c.turns) ? c.turns : 0,
+              last: typeof c.last === 'string' ? c.last : null,
+            }
+          : empty,
     };
   } catch {
-    return { triggered: [], compact: { pos: 0, n: 0 } };
+    return { triggered: [], compact: empty };
   }
 }
 
 /**
- * The number of compactions in the transcript, counted incrementally from the previous position (whole lines only;
- * lib/trackGuard.js countCompactionsFrom, shared with hook-context.mjs). If the file has shrunk, counting starts over.
+ * The number of compactions and model turns in the transcript, counted incrementally from the previous position in ONE
+ * pass (whole lines only; lib/trackGuard.js countCompactionsFrom, shared with hook-context.mjs; the turns through its
+ * count callback, lib/contextGuard.js countTurns). If the file has shrunk, counting starts over.
  */
 function countCompactions(tp, compact) {
-  const r = V.countCompactionsFrom(tp, compact);
-  return { pos: r.pos, n: r.n };
+  let turns = compact.turns;
+  let last = compact.last;
+  const r = V.countCompactionsFrom(tp, compact, {
+    count: (text) => {
+      const t = KV.countTurns(text, last);
+      turns += t.n;
+      last = t.last;
+      return KV.countCompactions(text);
+    },
+  });
+  // The file shrank (a new file under the same name; countCompactionsFrom then read it from the start): the turn count
+  // starts over with it, so only the turns counted in this pass remain.
+  if (r.pos < compact.pos) return { pos: r.pos, n: r.n, turns: turns - compact.turns, last };
+  return { pos: r.pos, n: r.n, turns, last };
 }
 
 async function main() {
@@ -153,6 +193,7 @@ async function main() {
     threshold: BASH_THRESHOLD,
   });
   let answer = null;
+  let softHint = null;
   let reportHint = null;
   let context = null;
   let tp = null;
@@ -176,6 +217,10 @@ async function main() {
         triggered,
         partialOff: PARTIAL.off,
       });
+      // The soft checkpoint, once, never together with or after PARTIAL (the hard limit's message covers it).
+      if (!answer || answer.key !== KV.KEY_PARTIAL) {
+        softHint = KV.assessSoftCheckpoint({ agentType, context, turns: compact.turns, triggered, soft: SOFT });
+      }
       // One reminder about the report cap at about 200k (readHint.js), independent of the context guard.
       reportHint = H.assessReportHint({
         agentType,
@@ -186,12 +231,13 @@ async function main() {
     }
   }
   const compactChanged = compact.pos !== state.compact.pos || compact.n !== state.compact.n;
-  if (!answer && !reportHint && !bashHint && !compactChanged) return;
+  if (!answer && !softHint && !reportHint && !bashHint && !compactChanged) return;
 
   // Remember the trigger BEFORE the message is written, so an error in the logging never gives repeated messages.
   const newTriggered = [...triggered];
   if (bashHint) newTriggered.push(BASH_KEY);
   if (reportHint) newTriggered.push(REPORT_KEY);
+  if (softHint) newTriggered.push(softHint.key);
   if (answer) newTriggered.push(answer.key);
   // Old state files of earlier agents go (older than 7 days, at most once a day; lib/stateSweep.js, never throws).
   require('./lib/stateSweep.js').sweepState(STATE);
@@ -218,9 +264,10 @@ async function main() {
       // error-ignored: the log is for measurement only; the guard goes on
     }
   }
-  if (!answer && !reportHint && !bashHint) return; // only a new count position
-  const hint = [bashHint, reportHint].filter(Boolean).join('\n');
-  // The reminder after the first compaction is not logged; only the PARTIAL message is a contextGuard event.
+  if (!answer && !softHint && !reportHint && !bashHint) return; // only a new count position
+  const hint = [bashHint, reportHint, softHint?.message].filter(Boolean).join('\n');
+  // The reminder after the first compaction and the soft checkpoint are not logged; only the PARTIAL message is a
+  // contextGuard event.
   if (!answer || answer.key !== KV.KEY_PARTIAL) {
     const text = [hint, answer?.message].filter(Boolean).join('\n');
     process.stdout.write(JSON.stringify(HK.context('PostToolUse', text)));
