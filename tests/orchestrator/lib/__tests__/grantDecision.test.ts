@@ -24,6 +24,13 @@ const AA = require('../../../../plugin/scripts/orchestrator/lib/autoAgreed.js');
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks.js');
 const STANDARD: string[] = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.protectedPaths;
 
+/** A child's env (HE-1, redteam/hermeticEnv.test.ts): none of the parent's GIT_*, HOME or RAVENSEAT_*, then cleanEnv. */
+function childEnv(set: Record<string, string>): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(base)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || /^HOME$/i.test(k)) delete base[k];
+  return cleanEnv(set, base);
+}
+
 /** A project that also protects whole folders (as a mission's folder words did tonight). */
 const WIDE = [...STANDARD, 'plugin/', 'docs/', 'scripts/'];
 
@@ -186,10 +193,7 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
       path.join(folder, 'queue.json'),
       JSON.stringify({ tasks: [], resolved: [], limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 }, next_migr: 100 }),
     );
-    const env = cleanEnv(
-      { QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') },
-      Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))),
-    );
+    const env = childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
     const add = (o: Record<string, unknown>) =>
       execFileSync(process.execPath, [QUEUE_MJS, 'add', '--approved', '--json', JSON.stringify({ title: 'Grant filter', class: 'K', domain: 'core', project: 'p', feature: 'f', ...o })], {
         cwd: folder,
