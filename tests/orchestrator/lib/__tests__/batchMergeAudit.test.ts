@@ -18,6 +18,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
+
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
 
@@ -84,8 +86,9 @@ function project({ extra = {}, runner = true, baseFiles = {} }: { extra?: Record
   g(['add', '--', ...Object.keys(files)]);
   g(['commit', '-q', '-m', 'start']);
   const tasks: Task[] = [];
+  // seedQueue validates each task as `add` would and writes the queue file the way the CLI does (SEED-QUEUE-2).
   const writeQueue = () =>
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks }));
+    seedQueue(folder, { tasks, projects: {}, now: '2026-01-01T00:00:00.000Z', extra: { limits: {}, next_migr: 3600 } });
   writeQueue();
   const configFile = path.join(folder, 'queue.config.json');
   const cfg: Record<string, unknown> = {
