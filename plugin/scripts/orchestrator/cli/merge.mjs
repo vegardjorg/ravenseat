@@ -42,7 +42,7 @@ import {
   uncommittedPaths,
 } from './context.mjs';
 import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor } from './tracks.mjs';
-import { BASE_SETUP, guardBeforeMerge, recordVerdict } from './baseHealth.mjs';
+import { BASE_SETUP, guardBeforeMerge, readHealth, recordVerdict, redLines } from './baseHealth.mjs';
 import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
@@ -379,7 +379,11 @@ function runTimesNow() {
       // error-ignored: a cut or broken row
     }
   }
-  return { ...BM.runTimes(rows), file };
+  // BM-AUDIT-1 (P0-1): F is the whole batch gate (every gates.full command, redteam too), from the time log's full gate
+  // rows of the last 30 days on top of the suite's own time.
+  const commands = require('./lib/controls.js').commandsOf(CONFIG.gates?.full);
+  const gateRows = commands.length ? readTimeLog({ from: new Date(Date.now() - 30 * 86_400_000).toISOString() }).filter((r) => r?.event === 'gate' && r.kind === 'full') : [];
+  return { ...BM.runTimes(rows, { gateRows, commands }), file };
 }
 
 /** The plan's cost lines: one per task in the chain with its pick, the COST line and the one VERDICT line. */
@@ -687,6 +691,7 @@ function landBatch({ result, mainHead, lockCtl }) {
   for (const w of result.waiting) console.log(`NEXT BATCH ${w.id}: ${w.reason} (still in review)`);
   if (!result.landed.length) {
     console.log(`NOT MERGED: ${result.stop ?? 'nothing landed'}. ${BASE} is untouched at ${short(mainHead)}.`);
+    recordBaseRed(result, mainHead);
     process.exitCode = 1;
     return;
   }
@@ -727,6 +732,32 @@ function landBatch({ result, mainHead, lockCtl }) {
     return;
   }
   finishBatch(state, lockCtl);
+}
+
+/**
+ * BM-AUDIT-1 (P0-4): the culprit search proved the base itself red (lib/batchMerge.js runBatch baseRed): base-health.json
+ * says so, as a red base gate would (recordVerdict: the red record and its fix task, or the open one reused), so the next
+ * merge does not pay another full run to learn it. Only while the base is still at the head the batch was packed on, and
+ * only with the base gate on. Review M1: only a red the base gate would see (lib/batchMerge.js baseRedCovered); a red in a
+ * command the base gate never runs is said (BASE UNCHECKED) and not recorded, as finishBatch does for green.
+ */
+function recordBaseRed(result, mainHead) {
+  if (!result.baseRed || !BASE_SETUP.enabled) return;
+  if (gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]) !== mainHead) return;
+  const cover = BM.baseRedCovered(result.baseRed, BASE_SETUP.commands, require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
+  if (!cover.covered) {
+    console.log(
+      `BASE UNCHECKED: ${BASE} at ${short(mainHead)} is red under the batch gate (${cover.red.join(' ; ') || 'the full gate'}), ` +
+        'which the base gate commands do not cover, so no red is recorded; fix it as a task, or let the base gate decide.',
+    );
+    return;
+  }
+  const cur = readHealth().current;
+  const wasRed = cur?.status === 'red' ? cur : null;
+  const failed = result.baseRed.commands.length ? result.baseRed.commands.join(' ; ') : null;
+  const run = { ok: false, failed, exit: 1 };
+  const v = recordVerdict({ tip: mainHead, ok: false, run, wasRed, note: `merge --batch: ${result.baseRed.how}` });
+  for (const l of redLines({ entry: v.entry, run, fix: v.fix })) console.log(l);
 }
 
 /** The key of the batch merge's lock and state: never a task id (a task id cannot start with "--"). */
@@ -802,8 +833,16 @@ function finishBatch(state, lockCtl) {
   if (!state.steps_done.includes('verdict')) {
     state.current = 'verdict';
     save();
-    if (BASE_SETUP.enabled)
+    // BM-AUDIT-1 (P0-4): BASE GREEN only when the batch gate ran every base gate command. Otherwise nothing is recorded
+    // for the tip, so its verdict is unknown and the next merge checks the base first (guardBeforeMerge).
+    const cover = BM.baseCovered(BASE_SETUP.commands, require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
+    if (BASE_SETUP.enabled && cover.covered)
       recordVerdict({ tip: state.tip, ok: true, causeId: ids[0], skipped: `the batch's full gate ran on this commit (${ids.join(', ')})` });
+    else if (BASE_SETUP.enabled)
+      console.log(
+        `BASE UNCHECKED: ${BASE} at ${short(state.tip)}: the batch gate did not run the base gate command(s) ` +
+          `${cover.missing.join(' ; ')}, so no green is recorded; the next merge checks the base first.`,
+      );
     mark('verdict');
   }
   if (!state.steps_done.includes('done')) {
