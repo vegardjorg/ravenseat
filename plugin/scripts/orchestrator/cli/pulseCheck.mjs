@@ -174,7 +174,8 @@ export function withoutHeld(items, heldIds) {
   const kept = [];
   const hidden = [];
   for (const line of items) {
-    const head = String(line).split(': ')[0].split(/\s+/);
+    // Hotfix 13.12 (P1-8b): a head can list ids with commas (`HUNG A, B:`).
+    const head = String(line).split(': ')[0].split(/[\s,]+/);
     if (head.some((w) => heldIds.has(w))) hidden.push(line);
     else kept.push(line);
   }
@@ -997,15 +998,22 @@ export function pulseLog(queue) {
  * SLOT-FREE-2 A4 (wiring W1/W2, hotfix 13.12): the HUNG lines of the pulse. One fresh busy reading with the queue's task
  * ids (so a flag value is never named); a queue write only when a run hangs or a block the pulse opened is still open
  * (so it can be closed). The reading's errors go to openHungBlocks, so a failed reading never closes a block.
- * @param {object} queue the tasks the pulse sees (held tasks left out)
+ * Hotfix 13.12 (P1-8b): the reading knows every task id, and the held ones (PULSE-HOLD-1) are taken out of each hung
+ * run afterwards: a held task is never named or blocked, a run that names only held tasks gives no line (it was "HUNG -",
+ * which withoutHeld let through), and its run still counts as hung, so a block on it is not closed.
+ * @param {object} queue the whole queue
+ * @param {Set<string>} [heldIds] the tasks the owner holds
  * @returns {string[]}
  */
-function hungBlockLines(queue) {
+function hungBlockLines(queue, heldIds = new Set()) {
   const GU = require('./lib/logic/guards.js');
-  const hung = GU.hungRuns({ folder: FOLDER, fresh: true, known: (queue?.tasks ?? []).map((o) => o.id) });
+  const all = GU.hungRuns({ folder: FOLDER, fresh: true, known: (queue?.tasks ?? []).map((o) => o.id) });
   const errors = GU.busyErrors();
-  if (!hung.length && !GU.hasOpenHungBlock(queue)) return [];
-  return edit((q) => GU.openHungBlocks(q, { cli: CLI, hung, errors }));
+  if (!all.length && !GU.hasOpenHungBlock(queue)) return [];
+  const hung = all.map((h) => ({ ...h, ids: h.ids.filter((id) => !heldIds.has(id)) }));
+  const onlyHeld = all.map((h) => h.ids.length > 0 && h.ids.every((id) => heldIds.has(id)));
+  const lines = edit((q) => GU.openHungBlocks(q, { cli: CLI, hung, errors }));
+  return lines.filter((_, i) => !onlyHeld[i]);
 }
 
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
@@ -1056,7 +1064,7 @@ export function cmdPulseCheck() {
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
   const sweep = stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
   const auto = autoBatchStep(seen, { found });
-  const hungLines = hungBlockLines(seen); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
+  const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   const head = [
     ...deliveryItems(seen, scratch, found),
     ...hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows }),

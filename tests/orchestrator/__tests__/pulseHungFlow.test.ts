@@ -125,4 +125,22 @@ describe('SLOT-FREE-2 A4 on the pulse path', () => {
     p.run('pulse-check');
     expect(blocksOf(p.queue(), 'R-1')[0].to).toEqual(expect.any(String));
   });
+
+  it('hotfix 13.12 P1-8b (red first): a held task is never named HUNG and never blocked; its run is no "HUNG -" line', () => {
+    const p = project([task('R-1'), task('R-2')]);
+    expect(p.run('pulse-check', '--hold', 'R-1', '--reason', 'the owner looks').code).toBe(0);
+    hungRun(p.runs, 'merge-hang2', 'merge', ['R-1']);
+    const only = p.run('pulse-check');
+    expect(only.out).not.toMatch(/^HUNG /m);
+    expect(blocksOf(p.queue(), 'R-1')).toEqual([]);
+
+    // A batch of a held and a free task: only the free one is named and blocked.
+    fs.rmSync(path.join(p.runs, 'merge-hang2.json'));
+    hungRun(p.runs, 'merge-hang3', 'merge', ['--batch', 'R-1', 'R-2']);
+    const both = p.run('pulse-check');
+    expect(both.out).toMatch(/^HUNG R-2: merge run merge-hang3 /m);
+    expect(both.out).not.toMatch(/HUNG [^:]*R-1/);
+    expect(blocksOf(p.queue(), 'R-1')).toEqual([]);
+    expect(blocksOf(p.queue(), 'R-2')).toHaveLength(1);
+  });
 });
