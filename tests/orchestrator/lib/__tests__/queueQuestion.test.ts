@@ -303,9 +303,12 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-question-'));
-    // An old queue.json: without question and resolutions.
+    // An old queue.json: without question and resolutions. The tasks are added now: a task added days ago needs an
+    // intake triage verdict before `start` (queueTriage.js), and since RETRIAGE-1 the OWNER_ANSWER bonus no longer
+    // counts as an edit that makes it fresh.
+    const fresh = new Date().toISOString();
     const queue: Queue = {
-      tasks: [up('A', { waiting_on: ['Q8'] }), up('B', { waiting_on: ['J2'] })],
+      tasks: [up('A', { waiting_on: ['Q8'], added_at: fresh }), up('B', { waiting_on: ['J2'], added_at: fresh })],
       resolved: [],
       limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 },
       next_migr: 100,

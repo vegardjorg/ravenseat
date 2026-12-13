@@ -31,10 +31,10 @@ function countingGate(red: boolean) {
   return { command: `node "${file}"`, runs };
 }
 
-/** A project with task A delivered on queue/A and the given quick gate. */
-function setup(red: boolean, config: Record<string, unknown> = {}) {
+/** A project with task A (with `fields` over task()'s) delivered on queue/A and the given quick gate. */
+function setup(red: boolean, config: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) {
   const g = countingGate(red);
-  const p = project({ gates: [g.command], tasks: [task('A')], config });
+  const p = project({ gates: [g.command], tasks: [task('A', fields)], config });
   const scratch = p.localDelivers('A');
   // The report is written just before the task's start time is set: move it after the start, as a real delivery is.
   const later = Date.now() / 1000 + 60;
@@ -108,12 +108,10 @@ describe('LOG-6: a refused second receive leaves the live receive\'s review pack
   }, 240_000);
 
   it('a delivery from another attempt (CLW-1) is refused before the last package is replaced', () => {
-    const { p, g, scratch } = setup(false);
-    const qf = path.join(p.folder, 'queue.json');
-    const q = JSON.parse(fs.readFileSync(qf, 'utf8'));
-    const t = q.tasks.find((x: { id: string }) => x.id === 'A');
-    t.attempts = [{ id: 'a2', state: 'running', reserved_at: new Date().toISOString() }];
-    fs.writeFileSync(qf, JSON.stringify(q));
+    // The current attempt a2 is in the start queue (no raw queue rewrite; seedQueue drops attempts, as add does).
+    const attempts = [{ id: 'a2', state: 'running', reserved_at: new Date().toISOString() }];
+    const { p, g, scratch } = setup(false, {}, { attempts });
+    expect((p.taskOf('A') as { attempts?: unknown }).attempts).toEqual(attempts);
     const pkg = path.join(scratch, 'rev-A');
     fs.mkdirSync(path.join(pkg, 'files'), { recursive: true });
     fs.writeFileSync(path.join(pkg, '00-package.md'), 'the last package\n');
