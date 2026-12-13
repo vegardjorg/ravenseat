@@ -13,7 +13,7 @@
 // a gate for any other class is unchanged; (5) the setting is in the registry and the defaults, off; (6) with the
 // setting off the card says how to turn the recipes on, only where a local database is found.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,8 +98,14 @@ describe('the database recipes the plugin ships', () => {
 });
 
 describe('a project database recipe', () => {
+  // TSTL-7: every folder this block makes is removed after it.
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const ownFolder = (recipes: unknown) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-dbrecipes-'));
+    made.push(dir);
     fs.writeFileSync(path.join(dir, 'recipes.json'), JSON.stringify(recipes));
     return dir;
   };

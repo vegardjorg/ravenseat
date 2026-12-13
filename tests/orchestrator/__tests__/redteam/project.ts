@@ -213,12 +213,72 @@ if (vt)
     if (left.length) throw leakError(left, RUN_MARK);
   }, 90_000);
 
+/** TSTL-7: the temp folder names our tests make (mkdtemp with these prefixes); nothing else is ever swept. */
+export const SWEEP_NAME = /^(ravenseat|rs|queue)-[\w.-]+$/;
+/** Only folders untouched for longer than this go: a run that is still going is never older than a day. */
+export const SWEEP_AGE_MS = 24 * 3_600_000;
+
+/**
+ * Removes the folder without following a link: a symlink or junction inside (a worktree's node_modules link to the main
+ * tree) is unlinked, never entered, so nothing outside the folder is touched.
+ */
+function removeNoFollow(p: string) {
+  const st = fs.lstatSync(p);
+  if (st.isSymbolicLink()) {
+    try {
+      fs.unlinkSync(p);
+    } catch {
+      fs.rmdirSync(p); // a Windows junction to a folder
+    }
+  } else if (st.isDirectory()) {
+    for (const name of fs.readdirSync(p)) removeNoFollow(path.join(p, name));
+    fs.rmdirSync(p);
+  } else fs.unlinkSync(p);
+}
+
+/**
+ * TSTL-7: the sweep at the start of a test run (setup below): removes the folders directly in `root` whose name matches
+ * SWEEP_NAME and that were last changed more than `maxAgeMs` ago. Files, links, other names and newer folders stay.
+ * Never throws: a folder that cannot be removed (held by a live process) is listed in `failed` and left.
+ */
+export function sweepOldTempFolders({ root = os.tmpdir(), now = Date.now(), maxAgeMs = SWEEP_AGE_MS } = {}): { removed: string[]; failed: string[] } {
+  const removed: string[] = [];
+  const failed: string[] = [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return { removed, failed };
+  }
+  for (const name of names) {
+    if (!SWEEP_NAME.test(name)) continue;
+    const full = path.join(root, name);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory() || now - st.mtimeMs <= maxAgeMs) continue;
+    try {
+      removeNoFollow(full);
+      removed.push(name);
+    } catch {
+      failed.push(name);
+    }
+  }
+  return { removed, failed };
+}
+
 /**
  * The run-wide leak check, as a vitest globalSetup (vitest.config.mjs `globalSetup`): gives the run its id and returns
  * the teardown that lists every process of the run once, after the last file. A run without a red team file (no ledger)
  * skips the listing. A leak is ended, printed with its file, and fails the run (exit code 1 and the thrown error).
  */
 export function setup(project: { provide: (key: 'rsRtRun', value: string) => void }) {
+  // TSTL-7: a killed run (a time-out) skips every afterAll, so the leftovers of older runs go first. Never throws.
+  const swept = sweepOldTempFolders();
+  if (swept.removed.length) console.log(`Temp sweep: removed ${swept.removed.length} test folder(s) older than one day.`);
   const run = `rs-rtrun-${crypto.randomBytes(6).toString('hex')}`;
   project.provide('rsRtRun', run);
   return async () => {
