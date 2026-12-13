@@ -19,7 +19,7 @@ import {
   a, autoAcceptIn, autoAcceptRules, CONFIG, CLI, CURSOR, cut, die, edit, F, FOLDER, FOLLOW_FILE, FOLLOW_REPORTS, HO, KK,
   KV, L, missionRef, ST, parallelWarning, positional, pulseCursor, read, readCursor, require, val, values, WIDTH, withLock, write,
 } from './context.mjs';
-import { cloudPulseLines } from './cloud.mjs';
+import { cloudPulseLines } from './cloudParts.mjs';
 import { deliveryWarning, findSilent, findSpinning, findWithoutAgent, loadSlotsLine, measureLoad } from './tracks.mjs';
 import { findingsLineNow } from './finding.mjs';
 import { inboxLineNow } from './planInbox.mjs';

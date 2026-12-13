@@ -40,7 +40,7 @@
 //                  While drained, the line "Queue drained since ..." follows the first line (display only).
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
 //   CLOUD <id>     a cloud track that finished (collect auto or off), stopped, or has a tip this repo has not read
-//                  (cloud.mjs cloudPulseItems: one ls-remote, no fetch, no cloud-check.json)
+//                  (cloudParts.mjs cloudPulseItems: one ls-remote, no fetch, no cloud-check.json)
 //   CONFLICTS      a predicted conflict the pulse has not reported (conflicts.mjs; the cache is left to the pulse)
 //   AUTO-ACCEPT    proposals the owner's auto-accept rules would take (tried on a copy of the queue)
 //   INSPECTION     recurring failures the pulse's hourly scan would propose (the pure scan, nothing saved)
@@ -97,7 +97,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { pulseSweep } from './cleanupSweep.mjs';
-import { cloudPulseItems } from './cloud.mjs';
+import { cloudPulseItems } from './cloudParts.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, autoAcceptIn, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';

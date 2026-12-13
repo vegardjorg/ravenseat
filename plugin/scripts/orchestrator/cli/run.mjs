@@ -30,7 +30,7 @@ import { askedLine, triageReason, triageState, writeTriageSteps } from './triage
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
 import { registerQuietly } from './reviewItem.mjs';
-import { tryAutoCloudSend } from './cloud.mjs';
+import { tryAutoCloudSend } from './cloudParts.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
 const GB = require('./lib/gitSurfaceBaseline.js');
