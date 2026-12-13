@@ -25,6 +25,7 @@ ravenseat rescue on|off|status       # the rescue pulse: prints the /loop line a
 ravenseat wait                      # waits in the background at no token cost until something needs the orchestrator
 ravenseat cost                      # USD per merged change, cost per task (all runs), then per class
 ravenseat cost --reads              # the files tracks most often read whole: candidates for a catalog excerpt or a split
+ravenseat cost --by-model           # per model and class: USD per merged task, fix rounds per task by cause, findings H/M; --split <row field> for effort etc.
 ravenseat calibrate                 # how far minute and cost estimates are off, per class
 ravenseat schedule [--json]         # the queue played forward: per focus step the expected end, the next tasks (rough); read only
 ravenseat decide                    # everything waiting on you, most impact first (/ravenseat:decide walks it; the board's Decisions room is the same list)
