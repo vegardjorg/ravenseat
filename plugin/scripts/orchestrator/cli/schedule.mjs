@@ -10,7 +10,7 @@
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/queueSchedule.test.ts.
 // =============================================================
 
-import { a, CH, die, L, read, require, TK } from './context.mjs';
+import { a, CH, die, FOLDER, L, read, require, TK } from './context.mjs';
 import { measureLoad, readTimeLog } from './tracks.mjs';
 
 const SC = require('./lib/queueSchedule.js');
@@ -37,7 +37,7 @@ export function cmdSchedule() {
   let quotaSlots = null;
   try {
     const running = (queue.tasks ?? []).filter((o) => o.status === 'running').length;
-    const p = CH.forecast({ queue, events: TK.usageEvents(readTimeLog({ from: now - 8 * 86_400_000 })) });
+    const p = CH.forecast({ queue, events: TK.usageEvents(readTimeLog({ from: now - 8 * 86_400_000 })), observed: CH.readObserved(FOLDER) });
     quotaSlots = SC.quotaSlotsFrom(p, running);
   } catch {
     quotaSlots = null;

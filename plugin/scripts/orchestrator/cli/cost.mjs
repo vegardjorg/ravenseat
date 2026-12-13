@@ -221,7 +221,8 @@ export function cmdCapacity() {
       };
     });
   }
-  const p = CH.forecast({ queue: read(), events, now });
+  // QUOTA-REAL-1: the status line's reading is the percent and the reset when there is one; the estimate only without.
+  const p = CH.forecast({ queue: read(), events, now, observed: CH.readObserved(FOLDER) });
   if (a.includes('--json')) console.log(JSON.stringify(p, null, 2));
   else console.log(CH.lines(p).join('\n'));
 }
