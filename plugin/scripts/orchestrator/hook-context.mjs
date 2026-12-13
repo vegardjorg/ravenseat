@@ -157,10 +157,20 @@ function readJson(filePath) {
   }
 }
 
-/** The transcript text of an agent (like queue.mjs findTranscript/readTranscript), or null. */
+/**
+ * An agent's transcript, streamed once (TM-STREAM-2: never held whole): { stat, text } from timeCost.transcriptDigest,
+ * where stat has the tokens and model and text holds the first user row (firstUserMessage). Null when missing, empty,
+ * unreadable or too large: without a transcript the time log's last row is used.
+ */
 function agentTranscript(agentId) {
-  // Null when missing, unreadable or too large: without a transcript the time log's last row is used.
-  return TR.readAgentTranscript(TRANSCRIPTS, agentId, { maxBytes: MAX_TRANSCRIPT });
+  try {
+    const p = TR.findAgentTranscript(TRANSCRIPTS, agentId);
+    if (!p || fs.statSync(p).size > MAX_TRANSCRIPT) return null;
+    const d = TK.transcriptDigest(TR.readLines(p));
+    return d.lines > 0 ? d : null;
+  } catch {
+    return null; // error-ignored: the caller falls back to the time log
+  }
 }
 
 /** The class from the mission file (path in o.mission, or the text itself), otherwise o.class. */
@@ -184,10 +194,10 @@ function classFor(o) {
 function measureTask(o, rows) {
   const agents = [];
   for (const a of COST.liveAgents(rows, o.id, { from: o.started ?? o.picked_at ?? null })) {
-    const text = agentTranscript(a.agent);
-    if (!a.safe && !(text && L.mentionsTask(L.firstUserMessage(text), o.id))) continue;
-    if (text) {
-      const t = TK.analyzeTranscript(text);
+    const digest = agentTranscript(a.agent);
+    if (!a.safe && !(digest && L.mentionsTask(L.firstUserMessage(digest.text), o.id))) continue;
+    if (digest) {
+      const t = digest.stat;
       agents.push({
         agent: a.agent,
         type: a.type,

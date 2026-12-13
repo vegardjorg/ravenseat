@@ -483,7 +483,7 @@ function windowTranscripts(from) {
 /**
  * The "Turns and tools" report over [from, to): the main session transcripts (<TRANSCRIPTS>/<session>.jsonl) and the
  * subagent transcripts (<TRANSCRIPTS>/<session>/subagents/agent-<id>.jsonl) changed since `from`, newest first within
- * TURN_READ_BUDGET, each read once with timeCost.analyzeTranscript({ detail: true }) (the one transcript reader). A
+ * TURN_READ_BUDGET, each streamed once (TR.readLines, never held whole) through timeCost.analyzeTranscript({ detail: true }). A
  * subagent's group is its type from the time log (or its .meta.json); a main session is "orchestrator" when its status
  * line rows say so, else "main session". Read-only; any read error leaves that file out.
  */
@@ -513,7 +513,7 @@ function turnsAndToolsFor({ rows, from, to }) {
       }
       let detail;
       try {
-        detail = TK.analyzeTranscript(fs.readFileSync(f.file, 'utf8'), { detail: true }).detail;
+        detail = TK.analyzeTranscript(TR.readLines(f.file), { detail: true }).detail;
       } catch {
         scan.skipped++;
         continue; // error-ignored: an unreadable transcript is counted as skipped
@@ -571,7 +571,7 @@ function cmdCostReads() {
       }
       let r;
       try {
-        r = TK.analyzeTranscript(fs.readFileSync(f.file, 'utf8'), { detail: true });
+        r = TK.analyzeTranscript(TR.readLines(f.file), { detail: true });
       } catch {
         scan.skipped++;
         continue; // error-ignored: an unreadable transcript is counted as skipped
