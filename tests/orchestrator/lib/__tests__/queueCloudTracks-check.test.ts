@@ -99,9 +99,13 @@ describe('from cloud done to recorded evidence', () => {
     p.g(['worktree', 'add', '-q', wt, 'queue/A']);
     const r = p.run('receive', 'A');
     expect(`${r.out}${r.error}`).toMatch(/Gates GREEN/);
-    const store = fs.readdirSync(p.folder).filter((f) => /evidence/i.test(f));
+    // The evidence store is gate-evidence.json plus the run files in gate-evidence.d/ (EVIDENCE-LOCK-1): read every file.
+    const store = fs
+      .readdirSync(p.folder, { recursive: true })
+      .map(String)
+      .filter((f) => /evidence/i.test(f) && fs.statSync(path.join(p.folder, f)).isFile());
     expect(store.length).toBeGreaterThan(0);
-    expect(fs.readFileSync(path.join(p.folder, store[0]), 'utf8')).toContain(sha);
+    expect(store.map((f) => fs.readFileSync(path.join(p.folder, f), 'utf8')).join('\n')).toContain(sha);
     p.g(['worktree', 'remove', '--force', wt]);
   }, 180_000);
 

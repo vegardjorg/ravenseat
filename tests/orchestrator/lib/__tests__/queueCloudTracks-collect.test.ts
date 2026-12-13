@@ -116,8 +116,13 @@ describe('cloud collect', () => {
     expect(p.task('A').status).toBe('review');
     expect(p.task('B').status).toBe('picked');
     expect(fs.existsSync(path.join(p.repo, '.claude', 'worktrees', 'cloud-A', 'lib', 'A.ts'))).toBe(true);
-    const store = fs.readdirSync(p.folder).filter((f) => /evidence/i.test(f));
-    expect(fs.readFileSync(path.join(p.folder, store[0]), 'utf8')).toContain(sha);
+    // The evidence store is gate-evidence.json plus the run files in gate-evidence.d/ (EVIDENCE-LOCK-1): read every file.
+    const store = fs
+      .readdirSync(p.folder, { recursive: true })
+      .map(String)
+      .filter((f) => /evidence/i.test(f) && fs.statSync(path.join(p.folder, f)).isFile());
+    expect(store.length).toBeGreaterThan(0);
+    expect(store.map((f) => fs.readFileSync(path.join(p.folder, f), 'utf8')).join('\n')).toContain(sha);
     p.g(['worktree', 'remove', '--force', path.join(p.repo, '.claude', 'worktrees', 'cloud-A')]);
   }, 180_000);
 
