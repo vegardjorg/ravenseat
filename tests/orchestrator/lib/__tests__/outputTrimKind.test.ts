@@ -84,6 +84,36 @@ describe('kindOf: other kinds', () => {
     expect(T.kindOf(text)).toEqual({ testsFailed: 2, timeout: 1, unhandled: 1, unhandledFiles: [], rpc: 0, infra: false });
   });
 
+  it("P1-6: a test's console block (stdout | ...) is the test's own output, never the run's kind (red first)", () => {
+    const text = [
+      'stdout | tests/orchestrator/__tests__/nested.test.ts > runs a nested vitest',
+      ' FAIL  tests/inner.test.ts > a',
+      'Vitest caught 3 unhandled errors during the test run.',
+      '⎯⎯⎯ Unhandled Error ⎯⎯⎯',
+      'Error: [vitest-worker]: Timeout calling "onTaskUpdate"',
+      'Error: Test timed out in 5000ms.',
+      '',
+      ' ✓ tests/orchestrator/__tests__/nested.test.ts (1 test) 900ms',
+      ' Test Files  1 passed (1)',
+    ].join('\n');
+    expect(T.kindOf(text)).toEqual({ testsFailed: 0, timeout: 0, unhandled: 0, unhandledFiles: [], rpc: 0, infra: false });
+  });
+
+  it('P1-6: an unhandled block ends at its closing rule; a later origin line is not its file', () => {
+    const text = [
+      '⎯⎯⎯ Unhandled Error ⎯⎯⎯',
+      'TypeError: x is undefined',
+      '⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯',
+      'This error originated in "tests/z.test.ts" test file.',
+    ].join('\n');
+    expect(T.kindOf(text)).toMatchObject({ unhandled: 1, unhandledFiles: [] });
+  });
+
+  it('P1-6: "Vitest caught n" counts only as the start of a line, as deltaClass reads it', () => {
+    expect(T.kindOf('test-phases: note: Vitest caught 2 unhandled errors in the first run').unhandled).toBe(0);
+    expect(T.kindOf('Vitest caught 2 unhandled errors during the test run.').unhandled).toBe(2);
+  });
+
   it('parseKind reads the line back, also after a prefix; null without one', () => {
     const k = { testsFailed: 3, timeout: 1, unhandled: 2, unhandledFiles: ['tests/a.test.ts', 'tests/b.test.ts'], rpc: 4, infra: false };
     expect(T.parseKind(`test-phases: ${T.kindLine(k)}`)).toEqual(k);

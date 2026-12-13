@@ -74,6 +74,24 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(env.QUEUE_LOAD).toBe('free=100');
   });
 
+  it('P0-1: the phase cause file name is removed too, so test-phases takes it before vitest loads the config', () => {
+    const env = childEnv({ RAVENSEAT_TEST_PHASE_OUT: path.join(DIR, 'cause.json'), RAVENSEAT_TEST_LIVE_LOG: path.join(DIR, 'live.log') });
+    expect(env.RAVENSEAT_TEST_PHASE_OUT).toBeUndefined();
+    expect(env.RAVENSEAT_TEST_LIVE_LOG).toBeUndefined();
+  });
+
+  it('P1-5: the GATE PARTIAL line comes once per full run: from the main phase, never from the consistency phase', () => {
+    const PHASE_PROBE = path.join(DIR, 'phase-probe.mjs');
+    fs.writeFileSync(PHASE_PROBE, "import { pathToFileURL } from 'node:url';\nawait import(pathToFileURL(process.env.PROBE_CONFIG).href);\n");
+    const run = (phase) => runNode(PHASE_PROBE, ['--phase', phase], { env: cleanEnv({ PROBE_CONFIG: CONFIG, CI: undefined, RAVENSEAT_FULL_E2E: undefined }), timeoutMs: 60_000 });
+    const main = run('main');
+    expect(main.code, main.out).toBe(0);
+    expect(main.stderr.match(/GATE PARTIAL/g)).toHaveLength(1);
+    const consistency = run('consistency');
+    expect(consistency.code, consistency.out).toBe(0);
+    expect(consistency.stderr).not.toMatch(/GATE PARTIAL/);
+  });
+
   it('the allow-list and non-product variables pass through', () => {
     const env = childEnv({ RAVENSEAT_HIDE_WINDOWS: 'off', RAVENSEAT_TEST_RUNS: 'off', HERMETIC_UNRELATED: 'kept' });
     expect(env.RAVENSEAT_HIDE_WINDOWS).toBe('off');

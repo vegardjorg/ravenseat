@@ -3,7 +3,7 @@
 // import put its 14 pure tests in the E2E fork pool). The first valid case is its fix: the pure file after the split.
 import { describe, expect, it } from 'vitest';
 import { RuleTester } from 'eslint';
-import rule, { BASELINE, configs, plugin, textParser, topLevelAlternatives } from './no-spawn-in-unit-tests.mjs';
+import rule, { BASELINE, configs, plugin, REPO_ROOT, repoPath, textParser, topLevelAlternatives } from './no-spawn-in-unit-tests.mjs';
 import { UNIT_SIGNS } from '../scripts/test-pools.mjs';
 
 RuleTester.describe = describe;
@@ -44,6 +44,8 @@ tester.run('no-spawn-in-unit-tests', rule, {
     { code: GRANT_BEFORE, filename: `${LIB}/helpers/x.ts` },
     // A method call named exec is no process start (re.exec), as in the pool split.
     { code: 'const m = /a/.exec(s); const t = cp.spawnSync;', filename: `${LIB}/x.test.ts` },
+    // P2 (review 13.12): a reason with a * in it is still a mark (a glob, a footnote).
+    { code: `/* e2e-ok: spawns git over **/*.ts fixtures */\n${GRANT_BEFORE}`, filename: `${LIB}/globReason.test.ts` },
   ],
   invalid: [
     // The original problem: today's grantDecision.test.ts head.
@@ -60,6 +62,8 @@ tester.run('no-spawn-in-unit-tests', rule, {
     { code: "import { project, task, tmp } from '../../__tests__/redteam/project';", filename: `${LIB}/receiveDedup.test.ts`, errors: [{ messageId: 'sign' }] },
     // An e2e-ok without a reason is no mark.
     { code: `/* e2e-ok: */\nimport { spawnSync } ${FROM} 'child_process';`, filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'sign', line: 2 }] },
+    // An empty mark stays no mark, also with a later block comment after it.
+    { code: `/* e2e-ok: */ const x = 1; /* later */\nimport { spawnSync } ${FROM} 'child_process';`, filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'sign', line: 2 }] },
     // The other UNIT_SIGNS move a file to the fork pool too.
     { code: 'process.chdir(dir);', filename: `${LIB}/x.test.mjs`, errors: [{ messageId: 'sign', data: { sign: 'process.chdir' } }] },
     // A baseline entry covers only its own file.
@@ -73,9 +77,24 @@ tester.run('unit-test-size', plugin.rules['unit-test-size'], {
     { code: many(5), filename: `${LIB}/x.test.ts` },
     { code: 'x;\n'.repeat(599), filename: `${LIB}/x.test.ts` },
     { code: many(9), filename: 'tests/orchestrator/__tests__/x.test.ts' },
+    // P2 (review 13.12): a start in a string, a template or a comment is no process start.
+    {
+      code: [
+        many(5),
+        "const a = 'spawnSync(1)';",
+        'const b = "execSync(2) \\" fork(3)";',
+        'const c = `runNode(4) ${x}`;',
+        '// spawn(5)',
+        '/* exec(6)\n   fork(7) */',
+        "const r = /'/; const d = 'spawn(8)';",
+      ].join('\n'),
+      filename: `${LIB}/x.test.ts`,
+    },
   ],
   invalid: [
     { code: many(6), filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'size', data: { lines: 6, starts: 6 } }] },
+    // Code inside a template's ${...} is code: its start counts.
+    { code: `${many(5)}\nconst t = \`\${spawnSync('x')}\`;`, filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'size', data: { lines: 6, starts: 6 } }] },
     { code: 'x;\n'.repeat(600), filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'size', data: { lines: 601, starts: 0 } }] },
   ],
 });
@@ -94,5 +113,11 @@ describe('the signs come from scripts/test-pools.mjs', () => {
     expect(BASELINE).not.toContain('grantDecision.test.ts');
     expect(BASELINE).not.toContain('receiveDedup.test.ts');
     expect(plugin.meta.version).toMatch(/^0\.0\.0-[0-9a-f]{12}$/);
+  });
+
+  it('P2 (review 13.12): the repo path comes from the repo root, not from where eslint was started', () => {
+    const file = `${REPO_ROOT}/${LIB}/x.test.ts`;
+    expect(repoPath({ cwd: `${REPO_ROOT}/plugin`, filename: file })).toBe(`${LIB}/x.test.ts`);
+    expect(repoPath({ cwd: REPO_ROOT, filename: `${LIB}/x.test.ts` })).toBe(`${LIB}/x.test.ts`);
   });
 });

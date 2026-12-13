@@ -45,7 +45,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS } from './test-changed.mjs';
-import { sequencerClass } from './test-sequencer.mjs';
+import { heavyE2eExcludes, sequencerClass } from './test-sequencer.mjs';
 import { devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 import { createRequire } from 'node:module';
@@ -278,13 +278,24 @@ async function spawnPhase(name, { last = true, infraRerun = false, infraNote = n
   lines.on('line', (l) => {
     for (const x of filter.line(l)) process.stdout.write(x + '\n');
   });
-  child.stderr.pipe(process.stderr, { end: false });
+  // P1-6: a main run that may run once more holds its unhandled error section (unhandledHold); any other phase's
+  // stderr goes straight through.
+  const hold = infraRerun ? unhandledHold() : null;
+  const errDone = [];
+  if (hold) {
+    const errLines = readline.createInterface({ input: child.stderr, crlfDelay: Infinity });
+    errLines.on('line', (l) => {
+      for (const x of hold.line(l)) process.stderr.write(x + '\n');
+    });
+    errDone.push(new Promise((resolve) => errLines.on('close', resolve)));
+  } else child.stderr.pipe(process.stderr, { end: false });
   const [status] = await Promise.all([
     new Promise((resolve) => {
       child.on('error', () => resolve(1));
       child.on('close', (code) => resolve(code ?? 1));
     }),
     new Promise((resolve) => lines.on('close', resolve)),
+    ...errDone,
   ]);
   const sec = Math.round((Date.now() - t0) / 100) / 10;
   let counts = {};
@@ -305,6 +316,7 @@ async function spawnPhase(name, { last = true, infraRerun = false, infraNote = n
     // error-ignored: the cause counts are optional too
   }
   const r = { exit: status, sec, counts };
+  if (hold) for (const x of hold.end(infraRed(r))) process.stderr.write(x + '\n');
   for (const x of phaseEndLines(name, r, { last, infraRerun, infraNote, filter })) process.stdout.write(x + '\n');
   return r;
 }
@@ -326,6 +338,53 @@ export function phaseEndLines(name, r, { last = true, infraRerun = false, infraN
   return r.exit !== 0 ? [`test-phases: ${kindLine(phaseKind(r.counts))}`, ...lines] : lines;
 }
 
+/**
+ * P0-1: the live log and cause file names a phase child gets from spawnPhase, taken out of `env` (deleted there).
+ * Called before startVitest, whose config load deletes them anyway. Null when not set.
+ */
+export function takePhaseEnv(env) {
+  const liveFile = env.RAVENSEAT_TEST_LIVE_LOG || null;
+  const causeOut = env.RAVENSEAT_TEST_PHASE_OUT || null;
+  delete env.RAVENSEAT_TEST_LIVE_LOG;
+  delete env.RAVENSEAT_TEST_PHASE_OUT;
+  return { liveFile, causeOut };
+}
+
+/** vitest's banner of its unhandled error section on stderr (`⎯⎯⎯ Unhandled Errors ⎯⎯⎯`, colours removed). */
+const UNHANDLED_SECTION = /^\s*⎯+\s*Unhandled Errors\s*⎯+\s*$/;
+
+/**
+ * P1-6 (review 13.12): the stderr of a main run that may run once more (GATE-RPC-1). vitest prints its unhandled error
+ * section on stderr; for an RPC-only red that section stayed in the output above the rerun's, so the gate's reading of
+ * the whole output (lib/deltaClass.js failingTestFiles, lib/outputTrim.js kindOf) saw an unhandled error and lost the
+ * rerun's failing files. So from the section's banner on the lines are held: `end(again)` gives one note line when the
+ * run goes again (the live failure log and the KIND line keep the details), else the held lines as they came. Lines
+ * before the banner pass at once. Pure.
+ */
+export function unhandledHold() {
+  let held = null;
+  return {
+    line(raw) {
+      if (held) {
+        held.push(raw);
+        return [];
+      }
+      if (UNHANDLED_SECTION.test(String(raw).replace(ANSI, ''))) {
+        held = [raw];
+        return [];
+      }
+      return [raw];
+    },
+    end(again) {
+      if (!held) return [];
+      const lines = held;
+      held = null;
+      if (!again) return lines;
+      return [`test-phases: the first main run's unhandled error section (${lines.length} lines, Vitest worker RPC timeouts only) is left out of this output, so the rerun's result stands alone; the live failure log has it`];
+    },
+  };
+}
+
 /** One phase in this process, through vitest's node API. Gives the exit code. */
 async function phase(name, extra = []) {
   const { startVitest, BaseSequencer } = await import('vitest/node');
@@ -340,10 +399,13 @@ async function phase(name, extra = []) {
       : { root: ROOT, run: true, watch: false, bail: 0, cliExclude: [...consistency, ...redteam], sequence: { sequencer: LongestFirst } };
   const filters = name === 'consistency' ? consistency : extra;
   if (name === 'consistency' && !filters.length) return 0;
-  // LOG-FULL-1: the live failure log. The file's name leaves the environment here, so no vitest worker and no nested
-  // vitest a test starts inherits it; vitest gets the reporter as an instance beside its configured ones.
-  const liveFile = process.env.RAVENSEAT_TEST_LIVE_LOG;
-  delete process.env.RAVENSEAT_TEST_LIVE_LOG;
+  // LOG-FULL-1: the live failure log and DEVTEST-LOG-1's cause file. Both names leave the environment here, before
+  // startVitest: it loads vitest.config.mjs in this process, which deletes every RAVENSEAT_* outside its allow-list
+  // (P0-1, review 13.12: read after it, the cause file name was always gone and GATE-RPC-1 never fired). So no vitest
+  // worker and no nested vitest a test starts inherits them; vitest gets the reporter as an instance beside its own.
+  const { liveFile, causeOut } = takePhaseEnv(process.env);
+  // HEAVY-CI-1: the heavy E2E files this run leaves out (as vitest.config.mjs does), for the per-file times row.
+  const leftOut = name === 'main' && !extra.length ? heavyE2eExcludes({ env: process.env, argv: [], root: ROOT }).length : 0;
   if (liveFile) {
     const { default: LiveReporter } = await import('./vitest-live-reporter.mjs');
     const counting = fs.existsSync(path.join(ROOT, 'scripts', 'test-run-reporter.mjs')) ? ['./scripts/test-run-reporter.mjs'] : [];
@@ -360,11 +422,10 @@ async function phase(name, extra = []) {
   if (name === 'main' && !extra.length) {
     const failedNow = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
     appendFileTimes(
-      fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct, samples: memory.count() }),
+      fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct, samples: memory.count(), leftOut }),
       { root: ROOT },
     );
   }
-  const causeOut = process.env.RAVENSEAT_TEST_PHASE_OUT;
   if (causeOut) {
     try {
       fs.writeFileSync(causeOut, JSON.stringify(phaseCounts(ctx.state, process.exitCode, ROOT)));
