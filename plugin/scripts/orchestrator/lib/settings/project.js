@@ -271,6 +271,15 @@ const ROWS = Object.freeze([
     'A track is told to deliver PARTIAL at its second compaction or at this context size. 0 = off (no PARTIAL message; ' +
     'the first compaction reminder stays). The TRACK_CONTEXT_WARNING variable wins.',
     { protects: 'A track that keeps going far past its context window, where every turn costs much more.' }),
+  // Off by default (owner 13.12, CTX-SOFT-1): one reminder costs a turn; suggested on values 150 and 80.
+  row('trackContext.softK', 'limits', 'integer', 'Soft checkpoint for a track at (thousand tokens)',
+    'A track gets ONE reminder to commit what works and wrap up or hand over at this context size. 0 = off (default); ' +
+    'suggested 150. The TRACK_SOFT_CONTEXT variable (tokens) wins.',
+    { protects: 'A long track that drifts into the slow, expensive context tail without a handover.' }),
+  row('trackContext.softTurns', 'limits', 'integer', 'Soft checkpoint for a track after (model turns)',
+    'The same soft checkpoint after this many model turns, whichever comes first; once, never after PARTIAL. ' +
+    '0 = off (default); suggested 80. The TRACK_SOFT_TURNS variable wins.',
+    { protects: 'A long track that drifts into the slow, expensive context tail without a handover.' }),
   // Friction: the block stops the owner's message (a "continue:" prefix sends it anyway). On by default at 550k (today's
   // behavior): each turn there costs about three times one after a compaction. CONTEXT_STOP_ORCHESTRATOR wins.
   row('contextGuard.stopOrchestratorK', 'limits', 'integer', 'Orchestrator stop (thousand tokens)',
