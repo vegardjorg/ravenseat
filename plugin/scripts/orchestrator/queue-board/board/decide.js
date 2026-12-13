@@ -45,6 +45,9 @@ t.decide = {
   queueView: VIEWS.includes(savedView) && savedView !== 'decisions' ? savedView : 'flat',
   landed: false,
   nextStep: null, // what the "Next step" bar shows now ({ key, text, note, label, go }), see drawNextStep
+  root: null, // the room's section, kept and patched while Decisions stays open (DEC-UI-2, see drawDecisions)
+  scroll: 0, // the board area's scroll position in the room, remembered as it scrolls
+  lastFocus: null, // the element in the room that had focus last
 };
 const DV = () => window.QueueDecisions ?? null;
 
@@ -1161,6 +1164,59 @@ function unloggedLine() {
   });
 }
 
+// ---- A steady redraw (DEC-UI-2) ----
+// draw() (board/draw.js) empties the board area before it calls drawDecisions, which threw away the scroll position
+// and the focus, so every poll and every answer jumped to the top. The room therefore keeps its own section
+// (t.decide.root) while Decisions stays open, puts it back first, and patches it: a card keeps its node when what it
+// shows is unchanged (keyed by data-key), and only new or changed cards are built. The scroll position and the last
+// focused element in the room are remembered by the listeners below, because they are already gone when draw() calls.
+// Another view's draw drops the kept section (drawNextStep, which every draw path calls), so the room opens at the top.
+
+main.addEventListener('focusin', (e) => {
+  if (t.view === 'decisions') t.decide.lastFocus = e.target;
+});
+document.addEventListener('focusin', (e) => {
+  if (!main.contains(e.target)) t.decide.lastFocus = null;
+});
+main.addEventListener('scroll', () => {
+  if (t.decide.root && main.contains(t.decide.root)) t.decide.scroll = main.scrollTop;
+});
+
+/**
+ * What a card shows, as one text: the item and the page state the card reads. An equal text keeps the old node. An
+ * open answer form is always built anew (its text field follows the draft); null means "build it".
+ */
+function cardSignature(item, check) {
+  if (t.decide.form?.key === item.key) return null;
+  const picked = (item.verb === 'check' ? t.selectedQa : item.verb === 'approve' ? t.selectedSuggestion : null)?.has(item.id) ?? false;
+  try {
+    return JSON.stringify([item, check, picked, t.decide.keep.has(item.key), t.data?.captureAnswers ?? null]);
+  } catch {
+    return null;
+  }
+}
+
+/** The kept card nodes by key (those with a signature), from the section drawn last. */
+function keptCards(root) {
+  const out = new Map();
+  if (!root) return out;
+  for (const node of root.querySelectorAll('.decide-card[data-key]'))
+    if (node.dataset.sig) out.set(node.dataset.key, node);
+  return out;
+}
+
+/** One card: the kept node when it shows the same, otherwise a new one. The current card is marked either way. */
+function keyedCard(item, focusKey, check, kept) {
+  const sig = cardSignature(item, check);
+  const old = sig != null ? kept.get(item.key) : null;
+  const node = old && old.dataset.sig === sig ? old : decisionCard(item, focusKey, { check });
+  if (sig != null) node.dataset.sig = sig;
+  else delete node.dataset.sig;
+  node.classList.toggle('current', item.key === focusKey);
+  node.tabIndex = item.key === focusKey ? 0 : -1;
+  return node;
+}
+
 /**
  * Draws the room into the board area. `fresh` = an action by the owner (redraw even while a text field has focus,
  * and put focus on the current card).
@@ -1168,16 +1224,32 @@ function unloggedLine() {
 function drawDecisions(fresh) {
   if (t.view !== 'decisions') return;
   const D = DV();
-  const active = document.activeElement;
-  // A text field with focus is not redrawn under the owner's hands (the answer, and the "Not building" search).
-  if (!fresh && main.contains(active) && (active.tagName === 'TEXTAREA' || active.id === 'decide-nb-search')) return;
-  const hadFocus = fresh || main.contains(active);
-  const focusData = main.contains(active) ? active.dataset?.focus : null;
-  const scroll = main.scrollTop;
-  main.replaceChildren();
+  let root = t.decide.root ?? null;
+  const reattached = !!root && !main.contains(root);
+  const scroll = root ? (reattached ? (t.decide.scroll ?? 0) : main.scrollTop) : 0;
+  // Put the kept section back first, so the room never stands empty, not even for one paint.
+  if (reattached) main.replaceChildren(root);
   main.className = 'board decisions';
+  const active = document.activeElement;
+  // Where focus is, or was before draw() emptied the board area (then it fell to the page).
+  const lost = (!active || active === document.body) && root?.contains(t.decide.lastFocus);
+  const focused = main.contains(active) && active !== main ? active : lost ? t.decide.lastFocus : null;
+  // A text field with focus is not redrawn under the owner's hands (the answer, and the "Not building" search).
+  if (!fresh && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search')) {
+    if (focused !== active) focused.focus({ preventScroll: true });
+    main.scrollTop = scroll;
+    return;
+  }
+  const hadFocus = fresh || !!focused;
+  const focusData = focused?.dataset?.focus ?? null;
   if (!D || !t.data) {
-    main.append(
+    // The data is not here yet: the old content stays (with a quiet hint), or a line when there is none.
+    if (root) {
+      root.setAttribute('aria-busy', 'true');
+      main.scrollTop = scroll;
+      return;
+    }
+    main.replaceChildren(
       el('p', {
         class: 'empty',
         text: t.error ? `Could not read the queue: ${t.error}` : 'Fetching the queue …',
@@ -1185,6 +1257,8 @@ function drawDecisions(fresh) {
     );
     return;
   }
+  // The compact focus line for this room (board/views.js); draw() leaves it to the room.
+  if (typeof drawFocusLine === 'function') drawFocusLine();
   rememberSeen();
   const items = decisionItems();
   const groups = D.groupItems(items);
@@ -1216,11 +1290,14 @@ function drawDecisions(fresh) {
           ' undo',
         )
       : null,
+    // The focus as one small chip (DEC-UI-2, board/views.js), in place of the focus line's whole row.
+    focusChip(),
     listeningLine(Math.max(items.length, 1)),
     t.data.baseHealth?.status === 'red' ? el('p', { class: 'decide-base-red', text: t.data.baseHealth.text }) : null,
   );
   // "Since you left" (AW-2) under the head, above the groups.
   const parts = [head, sinceBand()];
+  const kept = keptCards(root);
   if (!items.length)
     parts.push(
       el('p', { class: 'inbox-empty' }, icon('checkmark'), el('span', { text: 'Nothing waiting on you' })),
@@ -1246,21 +1323,39 @@ function drawDecisions(fresh) {
           el('span', { class: 'inbox-count', text: String(g.items.length) }),
         ),
         el('p', { class: 'decide-hint', text: hint }),
-        el('ol', { class: 'decide-list' }, g.items.map((x) => decisionCard(x, focusKey, { check: !!bar }))),
+        el('ol', { class: 'decide-list' }, g.items.map((x) => keyedCard(x, focusKey, !!bar, kept))),
         bar,
       ),
     );
   }
   parts.push(sortPart(t.data.inbox?.sort), unloggedLine(), decidedPart(), decidedForYouPart(), catalogPart(), notBuildingPart());
-  main.append(el('section', { class: 'decide', 'aria-labelledby': 'decide-title' }, parts));
+  // Patch the kept section in place (the unchanged cards are the same nodes), or make it the first time.
+  if (!root) {
+    root = el('section', { class: 'decide', 'aria-labelledby': 'decide-title' });
+    t.decide.root = root;
+  }
+  root.removeAttribute('aria-busy');
+  root.replaceChildren(...parts.filter((x) => x != null && x !== false));
+  if (!main.contains(root)) main.replaceChildren(root);
   main.scrollTop = scroll;
+  t.decide.scroll = main.scrollTop;
   if (!hadFocus) return;
+  // Focus goes back without scrolling the room (preventScroll); an answer only brings the next card into view.
+  const put = (node) => node?.focus({ preventScroll: true });
+  const card = () => main.querySelector(`.decide-card[data-key="${CSS.escape(focusKey ?? '')}"]`);
   const again = focusData ? main.querySelector(`[data-focus="${CSS.escape(focusData)}"]`) : null;
-  if (again && !fresh) again.focus();
-  else if (again && focusData.startsWith('select:')) again.focus(); // a checkbox keeps focus while ticking
-  else if (again && (focusData.startsWith('bulk') || focusData.startsWith('sort') || focusData.startsWith('keep:'))) again.focus();
-  else if (t.decide.form) main.querySelector('#decide-text')?.focus();
-  else main.querySelector(`.decide-card[data-key="${CSS.escape(focusKey ?? '')}"]`)?.focus();
+  if (!fresh && focused && main.contains(focused)) {
+    // A poll: the focused element is still on the page (its card was unchanged), so it simply keeps the focus.
+    if (focused !== document.activeElement) put(focused);
+  } else if (again && !fresh) put(again);
+  else if (again && focusData.startsWith('select:')) put(again); // a checkbox keeps focus while ticking
+  else if (again && (focusData.startsWith('bulk') || focusData.startsWith('sort') || focusData.startsWith('keep:'))) put(again);
+  else if (t.decide.form) put(main.querySelector('#decide-text'));
+  else {
+    put(card());
+    if (fresh) card()?.scrollIntoView?.({ block: 'nearest' });
+  }
+  if (!fresh) main.scrollTop = scroll;
 }
 
 // ---- Keys ----
@@ -1443,6 +1538,12 @@ function drawNextStep() {
   // Before this script has loaded (t.decide is set at its top) there is nothing to read yet.
   const bar = t.decide ? nextStepBar() : null;
   if (!bar) return;
+  // Every draw path comes here: another view on screen drops the Decisions room's kept section (DEC-UI-2), so the
+  // room is drawn fresh, at the top, the next time it opens.
+  if (t.view !== 'decisions') {
+    t.decide.root = null;
+    t.decide.lastFocus = null;
+  }
   const pick = nextStepPick();
   const shown = t.decide.nextStep;
   const same = (a, b) => a && b && a.key === b.key && a.text === b.text && a.note === b.note && a.label === b.label;
