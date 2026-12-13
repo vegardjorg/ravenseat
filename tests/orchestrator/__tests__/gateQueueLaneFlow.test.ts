@@ -18,7 +18,7 @@ registerTempCleanup();
 // A live run holds gate slot 1 (this test process), and quick runs are heavy (the time log's last quick run took 500 s),
 // so a --quick run needs a slot.
 describe('GATE-FASTLANE-1 (A1/A2): gates.mjs in the fast lane', () => {
-  function laneRepo(gate: string, gateQueue: Record<string, unknown> = {}) {
+  function laneRepo(gate: string, gateQueue: Record<string, unknown> = {}, { holder = true } = {}) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-fastlane-flow-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -37,8 +37,10 @@ describe('GATE-FASTLANE-1 (A1/A2): gates.mjs in the fast lane', () => {
     const queueRoot = path.join(folder, 'gq');
     // A live holder of gate slot 1: this test process (a long merge's full run).
     const slotDir = path.join(queueRoot, 'slot-0');
-    fs.mkdirSync(slotDir, { recursive: true });
-    fs.writeFileSync(path.join(slotDir, 'holder.json'), JSON.stringify({ pid: process.pid, started: new Date().toISOString(), kind: 'full', project: 'x', track: 'BM-AUDIT-1' }));
+    if (holder) {
+      fs.mkdirSync(slotDir, { recursive: true });
+      fs.writeFileSync(path.join(slotDir, 'holder.json'), JSON.stringify({ pid: process.pid, started: new Date().toISOString(), kind: 'full', project: 'x', track: 'BM-AUDIT-1' }));
+    }
     const run = (env: Record<string, string> = {}) =>
       runNode(path.join(ORCH, 'gates.mjs'), ['--quick', '--timeout-sec', '60'], {
         env: cleanEnv({ QUEUE_TIME_LOG: timeLog, QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: queueRoot, ...env }),
@@ -65,11 +67,14 @@ describe('GATE-FASTLANE-1 (A1/A2): gates.mjs in the fast lane', () => {
     expect(r.code, r.out).toBe(3);
   }, 120_000);
 
-  it('a fast-lane run that overruns gateQueue.fastMaxMin stops over budget', () => {
-    const p = laneRepo('node -e "setTimeout(() => {}, 30000)"', { fastMaxMin: 0.05 });
+  it('L3: a fast-lane run that reaches gateQueue.fastMaxMin is no verdict: it runs again in the normal lane, whose verdict stands', () => {
+    const p = laneRepo('node -e "setTimeout(() => {}, 6000)"', { fastMaxMin: 0.05 }, { holder: false });
     const r = p.run({ QUEUE_GATE_LANE: 'fast' });
     expect(r.out).toMatch(/its budget is at most 3 s/);
-    expect(r.code, r.out).not.toBe(0);
-    expect(r.ms, r.out).toBeLessThan(25_000);
+    expect(r.out).toMatch(/reached the fast lane's cap of 3 s \(gateQueue\.fastMaxMin\); that is no verdict, so this gate runs again in the normal lane/);
+    expect(r.code, r.out).toBe(0);
+    // The normal-lane run has no lane cap, and only it is logged.
+    expect(r.out.split('FAST LANE: this quick gate runs in the fast lane').length - 1, r.out).toBe(1);
+    expect(r.ms, r.out).toBeLessThan(60_000);
   }, 120_000);
 });

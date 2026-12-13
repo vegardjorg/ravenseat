@@ -632,7 +632,11 @@ function nestedInStore() {
 function evidenceBefore(want) {
   if (!want.wanted) return undefined;
   const file = evidenceFile();
-  return file ? require('./lib/gateEvidence.js').readStoreText(file) : undefined;
+  if (!file) return undefined;
+  // EVIDENCE-LOCK-1 r2: the window tells other writers to name their process chain (recordRun closes it; on exit too).
+  const GE = require('./lib/gateEvidence.js');
+  process.on('exit', () => GE.endWindow(file));
+  return GE.beforeRun(file);
 }
 
 /**
@@ -1439,8 +1443,8 @@ const BUDGET_FLOOR_SEC = budgetSec;
 const LANE_ENV_NOW = mode === 'quick' ? process.env : { ...process.env, [GQ.LANE_ENV]: '' };
 const QUEUE_SETUP = GQ.setupFrom(K, LANE_ENV_NOW);
 // GATE-FASTLANE-1: receive put this run in the fast lane (QUEUE_GATE_LANE=fast, lib/gateQueue.js receiveLane): its slot
-// is one of the fast lane's (setupFrom), and its budget is capped at gateQueue.fastMaxMin, so a run that overruns it
-// stops over budget (receive reads that as a budget stop, never as a red test). Only a --quick run; the full gate and
+// is one of the fast lane's (setupFrom), and its budget is capped at gateQueue.fastMaxMin; a run that reaches the cap is
+// no verdict and runs again in the normal lane (after the gate commands, below). Only a --quick run; the full gate and
 // `ravenseat heavy` keep their lanes.
 const LANE_CAP_SEC = QUEUE_SETUP.lane === 'fast' && mode === 'quick' ? Math.round(QUEUE_SETUP.fastMaxMin * 60) : null;
 if (LANE_CAP_SEC && (!(budgetSec > 0) || budgetSec > LANE_CAP_SEC)) {
@@ -2075,6 +2079,24 @@ async function gateStep(command) {
   if (green) noteZeroTests(command, r.out);
 }
 for (const command of gates) await gateStep(command);
+
+// GATE-FASTLANE-1 r2 (review L3): the fast lane's cap is the lane's rule, not this gate's budget, so a fast-lane run that
+// reaches it gives no verdict: nothing is logged or recorded for it, its slot goes back, and the same run starts again in
+// the normal lane (its own slots and budget), whose verdict and exit code stand.
+if (LANE_CAP_SEC && timedOutGates.size) {
+  releaseSlot();
+  console.log(
+    `FAST LANE: ${[...timedOutGates].join(' ; ')} reached the fast lane's cap of ${LANE_CAP_SEC} s (gateQueue.fastMaxMin); ` +
+      'that is no verdict, so this gate runs again in the normal lane.',
+  );
+  const again = spawnSync(process.execPath, [...process.execArgv, process.argv[1], ...args], {
+    cwd: process.cwd(),
+    env: { ...process.env, [GQ.LANE_ENV]: '' },
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  process.exit(again.status ?? 1);
+}
 
 const TF = require('./lib/trackFlaky.js');
 let flakyGates = [];

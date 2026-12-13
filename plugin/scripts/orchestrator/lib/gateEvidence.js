@@ -42,9 +42,10 @@
 // run's own entry is appended as RED with `tampered: true`. A concurrent orchestrator run then loses its entry and runs
 // again: the safe direction. A process that writes after gates.mjs has exited is not caught (no OS isolation, below).
 // EVIDENCE-LOCK-1: a run takes the evidence lock only to record (recordRun, seconds), so two runs of one project run
-// their commands at the same time. Every write under the lock adds a line to the write journal (`<store>.journal`,
-// writeLocked), and the compare accepts a change made only by such writes (lockedPath); a change outside the lock
-// (no journal line) still makes the run red tampered and puts the store back.
+// their commands at the same time. Every write under the lock adds a line to the write journal (`<store>.journal`),
+// and the compare accepts only appends it can replay from that journal, each by a process outside this run's own
+// process tree (journalWalk); any other change (no journal line, an entry dropped or edited, or an append by one of this
+// run's own gate commands) still makes the run red tampered and puts the store back to the last state the replay reached.
 // recordRun also takes a `tamperReason` from the caller (gates.mjs: git hooks or executing config changed during the run,
 // lib/gitExecSurface.js): the run is then red with `tampered: true` and `tamper_reason` naming what changed.
 // RACE-1: every writer takes the evidence lock (`<store>.lock`, the slot gates.mjs holds for a recording run): append
@@ -284,13 +285,20 @@ function writeStore(file, store) {
 // ---- EVIDENCE-LOCK-1: the write journal ----
 // A recording run holds the evidence lock only while it records (seconds), not while its commands run. So the store can
 // change during a run's window by a legitimate writer: another run recording, the done command's entry, the external CI
-// entry. Each such write is made under the lock and first adds one line to the journal (`<store>.journal`): the hash
-// of the store's text before and after it. A run's tamper check (recordRun) then follows the journal from the text it
-// read before its commands to the text it finds when it records: every step on that path was a locked write; a store
-// change with no journal line (a gate command, a second session or anything else writing outside the lock) breaks the
-// path, and the run is red tampered as before. A write that skips the lock because an ancestor gate run holds it (a gate
-// command's own append, withStoreLock nested) writes no line, so the run that started that command still catches it.
-// Same limits as the store: a hostile process running as the same user can write the journal too.
+// entry. Each such write is an append made under the lock (append, recordRun; nothing else writes a journal line and
+// none of it is exported), and it first adds one line to the journal (`<store>.journal`): the hashes of the store's text
+// before and after, the hash of the one entry it appended, its pid and its ancestor pids (`chain`). A run's tamper check
+// (recordRun, journalWalk) replays the journal from the text it read before its commands (beforeRun): a step counts only
+// when appending that entry (add) to the text reached so far gives exactly the step's next text, so every older entry is
+// kept and nothing is edited, and only when its writer is outside this run's process tree (its chain is known and does
+// not hold this run's pid). A gate command of this run that writes evidence (also through this library, with
+// QUEUE_EVIDENCE_LOCK and RAVENSEAT_GATE_PARENT dropped) therefore makes the run red tampered, and so does a change with
+// no journal line (a second session, a nested write) or one the replay cannot reach. The chain costs one read of the
+// process list, so a writer reads it only while another run's window is open (beforeRun registers one under
+// `<store>.windows`); a line without a chain never counts. The journal keeps the newest JOURNAL_MAX lines: a flood of
+// more locked writes than that during one run's window cuts its replay short, and that run is then red tampered (fails
+// safe). Same limits as the store: a hostile process running as the same user can write the journal by hand, or append
+// from a detached process whose parent has exited (it leaves this run's process tree), and is not caught.
 
 /** The journal file beside a store. */
 function journalFile(file) {
@@ -325,37 +333,143 @@ function readJournal(file) {
   return out;
 }
 
-/**
- * Did every change from `before` to `now` come from locked writes? Follows the journal's steps from the hash of
- * `before`; true when the hash of `now` is reached (also when the texts are equal). Pure apart from reading the journal.
- */
-function lockedPath(file, before, now, journal = readJournal(file)) {
-  const from = textHash(before);
-  const to = textHash(now);
-  if (from === to) return true;
-  const seen = new Set([from]);
-  let frontier = [from];
-  while (frontier.length) {
-    const nextFrontier = [];
-    for (const j of journal) {
-      if (!frontier.includes(j.prev) || seen.has(j.next)) continue;
-      if (j.next === to) return true;
-      seen.add(j.next);
-      nextFrontier.push(j.next);
-    }
-    frontier = nextFrontier;
-  }
-  return false;
+/** The hash of one entry as the store holds it (its JSON), the journal line's `entry`. Pure. */
+function entryHash(e) {
+  return textHash(JSON.stringify(e));
+}
+
+/** May this journal step count for the run in process `selfPid`: its writer's chain is known and outside the run's tree. Pure. */
+function trustedStep(step, selfPid) {
+  return Array.isArray(step?.chain) && step.pid !== selfPid && !step.chain.includes(selfPid);
 }
 
 /**
- * A write under the evidence lock: the journal line first (prev = the raw text now, next = the text written), then the
- * store. A crash between the two leaves a step nobody walks, never a locked write without its line. Throws on a write
- * error (the callers catch it: no evidence).
+ * The replay of the journal from `before` (the text a run read before its commands) towards `now` (the text it finds
+ * when it records). A step is taken only when its `prev` is the hash of the text reached so far, its entry is one of
+ * `now`'s entries, appending that entry (add) to the text reached gives exactly its `next`, and its writer is outside
+ * the run's process tree (trustedStep). So only appends count: an entry dropped or edited never replays.
+ * @returns {{ ok: boolean, text: string|null, forged?: object }} ok: `now` reached; `text`: the last text reached (the
+ *   state a tampered run puts back, so other runs' appends before the change are kept); `forged`: the step that stopped
+ *   the replay because a process of this run wrote it. Pure.
  */
-function writeLocked(file, store, { prevText = readStoreText(file), by = 'append', id = null } = {}) {
+function journalWalk(before, now, journal, { selfPid = process.pid } = {}) {
+  let text = before ?? null;
+  if (text === now) return { ok: true, text };
+  const want = textHash(now);
+  const fresh = new Map(parseStore(now).entries.map((x) => [entryHash(x), x]));
+  const used = new Set();
+  for (;;) {
+    const at = textHash(text);
+    const i = journal.findIndex((j, k) => !used.has(k) && j.prev === at);
+    if (i < 0) return { ok: false, text };
+    used.add(i);
+    const step = journal[i];
+    const x = fresh.get(step.entry);
+    if (!x) return { ok: false, text };
+    const next = FB.jsonText(add(parseStore(text), x));
+    if (textHash(next) !== step.next) return { ok: false, text };
+    if (!trustedStep(step, selfPid)) return { ok: false, text, forged: step };
+    text = next;
+    if (textHash(text) === want) return { ok: true, text };
+  }
+}
+
+// ---- Run windows and the writer's process chain ----
+
+/** The folder where a run's window is open (beforeRun): one file per recording process. */
+function windowsDir(file) {
+  return `${file}.windows`;
+}
+
+/**
+ * Opens this process's window on the store and reads its text: the `before` of recordRun. While the window is open,
+ * every locked writer of the store puts its ancestor pids in its journal line, so this run can tell its own gate
+ * commands' writes from other runs'. recordRun closes it; a window of a process that has exited is ignored. Never throws.
+ */
+function beforeRun(file) {
+  try {
+    FB.writeText(path.join(windowsDir(file), `${process.pid}.json`), `${JSON.stringify({ pid: process.pid, time: new Date().toISOString() })}\n`);
+  } catch {
+    // error-ignored: no window means other writers leave out their chain, and this run then reads their appends as tampering (safe)
+  }
+  return readStoreText(file);
+}
+
+/** Closes this process's window on the store (recordRun, or a run that ends without recording). Never throws. */
+function endWindow(file) {
+  try {
+    fs.rmSync(path.join(windowsDir(file), `${process.pid}.json`), { force: true });
+  } catch {
+    // error-ignored: a window of a process that has exited is ignored
+  }
+}
+
+/** Is a window of another live process open on the store? A window of a process that has exited is removed. */
+function otherWindowOpen(file) {
+  let names = [];
+  try {
+    names = fs.readdirSync(windowsDir(file));
+  } catch {
+    return false; // error-ignored: no folder, no window
+  }
+  const { pidAlive } = require('./mergeLock.js');
+  let open = false;
+  for (const n of names) {
+    const pid = Number(/^(\d+)\.json$/.exec(n)?.[1]);
+    if (!pid || pid === process.pid) continue;
+    if (pidAlive(pid)) open = true;
+    else fs.rmSync(path.join(windowsDir(file), n), { force: true });
+  }
+  return open;
+}
+
+/** The ancestors of `pid` from a parent map (parent first), at most 64, stopping at a pid that is not listed. Pure. */
+function chainOf(pid, parentOf) {
+  const out = [];
+  for (let p = parentOf.get(pid); p > 0 && !out.includes(p) && out.length < 64; p = parentOf.get(p)) out.push(p);
+  return out;
+}
+
+let ancestorMemo;
+/**
+ * This process's ancestor pids (parent first), from the process list (Windows: Get-CimInstance Win32_Process; elsewhere
+ * `ps`), read once per process; null when the list cannot be read (the line then never counts: the safe direction).
+ */
+function ancestorPids() {
+  if (ancestorMemo !== undefined) return ancestorMemo;
+  ancestorMemo = null;
+  try {
+    const { execFileSync } = require('node:child_process');
+    const opts = { encoding: 'utf8', timeout: 15_000, windowsHide: true, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] };
+    const parentOf = new Map();
+    if (process.platform === 'win32') {
+      const ps = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress';
+      const parsed = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], opts) || '[]');
+      for (const p of Array.isArray(parsed) ? parsed : [parsed]) parentOf.set(Number(p.ProcessId), Number(p.ParentProcessId));
+    } else {
+      for (const l of String(execFileSync('ps', ['-eo', 'pid=,ppid='], opts)).split('\n')) {
+        const m = /^\s*(\d+)\s+(\d+)/.exec(l);
+        if (m) parentOf.set(Number(m[1]), Number(m[2]));
+      }
+    }
+    if (!parentOf.has(process.pid)) parentOf.set(process.pid, process.ppid);
+    ancestorMemo = chainOf(process.pid, parentOf);
+  } catch {
+    // error-ignored: no chain, so the line never counts for another run (it reads as tampering: the safe direction)
+  }
+  return ancestorMemo;
+}
+
+/**
+ * An append under the evidence lock: the journal line first (prev = the raw text now, next = the text written, entry =
+ * the appended entry's hash, the writer's pid and, while another run's window is open, its chain), then the store. A
+ * crash between the two leaves a step nobody replays, never a locked write without its line. Throws on a write error
+ * (the callers catch it: no evidence). Not exported: a journal line is written only by append and recordRun.
+ */
+function writeJournaled(file, store, { prevText, entry, by }) {
   const text = FB.jsonText(store);
-  const line = { prev: textHash(prevText), next: textHash(text), by, pid: process.pid, time: new Date().toISOString(), ...(id ? { id } : {}) };
+  const chain = otherWindowOpen(file) ? ancestorPids() : null;
+  const line = { prev: textHash(prevText), next: textHash(text), entry: entryHash(entry), by, pid: process.pid, chain, time: new Date().toISOString(), ...(entry?.id ? { id: entry.id } : {}) };
   const kept = readJournal(file).slice(-(JOURNAL_MAX - 1));
   FB.writeText(journalFile(file), `${[...kept, line].map((j) => JSON.stringify(j)).join('\n')}\n`);
   FB.writeText(file, text, { json: true });
@@ -499,7 +613,7 @@ const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * NOT for a caller that holds the lock in this same process without saying so: the gate queue reads a slot with this
  * process's pid as a leftover and takes it over.
  * EVIDENCE-LOCK-1: `fn(locked)` is told whether this write is a locked one (the lock taken here, or `lockHeld`): only
- * then does it add a journal line (writeLocked). A nested write (an ancestor holds the lock) and a fail-open write add
+ * then does it add a journal line (writeJournaled). A nested write (an ancestor holds the lock) and a fail-open write add
  * none, so a recording run reads them as changes outside the lock (the safe direction). `who` names the holder.
  * @returns {{ ran: boolean, value?: unknown, gaveUp?: boolean, waitedMs: number }}
  */
@@ -564,7 +678,7 @@ function append(file, e, o = {}) {
       (locked) => {
         const prevText = readStoreText(file);
         const next = add(parseStore(prevText), e);
-        if (locked) writeLocked(file, next, { prevText, by: 'append', id: e.id ?? null });
+        if (locked) writeJournaled(file, next, { prevText, entry: e, by: 'append' });
         else writeStore(file, next);
         return true;
       },
@@ -578,14 +692,15 @@ function append(file, e, o = {}) {
 
 /**
  * Records a finished run (gates.mjs, in its own process after every gate command has exited). `before` is the store's
- * raw text from readStoreText before the first gate command started. EVIDENCE-LOCK-1: the evidence lock is taken here,
- * only for this compare and write (withStoreLock, bounded by `waitMs`; `lockHeld` when the caller holds it already), so
- * the run's commands never hold it. When the text is the same now, or every change since `before` was a locked write
- * (the journal, lockedPath: another run recording, the done command's entry), the entry is appended. When it changed
- * outside the lock, the store is put back to `before` and the entry is appended as RED with `tampered: true` (the tamper
- * check at the top). A `tamperReason` from the caller also makes the entry red and tampered (the store stays as it is
- * unless it changed too); `tamper_reason` then names both, and so does `reason` in the result.
- * A wait for the lock that ends first records nothing ({ recorded: false, lockWait: true }). Never throws.
+ * raw text from beforeRun (or readStoreText) before the first gate command started. EVIDENCE-LOCK-1: the evidence lock
+ * is taken here, only for this compare and write (withStoreLock, bounded by `waitMs`; `lockHeld` when the caller holds
+ * it already), so the run's commands never hold it. When the text is the same now, or every change since `before`
+ * replays from the journal as appends by processes outside this run (journalWalk: another run recording, the done
+ * command's entry), the entry is appended. Otherwise the store is put back to the last state the replay reached (other
+ * runs' appends before the change stay) and the entry is appended as RED with `tampered: true` (the tamper check at the
+ * top). A `tamperReason` from the caller also makes the entry red and tampered (the store stays as it is unless it
+ * changed too); `tamper_reason` then names both, and so does `reason` in the result. The run's window (beforeRun) is
+ * closed at the end. A wait for the lock that ends first records nothing ({ recorded: false, lockWait: true }). Never throws.
  * @param {{ file: string, before: string|null, entry: object|null, tamperReason?: string|null, lockHeld?: boolean,
  *   waitMs?: number, pollMs?: number, env?: object, onWait?: Function, who?: object }} r
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, lockWait?: boolean }}
@@ -593,27 +708,34 @@ function append(file, e, o = {}) {
 function recordRun({ file, before, entry: e, tamperReason = null, ...lockOptions }) {
   try {
     if (!file || !e) return { recorded: false, tampered: false };
+    // The chain (one read of the process list) before the lock, so the lock is held for the compare and write only.
+    if (otherWindowOpen(file)) ancestorPids();
     const r = withStoreLock(file, (locked) => recordLocked({ file, before, e, tamperReason, locked }), lockOptions);
     if (!r.ran) return { recorded: false, tampered: false, lockWait: true };
     return r.value;
   } catch {
     return { recorded: false, tampered: false }; // error-ignored: no evidence is the safe direction
+  } finally {
+    if (file) endWindow(file);
   }
 }
 
 /** recordRun's compare and write, while the evidence lock is held (`locked`: journal the write). */
 function recordLocked({ file, before, e, tamperReason, locked }) {
   const nowText = readStoreText(file);
-  const storeChanged = nowText !== before && !lockedPath(file, before ?? null, nowText);
-  const write = (store) => (locked ? writeLocked(file, store, { prevText: nowText, by: 'record', id: e.id ?? null }) : writeStore(file, store));
+  const walk = nowText === before ? { ok: true, text: nowText } : journalWalk(before ?? null, nowText, readJournal(file));
+  const storeChanged = !walk.ok;
+  const write = (store, entry) => (locked ? writeJournaled(file, store, { prevText: nowText, entry, by: 'record' }) : writeStore(file, store));
   if (!storeChanged && !tamperReason) {
-    write(add(parseStore(nowText), e));
+    write(add(parseStore(nowText), e), e);
     return { recorded: true, tampered: false };
   }
-  const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
+  const changed = `the evidence store changed during the run${walk.forged ? ` (a process this run started wrote to it, pid ${walk.forged.pid})` : ''}`;
+  const reason = [storeChanged ? changed : null, tamperReason].filter(Boolean).join('; ');
   const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
-  // A change outside the lock: the store goes back to what this run saw before its commands.
-  write(add(parseStore(storeChanged ? before : nowText), red));
+  // A change the replay cannot explain: the store goes back to the last state the replay reached (review L1: other runs'
+  // appends before the change stay; at the latest, what this run saw before its commands).
+  write(add(parseStore(storeChanged ? walk.text : nowText), red), red);
   return { recorded: true, tampered: true, ...(tamperReason ? { reason } : {}) };
 }
 
@@ -1420,8 +1542,12 @@ module.exports = {
   journalFile,
   textHash,
   readJournal,
-  lockedPath,
-  writeLocked,
+  entryHash,
+  journalWalk,
+  chainOf,
+  beforeRun,
+  endWindow,
+  windowsDir,
   isLegacy,
   trusted,
   coverage,
