@@ -48,8 +48,21 @@ describe('GATE-FASTLANE-1: receiveLane, the decision from the plan', () => {
     expect(r.line).not.toMatch(/never behind a merge/);
     expect(r.line).toMatch(/still waits for this project's evidence lock while another run of this project records evidence/);
     expect(r.line).toMatch(/runs again in the normal lane/);
-    // Unit tests only counts as small whatever the file count, while the estimate is under the cap.
-    expect(GQ.receiveLane({ estimate: { seconds: 40, files: 300 }, unitOnly: true, setup: setup(), env: {} }).fast).toBe(true);
+    // Unit tests only counts as small whatever the file count, while the estimate is under the cap and the picker's
+    // makeup says no e2e and no heavy file (OPT-3).
+    expect(GQ.receiveLane({ estimate: { seconds: 40, files: 300, unit: 300, e2e: 0, heavy: 0 }, unitOnly: true, setup: setup(), env: {} }).fast).toBe(true);
+  });
+
+  it('OPT-3: an unknown file count is not few files, and --unit-only is light only when the makeup has no e2e or heavy file', () => {
+    // null and a missing count were Number(null) = 0 = "few files" before.
+    expect(GQ.receiveLane({ estimate: { seconds: 5, files: null }, setup: setup(), env: {} })).toMatchObject({ fast: false, why: expect.stringMatching(/does not say how many test files/) });
+    expect(GQ.receiveLane({ estimate: { seconds: 5 }, setup: setup(), env: {} }).fast).toBe(false);
+    // unitOnlyPick keeps a changed e2e file too: --unit-only alone is not light.
+    expect(GQ.receiveLane({ estimate: { seconds: 40, files: 300 }, unitOnly: true, setup: setup(), env: {} })).toMatchObject({ fast: false, why: expect.stringMatching(/does not say what it is made of/) });
+    expect(GQ.receiveLane({ estimate: { seconds: 40, files: 300, unit: 298, e2e: 2, heavy: 0 }, unitOnly: true, setup: setup(), env: {} })).toMatchObject({ fast: false, why: expect.stringMatching(/2 e2e and 0 heavy/) });
+    expect(GQ.receiveLane({ estimate: { seconds: 40, files: 300, unit: 299, e2e: 0, heavy: 1 }, unitOnly: true, setup: setup(), env: {} }).fast).toBe(false);
+    // A few-file plan still takes the fast lane on its count (its estimate, heavy files included, is under the cap).
+    expect(GQ.receiveLane({ estimate: { seconds: 60, files: 3, unit: 2, e2e: 1, heavy: 1 }, setup: setup(), env: {} }).fast).toBe(true);
   });
 
   it('A2: a plan over the limit, without an estimate, or with the lane off keeps the normal lane', () => {

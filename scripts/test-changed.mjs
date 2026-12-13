@@ -224,17 +224,34 @@ export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map(), isUnit 
   return Math.ceil((unitMs + Math.max(longest, e2eMs / n)) / 1000);
 }
 
-/** The estimate line of a --list run (TEST-EFF-2, PLAN-EST-1), for the files in `tests`. */
-function estimateLine(tests, files) {
+/**
+ * OPT-3: what a pick is made of: { unit, e2e, heavy }. `unit` and `e2e` split the files by pool (`isUnit`); `heavy` counts
+ * the files whose slow-e2e.json median is HEAVY_E2E_SEC or more, in either pool. Receive's lane choice reads these
+ * (plugin lib/gateQueue.js receiveLane): --unit-only alone never meant light, since unitOnlyPick keeps a changed e2e
+ * file too. Pure.
+ */
+export function pickMakeup(tests, { slow = new Map(), isUnit = () => false } = {}) {
+  let unit = 0;
+  let heavy = 0;
+  const list = tests ?? [];
+  for (const t of list) {
+    if (isUnit(t)) unit++;
+    if (Number(slow.get(t)) >= HEAVY_E2E_SEC) heavy++;
+  }
+  return { unit, e2e: list.length - unit, heavy };
+}
+
+/**
+ * The estimate line of a --list run (TEST-EFF-2, PLAN-EST-1), for the files in `tests`, with the pick's makeup (OPT-3:
+ * `for <n> test files: <u> unit, <e> e2e, <h> heavy (`), which plugin lib/gateClass.js planEstimate reads.
+ */
+export function estimateLine(tests, files) {
   const slow = slowTimes(files?.get(SLOW_LIST) ?? '');
   const forks = poolFor({ argv: [], env: process.env }).forks ?? E2E_LOCAL_FORKS;
-  const secs = pickSeconds(tests, {
-    sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''),
-    slow,
-    isUnit: (t) => isUnitFile(t, files?.get(t) ?? ''),
-    forks,
-  });
-  return `test:changed: estimate ${secs} s for ${tests.length} test files (wall time: unit files about ${UNIT_FILE_MS / 1000} s each, e2e files from ${SLOW_LIST} medians, else about 1 s per 10 KB, over ${forks} forks)`;
+  const isUnit = (t) => isUnitFile(t, files?.get(t) ?? '');
+  const secs = pickSeconds(tests, { sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''), slow, isUnit, forks });
+  const m = pickMakeup(tests, { slow, isUnit });
+  return `test:changed: estimate ${secs} s for ${tests.length} test files: ${m.unit} unit, ${m.e2e} e2e, ${m.heavy} heavy (wall time: unit files about ${UNIT_FILE_MS / 1000} s each, e2e files from ${SLOW_LIST} medians, else about 1 s per 10 KB, over ${forks} forks)`;
 }
 
 /**

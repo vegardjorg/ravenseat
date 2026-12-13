@@ -1233,13 +1233,14 @@ function heavyLane(words, setup, env = process.env) {
 /**
  * The lane of a receive quick gate from its plan (cli/merge/evidence.mjs trackPlan, its estimate from receive's probe):
  * { fast, line } . Fast when the queue and the fast lane are on, the plan's estimate is under gateQueue.fastMaxMin, and
- * it picked at most gateQueue.fastReceiveMaxFiles test files or runs unit tests only (`unitOnly`, --unit-only). Then
+ * it picked at most gateQueue.fastReceiveMaxFiles test files (a known count: null is unknown, OPT-3) or runs unit tests
+ * only (`unitOnly`, --unit-only, and the picker's makeup says 0 e2e and 0 heavy files, OPT-3). Then
  * receive skips the receive lane and gives its gates.mjs QUEUE_GATE_LANE=fast: the fast lane's own slots, and a budget
  * capped at fastMaxMin (a run that reaches it is no verdict and runs again in the normal lane, gates.mjs). Anything
  * else, or a plan without an estimate, keeps the normal lane. Pure. The lane has gate slots of its own, not an evidence
  * lock of its own: while a run of the same project records evidence (a merge's full run holds the lock for its whole
  * run), a fast-lane receive still waits for it (hotfix 13.12, after EVIDENCE-LOCK-1 was reverted).
- * @param {{ estimate?: { seconds?: number, files?: number|null }|null, unitOnly?: boolean, setup: ReturnType<typeof setupFrom>, env?: object, id?: string }} x
+ * @param {{ estimate?: { seconds?: number, files?: number|null, unit?: number, e2e?: number, heavy?: number }|null, unitOnly?: boolean, setup: ReturnType<typeof setupFrom>, env?: object, id?: string }} x
  */
 function receiveLane({ estimate = null, unitOnly = false, setup, env = process.env, id = null }) {
   const normal = (why) => ({ fast: false, why, line: null });
@@ -1251,14 +1252,22 @@ function receiveLane({ estimate = null, unitOnly = false, setup, env = process.e
   const sec = Number(estimate?.seconds);
   if (!Number.isFinite(sec) || sec < 0) return normal('the plan has no time estimate');
   if (sec >= maxMin * 60) return normal(`the plan's estimate (${sec} s) is not under gateQueue.fastMaxMin (${maxMin} min)`);
-  const files = Number(estimate?.files);
-  const fewFiles = Number.isInteger(files) && files >= 0 && files <= maxFiles;
-  if (!fewFiles && !unitOnly)
-    return normal(
-      Number.isInteger(files)
-        ? `the plan picks ${files} test files, over gateQueue.fastReceiveMaxFiles (${maxFiles})`
-        : 'the plan does not say how many test files it picks',
-    );
+  // OPT-3: an unknown count (null, missing) is unknown, never 0 = few files (Number(null) was 0).
+  const count = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  const files = count(estimate?.files);
+  const known = Number.isInteger(files) && files >= 0;
+  const fewFiles = known && files <= maxFiles;
+  // OPT-3: --unit-only alone is not light (unitOnlyPick keeps a changed e2e file too): the picker's makeup must say
+  // no e2e and no heavy file (scripts/test-changed.mjs pickMakeup, read by lib/gateClass.js planEstimate).
+  const e2e = count(estimate?.e2e);
+  const heavy = count(estimate?.heavy);
+  const makeup = Number.isInteger(e2e) && Number.isInteger(heavy);
+  const light = unitOnly && makeup && e2e === 0 && heavy === 0;
+  if (!fewFiles && !light) {
+    if (unitOnly && known && !makeup) return normal(`the plan picks ${files} test files with --unit-only but does not say what it is made of`);
+    if (unitOnly && known) return normal(`the plan picks ${files} test files with --unit-only, ${e2e} e2e and ${heavy} heavy among them`);
+    return normal(known ? `the plan picks ${files} test files, over gateQueue.fastReceiveMaxFiles (${maxFiles})` : 'the plan does not say how many test files it picks');
+  }
   const what = fewFiles ? `${files} test file${files === 1 ? '' : 's'}, estimated ${sec} s` : `unit tests only, estimated ${sec} s`;
   return {
     fast: true,

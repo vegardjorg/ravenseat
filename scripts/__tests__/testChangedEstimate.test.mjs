@@ -13,7 +13,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { pickSeconds, shardEstimate, slowTimes } from '../test-changed.mjs';
+import { estimateLine, pickMakeup, pickSeconds, shardEstimate, slowTimes } from '../test-changed.mjs';
 import * as seq from '../test-sequencer.mjs';
 
 const require = createRequire(import.meta.url);
@@ -74,8 +74,29 @@ describe('pickSeconds (TEST-EFF-2)', () => {
   });
 
   it("the --list estimate line is the one receive's probe reads", () => {
-    expect(SRC).toContain('return `test:changed: estimate ${secs} s for ${tests.length} test files (');
+    expect(SRC).toContain('return `test:changed: estimate ${secs} s for ${tests.length} test files: ${m.unit} unit, ${m.e2e} e2e, ${m.heavy} heavy (');
     const e = GC.planEstimate(['test:changed: estimate 451 s for 278 test files (scripts/slow-e2e.json medians, else about 1 s per 10 KB; one after another)']);
     expect(e?.seconds).toBe(451);
+  });
+
+  // OPT-3: the pick says what it is made of, so receive's lane choice reads real counts, not the --unit-only flag
+  // (unitOnlyPick keeps every changed test file, also an e2e one, so --unit-only alone never meant "light").
+  it('OPT-3: pickMakeup counts unit, e2e and heavy (slow list median at or over HEAVY_E2E_SEC) files', () => {
+    const slowList = slowTimes(JSON.stringify({ files: [{ file: e2eName(0), medianSec: 300 }, { file: e2eName(1), medianSec: 20 }] }));
+    expect(pickMakeup([unitName(0), unitName(1), e2eName(0), e2eName(1)], { slow: slowList, isUnit })).toEqual({ unit: 2, e2e: 2, heavy: 1 });
+    expect(pickMakeup([], { slow: slowList, isUnit })).toEqual({ unit: 0, e2e: 0, heavy: 0 });
+  });
+
+  it('OPT-3: the --list estimate line carries the makeup, and planEstimate reads it back', () => {
+    const files = new Map([
+      [unitName(0), 'export {};'],
+      [e2eName(0), 'x'.repeat(10)],
+      ['scripts/slow-e2e.json', JSON.stringify({ files: [{ file: e2eName(0), medianSec: 120 }] })],
+    ]);
+    const line = estimateLine([unitName(0), e2eName(0)], files);
+    expect(line).toMatch(/^test:changed: estimate \d+ s for 2 test files: 1 unit, 1 e2e, 1 heavy \(/);
+    expect(GC.planEstimate([line])).toEqual({ seconds: expect.any(Number), line, unit: 1, e2e: 1, heavy: 1 });
+    // An older picker's line without the makeup: no counts, so receive treats the makeup as unknown.
+    expect(GC.planEstimate(['test:changed: estimate 9 s for 2 test files (x)'])).toEqual({ seconds: 9, line: 'test:changed: estimate 9 s for 2 test files (x)' });
   });
 });
