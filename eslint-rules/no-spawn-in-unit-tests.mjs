@@ -1,0 +1,368 @@
+// =============================================================
+// eslint-rules/no-spawn-in-unit-tests.mjs: keep unit logic out of the E2E fork pool (TEST-LEVEL-1).
+//
+// Why: owner 13.12, 9 of the 12 newest test files in tests/orchestrator/lib/__tests__ landed in the E2E fork pool,
+// often from one spawnSync or one redteam/ or helpers/ import in an otherwise pure file (grantDecision.test.ts: 14
+// pure tests and 1 execFileSync; receiveDedup.test.ts: 2 pure stuck-sweep tests beside 4 receive runs). The pool is
+// chosen per file by scripts/test-pools.mjs (UNIT_SIGNS), so one sign moves every test of the file to a fork.
+//
+// Two rules, for tests/orchestrator/lib/__tests__/*.test.(ts|mjs):
+//   - no-spawn-in-unit-tests (error): every UNIT_SIGNS match (a child_process import, a spawn or exec call, an import
+//     from helpers/, fixtures/ or redteam, a fake timer, ...) is an error unless the file says it is an E2E file with a
+//     /* e2e-ok: <reason> */ comment. The signs are read from scripts/test-pools.mjs, never copied, so the rule and the
+//     pool split agree. Files that were in the E2E pool when the rule came are listed in BASELINE (no mass edits).
+//   - unit-test-size (warn): a test file past 600 lines or with more than 5 process starts.
+// The .ts tests have no TypeScript parser in this repo, so textParser hands ESLint an empty program and the rules read
+// the file's text, as the pool split does. `configs` is the flat-config block for eslint.config.js.
+// =============================================================
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import js from '@eslint/js';
+import { LIB_TESTS, UNIT_SIGNS } from '../scripts/test-pools.mjs';
+
+const MAX_LINES = 600;
+const MAX_STARTS = 5;
+const E2E_OK = /\/\*\s*e2e-ok:\s*[^*\s][^*]*\*\//;
+
+/** A regex source split at its top-level `|` (outside groups and character classes). */
+export function topLevelAlternatives(source) {
+  const out = [];
+  let depth = 0;
+  let inClass = false;
+  let start = 0;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\\') i++;
+    else if (inClass) inClass = c !== ']';
+    else if (c === '[') inClass = true;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (c === '|' && depth === 0) {
+      out.push(source.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(source.slice(start));
+  return out;
+}
+
+/** The UNIT_SIGNS alternative that is a process start (spawn, exec, fork, runNode, ...): the one that matches `spawnSync(`. */
+const STARTS = new RegExp(
+  topLevelAlternatives(UNIT_SIGNS.source).find((a) => new RegExp(a).test('spawnSync(') && !new RegExp(a).test("'node:child_process'")),
+  'g',
+);
+const SIGNS = new RegExp(UNIT_SIGNS.source, 'g');
+
+/** The repo path of the linted file, with forward slashes. */
+function repoPath(context) {
+  return path.relative(context.cwd, context.filename).replace(/\\/g, '/');
+}
+
+function inLibTests(p) {
+  return p.startsWith(`${LIB_TESTS}/`) && /^[^/]+\.test\.(ts|mjs)$/.test(p.slice(LIB_TESTS.length + 1));
+}
+
+const noSpawn = {
+  meta: {
+    type: 'problem',
+    docs: { description: 'A unit-pool test file in tests/orchestrator/lib/__tests__ starts no process and imports no shared E2E fixture' },
+    schema: [{ type: 'object', properties: { baseline: { type: 'array', items: { type: 'string' } } }, additionalProperties: false }],
+    messages: {
+      sign: '{{sign}} moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /* e2e-ok: <reason> */',
+    },
+  },
+  create(context) {
+    const p = repoPath(context);
+    if (!inLibTests(p)) return {};
+    const baseline = new Set(context.options[0]?.baseline ?? []);
+    if (baseline.has(p.slice(LIB_TESTS.length + 1))) return {};
+    const text = context.sourceCode.text;
+    if (E2E_OK.test(text)) return {};
+    return {
+      Program() {
+        for (const m of text.matchAll(SIGNS)) {
+          const start = context.sourceCode.getLocFromIndex(m.index);
+          const end = context.sourceCode.getLocFromIndex(m.index + m[0].length);
+          context.report({ loc: { start, end }, messageId: 'sign', data: { sign: m[0].trim() } });
+        }
+      },
+    };
+  },
+};
+
+const size = {
+  meta: {
+    type: 'suggestion',
+    docs: { description: `A test file in tests/orchestrator/lib/__tests__ stays under ${MAX_LINES} lines and ${MAX_STARTS} process starts` },
+    schema: [],
+    messages: {
+      size: '{{lines}} lines and {{starts}} process starts (past ' + MAX_LINES + ' lines or ' + MAX_STARTS + ' starts): split the file so it stays quick to read and to run',
+    },
+  },
+  create(context) {
+    if (!inLibTests(repoPath(context))) return {};
+    const text = context.sourceCode.text;
+    return {
+      Program() {
+        const lines = context.sourceCode.lines.length;
+        const starts = [...text.matchAll(STARTS)].length;
+        if (lines > MAX_LINES || starts > MAX_STARTS) context.report({ loc: { line: 1, column: 0 }, messageId: 'size', data: { lines, starts } });
+      },
+    };
+  },
+};
+
+// ESLint 9 keys its cache on the plugin's name@version: a hash of this file and of the pool's signs, so `eslint --cache`
+// drops cached results when either changes (as eslint-rules/index.js does for the local plugin).
+const VERSION =
+  '0.0.0-' +
+  crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(fileURLToPath(import.meta.url)))
+    .update(UNIT_SIGNS.source)
+    .digest('hex')
+    .slice(0, 12);
+
+/** No TypeScript parser in the dev dependencies: an empty program over the text; the rules read the text itself. */
+export const textParser = {
+  meta: { name: 'test-level-text', version: VERSION },
+  parse(text) {
+    const lines = text.split(/\r\n|\r|\n/);
+    return {
+      type: 'Program',
+      body: [],
+      sourceType: 'module',
+      range: [0, text.length],
+      loc: { start: { line: 1, column: 0 }, end: { line: lines.length, column: lines[lines.length - 1].length } },
+      tokens: [],
+      comments: [],
+    };
+  },
+};
+
+export const plugin = { meta: { name: 'test-level', version: VERSION }, rules: { 'no-spawn-in-unit-tests': noSpawn, 'unit-test-size': size } };
+
+/** Lib test files in the E2E pool when the rule came (13.12). A file here may keep its signs; split it when you touch it. */
+export const BASELINE = [
+  'addFilesQuestion.test.ts',
+  'agentGuard.test.ts',
+  'allowlistSecrets.test.ts',
+  'antigravityHooks.test.ts',
+  'approvalWaitPrompts.test.ts',
+  'askBundle.test.ts',
+  'atomicWriteCleanup.test.ts',
+  'auditFlow.test.ts',
+  'autoAgreed.test.ts',
+  'awayLoop.test.ts',
+  'awayMode.test.ts',
+  'batchByFile.test.ts',
+  'batchMerge.test.ts',
+  'batchMergeAudit.test.ts',
+  'boardKeyHidden.test.ts',
+  'catalog.test.ts',
+  'catalogDeps.test.ts',
+  'catalogDesign.test.ts',
+  'catalogExcerpt.test.ts',
+  'claudeFolder.test.ts',
+  'claudeOwnerPending.test.ts',
+  'claudeTranscriptPaths.test.ts',
+  'clientCodexBridge.test.ts',
+  'commsStats.test.ts',
+  'compactCount.test.ts',
+  'configDuplicateKeys.test.ts',
+  'configUnreadable.test.ts',
+  'conflictPredict.test.ts',
+  'contextGuard.test.ts',
+  'contextGuardTrack.test.ts',
+  'contextPack.test.ts',
+  'costEstimate.test.ts',
+  'costGuard.test.ts',
+  'costLink.test.ts',
+  'costMeasures.test.ts',
+  'crossRepo.test.ts',
+  'decisionRows.test.ts',
+  'decisionSignals.test.ts',
+  'devilsAdvocateCli.test.ts',
+  'doctorBaseline.test.ts',
+  'doctorMainModules.test.ts',
+  'doctorRepo.test.ts',
+  'efficiencyStatistics.test.ts',
+  'findingLog.test.ts',
+  'fixLinks.test.ts',
+  'fold.test.ts',
+  'gateBudget.test.ts',
+  'gateBudgetOwnRows.test.ts',
+  'gateEnv.test.ts',
+  'gateEvidenceAppendLock.test.ts',
+  'gateHealth.test.ts',
+  'gatePrecheck.test.ts',
+  'gatePrecheckLint.test.ts',
+  'gateQueue.test.ts',
+  'gatesWatchdog.test.ts',
+  'gitShow.test.ts',
+  'guardDefaults.test.ts',
+  'guardLog.test.ts',
+  'guardProve.test.ts',
+  'heavyCommand.test.ts',
+  'helperCustom.test.ts',
+  'hideWindows.test.ts',
+  'hookFailMode.test.ts',
+  'hookFailure.test.ts',
+  'hookQueueRead.test.ts',
+  'hookWeight.test.ts',
+  'hooksOutsideProject.test.ts',
+  'hotspots.test.ts',
+  'instructionsCli.test.ts',
+  'liteMode.test.ts',
+  'loadSlots.test.ts',
+  'logBackend.test.ts',
+  'mainTreeReads.test.ts',
+  'mcpSecrets.test.ts',
+  'mergeGuard.test.ts',
+  'mergeWaitingOn.test.ts',
+  'missionInlineMax.test.ts',
+  'missionLinks.test.ts',
+  'outputTrim.test.ts',
+  'ownedFilesAdd.test.ts',
+  'ownedGlobs.test.ts',
+  'ownerMark.test.ts',
+  'ownerWait.test.ts',
+  'pidIdentity.test.ts',
+  'pinLocal.test.ts',
+  'planCheckpointCli.test.ts',
+  'planCleanup.test.ts',
+  'planGateCli.test.ts',
+  'planInbox.test.ts',
+  'planPostCheckCli.test.ts',
+  'planProposal.test.ts',
+  'pluginInstall.test.ts',
+  'processGuard.test.ts',
+  'projectFiles.test.ts',
+  'projectRoot.test.ts',
+  'projectsAreas.test.ts',
+  'pushBatch.test.ts',
+  'pushGuard.test.ts',
+  'pushGuardDeadline.test.ts',
+  'questionActions.test.ts',
+  'queueAgentGuard.test.ts',
+  'queueAnswer.test.ts',
+  'queueArchive.test.ts',
+  'queueBatch.test.ts',
+  'queueBlockers.test.ts',
+  'queueBoardBulk.test.ts',
+  'queueBoardDecideRefresh.test.ts',
+  'queueBoardDemo.test.ts',
+  'queueBoardLimitBelow.test.ts',
+  'queueBoardNoQueueFile.test.ts',
+  'queueBoardPlan.test.ts',
+  'queueBoardPlanToTask.test.ts',
+  'queueBoardServe.test.ts',
+  'queueBoardState.test.ts',
+  'queueBoardStateCache.test.ts',
+  'queueBoardTimelineDrag.test.ts',
+  'queueBoardTips.test.ts',
+  'queueBulk.test.ts',
+  'queueCloud.test.ts',
+  'queueCloudTracks-check.test.ts',
+  'queueCloudTracks-collect.test.ts',
+  'queueCloudTracks.test.ts',
+  'queueCycles.test.ts',
+  'queueDecide.test.ts',
+  'queueDoctor.test.ts',
+  'queueExternal.test.ts',
+  'queueFeatures.test.ts',
+  'queueFindings.test.ts',
+  'queueFocus.test.ts',
+  'queueFocusEnd.test.ts',
+  'queueFocusLimit.test.ts',
+  'queueFollow.test.ts',
+  'queueForecast.test.ts',
+  'queueHandover.test.ts',
+  'queueHelpers.test.ts',
+  'queueIndex.test.ts',
+  'queueLoadLimit.test.ts',
+  'queueLock.test.ts',
+  'queueMigrBlock.test.ts',
+  'queueNight.test.ts',
+  'queueNoAgent.test.ts',
+  'queueOrchestrator.test.ts',
+  'queuePlan.test.ts',
+  'queuePlanDoc.test.ts',
+  'queuePlanMap.test.ts',
+  'queuePlanRead.test.ts',
+  'queuePlanWork.test.ts',
+  'queueProposals.test.ts',
+  'queueQaEvidence.test.ts',
+  'queueQuestion.test.ts',
+  'queueQuestionRegistered.test.ts',
+  'queueSchedule.test.ts',
+  'queueSilent.test.ts',
+  'queueStateSafety.test.ts',
+  'queueTaskEdit.test.ts',
+  'queueTriage.test.ts',
+  'queueUpdateNotice.test.ts',
+  'readOutline.test.ts',
+  'renameRetrySites.test.ts',
+  'repoSecretScan.test.ts',
+  'researcherAgent.test.ts',
+  'reviewHold.test.ts',
+  'reviewIndex.test.ts',
+  'reviewSignals.test.ts',
+  'rootFolder.test.ts',
+  'rulesStamp.test.ts',
+  'runOnce.test.ts',
+  'runOnceTimeout.test.ts',
+  'scopeDriftOptIn.test.ts',
+  'scopeNotes.test.ts',
+  'scriptSyntax.test.ts',
+  'secretReads.test.ts',
+  'secretScan.test.ts',
+  'settingsPermissionSync.test.ts',
+  'setupMerge.test.ts',
+  'shellCommands.test.ts',
+  'silentSnapshot.test.ts',
+  'slotFree.test.ts',
+  'store.test.ts',
+  'taskLinksCli.test.ts',
+  'taskSources.test.ts',
+  'testRun.test.ts',
+  'testWeakening.test.ts',
+  'tidy.test.ts',
+  'timeLogArchive.test.ts',
+  'toolTroubleConcurrent.test.ts',
+  'trackDiff.test.ts',
+  'trackGuard.test.ts',
+  'transcriptMetrics.test.ts',
+  'turnTools.test.ts',
+  'wholeReads.test.ts',
+  'writeGuard.test.ts',
+  'writeWarn.test.ts',
+];
+
+const LIB_GLOB = `${LIB_TESTS}/*.test.{ts,mjs}`;
+
+/** The flat-config block for eslint.config.js: lint the lib tests (the .ts ones with textParser) with the two rules. */
+export const configs = [
+  // The repo ignores **/*.ts (no TypeScript parser); these files are read as text, so they come back in.
+  { ignores: [`!${LIB_TESTS}/*.test.ts`] },
+  // The program is empty, so the recommended rules have nothing to read; the text-based ones (no-irregular-whitespace)
+  // would read TypeScript the repo never linted. Off for these files: only the two rules below run on them.
+  {
+    files: [`${LIB_TESTS}/*.test.ts`],
+    languageOptions: { parser: textParser },
+    rules: Object.fromEntries(Object.keys(js.configs.recommended.rules).map((r) => [r, 'off'])),
+  },
+  {
+    files: [LIB_GLOB],
+    plugins: { 'test-level': plugin },
+    rules: {
+      'test-level/no-spawn-in-unit-tests': ['error', { baseline: BASELINE }],
+      'test-level/unit-test-size': 'warn',
+    },
+  },
+];
+
+// The CommonJS eslint.config.js loads this file with require() (Node 22.12+: require of an ES module, no top-level await).
+export default noSpawn;

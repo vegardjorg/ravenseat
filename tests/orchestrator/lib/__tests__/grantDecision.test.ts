@@ -6,16 +6,12 @@
 // and GRANT-FILTER-1 itself got a question for the folder words "plugin/, scripts/, migrations, Plugin, docs".
 // Tested: the decision table (lib/grantDecision.js) over the paths of tonight and the hard list, and each call site:
 // edit --add-files (ownedFilesAdd.addFilesPlan with autoAgreed.grantFor), receive (ownedFilesAdd.receiveLines), the
-// start and fill question (startChecks.warningLines) and add (cli/tasks.mjs registerFilesQuestions, queue.mjs in a
-// temporary folder).
+// start and fill question (startChecks.warningLines). The add call site (cli/tasks.mjs registerFilesQuestions, queue.mjs
+// in a temporary folder) starts a process, so it is in grantDecisionAdd.test.ts and this file stays in the unit pool
+// (TEST-LEVEL-1, eslint-rules/no-spawn-in-unit-tests.mjs).
 // =============================================================
-import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 const require = createRequire(import.meta.url);
 const GD = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
@@ -23,13 +19,6 @@ const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.j
 const AA = require('../../../../plugin/scripts/orchestrator/lib/autoAgreed.js');
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks.js');
 const STANDARD: string[] = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.protectedPaths;
-
-/** A child's env (HE-1, redteam/hermeticEnv.test.ts): none of the parent's GIT_*, HOME or RAVENSEAT_*, then cleanEnv. */
-function childEnv(set: Record<string, string>): NodeJS.ProcessEnv {
-  const base: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of Object.keys(base)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || /^HOME$/i.test(k)) delete base[k];
-  return cleanEnv(set, base);
-}
 
 /** A project that also protects whole folders (as a mission's folder words did tonight). */
 const WIDE = [...STANDARD, 'plugin/', 'docs/', 'scripts/'];
@@ -219,65 +208,5 @@ describe('call site: the start and fill question (startChecks)', () => {
     expect(ask({ config: { protectedPaths: STANDARD }, tasks: [{ id: 'B-1', status: 'running', owned_files: ['.github/workflows/ci.yml'] }] })).toBe(false);
     expect(ask({ config: { protectedPaths: STANDARD, hotspots: ['.github/workflows/ci.yml'] } })).toBe(false);
     expect(ask({ config: { protectedPaths: STANDARD }, isHotspot: (p: string) => p === '.github/workflows/ci.yml' })).toBe(false);
-  });
-});
-
-describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () => {
-  const QUEUE_MJS = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
-  const folders: string[] = [];
-  afterEach(() => {
-    for (const f of folders.splice(0)) fs.rmSync(f, { recursive: true, force: true });
-  });
-
-  function setup() {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'grant-filter-'));
-    folders.push(folder);
-    fs.writeFileSync(
-      path.join(folder, 'queue.json'),
-      JSON.stringify({ tasks: [], resolved: [], limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 }, next_migr: 100 }),
-    );
-    const env = childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
-    const add = (o: Record<string, unknown>) =>
-      execFileSync(process.execPath, [QUEUE_MJS, 'add', '--approved', '--json', JSON.stringify({ title: 'Grant filter', class: 'K', domain: 'core', project: 'p', feature: 'f', ...o })], {
-        cwd: folder,
-        env,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
-    const times = () => (fs.existsSync(path.join(folder, 'times.jsonl')) ? fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8') : '');
-    return { add, queue, times };
-  }
-
-  it('tonight\'s folder words: no Q-<id>-FILES and nothing to wait on', () => {
-    const q = setup();
-    const out = q.add({ id: 'GF-4', owned_files: ['src/a.js'], mission: 'A smarter filter. Touch Plugin, plugin/, scripts/, migrations, tests and docs.' });
-    expect(out).not.toMatch(/OWNER QUESTION/);
-    expect(q.queue().question?.['Q-GF-4-FILES']).toBeUndefined();
-    expect(q.queue().tasks.find((t: Task) => t.id === 'GF-4').waiting_on).toEqual([]);
-  });
-
-  it('a plausible named file is granted and logged with its reason; only the hard-list file becomes the question', () => {
-    const q = setup();
-    const out = q.add({ id: 'GF-5', owned_files: ['src/a.js'], mission: 'Change plugin/scripts/orchestrator/cli/inspection.mjs and .github/workflows/ci.yml.' });
-    expect(out).toMatch(/AUTO-GRANT: GF-5 owns plugin\/scripts\/orchestrator\/cli\/inspection\.mjs \(named in the mission\)/);
-    const t = q.queue().tasks.find((x: Task) => x.id === 'GF-5');
-    expect(t.owned_files).toEqual(['src/a.js', 'plugin/scripts/orchestrator/cli/inspection.mjs']);
-    expect(String(t.remarks.at(-1))).toContain('files auto-granted (at add, by auto-grant): plugin/scripts/orchestrator/cli/inspection.mjs [named in the mission]');
-    expect(q.times()).toContain('files-auto-granted');
-    expect(q.queue().question['Q-GF-5-FILES'].actions).toEqual({ 'Add the files': { task: 'GF-5', addFiles: ['.github/workflows/ci.yml'] } });
-    expect(t.waiting_on).toEqual(['Q-GF-5-FILES']);
-    // receive lists the grant from the remark.
-    expect(OFA.receiveLines(t, []).find((l: string) => l.startsWith('AUTO-GRANTED:'))).toContain('inspection.mjs (named in the mission)');
-  });
-
-  it('the exploit (review M1, round 2): an add whose JSON claims the owner gets no hard-list grant, and no approved_by', () => {
-    const q = setup();
-    const out = q.add({ id: 'SNEAK-2', owned_files: ['src/a.js'], added_by: 'owner', approved_by: 'owner', approved: '2026-12-13T00:00:00.000Z', mission: 'Tidy plugin/hooks/hooks.json.' });
-    expect(out).not.toMatch(/AUTO-GRANT: SNEAK-2/);
-    const t = q.queue().tasks.find((x: Task) => x.id === 'SNEAK-2');
-    expect(t.approved_by).toBeUndefined();
-    expect(t.owned_files).toEqual(['src/a.js']);
-    expect(q.queue().question['Q-SNEAK-2-FILES'].actions).toEqual({ 'Add the files': { task: 'SNEAK-2', addFiles: ['plugin/hooks/hooks.json'] } });
   });
 });
