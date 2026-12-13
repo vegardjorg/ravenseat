@@ -247,24 +247,33 @@ describe('LH-T2: no gate slot is held while waiting for the evidence lock, and t
     expect(JSON.parse(fs.readFileSync(path.join(slotDir, 'holder.json'), 'utf8')).pid).toBe(process.pid);
   }, 120_000);
 
-  it('LH-2: the run that holds the evidence lock declares a heartbeat and a ceiling from its budget, and beats', () => {
+  // EVIDENCE-LOCK-1: the lock is held only to open the run's window and to record, so while the gate commands run no one
+  // holds it; the window declares the run's pid and the ceiling from its budget instead.
+  it('LH-2: no lock is held while the commands run; the run window declares its pid and a ceiling from its budget', () => {
     const copy = path.join(os.tmpdir(), `lht2-holder-${process.pid}-${Date.now()}.json`);
     temporary.push(copy);
-    const lockFile = (repo: string) => path.join(repo, 'data', 'gate-evidence.json.lock', 'slot-0', 'holder.json');
     const holder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lht2-h-'));
     temporary.push(holder);
     const script = path.join(holder, 'copy.js');
-    fs.writeFileSync(script, "const fs = require('fs'); fs.copyFileSync(process.argv[2], process.argv[3]);\n");
+    fs.writeFileSync(
+      script,
+      "const fs = require('fs'), p = require('path'); const [lock, d, out] = process.argv.slice(2);\n" +
+        "const w = JSON.parse(fs.readFileSync(p.join(d, fs.readdirSync(d).find((n) => n.endsWith('.json'))), 'utf8'));\n" +
+        "fs.writeFileSync(out, JSON.stringify({ ...w, lockHeld: fs.existsSync(p.join(lock, 'slot-0', 'holder.json')) }));\n",
+    );
     const p = lockRepo('x');
     const cfg = JSON.parse(fs.readFileSync(path.join(p.repo, 'queue.config.json'), 'utf8'));
-    cfg.gates.full = [`node "${script}" "${lockFile(p.repo)}" "${copy}"`];
+    cfg.gates.full = [`node "${script}" "${p.lock}" "${path.join(p.repo, 'data', 'gate-evidence.d', 'windows')}" "${copy}"`];
     fs.writeFileSync(path.join(p.repo, 'queue.config.json'), JSON.stringify(cfg));
     execFileSync('git', ['-C', p.repo, ...ID, 'commit', '-q', '-am', 'gate'], { stdio: 'ignore', env: cleanEnv() });
     const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full', '--timeout-sec', '60'], { env: cleanEnv(), cwd: p.repo });
     expect(r.code, r.out).toBe(0);
-    // LH-T2c: the ceiling comes from the budget, 3 x 60 s + 600 s (no longer ceilingSec 0 for a run with a budget).
-    expect(JSON.parse(fs.readFileSync(copy, 'utf8'))).toMatchObject({ beatSec: 30, staleSec: 300, ceilingSec: 780 });
+    // LH-T2c: the ceiling comes from the budget, 3 x 60 s + 600 s.
+    const seen = JSON.parse(fs.readFileSync(copy, 'utf8'));
+    expect(seen, r.out).toMatchObject({ ceilingSec: 780, lockHeld: false });
+    expect(Number.isInteger(seen.pid)).toBe(true);
     expect(fs.existsSync(path.join(p.lock, 'slot-0')), r.out).toBe(false);
+    expect(fs.readdirSync(path.join(p.repo, 'data', 'gate-evidence.d', 'windows'))).toEqual([]);
   }, 120_000);
 });
 

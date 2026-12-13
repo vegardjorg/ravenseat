@@ -16,7 +16,10 @@ import { ID, ORCH, registerTempCleanup, temporary } from './helpers/gateEvidence
 
 registerTempCleanup();
 
-/** A main checkout whose quick gate copies the evidence lock holder's file while the run holds the lock. */
+/**
+ * A main checkout whose quick gate copies the run's window file while it runs. EVIDENCE-LOCK-1: the lock is held only to
+ * open the window and to record, so the lease ceiling is the window's (lib/gateEvidence.js openWindow, extendWindow).
+ */
 function leaseRepo() {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lease-'));
   temporary.push(folder);
@@ -24,8 +27,12 @@ function leaseRepo() {
   fs.mkdirSync(repo);
   const copy = path.join(folder, 'holder-copy.json');
   const script = path.join(folder, 'copy.js');
-  fs.writeFileSync(script, "const fs = require('fs'); fs.copyFileSync(process.argv[2], process.argv[3]);\n");
-  const holder = path.join(repo, 'data', 'gate-evidence.json.lock', 'slot-0', 'holder.json');
+  fs.writeFileSync(
+    script,
+    "const fs = require('fs'), p = require('path'); const d = process.argv[2];\n" +
+      "fs.copyFileSync(p.join(d, fs.readdirSync(d).find((n) => n.endsWith('.json'))), process.argv[3]);\n",
+  );
+  const holder = path.join(repo, 'data', 'gate-evidence.d', 'windows');
   const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
   g(['init', '-q', '-b', 'main']);
   fs.writeFileSync(

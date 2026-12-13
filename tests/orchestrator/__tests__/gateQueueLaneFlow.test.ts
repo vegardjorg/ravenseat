@@ -78,9 +78,9 @@ describe('GATE-FASTLANE-1 (A1/A2): gates.mjs in the fast lane', () => {
     expect(r.ms, r.out).toBeLessThan(60_000);
   }, 120_000);
 
-  // Hotfix 13.12 (P0-2): EVIDENCE-LOCK-1 was reverted, so a run that records evidence holds the project's evidence lock
-  // for its whole run. The fast lane has gate slots of its own, not an evidence lock of its own: a same-project full run
-  // (a merge's) that holds the lock still holds up a fast-lane receive. Seeded here with both holders, as it really is.
+  // Hotfix 13.12 (P0-2): the fast lane has gate slots of its own, not an evidence lock of its own: a live holder of the
+  // lock still holds up a fast-lane receive (EVIDENCE-LOCK-1: a run holds it only to open its window and to record, so
+  // that is a holder that never lets go). Seeded here with both holders.
   it('A1-LOCK: a same-project run holding the evidence lock still holds up the fast lane, and the run says so', () => {
     const p = laneRepo('node -e "0"');
     const lockSlot = path.join(p.repo, 'data', 'gate-evidence.json.lock', 'slot-0');
@@ -112,11 +112,12 @@ describe('GATE-FASTLANE-1 (A1/A2): gates.mjs in the fast lane', () => {
     expect(r.out.split('FAST LANE: this quick gate runs in the fast lane').length - 1, r.out).toBe(1);
   }, 120_000);
 
-  // Hotfix 13.12 (P1-7): the run's most budget (MAX_BUDGET_SEC) is taken after the lane cap, so the evidence lock's lease
-  // ceiling follows the fast lane's cap (3 x 30 s + 10 min), not a full-suite budget (about 85 min) a fast run never gets.
-  it('L5: the evidence lock lease of a fast-lane run follows the lane cap, not the full-suite budget', () => {
+  // Hotfix 13.12 (P1-7): the run's most budget (MAX_BUDGET_SEC) is taken after the lane cap, so the lease ceiling follows
+  // the fast lane's cap (3 x 30 s + 10 min), not a full-suite budget (about 85 min) a fast run never gets.
+  // EVIDENCE-LOCK-1: the ceiling is the run window's (the lock is back while the commands run).
+  it('L5: the evidence window lease of a fast-lane run follows the lane cap, not the full-suite budget', () => {
     const check =
-      'node -e "const h=JSON.parse(require(\'fs\').readFileSync(\'data/gate-evidence.json.lock/slot-0/holder.json\',\'utf8\'));' +
+      'node -e "const fs=require(\'fs\'),d=\'data/gate-evidence.d/windows\';const h=JSON.parse(fs.readFileSync(d+\'/\'+fs.readdirSync(d).find((n)=>n.endsWith(\'.json\')),\'utf8\'));' +
       'console.log(\'ceilingSec\',h.ceilingSec);process.exit(h.ceilingSec>0&&h.ceilingSec<=1000?0:7)"';
     const p = laneRepo(check, { fastMaxMin: 0.5 }, { holder: false });
     const r = p.run({ QUEUE_GATE_LANE: 'fast' }, ['--quick', '--timeout-sec', '900', '--dynamic-budget']);

@@ -8,7 +8,8 @@
 // Write, Edit or NotebookEdit by a track or a review agent fail with a reason instead of relying on the mission text.
 //
 // Protected (PROTECTED):
-//   - gate-evidence.json and its temporary files (gate-evidence.json.<n>.tmp), ANYWHERE: no track needs such a file.
+//   - gate-evidence.json and its temporary files (gate-evidence.json.<n>.tmp), and every file under a gate-evidence.d
+//     folder (the run files and their sealed list, EVIDENCE-LOCK-1), ANYWHERE: no track needs such a file.
 //   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
 //     catalog-index.json, permissions-managed.json and permissions-deny-managed.json in the data folder only (a project
 //     may have its own queue.json elsewhere).
@@ -32,8 +33,10 @@ const PK = require('./pathKey.js');
  * next call is the right one instead of a guess (47 state-file denials in agents, 02.12-11.12).
  */
 const PROTECTED = Object.freeze([
+  // `dir`: also every file under a folder of that name (EVIDENCE-LOCK-1: the run folder gate-evidence.d holds the run
+  // files, their sealed list, the open windows and the tamper notes; a forged run file is forged evidence).
   {
-    re: /^gate-evidence\.json(?:\..*)?$/i, anywhere: true, what: 'the gate evidence store', how: 'only gates.mjs writes it (ravenseat gates)',
+    re: /^gate-evidence\.json(?:\..*)?$/i, dir: /^gate-evidence\.d$/i, anywhere: true, what: 'the gate evidence store', how: 'only gates.mjs writes it (ravenseat gates)',
     next: 'ravenseat gates --precheck (it records the run; ravenseat receive reruns the quick gate on your delivered tip)',
   },
   {
@@ -113,7 +116,8 @@ function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), ag
   for (const k of PK.keys(filePath, { platform })) {
     const name = path.posix.basename(k);
     const inFolder = dataKey != null && path.posix.dirname(k) === dataKey;
-    hit = PROTECTED.find((p) => p.re.test(name) && (p.anywhere || inFolder));
+    const folders = path.posix.dirname(k).split('/');
+    hit = PROTECTED.find((p) => (p.re.test(name) || (p.dir != null && folders.some((s) => p.dir.test(s)))) && (p.anywhere || inFolder));
     if (hit) break;
   }
   if (!hit) return null;

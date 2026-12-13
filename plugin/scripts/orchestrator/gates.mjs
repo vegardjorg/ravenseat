@@ -626,13 +626,12 @@ function nestedInStore() {
 }
 
 /**
- * The evidence store's text before the first gate command (the tamper check in lib/gateEvidence.js recordRun), or
- * undefined when this run records no evidence.
+ * This run's window on the evidence store (EVIDENCE-LOCK-1, lib/gateEvidence.js openWindow: the snapshot the tamper check
+ * in recordRun compares), or undefined when this run records no evidence or its window could not be opened.
  */
 function evidenceBefore(want) {
-  if (!want.wanted) return undefined;
-  const file = evidenceFile();
-  return file ? require('./lib/gateEvidence.js').readStoreText(file) : undefined;
+  if (!want.wanted || !evidenceFile()) return undefined;
+  return evidenceWindow ?? undefined;
 }
 
 /**
@@ -649,7 +648,8 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
     if (!want?.wanted) return { recorded: false, tampered: false };
     const GE = require('./lib/gateEvidence.js');
     const file = evidenceFile();
-    if (!file) return { recorded: false, tampered: false };
+    // EVIDENCE-LOCK-1: no window, no evidence (never a compare against a store this run never saw).
+    if (!file || !before) return { recorded: false, tampered: false };
     const head = headNow();
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const branch = head.branch;
@@ -687,7 +687,10 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       // --delta (DP-1): { base, cleanAfter, changed }.
       ...(deltaFields ?? {}),
     });
-    const result = GE.recordRun({ file, before: before ?? null, entry, tamperReason });
+    // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
+    // Review r2 F-H2: the window's watch keeps answering while this waits for the lock; recordRun stops it there.
+    const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
+    evidenceWindow = null; // recordRun closed it
     return { ...result, covered: result.recorded ? GE.coverageLine(entry) : '', entry: result.recorded ? entry : null };
   } catch {
     // error-ignored: no evidence is the safe direction (receive runs the gate again, the push check asks)
@@ -765,8 +768,9 @@ function onSignal(sig) {
   // its variables exist (a signal during start-up) there is nothing to give back.
   try {
     releaseEvidenceLock();
+    closeEvidenceWindow();
   } catch {
-    /* error-ignored: no lock taken yet */
+    /* error-ignored: no lock taken and no window opened yet */
   }
   removeGateTemp(); // ending by the signal below fires no 'exit' on POSIX
   removeCleanCopy(); // after the tree is killed, so no process holds its files
@@ -1427,9 +1431,9 @@ const QUEUE_SETUP = GQ.setupFrom(K, LANE_ENV_NOW);
 // GATE-FASTLANE-1: receive put this run in the fast lane (QUEUE_GATE_LANE=fast, lib/gateQueue.js receiveLane): its slot
 // is one of the fast lane's (setupFrom), and its budget is capped at gateQueue.fastMaxMin; a run that reaches the cap is
 // no verdict and runs again in the normal lane (after the gate commands, below). Only a --quick run; the full gate and
-// `ravenseat heavy` keep their lanes. The lane has gate slots of its own, not an evidence lock of its own: a run of this
-// project that records evidence (a merge's full run) holds the lock for its whole run, and a fast-lane run that records
-// evidence waits for it as any other run does (hotfix 13.12, after EVIDENCE-LOCK-1 was reverted).
+// `ravenseat heavy` keep their lanes. The lane has gate slots of its own, not an evidence lock of its own; since
+// EVIDENCE-LOCK-1 a run holds that lock only to open its window and to record (milliseconds), so a fast-lane run next
+// to a merge's full run no longer waits for the whole full run.
 const LANE_CAP_SEC = QUEUE_SETUP.lane === 'fast' && mode === 'quick' ? Math.round(QUEUE_SETUP.fastMaxMin * 60) : null;
 const UNCAPPED_BUDGET_SEC = budgetSec;
 // Hotfix 13.12 (P1-7): true once the lane's cap is what bounds this run's budget (its own budget was longer, or none, or
@@ -1499,11 +1503,12 @@ function lostHold(what, why) {
   process.exit(3);
 }
 
-// The evidence lock (red team RT-03, __tests__/redteam/rt03-two-sessions.test.ts). The tamper check compares the whole
-// store before and after the run, so a second run of this project recording evidence at the same time (a second session,
-// or two tracks received at once, both quick enough to skip the gate queue) read as tampering: both runs went red and
-// receive stopped for the owner. One recording run per store at a time, the slot mechanism of the gate queue (a dead
-// holder is taken over). A nested run (a gate command that runs gates.mjs) never waits for the lock its parent holds: it
+// The evidence lock (red team RT-03, __tests__/redteam/rt03-two-sessions.test.ts). EVIDENCE-LOCK-1: a recording run
+// holds it only to open its window (lib/gateEvidence.js openWindow: the snapshot the tamper check compares, kept in this
+// process) and, after its commands, to record (recordRun); the gate commands of two runs of one project run side by
+// side, and a write another run made under the lock during the window is no tampering, while a write outside it still is
+// (measured 13.12 before: one merge's full run held it 1,605 s and receives waited 20-30 min). The slot mechanism of the
+// gate queue (a dead holder is taken over). A nested run (a gate command that runs gates.mjs) never waits for the lock: it
 // records no evidence (evidenceWanted, GQ-1). Every wait ends (waitDeadline); fail open as the gate queue: a lock folder
 // that cannot be used means the old behaviour, never a stuck gate.
 // LH-T2 (lock and hang audit 07.12). LH-1: a run never holds a machine gate slot while it waits for its project's lock.
@@ -1557,9 +1562,8 @@ if (NEEDS_SLOT) await takeSlot();
 let evidenceSlot = null;
 let evidenceBeat = null;
 /**
- * Gives the evidence lock back (beat first, then the folder). LH-T2b: called right after the evidence is recorded, so
- * the flaky findings (a child process, up to a minute) and the clean copy's removal no longer keep every other gate run
- * of this project waiting; again at exit, where it does nothing when the lock is already back.
+ * Gives the evidence lock back (beat first, then the folder). EVIDENCE-LOCK-1: called right after this run's window is
+ * open, so the lock is never held while the gate commands run; again at exit, where it does nothing when it is back.
  */
 function releaseEvidenceLock() {
   evidenceBeat?.stop();
@@ -1568,9 +1572,32 @@ function releaseEvidenceLock() {
   evidenceSlot = null;
 }
 process.on('exit', releaseEvidenceLock);
+// EVIDENCE-LOCK-1: this run's window on the store (lib/gateEvidence.js openWindow): its snapshot for the tamper check,
+// kept in this process only. recordRun closes it; any other end of the run closes it here.
+let evidenceWindow = null;
+// Review r1: the OS check of other writers' sealed run files while this run's commands run (lib/gateEvidence.js
+// watchWindow, review r2: in a worker thread, so the clean copy's setup or the lock wait here never stops it). It hangs
+// on the window (window.watch): recordRun stops it under the lock, after this run's own check.
+/** `handOver`: the fast lane's cap (this run reruns itself in the normal lane, lib/gateEvidence.js closeWindow). */
+function closeEvidenceWindow({ handOver = false } = {}) {
+  if (evidenceWindow) require('./lib/gateEvidence.js').closeWindow(evidenceWindow, { handOver });
+  evidenceWindow = null;
+}
+process.on('exit', () => closeEvidenceWindow());
+/** Opens this run's window while it holds the lock (or failed open without it), then gives the lock back at once. */
+function openEvidenceWindow() {
+  const GE = require('./lib/gateEvidence.js');
+  // Review r2 F-L1: the OS queries (own start time, gone windows) ran before the lock (prepareWindow below).
+  const o = GE.openWindow(evidenceFile(), { lockHeld: true, ceilingSec: leaseStartSec(), prune: false });
+  releaseEvidenceLock();
+  evidenceWindow = o.opened ? o.window : null;
+  if (evidenceWindow) GE.watchWindow(evidenceWindow);
+  if (!o.opened) console.log('EVIDENCE: this run could not open its window on the evidence store, so it records no evidence.');
+}
 if (evidenceWanted().wanted && evidenceFile()) {
   const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
   const GE = require('./lib/gateEvidence.js');
+  GE.prepareWindow(evidenceFile());
   const lockRoot = GE.lockRoot(evidenceFile()); // RACE-1b: the one lock root lib/gateEvidence.js uses
   const who = {
     project: K.projectName ?? path.basename(K.root),
@@ -1593,8 +1620,10 @@ if (evidenceWanted().wanted && evidenceFile()) {
     evidenceSlot = s;
     if (s && QUEUE_SETUP.staleMin > 0) evidenceBeat = GQ.startBeat(s, { onLost: (why) => lostHold('the evidence lock of this project', why) });
   };
-  if (first?.ok) holdLock(first.slot);
-  else {
+  if (first?.ok) {
+    holdLock(first.slot);
+    openEvidenceWindow();
+  } else {
     // Only when another run holds the lock: a lock folder with a file error fails open in acquireWait, slot kept.
     const gaveBack = !!slot && first.holders.length > 0;
     if (gaveBack) {
@@ -1621,10 +1650,12 @@ if (evidenceWanted().wanted && evidenceFile()) {
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
     holdLock(got.slot);
     if (got.waitSec >= 1) START = startState();
+    // EVIDENCE-LOCK-1: the window opens and the lock goes back before the wait for the slot again.
+    openEvidenceWindow();
     if (gaveBack) {
-      // The lease ceiling counts from the lock, so a long wait for the slot again could pass it and end the run as
-      // NOT COMPLETED (audit 11.12): the ceiling is raised by that wait (leaseCeilingSec is 3 x budget + 10 min, so a
-      // third of the wait on the budget adds the whole wait).
+      // The window's ceiling counts from its opening, so a long wait for the slot again could pass it and let another
+      // run compact the store under this run (audit 11.12, then for the lock): the ceiling is raised by that wait
+      // (leaseCeilingSec is 3 x budget + 10 min, so a third of the wait on the budget adds the whole wait).
       const t = Date.now();
       await takeSlot();
       const waitedSec = Math.round((Date.now() - t) / 1000);
@@ -2098,6 +2129,8 @@ function leaseStartSec() {
  * the old text sees a changed text and does not take the slot. Any error leaves the ceiling as it was.
  */
 function raiseLease(grantedSec) {
+  // EVIDENCE-LOCK-1: the lock is back once the window is open, so the window's ceiling is what a pick raises.
+  if (evidenceWindow) require('./lib/gateEvidence.js').extendWindow(evidenceWindow, GBUD.leaseCeilingSec(grantedSec));
   const s = evidenceSlot;
   if (!s?.dir || !s.holder) return;
   try {
@@ -2234,6 +2267,8 @@ if (LANE_CAP_SEC && laneCapBinds && timedOutGates.size) {
   sampler?.stop();
   releaseSlot();
   releaseEvidenceLock();
+  // Review r2 F-H3: handed over, so the other windows do not count this process above the rerun it starts.
+  closeEvidenceWindow({ handOver: true });
   removeCleanCopy();
   removeGateTemp();
   console.log(
@@ -2644,6 +2679,10 @@ if (loadRemark) {
   if (logFile) fs.appendFileSync(logFile, `\n${loadRemark}\n`);
 }
 if (recorded.covered) console.log(`Evidence for ${String(START.sha).slice(0, 12)}: ${recorded.covered}.`);
+// Review r2 F-H1, F-M1: an unchecked write of another run means no evidence (never red), and a note is only a warning.
+if (recorded.unverified)
+  console.log(`EVIDENCE NOT RECORDED: ${recorded.reason}. Next: ${require('./lib/projectRoot.js').cliCommand()} gates --${mode} (the gates themselves were not judged).`);
+if (recorded.warning && !recorded.tampered) console.log(`EVIDENCE WARNING: ${recorded.warning} (this run's own check found nothing; its result stands).`);
 // A run in place that saw ignored files or a shared folder from another lockfile: the one hint (lib/gateClean.js).
 const cleanHint = recorded.entry ? GC.hint(recorded.entry, CLEAN_SETUP) : null;
 if (cleanHint) console.log(cleanHint);
@@ -2668,8 +2707,8 @@ if (surfaceChange) {
   console.log(`${text}${logFile ? `, full log: ${logFile}` : ''}`);
 } else if (recorded.tampered)
   console.log(
-    `RED: the gate evidence store changed while the gate commands ran (a gate wrote to it); the change was dropped and ` +
-      `the run recorded as red (tampered) (${total} s)${logFile ? `, full log: ${logFile}` : ''}`,
+    `RED: the gate evidence store changed while the gate commands ran (${recorded.reason ?? 'a gate wrote to it'}); the change was dropped and ` +
+      `the run recorded as red (tampered). Next: run the gate again (${require('./lib/projectRoot.js').cliCommand()} gates --${mode}) (${total} s)${logFile ? `, full log: ${logFile}` : ''}`,
   );
 else if (deltaProblem) console.log(`DELTA NOT PROVEN: ${deltaProblem} (${total} s)${logFile ? `, full log: ${logFile}` : ''}`);
 else if (mode === 'delta' && failedCount === 0 && DELTA)
