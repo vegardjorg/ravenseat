@@ -920,6 +920,7 @@ const STANDARD = Object.freeze({
     labelMap: {},
     onPush: 'off',
   },
+  repos: {}, // XREPO-DEP-1 (lib/crossRepo.js): short name -> other repo folder, relative to the main tree; depends_on "<repo>:<id>" waits until that task is done there (read-only)
   // Load guard (queueLogic.loadGuard): `next`, `start` and `fill` refuse new starts (exit 7) while free memory
   // (os.freemem / os.totalmem, percent) is below minFreeMemoryPct. null = off. `queue.mjs limit minFreeMemoryPct`
   // sets the value for the queue and wins over this one.

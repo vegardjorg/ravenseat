@@ -189,6 +189,7 @@ const ROWS = Object.freeze([
       choices: ['off', 'comment', 'close'],
       protects: 'Posts on GitHub, often public and permanent, that you did not see first.',
     }),
+  row('repos', 'project', 'object', 'Other repos', 'Short names for other repos\' folders, relative to this repo\'s root, e.g. { "repo-b": "../repo-b" }. A task may then list repo-b:T-012 in depends_on and waits until that task is done in repo-b\'s queue, which is only read. Empty = off.'),
 
   // ---- 2. Limits and cost ----
   row('limits.maxConcurrent', 'limits', 'integer', 'Concurrent tracks',
