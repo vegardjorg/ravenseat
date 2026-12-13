@@ -9,6 +9,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The full suite no longer runs the consistency and light red-team files twice, and the quick gate now skips the slow files it says it skips.
 - A receive gate with an unknown test count or with e2e files no longer takes the fast lane; cost reports skip a transcript that was only partly read.
 - The slow-file list keeps a listed file that has too few representative rows, at its listed median.
+- `ravenseat capacity` and fill now show Claude's own 7-day percent and reset from the status line, fall back to a clearly marked estimate, and no longer assume every user resets on Tuesday.
+- A delivered track frees its run slot while its receive gate runs; only a merge keeps one.
+- A bonus edit no longer asks for a new triage or plan review; a plan note that names a file path is kept.
 
 ## 0.27.0 (2026-12-13)
 
