@@ -627,6 +627,7 @@ function addFilesEdit(id) {
     if (f.length) die(`Invalid change: ${f.join('; ')}`);
     const remark = OFA.addedRemark(plan.add, { by: who });
     o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${new Date().toISOString()} ${remark}`];
+    if (plan.granted.length) o.remarks.push(`${new Date().toISOString()} ${OFA.grantedRemark(plan.granted, { by: 'auto-grant' })}`);
     if (owner) o.edited_at = new Date().toISOString();
   });
   logTime(id, 'files-added', OFA.addedRemark(plan.add, { by: who }));
