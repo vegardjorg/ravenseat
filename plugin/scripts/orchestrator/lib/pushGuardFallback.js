@@ -60,6 +60,8 @@ function irreversible(args) {
     if (/^-[A-Za-z]+$/.test(a) && a.includes('f')) return 'a forced push';
     if (/^-[A-Za-z]+$/.test(a) && a.includes('d')) return 'a branch delete';
     if (!a.startsWith('-') && a.startsWith('+')) return 'a forced push';
+    // HOOK-FAILCLOSED-1 (d): a + after the colon (HEAD:+main) reads as a forced push too; the fallback errs toward deny.
+    if (!a.startsWith('-') && a.includes(':+')) return 'a forced push';
     if (!a.startsWith('-') && a.startsWith(':') && a.length > 1) return 'a branch delete';
   }
   return null;

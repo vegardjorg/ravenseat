@@ -22,7 +22,9 @@
 //     readDenied, H4), also through an agent worktree's copy of the path, so its content never reaches a mission, a
 //     report or a transcript. The main session is never stopped (it has no agent_type).
 // Every denial is one row in the time log (lib/guardLog.js, guardLog.enabled): guard, rule, agent type, task, never the path.
-// Fails OPEN: any internal error gives no output and exit 0.
+// Fails CLOSED on an internal error up to the privatePaths decision (HOOK-FAILCLOSED-1: stdin that does not parse, a
+// rule that throws): a deny with one reason line (guards.onHookFailure "allow": no answer). The main session (no
+// agent_type) and the read-hygiene rules after that decision fail OPEN: no output and exit 0.
 // Smoke test: echo '{"agent_type":"track","tool_input":{"file_path":"CLAUDE.md"}}' | node scripts/orchestrator/hook-read-guard.mjs
 // =============================================================
 import fs from 'node:fs';
@@ -111,6 +113,48 @@ function readHint(input, agentType, abs, ti, countLines) {
   process.stdout.write(JSON.stringify(HK.context('PreToolUse', r.hint)));
 }
 
+// HOOK-FAILCLOSED-1 (a, c): true while the guard reads the payload and, for an agent, decides the privatePaths deny. An
+// error in that stretch fails closed (decideFailed); one in the read-hygiene rules after it stays open.
+let deciding = true;
+let seenInput = null;
+
+/**
+ * An internal error before the privatePaths decision (stdin that does not parse, a rule that throws): a deny with one
+ * reason line, never a silent allow, since a private file must not reach an agent unchecked. guards.onHookFailure
+ * "allow" keeps the owner's choice (no answer). The error's class goes in the reason, never its message (it can hold a
+ * path).
+ */
+function decideFailed(error) {
+  let mode = 'block';
+  try {
+    mode = require('./lib/hookFailure.js').settingOf(require('./lib/queueConfig.js').config());
+  } catch {
+    mode = 'block'; // fail-closed: an unreadable setting reads as the default
+  }
+  if (mode === 'allow') return;
+  const kind = String(error?.code ?? error?.name ?? 'Error').replace(/[^\w.-]/g, '').slice(0, 40) || 'Error';
+  const reason =
+    `read-guard (hook-read-guard.mjs): its check failed with an internal error (${kind}), so the read was stopped ` +
+    'instead of let through unchecked. Run `ravenseat doctor` and report it; guards.onHookFailure "allow" lets such reads through.';
+  let text;
+  try {
+    text = JSON.stringify(require('./lib/clients/claude/hookInput.js').deny('PreToolUse', reason));
+  } catch {
+    // The adapter would not load: exit 2 with the reason on stderr, which also blocks the call.
+    process.exitCode = 2;
+    process.stderr.write(reason);
+    return;
+  }
+  process.stdout.write(text);
+  try {
+    const GL = require('./lib/guardLog.js');
+    if (seenInput) GL.recordHook({ guard: 'read', rule: 'internal-error', decision: 'deny', input: seenInput });
+    else GL.record({ guard: 'read', rule: 'internal-error', decision: 'deny', agentType: 'unknown' });
+  } catch {
+    // error-ignored: measurement only; the deny stands without it
+  }
+}
+
 async function main() {
   const raw = await readIn();
   // The main session (no agent_type) is never stopped here: decide that before loading the guard modules.
@@ -118,6 +162,7 @@ async function main() {
   // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
   HK = require('./lib/clients/index.js').clientFor().hooks;
   const input = HK.read(raw);
+  seenInput = input;
   const agentType = require('./lib/projectRoot.js').bareAgentType(input.agent.type); // "ravenseat:track" (plugin) -> "track"
   if (!agentType) return; // main session: no effect
   V = require('./lib/trackGuard.js');
@@ -145,6 +190,8 @@ async function main() {
     logDeny(input, 'private-path');
     return;
   }
+  deciding = false; // the privatePaths decision is made; the read-hygiene rules below fail open
+
   // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
   if (rules.enabled === false) return;
   // The line count is needed when limit is missing (large files, the block limit and the read hint).
@@ -191,4 +238,8 @@ function logDeny(input, rule) {
 
 main()
   // No process.exit here: stdout must be flushed before the process exits (the guard timer is unref'd).
-  .catch(() => undefined); // error-ignored: the guard fails open and must never stop an agent
+  // HOOK-FAILCLOSED-1: an error before the privatePaths decision is a deny (decideFailed); one in the read-hygiene
+  // rules after it stays open (they only shape how an agent reads).
+  .catch((e) => {
+    if (deciding) decideFailed(e);
+  });
