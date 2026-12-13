@@ -150,16 +150,26 @@ describe('wait mode for long calls', () => {
   it('a run over the hard cap is ended and reported red as timed out', () => {
     const p = project([fakeGate('ran.txt', 30_000)]);
     const first = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1', QUEUE_WAIT_HARD_SEC: '3' });
-    const { next } = runningLine(first.out);
-    const second = p.run(next, { QUEUE_WAIT_BLOCK_SEC: '20' });
-    expect(second.code).toBe(1);
-    // The gate sleeps 30 s and the cap is 3 s: anything well under 30 s proves the run was stopped (room for a loaded machine).
-    expect(second.sec).toBeLessThan(25);
-    expect(`${second.out}${second.err}`).toMatch(/RED: .*stopped after the time budget of 3 s/);
+    const { id, next } = runningLine(first.out);
+    // GEMINI-P2-1: the test assumed one 20 s wait always sees the cap's result, and timed the whole call (node start of
+    // the CLI included) against 25 s. Under full-suite load the runner starts late and ending the tree takes long, so
+    // the wait could end first (RUNNING, exit 75) or the call pass 25 s though the cap had worked. Now: follow the
+    // printed next command as an agent does (the first wait is 1 s on purpose, so that path always runs), and read the
+    // proof from the run itself: its done file says the cap ended it (timedOut), which a gate that ran its 30 s never is.
+    let second = p.run(next, { QUEUE_WAIT_BLOCK_SEC: '1' });
+    let shown = `${second.out}${second.err}`;
+    for (let i = 0; i < 6 && second.code === 75; i++) {
+      second = p.run(runningLine(second.out).next, { QUEUE_WAIT_BLOCK_SEC: '20' });
+      shown += `${second.out}${second.err}`;
+    }
+    expect(second.code, shown).toBe(1);
+    const done = JSON.parse(fs.readFileSync(path.join(p.folder, 'runs', `${id}.done.json`), 'utf8'));
+    expect(done).toMatchObject({ exit: 1, timedOut: true });
+    expect(shown).toMatch(/RED: .*stopped after the time budget of 3 s/);
     // The gate never reached its end. Under full-suite load its node may not even have started within the 3 s cap
     // (RED-1213: ran.txt was empty), so 'start ' is not required; the RED line above is what proves the cap stopped it.
     expect(p.ran('ran.txt')).toMatch(/^(start )?$/);
-  }, 60_000);
+  }, 180_000);
 
   it('wait.blockSec 0 and QUEUE_WAIT=off keep the old blocking call', async () => {
     const off = project([fakeGate('ran.txt', 2500)], { wait: { blockSec: 0 } });
