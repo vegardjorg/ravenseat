@@ -421,3 +421,26 @@ describe('an alias around a guarded queue call (PLF-29)', () => {
     expect(AA.overrideFinding('m(){ ravenseat merge "$@"; }; m A-1 --allow-guard', { ask: false })).toBe(null);
   });
 });
+
+// PERM-10: a /decide round and a multi-task intake are one call each, so the owner gets one dialog, not one per item.
+describe('PERM-10: one ask per batch call', () => {
+  const R = 'raven' + 'seat';
+  const ON = { ask: true, boardPort: 2000 };
+  it('decide --apply <file> --by owner is one ask, rule override-by-owner, naming the command and the file', () => {
+    const f = AA.overrideFinding(`${R} decide --apply answers.json --by owner`, ON);
+    expect(f).toMatchObject({ decision: 'ask', rule: 'override-by-owner', approval: true });
+    // idsOf shows the positional words (the file, and the value "owner"); the ids and answers inside the file are not
+    // shown yet: that needs a reader in lib/approvalAsk.js (WIRE in PERM-10's track-result, DEC.answerSummary).
+    expect(f.reason).toContain(`\`${R} decide answers.json owner\` with --by owner`);
+    // One call, one reason text: no per-id question inside the one dialog.
+    expect(f.reason.match(/from the main session/g)).toHaveLength(1);
+    // Off (ASK-OFF, the default) it asks nothing, as every --by owner.
+    expect(AA.overrideFinding(`${R} decide --apply answers.json --by owner`, { ...ON, ask: false })).toBeNull();
+  });
+  it('add --file with several tasks and one --by owner is one ask for the whole file', () => {
+    const f = AA.overrideFinding(`${R} add --file tasks.json --by owner`, ON);
+    expect(f).toMatchObject({ decision: 'ask', rule: 'override-by-owner', approval: true });
+    expect(f.reason).toContain(`\`${R} add tasks.json owner\` with --by owner`);
+    expect(f.reason.match(/from the main session/g)).toHaveLength(1);
+  });
+});

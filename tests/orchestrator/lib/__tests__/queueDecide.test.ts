@@ -482,3 +482,160 @@ describe('ravenseat decide: the card fields (section 6.1 of plans/autonomi-nivaa
     expect(out.split('\n').filter((l) => l.includes('If you follow the recommendation')).length).toBe(2); // the two machine cards (approval, QA check) only
   });
 });
+
+// PERM-10: a whole /decide round in one call, so the owner's permission dialog comes once per round, not once per item.
+describe('ravenseat decide --apply <file> --by owner (PERM-10)', () => {
+  const tryRun = (...args: string[]) => {
+    try {
+      return { code: 0, out: run(...args) };
+    } catch (e: any) {
+      return { code: e.status as number, out: `${e.stdout ?? ''}${e.stderr ?? ''}` };
+    }
+  };
+  const task = (id: string) => queue().tasks.find((o: any) => o.id === id);
+  const answers = (list: unknown) => {
+    const f = join(folder, 'answers.json');
+    writeFileSync(f, JSON.stringify(list));
+    return f;
+  };
+  const logRows = () => {
+    try {
+      return readFileSync(join(folder, 'times.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
+
+  it('applies three answers in one call, each as its own owner row with the same actor', () => {
+    // A deviation makes a fix task, which needs the domain and mission of the task it comes from.
+    seedWith();
+    const f = answers([
+      { id: 'Q-1', answer: 'Vendor A', note: 'cheaper this year' },
+      { id: 'T-5', answer: 'recommended' },
+      { id: 'T-9', answer: '2', note: 'the button is cut off on mobile' },
+    ]);
+    const r = tryRun('decide', '--apply', f, '--by', 'owner');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out.split('\n').filter((l) => /^Applied /.test(l))).toEqual([
+      'Applied Q-1: ravenseat resolve Q-1 --choice 1 --answer "cheaper this year" --by owner',
+      'Applied T-5: ravenseat approve T-5 --by owner',
+      'Applied T-9: ravenseat qa deviation T-9 "the button is cut off on mobile" --by owner',
+    ]);
+    // Three writes, each recorded as the owner's, exactly as the three single commands record them.
+    expect(queue().resolved).toContain('Q-1');
+    expect(task('T-5').approved_by).toBe('owner');
+    expect(task('T-9')).toMatchObject({ qa_status: 'deviation', qa_note: 'the button is cut off on mobile' });
+    // Three decision rows in the time log, one per answer, all with the same actor (owner) from the cli.
+    const rows = logRows().filter((x: any) => x.event === 'decision');
+    expect(rows.map((x: any) => [x.key, x.chosen, x.by, x.surface])).toEqual([
+      ['decide:Q-1', 'Vendor A', 'owner', 'cli'],
+      ['approve:T-5', 'Approve', 'owner', 'cli'],
+      ['check:T-9', 'Deviation', 'owner', 'cli'],
+    ]);
+  });
+
+  it('writes the same rows as the single commands (queue and time log)', () => {
+    const strip = (v: any): any =>
+      Array.isArray(v)
+        ? v.map(strip)
+        : v && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v).filter(([k]) => !/(^|_)(at|time|ts|pid)$|^(at|time|date|from|updated)$/i.test(k)).map(([k, x]) => [k, strip(x)]))
+          : typeof v === 'string'
+            ? v.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>')
+            : v;
+    const snapshot = () => {
+      const q = queue();
+      return strip({ resolved: q.resolved, tasks: q.tasks, question: q.question, log: logRows() });
+    };
+    const start = readFileSync(join(folder, 'queue.json'), 'utf8');
+    run('resolve', 'Q-1', '--choice', '2', '--by', 'owner');
+    run('cancel', 'T-5', '--remark', 'declined: not now', '--by', 'owner');
+    run('qa', 'ok', 'T-9', '--by', 'owner');
+    const single = snapshot();
+    writeFileSync(join(folder, 'queue.json'), start);
+    rmSync(join(folder, 'times.jsonl'), { force: true });
+    const f = answers([
+      { id: 'Q-1', answer: 'recommended' },
+      { id: 'T-5', answer: 'Decline', note: 'not now' },
+      { id: 'T-9', answer: 'QA ok' },
+    ]);
+    expect(tryRun('decide', '--apply', f, '--by', 'owner').code).toBe(0);
+    expect(snapshot()).toEqual(single);
+  });
+
+  it('one bad answer stops before any write and is named by its place and id', () => {
+    const before = readFileSync(join(folder, 'queue.json'), 'utf8');
+    const bad = [
+      [{ id: 'Q-1', answer: 'recommended' }, { id: 'T-404', answer: 'recommended' }, { id: 'T-9', answer: 'QA ok' }, /answer 2 \(T-404\): not waiting on you/],
+      [{ id: 'Q-1', answer: 'recommended' }, { id: 'T-5', answer: 'Maybe' }, { id: 'T-9', answer: 'QA ok' }, /answer 2 \(T-5\): "Maybe" is not one of its options/],
+      [{ id: 'Q-1', answer: 'recommended' }, { id: 'T-9', answer: 'Deviation' }, { id: 'T-5', answer: '1' }, /answer 2 \(T-9\): "Deviation" needs a note/],
+      [{ id: 'Q-1', answer: 'recommended' }, { id: 'T-5', answer: '7' }, { id: 'T-9', answer: '1' }, /answer 2 \(T-5\): has no option 7/],
+      [{ id: 'Q-1', answer: 'recommended' }, { id: 'Q-1', answer: '1' }, { id: 'T-9', answer: '1' }, /answer 2 \(Q-1\): answered twice/],
+      [{ id: 'Q-1', answer: 'recommended' }, { id: 'T-5', answer: 'Approve', note: 'nice' }, { id: 'T-9', answer: '1' }, /answer 2 \(T-5\): "Approve" takes no note/],
+    ] as const;
+    for (const [one, two, three, why] of bad) {
+      const r = tryRun('decide', '--apply', answers([one, two, three]), '--by', 'owner');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(why);
+      expect(r.out).toContain('Nothing applied');
+      expect(r.out).not.toMatch(/^Applied /m);
+      expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
+    }
+  });
+
+  it('an answer in the own words of a question; list numbers map through the list decide printed', () => {
+    run('decide', '--json');
+    const r = tryRun('decide', '--apply', answers([{ id: '1', answer: 'Vendor C, both are too slow' }, { id: '3', answer: 'recommended' }]), '--by', 'owner');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Applied Q-1: ravenseat resolve Q-1 --answer "Vendor C, both are too slow" --by owner');
+    expect(r.out).toContain('Applied T-9: ravenseat qa ok T-9 --by owner');
+    expect(task('T-5').approved_by ?? null).toBeNull();
+  });
+
+  it('needs --by owner and a readable JSON list; refuses without writing', () => {
+    const before = readFileSync(join(folder, 'queue.json'), 'utf8');
+    const f = answers([{ id: 'T-5', answer: 'recommended' }]);
+    expect(tryRun('decide', '--apply', f).code).toBe(2);
+    const bad = join(folder, 'bad.json');
+    writeFileSync(bad, '{ not json');
+    expect(tryRun('decide', '--apply', bad, '--by', 'owner').out).toMatch(/Nothing applied: .*not readable JSON/);
+    expect(tryRun('decide', '--apply', answers({ id: 'T-5' }), '--by', 'owner').out).toMatch(/JSON list of answers/);
+    expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
+  });
+});
+
+describe('answerSummary: the answer file in one line for the permission dialog (PERM-10)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const DEC = require('../../../../plugin/scripts/orchestrator/lib/queueDecisions.js') as any;
+  it('lists every id with its answer, cut, and only "+ note" for a note', () => {
+    const s = DEC.answerSummary([
+      { id: 'Q-1', answer: 'Vendor A', note: 'a secret reason' },
+      { id: 'T-5', answer: 'recommended' },
+      { id: '$(rm -rf /)', answer: 'x'.repeat(80) },
+    ]);
+    expect(s).toMatch(/^3 answers: Q-1 = "Vendor A" \+ note; T-5 = "recommended"; \? = "x{39}…"$/);
+    expect(s).not.toContain('secret');
+    expect(DEC.answerSummary({})).toBe('not a list of answers');
+    expect(DEC.answerSummary(Array.from({ length: 14 }, (_, i) => ({ id: `T-${i}`, answer: '1' })))).toMatch(/; and 2 more$/);
+  });
+});
+
+// PERM-10 criterion 3: several tasks in one `add --file` with one --by owner is one call (so one dialog), and adds all.
+describe('add --file with several tasks and one --by owner (PERM-10)', () => {
+  it('adds every task of the file in the one call', () => {
+    const f = join(folder, 'tasks.json');
+    writeFileSync(
+      f,
+      JSON.stringify({
+        tasks: [
+          { id: 'N-1', title: 'First', class: 'K', domain: 'client', mission: 'x' },
+          { id: 'N-2', title: 'Second', class: 'K', domain: 'client', mission: 'x' },
+        ],
+      }),
+    );
+    const out = run('add', '--file', f, '--by', 'owner');
+    expect(out).toMatch(/N-1/);
+    const ids = queue().tasks.map((o: any) => o.id);
+    expect(ids).toEqual(expect.arrayContaining(['N-1', 'N-2']));
+  });
+});
