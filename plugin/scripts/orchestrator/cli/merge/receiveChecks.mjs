@@ -47,7 +47,8 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // claim is informational only. A PARTIAL track is known to be unfinished, so no gate runs for it.
   // gateEvidence.mode off (owner decision B2): a track that says gates=OK is taken at its word, nothing runs; without
   // that claim receive runs them as in own.
-  const trackSaidGreen = GE_MODE === 'off' && /^ok$/i.test(String(result?.gates ?? '').trim()) && result?.status !== 'PARTIAL';
+  // LOG-10: --rerun-gates runs the gates also where the track's word would be taken.
+  const trackSaidGreen = GE_MODE === 'off' && !rerunGates() && /^ok$/i.test(String(result?.gates ?? '').trim()) && result?.status !== 'PARTIAL';
   // RCV-DEDUP-1: one receive per track at a time, claimed before anything runs (no worktree set-up, probe or gate), so a
   // second receive of the same id stops at once and names the live run to wait for.
   claimReceive(id);
@@ -193,8 +194,17 @@ function quickCommands(o, branch) {
   return trackGates(o, { tip: git(['rev-parse', '--verify', `refs/heads/${branch}`]) }).commands;
 }
 
+/**
+ * LOG-10 (logic review 13.12): `receive --rerun-gates` has one meaning on every path: no earlier result is reused (not
+ * ravenseat's own red run, redGateReused; not its green run, greenKnown and receiveGates reuse; not the track's word with
+ * gateEvidence.mode off) and no automatic deferral (wideGateDeferred). The normal gate queue, lane and budget still
+ * apply, and the new run records its result as any run does.
+ */
+const rerunGates = () => a.includes('--rerun-gates');
+
 /** Does ravenseat's own green run on this tip and gate setup exist? Then receiveGates reuses it and runs nothing. */
 function greenKnown(branch, commands) {
+  if (rerunGates()) return false;
   const GE = require('./lib/gateEvidence.js');
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   if (!tip) return false;
@@ -227,6 +237,12 @@ function budgetStop(id, gateCheck) {
     `GATE TIMEOUT: ${id}'s quick gates stopped at the time budget with no failing test: ${why}. That is neither green ` +
       'nor red, so no fix round is written; the review package and the reviewers go on.',
   );
+  // LOG-10: the owner asked for a new run; say plainly that the gate queue or the budget gave none.
+  if (rerunGates())
+    console.log(
+      `NO NEW GATE RESULT: --rerun-gates asked for a fresh run of ${id}'s quick gates, but ${rec.evidence_id ? 'the run stopped at its time budget' : 'the gate queue or the evidence lock gave it no start'}, ` +
+        `so no new verdict was recorded. Run ${CLI} receive ${id} --rerun-gates again when the machine is quieter.`,
+    );
   return { ...gateCheck, status: 'timeout', record: { ...rec, ok: null, timed_out: true, state: 'timeout', reason: why } };
 }
 
@@ -292,7 +308,8 @@ function wideLine(lines, share) {
 function wideGateDeferred(o, { branch }) {
   const wide = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
-  if (!wide || GE_MODE === 'off') return null;
+  // LOG-10: --rerun-gates asks for a run now, so nothing is deferred.
+  if (!wide || GE_MODE === 'off' || rerunGates()) return null;
   const commands = quickCommands(o, branch);
   if (!commands.length || greenKnown(branch, commands)) return null;
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
@@ -422,8 +439,13 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * HF-8b: the claim lives in the data folder (also with the gate queue off, and also when a green run is reused), and
  * the holder is judged by lib/pidIdentity.js holderAlive with its start time, so a pid Windows reuses after a restart
  * never holds the claim. A dead claim is removed only while it is still the one that was read.
+ * LOG-6 (logic review 13.12): receiveIntake takes the claim before its first write to the package folder (rev-<id> is
+ * removed and made again there), so a refused second receive leaves the live receive's package untouched. A second call
+ * in the same process (receiveEvidence) keeps the claim it already holds.
  */
-function claimReceive(id) {
+const claimedHere = new Set();
+export function claimReceive(id) {
+  if (claimedHere.has(String(id))) return;
   const dir = path.join(FOLDER, 'receive-claims');
   const project = String(CONFIG.projectName ?? path.basename(GIT_ROOT)).replace(/[^\w.-]+/g, '_');
   const file = path.join(dir, `${project}--${String(id).replace(/[^\w.-]+/g, '_')}.json`);
@@ -438,6 +460,7 @@ function claimReceive(id) {
   for (let i = 0; i < 2; i++) {
     try {
       fs.writeFileSync(file, body, { flag: 'wx' });
+      claimedHere.add(String(id));
       process.on('exit', () => {
         try {
           if (JSON.parse(fs.readFileSync(file, 'utf8')).pid === process.pid) fs.rmSync(file, { force: true });
@@ -531,7 +554,7 @@ const RED_LOG_AFTER_MS = 2 * 60_000;
  * broken-gate verdict read it. Returns the gate check, or null (the gates run as before).
  */
 function redGateReused(o, { branch, scratch }) {
-  if (a.includes('--rerun-gates')) return null;
+  if (rerunGates()) return null;
   const commands = quickCommands(o, branch);
   if (!commands.length) return null;
   const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
@@ -685,8 +708,11 @@ function receiveGatesInLane(o, { branch, scratch }) {
   const before = process.env[GQ.LANE_ENV];
   if (fast?.fast) process.env[GQ.LANE_ENV] = 'fast';
   const t0 = new Date().toISOString();
+  const rerun = rerunGates();
+  if (rerun && commands.length)
+    console.log(`--rerun-gates: ${o.id}'s quick gates run anew on this tip; no earlier result is reused and nothing is deferred.`);
   try {
-    return receiveGates(o, { branch, scratch });
+    return receiveGates(o, { branch, scratch, reuse: !rerun });
   } finally {
     if (fast?.fast) {
       if (before === undefined) delete process.env[GQ.LANE_ENV];
