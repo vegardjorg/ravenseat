@@ -45,6 +45,13 @@ describe('writeGuard (pure)', () => {
     // The store's temporary file, and a store outside the data folder (no track needs one anywhere).
     expect(WG.assessWrite({ agentType: 'track', filePath: at('gate-evidence.json.123.tmp'), folder: FOLDER, guardedTypes: types })).not.toBeNull();
     expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'x', 'gate-evidence.json'), folder: FOLDER, guardedTypes: types })).not.toBeNull();
+    // EVIDENCE-LOCK-1 (review r1 M1): the run folder, anywhere: a run file, the sealed list, a window, a nested file.
+    for (const f of ['000000000001-ge-x.json', 'sealed.json', path.join('windows', 'gw-1.json'), 'notes.json']) {
+      expect(WG.assessWrite({ agentType: 'track', filePath: at(path.join('gate-evidence.d', f)), folder: FOLDER, guardedTypes: types })?.reason, f).toMatch(/gate evidence/);
+      expect(WG.assessWrite({ agentType: 'track', filePath: path.join(os.tmpdir(), 'y', 'GATE-EVIDENCE.D', f), folder: FOLDER, guardedTypes: types, platform: 'win32' } as never), f).not.toBeNull();
+    }
+    expect(WG.assessWrite({ agentType: null, filePath: at(path.join('gate-evidence.d', 'sealed.json')), folder: FOLDER, guardedTypes: types })).toBeNull();
+    expect(WG.assessWrite({ agentType: 'track', filePath: at(path.join('gate-evidence.data', 'x.json')), folder: FOLDER, guardedTypes: types })).toBeNull();
     // Let through: the orchestrator, an unguarded agent type, another file, a queue.json outside the data folder.
     expect(WG.assessWrite({ agentType: null, filePath: at('gate-evidence.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
     expect(WG.assessWrite({ agentType: 'general-purpose', filePath: at('queue.json'), folder: FOLDER, guardedTypes: types, agentGuard: { enabled: true, except: ['general-purpose'] } })).toBeNull();
