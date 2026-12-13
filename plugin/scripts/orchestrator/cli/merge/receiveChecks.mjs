@@ -451,13 +451,17 @@ function claimReceive(id) {
 
 /**
  * RCV-DEDUP-1: the live wait-mode receive run of `id` (lib/pulseRuns.js runFacts: a running `receive` run whose
- * arguments name the id), the oldest first, leaving out this process's own run (its runner is this process's parent,
- * the pid in `<run>.pid`). { id, started } or null (none, or the runs folder cannot be read).
+ * arguments name the id), the oldest first, leaving out this process's own run. GEMINI-P2-1: its own run is the id the
+ * runner hands down (lib/waitMode.js RUN_ENV); the parent pid (the pid in `<run>.pid`) is only the fallback for a run
+ * started by an older version, since an extra process between runner and receive (a shell on Windows, the tree guard)
+ * breaks that match. { id, started } or null (none, or the runs folder cannot be read).
  */
 function liveReceiveRun(id) {
   try {
     const W = require('./lib/waitMode.js');
     const folder = W.runsFolder(FOLDER);
+    const ownRun = String(process.env[W.RUN_ENV] ?? '').trim() || null;
+    const isOwn = (runId) => (ownRun ? runId === ownRun : runnerPid(runId) === process.ppid);
     const now = Date.now();
     const runnerPid = (runId) => {
       try {
@@ -468,7 +472,7 @@ function liveReceiveRun(id) {
     };
     const runs = require('./lib/pulseRuns.js')
       .runFacts(FOLDER, now)
-      .filter((r) => r.command === 'receive' && (r.args ?? []).map(String).includes(String(id)) && runnerPid(r.id) !== process.ppid)
+      .filter((r) => r.command === 'receive' && (r.args ?? []).map(String).includes(String(id)) && !isOwn(r.id))
       .sort((x, y) => (y.ageMs ?? 0) - (x.ageMs ?? 0));
     if (!runs.length) return null;
     const r = runs[0];
@@ -504,14 +508,21 @@ function redGateReused(o, { branch, scratch }) {
   const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust });
   if (!known || known.ok !== false || known.kind !== 'quick' || known.tampered || known.timed_out) return null;
   const folder = scratch ?? FOLDER;
-  const logFile = path.join(folder, `gates-receive-${o.id}.log`);
+  // GEMINI-P2-1: the red run may have written its log in another scratchpad (a receive without --scratchpad, then one
+  // with another): this receive's scratchpad first, then the task's saved one, then the queue folder (as merge.mjs
+  // receivePick looks). None in the run's window: the safe rerun below.
+  const roots = [...new Set([folder, o.scratchpad ? path.resolve(o.scratchpad) : null, FOLDER].filter(Boolean).map((d) => path.resolve(d)))];
+  const at = Date.parse(known.time);
   let text = null;
-  try {
-    const at = Date.parse(known.time);
-    const mtime = fs.statSync(logFile).mtimeMs;
-    if (Number.isFinite(at) && mtime >= at - RED_LOG_BEFORE_MS && mtime <= at + RED_LOG_AFTER_MS) text = fs.readFileSync(logFile, 'utf8');
-  } catch {
-    text = null;
+  for (const root of roots) {
+    try {
+      const logFile = path.join(root, `gates-receive-${o.id}.log`);
+      const mtime = fs.statSync(logFile).mtimeMs;
+      if (Number.isFinite(at) && mtime >= at - RED_LOG_BEFORE_MS && mtime <= at + RED_LOG_AFTER_MS) text = fs.readFileSync(logFile, 'utf8');
+    } catch {
+      text = null; // error-ignored: no log in this folder, the next one is looked at
+    }
+    if (text != null) break;
   }
   if (text == null) {
     console.log(

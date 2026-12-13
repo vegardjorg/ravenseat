@@ -53,6 +53,11 @@ const KEEP_MS = 12 * 60 * 60 * 1000;
 /** GL-2: the sweep of old runs reads the folder at most this often (a marker file's mtime says when it last did). */
 const SWEEP_EVERY_MS = 15 * 60 * 1000;
 const SWEEP_MARKER = '.swept';
+/**
+ * GEMINI-P2-1: the environment variable that gives a wait-mode run's command its own run id. Receive's dedup used to
+ * match its runner by process.ppid, which an extra process between them (a shell on Windows, the tree guard) breaks.
+ */
+const RUN_ENV = 'RAVENSEAT_WAIT_RUN';
 /** A run whose runner has not written its pid yet counts as starting for this long. */
 const STARTING_MS = 30_000;
 /**
@@ -327,7 +332,8 @@ function startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, e
       windowsHide: true,
       stdio: ['ignore', out, err],
       // The command it runs never uses the wait mode itself. Hidden windows passed on to everything below it (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
-      env: hiddenWindowsEnv({ ...env, QUEUE_WAIT: 'off' }),
+      // RUN_ENV: the command knows its own run by id (receive leaves it out of the live runs it names; GEMINI-P2-1).
+      env: hiddenWindowsEnv({ ...env, QUEUE_WAIT: 'off', [RUN_ENV]: id }),
     });
     runner.unref();
   } finally {
@@ -491,6 +497,7 @@ module.exports = {
   DEFAULT_BLOCK_SEC,
   MAX_BLOCK_SEC,
   RUNNING_EXIT,
+  RUN_ENV,
   COMMANDS,
   setupFrom,
   bashTimeoutMs,
