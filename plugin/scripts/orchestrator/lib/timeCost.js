@@ -270,6 +270,54 @@ function apiErrorKind(r) {
   return E().entry(r).apiError?.kind ?? null;
 }
 
+// ---- Output split (COST-ORCH-1): thinking, text and tool call arguments ------------------------------------------
+
+/** The characters of one turn, kept per message id (a streamed message spans several rows). */
+function charsOf(map, id) {
+  let c = map.get(id);
+  if (!c) map.set(id, (c = { text: 0, tool: 0, seen: new Set() }));
+  return c;
+}
+
+/** Adds the text blocks of one assistant row to its turn (a block repeated on a later row of the message counts once). */
+function addOutputChars(map, id, parts) {
+  for (const p of parts ?? []) {
+    if (p?.kind !== 'text' || typeof p.text !== 'string' || !p.text) continue;
+    const c = charsOf(map, id);
+    const key = `${p.text.length}:${p.text.slice(0, 64)}`;
+    if (c.seen.has(key)) continue;
+    c.seen.add(key);
+    c.text += p.text.length;
+  }
+}
+
+/** Adds one tool call's arguments (as JSON) to its turn; the caller counts each tool_use id once. */
+function addToolChars(map, id, input) {
+  let n = 0;
+  try {
+    n = JSON.stringify(input ?? {}).length;
+  } catch {
+    n = 0; // error-ignored: an argument that cannot be written as JSON adds nothing
+  }
+  charsOf(map, id).tool += n;
+}
+
+/**
+ * Adds one turn's output to `split` ({ text, tool } in tokens): the output minus the turn's known thinking, divided by
+ * the characters of its text blocks and tool arguments (none: all text).
+ */
+function splitOutput(split, output, thinking, chars) {
+  const out = Number(output) || 0;
+  const think = thinking != null && Number.isFinite(Number(thinking)) ? Math.min(out, Number(thinking)) : 0;
+  const visible = Math.max(0, out - think);
+  const text = chars?.text ?? 0;
+  const tool = chars?.tool ?? 0;
+  if (text + tool > 0) {
+    split.text += (visible * text) / (text + tool);
+    split.tool += (visible * tool) / (text + tool);
+  } else split.text += visible;
+}
+
 /**
  * Computes usage from an agent transcript (JSONL). Streamed messages can span several lines with the same
  * message.id; they are counted once (last usage wins, first timestamp gives the turn's time).
@@ -284,7 +332,14 @@ function apiErrorKind(r) {
  *               thinking_turns how many did. null (not 0) when no turn reports it: older Claude Code versions and
  *               other clients do not, and an unknown must not pull a median toward zero (lib/costMeasures.js).
  *   cc_version  the Claude Code version on the last entry that carries `version` (the version the agent ended on).
- *   detail      ONLY with { detail: true } (ravenseat cost, lib/turnTools.js; the hook never asks for it, so its rows are
+ *   cache_read_after_5m  ONLY with { outputSplit: true }: the cache read tokens of the turns that came more than 5 min
+ *               after the previous turn (the reads only a 1 h cache keeps; experiment F-CACHE-TTL-1).
+ *   output_split  ONLY with { outputSplit: true } (hook-time.mjs asks for it; the other readers' result is unchanged).
+ *               COST-ORCH-1: output tokens split into { thinking, text, tool_args }, null without turns. thinking is
+ *               thinking_tokens (null when unknown); the rest of each turn's output is split between its text blocks and
+ *               its tool call arguments by their characters (an ESTIMATE: the API reports only the total). A turn without
+ *               a thinking figure has its whole output split that way, and a turn with neither counts as text.
+ *   detail     ONLY with { detail: true } (ravenseat cost, lib/turnTools.js; the hook never asks for it, so its rows are
  *               unchanged): { turns, resultChars, cwd }. turns = one entry per model turn in order: { ts, model, usage,
  *               calls: [{ id, name, input }], origin: 'user'|'notification'|null, prompt: number }, where origin and
  *               prompt are the kind and the number of the last real prompt before the turn (a system reminder, isMeta,
@@ -297,9 +352,10 @@ function apiErrorKind(r) {
  * lib/clients/claude/transcript.js readLines, so a transcript is streamed, never held whole). `onEntry(line, row, entry)`
  * is called once per parsed row (transcriptDigest uses it to keep the rows it needs in the same pass).
  * @param {string|Iterable<string>} text
- * @param {{ idleGapMin?: number, detail?: boolean, onEntry?: (line: string, row: object, entry: object) => void }} [option]
+ * @param {{ idleGapMin?: number, detail?: boolean, outputSplit?: boolean,
+ *   onEntry?: (line: string, row: object, entry: object) => void }} [option]
  */
-function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, onEntry = null } = {}) {
+function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, outputSplit = false, onEntry = null } = {}) {
   const idleMs = (Number(idleGapMin) > 0 ? Number(idleGapMin) : IDLE_GAP_MIN) * 60_000;
   const turns = new Map(); // message.id -> { usage, ts, model }
   const tool = new Set();
@@ -323,6 +379,8 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, on
   const resultChars = {};
   const replTools = {};
   const cwds = new Map();
+  // COST-ORCH-1: the characters of each turn's visible output (text blocks, tool call arguments), for output_split.
+  const outChars = new Map(); // message.id -> { text, tool, seen: Set }
   const rows = E();
   for (const line of linesOf(text)) {
     if (!line.trim()) continue;
@@ -401,9 +459,11 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, on
           : {}),
       });
     }
+    if (id) addOutputChars(outChars, id, parts);
     for (const p of e.tools) {
       if (!p.id || tool.has(p.id)) continue;
       tool.add(p.id);
+      if (id) addToolChars(outChars, id, p.input);
       const name = String(p.name ?? 'unknown');
       toolName.set(p.id, name);
       if (detail && id) turns.get(id)?.calls?.push({ id: p.id, name, input: p.input ?? {} });
@@ -424,7 +484,10 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, on
   let previousTs = null;
   let thinking = 0;
   let thinkingTurns = 0;
-  for (const { usage: u, thinking: think, ts, model } of turns.values()) {
+  const split = { text: 0, tool: 0 };
+  let readAfter5m = 0;
+  for (const [turnId, { usage: u, thinking: think, ts, model }] of turns) {
+    splitOutput(split, u.output ?? 0, think, outChars.get(turnId));
     // Thinking is part of output_tokens; the detail is only there on newer responses (absent = unknown, not 0).
     if (think != null && Number.isFinite(Number(think))) {
       thinking += Number(think);
@@ -454,6 +517,8 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, on
       const write = costUsd({ cache_written: written, cache_written_5m: five, cache_written_1h: hour ?? 0 }, key);
       cacheExpiryUsd += Math.max(0, write - costUsd({ cache_read: written }, key));
     }
+    // F-CACHE-TTL-1: the cache read of a turn more than 5 min after the previous one (a read only a 1 h cache keeps).
+    if (ts !== null && previousTs !== null && ts - previousTs > CACHE_TTL_S['5m'] * 1000) readAfter5m += read;
     if (ts !== null) previousTs = ts;
   }
   let costSum = 0;
@@ -480,6 +545,14 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, on
     cache_expiry_usd: Math.round(cacheExpiryUsd * 10000) / 10000,
     thinking_tokens: thinkingTurns ? thinking : null,
     thinking_turns: thinkingTurns,
+    ...(outputSplit
+      ? {
+          output_split: turns.size
+            ? { thinking: thinkingTurns ? thinking : null, text: Math.round(split.text), tool_args: Math.round(split.tool) }
+            : null,
+          cache_read_after_5m: readAfter5m,
+        }
+      : {}),
     cc_version: ccVersion,
     cost_usd: Math.round(costSum * 100) / 100,
     context: context.length
@@ -554,6 +627,175 @@ function isNotification(r) {
   return E().entry(r).notification;
 }
 
+// ---- Main session usage, read in steps (COST-ORCH-1) -------------------------------------------------------------
+//
+// WHY: the main (orchestrator) session's cost was only in the status line's `session` rows (USD, no tokens), so its
+// split by kind and its pulse turns lived only in the transcript, which Claude Code deletes after cleanupPeriodDays.
+// A main transcript grows for days (hundreds of MB), so it is read in steps from a saved byte offset
+// (lib/eventRows.js updateSessionUsage) and the counts are kept in a small JSON state. The rules are analyzeTranscript's:
+// a streamed message spans several rows with one message id and its LAST usage counts (the open message stays
+// `pending` until another id or a prompt comes, also across steps), a turn after a pause longer than its cache lifetime
+// that wrote more than it read is a cache expiry, and active time leaves out gaps longer than idleGapMin.
+// Pulse turns: a prompt matching PULSE_PROMPT starts one, and it lasts until the next real prompt; it is "OK only"
+// when its last answer text matches PULSE_OK. Its USD is the turns it covers (the measured method of 10.12,
+// scratchpad tok/pulse-cost.mjs).
+
+/** A queue pulse prompt: the owner's "Queue pulse ..." loop or `ravenseat rescue on`'s "Rescue pulse: ..." (leading tags skipped). */
+const PULSE_PROMPT = /^(?:\s*<[^>]+>)*\s*(?:Queue|Rescue) pulse\b/i;
+/** A pulse answer that is only OK: "Pulse HH:MM: OK" (docs/pulse-checklist.md) or a bare "OK". */
+const PULSE_OK = /^\s*(?:Pulse \d{1,2}:\d{2}:\s*)?OK\.?\s*$/i;
+
+/** An empty step state (JSON only: it is saved between hook calls). */
+function emptySessionUsage() {
+  return {
+    tokens: emptyTokens(),
+    byModel: {},
+    turns: 0,
+    cache_expiry: 0,
+    cache_expiry_usd: 0,
+    active_s: 0,
+    last_at: null,
+    last_turn_at: null,
+    pending: null,
+    prompt: null,
+    pulse: { turns: 0, ok_turns: 0, usd: 0, ok_usd: 0 },
+    cache_read_after_5m: 0,
+  };
+}
+
+/** The numbers of an adapter usage, for the state (no raw object). */
+const usageCounts = (u) => ({
+  input: u?.input ?? 0,
+  output: u?.output ?? 0,
+  cacheRead: u?.cacheRead ?? 0,
+  cacheWritten: u?.cacheWritten ?? 0,
+  cache5m: u?.cache5m ?? null,
+  cache1h: u?.cache1h ?? null,
+});
+
+/** Counts the pending message as a turn (tokens, model, expiry, the open prompt's USD). Mutates `s`. */
+function commitPending(s) {
+  const p = s.pending;
+  if (!p) return;
+  s.pending = null;
+  const u = p.usage;
+  const key = p.model ?? DEFAULT_MODEL;
+  addCounts(s.tokens, u);
+  s.byModel[key] ??= emptyTokens();
+  addCounts(s.byModel[key], u);
+  s.turns++;
+  const one = emptyTokens();
+  addCounts(one, u);
+  const usd = costUsd(one, key);
+  const written = u.cacheWritten ?? 0;
+  const hour = u.cache1h;
+  const ttl = (hour ?? 0) > 0 ? CACHE_TTL_S['1h'] : CACHE_TTL_S['5m'];
+  if (p.at != null && s.last_turn_at != null && p.at - s.last_turn_at > ttl * 1000 && written > (u.cacheRead ?? 0)) {
+    s.cache_expiry++;
+    const five = u.cache5m ?? (hour == null ? written : 0);
+    const write = costUsd({ cache_written: written, cache_written_5m: five, cache_written_1h: hour ?? 0 }, key);
+    s.cache_expiry_usd += Math.max(0, write - costUsd({ cache_read: written }, key));
+  }
+  if (p.at != null && s.last_turn_at != null && p.at - s.last_turn_at > CACHE_TTL_S['5m'] * 1000)
+    s.cache_read_after_5m = (s.cache_read_after_5m ?? 0) + (u.cacheRead ?? 0);
+  if (p.at != null) s.last_turn_at = p.at;
+  if (s.prompt) {
+    s.prompt.usd += usd;
+    if (s.prompt.pulse) s.pulse.usd += usd;
+  }
+}
+
+/** Closes the open prompt (an OK-only pulse is counted now) and opens the next one. Mutates `s`. */
+function nextPrompt(s, pulse) {
+  commitPending(s);
+  const open = s.prompt;
+  if (open?.pulse && open.ok) {
+    s.pulse.ok_turns++;
+    s.pulse.ok_usd += open.usd;
+  }
+  s.prompt = { pulse, usd: 0, ok: false };
+  if (pulse) s.pulse.turns++;
+}
+
+/**
+ * One step: the state after the given transcript rows (an iterable of JSONL lines, the rows after the last step).
+ * Never mutates `prev`; a broken or missing state starts empty.
+ * @param {object|null} prev  emptySessionUsage() or an earlier result
+ * @param {Iterable<string>} lines
+ * @param {{ idleGapMin?: number }} [o]
+ */
+function sessionUsageStep(prev, lines, { idleGapMin = IDLE_GAP_MIN } = {}) {
+  const s = prev && typeof prev === 'object' && prev.tokens ? JSON.parse(JSON.stringify(prev)) : emptySessionUsage();
+  const idleMs = (Number(idleGapMin) > 0 ? Number(idleGapMin) : IDLE_GAP_MIN) * 60_000;
+  const rows = E();
+  for (const line of linesOf(lines)) {
+    if (!line.trim()) continue;
+    const r = rows.parse(line);
+    if (r === undefined) continue;
+    const e = rows.entry(r);
+    const at = e.timestamp ? (e.at ?? NaN) : NaN;
+    if (!Number.isNaN(at)) {
+      if (s.last_at != null && at > s.last_at && at - s.last_at <= idleMs) s.active_s += (at - s.last_at) / 1000;
+      if (s.last_at == null || at > s.last_at) s.last_at = at;
+    }
+    if (!e.hasMessage) continue;
+    const parts = e.parts ?? [];
+    if (e.kind === 'user') {
+      if (parts.length > 0 && parts.every((p) => p.kind === 'result')) continue;
+      const pulse = PULSE_PROMPT.test(String(e.text ?? ''));
+      // A system reminder (isMeta) is no prompt, unless it carries the pulse.
+      if (pulse || !e.meta) nextPrompt(s, pulse);
+      continue;
+    }
+    if (e.kind !== 'assistant' || e.apiError || e.synthetic) continue;
+    const id = e.messageId;
+    if (id && e.usage) {
+      if (s.pending && s.pending.id !== id) commitPending(s);
+      s.pending = {
+        id,
+        usage: usageCounts(e.usage),
+        model: e.model ?? s.pending?.model ?? null,
+        at: s.pending?.at ?? (Number.isNaN(at) ? null : at),
+      };
+    }
+    const text = parts.filter((p) => p.kind === 'text' && String(p.text ?? '').trim()).pop();
+    if (text && s.prompt) s.prompt.ok = PULSE_OK.test(text.text);
+  }
+  return s;
+}
+
+/**
+ * The columns a `session` row keeps from a step state (the open message counted, the open prompt not yet: its pulse
+ * is counted when it started, its OK when the next prompt comes). USD at list price, each model at its own price;
+ * cost_by_kind adds up to own_usd.
+ * @returns {{ tokens: object, own_usd: number, cost_by_kind: { input: number, output: number, cache_read: number,
+ *   cache_write: number }, model_turns: number, cache_expiry: number, cache_expiry_usd: number, active_s: number,
+ *   pulse: { turns: number, ok_turns: number, usd: number, ok_usd: number } }|null}
+ */
+function sessionUsageFields(state) {
+  if (!state || typeof state !== 'object' || !state.tokens) return null;
+  const s = JSON.parse(JSON.stringify(state));
+  commitPending(s);
+  const kind = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  for (const [m, t] of Object.entries(s.byModel)) {
+    const c = costByKind(t, m);
+    for (const k of Object.keys(kind)) kind[k] += c[k];
+  }
+  const r4 = (x) => Math.round(x * 10000) / 10000;
+  const own = Object.values(kind).reduce((a, b) => a + b, 0);
+  return {
+    tokens: s.tokens,
+    own_usd: r4(own),
+    cost_by_kind: Object.fromEntries(Object.entries(kind).map(([k, v]) => [k, r4(v)])),
+    model_turns: s.turns,
+    cache_expiry: s.cache_expiry,
+    cache_expiry_usd: r4(s.cache_expiry_usd),
+    active_s: Math.round(s.active_s),
+    cache_read_after_5m: s.cache_read_after_5m ?? 0,
+    pulse: { turns: s.pulse.turns, ok_turns: s.pulse.ok_turns, usd: r4(s.pulse.usd), ok_usd: r4(s.pulse.ok_usd) },
+  };
+}
+
 // One formatter per time zone, made on first use. Building an Intl.DateTimeFormat is slow (it loads the zone and locale
 // data), and dayFor runs once per usage event: with a 150,000-row time log that was over half of `ravenseat cost`
 // (review 2026-11-11). A formatter with an explicit timeZone gives the same result every time, so caching it changes no
@@ -599,6 +841,9 @@ function readRows(text) {
 let projectRootLib;
 const bareAgentType = (t) => (projectRootLib ??= require('./projectRoot.js')).bareAgentType(t);
 
+/** A finite number, or null (missing or not a number). */
+const num0 = (x) => (x != null && Number.isFinite(Number(x)) ? Number(x) : null);
+
 /** The key a usage row is deduplicated on: agent_id, otherwise track + time (older manual rows). */
 const agentKey = (r) => r.agent_id ?? `${r.track ?? '?'}|${r.time}`;
 
@@ -611,6 +856,8 @@ const agentKey = (r) => r.agent_id ?? `${r.track ?? '?'}|${r.time}`;
  * type at its own price. `round` is the fix-round number when the label is `<id>-r<N>` (roundOf), else null. `model`
  * is the row's main model (the price for an event without byModel), and `cache_expiry_usd` the growth of the extra
  * cost of the turns that came after an expiry (rows from S8 on; from PC-5 the write minus the read it replaced).
+ * `output_split` (COST-ORCH-1, only when the row has one) is the growth of { thinking, text, tool_args } the same way,
+ * and `cache_read_after_5m` (likewise) the growth of the cache reads more than 5 min after the previous turn.
  * @returns {{ agent: string, type: string, track: string, round: number|null, time: string, day: string, usd: number, turns: number,
  *   cache_expiry: number, cache_expiry_usd: number, model: string|null, assumed: boolean, tokens: { input: number, output: number, cache_read: number,
  *   cache_written: number, cache_written_5m: number, cache_written_1h: number },
@@ -643,8 +890,15 @@ function usageEvents(rows, tz = TZ) {
     // byModel after one without would count the earlier usage again, so such an event falls back to tokens + model.
     const previousByModel = new Map();
     let perModel = true;
+    // COST-ORCH-1: the output split (rows from then on), grown the same way; unknown thinking counts as 0 here.
+    const previousSplit = { thinking: 0, text: 0, tool_args: 0 };
+    let previousLate = 0;
     for (const r of list) {
       const growth = grow(r.tokens, previousTok);
+      const split = r.output_split && typeof r.output_split === 'object' ? grow(r.output_split, previousSplit) : null;
+      const late = num0(r.cache_read_after_5m);
+      const lateGrowth = late == null ? null : Math.max(0, late - previousLate);
+      if (late != null) previousLate = Math.max(previousLate, late);
       const hasBy = r.byModel && typeof r.byModel === 'object' && Object.keys(r.byModel).length > 0;
       perModel = perModel && hasBy;
       let byModel;
@@ -676,6 +930,8 @@ function usageEvents(rows, tz = TZ) {
         assumed: costAssumed(r),
         tokens: growth,
         ...(byModel ? { byModel } : {}),
+        ...(split ? { output_split: split } : {}),
+        ...(lateGrowth != null ? { cache_read_after_5m: lateGrowth } : {}),
       });
       // A row without full analysis (transcript too large) can be lower than the previous one: keep the highest.
       previous = {
@@ -860,6 +1116,11 @@ module.exports = {
   analyzeTranscript,
   transcriptDigest,
   isNotification,
+  PULSE_PROMPT,
+  PULSE_OK,
+  emptySessionUsage,
+  sessionUsageStep,
+  sessionUsageFields,
   dayFor,
   readRows,
   usageEvents,

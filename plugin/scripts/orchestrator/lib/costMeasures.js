@@ -683,7 +683,301 @@ function effectLines(effects) {
   return out;
 }
 
+// ---- 6. The orchestrator's own cost split, and cost per agent type (COST-ORCH-1) ---------------------------------
+//
+// WHY: the orchestrator's cost was one status line figure, so nobody could say whether it went to cache reads of a large
+// context, cache writes, expiries or output, nor what a queue pulse costs. The session rows now carry the session's
+// own usage from its transcript (lib/eventRows.js usage columns, cumulative, read with timeCost.sessionUsageStep), and
+// the agents' done rows an estimated output split. Display only.
+
+/** The orchestrator is above this share of all measured cost (its own + every subagent): the WARN line. */
+const ORCH_WARN_PCT = 30;
+
+/** The cumulative usage numbers of a session row, flattened (null when the row has no usage columns). */
+function usageNumbers(r) {
+  if (num(r?.own_usd) == null) return null;
+  const k = r.cost_by_kind ?? {};
+  const p = r.pulse ?? {};
+  return {
+    usd: num(r.own_usd) ?? 0,
+    input: num(k.input) ?? 0,
+    output: num(k.output) ?? 0,
+    cache_read: num(k.cache_read) ?? 0,
+    cache_write: num(k.cache_write) ?? 0,
+    cache_expiry: num(r.cache_expiry_usd) ?? 0,
+    active_s: num(r.active_s) ?? 0,
+    turns: num(r.model_turns) ?? 0,
+    pulse_turns: num(p.turns) ?? 0,
+    pulse_ok_turns: num(p.ok_turns) ?? 0,
+    pulse_usd: num(p.usd) ?? 0,
+    pulse_ok_usd: num(p.ok_usd) ?? 0,
+    tok_input: num(r.tokens?.input) ?? 0,
+    tok_output: num(r.tokens?.output) ?? 0,
+    tok_cache_read: num(r.tokens?.cache_read) ?? 0,
+    tok_cache_5m: num(r.tokens?.cache_written_5m) ?? 0,
+    tok_cache_1h: num(r.tokens?.cache_written_1h) ?? 0,
+    tok_read_after_5m: num(r.cache_read_after_5m) ?? 0,
+  };
+}
+
+/**
+ * The orchestrator sessions' own cost in [from, to), from the usage columns of their session rows. A session is the
+ * orchestrator when any of its rows says so (as eventStatistics.sessionCosts). The columns are cumulative per session:
+ * the rows are ordered by `usage_at` (the read the numbers come from; a later row can carry an older read), and the
+ * window gets the growth of the rows read in it (a drop = a new count: its value). cache_write is net of cache_expiry,
+ * so cache_read + cache_write + cache_expiry + output + input = usd.
+ * @param {{ rows: object[], events?: object[], from: number, to: number, merged?: number, warnPct?: number }} x
+ *   events = timeCost.usageEvents (every subagent's cost, for the share); merged = the merged tasks of the window
+ * @returns {{ sessions: number, usd: number, by_kind: { cache_read: number, cache_write: number, cache_expiry: number,
+ *   output: number, input: number }, active_h: number, usd_per_active_hour: number|null, merged: number,
+ *   usd_per_merged: number|null, agents_usd: number, share_pct: number|null, warn: boolean, warn_pct: number,
+ *   turns: number, tokens: { input: number, output: number, cache_read: number, cache_written_5m: number,
+ *   cache_written_1h: number, cache_read_after_5m: number },
+ *   pulse: { turns: number, ok_turns: number, usd: number, ok_usd: number, usd_per_turn: number|null } }}
+ */
+function orchestratorSplit({ rows, events = [], from, to, merged = 0, warnPct = ORCH_WARN_PCT }) {
+  const inWindow = (t) => Number.isFinite(t) && t >= from && t < to;
+  const orch = new Set();
+  const per = new Map();
+  for (const r of rows ?? []) {
+    if (r?.event !== 'session' || !r.session_id) continue;
+    if (r.orchestrator === true) orch.add(r.session_id);
+    const n = usageNumbers(r);
+    const t = Date.parse(r.usage_at ?? r.time ?? '');
+    if (!n || !Number.isFinite(t)) continue;
+    if (!per.has(r.session_id)) per.set(r.session_id, []);
+    per.get(r.session_id).push({ t, n });
+  }
+  const keys = Object.keys(usageNumbers({ own_usd: 0 }));
+  const sum = Object.fromEntries(keys.map((k) => [k, 0]));
+  let sessions = 0;
+  for (const [id, list] of per) {
+    if (!orch.has(id)) continue;
+    list.sort((a, b) => a.t - b.t);
+    const previous = Object.fromEntries(keys.map((k) => [k, 0]));
+    let seen = false;
+    for (const { t, n } of list) {
+      // A drop in the USD means the count started over (another transcript for the id): every number starts over.
+      const reset = n.usd < previous.usd;
+      for (const k of keys) {
+        const growth = reset ? n[k] : Math.max(0, n[k] - previous[k]);
+        if (inWindow(t)) sum[k] += growth;
+        previous[k] = n[k];
+      }
+      if (inWindow(t)) seen = true;
+    }
+    if (seen) sessions++;
+  }
+  const agents = (events ?? [])
+    .filter((h) => inWindow(Date.parse(h.time ?? '')))
+    .reduce((s, h) => s + (Number(h.usd) || 0), 0);
+  const all = sum.usd + agents;
+  const share = sessions && all > 0 ? round1((sum.usd / all) * 100) : null;
+  const activeH = sum.active_s / 3600;
+  return {
+    sessions,
+    usd: round2(sum.usd),
+    by_kind: {
+      cache_read: round2(sum.cache_read),
+      cache_write: round2(Math.max(0, sum.cache_write - sum.cache_expiry)),
+      cache_expiry: round2(sum.cache_expiry),
+      output: round2(sum.output),
+      input: round2(sum.input),
+    },
+    active_h: round1(activeH),
+    usd_per_active_hour: activeH > 0 ? round2(sum.usd / activeH) : null,
+    merged,
+    usd_per_merged: merged > 0 && sessions ? round2(sum.usd / merged) : null,
+    agents_usd: round2(agents),
+    share_pct: share,
+    warn: share != null && share > warnPct,
+    warn_pct: warnPct,
+    turns: sum.turns,
+    tokens: {
+      input: sum.tok_input,
+      output: sum.tok_output,
+      cache_read: sum.tok_cache_read,
+      cache_written_5m: sum.tok_cache_5m,
+      cache_written_1h: sum.tok_cache_1h,
+      cache_read_after_5m: sum.tok_read_after_5m,
+    },
+    pulse: {
+      turns: sum.pulse_turns,
+      ok_turns: sum.pulse_ok_turns,
+      usd: round2(sum.pulse_usd),
+      ok_usd: round2(sum.pulse_ok_usd),
+      usd_per_turn: sum.pulse_turns > 0 ? round2(sum.pulse_usd / sum.pulse_turns) : null,
+    },
+  };
+}
+
+/** The orchestrator split as text lines for `ravenseat cost` (after the orchestration overhead). */
+function orchestratorSplitLines(o, label) {
+  if (!o?.sessions)
+    return [
+      `Orchestrator own cost (${label}): no token columns in its session rows yet (hook-time.mjs reads its transcript at each subagent start and stop).`,
+    ];
+  const pct = (x) => (o.usd > 0 ? `${Math.round((x / o.usd) * 100)} %` : '0 %');
+  const k = o.by_kind;
+  const out = [
+    `Orchestrator own cost (${label}): ${usd(o.usd)} from its transcript in ${o.sessions} session(s)` +
+      (o.usd_per_merged != null ? `, ${usd(o.usd_per_merged)} per merged task (${o.merged})` : '') +
+      (o.usd_per_active_hour != null ? `, ${usd(o.usd_per_active_hour)} per active hour (${o.active_h} h)` : ''),
+    `  cache read ${usd(k.cache_read)} (${pct(k.cache_read)}), cache write ${usd(k.cache_write)} (${pct(k.cache_write)}), ` +
+      `cache expiry ${usd(k.cache_expiry)} (${pct(k.cache_expiry)}), output ${usd(k.output)} (${pct(k.output)}), input ${usd(k.input)}`,
+  ];
+  if (o.pulse.turns)
+    out.push(
+      `  pulse turns: ${o.pulse.turns} for ${usd(o.pulse.usd)} (${usd(o.pulse.usd_per_turn)} each, ${pct(o.pulse.usd)} of its cost); ` +
+        `${o.pulse.ok_turns} answered only OK for ${usd(o.pulse.ok_usd)}`,
+    );
+  if (o.warn)
+    out.push(
+      `  WARN: the orchestrator is ${o.share_pct} % of all measured cost (its own ${usd(o.usd)} + subagents ${usd(o.agents_usd)}), over ${o.warn_pct} %`,
+    );
+  else if (o.share_pct != null) out.push(`  share: ${o.share_pct} % of all measured cost (warns over ${o.warn_pct} %)`);
+  return out;
+}
+
+/** USD per token kind of one usage event, each model at its own price (as statisticsSections prices the token mix). */
+function eventKinds(h) {
+  const by = h?.byModel && typeof h.byModel === 'object' ? Object.entries(h.byModel) : [];
+  const parts = by.length ? by.map(([m, v]) => TK.costByKind(v?.tokens, m)) : [TK.costByKind(h?.tokens, h?.model ?? undefined)];
+  const out = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  for (const p of parts) for (const key of Object.keys(out)) out[key] += p[key];
+  return out;
+}
+
+/** An empty per type entry. */
+const typeEntry = (type) => ({
+  type,
+  agents: new Set(),
+  usd: 0,
+  input_usd: 0,
+  cache_read_usd: 0,
+  cache_write_usd: 0,
+  output_usd: 0,
+  output_tokens: 0,
+  tokens: { input: 0, cache_read: 0, cache_written_5m: 0, cache_written_1h: 0, cache_read_after_5m: null },
+  split: null,
+});
+
+/**
+ * Cost per agent type in [from, to) from the usage events: USD, and per kind (input, cache read, cache write, output)
+ * the USD and the tokens, cache writes by TTL (5 min, 1 h); the cache reads of turns more than 5 min after the previous
+ * turn (the reads only a 1 h cache keeps; experiment F-CACHE-TTL-1; null for a type with no row that records it); and
+ * the output tokens split into thinking, text and tool arguments (the events with an output_split, from rows written
+ * since COST-ORCH-1; an estimate, see timeCost.analyzeTranscript). `orchestrator` (orchestratorSplit's result) adds the
+ * orchestrator's own cost as type "orchestrator" when it has sessions in the window. Sorted by USD, highest first.
+ * @returns {{ type: string, agents: number, usd: number, input_usd: number, cache_read_usd: number,
+ *   cache_write_usd: number, output_usd: number, output_tokens: number, tokens: { input: number, cache_read: number,
+ *   cache_written_5m: number, cache_written_1h: number, cache_read_after_5m: number|null },
+ *   split: { thinking: number, text: number, tool_args: number, tokens: number }|null }[]}
+ */
+function agentTypeCost(events, { from = -Infinity, to = Infinity, orchestrator = null } = {}) {
+  const per = new Map();
+  for (const h of events ?? []) {
+    const t = Date.parse(h?.time ?? '');
+    if (!Number.isFinite(t) || t < from || t >= to) continue;
+    const type = h.type ?? 'unknown';
+    if (!per.has(type)) per.set(type, typeEntry(type));
+    const p = per.get(type);
+    p.agents.add(h.agent);
+    p.usd += Number(h.usd) || 0;
+    const k = eventKinds(h);
+    p.input_usd += k.input;
+    p.cache_read_usd += k.cache_read;
+    p.cache_write_usd += k.cache_write;
+    p.output_usd += k.output;
+    p.output_tokens += Number(h.tokens?.output) || 0;
+    p.tokens.input += Number(h.tokens?.input) || 0;
+    p.tokens.cache_read += Number(h.tokens?.cache_read) || 0;
+    p.tokens.cache_written_5m += Number(h.tokens?.cache_written_5m) || 0;
+    p.tokens.cache_written_1h += Number(h.tokens?.cache_written_1h) || 0;
+    if (num(h.cache_read_after_5m) != null) p.tokens.cache_read_after_5m = (p.tokens.cache_read_after_5m ?? 0) + num(h.cache_read_after_5m);
+    if (h.output_split) {
+      p.split ??= { thinking: 0, text: 0, tool_args: 0, tokens: 0 };
+      p.split.thinking += Number(h.output_split.thinking) || 0;
+      p.split.text += Number(h.output_split.text) || 0;
+      p.split.tool_args += Number(h.output_split.tool_args) || 0;
+      p.split.tokens += Number(h.tokens?.output) || 0;
+    }
+  }
+  if (orchestrator?.sessions) {
+    const o = orchestrator;
+    const p = typeEntry('orchestrator');
+    p.sessions = o.sessions; // its "agents" are its sessions
+    p.usd = o.usd;
+    p.input_usd = o.by_kind.input;
+    p.cache_read_usd = o.by_kind.cache_read;
+    p.cache_write_usd = o.by_kind.cache_write + o.by_kind.cache_expiry;
+    p.output_usd = o.by_kind.output;
+    p.output_tokens = o.tokens?.output ?? 0;
+    p.tokens = {
+      input: o.tokens?.input ?? 0,
+      cache_read: o.tokens?.cache_read ?? 0,
+      cache_written_5m: o.tokens?.cache_written_5m ?? 0,
+      cache_written_1h: o.tokens?.cache_written_1h ?? 0,
+      cache_read_after_5m: o.tokens?.cache_read_after_5m ?? null,
+    };
+    per.set('orchestrator', p);
+  }
+  return [...per.values()]
+    .map((p) => ({
+      ...p,
+      agents: p.sessions ?? p.agents.size,
+      usd: round2(p.usd),
+      input_usd: round2(p.input_usd),
+      cache_read_usd: round2(p.cache_read_usd),
+      cache_write_usd: round2(p.cache_write_usd),
+      output_usd: round2(p.output_usd),
+    }))
+    .sort((a, b) => b.usd - a.usd);
+}
+
+/** Tokens in millions with one decimal ("12.3M"), or the plain count under 100k. */
+const tok = (x) => (Number(x) >= 1e5 ? `${(Number(x) / 1e6).toFixed(1)}M` : fmt(x));
+
+/**
+ * The per agent type lines: per type its USD, cache write and output USD and the output split where it is known, then
+ * the tokens and USD of input, cache read (and the share read more than 5 min after the previous turn) and cache write
+ * by TTL.
+ */
+function agentTypeLines(list, label, { max = 12 } = {}) {
+  if (!list?.length) return [];
+  const pct = (x, all) => (all > 0 ? `${Math.round((x / all) * 100)} %` : '0 %');
+  const out = [
+    `Cost per agent type (${label}): cache write and output; output split thinking / text / tool arguments (estimated); ` +
+      'tokens of input, cache read (after a 5 min gap) and cache write 5m / 1h',
+  ];
+  for (const p of list.slice(0, max)) {
+    const s = p.split;
+    const parts = s
+      ? (() => {
+          const all = s.thinking + s.text + s.tool_args;
+          return `  split ${pct(s.thinking, all)} / ${pct(s.text, all)} / ${pct(s.tool_args, all)}`;
+        })()
+      : '  split not recorded yet';
+    out.push(
+      `  ${p.type.padEnd(16)} ${usd(p.usd).padEnd(9)} cache write ${usd(p.cache_write_usd)} (${pct(p.cache_write_usd, p.usd)}), ` +
+        `output ${usd(p.output_usd)} (${pct(p.output_usd, p.usd)}, ${fmt(p.output_tokens)} tok)${parts}`,
+    );
+    const t = p.tokens ?? {};
+    const late = t.cache_read_after_5m == null ? 'not recorded yet' : `${tok(t.cache_read_after_5m)} (${pct(t.cache_read_after_5m, t.cache_read)})`;
+    out.push(
+      `  ${''.padEnd(16)} input ${tok(t.input)} ${usd(p.input_usd ?? 0)}, cache read ${tok(t.cache_read)} ${usd(p.cache_read_usd ?? 0)} ` +
+        `(after 5 min ${late}), cache write 5m ${tok(t.cache_written_5m)} / 1h ${tok(t.cache_written_1h)} ${usd(p.cache_write_usd)}`,
+    );
+  }
+  return out;
+}
+
 module.exports = {
+  ORCH_WARN_PCT,
+  orchestratorSplit,
+  orchestratorSplitLines,
+  agentTypeCost,
+  agentTypeLines,
   EFFECT_DAYS,
   EFFECT_METRICS,
   COST_MEASURES,

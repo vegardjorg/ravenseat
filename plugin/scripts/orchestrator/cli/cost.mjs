@@ -297,6 +297,10 @@ export function cmdCost() {
     });
     const { merged, orchestration, breakdown: where, flow } = figures;
     const efficiency = SX.efficiencyBlock({ queue, events, from, to, figures });
+    // COST-ORCH-1: the orchestrator's own cost by kind (its session rows' usage columns), per merged task and per
+    // active hour, with its pulse turns and the 30 % warning; and the cost per agent type with the output split.
+    const orchestratorSplit = CM.orchestratorSplit({ rows: rowsHere, events, from, to, merged: merged?.merged ?? 0 });
+    const agentTypes = CM.agentTypeCost(events, { from, to, orchestrator: orchestratorSplit });
     // Week over week: spend by usage time, tasks by start date, with n.
     const weeks = CM.weekOverWeek({
       queue,
@@ -319,6 +323,8 @@ export function cmdCost() {
           {
             perMerged: merged,
             orchestration,
+            orchestratorSplit,
+            agentTypes,
             breakdown: where,
             weeks,
             turns,
@@ -341,7 +347,9 @@ export function cmdCost() {
     const label = since ? `since ${since.slice(0, 10)}` : `last ${CE.WINDOW_DAYS} days`;
     for (const l of CE.perMergedLines(merged, label)) console.log(l);
     for (const l of ES.overheadLines(orchestration, label)) console.log(cut(l, WIDTH));
+    for (const l of CM.orchestratorSplitLines(orchestratorSplit, label)) console.log(cut(l, WIDTH));
     for (const l of CM.breakdownLines(where, label)) console.log(cut(l, WIDTH));
+    for (const l of CM.agentTypeLines(agentTypes, label)) console.log(cut(l, WIDTH));
     for (const l of CM.weekLines(weeks)) console.log(cut(l, WIDTH));
     for (const l of CM.turnCheckLines(turns)) console.log(cut(l, WIDTH));
     for (const l of CM.effectLines(measures)) console.log(cut(l, WIDTH));
