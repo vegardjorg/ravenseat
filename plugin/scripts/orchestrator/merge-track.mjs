@@ -942,12 +942,18 @@ function gateReuseLine() {
       const shared =
         trackFiles && baseFiles ? [...new Set([...trackFiles.filter((f) => baseFiles.includes(f)), ...baseFiles.filter((f) => GLOBAL.test(f))])] : null;
       const newest = GE.latest(rows, { sha: TIP, commands });
-      if (shared && shared.length === 0 && newest?.ok === true)
+      // The gates after a merge are also how a red or unverified base gets checked again (JAM-1 M1): reuse only when
+      // the last recorded base check is not red or unverified.
+      const last = BH.readState(path.join(require('./lib/queueConfig.js').dataFolder(), 'base-health.json'))?.current;
+      const baseOpen = last && ['red', 'unverified'].includes(last.status) ? last.status : null;
+      if (shared && shared.length === 0 && newest?.ok === true && !baseOpen)
         return (
           `REUSED TIP EVIDENCE ${TIP} | clean merge, none of the track's ${trackFiles.length} file(s) changed on the base since ` +
           `${base0.slice(0, 12)}; ravenseat's own ${newest.kind} gate run on the tip was green at ${newest.time ?? '?'} (${ms()})`
         );
-      const why = !shared
+      const why = baseOpen
+        ? `the last base check was ${baseOpen}`
+        : !shared
         ? 'the file lists could not be read'
         : shared.length
           ? `${shared.length} file(s) changed on both sides or every run depends on (${shared.slice(0, 3).join(', ')})`
