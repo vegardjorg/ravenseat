@@ -13,6 +13,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A delivered track frees its run slot while its receive gate runs; only a merge keeps one.
 - A bonus edit no longer asks for a new triage or plan review; a plan note that names a file path is kept.
 
+### Hardened
+- a guard test stops lock code from reading the holder from the first token, so an unreadable newer token cannot hide a live holder (GATE-5).
+
 ## 0.27.0 (2026-12-13)
 
 ### Added
