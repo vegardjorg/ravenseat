@@ -6,7 +6,8 @@
 // edit changes it, info shows it; (2) next leaves a codex task out and prints WAITING FOR CLIENT with the pick command;
 // client.waitingLine false hides that line; (3) start refuses it, also with --force, and leaves it waiting; (4) fill
 // starts the default task and never writes an agent line, prompt or fill entry for the codex task; fill --ids refuses
-// it; (5) pick prints the codex command with the read-only sandbox and make-queue-common --client codex.
+// it; (5) pick prints the codex command with the read-only sandbox and make-queue-common --client codex; (6) CLW-1: pick
+// reserves a fresh attempt (base, own report folder) and names it in the line; receive refuses another attempt's report.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -74,7 +75,7 @@ function setup(config: Record<string, unknown> = {}) {
     q.tasks.find((t: { id: string }) => t.id === id).status = 'review';
     fs.writeFileSync(queueFile, JSON.stringify(q));
   };
-  return { run, tasks, taskOf, scratch, inReview };
+  return { run, tasks, taskOf, scratch, inReview, g };
 }
 
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -190,12 +191,52 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(r.code, r.error + r.out).toBe(0);
     expect(p.taskOf('CX1').status).toBe('picked');
     expect(r.out).toContain('make-queue-common.mjs --client codex --out');
-    expect(r.out).toMatch(/3b\. Run it: Codex, run by hand \(read-only sandbox; not an agent of this session\) \(bash or PowerShell, not cmd\): codex exec --sandbox read-only --cd \.claude\/worktrees\/queue-CX1 --output-last-message /);
-    expect(r.out).toContain(path.join(p.scratch, 'CX1', 'track-result.md'));
-    // A default task's pick is as before: no client flag, no run line.
+    // CLW-1: the line names the attempt pick reserved and its base, and the report is the attempt's own.
+    expect(r.out).toMatch(/3b\. Run it: Codex, run by hand \(attempt a1 from base [0-9a-f]{40}; read-only sandbox; not an agent of this session\) \(bash or PowerShell, not cmd\): codex exec --sandbox read-only --cd \.claude\/worktrees\/queue-CX1 --output-last-message /);
+    expect(r.out).toContain(path.join(p.scratch, 'CX1', 'a1', 'track-result.md'));
+    // A default task's pick is as before: no client flag, no run line, no attempt.
     const d = p.run('pick', 'CL1', '--by', 'owner');
     expect(d.out).not.toContain('--client');
     expect(d.out).not.toContain('3b.');
+    expect(d.out).not.toContain('Attempt ');
+    expect(p.taskOf('CL1').attempts).toBeUndefined();
+  });
+
+  it('CLW-1: pick reserves a fresh attempt with base and report folder; receive refuses a report from another attempt', () => {
+    type Attempt = { id: string; client: string; state: string; outcome?: string; base_sha: string; artifacts: { report: string } };
+    const p = twoTasks();
+    const head = p.g(['rev-parse', 'develop']);
+    const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    const first = p.taskOf('CX1').attempts as Attempt[];
+    const report1 = path.join(p.scratch, 'CX1', 'a1', 'track-result.md');
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ id: 'a1', client: 'codex', state: 'reserved', base_sha: head });
+    expect(first[0].artifacts.report).toBe(report1);
+    expect(fs.existsSync(path.dirname(report1))).toBe(true);
+    expect(r.out).toContain(`Attempt a1 reserved for the hand run (base ${head}, report ${report1}).`);
+    expect(r.out).toContain('Add attempt=a1 to the RESULT line.');
+    // Release and pick again: a new hand run is a new attempt, and the first reservation is closed.
+    const rel = p.run('release', 'CX1');
+    expect(rel.code, rel.error + rel.out).toBe(0);
+    const again = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(again.code, again.error + again.out).toBe(0);
+    const second = p.taskOf('CX1').attempts as Attempt[];
+    expect(second.map((x) => [x.id, x.state, x.outcome ?? null])).toEqual([['a1', 'ended', 'superseded'], ['a2', 'reserved', null]]);
+    const report2 = path.join(p.scratch, 'CX1', 'a2', 'track-result.md');
+    expect(again.out).toContain(report2);
+    // Receive: a report in a2's folder that names a1 is refused before anything is recorded; one naming a2 is read.
+    p.g(['branch', 'queue/CX1']);
+    const line = (n: string) => `RESULT status=PARTIAL branch=queue/CX1 commits=0 migr=- gates=RED probe=- ownerQuestions=0 edge=- attempt=${n}\n`;
+    fs.writeFileSync(report2, line('a1'));
+    const foreign = p.run('receive', 'CX1', '--scratchpad', p.scratch);
+    expect(foreign.code).not.toBe(0);
+    expect(foreign.error + foreign.out).toContain(`CX1: the delivery is from another attempt (${report2} names attempt a1), not from the current attempt a2`);
+    expect(foreign.error + foreign.out).not.toContain('The track says');
+    fs.writeFileSync(report2, line('a2'));
+    const own = p.run('receive', 'CX1', '--scratchpad', p.scratch);
+    expect(own.error + own.out).toContain('The track says: RESULT status=PARTIAL');
+    expect(own.error + own.out).not.toContain('another attempt');
   });
 });
 

@@ -14,6 +14,10 @@ import path from 'node:path';
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AT = require('../../../../plugin/scripts/orchestrator/lib/logic/attempt.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const RS = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
 
 type Adapter = {
   id: string;
@@ -174,6 +178,94 @@ describe('host, worker and source (B1)', () => {
     expect(CL.execution('codex')).toEqual({ host: false, agentOf: [], legacySource: false });
     expect(CL.commonArgs('codex')).toEqual(['--client', 'codex']);
     expect(CL.commonArgs(undefined)).toEqual([]);
+  });
+});
+
+// CLW-1: pick reserves an attempt for a hand-run client; its line carries the attempt id, the base commit and the
+// attempt's own report path; receive refuses a RESULT line that names another attempt and still reads one with none.
+describe('hand-run attempts (CLW-1)', () => {
+  const handRun = adapters.filter((x) => !CL.runsAsAgent(x.id));
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const T0 = '2026-12-13T10:00:00.000Z';
+  const reserveFor = (adapter: Adapter, list: object[] = [], over: Record<string, unknown> = {}) =>
+    AT.reserve(list, {
+      client: adapter.id, capabilities: adapter.capabilities, round: 0, baseSha: SHA, now: T0, scratch: '/scratch',
+      taskId: 'R7', fresh: true, attemptFolder: true, ...over,
+    });
+  const descriptorFor = (id: string, attempt: { id: string, base_sha: string, artifacts: { report: string } } | null) => {
+    const fx = fixture(id);
+    return MD.missionDescriptor({ id: fx.task_id, class: fx.class, branch: fx.branch, migr_block: null }, {
+      client: id, worktree: fx.worktree, promptFile: fx.prompt_file, sandbox: fx.sandbox ?? null,
+      baseSha: attempt?.base_sha ?? null, attemptId: attempt?.id ?? null, reportFile: attempt?.artifacts.report ?? null,
+    });
+  };
+  // A path in a printed line: as it is (Codex quotes it), or escaped once more inside JSON (Antigravity's intent).
+  const shows = (line: string, p: string) => line.includes(p) || line.includes(JSON.stringify(p).slice(1, -1));
+
+  it('there is a hand-run client to check', () => {
+    expect(handRun.map((x) => x.id)).toContain('codex');
+  });
+
+  describe.each(handRun.map((x) => [x.id, x] as const))('%s', (id, adapter) => {
+    it('pick reserves a fresh attempt with its own report folder and the base commit', () => {
+      const first = reserveFor(adapter);
+      expect(first.attempt.id).toBe('a1');
+      expect(first.attempt.client).toBe(id);
+      expect(first.attempt.base_sha).toBe(SHA);
+      expect(first.attempt.artifacts.report).toBe(path.join('/scratch', 'R7', 'a1', 'track-result.md'));
+      // A second pick is a new run: a new attempt, and the earlier reservation is closed, so its report is not this one's.
+      const again = reserveFor(adapter, first.attempts, { now: '2026-12-13T10:05:00.000Z' });
+      expect(again.attempt.id).toBe('a2');
+      expect(again.attempts[0]).toMatchObject({ id: 'a1', state: 'ended', outcome: 'superseded' });
+      // Without fresh, a live reservation stays the same attempt (start and fill, unchanged).
+      expect(reserveFor(adapter, first.attempts, { fresh: false }).attempt.id).toBe('a1');
+      // Without attemptFolder (and no capability), no report path: the old newest-file rule.
+      expect(reserveFor(adapter, [], { attemptFolder: false }).attempt.artifacts).toEqual({ report: null, handover: null });
+    });
+
+    it('the hand-run line carries attempt_id, base_sha and the attempt report path', () => {
+      const { attempt } = reserveFor(adapter);
+      const d = descriptorFor(id, attempt);
+      expect(d).toMatchObject({ attempt_id: 'a1', base_sha: SHA, report_file: attempt.artifacts.report });
+      expect(adapter.dispatch(d).report).toBe(attempt.artifacts.report);
+      for (const line of [adapter.startLine(d), adapter.resumeLine(d)]) {
+        expect(line).toContain('attempt=a1');
+        expect(line).toContain(SHA);
+        expect(shows(line, attempt.artifacts.report)).toBe(true);
+        expect(line).not.toMatch(/\n/);
+      }
+    });
+
+    it('without an attempt the line is as before: no attempt, the report next to the mission file', () => {
+      const d = descriptorFor(id, null);
+      expect(d).not.toHaveProperty('attempt_id');
+      expect(d).not.toHaveProperty('report_file');
+      expect(adapter.startLine(d)).not.toMatch(/attempt=/);
+      expect(shows(adapter.startLine(d), adapter.dispatch(fixture(id)).report as string)).toBe(true);
+    });
+  });
+
+  it('receive refuses a RESULT line from another attempt and still reads one that names none', () => {
+    const { attempt } = reserveFor(handRun[0]);
+    const said = (tail: string) =>
+      RS.parseResult(`RESULT status=DONE branch=queue/R7 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-${tail}`);
+    expect(AT.resultAttempt(said(' attempt=A1'))).toBe('a1');
+    expect(AT.resultAttempt(said(''))).toBeNull();
+    for (const result of [said(' attempt=a1'), said(' attempt=A1'), said(''), null])
+      expect(AT.foreignReports(attempt, [{ from: 'track-result.md', result }])).toEqual([]);
+    const foreign = AT.foreignReports(attempt, [
+      { from: '--result', result: said('') },
+      { from: "the track's answer", result: null },
+      { from: 'track-result.md', result: said(' attempt=a0') },
+    ]);
+    expect(foreign).toEqual([{ from: 'track-result.md', named: 'a0' }]);
+    const msg: string = AT.foreignReportMessage('R7', attempt, foreign, 'ravenseat');
+    expect(msg).toContain('track-result.md names attempt a0');
+    expect(msg).toContain('not from the current attempt a1');
+    expect(msg).toContain(attempt.artifacts.report);
+    expect(msg).toContain('Nothing was received');
+    // A task without attempts (old, or a Claude pick) has nothing to compare with: nothing is foreign.
+    expect(AT.foreignReports(null, [{ from: 'x', result: said(' attempt=a9') }])).toEqual([]);
   });
 });
 

@@ -953,10 +953,31 @@ export function cmdPickable() {
     console.log(`\n${list.length} can be picked. Pick: ravenseat pick <id> --by "<who>"`);
 }
 
+/**
+ * CLW-1: makes the folder of an attempt's own report (<scratch>/<id>/a<N>/), so a hand run that writes its final
+ * message there (codex exec --output-last-message) finds the folder. Best effort: a failure is one note line.
+ */
+function attemptFolderReady(attempt) {
+  const report = attempt?.artifacts?.report;
+  if (!report) return;
+  try {
+    fs.mkdirSync(path.dirname(report), { recursive: true });
+  } catch (e) {
+    console.error(`(Could not make the attempt folder ${path.dirname(report)}: ${e?.message ?? e}; make it before the run.)`);
+  }
+}
+
 /** `ravenseat pick` (the usage is at the top of queue.mjs). */
 export function cmdPick() {
   const id = a[1];
   if (!id || id.startsWith('--')) die('pick <id> --by "<who>" [--force]');
+  // CLW-1: a task for a hand-run client (lib/logic/select.js clientWait) gets an attempt at pick, as start gives a
+  // Claude task one. Its rows, the base commit and the scratchpad are read before the lock (as fill and resume do).
+  const before = read().tasks.find((x) => x.id === id);
+  const handRun = !!(before && L.clientWait(before));
+  const scratchNow = scratchpadFor();
+  const pickHead = handRun ? git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) || null : null;
+  const pickRows = handRun ? attemptRows([before]) : [];
   const r = edit((queue) => {
     // An unknown client stops before the pick (the registry's error with the known list), as at start and fill.
     const t = queue.tasks.find((x) => x.id === id);
@@ -965,10 +986,16 @@ export function cmdPick() {
       by: val('--by'),
       force: a.includes('--force'),
       // Past blocks that are already taken (a file, a task that is not finished, an active prompt file).
-      taken: takenForMigr(queue, { scratch: scratchpadFor(), except: id }),
+      taken: takenForMigr(queue, { scratch: scratchNow, except: id }),
     });
     if (s.error) die(s.error);
-    return s;
+    // A new pick is a new hand run: a fresh attempt (never an earlier reservation, whose run may have left a report),
+    // with its own report folder. A running attempt stops the pick here, before anything is written.
+    const attempt =
+      L.clientWait(s.task)
+        ? reserveAttempt(s.task, { head: pickHead, scratch: scratchNow, rows: pickRows, fresh: true, attemptFolder: true })
+        : null;
+    return { ...s, attempt };
   });
   const o = r.task;
   const g = branchInfo(o.branch);
@@ -985,15 +1012,25 @@ export function cmdPick() {
   // gets the client's addendum (make-queue-common.mjs --client) and its adapter prints the exact command. Pure text: no
   // process is started. Friction: none, the steps were printed before too; the command is one more line.
   const other = L.clientWait(o) ? adapterFor(o) : null;
-  const scratchNow = scratchpadFor();
   const pickRoute = MR.resolveTaskRouting(o, CONFIG.models);
+  // CLW-1: the line carries the attempt, its base and its own report path; receive refuses a report from another attempt.
+  const attempt = r.attempt ?? null;
+  if (attempt) {
+    attemptFolderReady(attempt);
+    console.log(
+      `Attempt ${attempt.id} reserved for the hand run (base ${attempt.base_sha ?? 'unknown'}` +
+        `${attempt.artifacts?.report ? `, report ${attempt.artifacts.report}` : ''}). Receive takes no report that names another attempt.`,
+    );
+  }
   const runLine = other
     ? other.startLine(
         MD.missionDescriptor(o, {
           client: other.id,
           worktree: wt,
           promptFile: scratchNow ? path.join(scratchNow, `prompt-${id}.md`) : `<scratch>/prompt-${id}.md`,
-          baseSha: o.head_start ?? null,
+          baseSha: attempt?.base_sha ?? o.head_start ?? null,
+          attemptId: attempt?.id ?? null,
+          reportFile: attempt?.artifacts?.report ?? null,
           model: pickRoute.model,
           effort: pickRoute.effort,
           explicitEffort: pickRoute.explicitEffort,
@@ -1471,7 +1508,8 @@ export function cmdResume() {
       const c = AT.close(x.attempts, { outcome: 'interrupted', now: new Date().toISOString() });
       if (c.attempts) x.attempts = c.attempts;
     }
-    const reserved = reserveAttempt(x, { round, head, scratch, rows: attemptLog });
+    // CLW-1: a hand-run client's round gets its own report folder too, so its line names that report path.
+    const reserved = reserveAttempt(x, { round, head, scratch, rows: attemptLog, attemptFolder: !!L.clientWait(x) });
     if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
     // The new round is the answer to what the track asked.
     if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
@@ -1495,6 +1533,7 @@ export function cmdResume() {
     else if (answer) Object.assign(x.resumed.at(-1), answerFields);
     return reserved;
   });
+  attemptFolderReady(attempt);
   if (dead)
     console.log(
       `${id}: attempt ${dead.attempt}'s agent is gone (${AT.goneWhy(dead)}): ` +
@@ -1527,6 +1566,7 @@ export function cmdResume() {
     promptFile: prompt,
     baseSha: head,
     attemptId: attempt.id,
+    reportFile: attempt.artifacts?.report ?? null,
     model: resumeRoute.model,
     effort: resumeRoute.effort,
     explicitEffort: resumeRoute.explicitEffort,

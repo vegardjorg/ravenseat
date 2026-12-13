@@ -6,7 +6,10 @@
 // owner to run by hand, read-only first: `codex exec --sandbox read-only --cd <worktree> --output-last-message
 // <scratch>/<track>/track-result.md "<prompt>"`. The prompt (./mission.js missionPrompt) points at the mission file and
 // asks for the report as the final message, with the RESULT line first; codex writes that message to track-result.md,
-// where receive finds it. Delivery is the existing pick, deliver and receive path, and receive reruns the gates as for
+// where receive finds it. CLW-1: `pick` reserves an attempt for the run, so the line names the attempt and its base, the
+// report path is the attempt's own (<scratch>/<id>/a<N>/track-result.md, d.report_file), and the prompt asks for
+// attempt=<id> on the RESULT line; receive refuses a RESULT line that names another attempt.
+// Delivery is the existing pick, deliver and receive path, and receive reruns the gates as for
 // any track. The orchestrator (a Claude Code session) never starts a Codex task as one of its agents
 // (lib/logic/select.js clientWait); `ravenseat pick <id>` prints this command.
 //
@@ -69,8 +72,9 @@ function commandLine(bin, args) {
 
 /**
  * The worktree and the report file for a descriptor. The worktree is the descriptor's, else the one `pick` names
- * (.claude/worktrees/queue-<id>); the report goes to <scratch>/<track>/track-result.md, next to the mission file, with
- * the mission file's own separator.
+ * (.claude/worktrees/queue-<id>); the report is the attempt's own (d.report_file, CLW-1: <scratch>/<id>/a<N>/
+ * track-result.md, where receive reads only that attempt's report), else <scratch>/<track>/track-result.md, next to the
+ * mission file, with the mission file's own separator.
  */
 function places(d) {
   const worktree = d.worktree ?? `.claude/worktrees/queue-${d.task_id}`;
@@ -78,7 +82,37 @@ function places(d) {
   const sep = prompt && prompt.includes('\\') && !prompt.includes('/') ? '\\' : '/';
   const cut = prompt ? Math.max(prompt.lastIndexOf('/'), prompt.lastIndexOf('\\')) : -1;
   const scratch = cut > 0 ? prompt.slice(0, cut) : '<scratch>';
-  return { worktree, report: [scratch, d.track_id, 'track-result.md'].join(sep) };
+  const own = typeof d.report_file === 'string' && d.report_file.trim() ? d.report_file : null;
+  return { worktree, report: own ?? [scratch, d.track_id, 'track-result.md'].join(sep) };
+}
+
+/** An attempt id and a base commit as the queue writes them (a<N>, hex); anything else is left out of the prompt. */
+const PLAIN_ATTEMPT = /^[A-Za-z0-9_.-]+$/;
+const PLAIN_SHA = /^[0-9a-f]{4,64}$/i;
+
+/** The descriptor's attempt and base, when they are plain enough to print (CLW-1). */
+function attemptOf(d) {
+  const id = typeof d.attempt_id === 'string' && PLAIN_ATTEMPT.test(d.attempt_id) ? d.attempt_id : null;
+  const base = typeof d.base_sha === 'string' && PLAIN_SHA.test(d.base_sha) ? d.base_sha : null;
+  return { id, base };
+}
+
+/**
+ * CLW-1: the prompt's attempt sentence. The run names its attempt and base, and the RESULT line carries
+ * `attempt=<id>`, so receive can refuse a report from another attempt (lib/logic/attempt.js foreignReports). No quote,
+ * dollar or backtick, as for the rest of the prompt. Empty without an attempt.
+ */
+function attemptSentence(d) {
+  const { id, base } = attemptOf(d);
+  if (!id) return '';
+  const result = new Set(d.expects ?? []).has('result') ? ` Add attempt=${id} to the RESULT line.` : '';
+  return `This run is attempt ${id}${base ? ` from base ${base}` : ''}.${result}`;
+}
+
+/** The attempt part of a printed line: `attempt a2 from base <sha>; `, or empty. */
+function attemptLabel(d) {
+  const { id, base } = attemptOf(d);
+  return id ? `attempt ${id}${base ? ` from base ${base}` : ''}; ` : '';
 }
 
 /**
@@ -96,7 +130,7 @@ function dispatch(d) {
     worktree,
     FLAGS.lastMessage,
     report,
-    M.missionPrompt(d, { worktree, report }),
+    [M.missionPrompt(d, { worktree, report }), attemptSentence(d)].filter(Boolean).join(' '),
   ];
   return { command: FLAGS.bin, args, cwd: worktree, report, sandbox: FLAGS.readOnly, line: commandLine(FLAGS.bin, args) };
 }
@@ -119,12 +153,13 @@ function agentLabel() {
 
 /** The line `pick` prints for a Codex task: the command to run by hand. */
 function startLine(d) {
-  return `Codex, run by hand (read-only sandbox; not an agent of this session) ${SHELLS}: ${printable(dispatch(d))}`;
+  return `Codex, run by hand (${attemptLabel(d)}read-only sandbox; not an agent of this session) ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
 /** A fix round: a new read-only run with the round's mission (no resume here). */
 function resumeLine(d) {
-  return `Codex has no resume here; run ${d.track_id} again by hand ${SHELLS}: ${printable(dispatch(d))}`;
+  const label = attemptLabel(d);
+  return `Codex has no resume here; run ${d.track_id} again by hand${label ? ` (${label.slice(0, -2)})` : ''} ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
 /** The commands for one turn: one block that says they are run by hand, not started as agents. */

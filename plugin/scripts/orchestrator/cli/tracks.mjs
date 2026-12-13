@@ -674,8 +674,10 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null) {
 /**
  * Reserves the attempt for a start or a round on the task (the caller holds the lock; `rows` from attemptRows). The
  * client's adapter gives the id and the guard. A running attempt stops the command: nothing has been written yet.
+ * CLW-1: `fresh` (pick) never reuses a live reservation; `attemptFolder` (a hand-run client at pick and resume) gives
+ * the attempt its own report path, <scratch>/<id>/a<N>/track-result.md (lib/logic/attempt.js reserve).
  */
-export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows = [] } = {}) {
+export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows = [], fresh = false, attemptFolder = false } = {}) {
   syncAttempts(o, rows);
   const adapter = cl().clientFor(o.client);
   const r = at().reserve(o.attempts, {
@@ -687,6 +689,8 @@ export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows
     scratch,
     taskId: o.id,
     ttlMin: at().reservationTtlMin(CONFIG),
+    fresh,
+    attemptFolder,
   });
   if (r.blocked) die(at().blockMessage(o.id, r.blocked, CLI));
   o.attempts = r.attempts;

@@ -78,7 +78,8 @@ function sandboxRequested(d) {
 
 /**
  * The worktree, the mission file and the report for a descriptor, as the Codex adapter derives them (codex/index.js
- * places): the worktree is the descriptor's, else the one `pick` names; the report goes next to the mission file, in
+ * places): the worktree is the descriptor's, else the one `pick` names; the report is the attempt's own (d.report_file,
+ * CLW-1: <scratch>/<id>/a<N>/track-result.md), else it goes next to the mission file, in
  * <scratch>/<track>/track-result.md, with the mission file's own separator.
  */
 function places(d) {
@@ -122,9 +123,22 @@ function missionPrompt(d, { role, worktree, prompt, report }) {
     'If required access is denied, report the blocker cleanly instead of attempting a workaround.',
     'Start your final reply with the RESULT or FINDINGS line required by the mission, followed by the full report and any handover.',
     `Expected report artifact: ${JSON.stringify(report)}.`,
+    ...attemptLines(d),
     'A finished answer is a delivery for the orchestrator to verify, not a verified task.',
   );
   return lines.join('\n');
+}
+
+/**
+ * CLW-1: the attempt this run is (pick reserves it for a hand run), with its base commit; the RESULT line carries
+ * `attempt=<id>`, so receive can refuse a report from another attempt (lib/logic/attempt.js foreignReports). An
+ * attempt id that is not a plain word throws, as the task and track ids do; none gives no line.
+ */
+function attemptLines(d) {
+  if (d.attempt_id == null) return [];
+  if (typeof d.attempt_id !== 'string' || !ID.test(d.attempt_id)) throw new Error('Invalid attempt_id');
+  const base = typeof d.base_sha === 'string' && /^[0-9a-f]{4,64}$/i.test(d.base_sha) ? ` from base ${d.base_sha}` : '';
+  return [`This run is attempt ${d.attempt_id}${base}: add attempt=${d.attempt_id} to the RESULT line.`];
 }
 
 /**
@@ -195,7 +209,9 @@ function forExecution(execution) {
     const { worktree, report } = where;
     const message = missionPrompt(d, { role, ...where });
     const model = modelFor(d);
-    const common = { client: 'antigravity', task_id: d.task_id, attempt_id: d.attempt_id ?? null, role, model, cwd: worktree, report, message };
+    const common = {
+      client: 'antigravity', task_id: d.task_id, attempt_id: d.attempt_id ?? null, base_sha: d.base_sha ?? null, role, model, cwd: worktree, report, message,
+    };
 
     if (execution === 'native') {
       return {

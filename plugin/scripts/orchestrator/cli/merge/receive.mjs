@@ -92,6 +92,8 @@ export function receiveIntake() {
     const fresh = !file || found.report.mtimeMs > Number(o0.report_seen ?? 0);
     const reportText = file && fresh ? fs.readFileSync(file, 'utf8') : null;
     const said = fresh ? (L.parseResult(val('--result')) ?? L.parseResult(reply) ?? L.parseResult(reportText)) : null;
+    // CLW-1: another attempt's report opens no question and is not shown as this track's word.
+    if (fresh) stopOnForeignAttempt(o0, { reply, reportText, reportPath: file });
     if (said) console.log(`The track says: ${said.line}`);
     const asked = L.trackQuestion({ result: said, reportText, reply });
     ownerQuestionNote({ result: said, reportText, reply });
@@ -153,6 +155,8 @@ export function receiveIntake() {
     L.parseResult(val('--result')) ??
     L.parseResult(trackReply) ??
     L.parseResult(reportText);
+  // CLW-1: a delivery that names another attempt stops here, before anything is printed as its word or recorded.
+  stopOnForeignAttempt(o0, { reply: trackReply, reportText, reportPath: trackFound.report?.path ?? null });
   const asked = L.trackQuestion({ result, reportText, reply: trackReply });
   // Owner claims without this mission's owner mark (lib/ownerMark.js, roadmap 0æ N4): a line and a package section.
   const OM = require('./lib/ownerMark.js');
@@ -194,6 +198,22 @@ export function receiveIntake() {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
     trackFound, reportText, result, asked, suspicious, assumptions, claims,
   };
+}
+
+/**
+ * CLW-1 (lib/logic/attempt.js foreignReports): a RESULT line that names another attempt than the task's current one
+ * (`attempt=a<N>`, which the hand-run Codex and Antigravity lines ask for) stops receive with the current attempt and
+ * its report path. Each source is checked on its own: --result, the track's answer and the report file. A RESULT line
+ * without an attempt is read as before (Claude tracks, and every report from before CLW-1).
+ */
+function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
+  const attempt = AT.current(o0);
+  const foreign = AT.foreignReports(attempt, [
+    { from: '--result', result: L.parseResult(val('--result')) },
+    { from: "the track's answer", result: L.parseResult(reply) },
+    { from: reportPath ?? 'the report', result: L.parseResult(reportText) },
+  ]);
+  if (foreign.length) die(AT.foreignReportMessage(o0.id, attempt, foreign, CLI));
 }
 
 /**
