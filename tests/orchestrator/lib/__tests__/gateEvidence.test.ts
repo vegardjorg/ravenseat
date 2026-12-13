@@ -227,11 +227,9 @@ describe('setup hash, writer and legacy entries', () => {
     expect(GE.recordRun({ file, before, entry: e({ time: 'run1', setupHash: S1 }) })).toEqual({ recorded: true, tampered: false });
     expect(GE.readStore(file).entries.map((x) => x.time)).toEqual(['old', 'run1']);
 
-    // A "gate" writes a forged green entry during the next run: dropped, and the run is red (tampered). A gate command
-    // has its parent's lock token (QUEUE_EVIDENCE_LOCK), so its append writes no journal line (EVIDENCE-LOCK-1).
-    const asGate = { QUEUE_EVIDENCE_LOCK: GE.lockToken(file) };
+    // A "gate" writes a forged green entry during the next run: dropped, and the run is red (tampered).
     const before2 = GE.readStoreText(file);
-    GE.append(file, { ...e({ time: 'forged', setupHash: S1 }), sha: B } as never, { env: asGate });
+    GE.append(file, { ...e({ time: 'forged', setupHash: S1 }), sha: B } as never);
     expect(GE.recordRun({ file, before: before2, entry: e({ time: 'run2', setupHash: S1 }) })).toEqual({ recorded: true, tampered: true });
     const after = GE.readStore(file).entries;
     expect(after.map((x) => x.time)).toEqual(['old', 'run1', 'run2']);
@@ -242,7 +240,7 @@ describe('setup hash, writer and legacy entries', () => {
     const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
     temporary.push(dir2);
     const file2 = GE.storeFile(dir2);
-    GE.append(file2, e({ time: 'forged' }), { env: { QUEUE_EVIDENCE_LOCK: GE.lockToken(file2) } });
+    GE.append(file2, e({ time: 'forged' }));
     expect(GE.recordRun({ file: file2, before: null, entry: e({ time: 'run' }) }).tampered).toBe(true);
     expect(GE.readStore(file2).entries.map((x) => x.time)).toEqual(['run']);
     expect(GE.recordRun({ file: file2, before: null, entry: null })).toEqual({ recorded: false, tampered: false });

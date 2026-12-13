@@ -632,11 +632,7 @@ function nestedInStore() {
 function evidenceBefore(want) {
   if (!want.wanted) return undefined;
   const file = evidenceFile();
-  if (!file) return undefined;
-  // EVIDENCE-LOCK-1 r2: the window tells other writers to name their process chain (recordRun closes it; on exit too).
-  const GE = require('./lib/gateEvidence.js');
-  process.on('exit', () => GE.endWindow(file));
-  return GE.beforeRun(file);
+  return file ? require('./lib/gateEvidence.js').readStoreText(file) : undefined;
 }
 
 /**
@@ -691,22 +687,7 @@ function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, befor
       // --delta (DP-1): { base, cleanAfter, changed }.
       ...(deltaFields ?? {}),
     });
-    // EVIDENCE-LOCK-1: the evidence lock is taken only here, for the compare and the write (seconds), so another run of
-    // this project ran its commands beside this one; the write journal tells its locked writes from tampering.
-    const result = GE.recordRun({
-      file,
-      before: before ?? null,
-      entry,
-      tamperReason,
-      waitMs: GE.lockWaitMs(K),
-      who: { project: K.projectName ?? path.basename(K.root), kind, track },
-      onWait: (holders) =>
-        console.log(
-          `EVIDENCE: another writer is recording evidence of this project (${holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ')}); ` +
-            'this run waits for it to record its own (a record takes seconds; at most gateQueue.maxWaitMin).',
-        ),
-    });
-    if (result.lockWait) console.log('EVIDENCE: the evidence lock stayed held until gateQueue.maxWaitMin, so this run recorded no evidence (receive runs the gate again).');
+    const result = GE.recordRun({ file, before: before ?? null, entry, tamperReason });
     return { ...result, covered: result.recorded ? GE.coverageLine(entry) : '', entry: result.recorded ? entry : null };
   } catch {
     // error-ignored: no evidence is the safe direction (receive runs the gate again, the push check asks)
@@ -780,8 +761,13 @@ function removeCleanCopy() {
 function onSignal(sig) {
   if (runningChild) killTree(runningChild);
   releaseSlot();
-  // EVIDENCE-LOCK-1: no evidence lock to give back here: it is held only inside the synchronous record step
-  // (lib/gateEvidence.js recordRun), which a signal handler never interrupts.
+  // Ending by the signal below fires no 'exit' on POSIX, so the evidence lock is given back here (audit P0-7). Before
+  // its variables exist (a signal during start-up) there is nothing to give back.
+  try {
+    releaseEvidenceLock();
+  } catch {
+    /* error-ignored: no lock taken yet */
+  }
   removeGateTemp(); // ending by the signal below fires no 'exit' on POSIX
   removeCleanCopy(); // after the tree is killed, so no process holds its files
   if (process.platform === 'win32') process.exit(3221225786);
@@ -1504,14 +1490,20 @@ function lostHold(what, why) {
   process.exit(3);
 }
 
-// The evidence lock (red team RT-03, __tests__/redteam/rt03-two-sessions.test.ts). EVIDENCE-LOCK-1 (13.12): it is no
-// longer held for the whole run (a 27 min full run kept every receive of the project waiting). A run takes it only to
-// record (recordEvidence, lib/gateEvidence.js recordRun: the compare and the write, seconds), after its commands and
-// after it gave its gate slot back (LH-1: a slot holder never waits for the lock). Every write under the lock adds a
-// journal line, so a second run of this project recording beside this one is no tampering, and a change outside the
-// lock still is. A dead holder is taken over (the gate queue's slot mechanism); a nested run (a gate command that runs
-// gates.mjs) records no evidence (evidenceWanted, GQ-1). LH-15: the gate slot's holder checks at each beat that it is
-// still its own, and ends NOT COMPLETED when it is not (lostHold).
+// The evidence lock (red team RT-03, __tests__/redteam/rt03-two-sessions.test.ts). The tamper check compares the whole
+// store before and after the run, so a second run of this project recording evidence at the same time (a second session,
+// or two tracks received at once, both quick enough to skip the gate queue) read as tampering: both runs went red and
+// receive stopped for the owner. One recording run per store at a time, the slot mechanism of the gate queue (a dead
+// holder is taken over). A nested run (a gate command that runs gates.mjs) never waits for the lock its parent holds: it
+// records no evidence (evidenceWanted, GQ-1). Every wait ends (waitDeadline); fail open as the gate queue: a lock folder
+// that cannot be used means the old behaviour, never a stuck gate.
+// LH-T2 (lock and hang audit 07.12). LH-1: a run never holds a machine gate slot while it waits for its project's lock.
+// The slot comes first (its place in line stays as it was); then ONE try at the lock. When another run holds the lock,
+// the slot is given back at once, the run waits for the lock without it, and then takes its turn in the slot line again
+// (holding the lock while it waits for a slot is the safe order: a slot holder never waits for a lock). So one slow
+// project can never block every gate on the machine. LH-2: the lock holder beats like a slot holder and declares no age
+// ceiling, so a live, beating run is never taken over (a waiter ends NOT COMPLETED at its deadline instead). LH-15: both
+// holders check at each beat that what they hold is still their own, and end NOT COMPLETED when it is not (lostHold).
 let waitSec = null;
 const NEEDS_SLOT = !SKIP_QUEUE && GQ.needsSlot({ setup: QUEUE_SETUP, kind: mode, lastSec: GQ.lastDurationSec(timeLogText(), mode) });
 
@@ -1552,6 +1544,84 @@ async function takeSlot() {
 }
 
 if (NEEDS_SLOT) await takeSlot();
+
+let evidenceSlot = null;
+let evidenceBeat = null;
+/**
+ * Gives the evidence lock back (beat first, then the folder). LH-T2b: called right after the evidence is recorded, so
+ * the flaky findings (a child process, up to a minute) and the clean copy's removal no longer keep every other gate run
+ * of this project waiting; again at exit, where it does nothing when the lock is already back.
+ */
+function releaseEvidenceLock() {
+  evidenceBeat?.stop();
+  evidenceBeat = null;
+  if (evidenceSlot) GQ.release(evidenceSlot);
+  evidenceSlot = null;
+}
+process.on('exit', releaseEvidenceLock);
+if (evidenceWanted().wanted && evidenceFile()) {
+  const branchNow = (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null;
+  const GE = require('./lib/gateEvidence.js');
+  const lockRoot = GE.lockRoot(evidenceFile()); // RACE-1b: the one lock root lib/gateEvidence.js uses
+  const who = {
+    project: K.projectName ?? path.basename(K.root),
+    kind: mode,
+    track: option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix),
+    // LH-T2c (review L2): a ceiling from the budget, so a holder that beats but hangs is taken over once this run must
+    // have ended: the first run and the two reruns (command and file), each with a fresh budget, plus 10 minutes.
+    // Only a run without a budget keeps ceilingSec 0 (never taken by age while it lives and beats). GT-1b (review L3):
+    // from the budget granted now, not the ceiling a pick could reach; a pick that raises the budget raises it
+    // (raiseLease, from dynamicBudgetFor). GT-LEASE-1: never under one long full run (leaseStartSec).
+    // FAILFAST-RERUN-1: the pass over the commands a fail-fast run skipped (after a green file rerun, a fresh budget)
+    // takes the command rerun's place: a run with that pass never gets a command rerun (ranAfterFileRerun in RERUN), so
+    // it still fits in the three budgets (first run, file rerun, skipped commands).
+    ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: leaseStartSec() }),
+  };
+  // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
+  const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
+  // The lock holder beats from the moment it holds the lock, also while it waits for its slot again.
+  const holdLock = (s) => {
+    evidenceSlot = s;
+    if (s && QUEUE_SETUP.staleMin > 0) evidenceBeat = GQ.startBeat(s, { onLost: (why) => lostHold('the evidence lock of this project', why) });
+  };
+  if (first?.ok) holdLock(first.slot);
+  else {
+    // Only when another run holds the lock: a lock folder with a file error fails open in acquireWait, slot kept.
+    const gaveBack = !!slot && first.holders.length > 0;
+    if (gaveBack) {
+      releaseSlot();
+      console.log('GATE QUEUE: the evidence lock of this project is held by another run, so this run gives its slot back while it waits for the lock, then takes its turn in line again.');
+    }
+    const end = waitDeadline();
+    const got = await GQ.acquireWait({
+      root: lockRoot,
+      slots: 1,
+      pollMs: 250,
+      deadline: end,
+      who,
+      onWait: (holders) =>
+        console.log(
+          `EVIDENCE: another gate run of this project is recording evidence (${holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ')}); ` +
+            'this run waits for it, so neither reads the other as tampering. ' +
+            (GQ.budgetAfterWait(QUEUE_SETUP)
+              ? 'The wait does not count against the time budget of this run and ends at gateQueue.maxWaitMin.'
+              : 'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.'),
+        ),
+    });
+    if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
+    holdLock(got.slot);
+    if (got.waitSec >= 1) START = startState();
+    if (gaveBack) {
+      // The lease ceiling counts from the lock, so a long wait for the slot again could pass it and end the run as
+      // NOT COMPLETED (audit 11.12): the ceiling is raised by that wait (leaseCeilingSec is 3 x budget + 10 min, so a
+      // third of the wait on the budget adds the whole wait).
+      const t = Date.now();
+      await takeSlot();
+      const waitedSec = Math.round((Date.now() - t) / 1000);
+      if (waitedSec > 0 && budgetSec > 0) raiseLease(budgetSec + waitedSec / 3);
+    }
+  }
+}
 
 if (logFile) fs.writeFileSync(logFile, `gates --${mode} in ${cwd}\n`);
 
@@ -1959,7 +2029,7 @@ function dynamicBudgetFor(t0) {
     // GT-LEASE-1 (BATCH-S5 review L1): the row is this process's own (appendBudgetRow, the time measured here), so a
     // gated command that prints such a line itself and then runs long adds a trusted full row. Repeated, that slowly
     // raises the history's full budget (p90 x 1.25), but never past the ceiling: budgetFor clamps every budget at
-    // gates.budgetCeilingSec (default 5,400 s).
+    // gates.budgetCeilingSec (default 5,400 s), so the lease follows at most to 3 x that + 10 min (leaseCeilingSec).
     // A known, bounded gap: the pick line is the only signal of what the command runs.
     commandPick = pick;
     let factor = 1;
@@ -1981,8 +2051,71 @@ function dynamicBudgetFor(t0) {
     deadline = end;
     budgetSec = sec;
     budgetSource = 'gates.dynamicBudget';
+    raiseLease(budgetSec);
     return Math.max(1000, deadline - Date.now());
   };
+}
+
+/**
+ * GT-LEASE-1 (BATCH-S5 review L2): the lease ceiling a run starts with. GT-1b made it 3 x the floor budget + 10 min (it
+ * was 3 x the most a pick could reach + 10 min), and only raiseLease lifts it when a pick raises the budget. With the
+ * default floor (900 s: 3,300 s) a --quick command whose pick is the full suite (75 min by default, the measured p90 x
+ * 1.25 once there are enough full runs) outlives that ceiling whenever the raise fails (a rename over holder.json that
+ * still fails after its retries), and a waiter could take the slot of a live run. So a dynamic-budget run starts at
+ * least at one full-suite budget (capped at this run's most, MAX_BUDGET_SEC) plus 10 minutes: a long full run is
+ * covered even without the raise; its reruns still need it. A run without the dynamic budget keeps 3 x its own budget +
+ * 10 min (its commands stop at that budget), and a run without a budget keeps 0 (never taken by age while it beats).
+ * Read from the budget history file directly (testRunRows' cache is not set up yet when the lock is taken).
+ */
+function leaseStartSec() {
+  const own = GBUD.leaseCeilingSec(budgetSec);
+  if (!DYNAMIC_BUDGET || !(budgetSec > 0)) return own;
+  let rows = [];
+  try {
+    rows = GBUD.ownRows(GBUD.parseRuns(fs.readFileSync(budgetLogFile(), 'utf8')));
+  } catch {
+    rows = []; // error-ignored: no history yet: the default full-suite budget
+  }
+  const fullSec = Math.min(MAX_BUDGET_SEC, GBUD.history(rows).full.sec);
+  return Math.max(own, Math.round(fullSec + 600));
+}
+
+/**
+ * GT-1b (review L3): the evidence lock holder's age ceiling follows the granted budget, so a pick that raises the
+ * budget raises the ceiling in holder.json (lib/gateBudget.js raisedHolderText: only this holder's own file, only up).
+ * Written to a temp file in the slot folder and renamed over, so a waiter never reads half a file; a waiter that judged
+ * the old text sees a changed text and does not take the slot. Any error leaves the ceiling as it was.
+ */
+function raiseLease(grantedSec) {
+  const s = evidenceSlot;
+  if (!s?.dir || !s.holder) return;
+  try {
+    const file = path.join(s.dir, 'holder.json');
+    const ceiling = GBUD.leaseCeilingSec(grantedSec);
+    const text = GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, ceiling);
+    if (!text) return;
+    const tmp = path.join(s.dir, `holder.json.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, text);
+    // Review L1 (fix round 2): the holder is checked again right before the rename, so a waiter that took the slot
+    // while the temp file was written is not overwritten. This narrows the window to the rename itself (no
+    // compare-and-swap on every platform); a waiter only takes a slot it judged stale, and this holder is alive.
+    if (!GBUD.raisedHolderText(fs.readFileSync(file, 'utf8'), s.holder, ceiling)) {
+      fs.rmSync(tmp, { force: true });
+      return;
+    }
+    // GT-LEASE-1: on Windows a rename over holder.json fails while a waiter has it open; retried a few times
+    // (stateFile.js), and a failure that remains is one line on stderr instead of silence.
+    try {
+      require('./lib/stateFile.js').renameWithRetry(tmp, file);
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw e;
+    }
+    s.holder.ceilingSec = JSON.parse(text).ceilingSec;
+  } catch (e) {
+    // The lease keeps its first ceiling; the run itself is not affected.
+    process.stderr.write(`(gate slot: could not raise the lease ceiling: ${String(e?.message ?? e).split('\n')[0]})\n`);
+  }
 }
 
 /**
@@ -2081,10 +2214,12 @@ async function gateStep(command) {
 for (const command of gates) await gateStep(command);
 
 // GATE-FASTLANE-1 r2 (review L3): the fast lane's cap is the lane's rule, not this gate's budget, so a fast-lane run that
-// reaches it gives no verdict: nothing is logged or recorded for it, its slot goes back, and the same run starts again in
-// the normal lane (its own slots and budget), whose verdict and exit code stand.
+// reaches it gives no verdict: nothing is logged or recorded for it, its slot and the evidence lock go back (the rerun
+// takes both itself, and would otherwise wait for this process), and the same run starts again in the normal lane (its
+// own slots and budget), whose verdict and exit code stand.
 if (LANE_CAP_SEC && timedOutGates.size) {
   releaseSlot();
+  releaseEvidenceLock();
   console.log(
     `FAST LANE: ${[...timedOutGates].join(' ; ')} reached the fast lane's cap of ${LANE_CAP_SEC} s (gateQueue.fastMaxMin); ` +
       'that is no verdict, so this gate runs again in the normal lane.',
@@ -2457,6 +2592,8 @@ const recorded = recordEvidence({
     ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs], ranFiles: ranFilesOfRun() }
     : null,
 });
+// LH-T2b: the evidence is recorded, so the lock goes back now, before the flaky findings and the clean copy's removal.
+releaseEvidenceLock();
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
 // Nothing red but a command that ran nothing (NOT RUN): 4, never 0. RV-GWD: nothing red but a stall: STALL_EXIT (3).
 const untouched = !deltaProblem && !recorded.tampered && !surfaceChange;

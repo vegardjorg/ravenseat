@@ -90,8 +90,7 @@ describe('the evidence lock around append (RACE-1)', () => {
       const tick = () => (out.includes('ready') ? setTimeout(resolve, 800) : setTimeout(tick, 20));
       tick();
     });
-    // This process holds the lock already (EVIDENCE-LOCK-1: recordRun takes it itself unless told so).
-    const r = GE.recordRun({ file, before, entry: runEntry('run'), lockHeld: true });
+    const r = GE.recordRun({ file, before, entry: runEntry('run') });
     expect(GQ.release((held as { slot: unknown }).slot as never)).toBe(true);
     expect(await exited).toBe(0);
     expect(r).toEqual({ recorded: true, tampered: false });
