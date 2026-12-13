@@ -4,6 +4,8 @@
 // resume) the stops on receive's findings: PARTIAL, a secret, files that must stay out of git, red quick gates (with
 // ravenseat's own evidence on the tip: mergeGateKnown, mergeGateRun), focus markers, the catalog's stop rules, a fix
 // without a red test and the review gate; then the base gate and the done command once more.
+// MERGE-ONCE-1: when the merge runs its quick gates on the merged tree in a staging copy (stagedGateOn), mergeGateRun
+// on the tip is dropped; a red receive run on the same tip still stops here first (mergeGateKnown, no run).
 //
 // Why a module: the merge flow in steps (SPLIT-1, see cli/merge.mjs, which runs checks, steps and the after-merge part
 // in that order). Moved as it was: same output, exit codes and files. mergeChecks is cmdMerge up to the plan, cut at
@@ -36,6 +38,8 @@ const RH = require('./lib/logic/reviewHold.js');
 
 /** Set by cmdMerge when mergeGateKnown found no evidence for the tip: the gates run after the base gate check. */
 let gateRunPending = false;
+/** Set by cmdMerge when mergeGateKnown found a green run for the tip (MERGE-ONCE-1: the merged-tree run's scope). */
+let tipGreen = false;
 
 /**
  * merge in mode own or external, before the merge: the quick gates on the track tip come from ravenseat's own evidence
@@ -66,6 +70,24 @@ function mergeGateKnown(o, tip) {
   const covered = GE.coverageLine(known);
   console.log(`Gates green at ${String(tip).slice(0, 12)} (${known.kind}, ravenseat's own run at ${known.time}${covered ? `, ${covered}` : ''}); not run again.`);
   return { stop: null, run: false };
+}
+
+/**
+ * MERGE-ONCE-1 (owner 13.12: tests once at merge, once before push): does this merge run its quick gates once, on the
+ * merged tree in a staging copy, before the base moves (mergeSteps stagedMerge)? Then the separate run on the track tip
+ * (mergeGateRun) is dropped. Not on a resume (the merge is in), under gateEvidence.mode off or --force-red-gate (the record
+ * in queue.json decides there, as before), for a task with a migration block (its gates run after the migration push),
+ * or with no quick gates. An injected test runner (QUEUE_MERGE_RUNNING) takes part only when it exports `staged = true`,
+ * so the runners of the older tests keep the flow they were written for.
+ */
+export async function stagedGateOn(o, { resume = false, tip = null } = {}) {
+  if (resume || GE_MODE === 'off' || a.includes('--force-red-gate')) return false;
+  if (o?.migr_block != null && o.migr_block !== '') return false;
+  if (!trackGates(o, { tip }).commands.length) return false;
+  if (!process.env.QUEUE_MERGE_RUNNING) return true;
+  const { pathToFileURL } = await import('node:url');
+  const mod = await import(pathToFileURL(path.resolve(process.env.QUEUE_MERGE_RUNNING)).href);
+  return mod.staged === true;
 }
 
 /** The stop for a red quick gate before the merge (nothing was done). */
@@ -401,6 +423,8 @@ export async function mergeChecks() {
     const known = GE_MODE === 'off' || a.includes('--force-red-gate') ? null : mergeGateKnown(o, trackTip);
     const stop = known ? known.stop : require('./lib/gateEvidence.js').mergeStop(o.gate_check, trackTip);
     gateRunPending = known?.run === true;
+    // MERGE-ONCE-1: a green run on the tip lets the merged-tree run test only what the base added since the tip.
+    tipGreen = !!known && !known.stop && known.run === false;
     if (stop && !a.includes('--force-red-gate')) dieGateRed(id, stop, trackTip);
     // A focus marker (.only, fit, fdescribe) on an added line in a test file (lib/testWeakening.js focusHits): the gates
     // were green while most tests never ran. The one test-weakening finding that stops; testWeakening.focusStop false = off.
@@ -491,7 +515,15 @@ export async function mergeChecks() {
   // JAM-1: a run stopped only by the time budget again: the merge goes on unverified (mergeSteps prints the UNVERIFIED line
   // and writes the merged-unverified row once the merge commit exists). No owner ask: a slow suite is not broken code.
   let unverified = null;
-  if (!resume && gateRunPending) {
+  // MERGE-ONCE-1: with the merged-tree run (stagedGateOn) the tip run is dropped: that one run decides, before the base
+  // moves. A red receive run on the same tip has already stopped above (mergeGateKnown, no run).
+  const staged = resume ? false : await stagedGateOn(o, { tip: trackTip });
+  if (!resume && gateRunPending && staged)
+    console.log(
+      `No gate evidence for ${String(trackTip).slice(0, 12)} under this gate setup: the quick gates run once, on the ` +
+        `merged tree in a staging copy, before ${BASE} moves.`,
+    );
+  if (!resume && gateRunPending && !staged) {
     const s = mergeGateRun(o, { branch, scratch });
     if (s.stop) dieGateRed(id, s.stop, trackTip);
     unverified = s.unverified ?? null;
@@ -548,6 +580,6 @@ export async function mergeChecks() {
   }
   return {
     id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-    beforeMerge, wasRed, unverified,
+    beforeMerge, wasRed, unverified, staged, tipGreen,
   };
 }
