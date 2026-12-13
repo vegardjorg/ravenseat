@@ -36,11 +36,95 @@ const DOOR = require('../../lib/doorShow.js');
 const G = require('../../lib/queueGit.js');
 const MG = require('../../lib/mergeGuard.js');
 const OFA = require('../../lib/ownedFilesAdd.js');
+const AA = require('../../lib/autoAgreed.js');
 // A missing queue.json reads as an empty queue on the board (an empty board with the demo offer); a broken one throws.
 const SF = require('../../lib/stateFile.js');
 const PB = require('../../lib/stuckPiggyback.js');
 const DSEEN = require('../../lib/decideSeen.js');
 const KNOWN = require('../../lib/knownBugGate.js');
+
+/**
+ * GRANT-FILTER-2: what the board says about one task in review's protected files, with the same decision receive uses
+ * (lib/grantDecision.js through lib/autoAgreed.js grantFor, while merge.autoAgreed is on).
+ * - files: the changed protected paths only the owner can add (ownedFilesAdd.missingProtected with autoGrant), so a
+ *   file the decision grants is never shown as owner-needed;
+ * - granted: the automatic grants with their reason (ownedFilesAdd.autoGranted: the remarks, and the files added during
+ *   the track that the decision grants);
+ * - pending: the changed protected paths the decision grants that the task does not own yet (receive's AUTO-GRANT line).
+ * @param {object} task
+ * @param {string[]} changed the branch's changed paths
+ * @param {{ tasks?: object[], protectedPaths?: string[], config?: object }} o
+ * @returns {{ files: string[], granted: { path: string, reason: string }[], pending: { path: string, reason: string }[] }}
+ */
+export function reviewFiles(task, changed, { tasks = [], protectedPaths = [], config = {} } = {}) {
+  const autoGrant = AA.on(config) ? AA.grantFor(task, { config, protectedPaths }) : null;
+  const files = OFA.missingProtected(task, changed, { tasks, protectedPaths, autoGrant });
+  const granted = OFA.autoGranted(task, { protectedPaths, autoGrant });
+  const pending = [];
+  if (autoGrant)
+    for (const p of OFA.missingProtected(task, changed, { tasks, protectedPaths })) {
+      const why = autoGrant(p);
+      if (why && !granted.some((g) => g.path.toLowerCase() === p.toLowerCase())) pending.push({ path: p, reason: why });
+    }
+  return { files, granted, pending };
+}
+
+/** The time of the remark that granted `p` automatically (its leading ISO time), or null. */
+function grantTime(task, p) {
+  const key = String(p).toLowerCase();
+  for (const r of task?.remarks ?? []) {
+    const s = String(r ?? '');
+    if (!s.includes('files auto-granted') || !s.toLowerCase().includes(key)) continue;
+    const at = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s/.exec(s)?.[1];
+    if (at && Number.isFinite(Date.parse(at))) return at;
+  }
+  return null;
+}
+
+/**
+ * GRANT-FILTER-2: the automatic grants of one task in review as "Decided for you" rows (the board's Decisions view,
+ * queue-board/board/decide.js decidedForYouPart), each with the reason and how to take it back. Display only: never
+ * counted as waiting on the owner.
+ * @param {object} task
+ * @param {{ granted?: { path: string, reason: string }[], pending?: { path: string, reason: string }[] }} r reviewFiles
+ */
+export function grantRows(task, { granted = [], pending = [] } = {}, { ravenseat = 'ravenseat', now = Date.now() } = {}) {
+  if (!task?.id) return [];
+  const fallback = [task.delivered_at, task.started].find((x) => typeof x === 'string' && Number.isFinite(Date.parse(x))) ?? new Date(now).toISOString();
+  const owned = (task.owned_files ?? []).map(String);
+  const row = (g, what, undo_parts) => ({
+    source: 'auto-grant',
+    id: task.id,
+    title: task.title ?? null,
+    what,
+    category: 'Files',
+    who: 'Granted by auto-grant (lib/grantDecision.js)',
+    why: g.reason || 'plausible for the task',
+    at: grantTime(task, g.path) ?? fallback,
+    undo: [undo_parts.when, undo_parts.cli].filter(Boolean).join(': '),
+    undo_parts,
+  });
+  const out = [];
+  for (const g of granted) {
+    const rest = owned.filter((e) => e.toLowerCase() !== g.path.toLowerCase());
+    out.push(
+      row(g, `may change ${g.path} without you`, {
+        when: 'not merged',
+        cli: rest.length ? `${ravenseat} edit ${task.id} --files ${rest.join(',')}` : null,
+        note: rest.length ? 'the task keeps its other files' : 'it is the only file the task owns',
+      }),
+    );
+  }
+  for (const g of pending)
+    out.push(
+      row(g, `may add ${g.path} without you (not added yet)`, {
+        when: 'not added yet, nothing to undo',
+        cli: null,
+        note: `add it with ${ravenseat} edit ${task.id} --add-files ${g.path}; the merge stops until then`,
+      }),
+    );
+  return out;
+}
 
 /** stateData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function stateData(ctx) {
@@ -67,36 +151,48 @@ export function stateData(ctx) {
   const realGitRead = G.makeGit(ctx.REAL?.GIT_ROOT ?? ctx.GIT_ROOT);
   const BRANCH_OK = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
   let changedCache = new Map();
-  /** [{ id, files }] for the tasks in review whose branch changes protected paths they do not own. */
+  /**
+   * For the tasks in review: missing, [{ id, files }] for those whose branch changes protected paths only the owner can
+   * add; grants, their automatic grants as "Decided for you" rows (GRANT-FILTER-2, reviewFiles and grantRows).
+   */
   function missingFilesNow(queue, fresh) {
-    if (ctx.demoOn) return [];
+    const none = { missing: [], grants: [] };
+    if (ctx.demoOn) return none;
     const tasks = queue.tasks ?? [];
     const review = tasks.filter((o) => o?.status === 'review' && o.id);
-    if (!review.length) return [];
+    if (!review.length) return none;
+    const config = fresh ?? CONFIG;
+    const protectedPaths = MG.withPaths(config?.protectedPaths ?? CONFIG.protectedPaths);
+    // The grants in the remarks show even when git cannot answer (the branch is gone, no base head).
+    const grants = [];
     const head = (ref) => String(realGitRead(['rev-parse', '-q', '--verify', ref]) ?? '').trim() || null;
     const baseHead = head(`refs/heads/${BASE}`) ?? head(BASE);
-    if (!baseHead) return [];
-    const protectedPaths = MG.withPaths(fresh?.protectedPaths ?? CONFIG.protectedPaths);
     const next = new Map();
     const out = [];
     for (const o of review) {
-      const branch = ctx.branchFor(o);
-      if (!BRANCH_OK.test(branch) || branch.includes('..')) continue;
-      const tip = head(`refs/heads/${branch}`);
-      if (!tip) continue;
-      const key = `${baseHead}...${tip}`;
-      let changed = changedCache.get(key);
-      if (!changed) {
-        const raw = realGitRead(['diff', '--name-only', '--no-renames', key]);
-        if (raw == null) continue;
-        changed = String(raw).split(/\r?\n/).filter(Boolean);
-      }
-      next.set(key, changed);
-      const files = OFA.missingProtected(o, changed, { tasks, protectedPaths });
-      if (files.length) out.push({ id: o.id, files });
+      const changedFor = () => {
+        if (!baseHead) return null;
+        const branch = ctx.branchFor(o);
+        if (!BRANCH_OK.test(branch) || branch.includes('..')) return null;
+        const tip = head(`refs/heads/${branch}`);
+        if (!tip) return null;
+        const key = `${baseHead}...${tip}`;
+        let changed = changedCache.get(key);
+        if (!changed) {
+          const raw = realGitRead(['diff', '--name-only', '--no-renames', key]);
+          if (raw == null) return null;
+          changed = String(raw).split(/\r?\n/).filter(Boolean);
+        }
+        next.set(key, changed);
+        return changed;
+      };
+      const changed = changedFor();
+      const r = reviewFiles(o, changed ?? [], { tasks, protectedPaths, config });
+      grants.push(...grantRows(o, r));
+      if (changed && r.files.length) out.push({ id: o.id, files: r.files });
     }
     changedCache = next;
-    return out;
+    return { missing: out, grants };
   }
 
   /** The summary the mascot fills its placeholders from (queueMascot.numbers). null on error (the mascot skips numbers). */
@@ -387,6 +483,7 @@ export function stateData(ctx) {
     } catch (e) {
       console.error(`the focus evaluation failed: ${e?.message ?? e}`);
     }
+    const reviewFilesNow = missingFilesNow(queue, fresh);
     const data = {
       ...T.board(showQueue, {
         captureAnswers,
@@ -410,7 +507,8 @@ export function stateData(ctx) {
         // Tracks that auto mode refused, or that fail the same tool again and again (one small file, not cached either).
         toolTrouble: ctx.toolTroubleNow(queue),
         // OF-2: deliveries that change protected paths they do not own (a Decisions card with one Approve each).
-        missingFiles: missingFilesNow(queue, fresh),
+        // GRANT-FILTER-2: a path the grant decision grants is not on it.
+        missingFiles: reviewFilesNow.missing,
         baseRed: baseHealth?.status === 'red',
         dailyUsage: s?.data.keyFigures.usageToday,
         // Suitability with the same rules as queue.mjs cloud-package (queueLogic.cloudSuitable).
@@ -464,6 +562,13 @@ export function stateData(ctx) {
       boardTimeline: timeline,
     };
     if (seenStamp) data.inbox = DSEEN.hideSeen(data.inbox, DSEEN.readSeen(ctx.FOLDER), require('../../lib/queueDecisions.js'));
+    // GRANT-FILTER-2: the automatic file grants of the tasks in review under "Decided for you", with the reason and how
+    // to take each back (display only, never counted as waiting on the owner).
+    if (reviewFilesNow.grants.length && data.inbox)
+      data.inbox = {
+        ...data.inbox,
+        decided_for_you: [...reviewFilesNow.grants, ...(data.inbox.decided_for_you ?? [])].sort((a, b) => String(b.at).localeCompare(String(a.at))),
+      };
     // Each step gets status and rests; a step with only rests shows them in the title and the label (the focus line
     // reads the label, the cards and the panel the title), not as an empty step.
     if (focusEval && Array.isArray(data.focus?.stage))

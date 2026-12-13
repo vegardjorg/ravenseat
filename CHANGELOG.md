@@ -27,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat capacity` and fill now show Claude's own 7-day percent and reset from the status line, fall back to a clearly marked estimate, and no longer assume every user resets on Tuesday.
 - A delivered track frees its run slot while its receive gate runs; only a merge keeps one.
 - A bonus edit no longer asks for a new triage or plan review; a plan note that names a file path is kept.
+- the board no longer lists files the grant decision allows as owner-needed, and shows each automatic file grant under "Decided for you" with its reason and an undo command.
 
 ### Hardened
 - a guard test stops lock code from reading the holder from the first token, so an unreadable newer token cannot hide a live holder (GATE-5).
