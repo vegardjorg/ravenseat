@@ -166,7 +166,7 @@ export function saveSessionCost(folder, input, { now = Date.now(), log = timeLog
     } catch {
       orchestrator = false; // no cursor: not the orchestrator
     }
-    logged = require('./lib/timeLogRows.js').appendRows(log, ER.sessionRow({ reading, orchestrator, trigger: 'statusline' }));
+    logged = require('./lib/timeLogRows.js').appendRows(log, ER.sessionRow({ reading, orchestrator, trigger: 'statusline', usage: state.usage?.[reading.session_id] ?? null }));
   }
   ER.writeSessionState(file, ER.withSession(state, reading, { logged }));
   return logged;
