@@ -670,6 +670,8 @@ function takeReceiveLane(id) {
  * (lib/gateQueue.js receiveLane: the probe's estimate under gateQueue.fastMaxMin, at most fastReceiveMaxFiles test files
  * or unit tests only) skips the receive lane and runs its gates.mjs in the fast lane (QUEUE_GATE_LANE=fast): the fast
  * lane's own slots, a budget capped at fastMaxMin. Afterwards one GATE TIME line gives the run time apart from the waits.
+ * The fast lane skips gate slots, not the project's evidence lock: a same-project run that records evidence (a merge's
+ * full run holds the lock for its whole run) still holds a fast-lane receive up, and GATE TIME names that wait.
  */
 function receiveGatesInLane(o, { branch, scratch }) {
   const GQ = require('./lib/gateQueue.js');
@@ -715,7 +717,10 @@ function gateTimeSay(id, { from, laneWaitSec = 0, fast = false }) {
       .filter((r) => r?.event === 'gate' && r.track === id && r.kind === 'quick' && String(r.time ?? '') >= from)
       .at(-1);
     if (!row) return;
-    console.log(require('./lib/gateQueue.js').gateTimeLine({ id, ranSec: row.duration_s, slotWaitSec: row.wait_sec ?? 0, laneWaitSec, fast }));
+    // Hotfix 13.12 (P0-2): the whole time since the lane too, so a wait outside the gate queue (the evidence lock a
+    // same-project run holds, which the fast lane does not skip) is named, not hidden behind "no wait".
+    const wallSec = (Date.now() - Date.parse(from)) / 1000;
+    console.log(require('./lib/gateQueue.js').gateTimeLine({ id, ranSec: row.duration_s, slotWaitSec: row.wait_sec ?? 0, laneWaitSec, fast, wallSec }));
   } catch {
     // error-ignored: display only
   }

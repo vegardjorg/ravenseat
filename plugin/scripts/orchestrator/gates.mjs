@@ -1419,10 +1419,6 @@ const BUDGET_SETUP = GBUD.setupFrom(K);
 const DYNAMIC_BUDGET =
   mode === 'quick' &&
   GBUD.applies({ setup: BUDGET_SETUP, floorSec: budgetSec, source: budgetSource, timeoutOption: budgetOption, dynamicFlag: args.includes('--dynamic-budget') });
-// The longest budget this run can get: what a holder's age ceiling must allow.
-const MAX_BUDGET_SEC = DYNAMIC_BUDGET ? GBUD.capSec(K, budgetSec) : budgetSec;
-// The floor of every command's dynamic budget: the run's own budget, before any pick raised budgetSec.
-const BUDGET_FLOOR_SEC = budgetSec;
 
 // Waiting comes first: everything below binds this run to the state when its commands start, not when it was asked for.
 // GATE-FASTLANE-1: the fast lane (QUEUE_GATE_LANE) is for a --quick run only; any other mode reads it as unset.
@@ -1431,13 +1427,26 @@ const QUEUE_SETUP = GQ.setupFrom(K, LANE_ENV_NOW);
 // GATE-FASTLANE-1: receive put this run in the fast lane (QUEUE_GATE_LANE=fast, lib/gateQueue.js receiveLane): its slot
 // is one of the fast lane's (setupFrom), and its budget is capped at gateQueue.fastMaxMin; a run that reaches the cap is
 // no verdict and runs again in the normal lane (after the gate commands, below). Only a --quick run; the full gate and
-// `ravenseat heavy` keep their lanes.
+// `ravenseat heavy` keep their lanes. The lane has gate slots of its own, not an evidence lock of its own: a run of this
+// project that records evidence (a merge's full run) holds the lock for its whole run, and a fast-lane run that records
+// evidence waits for it as any other run does (hotfix 13.12, after EVIDENCE-LOCK-1 was reverted).
 const LANE_CAP_SEC = QUEUE_SETUP.lane === 'fast' && mode === 'quick' ? Math.round(QUEUE_SETUP.fastMaxMin * 60) : null;
+const UNCAPPED_BUDGET_SEC = budgetSec;
+// Hotfix 13.12 (P1-7): true once the lane's cap is what bounds this run's budget (its own budget was longer, or none, or
+// a pick asked for more). A caller's --timeout-sec under the cap is the run's own budget: a gate that reaches it is a
+// timeout verdict, never the no-verdict rerun in the normal lane.
+let laneCapBinds = false;
 if (LANE_CAP_SEC && (!(budgetSec > 0) || budgetSec > LANE_CAP_SEC)) {
   budgetSec = LANE_CAP_SEC;
   budgetSource = 'gateQueue.fastMaxMin, the fast lane';
+  laneCapBinds = true;
 }
 if (LANE_CAP_SEC) console.log(`FAST LANE: this quick gate runs in the fast lane; its budget is at most ${LANE_CAP_SEC} s (gateQueue.fastMaxMin).`);
+// The longest budget this run can get: what a holder's age ceiling must allow. Hotfix 13.12 (P1-7): after the lane cap,
+// so a fast-lane run's lease never reaches a full-suite budget it can never get (a pick raises it to the cap at most).
+const MAX_BUDGET_SEC = !DYNAMIC_BUDGET ? budgetSec : LANE_CAP_SEC ? LANE_CAP_SEC : GBUD.capSec(K, UNCAPPED_BUDGET_SEC);
+// The floor of every command's dynamic budget: the run's own budget (after the lane cap), before any pick raised it.
+const BUDGET_FLOOR_SEC = budgetSec;
 // GQ-1 item 2: a run inside another gate run (the mark its parent put in the environment) never waits for the slot an
 // ancestor holds: it runs at once, and says so. Only an explicit QUEUE_GATE_QUEUE=on (a caller with its own queue folder,
 // such as a test of the queue) still queues; that wait ends too (waitDeadline).
@@ -1605,7 +1614,8 @@ if (evidenceWanted().wanted && evidenceFile()) {
             'this run waits for it, so neither reads the other as tampering. ' +
             (GQ.budgetAfterWait(QUEUE_SETUP)
               ? 'The wait does not count against the time budget of this run and ends at gateQueue.maxWaitMin.'
-              : 'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.'),
+              : 'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.') +
+            (LANE_CAP_SEC ? ' The fast lane has gate slots of its own, not an evidence lock of its own, so it does not skip that run.' : ''),
         ),
     });
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
@@ -2046,6 +2056,7 @@ function dynamicBudgetFor(t0) {
     if (logFile) fs.appendFileSync(logFile, `${line}\n`);
     // GATE-FASTLANE-1: a fast-lane run never gets past its cap (gateQueue.fastMaxMin).
     const sec = LANE_CAP_SEC ? Math.min(b.sec, LANE_CAP_SEC) : b.sec;
+    if (LANE_CAP_SEC && b.sec > LANE_CAP_SEC) laneCapBinds = true; // the pick asked for more than the lane allows
     const end = t0 + sec * 1000;
     if (end <= deadline) return null;
     deadline = end;
@@ -2216,10 +2227,15 @@ for (const command of gates) await gateStep(command);
 // GATE-FASTLANE-1 r2 (review L3): the fast lane's cap is the lane's rule, not this gate's budget, so a fast-lane run that
 // reaches it gives no verdict: nothing is logged or recorded for it, its slot and the evidence lock go back (the rerun
 // takes both itself, and would otherwise wait for this process), and the same run starts again in the normal lane (its
-// own slots and budget), whose verdict and exit code stand.
-if (LANE_CAP_SEC && timedOutGates.size) {
+// own slots and budget), whose verdict and exit code stand. Hotfix 13.12 (P1-7): only when the cap is what bounded the
+// run (laneCapBinds); a caller's own shorter --timeout-sec is a timeout verdict. What this run made goes first (its load
+// sampler, its clean copy, its gate temp folder), so the rerun never runs beside a second copy of the same commit.
+if (LANE_CAP_SEC && laneCapBinds && timedOutGates.size) {
+  sampler?.stop();
   releaseSlot();
   releaseEvidenceLock();
+  removeCleanCopy();
+  removeGateTemp();
   console.log(
     `FAST LANE: ${[...timedOutGates].join(' ; ')} reached the fast lane's cap of ${LANE_CAP_SEC} s (gateQueue.fastMaxMin); ` +
       'that is no verdict, so this gate runs again in the normal lane.',

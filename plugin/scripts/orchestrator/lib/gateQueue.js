@@ -1235,8 +1235,10 @@ function heavyLane(words, setup, env = process.env) {
  * { fast, line } . Fast when the queue and the fast lane are on, the plan's estimate is under gateQueue.fastMaxMin, and
  * it picked at most gateQueue.fastReceiveMaxFiles test files or runs unit tests only (`unitOnly`, --unit-only). Then
  * receive skips the receive lane and gives its gates.mjs QUEUE_GATE_LANE=fast: the fast lane's own slots, and a budget
- * capped at fastMaxMin (a run over it stops over budget, as a heavy fast-lane run is ended). Anything else, or a plan
- * without an estimate, keeps the normal lane. Pure.
+ * capped at fastMaxMin (a run that reaches it is no verdict and runs again in the normal lane, gates.mjs). Anything
+ * else, or a plan without an estimate, keeps the normal lane. Pure. The lane has gate slots of its own, not an evidence
+ * lock of its own: while a run of the same project records evidence (a merge's full run holds the lock for its whole
+ * run), a fast-lane receive still waits for it (hotfix 13.12, after EVIDENCE-LOCK-1 was reverted).
  * @param {{ estimate?: { seconds?: number, files?: number|null }|null, unitOnly?: boolean, setup: ReturnType<typeof setupFrom>, env?: object, id?: string }} x
  */
 function receiveLane({ estimate = null, unitOnly = false, setup, env = process.env, id = null }) {
@@ -1263,8 +1265,9 @@ function receiveLane({ estimate = null, unitOnly = false, setup, env = process.e
     why: what,
     line:
       `FAST LANE: ${id ? `${id}'s` : 'the'} quick gate plan is small (${what}), so it runs in the fast lane ` +
-      `(${slots} slot${slots === 1 ? '' : 's'} of its own, never behind a merge's or another receive's gate); ` +
-      `it stops over budget after ${maxMin} min (gateQueue.fastMaxMin).`,
+      `(${slots} slot${slots === 1 ? '' : 's'} of its own, so it does not wait for a merge's or another receive's gate slot; ` +
+      "it still waits for this project's evidence lock while another run of this project records evidence); " +
+      `a run that reaches ${maxMin} min (gateQueue.fastMaxMin) runs again in the normal lane.`,
   };
 }
 
@@ -1277,14 +1280,19 @@ function secText(s) {
 /**
  * GATE-FASTLANE-1 item 2: receive's gate time with the run apart from the waits: "ran 5.9 s after 11 min in the gate
  * queue (receive lane 0 s, gate slot 11 min)", or "ran 5.9 s, no wait". `ranSec` is the run's own time (the gate row's
- * duration_s), `slotWaitSec` its wait for a gate slot (wait_sec), `laneWaitSec` receive's wait for the receive lane. Pure.
+ * duration_s), `slotWaitSec` its wait for a gate slot (wait_sec), `laneWaitSec` receive's wait for the receive lane.
+ * Hotfix 13.12 (P0-2): `wallSec`, the gates.mjs run's whole time from after the receive lane, names what went outside
+ * the run and its slot wait when that is a minute or more: set-up and the wait for this project's evidence lock (no
+ * lane skips it), so "no wait for the gate queue" never hides a long wait. Pure.
  */
-function gateTimeLine({ id = null, ranSec, slotWaitSec = 0, laneWaitSec = 0, fast = false }) {
+function gateTimeLine({ id = null, ranSec, slotWaitSec = 0, laneWaitSec = 0, fast = false, wallSec = null }) {
   const slot = Math.max(0, Number(slotWaitSec) || 0);
   const lane = Math.max(0, Number(laneWaitSec) || 0);
   const lead = `GATE TIME${id ? ` (${id})` : ''}: ran ${secText(ranSec)}${fast ? ' in the fast lane' : ''}`;
-  if (slot + lane < 1) return `${lead}, no wait for the gate queue.`;
-  return `${lead} after ${secText(slot + lane)} in the gate queue (receive lane ${secText(lane)}, gate slot ${secText(slot)}).`;
+  const rest = wallSec == null ? 0 : (Number(wallSec) || 0) - (Number(ranSec) || 0) - slot;
+  const other = rest >= 60 ? `; ${secText(rest)} more went to set-up and other waits (such as this project's evidence lock, held while another run of it records evidence)` : '';
+  if (slot + lane < 1) return `${lead}, no wait for the gate queue${other}.`;
+  return `${lead} after ${secText(slot + lane)} in the gate queue (receive lane ${secText(lane)}, gate slot ${secText(slot)})${other}.`;
 }
 
 /**
