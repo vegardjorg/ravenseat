@@ -1053,38 +1053,55 @@ const secondParentIsTip = () => {
   process.exit(1);
 };
 /**
- * CHANGELOG-FRAG-1: every changelog fragment in the merged tree (changelog.d/<id>.md, lib/changelogFrag.js) folded into
- * CHANGELOG.md under `## Unreleased`, and the fragments removed, in the merge commit itself: staged before the commit
+ * CHANGELOG-FRAG-1: this task's own changelog fragment (changelog.d/<id>.md, lib/changelogFrag.js) folded into
+ * CHANGELOG.md under `## Unreleased`, and the fragment removed, in the merge commit itself: staged before the commit
  * when the merge is still open, else the merge commit is amended (same parents, same message). A fragment in another
- * form leaves them all in place (one line says so); a git step that fails puts the files back and the merge stands.
+ * form stays in place (one line says so); a git step that fails puts the files back and the merge stands.
+ * Security review L2/L3: only the fragment named after this task (another task's fragment is left alone), read from
+ * the checked commit TIP with git show (never through the worktree), and only as a regular file: a symlink (mode
+ * 120000) or anything else is refused.
  */
 function foldChangelog({ amend }) {
   const CF = require('./lib/changelogFrag.js');
-  const ls = gitOk('ls-files', '-z', '--', `${CF.FOLDER}/`);
+  const id = require('./lib/mergeGuard.js').taskIdFromBranch(branch, K.branchPrefix);
+  if (!id) return;
+  const f = `${CF.FOLDER}/${id}.md`;
+  if (!CF.isFragment(f)) return;
+  const ls = gitOk('ls-tree', '-z', TIP, '--', f);
   if (ls.status !== 0) return;
-  const frags = ls.stdout.split('\0').filter(CF.isFragment).sort();
-  if (!frags.length) return;
-  const top = git('rev-parse', '--show-toplevel').trim();
+  const row = ls.stdout.split('\0').find((l) => l.endsWith(`\t${f}`));
+  if (!row) return;
+  const frags = [f];
   const entries = [];
   const bad = [];
-  for (const f of frags) {
-    let text = null;
-    try {
-      text = fs.readFileSync(path.join(top, f), 'utf8');
-    } catch {
-      bad.push(`${f}: not readable`); // error-ignored: named in the NOT FOLDED line below
-      continue;
+  const mode = row.split(' ')[0];
+  if (mode !== '100644' && mode !== '100755') bad.push(`${f}: mode ${mode}${mode === '120000' ? ' (a symlink)' : ''}, not a regular file`);
+  else {
+    const shown = gitOk('show', `${TIP}:${f}`);
+    if (shown.status !== 0) bad.push(`${f}: not readable at ${TIP.slice(0, 12)}`);
+    else {
+      const p = CF.parseFragment(shown.stdout);
+      entries.push(...p.entries);
+      for (const e of p.errors) bad.push(`${f}: ${e}`);
     }
-    const p = CF.parseFragment(text);
-    entries.push(...p.entries);
-    for (const e of p.errors) bad.push(`${f}: ${e}`);
   }
+  const top = git('rev-parse', '--show-toplevel').trim();
   if (bad.length) {
     console.log(`CHANGELOG NOT FOLDED: ${bad.slice(0, 3).join('; ')}. The fragments stay in ${CF.FOLDER}/ for a later merge.`);
     return;
   }
   const file = path.join(top, CF.FILE);
-  const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '# Changelog\n';
+  let st = null;
+  try {
+    st = fs.lstatSync(file);
+  } catch {
+    st = null; // error-ignored: no CHANGELOG.md yet, the fold starts one
+  }
+  if (st && !st.isFile()) {
+    console.log(`CHANGELOG NOT FOLDED: ${CF.FILE} is not a regular file (a symlink?). The fragment stays in ${CF.FOLDER}/.`);
+    return;
+  }
+  const before = st ? fs.readFileSync(file, 'utf8') : '# Changelog\n';
   fs.writeFileSync(file, CF.fold(before, entries));
   const steps = [['rm', '-q', '--', ...frags], ['add', '--', CF.FILE], ...(amend ? [['commit', '-q', '--amend', '--no-edit']] : [])];
   for (const s of steps) {

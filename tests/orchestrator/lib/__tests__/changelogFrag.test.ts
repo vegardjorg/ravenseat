@@ -106,6 +106,41 @@ describe('CHANGELOG-FRAG-1: fragments, folded at merge', { timeout: 240_000 }, (
     expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('changelog.d/Y.md');
   });
 
+  it('L3: only the task\'s own fragment is folded; another task\'s fragment on the branch is left alone', () => {
+    const p = repoWithTracks({ X: 'Fixed: The thing X fixed.' });
+    p.g(['switch', '-q', 'queue/X']);
+    fs.writeFileSync(path.join(p.repo, 'changelog.d', 'Z.md'), 'Added: Not X\'s line.\n');
+    p.g(['add', '--', 'changelog.d/Z.md']);
+    p.g(['commit', '-q', '-m', 'feat: X writes Z\'s fragment']);
+    p.g(['switch', '-q', 'develop']);
+    const r = p.mergeTrack('X');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('CHANGELOG FOLDED: 1 line(s) from changelog.d/X.md');
+    const log = p.g(['show', 'HEAD:CHANGELOG.md']);
+    expect(log).toContain('- The thing X fixed.');
+    expect(log).not.toContain("Not X's line.");
+    expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('changelog.d/Z.md');
+  });
+
+  it('L2: a fragment committed as a symlink (mode 120000) is refused, never read', () => {
+    const p = repoWithTracks({});
+    p.g(['switch', '-q', '-c', 'queue/S', 'develop']);
+    fs.mkdirSync(path.join(p.repo, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'lib', 'S.ts'), "export const x = 'S';\n");
+    p.g(['add', '--', 'lib/S.ts']);
+    // The link's target text is itself a valid fragment line, so only the mode check keeps it out.
+    const blobFile = path.join(p.folder, 'link-target.txt');
+    fs.writeFileSync(blobFile, 'Fixed: Read through a link.');
+    const blob = p.g(['hash-object', '-w', '--', blobFile]);
+    p.g(['update-index', '--add', '--cacheinfo', `120000,${blob},changelog.d/S.md`]);
+    p.g(['commit', '-q', '-m', 'feat: S']);
+    p.g(['switch', '-q', 'develop']);
+    const r = p.mergeTrack('S');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/CHANGELOG NOT FOLDED: changelog\.d\/S\.md: mode 120000 \(a symlink\)/);
+    expect(p.g(['show', 'HEAD:CHANGELOG.md'])).not.toContain('Read through a link.');
+  });
+
   it('fold: a missing group or section is added; an entry is never added twice; a $ stays as it is', () => {
     const plain = CF.fold('# Changelog\n\n## 1.0.0\n- x\n', [{ kind: 'Added', text: 'New $& thing.' }]);
     expect(plain).toBe('# Changelog\n\n## Unreleased\n\n### Added\n- New $& thing.\n\n## 1.0.0\n- x\n');

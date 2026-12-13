@@ -99,4 +99,20 @@ describe('DEFER-MERGE-1: a quick gate receive deferred never runs inside ravense
     expect(m.out).not.toMatch(/was deferred at receive/);
     expect(gateRuns().length).toBeGreaterThan(0);
   }, 240_000);
+
+  it('M1: a gate_check deferral in queue.json with no record in the evidence store does not skip the gate', () => {
+    const { p, A, gateRuns } = setup();
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    expect(A().gate_check).toMatchObject({ state: 'deferred', ok: null, ran: false });
+    // receive recorded the deferral in ravenseat's own store; remove it, so only queue.json (a track can write it) says so.
+    const storeFile = path.join(p.folder, 'gate-evidence.json');
+    const store = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+    expect(store.entries.some((e: { kind: string }) => e.kind === 'deferred')).toBe(true);
+    store.entries = store.entries.filter((e: { kind: string }) => e.kind !== 'deferred');
+    fs.writeFileSync(storeFile, JSON.stringify(store));
+    const m = merge(p, 'A');
+    expect(m.out).not.toMatch(/was deferred at receive/);
+    expect(gateRuns().length).toBeGreaterThan(0);
+  }, 240_000);
 });

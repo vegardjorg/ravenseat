@@ -348,6 +348,7 @@ function wideGateDeferred(o, { branch }) {
       ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch gate', reason: line,
       ...deferredSetup(commands),
     };
+    recordDeferral(o, record);
     return { status: 'deferred', record };
   }
   // TEST-EFF-2: a narrow pick whose estimate is over the class's budget (receiveChecks.planBudgetSec; 298 of 654 files
@@ -364,6 +365,7 @@ function wideGateDeferred(o, { branch }) {
     unverified: true, reason: over, estimate_s: plan.estimate.seconds, budget_s: plan.budgetSec, class: plan.cls,
     ...deferredSetup(commands),
   };
+  recordDeferral(o, record);
   return { status: 'deferred', record };
 }
 
@@ -373,6 +375,24 @@ function wideGateDeferred(o, { branch }) {
  */
 function deferredSetup(commands) {
   return { setup_hash: require('./lib/gateEvidence.js').setupHash(CONFIG.gates), commands: [...commands] };
+}
+
+/**
+ * DEFER-MERGE-1 r1 (security review M1): the deferral also goes into ravenseat's own evidence store, because merge
+ * must not trust gate_check in queue.json (a file a track can write). Kind "deferred" is in no gate kind list, and the
+ * entry has no `setup_hash` (the setup is in `gate_setup`) and no `track`, so latest, verdict, trusted readers and the
+ * tamper check never see it, as with a done entry. Not written: merge finds no record and runs the gate (safe side).
+ */
+function recordDeferral(o, record) {
+  const GE = require('./lib/gateEvidence.js');
+  const e = {
+    id: `def-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`,
+    time: record.at, by: 'receive', writer: GE.WRITER, sha: record.tip, kind: 'deferred', state: 'deferred', ok: null,
+    ran: false, task: String(o.id), gate_setup: record.setup_hash, commands: [...record.commands],
+    deferred: record.deferred, reason: String(record.reason ?? ''),
+  };
+  if (!GE.append(GE.storeFile(FOLDER), e))
+    console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
 }
 
 /** The receive lane: a folder of its own in the gate queue's root, so it never meets the slots gates.mjs takes. */

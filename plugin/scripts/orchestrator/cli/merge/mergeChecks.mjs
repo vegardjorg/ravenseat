@@ -81,15 +81,21 @@ function mergeGateKnown(o, tip) {
  * gate setup (the record's setup hash and command list), with no open gate-red block. The deferral is no evidence of
  * green: the merge goes on UNVERIFIED and base-health is left unverified on the merge commit (mergeSteps), so the next
  * base check or the pre-push gate runs it. Returns the record, or null (the gate runs as before).
+ * Security review M1: the deferral is read only from ravenseat's evidence store (receiveChecks.mjs recordDeferral, writer
+ * orchestrator), never from gate_check in queue.json, which a track can write.
  */
 function mergeDeferred(o, tip) {
-  const rc = o?.gate_check;
-  if (!rc || typeof rc !== 'object' || rc.state !== 'deferred' || rc.ok !== null || rc.ran !== false || !tip || rc.tip !== tip) return null;
-  if (rc.setup_hash !== require('./lib/gateEvidence.js').setupHash(CONFIG.gates)) return null;
-  const commands = trackGates(o, { tip }).commands;
-  if (!Array.isArray(rc.commands) || rc.commands.join('\n') !== commands.join('\n')) return null;
+  if (!tip || !o?.id) return null;
   if ((o.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to)) return null;
-  return rc;
+  const GE = require('./lib/gateEvidence.js');
+  const want = GE.setupHash(CONFIG.gates);
+  const commands = trackGates(o, { tip }).commands.join('\n');
+  const found = GE.readStore(GE.storeFile(FOLDER)).entries.filter(
+    (e) =>
+      e.kind === 'deferred' && e.writer === GE.WRITER && e.state === 'deferred' && e.ok === null && e.ran === false &&
+      e.sha === tip && e.task === o.id && e.gate_setup === want && Array.isArray(e.commands) && e.commands.join('\n') === commands,
+  );
+  return found.at(-1) ?? null;
 }
 
 /**
