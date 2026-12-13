@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs apply and undo in a temporary folder (the batch's validate-first and one-unit undo through the real CLI) */
 // =============================================================
 // opsBatchUndo.test.ts: the changelog group of one `ravenseat apply` batch (PERM-APPLY-1, lib/logic/edit.js): every
 // entry the batch logs carries the group, and `undo` rolls the whole group back as ONE unit, or nothing when any entry
