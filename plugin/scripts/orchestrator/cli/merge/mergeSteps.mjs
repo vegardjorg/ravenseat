@@ -35,6 +35,8 @@ const GB = require('./lib/gitSurfaceBaseline.js');
 const WI = require('./lib/wiringItems.js');
 const RI = require('./lib/reviewItems.js');
 const MH = require('./lib/mergeHooks.js');
+/** The time limit of the staged merge's fast-forward of the base in the main checkout (git and its post-merge hook). */
+const FF_TIMEOUT_MS = 120_000;
 
 /**
  * The staging copy of the repo (lib/gateClean.js, the gates.runner clean folder): one worktree with its dependencies
@@ -412,7 +414,20 @@ export async function mergeSteps({
    */
   const stagedVerdict = (g, since, merged) => {
     if (g.timedOut) return { kind: 'notrun', why: 'the run reached its cap' };
-    if (g.code === 0) return { kind: 'green' };
+    // This run's own trusted entry for the merge commit (as receiveGates reads it, evidence.mjs): written by THIS run,
+    // with a second of slack for the clock's resolution.
+    const ownEntry = () => gateRowsNow().filter((e) => e?.sha === merged && e.kind === 'quick' && Date.parse(e.time) >= since - 1000).at(-1) ?? null;
+    if (g.code === 0) {
+      // MERGE-ONCE-1 r2 (M1): exit 0 alone is not green. gates.mjs exits 0 with "NOT recorded" when the store could not
+      // be written; the base moves only on a green run that left its evidence for exactly this merge commit.
+      if (ownEntry()?.ok === true) return { kind: 'green' };
+      const tamperedGreen = gatesTamperReason({ id, since });
+      if (tamperedGreen) return { kind: 'tampered', reason: tamperedGreen };
+      return {
+        kind: 'notrun',
+        why: `the run exited green but left no evidence for ${short(merged)} (could the evidence store not be written?)`,
+      };
+    }
     const tampered = gatesTamperReason({ id, since });
     if (tampered) return { kind: 'tampered', reason: tampered };
     let text = g.out;
@@ -424,7 +439,7 @@ export async function mergeSteps({
     const notRun = notCompletedWhy(g.code, text);
     if (notRun) return { kind: 'notrun', why: notRun };
     const rows = gateRowsNow();
-    const entry = rows.filter((e) => e?.sha === merged && e.kind === 'quick' && Date.parse(e.time) >= since - 1000).at(-1) ?? null;
+    const entry = ownEntry();
     const t = entry ? BH.timeoutOnly({ entry, log: text }) : null;
     if (t?.only) {
       // M1: never twice in a row on the same command (the track's or the base's run before this one).
@@ -479,12 +494,18 @@ export async function mergeSteps({
         kind: 'fail',
         r: { code: 1, out: `${out}\nNOT MERGED: ${BASE} moved during the merge (${short(before)} -> ${short(now)}); the tested merge commit is not on it. Run ${CLI} merge ${id} again.` },
       };
-    const ff = spawnSync('git', ['merge', '--ff-only', '-q', merged], { cwd: GIT_ROOT, encoding: 'utf8', windowsHide: true });
-    if (ff.status !== 0)
+    // MERGE-ONCE-1 r2 (L2): the fast-forward in the main checkout has a time limit, so a hung git (a hook, a lock) never
+    // holds the merge lock without end. A stopped one is a failed fast-forward, and the line says where the base is now.
+    const ff = spawnSync('git', ['merge', '--ff-only', '-q', merged], { cwd: GIT_ROOT, encoding: 'utf8', windowsHide: true, timeout: FF_TIMEOUT_MS });
+    if (ff.status !== 0) {
+      const why = ff.error ? ff.error.message : String(ff.stderr || ff.stdout || '').trim().split('\n')[0];
+      const now2 = git(['rev-parse', '--verify', `refs/heads/${BASE}`]);
+      const where = now2 === before ? untouched : `${BASE} is at ${short(now2)} now: check it before the next merge`;
       return {
         kind: 'fail',
-        r: { code: 1, out: `${out}\nNOT MERGED: the fast-forward of ${BASE} to ${short(merged)} failed: ${String(ff.stderr || ff.stdout || '').trim().split('\n')[0]}. ${untouched}.` },
+        r: { code: 1, out: `${out}\nNOT MERGED: the fast-forward of ${BASE} to ${short(merged)} failed: ${why}. ${where}.` },
       };
+    }
     return { kind: 'landed', gate, merged, out };
   };
   /**

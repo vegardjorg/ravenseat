@@ -18,26 +18,56 @@ import { readStore, storeFile } from '../../../plugin/scripts/orchestrator/lib/g
 
 registerTempCleanup();
 
+/**
+ * What the staged runner does instead of a plain real run (MERGE-ONCE-1 r2, the new stops): green-no-entry (gates exit 0
+ * and record nothing), capped (the gate step reaches its cap), tamper (a tampered entry for the track appears during a
+ * red run), base-moves (a commit lands on the base during a green run), no-merge (the staging "merge" is a plain commit).
+ */
+type Mode = 'real' | 'green-no-entry' | 'capped' | 'tamper' | 'base-moves' | 'no-merge';
+
 /** The staged runner: merge-track.mjs and gates.mjs run for real in the staging copy; every step is logged. */
 function stagedProject() {
   const p = project({ gates: { quick: [GATE] } });
   const steps = path.join(p.folder, 'steps.log');
+  const modeFile = path.join(p.folder, 'runner-mode');
   fs.writeFileSync(
     path.join(p.folder, 'runner.mjs'),
     [
       "import fs from 'node:fs';",
+      "import path from 'node:path';",
       "import { spawnSync } from 'node:child_process';",
       'export const staged = true;',
       "const IDENT = { GIT_AUTHOR_NAME: 'Merge Once', GIT_AUTHOR_EMAIL: 'merge-once@test.local', GIT_COMMITTER_NAME: 'Merge Once', GIT_COMMITTER_EMAIL: 'merge-once@test.local' };",
+      `const MODE_FILE = ${JSON.stringify(modeFile)};`,
+      `const STORE = ${JSON.stringify(storeFile(p.folder))};`,
+      `const REPO = ${JSON.stringify(p.repo)};`,
+      'const gitIn = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...IDENT } });',
       'export default (x) => {',
       `  fs.appendFileSync(${JSON.stringify(steps)}, x.step + '\\n');`,
       "  if (x.step !== 'staged-merge' && x.step !== 'staged-gates') return { code: 0, out: '' };",
+      "  const mode = fs.existsSync(MODE_FILE) ? fs.readFileSync(MODE_FILE, 'utf8').trim() : 'real';",
+      "  if (x.step === 'staged-merge' && mode === 'no-merge') { gitIn(x.cwd, ['commit', '-q', '--allow-empty', '-m', 'not a merge']); return { code: 0, out: 'merged' }; }",
+      "  if (x.step === 'staged-gates' && mode === 'green-no-entry') return { code: 0, out: 'all green' };",
+      "  if (x.step === 'staged-gates' && mode === 'capped') return { code: 1, out: '', timedOut: true };",
+      "  if (x.step === 'staged-gates' && mode === 'tamper') {",
+      "    let s = { version: 1, entries: [] };",
+      "    try { s = JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch {}",
+      "    s.entries.push({ id: 'tamper-1', writer: 'orchestrator', track: 'A', kind: 'quick', sha: '0'.repeat(40), ok: false, tampered: true, tamper_reason: 'the store was changed in the test', time: new Date().toISOString() });",
+      '    fs.writeFileSync(STORE, JSON.stringify(s));',
+      "    return { code: 1, out: 'red' };",
+      '  }',
       '  const r = spawnSync(x.cmd, x.args, { cwd: x.cwd, encoding: "utf8", env: { ...process.env, ...IDENT } });',
+      "  if (x.step === 'staged-gates' && mode === 'base-moves') {",
+      "    fs.writeFileSync(path.join(REPO, 'moved.txt'), 'moved\\n');",
+      "    gitIn(REPO, ['add', '--', 'moved.txt']);",
+      "    gitIn(REPO, ['commit', '-q', '-m', 'base: moved during the run']);",
+      '  }',
       "  return { code: r.status ?? 1, out: (r.stdout ?? '') + (r.stderr ?? '') };",
       '};',
       '',
     ].join('\n'),
   );
+  const mode = (m: Mode) => fs.writeFileSync(modeFile, m);
   const head = () => p.g(['rev-parse', 'develop']);
   const entries = () => readStore(storeFile(p.folder)).entries as Array<Record<string, unknown>>;
   /** A commit on the base branch (the main checkout is on develop). */
@@ -59,7 +89,7 @@ function stagedProject() {
     expect(p.find().status).toBe('review');
   };
   const mergeLog = () => fs.readFileSync(path.join(p.scratch, 'merge-A.log'), 'utf8');
-  return { ...p, head, entries, baseCommit, toReview, receive, mergeLog };
+  return { ...p, head, entries, baseCommit, toReview, receive, mergeLog, mode };
 }
 
 describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the base moves', () => {
@@ -141,5 +171,103 @@ describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the b
     expect(p.mergeLog()).not.toContain('every run depends on');
     expect(p.stepsRun()).toEqual(['staged-merge', 'done']);
     expect(p.entries().length).toBe(n0);
+  }, 180_000);
+
+  it('A4: a base change that is only the package-lock.json version (top and packages[""]) does not widen the gate', () => {
+    const p = stagedProject();
+    const lock = (version: string) =>
+      `${JSON.stringify({ name: 'demo', version, lockfileVersion: 3, requires: true, packages: { '': { name: 'demo', version } } }, null, 2)}\n`;
+    p.baseCommit('package-lock.json', lock('1.0.0'));
+    p.g(['merge', '-q', '--no-edit', 'develop'], p.worktree);
+    p.commitOk();
+    p.receive();
+    p.baseCommit('package-lock.json', lock('1.0.1'));
+    const n0 = p.entries().length;
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).toContain('REUSED TIP EVIDENCE');
+    expect(p.mergeLog()).not.toContain('every run depends on');
+    expect(p.stepsRun()).toEqual(['staged-merge', 'done']);
+    expect(p.entries().length).toBe(n0);
+  }, 180_000);
+
+  it('A4 negative: a package.json change beyond the version widens the gate: the merged tree is tested', () => {
+    const p = stagedProject();
+    const pkg = (version: string, test: string) =>
+      `${JSON.stringify({ name: 'demo', version, private: true, scripts: { test } }, null, 2)}\n`;
+    p.baseCommit('package.json', pkg('1.0.0', 'node -v'));
+    p.g(['merge', '-q', '--no-edit', 'develop'], p.worktree);
+    p.commitOk();
+    p.receive();
+    p.baseCommit('package.json', pkg('1.0.1', 'node --version'));
+    const n0 = p.entries().length;
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).not.toContain('REUSED TIP EVIDENCE');
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
+    expect(p.entries().slice(n0)).toHaveLength(1);
+  }, 180_000);
+});
+
+describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where it was', () => {
+  /** A track whose merged tree needs a gate run (no tip evidence, the base moved), ready to merge. */
+  const ready = (mode: Mode) => {
+    const p = stagedProject();
+    p.commitOk();
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    p.toReview();
+    p.mode(mode);
+    return { p, before: p.head() };
+  };
+
+  it('M1: gates that exit 0 but record no evidence for the merge commit are not green: GATE NOT RUN, no fast-forward', () => {
+    const { p, before } = ready('green-no-entry');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(3);
+    expect(m.error).toContain('GATE NOT RUN: A is not merged');
+    expect(m.error).toContain('left no evidence');
+    expect(p.head()).toBe(before);
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates']);
+    expect(p.find().status).toBe('review');
+  }, 180_000);
+
+  it('a gate run that reaches its cap is not run: exit 3, no fast-forward, no done', () => {
+    const { p, before } = ready('capped');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(3);
+    expect(m.error).toContain('GATE NOT RUN: A is not merged');
+    expect(p.head()).toBe(before);
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates']);
+  }, 180_000);
+
+  it('a tampered gate run stops for the owner: no fast-forward, no done', () => {
+    const { p, before } = ready('tamper');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(1);
+    expect(m.out + m.error).toContain('the store was changed in the test');
+    expect(p.head()).toBe(before);
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates']);
+    expect(p.find().status).toBe('review');
+  }, 180_000);
+
+  it('the base moved during the gate run: not merged, the tested merge commit never lands', () => {
+    const { p, before } = ready('base-moves');
+    const tip = p.tip();
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    expect(m.out + m.error).toContain('moved during the merge');
+    // The base holds only its own new commit, never the track.
+    expect(p.g(['rev-parse', 'develop^'])).toBe(before);
+    expect(() => p.g(['merge-base', '--is-ancestor', tip, 'develop'])).toThrow();
+    expect(p.stepsRun()).not.toContain('done');
+  }, 180_000);
+
+  it('a staging merge without the track tip as its second parent never lands', () => {
+    const { p, before } = ready('no-merge');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).not.toBe(0);
+    expect(m.out + m.error).toContain('as its second parent');
+    expect(p.head()).toBe(before);
+    expect(p.stepsRun()).toEqual(['staged-merge']);
   }, 180_000);
 });
