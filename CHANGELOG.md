@@ -3,7 +3,7 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.27.0 (2026-12-13)
 
 ### Added
 - The full test run writes a live failure log, and the red gate digest starts with a KIND line (LOG-FULL-1).
