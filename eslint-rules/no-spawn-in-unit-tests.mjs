@@ -364,5 +364,5 @@ export const configs = [
   },
 ];
 
-// The CommonJS eslint.config.js loads this file with require() (Node 22.12+: require of an ES module, no top-level await).
+// The CommonJS eslint.config.js loads this file with import() (require of an ES module throws on Node 20).
 export default noSpawn;

@@ -31,7 +31,7 @@ function boardGlobals() {
   return out;
 }
 
-module.exports = [
+const base = [
   // The gitignored folders too: agent worktrees under .claude/ are full repo copies, the rest is local work.
   { ignores: ['node_modules/**', '**/*.ts', 'coverage/**', '.claude/**', 'demo/**', 'media/**', 'plans/**', 'scripts/.queue/**'] },
   js.configs.recommended,
@@ -79,3 +79,8 @@ module.exports = [
     rules: { 'local/no-inherit-stdout': 'error' },
   },
 ];
+
+// TEST-LEVEL-1: keep unit logic out of the E2E fork pool (eslint-rules/no-spawn-in-unit-tests.mjs). The rule is an ES
+// module (it reads UNIT_SIGNS from scripts/test-pools.mjs), and require() of an ES module throws on Node 20 and on 22
+// before 22.12 (engines is >=20), so it is loaded with import() and the config is a Promise, which ESLint 9 awaits.
+module.exports = import('./eslint-rules/no-spawn-in-unit-tests.mjs').then(({ configs }) => [...base, ...configs]);
