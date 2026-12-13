@@ -194,6 +194,128 @@ describe('merge refusal, the suggested order and the lines for show and state', 
   });
 });
 
+// SLOT-FREE-2 (owner 13.12): a run slot is an agent or a gate that runs now. A review task whose reviewers answered and
+// that only waits for the merge is set aside at once; a running reviewer, a live round or its own running gate keeps it.
+describe('SLOT-FREE-2: only work that runs holds a run slot', () => {
+  const MIN = 60_000;
+  const GU = require('../../../../plugin/scripts/orchestrator/lib/logic/guards.js') as any;
+  const now = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  /** A D task right after receive: a review package, one chosen reviewer, no open review item. */
+  const received = (id: string, extra: Record<string, unknown> = {}) =>
+    reviewTask(id, {
+      review_at: iso(now - 5 * MIN),
+      review_package: `scratch/${id}-review`,
+      review_reviewers: ['reviewer'],
+      review_items: [],
+      ...extra,
+    });
+  const start = (agent: string, at: number) => ({ time: iso(at), track: agent.slice(0, 12), event: 'start', agent_id: agent, agent_type: 'reviewer' });
+  const done = (agent: string, id: string, at: number) => ({ time: iso(at), track: id, event: 'done', agent_id: agent, agent_type: 'reviewer' });
+  const AGENT = 'abcdef1234567890';
+
+  it('A1 (red first): reviewers answered and only the merge is left: set aside at once (was up to 30 min)', () => {
+    const o = received('R-1');
+    const rows = [start(AGENT, now - 4 * MIN), done(AGENT, 'R-1', now - MIN)];
+    expect(RH.reviewerRuns(o, rows, { now })).toEqual({ chosen: ['reviewer'], answered: ['reviewer'], running: [] });
+    expect(RH.reviewWaitReason(o, { now, reviewRows: rows })).toBe('ready, waits for merge');
+    // Through spaceUse (no reading: busy null): one ready review task and maxConcurrent 1, the waiting task starts.
+    const q = queueWith([reviewTask('R-2', { review_items: [], review_at: iso(now - MIN) }), task('W-1')], { maxConcurrent: 1 });
+    const use = L.spaceUse(q, { now, busy: null });
+    expect(use.available).toBe(1);
+    expect(use.setAside).toEqual([{ id: 'R-2', why: 'ready, waits for merge' }]);
+    // Open review items give their own reason.
+    expect(RH.reviewWaitReason(reviewTask('R-3'), { now })).toBe('waits for review items to be closed (1 open)');
+  });
+
+  it('A2: a started reviewer that has not answered, a live fix round or its own running gate keeps the slot', () => {
+    const o = received('R-1');
+    expect(RH.reviewWaitReason(o, { now, reviewRows: [start(AGENT, now - 3 * MIN)] })).toBeNull();
+    // A reviewer labelled for another task does not count; one past the 30 min upper bound no longer runs.
+    const other = [start(AGENT, now - 3 * MIN), { ...start(AGENT, now - 2 * MIN), event: 'tool', track: 'X-9' }];
+    expect(RH.reviewWaitReason(o, { now, reviewRows: other })).toBe('ready, waits for merge');
+    expect(RH.reviewWaitReason({ ...o, review_at: iso(now - 40 * MIN) }, { now, reviewRows: [start(AGENT, now - 31 * MIN)] })).toBe(
+      'ready, waits for merge',
+    );
+    // A reviewer from before this receive (the earlier round) does not count.
+    expect(RH.reviewWaitReason(o, { now, reviewRows: [start(AGENT, now - 6 * MIN)] })).toBe('ready, waits for merge');
+    const fix = { ...o, resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: iso(now - MIN) }] };
+    expect(RH.reviewWaitReason(fix, { now })).toBeNull();
+    expect(RH.reviewWaitReason(o, { now, busy: new Set(['R-1']) })).toBeNull();
+  });
+
+  it('A3: a set-aside task keeps its owned files in the conflict check, and maxReview still stops new starts', () => {
+    const r1 = reviewTask('R-1', { review_items: [] });
+    const w = task('W-1', { owned_files: ['lib/R-1.ts'] });
+    const q = queueWith([r1, w], { maxConcurrent: 4 });
+    expect(L.spaceUse(q, { now, busy: null }).setAside.map((x: { id: string }) => x.id)).toEqual(['R-1']);
+    expect(L.blockers(w, q.tasks, q.resolved).join(' ')).toMatch(/R-1/);
+    expect(L.selectNext(q, now).map((v: { id?: string; o?: { id: string } }) => v.id ?? v.o?.id)).not.toContain('W-1');
+    const full = queueWith([reviewTask('R-1', { review_items: [] }), reviewTask('R-2', { review_items: [] }), task('W-2')], {
+      maxConcurrent: 4,
+      maxReview: 2,
+    });
+    const use = L.spaceUse(full, { now, busy: null });
+    expect(use.setAside).toHaveLength(2);
+    expect(use.available).toBe(4);
+    expect(use.reviewFull).toBe(true);
+    expect(L.selectNext(full, now)).toEqual([]);
+  });
+
+  /** A wait-mode run file (lib/waitMode.js) with this process's live pid. */
+  function runFolder(runs: { id: string; command: string; args: string[]; startedAt: string; hardSec: number }[]) {
+    const folder = mkdtempSync(join(tmpdir(), 'queue-slotfree2-'));
+    const dir = join(folder, 'runs');
+    require('fs').mkdirSync(dir);
+    for (const r of runs) {
+      writeFileSync(join(dir, `${r.id}.json`), JSON.stringify(r));
+      writeFileSync(join(dir, `${r.id}.pid`), String(process.pid));
+    }
+    return folder;
+  }
+
+  it('A4: a receive run past its budget is not busy, is named HUNG, and the pulse opens (and later closes) a block', () => {
+    // hardSec 600 caps the budget at 10 min; read 15 min after the start (before waitMode's lost margin).
+    const folder = runFolder([{ id: 'receive-hang1', command: 'receive', args: ['R-1'], startedAt: iso(now), hardSec: 600 }]);
+    try {
+      const later = now + 15 * MIN;
+      expect([...GU.liveBusyIds({ folder, now: later, fresh: true })]).not.toContain('R-1');
+      const hung = GU.hungRuns();
+      expect(hung).toEqual([{ run: 'receive-hang1', command: 'receive', ids: ['R-1'], ageMin: 15, budgetMin: 10 }]);
+      expect(GU.hungLine(hung[0])).toBe(
+        'HUNG R-1: receive run receive-hang1 has run 15 min, past its budget of 10 min; set aside, takes no run slot. ' +
+          'Look: ravenseat receive --wait receive-hang1',
+      );
+      // Within the budget the same run is busy.
+      expect([...GU.liveBusyIds({ folder, now: now + MIN, fresh: true })]).toContain('R-1');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+    const q = queueWith([reviewTask('R-1', { review_items: [] })]);
+    const h = { run: 'receive-hang1', command: 'receive', ids: ['R-1'], ageMin: 15, budgetMin: 10 };
+    expect(GU.openHungBlocks(q, { now, hung: [h] })).toHaveLength(1);
+    expect(q.tasks[0].blocks).toEqual([{ code: 'other', from: iso(now), note: 'hung run receive-hang1 (receive, 15 min, budget 10 min)' }]);
+    expect(RH.reviewWaitReason(q.tasks[0], { now })).toMatch(/^waits on an open block \(other: hung run receive-hang1/);
+    // The run no longer hangs: the pulse closes its own block.
+    expect(GU.openHungBlocks(q, { now: now + MIN, hung: [] })).toEqual([]);
+    expect(q.tasks[0].blocks[0].to).toBe(iso(now + MIN));
+  });
+
+  it('A5 (red first): a running merge --batch of 3 tasks takes 1 run slot, not 3', () => {
+    const folder = runFolder([{ id: 'merge-batch1', command: 'merge', args: ['--batch', 'A-1', 'B-1', 'C-1'], startedAt: iso(now), hardSec: 3600 }]);
+    try {
+      const live = GU.liveBusyIds({ folder, now, fresh: true });
+      expect(['A-1', 'B-1', 'C-1'].filter((id) => live.has(id))).toEqual(['A-1']);
+      const q = queueWith(['A-1', 'B-1', 'C-1'].map((id) => reviewTask(id, { review_items: [] })), { maxConcurrent: 4 });
+      const use = L.spaceUse(q, { now, busy: live });
+      expect(use.reviewSlots).toBe(1);
+      expect(use.available).toBe(3);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('queue.mjs park and continue on a task in review (against a copy)', () => {
   const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
   let folder: string;

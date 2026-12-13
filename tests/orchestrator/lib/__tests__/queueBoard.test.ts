@@ -259,7 +259,8 @@ describe('wip', () => {
       tasks: [
         up('A', { status: 'running', class: 'D+' }),
         up('B', { status: 'running' }),
-        up('C', { status: 'review' }),
+        // SLOT-FREE-2 (owner 13.12): only review work that runs holds a slot; C is in a fix round resumed just now.
+        up('C', { status: 'review', resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: new Date().toISOString() }] }),
         up('D', { status: 'review', picked_by: 'owner' }),
         up('E', { status: 'picked', picked_by: 'owner' }),
         up('F', { status: 'external', external: true }),
@@ -267,7 +268,7 @@ describe('wip', () => {
       ],
     };
     expect(T.wip(queue)).toEqual({
-      agents: 3, // REVIEW-PILE 11.12: C in review holds its slot until merged (as HMS); D is picked
+      agents: 3, // REVIEW-PILE 11.12: C in review holds its slot while worked on (SLOT-FREE-2); D is picked
       max: 5,
       dPlus: 1,
       maxDPlus: 2,

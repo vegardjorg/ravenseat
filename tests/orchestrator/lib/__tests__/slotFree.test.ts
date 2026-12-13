@@ -3,7 +3,7 @@
 //
 // Owner 12.12: "Noe som venter kan absolutt ikke holde på en plass." All 4 slots were held by review tasks that waited
 // on the owner or on a base conflict while 0 tracks ran. A review task that waits (open owner question, conflict with
-// the base, owner card, no activity past spinMin) is set aside: no run slot, counted only against maxReview. One that
+// the base, owner card; SLOT-FREE-2: anything with no round, reviewer or gate running) is set aside: no run slot, counted only against maxReview. One that
 // is being received or merged still holds its slot. Pins logic/reviewHold.js (reviewWaitReason, setAsideList,
 // setAsideLines), guards.js (spaceUse, parseLimit, limitText) and limitHint.js (the maxConcurrent hint).
 // =============================================================
@@ -67,7 +67,7 @@ describe('a review task that waits takes no run slot', () => {
     expect(use.setAside.map((x: { id: string }) => x.id)).toEqual(['R1', 'R2', 'R3', 'R4']);
   });
 
-  it('a base conflict, an owner card and no activity past spinMin each set the task aside', () => {
+  it('a base conflict, an owner card and a ready task each set the task aside', () => {
     const base = task('B', { status: 'review', review_at: iso(now), blocks: [{ code: 'merge-conflict', from: iso(now) }] });
     const card = task('C', { status: 'review', review_at: iso(now), merge_waiting_on: ['Q-1'] });
     const idle = task('I', { status: 'review', review_at: iso(now - 40 * MIN) });
@@ -75,21 +75,23 @@ describe('a review task that waits takes no run slot', () => {
     const why = Object.fromEntries(GU.spaceUse(q).setAside.map((x: { id: string; why: string }) => [x.id, x.why]));
     expect(why.B).toMatch(/conflict with the base/);
     expect(why.C).toMatch(/owner card \(Q-1\)/);
-    expect(why.I).toMatch(/no activity for 40 min/);
-    // An answered card no longer waits.
-    expect(RH.reviewWaitReason(card, { now, resolved: ['Q-1'] })).toBe(null);
+    // SLOT-FREE-2: an old touch is no longer the reason; nothing runs for it, so it is ready and waits for merge.
+    expect(why.I).toBe('ready, waits for merge');
+    // An answered card no longer waits on the owner: nothing runs for it, so it is ready (SLOT-FREE-2).
+    expect(RH.reviewWaitReason(card, { now, resolved: ['Q-1'] })).toBe('ready, waits for merge');
   });
 
-  it('a review task being worked on still holds its slot (recent activity, or busy: gates running)', () => {
+  it('SLOT-FREE-2: a recent touch alone holds no slot; busy (a receive, merge or gate running) does', () => {
     const fresh = task('F', { status: 'review', review_at: iso(now - 2 * MIN) });
     const q = queueOf([fresh, ownerWait('W'), task('NEW')], { maxConcurrent: 1 });
-    expect(GU.spaceUse(q).available).toBe(0);
-    expect(SEL.selectNext(q)).toEqual([]);
-    // busy (received or merged now) wins over the open block.
+    expect(GU.spaceUse(q, { busy: null }).available).toBe(1);
+    expect(SEL.selectNext(q).map((v: { id: string }) => v.id)).toEqual(['NEW']);
+    // busy (received or merged now) wins over the open block and over "ready".
     expect(GU.spaceUse(queueOf([ownerWait('W')], { maxConcurrent: 1 }), { busy: new Set(['W']) }).available).toBe(0);
-    // spinMin 0 turns the idle rule off; a task with no known time is never called idle.
-    expect(RH.reviewWaitReason(task('X', { status: 'review', review_at: iso(now - 999 * MIN) }), { now, spinMin: 0 })).toBe(null);
-    expect(RH.reviewWaitReason(task('Y', { status: 'review' }), { now })).toBe(null);
+    expect(GU.spaceUse(q, { busy: new Set(['F']) }).available).toBe(0);
+    // No spinMin wait, and a task with no known time is ready too.
+    expect(RH.reviewWaitReason(task('X', { status: 'review', review_at: iso(now - 999 * MIN) }), { now, spinMin: 0 })).toBe('ready, waits for merge');
+    expect(RH.reviewWaitReason(task('Y', { status: 'review' }), { now })).toBe('ready, waits for merge');
   });
 
   it('a held (parked) task stays out of the set-aside list; a waiting task is never a review holder', () => {
@@ -113,7 +115,7 @@ describe('fix round 3: live rounds and running reviewers keep the slot; red gate
     const o = task('C', { status: 'review', review_at: old, resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: iso(now - MIN) }] });
     expect(RH.reviewWaitReason(o, opt)).toBe(null);
     // Without the round it is idle.
-    expect(RH.reviewWaitReason({ ...o, resumed: [] }, opt)).toMatch(/no activity/);
+    expect(RH.reviewWaitReason({ ...o, resumed: [] }, opt)).toBe('ready, waits for merge');
   });
 
   it('round 5: a continue-mode round resumed 25 min ago keeps the slot until a newer report; 120 min ceiling', () => {
@@ -126,10 +128,10 @@ describe('fix round 3: live rounds and running reviewers keep the slot; red gate
     });
     expect(RH.reviewWaitReason(o, opt)).toBe(null);
     // A newer report arrived 20 min ago: the normal rules again (idle past spinMin 15).
-    expect(RH.reviewWaitReason({ ...o, report_received: now - 20 * MIN }, opt)).toMatch(/no activity for 20 min/);
+    expect(RH.reviewWaitReason({ ...o, report_received: now - 20 * MIN }, opt)).toBe('ready, waits for merge');
     // Past the ceiling with no report: set aside.
     const late = { ...o, resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: iso(now - 121 * MIN) }] };
-    expect(RH.reviewWaitReason(late, opt)).toMatch(/no activity/);
+    expect(RH.reviewWaitReason(late, opt)).toBe('ready, waits for merge');
   });
 
   it('H1: a merge-conflict block with a running attempt (the fix round) keeps the slot', () => {
@@ -154,17 +156,21 @@ describe('fix round 3: live rounds and running reviewers keep the slot; red gate
     expect(GU.spaceUse(queueOf([o], { maxConcurrent: 1, spinMin: 15 }), { busy: null }).available).toBe(0);
   });
 
-  it('M2: right after receive, while the reviewers run, the task keeps its slot for up to 30 min', () => {
+  it('M2 (SLOT-FREE-2): the slot stays while a started reviewer has not answered, read from the time log', () => {
     const o = task('V', {
       status: 'review',
       review_at: iso(now - 20 * MIN),
       review_package: 'scratch/V-review',
+      review_reviewers: ['reviewer'],
       blocks: [{ code: 'track-question', from: iso(now - 20 * MIN) }],
     });
-    expect(RH.reviewWaitReason(o, opt)).toBe(null);
-    // Past 30 min, or once the review items are recorded, it waits like any other.
-    expect(RH.reviewWaitReason({ ...o, review_at: iso(now - 31 * MIN) }, opt)).toMatch(/waits on the owner/);
-    expect(RH.reviewWaitReason({ ...o, review_items: [{ id: 'i1' }] }, opt)).toMatch(/waits on the owner/);
+    const start = { time: iso(now - 19 * MIN), track: 'a1b2c3d4e5f6', event: 'start', agent_id: 'a1b2c3d4e5f6789', agent_type: 'reviewer' };
+    const done = { time: iso(now - 2 * MIN), track: 'V', event: 'done', agent_id: 'a1b2c3d4e5f6789', agent_type: 'reviewer' };
+    expect(RH.reviewWaitReason(o, { ...opt, reviewRows: [start] })).toBe(null);
+    // Answered, not read (no rows), or past the 30 min upper bound: it waits like any other.
+    expect(RH.reviewWaitReason(o, { ...opt, reviewRows: [start, done] })).toMatch(/waits on the owner/);
+    expect(RH.reviewWaitReason(o, opt)).toMatch(/waits on the owner/);
+    expect(RH.reviewWaitReason(o, { ...opt, reviewRows: [{ ...start, time: iso(now - 31 * MIN) }] })).toMatch(/waits on the owner/);
   });
 
   it('addendum: ANY open block frees the slot (gate-red, gate-broken, merge-stopped, a future code) unless busy', () => {
@@ -208,7 +214,7 @@ describe('round 5: liveBusyIds never fails open on an unreadable run', () => {
     const future = task('FU', { ...base, resumed: [{ round: 1, time: iso(now + 500 * MIN) }] });
     expect(RH.reviewWaitReason(future, { now, spinMin: 15 })).toBe(null);
     const bad = task('BD', { ...base, resumed: [{ round: 1, time: 'not a date' }] });
-    expect(RH.reviewWaitReason(bad, { now, spinMin: 15 })).toMatch(/no activity/);
+    expect(RH.reviewWaitReason(bad, { now, spinMin: 15 })).toBe('ready, waits for merge');
   });
 });
 
@@ -291,10 +297,10 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
   it('review fix M1: a review task with a live receive run and an old touch keeps its slot', () => {
     const old = task('R1', { status: 'review', review_at: iso(now - 120 * MIN) });
     const { folder, run } = setup(queueOf([old, task('NEW')], { maxConcurrent: 1, spinMin: 15 }));
-    // Without a live run the old touch sets it aside, and NEW is offered.
+    // Without a live run nothing runs for it (SLOT-FREE-2: ready, waits for merge), and NEW is offered.
     const before = run(['next']);
     expect(before.code, before.error).toBe(0);
-    expect(before.out).toContain('SET ASIDE R1: no activity for 120 min');
+    expect(before.out).toContain('SET ASIDE R1: ready, waits for merge');
     expect(before.out).toMatch(/^NEW\b/m);
     // A live wait-mode receive run for R1 (lib/waitMode.js: <dataFolder>/runs/<id>.json and a live pid).
     const runs = path.join(folder, 'runs');
@@ -302,9 +308,15 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     const id = 'receive-test1';
     fs.writeFileSync(
       path.join(runs, `${id}.json`),
-      JSON.stringify({ id, command: 'receive', args: ['R1', 'V1.2', '--scratchpad', 'x/y'], startedAt: new Date().toISOString(), hardSec: 3600 }),
+      JSON.stringify({ id, command: 'receive', args: ['R1', '--scratchpad', 'x/y'], startedAt: new Date().toISOString(), hardSec: 3600 }),
     );
     fs.writeFileSync(path.join(runs, `${id}.pid`), String(process.pid));
+    // A second run, so the id with dots is that run's first id (A5: one slot per run, on its first id).
+    fs.writeFileSync(
+      path.join(runs, 'receive-test2.json'),
+      JSON.stringify({ id: 'receive-test2', command: 'receive', args: ['V1.2'], startedAt: new Date().toISOString(), hardSec: 3600 }),
+    );
+    fs.writeFileSync(path.join(runs, 'receive-test2.pid'), String(process.pid));
     const during = run(['next']);
     expect(during.code, during.error).toBe(0);
     expect(during.out).not.toContain('SET ASIDE R1');

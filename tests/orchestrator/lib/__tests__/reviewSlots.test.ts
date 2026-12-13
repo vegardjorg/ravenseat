@@ -43,7 +43,7 @@ const L = {
   counterAsAgent: PRJ.counterAsAgent,
 } as {
   selectNext: (queue: Queue, now?: number, opt?: { uncommitted?: string[]; load?: Load }) => { id: string }[];
-  spaceUse: (queue: Queue) => {
+  spaceUse: (queue: Queue, opt?: { busy?: Set<string> | null }) => {
     agents: number;
     available: number;
     review: number;
@@ -102,11 +102,20 @@ const night = (limits: Record<string, unknown> = {}, waiting: Task[] = [task('NE
 const darwin = process.platform === 'darwin'; // the memory ramp is off there by default
 
 describe('run slots: only a running agent holds one', () => {
-  it('3 in review + 1 running with maxConcurrent 2: review holds its slots, nothing new starts (REVIEW-PILE 11.12)', () => {
+  it('3 in review in a live fix round + 1 running with maxConcurrent 2: review holds its slots, nothing new starts (REVIEW-PILE 11.12)', () => {
+    // SLOT-FREE-2 (owner 13.12): only review work that runs holds a slot, here a fix round resumed just now.
+    const live = { resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: new Date().toISOString() }] };
     const q = night();
-    expect(L.spaceUse(q).agents).toBe(1);
-    expect(L.spaceUse(q).available).toBeLessThanOrEqual(0);
+    for (const o of q.tasks) if (o.status === 'review') Object.assign(o, live);
+    expect(L.spaceUse(q, { busy: null }).agents).toBe(1);
+    expect(L.spaceUse(q, { busy: null }).available).toBeLessThanOrEqual(0);
     expect(L.selectNext(q)).toEqual([]);
+  });
+
+  it('SLOT-FREE-2: 3 ready review tasks (nothing runs for them) take no run slot; NEW starts', () => {
+    const q = night();
+    expect(L.spaceUse(q, { busy: null }).available).toBe(1);
+    expect(L.selectNext(q).map((v) => v.id)).toEqual(['NEW']);
   });
 
   it('limits.reviewTakesSlot false gives the JAM-3 split back: one new task can start', () => {
