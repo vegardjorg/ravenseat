@@ -334,11 +334,23 @@ function diffLines(changes, { max = 200 } = {}) {
   return lines;
 }
 
+/** A changelog group id (lib/opsBatch.js newGroupId); any other value is not stored. */
+const GROUP_ID = /^apply-[a-z0-9]{1,20}-[a-z0-9]{1,8}$/;
 /**
- * Adds an entry to the changelog (the last CHANGELOG_MAX are kept). No entry when nothing changed.
+ * The changelog group of this process (PERM-APPLY-1): `ravenseat apply` runs each operation as a queue.mjs child with
+ * RAVENSEAT_CHANGE_GROUP set, so every entry the batch logs carries the same group. null outside a batch.
+ */
+function changeGroup() {
+  const g = typeof process !== 'undefined' ? process.env?.RAVENSEAT_CHANGE_GROUP : null;
+  return g && GROUP_ID.test(g) ? g : null;
+}
+
+/**
+ * Adds an entry to the changelog (the last CHANGELOG_MAX are kept). No entry when nothing changed. An entry made inside
+ * an apply batch carries its `group` (changeGroup).
  * @returns {object|null} entry
  */
-function logChange(queue, { by = null, action, changes, now = new Date().toISOString() } = {}) {
+function logChange(queue, { by = null, action, changes, now = new Date().toISOString(), group = changeGroup() } = {}) {
   if (!Array.isArray(changes) || !changes.length) return null;
   const log = Array.isArray(queue.changelog) ? queue.changelog : [];
   const nr = log.reduce((m, p) => Math.max(m, Number(p?.nr) || 0), 0) + 1;
@@ -348,6 +360,8 @@ function logChange(queue, { by = null, action, changes, now = new Date().toISOSt
     by: String(by ?? '').trim() || 'unknown',
     action: String(action ?? 'unknown'),
     changes: cloneJson(changes),
+    // PERM-APPLY-1: the entries of one `ravenseat apply` batch share a group, and undo rolls them back as one unit.
+    ...(group && GROUP_ID.test(group) ? { group } : {}),
   };
   log.push(entry);
   queue.changelog = log.slice(-CHANGELOG_MAX);
@@ -377,7 +391,51 @@ function lastUndoable(queue) {
  * field the caller may not set, so undo cannot move a locked finish line back either.
  * @returns {{ error: string[], entry?: object, show?: boolean }}
  */
-function undoEntry(queue, { by = null, now = new Date().toISOString(), show = false, lockError = null } = {}) {
+function undoEntry(queue, opts = {}) {
+  const last = lastUndoable(queue);
+  return last?.group ? undoGroup(queue, last.group, opts) : undoOne(queue, opts);
+}
+
+/**
+ * PERM-APPLY-1: rolls back every entry of one apply batch (the not-undone entries at the end of the changelog that share
+ * `group`), newest first, as ONE unit: each entry is rolled back on a copy with the same checks as a single undo, and the
+ * queue is changed only when every entry could be. The answer's entry stands for the group: the newest entry's no., its
+ * `nrs`, and all their changes (newest first).
+ */
+function undoGroup(queue, group, { by = null, now = new Date().toISOString(), show = false, lockError = null } = {}) {
+  const copy = cloneJson(queue);
+  const entries = [];
+  for (let last = lastUndoable(copy); last?.group === group; last = lastUndoable(copy)) {
+    const r = undoOne(copy, { by, now, show: false, lockError });
+    if (r.error.length) {
+      const one = groupEntry(entries.concat(r.entry ?? []), group);
+      return { error: r.error.map((x) => `no. ${last.nr} (${last.action}): ${x}`), entry: one };
+    }
+    entries.push(r.entry);
+  }
+  const entry = groupEntry(entries, group);
+  if (show) return { error: [], entry, show: true };
+  queue.tasks = copy.tasks;
+  if ('projects' in copy) queue.projects = copy.projects;
+  if ('focus' in copy) queue.focus = copy.focus;
+  queue.changelog = copy.changelog;
+  return { error: [], entry };
+}
+
+/** The entry that stands for a group in undo's answer. */
+function groupEntry(entries, group) {
+  const first = entries[0] ?? {};
+  return {
+    ...first,
+    action: `apply group ${group} (${entries.length} entries)`,
+    group,
+    nrs: entries.map((p) => p.nr),
+    changes: entries.flatMap((p) => p.changes ?? []),
+  };
+}
+
+/** Rolls back the single last entry (undoEntry without a group). */
+function undoOne(queue, { by = null, now = new Date().toISOString(), show = false, lockError = null } = {}) {
   const entry = lastUndoable(queue);
   if (!entry)
     return { error: ['nothing to undo (the changelog is empty, or everything in it is undone)'] };

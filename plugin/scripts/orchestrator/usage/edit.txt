@@ -15,3 +15,8 @@ node scripts/orchestrator/queue.mjs edit <id> --risk-first "<assumption>"   (set
 
 node scripts/orchestrator/queue.mjs edit <id> --bonus "<text>"  (to the mission, in the track block from the next
                                                                trackFile/fill, and to the remarks, with a timestamp)
+
+--by owner is needed only for a field locked after the start (done_when, acceptance, owned_files, shared_patch,
+owner_db, migr_block, risk_first, merge_waiting_on). Priority, depends_on, a bonus on a task not started and every other
+field need no owner: with --by owner the answer says so in one Note line (it only stamps edited_at). Many owner edits
+at once: ravenseat apply --file <ops.json> --by owner (one dialog).
