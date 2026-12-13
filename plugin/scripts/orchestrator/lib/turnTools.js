@@ -158,8 +158,8 @@ function emptyStats() {
   };
 }
 
-/** A saved large tool output: a file directly in a tool-results folder (<session>/tool-results/<id>.txt). */
-const TOOL_RESULTS_FILE = /[\\/]tool-results[\\/][^\\/]+$/i;
+/** A saved large tool output in Claude Code's session layout: projects/<project>/<session>/tool-results/<id>.txt. */
+const TOOL_RESULTS_FILE = /[\\/]projects[\\/][^\\/]+[\\/][^\\/]+[\\/]tool-results[\\/][^\\/]+$/i;
 /** 9. (TOK-3) A Read of a saved tool output without offset and limit: the whole file came back into the context. */
 function isWholeSavedRead(c) {
   const i = c?.input ?? {};

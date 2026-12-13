@@ -26,6 +26,7 @@ function folder(name: string, secs: number) {
   const dir = path.join(fake, 'tmp', name);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'f.txt'), 'x');
+  fs.utimesSync(path.join(dir, 'f.txt'), secs, secs);
   fs.utimesSync(dir, secs, secs);
   return dir;
 }
@@ -43,13 +44,13 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
     fs.writeFileSync(path.join(root, 'rs-rtrun-a.ledger'), 'x');
     fs.utimesSync(path.join(root, 'rs-rtrun-a.ledger'), OLD, OLD);
     const outside = folder('kept-target', OLD);
-    fs.symlinkSync(outside, path.join(root, 'rs-link-old'), 'junction');
+    fs.symlinkSync(outside, path.join(root, 'rs-link-old123'), 'junction');
 
     const r = sweepOldTempFolders({ root, now: NOW });
 
     expect(r.removed.sort()).toEqual(['queue-ct-repo-Ab12Cd', 'ravenseat-wait-abc123', 'rs-recipes-xyz789']);
     expect(r.failed).toEqual([]);
-    expect(fs.readdirSync(root).sort()).toEqual(['kept-target', 'other-tool-old', 'ravenseat-fresh-1', 'ravenseatish-old', 'rs-link-old', 'rs-rtrun-a.ledger']);
+    expect(fs.readdirSync(root).sort()).toEqual(['kept-target', 'other-tool-old', 'ravenseat-fresh-1', 'ravenseatish-old', 'rs-link-old123', 'rs-rtrun-a.ledger']);
   });
 
   it('a link inside an old folder is unlinked, never followed', () => {
@@ -58,7 +59,7 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
     const target = path.join(fake, 'main-node_modules');
     fs.mkdirSync(target);
     fs.writeFileSync(path.join(target, 'keep.js'), 'x');
-    const dir = folder('queue-wt-old123', NEW);
+    const dir = folder('queue-wt-old123', OLD);
     fs.symlinkSync(target, path.join(dir, 'node_modules'), 'junction');
     fs.utimesSync(dir, OLD, OLD);
 

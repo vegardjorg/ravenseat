@@ -266,8 +266,8 @@ function denyText(answer, abs, cfg) {
   }
 }
 
-/** A saved large tool output: a file directly in a tool-results folder (<session>/tool-results/<id>.txt). */
-const TOOL_RESULTS_FILE = /[\\/]tool-results[\\/][^\\/]+$/i;
+/** A saved large tool output in Claude Code's session layout: projects/<project>/<session>/tool-results/<id>.txt. */
+const TOOL_RESULTS_FILE = /[\\/]projects[\\/][^\\/]+[\\/][^\\/]+[\\/]tool-results[\\/][^\\/]+$/i;
 
 /**
  * TOK-3 step 1 (measurement only, never a deny): an allowed Read of a saved tool output without offset and limit is one

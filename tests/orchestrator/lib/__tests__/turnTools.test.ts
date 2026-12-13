@@ -562,7 +562,7 @@ describe('TOK-3: whole Reads of saved tool outputs', () => {
       results(2, [['k-u1', 'x'.repeat(20_000)]]),
       ...turn('k2', 3, [use('k-u2', 'Read', { file_path: SAVED, offset: 1, limit: 100 })]),
       results(4, [['k-u2', 'y'.repeat(3_000)]]),
-      ...turn('k3', 5, [read('k-u3', WIN_SAVED), read('k-u4', `${ROOT}/src/a.js`)]),
+      ...turn('k3', 5, [read('k-u3', WIN_SAVED), read('k-u4', `${ROOT}/tool-results/a.txt`)]),
       results(6, [['k-u3', 'z'.repeat(8_000)], ['k-u4', 'w'.repeat(9_000)]]),
       ...turn('k4', 7, [use('k-u5', 'Read', { file_path: SAVED, limit: 50 })]),
       results(8, [['k-u5', 'v'.repeat(500)]]),
