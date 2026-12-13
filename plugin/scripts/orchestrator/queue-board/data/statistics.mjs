@@ -380,7 +380,7 @@ export function statisticsData(ctx) {
     let quotaSlots = null;
     try {
       const running = (queue.tasks ?? []).filter((o) => o.status === 'running').length;
-      quotaSlots = SCHED.quotaSlotsFrom(KAP.forecast({ queue, events: usage() }), running);
+      quotaSlots = SCHED.quotaSlotsFrom(KAP.forecast({ queue, events: usage(), observed: jsonOrNull(RATE_FILE) }), running);
     } catch {
       quotaSlots = null;
     }

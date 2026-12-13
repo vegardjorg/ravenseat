@@ -6,7 +6,11 @@
 // when it runs empty at the current pace, and how many tracks can run concurrently without it running empty before the reset.
 //
 // The reset (weekday, time of day, time zone) and the subscription name are in queue.config.json under `capacity`
-// (resetDay, resetClock, timeZone, planName); see `resetFrom`. Daylight saving time is handled.
+// (resetDay, resetClock, timeZone, planName); see `resetFrom`. Daylight saving time is handled. Without a resetDay the
+// reset comes from Claude's own reading (resets_at); without either it is unknown and never claimed (QUOTA-REAL-1).
+//
+// Measured first (QUOTA-REAL-1): when the status line has saved a fresh 7-day reading, its percent IS the used share
+// (the whole plan, orchestrator and other sessions included). The estimate below only stands in without one.
 //
 // The model: usage is measured in API-equivalent USD from the time log (timeCost.usageEvents, the same numbers as
 // the budget guard and `log-time.mjs --cost`). One constant, `usd_per_100`, says how many such USD in the TIME LOG
@@ -29,8 +33,10 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 const HOUR_MS = 3_600_000;
 
 /**
- * Default reset when the config says nothing: tuesday (getUTCDay number 2) at 19.00 in the machine's local time zone, without
- * planName. Overridden in queue.config.json under `capacity`.
+ * Fallback reset when neither the config nor a reading from Claude says anything: tuesday (getUTCDay number 2) at 19.00 in
+ * the machine's local time zone, without planName. Only a frame for the estimate: users reset on different days, so the
+ * texts never claim it as the user's reset (QUOTA-REAL-1). Overridden in queue.config.json under `capacity`, and by the
+ * status line reading's resets_at (forecast).
  */
 const RESET = Object.freeze({
   weekday: 2,
@@ -56,15 +62,14 @@ function validTimeZone(tz) {
  *   resetClock "HH:MM" (24-hour, local time in the time zone)
  *   timeZone        IANA time zone, e.g. "Europe/Oslo"
  *   planName        the subscription name in the text, or null for just "weekly quota"
+ * `configured` is true when the owner set a valid resetDay: only then does the config win over the reading's resets_at.
  * @param {{ resetDay?: number, resetClock?: string, timeZone?: string, planName?: string|null }} [ch]
- * @returns {{ weekday: number, hour: number, minute: number, tz: string, planName: string|null }}
+ * @returns {{ weekday: number, hour: number, minute: number, tz: string, planName: string|null, configured: boolean }}
  */
 function resetFrom(ch = {}) {
   const day = Number(ch?.resetDay);
-  const weekday =
-    ch?.resetDay != null && Number.isInteger(day) && day >= 0 && day <= 6
-      ? day
-      : RESET.weekday;
+  const configured = ch?.resetDay != null && ch?.resetDay !== '' && Number.isInteger(day) && day >= 0 && day <= 6;
+  const weekday = configured ? day : RESET.weekday;
   const hm = /^(\d{1,2})[:.](\d{2})$/.exec(String(ch?.resetClock ?? '').trim());
   const okHm = hm != null && Number(hm[1]) <= 23 && Number(hm[2]) <= 59;
   const tz = ch?.timeZone && validTimeZone(ch.timeZone) ? ch.timeZone : RESET.tz;
@@ -76,6 +81,7 @@ function resetFrom(ch = {}) {
     minute: okHm ? Number(hm[2]) : RESET.minute,
     tz,
     planName,
+    configured,
   };
 }
 
@@ -229,24 +235,62 @@ function queueCost(queue, now = Date.now()) {
   return { usd, count };
 }
 
+const WEEK_MS = 7 * 24 * HOUR_MS;
+/**
+ * How old a status line reading may be and still be the percent (QUOTA-REAL-1). Longer than the calibration limit
+ * (rateLimits.MAX_AGE_MS): the percent only grows, so a few hours old reading is still far closer than the estimate,
+ * and the text shows its age. Older readings still give the reset (resetsFrom), never the percent.
+ */
+const MEASURED_MAX_AGE_MS = 6 * HOUR_MS;
+
+/**
+ * The week [from, to) from the reading's 7-day resets_at (Unix seconds), rolled forward whole weeks so `to` is the
+ * first reset after `now`. Any age: the weekly phase holds. null without a usable resets_at.
+ */
+function weekFromReading(observed, now) {
+  const at = observed?.seven_day?.resets_at;
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return null;
+  const anchor = at * 1000;
+  const to = anchor + (Math.floor((now - anchor) / WEEK_MS) + 1) * WEEK_MS;
+  return { from: to - WEEK_MS, to };
+}
+
+/** The reset as weekday and time of day in `tz` for the texts (from a reading's reset time). */
+function resetAt(ms, base) {
+  const d = new Date(ms + offset(ms, base.tz));
+  return { ...base, weekday: d.getUTCDay(), hour: d.getUTCHours(), minute: d.getUTCMinutes() };
+}
+
 /**
  * Forecast for the week.
- * @param {{ queue: object, events: object[], now?: number, reset?: object }} input
+ * @param {{ queue: object, events: object[], now?: number, reset?: object, observed?: object|null }} input
  *   reset: defaults to the config (reset()); included in the answer, so the texts use the same day and zone
+ *   observed: the status line's saved reading (rateLimits.readObserved), or null. A fresh one is the percent (measured,
+ *   the whole plan: orchestrator and other sessions too); its resets_at is the reset unless the owner set resetDay.
+ *   Without one the percent is the time log estimate (usd_per_100), and the texts say so.
  */
-function forecast({ queue, events, now = Date.now(), reset: n = reset() }) {
+function forecast({ queue, events, now = Date.now(), reset: n0 = reset(), observed = null }) {
   const k = settings(queue);
-  const from = lastReset(now, n);
-  const to = nextReset(now, n);
+  const week = n0.configured ? null : weekFromReading(observed, now);
+  const resetSource = n0.configured ? 'config' : week ? 'reading' : 'default';
+  const from = week ? week.from : lastReset(now, n0);
+  const to = week ? week.to : nextReset(now, n0);
+  const n = week ? { ...resetAt(to, n0), source: resetSource } : { ...n0, source: resetSource };
   const f = usageBetween(events, from, now);
-  const pct = (f.usd / k.usd_per_100) * 100;
+  const estimatePct = (f.usd / k.usd_per_100) * 100;
+  const seen = observed ? RL.observedPercent(observed, { now, maxAgeMs: MEASURED_MAX_AGE_MS }) : null;
+  const measured = seen && !seen.error ? seen : null;
+  const pct = measured ? measured.percent : estimatePct;
   const hoursElapsed = Math.max((now - from) / HOUR_MS, 1 / 60);
   const hoursLeft = (to - now) / HOUR_MS;
   // Pace as the average since the reset (the way Claude computes its forecast) and the last 24 hours (today's speed).
   const paceAverage = pct / hoursElapsed; // % per hour
   const f24 = usageBetween(events, Math.max(from, now - 24 * HOUR_MS), now);
   const hours24 = Math.min(24, hoursElapsed);
-  const rate24 = ((f24.usd / k.usd_per_100) * 100) / hours24;
+  // Measured: the reading has no history, so the last 24 h get the time log's share of the week applied to the
+  // measured percent (the average pace when the log is empty).
+  const pct24 = measured ? (f.usd > 0 ? (f24.usd / f.usd) * pct : paceAverage * hours24) : (f24.usd / k.usd_per_100) * 100;
+  const rate24 = pct24 / hours24;
   const emptyAt = (rate) =>
     rate > 0 && pct < 100 ? now + ((100 - pct) / rate) * HOUR_MS : pct >= 100 ? now : null;
   const emptyAverage = emptyAt(paceAverage);
@@ -276,6 +320,10 @@ function forecast({ queue, events, now = Date.now(), reset: n = reset() }) {
     tokens: f.tokens,
     agents: f.agents,
     pct,
+    pctSource: measured ? 'measured' : 'estimated',
+    estimatePct,
+    observedAgeMin: measured ? measured.age_min : null,
+    resetSource,
     usd_per_100: k.usd_per_100,
     stop_pct: k.stop_pct,
     mode: k.mode,
@@ -354,9 +402,14 @@ function quotaCap(p, activeOnes) {
   if (p.holds && activeOnes <= p.suggestionTrack) return { limit: null, message: null };
   const maxNew = Math.max(activeOnes === 0 ? 1 : 0, p.suggestionTrack - activeOnes);
   const tz = p.reset?.tz;
+  const source = p.pctSource === 'estimated' ? ' (estimated)' : p.pctSource === 'measured' ? ' (measured)' : '';
+  const resets =
+    p.resetSource === 'default'
+      ? 'reset day unknown; ravenseat capacity'
+      : `resets ${timeText(p.to, tz)}`;
   const text =
-    `Quota: ${p.pct.toFixed(0)} % used, empty ${timeText(p.emptyAverage, tz)} at this pace ` +
-    `(resets ${timeText(p.to, tz)}). ` +
+    `Quota: ${p.pct.toFixed(0)} % used${source}, empty ${timeText(p.emptyAverage, tz)} at this pace ` +
+    `(${resets}). ` +
     `At most ${p.suggestionTrack} concurrent tracks last until the reset; ${activeOnes} running now.`;
   if (p.mode === 'cap')
     return {
@@ -390,13 +443,28 @@ function lines(p) {
   const n = p.reset ?? reset();
   const tt = (ms) => timeText(ms, n.tz);
   const out = [];
+  const plan = `Weekly quota${n.planName ? ` (${n.planName})` : ''}`;
+  if (p.resetSource === 'default')
+    // QUOTA-REAL-1: the fallback is not the user's reset; never claim it.
+    out.push(
+      `${plan}: reset day unknown; the estimate assumes a week from ${tt(p.from)} to ${tt(p.to)}. ` +
+        'Set capacity.resetDay and capacity.resetClock in queue.config.json, or let the Ravenseat status line record ' +
+        "Claude's own reset.",
+    );
+  else
+    out.push(
+      `${plan}: reset ${tt(p.from)}, next ${tt(p.to)} ` +
+        `(${p.hoursLeft.toFixed(0)} h left; resets every ${dayName(n)}, ` +
+        `${p.resetSource === 'config' ? 'set in the config' : "from Claude's reading"}).`,
+    );
+  const estimate =
+    `${Math.round(p.usd)} of ${p.usd_per_100} USD API equivalent in the time log; ${p.agents} agents`;
   out.push(
-    `Weekly quota${n.planName ? ` (${n.planName})` : ''}: reset ${tt(p.from)}, next ${tt(p.to)} ` +
-      `(${p.hoursLeft.toFixed(0)} h left; resets every ${dayName(n)}).`,
-  );
-  out.push(
-    `Used: ${pctT(p.pct)} estimated (${Math.round(p.usd)} of ${p.usd_per_100} USD API equivalent in the time log; ` +
-      `${p.agents} agents).`,
+    p.pctSource === 'measured'
+      ? `Used: ${pctT(p.pct)} measured (Claude's 7-day reading, ${p.observedAgeMin} min old). ` +
+          `The time log estimate is ${pctT(p.estimatePct)} (${estimate}; subagents only).`
+      : `Used: ${pctT(p.pct)} estimated (${estimate}). No fresh reading from Claude's status line: ` +
+          'the estimate leaves out the orchestrator and other sessions.',
   );
   out.push(
     `  Tokens since the reset (subagents): cache-read ${mill(p.tokens.cache_read)}, cache-written ` +
@@ -439,11 +507,13 @@ function lines(p) {
     );
   }
   const latest = p.calibrations.at(-1);
+  // With a fresh reading the constant only sizes the estimate and the queue's share; `--calibrate auto` takes the reading.
+  const how = p.pctSource === 'measured' ? 'ravenseat capacity --calibrate auto' : 'ravenseat capacity --calibrate <percent from Claude>';
   out.push(
     latest
       ? `Calibrated ${tt(Date.parse(latest.time))}: ${latest.percent} % = ${latest.usd} USD → ${latest.usd_per_100} per 100 %. ` +
-          'New: ravenseat capacity --calibrate <percent from Claude>.'
-      : 'Default constant (not calibrated yet). Calibrate: ravenseat capacity --calibrate <percent from Claude>.',
+          `New: ${how}.`
+      : `Default constant (not calibrated yet). Calibrate: ${how}.`,
   );
   return out;
 }

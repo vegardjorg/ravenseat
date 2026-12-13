@@ -235,7 +235,7 @@ const ROWS = Object.freeze([
     'starts the work elsewhere or later); a limit of the orchestrator session itself still pauses the queue. To never pause, turn ' +
     'usageLimit.pause off.', { choices: ['queue', 'account'] }),
   row('capacity.resetDay', 'limits', 'integer', 'Weekly quota reset day',
-    'The day the weekly quota resets, 0-6 with 0 = Sunday. Empty = Tuesday.'),
+    'The day the weekly quota resets, 0-6 with 0 = Sunday. Empty = the reset from Claude\'s own reading (the status line); without one the day is unknown.'),
   row('capacity.resetClock', 'limits', 'text', 'Weekly quota reset time', 'The time the weekly quota resets, "HH:MM".'),
   row('capacity.timeZone', 'limits', 'text', 'Weekly quota time zone',
     'The IANA time zone of the reset, like "Europe/Berlin". Empty = the machine\'s own.'),

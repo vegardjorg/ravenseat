@@ -606,7 +606,8 @@ export async function cmdFill() {
         const activeOnes = queue.tasks.filter((x) => x.status === 'running').length;
         const t = CH.quotaCap(
           // The window is the quota week (since the last reset, at most 7 days): older archives are not read.
-          CH.forecast({ queue, events: TK.usageEvents(readTimeLog({ from: Date.now() - 8 * 86_400_000 })) }),
+          // QUOTA-REAL-1: Claude's own 7-day reading (status line) beats the time log estimate.
+          CH.forecast({ queue, events: TK.usageEvents(readTimeLog({ from: Date.now() - 8 * 86_400_000 })), observed: CH.readObserved(FOLDER) }),
           activeOnes,
         );
         if (t.message) quotaMessage = t.message;

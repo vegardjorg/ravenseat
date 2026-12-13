@@ -49,7 +49,14 @@ const CH = require('../../../../plugin/scripts/orchestrator/lib/queueCapacity') 
     events: Event[];
     now?: number;
     reset?: Reset;
-  }) => Forecast;
+    observed?: object | null;
+  }) => Forecast & {
+    pctSource: string;
+    estimatePct: number;
+    resetSource: string;
+    observedAgeMin: number | null;
+    tempo24: number;
+  };
   calibrate: (
     queue: object,
     input: { percent: unknown; events: Event[]; now?: number },
@@ -76,13 +83,14 @@ const iso = (s: string) => new Date(s).toISOString();
 const ms = (s: string) => Date.parse(s);
 
 describe('the reset (default: tuesday at 19.00 Europe/Oslo)', () => {
-  it('without config the default applies, without planName', () => {
+  it('without config the default applies, without planName, and is marked as not set by the owner', () => {
     expect(CH.reset()).toEqual({
       weekday: 2,
       hour: 19,
       minute: 0,
       tz: 'Europe/Oslo',
       planName: null,
+      configured: false,
     });
   });
   it('finds the previous tuesday 19.00 in summer time (17.00 UTC)', () => {
@@ -155,7 +163,7 @@ describe('the reset from the config', () => {
         timeZone: 'UTC',
         planName: 'Example plan',
       }),
-    ).toEqual({ weekday: 1, hour: 8, minute: 30, tz: 'UTC', planName: 'Example plan' });
+    ).toEqual({ weekday: 1, hour: 8, minute: 30, tz: 'UTC', planName: 'Example plan', configured: true });
     expect(
       CH.resetFrom({ resetDay: 9, resetClock: '25:00', timeZone: 'None/Zone' }),
     ).toEqual(CH.resetFrom({}));
@@ -251,9 +259,9 @@ describe('the quota cap in fill is soft', () => {
     expect(t).toMatch(/Used: 60 %/);
     expect(t).toMatch(/Empty \(100 %\)/);
     expect(t).toMatch(/Cloud credit.*47 of 250/);
-    // Generic text: "Weekly quota" without planName, the day from the reset.
+    // Generic text: "Weekly quota" without planName. No reading and no config: the reset day is not claimed.
     expect(t).toMatch(/^Weekly quota: reset/);
-    expect(t).toMatch(/resets every tuesday/);
+    expect(t).not.toMatch(/resets every/);
   });
   it('planName and a different reset day are shown in the text', () => {
     const n = CH.resetFrom({ resetDay: 4, planName: 'Example plan' });
@@ -262,6 +270,81 @@ describe('the quota cap in fill is soft', () => {
     expect(t).toMatch(/^Weekly quota \(Example plan\): reset thursday/);
     expect(t).toMatch(/resets every thursday/);
     expect(t).not.toMatch(/tuesday/);
+  });
+});
+
+// QUOTA-REAL-1 (owner 13.12): Claude showed 71 % while `capacity` said 52.6 % estimated, and users reset on
+// different days. The status line's 7-day reading (rate-limits.json) is the real number and the real reset; the time
+// log estimate only stands in without one, and the shipped tuesday default is never claimed as the user's reset.
+describe('a reading from Claude beats the estimate (QUOTA-REAL-1)', () => {
+  const h = TK.usageEvents(rows);
+  const SUNDAY_RESET = ms('2026-10-25T13:00:00Z'); // sunday 25.10, 14.00 in Oslo
+  const reading = (minutesAgo: number, pct = 71, resetsAt = SUNDAY_RESET) => ({
+    time: new Date(NOW - minutesAgo * 60_000).toISOString(),
+    five_hour: null,
+    seven_day: { used_percentage: pct, resets_at: resetsAt / 1000 },
+  });
+  // usd_per_100 1154: the time log estimate is 600 / 1154 ≈ 52 %.
+  const q52 = () => queue({ usd_per_100: 1154 });
+
+  it('a fresh 71 % reading is the percent, not the 52 % estimate, and the text says measured with its age', () => {
+    const p = CH.forecast({ queue: q52(), events: h, now: NOW, observed: reading(10) });
+    expect(p.pct).toBe(71);
+    expect(p.pctSource).toBe('measured');
+    expect(p.estimatePct).toBeCloseTo(52, 0);
+    expect(p.observedAgeMin).toBe(10);
+    const t = CH.lines(p).join('\n');
+    expect(t).toMatch(/Used: 71 % measured/);
+    expect(t).toMatch(/10 min old/);
+    expect(t).toMatch(/estimate.*52/);
+    expect(CH.quotaCap(p, 5).message ?? '').toMatch(/Quota: 71 % used/);
+  });
+
+  it('the reading\'s resets_at on a sunday gives a sunday reset, and the pace comes from the measured percent', () => {
+    const p = CH.forecast({ queue: q52(), events: h, now: NOW, observed: reading(10) });
+    expect(p.resetSource).toBe('reading');
+    expect(p.to).toBe(SUNDAY_RESET);
+    expect(p.from).toBe(SUNDAY_RESET - 7 * 86_400_000);
+    expect(p.paceAverage).toBeCloseTo(71 / ((NOW - p.from) / 3_600_000), 6);
+    const t = CH.lines(p).join('\n');
+    expect(t).toMatch(/resets every sunday/);
+    expect(t).not.toMatch(/tuesday/);
+  });
+
+  it('a stale reading still gives the reset (rolled forward a week), but the percent falls back to the estimate', () => {
+    const p = CH.forecast({
+      queue: q52(),
+      events: h,
+      now: NOW,
+      observed: reading(9 * 24 * 60, 40, SUNDAY_RESET - 7 * 86_400_000),
+    });
+    expect(p.pctSource).toBe('estimated');
+    expect(p.pct).toBeCloseTo(52, 0);
+    expect(p.to).toBe(SUNDAY_RESET);
+    // The sunday week also counts a1's $4 row (tuesday 20.10): 604 / 1154 ≈ 52.3 %.
+    expect(CH.lines(p).join('\n')).toMatch(/Used: 52(\.\d)? % estimated/);
+  });
+
+  it('a reset day the owner set in the config wins over resets_at', () => {
+    const n = CH.resetFrom({ resetDay: 4, resetClock: '10:00' });
+    const p = CH.forecast({ queue: q52(), events: h, now: NOW, reset: n, observed: reading(10) });
+    expect(p.resetSource).toBe('config');
+    expect(p.pct).toBe(71);
+    expect(CH.lines(p).join('\n')).toMatch(/resets every thursday/);
+  });
+
+  it('no reading and no config: no fixed tuesday claim, and the text says how to set the reset', () => {
+    const p = CH.forecast({ queue: q52(), events: h, now: NOW, observed: null });
+    expect(p.resetSource).toBe('default');
+    expect(p.pctSource).toBe('estimated');
+    const t = CH.lines(p).join('\n');
+    expect(t).not.toMatch(/resets every/);
+    expect(t).toMatch(/reset day unknown/i);
+    expect(t).toMatch(/capacity\.resetDay/);
+    expect(t).toMatch(/status line/);
+    const m = CH.quotaCap(CH.forecast({ queue: queue({ usd_per_100: 600 }), events: h, now: NOW }), 5).message ?? '';
+    expect(m).toMatch(/Notice only/);
+    expect(m).not.toMatch(/tuesday/);
   });
 });
 

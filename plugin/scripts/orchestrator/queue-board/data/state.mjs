@@ -104,13 +104,14 @@ export function stateData(ctx) {
     try {
       const events = ctx.usage();
       let quotaPct = null;
-      // Only with a calibrated weekly quota (queue.mjs capacity); otherwise {p} and "quota-90" are skipped.
-      if (queue.capacity?.usd_per_100 != null || queue.capacity?.calibrations?.length) {
-        try {
-          quotaPct = KAP.forecast({ queue, events }).pct;
-        } catch {
-          quotaPct = null;
-        }
+      // Only with a calibrated weekly quota (queue.mjs capacity) or Claude's own reading (QUOTA-REAL-1: it wins);
+      // otherwise {p} and "quota-90" are skipped.
+      const calibrated = queue.capacity?.usd_per_100 != null || queue.capacity?.calibrations?.length;
+      try {
+        const p = KAP.forecast({ queue, events, observed: KAP.readObserved(ctx.FOLDER) });
+        quotaPct = calibrated || p.pctSource === 'measured' ? p.pct : null;
+      } catch {
+        quotaPct = null;
       }
       return M.numbers(queue, { events, quotaPct });
     } catch {
