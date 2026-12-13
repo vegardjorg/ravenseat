@@ -58,12 +58,12 @@ const absent = (e) => e?.code === 'ENOENT' || e?.code === 'ENOTDIR';
 
 /**
  * Fix round 3, L1: the one line for the read errors of the last liveBusyIds reading, or null. A failed reading counts
- * nobody as busy, so a task under receive or merge there may be set aside; the line says so.
+ * nobody as busy, so a task under merge there may be set aside; the line says so (SLOT-FREE-3: a receive holds no slot).
  */
 function busyErrorLine() {
   const e = busyCache?.errors ?? [];
   if (!e.length) return null;
-  return `BUSY CHECK: could not read ${e.join('; ')}; a task being received or merged there may be shown as set aside.`;
+  return `BUSY CHECK: could not read ${e.join('; ')}; a task being merged there may be shown as set aside.`;
 }
 
 /** SLOT-FREE-2 A4: the margin over a gate run's own budget before its slot counts as hung. */
@@ -132,6 +132,8 @@ function slotId(args, known = null) {
  * live token holds it (it waits for the lock), and a ticket that waits in the gate queue line (no gate runs for it).
  * A4: a receive or merge run that hangs (runHang) is not busy (so the task is set aside and never holds the queue), and
  * the run is listed in hungRuns. A5: a run is counted once, on slotId (the first known task id of its arguments).
+ * SLOT-FREE-3 (owner 13.12): only the merge part of the reading keeps a run slot (liveMergeIds); the whole set still
+ * says what is live (a receive's run and gate run in the gate queue, under that queue's own slot limit).
  * @param {{ folder?: string, now?: number, fresh?: boolean, known?: Iterable<string>|null,
  *   gate?: { holders?: object[], line?: object[] }|null }} [opt] known: the queue's task ids (slotId); gate: the gate
  *   queue's slot holders and line as read (tests); left out, the machine's gate queue is read
@@ -147,13 +149,15 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, ga
     } catch (e) {
       // No data folder: nothing to read. Hotfix 13.12 (review L1): recorded, so the pulse never closes HUNG blocks on it.
       const errors = absent(e) ? [] : [`the data folder (${typeof e?.code === 'string' ? e.code : 'read error'})`];
-      busyCache = { dir: null, key, at: now, ids: new Set(), errors, hung: [] };
+      busyCache = { dir: null, key, at: now, ids: new Set(), merging: new Set(), errors, hung: [] };
       return busyCache.ids;
     }
   }
   if (!fresh && !gate && busyCache && busyCache.dir === dir && busyCache.key === key && Math.abs(now - busyCache.at) < BUSY_TTL_MS)
     return busyCache.ids;
   const ids = new Set();
+  /** SLOT-FREE-3: the part of `ids` that is a merge (a merge run or the merge lock): only these keep a run slot. */
+  const merging = new Set();
   const errors = [];
   const hung = [];
   /** Every id word of the receive and merge runs counted (A5: the run holds one slot, on its first id). */
@@ -222,7 +226,12 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, ga
         }
         failed(`run ${m[1]}`, { code: 'unreadable' });
         const args = /"args"\s*:\s*\[([^\]]*)/.exec(text)?.[1] ?? '';
-        for (const w of args.match(/"([^"\\]*)"/g) ?? []) if (idWord(w.slice(1, -1))) ids.add(w.slice(1, -1));
+        const merge = m[1].startsWith('merge-');
+        for (const w of args.match(/"([^"\\]*)"/g) ?? []) {
+          if (!idWord(w.slice(1, -1))) continue;
+          ids.add(w.slice(1, -1));
+          if (merge) merging.add(w.slice(1, -1));
+        }
         continue;
       }
       if (!s.running || !['receive', 'merge'].includes(s.meta?.command)) continue;
@@ -249,19 +258,44 @@ function liveBusyIds({ folder, now = Date.now(), fresh = false, known = null, ga
       for (const w of words) runWords.add(w);
       if (batch) runWords.add(BATCH_RUN);
       const first = slotId(words, knownSet);
-      if (!waitsForLock && (first || batch)) ids.add(first ?? BATCH_RUN);
+      if (!waitsForLock && (first || batch)) {
+        ids.add(first ?? BATCH_RUN);
+        if (s.meta.command === 'merge') merging.add(first ?? BATCH_RUN);
+      }
     }
   } catch (e) {
     failed('the wait-mode runs', e); // no runs folder yet is no error
   }
   // A lock held by a process with no run file (a merge from a terminal) holds its one slot here (a batch: BATCH_RUN).
-  for (const t of lockHolders) if (!runWords.has(t)) ids.add(t);
-  // SLOT-FREE-2: only the gate slot holders (a gate runs for them), and not again for a run counted above.
+  for (const t of lockHolders) {
+    if (runWords.has(t)) continue;
+    ids.add(t);
+    merging.add(t);
+  }
+  // SLOT-FREE-2: only the gate slot holders (a gate runs for them), and not again for a run counted above. SLOT-FREE-3:
+  // a gate with no merge run or lock is a receive's (from a terminal): live, but no run slot.
   for (const h of holders) if (!runWords.has(h.track)) ids.add(h.track);
   // A4: a hung run's ids are never busy, whatever else names them (its lock token or gate slot is the same hang).
-  for (const h of hung) for (const w of h.ids) ids.delete(w);
-  busyCache = { dir, key, at: now, ids, errors, hung };
+  for (const h of hung)
+    for (const w of h.ids) {
+      ids.delete(w);
+      merging.delete(w);
+    }
+  busyCache = { dir, key, at: now, ids, merging, errors, hung };
   return ids;
+}
+
+/**
+ * SLOT-FREE-3 (owner 13.12, "work that waits never holds a slot"): the ids being merged right now (a merge run that
+ * does not wait for the lock, the merge lock's holder; BATCH_RUN for a batch counted on no task), read as liveBusyIds
+ * does (same options, same cache). Only these keep a review task's run slot: a receive (its run and its gate) and a
+ * running reviewer do not, since the track's agent has delivered and the gate queue's own slot limit brakes the load.
+ * @param {Parameters<typeof liveBusyIds>[0]} [opt]
+ * @returns {Set<string>}
+ */
+function liveMergeIds(opt = {}) {
+  liveBusyIds(opt);
+  return busyCache?.merging ?? new Set();
 }
 
 /**
@@ -401,12 +435,13 @@ function reviewRowsNow({ now = Date.now(), file = null } = {}) {
  * fill and next print when the review column is full, otherwise null.
  * SLOT-FREE-1 (owner 12.12): a review task that waits (reviewHold.js reviewWaitReason: an open owner or base-conflict
  * block, an unanswered owner card; SLOT-FREE-2: also ready, waiting for merge) is set aside: no run slot, only maxReview. `setAside` lists
- * them with the reason, `setAsideLines` is one line each for fill and next. `busy` (option): the ids being received or
- * merged now (gates running); they keep their slot whatever else they wait on. Left out, spaceUse reads them itself
- * (liveBusyIds: the live receive and merge runs, the merge lock, the gate queue), but only when some task would be set
- * aside, so every caller (fill, next, selectNext, state, the board) gets the same answer without passing it.
- * SLOT-FREE-2 (owner 13.12): a review task keeps its slot only while work runs for it (a live round, a reviewer that
- * has not answered, read from the time log's end by reviewRowsNow, or `busy`); everything else is set aside at once.
+ * them with the reason, `setAsideLines` is one line each for fill and next. `busy` (option): the ids being merged now;
+ * they keep their slot whatever else they wait on. Left out, spaceUse reads them itself (liveMergeIds: the live merge
+ * runs, the merge lock), but only when some task would be set aside, so every caller (fill, next, selectNext, state,
+ * the board) gets the same answer without passing it.
+ * SLOT-FREE-2 (owner 13.12): a review task keeps its slot only while work runs for it (a live round or `busy`);
+ * everything else is set aside at once. SLOT-FREE-3 (owner 13.12): a receive (its run and gate) and a running reviewer
+ * no longer keep it: the track's agent has delivered, and the gate queue's own slot limit brakes the machine.
  * The conflict check (conflicts.js) and maxReview (reviewFull below) count set-aside tasks as before. A hung receive or
  * merge run (hungRuns) adds one HUNG line to setAsideLines.
  * @param {object} queue
@@ -429,23 +464,21 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const takesSlot = g.reviewTakesSlot !== false;
   const asideOpt = { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue) };
   let setAside = takesSlot ? RH.setAsideList(tasks, { ...asideOpt, busy: busy ?? null }) : [];
-  // Review fix M1: a task under receive or merge keeps its slot. Read only when something would be set aside.
-  // SLOT-FREE-2: the same second pass reads the time log's end for running reviewers (only when a candidate chose
-  // reviewers) and names the hung runs (A4).
+  // Review fix M1: a task under merge keeps its slot. Read only when something would be set aside; the same reading
+  // names the hung runs (SLOT-FREE-2 A4). SLOT-FREE-3 (owner 13.12): a receive (its run and its gate) and a running
+  // reviewer no longer keep it: the track's agent has delivered, and the gate queue's own slot limit brakes the machine.
   let busyNote = null;
   let hungNotes = [];
   let reading = busy ?? null;
   if (setAside.length && busy === undefined) {
     // Hotfix 13.12 (P1-8a): a run's slot is counted on its first task id in review, so a done first id of a batch
     // never takes it (the batch would then hold no slot).
-    const live = liveBusyIds({ now, known: tasks.filter(reviewHolder).map((o) => o.id) });
-    reading = live;
+    const merging = liveMergeIds({ now, known: tasks.filter(reviewHolder).map((o) => o.id) });
+    reading = merging;
     busyNote = busyErrorLine();
     hungNotes = (busyCache?.hung ?? []).map((h) => hungLine(h));
-    const aside = new Set(setAside.map((x) => x.id));
-    const candidates = tasks.filter((o) => aside.has(o.id));
-    const reviewRows = candidates.some(RH.hasReviewers) ? reviewRowsNow({ now }) : null;
-    setAside = RH.setAsideList(candidates, { ...asideOpt, busy: live, reviewRows });
+    // Being merged comes first in reviewWaitReason, so this equals setAsideList with busy: merging.
+    if (merging.size) setAside = setAside.filter((x) => !merging.has(x.id));
   }
   const asideIds = new Set(setAside.map((x) => x.id));
   // Hotfix 13.12 (P1-8a): a live batch counted on no task (BATCH_RUN) holds its one slot here.
@@ -984,7 +1017,7 @@ function parseLimit(name, raw, current) {
     const x = String(raw ?? '').trim().toLowerCase();
     if (['on', 'yes', 'true'].includes(x)) return { val: true };
     if (['off', 'no', 'false'].includes(x)) return { val: false };
-    return { error: `${name} must be "on" (review work being received or merged holds a run slot) or "off"` };
+    return { error: `${name} must be "on" (review work being merged or in a fix round holds a run slot) or "off"` };
   }
   // Interpreted in queueDiagnose (loaded here, not at the top, because queueDiagnose itself uses this file).
   if (name === 'parallelThreshold') return require('../queueDiagnose.js').parseThreshold(raw);
@@ -1034,6 +1067,7 @@ module.exports = {
   drainGuard,
   spaceUse,
   liveBusyIds,
+  liveMergeIds,
   busyErrorLine,
   gateBudgetMs,
   runHang,

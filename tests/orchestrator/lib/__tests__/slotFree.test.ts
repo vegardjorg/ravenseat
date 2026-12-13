@@ -4,7 +4,8 @@
 // Owner 12.12: "Noe som venter kan absolutt ikke holde på en plass." All 4 slots were held by review tasks that waited
 // on the owner or on a base conflict while 0 tracks ran. A review task that waits (open owner question, conflict with
 // the base, owner card; SLOT-FREE-2: anything with no round, reviewer or gate running) is set aside: no run slot, counted only against maxReview. One that
-// is being received or merged still holds its slot. Pins logic/reviewHold.js (reviewWaitReason, setAsideList,
+// is being merged still holds its slot; SLOT-FREE-3: one being received (its gate runs) or waiting for a reviewer does
+// not (the gate queue's own limit brakes the machine). Pins logic/reviewHold.js (reviewWaitReason, setAsideList,
 // setAsideLines), guards.js (spaceUse, parseLimit, limitText) and limitHint.js (the maxConcurrent hint).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -81,7 +82,7 @@ describe('a review task that waits takes no run slot', () => {
     expect(RH.reviewWaitReason(card, { now, resolved: ['Q-1'] })).toBe('ready, waits for merge');
   });
 
-  it('SLOT-FREE-2: a recent touch alone holds no slot; busy (a receive, merge or gate running) does', () => {
+  it('SLOT-FREE-2: a recent touch alone holds no slot; busy (SLOT-FREE-3: being merged now) does', () => {
     const fresh = task('F', { status: 'review', review_at: iso(now - 2 * MIN) });
     const q = queueOf([fresh, ownerWait('W'), task('NEW')], { maxConcurrent: 1 });
     expect(GU.spaceUse(q, { busy: null }).available).toBe(1);
@@ -219,6 +220,44 @@ describe('round 5: liveBusyIds never fails open on an unreadable run', () => {
   });
 });
 
+describe('SLOT-FREE-3: a delivered track frees its run slot while receive runs its gate', () => {
+  /** A live wait-mode run (lib/waitMode.js: <folder>/runs/<id>.json and a live pid). */
+  const liveRun = (runs: string, id: string, command: string, args: string[]) => {
+    fs.writeFileSync(path.join(runs, `${id}.json`), JSON.stringify({ id, command, args, startedAt: new Date().toISOString(), hardSec: 3600 }));
+    fs.writeFileSync(path.join(runs, `${id}.pid`), String(process.pid));
+  };
+
+  it('a receive run and its gate slot are live but hold no slot; a merge run (also a half-written one) does', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-slotfree3-'));
+    try {
+      const runs = path.join(folder, 'runs');
+      fs.mkdirSync(runs);
+      liveRun(runs, 'receive-r1', 'receive', ['R1', '--scratchpad', 'x/y']);
+      liveRun(runs, 'merge-m1', 'merge', ['M1']);
+      fs.writeFileSync(path.join(runs, 'merge-half1.json'), '{"id":"merge-half1","command":"merge","args":["M2"');
+      fs.writeFileSync(path.join(runs, 'receive-half2.json'), '{"id":"receive-half2","command":"receive","args":["R2"');
+      // Hermetic: the gate queue is given, never the machine's own. R1's receive gate and a terminal receive's gate (G1).
+      const gate = { holders: [{ track: 'R1' }, { track: 'G1' }], line: [] };
+      expect([...GU.liveBusyIds({ folder, fresh: true, gate })].sort()).toEqual(['G1', 'M1', 'M2', 'R1', 'R2']);
+      expect([...GU.liveMergeIds({ folder, fresh: true, gate })].sort()).toEqual(['M1', 'M2']);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('a delivered track not being merged takes no slot; one being merged and a working agent still do', () => {
+    const delivered = task('D', { status: 'running', started: iso(now - 30 * MIN), report_seen: now - 5 * MIN });
+    const working = task('A', { status: 'running', started: iso(now - 10 * MIN) });
+    const q = queueOf([delivered, working, task('NEW')], { maxConcurrent: 2 });
+    const use = GU.spaceUse(q, { busy: new Set<string>() });
+    expect(use.agents).toBe(1);
+    expect(use.available).toBe(1);
+    expect(use.slotHolderIds).toEqual(['A']);
+    expect(use.setAside).toEqual([{ id: 'D', why: RH.RECEIVE_REASON }]);
+    expect(GU.spaceUse(q, { busy: new Set(['D']) }).available).toBe(0);
+  });
+});
+
 describe('limits.reviewTakesSlot is settable', () => {
   it('ravenseat limit reviewTakesSlot on|off', () => {
     expect(GU.parseLimit('reviewTakesSlot', 'off')).toEqual({ val: false });
@@ -295,7 +334,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(after.tasks.find((x) => x.id === 'NEW')?.status).toBe('running');
   }, 180_000);
 
-  it('review fix M1: a review task with a live receive run and an old touch keeps its slot', () => {
+  it('SLOT-FREE-3: a live merge run keeps the slot; a live receive run does not, and fill starts the next task', () => {
     const old = task('R1', { status: 'review', review_at: iso(now - 120 * MIN) });
     const { folder, run } = setup(queueOf([old, task('NEW')], { maxConcurrent: 1, spinMin: 15 }));
     // Without a live run nothing runs for it (SLOT-FREE-2: ready, waits for merge), and NEW is offered.
@@ -303,39 +342,49 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(before.code, before.error).toBe(0);
     expect(before.out).toContain('SET ASIDE R1: ready, waits for merge');
     expect(before.out).toMatch(/^NEW\b/m);
-    // A live wait-mode receive run for R1 (lib/waitMode.js: <dataFolder>/runs/<id>.json and a live pid).
+    // A live wait-mode merge run for R1 (lib/waitMode.js: <dataFolder>/runs/<id>.json and a live pid) keeps its slot.
     const runs = path.join(folder, 'runs');
     fs.mkdirSync(runs, { recursive: true });
-    const id = 'receive-test1';
-    fs.writeFileSync(
-      path.join(runs, `${id}.json`),
-      JSON.stringify({ id, command: 'receive', args: ['R1', '--scratchpad', 'x/y'], startedAt: new Date().toISOString(), hardSec: 3600 }),
-    );
-    fs.writeFileSync(path.join(runs, `${id}.pid`), String(process.pid));
+    const write = (id: string, command: string, args: string[]) => {
+      fs.writeFileSync(path.join(runs, `${id}.json`), JSON.stringify({ id, command, args, startedAt: new Date().toISOString(), hardSec: 3600 }));
+      fs.writeFileSync(path.join(runs, `${id}.pid`), String(process.pid));
+    };
+    write('merge-test1', 'merge', ['R1']);
+    const merging = run(['next']);
+    expect(merging.code, merging.error).toBe(0);
+    expect(merging.out).not.toContain('SET ASIDE R1');
+    expect(merging.out).not.toMatch(/^NEW\b/m);
+    // A live receive run instead (its gate runs in the gate queue, with that queue's own limit): no slot.
+    fs.rmSync(path.join(runs, 'merge-test1.json'));
+    fs.rmSync(path.join(runs, 'merge-test1.pid'));
+    write('receive-test1', 'receive', ['R1', '--scratchpad', 'x/y']);
     // A second run, so the id with dots is that run's first id (A5: one slot per run, on its first id).
-    fs.writeFileSync(
-      path.join(runs, 'receive-test2.json'),
-      JSON.stringify({ id: 'receive-test2', command: 'receive', args: ['V1.2'], startedAt: new Date().toISOString(), hardSec: 3600 }),
-    );
-    fs.writeFileSync(path.join(runs, 'receive-test2.pid'), String(process.pid));
+    write('receive-test2', 'receive', ['V1.2']);
     const during = run(['next']);
     expect(during.code, during.error).toBe(0);
-    expect(during.out).not.toContain('SET ASIDE R1');
-    expect(during.out).not.toMatch(/^NEW\b/m);
-    // The same reading as a unit: liveBusyIds sees R1.
+    expect(during.out).toContain('SET ASIDE R1: ready, waits for merge');
+    expect(during.out).toMatch(/^NEW\b/m);
+    // The same reading as a unit: liveBusyIds sees R1 (it is live), liveMergeIds does not (it holds no slot).
     const live = [...GU.liveBusyIds({ folder, fresh: true, gate: { holders: [], line: [] } })];
     expect(live).toContain('R1');
     // External 4: ids with dots count too; a path word does not.
     expect(live).toContain('V1.2');
     expect(live).not.toContain('x/y');
     expect(GU.busyErrorLine()).toBe(null);
+    expect([...GU.liveMergeIds({ folder, fresh: true, gate: { holders: [], line: [] } })]).toEqual([]);
+    // fill starts NEW while the receive run is live.
+    const f = run(['fill', '--scratchpad', path.join(folder, 'scratch')]);
+    expect(f.code, f.error).toBe(0);
+    const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] };
+    expect(after.tasks.find((x) => x.id === 'NEW')?.status).toBe('running');
   }, 180_000);
 });
 
 describe('the fill hint says what is true', () => {
-  it('only review work that is being received or merged holds a slot', () => {
+  it('only review work that is being merged holds a slot (SLOT-FREE-3: not one being received)', () => {
     const text = LH.fullLines(4).join('\n');
-    expect(text).toContain('Review tasks being received or merged hold a slot');
+    expect(text).toContain('Review tasks being merged hold a slot');
+    expect(text).not.toContain('being received or merged');
     expect(text).not.toContain('also hold a slot until they are merged');
     for (const l of LH.ceilingLines('maxConcurrent')) expect(`  ${l}`.length).toBeLessThanOrEqual(110);
   });

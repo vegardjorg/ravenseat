@@ -72,6 +72,16 @@ describe('which tasks need a plan review (needsPlanReview)', () => {
     const log = { tasks: [edited], changelog: [{ nr: 1, at: ago(1), by: 'x', action: 'edit', changes: [{ id: 'DB1', field: 'mission' }] }] };
     expect(PR.needsPlanReview(edited, log, { setup: planSetup() }).need).toBe(true);
   });
+
+  it('RETRIAGE-1: a bonus edit right after the review does not ask again', () => {
+    // `ravenseat edit DB1 --bonus "..."` after `triage --plan ok`: a bonus entry and a changelog row (bonus, remarks).
+    const o = { ...risky(), added_at: ago(5), plan_review: { result: 'ok', at: ago(0.3) }, bonus: [{ time: ago(0.2), text: 'triage notes' }] };
+    const log = {
+      tasks: [o],
+      changelog: [{ nr: 1, at: ago(0.2), by: 'x', action: 'edit', changes: [{ id: 'DB1', field: 'bonus' }, { id: 'DB1', field: 'remarks' }] }],
+    };
+    expect(PR.needsPlanReview(o, log, { setup: planSetup() }).need).toBe(false);
+  });
 });
 
 describe('one step with the triage', () => {
@@ -154,7 +164,21 @@ describe('recording the answer (recordPlanReview)', () => {
     expect(r.dropped).toBe(true);
     expect(q.tasks[0].plan_review).toMatchObject({ result: 'ok', dropped: 'notes' });
     expect(q.tasks[0].bonus ?? []).toEqual([]);
-    expect(q.tasks[0].remarks.at(-1)).toMatch(/dropped: no file:line/);
+    expect(q.tasks[0].remarks.at(-1)).toMatch(/dropped: the note names no file/);
+  });
+
+  it('RETRIAGE-1: a note that names a path without a line number is kept; one with no path is dropped', () => {
+    for (const note of ['Check cli/orchestrator.mjs before the start.', 'The flag parser in guards.js needs a case.', 'See src\\api\\users.ts:12.']) {
+      const q: any = { tasks: [risky()] };
+      const r = PR.recordPlanReview(q, 'DB1', { result: 'notes', note, setup: planSetup(), now: ago(0) });
+      expect(r.error).toBe(null);
+      expect(r.dropped, note).toBeFalsy();
+      expect(q.tasks[0].plan_review).toMatchObject({ result: 'notes' });
+    }
+    for (const note of ['Looks thin, e.g. the API part.', 'Version 3.5 is out.', 'Split it and/or test it.']) {
+      const q: any = { tasks: [risky()] };
+      expect(PR.recordPlanReview(q, 'DB1', { result: 'notes', note, setup: planSetup(), now: ago(0) }).dropped, note).toBe(true);
+    }
   });
 
   it('refuses an unknown result, a missing note, an unknown or started task', () => {

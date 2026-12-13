@@ -188,7 +188,7 @@ export function cmdTriage() {
   });
   if (plan) {
     const p = r.plan;
-    if (p.dropped) console.log(`${id}: plan review ${plan} dropped: the note has no file:line, so it counts as ok.`);
+    if (p.dropped) console.log(`${id}: plan review ${plan} dropped: the note names no file (a path, file:line or not), so it counts as ok.`);
     else if (p.question)
       console.log(
         `${id}: plan review ask. It does not start: owner question ${p.question} (${PR.CHOICES.join(' / ')}). ` +
