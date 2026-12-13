@@ -485,7 +485,9 @@ function applyAnswers(j, queue) {
   }
   let entries;
   try {
-    entries = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    // A byte order mark (a PowerShell write) is dropped before parsing.
+    const text = fs.readFileSync(file, 'utf8');
+    entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch (e) {
     console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
     process.exit(1);
@@ -506,8 +508,9 @@ function applyAnswers(j, queue) {
   }
   const plan = DEC.answerPlan(j.items, entries);
   if (plan.errors.length) {
-    for (const r of plan.errors) console.error(`Refused answer ${r.at}${r.id ? ` (${r.id})` : ''}: ${r.why}`);
-    console.error(`Nothing applied (${plan.errors.length} of ${Array.isArray(entries) ? entries.length : 0} refused). Fix the file and run it again.`);
+    for (const r of plan.errors) console.error(`Refused ${r.at ? `answer ${r.at}` : 'the file'}${r.id ? ` (${r.id})` : ''}: ${r.why}`);
+    const count = Array.isArray(entries) && entries.length ? ` (${plan.errors.length} of ${entries.length} refused)` : '';
+    console.error(`Nothing applied${count}. Fix the file and run it again.`);
     process.exit(1);
   }
   let failed = 0;
