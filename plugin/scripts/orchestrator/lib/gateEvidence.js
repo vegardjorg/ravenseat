@@ -113,11 +113,12 @@
 // "CI GREEN at T (CI), a run that already finished on exactly this commit". Friction: none added (it removes a local
 // full run where CI already proved the tip); one gh call per push-check and per guarded base push while it is on and
 // the tip has no local proof. Off by default because it trusts the remote CI setup in place of the local gates.
-// Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/openWindow/extendWindow/closeWindow/
-// liveWindows/pushProof (one small file and the run folder beside it, written atomically; git through an injected runner).
+// Pure except readStoreText/readStore/writeStore/append/withStoreLock/recordRun/openWindow/watchWindow/extendWindow/
+// closeWindow/liveWindows/pushProof (one small file and the run folder beside it, written atomically; git through an
+// injected runner; a sealed write and a window's check ask the OS through lib/evidenceWitness.js).
 // Tested in lib/__tests__/gateEvidence.test.ts, __tests__/queueGateEvidence.test.ts and __tests__/queueBaseGate.test.ts;
-// the lock in lib/__tests__/gateEvidenceAppendLock.test.ts; the run windows and run files (EVIDENCE-LOCK-1) in
-// __tests__/gateEvidenceRunFiles.test.ts.
+// the lock in lib/__tests__/gateEvidenceAppendLock.test.ts; the run windows and run files (EVIDENCE-LOCK-1) and their
+// forgery red team (review r1) in __tests__/gateEvidenceRunFiles.test.ts.
 // =============================================================
 'use strict';
 

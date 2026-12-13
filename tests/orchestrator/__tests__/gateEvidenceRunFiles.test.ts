@@ -7,7 +7,10 @@
 // commands at the same time, and a short run next to a long one ends in about its own time; both green, neither
 // tampered; (A2, RT-03) a store change made outside the lock (a direct write, a nested library write, a file put into
 // the run folder) is still red tampered and dropped, while another run's locked write during the window is kept and not
-// flagged; (A3) a run that died while recording leaves no lock and no window that blocks.
+// flagged; (A3) a run that died while recording leaves no lock and no window that blocks. Review r1 red team: a gate
+// command (a child of the recording run) that hand-writes a run file and its sealed line, or appends through the library
+// with an empty env, is red tampered and its entry never read; a tamper seen by the run that records first is flagged on
+// the tampering run too (tamper note). The OS logic itself: lib/__tests__/evidenceWitness.test.ts.
 // Temporary folders only: never the real store or the real queue.
 // =============================================================
 import { describe, expect, it } from 'vitest';

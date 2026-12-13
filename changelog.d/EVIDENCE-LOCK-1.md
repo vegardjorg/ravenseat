@@ -1,0 +1,1 @@
+Changed: the gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run; another run's sealed write counts only when the OS confirms its writer.
