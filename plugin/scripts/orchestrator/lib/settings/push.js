@@ -327,6 +327,15 @@ const ROWS = Object.freeze([
       edit: 'file',
       protects: 'A risky track that slips through on the lighter gate of a low class.',
     }),
+  // RAISE-1 (lib/gateClass.js). Friction: none by default (null keeps protectedPaths as the raise list).
+  row('gates.raisePaths', 'push', 'list', 'Paths that raise a track to D+',
+    'Optional list of paths (folders end in /, globs allowed) whose change runs a track on the D+ list whatever its ' +
+    'class. Empty (null): the protected paths. Set it when protectedPaths covers most of the code, so a small change ' +
+    'there does not run the full D+ gate. The core floor (.claude/, CLAUDE.md, queue.config.json ...) always raises; ' +
+    'the merge guard keeps reading protectedPaths.', {
+      edit: 'file',
+      protects: 'A risky track on a guard, hook or merge file that slips through on the lighter gate of a low class.',
+    }),
 ]);
 
 module.exports = { ROWS };

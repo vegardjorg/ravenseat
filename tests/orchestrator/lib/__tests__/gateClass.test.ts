@@ -51,6 +51,20 @@ describe('gatesForTask', () => {
     }
     expect(GC.gatesForTask({ class: 'D' }, ['src/a.ts'], { gates, protectedPaths: PROTECTED })).toMatchObject({ cls: 'D', commands: QUICK, from: 'gates.quick' });
   });
+
+  // RAISE-1: gates.raisePaths narrows the raise list; protectedPaths no longer raises, the floor still does.
+  it('gates.raisePaths replaces protectedPaths as the raise list, and the floor still raises', () => {
+    const g = { ...gates, raisePaths: ['plugin/scripts/orchestrator/hook-*.mjs', 'plugin/scripts/orchestrator/lib/*Guard*.js'] };
+    const plain = GC.gatesForTask({ class: 'K' }, ['plugin/scripts/orchestrator/cli/board.mjs'], { gates: g, protectedPaths: PROTECTED });
+    expect(plain).toMatchObject({ cls: 'K', commands: BY.K, rule: null });
+    const hook = GC.gatesForTask({ class: 'K' }, ['plugin/scripts/orchestrator/hook-read-guard.mjs'], { gates: g, protectedPaths: PROTECTED });
+    expect(hook.cls).toBe('D+');
+    expect(hook.rule).toContain('gates.raisePaths entry plugin/scripts/orchestrator/hook-*.mjs');
+    expect(GC.gatesForTask({ class: 'K' }, ['plugin/scripts/orchestrator/lib/writeGuard.js'], { gates: g, protectedPaths: PROTECTED }).cls).toBe('D+');
+    expect(GC.gatesForTask({ class: 'K' }, ['queue.config.json'], { gates: g, protectedPaths: PROTECTED }).cls).toBe('D+');
+    // Without raisePaths (null) the old list counts.
+    expect(GC.gatesForTask({ class: 'K' }, ['plugin/scripts/orchestrator/cli/board.mjs'], { gates: { ...gates, raisePaths: null }, protectedPaths: PROTECTED }).cls).toBe('D+');
+  });
 });
 
 // TEST-EFF-2 (Codex review 12.12): receive's probe is the class's own test command, and its estimate has a budget.

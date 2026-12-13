@@ -68,11 +68,14 @@ function gatesForTask(task, changedFiles, { gates, protectedPaths } = {}) {
   if (!byClassOn(gates)) return { asked, cls: asked, commands: commandsOf(gates?.quick), from: 'gates.quick', rule: null };
   let cls = asked;
   let rule = null;
+  // RAISE-1: gates.raisePaths, when a list, replaces protectedPaths as the raise list (the floor still counts).
+  const raise = Array.isArray(gates?.raisePaths) ? gates.raisePaths : protectedPaths;
+  const field = Array.isArray(gates?.raisePaths) ? 'gates.raisePaths' : 'protectedPaths';
   if (asked !== RAISED) {
     if (!Array.isArray(changedFiles)) rule = 'the changed files are not known (git diff against the base failed)';
     else {
-      const hit = protectedHit(changedFiles, protectedPaths);
-      if (hit) rule = `protected path ${hit.path} (protectedPaths entry ${hit.entry})`;
+      const hit = protectedHit(changedFiles, raise);
+      if (hit) rule = `protected path ${hit.path} (${field} entry ${hit.entry})`;
     }
     if (rule) cls = RAISED;
   }
