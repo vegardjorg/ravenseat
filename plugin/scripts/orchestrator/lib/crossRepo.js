@@ -22,8 +22,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const NAME = '[A-Za-z0-9][A-Za-z0-9._-]{0,40}';
-const REPO_DEP = new RegExp(`^(${NAME}):(${NAME})$`);
+// Strict: a repo name is lower case and at least two characters before the colon would be needed to look like a
+// Windows drive (C:\...), but a drive letter is one character and the id after it would need to start with a letter or
+// digit, never a backslash, so `C:\x` never parses; local ids never hold a colon (logic/validate.js).
+const REPO = '[a-z0-9][a-z0-9._-]{0,31}';
+const ID = '[A-Za-z0-9][A-Za-z0-9._-]{0,40}';
+const REPO_DEP = new RegExp(`^(${REPO}):(${ID})$`);
 const CACHE_MS = 2000;
 const cache = new Map();
 
@@ -68,7 +72,7 @@ function repoDepErrors(o, repos) {
 }
 
 function readJson(f, file) {
-  return JSON.parse(String(f.readFileSync(file, 'utf8')).replace(/^﻿/, ''));
+  return JSON.parse(String(f.readFileSync(file, 'utf8')).replace(/^\uFEFF/, ''));
 }
 
 /**
