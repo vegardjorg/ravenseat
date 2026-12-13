@@ -49,7 +49,11 @@
 //     a string, never a path part such as scripts/orchestrator. The router also runs any top-level
 //     script by name or alias, so a file that names it depends on each script whose name appears in it as a word.
 //   - folder readers: a test or helper that lists folders relative to itself (readdirSync, globSync, opendirSync,
-//     `git ls-files`, or a require/import with a computed path) can read any file, so it is picked for every change.
+//     `git ls-files`, or a require/import with a computed path) is picked when a changed file lies in a folder it lists
+//     or reads below a listed folder (H10, readerReach); git ls-files, a computed import or a folder it cannot tell
+//     keeps the old pick for every change (counted in one line).
+//   - red-team files (tests/orchestrator/__tests__/redteam) leave a --gate pick (H10, withoutRedteam), except one the
+//     change touched and the consistency tests; the full gate (test-phases, npm run redteam) and CI run them.
 //     A source file that lists folders relative to itself depends on every added, removed or renamed file and on every
 //     non-code file (md, json, html) in its area (plugin/, bench/ or scripts/).
 //   - files under __tests__ that are not tests (snapshots, fixtures): every test that names one of the folders between
@@ -298,6 +302,25 @@ export function withConsistency(pick, files, list = CONSISTENCY_TESTS) {
   const why = new Map(pick.why);
   for (const t of added) why.set(t, `consistency: ${list[t]} (always in a --gate pick)`);
   return { ...pick, mode: 'some', tests: [...pick.tests, ...added].sort(), why, added };
+}
+
+/** The red-team folder: its files build whole projects and run only as their own step (owner 11.12). */
+export const REDTEAM_DIR = 'tests/orchestrator/__tests__/redteam/';
+
+/**
+ * H10 (owner 13.12: slower tests are hotfixes): a --gate pick without the red-team files. A change to a red-team helper
+ * (redteam/project.ts) reached about 40 of them, which made the EX-S7 quick gate 151 files and 262 s. They run in the
+ * full gate (scripts/test-phases.mjs runs the light ones, `npm run redteam` its list) and in CI (redteam:all). A
+ * red-team test the change itself touched stays (the track's own test; a heavy one still leaves at run time,
+ * withoutHeavy), and the consistency tests come back after this (withConsistency). A 'full' pick is returned as it is.
+ * Gives { pick, left }: left names the files taken out. Pure.
+ */
+export function withoutRedteam(pick) {
+  if (pick.mode === 'full') return { pick, left: [] };
+  const left = pick.tests.filter((t) => t.startsWith(REDTEAM_DIR) && pick.why.get(t) !== 'changed');
+  if (!left.length) return { pick, left };
+  const tests = pick.tests.filter((t) => !left.includes(t));
+  return { pick: { ...pick, tests, mode: tests.length ? 'some' : 'none' }, left };
 }
 
 /**
@@ -847,7 +870,9 @@ function baseKind(expr, defs, seen = new Set()) {
   if (seen.has(name)) return 'unknown';
   seen.add(name);
   if (defs.has(name)) {
-    const kinds = defs.get(name).map((d) => (TEMP_MAKER.test(d) ? 'temp' : baseKind(d, defs, seen)));
+    // H10: `let root = ''` is a placeholder a beforeAll fills (readdirSync('') lists nothing): only the other defs count
+    const real = defs.get(name).filter((d) => !/^(['"`])\1$/.test(d.trim()));
+    const kinds = (real.length ? real : defs.get(name)).map((d) => (TEMP_MAKER.test(d) ? 'temp' : baseKind(d, defs, seen)));
     const kind = kinds.includes('repo') ? 'repo' : kinds.includes('unknown') ? 'unknown' : 'temp';
     // a field of a defined object: the object's own kind, but an object built from a call (project(), setup()) is a
     // fixture: temp
@@ -1403,6 +1428,34 @@ function listsDocFolder(facts, p, status = 'M') {
     if (!under(dir, v.p)) return false;
     return v.p === dir || v.k === 'tail' || v.deep || status !== 'M';
   });
+}
+
+/**
+ * H10 (owner 13.12): does this folder reader read a folder a change lies in? A reader was picked for every change (85
+ * of 151 files in the EX-S7 quick gate). Now it is picked when a changed file lies in a folder it lists, by that
+ * folder's own path (plugin/agents, not the repo root it was joined from): the folder itself, or one above it that the
+ * listing goes down from (a walker, recursive, a glob), or any folder above it when the file was added or removed (a
+ * flat listing shows the name). A path it builds below a listed folder (join(ORCH, d, 'index.js')) counts as a read of
+ * everything under that folder. git ls-files reads the whole repo. Gives 'yes', 'no', or 'unknown' when no known
+ * folder fits and one listing's folder cannot be told (a literal from a let placeholder, a computed base, a listing
+ * the path model does not see): the caller keeps that reader, as before (safety first), and counts it. Pure.
+ * @param {{ listed: object[], values: object[], lsFiles: boolean }} facts pathFacts of the reader
+ * @param {{ path: string, status: string }[]} changed
+ */
+export function readerReach(facts, changed) {
+  if (facts.lsFiles) return 'yes';
+  const listed = facts.listed.filter(Boolean);
+  const tails = facts.values.filter((v) => v.k === 'tail');
+  for (const c of changed) {
+    const dir = dirOf(c.path);
+    for (const v of listed) {
+      if (v.k === 'unknown' && v.lits.length && litsFit(v.lits, dir)) return 'yes';
+      if ((v.k === 'path' || v.k === 'tail') && under(dir, v.p) && (v.p === dir || v.k === 'tail' || v.deep || c.status !== 'M')) return 'yes';
+    }
+    if (listed.length && tails.some((v) => under(dir, v.p))) return 'yes';
+  }
+  const unknown = !listed.length || listed.some((v) => v.k === 'lit' || (v.k === 'unknown' && !v.lits.length));
+  return unknown ? 'unknown' : 'no';
 }
 
 // ---- The repo model ------------------------------------------------------------------------------------------
@@ -2228,6 +2281,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   };
   const computedIn = new Map(); // source file -> the loader word with a computed argument
   const treeReaderTests = new Set();
+  const computedReaders = new Set(); // H10: tests and helpers with a computed import()/require(): they can load any file
   const markedButRepo = []; // TSTL-1: marked temp-only but one listing reaches the repo (still a reader, said in the pick)
   const unreasonedStops = []; // TSTL-2: a "stop at" marker without a reason (does nothing, said in the pick)
   const treeReaderSources = new Set();
@@ -2372,8 +2426,10 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
         const keep = (n, target) => !(isTest(target) && !inStrings.has(n)) && !stopped(target);
         mentionEdges(p, [text], strings, false, undefined, null, keep);
         // TSTL-1: a listing counts only when it can list the repo (listsRepoFolders), not a temp folder the test made
-        if (computed.length) treeReaderTests.add(p);
-        else if (listsFiles(text) && LOCATES_ITSELF.test(text) && listsRepoFolders(text)) {
+        if (computed.length) {
+          treeReaderTests.add(p);
+          computedReaders.add(p);
+        } else if (listsFiles(text) && LOCATES_ITSELF.test(text) && listsRepoFolders(text)) {
           treeReaderTests.add(p);
           if (TEMP_ONLY_MARKER.test(text)) markedButRepo.push(p); // fail closed: the marker never hides a repo listing
         }
@@ -2571,10 +2627,30 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   // (listsDocFolder: a listing of the orchestrator's own folder never reaches plugin/docs).
   const onlyDocs = changedOther.every((c) => isDoc(c.path));
   const docStatus = new Map(changedOther.map((c) => [c.path, c.status]));
-  const readerFits = (h) => !onlyDocs || !codeText(h) || changedDocs.some((d) => listsDocFolder(factsOf(h), d, docStatus.get(d)));
-  for (const t of treeReaderTests) if (isTest(t) && !why.has(t) && readerFits(t)) why.set(t, 'reads folders of the repo');
+  // H10: for a change with code, a reader fits only when a changed file lies in a folder it reads (readerReach); one
+  // whose folder cannot be told, or with a computed import()/require(), fits as before and is counted (unknownReaders).
+  const unknownReaders = new Set();
+  const reach = (h) => {
+    if (!codeText(h) || computedReaders.has(h)) return 'unknown';
+    return readerReach(factsOf(h), changed);
+  };
+  const readerFits = (h) => {
+    if (onlyDocs) return !codeText(h) || changedDocs.some((d) => listsDocFolder(factsOf(h), d, docStatus.get(d)));
+    const r = reach(h);
+    if (r === 'unknown') unknownReaders.add(h);
+    return r !== 'no';
+  };
+  const readerWhy = (h, text) => (unknownReaders.has(h) ? `${text} (the folder cannot be told)` : text);
+  for (const t of treeReaderTests) if (isTest(t) && !why.has(t) && readerFits(t)) why.set(t, readerWhy(t, 'reads folders of the repo'));
   // A helper under __tests__ that reads folders passes that on to the tests that import it.
-  for (const h of treeReaderTests) if (!isTest(h) && readerFits(h)) for (const t of dependents(h, rev)) if (isTest(t) && !why.has(t)) why.set(t, `uses ${base(h)}, which reads folders`);
+  for (const h of treeReaderTests) {
+    if (isTest(h) || !readerFits(h)) continue;
+    for (const t of dependents(h, rev)) {
+      if (!isTest(t) || why.has(t)) continue;
+      why.set(t, readerWhy(h, `uses ${base(h)}, which reads folders`));
+      if (unknownReaders.has(h)) unknownReaders.add(t);
+    }
+  }
   // Non-code files (and files under __tests__ that are not tests): tests that name one of their folders. For a doc the
   // test must also have a path that can reach that folder (readsDocFolder): 'docs' is a common fixture folder name.
   for (const c of changedOther) {
@@ -2593,6 +2669,8 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   const r = result([...why.keys()], tests, why, onlyDocs ? 'docs only: no code affected, running the tests that read these files' : null, maxShare);
   r.hubs = [...stoppedAt].sort();
   r.markedButRepo = markedButRepo.sort();
+  // H10: the picked folder readers (tests) whose folder cannot be told, kept as before
+  r.unknownReaders = [...unknownReaders].filter((t) => isTest(t) && why.get(t)?.endsWith('(the folder cannot be told)')).sort();
   r.unreasonedStops = unreasonedStops.sort();
   return r;
 }
@@ -3191,6 +3269,16 @@ function main(argv) {
     pick = { ...pick, tests: kept, mode: kept.length ? 'some' : 'none' };
     row.picked = kept.length;
   }
+  // H10: the quick gate leaves out the red-team files (withoutRedteam); the full gate and CI run them.
+  let redLine = null;
+  if (gate && !unitOnly) {
+    const red = withoutRedteam(pick);
+    pick = red.pick;
+    if (red.left.length) {
+      row.redteam_skipped = red.left.length;
+      redLine = `test:changed: the quick gate leaves out ${red.left.length} red-team test files (${REDTEAM_DIR}; the full gate and CI run them)`;
+    }
+  }
   // CONSIST-QUICK: every --gate pick also runs the repo-wide consistency tests (CONSISTENCY_TESTS), after the slow skip.
   if (gate && !unitOnly) {
     pick = withConsistency(pick, files);
@@ -3217,7 +3305,12 @@ function main(argv) {
   }
   const hubs = hubLine(pick.hubs);
   if (hubs) console.log(hubs);
+  const unknownKept = (pick.unknownReaders ?? []).filter((t) => pick.tests.includes(t));
+  if (unknownKept.length) {
+    console.log(`test:changed: ${unknownKept.length} folder readers kept because the folder they list cannot be told (TSTL-1, safety first)`);
+  }
   if (skipLine) console.log(skipLine);
+  if (redLine) console.log(redLine);
   if (list) {
     // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
     console.log(estimateLine(pick.tests, files));
