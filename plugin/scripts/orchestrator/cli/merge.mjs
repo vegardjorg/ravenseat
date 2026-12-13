@@ -484,7 +484,11 @@ async function cmdMergeBatch() {
     const capped = e.ok ? BM.staleCap(f.gate, stale, setup.maxStale) : null;
     if (capped) e = { ok: false, reason: capped };
     else if (e.ok && f.gate === 'stale') stale++;
-    if (e.ok) candidates.push({ id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null });
+    if (e.ok)
+      candidates.push({
+        id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
+        class: o.class ?? null, migr_block: o.migr_block ?? null,
+      });
     else solo.push({ id: o.id, reason: e.reason });
   }
   for (const s of solo) console.log(`SOLO ${s.id}: ${s.reason} (${CLI} merge ${s.id})`);
@@ -519,8 +523,31 @@ async function cmdMergeBatch() {
       `The main tree has uncommitted changes in ${inWay.slice(0, 5).join(', ')}${inWay.length > 5 ? ` and ${inWay.length - 5} more` : ''}, ` +
         `which the batch changes: the fast-forward would fail after the gate. Commit or move them first. Nothing was done.`,
     );
-  const result = await runBatchGated({ candidates, setup, mainHead, folder, message });
-  landBatch({ result, mainHead, lockCtl });
+  // BATCH-QUICK-1: the batch's gate set (quick or full), the same for the batch tip and the culprit search.
+  const gateSet = batchGateSet(candidates);
+  console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
+  const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet });
+  landBatch({ result, mainHead, lockCtl, gateSet });
+}
+
+/**
+ * BATCH-QUICK-1: the gate set of a batch (lib/batchMerge.js gateKindFor) from its candidates: their class, migration and
+ * whether their changed files touch a raise path (gates.raisePaths when a list, else protectedPaths; lib/gateClass.js
+ * protectedHit, the core floor included), and push.ciProof. `args` are gates.mjs's mode flags, `commands` the list that
+ * runs (the verdict step's base gate cover reads it).
+ */
+function batchGateSet(candidates) {
+  const GC = require('./lib/gateClass.js');
+  const raise = Array.isArray(CONFIG.gates?.raisePaths) ? CONFIG.gates.raisePaths : CONFIG.protectedPaths;
+  const tasks = (candidates ?? []).map((c) => {
+    const hit = Array.isArray(c.files) ? GC.protectedHit(c.files, raise) : null;
+    const raised = !Array.isArray(c.files) ? 'its changed files are not known' : hit ? `${hit.path} (${hit.entry})` : null;
+    return { id: c.id, class: c.class ?? null, migr_block: c.migr_block ?? null, raised };
+  });
+  const k = BM.gateKindFor(tasks, { ciProof: require('./lib/ciWatch.js').ciProofSetup(CONFIG).enabled });
+  if (k.kind !== 'quick') return { ...k, args: ['--full'], commands: GC.commandsOf(CONFIG.gates?.full) };
+  const byClass = GC.byClassOn(CONFIG.gates);
+  return { ...k, args: ['--quick', ...(byClass ? ['--class', k.cls] : [])], commands: GC.classList(CONFIG.gates, byClass ? k.cls : null).commands };
 }
 
 /**
@@ -563,7 +590,7 @@ function baseFullGreen(sha) {
  * own evidence on the tip (QUEUE_GATE_BASE = the base head), and the red files' own command for the search. The tests
  * inject both (QUEUE_MERGE_RUNNING: steps batch-gate and batch-files).
  */
-async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
+async function runBatchGated({ candidates, setup, mainHead, folder, message, gateSet = batchGateSet(candidates) }) {
   const injected = process.env.QUEUE_MERGE_RUNNING
     ? (await import(pathToFileURL(path.resolve(process.env.QUEUE_MERGE_RUNNING)).href)).default
     : null;
@@ -579,7 +606,8 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
     const logFile = path.join(folder, `merge-batch-gates-${gateNo}.log`);
     const outFile = path.join(folder, `merge-batch-gates-${gateNo}.stdout.log`);
     for (const f of [logFile, outFile]) fs.rmSync(f, { force: true });
-    const args = [path.join(HERE, 'gates.mjs'), '--full', '--evidence', '--log', logFile, '--track-base', mainHead, '--track-tip', sha];
+    // BATCH-QUICK-1: gateSet.args (--full, or --quick [--class X]) on the tip and in every culprit search step alike.
+    const args = [path.join(HERE, 'gates.mjs'), ...gateSet.args, '--evidence', '--log', logFile, '--track-base', mainHead, '--track-tip', sha];
     // HF-3: fail-fast, so a red lint ends the batch gate in seconds and names itself for the culprit search.
     const env = { ...process.env, QUEUE_GATE_BASE: mainHead, QUEUE_GATE_FAIL_FAST: '1' };
     let code;
@@ -624,7 +652,8 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
     return red;
   };
   // The base's own full gate, when trusted evidence holds it green: the full-gate culprit search need not run it again.
-  const baseGreen = baseFullGreen(mainHead);
+  // BATCH-QUICK-1: only for a full batch gate; a quick one checks the base with its own (cheap) run.
+  const baseGreen = gateSet.kind === 'full' && baseFullGreen(mainHead);
   try {
     return BM.runBatch({
       git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen,
@@ -635,8 +664,9 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message }) {
 }
 
 /** After the gate: the culprits' blocks, then (green part only) the fast-forward, the base verdict, done, the cleanup. */
-function landBatch({ result, mainHead, lockCtl }) {
-  console.log(`Gate runs: ${result.gateRuns} full, ${result.fileRuns} with only the red files.`);
+function landBatch({ result, mainHead, lockCtl, gateSet = null }) {
+  const kind = gateSet?.kind ?? 'full';
+  console.log(`Gate runs: ${result.gateRuns} ${kind}, ${result.fileRuns} with only the red files.`);
   // The culprits: an open gate-red block each, so the fix round is the next step (they stay in review, unmerged).
   if (result.culprits.length)
     edit((queue) => {
@@ -653,7 +683,7 @@ function landBatch({ result, mainHead, lockCtl }) {
   for (const w of result.waiting) console.log(`NEXT BATCH ${w.id}: ${w.reason} (still in review)`);
   if (!result.landed.length) {
     console.log(`NOT MERGED: ${result.stop ?? 'nothing landed'}. ${BASE} is untouched at ${short(mainHead)}.`);
-    recordBaseRed(result, mainHead);
+    recordBaseRed(result, mainHead, gateSet);
     process.exitCode = 1;
     return;
   }
@@ -677,6 +707,9 @@ function landBatch({ result, mainHead, lockCtl }) {
     base_before: mainHead,
     tip: result.tip,
     gate_runs: result.gateRuns,
+    // BATCH-QUICK-1: the gate set that ran (the verdict step and a resume read it); absent in an older state: full.
+    gate_kind: kind,
+    gate_commands: gateSet?.commands ?? null,
     plan: BATCH_STEPS,
     steps_done: [],
     done_ids: [],
@@ -703,10 +736,10 @@ function landBatch({ result, mainHead, lockCtl }) {
  * only with the base gate on. Review M1: only a red the base gate would see (lib/batchMerge.js baseRedCovered); a red in a
  * command the base gate never runs is said (BASE UNCHECKED) and not recorded, as finishBatch does for green.
  */
-function recordBaseRed(result, mainHead) {
+function recordBaseRed(result, mainHead, gateSet = null) {
   if (!result.baseRed || !BASE_SETUP.enabled) return;
   if (gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]) !== mainHead) return;
-  const cover = BM.baseRedCovered(result.baseRed, BASE_SETUP.commands, require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
+  const cover = BM.baseRedCovered(result.baseRed, BASE_SETUP.commands, gateSet?.commands ?? require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
   if (!cover.covered) {
     console.log(
       `BASE UNCHECKED: ${BASE} at ${short(mainHead)} is red under the batch gate (${cover.red.join(' ; ') || 'the full gate'}), ` +
@@ -797,9 +830,9 @@ function finishBatch(state, lockCtl) {
     save();
     // BM-AUDIT-1 (P0-4): BASE GREEN only when the batch gate ran every base gate command. Otherwise nothing is recorded
     // for the tip, so its verdict is unknown and the next merge checks the base first (guardBeforeMerge).
-    const cover = BM.baseCovered(BASE_SETUP.commands, require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
+    const cover = BM.baseCovered(BASE_SETUP.commands, state.gate_commands ?? require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
     if (BASE_SETUP.enabled && cover.covered)
-      recordVerdict({ tip: state.tip, ok: true, causeId: ids[0], skipped: `the batch's full gate ran on this commit (${ids.join(', ')})` });
+      recordVerdict({ tip: state.tip, ok: true, causeId: ids[0], skipped: `the batch's ${state.gate_kind ?? 'full'} gate ran on this commit (${ids.join(', ')})` });
     else if (BASE_SETUP.enabled)
       console.log(
         `BASE UNCHECKED: ${BASE} at ${short(state.tip)}: the batch gate did not run the base gate command(s) ` +
@@ -839,7 +872,7 @@ function finishBatch(state, lockCtl) {
   lockCtl.onSignal = null;
   ML.clearState(FOLDER, BATCH_KEY);
   console.log(
-    `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} full gate run(s). Next: ${CLI} fill.`,
+    `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} ${state.gate_kind ?? 'full'} gate run(s). Next: ${CLI} fill.`,
   );
 }
 
