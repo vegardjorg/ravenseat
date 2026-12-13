@@ -46,7 +46,7 @@ import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS } from './test-changed.mjs';
 import { sequencerClass } from './test-sequencer.mjs';
-import { upperDrive } from './test-changed.mjs';
+import { devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { appendFileTimes, appendRun, fileTimesRow } from './test-runs.mjs';
 
 // INSP-18 (as DRIVE-CASE-1, FR-82, in test-changed.mjs): a lower-case drive letter (c:\prosjekter\... after a worktree
@@ -350,6 +350,12 @@ if (
   !globalThis.__ravenseatTestPhasesMain
 ) {
   globalThis.__ravenseatTestPhasesMain = true;
+  // DEVTEST-ISOLATE-1: Ravenseat's own suite runs only in Ravenseat's repo; a copy in another project refuses in one line.
+  const refused = devRepoRefusal(ROOT, 'test-phases');
+  if (refused) {
+    console.error(refused);
+    process.exit(2);
+  }
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {

@@ -76,6 +76,48 @@ process.env.RAVENSEAT_TEST_POOL = `${POOL.workers ?? ''}/${POOL.forks ?? ''}`;
 //     RAVENSEAT_REDTEAM=1 (npm run redteam, the CI redteam job, and test:changed when it picks one), not in a local
 //     npm test (variant A). The light red-team files stay in every run.
 const ROOT_DIR = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+// DEVTEST-ISOLATE-1 (owner 12.12): this config is Ravenseat's own dev test suite, never part of the plugin. A copy in
+// another project (an agent setting up that project's tests) refuses in one line instead of running Ravenseat's tests;
+// the same check as scripts/test-changed.mjs devRepoRefusal (not imported: this file imports no runnable script).
+{
+  let name = null;
+  try {
+    name = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).name ?? null;
+  } catch {
+    // error-ignored: no or broken package.json is not Ravenseat's repo, refused below
+  }
+  if (name !== 'ravenseat')
+    throw new Error(`vitest.config.mjs: refused: this is Ravenseat's own dev test config and runs only in the Ravenseat repository (package.json name "ravenseat", found ${name ? `"${name}"` : 'none'}); it is not part of the plugin, so use your project's own test config.`);
+}
+// DEVTEST-ISOLATE-1: the shipped plugin/ holds no test file (0.26.0 moved them to tests/orchestrator, owner 11.12). The
+// include lists below never reach plugin/, so a new test file there would ship to every user and never run: every run
+// stops on it, naming the file. Skips node_modules and dot folders (untracked, never shipped from here).
+export function pluginTestFiles(root = ROOT_DIR) {
+  const found = [];
+  const walk = (rel) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
+    } catch {
+      return; // error-ignored: a partial checkout without plugin/ has no such files
+    }
+    for (const e of entries) {
+      const p = `${rel}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
+        if (e.name === '__tests__') found.push(`${p}/`);
+        else walk(p);
+      } else if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(e.name) || /^vitest\.(config|workspace)\./.test(e.name)) found.push(p);
+    }
+  };
+  walk('plugin');
+  return found;
+}
+{
+  const shipped = pluginTestFiles();
+  if (shipped.length)
+    throw new Error(`vitest.config.mjs: plugin/ ships to users and must hold no test file or test config; move ${shipped.slice(0, 5).join(', ')}${shipped.length > 5 ? ` and ${shipped.length - 5} more` : ''} to tests/orchestrator/ (DEVTEST-ISOLATE-1).`);
+}
 const RED_TESTS = 'tests/orchestrator/__tests__/redteam';
 // TC-0: real use only, never a word in a comment or a string ("safety net", 'http://localhost:3000', 'tokio::spawn', jsdom
 // in a comment sent pure files to the e2e forks): an import of a process, network or DOM module, a call of a spawn, exec,

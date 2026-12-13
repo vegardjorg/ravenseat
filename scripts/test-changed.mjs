@@ -2374,6 +2374,26 @@ export function upperDrive(p, platform = process.platform) {
 
 const ROOT = upperDrive(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 
+/** The package name of Ravenseat's own repository (its root package.json). */
+export const DEV_REPO_NAME = 'ravenseat';
+
+/**
+ * DEVTEST-ISOLATE-1 (owner 12.12): this script, scripts/test-phases.mjs and vitest.config.mjs are Ravenseat's own dev
+ * test suite, never part of the plugin. A copy in another project (an agent setting up that project's tests) must not
+ * run it. Gives null in Ravenseat's repo (the package.json two levels up from the script is named `ravenseat`), else
+ * one line that says why it refuses. `script` is the name in the line. Pure apart from reading that package.json.
+ */
+export function devRepoRefusal(root = ROOT, script = 'test-changed') {
+  let name = null;
+  try {
+    name = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name ?? null;
+  } catch {
+    // error-ignored: no or broken package.json is not Ravenseat's repo, refused below
+  }
+  if (name === DEV_REPO_NAME) return null;
+  return `${script}: refused: this is Ravenseat's own dev test script and runs only in the Ravenseat repository (package.json name "${DEV_REPO_NAME}", found ${name ? `"${name}"` : 'none'}); it is not part of the plugin, so use your project's own test command.`;
+}
+
 function git(args) {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return r.status === 0 ? r.stdout : null;
@@ -2951,5 +2971,9 @@ function vitest(testFiles, row) {
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  process.exitCode = main(process.argv.slice(2));
+  const refused = devRepoRefusal();
+  if (refused) {
+    console.error(refused);
+    process.exitCode = 2;
+  } else process.exitCode = main(process.argv.slice(2));
 }
