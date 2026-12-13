@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs merge --batch in a temporary repo (BATCH-QUICK-1's gate set through the real CLI) */
 // =============================================================
 // batchQuick.test.ts: BATCH-QUICK-1 (owner 13.12). A merge --batch of tracks whose own class gate is quick (U, K, D not
 // raised, no migration) runs the quick gate set on the batch tip when push.ciProof is on, never --full; the culprit
