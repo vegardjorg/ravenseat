@@ -332,6 +332,12 @@ export function cmdAdd() {
   if (ownedGlobs.errors.length) die(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`);
   const newExists = newPathsThatExist(newOnes);
   if (newExists.length) die(`Nothing added:\n  ${newExists.join('\n  ')}`);
+  // CHANGELOG-FRAG-1: no task owns CHANGELOG.md; the track writes changelog.d/<id>.md and merge folds it in.
+  const CF = require('./lib/changelogFrag.js');
+  for (const t of newOnes) if (t && typeof t === 'object' && CF.dropOwned(t)) console.log(CF.addWarning(t.id ?? '(new task)'));
+  const fragMarker = path.join(FOLDER, 'changelog-frag-migrated');
+  // Set inside the edit when the migration ran; the marker is written only after the edit has been saved.
+  let fragMigrated = null;
   const liteNotes = [];
   // The missions moved out of queue.json in this add (moveLongMission), for the NOTE lines and --answer-json.
   const missionMoved = [];
@@ -345,6 +351,14 @@ export function cmdAdd() {
     // --expect-changed <iso> (the queue's `changed` from a dry preview): exit 6 when the queue has changed since.
     checkExpect(queue);
     const changedBefore = queue.changed ?? null;
+    // CHANGELOG-FRAG-1: the one-time migration of the tasks already in the queue (a marker file says it ran).
+    if (!dry && !fs.existsSync(fragMarker)) {
+      const now = new Date().toISOString();
+      const m = CF.migrateQueue(queue, (t, text) => L.addToBonus(t, text, now));
+      if (m.dropped.length) console.log(`CHANGELOG-FRAG-1: CHANGELOG.md dropped from the owned_files of ${m.dropped.join(', ')}.`);
+      if (m.told.length) console.log(`CHANGELOG-FRAG-1: ${m.told.join(', ')} told by bonus to write ${CF.FOLDER}/<id>.md instead.`);
+      fragMigrated = now;
+    }
     const error = [];
     let planWarnings = [];
     // Lite: fill id, class, domain, mission, project, feature, value and content_min when missing (under the lock, so
@@ -512,6 +526,12 @@ export function cmdAdd() {
       changedBefore,
     };
   });
+  if (fragMigrated)
+    try {
+      fs.writeFileSync(fragMarker, `${fragMigrated}\n`);
+    } catch {
+      /* error-ignored: no marker, so the next add runs the migration again, which finds nothing new to change */
+    }
   if (dry) {
     dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json') });
     return;

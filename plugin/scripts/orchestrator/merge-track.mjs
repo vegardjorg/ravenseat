@@ -86,8 +86,12 @@ const tipArg = val('--tip');
 // MERGE-REUSE-1: the track's gate class (lib/gateClass.js, the list receive ran), so the evidence match asks for the
 // same commands. Without it: gates.quick, as before.
 const gateClass = val('--gate-class');
+// MERGE-ONCE-1: the base branch the merge is for, when this runs in a staging copy on a detached HEAD (ravenseat merge
+// tests the merged tree there and moves the base only after green). The merge message names it, as git would.
+const intoArg = val('--into');
 const branch = args.find(
-  (a, i) => !a.startsWith('--') && args[i - 1] !== '--wave-base' && args[i - 1] !== '--tip' && args[i - 1] !== '--gate-class',
+  (a, i) =>
+    !a.startsWith('--') && !['--wave-base', '--tip', '--gate-class', '--into'].includes(args[i - 1]),
 );
 const WITHOUT_COMMIT = args.includes('--without-commit');
 const KEEP_WORKTREE = args.includes('--keep-worktree');
@@ -402,7 +406,7 @@ function writeWithNewAttempt(file, text) {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-track-'));
 
 // ---- 1) Merge ------------------------------------------------------------------------
-const now = git('rev-parse', '--abbrev-ref', 'HEAD').trim();
+const now = intoArg || git('rev-parse', '--abbrev-ref', 'HEAD').trim();
 // The base tip before the merge (MRG-R1): a branch that already holds it gives a merge commit with the tip's own tree.
 const HEAD_BEFORE = git('rev-parse', '--verify', 'HEAD').trim();
 console.log(`Merging ${branch} at ${TIP.slice(0, 12)} into ${now} …`);
@@ -907,6 +911,41 @@ if (waveBase && migFolder) {
 // The rows are the trusted evidence store (lib/gateEvidence.js, the current gate setup, no legacy entries), the same
 // filter and the same skip rule (lib/baseHealth.js skipEvidence) as the base gate's skip, never the time log or
 // queue.json. Best effort: an error prints no line, and the gates step then runs as before (fail closed: nothing skipped).
+/**
+ * MERGE-ONCE-1: did `file` change between two commits only in its version fields? package.json: the top-level "version";
+ * package-lock.json and npm-shrinkwrap.json: the top-level "version" and packages[""].version. Anything else (another
+ * field, a file that is new, gone or does not parse, another file name) is false: fail closed, the gate widens as before.
+ */
+function versionOnlyChange(file, from, to) {
+  const name = path.posix.basename(String(file).replace(/\\/g, '/')).toLowerCase();
+  const lock = name === 'package-lock.json' || name === 'npm-shrinkwrap.json';
+  if (name !== 'package.json' && !lock) return false;
+  const read = (ref) => {
+    const r = gitOk('show', `${ref}:${file}`);
+    if (r.status !== 0) return null;
+    try {
+      const j = JSON.parse(r.stdout);
+      return j && typeof j === 'object' && !Array.isArray(j) ? j : null;
+    } catch {
+      return null; // error-ignored: unreadable JSON is a real change (fail closed)
+    }
+  };
+  const a = read(from);
+  const b = read(to);
+  if (!a || !b) return false;
+  const strip = (j) => {
+    const c = { ...j };
+    delete c.version;
+    if (lock && c.packages && typeof c.packages === 'object' && c.packages[''] && typeof c.packages[''] === 'object') {
+      const root = { ...c.packages[''] };
+      delete root.version;
+      c.packages = { ...c.packages, '': root };
+    }
+    return JSON.stringify(c);
+  };
+  return strip(a) === strip(b);
+}
+
 function gateReuseLine() {
   const t0 = Date.now();
   const ms = () => `${Date.now() - t0} ms`;
@@ -939,8 +978,11 @@ function gateReuseLine() {
       const baseFiles = base0 ? names(base0, HEAD_BEFORE) : null;
       // A base change to a file every test run depends on (manifests, lockfiles, tool configs) counts as an overlap.
       const GLOBAL = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|tsconfig[^/]*\.json|[^/]*\.config\.[cm]?[jt]s|queue\.config\.json)$/i;
+      // MERGE-ONCE-1: a release bump (only the version fields of package.json or package-lock.json changed on the base)
+      // does not change what any run depends on, so it does not widen the gate.
+      const global = (f) => GLOBAL.test(f) && !versionOnlyChange(f, base0, HEAD_BEFORE);
       const shared =
-        trackFiles && baseFiles ? [...new Set([...trackFiles.filter((f) => baseFiles.includes(f)), ...baseFiles.filter((f) => GLOBAL.test(f))])] : null;
+        trackFiles && baseFiles ? [...new Set([...trackFiles.filter((f) => baseFiles.includes(f)), ...baseFiles.filter(global)])] : null;
       const newest = GE.latest(rows, { sha: TIP, commands });
       // The gates after a merge are also how a red or unverified base gets checked again (JAM-1 M1): reuse only when
       // the last recorded base check is not red or unverified.
@@ -1010,14 +1052,78 @@ const secondParentIsTip = () => {
   );
   process.exit(1);
 };
+/**
+ * CHANGELOG-FRAG-1: this task's own changelog fragment (changelog.d/<id>.md, lib/changelogFrag.js) folded into
+ * CHANGELOG.md under `## Unreleased`, and the fragment removed, in the merge commit itself: staged before the commit
+ * when the merge is still open, else the merge commit is amended (same parents, same message). A fragment in another
+ * form stays in place (one line says so); a git step that fails puts the files back and the merge stands.
+ * Security review L2/L3: only the fragment named after this task (another task's fragment is left alone), read from
+ * the checked commit TIP with git show (never through the worktree), and only as a regular file: a symlink (mode
+ * 120000) or anything else is refused.
+ */
+function foldChangelog({ amend }) {
+  const CF = require('./lib/changelogFrag.js');
+  const id = require('./lib/mergeGuard.js').taskIdFromBranch(branch, K.branchPrefix);
+  if (!id) return;
+  const f = `${CF.FOLDER}/${id}.md`;
+  if (!CF.isFragment(f)) return;
+  const ls = gitOk('ls-tree', '-z', TIP, '--', f);
+  if (ls.status !== 0) return;
+  const row = ls.stdout.split('\0').find((l) => l.endsWith(`\t${f}`));
+  if (!row) return;
+  const frags = [f];
+  const entries = [];
+  const bad = [];
+  const mode = row.split(' ')[0];
+  if (mode !== '100644' && mode !== '100755') bad.push(`${f}: mode ${mode}${mode === '120000' ? ' (a symlink)' : ''}, not a regular file`);
+  else {
+    const shown = gitOk('show', `${TIP}:${f}`);
+    if (shown.status !== 0) bad.push(`${f}: not readable at ${TIP.slice(0, 12)}`);
+    else {
+      const p = CF.parseFragment(shown.stdout);
+      entries.push(...p.entries);
+      for (const e of p.errors) bad.push(`${f}: ${e}`);
+    }
+  }
+  const top = git('rev-parse', '--show-toplevel').trim();
+  if (bad.length) {
+    console.log(`CHANGELOG NOT FOLDED: ${bad.slice(0, 3).join('; ')}. The fragments stay in ${CF.FOLDER}/ for a later merge.`);
+    return;
+  }
+  const file = path.join(top, CF.FILE);
+  let st = null;
+  try {
+    st = fs.lstatSync(file);
+  } catch {
+    st = null; // error-ignored: no CHANGELOG.md yet, the fold starts one
+  }
+  if (st && !st.isFile()) {
+    console.log(`CHANGELOG NOT FOLDED: ${CF.FILE} is not a regular file (a symlink?). The fragment stays in ${CF.FOLDER}/.`);
+    return;
+  }
+  const before = st ? fs.readFileSync(file, 'utf8') : '# Changelog\n';
+  fs.writeFileSync(file, CF.fold(before, entries));
+  const steps = [['rm', '-q', '--', ...frags], ['add', '--', CF.FILE], ...(amend ? [['commit', '-q', '--amend', '--no-edit']] : [])];
+  for (const s of steps) {
+    const r = gitOk(...s);
+    if (r.status === 0) continue;
+    gitOk('reset', '-q', '--', CF.FILE, ...frags);
+    gitOk('checkout', '-q', 'HEAD', '--', CF.FILE, ...frags);
+    console.log(`CHANGELOG NOT FOLDED: git ${s[0]} failed (${`${r.stderr}${r.stdout}`.trim().split('\n')[0]}); the fragments stay.`);
+    return;
+  }
+  console.log(`CHANGELOG FOLDED: ${entries.length} line(s) from ${frags.join(', ')} into ${CF.FILE} under ${CF.OPEN}; the fragment(s) removed.`);
+}
 const mergeInProgress = gitOk('rev-parse', '-q', '--verify', 'MERGE_HEAD').status === 0;
 if (!mergeInProgress) {
+  foldChangelog({ amend: true });
   secondParentIsTip();
   console.log(`\nMerged and committed by git merge: ${git('log', '--oneline', '-1').trim()}`);
   printGateReuse();
   cleanupAfterMerge();
   process.exit(0);
 }
+foldChangelog({ amend: false });
 const c = gitOk('commit', '--no-edit');
 if (c.status !== 0 && !/nothing to commit/.test(`${c.stdout}${c.stderr}`)) {
   console.error(`commit failed:\n${c.stdout}${c.stderr}`);

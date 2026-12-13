@@ -885,6 +885,40 @@ function baseRedCovered(baseRed, baseCommands, gateCommands) {
   return { covered: baseCovered(gateCommands, baseCommands).covered, red };
 }
 
+/** BATCH-QUICK-1: the classes whose own gate is a quick one, lightest first (D+ is never one). */
+const QUICK_CLASSES = Object.freeze(['U', 'K', 'D']);
+
+/**
+ * BATCH-QUICK-1 (owner 13.12: tests once at merge, once in full before push; with push.ciProof on, CI proves the push
+ * too): which gate set a batch runs, on its tip and in its culprit search alike. 'quick' (gates.mjs --quick with
+ * --track-base = the base head, so test-changed picks from every file the batch touches) when push.ciProof is on and
+ * every task's own class gate is quick: class U, K or D, not raised by a raise path, no migration. `cls` is then the
+ * heaviest of those classes (gates.mjs --class; gates.quick without gates.byClass). Anything else stays 'full', as
+ * before: ciProof off, a D+ task, a raised path, a migration, a class not known (fail closed). Pure.
+ * @param {{ id: string, class?: string|null, migr_block?: string|null, raised?: string|null }[]} tasks
+ * @returns {{ kind: 'quick'|'full', cls: string|null, why: string }}
+ */
+function gateKindFor(tasks, { ciProof = false } = {}) {
+  const full = (why) => ({ kind: 'full', cls: null, why });
+  if (ciProof !== true) return full('push.ciProof is off, so the full gate proves the batch');
+  let top = -1;
+  for (const t of tasks ?? []) {
+    const cls = typeof t?.class === 'string' ? t.class.trim() : '';
+    if (cls === 'D+') return full(`${t.id} is class D+`);
+    if (t?.migr_block != null && t.migr_block !== '') return full(`${t.id} has a migration (${t.migr_block})`);
+    if (t?.raised) return full(`${t.id} is raised to D+ by ${t.raised}`);
+    const i = QUICK_CLASSES.indexOf(cls);
+    if (i < 0) return full(`${t?.id ?? '?'} has no known class (${cls || 'none'})`);
+    top = Math.max(top, i);
+  }
+  if (top < 0) return full('no task in the batch');
+  return {
+    kind: 'quick',
+    cls: QUICK_CLASSES[top],
+    why: `every task's own class gate is quick (up to ${QUICK_CLASSES[top]}) and push.ciProof is on; the full run before push stays`,
+  };
+}
+
 /**
  * The cost rule for a chain: sum(share) x Q against COST_FACTOR x F. A share that is not known counts as a full pick (1).
  * pays: true, false, or null when Q or F is not known (the rule is not checked then). Pure.
@@ -1254,6 +1288,8 @@ module.exports = {
   fullGateSec,
   baseCovered,
   baseRedCovered,
+  QUICK_CLASSES,
+  gateKindFor,
   batchCost,
   verdictLine,
   batchTrigger,

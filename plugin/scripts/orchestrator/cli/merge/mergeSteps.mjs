@@ -15,6 +15,7 @@
 //   lib/__tests__/queueOrchestrator.test.ts.
 // =============================================================
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,20 +26,73 @@ import { logEvent } from '../events.mjs';
 import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
 } from '../baseHealth.mjs';
+import { cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC, trackGates } from './evidence.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
-import { gatesNotCompletedAfterMerge } from './mergeChecks.mjs';
+import { gatesNotCompletedAfterMerge, notCompletedWhy } from './mergeChecks.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
 const WI = require('./lib/wiringItems.js');
 const RI = require('./lib/reviewItems.js');
 const MH = require('./lib/mergeHooks.js');
+/** The time limit of the staged merge's fast-forward of the base in the main checkout (git and its post-merge hook). */
+const FF_TIMEOUT_MS = 120_000;
+
+/**
+ * The staging copy of the repo (lib/gateClean.js, the gates.runner clean folder): one worktree with its dependencies
+ * linked, checked out detached at a commit. The batch gate and its file runs use it, and so does a solo merge
+ * (MERGE-ONCE-1: the merge and its one quick gate run happen there, before the base moves). `what` names the copy in the
+ * error texts. at(sha) makes it the first time, then checks out and cleans; remove() takes it away (the doctor sweeps
+ * one left behind).
+ */
+export function stagingCopy({ what = 'batch' } = {}) {
+  const GC = require('./lib/gateClean.js');
+  const base = path.join(FOLDER, GC.FOLDER);
+  const noHooks = path.join(base, '.no-hooks');
+  const short = (sha) => String(sha ?? '').slice(0, 12);
+  let copy = null;
+  const at = (sha) => {
+    if (!copy) {
+      const made = GC.make({ base, cwd: GIT_ROOT, sha, copy: 'worktree' });
+      if (made.name) copy = { name: made.name, folder: made.folder };
+      if (!made.ok) throw new Error(`the ${what} copy could not be made: ${made.error}`);
+      const links = require('./lib/orchestratorHelp.js').trackLinks(CONFIG.sharedLinks);
+      const linked = GC.linkShared({ base, name: made.name, folder: made.folder, links, from: [GIT_ROOT, CONFIG.root].filter(Boolean) });
+      if (!linked.ok) throw new Error(`the ${what} copy's dependencies could not be linked: ${linked.error}`);
+      return copy.folder;
+    }
+    const r = spawnSync('git', ['-c', `core.hooksPath=${noHooks}`, '-C', copy.folder, 'checkout', '-q', '--force', '--detach', sha], {
+      encoding: 'utf8', windowsHide: true,
+    });
+    if (r.status !== 0) throw new Error(`the ${what} copy could not check out ${short(sha)}: ${(r.stderr ?? '').trim()}`);
+    // HF-2 (BM-AUDIT-1 P0-2): a red step can leave untracked files that colour the next bisect step. Clean them; no -x,
+    // so ignored paths (node_modules and the other shared-link junctions) are never touched, and the links are excluded
+    // by name as well.
+    const links = Array.isArray(CONFIG.sharedLinks) ? CONFIG.sharedLinks.filter((p) => typeof p === 'string' && p) : [];
+    const keep = [...new Set([...links, 'node_modules'])].flatMap((p) => ['-e', p]);
+    const c = spawnSync('git', ['-c', `core.hooksPath=${noHooks}`, '-C', copy.folder, 'clean', '-fdq', ...keep], {
+      encoding: 'utf8', windowsHide: true,
+    });
+    if (c.status !== 0) throw new Error(`the ${what} copy could not be cleaned at ${short(sha)}: ${(c.stderr ?? '').trim()}`);
+    return copy.folder;
+  };
+  const remove = () => {
+    if (!copy) return;
+    const r = GC.removeCopy({ base, name: copy.name, gitCwd: GIT_ROOT });
+    // removeCopy answers { removed, reason } (lib/gateClean.js); `ok` never came, so a copy left behind was not said.
+    if (r && r.removed === false) console.log(`The ${what} copy ${copy.folder} stays (${r.reason ?? 'not removed'}); the doctor sweeps it.`);
+    copy = null;
+  };
+  return { at, remove };
+}
 
 /** The plan, the state and the steps of `ravenseat merge`, after mergeChecks (everything it found is passed in). */
 export async function mergeSteps({
   id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
-  beforeMerge, wasRed, unverified = null,
+  beforeMerge, wasRed, unverified = null, staged = false, tipGreen = false, deferred = null,
 }) {
+  // JAM-1: set by mergeChecks (the tip run) or by the staged merge's own run (MERGE-ONCE-1): merged unverified.
+  let unverifiedNow = unverified;
   // Before the merge: the branch against base. When resuming: the track against the base before its merge commit.
   const against = resume ? (beforeMerge ?? BASE) : BASE;
   const name = git(['diff', '--name-only', `${against}...${trackTip}`]);
@@ -227,10 +281,10 @@ export async function mergeSteps({
   let baseSettled = false;
   const baseLines = [];
   const short = (sha) => String(sha ?? '').slice(0, 12);
-  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false }) => {
+  const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false, note = null }) => {
     if (baseSettled || !mergeCommit) return null;
     baseSettled = true;
-    const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped, unverified: timedOut });
+    const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped, unverified: timedOut, note });
     // JAM-1: stopped only by the time budget: one line, nothing frozen (recordVerdict keeps a base already red, red, and
     // makes a second stop in a row on the same command red).
     if (v.entry.status === 'unverified') {
@@ -334,6 +388,196 @@ export async function mergeSteps({
     lockCtl.release();
     process.exit(130);
   };
+  // ---- MERGE-ONCE-1: the merge and its one quick gate run in a staging copy, the base moves only after green ----
+  // What the staged merge's gate did: null (no staged merge), { kind: 'reused' } (merge-track's reuse line stands),
+  // { kind: 'green', sha } or { kind: 'unverified', sha, budgetSec } (JAM-1). The gates step reads it.
+  let stagedGate = null;
+  /** One child of the staged merge (merge-track.mjs or gates.mjs) in the staging copy; injected in tests. */
+  const runIn = (step, cmd, args, cwd, capMs) => {
+    if (injected) {
+      const r = injected({ step, cmd, args, cwd });
+      if (r && interruptedBy({ signal: r.signal ?? null, status: r.code })) stepInterrupted(interruptedBy({ signal: r.signal ?? null, status: r.code }));
+      return { code: r?.code ?? 1, out: r?.out ?? '', timedOut: r?.timedOut === true };
+    }
+    const s = spawnCapped(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }, capMs);
+    if (!s.timedOut && interruptedBy(s)) stepInterrupted(interruptedBy(s));
+    return {
+      code: s.timedOut ? 1 : s.status ?? 1,
+      out: `${s.stdout ?? ''}${s.stderr ?? ''}${s.error ? `\n${s.error.message}` : ''}${s.timedOut ? `\n${cappedLine(`the step ${step}`, capMs)}` : ''}`,
+      timedOut: s.timedOut === true,
+    };
+  };
+  /**
+   * The verdict of the one quick gate run on the merged tree: green, red, unverified (JAM-1: stopped only by the time
+   * budget, with no failed test, and not on the same command as the run before), notrun (NOT COMPLETED, exit 3, or the
+   * child cap: neither green nor red) or tampered (the evidence store or the git surface changed during the run).
+   */
+  const stagedVerdict = (g, since, merged) => {
+    if (g.timedOut) return { kind: 'notrun', why: 'the run reached its cap' };
+    // This run's own trusted entry for the merge commit (as receiveGates reads it, evidence.mjs): written by THIS run,
+    // with a second of slack for the clock's resolution.
+    const ownEntry = () => gateRowsNow().filter((e) => e?.sha === merged && e.kind === 'quick' && Date.parse(e.time) >= since - 1000).at(-1) ?? null;
+    if (g.code === 0) {
+      // MERGE-ONCE-1 r2 (M1): exit 0 alone is not green. gates.mjs exits 0 with "NOT recorded" when the store could not
+      // be written; the base moves only on a green run that left its evidence for exactly this merge commit.
+      if (ownEntry()?.ok === true) return { kind: 'green' };
+      const tamperedGreen = gatesTamperReason({ id, since });
+      if (tamperedGreen) return { kind: 'tampered', reason: tamperedGreen };
+      return {
+        kind: 'notrun',
+        why: `the run exited green but left no evidence for ${short(merged)} (could the evidence store not be written?)`,
+      };
+    }
+    const tampered = gatesTamperReason({ id, since });
+    if (tampered) return { kind: 'tampered', reason: tampered };
+    let text = g.out;
+    try {
+      text = `${fs.readFileSync(gatesLog, 'utf8')}\n${g.out}`;
+    } catch {
+      /* no log file: the step's output */
+    }
+    const notRun = notCompletedWhy(g.code, text);
+    if (notRun) return { kind: 'notrun', why: notRun };
+    const rows = gateRowsNow();
+    const entry = ownEntry();
+    const t = entry ? BH.timeoutOnly({ entry, log: text }) : null;
+    if (t?.only) {
+      // M1: never twice in a row on the same command (the track's or the base's run before this one).
+      const prev = BH.previousEntry(rows, entry, (e) => e.sha !== entry.sha && (e.track === id || e.branch === BASE));
+      if (!BH.repeatedTimeout({ commands: t.commands, previous: prev })) return { kind: 'unverified', budgetSec: t.budgetSec ?? BASE_SETUP.timeoutSec };
+    }
+    return { kind: 'red', text };
+  };
+  /**
+   * In the copy: merge-track.mjs (--into the base, the track worktree kept until the base has moved), then the quick
+   * gates once on the merge commit unless merge-track's reuse line stands (REUSED RECEIVE or TIP EVIDENCE: MRG-R1 and
+   * MERGE-REUSE-1, nothing runs), then the fast-forward of the base to exactly that commit. Never past a red run.
+   */
+  const stagedIn = (folder, before, untouched) => {
+    const [cmd, args] = command({ step: 'merge' });
+    const margs = [...args, '--into', BASE, ...(args.includes('--keep-worktree') ? [] : ['--keep-worktree'])];
+    const m = runIn('staged-merge', cmd, margs, folder, STEP_CAP_SEC * 1000);
+    writeLog(`===== merge in the staging copy ${folder}: ${cmd} ${margs.join(' ')} (exit ${m.code}) =====\n${m.out}`);
+    if (m.code !== 0 || m.timedOut)
+      return { kind: 'fail', r: { code: m.code || 1, timedOut: m.timedOut, out: `${m.out}\nNOT MERGED: the merge ran in a staging copy, so ${untouched}.` } };
+    const merged = git(['-C', folder, 'rev-parse', '--verify', 'HEAD']);
+    const second = git(['-C', folder, 'rev-parse', '-q', '--verify', 'HEAD^2']);
+    if (!merged || merged === before || second !== trackTip)
+      return {
+        kind: 'fail',
+        r: { code: 1, out: `${m.out}\nNOT MERGED: the merge commit in the staging copy (${short(merged)}) does not have ${short(trackTip)} as its second parent; ${untouched}.` },
+      };
+    const reuse = /^REUSED (?:RECEIVE|TIP) EVIDENCE (\S+) \| /m.exec(m.out);
+    let gate = { kind: 'reused' };
+    let out = m.out;
+    if (!(reuse && reuse[1] === trackTip)) {
+      // The scope: with a green run on the tip only what the base added since the tip is new (base-delta); without one,
+      // the track's changes and the base's together (from their merge base).
+      const delta = /^GATE SCOPE base-delta /m.test(m.out) && tipGreen;
+      const trackBase = delta ? trackTip : (git(['merge-base', before, trackTip]) ?? before);
+      const gargs = [
+        path.join(HERE, 'gates.mjs'), '--quick', ...(gateClass ? ['--class', gateClass] : []), '--evidence', '--cwd', folder,
+        '--track-base', trackBase, '--track-tip', merged, '--track', id, '--log', gatesLog,
+        '--timeout-sec', String(BASE_SETUP.timeoutSec), '--dynamic-budget',
+      ];
+      const since = Date.now();
+      console.log(`GATES (merged tree) for ${id}: ${short(merged)} = ${short(before)} + ${short(trackTip)}, in a staging copy; ${BASE} moves only after green.`);
+      const g = runIn('staged-gates', process.execPath, gargs, folder, stepCapMs('gates'));
+      writeLog(`===== gates on the merged tree ${short(merged)} (exit ${g.code}) =====\n${g.out}`);
+      gate = { ...stagedVerdict(g, since, merged), sha: merged };
+      out = `${out}\nquick gates on the merged tree ${short(merged)}: ${gate.kind}`;
+      if (!['green', 'unverified'].includes(gate.kind)) return { kind: gate.kind, gate, merged };
+    }
+    const now = git(['rev-parse', '--verify', `refs/heads/${BASE}`]);
+    if (now !== before)
+      return {
+        kind: 'fail',
+        r: { code: 1, out: `${out}\nNOT MERGED: ${BASE} moved during the merge (${short(before)} -> ${short(now)}); the tested merge commit is not on it. Run ${CLI} merge ${id} again.` },
+      };
+    // MERGE-ONCE-1 r2 (L2): the fast-forward in the main checkout has a time limit, so a hung git (a hook, a lock) never
+    // holds the merge lock without end. A stopped one is a failed fast-forward, and the line says where the base is now.
+    const ff = spawnSync('git', ['merge', '--ff-only', '-q', merged], { cwd: GIT_ROOT, encoding: 'utf8', windowsHide: true, timeout: FF_TIMEOUT_MS });
+    if (ff.status !== 0) {
+      const why = ff.error ? ff.error.message : String(ff.stderr || ff.stdout || '').trim().split('\n')[0];
+      const now2 = git(['rev-parse', '--verify', `refs/heads/${BASE}`]);
+      const where = now2 === before ? untouched : `${BASE} is at ${short(now2)} now: check it before the next merge`;
+      return {
+        kind: 'fail',
+        r: { code: 1, out: `${out}\nNOT MERGED: the fast-forward of ${BASE} to ${short(merged)} failed: ${why}. ${where}.` },
+      };
+    }
+    return { kind: 'landed', gate, merged, out };
+  };
+  /**
+   * The merge step with the staged gate (MERGE-ONCE-1). The merge lock is held throughout, as for every merge step; the
+   * one gate run replaces the tip run before the merge and the run after it. A red run, a run that did not complete and
+   * a tampered one stop here with the base untouched (nothing landed, the merge state cleared); every other stop is the
+   * merge step's, with the base untouched too.
+   */
+  const stagedMerge = () => {
+    const before = git(['rev-parse', '--verify', `refs/heads/${BASE}`]);
+    if (!before) return { code: 1, out: `NOT MERGED: ${BASE} has no commit.` };
+    const untouched = `${BASE} is untouched at ${short(before)}`;
+    const copy = stagingCopy({ what: 'merge' });
+    let v;
+    try {
+      v = stagedIn(copy.at(before), before, untouched);
+    } catch (e) {
+      v = { kind: 'fail', r: { code: 1, out: `NOT MERGED: ${e?.message ?? e}. ${untouched}.` } };
+    } finally {
+      copy.remove();
+    }
+    if (v.kind === 'fail') return v.r;
+    const stopHere = (message, code) => {
+      ML.clearState(FOLDER, id);
+      lockCtl.onSignal = null;
+      die(message, code);
+    };
+    if (v.kind === 'tampered')
+      stopHere(GB.tamperedMessage({ what: 'the quick gates on the merged tree', reason: v.gate.reason, ravenseat: CLI, again: `${CLI} merge ${id}` }), 1);
+    if (v.kind === 'notrun')
+      stopHere(
+        `GATE NOT RUN: ${id} is not merged. Its quick gates on the merged tree never completed: ${v.gate.why}. That is ` +
+          `neither green nor red, so no fix round and nothing landed: ${untouched}. Run ${CLI} merge ${id} again when the gate slot is free.`,
+        3,
+      );
+    if (v.kind === 'red') {
+      const tail = require('./lib/doneCheck.js').tailOf(v.gate.text ?? '', BASE_SETUP.tailLines);
+      edit((queue) => {
+        const t = queue.tasks.find((x) => x.id === id);
+        if (!t) return null;
+        t.gate_check = {
+          ok: false, kind: 'quick', tip: trackTip, merged_tree: v.merged, base: before, step: 'merge', ran: true,
+          at: new Date().toISOString(), file: gatesLog, tail,
+        };
+        L.openBlock(t, 'gate-red', { note: `quick gates red on the merged tree ${short(v.merged)} (${short(trackTip)} onto ${BASE} at ${short(before)})` });
+        return null;
+      });
+      logTime(id, 'merge-gate-red', `tip ${short(trackTip)}, merged tree ${short(v.merged)}, base ${short(before)}`);
+      stopHere(
+        `STOP: ${id} is not merged. The quick gates were red on the merged tree (${short(trackTip)} merged onto ${BASE} at ` +
+          `${short(before)}, tested in a staging copy): ${untouched}. Fix it in a fix round: ${CLI} resume ${id} --reason fix ` +
+          `(the base's changes since the track started may be the cause: the fix round merges ${BASE} in first). Log: ${gatesLog}`,
+        1,
+      );
+    }
+    stagedGate = v.gate;
+    if (v.gate.kind === 'unverified') unverifiedNow = { budgetSec: v.gate.budgetSec };
+    let wt = 'Worktree: kept (--keep-worktree).';
+    if (!keepReview)
+      try {
+        const c = cleanupWorktree(branch, { against: BASE, main: GIT_ROOT });
+        wt = `Worktree: ${c.status}: ${c.message}`;
+      } catch (e) {
+        wt = `Worktree: the cleanup failed, the merge stands: ${e?.message ?? e}`;
+      }
+    return {
+      code: 0,
+      out:
+        `${v.out}\nMerged and committed: ${git(['log', '--oneline', '--no-decorate', '-1', v.merged]) ?? short(v.merged)} ` +
+        `(merged${v.gate.kind === 'reused' ? '' : ' and tested'} in a staging copy; ${BASE} fast-forwarded from ${short(before)})\n${wt}`,
+    };
+  };
   const run = (x) => {
     // The steps before this one have succeeded (executeMerge stops at the first error): recorded before it starts.
     mstate.steps_done = ML.markBefore(plan.step, mstate.steps_done, x.step);
@@ -375,6 +619,36 @@ export async function mergeSteps({
       writeLog(`===== ${x.step} (${outcome}, exit ${r.code}) =====\n${r.out ?? ''}`);
       return { code: r.code ?? 1, out: r.out ?? '', stdout: r.stdout ?? r.out ?? '' };
     }
+    // DEFER-MERGE-1: receive deferred the quick gate on this tip (mergeChecks mergeDeferred): not run here either. No
+    // green for the base: base-health says unverified on the merge commit (base gate = quick gate), so push-check never
+    // counts it green and the next base check or the pre-push gate runs it.
+    if (x.step === 'gates' && deferred) {
+      const what = `the quick gate was deferred at receive (${deferred.reason ?? 'deferred'}) to the batch/pre-push gate; push-check / CI proof covers it`;
+      writeLog(`===== gates: unverified, ${what} =====`);
+      if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
+        const check = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, durationSec: null, tail: [] };
+        settleBase({ ok: false, check, unverified: true, stayedInReview: true, note: `unverified: ${what}` });
+      }
+      if (!BASE_SETUP.enabled || !mergeCommit || BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) !== 'red') return { code: 0, out: `unverified: ${what}` };
+      return { code: 1, out: `unverified: ${what}; the base stays red` };
+    }
+    // MERGE-ONCE-1: the quick gates ran once on this merge commit, in the staging copy, before the base moved.
+    if (x.step === 'gates' && stagedGate && stagedGate.kind !== 'reused') {
+      const why = `the quick gates ran once on this merge commit ${short(stagedGate.sha)} in a staging copy before ${BASE} moved`;
+      if (stagedGate.kind === 'green') {
+        const r = BASE_SETUP.enabled && BASE_SETUP.sameAsQuick ? skipped(why) : { code: 0, out: `skipped: ${why}` };
+        writeLog(`===== gates (${why}) =====\n${r.out}`);
+        return r;
+      }
+      const what = `${why}, and stopped at the time budget (${stagedGate.budgetSec} s) with no failed test`;
+      writeLog(`===== gates: unverified, ${what} =====`);
+      if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
+        const check = { ok: false, failed: null, exit: 1, timedOut: true, unverified: true, durationSec: null, tail: [] };
+        settleBase({ ok: false, check, unverified: true, stayedInReview: true });
+      }
+      if (!BASE_SETUP.enabled || !mergeCommit || BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) !== 'red') return { code: 0, out: `unverified: ${what}` };
+      return { code: 1, out: `unverified: ${what}; the base stays red` };
+    }
     if (x.step === 'gates' && BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
       const sk = skipNow();
       if (sk.skip) {
@@ -401,8 +675,21 @@ export async function mergeSteps({
         return { code: 0, out: `skipped: ${why}` };
       }
     }
-    const [cmd, args, shell = false] = command(x);
     const stepStarted = Date.now();
+    let r;
+    if (x.step === 'merge' && staged) r = stagedMerge();
+    else r = runStep(x);
+    // A step stopped at its cap: the flow stops here, with the merge state kept for --resume (afterMerge.mjs). No base
+    // verdict and no red gate from it: nothing was decided (the next merge checks the base first).
+    if (r.timedOut) {
+      console.log(cappedLine(`the step ${x.step}`, stepCapMs(x.step)));
+      return { code: 1, out: r.out };
+    }
+    return afterStep(x, r, stepStarted);
+  };
+  /** One step's child as before MERGE-ONCE-1 (injected in tests): { code, out, timedOut }. */
+  const runStep = (x) => {
+    const [cmd, args, shell = false] = command(x);
     let r;
     if (injected) {
       r = injected({ ...x, cmd, args });
@@ -424,12 +711,11 @@ export async function mergeSteps({
       };
     }
     writeLog(`===== ${x.step}: ${cmd} ${args.join(' ')} (exit ${r.code}) =====\n${r.out}`);
-    // A step stopped at its cap: the flow stops here, with the merge state kept for --resume (afterMerge.mjs). No base
-    // verdict and no red gate from it: nothing was decided (the next merge checks the base first).
-    if (r.timedOut) {
-      console.log(cappedLine(`the step ${x.step}`, stepCapMs(x.step)));
-      return { code: 1, out: r.out };
-    }
+    return r;
+  };
+  /** What follows a step's child: the checks right after the merge, the gates' verdicts. Returns the step result. */
+  const afterStep = (x, r0, stepStarted) => {
+    let r = r0;
     if (x.step === 'merge') {
       if (r.code === 0) {
         // The invariant right after the merge (M6): HEAD holds the track's tip. A merge step that says "merged" while
@@ -471,12 +757,12 @@ export async function mergeSteps({
           if (BASE_SETUP.enabled) mergeCommit = head;
           // JAM-1: the quick gates before the merge stopped only at the time budget (mergeChecks mergeGateRun): merged
           // unverified, said once and logged as a time log row. No owner ask.
-          if (unverified) {
+          if (unverifiedNow) {
             console.log(
               `UNVERIFIED: ${id} merged at ${short(head)}; the quick gate stopped at the time budget ` +
-                `(${unverified.budgetSec} s) with no failed test. The next full run or CI decides.`,
+                `(${unverifiedNow.budgetSec} s) with no failed test. The next full run or CI decides.`,
             );
-            logTime(id, 'merged-unverified', `tip ${short(trackTip)}, merge ${short(head)}, budget ${unverified.budgetSec} s`);
+            logTime(id, 'merged-unverified', `tip ${short(trackTip)}, merge ${short(head)}, budget ${unverifiedNow.budgetSec} s`);
           }
         }
       }
