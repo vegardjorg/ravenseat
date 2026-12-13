@@ -24,6 +24,7 @@ This release is mostly about the internal development tests and the safety aroun
 - The read guard keeps privatePaths `read: false` closed in a project set up before its queue.json exists (V1).
 
 ### Changed
+- `/decide` applies a whole round of answers in one call (`ravenseat decide --apply <file> --by owner`), so the owner gets one permission dialog per round that lists the ids and answers; add-to-queue adds an intake with one `add --file` (PERM-10).
 - The ask, triage, researcher, reviewer-light, reviewer-docs and reviewer-gap agents run on Sonnet; tracks and the judging reviewers stay on Opus, and `models` in queue.config.json still overrides either (U1).
 - The compaction focus adds one line: session state (branch, failing tests, worktrees) goes to the handover note, never into memory (U5).
 - OWNER-ACK (a receipt line forced before the first tool call after each owner message) is off by default; `ownerQuestions.ack true` turns it on (Q-U1).
