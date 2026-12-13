@@ -20,6 +20,16 @@ afterAll(() => {
 type Run = { code: number | null; out: any; stderr: string };
 
 /**
+ * The child's env (HE-1, redteam/hermeticEnv.test.ts): the parent's, without GIT_*, HOME and RAVENSEAT_*, so the hook
+ * never reads the developer's repo, home or track; then `set` on top.
+ */
+function hermeticEnv(set: Record<string, string>): NodeJS.ProcessEnv {
+  const e: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of Object.keys(e)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete e[k];
+  return { ...e, ...set };
+}
+
+/**
  * A copy of `hook` and lib/ (without tests) in a temporary project; `files` replaces each named file under lib/ (or
  * the hook's own folder with a `../` prefix) by its text. `config` is the project's queue.config.json. Returns a runner
  * that feeds the hook a raw stdin string.
@@ -47,15 +57,14 @@ function hookCopy(hook: string, files: Record<string, string> = {}, config: obje
   const configFile = path.join(project, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify(config));
   fs.writeFileSync(path.join(project, 'small.txt'), 'one line\n');
-  const env = {
-    ...process.env,
+  const env = hermeticEnv({
     QUEUE_FOLDER: data,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: project,
     QUEUE_GIT: project,
     QUEUE_TIME_LOG: path.join(folder, 'time.jsonl'),
     READ_HINT_STATE: path.join(folder, 'hint'),
-  };
+  });
   const run = (stdin: string): Run => {
     const r = spawnSync(process.execPath, [path.join(scripts, hook)], { cwd: project, env, encoding: 'utf8', input: stdin });
     return { code: r.status, out: r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null, stderr: r.stderr };
@@ -157,7 +166,7 @@ describe('read guard: an internal error before the privatePaths decision is a de
     seedQueue(data, { projects: {} });
     const configFile = path.join(root, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
-    const env = { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root, READ_GUARD_BUDGET_MS: '300' };
+    const env = hermeticEnv({ QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root, READ_GUARD_BUDGET_MS: '300' });
     const { spawn } = await import('node:child_process');
     const out = await new Promise<string>((resolve) => {
       const child = spawn(process.execPath, [path.join(ORCH, 'hook-read-guard.mjs')], { cwd: root, env, stdio: ['pipe', 'pipe', 'ignore'] });
