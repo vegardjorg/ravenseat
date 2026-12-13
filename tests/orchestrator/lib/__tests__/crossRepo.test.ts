@@ -16,6 +16,9 @@ import {
   reposOf,
   repoDepErrors,
   repoDepBlocker,
+  repoDepLookup,
+  readOtherQueue,
+  repoFolder,
   clearCache,
 } from '../../../../plugin/scripts/orchestrator/lib/crossRepo';
 
@@ -43,6 +46,17 @@ describe('parseRepoDep and reposOf', () => {
     expect(parseRepoDep('repo-b:T-012')).toEqual({ repo: 'repo-b', id: 'T-012' });
     expect(parseRepoDep('T-012')).toBeNull();
     expect(parseRepoDep('a:b:c')).toBeNull();
+  });
+  it('strict syntax: lower-case repo names up to 32 characters, and a Windows path never parses', () => {
+    expect(parseRepoDep('Repo-B:T-1')).toBeNull();
+    expect(parseRepoDep(`${'a'.repeat(33)}:T-1`)).toBeNull();
+    expect(parseRepoDep(`${'a'.repeat(32)}:T-1`)).not.toBeNull();
+    expect(parseRepoDep('C:\\repo\\x')).toBeNull();
+    expect(parseRepoDep('c:\\repo')).toBeNull();
+    expect(repoDepErrors({ depends_on: ['C:\\repo'] }, repos)[0]).toMatch(/is not <repo>:<id>/);
+  });
+  it('the repos path is resolved from the given main-tree root, not cwd', () => {
+    expect(repoFolder('../repo-b', root)).toBe(path.resolve(root, '../repo-b'));
   });
   it('keeps only string paths; unset or wrong shape is {}', () => {
     expect(reposOf({})).toEqual({});
@@ -102,6 +116,43 @@ describe('repoDepBlocker: met only when done', () => {
     const bare = path.join(base, 'bare');
     fs.mkdirSync(bare, { recursive: true });
     expect(repoDepBlocker('bare:T-1', { root, repos: { bare: '../bare' } })?.text).toMatch(/no queue\.config\.json there/);
+  });
+
+  it('reads queue-archive.json: done there is met, cancelled there waits, an id in neither file is unknown', () => {
+    writeQueue({ tasks: [] });
+    const archive = path.join(other, 'q-data', 'queue-archive.json');
+    fs.writeFileSync(archive, JSON.stringify({ version: 1, tasks: [{ id: 'T-A', status: 'done' }, { id: 'T-C', status: 'cancelled' }] }));
+    try {
+      expect(repoDepBlocker('repo-b:T-A', { root, repos })).toBeNull();
+      expect(repoDepBlocker('repo-b:T-C', { root, repos })?.text).toBe('waiting on repo-b:T-C (cancelled)');
+      expect(repoDepBlocker('repo-b:T-X', { root, repos })?.text).toBe('waiting on repo-b:T-X (unknown task in repo-b)');
+    } finally {
+      fs.rmSync(archive, { force: true });
+    }
+  });
+
+  it('keeps only id and status of the other repo, never a title or mission', () => {
+    writeQueue({ tasks: [{ id: 'T-012', status: 'review', title: 'secret title', mission: 'secret mission' }] });
+    const r = readOtherQueue(other);
+    expect([...r.statuses.entries()]).toEqual([['T-012', 'review']]);
+    expect(JSON.stringify(repoDepBlocker('repo-b:T-012', { root, repos }))).not.toMatch(/secret/);
+  });
+
+  it('a change to the other queue is seen at once (mtime cache)', () => {
+    writeQueue({ tasks: [{ id: 'T-012', status: 'review' }] });
+    expect(repoDepBlocker('repo-b:T-012', { root, repos, now: 1 })).not.toBeNull();
+    writeQueue({ tasks: [{ id: 'T-012', status: 'done' }] });
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(queueFile(), later, later);
+    expect(repoDepBlocker('repo-b:T-012', { root, repos, now: 2 })).toBeNull();
+  });
+
+  it('repoDepLookup gives one entry per external dep for a pure caller', () => {
+    writeQueue({ tasks: [{ id: 'T-012', status: 'done' }, { id: 'T-013', status: 'running' }] });
+    const m = repoDepLookup([{ depends_on: ['A-1', 'repo-b:T-012'] }, { depends_on: ['repo-b:T-013', 'repo-b:T-012'] }], { root, repos });
+    expect([...m.keys()]).toEqual(['repo-b:T-012', 'repo-b:T-013']);
+    expect(m.get('repo-b:T-012')).toBeNull();
+    expect(m.get('repo-b:T-013')?.text).toBe('waiting on repo-b:T-013 (running)');
   });
 
   it('never writes to the other repo', () => {

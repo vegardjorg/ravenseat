@@ -7,8 +7,10 @@
 // met only when that task is done in repo-b's queue.
 //
 // READ ONLY: the other repo's queue.config.json is read for its dataFolder (default scripts/.queue, its .ravenseat/
-// layout too, projectRoot.configHome), then <dataFolder>/queue.json. Nothing in the other repo is ever written, and
-// no lock is taken (a half-written file is just unreadable for one round: the task waits).
+// layout too, projectRoot.configHome), then <dataFolder>/queue.json and <dataFolder>/queue-archive.json (done tasks
+// move there). Only { id -> status } is kept, never a title or mission, so no text of the other repo reaches logs or
+// the board. Nothing in the other repo is ever written, and no lock is taken (a half-written file is just unreadable
+// for one round: the task waits). The `repos` paths are resolved from this repo's main tree, never from cwd.
 // SAFE SIDE: a repo name not in `repos`, a missing folder, a missing or unreadable config or queue file, or an id the
 // other queue does not know (neither as a task nor in its `archived` list) all keep the task waiting, with one reason
 // line. Never "met" on doubt.
@@ -22,9 +24,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Strict: a repo name is lower case and at least two characters before the colon would be needed to look like a
-// Windows drive (C:\...), but a drive letter is one character and the id after it would need to start with a letter or
-// digit, never a backslash, so `C:\x` never parses; local ids never hold a colon (logic/validate.js).
+// Strict syntax: a repo name is lower case, and the id after the colon must start with a letter or digit, so a Windows
+// path such as C:\x never parses as an entry; local ids never hold a colon (logic/validate.js).
 const REPO = '[a-z0-9][a-z0-9._-]{0,31}';
 const ID = '[A-Za-z0-9][A-Za-z0-9._-]{0,40}';
 const REPO_DEP = new RegExp(`^(${REPO}):(${ID})$`);
@@ -75,8 +76,26 @@ function readJson(f, file) {
   return JSON.parse(String(f.readFileSync(file, 'utf8')).replace(/^\uFEFF/, ''));
 }
 
+/** mtime in ms, or null when the file is not there. */
+function mtimeOf(f, file) {
+  try {
+    return f.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** Only { id -> status } from a task list: no title, mission or other text of the other repo is kept. */
+function addStatuses(map, tasks) {
+  for (const t of Array.isArray(tasks) ? tasks : [])
+    if (t && typeof t.id === 'string' && typeof t.status === 'string' && !map.has(t.id)) map.set(t.id, t.status);
+}
+
 /**
- * Reads the other repo's queue (read-only). { queue } or { error: '<why, one short phrase>' }.
+ * Reads the other repo's task statuses (read-only): queue.json first, then its `archived` { id: status } list and
+ * <dataFolder>/queue-archive.json (lib/queueArchive.js moves done tasks there after history.archiveDoneAfterDays).
+ * { statuses: Map<id, status> } or { error: '<why, one short phrase>' }. Cached per queue file while the two files'
+ * mtimes are unchanged and for at most CACHE_MS.
  * @param {string} folder the other repo's root (absolute)
  */
 function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
@@ -97,17 +116,42 @@ function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
   }
   const data = typeof config?.dataFolder === 'string' && config.dataFolder.trim() ? config.dataFolder : 'scripts/.queue';
   const file = path.resolve(folder, data, 'queue.json');
+  const archiveFile = path.resolve(folder, data, 'queue-archive.json');
+  const stamp = `${mtimeOf(f, file)}|${mtimeOf(f, archiveFile)}`;
   const hit = cache.get(file);
-  if (hit && now - hit.at < CACHE_MS) return hit.value;
+  if (hit && hit.stamp === stamp && now - hit.at < CACHE_MS) return hit.value;
   let value;
   try {
     const queue = readJson(f, file);
-    value = queue && typeof queue === 'object' && Array.isArray(queue.tasks) ? { queue } : { error: 'its queue.json has no task list' };
+    if (!queue || typeof queue !== 'object' || !Array.isArray(queue.tasks)) value = { error: 'its queue.json has no task list' };
+    else {
+      const statuses = new Map();
+      addStatuses(statuses, queue.tasks);
+      const archived = queue.archived && typeof queue.archived === 'object' ? queue.archived : {};
+      for (const [id, s] of Object.entries(archived)) if (typeof s === 'string' && !statuses.has(id)) statuses.set(id, s);
+      // The archive file adds what the `archived` list lacks; a missing or broken archive only means fewer known ids
+      // (an id found nowhere is "unknown", never "done").
+      try {
+        addStatuses(statuses, readJson(f, archiveFile)?.tasks);
+      } catch {
+        /* no archive file: nothing archived yet */
+      }
+      value = { statuses };
+    }
   } catch {
     value = { error: 'its queue.json cannot be read' };
   }
-  cache.set(file, { at: now, value });
+  cache.set(file, { at: now, stamp, value });
   return value;
+}
+
+/**
+ * The folder a `repos` path points to, resolved from the MAIN tree of this repo (lib/projectRoot.js roots().main, the
+ * same from every worktree), never from cwd or a worktree folder. `root` overrides (tests).
+ */
+function repoFolder(rel, root) {
+  const base = root ?? require('./projectRoot.js').roots().main;
+  return path.resolve(base, rel);
 }
 
 /** Forgets the cached reads (tests, and a caller that must see a change at once). */
@@ -132,14 +176,40 @@ function repoDepBlocker(dep, { root, repos = {}, fs: f = fs, now } = {}) {
   });
   if (!p) return block(null, 'not <repo>:<id>');
   if (!Object.hasOwn(repos, p.repo)) return block(null, `${p.repo} is not in repos in queue.config.json`);
-  const folder = path.resolve(root ?? process.cwd(), repos[p.repo]);
+  const folder = repoFolder(repos[p.repo], root);
   const r = readOtherQueue(folder, { fs: f, now });
   if (r.error) return block(null, `cannot read ${p.repo}'s queue: ${r.error}`);
-  const task = r.queue.tasks.find((x) => x && x.id === p.id);
-  const status = task ? task.status : r.queue.archived?.[p.id];
+  const status = r.statuses.get(p.id);
+  // Only done counts; cancelled, or any other status, waits.
   if (status === 'done') return null;
   if (typeof status !== 'string') return block(null, `unknown task in ${p.repo}`);
   return block(status, status);
 }
 
-module.exports = { parseRepoDep, isRepoDep, reposOf, repoDepErrors, readOtherQueue, repoDepBlocker, clearCache, CACHE_MS };
+/**
+ * The lookup a pure caller (logic/conflicts.js blockerParts) takes instead of reading files itself: every `<repo>:<id>`
+ * entry in the tasks' depends_on -> its blocker, or null when met. Read once per call (and cached across calls).
+ * @param {{ depends_on?: unknown }[]} tasks
+ * @param {{ root?: string, repos?: Record<string,string>, fs?: typeof fs, now?: number }} o as repoDepBlocker
+ * @returns {Map<string, object|null>}
+ */
+function repoDepLookup(tasks, o = {}) {
+  const out = new Map();
+  for (const t of Array.isArray(tasks) ? tasks : [])
+    for (const dep of Array.isArray(t?.depends_on) ? t.depends_on : [])
+      if (isRepoDep(dep) && !out.has(dep)) out.set(dep, repoDepBlocker(dep, o));
+  return out;
+}
+
+module.exports = {
+  parseRepoDep,
+  isRepoDep,
+  reposOf,
+  repoDepErrors,
+  readOtherQueue,
+  repoFolder,
+  repoDepBlocker,
+  repoDepLookup,
+  clearCache,
+  CACHE_MS,
+};
