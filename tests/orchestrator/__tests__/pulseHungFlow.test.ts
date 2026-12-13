@@ -1,0 +1,126 @@
+// =============================================================
+// pulseHungFlow.test.ts: SLOT-FREE-2 A4 on the pulse path (the pulseCheck.mjs wiring W1/W2 and its review follow-ups).
+//
+// Why: lib/logic/guards.js lists a receive or merge run past its budget (hungRuns) and openHungBlocks opens an `other`
+// block for it, but nothing called them from the pulse, so a hung run was neither named nor set aside there.
+//
+// Locks: (1) a hung run gives a HUNG line in `ravenseat pulse-check` and an open block "hung run <run> (...)" on its
+// task; the line names only known task ids, never a flag value (`--max 3`); (2) a failed busy reading (an unreadable
+// run file) never closes that block; (3) once the run no longer hangs and the reading is clean, the next pulse closes the
+// block, even though no run hangs any more.
+// Runs ravenseat.mjs against a temporary queue and repo. Never the main repo.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+const OLD_ISO = new Date(Date.now() - 3 * 3600_000).toISOString();
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+});
+
+type Task = Record<string, unknown> & { id: string; status: string };
+
+const task = (id: string, extra: Partial<Task> = {}): Task => ({
+  id,
+  title: `Task ${id}`,
+  domain: `dom-${id}`,
+  class: 'K',
+  status: 'review',
+  mission: `The mission for ${id}.`,
+  value: 5,
+  content_min: 60,
+  migr_tens: 0,
+  depends_on: [],
+  waiting_on: [],
+  owned_files: [`lib/${id}.ts`],
+  added_by: 'owner',
+  added_at: OLD_ISO,
+  branch: `queue/${id}`,
+  started: OLD_ISO,
+  migr_block: null,
+  review_items: [],
+  ...extra,
+});
+
+function project(tasks: Task[]) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-hung-'));
+  temporary.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  g(['init', '-q', '-b', 'main']);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+  g(['add', '--', 'README.md']);
+  g(['commit', '-q', '-m', 'start']);
+  const queueFile = path.join(folder, 'queue.json');
+  fs.writeFileSync(queueFile, JSON.stringify({ created: OLD_ISO, limits: {}, next_migr: 3600, resolved: [], tasks }, null, 2));
+  const configFile = path.join(folder, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+  const env = {
+    ...process.env,
+    QUEUE_FOLDER: folder,
+    QUEUE_CONFIG: configFile,
+    QUEUE_ROOT: folder,
+    QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+  } as NodeJS.ProcessEnv;
+  delete env.QUEUE_SCRATCHPAD;
+  delete env.QUEUE_SESSION;
+  const run = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [RAVENSEAT, ...args], { encoding: 'utf8', env, cwd: folder });
+    return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
+  };
+  const queue = () => JSON.parse(fs.readFileSync(queueFile, 'utf8'));
+  const runs = path.join(folder, 'runs');
+  fs.mkdirSync(runs);
+  return { folder, runs, run, queue };
+}
+
+/**
+ * A live wait-mode run (this test process's pid) started 5 s ago with a 1 s hard cap: past its budget (a hang), long
+ * before waitMode's lost margin.
+ */
+function hungRun(runs: string, id: string, command: string, args: string[]) {
+  const startedAt = new Date(Date.now() - 5_000).toISOString();
+  fs.writeFileSync(path.join(runs, `${id}.json`), JSON.stringify({ id, command, args, startedAt, hardSec: 1 }));
+  fs.writeFileSync(path.join(runs, `${id}.pid`), String(process.pid));
+}
+
+const blocksOf = (q: { tasks: Task[] }, id: string) => (q.tasks.find((t) => t.id === id)?.blocks ?? []) as { code: string; note?: string; to?: string }[];
+
+describe('SLOT-FREE-2 A4 on the pulse path', () => {
+  it('a hung run is named HUNG and blocked; a failed busy reading keeps the block; a clean one closes it', () => {
+    const p = project([task('R-1')]);
+    hungRun(p.runs, 'merge-hang1', 'merge', ['--batch', '--max', '3', 'R-1']);
+
+    const first = p.run('pulse-check');
+    expect(first.err).not.toMatch(/TypeError|ReferenceError/);
+    expect(first.out).toMatch(/^HUNG R-1: merge run merge-hang1 has run \d+ min, past its budget of \d+ min; set aside/m);
+    expect(first.out).not.toMatch(/HUNG 3/);
+    const opened = blocksOf(p.queue(), 'R-1');
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ code: 'other', note: 'hung run merge-hang1 (merge, 0 min, budget 0 min)' });
+    expect(opened[0].to).toBeUndefined();
+
+    // The run is gone, but a run file cannot be read: the reading failed, so the block stays open.
+    fs.rmSync(path.join(p.runs, 'merge-hang1.json'));
+    fs.rmSync(path.join(p.runs, 'merge-hang1.pid'));
+    fs.writeFileSync(path.join(p.runs, 'receive-bad1.json'), '{');
+    const second = p.run('pulse-check');
+    expect(second.out).not.toMatch(/^HUNG /m);
+    expect(blocksOf(p.queue(), 'R-1')[0].to).toBeUndefined();
+
+    // A clean reading with no hung run: the pulse closes its own block.
+    fs.rmSync(path.join(p.runs, 'receive-bad1.json'));
+    p.run('pulse-check');
+    expect(blocksOf(p.queue(), 'R-1')[0].to).toEqual(expect.any(String));
+  });
+});

@@ -993,6 +993,21 @@ export function pulseLog(queue) {
   return { rows, goneRows };
 }
 
+/**
+ * SLOT-FREE-2 A4 (wiring W1/W2, hotfix 13.12): the HUNG lines of the pulse. One fresh busy reading with the queue's task
+ * ids (so a flag value is never named); a queue write only when a run hangs or a block the pulse opened is still open
+ * (so it can be closed). The reading's errors go to openHungBlocks, so a failed reading never closes a block.
+ * @param {object} queue the tasks the pulse sees (held tasks left out)
+ * @returns {string[]}
+ */
+function hungBlockLines(queue) {
+  const GU = require('./lib/logic/guards.js');
+  const hung = GU.hungRuns({ folder: FOLDER, fresh: true, known: (queue?.tasks ?? []).map((o) => o.id) });
+  const errors = GU.busyErrors();
+  if (!hung.length && !GU.hasOpenHungBlock(queue)) return [];
+  return edit((q) => GU.openHungBlocks(q, { cli: CLI, hung, errors }));
+}
+
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
 export function cmdPulseCheck() {
   const args = parseArgs(a.slice(1));
@@ -1041,10 +1056,12 @@ export function cmdPulseCheck() {
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
   const sweep = stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
   const auto = autoBatchStep(seen, { found });
+  const hungLines = hungBlockLines(seen); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   const head = [
     ...deliveryItems(seen, scratch, found),
     ...hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows }),
     ...sweep.items,
+    ...hungLines,
     ...cloud.action,
     ...runItems(),
     ...processItems(),
