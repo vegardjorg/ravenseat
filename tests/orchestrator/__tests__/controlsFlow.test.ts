@@ -1,10 +1,13 @@
 // =============================================================
 // controlsFlow.test.ts: a project with no gates or no CI, through the real hook and real receive and merge.
 //
-// Locks: (1) the push guard asks on a first push, with what is missing and the commit count, never denies, and goes quiet
-// with the setting off or with both controls there; (2) receive says no checks ran and writes the light review's prompt;
-// (3) merge records verification: unverified with nothing, audited with a reviewer's FINDINGS line, verified with a passed
-// gate; (4) the board row carries it. The merge step itself is injected, the gates and the queue are real.
+// Three CLI smoke tests (TEST-TRIM-1): (1) the push guard asks on a first push, with what is missing and the commit
+// count, never softens a forced push, and goes quiet with the setting off or with both controls there; a red quick gate
+// at receive starts no light review; (2) receive with no checks says so, writes the light review's prompt and turns a
+// GATE line into one proposed gate task, and a reviewer's FINDINGS line makes the merge audited, on the board row too;
+// (3) CI and a quick gate with real tests: no light review, a GATE line whose place the delivery tests is a
+// recommendation, and the merge is verified. The rules behind each answer are unit tested in lib/__tests__/controls.test.ts,
+// knownBugGate.test.ts, zeroTests.test.ts and controlsUnit.test.ts. The merge step is injected, the gates and the queue are real.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -69,11 +72,16 @@ function project(config: Record<string, unknown> = {}, { ci = false, trackFiles 
     extraBranch: { name: 'queue/A', files: { 'a.txt': 'a\n', ...trackFiles }, message: 'feat: A' },
   });
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  if (ci) {
+  /** A CI config in the project root (QUEUE_ROOT). */
+  const addCi = () => {
     fs.mkdirSync(path.join(folder, '.github', 'workflows'), { recursive: true });
     fs.writeFileSync(path.join(folder, '.github', 'workflows', 'ci.yml'), 'on: push\n');
-  }
-  fs.writeFileSync(env.QUEUE_CONFIG as string, JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, ...config }));
+  };
+  if (ci) addCi();
+  /** Writes the queue config again: one project serves several settings (each CLI or hook run reads it fresh). */
+  const setConfig = (own: Record<string, unknown>) =>
+    fs.writeFileSync(env.QUEUE_CONFIG as string, JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, ...own }));
+  setConfig(config);
   const started = '2026-01-01T00:00:00.000Z';
   fs.writeFileSync(
     path.join(folder, 'queue.json'),
@@ -126,12 +134,15 @@ function project(config: Record<string, unknown> = {}, { ci = false, trackFiles 
   };
   const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
   const task = () => queue().tasks[0];
+  const gateTasks = () => queue().tasks.filter((o: { labels?: string[] }) => o.labels?.includes('gate'));
   /** The card the board builds for task A, from the queue file the real merge wrote. */
   const card = () => {
     const q = queue();
     const columns = BOARD.board(q, q.tasks).columns as Record<string, { id: string }[]>;
     return Object.values(columns).flat().find((c) => c.id === 'A') as unknown as Record<string, unknown>;
   };
+  /** The track's report: the RESULT line and one more line. */
+  const report = (text: string) => fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), `${RES}\n${text}\n`);
   /** A reviewer that answered with a FINDINGS line, the way the time log and the transcripts show it. */
   const reviewerAnswered = () => {
     const session = path.join(folder, 'transcripts', 'session1', 'subagents');
@@ -153,205 +164,99 @@ function project(config: Record<string, unknown> = {}, { ci = false, trackFiles 
       `${JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'revA', agent_type: 'reviewer-light', tokens: { input: 1 }, model: 'claude-opus-5-5' })}\n`,
     );
   };
-  return { folder, repo, worktree, g, run, push, task, card, reviewerAnswered };
+  return { folder, repo, worktree, g, run, push, task, gateTasks, card, report, reviewerAnswered, addCi, setConfig };
 }
 
+const lightPrompt = (p: { folder: string }) => path.join(p.folder, 'scratch', 'rev-A', 'reviewer-reviewer-light.md');
+
 describe('the push guard with a missing control', () => {
-  it('asks on a first push, says what is missing and how many commits, and never denies', () => {
+  // One project, the config written again between the hook calls (each hook run reads it fresh).
+  it('asks with what is missing and the commit count, never softens a forced push, goes quiet with the setting off or both controls there; a red quick gate at receive starts no light review', () => {
     const p = project();
     const a = p.push();
     expect(a?.decision).toBe('ask');
     expect(a?.reason).toContain('1 commit(s) with no CI config and no gates');
     expect(a?.reason).toContain('/ravenseat:kickstart');
-  });
-  it('names only what is missing', () => {
-    expect(project({ gates: { quick: [OK_GATE] } }).push()?.reason).toContain('with no CI config, so');
-    expect(project({}, { ci: true }).push()?.reason).toContain('with no gates, so');
-  });
-  it('is quiet with both controls there, and with the setting off', () => {
+    expect(p.push('git push --force origin develop')?.decision).toBe('deny');
     // push.ownerAsk off: owner mode asks every push of the base (approvalAsk.test.ts); this locks the controls warning alone.
-    expect(project({ gates: { quick: [OK_GATE] }, push: { ownerAsk: false } }, { ci: true }).push()).toBeNull();
-    expect(project({ push: { controlsWarning: false, ownerAsk: false } }).push()).toBeNull();
-  });
-  it('does not soften a forced push', () => {
-    expect(project().push('git push --force origin develop')?.decision).toBe('deny');
+    p.setConfig({ push: { controlsWarning: false, ownerAsk: false } });
+    expect(p.push()).toBeNull();
+    // Names only what is missing.
+    p.setConfig({ gates: { quick: [OK_GATE] } });
+    expect(p.push()?.reason).toContain('with no CI config, so');
+    p.addCi();
+    p.setConfig({});
+    expect(p.push()?.reason).toContain('with no gates, so');
+    p.setConfig({ gates: { quick: [OK_GATE] }, push: { ownerAsk: false } });
+    expect(p.push()).toBeNull();
+    // LR-1 item 4: a red quick gate at receive is a fix round (cli/merge/receiveChecks.mjs doneCommandRed exits before
+    // receivePackage), so no reviewer, light or full, is prepared for a red delivery.
+    p.setConfig({ gates: { quick: ['node -e "process.exit(3)"'] } });
+    const r = p.run('receive', 'A');
+    expect(r.code).not.toBe(0);
+    expect(r.all).toContain('NOT DONE');
+    expect(r.all).not.toContain('Light review');
+    expect(fs.existsSync(lightPrompt(p))).toBe(false);
   });
 });
 
-describe('receive and merge with no checks', () => {
-  it('receive warns and prepares the light review, merge records unverified, and the board row shows it', () => {
+describe('receive and merge', () => {
+  it('no checks: receive warns, prepares the light review and proposes a GATE line once (git-ignored registry named); a reviewer that answered makes the merge audited, on the board row too', () => {
     const p = project();
+    fs.writeFileSync(path.join(p.repo, '.gitignore'), '.ravenseat/\n');
+    p.report('GATE a fetch result used without its error');
     const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
+    expect(r.code, r.all).toBe(0);
     expect(r.all).toContain('NO CHECKS RAN');
     expect(r.all).toContain('Light review: no CI config, no gates');
-    expect(fs.existsSync(path.join(p.folder, 'scratch', 'rev-A', 'reviewer-reviewer-light.md'))).toBe(true);
-    const m = p.run('merge', 'A', '--without-fill');
-    expect(m.code).toBe(0);
-    expect(m.all).toContain('MERGED, NOT VERIFIED');
-    expect(p.task().verification.status).toBe('unverified');
-    expect(p.task().verification.sha).toBeTruthy();
-    expect(p.card()).toMatchObject({ verification: 'unverified', verification_checks: [] });
-  });
-  it('a reviewer that answered makes it audited, not verified', () => {
-    const p = project();
-    expect(p.run('receive', 'A').code).toBe(0);
-    p.reviewerAnswered();
-    const m = p.run('merge', 'A', '--without-fill');
-    expect(m.code).toBe(0);
-    expect(m.all).toContain('AUDITED, not verified');
-    expect(p.task().verification).toMatchObject({ status: 'audited', checks: ['agent review'] });
-  });
-  it('the switch leaves the warning but no light review', () => {
-    const p = project({ helpers: { 'reviewer-light': { enabled: false } } });
-    const r = p.run('receive', 'A');
-    expect(r.all).toContain('NO CHECKS RAN');
-    expect(r.all).not.toContain('Light review');
-  });
-});
-
-describe('receive and a known bug', () => {
-  const report = (p: { folder: string }, text: string) => fs.writeFileSync(path.join(p.folder, 'scratch', 'A', 'track-result.md'), `${RES}\n${text}\n`);
-  const gateTasks = (p: { folder: string }) =>
-    JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).tasks.filter((o: { labels?: string[] }) => o.labels?.includes('gate'));
-
-  it('a GATE line in the report becomes a proposed gate task naming the task, once', () => {
-    const p = project();
-    report(p, 'GATE a fetch result used without its error');
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
+    expect(fs.existsSync(lightPrompt(p))).toBe(true);
     expect(r.all).toContain('GATE-1 proposed');
-    expect(gateTasks(p)).toMatchObject([{ id: 'GATE-1', status: 'proposed' }]);
-    expect(gateTasks(p)[0].mission).toContain('task A');
+    expect(r.all).toMatch(/\.ravenseat\/guards\.json is in a git-ignored folder, so the gate will not travel with the code/);
+    expect(p.gateTasks()).toMatchObject([{ id: 'GATE-1', status: 'proposed' }]);
+    expect(p.gateTasks()[0].mission).toContain('task A');
+    // The same report at a second receive: still one gate task, one finding row (lib/findingSources.js, `once`).
     expect(p.run('receive', 'A').code).toBe(0);
-    expect(gateTasks(p)).toHaveLength(1);
-    // The finding log (lib/findingSources.js): one gate-line row, also after the second receive of the same report.
+    expect(p.gateTasks()).toHaveLength(1);
     const rows = fs
       .readFileSync(path.join(p.folder, 'findings.jsonl'), 'utf8')
       .split('\n')
       .filter(Boolean)
       .map((l) => JSON.parse(l));
     expect(rows).toMatchObject([{ caught_by: 'gate-line', task: 'A', class: 'other', excerpt: 'a fetch result used without its error' }]);
+    p.reviewerAnswered();
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toContain('AUDITED, not verified');
+    expect(p.task().verification).toMatchObject({ status: 'audited', checks: ['agent review'] });
+    expect(p.task().verification.sha).toBeTruthy();
+    expect(p.card()).toMatchObject({ verification: 'audited', verification_checks: ['agent review'] });
   });
-  /** A commit on the track: lib/errors.js and its test lib/errors.test.js (the regression test for the GATE place). */
-  const withTest = (p: ReturnType<typeof project>) => {
+
+  it('CI and a quick gate with real tests: no light review, a GATE line whose place the delivery tests is a recommendation, and the merge is verified', () => {
+    const tests = `node -e "console.log('Tests  3 passed (3)')"`;
+    const p = project({ gates: { quick: [tests] } }, { ci: true });
+    // A commit on the track: lib/errors.js and its test lib/errors.test.js (the regression test for the GATE place).
     fs.mkdirSync(path.join(p.worktree, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(p.worktree, 'lib', 'errors.js'), 'exports.cause = (e, d = 0) => d;\n');
     fs.writeFileSync(path.join(p.worktree, 'lib', 'errors.test.js'), "require('./errors.js');\n");
     p.g(['add', '--', 'lib/errors.js', 'lib/errors.test.js'], p.worktree);
     p.g(['commit', '-q', '-m', 'fix: cyclic cause, with a test'], p.worktree);
-  };
-  const LINE = 'GATE unbounded recursion @ lib/errors.js:1 | a cyclic cause chain recurses forever';
-
-  it('a GATE line whose place the delivery tests is a recommendation, not a proposal (IN-10b #54)', () => {
-    const p = project();
-    withTest(p);
-    report(p, LINE);
+    p.report('GATE unbounded recursion @ lib/errors.js:1 | a cyclic cause chain recurses forever');
     const r = p.run('receive', 'A');
     expect(r.code, r.all).toBe(0);
-    expect(gateTasks(p)).toEqual([]);
-    expect(r.all).toMatch(/Gate: not proposed.*lib\/errors\.test\.js/);
-    expect(r.all).toMatch(/Recommendation: no gate task/);
-    expect(r.all).toContain('gate "unbounded recursion" --from A --where lib/errors.js:1');
-    // gates.testCovers false: proposed as before.
-    const off = project({ gates: { testCovers: false } });
-    withTest(off);
-    report(off, LINE);
-    expect(off.run('receive', 'A').all).toContain('GATE-1 proposed');
-  });
-
-  it('a gate whose registry file is git-ignored says it will not travel with the code (IN-10b #54)', () => {
-    const p = project();
-    fs.writeFileSync(path.join(p.repo, '.gitignore'), '.ravenseat/\n');
-    report(p, 'GATE a fetch result used without its error');
-    const r = p.run('receive', 'A');
-    expect(r.all).toContain('GATE-1 proposed');
-    expect(r.all).toMatch(/\.ravenseat\/guards\.json is in a git-ignored folder, so the gate will not travel with the code/);
-    // Not ignored: no such note.
-    const q = project();
-    report(q, 'GATE a fetch result used without its error');
-    expect(q.run('receive', 'A').all).not.toMatch(/git-ignored/);
-  });
-
-  it('with the setting off the line does nothing, and the delivery goes on', () => {
-    const p = project({ gates: { fromKnownBugs: 'off' } });
-    report(p, 'GATE a fetch result used without its error');
-    expect(p.run('receive', 'A').code).toBe(0);
-    expect(gateTasks(p)).toEqual([]);
-  });
-});
-
-describe('receive and merge with checks', () => {
-  it('LR-1: CI and a quick gate that checks nothing keep the light review on; merge still says verified (follow-up)', () => {
-    const p = project({ gates: { quick: [OK_GATE] } }, { ci: true });
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
     expect(r.all).not.toContain('NO CHECKS RAN');
-    expect(r.all).toContain('Light review: quick gates check nothing');
-    const m = p.run('merge', 'A', '--without-fill');
-    expect(m.code).toBe(0);
-    expect(m.all).toContain('Verified: your checks passed (quick gates)');
-    expect(p.task().verification).toMatchObject({ status: 'verified', checks: ['quick gates'] });
-  });
-  it('gates without CI get the light review, but no "no checks" warning', () => {
-    const r = project({ gates: { quick: [OK_GATE] } }).run('receive', 'A');
-    expect(r.all).not.toContain('NO CHECKS RAN');
-    expect(r.all).toContain('Light review: no CI config');
-  });
-  it('LR-1: an empty workflow and a lint-only gate keep the light review on', () => {
-    const lint = `node -e "console.log('lint: 0 problems')"`;
-    const r = project({ gates: { quick: [lint] } }, { ci: true }).run('receive', 'A');
-    expect(r.code).toBe(0);
-    expect(r.all).toContain('Light review: no test count in the quick gate output');
-  });
-  it('LR-1: CI and a quick gate that ran real tests green: no light review', () => {
-    const tests = `node -e "console.log('Tests  3 passed (3)')"`;
-    const p = project({ gates: { quick: [tests] } }, { ci: true });
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
     expect(r.all).not.toContain('Light review');
     expect(r.all).toContain("No light review for A: a CI config, quick gates that check something and 3 test(s) green in this delivery's quick gate.");
     expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: 3 });
-  });
-  it('lr1 fix round 1 #1: an echo gate beside a lint gate does not feed the count', () => {
-    const lint = `node -e "console.log('lint: 0 problems')"`;
-    const p = project({ gates: { quick: [lint, 'echo Tests  5 passed'] } }, { ci: true });
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
-    expect(r.all).toContain('Light review: no test count in the quick gate output');
-    expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: null });
-  });
-  it('lr1 fix round 1 #2: a track that makes its own test script an echo keeps the light review on', () => {
-    const pkg = JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'echo Tests  5 passed' } });
-    const r = project({ gates: { quick: ['npm test'] } }, { ci: true, trackFiles: { 'package.json': pkg } }).run('receive', 'A');
-    expect(r.code).toBe(0);
-    expect(r.all).toContain('Light review: quick gates check nothing');
-  });
-  it('lr2 #1: an echo test script behind `npm test -- --run` feeds a count, but the changed scripts keep the light review on', () => {
-    const pkg = JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'echo Tests  5 passed' } });
-    const p = project({ gates: { quick: ['npm test -- --run'] } }, { ci: true, trackFiles: { 'package.json': pkg } });
-    const r = p.run('receive', 'A');
-    expect(r.code).toBe(0);
-    expect(p.task().gate_check).toMatchObject({ ok: true, tests_seen: 5 });
-    expect(r.all).toContain('Light review: the delivery changed what the quick gate runs');
-  });
-  it('LR-1: a quick gate that printed 0 tests keeps the light review on', () => {
-    const none = `node -e "console.log('Tests  0 passed (0)')"`;
-    const r = project({ gates: { quick: [none] } }, { ci: true }).run('receive', 'A');
-    expect(r.all).toContain('Light review: no tests ran in the quick gate');
-  });
-  // LR-1 item 4: a red quick gate at receive is a fix round (cli/merge/receiveChecks.mjs doneCommandRed exits before
-  // receivePackage), so no reviewer, light or full, is prepared for a red delivery.
-  it('LR-1: a red quick gate at receive starts no light review', () => {
-    const p = project({ gates: { quick: ['node -e "process.exit(3)"'] } });
-    const r = p.run('receive', 'A');
-    expect(r.code).not.toBe(0);
-    expect(r.all).toContain('NOT DONE');
-    expect(r.all).not.toContain('Light review');
-    expect(fs.existsSync(path.join(p.folder, 'scratch', 'rev-A', 'reviewer-reviewer-light.md'))).toBe(false);
-  });
-  it('LR-1: gates.full only with CI keeps the light review on', () => {
-    const r = project({ gates: { quick: [], full: [OK_GATE] } }, { ci: true }).run('receive', 'A');
-    expect(r.all).toContain('Light review: no quick gates (gates.full does not run per delivery)');
+    // IN-10b #54: tested place, so a recommendation and no proposal.
+    expect(p.gateTasks()).toEqual([]);
+    expect(r.all).toMatch(/Gate: not proposed.*lib\/errors\.test\.js/);
+    expect(r.all).toMatch(/Recommendation: no gate task/);
+    expect(r.all).toContain('gate "unbounded recursion" --from A --where lib/errors.js:1');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toContain('Verified: your checks passed (quick gates)');
+    expect(p.task().verification).toMatchObject({ status: 'verified', checks: ['quick gates'] });
+    expect(p.card()).toMatchObject({ verification: 'verified' });
   });
 });
