@@ -7,7 +7,9 @@
 // a PermissionRequest hook and the pushBatch question.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import path from 'node:path';
+import path, { join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
@@ -429,13 +431,57 @@ describe('PERM-10: one ask per batch call', () => {
   it('decide --apply <file> --by owner is one ask, rule override-by-owner, naming the command and the file', () => {
     const f = AA.overrideFinding(`${R} decide --apply answers.json --by owner`, ON);
     expect(f).toMatchObject({ decision: 'ask', rule: 'override-by-owner', approval: true });
-    // idsOf shows the positional words (the file, and the value "owner"); the ids and answers inside the file are not
-    // shown yet: that needs a reader in lib/approvalAsk.js (WIRE in PERM-10's track-result, DEC.answerSummary).
     expect(f.reason).toContain(`\`${R} decide answers.json owner\` with --by owner`);
     // One call, one reason text: no per-id question inside the one dialog.
     expect(f.reason.match(/from the main session/g)).toHaveLength(1);
     // Off (ASK-OFF, the default) it asks nothing, as every --by owner.
     expect(AA.overrideFinding(`${R} decide --apply answers.json --by owner`, { ...ON, ask: false })).toBeNull();
+  });
+  // Owner 13.12 (om-0d2f96f9fb25): the dialog lists the file's ids and answers, each cut to 40 characters, notes never.
+  it("the one dialog lists the answer file's ids and answers, cut to 40 characters, never a note", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ravenseat-askfile-'));
+    try {
+      const file = join(dir, 'answers.json');
+      const long = 'take the second option and also ' + 'x'.repeat(60);
+      const entries = [
+        { id: 'Q-1', answer: 'recommended' },
+        { id: 'T-5', answer: long, note: 'fake-secret-note-text' },
+        { id: 'T-9', answer: '2' },
+      ];
+      // A byte order mark (Windows editors) is read past, as decide --apply does.
+      writeFileSync(file, '﻿' + JSON.stringify(entries));
+      const f = AA.overrideFinding(`${R} decide --apply "${file}" --by owner`, ON);
+      expect(f).toMatchObject({ decision: 'ask', rule: 'override-by-owner' });
+      expect(f.reason).toContain('acting as the owner on 3 answers: Q-1 = "recommended"; T-5 = "');
+      expect(f.reason).toContain('" + note; T-9 = "2"');
+      expect(f.reason).toContain(`${long.slice(0, 39)}…`);
+      expect(f.reason).not.toContain(long.slice(0, 41));
+      expect(f.reason).not.toContain('fake-secret-note-text');
+      // Still one ask and one text for the whole round.
+      expect(f.reason.match(/from the main session/g)).toHaveLength(1);
+      // A file the guard cannot read or parse: the question stays, with a fixed text.
+      writeFileSync(file, 'not json');
+      expect(AA.overrideFinding(`${R} decide --apply "${file}" --by owner`, ON).reason).toContain('an answer file the guard could not read');
+      expect(AA.overrideFinding(`${R} decide --apply "${join(dir, 'missing.json')}" --by owner`, ON).reason).toContain(
+        'an answer file the guard could not read',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('the reader is injectable, and only decide --apply reads a file', () => {
+    const seen: string[] = [];
+    const answersOf = (f: string) => {
+      seen.push(f);
+      return '1 answer: T-1 = "recommended"';
+    };
+    const f = AA.overrideFinding(`${R} decide --apply round.json --by owner`, { ...ON, answersOf });
+    expect(seen).toEqual(['round.json']);
+    expect(f.reason).toContain('acting as the owner on 1 answer: T-1 = "recommended", from the main session.');
+    // Other --by owner calls keep their old text and read nothing.
+    const g = AA.overrideFinding(`${R} resolve T-1 --answer yes --by owner`, { ...ON, answersOf });
+    expect(g.reason).toContain('acting as the owner, from the main session.');
+    expect(seen).toHaveLength(1);
   });
   it('add --file with several tasks and one --by owner is one ask for the whole file', () => {
     const f = AA.overrideFinding(`${R} add --file tasks.json --by owner`, ON);

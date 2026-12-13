@@ -30,7 +30,9 @@
 //     never asks; a key or value known only at run time asks. In dontAsk and bypassPermissions the deny says to run it
 //     in the owner's own terminal or on the board. Queue agents are denied `settings set` itself (lib/pushGuard.js).
 // The dialog's reason (permissionDecisionReason) names the command, the task ids, the flags and, for merge, the track
-// branch's tip: never a flag's value (an --answer text, a --remark), so nothing secret or long rides along.
+// branch's tip: never a flag's value (an --answer text, a --remark), so nothing secret or long rides along. One
+// exception (PERM-10, owner 13.12): `decide --apply <file> --by owner` lists the file's ids and answers, each cut to
+// 40 characters, never a note, so the one dialog for a /decide round shows what it approves (answerFileText).
 //
 // Friction: one click per override. Overrides are rare (0 rows of *-overridden or setting-weakened in 312 time log rows
 // when measured), and the ordinary commands (merge, receive, settings set without --i-understand, a push in threshold
@@ -333,13 +335,38 @@ function outboundText(call, o, outboundPreview) {
   return `${shown}: a write to GitHub, from the main session. It ${require('./ghOutbound.js').dialogSummary(p)}`;
 }
 
+/**
+ * PERM-10 (owner 13.12: ids and answers cut to 40 characters, notes never): what a `decide --apply <file>` round
+ * approves, read from the answer file the call names (lib/queueDecisions.js answerSummary). The file is JSON the decide
+ * skill wrote with Write; a byte order mark is stripped. Unreadable or not JSON: a fixed text, and the question stays.
+ * The file is read at ask time, so the dialog shows the round as it stands when the owner clicks.
+ */
+function answerFileText(file) {
+  try {
+    const t = require('node:fs').readFileSync(require('node:path').resolve(String(file)), 'utf8');
+    return require('./queueDecisions.js').answerSummary(JSON.parse(t.charCodeAt(0) === 0xfeff ? t.slice(1) : t));
+  } catch {
+    return 'an answer file the guard could not read';
+  }
+}
+
 /** The text of the reason for one override. */
-function callText(call, o, tip) {
+function callText(call, o, tip, answersOf = answerFileText) {
   const ids = idsOf(call.args ?? []);
   const shown = [NAMES.CLI_NAME, call.name === 'merge-track' ? 'merge' : call.name, ...ids].filter(Boolean).join(' ');
   const flags = o.flags.length ? ` with ${o.flags.join(', ')}` : '';
   const at = tip ? ` (track tip ${String(tip).slice(0, 7)})` : '';
   if (o.rule === 'permission-grant') return `\`${shown}\`${flags}: ${grantText(o)}`;
+  const answerFile = o.rule === 'override-by-owner' && call.name === 'decide' ? valueOf(call.args ?? [], '--apply') : null;
+  if (answerFile) {
+    let s;
+    try {
+      s = String(answersOf(answerFile));
+    } catch {
+      s = 'an answer file the guard could not read';
+    }
+    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.`;
+  }
   const what = {
     'override-flag': 'an override of a merge stop',
     'override-weaken': 'a confirmed weakening of a guard',
@@ -794,7 +821,7 @@ function aliasWrapsQueue(command) {
 const UNREAD = Symbol('unread');
 
 /** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
-function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, outboundOnly = false } = {}, cleanOnly = false) {
+function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, answersOf, outboundOnly = false } = {}, cleanOnly = false) {
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
@@ -810,7 +837,7 @@ function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, outbound
     } catch {
       tip = null; // no tip in the reason; the question stays
     }
-    texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip));
+    texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip, answersOf));
   }
   if (!outboundOnly && boardApi(command, boardPort)) {
     rule = rule ?? 'override-board-api';
