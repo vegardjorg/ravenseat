@@ -9,16 +9,57 @@
 // rewrites the user's other uncommitted files with other line endings. The staged merge's fast-forward would refuse the
 // same way, after a gate run of minutes. So the merge stops first, names the files and says what to do (red team flow 3,
 // __tests__/redteam/flows.test.ts; RT-01, __tests__/redteam/rt01-uncommitted-work.test.ts).
-// Used by: merge-track.mjs, cli/merge/mergeSteps.mjs. Tested in: __tests__/redteam/flows.test.ts,
-//   __tests__/redteam/rt01-uncommitted-work.test.ts, __tests__/mergeOnce.test.ts (the staged merge's stop).
+// LOG-11 and BATCH-USERWORK-1 (13.12): merge --batch runs the same check before its gate (every task tip of the batch)
+// and again before its fast-forward (the batch tip), and conflictingLocalPaths is the one path match the solo staged
+// merge and the batch share: the same normalisation, and a wholly untracked folder ("?? lib/new/") is in the way of an
+// incoming file only when that file is really there (two different files in one folder are no conflict).
+// Used by: merge-track.mjs, cli/merge/mergeSteps.mjs, cli/merge.mjs (merge --batch). Tested in: __tests__/redteam/flows.test.ts,
+//   __tests__/redteam/rt01-uncommitted-work.test.ts, __tests__/mergeOnce.test.ts (the staged merge's stop),
+//   lib/__tests__/mergeUserWork.test.ts (conflictingLocalPaths), __tests__/batchUserWork.test.ts (merge --batch).
 // =============================================================
+const fs = require('node:fs');
+const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 // core.quotepath=off: a path with non-ASCII characters comes as it is, not quoted with octal escapes.
 const QUOTE_OFF = ['-c', 'core.quotepath=off'];
 
+/** One spelling of a repo path for comparing: forward slashes, lower case (Windows and macOS file names ignore case). */
+const normPath = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+
 /**
- * The check in `cwd` for a merge of `tip` (the one commit the merge takes; `branch` names it in the text). First the
+ * The incoming paths (files a merge writes) that the checkout's own work is in the way of. `dirty` are git status
+ * paths, as strings or { path, untracked }; an entry that ends in "/" is a wholly untracked folder (git status without
+ * --untracked-files=all names it once). An incoming file matches a dirty path exactly (after normPath), or lies under a
+ * dirty folder AND exists on disk (`exists(path)`, asked only for those incoming paths, so the check stays bounded by
+ * the merge's own file list). Gives [{ path, untracked }] in the incoming spelling, each path once. Pure apart from
+ * `exists`.
+ */
+function conflictingLocalPaths({ dirty, incoming, exists = () => true }) {
+  const exact = new Map();
+  const dirs = [];
+  for (const d of dirty ?? []) {
+    const e = typeof d === 'string' ? { path: d, untracked: false } : d;
+    const n = normPath(e.path);
+    if (n.endsWith('/')) dirs.push(n);
+    else if (!exact.has(n)) exact.set(n, e);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const p of incoming ?? []) {
+    const n = normPath(p);
+    if (seen.has(n)) continue;
+    seen.add(n);
+    const hit = exact.get(n);
+    if (hit) out.push({ path: p, untracked: !!hit.untracked });
+    else if (dirs.some((d) => n.startsWith(d)) && exists(p)) out.push({ path: p, untracked: true });
+  }
+  return out;
+}
+
+/**
+ * The check in `cwd` for a merge of `tip` (the one commit the merge takes; `branch` names it in the text). `tip` may
+ * also be a list (merge --batch before its gate: every task tip of the batch, each against its merge base with HEAD). First the
  * stale index entries are cleaned: after `git commit -- <files>` with a pre-commit hook a file can equal HEAD in the
  * working tree while the index holds an older version, and git merge then refuses; only such entries are reset (the
  * file's content is HEAD's either way). Then the stops, as merge-track.mjs has always said them.
@@ -52,17 +93,22 @@ function checkUserWork({ cwd, tip, branch }) {
       };
     // The user's uncommitted work in a file the branch changes (a changed tracked file, or an untracked file at a path
     // the branch adds).
-    const base = run('merge-base', 'HEAD', tip);
-    const theirs =
-      base.status === 0 ? new Set(read('diff', '--name-only', '-z', base.stdout.trim(), tip).split('\0').filter(Boolean)) : new Set();
+    const theirs = new Set();
+    for (const t of Array.isArray(tip) ? tip : [tip]) {
+      const base = run('merge-base', 'HEAD', t);
+      if (base.status === 0) for (const f of read('diff', '--name-only', '-z', base.stdout.trim(), t).split('\0').filter(Boolean)) theirs.add(f);
+    }
     const mine = read('status', '--porcelain=v1', '-z', '--untracked-files=all').split('\0').filter(Boolean);
-    const blocked = [];
+    const dirty = [];
     for (let i = 0; i < mine.length; i++) {
       const code = mine[i].slice(0, 2);
       const p = mine[i].slice(3);
       if (code.startsWith('R') || code.startsWith('C')) i++;
-      if (theirs.has(p)) blocked.push(`${p}${code === '??' ? ' (untracked)' : ''}`);
+      dirty.push({ path: p, untracked: code === '??' });
     }
+    const blocked = conflictingLocalPaths({ dirty, incoming: [...theirs], exists: (p) => fs.existsSync(path.join(cwd, p)) }).map(
+      (x) => `${x.path}${x.untracked ? ' (untracked)' : ''}`,
+    );
     if (blocked.length)
       return {
         cleaned,
@@ -81,4 +127,4 @@ function checkUserWork({ cwd, tip, branch }) {
   }
 }
 
-module.exports = { checkUserWork };
+module.exports = { checkUserWork, conflictingLocalPaths, normPath };

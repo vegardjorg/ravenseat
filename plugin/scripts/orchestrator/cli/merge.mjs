@@ -39,7 +39,6 @@ import { pathToFileURL } from 'node:url';
 
 import {
   a, BASE, CLI, CONFIG, die, edit, FOLDER, GIT_ROOT, HERE, L, TK, branchFor, positional, read, require, saveOwnerLog, underLock, val,
-  uncommittedPaths,
 } from './context.mjs';
 import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor } from './tracks.mjs';
 import { BASE_SETUP, guardBeforeMerge, readHealth, recordVerdict, redLines } from './baseHealth.mjs';
@@ -514,20 +513,30 @@ async function cmdMergeBatch() {
     console.log(`Nothing was changed. Run it: ${CLI} merge --batch ${p.chain.map((c) => c.id).join(' ')}`);
     return;
   }
-  // Uncommitted changes in the main tree on a file the batch changes make the fast-forward fail at the end, after
-  // hours of gating: said now instead (audit 11.12).
-  const dirty = new Set((uncommittedPaths() ?? []).map((p) => String(p).replace(/\\/g, '/').toLowerCase()));
-  const inWay = [...new Set(candidates.flatMap((c) => c.files ?? []))].filter((p) => dirty.has(String(p).replace(/\\/g, '/').toLowerCase()));
-  if (inWay.length)
-    die(
-      `The main tree has uncommitted changes in ${inWay.slice(0, 5).join(', ')}${inWay.length > 5 ? ` and ${inWay.length - 5} more` : ''}, ` +
-        `which the batch changes: the fast-forward would fail after the gate. Commit or move them first. Nothing was done.`,
-    );
+  // Staged changes in the main checkout, or uncommitted work in a file the batch changes, make the fast-forward fail at
+  // the end, after hours of gating: said now, before any gate runs (audit 11.12; LOG-11 and BATCH-USERWORK-1: the solo
+  // merge's own check and texts, lib/mergeUserWork.js, over every task tip of the batch).
+  const own = batchUserWork(candidates.map((c) => c.tip).filter(Boolean), `the batch (${candidates.map((c) => c.id).join(', ')})`);
+  if (own) die(own);
   // BATCH-QUICK-1: the batch's gate set (quick or full), the same for the batch tip and the culprit search.
   const gateSet = batchGateSet(candidates);
   console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
   const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet });
   landBatch({ result, mainHead, lockCtl, gateSet });
+}
+
+/**
+ * LOG-11 and BATCH-USERWORK-1: the solo merge's check of the user's own work in the main checkout (lib/mergeUserWork.js
+ * checkUserWork: staged changes, or uncommitted work in a file a tip changes, also inside a wholly untracked folder),
+ * for `tips` (every task tip before the gate, the batch tip before the fast-forward). Only when the main checkout has
+ * the base checked out: otherwise the fast-forward moves the ref alone (update-ref) and no file in the checkout changes.
+ * Prints the stale index entries it cleaned. Gives the stop text, or null.
+ */
+function batchUserWork(tips, label) {
+  if (!tips.length || gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) !== BASE) return null;
+  const own = require('./lib/mergeUserWork.js').checkUserWork({ cwd: GIT_ROOT, tip: tips, branch: label });
+  for (const f of own.cleaned) console.log(`  cleaned stale index for ${f} (equal to HEAD)`);
+  return own.stop;
 }
 
 /**
@@ -812,6 +821,14 @@ function finishBatch(state, lockCtl) {
           `NOT MERGED: ${BASE} is at ${short(head)}, not at ${short(state.base_before)} where the batch was packed. ` +
             `${ids.join(', ')} stay in review: run ${CLI} merge --batch again, which packs on the new ${BASE}.`,
         );
+        process.exitCode = 1;
+        return;
+      }
+      // BATCH-USERWORK-1: the solo merge's check on the batch tip, before the fast-forward moves anything. A stop keeps
+      // the state: the batch is green and the base has not moved, so --resume lands it once the checkout is settled.
+      const own = batchUserWork([state.tip], `the batch (${ids.join(', ')})`);
+      if (own) {
+        console.log(`${own}\nThe green batch is kept: ${CLI} merge --batch --resume lands it once that is settled (no gate runs again).`);
         process.exitCode = 1;
         return;
       }
