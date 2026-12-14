@@ -155,6 +155,9 @@ export function cmdSync() {
   const unknown = args.filter((x) => x !== '--dry-run');
   if (unknown.length) die(`${USE}\n(unknown: ${unknown.join(' ')})`, 2);
   const dryRun = args.includes('--dry-run');
+  // The remote and branch names go to git as arguments: one that starts with "-" would be read as an option.
+  if ([REMOTE, BASE].some((n) => !n || String(n).startsWith('-')))
+    die(`${CLI} sync: the remote (${REMOTE}) or base branch (${BASE}) in queue.config.json is not a plain name. Nothing was done.`);
   if (!G.hasRemote(gitRead, REMOTE)) {
     console.log(`No remote ${REMOTE} in this repository: nothing to sync.`);
     return;
