@@ -6,7 +6,10 @@
 // and after the batch runs (Applied / Failed / Not run, Undo available / Manual reversal).
 // Pure: no process is started (the CLI smoke is applyUndoGroup.e2e.test.ts).
 // =============================================================
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
@@ -14,6 +17,8 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
 const E = require('../../../../plugin/scripts/orchestrator/lib/logic/edit.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const OB = require('../../../../plugin/scripts/orchestrator/lib/opsBatch.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const CG = require('../../../../plugin/scripts/orchestrator/lib/changelogGroups.js');
 
 type Task = { id: string; [k: string]: unknown };
 type Entry = { nr: number; action: string; by: string; group?: string; groupSeq?: number; nrs?: number[]; undone?: unknown; changes: unknown[] };
@@ -36,10 +41,20 @@ function logged(queue: Queue, action: string, fn: (q: Queue) => void, group: str
   return L.logChange(queue, { by, action, changes: L.bulkDiff(before, queue), now: ISO, group });
 }
 
-const ENV = process.env.RAVENSEAT_CHANGE_GROUP;
+// Every test writes its group files to its own temporary folder (as cmdApply's RAVENSEAT_CHANGE_GROUP_DIR does).
+const ENV_KEYS = ['RAVENSEAT_CHANGE_GROUP', 'RAVENSEAT_CHANGE_GROUP_DIR', 'QUEUE_FOLDER'] as const;
+const ENV = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+let dir = '';
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'apply-groups-'));
+  process.env.RAVENSEAT_CHANGE_GROUP_DIR = dir;
+});
 afterEach(() => {
-  if (ENV === undefined) delete process.env.RAVENSEAT_CHANGE_GROUP;
-  else process.env.RAVENSEAT_CHANGE_GROUP = ENV;
+  for (const k of ENV_KEYS) {
+    if (ENV[k] === undefined) delete process.env[k];
+    else process.env[k] = ENV[k];
+  }
+  rmSync(dir, { recursive: true, force: true });
 });
 
 /** A batch of n edit entries in group g over 10 tasks: each entry touches one of them (so a task is changed several times). */
@@ -53,16 +68,19 @@ function batch(q: Queue, n: number, g: string) {
   }
 }
 
-describe('LOG-3: a group is never cut by the changelog trim', () => {
+const groupFile = (g: string) => join(dir, `${g}.jsonl`);
+const fileLines = (g: string) => readFileSync(groupFile(g), 'utf8').split('\n').filter(Boolean);
+
+describe('LOG-3: queue.json keeps a short changelog, the group file keeps the whole group', () => {
   for (const n of [19, 20, 21, 50, 100]) {
-    it(`a group of ${n} entries stays whole and one undo restores every touched value`, () => {
+    it(`a group of ${n} entries: at most CHANGELOG_MAX in queue.json, and one undo restores every touched value`, () => {
       const q = queueOf();
       for (let k = 0; k < 7; k += 1) logged(q, 'edit', (x) => (x.tasks[9].other = k), null); // history before the batch
       const before = clone(q.tasks);
       batch(q, n, G);
-      const inLog = q.changelog!.filter((p) => p.group === G);
-      expect(inLog).toHaveLength(n);
-      expect(inLog.map((p) => p.groupSeq)).toEqual(Array.from({ length: n }, (_, i) => i + 1));
+      expect(q.changelog!.length).toBeLessThanOrEqual(L.CHANGELOG_MAX);
+      expect(fileLines(G)).toHaveLength(n);
+      expect(q.changelog!.filter((p) => p.group === G).at(-1)!.groupSeq).toBe(n);
       const r = L.undoEntry(q, { by: 'owner', now: ISO });
       expect(r.error).toEqual([]);
       expect(r.entry.nrs).toHaveLength(n);
@@ -72,54 +90,64 @@ describe('LOG-3: a group is never cut by the changelog trim', () => {
     });
   }
 
-  it('a group falls out of the changelog whole once CHANGELOG_MAX newer entries follow it, never in part', () => {
+  it('refuses with a clear line when the group file is missing, and changes nothing', () => {
     const q = queueOf();
-    batch(q, 50, G);
-    for (let k = 1; k <= L.CHANGELOG_MAX; k += 1) {
-      logged(q, 'edit', (x) => (x.tasks[0].other = k), null);
-      const left = q.changelog!.filter((p) => p.group === G).length;
-      expect([0, 50]).toContain(left);
-    }
-    expect(q.changelog!.filter((p) => p.group === G)).toHaveLength(0);
-    expect(q.changelog).toHaveLength(L.CHANGELOG_MAX);
-    // The entries that fell out go to the archive (cli/context.mjs write), the whole group among them.
-    const dropped = (q as unknown as { __changelogDropped: Entry[] }).__changelogDropped;
-    expect(dropped.filter((p) => p.group === G)).toHaveLength(50);
-  });
-
-  it('a group logged without end (a stuck RAVENSEAT_CHANGE_GROUP) is capped, and undo then refuses instead of undoing part of it', () => {
-    const q = queueOf();
-    process.env.RAVENSEAT_CHANGE_GROUP = G;
-    for (let k = 1; k <= E.CHANGELOG_CAP + 30; k += 1) {
-      const before = clone({ tasks: q.tasks, projects: q.projects });
-      q.tasks[k % 10].value = k;
-      L.logChange(q, { by: 'owner', action: 'edit', changes: L.bulkDiff(before, q), now: ISO });
-    }
-    expect(q.changelog!.length).toBeLessThanOrEqual(E.CHANGELOG_CAP);
+    batch(q, 21, G);
+    rmSync(groupFile(G));
     const snap = clone(q);
     const r = L.undoEntry(q, { by: 'owner', now: ISO });
-    expect(r.error.join()).toContain('no longer all in the changelog');
+    expect(r.error.join()).toContain(`1 of the group's 21 entries are no longer in queue.json and its group file changelog-groups/${G}.jsonl is missing`);
     expect(q).toEqual(snap);
   });
 
-  it('refuses a group whose oldest entries were cut (a gap in groupSeq), and changes nothing', () => {
+  it('refuses a gap in groupSeq (a line lost from the group file), and changes nothing', () => {
     const q = queueOf();
-    batch(q, 5, G);
-    q.changelog = q.changelog!.filter((p) => p.groupSeq !== 1 && p.groupSeq !== 2);
+    batch(q, 30, G);
+    writeFileSync(groupFile(G), fileLines(G).filter((l) => JSON.parse(l).groupSeq !== 2).join('\n') + '\n');
     const snap = clone(q);
     const r = L.undoEntry(q, { by: 'owner', now: ISO });
-    expect(r.error.join()).toContain('no longer all in the changelog');
-    expect(r.error.join()).toContain('changelog-archive.jsonl');
+    expect(r.error.join()).toContain(`entries 2 of the group's 30 are in neither queue.json nor changelog-groups/${G}.jsonl`);
     expect(q).toEqual(snap);
   });
 
-  it('refuses a group from before groupSeq that starts the full changelog (its oldest entries may be archived)', () => {
+  it('outside a batch (no group folder) no file is written, and a cut group is refused, never undone in part', () => {
+    delete process.env.RAVENSEAT_CHANGE_GROUP_DIR;
+    process.env.QUEUE_FOLDER = dir; // undo reads <data folder>/changelog-groups
+    const q2 = queueOf();
+    for (let k = 1; k <= 25; k += 1) logged(q2, 'edit', (x) => (x.tasks[k % 10].value = k), H);
+    expect(existsSync(join(dir, `${H}.jsonl`))).toBe(false);
+    expect(existsSync(join(dir, 'changelog-groups', `${H}.jsonl`))).toBe(false);
+    const snap = clone(q2);
+    expect(L.undoEntry(q2, { by: 'owner', now: ISO }).error.join()).toContain('is missing');
+    expect(q2).toEqual(snap);
+  });
+
+  it('a group from before groupSeq is refused whenever the changelog is full, also when another writer starts it', () => {
     const q = queueOf();
-    batch(q, L.CHANGELOG_MAX, G);
+    logged(q, 'edit', (x) => (x.tasks[9].other = 1), null, 'agent');
+    batch(q, L.CHANGELOG_MAX - 1, G);
     for (const p of q.changelog!) delete p.groupSeq;
+    expect(q.changelog![0].group).toBeUndefined();
     const snap = clone(q);
     expect(L.undoEntry(q, { by: 'owner', now: ISO }).error.join()).toContain('may have been archived');
     expect(q).toEqual(snap);
+    // In a changelog that is not full, nothing can have been cut: the old group undoes.
+    const small = queueOf();
+    batch(small, 3, H);
+    for (const p of small.changelog!) delete p.groupSeq;
+    expect(L.undoEntry(small, { by: 'owner', now: ISO }).error).toEqual([]);
+  });
+
+  it('pruneGroups removes only old files of groups no longer in the changelog', () => {
+    const q = queueOf();
+    batch(q, 2, G);
+    batch(queueOf(), 2, H);
+    const old = (Date.now() - CG.PRUNE_MIN_AGE_MS - 1000) / 1000;
+    utimesSync(groupFile(G), old, old);
+    expect(CG.pruneGroups(dir, [])).toEqual([G]); // H is young: kept
+    utimesSync(groupFile(H), old, old);
+    expect(CG.pruneGroups(dir, [H])).toEqual([]); // H is still in the changelog: kept
+    expect(existsSync(groupFile(H))).toBe(true);
   });
 });
 
@@ -190,14 +218,21 @@ describe('LOG-4: an entry of another writer inside the group', () => {
     expect(q).toEqual(snap);
   });
 
-  it('two groups that overlap in time each stay whole in the trim', () => {
+  it('two groups that overlap in time each undo whole, one after the other', () => {
     const q = queueOf();
+    const before = clone(q.tasks);
     for (let k = 1; k <= 30; k += 1) {
-      logged(q, 'edit', (x) => (x.tasks[k % 5].value = k), G);
-      logged(q, 'edit', (x) => (x.tasks[5 + (k % 5)].value = k), H);
+      logged(q, 'edit', (x) => (x.tasks[k % 5].value = 100 + k), G);
+      logged(q, 'edit', (x) => (x.tasks[5 + (k % 5)].value = 200 + k), H);
     }
-    expect(q.changelog!.filter((p) => p.group === G)).toHaveLength(30);
-    expect(q.changelog!.filter((p) => p.group === H)).toHaveLength(30);
+    expect(q.changelog!.length).toBeLessThanOrEqual(L.CHANGELOG_MAX);
+    const h = L.undoEntry(q, { by: 'owner', now: ISO });
+    expect(h.error).toEqual([]);
+    expect(h.entry.nrs).toHaveLength(30);
+    const g = L.undoEntry(q, { by: 'owner', now: ISO });
+    expect(g.error).toEqual([]);
+    expect(g.entry.nrs).toHaveLength(30);
+    expect(q.tasks).toEqual(before);
   });
 });
 

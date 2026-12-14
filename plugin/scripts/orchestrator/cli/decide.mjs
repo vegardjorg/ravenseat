@@ -578,12 +578,16 @@ export function cmdApply() {
     process.exit(1);
   }
   const group = OB.newGroupId();
+  // APPLY-UNDO-1 (LOG-3): every entry the batch logs also goes to its group file (lib/changelogGroups.js), so undo has the
+  // entries queue.json's short changelog no longer holds. The files of groups that have left the changelog go first.
+  const groupDir = path.join(FOLDER, 'changelog-groups');
+  require('./lib/changelogGroups.js').pruneGroups(groupDir, (read().changelog ?? []).map((p) => p?.group).filter(Boolean));
   // APPLY-UNDO-1: what undo covers, said before anything runs (the fields undo never rolls back: lib/logic/edit.js).
   const undoOpts = { blocked: [...require('./lib/logic/edit.js').UNDO_BLOCKED] };
   for (const l of OB.beforeRunLines(plan, entries, undoOpts)) console.log(l);
   const results = [];
   for (const p of plan) {
-    const ok = runChild({ id: `${p.at}. ${p.id}`, args: p.args }, { env: { RAVENSEAT_CHANGE_GROUP: group } });
+    const ok = runChild({ id: `${p.at}. ${p.id}`, args: p.args }, { env: { RAVENSEAT_CHANGE_GROUP: group, RAVENSEAT_CHANGE_GROUP_DIR: groupDir } });
     results.push(ok);
     if (!ok) {
       const rest = plan.length - results.length;
@@ -592,7 +596,9 @@ export function cmdApply() {
     }
   }
   for (const l of OB.afterRunLines(plan, entries, results, undoOpts)) console.log(l);
-  const logged = (read().changelog ?? []).filter((p) => p?.group === group && !p.undone).map((p) => p.nr);
+  // The whole group: the entries in queue.json and the older ones only its group file still holds.
+  const inFile = require('./lib/changelogGroups.js').readGroup(group, groupDir) ?? [];
+  const logged = [...new Set([...inFile, ...(read().changelog ?? []).filter((p) => p?.group === group && !p.undone)].map((p) => p.nr))].sort((x, y) => x - y);
   const stopped = results.length < plan.length || results.includes(false);
   console.log(
     logged.length

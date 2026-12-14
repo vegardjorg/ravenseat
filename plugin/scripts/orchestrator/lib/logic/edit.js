@@ -229,12 +229,6 @@ function editMany(queue, input, { by = null, now = new Date().toISOString(), dry
 /** At most this many entries in the changelog (the oldest go to changelog-archive.jsonl). PERF 11.12: 50 -> 20 (the
  * entries carry before and after values; 50 of them were 625 KB of queue.json). */
 const CHANGELOG_MAX = 20;
-/**
- * APPLY-UNDO-1 (LOG-3): the trim never cuts an apply group, so the changelog may hold more than CHANGELOG_MAX while a
- * group is in the last CHANGELOG_MAX; never more than this (room for a full batch of lib/opsBatch.js MAX_OPS entries and
- * as many entries of other writers between them). A group cut by this cap is refused by undo, never undone in part.
- */
-const CHANGELOG_CAP = CHANGELOG_MAX + 2 * require('../opsBatch.js').MAX_OPS;
 /** How far past the neighbor a block lands at the top or bottom (in priority points; like queueBoard.STEP). */
 const RANK_STEP = 10;
 /** Fields that are owned by their own commands (set, start, pick …) and are never rolled back by undo. */
@@ -351,31 +345,20 @@ function changeGroup() {
   return g && GROUP_ID.test(g) ? g : null;
 }
 
-/**
- * Where the kept part of the changelog starts (APPLY-UNDO-1, LOG-3): the last CHANGELOG_MAX entries, widened back to the
- * oldest entry of every group that has an entry in them (and every entry between, so undo sees the other writers'
- * entries inside a group), never past CHANGELOG_CAP.
- */
-function keepFrom(log) {
-  const floor = Math.max(0, log.length - CHANGELOG_CAP);
-  let from = Math.max(floor, log.length - CHANGELOG_MAX);
-  for (;;) {
-    const groups = new Set(log.slice(from).map((p) => p?.group).filter(Boolean));
-    let first = from;
-    for (let i = floor; i < from; i += 1)
-      if (log[i]?.group && groups.has(log[i].group)) {
-        first = i;
-        break;
-      }
-    if (first >= from) return from;
-    from = first;
-  }
+/** The group files of apply batches (APPLY-UNDO-1): written while a batch runs, read by undo. */
+const groupFiles = () => require('../changelogGroups.js');
+
+/** The place of the next entry in `group`: after the last one in the changelog or in the batch's group file. */
+function nextGroupSeq(log, group) {
+  const inLog = log.reduce((m, p) => (p?.group === group ? Math.max(m, Number(p.groupSeq) || 0) : m), 0);
+  return Math.max(inLog, groupFiles().countInGroup(group)) + 1;
 }
 
 /**
- * Adds an entry to the changelog (the last CHANGELOG_MAX are kept, and every apply group with an entry among them stays
- * whole: keepFrom). No entry when nothing changed. An entry made inside an apply batch carries its `group` (changeGroup)
- * and its place in the group (`groupSeq`, 1, 2, ...), so undo can tell a whole group from a cut one.
+ * Adds an entry to the changelog (the last CHANGELOG_MAX are kept). No entry when nothing changed. An entry made inside
+ * an apply batch carries its `group` (changeGroup) and its place in the group (`groupSeq`, 1, 2, ...), and is also
+ * appended to the batch's group file (lib/changelogGroups.js), so undo still has the entries the trim takes out of
+ * queue.json (APPLY-UNDO-1, LOG-3) and can tell a whole group from a cut one.
  * @returns {object|null} entry
  */
 function logChange(queue, { by = null, action, changes, now = new Date().toISOString(), group = changeGroup() } = {}) {
@@ -391,14 +374,14 @@ function logChange(queue, { by = null, action, changes, now = new Date().toISOSt
     changes: cloneJson(changes),
     ...require('../approvalAsk.js').ownerSaidEntry(by),
     // PERM-APPLY-1: the entries of one `ravenseat apply` batch share a group, and undo rolls them back as one unit.
-    ...(grouped ? { group, groupSeq: log.filter((p) => p?.group === group).length + 1 } : {}),
+    ...(grouped ? { group, groupSeq: nextGroupSeq(log, group) } : {}),
   };
+  if (grouped) groupFiles().appendToGroup(entry);
   log.push(entry);
-  const from = keepFrom(log);
-  queue.changelog = log.slice(from);
+  queue.changelog = log.slice(-CHANGELOG_MAX);
   // PERF (11.12): the entries that fall out are kept for later measurement: cli/context.mjs write appends them to
   // changelog-archive.jsonl. Not enumerable, so never written into queue.json.
-  const dropped = log.slice(0, from);
+  const dropped = log.slice(0, Math.max(0, log.length - CHANGELOG_MAX));
   if (dropped.length) {
     const prev = Array.isArray(queue.__changelogDropped) ? queue.__changelogDropped : [];
     Object.defineProperty(queue, '__changelogDropped', { value: [...prev, ...dropped], enumerable: false, configurable: true, writable: true });
@@ -432,17 +415,17 @@ function undoEntry(queue, opts = {}) {
  * newest first, as ONE unit: each entry is rolled back on a copy with the same checks as a single undo, and the queue is
  * changed only when every entry could be. The answer's entry stands for the group: the newest entry's no., its `nrs`,
  * and all their changes (newest first).
- * APPLY-UNDO-1 (LOG-3, LOG-4): refused before anything changes when the group is no longer whole in the changelog
- * (groupGap), or when another writer's entry inside the group changed a field the group set before it (that change
- * would be overwritten). Other writers' entries inside the group that touch other fields stay as they are, and the
- * answer names them.
+ * APPLY-UNDO-1 (LOG-3, LOG-4): the entries the trim took out of queue.json come from the batch's group file
+ * (groupEntries). Refused before anything changes when the group is not whole (no group file, a gap in groupSeq, or a
+ * group from before groupSeq in a full changelog), or when another writer's entry inside the group changed a field the
+ * group set before it (that change would be overwritten). Other writers' entries inside the group that touch other
+ * fields stay as they are, and the answer names them.
  */
 function undoGroup(queue, group, { by = null, now = new Date().toISOString(), show = false, lockError = null } = {}) {
   const log = Array.isArray(queue.changelog) ? queue.changelog : [];
-  const all = log.filter((p) => p?.group === group);
-  const open = all.filter((p) => !p.undone).reverse();
-  const gap = groupGap(all, log);
-  if (gap) return { error: [gap], entry: groupEntry(open, group) };
+  const g = groupEntries(log, group);
+  if (g.error) return { error: [g.error], entry: groupEntry(g.open, group) };
+  const open = g.open;
   const oldest = Math.min(...open.map((p) => Number(p.nr)));
   const others = log.filter((p) => p && !p.undone && p.group !== group && Number(p.nr) > oldest);
   const conflicts = othersConflicts(open, others);
@@ -451,7 +434,8 @@ function undoGroup(queue, group, { by = null, now = new Date().toISOString(), sh
   const byNr = new Map((copy.changelog ?? []).map((p) => [p?.nr, p]));
   const entries = [];
   for (const p of open) {
-    const r = undoOne(copy, { by, now, show: false, lockError }, byNr.get(p.nr));
+    // An entry from the group file is rolled back from a copy of it (it is no longer in queue.json to be marked).
+    const r = undoOne(copy, { by, now, show: false, lockError }, byNr.get(p.nr) ?? cloneJson(p));
     if (r.error.length) {
       const one = groupEntry(entries.concat(r.entry ?? []), group, others);
       return { error: r.error.map((x) => `no. ${p.nr} (${p.action}): ${x}`), entry: one };
@@ -468,19 +452,42 @@ function undoGroup(queue, group, { by = null, now = new Date().toISOString(), sh
 }
 
 /**
- * Why a group is not whole in the changelog, or null (APPLY-UNDO-1, LOG-3). With `groupSeq` the entries must be 1..n;
- * an older group (no groupSeq) that starts a full changelog may have lost its oldest entries to the archive.
+ * Every not-undone entry of a group, newest first, or the reason it is not whole (APPLY-UNDO-1, LOG-3). The entries in
+ * queue.json carry groupSeq; the ones the trim took out (groupSeq 1 up to the oldest in queue.json) come from the
+ * batch's group file. A group from before groupSeq is refused when the changelog is full: the trim may have cut it
+ * anywhere (other writers' entries can sit between its entries, so the oldest entry of the log says nothing).
+ * @returns {{ open: object[], error: string|null }}
  */
-function groupGap(all, log) {
-  const tail = 'its other entries are in changelog-archive.jsonl, so undo would roll back only part of the batch; nothing undone (roll the rest back by hand: ravenseat edit)';
-  if (all.some((p) => p.groupSeq != null)) {
-    const seqs = all.map((p) => p.groupSeq).sort((x, y) => x - y);
-    const whole = seqs.every((s, i) => s === i + 1);
-    return whole ? null : `the group's entries are no longer all in the changelog (no. ${all.map((p) => p.nr).join(', ')}); ${tail}`;
+function groupEntries(log, group) {
+  const all = log.filter((p) => p?.group === group);
+  const openOf = (list) => list.filter((p) => !p.undone).sort((x, y) => Number(y.nr) - Number(x.nr));
+  const tail = 'so undo would roll back only part of the batch; nothing undone (roll it back by hand: ravenseat edit)';
+  if (!all.some((p) => p.groupSeq != null)) {
+    const error =
+      log.length >= CHANGELOG_MAX
+        ? `the group was logged before group files and the changelog is full, so its oldest entries may have been archived (changelog-archive.jsonl); ${tail}`
+        : null;
+    return { open: openOf(all), error };
   }
-  if (log.length >= CHANGELOG_MAX && log[0]?.group === all[0]?.group)
-    return `the group starts the changelog and its oldest entries may have been archived (logged before groups were kept whole); ${tail}`;
-  return null;
+  const bySeq = new Map();
+  for (const p of all) {
+    if (!Number.isInteger(p.groupSeq) || bySeq.has(p.groupSeq))
+      return { open: openOf(all), error: `the group's entries in queue.json have a broken groupSeq (no. ${p.nr}); ${tail}` };
+    bySeq.set(p.groupSeq, p);
+  }
+  const n = Math.max(...bySeq.keys());
+  if (bySeq.size < n) {
+    const file = `changelog-groups/${group}.jsonl`;
+    const fromFile = groupFiles().readGroup(group);
+    if (!fromFile)
+      return { open: openOf(all), error: `${n - bySeq.size} of the group's ${n} entries are no longer in queue.json and its group file ${file} is missing; ${tail}` };
+    for (const p of fromFile) if (Number.isInteger(p.groupSeq) && p.groupSeq < n && !bySeq.has(p.groupSeq)) bySeq.set(p.groupSeq, p);
+    const missing = [];
+    for (let s = 1; s <= n; s += 1) if (!bySeq.has(s)) missing.push(s);
+    if (missing.length)
+      return { open: openOf(all), error: `entries ${missing.join(', ')} of the group's ${n} are in neither queue.json nor ${file}; ${tail}` };
+  }
+  return { open: openOf([...bySeq.values()]), error: null };
 }
 
 /**
@@ -737,7 +744,6 @@ module.exports = {
   parkedValue,
   editMany,
   CHANGELOG_MAX,
-  CHANGELOG_CAP,
   UNDO_BLOCKED,
   RANK_STEP,
   cloneJson,

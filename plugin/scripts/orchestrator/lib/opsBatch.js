@@ -196,7 +196,7 @@ function newGroupId(now = Date.now(), rand = Math.random) {
 
 // ---- What `ravenseat undo` covers (APPLY-UNDO-1, LOG-4) ----------------------------------------------------------------
 // undo rolls back the changelog (lib/logic/edit.js), which holds only task and project fields. Per operation:
-//   edit         undo (unless a json key is one undo never rolls back: lib/logic/edit.js UNDO_BLOCKED)
+//   edit         undo; a json key of lib/logic/edit.js UNDO_BLOCKED is named (edit ignores it; it needs its own command)
 //   cancel       undo (a logged cancel of a waiting or proposed task); with keep, the catalog entry stays: partly
 //   set          manual: a status change is not in the changelog
 //   resolve      manual: the answer, the mission bonus, the closed blocks and the checkpoint or triage choice are not in
@@ -212,8 +212,9 @@ function undoKind(e, { blocked = [] } = {}) {
   switch (e?.op) {
     case 'edit': {
       const keys = isObject(e.json) ? Object.keys(e.json).filter((k) => blocked.includes(k)) : [];
+      // edit drops these keys before it writes (cli/taskEdit.mjs): they change nothing, so there is nothing to undo.
       return keys.length
-        ? { kind: 'manual', why: `${keys.join(', ')} belong to their own commands; undo never rolls them back` }
+        ? { kind: 'manual', why: `${keys.join(', ')} ignored by edit (set them with their own commands); the other keys undo rolls back` }
         : { kind: 'undo', why: 'the changed fields are in the changelog' };
     }
     case 'cancel':
