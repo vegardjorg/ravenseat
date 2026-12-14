@@ -5,7 +5,7 @@
 // Bash timeout never over Claude Code's 600 s maximum, which commands use it, the setting in the registry (Advanced), and
 // that the common track text and CLAUDE.queue.md tell agents to run these in the foreground and follow the RUNNING line.
 // =============================================================
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -248,24 +248,13 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
     fs.writeFileSync(path.join(folder, `${id}.pid`), String(process.pid));
     return { data, folder };
   };
-  const captured = async (fn: () => Promise<number>) => {
-    let printed = '';
-    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(((s: unknown, ...rest: unknown[]) => {
-      printed += String(s);
-      const cb = rest.find((r) => typeof r === 'function') as (() => void) | undefined;
-      cb?.();
-      return true;
-    }) as typeof process.stdout.write);
-    try {
-      const code = await fn();
-      return { code, printed };
-    } finally {
-      spy.mockRestore();
-    }
-  };
   const setup = (more: object = {}) => ({ blockSec: 1, hardSec: 3600, stallSec: 1800, cacheTtlSec: 3600, ...more });
-  const call = (args: string[], data: string, more: object = {}) =>
-    captured(() => W.main({ command: 'gates', args, childArgv: [], setup: setup(more), cwd: data, dataFolder: data, cli: 'ravenseat' }));
+  const call = async (args: string[], data: string, more: object = {}) => {
+    let printed = '';
+    const stdout = { write: (s: string, cb?: () => void) => ((printed += s), cb?.(), true) };
+    const code = await W.main({ command: 'gates', args, childArgv: [], setup: setup(more), cwd: data, dataFolder: data, cli: 'ravenseat', stdout, stderr: sink });
+    return { code, printed };
+  };
 
   it('the cache TTL: 1 h by default, 5 min with an API key, Bedrock or Vertex; a setting wins', () => {
     expect(W.cacheTtlFrom({}, {})).toBe(3600);

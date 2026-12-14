@@ -565,7 +565,10 @@ async function main(input) {
   const folder = runsFolder(o.dataFolder);
   const blockSec = o.setup.blockSec > 0 ? o.setup.blockSec : DEFAULT_BLOCK_SEC;
   const background = backgroundPays(o.setup);
-  const say = (line) => new Promise((resolve) => process.stdout.write(`${line}\n`, () => resolve()));
+  // The streams (process.stdout and process.stderr; a test passes its own).
+  const stdout = o.stdout ?? process.stdout;
+  const stderr = o.stderr ?? process.stderr;
+  const say = (line) => new Promise((resolve) => stdout.write(`${line}\n`, () => resolve()));
   const what = `${o.cli} ${o.command}${o.args.length ? ` ${o.args.join(' ')}` : ''}`;
   // An interrupt ends a long wait with the RUNNING line (the run goes on; the same command resumes it), never green.
   const signal = { aborted: false };
@@ -575,16 +578,16 @@ async function main(input) {
   const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   if (untilDone) for (const sig of SIGNALS) process.on(sig, onSignal);
   try {
-    return await mainWait({ o, folder, blockSec, background, say, what, untilDone, signal });
+    return await mainWait({ o, folder, blockSec, background, say, what, untilDone, signal, stdout, stderr });
   } finally {
     if (untilDone) for (const sig of SIGNALS) process.removeListener(sig, onSignal);
   }
 }
 
 /** main's body once the flags are read: the exit code of the run, or RUNNING_EXIT with the RUNNING line. */
-async function mainWait({ o, folder, blockSec, background, say, what, untilDone, signal }) {
+async function mainWait({ o, folder, blockSec, background, say, what, untilDone, signal, stdout, stderr }) {
   const stallSec = Number(o.setup.stallSec) >= 0 ? Number(o.setup.stallSec) : DEFAULT_STALL_SEC;
-  const waitOpts = { blockSec, untilDone, stallSec, signal };
+  const waitOpts = { blockSec, untilDone, stallSec, signal, stdout, stderr };
   const notDone = async (r, meta, id) => {
     if (r.stalled) await say(stalledLine({ what: meta.what, id, stallSec }));
     await say(runningLine({ what: meta.what, id, startedAt: meta.startedAt, command: o.command, cli: o.cli, blockSec, background }));
