@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { RENAME_ALLOWED, rawRenameLines, rawQueueSeedCount, readHermeticBaseline, readQueueSeedBaseline, scanHermetic } from './lib/repoGuardScans.mjs';
+import { rawRenameLines, rawQueueSeedCount, readHermeticBaseline, readQueueSeedBaseline, readRenameAllowed, scanHermetic } from './lib/repoGuardScans.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
@@ -30,10 +30,14 @@ export function checkFiles(files, repo = REPO) {
   const problems = [];
   const hermeticBase = readHermeticBaseline(repo);
   const seedBase = readQueueSeedBaseline(repo);
+  const renameAllowed = readRenameAllowed(repo);
   for (const raw of files) {
     const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
     if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
-    const full = path.join(repo, rel);
+    // Containment: an argv path that leaves the repo (../x, an absolute path elsewhere) is skipped, never read.
+    const root = path.resolve(repo);
+    const full = path.resolve(root, rel);
+    if (!full.startsWith(root + path.sep)) continue;
     if (!fs.existsSync(full)) continue;
     const inTests = /(^|\/)__tests__\//.test(rel);
 
@@ -55,12 +59,12 @@ export function checkFiles(files, repo = REPO) {
     // renameGuard: no raw rename in the plugin's or scripts' source outside lib/stateFile.js and the allow list.
     if (!inTests && (rel.startsWith('plugin/') || rel.startsWith('scripts/')) && /\.(c|m)?js$/.test(rel)) {
       const lines = rawRenameLines(fs.readFileSync(full, 'latin1'));
-      const allowed = RENAME_ALLOWED[rel]?.count ?? 0;
+      const allowed = renameAllowed[rel]?.count ?? 0;
       if (lines.length > allowed) {
         problems.push(`renameGuard: ${rel}:${lines.join(',')}: ${lines.length} raw rename(s), allowed ${allowed}`);
-        problems.push('  Fix: write through renameWithRetry (lib/stateFile.js) or lib/store/fileBackend.js writeJson/writeText; only a rename where one attempt is the meaning goes on the allow list in scripts/lib/repoGuardScans.mjs, with a reason.');
-      } else if (rel in RENAME_ALLOWED && lines.length < allowed) {
-        problems.push(`renameGuard: ${rel}: ${lines.length} raw rename(s) but the allow list says ${allowed}: lower the entry in scripts/lib/repoGuardScans.mjs`);
+        problems.push('  Fix: write through renameWithRetry (lib/stateFile.js) or lib/store/fileBackend.js writeJson/writeText; only a rename where one attempt is the meaning goes on the allow list in tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json, with a reason.');
+      } else if (rel in renameAllowed && lines.length < allowed) {
+        problems.push(`renameGuard: ${rel}: ${lines.length} raw rename(s) but the allow list says ${allowed}: lower the entry in tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json`);
       }
     }
 

@@ -17,7 +17,8 @@ const put = (rel, text) => {
 beforeEach(() => {
   repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-'));
   put('tests/orchestrator/__tests__/redteam/hermeticEnv.baseline.json', JSON.stringify({ files: { 'lib/__tests__/old.test.ts': 1 } }));
-  put('scripts/lib/rawQueueSeedBaseline.json', JSON.stringify({ files: { 'tests/orchestrator/lib/__tests__/oldSeed.test.ts': 1 } }));
+  put('tests/orchestrator/__tests__/redteam/rawQueueSeed.baseline.json', JSON.stringify({ files: { 'tests/orchestrator/lib/__tests__/oldSeed.test.ts': 1 } }));
+  put('tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json', JSON.stringify({ files: { 'plugin/scripts/orchestrator/lib/stateFile.js': { count: 1, why: 'x' } } }));
 });
 afterEach(() => fs.rmSync(repo, { recursive: true, force: true }));
 
@@ -62,6 +63,30 @@ describe('noRawQueueSeed on a changed test', () => {
     put('tests/orchestrator/lib/__tests__/oldSeed.test.ts', raw);
     expect(checkFiles(['tests/orchestrator/lib/__tests__/newSeed.test.ts'], repo)[0]).toContain('noRawQueueSeed');
     expect(checkFiles(['tests/orchestrator/lib/__tests__/oldSeed.test.ts'], repo)).toEqual([]);
+  });
+});
+
+describe('containment and fail-closed', () => {
+  it('skips a path that leaves the repo (relative or absolute) without reading it', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-out-'));
+    try {
+      fs.writeFileSync(path.join(outside, 'x.test.js'), `${IMPORT}spawnSync('git', []);\n`);
+      fs.mkdirSync(path.join(repo, 'tests', 'orchestrator', '__tests__'), { recursive: true });
+      const rel = path.relative(repo, path.join(outside, 'x.test.js'));
+      expect(checkFiles([rel, path.join(outside, 'x.test.js')], repo)).toEqual([]);
+      // a sibling folder whose name starts with the repo's name is not inside it either
+      const sibling = `${repo}-evil`;
+      fs.mkdirSync(path.join(sibling, 'tests', 'orchestrator', '__tests__'), { recursive: true });
+      fs.writeFileSync(path.join(sibling, 'tests', 'orchestrator', '__tests__', 'y.test.js'), `${IMPORT}spawnSync('git', []);\n`);
+      expect(checkFiles([path.relative(repo, path.join(sibling, 'tests', 'orchestrator', '__tests__', 'y.test.js'))], repo)).toEqual([]);
+      fs.rmSync(sibling, { recursive: true, force: true });
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+  it('throws when a data file is missing (fails closed)', () => {
+    fs.rmSync(path.join(repo, 'tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json'));
+    expect(() => checkFiles(['plugin/scripts/x.js'], repo)).toThrow();
   });
 });
 

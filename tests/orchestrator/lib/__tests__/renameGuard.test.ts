@@ -14,12 +14,13 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { RENAME_ALLOWED as ALLOWED, rawRenameLines } from '../../../../scripts/lib/repoGuardScans.mjs';
+import { rawRenameLines, readRenameAllowed } from '../../../../scripts/lib/repoGuardScans.mjs';
 
 const REPO = path.resolve(__dirname, '..', '..', '..', '..');
+const ALLOWED: Record<string, { count: number; why: string }> = readRenameAllowed(REPO);
 const ROOTS = ['plugin', 'scripts'].map((d) => path.join(REPO, d));
-// The allow list and the scan live in scripts/lib/repoGuardScans.mjs so `ravenseat gates --precheck` runs the same check
-// on the changed files (PRECHECK-GUARDS-1). A new raw rename needs an entry there, with a reason.
+// The scan lives in scripts/lib/repoGuardScans.mjs, the allow list in redteam/renameAllowed.baseline.json, so `ravenseat gates --precheck` runs the same check
+// on the changed files (PRECHECK-GUARDS-1). A new raw rename needs an entry in redteam/renameAllowed.baseline.json, with a reason.
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   let entries: fs.Dirent[];

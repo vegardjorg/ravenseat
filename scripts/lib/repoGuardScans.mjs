@@ -194,24 +194,15 @@ export function readHermeticBaseline(repo) {
 }
 
 // ---------- renameGuard: no raw renameSync outside lib/stateFile.js and a short allow list ----------
+// The data (baselines and allow list) lives next to the guard tests, not in scripts/, so lowering an entry is a test-side
+// change. A missing or unreadable data file throws: the guard fails closed.
 
-/** File (repo-relative, forward slashes) -> how many raw renames it may have, and why. */
-export const RENAME_ALLOWED = {
-  'plugin/scripts/orchestrator/lib/store/memoryBackend.js': { count: 1, why: 'the in-memory fs defines renameSync itself; it renames nothing on disk' },
-  'plugin/scripts/orchestrator/lib/stateFile.js': { count: 1, why: 'renameWithRetry itself' },
-  'scripts/test-changed.mjs': {
-    count: 1,
-    why: "the test-pick scan cache (TC-CACHE-1): a failed rename only skips this run's cache write, the pick never depends on it; scripts/ does not import the plugin",
-  },
-  'plugin/scripts/orchestrator/lib/gateQueue.js': {
-    count: 2,
-    why: 'taking over a stale gate slot: the rename aside is the atomic claim (a second taker must fail at once); a failed claim is looked at again next round by design',
-  },
-  'plugin/scripts/orchestrator/hook-dialog-alert.mjs': {
-    count: 2,
-    why: 'taking over a dead waiter lock: the rename aside is the atomic claim and the give-back (a second waiter must fail at once, audit 11.12)',
-  },
-};
+const REDTEAM = ['tests', 'orchestrator', '__tests__', 'redteam'];
+
+/** The rename allow list: file (repo-relative, forward slashes) -> { count, why }. */
+export function readRenameAllowed(repo) {
+  return JSON.parse(fs.readFileSync(path.join(repo, ...REDTEAM, 'renameAllowed.baseline.json'), 'utf8')).files;
+}
 
 // Built from two pieces so this line is not itself a raw rename for the scan (it reads scripts/ too).
 export const RENAME_RAW = new RegExp(`\\brename${'Sync'}\\s*\\(`);
@@ -238,6 +229,6 @@ export function rawQueueSeedCount(text) {
 
 /** The raw queue seed baseline: lines allowed per file (keys repo-relative, forward slashes). */
 export function readQueueSeedBaseline(repo) {
-  const f = path.join(repo, 'scripts', 'lib', 'rawQueueSeedBaseline.json');
+  const f = path.join(repo, ...REDTEAM, 'rawQueueSeed.baseline.json');
   return JSON.parse(fs.readFileSync(f, 'utf8')).files;
 }
