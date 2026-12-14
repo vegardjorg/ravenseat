@@ -23,37 +23,25 @@ const NOW = Date.UTC(2026, 10, 22, 12, 0);
 const iso = (ms: number) => new Date(ms).toISOString();
 
 describe('the settings', () => {
-  it('STANDARD: the tab on, 3 days, rows by focus step', () => {
+  it('STANDARD: the tab on; the horizon, rows, drag and band are no settings (SETTINGS-CUT-A)', () => {
     expect(KK.STANDARD.board.timeline).toBe(true);
-    expect(KK.STANDARD.board.timelineHorizonDays).toBe(3);
-    expect(KK.STANDARD.board.timelineRows).toBe('step');
-    expect(KK.boardTimeline(resolved({}))).toEqual({ on: true, horizonDays: 3, rows: 'step', drag: true, dragPreview: true, uncertainty: true });
+    expect(KK.STANDARD.board.timelineHorizonDays).toBeUndefined();
+    expect(KK.boardTimeline(resolved({}))).toEqual({ on: true });
+    expect(KK.boardTimeline(resolved({ board: { timelineHorizonDays: 9, timelineRows: 'project' } }))).toEqual({ on: true });
+    expect(KK.boardTimeline(null)).toEqual({ on: true });
   });
   it('lite turns the tab off unless the file sets it', () => {
     expect(KK.boardTimeline(resolved({ mode: 'lite' })).on).toBe(false);
     expect(KK.boardTimeline(resolved({ mode: 'lite', board: { timeline: true } })).on).toBe(true);
   });
-  it('the horizon is clamped to 1..14 and a wrong value falls back; rows only step or project', () => {
-    expect(KK.boardTimeline(resolved({ board: { timelineHorizonDays: 0 } })).horizonDays).toBe(1);
-    expect(KK.boardTimeline(resolved({ board: { timelineHorizonDays: 99 } })).horizonDays).toBe(14);
-    expect(KK.boardTimeline(resolved({ board: { timelineHorizonDays: 'x' } })).horizonDays).toBe(3);
-    expect(KK.boardTimeline(resolved({ board: { timelineRows: 'project' } })).rows).toBe('project');
-    expect(KK.boardTimeline(resolved({ board: { timelineRows: 'area' } })).rows).toBe('step');
-    expect(KK.boardTimeline(null)).toEqual({ on: true, horizonDays: 3, rows: 'step', drag: true, dragPreview: true, uncertainty: true });
-  });
-  it('each has a registry row in Board that weakens nothing', () => {
+  it('the tab has a registry row in Board that weakens nothing; its old sub-settings have none', () => {
     const tab = R.rowFor('board.timeline');
     expect(tab.category).toBe('board');
     expect(tab.type).toBe('onoff');
     expect(tab.defaultByMode).toEqual({ lite: false, full: true });
     expect(tab.weakens).toBeNull();
-    const h = R.rowFor('board.timelineHorizonDays');
-    expect(h.type).toBe('integer');
-    expect(h.weakens).toBeNull();
-    const rows = R.rowFor('board.timelineRows');
-    expect(rows.type).toBe('choice');
-    expect(rows.choices).toEqual(['step', 'project']);
-    expect(rows.weakens).toBeNull();
+    expect(R.rowFor('board.timelineHorizonDays')).toBeFalsy();
+    expect(R.rowFor('board.timelineRows')).toBeFalsy();
   });
 });
 

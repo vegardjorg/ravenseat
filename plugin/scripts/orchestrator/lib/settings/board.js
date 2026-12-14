@@ -20,59 +20,6 @@ const ROWS = Object.freeze([
   row('guidance', 'board', 'choice', 'Guidance',
     'guided: advice about CI, gates and checks. quiet: no advice; guards and facts stay. Only for you.',
     { ...BASIC, ...QUEUE, choices: ['guided', 'quiet'] }),
-  // Track hdr. Friction: bubbles show only when a viewer switches the mascot on (the gear); the default logo never talks,
-  // which removes a talking element from the default view. No guard is weakened, and the default (chatty) is unchanged
-  // for people who turn the mascot on.
-  row('board.mascot', 'board', 'choice', 'Mascot bubbles',
-    'How much the mascot talks once it is switched on in the gear (the logo never talks): chatty, events (only ' +
-    'events and clicks) or off, for every viewer.', { choices: ['chatty', 'events', 'off'] }),
-  row('board.blockedColumn', 'board', 'onoff', 'Blocked column',
-    'Tasks with an open blocker that needs action get a column after In queue.', QUEUE),
-  // QA-1c Q5. Friction: float removes the reflow, since a docked panel narrowed the board and rewrapped the focus line
-  // and the Dependencies view's top row every time a task, Settings or the help opened; the cost is that the panel
-  // covers the right side of the board while it is open, and a click outside closes it. beside is kept as an option for
-  // those who want to read the cards next to the panel. Not a guard, so neither value weakens anything.
-  row('board.panelMode', 'board', 'choice', 'Side panel',
-    'float: on a wide screen the panel opens over the board, so nothing moves, and a click outside closes it. ' +
-    'beside: the board makes room for the panel and rewraps while it is open. Below 1200 px it covers the board in ' +
-    'both.', { choices: ['float', 'beside'] }),
-  // Roadmap 0ø J1. Friction: none; the board often sits in a background tab, and the count is a quiet signal instead of
-  // desktop notifications (which stay off). It counts only what waits on the owner. Off: the plain title.
-  // Demo mode (owner decision 22.11). Friction: none for the work. It costs zero tokens and cannot stop or start
-  // anything; it is one dismissible card on an empty board that never had a task ("Not now", "Don't show again"), and
-  // the demo itself lives in its own folder, locked down on the server. On in lite and full because a first-time (lite)
-  // user gets the most from seeing a board with work on it. Off: no card; Settings > Show demo board still opens it.
-  row('board.demoOffer', 'board', 'onoff', 'Demo board offer',
-    'An empty board that has never had a task offers a made-up demo board with work in every column. It lives in its ' +
-    'own folder and nothing done there reaches your queue. Off: no offer; the Show demo board row at the bottom of ' +
-    'Settings still opens it.'),
-  row('board.titleCount', 'board', 'onoff', 'Count in the tab title',
-    'The browser tab title starts with the number of decisions that wait on you, "(3) Queue board". Running tracks ' +
-    'are not counted. Off: the plain title.'),
-  // J3. Friction: none for most; a screen reader user may meet a clash with their own keys, so the shortcuts can be
-  // turned off here or from the ? overview. They never fire in text fields or dialogs, or with Ctrl, Alt or Cmd held,
-  // so the browser's own shortcuts are untouched. Not a guard.
-  row('board.shortcuts', 'board', 'onoff', 'Keyboard shortcuts',
-    'One-key shortcuts on the whole board: ? lists them, / goes to the search, g and a letter opens a tab, j and k ' +
-    'move between cards. Never in text fields or dialogs. Off: only the keys on a focused card and in Decisions.'),
-  // J7. Friction: none for the work; it only navigates and copies a command, never changes anything (owner answer 4).
-  // While the board has focus it takes Ctrl+K from the browser (which would focus its own search bar), never inside a
-  // text field. On by default since it is the fast way to a card or one of the many settings. Needs board.shortcuts.
-  row('board.palette', 'board', 'onoff', 'Command palette (Ctrl+K)',
-    'Ctrl+K opens one field that finds a view, a card (id or title) or a setting and goes there, with the ravenseat ' +
-    'command behind each to copy. It changes nothing itself. Needs the keyboard shortcuts on. Off: Ctrl+K is the ' +
-    "browser's again."),
-  // J6. Friction: none; plain words search exactly as before, and an unknown field is shown as a hint, never emptying
-  // the board. On by default since it only adds meaning to words with a colon or a > or <. Off: every word is plain text.
-  row('board.structuredSearch', 'board', 'onoff', 'Structured search',
-    'The search box also understands fields: class:D, status:blocked, project:x, block:gate-red, label:visual, age>2d, ' +
-    'cost>1, and -class:K to leave out, with suggestions while you type. Plain words search as before. Off: every ' +
-    'word is searched as plain text.'),
-  // J4. Friction: a row of three buttons over the columns takes a little room; off in lite so the first board stays
-  // simple (owner answer 6). They only filter what is shown, never what the queue does.
-  row('board.quickFilters', 'board', 'onoff', 'Quick filter buttons',
-    'Buttons over the columns: Changed 24 h, Older than usual and Red gate. Each filters the cards; several combine. ' +
-    'On in full mode, off in lite.', { defaultByMode: { lite: false, full: true } }),
   // Roadmap TIDSLINJE T-A (gantt investigation 18.11, section 6). Friction: none for the work; it is one more tab that
   // only reads the schedule (the same simulation as ravenseat schedule) and never changes the queue, costs no tokens.
   // On in full since it answers "when is this step done"; off in lite, where there are no focus steps to show.
@@ -80,59 +27,6 @@ const ROWS = Object.freeze([
     'A Timeline tab: what ran in the last day and what runs now, then the plan played forward as rough bars per focus ' +
     'step (or per project), with a now line, a table view, and the tasks that cannot start with the reason. Read only. ' +
     'On in full mode, off in lite.', { defaultByMode: { lite: false, full: true } }),
-  // T-A. Friction: none; it only sets how far the chart reaches. 3 days by default because beyond a few days new tasks
-  // rank in ahead and the plan is mostly noise (investigation section 2). 1 to 14; a value outside is clamped.
-  row('board.timelineHorizonDays', 'board', 'integer', 'Timeline: days ahead',
-    'How many days ahead the Timeline shows, 1 to 14 (3 by default). Tasks that start later are listed in the table ' +
-    'and counted on their row. The plan gets weaker the further out it goes.'),
-  // T-A. Friction: none; it only picks the rows. step by default because the focus steps are what decide the order;
-  // project is how many owners think. A viewer can switch on the tab for their own browser.
-  row('board.timelineRows', 'board', 'choice', 'Timeline: rows',
-    'step: one row per focus step, in the focus order (what decides what runs first). project: one row per project. ' +
-    'The ran and running part is always first. Each browser can switch on the tab itself; this is the default.',
-    { choices: ['step', 'project'] }),
-  // Roadmap TIDSLINJE T-B. Friction: none for the work; a drag only changes order (rank in a step, the focus order for a
-  // step row) through the same guarded server paths as the cards and the Focus tab, and every save has Undo. It never
-  // sets a time (sideways and across steps are refused with the reason). On since order is the one thing the owner
-  // steers and the chart is where they see its effect; off leaves the Timeline read only.
-  row('board.timelineDrag', 'board', 'onoff', 'Timeline: drag to change the order',
-    'Drag a task bar up or down within its focus step, or a step row up or down, to change the order (Space, the arrows ' +
-    'and Enter do the same with the keyboard). Time is calculated, so sideways is refused. Off: the Timeline is read only.',
-    { fullWhy: 'the Timeline tab is off in lite' }),
-  // T-B. Friction: one more click per drop (Save). On since a drop can move a whole step's end by hours and the owner
-  // should see that in words before it is written; off saves at once, with Undo in the toast.
-  row('board.timelineDragPreview', 'board', 'onoff', 'Timeline: preview before a drop is saved',
-    'A drop first shows what it does to the plan in words (which step is done how much earlier or later, which task ' +
-    'starts first), then Save or Cancel. Off: the drop is saved at once, with Undo in the toast.',
-    { fullWhy: 'the Timeline tab is off in lite' }),
-  // Roadmap TIDSLINJE T-C. Friction: none for the work; read only, it can never stop or slow a track and costs no
-  // tokens. Compute: the plan is played up to 200 times (fewer for a big queue, capped by runs x open tasks), about a
-  // quarter of a second on the demo queue, cached on the server; the backtest once a day. On since without a band the
-  // bars look surer than they are; off shows the plan's step ends alone.
-  row('board.timelineUncertainty', 'board', 'onoff', 'Timeline: uncertainty band per step',
-    'Each focus step gets a band from P50 to P85 (the plan played many times with the measured actual-to-estimate ' +
-    'spread), "done around X (likely by Y)", and a line on how often past steps were done by the end of their band. ' +
-    'Tasks keep one rough bar each. Off: the step ends alone, without the band.',
-    { fullWhy: 'the Timeline tab is off in lite' }),
-  // Roadmap 3e AW-2 (owner answers 21.11 as recommended). Friction: display only, it never stops or slows work; it takes
-  // some height at the top of Decisions, hidden when nothing happened and closable for the visit. On by default since
-  // it answers the first question after a pause. Not a guard.
-  row('board.sinceLast', 'board', 'onoff', 'Since you left',
-    'A short summary at the top of Decisions: merged, recovered without you, blocked, waiting on you and spend since ' +
-    'you last looked, with the latest events. Hidden when nothing happened. Off: no band.'),
-  // AW-2/AW-3. Friction: none; it only picks the window. last-seen is the default because "what happened while I was
-  // away" is the question; it falls back to 24 h without a mark. A browser can pick another one for itself on the band.
-  row('board.sinceLastWindow', 'board', 'choice', 'Since you left: window',
-    'last-seen: since your seen mark (Decisions on screen a few seconds, "Mark seen", or ravenseat since --mark); ' +
-    '24 h without one. 24h or 7d: a fixed window. "Decided" in Decisions follows it.', { choices: ['last-seen', '24h', '7d'] }),
-  // GitHub #3 step 3 (owner decision 05.12: off by default). Friction: display only, no tokens, never stops work; it
-  // fills the "Next step" bar on Plans and Checks with a hint when nothing waits on the owner and the queue has no next
-  // task, so a tab the owner opened to read gets a row they did not ask for. Off: the bar shows only decisions and the
-  // queue's next step. Not a guard.
-  row('board.nextStepHints', 'board', 'onoff', 'Next step: tab hints',
-    'When nothing waits on you and the queue has no next task, the Next step bar under the top bar gives a hint for ' +
-    'the tab on screen: on Plans the first "now" plan with a next step, on Checks the most important open ' +
-    'suggestion. Off: the bar shows only decisions and the next task.'),
   row('limits.autocompact', 'board', 'onoff', 'Automatic compaction',
     'On: Claude Code compacts the orchestrator session itself and the queue continues. Off: a ready /compact line; ' +
     'then also turn off auto-compaction in Claude Code ("autoCompactEnabled": false), or it compacts anyway.',
@@ -220,8 +114,6 @@ const ROWS = Object.freeze([
     'Ravenseat looks for a newer version on GitHub at most once a day (a plain GET that sends nothing about you): the ' +
     'board shows a banner, and ravenseat show and doctor one line. It never stops any work. The old name ' +
     'board.updateCheck still works; DISABLE_UPDATES and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC also turn it off.'),
-  row('board.showCloud', 'board', 'onoff', 'Show the Cloud tab',
-    'The Cloud tab, when cloud sessions are on (features.cloud).', QUEUE),
   row('features.statistics', 'board', 'onoff', 'Statistics tab',
     'The Statistics tab on the board. On by default; off only hides the tab, and the time log is written as before.'),
   row('features.follow', 'board', 'onoff', 'Follow-up entries',

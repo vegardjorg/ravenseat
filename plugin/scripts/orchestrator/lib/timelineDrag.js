@@ -13,7 +13,7 @@
 //   - keyAction, moveSlot, placeText: the keyboard model (Space lifts, the arrows move, Enter or Space drops, Escape
 //     cancels; left and right are the sideways refusal) and the words the live region says.
 // Nothing here writes or reads the queue: board/timeline.js sends the result through the existing server paths
-// (POST /api/bulk rank, POST /api/focus), always with the dry run first unless board.timelineDragPreview is off.
+// (POST /api/bulk rank, POST /api/focus), always with the dry run and its preview first.
 //
 // The file is both a CommonJS module (the tests) and a script in the browser (queue-board.mjs serves it as
 // /timelineDrag.js and it sets window.QueueTimelineDrag). Tested in lib/__tests__/timelineDrag.test.ts.

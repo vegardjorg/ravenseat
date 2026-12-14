@@ -57,8 +57,6 @@ commands cover them.
 | Add a custom helper | `/api/helper-add` | `ravenseat helpers add <file.md>` (same command) |
 | Auto-accept rules | `/api/proposals` | `ravenseat proposals auto …` (same command) |
 | Undo an auto-accept | `/api/proposals-undo` | `ravenseat proposals undo <id>` (same command) |
-| Show the Cloud tab | `/api/action` `board-switch` | `ravenseat board-setting cloud on|off` (same command; queue.json `board.showCloud`) |
-| Blocked as its own column | `/api/action` `board-switch` `blockedColumn` | `ravenseat board-setting blocked on|off` (same command; queue.json `board.blockedColumn`) |
 | Cloud on or off | `/api/action` `cloud-switch` | `ravenseat cloud on|off` (same command) |
 | A cloud setting | `/api/action` `cloud-setting` | `ravenseat cloud set <setting> <value>` (same command) |
 | Theme, mascot bubbles, remembered tab and view | browser storage only | per viewer, nothing in the queue; `board.mascot` in queue.config.json sets the mascot for everyone |
@@ -88,4 +86,5 @@ commands cover them.
   rule, which the board would then call.
 
 Closed with this change: the board's QA ok and approve now pass `--by owner` (before, the record did not say who
-acted), and the two new writes (`flag-stuck`, `board-switch`) went into the CLI and the board together.
+acted), and the new write `flag-stuck` went into the CLI and the board together (the `board-switch` write and its
+`board-setting` command are gone since SETTINGS-CUT-A).

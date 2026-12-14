@@ -62,9 +62,13 @@ describe('queue.config.example.json against STANDARD', () => {
     expect(drift).toEqual([]);
   });
 
-  it('board.showCloud and indexFile follow STANDARD (the drift found in the settings review)', () => {
-    expect(example.board.showCloud).toBe(QC.STANDARD.board.showCloud);
+  it('indexFile follows STANDARD (the drift found in the settings review)', () => {
     expect(example.indexFile).toBe(QC.STANDARD.indexFile);
+  });
+
+  // SETTINGS-CUT-A: a new project must not start with a setting that is gone (doctor would name it at once).
+  it('sets no retired setting', () => {
+    expect(QC.retiredSettings(example).map((r) => r.key)).toEqual([]);
   });
 
   it('each deliberate example value is in the example, really differs, and has a reason', () => {
@@ -89,7 +93,6 @@ describe('queue.config.example.json leaves the mode- and platform-dependent sett
     expect(example.reviewItems?.stop).toBeUndefined();
     expect(example.scopeNotes?.drift).toBeUndefined();
     expect(example.features?.focus).toBeUndefined();
-    expect(example.board?.quickFilters).toBeUndefined();
     expect(example.board?.timeline).toBeUndefined();
   });
 

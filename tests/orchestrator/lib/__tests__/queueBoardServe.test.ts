@@ -260,7 +260,7 @@ describe('the board server: moving a card is an owner edit', () => {
   }, 60_000);
 });
 
-describe('the board server: the Blocked column switch (board.blockedColumn)', () => {
+describe('the board server: no board switches (SETTINGS-CUT-A)', () => {
   const post = async (body: object) => {
     const r = await fetch(`${base}/api/action`, {
       method: 'POST',
@@ -275,51 +275,14 @@ describe('the board server: the Blocked column switch (board.blockedColumn)', ()
   };
   const queueFile = () => path.join(root, 'q', 'queue.json');
 
-  it('refuses an unknown switch name and a non-boolean, and writes nothing', async () => {
-    for (const body of [
-      { type: 'board-switch', name: 'columns', on: true },
-      { type: 'board-switch', name: 'blockedColumn', on: 'yes' },
-      { type: 'board-switch', on: true },
-    ]) {
-      const r = await post(body);
-      expect(r.status, JSON.stringify(body)).toBe(400);
-      expect(r.body.message).toBe('invalid board switch');
-    }
+  // SETTINGS-CUT-A: board.blockedColumn and board.showCloud are gone, and the gear's board-switch action with them.
+  it('has no board switches: no boardSwitches in the state, no Blocked column, and board-switch writes nothing', async () => {
+    const r = await post({ type: 'board-switch', name: 'blockedColumn', on: true });
+    expect(r.status).not.toBe(200);
     expect(JSON.parse(fs.readFileSync(queueFile(), 'utf8')).board?.blockedColumn).toBeUndefined();
-  }, 60_000);
-
-  it('the state has the Blocked column only when the switch is on, with the stuck task taken out of In queue', async () => {
-    // Two tasks: one stuck on an owner question, one that only waits on it (depends_on).
-    const q = JSON.parse(fs.readFileSync(queueFile(), 'utf8'));
-    const from = new Date(Date.now() - 90 * 60_000).toISOString();
-    const base = { class: 'K', value: 5, content_min: 30, domain: 'ui', owned_files: [], waiting_on: [], added_at: from };
-    q.tasks = [
-      ...(q.tasks ?? []),
-      { ...base, id: 'BL-1', title: 'Stuck', status: 'waiting', depends_on: [], blocks: [{ code: 'owner-question', from }] },
-      { ...base, id: 'BL-2', title: 'Waits', status: 'waiting', depends_on: ['BL-1'] },
-    ];
-    fs.writeFileSync(queueFile(), JSON.stringify(q, null, 2));
-
-    const off = await getState();
-    expect(off.boardSwitches.blockedColumn).toBe(false);
-    expect(off.columns.blocked).toBeUndefined();
-    expect(off.columns.queue.map((k: any) => k.id)).toEqual(expect.arrayContaining(['BL-1', 'BL-2']));
-
-    const ok = await post({ type: 'board-switch', name: 'blockedColumn', on: true });
-    expect(ok.status, ok.body.message).toBe(200);
-    expect(JSON.parse(fs.readFileSync(queueFile(), 'utf8')).board.blockedColumn).toBe(true);
-
-    const on = await getState();
-    expect(on.boardSwitches.blockedColumn).toBe(true);
-    expect(on.columns.blocked.map((k: any) => [k.id, k.block.code, k.block.age, k.home])).toEqual([
-      ['BL-1', 'owner-question', '1 h 30 min', 'queue'],
-    ]);
-    const queueIds = on.columns.queue.map((k: any) => k.id);
-    expect(queueIds).toContain('BL-2');
-    expect(queueIds).not.toContain('BL-1');
-
-    expect((await post({ type: 'board-switch', name: 'blockedColumn', on: false })).status).toBe(200);
-    expect((await getState()).columns.blocked).toBeUndefined();
+    const state = await getState();
+    expect(state.boardSwitches).toBeUndefined();
+    expect(state.columns.blocked).toBeUndefined();
   }, 60_000);
 });
 
@@ -509,7 +472,7 @@ describe('the board server: the Timeline (T-A) is read only', () => {
     const body = (await r.json()) as any;
     expect(body.ok).toBe(true);
     expect(body.data.enabled).toBe(true);
-    expect(body.data.settings).toEqual({ on: true, horizonDays: 3, rows: 'step', drag: true, dragPreview: true, uncertainty: true });
+    expect(body.data.settings).toEqual({ on: true });
     // T-C: the band and the backtest ride along (read only, the same write check below covers them).
     expect(typeof body.data.uncertainty.enough).toBe('boolean');
     expect(typeof body.data.backtest.text).toBe('string');

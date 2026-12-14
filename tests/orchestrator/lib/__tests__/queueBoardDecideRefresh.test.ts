@@ -51,7 +51,6 @@ const dataOf = (q: unknown) => ({
   gitError: null,
   logo: false,
   features: KK.features(KK.STANDARD),
-  boardSwitches: KK.boardSwitches(KK.STANDARD, null),
 });
 const state: { version: string; data: any } = {
   version: 'v1',
