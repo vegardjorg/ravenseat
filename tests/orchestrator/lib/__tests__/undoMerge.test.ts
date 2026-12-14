@@ -177,3 +177,32 @@ describe('reopen', () => {
     expect(UM.alreadyUndone({}, S(2))).toBeNull();
   });
 });
+
+describe('lockRefusal (PL-FINDING-7)', () => {
+  const LOCK = 'C:/data/.mergeLock';
+  it('no holder in the lock folder: says there is no holder and how to clear it, never "wait for it" or "cannot be read"', () => {
+    const t = UM.lockRefusal({ id: 'A-1', file: LOCK, seen: 'an empty lock folder, 40 s old', folderLock: true });
+    expect(t).toMatch(/^ravenseat undo A-1: the merge lock has no holder: an empty lock folder, 40 s old\./);
+    expect(t).toContain(`delete ${LOCK}`);
+    expect(t).toContain('run ravenseat undo A-1 again');
+    expect(t).toContain('Nothing was done.');
+    expect(t).not.toMatch(/wait for it|lock file cannot be read/);
+  });
+  it('no holder and nothing seen (a caller without seen): the folder text, still no holder', () => {
+    const t = UM.lockRefusal({ id: 'A-1', ravenseat: 'cq', file: LOCK, folderLock: true });
+    expect(t).toMatch(/^cq undo A-1: the merge lock has no holder: /);
+    expect(t).toContain(`delete ${LOCK}`);
+    expect(t).not.toMatch(/wait for it/);
+  });
+  it('a running holder: names it and says to wait', () => {
+    const holder = { command: 'merge', task: 'B-2', pid: 42, host: 'pc', started: '2026-12-14T10:00:00Z' };
+    const t = UM.lockRefusal({ id: 'A-1', file: LOCK, holder, folderLock: true });
+    expect(t).toContain('merge B-2 is running (pid 42 on pc, started 2026-12-14T10:00:00Z)');
+    expect(t).toContain('wait for it, then run ravenseat undo A-1 again');
+  });
+  it('an old merge.lock file that cannot be read stays a lock file that cannot be read', () => {
+    const t = UM.lockRefusal({ id: 'A-1', file: 'C:/data/merge.lock' });
+    expect(t).toContain('the lock file cannot be read');
+    expect(t).toContain('delete C:/data/merge.lock');
+  });
+});
