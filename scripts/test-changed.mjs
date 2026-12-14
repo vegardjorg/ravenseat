@@ -607,6 +607,7 @@ export function scanCode(text) {
   // it runs no 'orchestrator' command (513 such literals in 322 tests picked cli/orchestrator.mjs and its imports).
   const words = [];
   let seams = null; // PICK-SEAM-1: the lines a reasoned computed-load marker covers, read on the first computed load
+  const seamed = []; // PICK-SEAM-1: computed loads a reasoned marker covers (honoured in source files only)
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.t === 'str') {
@@ -626,10 +627,12 @@ export function scanCode(text) {
       if (prev?.t === 'id' && prev.v === 'function') continue; // a function that happens to be called require
       const arg = tokens[k + 2];
       if (literal(arg)) specs.push(arg.v);
-      else if (!envSeam(tokens, k + 2) && !(seams ??= seamLines(text)).has(lineOf(t.at))) computed.push(t.v);
+      else if (envSeam(tokens, k + 2)) continue;
+      else if ((seams ??= seamLines(text)).has(lineOf(t.at)) && runTimeArg(tokens, k + 2)) seamed.push(t.v);
+      else computed.push(t.v);
     }
   }
-  return { specs, strings, computed, words };
+  return { specs, strings, computed, words, seamed };
 
   function lineOf(at) {
     let line = 0;
@@ -643,7 +646,10 @@ export function scanCode(text) {
 // just above it:
 //   const TR = require(treeRun); // test-pick: computed load of <what> (<reason>)
 // That load is then not "computed" (it gives no FULL). Fail closed, as the "stop at" marker: a marker without a
-// "what" or a reason in parentheses does nothing (the FULL reason says so), and it covers only those two lines.
+// "what" or a reason in parentheses does nothing (the FULL reason says so), and it covers only those two lines. It is
+// honoured only for a load of a bare run-time value (runTimeArg: names, dots, brackets, no literal, no __dirname, no
+// path.join/resolve, which would point into the repo), and only in source files: a marked test still counts as one that
+// can load any file (computedReaders).
 const SEAM_MARKER = /\/\/[ \t]*test-pick:[ \t]*computed load of\b([^\n]*)/g;
 const SEAM_REASONED = /^[ \t]+[^(\s][^(]*\(\s*[^)\s][^)]*\)\s*$/;
 
@@ -659,6 +665,21 @@ export function seamLines(text) {
     if (!text.slice(start, m.index).trim()) lines.add(line + 1);
   }
   return lines;
+}
+
+/** PICK-SEAM-1: is a loader's argument (from tokens[from] to its closing ")") a bare run-time value the marker may cover? */
+export function runTimeArg(tokens, from) {
+  let depth = 1;
+  for (let k = from; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.t === 'punc' && (t.v === '(' || t.v === '[')) depth++;
+    else if (t.t === 'punc' && (t.v === ')' || t.v === ']')) {
+      if (--depth === 0) return k > from;
+    } else if (t.t === 'id') {
+      if (t.v === '__dirname' || t.v === '__filename' || t.v === 'join' || t.v === 'resolve' || t.v === 'import') return false;
+    } else if (t.t !== 'punc' || !['.', '?'].includes(t.v)) return false; // a literal, a number, a regex, an operator
+  }
+  return false;
 }
 
 /** Does the text have a computed-load marker that does nothing (no "what", or no reason in parentheses)? */
@@ -716,7 +737,7 @@ export function blobSha(text) {
 }
 
 const strArray = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string');
-const validScan = (s) => !!s && typeof s === 'object' && strArray(s.specs) && strArray(s.strings) && strArray(s.computed) && strArray(s.words);
+const validScan = (s) => !!s && typeof s === 'object' && strArray(s.specs) && strArray(s.strings) && strArray(s.computed) && strArray(s.words) && strArray(s.seamed);
 const validEntries = (e) => !!e && typeof e === 'object' && !Array.isArray(e);
 
 /**
@@ -2495,7 +2516,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
     if (typeof text !== 'string') continue;
     const inTests = underTests(p);
     if (isCode(p)) {
-      const { specs, strings, computed, words } = scanOf(p, text);
+      const { specs, strings, computed, words, seamed } = scanOf(p, text);
       for (const s of specs) for (const target of resolve(p, s, exists)) addDep(p, target);
       for (const s of strings) {
         if (/^\.\.?\//.test(s)) for (const target of resolve(p, s.split(/[?#]/)[0], exists)) addDep(p, target);
@@ -2511,7 +2532,8 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
         const keep = (n, target) => !(isTest(target) && !inStrings.has(n)) && !stopped(target);
         mentionEdges(p, [text], words, false, undefined, null, keep);
         // TSTL-1: a listing counts only when it can list the repo (listsRepoFolders), not a temp folder the test made
-        if (computed.length) {
+        if (computed.length || seamed.length) {
+          // PICK-SEAM-1: the computed-load marker is for source files only; a marked test can still load any file
           treeReaderTests.add(p);
           computedReaders.add(p);
         } else if (listsFiles(text) && LOCATES_ITSELF.test(text) && listsRepoFolders(text)) {
@@ -2705,7 +2727,12 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   // A computed import()/require() in an affected source file: it can load anything.
   for (const [p, word] of computedIn) {
     if (!reason.has(p)) continue;
-    const hint = unreasonedSeam(files.get(p) ?? '') ? '; its "test-pick: computed load of" marker needs a what and a (reason)' : '';
+    const text = files.get(p) ?? '';
+    const hint = unreasonedSeam(text)
+      ? '; its "test-pick: computed load of" marker needs a what and a (reason)'
+      : seamLines(text).size
+        ? '; a "test-pick: computed load of" marker covers only a bare run-time value on its line or the next (no literal, __dirname or path.join/resolve)'
+        : '';
     return full(`${p} has a ${word}() with a computed argument (cannot be followed${hint})`, tests);
   }
 
