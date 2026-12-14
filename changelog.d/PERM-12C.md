@@ -1,0 +1,1 @@
+Changed: with approvals.ask off, an owner answer call (resolve, decide --seen, plan, catalog with --by owner) that lacks --owner-said is now refused at once with the fix, instead of opening a dialog that waits for you.

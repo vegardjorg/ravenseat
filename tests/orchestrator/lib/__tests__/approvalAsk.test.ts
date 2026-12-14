@@ -313,6 +313,68 @@ describe('PERM-12B r1: the owner line is checked word for word against the owner
 });
 
 // PERM-12B r1: the owner's latest chat message from the session transcript (JSONL), the rule of ownerPending.js.
+describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would ask only for a missing --owner-said', () => {
+  const R = 'raven' + 'seat';
+  const LINE = 'ja, ta anbefalingen';
+  const off = (queueWork: unknown = true) => ({ ask: false, queueWork });
+  it.each([
+    [`${R} resolve Q-1 --choice 1 --by owner`, 'queueWork'],
+    [`${R} resolve Q-1 --answer yes --by=owner`, 'queueWork'],
+    [`${R} decide --seen Q-2 --by owner`, 'queueRead'],
+    [`${R} plan accept PL-3 --set-by owner`, 'queueRead'],
+    [`${R} plan prioritize P-1 now --reason x --set-by owner --owner-said ""`, 'queueRead'],
+    [`${R} catalog accept D-2 --by owner --owner-said`, 'queueRead'],
+    [`${R} resolve Q-1 --answer yes --by owner --owner-said "$LINE"`, 'queueWork'],
+  ])('%s: one fix line that names --owner-said and the group', (command, group) => {
+    const fix = AA.ownerSaidMissing(command, off());
+    expect(fix).toMatch(/^OWNER-SAID GUARD: /);
+    expect(fix).toContain('add --owner-said "<the owner');
+    expect(fix).toContain(`permissions.${group} on`);
+    expect(fix).not.toContain('\n');
+    // The push guard asks about the same call (no fix line for a call it would let through).
+    expect(AA.overrideFinding(command, { ...off(), ownerLine: () => LINE, ownerSpend: () => true })?.decision).toBe('ask');
+  });
+  it.each([
+    `${R} resolve Q-1 --choice 1 --by owner --owner-said "${LINE}"`,
+    `${R} plan accept PL-3 --set-by owner --owner-said "${LINE}"`,
+    `${R} plan accept PL-3 --set-by owner --owner-said="${LINE}"`,
+    `${R} decide --seen Q-2 --by owner --owner-said "${LINE}"`,
+  ])('a readable --owner-said gets no fix line, and passes the push guard with the owner line: %s', (command) => {
+    expect(AA.ownerSaidMissing(command, off())).toBeNull();
+    expect(AA.overrideFinding(command, { ...off(), ownerLine: () => LINE, ownerSpend: () => true })).toBeNull();
+  });
+  it('plan --set-by owner: without the flag the fix line, with it the pass, in either group form', () => {
+    for (const groups of [true, { queueWork: false, queueRead: true }]) {
+      expect(AA.ownerSaidMissing(`${R} plan accept PL-3 --set-by owner`, off(groups))).toMatch(/--set-by owner and no readable --owner-said/);
+      expect(AA.ownerSaidMissing(`${R} plan accept PL-3 --set-by owner --owner-said "${LINE}"`, off(groups))).toBeNull();
+    }
+  });
+  it.each([
+    ['approvals.ask on (the dialog is the yes there)', `${R} resolve Q-1 --by owner`, { ask: true, queueWork: true }],
+    ['ask not given', `${R} resolve Q-1 --by owner`, { queueWork: true }],
+    ['no group in force', `${R} resolve Q-1 --by owner`, off(false)],
+    ['the group in force does not cover resolve', `${R} resolve Q-1 --by owner`, off({ queueWork: false, queueRead: true })],
+    ['the group in force does not cover plan', `${R} plan accept PL-3 --set-by owner`, off({ queueWork: true, queueRead: false })],
+    ['theBoard', `${R} resolve Q-1 --by theBoard`, off()],
+    ['owner and theBoard', `${R} plan accept PL-3 --set-by owner --by theBoard`, off()],
+    ['an away mode line', `${R} resolve ask-3 --choice 1 --by owner`, off()],
+    ['decide --apply (bulk: --owner-said never passes it)', `${R} decide --apply answers.json --by owner`, off()],
+    ['decide --apply-recommended (bulk)', `${R} decide --apply-recommended --by owner`, off()],
+    ['another command', `${R} approve T-1 --by owner`, off()],
+    ['a merge override', `${R} merge T-1 --allow-guard`, off()],
+    ['no owner call', `${R} show T-1`, off()],
+    ['a part the reading cannot see', `${R} resolve Q-1 --by owner | sh`, off()],
+  ])('no fix line: %s', (_n, command, o) => {
+    expect(AA.ownerSaidMissing(command, o)).toBeNull();
+  });
+  it('a --owner-said known only at run time is not readable: the fix line', () => {
+    expect(AA.ownerSaidMissing(`${R} resolve Q-1 --by owner --owner-said $said`, off())).toMatch(/^OWNER-SAID GUARD: /);
+  });
+  it('the second call of a line is read too', () => {
+    expect(AA.ownerSaidMissing(`${R} show Q-1; ${R} resolve Q-1 --by owner`, off())).toContain(`\`${R} resolve Q-1\``);
+  });
+});
+
 describe('PERM-12B r1: ownerLineOf', () => {
   const row = (o: object) => JSON.stringify(o);
   const owner = (text: unknown, extra: object = {}) =>
@@ -1165,6 +1227,15 @@ describe('OWNER-SAID: the owner\'s confirming chat line', () => {
       if (before === undefined) delete process.env[AA.OWNER_SAID_ENV];
       else process.env[AA.OWNER_SAID_ENV] = before;
     }
+  });
+  it('PERM-12C (bug 14.12): --owner-said is split out before resolve --choice reads its ids, so one id stays one id', () => {
+    const argv = ['resolve', 'SETTINGS-CUT-B', '--choice', '1', '--by', 'owner', '--owner-said', 'owner 11.12 standing rule: keep it'];
+    const { args, said } = AA.ownerSaidSplit(argv);
+    expect(said).toBe('owner 11.12 standing rule: keep it');
+    expect(args).toEqual(['resolve', 'SETTINGS-CUT-B', '--choice', '1', '--by', 'owner']);
+    // cmdResolve's ids: the words after the command that are no flag and no value of --answer, --by or --choice.
+    const ids = args.slice(1).filter((x: string, i: number, l: string[]) => !x.startsWith('--') && !['--answer', '--by', '--choice'].includes(l[i - 1]));
+    expect(ids).toEqual(['SETTINGS-CUT-B']);
   });
   it('with approvals.ask off the flag adds no question; on, --by owner asks as before', () => {
     const line = `${R} approve T-1 --by owner --owner-said "yes, approve T-1"`;
