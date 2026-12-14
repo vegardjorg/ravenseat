@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - 18 board.* display switches are no longer settings (their defaults always apply); `ravenseat board-setting` and the optional Blocked column are gone, and `ravenseat doctor` names a retired key still in queue.config.json in one INFO line (`settings prune --yes` removes it).
 - 29 more lib tests (questionActions through writeWarn) seed their start queue with seedQueue; the raw-seed ratchet baseline is lowered to match.
 - Batch merge reads queue.json and the gate evidence once per pulse, skips git diffs for tasks already ruled out, narrows the culprit search, reads the plan as JSON, and writes the auto batch lock and memory whole.
+- review-item list prints one row per open finding with its allowed kinds, the close syntax once, and a --map/--round/--defer-all-L hint when two or more items fit.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.
