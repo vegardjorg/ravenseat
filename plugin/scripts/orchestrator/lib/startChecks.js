@@ -803,11 +803,16 @@ function ownedPathFindings(task, baseFiles) {
   for (const f of newList) if (!OFA.covered(f, lists)) out.newNotOwned.push(f);
   if (!Array.isArray(baseFiles)) return out;
   const exact = new Set(baseFiles.map((f) => norm(f)));
+  // The folders on the base branch: an owned folder written without its "/" ("docs") exists too.
+  const folders = new Set();
+  for (const f of exact) for (let i = f.indexOf('/'); i > 0; i = f.indexOf('/', i + 1)) folders.add(f.slice(0, i));
   const marked = newMarked(task);
   const seen = new Set();
+  // A changelog fragment (changelog.d/<id>.md, CHANGELOG-FRAG-1) is new by design: the track writes it.
+  const fragment = (p) => /^changelog\.d\/[^/]+\.md$/i.test(p);
   for (const raw of owned) {
     const p = OFA.norm(raw.replace(/\s*\((?:new|ny)\)\s*$/i, ''));
-    if (!p || p.endsWith('/') || IS_GLOB.test(p) || exact.has(p) || seen.has(p)) continue;
+    if (!p || p.endsWith('/') || IS_GLOB.test(p) || exact.has(p) || folders.has(p) || fragment(p) || seen.has(p)) continue;
     seen.add(p);
     if (marked.has(p.toLowerCase())) continue;
     const n = nearestPath(p, baseFiles);

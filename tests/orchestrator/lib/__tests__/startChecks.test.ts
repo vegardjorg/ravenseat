@@ -399,6 +399,11 @@ describe('PLAN-1: owned paths exist on the base branch or are marked new', () =>
     expect(SC.ownedPathLines(t, f).join('\n')).toContain('new_files names src/index.js, which already exists on the base branch');
   });
 
+  it('a folder written without its slash and a changelog fragment are no missing file', () => {
+    const f = SC.ownedPathFindings(task({ owned_files: ['plugin/scripts', 'changelog.d/T1.md'] }), base);
+    expect(f.missing).toEqual([]);
+  });
+
   it('no base file list (git failed): no finding, no refusal on a guess', () => {
     expect(SC.ownedPathFindings(task({ owned_files: ['x/y.js'] }), null)).toEqual({ missing: [], newExists: [], newNotOwned: [] });
   });
