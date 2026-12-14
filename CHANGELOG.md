@@ -23,6 +23,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - add warns when content_min is below a size floor from owned files and planned lines, and suggests a split at 7+ owned files; merge can record lines per content minute (SIZE-CAL-1).
 - `ravenseat wiring <task> --apply` makes exact-text WIRE lines on the base branch with the orchestrator trailer and closes them; `--commit` closes a list of items on one commit; the merge guard says to apply WIRE on the base after the merge when orchestrator commits sit on a track branch.
 - prepare-track prints a short start block under READY (roots, main-tree-only files, definition, one call, one test with the project's run command) and finds a moved `file:line name` reference again by name when unique.
+- `add` lints acceptance criteria (rules AC1-AC6: vague word, no check in brackets, too many parts, bug fix without a red-first case, security work without a denial, visual work without states) in one warning line, and asks visual, security-touching or over-60-minute K tasks for criteria.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.

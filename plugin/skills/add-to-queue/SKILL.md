@@ -103,6 +103,12 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    waiting task gets the answer appended to its mission.
 5b. **Acceptance criteria:** a task with user-visible behaviour gets 1-3 short, checkable criteria
    (`"acceptance": ["..."]` in the file, or `ravenseat add ... --accept "..."`); they are locked once the task starts.
+   End each with its check in brackets: `(test)`, `(test: <file>)`, `(cmd: <command>)`, `(screenshot: <route>)` or
+   `(manual: <what>)`. `add` lints them and warns (never refuses) with the rule id: AC1 a vague word ("works",
+   "covers") with no number or check, AC2 no check in brackets, AC3 4 or more things in one line (split it), AC4 a bug
+   fix with no red-first and no negative case, AC5 security-touching work (token, auth, access, secret, session,
+   tenant, or D+) with no criterion that says what is refused, AC6 a `visual` task with no empty, loading and error
+   states (or `states: n/a (<why>)`). A K task that is visual, touches security or is over 60 minutes needs criteria.
 6. **Add and check:** `ravenseat add --file <file.json>` and `ravenseat show --project <pid>`.
    `add` rejects the whole file on error: fix and retry. One intake is ONE `add --file` with every task and question
    in it, never one `add` per task: with `--by owner` (the owner asked for the intake in this conversation) that is

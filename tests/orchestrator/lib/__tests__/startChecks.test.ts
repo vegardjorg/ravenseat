@@ -262,7 +262,8 @@ describe('PS-6: a task over the maximum size', () => {
     expect(SC.tooBigLine(task({ content_min: null }), {})).toBeNull();
   });
   it('follows planChecks.maxTaskMin, 0 is off, and lite mode says nothing', () => {
-    const t = task({ content_min: 100, owned_files: ['a.js'] });
+    // AC-1: a K task over 60 minutes is asked for criteria too (PS-7 widened), so this one has a reason.
+    const t = task({ content_min: 100, owned_files: ['a.js'], no_criteria_reason: 'only the size is under test' });
     expect(SC.warningLines(t, { config: { planChecks: { maxTaskMin: 90 } } })).toHaveLength(1);
     expect(SC.warningLines(t, { config: { planChecks: { maxTaskMin: 0 } } })).toEqual([]);
     expect(SC.warningLines(task({ content_min: 300 }), { config: {}, lite: true })).toEqual([]);
