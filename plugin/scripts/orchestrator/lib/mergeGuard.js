@@ -60,6 +60,11 @@ const CORE_PROTECTED = [
   'queue.config.json',
   'settings.queue.json',
   'scripts/orchestrator/',
+  // AG-SEC-1 (audit 12.12): Antigravity loads GEMINI.md (any folder) by itself and reads hooks, plugins and settings
+  // from .gemini/, as Claude Code does CLAUDE.md and .claude/; a track that changed them could steer or unhook the guard.
+  'GEMINI.md',
+  '.gemini/',
+  '**/.gemini/',
 ];
 
 /** The default list (STANDARD.protectedPaths), read lazily so this module stays pure for the tests. */

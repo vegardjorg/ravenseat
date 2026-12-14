@@ -75,6 +75,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a guard test stops a process from recognising its own run by its parent pid, which an extra shell or guard process in between breaks.
 - with approvals.ask off and permissions.queueWork on, merge --force*/--allow-*, --by owner and --i-understand on a queue work command still ask, so the managed allow rules never pass an override without a question.
 - six safety guards (agent push block, control file and state file write guards, control file fingerprint, merge guard, private file stop at push and merge) stay on when queue.config.json sets them off; their settings rows are read only, `settings set` refuses them and doctor names such keys in one INFO line.
+- Antigravity adapter: the bridge trusts a policy only by real path, as a policy host outside fixtures and worktrees; all 14 roles pass the hook check; GEMINI.md and .gemini/ are protected at merge; shell-line gaps in the hook guard closed.
 
 ## 0.27.0 (2026-12-13)
 

@@ -667,6 +667,11 @@ const STANDARD = Object.freeze({
     '.cursor/', // Cursor rules and settings (nested .cursor/rules are read too)
     '**/.cursor/',
     '.codex/', // Codex project config
+    // Antigravity (AG-SEC-1): GEMINI.md in any folder and .gemini/ (hooks, plugins, settings); also on the floor
+    // (lib/mergeGuard.js CORE_PROTECTED).
+    'GEMINI.md',
+    '.gemini/',
+    '**/.gemini/',
     '.github/copilot-instructions.md',
     '.npmrc', // npm config (any folder): script-shell, registries and tokens
     '.yarnrc', // yarn 1 config (yarn-path runs a file)

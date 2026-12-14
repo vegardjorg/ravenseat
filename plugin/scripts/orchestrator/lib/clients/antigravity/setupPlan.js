@@ -12,13 +12,16 @@
 // Paths in the hook command are quoted for the platform; a Windows path with a character cmd or PowerShell would read
 // (" % ! & | < > ^ $ ` and the typographic quotes) is refused rather than quoted, and the plan names the shell it
 // assumes (cmd, or powershell with the & call operator; AG-INT-1b, review L3). The files the plan proposes (hooks.json,
-// the bridge, the policy) sit where policy.js denies agent writes (.agents/, .gemini/; review L2). Pure. Tested in
-// lib/__tests__/antigravityAdapter.test.ts.
+// the bridge, the policy) sit where policy.js denies agent writes (.agents/, .gemini/; review L2). AG-SEC-1 (audit
+// 12.12): a bridge or policy in a worktree, a policy that is no policy host (fixtures/policyPass.cjs), a network path
+// and a trailing backslash are refused, and a cmd command starts with `call` so cmd /c strips no quote. Pure. Tested in
+// lib/__tests__/antigravityAdapter.test.ts and antigravitySecurity.test.ts.
 // =============================================================
 'use strict';
 
 const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
+const { isPolicyHost } = require('./bridge.cjs');
 
 /** The skills and agents the plugin would carry (the queue's own, renamed to Antigravity's tools in B2). */
 const SKILLS = Object.freeze([
@@ -40,15 +43,68 @@ const WIN_SHELLS = Object.freeze(['cmd', 'powershell']);
  */
 const WIN_UNSAFE = /["%!&|<>^$`\u2018\u2019\u201A\u201B\u201C\u201D\u201E]/;
 
+/** The path API of the TARGET platform, not the host's: a win32 plan built on Linux (CI) still takes C:\ paths. */
+const pathApiFor = (platform) => (platform === 'win32' ? path.win32 : path.posix);
+
+/**
+ * An absolute local path for the target platform, else it throws. On win32 also no network path (UNC `\\host\share`
+ * or `//host/share`: a hook would load code from another machine) and no trailing backslash (`"C:\a\"` escapes the
+ * closing quote when the command line is split into arguments). AG-SEC-1, as the Codex audit asked.
+ */
+function localPath(value, platform, label = 'Absolute local path required') {
+  if (typeof value !== 'string' || !pathApiFor(platform).isAbsolute(value) || /[\r\n\0]/.test(value)) throw new Error(label);
+  if (platform === 'win32') {
+    if (/^[\\/]{2}/.test(value)) throw new Error('A network (UNC) path cannot be used in a hook command');
+    if (value.endsWith('\\')) throw new Error('A path with a trailing backslash cannot be quoted for a Windows hook command');
+  }
+  return value;
+}
+
 function quote(value, platform) {
-  // Absolute by the target platform's rules, not the host's: a win32 plan built on Linux (CI) still takes C:\ paths.
-  const rules = platform === 'win32' ? path.win32 : path.posix;
-  if (typeof value !== 'string' || !rules.isAbsolute(value) || /[\r\n\0]/.test(value)) throw new Error('Absolute local path required');
+  localPath(value, platform);
   if (platform === 'win32') {
     if (WIN_UNSAFE.test(value)) throw new Error('Path cannot be safely quoted for a Windows hook command (cmd or PowerShell)');
     return `"${value}"`;
   }
   return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Throws when file lies inside one of the worktrees (absolute roots, as `git worktree list` gives them) or under a
+ * `.claude/worktrees/` folder (the queue's own layout), as codex/setupPlan.js does (CX-INT-1b, review L1): a bridge in
+ * a worktree trusts the policy files of that worktree, and a worker can write them. Windows and macOS paths compare
+ * without case. Pure: ./bridge.cjs checks the real path again when it runs.
+ */
+function refuseInWorktree(file, worktrees, platform) {
+  const pathApi = pathApiFor(platform);
+  const fold = (p) => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p);
+  const refuse = () => {
+    throw new Error('The bridge and the policy cannot be registered from inside a worktree');
+  };
+  const parts = fold(file).split(/[\\/]+/);
+  if (parts.some((p, i) => p === '.claude' && parts[i + 1] === 'worktrees')) refuse();
+  for (const root of worktrees) {
+    const rel = pathApi.relative(fold(pathApi.resolve(root)), fold(pathApi.resolve(file)));
+    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(rel))) refuse();
+  }
+}
+
+/** The worktree roots as a checked list of absolute paths. */
+function worktreeRoots(worktrees, platform) {
+  if (!Array.isArray(worktrees)) throw new Error('worktrees must be a list of absolute worktree paths');
+  for (const root of worktrees) {
+    if (typeof root !== 'string' || !pathApiFor(platform).isAbsolute(root) || /[\r\n\0]/.test(root))
+      throw new Error('worktrees must be a list of absolute worktree paths');
+  }
+  return worktrees;
+}
+
+/**
+ * The policy must be a policy host by ./bridge.cjs's own rule (isPolicyHost: the POLICY_HOST name, no fixtures/ or
+ * __tests__/ folder on the way), else the bridge would refuse it at every hook run; a plan that names one fails here.
+ */
+function checkPolicyHost(policy) {
+  if (!isPolicyHost(policy)) throw new Error('The policy must be a policy host (policy*.js or .cjs), not a fixture or a test file');
 }
 
 /** The shell for the plan: on win32 cmd (default) or powershell, elsewhere sh; anything else throws. */
@@ -69,15 +125,24 @@ function shellFor(platform, shell) {
  *   shell: the shell Antigravity runs the hook command with. On win32 'cmd' (default, as the prototype read the hooks
  *   doc) or 'powershell' (the command then starts with the call operator `&`: a quoted path alone is only a string
  *   there); elsewhere 'sh'. Which one Antigravity really uses is a required check before B2 installs anything.
+ *   worktrees: the absolute roots of the repo's worktrees (`git worktree list`); a bridge or policy inside one, or under
+ *   `.claude/worktrees/`, is refused, and the policy must be a policy host by ./bridge.cjs's rule (AG-SEC-1).
  */
-function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', timeout = 10, platform = process.platform, shell }) {
+function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', timeout = 10, platform = process.platform, shell, worktrees = [] }) {
   if (typeof groupName !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(groupName)) throw new Error('Invalid hook groupName');
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 120) {
     throw new Error('timeout must be an integer between 1 and 120 seconds');
   }
+  const roots = worktreeRoots(worktrees, platform);
   const hookShell = shellFor(platform, shell);
-  const call = hookShell === 'powershell' ? '& ' : '';
+  // PowerShell: a quoted path alone is only a string, so the call operator. cmd (AG-SEC-1, audit P1): `cmd /c` strips
+  // the first and the last quote of a line that starts with one and holds more than two, which breaks
+  // `"node" "bridge" --policy "policy"`; a line that starts with `call` keeps every quote (WIN_UNSAFE already refuses the
+  // % and ^ that call would read again).
+  const call = hookShell === 'powershell' ? '& ' : hookShell === 'cmd' ? 'call ' : '';
   const command = `${call}${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
+  checkPolicyHost(policy);
+  for (const file of [bridge, policy]) refuseInWorktree(file, roots, platform);
   const handler = Object.freeze({ type: 'command', command, timeout });
   // Fix round 1 (security M3): every tool reaches the hook, so MCP and unknown tools meet policy.js assessOtherTool
   // instead of passing unseen. A fixed list of names would let any tool not on it through.
@@ -121,13 +186,17 @@ function buildPluginPlan({
   description = 'Local multi-agent work queue orchestrator for Antigravity: structured tasks, reviews, gates, and owner decisions.',
   hookPlan,
   cliPath,
+  platform = process.platform,
 }) {
   if (!/^[a-z][a-z0-9-]*$/.test(pluginName)) throw new Error('pluginName must be lowercase kebab-case');
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
     throw new Error('version must be a semver string from the plugin manifest');
   }
   if (!hookPlan || typeof hookPlan.hooksJson !== 'object') throw new Error('hookPlan from buildHookPlan() is required');
-  if (typeof cliPath !== 'string' || !path.isAbsolute(cliPath)) throw new Error('Absolute cliPath to ravenseat.mjs is required');
+  // By the target platform's rules, as the hook paths (AG-SEC-1, audit P1: this used the host's path.isAbsolute).
+  if (typeof cliPath !== 'string' || !pathApiFor(platform).isAbsolute(cliPath) || /[\r\n\0]/.test(cliPath)) {
+    throw new Error('Absolute cliPath to ravenseat.mjs is required');
+  }
 
   return {
     installed: false,

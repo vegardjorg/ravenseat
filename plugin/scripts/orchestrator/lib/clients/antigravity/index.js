@@ -33,21 +33,11 @@ const cliEvents = require('./events.js');
 const work = require('./work.js');
 
 const EXECUTIONS = Object.freeze(['native', 'cli']);
-const READ_ONLY_ROLES = new Set([
-  'triage',
-  'ask',
-  'reviewer',
-  'reviewer-security',
-  'reviewer-tests',
-  'reviewer-gap',
-  'reviewer-design',
-  'reviewer-docs',
-  'reviewer-challenger',
-  'reviewer-area',
-  'reviewer-light',
-]);
-/** The roles that get write tools and a shared workspace. Any role in neither list throws (fix round 1, security L1). */
-const WRITING_ROLES = new Set(['track', 'track-d', 'researcher']);
+/**
+ * The read-only and the writing roles, from ./hooks.js (AG-SEC-1: one list, so every role dispatched here passes the
+ * hook's role check). Any role in neither list throws (fix round 1, security L1).
+ */
+const { READ_ONLY_ROLES, WRITING_ROLES } = hooks;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 /** A descriptor sandbox that asks for no sandbox (missionDescriptor types sandbox as a string). */
 const NO_SANDBOX = /^(?:|false|off|none|no|0|danger-full-access)$/i;
