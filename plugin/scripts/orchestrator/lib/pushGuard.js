@@ -1077,6 +1077,10 @@ function agentQueueReason(call, where = {}) {
     if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()) || !PLAIN.test(String(who ?? '')))
       return withNext(`A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`, askNext(where));
   }
+  // OWNER-SAID (lib/approvalAsk.js ownerSaidSplit): the owner's confirming chat line is the main session's to record; a
+  // queue agent never quotes the owner, even on a command where the change log would not keep it.
+  if (call.args.some((x) => x === '--owner-said' || String(x).startsWith('--owner-said=')))
+    return withNext('A queue agent never records the owner\'s word (`--owner-said`); ask the owner with ravenseat question.', askNext(where));
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed)

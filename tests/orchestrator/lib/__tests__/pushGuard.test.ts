@@ -1675,6 +1675,10 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} plan new P-9 --title x`, `${R} plan edit P-1 --status done`, `${R} plan accept P-1`, `${R} plan undo`])
       expect(answer(c), c).toBe('deny queue-command');
   });
+  it('OWNER-SAID: a queue agent never records the owner\'s word, also on an allowed command or relaxed', () => {
+    for (const c of [`${R} question T-1 --text x --owner-said "yes"`, `${R} deliver T-1 --owner-said=ok`, `${R} show --owner-said yes`])
+      for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
+  });
   it('FR-6: the unread-queue deny names the way out', () => {
     // The unread part in its own segment (a `$` in the queue call itself is denied first, fix round 2).
     const a = assess(`$P x; ${R} show`, { ...STD, ...TRACK });
