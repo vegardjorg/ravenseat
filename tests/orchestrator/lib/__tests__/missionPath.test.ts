@@ -104,3 +104,27 @@ describe('missionPath: allowed mission files are read', () => {
     expect(resolve('docs/missing.md')).toBeNull();
   });
 });
+
+describe('missionPath: readMissionText (hook-context classFor)', () => {
+  it('gives the text itself for a multi-line mission and the file text for an allowed path', () => {
+    expect(MP.readMissionText('Build\nit', opts)).toBe('Build\nit');
+    expect(MP.readMissionText('scripts/.queue/mission/A-1.md', opts)).toBe('MISSION A');
+  });
+  it('never reads a refused path: outside, ../, .env, .claude settings, a link out', () => {
+    for (const s of [path.join(outside, 'secret.md'), '../outside/secret.md', '.env', '.claude/settings.local.json', 'docs/out/secret.md'])
+      expect(MP.readMissionText(s, opts)).toBeNull();
+  });
+});
+
+describe('missionPath: every mission read goes through the shared rule (A2)', () => {
+  const src = (rel: string) => fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator', rel), 'utf8');
+  for (const rel of ['cli/context.mjs', 'queue-board/data/state.mjs', 'hook-context.mjs']) {
+    it(`${rel} uses lib/missionPath.js and resolves no mission path by itself`, () => {
+      const text = src(rel);
+      expect(text).toMatch(/missionPath\.js/);
+      // The old pattern: path.resolve(root, <mission>) read straight with readFileSync.
+      expect(text).not.toMatch(/readFileSync\(\s*path\.resolve\(\s*root\s*,/);
+      expect(text).not.toMatch(/path\.resolve\([^)]*\bo\.mission\b/);
+    });
+  }
+});

@@ -118,4 +118,23 @@ function resolveMissionPath(mission, { roots, dataFolder } = {}) {
   return refused ? { refused } : null;
 }
 
-module.exports = { resolveMissionPath, nameError, hiddenDirsFor, DEFAULT_HIDDEN_DIRS };
+/**
+ * The mission text: the text itself when it spans lines, the file's text when it is a path the rule allows, otherwise
+ * null (a refused path, a missing file or an empty mission is never read). Used by hook-context.mjs classFor.
+ * @param {string} mission the task's mission (a one-line path, or text)
+ * @param {{ roots: string[], dataFolder?: string }} opts as for resolveMissionPath
+ * @returns {string | null}
+ */
+function readMissionText(mission, opts = {}) {
+  const s = String(mission ?? '');
+  if (s.includes('\n')) return s;
+  const found = resolveMissionPath(s, opts);
+  if (!found?.file) return null;
+  try {
+    return fs.readFileSync(found.file, 'utf8');
+  } catch {
+    return null; // error-ignored: removed between the check and the read; the caller falls back to o.class
+  }
+}
+
+module.exports = { resolveMissionPath, readMissionText, nameError, hiddenDirsFor, DEFAULT_HIDDEN_DIRS };
