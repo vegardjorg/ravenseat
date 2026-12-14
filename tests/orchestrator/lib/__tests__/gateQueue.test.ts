@@ -1057,3 +1057,48 @@ describe('GQ-PRIO: the slot wait and the time budget', () => {
     expect(GQ.waitLine([], { now: NOW, slots: 1 })).toContain('The wait counts against the time budget');
   });
 });
+
+// MERGE-REUSE-1 (owner 13.12): BATCH-S19's merge was killed by the wait mode's hard cap (6300 s, lib/waitMode.js) that
+// counted the time it queued for the gate slot. acquireWait credits every real wait to the wait-mode run it belongs to
+// (the file in WAIT_CREDIT_ENV), so the run's cap counts gate time, not time queued.
+describe('MERGE-REUSE-1: a wait for the slot is credited to the wait-mode run', () => {
+  const creditFile = () => path.join(path.dirname(rootDir()), 'run.wait');
+
+  it('a wait that gave up after 10 s is credited 10 s, while it waits; creditSec sums the file', async () => {
+    const root = rootDir();
+    const file = creditFile();
+    holdSlot(root, { pid: 111, started: new Date(NOW).toISOString() });
+    let now = NOW;
+    const env = { [GQ.WAIT_CREDIT_ENV]: file };
+    // What the runner would read at each poll: the credit grows during the wait, not only at its end.
+    const seen: number[] = [];
+    const sleep = async (ms: number) => {
+      seen.push(GQ.creditSec(file));
+      now += ms;
+    };
+    const r = await GQ.acquireWait({ root, slots: 1, who, pid: 7, alive, env, now: () => now, deadline: NOW + 10_000, sleep });
+    expect(r.gaveUp).toBe(true);
+    expect(seen).toEqual([0, 3, 6, 9]);
+    expect(GQ.creditSec(file)).toBe(10);
+    expect(GQ.creditWait(5_500, { env })).toBe(true);
+    expect(GQ.creditSec(file)).toBe(15.5);
+  });
+
+  it('a slot that was free at once credits nothing; no run file in the environment credits nothing', async () => {
+    const file = creditFile();
+    const r = await GQ.acquireWait({ root: rootDir(), slots: 1, who, alive, env: { [GQ.WAIT_CREDIT_ENV]: file }, sleep: async () => {} });
+    expect(r.slot).toBeTruthy();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(GQ.creditWait(60_000, { env: {} })).toBe(false);
+    expect(GQ.creditWait(GQ.CREDIT_MIN_MS - 1, { env: { [GQ.WAIT_CREDIT_ENV]: file } })).toBe(false);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('creditSec: a missing file is 0, a line that is not a whole number of ms is skipped', () => {
+    const file = creditFile();
+    expect(GQ.creditSec(file)).toBe(0);
+    expect(GQ.creditSec(null)).toBe(0);
+    fs.writeFileSync(file, '2000\nx\n-500\n1500\n\n');
+    expect(GQ.creditSec(file)).toBe(3.5);
+  });
+});

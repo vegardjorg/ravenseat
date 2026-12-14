@@ -261,6 +261,47 @@ function longestWaitSec(setup, budgetSec) {
 }
 
 /**
+ * MERGE-REUSE-1 (owner 13.12): the environment variable that names the wait-credit file of the wait-mode run
+ * (lib/waitMode.js) a process belongs to. BATCH-S19's merge was ended by the wait mode's hard cap after a green gate: the
+ * cap counted the time the run queued for the gate slot. Every wait in acquireWait is credited to that file, and the run's
+ * cap adds the credit (lib/waitMode.js capSec), so the cap counts gate time, not time queued. gates.mjs drops the name
+ * from its gate commands' environment, so a project's own tests never credit the run.
+ */
+const WAIT_CREDIT_ENV = 'RAVENSEAT_WAIT_CREDIT';
+/** A wait shorter than this is not credited: a slot taken at once is not a wait. */
+const CREDIT_MIN_MS = 1000;
+
+/**
+ * Credits a wait of `ms` to the wait-mode run named in the environment: one line with the whole milliseconds, appended.
+ * True when a line was written. No run, a short wait or a write error: false (error-ignored: the cap then counts the
+ * wait, as before).
+ */
+function creditWait(ms, { env = process.env } = {}) {
+  const file = env?.[WAIT_CREDIT_ENV];
+  if (!file || !(Number(ms) >= CREDIT_MIN_MS)) return false;
+  try {
+    fs.appendFileSync(file, `${Math.round(Number(ms))}\n`);
+    return true;
+  } catch {
+    return false; // error-ignored: no credit, so the cap counts this wait as before
+  }
+}
+
+/** The seconds credited in a wait-credit file: the sum of its whole, non-negative ms lines. Missing or unreadable: 0. */
+function creditSec(file) {
+  if (!file) return 0;
+  let text = '';
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return 0;
+  }
+  let ms = 0;
+  for (const line of text.split('\n')) if (/^\d+$/.test(line.trim())) ms += Number(line.trim());
+  return ms / 1000;
+}
+
+/**
  * The heartbeat fields a holder writes into holder.json (roadmap 0s V11): how often it beats and after how long without
  * a beat it counts as stale. Each holder carries its own, so projects with other settings (or an older Ravenseat
  * without the fields) can share one folder: every reader judges a holder by what that holder declared.
@@ -1080,13 +1121,21 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *   slots: a number, or a function asked on every poll (GQ-1: slotsReader, so a raised count reaches this waiter).
  *   deadline: the time (ms) the wait gives up (GQ-1: the run's time budget or gateQueue.maxWaitMin, the earlier); null
  *   waits without end, as before.
+ *   env: where WAIT_CREDIT_ENV is read (MERGE-REUSE-1): the time waited is credited to that wait-mode run (creditWait).
  * @returns {Promise<{ slot: object|null, waitSec: number, failedOpen: boolean, gaveUp: boolean, holders: object[] }>}
  *   slot null with failedOpen: the queue could not be used; the caller runs without it. gaveUp: the deadline came
  *   first; holders: who held the slots at the last look.
  */
-async function acquireWait({ root, slots, who = {}, order = null, onWait = () => {}, pollMs = POLL_MS, sleep = pause, now = Date.now, pid = process.pid, alive = pidAlive, deadline = null }) {
+async function acquireWait({ root, slots, who = {}, order = null, onWait = () => {}, pollMs = POLL_MS, sleep = pause, now = Date.now, pid = process.pid, alive = pidAlive, deadline = null, env = process.env }) {
   const t0 = now();
   const waited = () => Math.round((now() - t0) / 100) / 10;
+  // MERGE-REUSE-1: the part of the wait not yet credited to the wait-mode run (creditWait skips less than CREDIT_MIN_MS,
+  // so a short rest stays here until the next poll).
+  let credited = t0;
+  const creditSoFar = () => {
+    const t = now();
+    if (creditWait(t - credited, { env })) credited = t;
+  };
   const slotsNow = () => {
     const n = typeof slots === 'function' ? slots() : slots;
     return Number.isInteger(n) && n >= 1 ? n : 1;
@@ -1159,10 +1208,14 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
       }
       // GQ-1 item 1: the wait has an end (the run's budget or gateQueue.maxWaitMin), so no holder can keep it forever.
       if (deadline != null && now() >= deadline) return { slot: null, waitSec: waited(), failedOpen: false, gaveUp: true, holders: lastHolders };
+      // MERGE-REUSE-1: credited while it waits, so the runner's cap moves on before it is reached mid-wait.
+      creditSoFar();
       await sleep(deadline != null ? Math.max(1, Math.min(pollMs, deadline - now())) : pollMs);
     }
   } finally {
     leaveLine(file);
+    // MERGE-REUSE-1: the time queued (a slot, gave up, or failed open) never counts against the run's hard cap.
+    creditSoFar();
   }
 }
 
@@ -1417,6 +1470,10 @@ module.exports = {
   waitEnd,
   RUN_WAITS,
   longestWaitSec,
+  WAIT_CREDIT_ENV,
+  CREDIT_MIN_MS,
+  creditWait,
+  creditSec,
   priorityText,
   staleReason,
   readSlot,
