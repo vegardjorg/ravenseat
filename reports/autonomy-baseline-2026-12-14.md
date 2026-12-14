@@ -120,7 +120,7 @@ by hand steps are tasks with many review items or many WIRE lines, each closed b
 
 ## Transcript files
 
-Claude Code project folder `C:\Users\vegar\.claude\projects\c--prosjekter-claude-cowie-qeue\`:
+Claude Code project folder `~/.claude/projects/c--prosjekter-claude-cowie-qeue/`:
 
 | File | Span | Role |
 |---|---|---|
@@ -144,7 +144,8 @@ transcripts in the session folders are not.
 
 Run (from the transcript folder above, read only). A second run on the same transcripts and the frozen snapshot gave a
 byte-identical `out.json` before commit (a checkout may turn LF into CRLF; compare with `git diff --no-index` or
-ignoring line endings):
+ignoring line endings). The committed `out.json` is the lasting record of this baseline: a rerun works only while the
+two transcripts exist, and Claude Code removes old transcripts after `cleanupPeriodDays` (30 days by default).
 
 ```
 node <repo>/reports/autonomy-baseline-2026-12-14/baseline.mjs 2026-12-07T14:00:00Z 2026-12-14T14:00:00Z <repo>/reports/autonomy-baseline-2026-12-14 f5e1ce94-af39-4a6e-b567-32c0a04a108a.jsonl cabab962-ee78-4d88-b8ba-c00313cbd914.jsonl > out.json
