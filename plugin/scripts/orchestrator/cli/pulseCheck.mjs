@@ -102,7 +102,7 @@ import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, autoAcceptIn, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
-import { batchPulseItem } from './merge.mjs';
+import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
 import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
 
@@ -388,8 +388,8 @@ function autoAcceptItems(queue) {
  * MB-1: review tasks that pay to merge as one batch (cli/merge.mjs batchPulseItem, lib/batchMerge.js batchTrigger):
  * one MERGE BATCH item while the rule holds, with the read-only plan as the next command. Nothing is merged here.
  */
-function batchItems(queue) {
-  const b = batchPulseItem(queue);
+function batchItems(queue, { entries = null } = {}) {
+  const b = batchPulseItem(queue, { entries });
   return b ? [b.line] : [];
 }
 
@@ -649,15 +649,21 @@ const AUTO_PLAN_MS = 10 * 60 * 1000;
 const autoEnv = () => ({ ...process.env, QUEUE_STUCK_PIGGYBACK: 'off', QUEUE_WAIT: 'off' });
 const baseHead = () => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]) ?? '').trim() || null;
 
-/** The tasks ready to merge (lib/batchMerge.js mergeReady), oldest delivery first. Read only. */
-function autoReady(queue, found) {
+/**
+ * The tasks ready to merge (lib/batchMerge.js mergeReady), oldest delivery first. Read only. BM-AUDIT-2 (P1-4.1): a
+ * task ready on receive's record is checked against the evidence store too (cli/merge.mjs evidenceGate; `entries` is
+ * the pulse's one reader), so a red entry on its tip keeps it out of the count.
+ */
+function autoReady(queue, found, { entries = evidenceReader() } = {}) {
   const pending = new Map((found ?? []).map((d) => [d.id, d.status ?? 'a report']));
   return (queue.tasks ?? [])
     .filter((o) => o.status === 'review')
     .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')))
     .filter((o) => {
       const tip = String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null;
-      return BM.mergeReady(o, { tip, unreceived: pending.get(o.id) ?? null, blockCode: L.openBlockOf(o)?.code ?? null }).ok;
+      const f = { tip, unreceived: pending.get(o.id) ?? null, blockCode: L.openBlockOf(o)?.code ?? null };
+      if (!BM.mergeReady(o, f).ok) return false;
+      return BM.mergeReady(o, { ...f, gate: evidenceGate(o, tip, entries) }).ok;
     })
     .map((o) => o.id);
 }
@@ -710,11 +716,19 @@ function autoRunSteps(ids, { say }) {
   const steps = [];
   let left = [];
   let lost = false;
-  const plan = run(['merge', '--batch', '--plan', ...ids], AUTO_PLAN_MS);
+  // BM-AUDIT-2 (P1-4.2): the plan as JSON (merge --batch --plan --json, lib/batchMerge.js planFromJson), never a regex on
+  // its text: a NOTE or WARN line, or a new wording, cannot be read as a task id. Its text lines go to the run's log.
+  const plan = run(['merge', '--batch', '--plan', '--json', ...ids], AUTO_PLAN_MS);
+  const parsed = plan.code === 0 ? BM.planFromJson(plan.out) : null;
   say(`AUTO BATCH plan for ${ids.join(' ')} (exit ${plan.code}):`);
-  if (plan.out) say(plan.out);
-  if (plan.code === 0) {
-    const s = BM.autoSteps(BM.parsePlan(plan.out), ids);
+  // The log keeps the plan as people read it: any other output, then the plan's own text lines from the JSON.
+  const shown = parsed
+    ? [...plan.out.split(/\r?\n/).filter((l) => !l.trim().startsWith('{')), ...parsed.lines].join('\n').trim()
+    : plan.out;
+  if (shown) say(shown);
+  if (plan.code === 0 && !parsed) say('AUTO BATCH: the plan gave no JSON line; nothing was merged.');
+  if (parsed) {
+    const s = BM.autoSteps(parsed, ids);
     left = s.left;
     for (const step of s.steps) {
       // The lock is still ours (a stale takeover elsewhere would show here): else stop before the next merge.
@@ -779,12 +793,12 @@ function spawnAutoBatch(ids, { onError = null } = {}) {
  * under the test runner: lib/batchMerge.js autoInline). Returns { started, active, lines, quiet }: active (a run started or going) drops the MERGE BATCH item, which
  * would only point at the same merge; `quiet` lines are shown like GATE QUEUE (with items or --include-owner). Never throws.
  */
-function autoBatchStep(queue, { found = [], now = Date.now() } = {}) {
+function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidenceReader() } = {}) {
   const none = { started: false, active: false, lines: [], quiet: [] };
   try {
     const threshold = autoThreshold();
     if (!threshold) return none;
-    const d = batchDecision({ queue, ready: autoReady(queue, found), lock: BM.readAutoLock(FOLDER, { now }), memory: BM.readAutoMemory(FOLDER), base: baseHead() });
+    const d = batchDecision({ queue, ready: autoReady(queue, found, { entries }), lock: BM.readAutoLock(FOLDER, { now }), memory: BM.readAutoMemory(FOLDER), base: baseHead() });
     const ready = d.ids;
     const slots = [...(d.line ? [d.line] : []), ...RH.heldLines(queue.tasks ?? [], { cli: CLI, what: 'auto-batch' })];
     if (d.state === 'below') return slots.length ? { ...none, quiet: slots } : none;
@@ -1064,7 +1078,10 @@ export function cmdPulseCheck() {
   const gate = gateSnapshot();
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
   const sweep = stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
-  const auto = autoBatchStep(seen, { found });
+  // BM-AUDIT-2 (P1-1): one reader of the evidence store for the auto batch's count and the MERGE BATCH item (read once,
+  // and only when one of them needs it); both get this pulse's queue, so neither reads queue.json again.
+  const entries = evidenceReader();
+  const auto = autoBatchStep(seen, { found, entries });
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   const head = [
     ...deliveryItems(seen, scratch, found),
@@ -1084,7 +1101,7 @@ export function cmdPulseCheck() {
     ...require('./lib/reviewIdle.js')
       .reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI })
       .filter((l) => !named(l.split(' ')[1].replace(/:$/, ''))),
-    ...(auto.active ? [] : batchItems(queue)),
+    ...(auto.active ? [] : batchItems(queue, { entries })),
     ...conflictPulseItems(),
     ...autoAcceptItems(queue),
     ...inspectionItems(),

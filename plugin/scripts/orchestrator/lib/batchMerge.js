@@ -677,6 +677,10 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
       return { id: null, index: -1, how: `the failing files are red on the base ${short(base)} too: the base, not a task`, runs, fullRuns: 0, atBase: true };
     if (n === 1) return { id: chain[0].id, index: 0, how: 'the only task in the batch (red on it, green on the base)', runs, fullRuns: 0 };
     const mapped = mapFailing(failing, chain, filesOf);
+    // BM-AUDIT-2 (P1-3): what the mapped check proved narrows the search. Red is known on the tip (k = n) and green on the
+    // base (k = 0); green on the prefix up to the mapped task moves lo there, red before it moves hi there.
+    let lo = 0;
+    let hi = n;
     if (mapped.length === 1) {
       const i = chain.findIndex((c) => c.id === mapped[0]);
       // Red on the tip (k = n) and green on the base (k = 0) are known already.
@@ -694,8 +698,10 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
         greenBefore = !before;
       }
       if (redAt && greenBefore) return { id: chain[i].id, index: i, how: 'its own diff holds a failing test file, checked on its prefix', runs, fullRuns: 0 };
+      if (!redAt) lo = i + 1;
+      else hi = i;
     }
-    const s = firstRed(0, n, (k) => filesRed(prefixAt(base, chain, k)));
+    const s = firstRed(lo, hi, (k) => filesRed(prefixAt(base, chain, k)));
     if (s.notRun) return noVerdict('a prefix of the batch', runs + s.runs, 0);
     return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the failing files are red', runs: runs + s.runs, fullRuns: 0 };
   }
@@ -1157,7 +1163,8 @@ function partialReason(o, f = {}) {
  * PARTIAL), the quick gate green on exactly its branch tip, and no open block. The merge itself checks everything else
  * (eligibility, the solo merge's checks); this is only the count that starts a run. Pure.
  * @param {object} o the task
- * @param {{ tip?: string|null, unreceived?: string|null, blockCode?: string|null }} f
+ * @param {{ tip?: string|null, unreceived?: string|null, blockCode?: string|null, gate?: string|null }} f
+ *   gate: tipGate's fact for the tip from the evidence store (null or left out when evidence is off).
  * @returns {{ ok: boolean, reason: string|null }}
  */
 function mergeReady(o, f = {}) {
@@ -1173,6 +1180,9 @@ function mergeReady(o, f = {}) {
   if (f.blockCode) return no(`an open block (${f.blockCode})`);
   // RV-BM2: a receive gate deferred or stopped at its budget on this tip counts too (the batch gate decides it).
   if ((o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) && !recordWaived(o, f.tip)) return no('no green quick gate on its tip');
+  // BM-AUDIT-2 (P1-4.1): the evidence store has the last word over receive's record (tipGate on the store, as batchFacts
+  // reads it): a red entry on the tip after a deferred or timed-out receive gate is not ready, so no run starts for it.
+  if (f.gate === 'red') return no('the gate evidence on its tip is red');
   return { ok: true, reason: null };
 }
 
@@ -1297,6 +1307,44 @@ function moveStaleLock(file, { pid, now, alive }) {
   return holder;
 }
 
+/** A temp file of its own next to `file` (pid, time and a random part, so two writers never share one). */
+const tempOf = (file) => `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+/**
+ * BM-AUDIT-2 (P1-4.3): writes `text` whole to a temp file, then puts it in place with a rename (lib/stateFile.js
+ * renameWithRetry: a Windows lock is retried), so a reader sees the old file or the new one, never half of one. The
+ * temp file is removed on any failure.
+ */
+function writeWhole(file, text) {
+  const tmp = tempOf(file);
+  try {
+    fs.writeFileSync(tmp, text);
+    require('./stateFile.js').renameWithRetry(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * BM-AUDIT-2 (P1-4.3): an exclusive create of `file` with `text` that is whole from the first moment: the temp file is
+ * written first, then hard-linked to the name (a link never overwrites: EEXIST when the file is there, as the 'wx' flag).
+ * Where links are not supported, the 'wx' create as before.
+ */
+function createWhole(file, text) {
+  const tmp = tempOf(file);
+  try {
+    fs.writeFileSync(tmp, text);
+    try {
+      fs.linkSync(tmp, file);
+    } catch (e) {
+      if (e?.code === 'EEXIST') throw e;
+      fs.writeFileSync(file, text, { flag: 'wx' }); // no hard links on this file system
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
 /**
  * Takes the lock for one run (an exclusive create, so two runs never both get it). A stale lock (readAutoLock null) is
  * moved aside (moveStaleLock) and the create tried once more. The run checks it still holds the lock before each step
@@ -1309,7 +1357,7 @@ function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null,
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       fs.mkdirSync(folder, { recursive: true });
-      fs.writeFileSync(file, body, { flag: 'wx' });
+      createWhole(file, body);
       return { ok: true };
     } catch (e) {
       if (e?.code !== 'EEXIST') return { ok: false, held: null, error: String(e?.message ?? e) };
@@ -1341,7 +1389,7 @@ function refreshAutoLock(folder, { pid = process.pid, now = Date.now() } = {}) {
   try {
     const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (lock?.pid !== pid) return false;
-    fs.writeFileSync(file, JSON.stringify({ ...lock, at: new Date(now).toISOString() }));
+    writeWhole(file, JSON.stringify({ ...lock, at: new Date(now).toISOString() }));
     return true;
   } catch {
     return false; // error-ignored: no lock of ours to refresh
@@ -1362,7 +1410,7 @@ function readAutoMemory(folder) {
 function writeAutoMemory(folder, memory) {
   try {
     fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, AUTO_MEMORY), `${JSON.stringify(memory, null, 2)}\n`);
+    writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(memory, null, 2)}\n`);
     return true;
   } catch {
     return false;
@@ -1391,6 +1439,91 @@ function parsePlan(text) {
     const n = /^NEXT BATCH ([^\s:]+): (.*)$/.exec(line);
     if (n) out.next.push({ id: n[1], reason: n[2] });
   }
+  return out;
+}
+
+/**
+ * BM-AUDIT-2 (P1-4.2): the plan of `merge --batch --plan --json` (cli/merge.mjs cmdMergeBatch), in parsePlan's shape. The
+ * JSON object is the last line of stdout that parses to an object with a verdict and a chain; anything printed before
+ * it (a warning, a note) is never read as a task id. null when there is no such line. Pure.
+ * @returns {{ verdict: 'BATCH'|'SOLO'|null, chain: string[], solo: { id: string, reason: string }[], next: { id: string, reason: string }[], lines: string[] }|null}
+ */
+function planFromJson(text) {
+  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{'));
+  const pairs = (list) =>
+    (Array.isArray(list) ? list : [])
+      .filter((x) => x && typeof x.id === 'string' && TASK_ID.test(x.id))
+      .map((x) => ({ id: x.id, reason: String(x.reason ?? '') }));
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let p;
+    try {
+      p = JSON.parse(lines[i]);
+    } catch {
+      continue; // error-ignored: not the plan's line
+    }
+    if (!p || typeof p !== 'object' || !Array.isArray(p.chain) || !('verdict' in p)) continue;
+    return {
+      verdict: p.verdict === 'BATCH' || p.verdict === 'SOLO' ? p.verdict : null,
+      chain: p.chain.filter((id) => typeof id === 'string' && TASK_ID.test(id)),
+      solo: pairs(p.solo),
+      next: pairs(p.next),
+      lines: (Array.isArray(p.lines) ? p.lines : []).map(String),
+    };
+  }
+  return null;
+}
+
+/**
+ * BM-AUDIT-2 (P1-1): `read` called at most once, on the first call, its value (or its error) kept for every later call:
+ * a pulse reads queue.json and the evidence store once, however many tasks are in review. A read that is never needed
+ * is never made.
+ */
+function readOnce(read) {
+  let state = null;
+  return () => {
+    if (!state) {
+      try {
+        state = { value: read() };
+      } catch (e) {
+        state = { error: e };
+      }
+    }
+    if (state.error) throw state.error;
+    return state.value;
+  };
+}
+
+/** The verdict word of verdictLine's text ('BATCH' or 'SOLO'). Pure. */
+const verdictOf = (line) => (String(line ?? '').startsWith('BATCH ') ? 'BATCH' : 'SOLO');
+
+/**
+ * BM-AUDIT-2 (P1-1): the files a task adds or changes (git diff --diff-filter=ACMR --name-only) from its name-status
+ * changes (lib/mergeGuard.js readDiff), so no second git diff is run: the new path of a rename or a copy. Pure.
+ * @param {{ status: string, paths: string[] }[]} changes
+ */
+function addedFiles(changes) {
+  const out = [];
+  for (const c of changes ?? []) {
+    const s = String(c?.status ?? '').charAt(0);
+    if (!s || !'ACMR'.includes(s)) continue;
+    const p = Array.isArray(c.paths) ? c.paths[c.paths.length - 1] : null;
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+/**
+ * BM-AUDIT-2 (P1-3.2): the environment of a culprit search's red-files run, as gates.mjs gave the batch gate's commands:
+ * QUEUE_GATE_BASE is the base head (gates.mjs --track-base) and QUEUE_GATE_RUN 'evidence' (lib/trackDiff.js
+ * gateRunKind for a run that records evidence), never the caller's values. The temp folder is the heavy run's own
+ * (cli/heavy.mjs, FR-22). Pure: returns a new object.
+ */
+function filesRunEnv(env, { base }) {
+  const TD = require('./trackDiff.js');
+  const out = { ...(env ?? {}) };
+  delete out.QUEUE_GATE_BASE;
+  if (base) out.QUEUE_GATE_BASE = base;
+  out[TD.GATE_RUN_ENV] = TD.gateRunKind({ wanted: true, mainTree: false });
   return out;
 }
 
@@ -1489,4 +1622,10 @@ module.exports = {
   autoRunIds,
   autoRunRefusal,
   autoInline,
+  // BM-AUDIT-2: one read per pulse, the plan as JSON, the added files from name-status, the red-files run's environment
+  readOnce,
+  planFromJson,
+  verdictOf,
+  addedFiles,
+  filesRunEnv,
 };
