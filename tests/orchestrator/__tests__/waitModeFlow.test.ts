@@ -10,7 +10,7 @@
 // prints RUNNING (exit 75) and keeps running after the call ended, and the printed next command shows the rest of the
 // output once and ends with the run's exit code; (3) the same gates on the same commit are never started twice while one
 // runs: a second call waits for the first run; (4) a run over the hard cap is ended and reported red as timed out;
-// (5) wait.blockSec 0 (or QUEUE_WAIT=off) keeps the old blocking behaviour; (6) an unknown run id is a usage error.
+// (5) QUEUE_WAIT=off keeps the old blocking behaviour; (6) an unknown run id is a usage error.
 // Small budgets come from QUEUE_WAIT_BLOCK_SEC and QUEUE_WAIT_HARD_SEC so the tests stay fast.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -204,13 +204,9 @@ describe('wait mode for long calls', () => {
     }
   }, 180_000);
 
-  it('wait.blockSec 0 and QUEUE_WAIT=off keep the old blocking call', async () => {
-    const off = project([fakeGate('ran.txt', 2500)], { wait: { blockSec: 0 } });
+  it('QUEUE_WAIT=off keeps the old blocking call (wait.blockSec is retired)', async () => {
     const env = project([fakeGate('ran.txt', 2500)]);
-    // Side by side: each 2.5 s gate is waited once for both (SLEEPS-1).
-    const [a, b] = await Promise.all([off.runAsync(['gates', '--quick']), env.runAsync(['gates', '--quick'], { QUEUE_WAIT: 'off', QUEUE_WAIT_BLOCK_SEC: '1' })]);
-    expect(a.code).toBe(0);
-    expect(a.out).toMatch(/ALL GREEN/);
+    const b = await env.runAsync(['gates', '--quick'], { QUEUE_WAIT: 'off', QUEUE_WAIT_BLOCK_SEC: '1' });
     expect(b.code).toBe(0);
     expect(b.out).toMatch(/ALL GREEN/);
     expect(b.out).not.toMatch(/RUNNING/);

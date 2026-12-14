@@ -630,8 +630,8 @@ export function receivePackage({
   // Door and blast radius (lib/mergeDanger.js, MS-1): the track's two lines, from the report, else the reply. One DOOR
   // line, a section in the package for the reviewer, merge_danger on the task for Decisions and the PR body. Written by
   // the agent, so NEVER a guard: missing or malformed is "not stated", nothing is blocked or approved by it. A PARTIAL
-  // delivery is unfinished, so it gets none. mergeDanger.show off (lib/doorShow.js): none either, so the line, the
-  // section and the record are all left out (and an earlier record is removed below).
+  // delivery is unfinished, so it gets none. lib/doorShow.js on() is always true since SETTINGS-CUT-B (mergeDanger.show
+  // is retired); the doorOn branches below are kept for a later clean-up.
   const MDG = require('./lib/mergeDanger.js');
   const doorOn = require('./lib/doorShow.js').on(CONFIG);
   const dangerValues = result?.status === 'PARTIAL' || !doorOn ? null : MDG.fromTrack({ report: reportText, reply: trackReply });
@@ -647,9 +647,9 @@ export function receivePackage({
   const fixKind = FT.fixKind(o0, { gateLine: !!(KBG.parseGate(reportText) ?? KBG.parseGate(trackReply)) });
   if (redBase && fixKind) redBase.fix = fixKind;
   // One line, not two: for a fix without a proven red test, the fix line says what the red on base line would, and more.
-  // gates.fixWithoutTestWarning false leaves only the plain red on base line (FT.fixLineOn).
+  // The fix line is always on.
   const fixLine =
-    result?.status === 'PARTIAL' || !FT.fixLineOn(CONFIG) ? null : FT.receiveLine(id, { fix: fixKind, task: o0, record: redBase, strict: FT.strictOn(CONFIG), cli: CLI });
+    result?.status === 'PARTIAL' ? null : FT.receiveLine(id, { fix: fixKind, task: o0, record: redBase, strict: FT.strictOn(CONFIG), cli: CLI });
   const redBaseLine = fixLine ?? RB.summaryLine(id, redBase);
   if (redBaseLine) console.log(redBaseLine);
   // Files another active task owns (lib/mergeGuard.js foreignOwners): the merge will stop on them, so say it now, while a

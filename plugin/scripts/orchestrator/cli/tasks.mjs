@@ -208,6 +208,14 @@ export function cmdMode() {
 /** `ravenseat add` (the usage is at the top of queue.mjs). */
 export function cmdAdd() {
   const LITE = LM.isLite(CONFIG);
+  // TOKEN-8: the queue rules from the live config and the project register, printed on request and under an add error.
+  const rulesText = (projects) => sc().addRulesText({ config: CONFIG, projects, ravenseat: CLI });
+  if (a.includes('--rules')) {
+    console.log(rulesText(read().projects ?? {}));
+    return;
+  }
+  // A refusal that carries the rules once; a batch says plainly that none of its tasks was written.
+  const refuse = (message, projects) => die(`${message}\n${rulesText(projects ?? {})}`);
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
@@ -242,7 +250,7 @@ export function cmdAdd() {
     source = JSON.stringify(q.task);
   }
   if (!source)
-    die(LITE ? 'add requires a title: ravenseat add "Fix the login bug" (or --file/--json)' : "add requires --file <task.json> or --json '{...}'");
+    refuse(LITE ? 'add requires a title: ravenseat add "Fix the login bug" (or --file/--json)' : "add requires --file <task.json> or --json '{...}'", read().projects);
   let content;
   try {
     content = JSON.parse(source);
@@ -347,7 +355,7 @@ export function cmdAdd() {
     const { errors } = sc().addCheckLines(withMissionText(n), { config: CONFIG, baseFiles, lite: LITE, ravenseat: CLI });
     for (const e of errors) addErrors.push(`${n.id ?? '(without id)'}: ${e}`);
   }
-  if (addErrors.length) die(`Nothing added:\n  ${addErrors.join('\n  ')}`);
+  if (addErrors.length) refuse(`Nothing added${newOnes.length > 1 ? ` (${newOnes.length} tasks checked together, none written)` : ''}:\n  ${addErrors.join('\n  ')}`, read().projects);
   // CHANGELOG-FRAG-1: no task owns CHANGELOG.md; the track writes changelog.d/<id>.md and merge folds it in.
   const CF = require('./lib/changelogFrag.js');
   // Review 13.12 P2: these lines are said after the add has passed validation and been saved, never before a
@@ -460,7 +468,11 @@ export function cmdAdd() {
       const s = L.smallTaskError({ status: 'waiting', ...n, content_min: track ? undefined : n.content_min }, after, queue.resolved);
       if (s.length) error.push(`${n.id ?? '(without id)'}: ${s.join('; ')}`);
     }
-    if (error.length) die(`Nothing added:\n  ${error.join('\n  ')}`);
+    if (error.length)
+      refuse(
+        `Nothing added${newOnes.length > 1 ? ` (${newOnes.length} tasks checked together, none written)` : ''}:\n  ${error.join('\n  ')}`,
+        queue.projects,
+      );
     const result = [];
     for (const n of newOnes) {
       // An agent (track, reviewer, fold/investigation agent) adds proposals, not work that starts by itself.

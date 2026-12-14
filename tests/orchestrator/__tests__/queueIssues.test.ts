@@ -419,9 +419,9 @@ describe('the merge commit of a linked task', () => {
     expect(message).not.toMatch(/Closes|Fixes/i);
   });
 
-  it('names the repo for an issue elsewhere, and leaves it out with issues.refsTrailer false or no link', () => {
+  it('names the repo for an issue elsewhere, leaves it out with no link, and ignores the retired issues.refsTrailer', () => {
     expect(mergeRepo({}, { repo: 'other/lib', number: 7 }).message).toMatch(/Refs: other\/lib#7$/);
-    expect(mergeRepo({ issues: { refsTrailer: false } }, { repo: 'acme/tool', number: 12 }).message).not.toMatch(/Refs:/);
+    expect(mergeRepo({ issues: { refsTrailer: false } }, { repo: 'acme/tool', number: 12 }).message).toMatch(/Refs:/);
     expect(mergeRepo({}, null).message).not.toMatch(/Refs:/);
   });
 });

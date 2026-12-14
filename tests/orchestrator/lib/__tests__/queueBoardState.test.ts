@@ -41,9 +41,9 @@ function boardInNode(queue: { now: number }, times: number): { ms: number; out: 
     "const queue = JSON.parse(require('fs').readFileSync(0, 'utf8'));",
     'let ms = Infinity, out = null;',
     `for (let i = 0; i < ${times}; i++) {`,
-    '  const t0 = performance.now();',
+    '  const c0 = process.cpuUsage();',
     '  out = B.board(queue, { now: queue.now });',
-    '  ms = Math.min(ms, performance.now() - t0);',
+    '  const c = process.cpuUsage(c0); ms = Math.min(ms, (c.user + c.system) / 1000);',
     '}',
     'process.stdout.write(JSON.stringify({ ms, out }));',
   ].join('\n');

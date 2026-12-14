@@ -79,19 +79,10 @@ function laterFiles(sha) {
 function takeLock(id) {
   const got = ML.acquire(FOLDER, { task: id, command: 'undo' });
   if (!got.ok) {
-    const h = got.holder;
-    // No holder seen (PL-FINDING-7): the same words as lib/mergeLock.js heldMessage, so an empty .mergeLock folder is
-    // never called an unreadable lock file.
-    // Only an old merge.lock file (got.file is not the lock folder) is a lock file that cannot be read.
+    // The text is lib/undoMerge.js lockRefusal (PL-FINDING-7). Only an old merge.lock file (got.file is not the lock
+    // folder) is a lock file that cannot be read.
     const folderLock = path.basename(String(got.file ?? '')) === path.basename(ML.lockFile(FOLDER));
-    const noHolder =
-      got.seen || folderLock
-        ? `the merge lock is in the way, but no running merge was seen in it: ${got.seen ?? 'no holder that could be read (an empty lock folder or a token that cannot be read)'}`
-        : 'another merge may be running (the lock file cannot be read)';
-    die(
-      `${CLI} undo ${id}: ${h ? `${h.command ?? 'merge'} ${h.task ?? '?'} is running (pid ${h.pid ?? '?'} on ${h.host ?? '?'}, started ${h.started ?? '?'})` : noHolder}. ` +
-        `One merge or undo at a time: wait for it, then run ${CLI} undo ${id} again. If no merge runs, delete ${got.file}. Nothing was done.`,
-    );
+    die(UM.lockRefusal({ id, ravenseat: CLI, file: got.file, holder: got.holder ?? null, seen: got.seen ?? null, folderLock }));
   }
   let released = false;
   const release = () => {

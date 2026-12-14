@@ -717,12 +717,12 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
   });
 });
 
-// TEST-CONSOL-1 scenario 3: a fix round with reviewItems.deltaClose false, and set done on the items it leaves open, with
-// the stop switch on and then off (was two projects of its own in 'set done and the stop switch').
-describe('a fix round without delta close, then set done and the stop switch', () => {
+// TEST-CONSOL-1 scenario 3: set done on the items a fix round records, with the stop switch on and then off (was two
+// projects of its own in 'set done and the stop switch'). The delta close is always on since SETTINGS-CUT-B.
+describe('a fix round, then set done and the stop switch', () => {
   let p: Project;
   beforeAll(() => {
-    p = reviewed({ reviewItems: { deltaClose: false } });
+    p = reviewed();
   });
 
   it('resume --reason fix records the items (before any merge), and set done refuses with an open item', () => {
@@ -733,20 +733,8 @@ describe('a fix round without delta close, then set done and the stop switch', (
     expect(s.all).toMatch(/NOT DONE: A has 3 open review item/);
   });
 
-  it('reviewItems.deltaClose false leaves the items of a green delta review open', () => {
-    // The resume above detached the worktree (WT-FREE-B), as the new agent's prepare-track --continue re-attaches it.
-    p.g(['switch', '-q', 'queue/A'], p.worktree);
-    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
-    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
-    p.report(`${RES}\n\n# Report A, fix round\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
-    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
-    expect(p.run(['review-item', 'A']).code).toBe(0);
-    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.status).toBe('open');
-  });
-
   it('reviewItems.stop false lets set done pass with the items open, and says so', () => {
-    p.setConfig({ reviewItems: { deltaClose: false, stop: false } });
+    p.setConfig({ reviewItems: { stop: false } });
     const s = p.run(['set', 'A', 'done']);
     expect(s.code, s.all).toBe(0);
     expect(s.all).toMatch(/REVIEW ITEM STOP OFF/);

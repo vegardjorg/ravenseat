@@ -22,6 +22,23 @@ afterAll(() => {
   for (const d of made) fs.rmSync(d, { recursive: true, force: true });
 });
 
+// TSTL-5: a speed cap on pure computation counts the CPU time of this thread, not wall time (a busy machine stretches
+// wall time without any code change). Node 20 has no threadCpuUsage: the smaller of the process CPU time and the wall
+// time is still an upper bound of this thread's time, so the cap never gets looser.
+function cpuMs(fn: () => void): number {
+  const thread = (process as { threadCpuUsage?: (prev?: NodeJS.CpuUsage) => NodeJS.CpuUsage }).threadCpuUsage;
+  const t0 = performance.now();
+  const p0 = process.cpuUsage();
+  const th0 = thread?.call(process);
+  fn();
+  if (thread && th0) {
+    const th = thread.call(process, th0);
+    return (th.user + th.system) / 1000;
+  }
+  const p = process.cpuUsage(p0);
+  return Math.min(performance.now() - t0, (p.user + p.system) / 1000);
+}
+
 describe('withTemp', () => {
   it('points all three variables to the folder and leaves the rest alone', () => {
     const env = GT.withTemp({ PATH: 'x', TEMP: 'old', TMP: 'old', TMPDIR: 'old' }, 'new');
@@ -164,8 +181,6 @@ describe('usage: the doctor line', () => {
 
   it('stays fast at the size that made it worth having: names only, no sizes', () => {
     const names = Array.from({ length: 200_000 }, (_, i) => `pip-${i}`);
-    const t0 = Date.now();
-    GT.doctorLine(names);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(cpuMs(() => GT.doctorLine(names))).toBeLessThan(2000);
   });
 });

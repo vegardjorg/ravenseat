@@ -15,7 +15,11 @@
 //   - how many compactions the session has behind it, and the mode (limits.autocompact, `queue.mjs compact auto|manual`),
 //   - the "Now" part of the handover note (at most 40 lines, lib/queueHandover.js), never the whole note,
 //   - the "## Orchestrator rules" block of CLAUDE.queue.md, read at run time (one source; the skills are summarized away).
-// The text is built and trimmed (about 3k tokens) in lib/contextGuard.js (afterCompactText), with tests.
+// The text is built and trimmed (about 3k tokens) in lib/contextGuard.js (afterCompactText), with tests. TOKEN-17: the
+// stop or drain state, the active tasks, the next decision and the owner's last messages are a core with room reserved
+// first; the rules, the snapshot, the "Now" part, the other questions and the queue view each have their own cap. The
+// compaction forgets the quiet reminder records of this session only (ownerWait.forgetQuiet with the session id), and
+// the decide line counts as given only when it fitted in the text.
 //
 // Automatic resume: an automatic compaction
 // in the middle of a turn continues the turn by itself, so the instruction works at once. A SessionStart hook can NOT start
@@ -226,20 +230,23 @@ async function main() {
     }
   }
 
-  try { require('./lib/ownerWait.js').forgetQuiet(QUEUE_FOLDER); } catch { /* error-ignored: OQ-QUIET, the next pulse then stays quiet on an unchanged set */ }
+  // TOKEN-17: only this session's quiet records go (the hook's and the cursor's key for this session id); another
+  // session that shares the data folder keeps its own, so it is not reminded again by this compaction.
+  try { require('./lib/ownerWait.js').forgetQuiet(QUEUE_FOLDER, { session: sessionId }); } catch { /* error-ignored: OQ-QUIET, the next pulse then stays quiet on an unchanged set */ }
   try { require('./lib/pulseSaid.js').forget(QUEUE_FOLDER); } catch { /* error-ignored: TOKEN-5, the shown lines then come back after 60 min */ }
   const queue = readJson(QUEUE_FILE);
   // A checkpoint whose stage is not done yet (PG-4) is not an open question for the owner yet.
   const question = queue ? L.questionOverview(queue).filter((r) => !r.resolved && !r.hidden) : [];
   // The owner reminder (REMIND-HOOK): the same decide-list line as hook-context.mjs, from one lib function (REMIND-LIB).
-  const waitingLine = (() => {
+  const at = Date.now();
+  const reminder = K.ownerQuestions?.reminder;
+  const decide = (() => {
     try {
       const OW = require('./lib/ownerWait.js');
-      if (K.ownerQuestions?.reminder === 'off' || OW.inTrackSession(input)) return '';
-      const line = OW.decideLine(queue, { reminder: K.ownerQuestions?.reminder, now: Date.now() });
-      return line ? `\n${line}` : '';
+      if (reminder === 'off' || OW.inTrackSession(input)) return null;
+      return OW.decideLine(queue, { reminder, now: at });
     } catch {
-      return ''; // error-ignored: a reminder only, the hook fails open
+      return null; // error-ignored: a reminder only, the hook fails open
     }
   })();
   const text = KV.afterCompactText({
@@ -257,27 +264,50 @@ async function main() {
     ownerQuestions: K.ownerQuestions,
     // IN-18: the queue-wide drain, one line (null when not drained). Bound orchestrator only (the return above).
     drain: queue ? L.drainLine(queue) : null,
-    rescue: require('./lib/rescuePulse.js').afterCompactOffer({ folder: QUEUE_FOLDER, cfg: K, cli: require('./lib/projectRoot.js').cliCommand() }),
     rules: KV.readOrchestratorRules([
       // The root or the opt-in .ravenseat/ folder (IN-5): projectRoot.configHome decides.
       require('./lib/projectRoot.js').configHome(MAIN_TREE).rulesFile,
       path.join(HERE, '..', '..', 'CLAUDE.queue.md'),
     ]),
+    // TOKEN-17: the core parts (active tasks, the next decision, the owner's last messages, the away rule) are kept
+    // apart, so afterCompactText reserves their room first and a long rule block or question list never cuts them.
+    active: KV.activeTasks(queue),
+    decide,
+    owner: ownerRestore(input),
+    away: awayRule(),
     // V3 (P0-5): inside the capped text, before the queue view, so Claude Code's 10,000-character limit never cuts them.
-    restore: `${waitingLine}${awayRule()}${orchestratorRestore(input)}`,
+    restore: orchestratorRestore(input),
   });
   process.stdout.write(JSON.stringify(HK.context('SessionStart', text)));
+  // TOKEN-17: the reminder counts as given only when it fitted; then the next unchanged turn in hook-context.mjs, which
+  // uses the same session key (ownerWait.hookQuietSession), does not repeat it. Reminder "full" gives it every turn.
+  if (decide && text.includes(decide)) {
+    try {
+      const OW = require('./lib/ownerWait.js');
+      OW.decideLine(queue, { reminder, now: at, quiet: { folder: QUEUE_FOLDER, session: OW.hookQuietSession(sessionId) } });
+    } catch {
+      // error-ignored: the next turn then gives the line once more
+    }
+  }
+}
+
+/** U5 (lib/compactRestore.js) for the bound orchestrator: the owner's last messages verbatim (redacted); '' on any error. */
+function ownerRestore(input) {
+  try {
+    return require('./lib/compactRestore.js').ownerBlockFromFile(input.transcript) || '';
+  } catch {
+    return '';
+  }
 }
 
 /**
- * U5 (lib/compactRestore.js) for the bound orchestrator: the shell and git bullets, the PreCompact snapshot and the
- * owner's last messages verbatim (redacted). Each part bounded; '' on any error.
+ * U5 (lib/compactRestore.js) for the bound orchestrator: the shell and git bullets and the PreCompact snapshot. Each
+ * part bounded; '' on any error.
  */
 function orchestratorRestore(input) {
   try {
     const CR = require('./lib/compactRestore.js');
-    const parts = [CR.SHELL_GIT_BLOCK, CR.readSnapshot(QUEUE_FOLDER, input.session), CR.ownerBlockFromFile(input.transcript)];
-    return `\n\n${parts.filter(Boolean).join('\n\n')}`;
+    return [CR.SHELL_GIT_BLOCK, CR.readSnapshot(QUEUE_FOLDER, input.session)].filter(Boolean).join('\n\n');
   } catch {
     return '';
   }
@@ -308,7 +338,7 @@ function awayRule() {
     const s = require('./lib/awayMode.js').summary(K, require('./lib/queueConfig.js').dataFolder());
     if (!s.on && !s.open) return '';
     return (
-      `\n\nAway mode: ${s.text}. A guard deny that says "Queued for the owner as ask-<n>" is final for that line: work on ` +
+      `Away mode: ${s.text}. A guard deny that says "Queued for the owner as ask-<n>" is final for that line: work on ` +
       'with everything else and name the ask in your summary; never retry the denied line another way, never answer an ' +
       'ask-<n> yourself and never run away apply (the owner does, after /ravenseat:decide).'
     );

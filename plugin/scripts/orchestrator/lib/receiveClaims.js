@@ -32,7 +32,7 @@
 //     task that owns nothing has nothing to hold the diff to, so that part is skipped);
 //   - a contract change: what the queue calls a contract is a protected path (config().protectedPaths, the floor of
 //     lib/mergeGuard.js included), so a touched protected path the task does not own is one line;
-//   - more than receiveChecks.fixRoundMaxLines changed lines (added + removed, default 200: a fix is a few dozen lines;
+//   - more than 200 changed lines (added + removed, default 200: a fix is a few dozen lines;
 //     past 200 it is new work that wants its own review, and binary files count 0).
 // Friction: none. The numstat and name-status receive reads anyway (0 tokens), a warning only. On
 // (receiveChecks.fixRoundLimits): a fix round that grows or leaves its lane is exactly what the delta review can miss.
@@ -52,11 +52,10 @@ const ms = (t) => {
 /** The settings (receiveChecks in queue.config.json), with the defaults of STANDARD. */
 function setupOf(config) {
   const s = config?.receiveChecks ?? {};
-  const max = Number(s.fixRoundMaxLines);
   return {
     claims: s.claims !== false,
     fixRoundLimits: s.fixRoundLimits !== false,
-    fixRoundMaxLines: Number.isInteger(max) && max > 0 ? max : 200,
+    fixRoundMaxLines: 200, // SETTINGS-CUT-B: receiveChecks.fixRoundMaxLines retired
   };
 }
 
@@ -164,7 +163,7 @@ function fixRoundWarnings({ task, gates, changes = [], lines = 0, noDelta = null
   if (g.violations.length)
     out.push(`WARN fix round (${id}): a contract change, ${g.violations.length} protected path(s) the task does not own: ${list(g.violations.map((v) => v.path))}.`);
   if (Number(lines) > set.fixRoundMaxLines)
-    out.push(`WARN fix round (${id}): ${lines} changed lines, over the limit of ${set.fixRoundMaxLines} (receiveChecks.fixRoundMaxLines).`);
+    out.push(`WARN fix round (${id}): ${lines} changed lines, over the limit of ${set.fixRoundMaxLines}.`);
   return out;
 }
 

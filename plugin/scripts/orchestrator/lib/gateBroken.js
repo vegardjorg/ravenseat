@@ -19,7 +19,7 @@
 // the copy, a link or the install failing): setupRed reads gates.mjs's one line in the log, setupVerdict needs no base
 // check (no gate command ran), and the question says so.
 //
-// Setting: gates.brokenVerdict (default true; false = every red gate gives a fix round, as before).
+// Always on (gates.brokenVerdict retired in SETTINGS-CUT-B).
 // Pure, no I/O: cli/merge.mjs reads the gate log, runs the base check and registers the question.
 // Tested in lib/__tests__/gateBroken.test.ts and __tests__/queueGateBroken.test.ts.
 // =============================================================
@@ -28,9 +28,9 @@
 /** The time budget for the one command on the base: a missing program fails in milliseconds. */
 const BASE_CHECK_SEC = 30;
 
-/** On unless gates.brokenVerdict is false. */
-function on(config) {
-  return config?.gates?.brokenVerdict !== false;
+/** Always on since SETTINGS-CUT-B (gates.brokenVerdict retired); the argument is kept for the callers. */
+function on(_config) {
+  return true;
 }
 
 /** A program name as the shells compare it: the base name, lower case, without a Windows launcher extension. */

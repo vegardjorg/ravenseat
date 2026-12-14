@@ -458,6 +458,113 @@ function withoutWindDown(cursor, sessionId) {
 const AFTER_COMPACT_MAX_DRAW = 9_500;
 /** Cap for the handover note's "Now" part inside that text (the queue view is cut first). */
 const AFTER_COMPACT_NOW_MAX = 4_000;
+/**
+ * TOKEN-17: each part of the after-compact text has its own cap (characters). The core (stop or drain state, active
+ * tasks, the next decision, the owner's last messages, the away rule, the resume instruction and the pointer to the full
+ * state) is built first and never trimmed by the parts after it. The rest is shared in this order: orchestrator rules,
+ * the U5 restore (shell and git bullets, snapshot), the other open questions (whole entries only), the handover "Now"
+ * part, then the queue view, which takes what is left.
+ */
+const AFTER_COMPACT_CAPS = Object.freeze({
+  drain: 300,
+  active: 700,
+  decide: 400,
+  owner: 1_200,
+  away: 700,
+  rescue: 600,
+  rules: 3_000,
+  restore: 2_200,
+  now: AFTER_COMPACT_NOW_MAX,
+  questions: 2_000,
+  questionText: 400,
+});
+/** Room kept for the line that names the questions that did not fit (count and ids). */
+const AFTER_COMPACT_OVERFLOW_ROOM = 320;
+/** Task statuses that count as active in the after-compact text. */
+const ACTIVE_STATUSES = new Set(['running', 'picked', 'review']);
+
+/**
+ * Pure (TOKEN-17): the active tasks of a queue (running, picked, review) as { id, status, title }, in queue order.
+ * Empty for a queue without a task list.
+ */
+function activeTasks(queue) {
+  const list = Array.isArray(queue?.tasks) ? queue.tasks : [];
+  return list
+    .filter((t) => t && typeof t === 'object' && ACTIVE_STATUSES.has(t.status))
+    .map((t) => ({ id: String(t.id), status: t.status, title: typeof t.title === 'string' ? t.title : '' }));
+}
+
+/** `s` with whitespace folded, cut to `n` characters with an ellipsis. */
+function shortLine(s, n) {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+}
+
+/**
+ * `text` within `n` characters: whole when it fits, else cut at the last line break in the second half of the room
+ * (else at `n`) with `marker` after it; '' when not even the marker fits.
+ */
+function clip(text, n, marker = '\n… (truncated)') {
+  const t = String(text ?? '');
+  if (t.length <= n) return t;
+  const room = n - marker.length;
+  if (room <= 0) return '';
+  const br = t.lastIndexOf('\n', room);
+  return t.slice(0, br > room / 2 ? br : room) + marker;
+}
+
+/** The active tasks in one line within `cap` characters, whole entries only, "+k more" for the rest. */
+function activeLine(active, cap) {
+  const items = active.map((t) => `${t.id} (${t.status})${t.title ? ` ${shortLine(t.title, 40)}` : ''}`);
+  if (!items.length) return 'Active tasks: none.';
+  const head = `Active tasks (${items.length}): `;
+  const shown = [];
+  for (const it of items) {
+    const rest = items.length - shown.length - 1;
+    const tail = rest > 0 ? `; +${rest} more (ravenseat show)` : '';
+    if ((head + [...shown, it].join('; ') + tail).length > cap) break;
+    shown.push(it);
+  }
+  const more = items.length - shown.length;
+  return head + shown.join('; ') + (more ? `${shown.length ? '; ' : ''}+${more} more (ravenseat show)` : '');
+}
+
+/**
+ * The open questions within `room` characters: whole entries only (a question and all its choices, never cut inside an
+ * option), in the given order; the ones that did not fit are named by count and id on one line.
+ */
+function questionsBlock(question, room) {
+  const list = Array.isArray(question) ? question : [];
+  if (!list.length) return 'No open owner questions.';
+  const entry = (s) =>
+    `  ${s.sp}: ${shortLine(s.text ?? '(missing text)', AFTER_COMPACT_CAPS.questionText)}` +
+    `${s.recommendation ? ` (recommendation: ${shortLine(s.recommendation, 200)})` : ''}` +
+    (Array.isArray(s.choices) && s.choices.length ? s.choices.map((c, i) => `\n    ${i + 1}. ${c}`).join('') : '');
+  const head = `Open owner questions (${list.length}):`;
+  const shown = [];
+  let used = head.length;
+  let i = 0;
+  for (; i < list.length; i++) {
+    const e = entry(list[i]);
+    if (used + 1 + e.length > room) break;
+    shown.push(e);
+    used += 1 + e.length;
+  }
+  const left = list.slice(i).map((s) => String(s.sp));
+  if (!left.length) return [head, ...shown].join('\n');
+  let ids = '';
+  let n = 0;
+  for (; n < left.length; n++) {
+    const next = ids ? `${ids}, ${left[n]}` : left[n];
+    if (next.length > AFTER_COMPACT_OVERFLOW_ROOM - 90) break;
+    ids = next;
+  }
+  const rest = left.length - n;
+  const over =
+    `  ${left.length} more not shown here: ${ids}${rest ? ` +${rest} more` : ''} ` +
+    '(ravenseat decide shows every one with its choices)';
+  return [head, ...shown, over].join('\n');
+}
 
 /**
  * The resume instruction after compaction: what the orchestrator must do right away, without waiting for
@@ -556,8 +663,13 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   before the "Now" part and the questions, so a cut at the cap never reaches it; null/undefined = no block. The
  *   skills that carry the rules are summarized away by compaction, so the bound orchestrator gets them back here.
  *   `ownerQuestions` = config().ownerQuestions; its mode is named in one line (ownerQuestionsModeLine).
- *   `restore` = the hook's own blocks (owner reminder, away rule, U5 restore), placed before the queue view so the view
+ *   `restore` = the hook's lower blocks (U5 shell and git bullets, snapshot), placed before the queue view so the view
  *   is trimmed first and the whole text stays under maxDraw (Claude Code's 10,000-character limit).
+ *   TOKEN-17, the core (built first, each part capped by AFTER_COMPACT_CAPS, never trimmed by a later part):
+ *   `drain` (the stop or drain state), `active` (activeTasks; undefined = no line), `decide` (the next decision,
+ *   ownerWait.decideLine), `owner` (the owner's last messages, compactRestore.ownerBlock), `away` (the away rule) and
+ *   `rescue`, then the resume instruction and a pointer to the full state. The rules, `restore`, the questions (whole
+ *   entries; the rest by count and id), the "Now" part and the queue view each get their own cap after it, in that order.
  */
 function afterCompactText({
   show,
@@ -573,10 +685,16 @@ function afterCompactText({
   rules = null,
   ownerQuestions = undefined,
   drain = null,
-  rescue = null,
   restore = '',
+  active = undefined,
+  decide = null,
+  owner = null,
+  away = null,
 }) {
-  const header = [
+  const C = AFTER_COMPACT_CAPS;
+  const str = (x) => (typeof x === 'string' ? x.trim() : '');
+  // ---- The core (TOKEN-17): built first; every part has its own cap, so nothing after it can cut it. ----
+  const core = [
     `[hook-after-compact] The session has been compacted (compaction no. ${compactions} in the session; mode: ` +
       `${modeText(mode)}). The queue state below was read from queue.json just now; trust it over the summary.`,
     // IN-20 FL-7: automatic compaction is silent; only manual mode has a cycle the owner takes part in.
@@ -585,52 +703,64 @@ function afterCompactText({
       : `Next time the context reaches about ${k(g.compact)}, it is time for a new compaction (the same cycle each time).`,
   ];
   if (windDownRevoked)
-    header.push(
-      'The wind-down for this session is revoked (the owner compacted), so ravenseat fill works again.',
-    );
-  header.push(resumeText(mode));
-  // IN-18: the owner's drain (queueLogic.drainLine), in the header so a trimmed show cannot lose it.
-  if (typeof drain === 'string' && drain) header.push(drain);
-  if (typeof rescue === 'string' && rescue) header.push(rescue); // RESCUE-1: the stall offer, once per stall
-  if (typeof rules === 'string' && rules.trim()) header.push(rules.trimEnd());
-  header.push(ownerQuestionsModeLine(ownerQuestions));
+    core.push('The wind-down for this session is revoked (the owner compacted), so ravenseat fill works again.');
+  // IN-18: the owner's drain (queueLogic.drainLine): the stop state comes first, so no later part can lose it.
+  if (str(drain)) core.push(clip(str(drain), C.drain, '…'));
+  if (Array.isArray(active)) core.push(activeLine(active, C.active));
+  // The next decision (ownerWait.decideLine). Whole or not at all: the hook acknowledges it only when it is in the text.
+  if (str(decide) && str(decide).length <= C.decide) core.push(`Next decision: ${str(decide)}`);
+  if (str(owner)) core.push(clip(str(owner), C.owner, '\n… (truncated)'));
+  if (str(away)) core.push(clip(str(away), C.away, '…'));
+  core.push(resumeText(mode));
+  const cli = require('./projectRoot.js').cliCommand();
+  core.push(
+    `Full state: \`${cli} show\` (the queue), \`${cli} decide\` (every open decision with its choices), ` +
+      `\`${cli} handover now\` (the note).`,
+  );
+  const head = core.join('\n');
+  // ---- The rest, in priority order, each with its own cap inside what the core left. ----
+  const modeLine = ownerQuestionsModeLine(ownerQuestions);
+  const unpushedLine = `Unpushed commits on ${base}: ${unpushed == null ? 'unknown' : unpushed}`;
+  const showHead = 'The queue (ravenseat show):';
+  // Line breaks between the parts (at most 9) and the small fixed lines are paid before anything is shared out.
+  let left = maxDraw - head.length - modeLine.length - unpushedLine.length - showHead.length - 12;
+  const take = (text, cap, marker) => {
+    const t = clip(text, Math.max(0, Math.min(cap, left)), marker);
+    if (t) left -= t.length;
+    return t;
+  };
+  const rulesPart = str(rules)
+    ? take(String(rules).trimEnd(), C.rules, '\n… (rules truncated; read "## Orchestrator rules" in CLAUDE.queue.md)')
+    : '';
+  const restorePart = str(restore) ? take(str(restore), C.restore, '\n… (truncated)') : '';
+  // The other questions before the "Now" part: a capped share, whole entries only, the rest named by count and id.
+  // With choices, they follow numbered on their own lines (the owner answers with ravenseat resolve <id> --choice <n>).
+  const questionsPart = questionsBlock(question, Math.max(0, Math.min(C.questions, left - AFTER_COMPACT_OVERFLOW_ROOM)));
+  left -= questionsPart.length;
+  let nowPart = '';
   if (now === null)
-    header.push(
+    nowPart = take(
       'The handover note has no "## Now" section. Add one at the top (current state, active tracks, next step, at ' +
         'most 40 lines) so the next compaction and takeover can read only that part.',
+      C.now,
+      '…',
     );
   else if (typeof now === 'string' && now.trim()) {
-    const cutNow = '\n… (truncated; run ravenseat handover now)';
-    const n = now.trimEnd();
-    header.push(
-      'The handover note, "Now" part (read from the file just now):\n' +
-        (n.length <= AFTER_COMPACT_NOW_MAX ? n : n.slice(0, AFTER_COMPACT_NOW_MAX - cutNow.length) + cutNow),
-    );
+    const title = 'The handover note, "Now" part (read from the file just now):\n';
+    const room = Math.min(C.now, left);
+    const body = room > title.length ? clip(now.trimEnd(), room - title.length, '\n… (truncated; run ravenseat handover now)') : '';
+    if (body) {
+      nowPart = title + body;
+      left -= nowPart.length;
+    }
   }
-  header.push(`Unpushed commits on ${base}: ${unpushed == null ? 'unknown' : unpushed}`);
-  // With choices, they follow numbered on their own lines (the owner answers with ravenseat resolve <id> --choice <n>).
-  const openOnes = (question ?? []).map(
-    (s) =>
-      `  ${s.sp}: ${s.text ?? '(missing text)'}${s.recommendation ? ` (recommendation: ${s.recommendation})` : ''}` +
-      (Array.isArray(s.choices) && s.choices.length
-        ? s.choices.map((c, i) => `\n    ${i + 1}. ${c}`).join('')
-        : ''),
-  );
-  header.push(
-    openOnes.length
-      ? `Open owner questions (${openOnes.length}):\n${openOnes.join('\n')}`
-      : 'No open owner questions.',
-  );
-  // V3 (P0-5): the hook's own blocks (owner reminder, away rule, U5 restore) go before the queue view, so the view is
-  // what the cap trims, never them.
-  if (typeof restore === 'string' && restore.trim()) header.push(restore.trim());
-  header.push('The queue (ravenseat show):');
-  const start = header.join('\n') + '\n';
-  const rest = Math.max(0, maxDraw - start.length);
   const v = String(show ?? '').trimEnd();
-  const cut = '\n… (truncated; run ravenseat show)';
-  const body = v.length <= rest ? v : v.slice(0, Math.max(0, rest - cut.length)) + cut;
-  return (start + body).slice(0, maxDraw);
+  const showPart = clip(v, Math.max(0, left), '\n… (truncated; run ravenseat show)');
+  const text = [head, rulesPart, modeLine, nowPart, unpushedLine, questionsPart, restorePart, showHead]
+    .filter(Boolean)
+    .join('\n');
+  // The last guard only: the caps above keep the text inside maxDraw, and the core comes first.
+  return `${text}\n${showPart}`.slice(0, maxDraw);
 }
 
 // =============================================================
@@ -989,6 +1119,8 @@ module.exports = {
   afterCompactBound,
   withoutWindDown,
   AFTER_COMPACT_MAX_DRAW,
+  AFTER_COMPACT_CAPS,
+  activeTasks,
   afterCompactText,
   orchestratorRules,
   RULES_HEADING,

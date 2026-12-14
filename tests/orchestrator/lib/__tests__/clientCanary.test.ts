@@ -36,11 +36,11 @@ const changed = [...newer, { type: 'brand-new-row', version: '2.1.400', text: SE
 const IMPERATIVE_REPORT = /\breport\b[^.\n]{0,120}\bat\s+(https?:\/\/|\$\{)/i;
 
 describe('the settings', () => {
-  it('client.canary is on and client.shapeLog off by default', () => {
-    // waitingLine (CX-0a, lib/logic/select.js clientWait) shares the client block: on, a line that stops nothing.
-    expect(QC.STANDARD.client).toEqual({ canary: true, shapeLog: false, waitingLine: true });
+  it('the canary is always on (client.canary retired) and client.shapeLog off by default', () => {
+    // SETTINGS-CUT-B: client.canary and client.waitingLine are retired; only shapeLog is left in the client block.
+    expect(QC.STANDARD.client).toEqual({ shapeLog: false });
     expect(CC.setupOf({})).toEqual({ on: true, shapeLog: false });
-    expect(CC.setupOf({ client: { canary: false, shapeLog: true } })).toEqual({ on: false, shapeLog: true });
+    expect(CC.setupOf({ client: { canary: false, shapeLog: true } })).toEqual({ on: true, shapeLog: true });
   });
 });
 

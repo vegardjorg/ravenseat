@@ -146,9 +146,9 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     expect(DC.tailOf('x'.repeat(1000), 5)[0].length).toBeLessThan(410);
   });
 
-  it('the setup: config().doneCheck with the defaults 600 s and 40 lines', () => {
+  it('the setup: config().doneCheck with the default 600 s; the tail is fixed at 40 lines (tailLines retired)', () => {
     expect(DC.doneCheckSetup({})).toEqual({ timeoutSec: 600, tailLines: 40 });
-    expect(DC.doneCheckSetup({ doneCheck: { timeoutSec: 30, tailLines: 0 } })).toEqual({ timeoutSec: 30, tailLines: 40 });
+    expect(DC.doneCheckSetup({ doneCheck: { timeoutSec: 30, tailLines: 5 } })).toEqual({ timeoutSec: 30, tailLines: 40 });
   });
 
   it('the report file has the command, the verdict and the tail between fences', () => {

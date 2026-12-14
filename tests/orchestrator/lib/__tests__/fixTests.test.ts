@@ -82,10 +82,7 @@ describe('the strict mode at merge (opt-in)', () => {
     expect(FT.strictOn({})).toBe(false);
     expect(FT.strictOn({ gates: { redOnBaseStrict: 'yes' } })).toBe(false);
     expect(FT.strictOn({ gates: { redOnBaseStrict: true } })).toBe(true);
-    // The fix line is on unless set to exactly false, and the strict mode keeps it, since it explains the stop.
-    expect(FT.fixLineOn({})).toBe(true);
-    expect(FT.fixLineOn({ gates: { fixWithoutTestWarning: false } })).toBe(false);
-    expect(FT.fixLineOn({ gates: { fixWithoutTestWarning: false, redOnBaseStrict: true } })).toBe(true);
+    // The fix line is always on since SETTINGS-CUT-B (fixLineOn and gates.fixWithoutTestWarning are gone).
     expect(FT.mergeStop(fix, { config: {} })).toBeNull();
   });
 

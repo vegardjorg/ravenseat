@@ -588,6 +588,7 @@ function batchGateTee() {
   const fs = require('node:fs');
   const { spawn } = require('node:child_process');
   const [outFile, maxMs, treeRun, program, ...gateArgs] = process.argv.slice(1);
+  // test-pick: computed load of the treeRun.js path on argv (batchMerge's own tee spawn passes it, never a repo module the pick misses)
   const TR = require(treeRun);
   const fd = fs.openSync(outFile, 'w');
   let ended = false;

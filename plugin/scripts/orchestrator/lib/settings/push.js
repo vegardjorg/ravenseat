@@ -58,22 +58,8 @@ const ROWS = Object.freeze([
       whyNot: 'Every push of the base branch runs the whole CI and may deploy; the orchestrator then decides when.',
       changes: 'The orchestrator pushes by itself when the batch is ready (never when blocked). Doctor will report it.',
     }),
-  // IN-20 FL-4. Friction: none; one line after a merge and in the pulse, once per new tip, never a question, and no
-  // tokens beyond it. On, so merged work held for your "push" is visible without anyone asking.
-  row('push.heldLine', 'push', 'onoff', 'Say how many commits wait for your push',
-    'In push mode owner, merge and the pulse print "N commits held on <base>, not pushed (say "push" when ready)" once ' +
-    'per new tip. Off: no line.'),
-  // FEEDBACK #68. Friction: none; one line under push-check's verdict, never a gate run, a push or a question. On, so
-  // BLOCKED or NOT YET right after the owner's "push" names the way forward in one step.
-  row('push.nextStep', 'push', 'onoff', 'Say the next step after a push-check verdict',
-    'push-check prints one "Next:" line: the gate command when only the full gate is missing (it pushes nothing), or ' +
-    'that the owner\'s word overrides the batch size on NOT YET. Off: no line.'),
   row('push.minTasks', 'push', 'integer', 'Batch ready at (tasks)',
     'The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.'),
-  row('push.warnTasks', 'push', 'integer', 'Large batch at (tasks)',
-    'From this many merged tasks the batch is large (a warning: a red CI is harder to bisect). 0 = off.'),
-  row('push.maxAgeHours', 'push', 'integer', 'Batch ready after (hours)',
-    'Unpushed work older than this makes the batch ready below the task count. Empty = off.'),
   row('push.allowBranches', 'push', 'list', 'Other branches the main session may push',
     'For pull request flows ("feat/*"). Queue agents never push.'),
   // Friction (GH-4): none while off. On, one branch push and `ravenseat pr` (preview, then --post and a y/N) per batch;
@@ -200,17 +186,6 @@ const ROWS = Object.freeze([
       changes: 'Done passes with open review items; it says so, and the items stay open on the task.',
       defaultByMode: { lite: false, full: true },
     }),
-  // IN-10 #41: on by default, since it stops nothing and costs no tokens; it saves one --commit per fixed item.
-  row('reviewItems.deltaClose', 'push', 'onoff', 'A clean review after a fix round closes the fixed items',
-    'When the review after a fix round reports no HIGH and no MEDIUM, that reviewer\'s open HIGH and MEDIUM items from ' +
-    'earlier rounds are closed as fixed at the tip it reviewed, with a finding log row each. LOWs stay open. Off: they ' +
-    'stay open until review-item --commit closes them.'),
-  // IN-10b #48: on by default, since it stops nothing and costs no tokens; without it the follow-up track returns the
-  // items in files it does not own as "not my file".
-  row('reviewItems.ownFiles', 'push', 'onoff', 'A follow-up task owns its items\' files',
-    'When review items are placed in a task (--task, --batch, --defer-all-L), each file their file:line names is added ' +
-    'to its owned_files. A file another active task owns is not added but named, and a started task gets a line ' +
-    'instead. Off: owned_files stay as they were.'),
   // FOLD-3: off by default; it changes how tasks are put together, so the owner turns it on.
   row('fold.auto', 'push', 'onoff', 'Fold related work into tasks',
     'At add, a new waiting task whose files fall inside a waiting task\'s owned files is folded in as a part; a weaker ' +
@@ -302,14 +277,6 @@ const ROWS = Object.freeze([
     'The environments a migration push may go to. Merge pushes migrations only when the linked environment file names ' +
     'one of them, so a wrong link cannot reach the wrong database.',
     { protects: 'A migration pushed to the wrong database because the wrong environment is linked.' }),
-  // MS-1 (lib/mergeDanger.js; the switch lib/doorShow.js; friction review 22.11 Top 4). Friction: a few tokens per track
-  // report and per review (two lines each) and one DOOR line per receive; display only, it never stops, blocks or
-  // approves anything. On by default in both modes because it is what makes a one-way door visible before a merge.
-  // Here, not under Review and agents (at its cap of 25 rows): it is about how hard a merge is to undo.
-  row('mergeDanger.show', 'push', 'onoff', 'Door and blast radius',
-    'Tracks and reviewers write two lines: a one-way or two-way door (one-way: hard to undo once merged) and a one-word ' +
-    'blast radius. Receive prints them, and Decisions, decide and the PR body show them; a one-way door is marked. ' +
-    'Never a stop. Off: the agents are told to leave the lines out, and nothing is shown.'),
   row('merge.hooks', 'push', 'object', 'Commands at named merge steps',
     'Optional argv-only commands (string[]) run before the merge commit on the track tip (preGate: a hold or fail ' +
     'leaves the base untouched), after gates and before done on the merge commit (postGate: a hold blocks push-check ' +

@@ -1,0 +1,10 @@
+{
+  "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
+  "max": 370,
+  "reasons": [
+    {
+      "file": "tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts",
+      "reason": "TOKEN-17 (merged 14.12 alongside E2E-RATCHET-1): two real sessions and two compactions through the hook scripts; a unit test cannot cover the per-session quiet forget across processes"
+    }
+  ]
+}

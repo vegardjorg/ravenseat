@@ -896,6 +896,7 @@ function watchWindow(win, { everyMs = WATCH_MS, tableFrom = null } = {}) {
 /** The watch's worker thread (watchWindow). Not for other callers. */
 function runWatch(d) {
   const W = require('./evidenceWitness.js');
+  // test-pick: computed load of the worker's process-table seam d.tableFrom (a test hands its fake table module, the product never sets it)
   const table = d.tableFrom ? require(d.tableFrom).processTable : W.processTable;
   const win = { file: d.file, id: d.id, self: d.self, raw: d.raw, files: d.files, sealed: d.sealed, writers: d.writers ?? null, judged: new Map(), missed: new Set(), stalled: false, owners: new Map((d.owners ?? []).map((o) => [`${o.pid}:${o.start ?? ''}`, o])) };
   const beatAt = d.beatBuf ? new BigInt64Array(d.beatBuf) : null;

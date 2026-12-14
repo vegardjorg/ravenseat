@@ -5,7 +5,7 @@
 //
 // Locks: never FAIL; a missing file is INFO; an old project install of another folder is INFO "other project"; two
 // installs on here is one WARN with the enabledPlugins line and nothing is written; a pinned copy is never told to run
-// `claude plugin update ravenseat@ravenseat`; doctor.installCheck off hides the section. Fixture Claude folders only
+// `claude plugin update ravenseat@ravenseat`; the section is always on. Fixture Claude folders only
 // (RAVENSEAT_CLAUDE_DIR), never the real ~/.claude.
 // =============================================================
 import { describe, expect, it, afterAll } from 'vitest';
@@ -355,14 +355,14 @@ describe('the plugin install section', () => {
   });
 });
 
-describe('the switch doctor.installCheck', () => {
-  it('is on by default', () => {
-    expect(QC.STANDARD.doctor).toEqual({ installCheck: true });
+describe('the plugin section is always on (doctor.installCheck retired in SETTINGS-CUT-B)', () => {
+  it('has no setting', () => {
+    expect(QC.STANDARD.doctor).toBeUndefined();
     expect(PI.setupOf({})).toEqual({ on: true });
-    expect(PI.setupOf({ doctor: { installCheck: false } })).toEqual({ on: false });
+    expect(PI.setupOf({ doctor: { installCheck: false } })).toEqual({ on: true });
   });
 
-  it('doctor shows the section, and none with the switch off', () => {
+  it('doctor shows the section, also with a leftover installCheck false', () => {
     const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
     const root = tempDir('pi-doctor-');
     const g = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
@@ -383,7 +383,7 @@ describe('the switch doctor.installCheck', () => {
     const on = run({ baseBranch: 'main' });
     expect(on.length).toBeGreaterThan(0);
     expect(on.map((c) => c.status)).not.toContain('FAIL');
-    expect(run({ baseBranch: 'main', doctor: { installCheck: false } })).toEqual([]);
+    expect(run({ baseBranch: 'main', doctor: { installCheck: false } }).length).toBeGreaterThan(0);
   }, 60_000);
 });
 
@@ -430,7 +430,7 @@ describe('the running copy older than the installed one (FX-3)', () => {
     expect(PI.pulseVersionLines(opts)).toHaveLength(1);
     expect(JSON.parse(fs.readFileSync(stateFile, 'utf8')).shown).toEqual(['installed:0.22.1']);
     expect(PI.pulseVersionLines(opts)).toEqual([]);
-    expect(PI.pulseVersionLines({ ...opts, stateFile: path.join(d.project, 'data', 'other.json'), config: { doctor: { installCheck: false } } })).toEqual([]);
+    expect(PI.pulseVersionLines({ ...opts, stateFile: path.join(d.project, 'data', 'other.json'), config: { doctor: { installCheck: false } } })).not.toEqual([]);
   });
 
   it('the repo plugin.json newer than the install: an INFO in doctor with the update and the repair-mode pointer', () => {

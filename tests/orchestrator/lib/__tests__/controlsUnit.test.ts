@@ -22,11 +22,10 @@ describe('the "no checks" warning at receive (noChecksLine)', () => {
 });
 
 describe('gates.testCovers (a GATE line whose place the delivery tests)', () => {
-  it('is on by default and off only with an explicit false', () => {
+  it('is always on (gates.testCovers retired in SETTINGS-CUT-B); a leftover false changes nothing', () => {
     expect(KB.testCoversOn({})).toBe(true);
     expect(KB.testCoversOn(undefined)).toBe(true);
-    expect(KB.testCoversOn({ gates: { testCovers: true } })).toBe(true);
-    expect(KB.testCoversOn({ gates: { testCovers: false } })).toBe(false);
+    expect(KB.testCoversOn({ gates: { testCovers: false } })).toBe(true);
   });
 });
 

@@ -86,12 +86,6 @@ function testAdded(record) {
 /** Is the strict mode on? Only exactly true: a missing or odd value is off, the default. */
 const strictOn = (config) => config?.gates?.redOnBaseStrict === true;
 
-/**
- * Does receive print the fix line? On unless gates.fixWithoutTestWarning is exactly false (it costs one line and stops
- * nothing). The strict mode keeps it whatever the setting says, since that line is what explains the coming stop.
- */
-const fixLineOn = (config) => strictOn(config) || config?.gates?.fixWithoutTestWarning !== false;
-
 /** What the fix is, in a few words, for the lines. */
 function why(kind, o) {
   switch (kind) {
@@ -221,7 +215,6 @@ module.exports = {
   untested,
   testAdded,
   strictOn,
-  fixLineOn,
   receiveLine,
   mergeStop,
   suggestCommand,

@@ -34,7 +34,9 @@ it('is red with exit 1 and the guard message on a test that spawns a child with 
     };
     copy('scripts/precheck-guards.mjs');
     copy('scripts/lib/repoGuardScans.mjs');
-    for (const b of ['hermeticEnv', 'rawQueueSeed', 'renameAllowed']) copy(`tests/orchestrator/__tests__/redteam/${b}.baseline.json`);
+    copy('scripts/lib/e2eFiles.mjs');
+    copy('scripts/test-pools.mjs');
+    for (const b of ['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles']) copy(`tests/orchestrator/__tests__/redteam/${b}.baseline.json`);
     const rel = 'tests/orchestrator/__tests__/redProbe.test.ts';
     fs.writeFileSync(path.join(tmp, rel), "import { spawnSync } from 'node:child_process';\nspawnSync('node', ['-v']);\n");
     const r = spawnSync(process.execPath, ['scripts/precheck-guards.mjs', rel], {

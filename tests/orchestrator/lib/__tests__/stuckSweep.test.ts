@@ -358,3 +358,42 @@ describe('statistics, memory and settings', () => {
     expect(setup.on.delivered).toBe(true);
   });
 });
+
+// GUARD-FOLD-B2 (owner answer GUARD-REGISTRY-2-RESCUE choice 1, 14.12): the rescue offer (guard B-2) caught two stalls
+// the sweep did not; they are the sweep's rows now, each reported once, and the offer is gone.
+describe('folded from the rescue offer (B-2): each stall reported once', () => {
+  const slow = (extra: Any = {}) => ({ deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 40 * MIN }], ...extra });
+  const liveReceive = { id: 'receive-x', running: true, command: 'receive', track: 'A', args: ['A'], quietMs: MIN, ageMs: 10 * MIN };
+
+  it('a delivery with a live receive, unreceived past 2 x receiveAfterMin: one line, no second receive', () => {
+    const f = fakeDeps();
+    const r = sweep(slow({ runs: [liveReceive] }), { deps: f.deps });
+    expect(f.calls).toEqual([]);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^STUCK delivered A: track-result\.md DONE not received for 40 min, though a receive runs for it.*Next: ravenseat receive --wait receive-x/);
+  });
+
+  it('the same with a receive claim (waiting for the receive lane); under 2 x receiveAfterMin: nothing', () => {
+    expect(sweep(slow({ receiveClaims: ['A'] })).items[0]).toMatch(/^STUCK delivered A: .*though a receive runs for it.*Next: ravenseat explain A/);
+    expect(sweep({ deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 20 * MIN }], receiveClaims: ['A'] }).planned).toEqual([]);
+  });
+
+  it('a quiet receive run is the stuckRun line only (no second line for the delivery)', () => {
+    const r = sweep(slow({ runs: [{ ...liveReceive, quietMs: 30 * MIN }] }));
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^STUCK stuckRun A: /);
+  });
+
+  it('a gate slot holder alive with no progress: one stuckRun line; with a quiet run of the same track, only that one', () => {
+    const gate = { holders: [{ slot: 1, pid: 77, track: 'B', stuck: 'STUCK: pid 77 is alive but has had no output and no child CPU for 25 min' }, { slot: 2, pid: 78, track: 'C' }] };
+    const r = sweep({ gate });
+    expect(r.items).toEqual([
+      'STUCK stuckRun B: gate slot 1 held by B (pid 77) with no progress: pid 77 is alive but has had no output and no child CPU for 25 min. ' +
+        'Next: the GATE QUEUE line of ravenseat pulse-check --include-owner; free the slot the way the gate queue docs say (nothing is stopped by itself)',
+    ]);
+    const both = sweep({ gate, runs: [{ id: 'gates-b', running: true, command: 'gates', track: 'B', quietMs: 30 * MIN, ageMs: 30 * MIN }] });
+    expect(both.items).toHaveLength(1);
+    expect(both.items[0]).toMatch(/\(run gates-b\)/);
+    expect(sweep({ gate }, { cfg: { stuck: { stuckRun: false } } }).items).toEqual([]);
+  });
+});

@@ -123,8 +123,8 @@ function lineChanged(x, diff) {
   return hunks.some((h) => (h.count === 0 ? n === h.start || n === h.start + 1 : n >= h.start && n < h.start + h.count));
 }
 
-/** Is the green delta close on (reviewItems.deltaClose, default true)? Only an explicit false turns it off. */
-const deltaCloseOn = (config) => config?.reviewItems?.deltaClose !== false;
+/** The green delta close is always on since SETTINGS-CUT-B (reviewItems.deltaClose is retired); kept for its callers. */
+const deltaCloseOn = () => true;
 
 /**
  * IN-10 #41: the items a green delta review closes. A delta review (round > 1) checks that each HIGH and MEDIUM of the
@@ -652,8 +652,8 @@ const coversPath = (entry, p) => {
   return !!e && (e.endsWith('/') ? p.startsWith(e) : p === e);
 };
 
-/** Is the files-to-owned_files step on (reviewItems.ownFiles, default true)? Only an explicit false turns it off. */
-const ownFilesOn = (config) => config?.reviewItems?.ownFiles !== false;
+/** The files-to-owned_files step is always on since SETTINGS-CUT-B (reviewItems.ownFiles is retired); kept for its callers. */
+const ownFilesOn = () => true;
 
 /**
  * IN-10b #48: what to add to a task's owned_files when review items are placed in it (a new or extended batch task,

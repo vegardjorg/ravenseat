@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
@@ -55,5 +57,32 @@ describe('promptShape (DIALOG-1)', () => {
 
   it('every deny carries a way around', () => {
     expect(shapeOf('echo $(date)')?.fix).toMatch(/\w/);
+  });
+
+  it('TOKEN-9: a command substitution deny names the allowed commit form', () => {
+    expect(shapeOf('git commit -m "$(cat m)" -- a.js')?.fix).toContain('git commit -m "<plain text, no backticks>" -- <paths>');
+  });
+
+  it('TOKEN-9: the deny text of a commit with substitution names the allowed form', async () => {
+    const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+    const d = promptShapeDeny(
+      { tool: { name: 'Bash', input: { command: 'git commit -m "$(cat msg.txt)" -- a.js' } } },
+      { env: {}, hasQueue: () => true },
+    );
+    expect(d?.reason).toContain('command substitution');
+    expect(d?.reason).toContain('git commit -m "<plain text, no backticks>" -- <paths>');
+  });
+
+  it('TOKEN-9: the track, track-d, reviewer and triage prompts carry the shell shape rule', () => {
+    const dir = path.resolve(__dirname, '../../../../plugin/agents');
+    for (const f of ['track.md', 'track-d.md']) {
+      const t = fs.readFileSync(path.join(dir, f), 'utf8');
+      expect(t, f).toContain('**Shell shapes');
+      expect(t, f).toContain('git commit -m "<text>" -- <paths>');
+      expect(t, f).toContain('**Edit anchors:**');
+    }
+    for (const f of ['reviewer.md', 'triage.md']) {
+      expect(fs.readFileSync(path.join(dir, f), 'utf8'), f).toMatch(/\$\(\.\.\.\)/);
+    }
   });
 });

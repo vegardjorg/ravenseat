@@ -574,6 +574,7 @@ describe('after a fix round (IN-10 #45, #41)', () => {
     // The first review (no fix round before it) is not a delta review.
     expect(R.greenDeltaCloses({ ...o, resumed: [] }, [green])).toEqual([]);
     expect(R.deltaCloseOn({})).toBe(true);
-    expect(R.deltaCloseOn({ reviewItems: { deltaClose: false } })).toBe(false);
+    // SETTINGS-CUT-B: always on; a leftover deltaClose false in a config changes nothing.
+    expect(R.deltaCloseOn({ reviewItems: { deltaClose: false } })).toBe(true);
   });
 });

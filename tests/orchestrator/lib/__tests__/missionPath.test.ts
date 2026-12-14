@@ -93,6 +93,29 @@ describe('missionPath: allowed mission files are read', () => {
     expect(found?.file).toBe(path.join(root, '.queue-data', 'mission', 'C-1.md'));
     expect(resolve('.queue-data/mission/C-1.md')).toEqual({ refused: expect.any(String) });
   });
+  it('reads from a data folder outside the project (temp queue, QUEUE_DIR), with the same name and link rules (HOTFIX-142)', () => {
+    const data = path.join(base, 'queue-data');
+    put(path.join(data, 'source', 'VA-1.md'), 'MISSION VA');
+    put(path.join(data, 'mission', 'VA-S1.md'), 'MISSION PACK');
+    put(path.join(data, '.env'), 'TOKEN=fake-x');
+    put(path.join(data, 'credentials.json'), '{}');
+    put(path.join(data, '.hidden', 'x.md'), 'x');
+    const withData = (s: string) => MP.resolveMissionPath(s, { roots: [root], dataFolder: data });
+    expect(withData(path.join(data, 'source', 'VA-1.md'))?.file).toBe(path.join(data, 'source', 'VA-1.md'));
+    expect(withData(path.join(data, 'mission', 'VA-S1.md'))?.file).toBe(path.join(data, 'mission', 'VA-S1.md'));
+    expect(withData('docs/plan.md')?.file).toBe(path.join(root, 'docs', 'plan.md'));
+    expect(withData(path.join(data, '.env'))).toEqual({ refused: expect.any(String) });
+    expect(withData(path.join(data, 'credentials.json'))).toEqual({ refused: expect.any(String) });
+    expect(withData(path.join(data, '.hidden', 'x.md'))).toEqual({ refused: expect.any(String) });
+    expect(withData(path.join(outside, 'secret.md'))).toEqual({ refused: expect.any(String) });
+    // Without the data folder the same path is outside the project.
+    expect(resolve(path.join(data, 'source', 'VA-1.md'))).toEqual({ refused: expect.any(String) });
+  });
+  it('a data folder inside the project adds no root: its hidden parts stay refused', () => {
+    const inside = { roots: [root], dataFolder: path.join(root, 'scripts', '.queue') };
+    expect(MP.resolveMissionPath(path.join(root, 'scripts', '.queue', 'queue.json'), inside)).toEqual({ refused: expect.any(String) });
+    expect(MP.resolveMissionPath('scripts/.queue/mission/A-1.md', inside)?.file).toBe(path.join(root, 'scripts', '.queue', 'mission', 'A-1.md'));
+  });
   it('tries the next root when the first one lacks the file', () => {
     const empty = path.join(base, 'empty');
     fs.mkdirSync(empty, { recursive: true });

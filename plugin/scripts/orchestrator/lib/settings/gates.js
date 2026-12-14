@@ -56,8 +56,6 @@ const ROWS = Object.freeze([
     'A fix round goes to a new agent when the one that delivered had more context than this at its last stop. 0 = no cap.'),
   row('doneCheck.timeoutSec', 'gates', 'integer', 'Done command time limit (seconds)',
     'The timeout for one run of the task\'s done command; a run that takes longer is red.'),
-  row('doneCheck.tailLines', 'gates', 'integer', 'Done command output lines kept',
-    'How many of the last output lines are kept for the fix brief (only the tail, so early secrets are not copied).'),
   // Friction: the done command runs at receive and again before merge (wall time; red = a fix round). On by default: a
   // task's done_when is its own acceptance test. Off runs it nowhere, for every task (before, only per task done_when).
   row('doneCheck.enabled', 'gates', 'onoff', 'Run the done command',
@@ -76,14 +74,6 @@ const ROWS = Object.freeze([
     'The timeout for the gate run a track starts itself; a gate over it is red. Empty = the gate time limit above ' +
     '(baseGate.timeoutSec); 0 = no limit.', { advise: adviseTrackGateTimeout }),
   row('tests.runFiles', 'load', 'text', 'Test runner for named files', 'The command ravenseat test <id> <files> runs in the task\'s worktree, e.g. npx vitest run {files} ({files} = the files; without it they are appended). Empty = ravenseat test refuses.', { edit: 'file' }),
-  row('wait.blockSec', 'gates', 'integer', 'Longest wait before a command hands back (seconds)',
-    'Gates, receive and merge wait at most this long, then print RUNNING with the command that waits on. At most 590; 0 = wait until done.'),
-  // Friction: none. A hidden window changes no output, exit code or stdio; it only stops a console window opening for
-  // each git, cmd or npm call below a detached run (a test run made the screen blink). On by default for that reason;
-  // off only as an escape hatch if the preload ever gets in a project's way. Windows only; off weakens no guard.
-  row('windows.hideConsoles', 'gates', 'onoff', 'Hide console windows (Windows)',
-    'Detached runs (the wait mode, gates, the tree guard, the update check) start everything below them with hidden ' +
-    'windows, so a test run opens no console window per git call. Off: the windows show as before.'),
   row('gates.flakyRerun', 'gates', 'onoff', 'Rerun red gate commands once',
     'A red gate in a track reruns only its red commands once on the same commit. Green then counts as flaky.'),
   // Friction: none added; it removes a 35-minute full run before push when only tests and docs changed since a green
@@ -98,7 +88,7 @@ const ROWS = Object.freeze([
   // {base}, and makes that quick gate shorter (base1, OQ-dp3-1, owner 06.12). On by default for that reason. The tradeoff:
   // a targeted quick gate at receive and merge runs only the tests vitest relates to the change, while the full gate
   // before push still runs everything (never filled there). Off: such a command always runs the whole suite.
-  // In the load group (next to gates.progress and testChanged.adaptLoad): the gates group is at its 25-row cap.
+  // In the load group (next to testChanged.adaptLoad): the gates group is at its 25-row cap.
   row('gates.targeted', 'load', 'onoff', 'Targeted quick gates ({base})',
     'A gate command may hold `--changed {base}` (e.g. `npx vitest run --changed {base} --passWithNoTests`). In a quick ' +
     'or delta run with a base commit it gets that commit, so only the tests the change reaches run; a full run, or a run ' +
@@ -144,12 +134,6 @@ const ROWS = Object.freeze([
     'On: a `gates --full` run starts no command after the first red or timed-out one; each skipped command gets a ' +
     'SKIPPED line, the run stays red and gets no flaky rerun. Off (the default): every command runs.'),
   row('gates.quarantine', 'load', 'choice', 'Flaky-test quarantine', 'report: a gate red only in test files the owner listed in quarantine.json in the queue data folder (reason, owner, expiry) ends green with a note naming them, and a vitest worker RPC timeout with no failing test is a load note. An expired entry counts as red and pulse names it. off: every red blocks.', { choices: ['off', 'report'], weakens: (v, std) => v === 'report' && std !== 'report', protects: 'A gate red on a quarantined test passing as green while the entry lives.', whyNot: 'Only the owner lists tests, each with a reason and an expiry; any red outside the list stays red.', changes: 'Gate runs whose only red is quarantined test files or an RPC timeout count as green with a note.' }),
-  // Friction: it stops a fix round, but only one that could never help (the gate's own program is missing on this
-  // machine, on the tip and on the base), and replaces it with one owner question. On by default for that reason; the
-  // rule is narrow (first program only, never "Cannot find module"), so a code failure still gets its fix round.
-  row('gates.brokenVerdict', 'gates', 'onoff', 'Ask when a gate cannot run',
-    'A red quick gate whose own program is not installed here (also on the base branch) is a setup problem: receive ' +
-    'asks you once instead of starting a fix round. A changed gates setup forgets the verdict. Off: a fix round as before.'),
   // Friction: off by default, since clean can stop work: a project whose tests need an ignored local file (a .env, a
   // local config) is red in the copy until that file is listed in gates.clean.include. On: about 2 s more per full gate
   // with linked dependencies (measured 2026-11-20, plans/gos1-clean-gate-analyse-2026-11-20.md), no extra model tokens
@@ -238,8 +222,6 @@ const ROWS = Object.freeze([
   row('baseGate.timeoutSec', 'gates', 'integer', 'Gate time limit (seconds)',
     'The timeout for the whole base gate that runs after a merge, shared by its commands (900 by default); a track\'s ' +
     'own gate run uses it too unless gates.timeoutSec is set. Raise it when your gates keep timing out.', BASIC),
-  row('baseGate.tailLines', 'gates', 'integer', 'Base gate output lines kept',
-    'The output lines kept for the fix task. Empty = the done command\'s value.'),
   row('baseGate.flakyRerun', 'gates', 'onoff', 'Rerun a red base gate once',
     'A red base gate reruns only the failed commands once on the same commit; green then is a flaky finding.'),
   // IN-19 (a review signal, lib/reviewSignals.js; under Gates since Review and agents is full and it is about gates).
@@ -271,15 +253,6 @@ const ROWS = Object.freeze([
       protects: 'A fix merged with no test that fails without it, so the same bug can come back unnoticed.',
       whyNot: 'Fixes without a proven red test are only warned about and logged as fixed without test.',
       changes: 'Merge no longer stops on a fix without a proven red test; receive still warns.',
-    }),
-  row('gates.fixWithoutTestWarning', 'tests', 'onoff', 'Warn about a fix without a red test',
-    'Needs gates.redOnBase, which is off until you set a test command. A fix task whose red on base check proves no ' +
-    'test gets one FIX WITHOUT TEST line at receive, so you see that the bug may come back. On by default: it is one ' +
-    'line and stops nothing.', {
-      weakens: offWeakens,
-      protects: 'A fix that comes in with a test that would pass without it, read past as one more red on base line.',
-      whyNot: 'The fix-specific line names the task it fixes, so the owner sees the bug may come back.',
-      changes: 'Receive prints only the plain red on base line; the finding log still marks the row fixed without test.',
     }),
   row('testWeakening.enabled', 'tests', 'onoff', 'Test weakening warning',
     'Receive warns about deleted or moved test files and added skip or focus markers.', {
@@ -357,9 +330,6 @@ const ROWS = Object.freeze([
     "At receive of a fix round, its own diff is checked: quick gates green (when set), only the task's owned " +
     'files, no protected path (a contract change) and at most the line limit below. Each breach is one warning ' +
     'line in the output and the review package. Never a stop. Off: none of it.'),
-  // Friction: none, a threshold for a warning. 200: a fix is a few dozen lines; past 200 it is new work.
-  row('receiveChecks.fixRoundMaxLines', 'tests', 'integer', 'Fix round line limit',
-    'Changed lines (added plus removed) a fix round may have before receive warns. A warning only.'),
   // RCV-1. Category load, not tests: tests is at its cap of 25 rows (settingsRegistry.test.ts); a wide gate deferred is machine load saved.
   row('receiveChecks.wideProbe', 'load', 'text', 'Wide gate probe', 'A command receive runs in the track worktree before the quick gate (with QUEUE_GATE_BASE). A line starting with FULL, or a pick line "<n> of <total> test files" at or above receiveChecks.wideShare, means the gate would run most of the suite: receive skips it and the batch gate decides. Empty: off.'),
   row('receiveChecks.wideShare', 'load', 'number', 'Wide gate share', 'The share of the test files (over 0, at most 1) from which the wide probe\'s pick counts as wide. Default 0.6.'),
@@ -388,10 +358,6 @@ const ROWS = Object.freeze([
       whyNot: 'Auto approves every proposed gate task at once; each one runs an agent and uses tokens without asking.',
       changes: 'Gate tasks from known bugs are approved by the queue itself. Doctor will report it.',
     }),
-  row('gates.testCovers', 'learning', 'onoff', 'A test in the delivery covers the known bug',
-    'When the track reports a known bug and the same delivery has a test for that file, receive recommends no gate ' +
-    'task (and prints the command to propose it anyway) instead of a proposal that waits for you. On by default, ' +
-    'since the regression test already guards the place. Off: such a bug is always proposed as a gate task.'),
   row('inspection.mode', 'learning', 'choice', 'Propose a guard for a failure that repeats',
     'When the same failure shows up in the gates or CI again and again, Ravenseat proposes one task to build a guard ' +
     'for it; you approve or decline. On by default, since a proposal only waits for your answer. Off: no such ' +
@@ -470,7 +436,7 @@ const ROWS = Object.freeze([
   // CI parity for a built gate guard (0i step 9b, lib/quickGate.js). All on: the card only offers, and its write takes
   // the owner's click, only ADDS a command to gates.quick and is refused from a track worktree; the lift only orders the
   // CI cards (never the red marker, section 3.9); the idle line is INFO. None of them stops work or runs a command, so
-  // off is less advice, not a weaker guard: no weakens (owner decision 2026-11-17), like scopeNotes.* and client.canary.
+  // off is less advice, not a weaker guard: no weakens (owner decision 2026-11-17), like scopeNotes.*.
   row('learning.quickGateCard', 'learning', 'onoff', 'Suggest adding a built guard to the quick gate',
     'A gate guard in the registry whose command is not in gates.quick gets a card on the Checks tab: one click (or ' +
     'ravenseat checks quick-add <G-n>) adds that command at the end of gates.quick, so every track runs it. Nothing ' +

@@ -226,7 +226,7 @@ describe('ravenseat doctor', () => {
 
   it('push config: valid keys pass, bad values FAIL, an unknown push key WARNs', () => {
     let p = project({
-      config: { push: { mode: 'threshold', minTasks: 10, warnTasks: 50, maxAgeHours: 24 }, loadGuard: { minFreeMemoryPct: null } },
+      config: { push: { mode: 'threshold', minTasks: 10 }, loadGuard: { minFreeMemoryPct: null } },
       checks: 'config',
     });
     expect(p.run().out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);
@@ -328,9 +328,9 @@ describe('ravenseat doctor', () => {
     expect(r.out).toContain('brand-new-row (1)');
     expect(r.out).not.toContain(SECRET);
     expect(snapshot(p.root)).toEqual(before);
-    // client.canary off: no row.
+    // client.canary is retired (SETTINGS-CUT-B): a leftover false still gives the row.
     fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ client: { canary: false } }));
-    expect(canary()).toEqual([]);
+    expect(canary()).not.toEqual([]);
   }, 60_000);
 
   // TOK-2: every agent turn carries the instructions of each MCP server; the row names them so the owner can turn off

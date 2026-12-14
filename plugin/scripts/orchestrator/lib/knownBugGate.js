@@ -207,8 +207,8 @@ function summary(tasks = [], mode = 'propose') {
   };
 }
 
-/** Is the test check on (gates.testCovers, default true)? Only an explicit false turns it off. */
-const testCoversOn = (config) => config?.gates?.testCovers !== false;
+/** The test check is always on since SETTINGS-CUT-B (gates.testCovers retired); the argument is kept for the callers. */
+const testCoversOn = () => true;
 
 /**
  * IN-10b #54: the test file in the delivery that covers the GATE line's place, or null. "The same place", kept simple:

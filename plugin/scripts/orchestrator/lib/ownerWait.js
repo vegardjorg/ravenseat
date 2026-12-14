@@ -236,7 +236,7 @@ function questionTitle(queue, id) {
 // Why: the same "7 waiting on you: ..." line came on 13 pulses in a row, and the orchestrator repeated it in the chat
 // each time (the HMS chat style review, 10.12: HMS names open items only in substantive messages). With `quiet`,
 // waitingOnYouLine prints the line only when the set of open ids differs from the one last printed in this session.
-// It comes again after compaction (hook-after-compact.mjs calls forgetQuiet) and when asked (`force`; `ravenseat decide`
+// It comes again after compaction (hook-after-compact.mjs calls forgetQuiet for the compacted session only) and when asked (`force`; `ravenseat decide`
 // always shows the full list). ownerQuestions.reminder "full" keeps the line every round, "off" gives none.
 // The session is the orchestrator cursor's pulse name and bound session id (<dataFolder>/orchestrator.json), unless the
 // caller names one, so pulse and receive share one record. The state (<dataFolder>/waiting-line.json, family
@@ -315,12 +315,54 @@ function quietSays(ids, o = {}) {
   }
 }
 
-/** Forgets every printed set (after compaction), so the next pulse or receive prints the line again. Never throws. */
-function forgetQuiet(folder, { file = null } = {}) {
+/**
+ * The quiet session name hook-context.mjs and hook-after-compact.mjs both use for the decide line of one Claude Code
+ * session (TOKEN-17: the same key for giving and acknowledging the reminder), or null without a session id (then
+ * quietSays falls back to the cursor's session).
+ */
+function hookQuietSession(sessionId) {
+  return sessionId ? `hook|${sessionId}` : null;
+}
+
+/**
+ * Pure (TOKEN-17): the state without the records of one Claude Code session. A record's key is "<kind> <session>"; it
+ * belongs to session id `sid` when its session part is `sid` or ends with "|<sid>" (hook|<sid> from the hooks,
+ * <pulse name>|<sid> from the cursor). Records of every other session stay as they are. `write` is true when a record went.
+ * @returns {{ write: boolean, state: { lines: object } }}
+ */
+function quietForget(state, sid) {
+  const raw = state && typeof state === 'object' ? state.lines : null;
+  const lines = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const mine = (key) => {
+    const s = String(key).slice(String(key).indexOf(' ') + 1);
+    return s === sid || s.endsWith(`|${sid}`);
+  };
+  const kept = Object.fromEntries(Object.entries(lines).filter(([key]) => !mine(key)));
+  return { write: Object.keys(kept).length !== Object.keys(lines).length, state: { lines: kept } };
+}
+
+/**
+ * Forgets printed sets after a compaction, so the next pulse, receive or hook turn prints the line again. With
+ * `session` (TOKEN-17, the compacted session's id) only that session's records go, so another session that shares the
+ * data folder keeps its own; without it (the old call) the whole file goes. Never throws.
+ */
+function forgetQuiet(folder, { file = null, session = null } = {}) {
   try {
     const f = file ?? quietFile(folder);
-    if (f) fs.rmSync(f, { force: true });
-    return !!f;
+    if (!f) return false;
+    if (!session) {
+      fs.rmSync(f, { force: true });
+      return true;
+    }
+    let state;
+    try {
+      state = JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch {
+      return true; // missing or broken: nothing is remembered, so every line prints anyway
+    }
+    const r = quietForget(state, String(session));
+    if (r.write) writeJsonFile(f, r.state);
+    return true;
   } catch {
     return false;
   }
@@ -359,13 +401,15 @@ function decideLine(queue, { reminder = 'ladder', now = Date.now(), quiet = null
     const inbox = require('./queueBoard.js').board(shown, { now }).inbox;
     const items = require('./queueDecisions.js').decisions(inbox);
     const ids = items.map((x) => x.id);
-    if (!quietOk(ids) || !items.length) return null;
-    const more = ids.length > DECIDE_MAX_IDS ? ` +${ids.length - DECIDE_MAX_IDS} more` : '';
     const first = items[0];
-    let rec = String(first.recommendation ?? first.options?.find((o) => o.recommended)?.label ?? '')
+    let rec = String(first?.recommendation ?? first?.options?.find((o) => o.recommended)?.label ?? '')
       .replace(/\s+/g, ' ')
       .trim();
     if (rec.length > DECIDE_MAX_RECOMMENDATION) rec = `${rec.slice(0, DECIDE_MAX_RECOMMENDATION - 1)}…`;
+    // TOKEN-17: the shown recommendation is part of the remembered set, so a changed recommendation gives the line
+    // again even when the ids are the same.
+    if (!quietOk(rec ? [...ids, `rec:${rec}`] : ids) || !items.length) return null;
+    const more = ids.length > DECIDE_MAX_IDS ? ` +${ids.length - DECIDE_MAX_IDS} more` : '';
     return `${ids.length} waiting on you: ${ids.slice(0, DECIDE_MAX_IDS).join(', ')}${more}` + (rec ? `, I recommend: ${rec}` : '');
   } catch {
     return null; // error-ignored: a reminder only, the hooks fail open
@@ -402,7 +446,8 @@ const AWAY_LOOP_FILE = require('./store/families.js').family('away-loop').file;
 
 /**
  * The end time of `--until`: HH:MM is the next such local time (today, or tomorrow when it has passed), otherwise an
- * ISO time (it must name a date). Null for anything else.
+ * ISO time (it must name a date). Null for anything else. A loop's end is resolved once: awayLoopTick keeps the recorded
+ * end when a passed HH:MM comes back rolled to tomorrow (UNTIL-1).
  */
 function parseUntil(text, now = Date.now()) {
   const s = String(text ?? '').trim();
@@ -435,6 +480,11 @@ function clockText(ms) {
  * @returns {{ state: object, end: string|null }}
  */
 function awayLoopTick(state, { until, maxTicks = null, now = Date.now() }) {
+  // UNTIL-1: pulse-check parses --until on every tick, and parseUntil rolls an HH:MM that has passed to tomorrow. A
+  // recorded loop with the same clock time whose end has passed, and the given end its next day, is the same loop:
+  // its recorded (first-tick) end counts, so the loop ends by time instead of starting over every tick.
+  if (state && typeof state === 'object' && (state.max_ticks ?? null) === maxTicks && rolledEnd(Date.parse(state.until), until, now))
+    until = Date.parse(state.until);
   const untilIso = new Date(until).toISOString();
   const nowIso = new Date(now).toISOString();
   const same = state && typeof state === 'object' && state.until === untilIso && (state.max_ticks ?? null) === maxTicks;
@@ -446,6 +496,16 @@ function awayLoopTick(state, { until, maxTicks = null, now = Date.now() }) {
   else if (maxTicks != null && next.ticks > maxTicks) why = `${maxTicks} ticks reached`;
   if (why) next.ended = { at: nowIso, why };
   return { state: next, end: why };
+}
+
+/**
+ * Is `next` the HH:MM `prev` rolled to its next day by parseUntil? `prev` has passed, `next` is still ahead, both show
+ * the same local clock time, and they are a day apart (23 to 25 h, for a daylight saving change in between).
+ */
+function rolledEnd(prev, next, now) {
+  if (!Number.isFinite(prev) || !Number.isFinite(next) || prev > now || next <= now) return false;
+  const gap = next - prev;
+  return gap >= 23 * 3600_000 && gap <= 25 * 3600_000 && clockText(prev) === clockText(next);
 }
 
 /** The one line pulse-check prints when the loop has ended. */
@@ -536,7 +596,9 @@ module.exports = {
   quietFile,
   quietStep,
   quietSays,
+  quietForget,
   forgetQuiet,
+  hookQuietSession,
   decideLine,
   inTrackSession,
   REMINDERS,

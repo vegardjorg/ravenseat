@@ -10,7 +10,8 @@
 //
 // The rows (STATES; each has the switch stuck.<state>, default on; off = only the line for a row that acts, nothing for
 // a row that only reports):
-//   delivered     track-result.md with RESULT not received for stuck.receiveAfterMin: start `receive` as a wait-mode run
+//   delivered     track-result.md with RESULT not received for stuck.receiveAfterMin: start `receive` as a wait-mode run;
+//                 with a receive already running (or claimed), only a line after twice the limit (GUARD-FOLD-B2)
 //   unverified    the base gate stopped only by its time budget (JAM-1): rerun the full gate once with no budget (heavy)
 //   ciGreen       base red set by the CI watch: run the watch again for that commit; a green rerun clears it (CIW-1)
 //   fixFirst      base red, its fix task waiting without the unblock rule: label it `unblock` (JAM-3: jumps the slots)
@@ -19,7 +20,10 @@
 //                 receive runs the quick gate on the tip and counts it DONE when green; otherwise it stays PARTIAL)
 //   staleReview   in review for stuck.reviewDays: a line for the board and the morning decide list (JAM-6)
 //   lostWaiter    the background `ravenseat wait` died without ending (its heartbeat stopped): one line
-//   stuckRun      a running wait-mode run with no output for stuck.runQuietMin (STUCK-RUN, owner 08.12)
+//   stuckRun      a running wait-mode run with no output for stuck.runQuietMin (STUCK-RUN, owner 08.12), and a gate slot
+//                 holder alive with no progress (gateQueue.stuckReason; GUARD-FOLD-B2), one line per track
+// GUARD-FOLD-B2 (owner 14.12): the rescue offer (guard B-2, lib/rescuePulse.js) warned about the same stalls a second
+// time; the two cases only it saw are the rows above, so each stall is one STUCK line here.
 //   pickedLong    picked for stuck.pickedHours (LH-10): a line with the way back
 //   cancelledDep  depends_on a cancelled task with ONE known replacement (LH-11, lib/queueDiagnose.js replacers): moved
 //   pulseStale    the heartbeat of the last full sweep is older than 2 x stuck.pulseEveryMin (piggyback and board only)
@@ -262,20 +266,35 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
   const withScratch = scratch ? ['--scratchpad', scratch] : [];
   const out = [];
   // GL-2: a task with a live receive run (lib/pulseRuns.js runFacts) gets no second one: that run is the receive.
-  const receiving = new Set();
+  const receiving = new Map(); // task id -> its live receive run id (null: a claim with no run)
   for (const r of facts.runs ?? []) {
     if (!r?.running || r.command !== 'receive') continue;
-    if (r.track) receiving.add(r.track);
-    for (const a of Array.isArray(r.args) ? r.args : []) receiving.add(a);
+    if (r.track) receiving.set(r.track, r.id ?? null);
+    for (const a of Array.isArray(r.args) ? r.args : []) receiving.set(a, r.id ?? null);
   }
   // JAM-9d (FR-62): a live receive claim (receiveClaimIds) is a receive too, also one waiting for the receive lane.
-  for (const id of Array.isArray(facts.receiveClaims) ? facts.receiveClaims : []) receiving.add(String(id));
+  for (const id of Array.isArray(facts.receiveClaims) ? facts.receiveClaims : []) if (!receiving.has(String(id))) receiving.set(String(id), null);
 
   // delivered
   for (const d of facts.deliveries ?? []) {
     const age = now - Number(d.mtimeMs ?? now);
     if (age < setup.receiveAfterMin * 60_000) continue;
-    if (receiving.has(d.id)) continue;
+    if (receiving.has(d.id)) {
+      // GUARD-FOLD-B2 (from the rescue offer, B-2): a receive runs, yet the delivery is still not received after twice
+      // the limit. A line only (never a second receive); a quiet receive run says it in its stuckRun line instead.
+      if (age < 2 * setup.receiveAfterMin * 60_000) continue;
+      const run = receiving.get(d.id);
+      out.push({
+        state: 'delivered',
+        task: d.id,
+        key: `deliveredSlow:${d.id}:${d.mtimeMs}`,
+        slow: true,
+        text: `track-result.md ${d.status ?? '?'} not received for ${ageText(age)}, though a receive runs for it`,
+        next: run ? `${cli} receive --wait ${run}` : `${cli} explain ${d.id} (its receive waits for the receive lane)`,
+        action: null,
+      });
+      continue;
+    }
     // JAM-9d: a branch with no commits over the base has nothing to receive: the work is already on main. A line
     // with the question, never a receive run (14 such runs on 11.12 ended in exit 1 or never ended).
     if (d.ahead === 0) {
@@ -477,12 +496,30 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     });
   }
 
+  // GUARD-FOLD-B2 (from the rescue offer, B-2): a gate slot holder alive with no progress (gateQueue.stuckReason, set
+  // by the snapshot). A stuckRun line, unless a quiet run of the same track already says it. Nothing is stopped.
+  const quietTracks = new Set(out.filter((f) => f.state === 'stuckRun' && f.task).map((f) => f.task));
+  for (const h of facts.gate?.holders ?? []) {
+    if (!h?.stuck || (h.track && quietTracks.has(h.track))) continue;
+    const who = h.track ?? h.kind ?? 'a run';
+    out.push({
+      state: 'stuckRun',
+      task: h.track ?? null,
+      key: `stuckRun:gate:${h.slot ?? '?'}:${h.pid ?? '?'}`,
+      text: `gate slot ${h.slot ?? '?'} held by ${who} (pid ${h.pid ?? '?'}) with no progress: ${String(h.stuck).replace(/^STUCK:\s*/, '')}`,
+      next: `the GATE QUEUE line of ${cli} pulse-check --include-owner; free the slot the way the gate queue docs say (nothing is stopped by itself)`,
+      action: null,
+    });
+    if (h.track) quietTracks.add(h.track);
+  }
+
   // the pulse's heartbeat (only where the pulse itself does not run)
   if (facts.heartbeat !== undefined && facts.checkHeartbeat) {
     const line = heartbeatStale(facts.heartbeat, { now, setup, cli });
     if (line) out.push({ state: 'pulseStale', task: null, key: `pulseStale:${facts.heartbeat}`, text: line.text, next: line.next, action: null });
   }
-  return out;
+  // One line per stall: a slow delivery whose receive (or gate slot) has its own stuckRun line is left out.
+  return out.filter((f) => !(f.slow && quietTracks.has(f.task)));
 }
 
 /**

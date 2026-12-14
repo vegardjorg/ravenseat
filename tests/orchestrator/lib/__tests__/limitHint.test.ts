@@ -43,7 +43,7 @@ const SET = 'ravenseat settings set loadGuard.allSlotsFreeMemoryPct <n>';
 const HARD = 'ravenseat limit minFreeMemoryPct <n>';
 
 describe('a limited round prints the commands (LG-1)', () => {
-  const settings = { ...LS.settingsFrom({ topProcesses: false, labelOutside: false }, {}), allSlotsFreeMemoryPct: 15 };
+  const settings = { ...LS.settingsFrom({ topProcesses: false }, {}), allSlotsFreeMemoryPct: 15 };
   const limited = LS.loadSlots({ maxSlots: 4, running: 0, load: { freeMemoryPct: 12 }, hardMinFreeMemoryPct: 10, settings });
 
   it('the LOAD line names both commands, once', () => {

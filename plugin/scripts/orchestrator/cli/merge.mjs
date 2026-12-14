@@ -497,8 +497,10 @@ async function cmdMergeBatch() {
   // The lock and the state are keyed '--batch' (never a task id), so the lock's own hints read `merge --batch --resume`.
   const resume = !plan && a.includes('--resume');
   if (a.includes('--skip') && !resume) die(`merge --batch --skip <id> goes with --resume: it passes a task's done step in a cut-off batch.`);
-  const lockCtl = plan ? null : takeMergeLock(BATCH_KEY, { resume });
-  if (resume) return resumeBatch(lockCtl);
+  // BM-LOCK-SHORT-1 (owner answer BM-AUDIT-2 choice 1): a new batch holds no merge lock while it packs and gates, so
+  // other merges are not held up for hours; landBatch takes it for the fast-forward and done and checks again under it
+  // (the base tip, a cut-off batch's state, git in progress). Only --resume, which runs those steps alone, takes it here.
+  if (resume) return resumeBatch(takeMergeLock(BATCH_KEY, { resume }));
   if (!plan && ML.readState(FOLDER, BATCH_KEY))
     die(
       `A batch merge was cut off after its gate (${ML.stateFile(FOLDER, BATCH_KEY)}): run ${CLI} merge --batch --resume first, ` +
@@ -555,7 +557,6 @@ async function cmdMergeBatch() {
       say(`VERDICT: ${verdict}`);
       sayPlan({ verdict: BM.verdictOf(verdict), chain: candidates.map((c) => c.id), solo, next: [] });
     }
-    if (lockCtl) lockCtl.release();
     process.exitCode = plan ? 0 : 1;
     return;
   }
@@ -584,7 +585,7 @@ async function cmdMergeBatch() {
   const gateSet = batchGateSet(candidates);
   console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
   const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet });
-  landBatch({ result, mainHead, lockCtl, gateSet });
+  landBatch({ result, mainHead, gateSet });
 }
 
 /**
@@ -744,7 +745,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
 }
 
 /** After the gate: the culprits' blocks, then (green part only) the fast-forward, the base verdict, done, the cleanup. */
-function landBatch({ result, mainHead, lockCtl, gateSet = null }) {
+function landBatch({ result, mainHead, gateSet = null }) {
   const kind = gateSet?.kind ?? 'full';
   console.log(`Gate runs: ${result.gateRuns} ${kind}, ${result.fileRuns} with only the red files.`);
   // The culprits: an open gate-red block each, so the fix round is the next step (they stay in review, unmerged).
@@ -767,16 +768,45 @@ function landBatch({ result, mainHead, lockCtl, gateSet = null }) {
     process.exitCode = 1;
     return;
   }
-  // The base must still be where the batch was packed. It is never merged into the batch (BM-1 6.1): run again instead.
+  // BM-LOCK-SHORT-1: the merge lock from here on only (the fast-forward, the verdict, done, the cleanup); the gates ran
+  // without it. A merge holding it now lands nothing of the batch: it may move the base, so the next run packs again.
+  const lockCtl = takeMergeLock(BATCH_KEY, {
+    resume: false,
+    onHeld: (got) => {
+      const h = got.holder;
+      const who = h ? `${h.command ?? 'merge'} ${h.task ?? '?'} (pid ${h.pid ?? '?'} on ${h.host ?? '?'})` : `another process (${got.seen ?? 'no holder seen'})`;
+      console.log(
+        `NOT MERGED: the merge lock is held by ${who} at the batch's fast-forward. ${BASE} is untouched at ${short(mainHead)}; ` +
+          `${result.landed.map((c) => c.id).join(', ')} stay in review: run ${CLI} merge --batch again once that merge is done.`,
+      );
+      process.exitCode = 1;
+      return null;
+    },
+  });
+  if (!lockCtl) return;
+  const notMerged = (why) => {
+    console.log(`NOT MERGED: ${why}`);
+    process.exitCode = 1;
+    lockCtl.release();
+  };
+  // Checked again under the lock, as the start checked them without it: another batch cut off after its gate while this
+  // one ran (its state is resumed first), and a git operation left open in the main checkout.
+  if (ML.readState(FOLDER, BATCH_KEY))
+    return notMerged(
+      `a batch merge was cut off after its gate while this one ran (${ML.stateFile(FOLDER, BATCH_KEY)}): run ${CLI} merge --batch --resume, ` +
+        `then ${CLI} merge --batch again. ${BASE} is untouched.`,
+    );
+  const busy = ML.gitInProgress(gitPathOf);
+  if (busy.length)
+    return notMerged(`git has an unfinished ${busy.map((b) => b.kind).join(', ')} in ${GIT_ROOT}: settle it, then run ${CLI} merge --batch again. ${BASE} is untouched.`);
+  // The base must still be where the batch was packed (read under the lock, so no other merge moves it from here to the
+  // fast-forward). It is never merged into the batch (BM-1 6.1): the staging is done again by the next run instead.
   const nowHead = gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]);
-  if (nowHead !== mainHead) {
-    console.log(
-      `NOT MERGED: ${BASE} moved during the batch (${short(mainHead)} -> ${short(nowHead)}). The batch is not merged into it ` +
+  if (nowHead !== mainHead)
+    return notMerged(
+      `${BASE} moved during the batch (${short(mainHead)} -> ${short(nowHead)}). The batch is not merged into it ` +
         `and it is not merged into the batch: run ${CLI} merge --batch again, which packs on the new ${BASE}.`,
     );
-    process.exitCode = 1;
-    return;
-  }
   // The merge state (lib/mergeLock.js, keyed BATCH_KEY) is written BEFORE the fast-forward: a crash anywhere after it
   // leaves a record that `merge --batch --resume` finishes (finishBatch reads where the base is and runs what is left).
   // The per-task facts the done record needs (the size and the files, measured before the merge) go in it too.

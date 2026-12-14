@@ -32,9 +32,8 @@ const REQUIRES = Object.freeze({
   'gates.clean.include': ['gates.runner=clean'],
   'gates.clean.kinds': ['gates.runner=clean'],
   'gates.clean.keepOnRed': ['gates.runner=clean'],
-  // lib/baseHealth.js setup: enabled false turns the base gate off, with its commands, output tail and rerun.
+  // lib/baseHealth.js setup: enabled false turns the base gate off, with its commands and rerun.
   'baseGate.commands': ['baseGate.enabled'],
-  'baseGate.tailLines': ['baseGate.enabled'],
   'baseGate.flakyRerun': ['baseGate.enabled'],
   // cli/merge.mjs: the test weakening check (and its focus stop, finding row and markers) is skipped when off.
   'testWeakening.focusStop': ['testWeakening.enabled'],
@@ -44,10 +43,6 @@ const REQUIRES = Object.freeze({
   // cli/merge.mjs: no decision signal is read when off, so the thresholds have nothing to count.
   'decisionSignals.deleteMin': ['decisionSignals.enabled'],
   'decisionSignals.bigDiffLines': ['decisionSignals.enabled'],
-  // lib/loopHint.js setting: enabled false gives no line and no edit count, so the threshold has nothing to count.
-  'loopHint.repeats': ['loopHint.enabled'],
-  // lib/fixTests.js receiveLine: red on base off gives no verdict, so the default mode prints no fix line.
-  'gates.fixWithoutTestWarning': ['gates.redOnBase'],
   // board/checks.js drawChecksTab: the dot sits on the tab, which is hidden with the tab off.
   'checksPanel.marker': ['checksPanel.mode'],
   // cli/inspection.mjs: with inspection.mode off nothing is scanned or proposed.
@@ -91,8 +86,6 @@ const REQUIRES = Object.freeze({
   // proposal also needs learning.proposals (cli/catalog.mjs proposeRuleGates).
   'catalog.checkStop': ['catalog.checks'],
   'catalog.gateAfter': ['learning.proposals', 'catalog.checks'],
-  // cli/checks.mjs canaryFacts: with the canary off no transcript is read, so no shape is logged.
-  'client.shapeLog': ['client.canary'],
   // lib/queueConfig.js features: a part is off while its parent is off.
   'features.plans.legal': ['features.plans'],
   'features.plans.launch': ['features.plans'],

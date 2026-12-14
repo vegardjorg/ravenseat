@@ -37,6 +37,23 @@ const hitsFor = (file: string, lines: string[], config: object = {}, extra: obje
   RS.signalHits({ config, changedPaths: [file], diff: diffAdding(file, lines), ...extra });
 const names = (hits: { name: string }[]) => hits.map((h) => h.name);
 
+// TSTL-5: a speed cap on pure computation counts the CPU time of this thread, not wall time (a busy machine stretches
+// wall time without any code change). Node 20 has no threadCpuUsage: the smaller of the process CPU time and the wall
+// time is still an upper bound of this thread's time, so the cap never gets looser.
+function cpuMs(fn: () => void): number {
+  const thread = (process as { threadCpuUsage?: (prev?: NodeJS.CpuUsage) => NodeJS.CpuUsage }).threadCpuUsage;
+  const t0 = performance.now();
+  const p0 = process.cpuUsage();
+  const th0 = thread?.call(process);
+  fn();
+  if (thread && th0) {
+    const th = thread.call(process, th0);
+    return (th.user + th.system) / 1000;
+  }
+  const p = process.cpuUsage(p0);
+  return Math.min(performance.now() - t0, (p.user + p.system) / 1000);
+}
+
 describe('added lines', () => {
   it('reads the added lines per file, never the removed ones or the +++ header', () => {
     const d = diffAdding('src/a.ts', ['const x = 1;'], { removed: ['const y = 2;'] }) + diffAdding('src/b.ts', ['let z;']);
@@ -214,9 +231,7 @@ describe('the project setup (review.signals)', () => {
   });
 
   it('a very long line is cut before the words are tried (no slow match on minified code)', () => {
-    const t0 = Date.now();
-    hitsFor('src/min.js', ['a'.repeat(200_000) + ' fetch(url)']);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(cpuMs(() => hitsFor('src/min.js', ['a'.repeat(200_000) + ' fetch(url)']))).toBeLessThan(2000);
   });
 });
 

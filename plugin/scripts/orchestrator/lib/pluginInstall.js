@@ -10,7 +10,7 @@
 //   updateCommand(facts)                      how to update the copy that actually runs here (fix texts follow it)
 //   updateHow(facts)                          the same as data for the board's update steps: pin-local, scope or null
 //   scopeLines(facts)                         setup's PRECHECK line on the scope, and from user scope one INFO line
-//   setupOf(config)                           { on: doctor.installCheck, default true }
+//   setupOf(config)                           { on: true } (fixed since SETTINGS-CUT-B)
 //   versionDrift(facts)                       FX-3: the running copy older than the installed one (restart), or the
 //                                             install older than the repo's plugin/.claude-plugin/plugin.json (update)
 //   pulseLines(facts, { seen })               the pulse's lines for that drift, once per installed version (pure)
@@ -28,7 +28,7 @@
 // pinned local copy under another marketplace name next to the global one), and nothing said which one runs, that an
 // old one belongs elsewhere, or that two are on together (their ravenseat:* skills and agents then collide).
 // Friction: none. It reads local files only, costs 0 tokens and stops nothing; a WARN never changes the exit code.
-// Default on for that reason. doctor.installCheck off exists because it reads files outside the project.
+// Always on for that reason (fixed since SETTINGS-CUT-B; the doctor.installCheck switch is retired).
 //
 // Used by: cli/doctor.mjs (checkPluginInstall, and the fix texts of the canary and update rows).
 // Tested in: lib/__tests__/pluginInstall.test.ts.
@@ -43,9 +43,9 @@ const { compare, MARKETPLACE, PLUGIN } = require('./queueUpdate.js');
 /** The scopes from the most specific to the least: a more specific install of the same name is the one used. */
 const SCOPES = ['local', 'project', 'user'];
 
-/** The setting (lib/queueConfig.js STANDARD.doctor.installCheck). */
-function setupOf(config) {
-  return { on: config?.doctor?.installCheck !== false };
+/** The setup: always on since SETTINGS-CUT-B (doctor.installCheck retired). */
+function setupOf(_config) {
+  return { on: true }; // SETTINGS-CUT-B: doctor.installCheck retired, always on
 }
 
 /** A path made comparable: resolved, without a trailing separator, lower case on Windows. */
@@ -446,7 +446,7 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   }
   if (f.unread.length)
     out.push(row('INFO', `could not read ${f.unread.map((u) => `${u.file} (${u.why})`).join(', ')}: the rows that need it are left out`,
-      `${cli} settings set doctor.installCheck off hides this section`));
+      'Claude Code writes these files when a plugin is installed; nothing to do when Ravenseat runs from a copy'));
   return out;
 }
 

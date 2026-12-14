@@ -588,7 +588,7 @@
     {
       "id": "B-1",
       "title": "Stuck sweep (lib/stuckSweep.js)",
-      "explain": "Restarts receive for a delivered task nobody receives, and a stuck push. Repeats on the same task point at receive; can go when receive never stalls.",
+      "explain": "Restarts receive for a delivered task nobody receives, and a stuck push. Since GUARD-FOLD-B2 also B-2's cases: a receive that never finishes, a gate slot holder with no progress. Can go when receive never stalls.",
       "kind": "review",
       "against": {
         "signature": null,
@@ -609,7 +609,7 @@
     {
       "id": "B-2",
       "title": "Rescue pulse (cli/rescuePulse.mjs)",
-      "explain": "Offers a stalled delivered task again at the pulse or after compaction. Keys on the same failure as B-1 (delivered and not moving); merge candidate, owner question open.",
+      "explain": "Folded into B-1 (GUARD-FOLD-B2, owner 14.12): the stall offer warned about the same stalls as the stuck sweep a second time; its two own cases are B-1 rows now, and rescue.offer is gone.",
       "kind": "review",
       "against": {
         "signature": null,
@@ -618,7 +618,7 @@
       "command": null,
       "task": null,
       "built": "2026-12-14",
-      "status": "active",
+      "status": "retired",
       "measures": {
         "runs": null,
         "redRuns": null,
@@ -880,6 +880,26 @@
         "caughtSince": null,
         "lastRed": null,
         "countFrom": "none yet: base-health.json only (no time log row)"
+      }
+    },
+    {
+      "id": "G-15",
+      "title": "Path builder folder word is not a command word",
+      "explain": "The PICK-PATHWORD-1 regression test in scripts/__tests__/testChanged.test.mjs already stops this class in the quick gate (red on 36b6bd6c^, green now); a separate guard would only repeat it, and the sibling guard G-3 was retired as fragile.",
+      "kind": "none",
+      "against": {
+        "signature": null,
+        "lesson": "A one-word string literal was taken as a command word even when it was a folder argument of path.join or path.resolve"
+      },
+      "command": null,
+      "task": "GATE-17",
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
       }
     }
   ]

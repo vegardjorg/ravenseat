@@ -1,0 +1,1039 @@
+{
+ "tasks": [
+  {
+   "id": "HE-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-08T14:20:05.613Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "JAM-3",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-08T14:20:06.469Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "TSP-4",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-08T14:20:10.005Z",
+   "result": {
+    "commits": null
+   }
+  },
+  {
+   "id": "JAM-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-08T18:49:53.253Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "LH-T5",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-08T21:25:13.448Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GP-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-09T00:42:29.755Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "EFF-0a",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-09T00:42:32.459Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "EFF-0b",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-09T00:42:33.770Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "OWN-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-10T23:47:26.263Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GATE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-11T00:48:00.237Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "RES-CAUSE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-11T01:26:04.469Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GT-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-11T01:29:39.214Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GATE-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-11T05:57:56.969Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "ORCH-SHELL-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-11T07:47:41.616Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GATE-3",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-11T09:00:05.340Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "PERM-6",
+   "status": "done",
+   "class": "D+",
+   "done": "2026-12-11T09:07:16.215Z",
+   "result": {
+    "commits": 5
+   }
+  },
+  {
+   "id": "AU-3",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-11T13:17:18.780Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "AG-INT-1b",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-11T14:03:30.386Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GATE-4",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-12T01:48:10.661Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GATE-LINT-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-12T05:55:36.763Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "OQ-LINE-REC",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-12T06:29:28.222Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "AUTO-3b",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-12T06:39:06.707Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "TST-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T14:00:15.697Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "SCAN-SALT-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T15:14:12.428Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "MODEL-CHK-1",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-13T15:18:43.890Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "TEST-LEVEL-3",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T15:41:31.338Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "TEST-LEVEL-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T16:22:03.221Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "FAILFAST-RERUN-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T17:07:18.399Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "MERGE-ONCE-1",
+   "status": "done",
+   "class": "D+",
+   "done": "2026-12-13T18:13:26.156Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "FLAKY-GUARD-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:30.122Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "TEST-CONSOL-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:32.213Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "GATE-FASTLANE-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T18:13:37.907Z",
+   "result": {
+    "commits": 5
+   }
+  },
+  {
+   "id": "HEAVY-CI-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:39.272Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "BATCH-QUICK-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:40.526Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "CTX-SOFT-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T18:13:47.276Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "DEFER-MERGE-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T18:13:48.902Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "CHANGELOG-FRAG-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:50.501Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "LOG-FULL-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:51.965Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GATE-RPC-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:53.414Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "TC-CONFIG-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:54.941Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "WT-VITEST-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T18:13:56.576Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "SLOT-FREE-2",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T18:14:29.488Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "CI-ffa6b19",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T19:46:31.720Z",
+   "result": {
+    "commits": null
+   }
+  },
+  {
+   "id": "TM-STREAM-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T20:19:37.986Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "PERM-APPLY-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T20:39:15.774Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "CLW-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T20:39:29.142Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "SLOT-FREE-3",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T20:57:23.001Z",
+   "result": {
+    "commits": null
+   }
+  },
+  {
+   "id": "XAGENT-1",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-13T21:01:34.291Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "GATE-5",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T21:09:05.223Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "BATCH-USERWORK-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T21:17:16.859Z",
+   "result": {
+    "commits": null
+   }
+  },
+  {
+   "id": "EX-S7",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T22:01:56.546Z",
+   "result": {
+    "commits": 7
+   }
+  },
+  {
+   "id": "EVIDENCE-LOCK-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-13T22:48:30.945Z",
+   "result": {
+    "commits": 7
+   }
+  },
+  {
+   "id": "CI-50cb1cf",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T23:21:13.653Z",
+   "result": {
+    "commits": null
+   }
+  },
+  {
+   "id": "GRANT-FILTER-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T23:58:05.978Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "EX-S8",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-13T23:58:48.819Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "GATE-6",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-13T23:59:35.654Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "FIX-READFIRST-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T00:00:05.697Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "CLW-4",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T00:20:04.507Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GATE-STATE-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T00:23:40.957Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "SETTINGS-PRUNE-1",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-14T00:24:52.036Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "CHANGELOG-FRAG-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T00:41:24.001Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "MERGE-REUSE-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T01:02:13.453Z",
+   "result": {
+    "commits": 5
+   }
+  },
+  {
+   "id": "CHANGELOG-REWRITE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:06:32.708Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "PARK-RELEASE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:07:41.036Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "SZ-4",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-14T01:08:54.033Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "LOCK-HOLDER-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:13:12.827Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "PARK-RELEASE-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:17:10.719Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "CHANGELOG-CURATE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:17:44.066Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "QUOTA-READ-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:18:14.275Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GIT-SIMPLE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:22:33.850Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GATE-WAIT-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T01:42:16.089Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GATE-LAYERS-1",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-14T02:20:54.204Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "JAM-9d",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T05:32:00.646Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "BATCH-S13",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T05:36:58.095Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "REVIEW-SHA-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T05:39:21.228Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GUARD-INVENTORY",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-14T05:47:29.227Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "FLAKE-LOAD-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T05:49:03.201Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "SETTINGS-HIDE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T06:05:50.817Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "GATE-8",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T06:07:50.824Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "GIT-SIGN-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T06:09:21.602Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "SEED-QUEUE-3",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:02:32.035Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "HOOK-MERGE-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:03:36.182Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "BATCH-S10",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:06:15.182Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "DELIVERY-STATE-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T07:08:57.319Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "SEED-QUEUE-4",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:09:29.229Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "OWNER-KEYS-READ-T",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:10:01.289Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "SETTINGS-CUT-A",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:19:02.120Z",
+   "result": {
+    "commits": null
+   }
+  },
+  {
+   "id": "PRECHECK-GUARDS-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:38:09.398Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "GUARD-LOG-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:54:02.318Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "SEED-QUEUE-5",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T07:54:24.784Z",
+   "result": {
+    "commits": 5
+   }
+  },
+  {
+   "id": "BM-AUDIT-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T08:16:20.769Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "HOOK-MERGE-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T08:16:54.361Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GATE-FIELDS-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T08:17:24.832Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "PULSE-HOLD-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T08:19:09.461Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GUARD-REGISTRY-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T08:30:26.198Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GATE-COUNT-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T08:30:45.483Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "TOKEN-10",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-14T08:32:47.722Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "TOKEN-13",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T08:33:14.969Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "GIT-SYNC-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T09:25:19.750Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "SETTINGS-CUT-A2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T09:26:21.833Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "PERM-8",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T09:27:23.691Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "GATE-COUNT-2",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T09:28:31.740Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "TIDY-LOCK-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T10:22:47.550Z",
+   "result": {
+    "commits": 2
+   }
+  },
+  {
+   "id": "APPLY-UNDO-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T11:14:56.911Z",
+   "result": {
+    "commits": 5
+   }
+  },
+  {
+   "id": "STALL-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T11:38:32.954Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "TRACK-ENDQ-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T11:58:16.369Z",
+   "result": {
+    "commits": 5
+   }
+  },
+  {
+   "id": "TOKEN-3",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T11:59:38.796Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "PLAN-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T12:47:36.949Z",
+   "result": {
+    "commits": 5
+   }
+  },
+  {
+   "id": "PERM-12",
+   "status": "done",
+   "class": "D+",
+   "done": "2026-12-14T12:56:14.130Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "ST-A",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T12:59:22.889Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "TOKEN-15",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T13:00:15.533Z",
+   "result": {
+    "commits": 1
+   }
+  },
+  {
+   "id": "PICK-FANOUT-1",
+   "status": "done",
+   "class": "U",
+   "done": "2026-12-14T13:07:29.459Z",
+   "result": {
+    "commits": 0
+   }
+  },
+  {
+   "id": "TOKEN-5",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T13:28:28.087Z",
+   "result": {
+    "commits": 3
+   }
+  },
+  {
+   "id": "SAFETY-ALWAYS-ON-1",
+   "status": "done",
+   "class": "D",
+   "done": "2026-12-14T13:30:11.349Z",
+   "result": {
+    "commits": 4
+   }
+  },
+  {
+   "id": "EVLOCK-FAIR-1",
+   "status": "done",
+   "class": "K",
+   "done": "2026-12-14T13:32:07.897Z",
+   "result": {
+    "commits": 1
+   }
+  }
+ ]
+}

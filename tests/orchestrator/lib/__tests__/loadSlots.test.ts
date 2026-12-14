@@ -343,18 +343,14 @@ describe('loadAttribution and the LOAD line (FL-10)', () => {
     for (const l of line.split('\n')) expect(l.length).toBeLessThanOrEqual(110);
   });
 
-  it('loadGuard.labelOutside: on by default; off gives the line of before exactly (FL-10 item 3)', () => {
+  it('whose load it is is always said, a leftover loadGuard.labelOutside false changes nothing (SETTINGS-CUT-B)', () => {
     const SA = (over: Record<string, unknown>) => ({ ...LS.settingsFrom(over as never, {}), allSlotsFreeMemoryPct: 40 });
-    expect((LS.settingsFrom({}, {}) as unknown as { labelOutside: boolean }).labelOutside).toBe(true);
-    expect((LS.settingsFrom({ labelOutside: false } as never, {}) as unknown as { labelOutside: boolean }).labelOutside).toBe(false);
-    const input = { maxSlots: 5, running: 2, hardMinFreeMemoryPct: 10 };
-    const off = LA.loadSlots({ ...input, load: { freeMemoryPct: 18, memGb: 32 }, settings: SA({ labelOutside: false }) });
-    const before = LA.loadSlots({ ...input, load: { freeMemoryPct: 18 }, settings: SA({}) });
-    expect(off.whose).toBeUndefined();
-    expect(off).toEqual(before);
-    expect(LA.loadLine(off, 2)).toBe(LA.loadLine(before, 2));
+    const input = { maxSlots: 5, running: 2, hardMinFreeMemoryPct: 10, load: { freeMemoryPct: 18, memGb: 32 } };
+    const left = LA.loadSlots({ ...input, settings: SA({ labelOutside: false }) });
+    expect(left.whose).toBeDefined();
+    expect(left).toEqual(LA.loadSlots({ ...input, settings: SA({}) }));
     const STD = (require('../../../../plugin/scripts/orchestrator/lib/queueConfig') as { STANDARD: { loadGuard: Record<string, unknown> } }).STANDARD; // eslint-disable-line @typescript-eslint/no-require-imports
-    expect(STD.loadGuard.labelOutside).toBe(true);
+    expect('labelOutside' in STD.loadGuard).toBe(false);
   });
 
   it('the hard load guard ("THE MACHINE IS FULL") says whose load it is too, and not without the total memory', () => {

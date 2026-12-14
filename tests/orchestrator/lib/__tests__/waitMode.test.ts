@@ -15,12 +15,11 @@ const REG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistr
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 
 describe('wait mode setup', () => {
-  it('blocks 280 s by default, at most 590 s; 0 and QUEUE_WAIT=off turn it off', () => {
-    expect(STANDARD.wait.blockSec).toBe(280);
+  it('blocks 280 s (wait.blockSec retired, a leftover is ignored); QUEUE_WAIT=off and QUEUE_WAIT_BLOCK_SEC still apply', () => {
+    expect(STANDARD.wait).toBeUndefined();
     expect(W.setupFrom({}, {}).blockSec).toBe(280);
-    expect(W.setupFrom({ wait: { blockSec: 900 } }, {}).blockSec).toBe(590);
-    expect(W.setupFrom({ wait: { blockSec: 0 } }, {}).blockSec).toBe(0);
-    expect(W.setupFrom({ wait: { blockSec: 'x' } }, {}).blockSec).toBe(280);
+    expect(W.setupFrom({ wait: { blockSec: 0 } }, {}).blockSec).toBe(280);
+    expect(W.setupFrom({}, { QUEUE_WAIT_BLOCK_SEC: '900' }).blockSec).toBe(590);
     expect(W.setupFrom({}, { QUEUE_WAIT: 'off' }).blockSec).toBe(0);
     expect(W.setupFrom({}, { QUEUE_WAIT_BLOCK_SEC: '2' }).blockSec).toBe(2);
   });
@@ -128,9 +127,8 @@ describe('wait mode setup', () => {
     }
   });
 
-  it('is an Advanced setting under gates', () => {
-    const row = REG.rowFor('wait.blockSec');
-    expect(row).toMatchObject({ level: 'advanced', category: 'gates', type: 'integer' });
+  it('is no setting any more (SETTINGS-CUT-B)', () => {
+    expect(REG.rowFor('wait.blockSec')).toBeFalsy();
   });
 });
 

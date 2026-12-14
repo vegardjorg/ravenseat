@@ -451,6 +451,31 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(p.find('A')).toMatchObject({ status: 'review', delivered_partial: true });
   });
 
+  // PARTIAL-RELEASE-1 (owner 14.12): an idle merged partial released its files; a task that took one meanwhile keeps it.
+  it('resume --reason context of an idle merged partial refuses when another task now owns one of its files', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'from A\n' });
+    p.track('C', { 'a.txt': 'from C\n' });
+    patch(p.folder, 'C', (t) => {
+      t.status = 'waiting';
+    });
+    patch(p.folder, 'A', markPartial);
+    expect(p.run('merge', 'A', '--allow-partial', '--without-fill').code).toBe(0);
+    expect(typeof p.find('A')?.t_merge).toBe('string');
+    // C started on a.txt while A was idle (its claims released).
+    patch(p.folder, 'C', (t) => {
+      t.status = 'running';
+    });
+    const before = fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8');
+    const scratch = path.join(p.folder, 'scratch');
+    const r = p.run('resume', 'A', '--reason', 'context', '--scratchpad', scratch);
+    expect(r.code).not.toBe(0);
+    expect(r.error).toMatch(/A: cannot resume: file a\.txt is owned by C/);
+    expect(r.error.trim().split('\n')).toHaveLength(1);
+    expect(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).toBe(before);
+    expect(fs.existsSync(scratch)).toBe(false);
+  });
+
   it('merge.autoAgreed false: a merge without the flag still stops, and a merge of a finished delivery still ends done', () => {
     const p = project();
     p.track('A', { 'a.txt': 'from A\n' });

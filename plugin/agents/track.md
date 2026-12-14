@@ -31,6 +31,12 @@ branch, merging and pushing; you only do your track.
   or it cannot start) or a command needs a Windows-only cmdlet (for example `Get-CimInstance`), and say why in
   `track-result.md`. The push guard denies PowerShell lines it cannot read (`$env:X = …`, `$LASTEXITCODE`, `$_` in a
   script block, a variable as the command); in Bash write `X=value command` instead.
+- **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
+  (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,
+  heredocs (`<<EOF`), `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no
+  `&&` or `;` in any line. Commit with `git commit -m "<text>" -- <paths>`; test with the test command the Gates line gives.
+- **Edit anchors:** use the shortest unique `old_string` around the real change; more lines only for similar
+  functions or repeated blocks.
 - Gates (K and U): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files, stops at
   the first red one) and your targeted tests (only the test files your change reaches, with the project's own test
   runner: `ravenseat test <id> <files>` when `tests.runFiles` is set in queue.config.json, otherwise the project's test

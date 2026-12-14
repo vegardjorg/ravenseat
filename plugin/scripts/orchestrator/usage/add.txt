@@ -3,6 +3,9 @@ node scripts/orchestrator/queue.mjs add "<title>" [--mission "<text or path>"] [
       --priority, 30 min, the mission = the title. No small-task guard or batch queue in lite)
 node scripts/orchestrator/queue.mjs add --file task.json        (one object, a list, or { "tasks": [...],
                                                                "question": { "<id>": { type, text, ... } } })
+node scripts/orchestrator/queue.mjs add --rules   (the queue rules from the live config: mode, projects, required fields, size and
+     value limits, batch rule; also printed under an add error. A list in one file is checked as a whole: every error in
+     one answer, and nothing is written unless all tasks pass)
 node scripts/orchestrator/queue.mjs add --json '{"id":"A-1",...}' [--approved] [--answer-json]
      A dead task link, an anchor without a heading or a gitignored source gives ONE `WARNING: task links` line;
      the task is added anyway (cli/taskLinksCheck.mjs). --answer-json: one JSON line instead of

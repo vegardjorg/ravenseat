@@ -61,6 +61,7 @@ undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.
 | `plan accept <id> [--file edits.json] --set-by owner` | The owner accepts the proposal, optionally with edits |
 | `plan decline <id> [--reason "…"] --set-by owner` | The owner drops an Inbox item |
 | `plan merge <id> --into <to-id> --set-by owner` | The owner merges an Inbox item into an existing plan |
+| any `--set-by owner` command above with `--owner-said "<your latest chat message>"` | Keeps your chat line with the change (owner_said). With `approvals.ask` off under the queueRead allow rules, the call passes without the guard's question only when the line is your latest message word for word, and only once per message |
 | `plan undo` | Undo |
 | `plan backup` | Runs the script in `planBackup` (optional; for example a private backup repo) |
 | `plan doc …` | Optional register of controlled documents (versions, revisions, links) |

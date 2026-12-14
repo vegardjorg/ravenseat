@@ -47,7 +47,6 @@ const DEFAULTS = Object.freeze({
   allSlotsFreeMemoryPct: 15, // LG-1: lib/limitHint.js DEFAULT_ALL_SLOTS_PCT
   allSlotsCpuPct: null,
   minSlotsCpuPct: null,
-  labelOutside: true,
   minFreeDiskGb: 5, // FR-22: queueConfig STANDARD.loadGuard.minFreeDiskGb
 });
 
@@ -81,8 +80,6 @@ function settingsFrom(lg = {}, env = process.env) {
     allSlotsFreeMemoryPct: pick('allSlotsFreeMemoryPct'),
     allSlotsCpuPct: pick('allSlotsCpuPct'),
     minSlotsCpuPct: pick('minSlotsCpuPct'),
-    // FL-10: say whose load it is under the LOAD line (loadAttribution). Off = the line of before exactly.
-    labelOutside: g.labelOutside !== false,
     // FEEDBACK #67: name the top processes by memory under the LOAD line (topProcesses). Off = no list, no process call.
     topProcesses: g.topProcesses !== false,
     // FR-22: the free-disk floor in GB; 0, a negative number or null (empty) = off.
@@ -275,7 +272,7 @@ function loadSlots({ maxSlots, running = 0, load = null, hardMinFreeMemoryPct = 
       ? `free memory ${round1(free)} %, all slots from ${good} %`
       : `CPU ${round1(busy)} % busy, all slots at or below ${s.allSlotsCpuPct} %`;
   const per = trackGb === undefined ? require('./machineAdvice.js').TRACK_GB : trackGb;
-  const who = by === 'memory' && s.labelOutside !== false ? loadAttribution({ running: run, freeMemoryPct: free, memGb: load.memGb, trackGb: per }) : null;
+  const who = by === 'memory' ? loadAttribution({ running: run, freeMemoryPct: free, memGb: load.memGb, trackGb: per }) : null;
   return {
     ...(who ? { whose: who.text, whoseHint: who.hint } : {}),
     // FEEDBACK #67: loadLine names the top processes (only when memory limits and loadGuard.topProcesses is on).

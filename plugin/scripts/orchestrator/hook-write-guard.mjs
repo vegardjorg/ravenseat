@@ -230,6 +230,7 @@ async function main() {
   const r = decideWrite(input, { mainAsk: (i) => mainSessionAsk(HK, i) });
   deciding = false;
   if (!r || r.answered) return;
+  if (r.decision === 'ask') { reply(HK.ask('PreToolUse', r.reason)); logDecision(r.rule, 'ask', input); return; }
   if (r.decision === 'deny') {
     reply(HK.deny('PreToolUse', r.reason));
     // One row in the time log (lib/guardLog.js): the guard and the rule, never the path or the content.
@@ -284,6 +285,7 @@ export function decideWrite(input, ctx = {}) {
   } catch {
     // error-ignored: no away file decision; the rules below still run
   }
+  const ownerRecord = file ? require('./lib/approvalAsk.js').ownerRecordWriteFinding({ filePath: absOf(file), transcript: input.transcript, folderOf: c.dataFolder }) : null; if (ownerRecord) { const shown = typeof input.agent.id === 'string' && input.agent.id !== '' ? { ...ownerRecord, decision: 'deny' } : require('./lib/approvalAsk.js').forMode(ownerRecord, input.permissionMode); return { decision: shown.decision, reason: `Write guard: ${shown.reason}`, rule: ownerRecord.rule }; }
   // The main session (no agent_id): never denied by the agent rules below, but a direct write to a main tree control
   // file asks (lib/approvalAsk.js, approvals.ask).
   // A main session started with --agent has an agent_type and no agent_id: after the ask it goes on as before.

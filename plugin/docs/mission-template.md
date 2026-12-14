@@ -114,7 +114,7 @@ creates `<scratchpad>/<TRACK>/` (`<folder>` below) and sets the branch. Answer: 
   questions, at most 5 `Ruled out: tried X, failed because Y` lines), run `git switch --detach` and deliver PARTIAL.
 <!-- /when -->
 <!-- when: !fix -->
-- Map: `<folder>/context-pack.md`
+- Map: `<folder>/context-pack.md` (made from code: your files' exports, importers, tests and last commits; start there)
 <CLIENT_AUTOLOAD>
 - <READ_ALSO>
 <CLIENT_READING>
@@ -248,19 +248,18 @@ own gate run is never evidence; never write gate evidence or queue files<CLIENT_
 **Gates** (`ravenseat gates`; NEVER write your own check script; one line per gate, and `--log` writes the full
 output to that file, so read the log file of a red gate instead of running it again):
 - Precheck first, every time: `ravenseat gates --precheck` (the cheapest checks on your changed files, stops at the first red
-  one, a few minutes, outside the machine's gate line). On RED fix the first error and run the precheck again.
+  one, outside the gate line). On RED fix the first error and run the precheck again.
   TIMEOUT (exit 3) means a check was only slow: say so in the report.
-- Targeted tests while working: only the test files your change reaches (the ones you added or changed, and the ones
-  that test the code you changed), with the project's own test command on those files (the targeted test line in Tools
-  here, if any), at most 10 files a call (more: `ravenseat heavy -- <test command> <files>`). Commit as soon as they are green,
-  before any clean-up, so a working state is never lost. Never the whole suite.
+- Targeted tests while working: only the test files your change reaches (added, changed, or testing the code you
+  changed), with the targeted test line in Tools here (else the project's test command), at most 10 files a call (more:
+  `ravenseat heavy -- <test command> <files>`). Commit as soon as they are green, before any clean-up. Never the whole suite.
 - Before delivery (every class): a green `ravenseat gates --precheck --log "<folder>/gates.log"`, the task's done
   command if it has one, and green targeted tests, then `gates=TARGETED` on the RESULT line. Never run or queue `--quick`
   or `--full`: receive's quick gates on your tip are the single gate run per delivery; the full suite runs at merge and
   before push. Stop any gate run of your own still queued or running before you deliver.
 - A check you could not run (missing tool, refusal, time-out): `Not run: <check> (<reason>)` in `track-result.md`,
   never as passed: no `gates=TARGETED` without the precheck and the tests.
-- Commit everything before you report (receive gates the delivered tip). A gate run of your own is never evidence. Never write the gate evidence or the queue files yourself<CLIENT_EVIDENCE_GUARD>.
+- Commit everything before you report; a gate run of your own is never evidence. Never write the gate evidence or the queue files yourself<CLIENT_EVIDENCE_GUARD>.
 <!-- /when -->
 
 <!-- when: fix -->
@@ -276,26 +275,25 @@ A fixed bug another change could easily repeat gets one line `GATE <failure clas
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 <!-- /when -->
 <!-- when: !fix -->
-**Report:** write the long version<CLIENT_REPORT_WITH> to `<folder>/track-result.md`, NEVER in the answer. The answer STARTS with
-one result line in a fixed format (the queue reads it with `ravenseat receive` and `set done`), with no spaces inside
-the values:
+**Report:** after the last commit and the green precheck, `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>"`
+writes `<folder>/track-result.md` from git and your gate runs (RESULT line, commits, files, gate summary; a missing run
+stays TODO, never a pass). Fill in only the judgement: status, the TODOs, deviations, evidence (the long version
+goes there<CLIENT_REPORT_WITH>, NEVER in the answer). The answer STARTS with the same RESULT line, no spaces inside the values:
 `RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
 for example `RESULT status=DONE branch=queue/X commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
-(`gates`: `TARGETED` = precheck, done command and targeted tests green; `RED` = red).
-The same line goes at the top of `track-result.md`. If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused. (`edge` = server functions that must be
-deployed.)
+(`gates`: `TARGETED` = precheck, done command and targeted tests green; `RED` = red; `edge` = server functions to deploy).
+If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
 lines (owner questions with one sentence each, HIGH findings, what must be deployed, what the orchestrator must do
-while merging), then the path to `<folder>/track-result.md`. In `track-result.md`: status, branch and commits, the gate summary
-line, append-only files touched, deploy needs, **owner questions** in their own section, **Assumptions** in their
-own section (one line each: what, why, how to change it; "none" when there were none), and the wiring specification
-(the `WIRE` lines; each becomes an open item that `done` waits for). Also `Door: one-way` or `Door: two-way` (one-way:
+while merging), then the path to `<folder>/track-result.md`. In `track-result.md` also: append-only files touched, deploy
+needs, **owner questions** and **Assumptions** in their own sections (one line each: what, why, how to change it; "none"
+when there were none), and the `WIRE` lines (each becomes an open item that `done` waits for). Also `Door: one-way` or `Door: two-way` (one-way:
 hard to undo) and `Blast radius: <one word>` (what breaks if it is wrong), each on its own line; never a guard.
 **Known bugs:** when you fixed a bug that another change could easily repeat, add one line `GATE <failure class> @ <file:line>` to
 `track-result.md`, with the class in general words and the place of the bug you fixed (`GATE a fetch result used without checking the error @ src/api.js:42`).
 Optionally use a class id and a sentence instead: `GATE <class> @ <file:line> | <one sentence>`, with a class from the
-reviewers' list (`unchecked-error`, `access-control`, `injection`, ... `other`). No bug fixed, no line. A one-off, such
-as a typo or a single wrong value, gets no line. `ravenseat receive` turns the line into a task the owner decides on.
+reviewers' list (`unchecked-error`, `access-control`, `injection`, ... `other`). No bug fixed, or a one-off (a typo, one
+wrong value): no line. `ravenseat receive` makes the line a task for the owner.
 When the track block has **Acceptance criteria (fixed, do not change)**, `track-result.md` says for each one how it is
 met (file:line or test).
 <!-- /when -->

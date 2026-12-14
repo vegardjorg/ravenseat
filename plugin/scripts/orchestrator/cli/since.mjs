@@ -21,7 +21,7 @@
 // Used by: queue.mjs (dispatch). Tested in: __tests__/sinceFlow.test.ts.
 // =============================================================
 
-import { a, CLI, CONFIG, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
+import { a, CLI, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
 import { baseRedLine, heldBatch } from './baseHealth.mjs';
 import { currentInbox, decisionJson, saveListIds } from './decide.mjs';
 
@@ -115,8 +115,8 @@ export function cmdSince() {
     const live = read();
     const inbox = currentInbox(live, { now });
     waiting = inbox.count;
-    // report.groupQuestions false: no groups, the output of before exactly.
-    if (CONFIG.report?.groupQuestions !== false) groups = digest(live, inbox);
+    // Always grouped (report.groupQuestions retired in SETTINGS-CUT-B).
+    groups = digest(live, inbox);
     // The digest numbers its items 1..n; save that order so `decide --ids 1,3` right after maps through it, not
     // through decide's own list (a number that is no open decision is then refused by name).
     if (groups) saveListIds(groups.flatMap((g) => g.items.map((i) => i.id)), 'since');
