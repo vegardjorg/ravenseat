@@ -92,6 +92,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a plan review ask that names no file goes back to the triage helper for clarification instead of counting as ok (after 2 rounds it becomes one owner question), the file reference is read from a FILES line first, and a triage with a PLANREVIEW part gets an answer budget sized to its rows (1,600 characters, 2,000 with a zone) instead of 800.
 - fill's quota notice no longer caps or says "at most N tracks last until the reset" when the pace lasts past the reset; batch pack --auto skips ids whose mission file exists; gate and review code joins the owned-files hard list, a "do not touch" path is read as a whole token, an owner answer's file add no longer shows as AUTO-GRANTED, and edit --json no longer writes an approval record.
 - a GATE line that only reports a GREEN gate or a gate timeout no longer becomes a gate proposal at receive; a conflict in a ratchet baseline file (*.baseline.json) is merged by value, keeping both tightenings and never loosening.
+- the F-216 todo guard test no longer throws while the gap is open, so CI no longer names its "removals: []" line as the cause of a red npm test; a new guard test keeps every todo case in tests/guards quiet in TAP.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
