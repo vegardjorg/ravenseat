@@ -633,18 +633,133 @@ function promptClasses(classes) {
 }
 
 /**
+ * REVIEW-BUDGET-1: the reviewer's answer budget, sized by content like the triage budget (queueTriage.js answerBudget).
+ * A floor, plus a step per acceptance criterion and checklist point, rounded to the nearest 100, under a cap. The
+ * reviewer agent files say "the budget in your prompt", so this number is the one that counts.
+ */
+const REVIEW_BUDGET = Object.freeze({ floor: 1500, perPoint: 150, cap: 3000 });
+/** Floors of their own: the light reviewer answers short, the area reviewer long (their agent files). */
+const REVIEW_FLOORS = Object.freeze({ 'reviewer-light': 800, 'reviewer-area': 3000 });
+
+/** The answer budget in characters for `points` criteria and checklist points. Never under the floor. */
+function reviewerBudget(points, { floor = REVIEW_BUDGET.floor } = {}) {
+  const n = Math.max(0, Math.floor(Number(points)) || 0);
+  const cap = Math.max(REVIEW_BUDGET.cap, floor);
+  const raw = Math.round((floor + n * REVIEW_BUDGET.perPoint) / 100) * 100;
+  return Math.min(cap, Math.max(floor, raw));
+}
+
+/** A checklist point in the mission: `- [ ] ...` or `- [x] ...` (also `*`). */
+const CHECKLIST_RE = /^\s*[-*]\s+\[[ xX]\]\s+\S/;
+
+/**
+ * What the reviewer has to answer point by point. criteria: reviewer-gap's acceptance lines (the criteria, the done
+ * command and the folded parts' ones, as doneCheck.gapCriteriaBlock lists them); checks: the mission's checklist
+ * points, for every reviewer. `missionText` is the mission as the track had it (null = no checklist counted).
+ */
+function reviewPoints({ o, type, queue = null, missionText = null }) {
+  let criteria = 0;
+  if (type === 'reviewer-gap') {
+    const DC = require('../doneCheck.js');
+    const hasDone = (x) => (typeof x?.done_when === 'string' && x.done_when.trim() ? 1 : 0);
+    criteria = DC.acceptanceList(o).length + hasDone(o);
+    // The folded parts gapCriteriaBlock lists (doneCheck.js partCriteria, not exported): the open ones with a part id.
+    if (o?.id && Array.isArray(queue?.tasks))
+      for (const p of require('./foldParts.js').partsOf(queue, o.id))
+        if (p.status !== 'done' && typeof p.fold?.part === 'string') criteria += DC.acceptanceList(p).length + hasDone(p);
+  }
+  const checks = typeof missionText === 'string' ? missionText.split(/\r?\n/).filter((l) => CHECKLIST_RE.test(l)).length : 0;
+  return { criteria, checks };
+}
+
+/** Lines that define a function, a class or a method (JS/TS first; `def` for Python). Group 1 is the name. */
+const DEFINES = [
+  /\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/,
+  /\bclass\s+([A-Za-z_$][\w$]*)/,
+  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/,
+  /^\s*def\s+([A-Za-z_]\w*)\s*\(/,
+  /^\s*(?:(?:public|private|protected|static|async)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/,
+];
+const NOT_NAMES = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'return', 'function']);
+
+function definedName(text) {
+  for (const re of DEFINES) {
+    const m = re.exec(text);
+    if (m && !NOT_NAMES.has(m[1])) return m[1];
+  }
+  return null;
+}
+
+/**
+ * The functions a diff changed, from its hunks: the enclosing function git puts after each `@@ ... @@` (where the hunk
+ * starts), and each function, class or method an added line defines (its own line). Deleted files are left out (no
+ * code to read). Untrusted text: only parsed, never run. At most `max` entries, in diff order, one per file and name.
+ * @returns {{ file: string, line: number, name: string }[]}
+ */
+function changedFunctions(patch, { max = 20 } = {}) {
+  const out = [];
+  const seen = new Set();
+  const add = (file, line, name) => {
+    const key = `${file}\0${name}`;
+    if (!file || !name || seen.has(key) || out.length >= max) return;
+    seen.add(key);
+    out.push({ file, line, name });
+  };
+  let file = null;
+  let line = 0;
+  for (const raw of String(patch ?? '').split(/\r?\n/)) {
+    if (out.length >= max) break;
+    if (raw.startsWith('diff --git ')) {
+      file = null;
+      continue;
+    }
+    if (raw.startsWith('+++ ')) {
+      const p = raw.slice(4).trim();
+      file = p === '/dev/null' ? null : p.replace(/^b\//, '');
+      continue;
+    }
+    if (raw.startsWith('--- ')) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/.exec(raw);
+    if (hunk) {
+      line = Number(hunk[1]);
+      if (file) add(file, line, definedName(hunk[2]));
+      continue;
+    }
+    if (!file || !line) continue;
+    if (raw.startsWith('+')) {
+      add(file, line, definedName(raw.slice(1)));
+      line++;
+    } else if (raw.startsWith(' ')) line++;
+  }
+  return out;
+}
+
+/** The delta prompt line that names the changed functions (changedFunctions); null when there are none. */
+function changedFunctionsLine(list) {
+  if (!Array.isArray(list) || !list.length) return null;
+  return (
+    `This round's commits changed: ${list.map((f) => `\`${f.name}\` (${f.file}:${f.line})`).join(', ')}. ` +
+    'Start there, and report only new or unfixed findings.'
+  );
+}
+
+/**
  * The short reviewer prompt. "track <id>" in the text ties the reviewer's cost to the task. reviewer-gap also gets the
  * task's acceptance criteria and done command (doneCheck.gapCriteriaBlock), when it has any. `classes`: the failure
  * classes to list (lib/failureClasses.js); by default the project's own (docs/queue/failure-classes.json), else the core.
+ * `missionText`: the track's mission, for its checklist points in the answer budget (reviewerBudget). `diff`: on a
+ * delta review, the delta's diff, for the functions the round changed (changedFunctions).
  */
-function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false, queue = null }) {
+function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false, queue = null, missionText = null, diff = null }) {
   const sep = String(folder).includes('\\') ? '\\' : '/';
+  const points = reviewPoints({ o, type, queue, missionText });
+  const budget = reviewerBudget(points.criteria + points.checks, { floor: REVIEW_FLOORS[type] ?? REVIEW_BUDGET.floor });
   return [
     `You are ${type} for track ${o.id} (class ${o.class}, branch ${o.branch ?? queueBranch(o.id)}) in the work queue.`,
     `Read the review package: ${folder}${sep}00-package.md first, then diff-index.md and only the diffs${sep} files you need (diff.patch when there is no index), and the files under files${sep} (full version from the`,
     "branch), and the track's answer and report when they are there. Look things up in the rest of the repo only for a concrete",
     `question, with grep -n and excerpts. At most approx. ${type === 'reviewer-light' ? 15 : 40} turns; rather leave the question open in the report.`,
-    'Your answer is at most approx. 1,500 characters. Do not repeat the package.',
+    `Your answer is at most approx. ${budget.toLocaleString('en-US')} characters. Do not repeat the package.`,
     // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id.
     ...require('../findingLine.js').contractLines(promptClasses(classes)),
     // GF-3, review.catchableBy (off by default): one neutral line asking what could have caught each H and M finding.
@@ -652,6 +767,8 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     ...(catchable ? [require('../findingLine.js').CATCHABLE_LINE] : []),
     // A delta review after a fix round (lib/deltaReview.js): the package holds only the commits since the last review.
     ...(delta ? [require('../deltaReview.js').reviewerLine(delta)] : []),
+    // REVIEW-BUDGET-1: on a delta review, the functions the round's commits changed (from the delta's diff hunks).
+    ...(delta ? [changedFunctionsLine(changedFunctions(diff))].filter(Boolean) : []),
     // reviewer-gap also gets the fixed criteria and the done command (lib/doneCheck.js), one verdict line per criterion.
     // FOLD-2b: with the queue, the host's folded parts' criteria too (P<part>.n lines).
     ...(type === 'reviewer-gap' ? [require('../doneCheck.js').gapCriteriaBlock(o, queue)].filter(Boolean) : []),
@@ -688,4 +805,7 @@ module.exports = {
   dbObjectsFromDiff,
   reviewPackageIndex,
   reviewerPrompt,
+  reviewerBudget,
+  reviewPoints,
+  changedFunctions,
 };
