@@ -33,6 +33,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - doctor, wait, the run supervisor and the lock-held message name the live lock holder even when a newer lock token cannot be read.
 - the merge guard, receive and the write guard no longer count a parked task as a file owner.
 - a task whose receive gate gave up waiting for a gate slot joins a batch merge again, read from ravenseat's own evidence store.
+- the stuck sweep counts a live receive claim (a receive in another session waiting for the receive lane) as received, so it starts no second receive.
 
 ## 0.27.0 (2026-12-13)
 
