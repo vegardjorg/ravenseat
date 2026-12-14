@@ -651,9 +651,14 @@ describe('the config table in queue.md follows the registry (step 11)', () => {
   const path = require('node:path');
   const docs = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'docs');
   const queueMd = fs.readFileSync(path.join(docs, 'queue', 'configuration.md'), 'utf8').replace(/\r\n/g, '\n');
-  const section = queueMd.slice(queueMd.indexOf('\n## Configuration\n'));
-  // One `### <category title>` table per registry category, in the registry's order.
-  const parts = section.split('\n### ').slice(1).map((p: string) => ({ title: p.split('\n')[0].trim(), body: p }));
+  // SETTINGS-HIDE-1: the public rows under "## Configuration", the internal ones under "## Internal settings" (last).
+  const start = queueMd.indexOf('\n## Configuration\n');
+  const split = queueMd.indexOf('\n## Internal settings\n');
+  // One `### <category title>` table per category that has rows of that kind, in the registry's order.
+  const partsOf = (text: string) =>
+    text.split('\n### ').slice(1).map((p: string) => ({ title: p.split('\n')[0].trim(), body: p }));
+  const publicParts = partsOf(queueMd.slice(start, split));
+  const internalParts = partsOf(queueMd.slice(split));
   const tableRows = (body: string) =>
     body
       .split('\n')
@@ -662,27 +667,39 @@ describe('the config table in queue.md follows the registry (step 11)', () => {
         const cells = l.split(/(?<!\\)\|/).slice(1, -1).map((c: string) => c.trim());
         return { keys: [...cells[0].matchAll(/`([^`]+)`/g)].map((m) => m[1]), marks: cells[cells.length - 1] };
       });
+  const titlesWith = (rows: Row[]) =>
+    R.CATEGORIES.filter((c: { id: string }) => rows.some((r) => r.category === c.id)).map((c: { title: string }) => c.title);
 
-  it('the seventeen categories, each its own table, in the registry order', () => {
-    expect(parts.map((p: { title: string }) => p.title)).toEqual(R.CATEGORIES.map((c: { title: string }) => c.title));
+  it('the public part comes first, the internal part last, each a table per category that has rows, in the registry order', () => {
+    expect(start).toBeGreaterThan(0);
+    expect(split).toBeGreaterThan(start);
+    expect(queueMd.slice(split + 1).includes('\n## ')).toBe(false);
+    expect(publicParts.map((p: { title: string }) => p.title)).toEqual(titlesWith(R.PUBLIC_SETTINGS));
+    expect(internalParts.map((p: { title: string }) => p.title)).toEqual(titlesWith(ROWS.filter((r) => !R.isPublic(r.key))));
   });
 
-  it('every registry key is in the table of its category, once, with its marks: Advanced, Full mode only, queue.json', () => {
+  it('every registry key is in the table of its category, once, public or internal as the registry says, with its marks', () => {
     const seen = new Map<string, number>();
-    R.CATEGORIES.forEach((c: { id: string }, i: number) => {
-      for (const row of tableRows(parts[i]?.body ?? '')) {
-        for (const key of row.keys) {
-          const r = ROWS.find((x) => x.key === key);
-          expect(r, `${key} in the ${c.id} table is no registry key`).toBeTruthy();
-          if (!r) continue;
-          expect(r.category, key).toBe(c.id);
-          seen.set(key, (seen.get(key) ?? 0) + 1);
-          expect(row.marks.includes('Advanced'), `${key}: Advanced`).toBe(r.level === 'advanced');
-          expect(row.marks.includes('Full mode only'), `${key}: Full mode only`).toBe(r.modes.length === 1 && r.modes[0] === 'full');
-          expect(row.marks.includes('queue.json'), `${key}: queue.json`).toBe(r.store === 'queue');
+    const check = (parts: { title: string; body: string }[], publicPart: boolean) => {
+      for (const part of parts) {
+        const c = R.CATEGORIES.find((x: { title: string }) => x.title === part.title);
+        for (const row of tableRows(part.body)) {
+          for (const key of row.keys) {
+            const r = ROWS.find((x) => x.key === key);
+            expect(r, `${key} in the ${c.id} table is no registry key`).toBeTruthy();
+            if (!r) continue;
+            expect(r.category, key).toBe(c.id);
+            expect(R.isPublic(key), `${key}: ${publicPart ? 'public' : 'internal'} table`).toBe(publicPart);
+            seen.set(key, (seen.get(key) ?? 0) + 1);
+            expect(row.marks.includes('Advanced'), `${key}: Advanced`).toBe(r.level === 'advanced');
+            expect(row.marks.includes('Full mode only'), `${key}: Full mode only`).toBe(r.modes.length === 1 && r.modes[0] === 'full');
+            expect(row.marks.includes('queue.json'), `${key}: queue.json`).toBe(r.store === 'queue');
+          }
         }
       }
-    });
+    };
+    check(publicParts, true);
+    check(internalParts, false);
     for (const r of ROWS) expect(seen.get(r.key), `${r.key} in the table`).toBe(1);
   });
 
@@ -807,5 +824,39 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
     expect(r?.title).toMatch(/disk/i);
     expect(r?.explanation).toMatch(/tidy --execute/);
     expect(standardOf(r as Row)).toBe(5);
+  });
+});
+
+// SETTINGS-HIDE-1 (owner 14.12, phase 1 of the settings cut): only the CORE rows are public; every other row is internal
+// (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
+// number here in the same commit; raising it needs the owner's yes.
+const PUBLIC_MAX = 46;
+
+describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
+  it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
+    expect(R.PUBLIC_SETTINGS.length).toBeLessThanOrEqual(PUBLIC_MAX);
+    expect(R.CORE.length).toBeLessThanOrEqual(PUBLIC_MAX);
+  });
+
+  it('every CORE key is one registry row, listed once, and PUBLIC_SETTINGS is exactly those rows in registry order', () => {
+    expect(new Set(R.CORE).size).toBe(R.CORE.length);
+    for (const k of R.CORE) expect(ROWS.some((r) => r.key === k), `${k} is a row`).toBe(true);
+    expect(R.PUBLIC_SETTINGS.map((r: Row) => r.key)).toEqual(ROWS.filter((r) => R.CORE.includes(r.key)).map((r) => r.key));
+    expect(Object.isFrozen(R.CORE) && Object.isFrozen(R.PUBLIC_SETTINGS)).toBe(true);
+  });
+
+  it('isPublic follows CORE; every other row is internal and keeps its row (no code path is removed)', () => {
+    for (const r of ROWS) expect(R.isPublic(r.key), r.key).toBe(R.CORE.includes(r.key));
+    expect(R.isPublic('agentPushBlock.enabled')).toBe(false);
+    expect(R.rowFor('agentPushBlock.enabled')).toBeTruthy();
+    expect(R.isPublic('no.such.key')).toBe(false);
+  });
+
+  it('the safety keys of SETTINGS-PRUNE-1 section 3 stay separate internal rows, none merged into one switch', () => {
+    const safety = ['agentPushBlock.enabled', 'agentGuard.enabled', 'controlFiles.guard', 'guards.stateFiles', 'mergeGuard.mode', 'share.trackingGuard'];
+    for (const k of safety) {
+      expect(R.rowFor(k), k).toBeTruthy();
+      expect(R.isPublic(k), k).toBe(false);
+    }
   });
 });

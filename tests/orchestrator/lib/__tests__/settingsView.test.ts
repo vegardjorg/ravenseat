@@ -598,3 +598,137 @@ describe('detailLines: one setting in full (M1)', () => {
     expect(text).toContain('One in full: ravenseat settings <key>.');
   });
 });
+
+// ---- SETTINGS-HIDE-1: only the public rows are listed; internal ones still work and can be pruned ----
+
+describe('public only (SETTINGS-HIDE-1)', () => {
+  const pub = (own: object = {}) =>
+    SV.settingsView({ config: configFor(own), queue: { tasks: [] }, publicOnly: true });
+
+  it('publicOnly lists exactly the public rows, in their categories; a category with none is left out', () => {
+    const v = pub();
+    const keys = v.categories.flatMap((c: any) => c.rows.map((r: any) => r.key));
+    expect(keys.sort()).toEqual(R.PUBLIC_SETTINGS.map((r: any) => r.key).sort());
+    expect(v.categories.some((c: any) => c.id === 'learning')).toBe(false);
+    // Without the flag, every row is still there (doctor and the other readers see them all).
+    expect(view().categories.flatMap((c: any) => c.rows).length).toBe(R.SETTINGS.length);
+  });
+
+  it('a weakened internal guard is still named, marked internal; a public one is not marked', () => {
+    const v = pub({ agentPushBlock: { enabled: false }, secretScan: { enabled: false } });
+    expect(v.weakened).toContainEqual(expect.objectContaining({ key: 'agentPushBlock.enabled', internal: true }));
+    const scan = v.weakened.find((w: any) => w.key === 'secretScan.enabled');
+    expect(scan).toBeTruthy();
+    expect(scan.internal).toBeUndefined();
+    const text = SV.cliLines(v, { cli: 'ravenseat', all: true }).join('\n');
+    expect(text.split('\n')[0]).toContain('agentPushBlock.enabled off');
+    expect(text).not.toMatch(/^ +agentPushBlock\.enabled /m);
+    expect(text).toMatch(/^ +push\.mode /m);
+  });
+
+  it('detailLines still shows an internal row in full, and says it is not listed; a public row does not', () => {
+    const lines = SV.detailLines('agentPushBlock.enabled', { config: configFor({}), queue: {}, own: {}, cli: 'ravenseat' });
+    expect(lines.join('\n')).toContain('Internal: not listed by ravenseat settings, the board or settings advise');
+    const pubLines = SV.detailLines('push.mode', { config: configFor({}), queue: {}, own: {}, cli: 'ravenseat' });
+    expect(pubLines.join('\n')).not.toContain('Internal:');
+  });
+
+  it('matchKeys and suggestKeys take the public rows when given them', () => {
+    expect(SV.matchKeys('learning.', R.PUBLIC_SETTINGS)).toEqual([]);
+    expect(SV.matchKeys('push.', R.PUBLIC_SETTINGS)).toContain('push.mode');
+    expect(SV.suggestKeys('maxconcurrent', { rows: R.PUBLIC_SETTINGS })).toContain('limits.maxConcurrent');
+    expect(SV.suggestKeys('learning.repeat', { rows: R.PUBLIC_SETTINGS })).not.toContain('learning.repeats');
+  });
+});
+
+describe('internal keys in the file: doctor INFO line and prune (SETTINGS-HIDE-1)', () => {
+  const own = { gates: { quarantine: 'report', timeoutSec: 600 }, baseGate: { timeoutSec: 3600 }, push: { mode: 'owner' } };
+  const config = () => KK.resolveOwn(configFor(own), own);
+
+  it('internalSet names each internal key the file sets, with its value and default; public keys are left out', () => {
+    const set = SV.internalSet({ config: config(), own });
+    expect(set.map((s: any) => s.key)).toEqual(['gates.quarantine', 'baseGate.timeoutSec']);
+    expect(set[0]).toMatchObject({ segs: ['gates', 'quarantine'], valueText: 'report', standardText: 'off', keep: false });
+    expect(set[1]).toMatchObject({ valueText: '3600', standardText: '900', keep: false });
+    expect(SV.internalSet({ config: configFor({}), own: {} })).toEqual([]);
+  });
+
+  it('doctor: one INFO line with the old value next to the default, and the prune command as the fix', () => {
+    const rows = SV.doctorRows({ config: config(), queue: { tasks: [] }, own, cli: 'ravenseat' });
+    const info = rows.filter((r: any) => r.status === 'INFO' && /internal setting/.test(r.message));
+    expect(info).toHaveLength(1);
+    expect(info[0].message).toBe(
+      '2 internal setting(s) in queue.config.json still apply but are no longer listed: gates.quarantine report (default off), baseGate.timeoutSec 3600 (default 900)',
+    );
+    expect(info[0].fix).toContain('ravenseat settings prune --yes');
+    expect(info[0].name).toBe('settings');
+  });
+
+  it('a guard set stronger than its default is kept: not named by doctor, not pruned (removing would weaken it)', () => {
+    const strict = { mode: 'lite', gitSurface: 'stop' };
+    const set = SV.internalSet({ config: KK.resolveOwn(configFor(strict), strict), own: strict });
+    expect(set).toEqual([expect.objectContaining({ key: 'gitSurface', keep: true })]);
+    expect(SV.internalLine({ config: KK.resolveOwn(configFor(strict), strict), own: strict })).toBe(null);
+    const lines = SV.pruneLines(set);
+    expect(lines[0]).toBe('queue.config.json sets no internal setting to prune. Nothing to do.');
+    expect(lines[1]).toContain('Kept 1 internal guard(s) set stronger than the default');
+  });
+
+  it('pruneLines: the diff first, then the next step; after --yes the done line', () => {
+    const set = SV.internalSet({ config: config(), own });
+    expect(SV.pruneLines(set, { cli: 'ravenseat' })).toEqual([
+      'Would remove 2 internal setting(s) from queue.config.json (the default then applies):',
+      '  - gates.quarantine: report -> default off',
+      '  - baseGate.timeoutSec: 3600 -> default 900',
+      'Nothing was changed. Remove them with: ravenseat settings prune --yes',
+    ]);
+    expect(SV.pruneLines(set, { applied: true })[0]).toMatch(/^Removed 2 /);
+    expect(SV.pruneLines([])).toEqual(['queue.config.json sets no internal setting to prune. Nothing to do.']);
+  });
+});
+
+describe('removeJsonText: prune keeps the form of the file', () => {
+  const file = [
+    '{',
+    '  "_comment": "kept",',
+    '  "mode": "full",',
+    '  "gates": {',
+    '    "quick": ["npm test"],',
+    '    "quarantine": "report",',
+    '    "timeoutSec": 600',
+    '  },',
+    '  "baseGate": { "timeoutSec": 3600 },',
+    '  "push": { "mode": "owner" }',
+    '}',
+    '',
+  ].join('\n');
+
+  it('removes a middle key with its comma, keeping the order, the indentation, one-line lists and _comment', () => {
+    const out = SV.removeJsonText(file, ['gates', 'quarantine']);
+    expect(out).toBe(file.replace('    "quarantine": "report",\n', ''));
+  });
+
+  it('removes a last key with the comma before it, and a first key with the comma after it', () => {
+    expect(SV.removeJsonText(file, ['gates', 'timeoutSec'])).toBe(file.replace(',\n    "timeoutSec": 600', ''));
+    expect(SV.removeJsonText(file, ['gates', 'quick'])).toBe(file.replace('    "quick": ["npm test"],\n', ''));
+  });
+
+  it('a parent object left empty goes with it; the root never does', () => {
+    const out = SV.removeJsonText(file, ['baseGate', 'timeoutSec']);
+    expect(out).toBe(file.replace('  "baseGate": { "timeoutSec": 3600 },\n', ''));
+    expect(JSON.parse(SV.removeJsonText('{ "a": 1 }', ['a']))).toEqual({});
+  });
+
+  it('a key the file does not set gives the same text; a BOM is kept; a key under features keeps its dot', () => {
+    expect(SV.removeJsonText(file, ['gates', 'nope'])).toBe(file);
+    expect(SV.removeJsonText(`﻿${file}`, ['gates', 'quarantine']).startsWith('﻿{')).toBe(true);
+    const f = '{ "features": { "plans.legal": true, "cloud": true } }';
+    expect(JSON.parse(SV.removeJsonText(f, ['features', 'plans.legal']))).toEqual({ features: { cloud: true } });
+  });
+
+  it('every removal leaves the same object as deleting the key (several in a row, as prune does)', () => {
+    let out = file;
+    for (const segs of [['gates', 'quarantine'], ['baseGate', 'timeoutSec'], ['gates', 'timeoutSec']]) out = SV.removeJsonText(out, segs);
+    expect(JSON.parse(out)).toEqual({ _comment: 'kept', mode: 'full', gates: { quick: ['npm test'] }, push: { mode: 'owner' } });
+  });
+});

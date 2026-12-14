@@ -249,9 +249,15 @@ function getSettings(ctx, req, res) {
       ok: true,
       mode,
       field: T.settings(queue, { migrations, mode }),
-      // Every registry row by category (lib/settingsView.js): value, default, storage place, Advanced and full-only
-      // marks, and the weakened guards for the banner.
-      registry: T.settingsGroups(queue, { config, migrations }),
+      // The public registry rows by category (lib/settingsView.js; SETTINGS-HIDE-1, lib/settingsRegistry.js CORE):
+      // value, default, storage place, Advanced and full-only marks, and the weakened guards for the banner (an
+      // internal one marked). `internal`: the other rows, never drawn as rows, for the own sections that are their
+      // real control (Auto-accept needs its row's warning dialog).
+      registry: {
+        ...SV.settingsView({ config, queue, migrations, publicOnly: true }),
+        internal: SV.settingsView({ config, queue, migrations, rows: R.SETTINGS.filter((r) => !R.isPublic(r.key)) })
+          .categories.flatMap((c) => c.rows),
+      },
       guidance: require('../../lib/guidance.js').modeOf(queue),
       checksPanel: require('../../lib/guidance.js').checksPanelOn(queue),
       usageToday: stat.keyFigures.usageToday,
