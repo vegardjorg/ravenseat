@@ -243,6 +243,46 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-13",
+      "title": "No self-check by parent pid",
+      "explain": "A process must recognise its own run by an id handed down to it, not by process.ppid, since an extra shell or guard process in between changes the parent.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a process self-check matched by parent pid, which an extra shell or guard process in between breaks"
+      },
+      "command": "node --test tests/guards/ownProcessByParentPid.test.mjs",
+      "task": "GATE-8",
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-14",
+      "title": "Spawned CLI env and bare Command failed",
+      "explain": "The env half is already gated by HE-1 hermeticEnv; the bare Command failed half spans 59 calls in 46 test files, so a gate costs more than it saves.",
+      "kind": "none",
+      "against": {
+        "signature": null,
+        "lesson": "A spawned CLI with the full inherited environment and execFileSync's bare 'Command failed' left a CI"
+      },
+      "command": null,
+      "task": "GATE-9",
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
