@@ -115,8 +115,8 @@ describe('fixRoundWarnings (LN-2)', () => {
     expect(w[0]).toMatch(/^WARN fix round \(T1\): the gates/);
     expect(w[1]).toMatch(/^NOTE fix round \(T1\): .*the base was merged/);
   });
-  it('the line limit is a setting, and the switch turns it all off', () => {
-    expect(RC.fixRoundWarnings({ ...ok, lines: 250, config: { receiveChecks: { fixRoundMaxLines: 300 } } })).toEqual([]);
+  it('the line limit is fixed at 200 (fixRoundMaxLines retired), and the switch turns it all off', () => {
+    expect(RC.fixRoundWarnings({ ...ok, lines: 250, config: { receiveChecks: { fixRoundMaxLines: 300 } } })).toHaveLength(1);
     expect(RC.fixRoundWarnings({ ...ok, gates: 'off', config: { receiveChecks: { fixRoundLimits: false } } })).toEqual([]);
   });
 });

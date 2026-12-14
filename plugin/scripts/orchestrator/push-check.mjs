@@ -164,9 +164,9 @@ const blocked = [
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
 const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null });
-// FEEDBACK #68: the one next step (push.nextStep, default on): the gate command when only it is missing, or that the
+// FEEDBACK #68: the one next step (always on since SETTINGS-CUT-B): the gate command when only it is missing, or that the
 // owner's word overrides the batch size. It never runs a gate and never pushes.
-const NEXT = K.push?.nextStep === false ? null : PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null });
+const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null });
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
 const missingControls = require('./lib/controls.js').missing(K, K.root);
 // Dismissed for this project (`ravenseat controls dismiss`) while nothing new is missing: the fact stays as a quiet line.
@@ -221,7 +221,6 @@ if (AS_JSON) {
           mode: SETUP.mode,
           minTasks: SETUP.minTasks,
           warnTasks: SETUP.warnTasks,
-          maxAgeHours: SETUP.maxAgeHours,
           tasks: batch.tasks,
           task_count: batch.taskCount,
           commits: batch.commits,
@@ -344,9 +343,7 @@ function batchLines() {
     PROOF.proof === 'delta' ? `full gate by delta proof: ${PROOF.text}`
     : PROOF.proof === 'ci' ? `full gate by CI proof: ${PROOF.text}`
     : `full gate ${gateText} at ${summary(toSha)}`;
-  const limits =
-    `mode ${SETUP.mode}, minTasks ${SETUP.minTasks}, warnTasks ${SETUP.warnTasks}` +
-    (SETUP.maxAgeHours != null ? `, maxAgeHours ${SETUP.maxAgeHours}` : '');
+  const limits = `mode ${SETUP.mode}, minTasks ${SETUP.minTasks}, large at ${SETUP.warnTasks}`;
   return [
     `Batch: ${batch.taskCount} merged task(s) / ${batch.commits} commit(s) unpushed` +
       (batch.oldestAt ? `, oldest ${PB.ageText(batch.oldestAt)} old` : '') +

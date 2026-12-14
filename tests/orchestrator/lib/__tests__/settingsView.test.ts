@@ -231,7 +231,7 @@ describe('parseValue and needsConfirm', () => {
     expect(SV.parseValue(row('baseGate.enabled'), 'off')).toEqual({ value: false });
     expect(SV.parseValue(row('baseGate.enabled'), 'auto')).toEqual({ value: 'auto' });
     expect(SV.parseValue(row('maxFixRounds'), '4')).toEqual({ value: 4 });
-    expect(SV.parseValue(row('push.maxAgeHours'), 'none')).toEqual({ value: null });
+    expect(SV.parseValue(row('gates.timeoutSec'), 'none')).toEqual({ value: null });
     expect(SV.parseValue(row('gitSurface'), 'sometimes').error).toMatch(/stop, warn or off/);
     expect(SV.parseValue(row('maxFixRounds'), 'x').error).toMatch(/whole number/);
     expect(SV.parseValue(row('protectedPaths'), '[]').error).toMatch(/queue\.config\.json/);
@@ -482,21 +482,19 @@ describe('protectedPaths: the object form { add, remove } (step 8)', () => {
 describe('requires: the row that has no effect now (M3)', () => {
   const rowOf = (v: any, key: string) => v.categories.flatMap((c: any) => c.rows).find((x: any) => x.key === key);
 
-  it('the default setup: a fix without a test warns only with red on base, which is off, so the row has no effect', () => {
-    const r = rowOf(view(), 'gates.fixWithoutTestWarning');
+  it('the default setup: the CI proof workflows count only with the CI proof, which is off, so the row has no effect', () => {
+    const r = rowOf(view(), 'push.ciProofWorkflows');
     expect(r.requires).toEqual([
-      { key: 'gates.redOnBase', title: R.rowFor('gates.redOnBase').title, category: 'tests', want: 'on', met: false },
+      { key: 'push.ciProof', title: R.rowFor('push.ciProof').title, category: 'push', want: 'on', met: false },
     ]);
     expect(r.inactive).toBe(true);
-    expect(r.inactiveBecause).toEqual(['gates.redOnBase']);
-    // The value and the default are untouched: only a mark.
-    expect(r.value).toBe(true);
-    expect(r.standard).toBe(true);
+    expect(r.inactiveBecause).toEqual(['push.ciProof']);
+    expect(r.value).toEqual(r.standard);
     expect(r.hidden).toBe(false);
   });
 
   it('a parent that is on makes the row active; a row without requires has an empty list', () => {
-    const r = rowOf(view({ own: { gates: { redOnBase: 'npx vitest run {files}' } } }), 'gates.fixWithoutTestWarning');
+    const r = rowOf(view({ own: { push: { ciProof: true } } }), 'push.ciProofWorkflows');
     expect(r.requires[0].met).toBe(true);
     expect(r.inactive).toBe(false);
     expect(r.inactiveBecause).toEqual([]);
@@ -524,11 +522,11 @@ describe('requires: the row that has no effect now (M3)', () => {
 
   it('the CLI marks [needs ...], and [no effect now: ... is off] while the parent is off', () => {
     const text = SV.cliLines(view(), { cli: 'ravenseat', all: true }).join('\n');
-    expect(text).toMatch(/gates\.fixWithoutTestWarning .*\[needs gates\.redOnBase\] \[no effect now: gates\.redOnBase is off\]/);
+    expect(text).toMatch(/push\.ciProofWorkflows .*\[needs push\.ciProof\] \[no effect now: push\.ciProof is off\]/);
     expect(text).toMatch(/push\.ciWatchTimeoutMin .*\[needs push\.ciWatch=github\] \[no effect now: push\.ciWatch is off\]/);
     expect(text).toMatch(/push\.ownerAsk .*\[needs push\.mode=owner\](?! \[no effect)/);
-    const on = SV.cliLines(view({ own: { gates: { redOnBase: 'npx vitest run {files}' } } }), { cli: 'ravenseat', all: true }).join('\n');
-    expect(on).toMatch(/gates\.fixWithoutTestWarning .*\[needs gates\.redOnBase\]$/m);
+    const on = SV.cliLines(view({ own: { push: { ciProof: true } } }), { cli: 'ravenseat', all: true }).join('\n');
+    expect(on).toMatch(/push\.ciProofWorkflows .*\[needs push\.ciProof\]$/m);
   });
 });
 
@@ -565,10 +563,10 @@ describe('detailLines: one setting in full (M1)', () => {
   });
 
   it('requires: the parent is named, and "no effect now" while it is off', () => {
-    const off = detail('gates.fixWithoutTestWarning').join('\n');
-    expect(off).toMatch(/Needs: .*\(gates\.redOnBase\) on\./);
-    expect(off).toMatch(/No effect now: gates\.redOnBase is off now/);
-    const on = detail('gates.fixWithoutTestWarning', { own: { gates: { redOnBase: 'npx vitest run {files}' } } }).join('\n');
+    const off = detail('push.ciProofWorkflows').join('\n');
+    expect(off).toMatch(/Needs: .*\(push\.ciProof\) on\./);
+    expect(off).toMatch(/No effect now: push\.ciProof is off now/);
+    const on = detail('push.ciProofWorkflows', { own: { push: { ciProof: true } } }).join('\n');
     expect(on).toMatch(/Needs: /);
     expect(on).not.toContain('No effect now');
   });

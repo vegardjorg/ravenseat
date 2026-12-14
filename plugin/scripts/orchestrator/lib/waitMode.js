@@ -6,8 +6,8 @@
 // cost one more turn with the whole context. A wait over 300 s also misses the 5 minute prompt cache.
 //
 // What it does: the command runs in a detached runner (lib/waitRunner.js) with its output in files under
-// <dataFolder>/runs/. The call shows that output as it comes and blocks for at most wait.blockSec (default 280, under the
-// cache's 300 s). Done by then: it ends with the command's own output and exit code, as before. Not done: it prints ONE line
+// <dataFolder>/runs/. The call shows that output as it comes and blocks for at most 280 s (fixed since SETTINGS-CUT-B;
+// QUEUE_WAIT_BLOCK_SEC still changes it; under the cache's 300 s). Done by then: it ends with the command's own output and exit code, as before. Not done: it prints ONE line
 //   RUNNING: <what> (run <id>), started <time>. Next: <cli> <command> --wait <id> (Bash timeout <ms>)
 // and exits 75. The next command waits for the SAME run (it never starts another one), shows only the output the earlier
 // calls did not show, and blocks again for at most wait.blockSec. The run goes on while nobody waits.
@@ -94,7 +94,8 @@ function wholeOrNull(v) {
  * against it: they are credited on top (capSec, lib/gateQueue.js creditWait).
  */
 function setupFrom(cfg = {}, env = process.env) {
-  let blockSec = wholeOrNull(cfg?.wait?.blockSec) ?? DEFAULT_BLOCK_SEC;
+  // SETTINGS-CUT-B: wait.blockSec is retired; the env hatches below stay.
+  let blockSec = DEFAULT_BLOCK_SEC;
   const fromEnv = wholeOrNull(env.QUEUE_WAIT_BLOCK_SEC);
   if (fromEnv !== null) blockSec = fromEnv;
   if (/^(off|0|false|no)$/i.test(String(env.QUEUE_WAIT ?? ''))) blockSec = 0;

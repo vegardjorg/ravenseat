@@ -239,7 +239,7 @@ function awaySummary({ queue, rows, from, to, waiting = null, max = 10 }) {
 function summaryLines(s, w, { ravenseat = 'ravenseat', groups = null } = {}) {
   const lines = [];
   const note = w.note ? ` (${w.note})` : '';
-  // FL-3: with groups (report.groupQuestions), the grouped digest stands where the "Waiting on you" line was.
+  // FL-3: with groups, the grouped digest stands where the "Waiting on you" line was.
   const digest = Array.isArray(groups) ? digestLines(groups) : [];
   if (s.empty) {
     lines.push(`Nothing ran since ${whenText(w.from, w.to)}.${note}`);
@@ -263,7 +263,7 @@ function summaryLines(s, w, { ravenseat = 'ravenseat', groups = null } = {}) {
 // ---- The grouped digest (FL-3) --------------------------------------------------------------------------------------
 // Why: back after hours away, the owner got a long ungrouped catch-up. They want what waits grouped by what they must
 // do, with numbers they can answer by ("1, 3 as recommended"). Friction: none; it replaces the one "Waiting on you: N"
-// line with a few lines per item and saves the owner a `decide` call. setting report.groupQuestions (false: as before).
+// line with a few lines per item and saves the owner a `decide` call. Always on (report.groupQuestions retired).
 
 /** The groups, in the order they are shown. */
 const DIGEST_GROUPS = Object.freeze([

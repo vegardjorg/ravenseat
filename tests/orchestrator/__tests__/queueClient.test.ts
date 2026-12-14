@@ -152,8 +152,9 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(r.out).toMatch(/^CL1 /m);
     expect(r.out).not.toMatch(/^CX1 /m);
     expect(r.out).toContain('WAITING FOR CLIENT CX1: waiting for codex: not started as an agent here; the owner picks and runs it by hand (ravenseat pick CX1 --by "<who>" prints the command).');
-    const quiet = twoTasks({ client: { waitingLine: false } }).run('next');
-    expect(quiet.out).not.toContain('WAITING FOR CLIENT');
+    // SETTINGS-CUT-B: client.waitingLine is retired; a leftover false changes nothing.
+    const still = twoTasks({ client: { waitingLine: false } }).run('next');
+    expect(still.out).toContain('WAITING FOR CLIENT CX1');
   });
 
   it('start refuses it, also with --force, and it stays waiting', () => {

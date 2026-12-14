@@ -368,8 +368,9 @@ describe('ravenseat tidy: listing, demo folders and the doctor text', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('INFO');
     expect(rows[0].message).toMatch(/^1 merged, clean worktree\(s\)/);
+    // tidy.doctor is retired (SETTINGS-CUT-B): a leftover false still gives the row.
     fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', tidy: { minAgeHours: 0, doctor: false } }));
-    expect(doctor()).toHaveLength(0);
+    expect(doctor()).toHaveLength(1);
   });
 
   it('tidy.afterMerge removes only the merged branch\'s own worktree', () => {

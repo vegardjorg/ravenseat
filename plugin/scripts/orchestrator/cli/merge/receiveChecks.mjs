@@ -137,7 +137,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
           'A setup problem, so no fix round was started.\n' +
           `Owner question ${broken.question} registered (ravenseat question; blocker owner-question). Fix the setup (or list ` +
           `the file in gates.clean.include, or set gates.runner worktree), then ${CLI} receive ${id} again. A fix round ` +
-          `anyway: ${CLI} resolve ${broken.question} --answer "…", then ${CLI} receive ${id}. Off: "gates": { "brokenVerdict": false }.`,
+          `anyway: ${CLI} resolve ${broken.question} --answer "…", then ${CLI} receive ${id}.`,
       );
       process.exit(8);
     }
@@ -147,7 +147,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
           'which is not found here, on the delivered tip and on the base. A setup problem, so no fix round was started.\n' +
           `Owner question ${broken.question} registered (ravenseat question; blocker owner-question). Install the tool or fix ` +
           `gates.quick, then ${CLI} receive ${id} again (a changed gates setup forgets this verdict). A fix round anyway: ` +
-          `${CLI} resolve ${broken.question} --answer "…", then ${CLI} receive ${id}. Off: "gates": { "brokenVerdict": false }.`,
+          `${CLI} resolve ${broken.question} --answer "…", then ${CLI} receive ${id}.`,
       );
       process.exit(8);
     }

@@ -149,20 +149,10 @@ const ROWS = Object.freeze([
     'Where the queue, the plan register and the logs live, relative to the project root (gitignored).', { edit: 'file' }),
   row('timeLog', 'project', 'text', 'Time log', 'The file the time hook writes usage per agent to.', { edit: 'file' }),
   row('largeFileMb', 'project', 'number', 'Large file limit (MB)', 'Doctor warns about tracked files larger than this.'),
-  // Tidy (lib/tidy.js, cli/tidy.mjs, roadmap 1b). Friction: none for doctor, display only (one INFO row when there is
-  // something to remove; never WARN or FAIL), so on. afterMerge deletes by itself after a merge, and a delete cannot be
+  // Tidy (lib/tidy.js, cli/tidy.mjs, roadmap 1b). afterMerge deletes by itself after a merge, and a delete cannot be
   // undone even when the branch is merged (an ignored file, a local note, a build left in the folder is gone), so it is
-  // off and the owner turns it on. minAgeHours: none in practice (a worktree waits a few hours longer); it keeps a fresh
-  // worktree with no commits yet, which looks merged, from being deleted.
-  row('tidy.doctor', 'project', 'onoff', 'Tidy row in doctor',
-    'Doctor shows one INFO row with how many merged, clean worktrees and merged branches ravenseat tidy --execute would ' +
-    'remove, their size and the command. Only when there is something; it never warns or stops anything.'),
-  // Friction: none. The plugin install section reads local files only, warns, costs 0 tokens and stops nothing, so on;
-  // the off switch exists because it reads files outside the project (IN-2, lib/pluginInstall.js).
-  row('doctor.installCheck', 'project', 'onoff', 'Plugin installs in doctor',
-    'Doctor shows which Ravenseat installs Claude Code lists (scope, version, folder), which one runs here, a WARN when ' +
-    'the running copy is older than its marketplace clone or two installs are on for this folder, with the line that ' +
-    'turns one off. Reads the plugin lists in the Claude folder and the settings files only, never writes. Off: no section.'),
+  // off and the owner turns it on. minAgeHours keeps a fresh worktree with no commits
+  // yet, which looks merged, from being deleted. The doctor row is fixed since SETTINGS-CUT-B.
   row('tidy.afterMerge', 'project', 'onoff', 'Tidy after merge',
     'After a merge, the task\'s worktrees anywhere on disk (not only .claude/worktrees) are removed by the tidy rules: ' +
     'merged, clean, not locked, links first, then the folder, git worktree prune, git branch -d. Off by default, ' +
@@ -170,13 +160,9 @@ const ROWS = Object.freeze([
   row('tidy.minAgeHours', 'project', 'number', 'Tidy minimum age (hours)',
     'ravenseat tidy leaves a worktree changed more recently than this, since a new worktree with no commits yet looks ' +
     'merged. 0 = no minimum.'),
-  // GitHub issues (GH-1, GH-2: cli/issues.mjs, lib/issueLink.js). Friction: none for refsTrailer, one local line in a
-  // merge commit, no network call, and it never closes the issue (Refs, not Closes), so on. labelMap: none while empty
-  // (every import is a plan in the Inbox); a map only changes where an import lands, and an imported task is still
-  // proposed and never auto-accepted, so it cannot start work. Empty by default, the owner fills it.
-  row('issues.refsTrailer', 'project', 'onoff', 'Refs trailer on merge',
-    'A task linked to a GitHub issue gets a "Refs: #12" line in its merge commit. Local only: it never closes the ' +
-    'issue and makes no network call.'),
+  // GitHub issues (GH-1, GH-2: cli/issues.mjs, lib/issueLink.js). labelMap: none while empty (every import is a plan in
+  // the Inbox); a map only changes where an import lands, and an imported task is still proposed and never
+  // auto-accepted, so it cannot start work. Empty by default, the owner fills it. The Refs trailer is always on.
   row('issues.labelMap', 'project', 'object', 'Issue label map',
     'Routes `ravenseat issues import` by label, for example { "ready-for-agent": "task", "bug": "K" }. Empty = off: ' +
     'every import is a plan in the Inbox. An imported task is always proposed, never accepted for you.'),
@@ -318,11 +304,6 @@ const ROWS = Object.freeze([
   row('loadGuard.idleFloorFreeMemoryPct', 'load', 'integer', 'Free memory floor with no track running (%)',
     'With no track running, one track may start even below the minimum free memory, unless free memory is below this ' +
     'floor. Empty = no exception: the minimum stops also when nothing runs.'),
-  // FL-10: the orchestrator blamed the queue's tracks for load from other programs. Friction: two short lines under a
-  // LOAD line; default on, as it only reads, stops nothing and costs no tokens beyond one clause.
-  row('loadGuard.labelOutside', 'load', 'onoff', 'Say whose load it is',
-    'Under a LOAD line, an estimate of how much memory the queue tracks use and how much is outside the queue, with ' +
-    'a hint: wait for a track, or close other programs. Off = the LOAD line without it.'),
   // FEEDBACK #67: the guard said memory was low but not what used it. Friction: one process listing (tasklist or ps,
   // 3 s limit) only when a LOAD line is printed, and one or two short lines; default on, as it only reads, stops
   // nothing and costs no tokens beyond those lines. A failed listing gives no list.
@@ -405,15 +386,6 @@ const ROWS = Object.freeze([
     }),
   row('gateTemp.enabled', 'load', 'onoff', 'Temp folder per gate run',
     'Each gate run gets its own temp folder, removed afterwards, so what the tests leave goes with it.'),
-  // Friction: stops nothing. It costs a few tokens where a session reads the output (about 15 per line): one line a
-  // minute in the main checkout on a terminal, one per 5 minutes in a track's worktree or when stdout is not a terminal
-  // (an agent's transcript, dp1 r1 #14), and none for a command under a minute. On by
-  // default because the owner asked for it (05.12.2026: a 36-minute full run said nothing until the end). In this
-  // group, not Gates: it is about the wait for a long run, and the Gates group is at its 25-row cap.
-  row('gates.progress', 'load', 'onoff', 'Progress lines during a gate run',
-    'A full run first says the median time of the last green full runs, and a gate command that runs over a minute ' +
-    'prints one "still running, N min" line per minute on a terminal (per 5 minutes in a track or for an agent). Off: ' +
-    'only the result lines.'),
   // GATE-WD. In this group, not Gates, for the same reason: the Gates group is at its 25-row cap.
   row('gates.noProgressMin', 'load', 'integer', 'Gate no-progress limit (minutes)', 'A gate step with no output for this long is stopped as STALLED (not completed, not red), the gate slot is freed and the rest of the run is not started. 0 = off.'),
   // The process guard (lib/processGuard.js, roadmap 0s, owner 16.11).

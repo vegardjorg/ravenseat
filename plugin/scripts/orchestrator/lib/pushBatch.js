@@ -23,8 +23,9 @@
 //            the tip (`fullGate`, the gate evidence store, lib/gateEvidence.js pushProof; only when gates.full has
 //            commands; DP-1: a delta proof on the tip counts as green, and its words go along as `proofText`), or
 //            push-check's own checks fail (external commits, or the remote has commits the base does not). Never push.
-//   LARGE    merged tasks >= warnTasks: push recommended (a big batch makes a red CI harder to bisect). Never a block.
-//   READY    merged tasks >= minTasks (0 = no lower limit), or the oldest work is older than maxAgeHours.
+//   LARGE    merged tasks >= warnTasks (50, fixed since SETTINGS-CUT-B): push recommended (a big batch makes a red CI
+//            harder to bisect). Never a block.
+//   READY    merged tasks >= minTasks (0 = no lower limit).
 //   NOT_YET  below minTasks ("4 of 10").
 //
 // Owner mode (push.mode "owner", push.ownerAsk on): ownerQuestion is the question the push guard asks before every
@@ -48,7 +49,7 @@ function queueIdFromMerge(subject, prefix) {
 }
 
 /** The defaults for config().push (lib/queueConfig.js STANDARD.push holds the same values). */
-const DEFAULTS = Object.freeze({ mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null });
+const DEFAULTS = Object.freeze({ mode: 'owner', minTasks: 10, warnTasks: 50 });
 const MODES = ['owner', 'threshold'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -57,15 +58,15 @@ const count = (v, standard) => (Number.isInteger(v) && v >= 0 ? v : standard);
 /**
  * The push setup from the configuration, with the defaults for missing or invalid values (a wrong value never stops a
  * push; `ravenseat doctor` names it).
- * @returns {{ mode: 'owner'|'threshold', minTasks: number, warnTasks: number, maxAgeHours: number|null }}
+ * warnTasks is fixed at 50 since SETTINGS-CUT-B (push.warnTasks and push.maxAgeHours are retired settings).
+ * @returns {{ mode: 'owner'|'threshold', minTasks: number, warnTasks: number }}
  */
 function pushSetup(cfg = {}) {
   const own = isObject(cfg?.push) ? cfg.push : {};
   return {
     mode: MODES.includes(own.mode) ? own.mode : DEFAULTS.mode,
     minTasks: count(own.minTasks, DEFAULTS.minTasks),
-    warnTasks: count(own.warnTasks, DEFAULTS.warnTasks),
-    maxAgeHours: typeof own.maxAgeHours === 'number' && own.maxAgeHours > 0 ? own.maxAgeHours : null,
+    warnTasks: DEFAULTS.warnTasks,
   };
 }
 
@@ -78,10 +79,7 @@ function setupProblems(push) {
   if (!isObject(push)) return ['push must be an object'];
   const out = [];
   if (push.mode !== undefined && !MODES.includes(push.mode)) out.push(`push.mode is "${push.mode}", expected owner or threshold`);
-  for (const k of ['minTasks', 'warnTasks'])
-    if (push[k] !== undefined && !(Number.isInteger(push[k]) && push[k] >= 0)) out.push(`push.${k} must be a whole number >= 0`);
-  if (push.maxAgeHours !== undefined && push.maxAgeHours !== null && !(typeof push.maxAgeHours === 'number' && push.maxAgeHours > 0))
-    out.push('push.maxAgeHours must be a number > 0 or null');
+  if (push.minTasks !== undefined && !(Number.isInteger(push.minTasks) && push.minTasks >= 0)) out.push('push.minTasks must be a whole number >= 0');
   if (push.ownerAsk !== undefined && typeof push.ownerAsk !== 'boolean') out.push('push.ownerAsk must be true or false');
   return out;
 }
@@ -146,9 +144,6 @@ function readBatch(git, { from, to, prefix, withCommits = true }) {
   return summarize(parseRows(out), { prefix, commits });
 }
 
-/** Hours since an ISO time (NaN when unknown). */
-const hoursSince = (at, now) => (now - Date.parse(at ?? '')) / 3_600_000;
-
 /**
  * The hint for a missing or red full gate on the tip (push-check, the push guard and the board say the same).
  * `deltaBase` (dp1 r1 #9, lib/gateEvidence.js pushProof): only tests and docs changed since that full run, so only the
@@ -175,38 +170,32 @@ function fullGateText(fullGate, tip, deltaBase = null, failing = null) {
 /**
  * The verdict for the batch.
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
- *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[], now?: number }} x  blocked = push-check's own failing
+ *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[] }} x  blocked = push-check's own failing
  *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required);
  *   deltaBase = pushProof's base when only the delta run is missing (fullGateText); failing = a red full run's failing
  *   test files (rf1, fullGateText)
- * @returns {{ verdict: 'NOTHING'|'BLOCKED'|'LARGE'|'READY'|'NOT_YET', reason: string, aged: boolean }}
+ * @returns {{ verdict: 'NOTHING'|'BLOCKED'|'LARGE'|'READY'|'NOT_YET', reason: string }}
  */
-function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null, failing = null }) {
+function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null }) {
   const n = batch?.taskCount ?? 0;
-  const age = hoursSince(batch?.oldestAt, now);
-  const aged = setup.maxAgeHours != null && Number.isFinite(age) && age >= setup.maxAgeHours;
-  if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push', aged: false };
+  if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push' };
   const gateText = fullGateText(fullGate, batch.tip, deltaBase, failing);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
     ...blocked,
   ];
-  if (why.length) return { verdict: 'BLOCKED', reason: why.join('; '), aged };
-  if (setup.warnTasks > 0 && n >= setup.warnTasks)
+  if (why.length) return { verdict: 'BLOCKED', reason: why.join('; ') };
+  // LARGE never comes below minTasks: a batch under the threshold stays NOT_YET, so the push guard still asks
+  // (batchQuestion asks only on NOT_YET) and threshold mode never pushes on its own below minTasks.
+  const large = setup.warnTasks > 0 ? Math.max(setup.warnTasks, setup.minTasks) : 0;
+  if (large > 0 && n >= large)
     return {
       verdict: 'LARGE',
-      reason: `${n} merged tasks unpushed (warnTasks ${setup.warnTasks}): push recommended, a large batch makes a red CI harder to bisect`,
-      aged,
+      reason: `${n} merged tasks unpushed (${large} or more): push recommended, a large batch makes a red CI harder to bisect`,
     };
-  if (n >= setup.minTasks) return { verdict: 'READY', reason: `${n} of ${setup.minTasks} merged tasks`, aged };
-  if (aged)
-    return {
-      verdict: 'READY',
-      reason: `${n} of ${setup.minTasks} merged tasks, but the oldest unpushed work is ${Math.floor(age)} h old (maxAgeHours ${setup.maxAgeHours})`,
-      aged,
-    };
-  return { verdict: 'NOT_YET', reason: `${n} of ${setup.minTasks} merged tasks`, aged };
+  if (n >= setup.minTasks) return { verdict: 'READY', reason: `${n} of ${setup.minTasks} merged tasks` };
+  return { verdict: 'NOT_YET', reason: `${n} of ${setup.minTasks} merged tasks` };
 }
 
 /**
@@ -215,7 +204,7 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
  * BLOCKED only by a missing full gate (no red base, no other blocker): the one command that runs it (gates --delta when
  * only the delta run is missing), which pushes nothing, then push-check again. NOT YET (only the batch size): the
  * owner's word overrides minTasks; the gate proof still applies. Never runs a gate, never pushes.
- * Friction: none; one line, never a question. Default on (push.nextStep): it costs nothing and saves a round of guessing.
+ * Friction: none; one line, never a question. Always on (fixed since SETTINGS-CUT-B): it costs nothing and saves a round of guessing.
  * @param {{ verdict: { verdict: string }, batch: object|null, setup: object, health?: string, fullGate?: string,
  *   blocked?: string[], deltaBase?: string|null, cli?: string }} x
  * @returns {string|null}
@@ -391,12 +380,12 @@ function workflowCost(text) {
 /**
  * The held-push line (IN-20 FL-4): "N commits held on <base>, not pushed (say "push" when ready)", printed after a merge
  * and by the pulse in push mode owner, so the owner sees what waits without being asked. null for 0 commits, in mode
- * threshold (the orchestrator pushes there) and with push.heldLine false. Friction: none; one line, never a question,
+ * threshold (the orchestrator pushes there). Always on (fixed since SETTINGS-CUT-B). Friction: none; one line, never a question,
  * no tokens beyond it, so it is on by default.
  * @param {{ commits: number, base: string, cfg?: object }} o
  */
 function heldLine({ commits, base, cfg = {} }) {
-  if (!(commits > 0) || cfg?.push?.heldLine === false || pushSetup(cfg).mode !== 'owner') return null;
+  if (!(commits > 0) || pushSetup(cfg).mode !== 'owner') return null;
   return `${commits} ${commits === 1 ? 'commit' : 'commits'} held on ${base}, not pushed (say "push" when ready)`;
 }
 

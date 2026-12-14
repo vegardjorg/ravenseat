@@ -214,13 +214,12 @@ function readGuardRegistry() {
 /**
  * The client format canary as facts for its card (lib/clientCanary.js): the tail of the newest transcript only, so the
  * board's refresh stays light. With client.shapeLog on (and a data folder), the shape of a new API error form is logged
- * too. Off, unreadable or no transcript: no signal, no card. An error never hides the rest of the report.
+ * too. Unreadable or no transcript: no signal, no card. An error never hides the rest of the report.
  */
 function canaryFacts() {
   try {
     const CC = require('./lib/clientCanary.js');
     const setup = CC.setupOf(CONFIG);
-    if (!setup.on) return { signal: false };
     const summary = CC.readLatest(MAIN_TREE);
     if (setup.shapeLog && summary && fs.existsSync(FILE)) {
       try {

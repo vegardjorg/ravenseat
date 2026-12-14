@@ -2,7 +2,7 @@
 // pushBatch.test.ts: the batch push threshold (lib/pushBatch.js, config().push).
 //
 // Locks: merged tasks are counted from the queue merge commits on <remote>/<baseBranch>..<baseBranch> (distinct ids,
-// not commits), each verdict (NOTHING, NOT YET, READY, LARGE, BLOCKED) and maxAgeHours, the push guard's "ask" below
+// not commits), each verdict (NOTHING, NOT YET, READY, LARGE, BLOCKED), the push guard's "ask" below
 // the threshold and on a red base (never deny, minTasks 0 turns the count question off, tracks are not asked), the hook
 // end to end, push-check's batch lines and JSON, and the workflow scan `ravenseat doctor` uses.
 //
@@ -124,18 +124,18 @@ describe('fullGateText with failing test files (rf1)', { concurrent: true, timeo
 
 describe('the setup', { concurrent: true, timeout: 240_000 }, () => {
   it('defaults: mode owner, minTasks 10, warnTasks 50, no age rule', async () => {
-    expect(PB.pushSetup({})).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null });
+    expect(PB.pushSetup({})).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50 });
+    // SETTINGS-CUT-B: warnTasks is fixed at 50 and maxAgeHours is gone; leftover values change nothing.
     expect(PB.pushSetup({ push: { mode: 'threshold', minTasks: 0, warnTasks: 5, maxAgeHours: 24 } })).toEqual({
       mode: 'threshold',
       minTasks: 0,
-      warnTasks: 5,
-      maxAgeHours: 24,
+      warnTasks: 50,
     });
   });
   it('invalid values fall back to the defaults, and setupProblems names them', async () => {
     const bad = { mode: 'auto', minTasks: -1, warnTasks: 2.5, maxAgeHours: 0 };
     expect(PB.pushSetup({ push: bad })).toEqual(PB.DEFAULTS);
-    expect(PB.setupProblems(bad)).toHaveLength(4);
+    expect(PB.setupProblems(bad)).toHaveLength(2);
     expect(PB.setupProblems({ mode: 'owner', minTasks: 0, maxAgeHours: null })).toEqual([]);
     expect(PB.setupProblems(undefined)).toEqual([]);
     expect(PB.setupProblems([1])).toEqual(['push must be an object']);
@@ -204,6 +204,12 @@ describe('the verdict', { concurrent: true, timeout: 240_000 }, () => {
     // warnTasks 0 = no LARGE.
     expect(PB.batchVerdict({ batch: fake(80), setup: { ...SETUP, warnTasks: 0 }, now }).verdict).toBe('READY');
   });
+  it('LARGE never comes below minTasks, so the push guard still asks (security review r2 M1)', async () => {
+    const high = PB.pushSetup({ push: { minTasks: 100 } });
+    expect(PB.batchVerdict({ batch: fake(60), setup: high, now }).verdict).toBe('NOT_YET');
+    expect(PB.guardQuestion({ batch: fake(60), setup: high, fullGateAsk: false, now })).toMatch(/^60 of 100/);
+    expect(PB.batchVerdict({ batch: fake(100), setup: high, now }).verdict).toBe('LARGE');
+  });
   it('minTasks 0: any batch with something on it is READY, also without merged tasks', async () => {
     expect(PB.batchVerdict({ batch: fake(0, { extra: 1 }), setup: { ...SETUP, minTasks: 0 }, now }).verdict).toBe('READY');
   });
@@ -225,16 +231,9 @@ describe('the verdict', { concurrent: true, timeout: 240_000 }, () => {
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'off', now }).verdict).toBe('READY');
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, now }).verdict).toBe('READY');
   });
-  it('maxAgeHours: old work makes the batch READY below minTasks', async () => {
-    const setup = { ...SETUP, maxAgeHours: 24 };
-    const young = fake(2, { oldestAt: new Date(now - 3 * HOUR).toISOString() });
+  it('the batch age never makes a batch READY (push.maxAgeHours is retired, SETTINGS-CUT-B)', async () => {
     const old = fake(2, { oldestAt: new Date(now - 30 * HOUR).toISOString() });
-    expect(PB.batchVerdict({ batch: young, setup, now }).verdict).toBe('NOT_YET');
-    const v = PB.batchVerdict({ batch: old, setup, now });
-    expect(v).toMatchObject({ verdict: 'READY', aged: true });
-    expect(v.reason).toContain('30 h old (maxAgeHours 24)');
-    // Without the setting, age never matters.
-    expect(PB.batchVerdict({ batch: old, setup: SETUP, now }).verdict).toBe('NOT_YET');
+    expect(PB.batchVerdict({ batch: old, setup: { ...SETUP, maxAgeHours: 24 }, now }).verdict).toBe('NOT_YET');
   });
   it('the board text', async () => {
     expect(PB.boardBatch({ batch: fake(4), setup: SETUP, now })?.text).toBe('4 of 10 tasks, NOT YET');
@@ -287,12 +286,10 @@ describe('the guard question', { concurrent: true, timeout: 240_000 }, () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, health: 'red', fullGateAsk: false, now })).toMatch(/^base is red/);
     expect(PB.guardQuestion({ batch: fake(4), setup: SETUP, fullGate: 'missing', fullGateAsk: false, now })).toMatch(/^4 of 10/);
   });
-  it('minTasks 0 turns the count question off but keeps the red-base one; maxAgeHours counts', async () => {
+  it('minTasks 0 turns the count question off but keeps the red-base one', async () => {
     const zero = { ...SETUP, minTasks: 0 };
     expect(PB.guardQuestion({ batch: fake(1), setup: zero, now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(1), setup: zero, health: 'red', now })).toMatch(/^base is red/);
-    const old = fake(1, { oldestAt: new Date(now - 30 * HOUR).toISOString() });
-    expect(PB.guardQuestion({ batch: old, setup: { ...SETUP, maxAgeHours: 24 }, now })).toBeNull();
   });
   it('assess: ask only for a plain push of baseBranch by the main session, never deny, stricter findings win', async () => {
     const ctx = { baseBranch: 'main', migrations: {}, batchQuestion: () => '4 of 10 merged tasks since the last push; push anyway?' };
@@ -544,7 +541,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
 
 describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () => {
   it('NOT YET and READY lines, and the batch in --json', async () => {
-    const p = project({ mode: 'threshold', minTasks: 2, warnTasks: 3 });
+    // LARGE is at 50 merged tasks (fixed since SETTINGS-CUT-B); the unit test above covers it.
+    const p = project({ mode: 'threshold', minTasks: 2 });
     p.queueMerge('A-1');
     let c = (await p.pushCheck());
     expect(c.code).toBe(0);
@@ -553,13 +551,11 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.out).toContain('Push mode threshold: push when the verdict below is READY or LARGE, never BLOCKED.');
     p.queueMerge('A-2');
     expect((await p.pushCheck()).out).toContain('Verdict: READY (2 of 2 merged tasks).');
-    p.queueMerge('A-3');
-    expect((await p.pushCheck()).out).toContain('Verdict: LARGE (3 merged tasks unpushed');
     const j = JSON.parse((await p.pushCheck('--json')).out);
-    expect(j.batch).toMatchObject({ mode: 'threshold', task_count: 3, tasks: ['A-1', 'A-2', 'A-3'], verdict: 'LARGE', base_health: 'unknown' });
+    expect(j.batch).toMatchObject({ mode: 'threshold', task_count: 2, tasks: ['A-1', 'A-2'], verdict: 'READY', base_health: 'unknown' });
   }, 240_000);
   // FEEDBACK #68: BLOCKED only by a missing full gate names the one command that runs it (and pushes nothing); NOT YET
-  // only by the batch size says the owner's word overrides it. push.nextStep false drops the line.
+  // only by the batch size says the owner's word overrides it. Always on since SETTINGS-CUT-B (push.nextStep is retired).
   it('#68: the Next line after BLOCKED (missing full gate) and NOT YET (batch size), and in --json', async () => {
     const p = project({ minTasks: 2 }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
@@ -729,12 +725,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     const quick = await run(['--quick']);
     expect(quick.stdout).toMatch(/still running, 5 min/);
     expect(quick.stdout).not.toContain('Last full runs');
-    // gates.progress false: neither.
-    const cfgFile = String(p.env.QUEUE_CONFIG);
-    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
-    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, gates: { ...cfg.gates, progress: false } }));
-    const off = await run(['--full']);
-    expect(off.stdout).not.toMatch(/still running|Last full runs/);
+    // gates.progress is retired (SETTINGS-CUT-B): the lines are always on, so there is no off case to run.
   }, 240_000);
   it('dp1 r1 #8: a red full run records its failing test files; a delta that changed exactly those proves the tip', async () => {
     const redProject = async () => {
@@ -877,13 +868,13 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
 
 // IN-20 FL-4: after a merge and in the pulse, one quiet line on what is held, once per new base tip, never a question.
 describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000 }, () => {
-  it('heldLine: the count and the base in owner mode; nothing for 0 commits, threshold mode or the setting off', async () => {
+  it('heldLine: the count and the base in owner mode; nothing for 0 commits or threshold mode', async () => {
     expect(PB.heldLine({ commits: 3, base: 'main', cfg: {} })).toBe('3 commits held on main, not pushed (say "push" when ready)');
     expect(PB.heldLine({ commits: 1, base: 'main', cfg: {} })).toBe('1 commit held on main, not pushed (say "push" when ready)');
     expect(PB.heldLine({ commits: 0, base: 'main', cfg: {} })).toBeNull();
     expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { mode: 'threshold' } } })).toBeNull();
-    expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { heldLine: false } } })).toBeNull();
-    expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { heldLine: true } } })).toContain('3 commits held');
+    // SETTINGS-CUT-B: push.heldLine is retired, so a leftover false changes nothing.
+    expect(PB.heldLine({ commits: 3, base: 'main', cfg: { push: { heldLine: false } } })).toContain('3 commits held');
   });
 
   it('orchestrator pulse prints it once per new tip, never as a question', async () => {
@@ -902,26 +893,18 @@ describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000
     expect((await pulse())).toContain('6 commits held on main');
   }, 240_000);
 
-  it('the settings: ownerQuestions.reminder ladder|full|off and push.heldLine on, each a row and a docs table row', async () => {
+  it('the settings: ownerQuestions.reminder ladder|full|off is a row and a docs table row; push.heldLine is retired', async () => {
     const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
     const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
     expect(QC.STANDARD.ownerQuestions.reminder).toBe('ladder');
-    expect(QC.STANDARD.push.heldLine).toBe(true);
+    expect('heldLine' in QC.STANDARD.push).toBe(false);
     expect(R.rowFor('ownerQuestions.reminder')?.choices).toEqual(['ladder', 'full', 'off']);
-    expect(R.rowFor('push.heldLine')?.type).toBe('onoff');
+    expect(R.rowFor('push.heldLine')).toBeFalsy();
+    expect(QC.RETIRED_SETTINGS['push.heldLine']).toBe('on');
     const doc = fs.readFileSync(path.resolve(ORCH, '..', '..', 'docs', 'queue', 'configuration.md'), 'utf8');
     expect(doc).toMatch(/^\| `ownerQuestions\.reminder` \| `ladder` \|/m);
-    expect(doc).toMatch(/^\| `push\.heldLine` \| `true` \|/m);
+    expect(doc).not.toMatch(/^\| `push\.heldLine` \|/m);
   });
-
-  it('push.heldLine false: no line', async () => {
-    const p = project({ minTasks: 5, heldLine: false });
-    p.queueMerge('A-1');
-    const out = (await spawnAsync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
-      env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
-    })).stdout;
-    expect(out).not.toContain('held on main');
-  }, 240_000);
 });
 
 describe('the workflow scan (ravenseat doctor ci-cost)', { concurrent: true, timeout: 240_000 }, () => {

@@ -20,7 +20,7 @@
 //            {base} --passWithNoTests`: in a --quick or --delta run with QUEUE_GATE_BASE set it is that sha (40 hex
 //            only), otherwise (and always in --full) the command runs without that part, the whole suite (baseCommand).
 //
-// Progress (DP-4, gates.progress, default on; owner 05.12: a 36-minute full run showed nothing until the end): a --full
+// Progress (DP-4, always on since SETTINGS-CUT-B; owner 05.12: a 36-minute full run showed nothing until the end): a --full
 // run first prints the median time of the last green full runs in the time log (when there are any), and a gate
 // command that runs longer than a minute prints one "still running, N min: <command>" line per minute in the main
 // checkout on a terminal, per 5 minutes in a track's worktree or when stdout is not a terminal (those lines go into an
@@ -2066,12 +2066,11 @@ function noteZeroTests(command, output) {
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
 
-// ---- Progress (DP-4, gates.progress): the median of the last full runs, then a line a minute while a command runs ----
-const PROGRESS_ON = K.gates?.progress !== false;
+// ---- Progress (DP-4, always on): the median of the last full runs, then a line a minute while a command runs ----
 // Every minute in the main checkout on a terminal; every 5 in a track's worktree and whenever stdout is not a terminal
 // (dp1 r1 #14: the output then goes into an agent's transcript, where each line costs context).
-const PROGRESS_MS = PROGRESS_ON ? progressMinuteMs() * (WANT.mainTree === true && process.stdout.isTTY === true ? 1 : 5) : null;
-if (PROGRESS_ON && mode === 'full') {
+const PROGRESS_MS = progressMinuteMs() * (WANT.mainTree === true && process.stdout.isTTY === true ? 1 : 5);
+if (mode === 'full') {
   const m = medianFullSec(timeLogText());
   if (m) {
     const took = m.sec < 90 ? `${Math.round(m.sec)} s` : `${Math.round(m.sec / 60)} min`;

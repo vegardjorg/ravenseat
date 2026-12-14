@@ -145,13 +145,13 @@ describe('every row is complete', () => {
     expect(title('files')).toBe('File and read guards');
     expect(title('guards')).toBe('Command and secret guards');
     const cat = (k: string) => (ROWS.find((x) => x.key === k) as Row).category;
-    for (const k of ['gates.redOnBase', 'gates.redOnBaseStrict', 'gates.fixWithoutTestWarning', 'testWeakening.enabled', 'qa.autoCommand'])
+    for (const k of ['gates.redOnBase', 'gates.redOnBaseStrict', 'testWeakening.enabled', 'qa.autoCommand'])
       expect(cat(k), k).toBe('tests');
     for (const k of ['checksPanel.mode', 'checksPanel.marker', 'gates.fromKnownBugs', 'inspection.mode', 'learning.proposals', 'learning.idleGuardDays'])
       expect(cat(k), k).toBe('learning');
     for (const k of ['scopeNotes.reuse', 'scopeNotes.driftWarn', 'catalog.doctor', 'catalog.planLinks', 'catalog.gateAfter'])
       expect(cat(k), k).toBe('scope');
-    for (const k of ['gates.quick', 'baseGate.enabled', 'gateEvidence.mode', 'fixPlateau', 'wait.blockSec']) expect(cat(k), k).toBe('gates');
+    for (const k of ['gates.quick', 'baseGate.enabled', 'gateEvidence.mode', 'fixPlateau']) expect(cat(k), k).toBe('gates');
     for (const k of ['helpers', 'reviewers', 'triage.agentAdded', 'review.catchableBy']) expect(cat(k), k).toBe('review');
     for (const k of ['protectedPaths', 'gitSurface', 'controlFiles.guard', 'readGuard.blockLines', 'reads.mode', 'hotspots'])
       expect(cat(k), k).toBe('files');
@@ -163,7 +163,7 @@ describe('every row is complete', () => {
       if (r.key.startsWith('scopeNotes.') || r.key.startsWith('catalog.')) expect(r.category, r.key).toBe('scope');
       if (r.key.startsWith('testWeakening.') || r.key.startsWith('qa.')) expect(r.category, r.key).toBe('tests');
       if (r.key.startsWith('readGuard.') || r.key.startsWith('controlFiles.')) expect(r.category, r.key).toBe('files');
-      // SU-1 item 3: secretScan.testPrefix is back with the other secretScan rows (loopHint.* left guards for room).
+      // SU-1 item 3: secretScan.testPrefix is back with the other secretScan rows.
       if (r.key.startsWith('secretScan.') || r.key.startsWith('agentGuard.')) expect(r.category, r.key).toBe('guards');
     }
   });
@@ -181,8 +181,7 @@ describe('every row is complete', () => {
       ['reviewItems.', 'push'],
       ['review.requireFindings', 'push'],
       ['review', 'review'],
-      // A hint to a stuck track and the away loop are about how long work runs: Limits and cost, next to the night run.
-      ['loopHint.', 'limits'],
+      // The away loop is about how long work runs: Limits and cost, next to the night run.
       ['awayLoop.', 'limits'],
       // Drawn in the Queue and context tab (the Auto-accept section), so its category is in that tab too.
       ['proposals.autoAccept.', 'limits'],
@@ -392,7 +391,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
 
   it('the dependencies of finding M3, read in the code, are data', () => {
     const req = (key: string) => reqOf(byKey.get(key));
-    expect(req('gates.fixWithoutTestWarning')).toEqual(['gates.redOnBase']);
     expect(req('catalog.gateAfter')).toEqual(['learning.proposals', 'catalog.checks']);
     expect(req('catalog.checkStop')).toEqual(['catalog.checks']);
     expect(req('scopeNotes.driftGapFiles')).toEqual(['scopeNotes.driftGap']);
@@ -421,11 +419,9 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['fixRound.continueMaxContextK', ['fixRound.continueWithinMin']],
       ['gateEvidence.external', ['gateEvidence.mode=external']],
       ...one('gates.runner=clean', 'gates.clean.dependencies', 'gates.clean.copy', 'gates.clean.include', 'gates.clean.kinds', 'gates.clean.keepOnRed'),
-      ...one('baseGate.enabled', 'baseGate.commands', 'baseGate.tailLines', 'baseGate.flakyRerun'),
+      ...one('baseGate.enabled', 'baseGate.commands', 'baseGate.flakyRerun'),
       ...one('testWeakening.enabled', 'testWeakening.focusStop', 'testWeakening.findingLog', 'testWeakening.markers', 'testWeakening.silentSkip'),
       ...one('decisionSignals.enabled', 'decisionSignals.deleteMin', 'decisionSignals.bigDiffLines'),
-      ['loopHint.repeats', ['loopHint.enabled']],
-      ['gates.fixWithoutTestWarning', ['gates.redOnBase']],
       ['checksPanel.marker', ['checksPanel.mode']],
       ...one('inspection.mode', 'inspection.minRepeats', 'inspection.windowDays'),
       ...one('learning.repeats', 'learning.windowDays', 'learning.areaRepeats', 'learning.projectRepeats', 'learning.guardFailedMarker'),
@@ -444,7 +440,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ...one('scopeNotes.driftGap', 'scopeNotes.driftGapFiles', 'scopeNotes.driftGapShare'),
       ['catalog.checkStop', ['catalog.checks']],
       ['catalog.gateAfter', ['learning.proposals', 'catalog.checks']],
-      ['client.shapeLog', ['client.canary']],
       ...one('features.plans', 'features.plans.legal', 'features.plans.launch', 'features.plans.documents'),
       ...one('loadGuard.adaptive', 'loadGuard.minSlots', 'loadGuard.allSlotsFreeMemoryPct', 'loadGuard.allSlotsCpuPct', 'loadGuard.minSlotsCpuPct'),
       ...one('gateQueue.enabled', 'gateQueue.slots', 'gateQueue.heavyAfterSec', 'gateQueue.agingMin', 'gateQueue.staleMin', 'gateQueue.maxWaitMin'),
@@ -455,8 +450,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    expect(pinned).toHaveLength(75);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(75);
+    expect(pinned).toHaveLength(71);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(71);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
   });
 });
@@ -813,7 +808,7 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 const PUBLIC_MAX = 46;
-const ROWS_MAX = 443;
+const ROWS_MAX = 418;
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -824,11 +819,12 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   // SETTINGS-CUT-A (phase 2, bundle A1): the 18 board.* toggles are gone (none was public, so PUBLIC_MAX stays 46). The
   // total may only go down too; the next cut lowers ROWS_MAX in its own commit.
   // SETTINGS-CUT-A2 (bundle A2): 13 plans, focus, features and links toggles are gone (none public): 457 -> 444 rows;
-  // compact.focus after the owner's grant: 444 -> 443.
+  // compact.focus after the owner's grant: 444 -> 443. SETTINGS-CUT-B (bundle B1, round 1): 13 CLI output lines and
+  // one-line flags are gone (none public): 443 -> 430.
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(32);
+    expect(retired.length).toBe(57);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>

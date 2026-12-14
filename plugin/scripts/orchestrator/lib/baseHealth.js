@@ -94,7 +94,7 @@ function baseGateSetup(cfg = {}) {
   const commands = Array.isArray(own.commands) ? commandList(own.commands) : quick;
   const sameAsQuick = commands.length === quick.length && commands.every((c, i) => c === quick[i]);
   const timeoutSec = positiveInt(own.timeoutSec, DEFAULT_TIMEOUT_SEC);
-  const tailLines = positiveInt(own.tailLines, positiveInt(cfg?.doneCheck?.tailLines, DC.DEFAULT_TAIL_LINES));
+  const tailLines = DC.DEFAULT_TAIL_LINES; // SETTINGS-CUT-B: baseGate.tailLines and doneCheck.tailLines retired
   let enabled = commands.length > 0;
   let reason = enabled ? 'on' : 'off: no base gate commands (baseGate.commands or gates.quick)';
   if (own.enabled === false) {

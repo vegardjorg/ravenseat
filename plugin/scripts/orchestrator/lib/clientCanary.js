@@ -3,7 +3,7 @@
 // the Checks tab, and the optional shape log. The reading itself is the adapter's (clientFor().canary and
 // clientFor().transcripts); this file only words it and decides where it shows.
 //
-//   setupOf(config)            { on: client.canary (default true), shapeLog: client.shapeLog (default false) }
+//   setupOf(config)            { on: true (client.canary retired), shapeLog: client.shapeLog (default false) }
 //   readLatest(mainTree, o)    the canary summary of the newest transcript of the project (a tail only), or null
 //   doctorRow(summary, o)      OK (nothing new), INFO (only a newer version), WARN (rows read differently); never FAIL,
 //                              and null without a summary
@@ -40,7 +40,8 @@ const adapter = () => require('./clients/index.js').clientFor();
 
 /** The canary settings (lib/queueConfig.js STANDARD.client). */
 function setupOf(config) {
-  return { on: config?.client?.canary !== false, shapeLog: config?.client?.shapeLog === true };
+  // SETTINGS-CUT-B: client.canary is retired, the canary is always on.
+  return { on: true, shapeLog: config?.client?.shapeLog === true };
 }
 
 /** The summary of the newest transcript's tail, or null (no folder, no file, unreadable). Never throws. */
