@@ -352,6 +352,9 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     const r = repo({ 'src/many.ts': `${Array(200).fill(slowLine).join('\n')}\n` });
     const t0 = Date.now();
     const out = scanRange({ cwd: r.work, from: 'origin/main', to: 'main', testPrefix: 'fake-' });
+    // TSTL-5: wall time on purpose, the claim is "does not wait past its own wall-clock deadline". It must catch a scan
+    // that stops checking the deadline per line (the quadratic placeholder match then runs for minutes). Margin: about
+    // 1.4 s on a calm machine (git repo included), the limit 7 s is over twice that.
     expect(Date.now() - t0).toBeLessThan(DEADLINE_MS + 1000);
     expect(out?.incomplete || out?.hits.length).toBeTruthy();
     // A deadline already passed: nothing judged, and the answer says the scan is incomplete.

@@ -12,6 +12,23 @@ import {
   addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, matchLine, question, safeTestPrefix, scanLines,
 } from '../../../../plugin/scripts/orchestrator/lib/secretScan';
 
+// TSTL-5: the speed caps below are on pure computation, so they count the CPU time of this thread, not wall time (a busy
+// machine stretched wall time past 50 ms without any code change). Node 20 has no threadCpuUsage: the smaller of the
+// process CPU time and the wall time is still an upper bound of this thread's time, so the cap never gets looser.
+function cpuMs(fn: () => void): number {
+  const thread = (process as { threadCpuUsage?: (prev?: NodeJS.CpuUsage) => NodeJS.CpuUsage }).threadCpuUsage;
+  const t0 = performance.now();
+  const p0 = process.cpuUsage();
+  const th0 = thread?.call(process);
+  fn();
+  if (thread && th0) {
+    const th = thread.call(process, th0);
+    return (th.user + th.system) / 1000;
+  }
+  const p = process.cpuUsage(p0);
+  return Math.min(performance.now() - t0, (p.user + p.system) / 1000);
+}
+
 // Fake keys in the providers' formats, joined at run time.
 const AWS = ['AK', 'IA', 'QX7TFAKE', 'KEY4PUSH'].join('');
 const GH = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
@@ -210,9 +227,8 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
   it('a line over 4000 chars is never a fake and is judged fast (round 5 L1)', () => {
     // A long eyJeyJ... run, built at run time, after a fake JWT: the JWT search was quadratic on such a line.
     const text = `t("${FAKE}", "${'eyJ'.repeat(80_000)}");`;
-    const t0 = Date.now();
-    expect(isTestFake('tests/a.ts', text, FAKE_JWT, 'fake-')).toBe(false);
-    expect(Date.now() - t0).toBeLessThan(1000);
+    const ms = cpuMs(() => expect(isTestFake('tests/a.ts', text, FAKE_JWT, 'fake-')).toBe(false));
+    expect(ms).toBeLessThan(1000);
     // A short line with the same fake still passes.
     expect(isTestFake('tests/a.ts', line(FAKE), FAKE_JWT, 'fake-')).toBe(true);
   });
@@ -221,11 +237,12 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
   const unit = `token=a${'<'.repeat(7)}`;
   const slowLine = unit.repeat(Math.ceil(4000 / unit.length)).slice(0, 4000);
   it('many rejected generic matches on a line are judged fast and fail closed (round 6 M1)', () => {
-    const t0 = Date.now();
-    // Past the retry cap the line counts as a hit, never as clean.
-    expect(matchLine(slowLine, 'src/a.ts')).toBe('generic-secret');
-    expect(isTestFake('src/auth.test.config.js', `x=fake-abc ${slowLine.slice(0, 3980)}`, 'fake-abc', 'fake-')).toBe(false);
-    expect(Date.now() - t0).toBeLessThan(50);
+    const ms = cpuMs(() => {
+      // Past the retry cap the line counts as a hit, never as clean.
+      expect(matchLine(slowLine, 'src/a.ts')).toBe('generic-secret');
+      expect(isTestFake('src/auth.test.config.js', `x=fake-abc ${slowLine.slice(0, 3980)}`, 'fake-abc', 'fake-')).toBe(false);
+    });
+    expect(ms).toBeLessThan(50);
     // A few rejected words before a real value still find it, and a lone placeholder in angle brackets is still one.
     expect(matchLine(`token=<your-token-here> password=${GENERIC_VALUE}`, 'src/a.ts')).toBe('generic-secret');
     expect(matchLine('api_key=<insert-your-key1-here>', 'src/a.ts')).toBe(null);

@@ -91,6 +91,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - mission paths are read through one shared rule for the board, the CLI and the cost guard hook (inside the project, no links, no hidden, env or secret names, only .md, .txt, .json); a refused path stays plain text.
 - track, reviewer and triage agents get the allowed shell shapes at start, and a command-substitution deny names the allowed commit form.
 - the precheck locks the number of E2E test files (e2eFiles.baseline.json): a new one replaces an old one or raises max with a reason, a deletion lowers max.
+- the pure speed caps in the secret scan, review signal and gate temp tests count the test thread's CPU time instead of wall time, so a busy machine no longer turns them red.
 
 ## 0.27.0 (2026-12-13)
 
