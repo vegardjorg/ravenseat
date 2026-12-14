@@ -1,3 +1,4 @@
+/* e2e-ok: runs the Antigravity bridge.cjs and the test host as node child processes (the exit code cases of AG-INT-1 and AG-SEC-1) */
 // =============================================================
 // antigravityBridge.e2e.test.ts: the Antigravity bridge as a child process (lib/clients/antigravity/bridge.cjs main and
 // serve, AG-INT-1 and AG-SEC-1). Moved here from antigravityHooks.test.ts so the unit file starts no process.
