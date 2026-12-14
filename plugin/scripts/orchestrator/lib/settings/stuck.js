@@ -51,7 +51,7 @@ const ROWS = Object.freeze([
       'so it is started again. Off: no line.'),
   row('stuck.stuckRun', 'load', 'onoff', 'Stuck sweep: runs without output',
     'A gate, receive or merge run in the background with no new output for stuck.runQuietMin minutes: a line with the ' +
-      'command that shows it. Off: no line.'),
+      'command that shows it. Also a gate slot holder alive with no progress. Off: no line.'),
   row('stuck.pickedLong', 'load', 'onoff', 'Stuck sweep: picked for too long',
     'A task picked by another session for stuck.pickedHours hours (its owned files block other tasks): a line with the ' +
       'way back. Off: no line.'),

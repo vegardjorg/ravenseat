@@ -685,7 +685,6 @@ function afterCompactText({
   rules = null,
   ownerQuestions = undefined,
   drain = null,
-  rescue = null,
   restore = '',
   active = undefined,
   decide = null,
@@ -712,7 +711,6 @@ function afterCompactText({
   if (str(decide) && str(decide).length <= C.decide) core.push(`Next decision: ${str(decide)}`);
   if (str(owner)) core.push(clip(str(owner), C.owner, '\n… (truncated)'));
   if (str(away)) core.push(clip(str(away), C.away, '…'));
-  if (str(rescue)) core.push(clip(str(rescue), C.rescue, '…')); // RESCUE-1: the stall offer, once per stall
   core.push(resumeText(mode));
   const cli = require('./projectRoot.js').cliCommand();
   core.push(

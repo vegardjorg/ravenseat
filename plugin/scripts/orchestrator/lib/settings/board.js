@@ -81,7 +81,6 @@ const ROWS = Object.freeze([
   // FL-5. Friction: none; it only sets the end time the offer names. 10 hours covers a night away.
   row('awayLoop.maxHours', 'limits', 'integer', 'Away loop hours',
     'How long an offered away loop runs before it ends itself (10 by default, one night).'),
-  row('rescue.offer', 'limits', 'onoff', 'Offer a rescue pulse', 'When the queue looks stalled (the stuck sweep meets the same item twice, a gate slot holder makes no progress, or a delivery waits unreceived), pulse-check and the text after a compaction carry one line, once per stall, offering ravenseat rescue on. Off: no offer.'),
   row('rescue.everyMin', 'limits', 'integer', 'Rescue pulse minutes', 'How often the rescue pulse from ravenseat rescue on runs (5 by default; 1 to 59 minutes, or whole hours).'),
   row('rescue.maxHours', 'limits', 'integer', 'Rescue pulse hours', 'How long the rescue pulse runs before pulse-check --until ends it (10 by default).'),
   row('board.port', 'board', 'integer', 'Board port',

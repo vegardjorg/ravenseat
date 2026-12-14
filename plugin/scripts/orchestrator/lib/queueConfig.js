@@ -1036,7 +1036,7 @@ const STANDARD = Object.freeze({
   // leaving, the orchestrator gets one line to ask ONE question: a recurring check with `pulse-check --until <now +
   // maxHours>`. Off by default, since a loop costs tokens every tick. maxHours (10, one night) is where it ends itself.
   awayLoop: { offer: false, maxHours: 10 },
-  rescue: { offer: true, everyMin: 5, maxHours: 10 }, // RESCUE-1, lib/rescuePulse.js: the stall offer (on: it costs nothing), the loop's minutes and hours
+  rescue: { everyMin: 5, maxHours: 10 }, // RESCUE-1, lib/rescuePulse.js: the loop's minutes and hours (the stall offer is folded into the stuck sweep, GUARD-FOLD-B2)
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name
@@ -1419,6 +1419,7 @@ const RETIRED_SETTINGS = Object.freeze({
   'gates.progress': 'on',
   'gates.fixWithoutTestWarning': 'on',
   'loadGuard.labelOutside': 'on',
+  'rescue.offer': 'none (folded into the stuck sweep: its STUCK lines say each stall once, GUARD-FOLD-B2)',
 });
 
 /**
