@@ -22,6 +22,7 @@ import * as D from '../../../../plugin/scripts/orchestrator/cli/doctorRepo.mjs';
 import { findBroad } from '../../../../plugin/scripts/orchestrator/lib/broadPermissions';
 import { rulesFor } from '../../../../plugin/scripts/orchestrator/lib/permissionRules';
 import * as PS from '../../../../plugin/scripts/orchestrator/lib/permissionSync';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Row = { status: 'OK' | 'INFO' | 'WARN' | 'FAIL'; name: string; message: string; fix: string | null };
 
@@ -39,8 +40,7 @@ function project(own: Record<string, unknown> | null = null) {
   tmp.push(root);
   const folder = path.join(root, 'data');
   fs.mkdirSync(folder, { recursive: true });
-  const queueFile = path.join(folder, 'queue.json');
-  fs.writeFileSync(queueFile, JSON.stringify({ tasks: [], ...(own ? { permissions: own } : {}) }));
+  const { file: queueFile } = seedQueue(folder, own ? { extra: { permissions: own } } : {});
   const cfg = { permissions: { ...ON }, gates: GATES };
   const local = path.join(root, '.claude', 'settings.local.json');
   const recordPath = path.join(folder, 'permissions-managed.json');
@@ -57,7 +57,7 @@ function project(own: Record<string, unknown> | null = null) {
     fs.mkdirSync(path.dirname(local), { recursive: true });
     fs.writeFileSync(local, typeof v === 'string' ? v : `${JSON.stringify(v, null, 2)}\n`);
   };
-  const setSwitches = (sw: Record<string, unknown>) => fs.writeFileSync(queueFile, JSON.stringify({ tasks: [], permissions: { ...(own ?? {}), ...sw } }));
+  const setSwitches = (sw: Record<string, unknown>) => seedQueue(folder, { extra: { permissions: { ...(own ?? {}), ...sw } } });
   return { root, folder, cfg, queueFile, local, recordPath, want, setup, rows, readLocal, writeLocal, setSwitches };
 }
 
