@@ -504,7 +504,7 @@ describe('ravenseat tidy: the sweep after a merge (TIDY-AUTO)', () => {
     const active = p.worktree('queue-S-1');
     const tasks = [{ id: 'S-1', status: 'review', branch: 'queue-S-1' }];
 
-    const lines = T.sweepAfterMerge(p.opts({ tasks }), {});
+    const lines = T.sweepAfterMerge(p.opts({ tasks }));
     expect(lines.join('\n')).toMatch(/Tidy sweep: 2 merged, clean worktree\(s\)/);
     for (const wt of [gone, agent]) expect(fs.existsSync(wt), wt).toBe(false);
     for (const wt of [dirty, unmerged, locked, active]) expect(fs.existsSync(wt), wt).toBe(true);
@@ -517,22 +517,21 @@ describe('ravenseat tidy: the sweep after a merge (TIDY-AUTO)', () => {
   it('keeps the age rule: a merged worktree changed below tidy.minAgeHours stays', () => {
     const p = project();
     const fresh = p.worktree('fresh-s2');
-    expect(T.sweepAfterMerge(p.opts({ minAgeHours: 3 }), {})).toEqual([]);
+    expect(T.sweepAfterMerge(p.opts({ minAgeHours: 3 }))).toEqual([]);
     expect(fs.existsSync(fresh)).toBe(true);
   });
 
-  it('off with tidy.sweepAfterMerge false; throttled by the marker to once per tidy.sweepEveryMinutes', () => {
+  it('throttled by the marker to once per 30 minutes (a constant, no setting)', () => {
     const p = project();
+    expect(T.SWEEP_EVERY_MINUTES).toBe(30);
     const a = p.worktree('throttle-a');
-    expect(T.sweepAfterMerge(p.opts(), { sweepAfterMerge: false })).toEqual([]);
-    expect(fs.existsSync(a)).toBe(true);
     const now = Date.parse('2026-12-14T12:00:00Z');
-    expect(T.sweepAfterMerge(p.opts({ now }), {})).toHaveLength(1);
+    expect(T.sweepAfterMerge(p.opts({ now }))).toHaveLength(1);
     expect(fs.existsSync(a)).toBe(false);
     const b = p.worktree('throttle-b');
-    expect(T.sweepAfterMerge(p.opts({ now: now + 10 * 60e3 }), {})).toEqual([]);
+    expect(T.sweepAfterMerge(p.opts({ now: now + 10 * 60e3 }))).toEqual([]);
     expect(fs.existsSync(b)).toBe(true);
-    expect(T.sweepAfterMerge(p.opts({ now: now + 10 * 60e3 }), { sweepEveryMinutes: 5 })).toHaveLength(1);
+    expect(T.sweepAfterMerge(p.opts({ now: now + 31 * 60e3 }))).toHaveLength(1);
     expect(fs.existsSync(b)).toBe(false);
   });
 
@@ -548,15 +547,15 @@ describe('ravenseat tidy: the sweep after a merge (TIDY-AUTO)', () => {
     expect(reasons({ lazyStatus: true, minAgeHours: 3 })).toEqual(reasons({ minAgeHours: 3 }));
   });
 
-  it('sweepDue and sweepEvery: no marker or a broken one is due; a bad interval falls back to 30', () => {
+  it('sweepDue: no marker, a broken one or one from the future is due; a recent one is not', () => {
     const p = project();
-    expect(T.sweepDue(p.data, 30, Date.now())).toBe(true);
+    const now = Date.now();
+    expect(T.sweepDue(p.data, 30, now)).toBe(true);
     fs.writeFileSync(path.join(p.data, T.SWEEP_MARKER), '{broken');
-    expect(T.sweepDue(p.data, 30, Date.now())).toBe(true);
-    expect(T.sweepEvery({})).toBe(30);
-    expect(T.sweepEvery({ sweepEveryMinutes: -1 })).toBe(30);
-    expect(T.sweepEvery({ sweepEveryMinutes: 0 })).toBe(0);
-    expect(T.sweepEnabled(undefined)).toBe(true);
-    expect(T.sweepEnabled({ sweepAfterMerge: false })).toBe(false);
+    expect(T.sweepDue(p.data, 30, now)).toBe(true);
+    fs.writeFileSync(path.join(p.data, T.SWEEP_MARKER), JSON.stringify({ at: new Date(now - 60e3).toISOString() }));
+    expect(T.sweepDue(p.data, 30, now)).toBe(false);
+    fs.writeFileSync(path.join(p.data, T.SWEEP_MARKER), JSON.stringify({ at: new Date(now + 3600e3).toISOString() }));
+    expect(T.sweepDue(p.data, 30, now)).toBe(true);
   });
 });

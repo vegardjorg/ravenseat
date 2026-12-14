@@ -28,7 +28,7 @@
 //
 // tidyWorktree() is the one-worktree form (`tidy --worktree <path>`, FR-18): the same rules without the age rule.
 // sweepAfterMerge() (TIDY-AUTO) is execute() after a merge: every rule including the age rule, git status only of
-// candidates (lazyStatus), throttled by <dataFolder>/tidy-sweep.json, on unless tidy.sweepAfterMerge is false.
+// candidates (lazyStatus), at most every 30 minutes (<dataFolder>/tidy-sweep.json).
 //
 // Pure where it can be: scan() and the removers take every input as a parameter (main, base, prefix, tasks, cwd), so
 // the tests run against temporary repos. Used by cli/tidy.mjs, cli/doctor.mjs (the INFO row), cli/merge.mjs
@@ -586,20 +586,12 @@ function tidyBranch(branch, o) {
   return out;
 }
 
-/** TIDY-AUTO: the sweep's marker in the data folder ({ at, removed, kept }) and its default interval. */
+/**
+ * TIDY-AUTO: the sweep's marker in the data folder ({ at, done, worktrees, branches, stopped }) and its interval. A
+ * constant, not a setting (scope freeze 14.12: no new non-risk settings); o.everyMinutes exists for the tests only.
+ */
 const SWEEP_MARKER = 'tidy-sweep.json';
 const SWEEP_EVERY_MINUTES = 30;
-
-/** Is the sweep after a merge on? tidy.sweepAfterMerge, on unless set to false (owner 10.12, load review 6.5). */
-function sweepEnabled(cfg) {
-  return cfg?.sweepAfterMerge !== false;
-}
-
-/** Minutes between two sweeps: tidy.sweepEveryMinutes when it is a number >= 0, else 30. */
-function sweepEvery(cfg) {
-  const n = Number(cfg?.sweepEveryMinutes);
-  return cfg?.sweepEveryMinutes != null && Number.isFinite(n) && n >= 0 ? n : SWEEP_EVERY_MINUTES;
-}
 
 /** true when no sweep ran in the last `everyMinutes` (no marker, or one that does not parse, counts as due). */
 function sweepDue(dataFolder, everyMinutes, now = Date.now()) {
@@ -615,8 +607,8 @@ function sweepDue(dataFolder, everyMinutes, now = Date.now()) {
 function writeSweepMarker(dataFolder, row) {
   if (!dataFolder) return;
   try {
-    fs.mkdirSync(dataFolder, { recursive: true });
-    fs.writeFileSync(path.join(dataFolder, SWEEP_MARKER), JSON.stringify(row) + '\n');
+    // The store's atomic writer (unique tmp name, rename): a marker cut half way would only mean one sweep too many.
+    require('./store/fileBackend.js').writeText(path.join(dataFolder, SWEEP_MARKER), JSON.stringify(row) + '\n');
   } catch {
     // error-ignored: without the marker the next merge sweeps again, which is only slower
   }
@@ -627,14 +619,14 @@ function writeSweepMarker(dataFolder, row) {
  * by execute()'s rules WITH the age rule (o.minAgeHours, tidy.minAgeHours: a fresh worktree with no commits looks
  * merged) and agent locks lifted (TIDY-LOCK-1). Why: load review 6.5, 152 worktrees and 4.5 GB with the disk at 94%; a
  * merge cleaned only its own worktree and CLEANUP-1's pulse sweep only .claude/worktrees, so the rest waited for a hand
- * run of tidy --execute. Throttled to once per tidy.sweepEveryMinutes (30) by <dataFolder>/tidy-sweep.json, written
- * before the sweep so a sweep that throws is not retried by every merge. o: the scan options (cli/tidy.mjs
- * tidyOptions); cfg: CONFIG.tidy. Returns the lines to print: none when it is off, not due, or removed nothing.
+ * run of tidy --execute. Throttled to once per 30 minutes (SWEEP_EVERY_MINUTES) by <dataFolder>/tidy-sweep.json,
+ * written before the sweep so a sweep that throws is not retried by every merge. o: the scan options (cli/tidy.mjs
+ * tidyOptions). Returns the lines to print: none when it is not due or removed nothing.
  */
-function sweepAfterMerge(o, cfg = {}) {
-  if (!sweepEnabled(cfg)) return [];
+function sweepAfterMerge(o) {
   const now = o.now ?? Date.now();
-  if (!sweepDue(o.dataFolder, sweepEvery(cfg), now)) return [];
+  const every = Number.isFinite(o.everyMinutes) && o.everyMinutes >= 0 ? o.everyMinutes : SWEEP_EVERY_MINUTES;
+  if (!sweepDue(o.dataFolder, every, now)) return [];
   writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: false });
   const r = execute({ ...o, demo: false, lazyStatus: true, unlockAgentLocked: o.unlockAgentLocked !== false });
   const trees = r.removed.filter((x) => x.kind === 'worktree');
@@ -712,8 +704,7 @@ module.exports = {
   tidyBranch,
   tidyWorktree,
   SWEEP_MARKER,
-  sweepEnabled,
-  sweepEvery,
+  SWEEP_EVERY_MINUTES,
   sweepDue,
   sweepAfterMerge,
   doctorText,
