@@ -8,7 +8,10 @@
 // started it) and the environment it got (QUEUE_WAIT=off, so the command never uses the wait mode itself). When the
 // command exits it writes the done file ({ exit, endedAt }) through a rename, which frees the run's key. Over the hard cap it
 // ends the command's whole process tree, prints a RED line as gates.mjs does for a gate over its budget, and writes
-// { exit: 1, timedOut: true }. The environment is never written to a file: tokens stay in memory. The command runs under
+// { exit: 1, timedOut: true }. MERGE-REUSE-1: the cap counts gate time, not time queued for the gate slot: at the cap the
+// runner reads the run's wait credit (lib/gateQueue.js creditWait, WAIT_CREDIT_ENV) and waits on while the cap with the
+// credit (lib/waitMode.js capSec, at most twice hardSec) is not reached.
+// The environment is never written to a file: tokens stay in memory. The command runs under
 // a guard (lib/treeRun.js), so a runner killed without warning (no cap, no done file) takes the command's tree along.
 // =============================================================
 'use strict';
@@ -80,22 +83,34 @@ function endTree() {
   } else require('./treeRun.js').killTree(child.pid, 'win32'); // HARD-2: taskkill with a time limit (TASKKILL_TIMEOUT_MS)
 }
 
-const cap = hardSec > 0
-  ? setTimeout(() => {
-      timedOut = true;
-      endTree();
-      // A process outside the tree can keep running: the run still ends here.
-      setTimeout(() => done(null), 10_000).unref();
-    }, hardSec * 1000)
-  : null;
+const T0 = Date.now();
+/** The run's wait credit in seconds (MERGE-REUSE-1); no credit file in the environment: 0. */
+const creditNow = () => require('./gateQueue.js').creditSec(process.env[require('./gateQueue.js').WAIT_CREDIT_ENV]);
+let creditAtEnd = 0;
+let cap = null;
+function armCap(ms) {
+  cap = setTimeout(() => {
+    // MERGE-REUSE-1: the time the run queued for the gate slot moves the cap on (lib/waitMode.js capSec, bounded).
+    const credit = creditNow();
+    const left = require('./waitMode.js').capLeftMs({ startMs: T0, hardSec, creditSec: credit, now: Date.now() });
+    if (left > 0) return armCap(left);
+    creditAtEnd = credit;
+    timedOut = true;
+    endTree();
+    // A process outside the tree can keep running: the run still ends here.
+    setTimeout(() => done(null), 10_000).unref();
+  }, ms);
+}
+if (hardSec > 0) armCap(hardSec * 1000);
 
 function done(code) {
   if (finished) return;
   finished = true;
   if (cap) clearTimeout(cap);
   if (timedOut) {
+    const queued = creditAtEnd > 0 ? ` plus ${Math.round(Math.min(creditAtEnd, hardSec))} s it waited in the gate queue` : '';
     try {
-      fs.writeSync(1, `\nRED: the run stopped after the time budget of ${hardSec} s (the wait mode's hard cap); its processes were ended.\n`);
+      fs.writeSync(1, `\nRED: the run stopped after the time budget of ${hardSec} s${queued} (the wait mode's hard cap); its processes were ended.\n`);
     } catch {
       // error-ignored: the done file below still says timed out
     }
