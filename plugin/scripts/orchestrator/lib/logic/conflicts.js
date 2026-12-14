@@ -12,7 +12,7 @@
 // Tested in lib/__tests__/queueBoardState.test.ts, queueLogic.test.ts and queueBoard.test.ts (through queueLogic.js).
 // =============================================================
 
-const { ACTIVE, isExternalRow, BATCHED_BLOCKER, isBatched, cfg, stuckBlockOf } = require('./base.js');
+const { ACTIVE, isExternalRow, BATCHED_BLOCKER, isBatched, cfg, stuckBlockOf, openBlockOf } = require('./base.js');
 const { indexFor } = require('./projects.js');
 
 /** Normalizes a path: slashes, no leading ./. */
@@ -329,12 +329,51 @@ function perIdFor(tasks) {
  * held in review, logic/reviewHold.js) that is parked now: `parked` set and its `to` not passed (the same rule as
  * ranking.js parkedNow, kept here so conflicts.js needs no ranking.js). Its owned_files stay recorded; they only stop
  * blocking other tasks until `ravenseat continue` claims them again (focus.js proceed).
+ * PARTIAL-RELEASE-1: an idle merged partial (idlePartial) has released them too, until `resume` claims them again.
  */
 function releasedNow(o, now = Date.now()) {
+  return parkedRelease(o, now) || idlePartial(o, now);
+}
+
+/** The parked half of releasedNow (PARK-RELEASE-1): active, `parked` set and its `to` not passed. */
+function parkedRelease(o, now = Date.now()) {
   const p = o?.parked;
   if (!p || typeof p !== 'object' || !ACTIVE.has(o.status)) return false;
   const to = p.to ? Date.parse(p.to) : NaN;
   return !(Number.isFinite(to) && to <= now);
+}
+
+/** A time field as ms: an ISO text or a number (report_received is an mtime in ms); NaN when missing or unreadable. */
+function msOf(v) {
+  if (typeof v === 'number') return v;
+  return typeof v === 'string' ? Date.parse(v) : NaN;
+}
+
+/**
+ * PARTIAL-RELEASE-1: is this an idle merged partial? Status review, delivered_partial, merge_commit set, and t_merge
+ * newer than its last delivery (delivered, report_received) and its last resumed[].time; the current attempt neither
+ * running nor a live reservation; no open review item, no open wiring item and no open block.
+ * WHY (owner 14.12): a PARTIAL that was merged waits for its continuation, often for hours, and nobody changes its files
+ * meanwhile. Holding the claims blocked the queue: SETTINGS-CUT-B held 81 files and blocked SETTINGS-CUT-B2, TOKEN-2 and
+ * LOCAL-RISK-1. The merged part is on the base, so another task changing the same files later is the normal case of any
+ * merged work. Open review items, open wiring or an open block mean the orchestrator still works on those files, so it
+ * holds. The continuation (`resume`) claims again: claimConflict first (it refuses on a conflict), and the new resumed
+ * entry is newer than t_merge, so the rule turns false.
+ */
+function idlePartial(o, now = Date.now()) {
+  if (!o || o.status !== 'review' || o.delivered_partial !== true || !o.merge_commit) return false;
+  const merged = msOf(o.t_merge);
+  if (!Number.isFinite(merged)) return false;
+  const lastResumed = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
+  for (const t of [msOf(o.delivered), msOf(o.report_received), msOf(lastResumed?.time)])
+    if (Number.isFinite(t) && t >= merged) return false;
+  const AT = require('./attempt.js');
+  const cur = AT.current(o);
+  if (cur?.state === 'running') return false;
+  if (cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) })) return false;
+  const open = (list) => (Array.isArray(list) ? list : []).some((x) => x?.status === 'open');
+  if (open(o.review_items) || open(o.wiring)) return false;
+  return !openBlockOf(o);
 }
 
 /**
@@ -350,26 +389,37 @@ function activeFor(tasks) {
 }
 
 /**
- * The parked tasks that released files now: [{ id, files }] in queue order (only the ones with owned_files).
+ * The tasks that released files now: [{ id, files, why }] in queue order (only the ones with owned_files). `why` is
+ * 'parked' (PARK-RELEASE-1) or 'partial' (an idle merged partial, PARTIAL-RELEASE-1); parked wins when both hold.
  */
 function releasedList(tasks, now = Date.now()) {
   return (tasks ?? [])
     .filter((o) => releasedNow(o, now) && (o.owned_files ?? []).length)
-    .map((o) => ({ id: o.id, files: (o.owned_files ?? []).map(norm) }));
+    .map((o) => ({ id: o.id, files: (o.owned_files ?? []).map(norm), why: parkedRelease(o, now) ? 'parked' : 'partial' }));
 }
 
 /**
- * One line for show and fill when parked tasks released files (empty when none did): who and how many files, and that
- * `continue` claims them again or waits.
+ * The lines for show and fill when tasks released files (empty when none did): one for the parked ones (`continue`
+ * claims them again or waits) and one for the idle merged partials (`resume --reason context` claims them again, or
+ * refuses while another task owns one).
  */
 function releasedLines(tasks, { cli = 'ravenseat', now = Date.now() } = {}) {
   const list = releasedList(tasks, now);
-  if (!list.length) return [];
-  const parts = list.map((x) => `${x.id} (${x.files.length === 1 ? x.files[0] : `${x.files.length} files`})`);
-  return [
-    `RELEASED by parked tasks: ${parts.join(', ')}; they block no other task until ${cli} continue <id> claims them ` +
-      'again (or waits while another task owns one).',
-  ];
+  const named = (xs) => xs.map((x) => `${x.id} (${x.files.length === 1 ? x.files[0] : `${x.files.length} files`})`).join(', ');
+  const parked = list.filter((x) => x.why === 'parked');
+  const partial = list.filter((x) => x.why === 'partial');
+  const out = [];
+  if (parked.length)
+    out.push(
+      `RELEASED by parked tasks: ${named(parked)}; they block no other task until ${cli} continue <id> claims them ` +
+        'again (or waits while another task owns one).',
+    );
+  if (partial.length)
+    out.push(
+      `RELEASED by an idle partial merge: ${named(partial)}; merged in part and nothing runs, so they block no other ` +
+        `task until ${cli} resume <id> --reason context claims them again (it refuses while another task owns one).`,
+    );
+  return out;
 }
 
 /**
@@ -504,6 +554,7 @@ module.exports = {
   blockers,
   mergeWaitingOn,
   releasedNow,
+  idlePartial,
   releasedList,
   releasedLines,
   claimConflict,

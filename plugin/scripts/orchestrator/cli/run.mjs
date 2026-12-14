@@ -1140,6 +1140,12 @@ export function cmdResume() {
   if (!o) die(`Unknown task ${id}`);
   if (!['running', 'review'].includes(o.status))
     die(`${id} has status ${o.status}; resume applies to running and review (a new start is fill or start).`);
+  // PARTIAL-RELEASE-1: an idle merged partial released its file claims (conflicts.js idlePartial), so another task may own
+  // one of them now. The new round claims them again only when they are free: never steals, changes nothing on a refusal.
+  if (L.idlePartial(o)) {
+    const k = L.claimConflict(o, queue.tasks);
+    if (k) die(`${id}: cannot resume: ${k.text} (it took the file while ${id} was an idle partial merge); resume ${id} once ${k.with} is done.`);
+  }
   // The reviewers' findings become items on the task now, before the fix round (lib/reviewItems.js): what the
   // orchestrator leaves out of the findings file is then still on the task, and done waits for it. Never a stop.
   if (reason === 'fix') registerQuietly(o);

@@ -41,6 +41,75 @@ const queueWith = (tasks: any[]) => ({
 
 const ids = (sel: any[]) => sel.map((v) => v.id ?? v.o?.id);
 
+// PARTIAL-RELEASE-1: what a merged PARTIAL delivery that waits for its continuation looks like (SETTINGS-CUT-B, 14.12).
+const partial = (extra: Record<string, unknown> = {}) => ({
+  delivered_partial: true,
+  merge_commit: '86fe400c',
+  delivered: '2026-12-14T15:00:00.000Z',
+  report_received: Date.parse('2026-12-14T15:10:00.000Z'),
+  t_merge: '2026-12-14T17:44:43.000Z',
+  resumed: [{ round: 1, reason: 'context', time: '2026-12-14T15:33:00.000Z' }],
+  attempts: [{ id: 'a1', state: 'ended', reserved: '2026-12-14T15:33:00.000Z', outcome: 'delivered' }],
+  review_items: [{ id: 'r1', status: 'closed' }],
+  wiring: [{ id: 'w1', status: 'closed' }],
+  ...extra,
+});
+
+describe('red first: an idle merged partial releases its file claims (PARTIAL-RELEASE-1)', () => {
+  const AFTER = Date.parse('2026-12-14T18:00:00.000Z');
+
+  it('the case SETTINGS-CUT-B: merged as a partial, nothing running, it no longer blocks SETTINGS-CUT-B2', () => {
+    const b = review('SETTINGS-CUT-B', { owned_files: ['lib/a.js', 'lib/b.js'], ...partial() });
+    const b2 = task('SETTINGS-CUT-B2', { owned_files: ['lib/a.js'] });
+    expect(L.idlePartial(b, AFTER)).toBe(true);
+    expect(L.releasedNow(b, AFTER)).toBe(true);
+    expect(L.blockers(b2, [b, b2], [])).toEqual([]);
+    // Its owned_files stay recorded.
+    expect(b.owned_files).toEqual(['lib/a.js', 'lib/b.js']);
+  });
+
+  it('holds its claims when any part of the rule fails', () => {
+    const holds = (extra: Record<string, unknown>, status = 'review') =>
+      L.idlePartial(review('B', { ...partial(), ...extra, status }), AFTER);
+    expect(holds({})).toBe(true);
+    expect(holds({ delivered_partial: false })).toBe(false);
+    expect(holds({ merge_commit: undefined })).toBe(false);
+    expect(holds({ t_merge: undefined })).toBe(false);
+    expect(holds({}, 'running')).toBe(false);
+    expect(holds({}, 'done')).toBe(false);
+    // Resumed after the merge: the continuation is working, so it owns its files again.
+    expect(holds({ resumed: [{ round: 2, reason: 'context', time: '2026-12-14T17:50:00.000Z' }] })).toBe(false);
+    // Delivered again after the merge (the continuation's report): receive and merge follow, it holds.
+    expect(holds({ report_received: Date.parse('2026-12-14T17:50:00.000Z') })).toBe(false);
+    expect(holds({ delivered: '2026-12-14T17:50:00.000Z' })).toBe(false);
+    // A running attempt, or a live reservation.
+    expect(holds({ attempts: [{ id: 'a2', state: 'running', reserved: '2026-12-14T17:55:00.000Z' }] })).toBe(false);
+    expect(holds({ attempts: [{ id: 'a2', state: 'reserved', reserved: '2026-12-14T17:55:00.000Z' }] })).toBe(false);
+    // An expired reservation never ran: idle.
+    expect(holds({ attempts: [{ id: 'a2', state: 'reserved', reserved: '2026-12-14T10:00:00.000Z' }] })).toBe(true);
+    // Open review items or open wiring: the orchestrator still edits those files.
+    expect(holds({ review_items: [{ id: 'r2', status: 'open' }] })).toBe(false);
+    expect(holds({ wiring: [{ id: 'w2', status: 'open' }] })).toBe(false);
+    // An open block.
+    expect(holds({ blocks: [{ code: 'merge-conflict', from: '2026-12-14T17:50:00.000Z' }] })).toBe(false);
+    expect(holds({ blocks: [{ code: 'merge-conflict', from: '2026-12-14T17:00:00.000Z', to: '2026-12-14T17:10:00.000Z' }] })).toBe(true);
+  });
+
+  it('releasedLines names an idle partial in its own words, and keeps the parked wording', () => {
+    const tasks = [
+      review('SETTINGS-CUT-B', { owned_files: ['a.js', 'b.js'], ...partial() }),
+      review('OWN-2', { owned_files: ['x.js'], parked: { by: 'owner', at: NOW_ISO } }),
+    ];
+    expect(L.releasedList(tasks, AFTER).map((x: any) => x.id)).toEqual(['SETTINGS-CUT-B', 'OWN-2']);
+    const lines = L.releasedLines(tasks, { now: AFTER });
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^RELEASED by parked tasks: OWN-2 \(x\.js\);/);
+    expect(lines[1]).toMatch(/^RELEASED by an idle partial merge: SETTINGS-CUT-B \(2 files\);/);
+    expect(lines[1]).toMatch(/ravenseat resume <id> --reason context/);
+    expect(L.releasedLines([tasks[0]], { now: AFTER })).toHaveLength(1);
+  });
+});
+
 describe('red first: a parked (held) review task does not block other tasks on owned_files', () => {
   it('the case OWN-2: held in review, CHANGELOG-REWRITE-1 on CHANGELOG.md is no longer blocked', () => {
     const own = review('OWN-2', { owned_files: ['CHANGELOG.md', 'lib/queueConfig.js'] });
@@ -129,6 +198,15 @@ describe('continue claims again when free, waits when taken, never steals', () =
     const own = review('H', { parked: { by: 'owner', at: NOW_ISO } });
     expect(L.reclaimReady(queueWith([own]))).toEqual([]);
     expect(own.parked).toBeDefined();
+  });
+
+  it('claimConflict ignores an idle merged partial as an owner (PARTIAL-RELEASE-1)', () => {
+    const idle = review('B', { owned_files: ['x.js'], ...partial() });
+    const w = task('W', { owned_files: ['x.js'] });
+    expect(L.claimConflict(w, [idle, w])).toBeNull();
+    // The other way round: the idle partial asking to claim again sees the running owner.
+    w.status = 'running';
+    expect(L.claimConflict(idle, [idle, w])).toMatchObject({ with: 'W', name: 'x.js' });
   });
 
   it('a parked waiting task continues as an ordinary waiting task with the blocker named', () => {
