@@ -171,6 +171,39 @@ describe('wait mode for long calls', () => {
     expect(p.ran('ran.txt')).toMatch(/^(start )?$/);
   }, 180_000);
 
+  // MERGE-REUSE-1 (owner 13.12): BATCH-S19's merge was ended at the hard cap after a green gate, because the cap counted
+  // the time it queued for the gate slot. Here the gate waits 12 s for a held slot under a 10 s cap, then runs 0.3 s:
+  // the wait is credited (lib/gateQueue.js creditWait), so the runner lets it finish green.
+  it('MERGE-REUSE-1: the time a run queues for the gate slot does not count against the hard cap', async () => {
+    const p = project([fakeGate('ran.txt', 300)]);
+    // A quick gate that ran long before, so this run needs a slot (gateQueue.heavyAfterSec).
+    fs.writeFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify({ event: 'gate', kind: 'quick', duration_s: 999 })}\n`);
+    const root = path.join(p.folder, 'gate-queue');
+    const slot = path.join(root, 'slot-0');
+    fs.mkdirSync(slot, { recursive: true });
+    fs.writeFileSync(path.join(slot, 'holder.json'), JSON.stringify({ pid: process.pid, started: new Date().toISOString(), kind: 'full', project: 'other', beatSec: 30, staleSec: 300 }));
+    const release = setTimeout(() => fs.rmSync(slot, { recursive: true, force: true }), 12_000);
+    try {
+      const more = { QUEUE_WAIT_HARD_SEC: '10', QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: root };
+      const first = await p.runAsync(['gates', '--quick'], { ...more, QUEUE_WAIT_BLOCK_SEC: '1' });
+      const { id } = runningLine(first.out);
+      let last = first;
+      let shown = `${first.out}${first.err}`;
+      for (let i = 0; i < 12 && last.code === 75; i++) {
+        last = await p.runAsync(runningLine(last.out).next, { ...more, QUEUE_WAIT_BLOCK_SEC: '10' });
+        shown += `${last.out}${last.err}`;
+      }
+      expect(last.code, shown).toBe(0);
+      const done = JSON.parse(fs.readFileSync(path.join(p.folder, 'runs', `${id}.done.json`), 'utf8'));
+      expect(done.timedOut, shown).not.toBe(true);
+      expect(p.ran('ran.txt')).toBe('start end ');
+      expect(fs.readFileSync(path.join(p.folder, 'runs', `${id}.wait`), 'utf8')).toMatch(/^\d+\n/);
+      expect(shown).not.toMatch(/stopped after the time budget/);
+    } finally {
+      clearTimeout(release);
+    }
+  }, 180_000);
+
   it('wait.blockSec 0 and QUEUE_WAIT=off keep the old blocking call', async () => {
     const off = project([fakeGate('ran.txt', 2500)], { wait: { blockSec: 0 } });
     const env = project([fakeGate('ran.txt', 2500)]);

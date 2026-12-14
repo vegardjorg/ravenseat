@@ -134,6 +134,50 @@ describe('wait mode setup', () => {
   });
 });
 
+// MERGE-REUSE-1 (owner 13.12): BATCH-S19's merge was ended by this hard cap (1.5 x 3600 + 900 = 6300 s) after a green gate,
+// because the cap counted the time the run queued for the gate slot. The cap now adds the time credited by the gate
+// queue's waits (lib/gateQueue.js creditWait), at most one more hardSec, and every reader of the cap follows it.
+describe('MERGE-REUSE-1: the hard cap counts gate time, not time queued for the slot', () => {
+  const os = require('node:os');
+  const GQ = require('../../../../plugin/scripts/orchestrator/lib/gateQueue.js');
+
+  it('the 6300 s cap is the one a 3600 s budget gives', () => {
+    expect(W.setupFrom({ gates: { timeoutSec: 3600 } }, {}).hardSec).toBe(6300);
+  });
+
+  it('capSec adds the credited wait, at most one more hardSec; capLeftMs counts from the start', () => {
+    expect(W.capSec(6300, 0)).toBe(6300);
+    expect(W.capSec(6300, 1800)).toBe(8100);
+    expect(W.capSec(6300, 99_999)).toBe(12_600);
+    expect(W.capSec(6300, Number.NaN)).toBe(6300);
+    expect(W.capSec(6300, -5)).toBe(6300);
+    expect(W.capLeftMs({ startMs: 0, hardSec: 100, creditSec: 30, now: 120_000 })).toBe(10_000);
+    expect(W.capLeftMs({ startMs: 0, hardSec: 100, creditSec: 0, now: 120_000 })).toBe(-20_000);
+  });
+
+  it('a run past its hard cap whose gate-queue wait covers it is running, not lost, and its meta carries the cap', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-wait-credit-'));
+    try {
+      const id = 'merge-cred1';
+      const start = Date.now();
+      fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify({ id, command: 'merge', args: ['A'], startedAt: new Date(start).toISOString(), hardSec: 6300 }));
+      fs.writeFileSync(path.join(folder, `${id}.pid`), String(process.pid));
+      // 6300 s of gate time plus the 10 min lost margin plus a minute: lost without the credit.
+      const later = start + (6300 + 600 + 60) * 1000;
+      expect(W.runState(folder, id, { now: later }).lost).toBe(true);
+      fs.writeFileSync(W.creditFileOf(folder, id), `${30 * 60 * 1000}\n`);
+      const s = W.runState(folder, id, { now: later });
+      expect(s.running).toBe(true);
+      expect(s.meta.hardSec).toBe(6300 + 1800);
+      expect(GQ.creditSec(W.creditFileOf(folder, id))).toBe(1800);
+      // Past the cap with the credit, plus the margin: lost again.
+      expect(W.runState(folder, id, { now: start + (8100 + 600 + 60) * 1000 }).lost).toBe(true);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('the instructions say how to wait', () => {
   it('the common track text and CLAUDE.queue.md: foreground, the named Bash timeout, RUNNING, no run_in_background', () => {
     // The common track text gets it from the Claude addendum (the core template stays client-neutral).

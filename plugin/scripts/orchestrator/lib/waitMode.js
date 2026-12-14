@@ -77,7 +77,8 @@ function wholeOrNull(v) {
  * The setup: { blockSec, hardSec }. blockSec 0 = off. QUEUE_WAIT=off turns it off, QUEUE_WAIT_BLOCK_SEC and
  * QUEUE_WAIT_HARD_SEC override (tests, and a one-off call). The hard cap is at least two hours and four times the
  * largest budget a run can use (gates, base gate, done check): a flaky rerun gets a fresh budget, and receive and merge
- * run several lists. A run waiting in the gate queue counts too, so the cap is wide on purpose: it is a backstop.
+ * run several lists. It is a backstop, wide on purpose. MERGE-REUSE-1: a run's waits in the gate queue do not count
+ * against it: they are credited on top (capSec, lib/gateQueue.js creditWait).
  */
 function setupFrom(cfg = {}, env = process.env) {
   let blockSec = wholeOrNull(cfg?.wait?.blockSec) ?? DEFAULT_BLOCK_SEC;
@@ -194,7 +195,28 @@ const files = (folder, id) => ({
   done: path.join(folder, `${id}.done.json`),
   pid: path.join(folder, `${id}.pid`),
   shown: path.join(folder, `${id}.shown.json`),
+  wait: path.join(folder, `${id}.wait`),
 });
+
+/** MERGE-REUSE-1: the file a run's gate-queue waits are credited to (lib/gateQueue.js creditWait, WAIT_CREDIT_ENV). */
+const creditFileOf = (folder, id) => files(folder, id).wait;
+
+/**
+ * MERGE-REUSE-1 (owner 13.12): a run's hard cap in seconds: hardSec plus the time it waited in the gate queue
+ * (creditSec), so the cap counts gate time, not time queued for the slot (BATCH-S19's merge was ended at 6300 s after
+ * a green gate). The credit counts up to one more hardSec: every wait has its own end (gateQueue.maxWaitMin), and this
+ * keeps the cap a cap even for a run that writes a wrong credit. Pure.
+ */
+function capSec(hardSec, credit) {
+  const hard = Number(hardSec) || 0;
+  const c = Number(credit);
+  return hard + (Number.isFinite(c) && c > 0 ? Math.min(c, hard) : 0);
+}
+
+/** The ms left before a run started at startMs reaches its cap (capSec); 0 or less: it is over. Pure. */
+function capLeftMs({ startMs, hardSec, creditSec, now = Date.now() }) {
+  return startMs + capSec(hardSec, creditSec) * 1000 - now;
+}
 
 function readJson(file) {
   try {
@@ -222,8 +244,12 @@ function writeJson(file, value) {
  */
 function runState(folder, id, { now = Date.now() } = {}) {
   const f = files(folder, id);
-  const meta = readJson(f.meta);
-  if (!meta) return { missing: true };
+  const planted = readJson(f.meta);
+  if (!planted) return { missing: true };
+  // MERGE-REUSE-1: the cap with the gate-queue wait credited (capSec), so every reader of meta.hardSec (the lost check
+  // below, lib/logic/guards.js runHang) counts gate time, as lib/waitRunner.js does.
+  const hard = Number(planted.hardSec);
+  const meta = hard > 0 && fs.existsSync(f.wait) ? { ...planted, hardSec: capSec(hard, require('./gateQueue.js').creditSec(f.wait)) } : planted;
   const done = readJson(f.done);
   if (done) return { meta, done: true, exit: Number.isInteger(done.exit) ? done.exit : 1, timedOut: done.timedOut === true };
   const pid = Number(readText(f.pid));
@@ -333,7 +359,8 @@ function startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, e
       stdio: ['ignore', out, err],
       // The command it runs never uses the wait mode itself. Hidden windows passed on to everything below it (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
       // RUN_ENV: the command knows its own run by id (receive leaves it out of the live runs it names; GEMINI-P2-1).
-      env: hiddenWindowsEnv({ ...env, QUEUE_WAIT: 'off', [RUN_ENV]: id }),
+      // WAIT_CREDIT_ENV (MERGE-REUSE-1): the gate queue credits its waits to this run, so the runner's cap counts gate time.
+      env: hiddenWindowsEnv({ ...env, QUEUE_WAIT: 'off', [RUN_ENV]: id, [require('./gateQueue.js').WAIT_CREDIT_ENV]: f.wait }),
     });
     runner.unref();
   } finally {
@@ -444,7 +471,8 @@ function guardEnv(o) {
       folder: o.dataFolder,
       kind: 'wait',
       track: process.env[PG.TRACK_ENV] || null,
-      maxMs: o.setup.hardSec > 0 ? o.setup.hardSec * 1000 : null,
+      // MERGE-REUSE-1: the longest the runner lets it go, its gate-queue wait credited in full (capSec).
+      maxMs: o.setup.hardSec > 0 ? capSec(o.setup.hardSec, o.setup.hardSec) * 1000 : null,
       command: `ravenseat ${o.command}`,
     });
     return PG.withMeta(process.env, meta);
@@ -498,6 +526,9 @@ module.exports = {
   MAX_BLOCK_SEC,
   RUNNING_EXIT,
   RUN_ENV,
+  creditFileOf,
+  capSec,
+  capLeftMs,
   COMMANDS,
   setupFrom,
   bashTimeoutMs,

@@ -555,6 +555,9 @@ function childEnvironment() {
   const GQm = require('./lib/gateQueue.js');
   const holdsLock = store && evidenceWanted().wanted ? require('./lib/gateEvidence.js').lockToken(store) : null;
   env[GQm.PARENT_ENV] = GQm.childMark(process.env, { lock: holdsLock });
+  // MERGE-REUSE-1: only this run's own gate-queue waits are credited to its wait-mode run (lib/gateQueue.js creditWait);
+  // a project's tests that wait on a gate queue of their own never move that run's hard cap.
+  delete env[GQm.WAIT_CREDIT_ENV];
   return env;
 }
 const CHILD_ENV = childEnvironment();
