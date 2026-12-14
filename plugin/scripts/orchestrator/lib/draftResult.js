@@ -279,7 +279,7 @@ function claimLine(kind, v) {
 function parseJudgement(text) {
   let j;
   try {
-    j = JSON.parse(String(text ?? '').replace(/^﻿/, ''));
+    j = JSON.parse(String(text ?? '').replace(/^\uFEFF/, ''));
   } catch (e) {
     return { judgement: null, errors: [`the judgement file is not JSON: ${e.message}`], warnings: [] };
   }
