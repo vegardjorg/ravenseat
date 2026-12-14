@@ -10,6 +10,8 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { seedQueue } from './helpers/seedQueue';
+
 const QUEUE = path.join(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'status-cli-'));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -18,7 +20,7 @@ const data = path.join(root, 'q');
 const gq = path.join(root, 'gq');
 const started = new Date(Date.now() - 65_000).toISOString();
 fs.mkdirSync(path.join(data, 'runs'), { recursive: true });
-fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'CTX-1', status: 'running', class: 'K', started }] }));
+seedQueue(data, { projects: {}, tasks: [{ id: 'CTX-1', title: 'context', domain: 'queue', mission: 'a running track', status: 'running', class: 'K', started }] });
 fs.writeFileSync(path.join(data, 'runs', 'receive-abc.json'), JSON.stringify({ id: 'receive-abc', command: 'receive', args: ['CTX-1'], startedAt: started }));
 fs.writeFileSync(path.join(data, 'runs', 'receive-abc.done.json'), JSON.stringify({ exit: 0 }));
 fs.mkdirSync(path.join(gq, 'slot-0'), { recursive: true });
