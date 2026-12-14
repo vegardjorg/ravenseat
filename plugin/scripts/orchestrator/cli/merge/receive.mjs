@@ -100,14 +100,25 @@ export function receiveIntake() {
     if (said) console.log(`The track says: ${said.line}`);
     const asked = L.trackQuestion({ result: said, reportText, reply });
     ownerQuestionNote({ result: said, reportText, reply });
+    let waitsOn = null;
     if (asked) {
       printQuestion(asked);
       edit((queue) => {
         const o = queue.tasks.find((x) => x.id === id);
         o.result = said;
         openQuestion(queue, o, asked, file);
+        waitsOn = waitOnOwner(queue, o);
       });
     }
+    // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
+    // (status waiting, the questions on waiting_on), never running. Resolving them lets fill start a round with the answer.
+    if (waitsOn)
+      die(
+        `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
+          `so ${id} now waits on you (status waiting, waiting on ${waitsOn.join(', ')}), not running.\n` +
+          `Next: ${CLI} resolve ${waitsOn.join(' ')} --answer "<text>"; ${CLI} fill then starts a new round with the answer ` +
+          `(or ${CLI} set ${id} cancelled --remark "<why>").`,
+      );
     die(
       `Nothing to receive: ${branch} has no commits ahead of ${BASE}, and ${id} stays ${o0.status}.\n` +
         'The agent may not have committed: look for uncommitted work in its worktree (git worktree list).\n' +
@@ -217,6 +228,26 @@ function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
     { from: reportPath ?? 'the report', result: L.parseResult(reportText) },
   ]);
   if (foreign.length) die(AT.foreignReportMessage(o0.id, attempt, foreign, CLI));
+}
+
+/**
+ * TRACK-ENDQ-1: a track that ended with no commits and asked the owner only through registered questions leaves running
+ * for waiting on the owner (mutates the task inside receive's edit): status waiting (L.setStatus, as `set <id> waiting`)
+ * with the open registered questions on waiting_on, so the start rules hold it until they are resolved; resolve closes
+ * the track-question block (questions.js closeAnsweredBlocks) and fill starts a new round with the answer. A question
+ * asked only in free text (unfilled) has no id to wait on, so that task stays running for `resume --answer` as before.
+ * @returns {string[]|null} the question ids the task now waits on, or null when it was left as it was
+ */
+function waitOnOwner(queue, o) {
+  const block = L.openBlockOf(o);
+  if (!o || o.status !== 'running' || block?.code !== 'track-question' || Number(block.unfilled) > 0) return null;
+  const resolved = new Set(queue?.resolved ?? []);
+  const open = (Array.isArray(block.registered) ? block.registered : []).filter((q) => !resolved.has(q));
+  if (!open.length) return null;
+  const s = L.setStatus(o, 'waiting', new Date().toISOString());
+  if (s?.error) return null;
+  o.waiting_on = [...new Set([...(o.waiting_on ?? []), ...open])];
+  return open;
 }
 
 /**
