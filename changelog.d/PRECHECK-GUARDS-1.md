@@ -1,0 +1,1 @@
+Added: `scripts/precheck-guards.mjs` runs the hermeticEnv, renameGuard and noRawQueueSeed guards on the changed files in about 0.1 s without vitest, so precheck catches them before commit; the guard tests share its scans.
