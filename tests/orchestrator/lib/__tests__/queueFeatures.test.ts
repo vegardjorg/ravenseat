@@ -6,6 +6,7 @@
 // features.cloud is true (never the real queue or the main repo).
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -96,7 +97,7 @@ describe('queue.mjs with the cloud module', () => {
   };
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-features-'));
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ tasks: [], limits: { maxConcurrent: 5 } }));
+    seedQueue(folder, { limits: { maxConcurrent: 5 } });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

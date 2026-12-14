@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js') as {
@@ -132,7 +133,7 @@ describe('hook-write-guard.mjs', () => {
     try {
       const folder = path.join(root, 'q');
       fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      seedQueue(folder);
       const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(root, 'no-config.json') };
       const store = path.join(folder, 'gate-evidence.json');
       const write = run(env, { agent_type: 'ravenseat:track', tool_name: 'Write', tool_input: { file_path: store, content: '{}' }, cwd: root });
@@ -164,7 +165,7 @@ describe('hook-write-guard.mjs', () => {
     try {
       const folder = path.join(root, 'q');
       fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      seedQueue(folder);
       const cfgFile = path.join(root, 'queue.config.json');
       fs.writeFileSync(cfgFile, JSON.stringify({ guards: { stateFiles: false } }));
       const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: cfgFile };

@@ -7,6 +7,7 @@
 // the storage in follow.json and the report file are the real ones.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
@@ -328,7 +329,7 @@ describe('queue.mjs follow', () => {
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-follow-'));
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ tasks: [], limits: { maxConcurrent: 5 }, next_migr: 100 }));
+    seedQueue(folder, { limits: { maxConcurrent: 5 }, extra: { next_migr: 100 } });
     // The follow module is off by default (features.follow); these tests run with it on.
     writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ features: { follow: true } }));
   });

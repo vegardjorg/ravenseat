@@ -8,6 +8,7 @@
 // Why: before this the track learned it only at merge or receive, after the whole round was spent.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -95,8 +96,7 @@ describe('the hook', () => {
     fs.mkdirSync(data);
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, resolved: [],
-      tasks: [{ id: 'A-1', title: 'a', status: 'running', class: 'K', domain: 'd', value: 5, content_min: 30, depends_on: [], waiting_on: [], owned_files: ['src/a.ts'], mission: 'x' }] }));
+    seedQueue(data, { now: '2026-01-01T00:00:00.000Z', tasks: [{ id: 'A-1', title: 'a', status: 'running', class: 'K', domain: 'd', owned_files: ['src/a.ts'], mission: 'x' }] });
     // The agent's transcript, with the mission at the top (how the hook finds the task).
     const sess = path.join(folder, 'tr', 'sess', 'subagents');
     fs.mkdirSync(sess, { recursive: true });

@@ -11,6 +11,7 @@
 // id across the lines of one turn), with neutral paths.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost');
@@ -318,7 +319,7 @@ describe('queue.mjs cost: the Turns and tools block from real files', () => {
       const root = path.join(folder, 'app');
       const sibling = path.join(folder, 'other-lib');
       fs.mkdirSync(root);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ resolved: [], projects: {}, tasks: [] }));
+      seedQueue(folder, { projects: {} });
       const configFile = path.join(folder, 'queue.config.json');
       fs.writeFileSync(configFile, JSON.stringify({ cost: { contextThresholdK: 100 } }));
       const now = Date.now();

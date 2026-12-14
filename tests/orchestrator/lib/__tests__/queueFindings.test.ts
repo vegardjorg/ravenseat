@@ -7,6 +7,7 @@
 // The CLI runs against a temporary queue folder, never the real queue.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -143,8 +144,7 @@ describe('ravenseat finding (against a temporary queue)', () => {
   it('works in a fresh project with no projects registered, without asking an agent for anything it may not run', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-finding-'));
     temporary.push(folder);
-    const queueFile = path.join(folder, 'queue.json');
-    fs.writeFileSync(queueFile, JSON.stringify({ projects: {}, resolved: [], tasks: [] }));
+    const { file: queueFile } = seedQueue(folder, { projects: {} });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, '{}');
     const env = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') };

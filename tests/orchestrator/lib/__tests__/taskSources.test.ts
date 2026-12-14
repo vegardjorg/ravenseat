@@ -10,6 +10,7 @@
 // Runs against a temporary queue folder, never the real project.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -120,7 +121,7 @@ function project() {
   g('commit', '-q', '-m', 'start');
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(
     configFile,

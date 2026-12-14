@@ -22,6 +22,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 import { describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const PG = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
@@ -326,7 +327,7 @@ describe('hook-push-guard.mjs: queue agents', () => {
     try {
       const folder = path.join(root, 'q');
       fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      seedQueue(folder);
       const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder };
       env.QUEUE_CONFIG = path.join(root, 'no-config.json');
       const run = (command: string, agent_type?: string) => {
@@ -362,7 +363,7 @@ describe('hook-push-guard.mjs: queue agents', () => {
     try {
       const folder = path.join(root, 'q');
       fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      seedQueue(folder);
       const file = path.join(root, 'queue.config.json');
       fs.writeFileSync(file, JSON.stringify(config));
       const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: file };
@@ -390,7 +391,7 @@ describe('hook-push-guard.mjs: queue agents', () => {
     try {
       const folder = path.join(root, 'q');
       fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      seedQueue(folder);
       const file = path.join(root, 'queue.config.json');
       fs.writeFileSync(file, '{\n  "baseBranch": "staging",\n}\n');
       const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: file };
@@ -457,7 +458,7 @@ describe('agentGuard.queueRules in the hook: gate evidence', () => {
     try {
       const folder = path.join(root, 'q');
       fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      seedQueue(folder);
       let reason = '';
       const run = (config: object) => {
         const file = path.join(root, 'queue.config.json');
