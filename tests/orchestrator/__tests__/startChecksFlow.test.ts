@@ -89,7 +89,7 @@ describe('the checks before a task starts, at add and start', () => {
   it('a task that owns what its mission names gets no path line', () => {
     const p = setup();
     // PLAN-1: lib/store.js is not on the base branch, so it is marked new (without new_files it gets the owned-path line).
-    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row'] })));
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row (test)'] })));
     expect(r.code, r.error).toBe(0);
     expect(r.out).not.toContain('WARNING: D1');
     expect(p.tasks()[0].content_min).toBe(40);

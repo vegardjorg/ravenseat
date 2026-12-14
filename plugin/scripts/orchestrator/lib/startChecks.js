@@ -29,7 +29,9 @@
 //                           run in parallel and a failure costs one part. Full mode only (lite runs small tasks).
 //   PS-7 criteriaClasses    a task of a listed class (default D and D+) with both acceptance and done_when empty and
 //                           no no_criteria_reason (ravenseat add --no-criteria-reason "<why>"): nothing testable says
-//                           when it is done, so "DONE" is the track's own word. [] turns it off.
+//                           when it is done, so "DONE" is the track's own word. [] turns it off. AC-1 (P4) widens it
+//                           to a K task labelled visual, touching security (lib/criteriaLint.js AC5's words) or over
+//                           60 content minutes: where 4 of 8 fix-round tasks in a user project had no criteria asked.
 //   PS-4 ownerQuestionCount at `receive`: ownerQuestions=<n> on the RESULT line against the items under the report's
 //                           owner question heading. A mismatch is a NOTE, so a question the count left out is still read.
 //   PLAN-1 addChecks        at `add` and in `task-checks` (addCheckLines; AUDIT-1 and OWNED-PREFLIGHT-1 folded in), from
@@ -43,7 +45,8 @@
 //                           and no depends_on path between them: the ids and the ready depends_on fix. (d) a mission
 //                           naming a temporary path (%TEMP%, AppData\Local\Temp, a scratchpad folder, /tmp/). (e) an
 //                           efficiency task (title or label) without a before number, a script and a threshold (owner
-//                           rule 10.12). Friction: FR-67, two tasks with non-existent paths cost a track; 32 of 52 track
+//                           rule 10.12). (f) AC-1: the acceptance-criteria lint AC1-AC6 (lib/criteriaLint.js), one
+//                           WARNING line per task, fixed (no setting). Friction: FR-67, two tasks with non-existent paths cost a track; 32 of 52 track
 //                           question stops on 13.12 were a missing or wrong owned path.
 //
 // Settings: planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount, .addChecks (all on by default),
@@ -606,14 +609,35 @@ function tooBigLine(task, { ravenseat = 'ravenseat', max = MAX_TASK_MIN } = {}) 
 
 const filled = (v) => (Array.isArray(v) ? v.some((x) => String(x ?? '').trim()) : String(v ?? '').trim() !== '');
 
+/** AC-1 (P4): a K task over this many content minutes is asked for criteria too (PS-7 widened). */
+const WIDE_CRITERIA_MIN = 60;
+
+/**
+ * AC-1 (P4): why a K task outside the listed classes still needs criteria (PS-7 widened), or null: label visual, work
+ * that touches security (lib/criteriaLint.js AC5's words) or more than WIDE_CRITERIA_MIN content minutes.
+ */
+function wideCriteriaReason(task) {
+  if (task?.class !== 'K') return null;
+  const labels = Array.isArray(task?.labels) ? task.labels.map((l) => String(l).toLowerCase()) : [];
+  if (labels.includes('visual')) return 'class K labelled visual';
+  const word = require('./criteriaLint.js').securityWord(task);
+  if (word) return `class K touching security ("${word}")`;
+  if (typeof task?.content_min === 'number' && task.content_min > WIDE_CRITERIA_MIN)
+    return `class K over ${WIDE_CRITERIA_MIN} min`;
+  return null;
+}
+
 /**
  * PS-7: the line for a task of a listed class with neither acceptance nor done_when and no no_criteria_reason, or null.
+ * wide (AC-1, default on, off in lite mode): a K task with a wideCriteriaReason gets the line too, while PS-7 is on.
  */
-function noCriteriaLine(task, { ravenseat = 'ravenseat', classes = CRITERIA_CLASSES } = {}) {
-  if (!classes.includes(task?.class)) return null;
+function noCriteriaLine(task, { ravenseat = 'ravenseat', classes = CRITERIA_CLASSES, wide = true } = {}) {
+  if (!Array.isArray(classes) || !classes.length) return null;
+  const what = classes.includes(task?.class) ? `class ${task.class}` : wide ? wideCriteriaReason(task) : null;
+  if (!what) return null;
   if (filled(task?.acceptance) || filled(task?.done_when) || filled(task?.no_criteria_reason)) return null;
   return (
-    `WARNING: ${task.id}: class ${task.class} with no acceptance and no done_when: nothing testable says when it is ` +
+    `WARNING: ${task.id}: ${what} with no acceptance and no done_when: nothing testable says when it is ` +
     `done. Add criteria (${ravenseat} edit ${task.id} --accept "<criterion>", or a done_when command), or say why ` +
     `there are none (${ravenseat} edit ${task.id} --no-criteria-reason "<why>").`
   );
@@ -663,7 +687,8 @@ function warningLines(
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
   if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
-  lines.push(noCriteriaLine(task, { ravenseat, classes: on.criteriaClasses }));
+  // AC-1: the widened PS-7 (K tasks) only in full mode; lite runs small tasks and has no lint at add either.
+  lines.push(noCriteriaLine(task, { ravenseat, classes: on.criteriaClasses, wide: !lite }));
   return lines.filter(Boolean);
 }
 
@@ -1003,18 +1028,29 @@ function efficiencyLine(task) {
  * lines are said after it. Nothing in lite mode (no ownership) or with planChecks.addChecks false. `task-checks` runs the
  * same over the open tasks (AUDIT-1), where an error is a line too.
  * @param {object} task the mission as text
- * @param {{ config?: object, baseFiles?: string[] | null, tasks?: object[], rank?: (t: object) => number, ravenseat?: string, lite?: boolean }} o
+ * @param {{ config?: object, baseFiles?: string[] | null, tasks?: object[], rank?: (t: object) => number, ravenseat?: string, lite?: boolean, criteriaMode?: 'warn' | 'refuse' }} o
+ *   criteriaMode (AC-1): the acceptance-criteria lint (lib/criteriaLint.js, AC1-AC6) warns, fixed for add and
+ *   task-checks (owner scope freeze 14.12: no setting); refuse turns its findings into errors naming every rule id.
  */
-function addCheckLines(task, { config = {}, baseFiles = null, tasks = [], rank, ravenseat = 'ravenseat', lite = false } = {}) {
+function addCheckLines(
+  task,
+  { config = {}, baseFiles = null, tasks = [], rank, ravenseat = 'ravenseat', lite = false, criteriaMode = 'warn' } = {},
+) {
   if (lite || !setup(config).addChecks) return { errors: [], lines: [] };
   const f = ownedPathFindings(task, baseFiles);
-  const errors = [...newFilesErrors(task), ...ownedPathErrors(task, f)];
+  const crit = require('./criteriaLint.js').criteriaLint(task, {
+    mode: criteriaMode,
+    evidenceTypes: config?.qa?.evidenceTypes,
+    ravenseat,
+  });
+  const errors = [...newFilesErrors(task), ...ownedPathErrors(task, f), ...crit.errors];
   const lines = [
     ...ownedPathLines(task, f, { ravenseat }),
     testFileLine(task, baseFiles, { ravenseat }),
     sharedOwnerLine(task, tasks, { rank, ravenseat }),
     tempPathLine(task),
     efficiencyLine(task),
+    ...crit.lines,
   ].filter(Boolean);
   return { errors, lines };
 }
@@ -1044,6 +1080,7 @@ module.exports = {
   sizeNotSetLine,
   tooBigLine,
   noCriteriaLine,
+  wideCriteriaReason,
   estimateText,
   warningLines,
   questionItems,
