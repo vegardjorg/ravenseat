@@ -1,0 +1,1 @@
+Fixed: a GATE line that only reports a GREEN gate or a gate timeout no longer becomes a gate proposal at receive; a conflict in a ratchet baseline file (*.baseline.json) is merged by value, keeping both tightenings and never loosening.
