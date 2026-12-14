@@ -56,7 +56,7 @@ const OWN_COMMANDS = 'The commands are the project\'s own; setup and kickstart s
 const GUARD_KEYS = [
   'usageLimit.pause', 'processGuard.heavyQueue', 'doneCheck.enabled', 'gates.flakyRerunMaxFiles', 'gateEvidence.mode',
   'ownerLog.check', 'baseGate.enabled', 'review.signals.loosening.enabled', 'gates.redOnBaseStrict',
-  'gates.fixWithoutTestWarning', 'testWeakening.enabled', 'testWeakening.focusStop', 'gates.fromKnownBugs',
+  'testWeakening.enabled', 'testWeakening.focusStop', 'gates.fromKnownBugs',
   'learning.repeats', 'learning.guardFailedMarker', 'protectedPaths', 'dependencyFiles', 'gitSurface',
   'secretScan.enabled', 'secretScan.atReceive', 'secretScan.testPrefix', 'secretScan.allowlist',
   'permissionsCheck.enabled', 'dbGuard.localOnly', 'gitignoreCheck.enabled', 'claudeFingerprint', 'controlFiles.guard',

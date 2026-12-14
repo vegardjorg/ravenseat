@@ -2,18 +2,14 @@
 // doorShow.js: the switch for door and blast radius (mergeDanger.show, friction review 22.11 Top 4).
 //
 // WHY: door and blast radius (MS-1, lib/mergeDanger.js) cost a few tokens per track report and per review. It is
-//   display only and never stops work, so it is on by default: it is what makes a one-way door visible. A project that
-//   does not want it turns mergeDanger.show off, and then it is gone everywhere, not just hidden in one place:
-//   - the mission leaves the template sentence out (trimTemplate) and says in one line that the two lines are off
-//     (OFF_TRACK), since the track agent files ask for them by default;
-//   - the reviewer prompt leaves its sentence out and says the same (OFF_REVIEWER);
-//   - receive prints no DOOR line, writes no package section and stores no merge_danger (cli/merge.mjs);
-//   - a record stored while it was on is hidden from the board, `ravenseat decide` and the PR body (hideStored).
+//   display only and never stops work: it is what makes a one-way door visible. Always on since SETTINGS-CUT-B (the
+//   mergeDanger.show switch is retired; doctor names a leftover value in one INFO line). The functions stay so the
+//   callers (missions, reviewer prompt, receive, board, decide, PR body) need no change; a later clean-up can inline them.
 //
-//   on(config)               true unless mergeDanger.show is exactly false (a typo keeps the default)
-//   hideStored(queue, cfg)   the queue as is while on; while off a shallow copy whose tasks carry no merge_danger
+//   on()                     always true
+//   hideStored(queue)        the queue as it is
 //   trimTemplate(text)       the mission template text without the door and blast radius sentence
-//   OFF_TRACK, OFF_REVIEWER  the one line each agent gets while off
+//   OFF_TRACK, OFF_REVIEWER  the one line each agent got while the switch was off (no caller reaches them now)
 //
 // Pure: no files, no git.
 // =============================================================
@@ -26,22 +22,14 @@ const OFF_REVIEWER = 'Door and blast radius are off in this project: write no `D
 // a project copy that was rewrapped still matches; a copy without it is left as it is.
 const SENTENCE = /[ \t]*\n?[ \t]*Also `Door: one-way` or `Door: two-way`[\s\S]{0,300}?never a guard\./;
 
-/** On unless the config says exactly false (STANDARD: true). */
-function on(config) {
-  return config?.mergeDanger?.show !== false;
+/** Always on since SETTINGS-CUT-B (mergeDanger.show is a retired setting); kept so its callers stay as they are. */
+function on() {
+  return true;
 }
 
-/** While off, the tasks without their stored merge_danger, so no card, decide line or PR body shows an old record. */
-function hideStored(queue, config) {
-  if (on(config) || !Array.isArray(queue?.tasks)) return queue;
-  return {
-    ...queue,
-    tasks: queue.tasks.map((t) => {
-      if (!t || !('merge_danger' in t)) return t;
-      const { merge_danger: _hidden, ...rest } = t;
-      return rest;
-    }),
-  };
+/** The queue as it is: door and blast radius are always shown since SETTINGS-CUT-B. */
+function hideStored(queue) {
+  return queue;
 }
 
 function trimTemplate(text) {

@@ -254,15 +254,6 @@ const ROWS = Object.freeze([
       whyNot: 'Fixes without a proven red test are only warned about and logged as fixed without test.',
       changes: 'Merge no longer stops on a fix without a proven red test; receive still warns.',
     }),
-  row('gates.fixWithoutTestWarning', 'tests', 'onoff', 'Warn about a fix without a red test',
-    'Needs gates.redOnBase, which is off until you set a test command. A fix task whose red on base check proves no ' +
-    'test gets one FIX WITHOUT TEST line at receive, so you see that the bug may come back. On by default: it is one ' +
-    'line and stops nothing.', {
-      weakens: offWeakens,
-      protects: 'A fix that comes in with a test that would pass without it, read past as one more red on base line.',
-      whyNot: 'The fix-specific line names the task it fixes, so the owner sees the bug may come back.',
-      changes: 'Receive prints only the plain red on base line; the finding log still marks the row fixed without test.',
-    }),
   row('testWeakening.enabled', 'tests', 'onoff', 'Test weakening warning',
     'Receive warns about deleted or moved test files and added skip or focus markers.', {
       ...BASIC,

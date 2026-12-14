@@ -126,9 +126,7 @@ which the repeat count reads. That is all by default: a warning, never a stop. `
 is the strict mode: `merge` also stops on a fix without a proven red test (only `proven` passes, and with
 `gates.redOnBase` off nothing is proven, which `ravenseat doctor` points out), and `merge <id> --allow-no-test` goes
 past it on the owner's word, logged as `no-test-overridden`. The queue's agents cannot pass the flag.
-`gates.fixWithoutTestWarning` (on by default, since it costs one line and stops nothing) can turn the fix line off:
-`receive` then prints only the plain red on base line, and the row keeps its mark. The strict mode prints the line
-anyway, since it explains the stop.
+The fix line is always on (it costs one line and stops nothing; `gates.fixWithoutTestWarning` is a retired setting).
 
 ### Repeats on class and area
 

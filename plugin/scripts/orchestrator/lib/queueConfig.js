@@ -84,11 +84,7 @@ const STANDARD = Object.freeze({
     // "fixed without test". true = the strict mode: merge also stops on a fix without a proven red test, and the owner
     // goes past it with `merge --allow-no-test` (logged as no-test-overridden). Off by default: a warning, never a stop.
     redOnBaseStrict: false,
-    // The one fix line at receive (lib/fixTests.js receiveLine): true = a fix task whose red on base check proves no
-    // test gets the FIX WITHOUT TEST line in place of the plain red on base line. On by default: it costs one line and
-    // stops nothing. false = only the plain red on base line. The finding log row keeps its "fixed without test" mark
-    // either way (it is data for the repeat count), and the strict mode prints its line even when this is false.
-    fixWithoutTestWarning: true,
+    // The FIX WITHOUT TEST line at receive (lib/fixTests.js receiveLine) is always on since SETTINGS-CUT-B.
     // The delta proof before push (DP-1, lib/gateEvidence.js pushProof, `gates.mjs --delta`): only tests and docs changed
     // since a green full run, the changed tests green on the tip. true = accepted; false = a full run on the tip only.
     deltaProof: true,
@@ -97,9 +93,7 @@ const STANDARD = Object.freeze({
     // only the tests the change reaches; --full never. On by default: it acts only on a command the user wrote with
     // {base}, stops nothing and costs no tokens. false = such a command always runs without that part (the whole suite).
     targeted: true,
-    // Progress lines in gates.mjs (DP-4): a full run's median of the last green full runs, and one "still running, N min"
-    // line a minute while a command runs (per 5 minutes in a track's worktree). false = only the result lines.
-    progress: true,
+    // Progress lines in gates.mjs (DP-4) are always on since SETTINGS-CUT-B.
     // The flaky check on a track's gate (lib/trackFlaky.js): a red --quick/--full run in a track's worktree reruns only
     // its red commands once on the same commit (never in the main checkout, never on a dirty tree). Green then is green
     // with `flaky` (a flakyGate row, and at receive a finding); red twice is red. false = no rerun.
@@ -204,9 +198,9 @@ const STANDARD = Object.freeze({
   // runs the whole CI, so pushes come in batches of MERGED TASKS (merges through ravenseat merge not yet on <remote>).
   // mode: "owner" = the orchestrator never pushes on its own, only on the owner's word; "threshold" = it may push by
   // itself when push-check says READY or LARGE (never BLOCKED). minTasks: the batch is ready at this many merged tasks
-  // (0 = no lower limit); a plain push below it gets a confirmation dialog in both modes. warnTasks: from this many,
-  // push-check says LARGE (a warning, never a block: a big batch makes a red CI harder to bisect; 0 = off).
-  // maxAgeHours: when set, the oldest unpushed work older than this makes the batch ready below minTasks.
+  // (0 = no lower limit); a plain push below it gets a confirmation dialog in both modes. From 50 merged tasks
+  // push-check says LARGE (a warning, never a block: a big batch makes a red CI harder to bisect; fixed since
+  // SETTINGS-CUT-B, as are the held-push line and the one "Next:" line; the batch age no longer makes a batch ready).
   // ciWatch: "off" (default) or "github": the optional CI watch after a batch push
   // (`ravenseat push-check --watch-ci <sha>`, lib/ciWatch.js, needs gh): polls the runs every ciWatchIntervalSec, gives up
   // after ciWatchTimeoutMin (exit 10). Local gates stay the rule; this is a safety net.
@@ -220,15 +214,10 @@ const STANDARD = Object.freeze({
   // ravenseat/batch-<date> (which must be in allowBranches; the main session pushes it through the push guard as any
   // other branch). "off" = the command refuses. Off by default: it sends data out. A separate key, not a push.mode value,
   // so the push guard's reading of push.mode does not change.
-  // heldLine (IN-20 FL-4): in mode owner, merge and the pulse print "N commits held on <base>, not pushed" once per
-  // new tip. A line, never a question; it stops nothing and costs no tokens beyond it, so it is on.
-  // nextStep (FEEDBACK #68, lib/pushBatch.js nextStep): push-check prints one "Next:" line after BLOCKED by only a missing
-  // full gate (the gate command, pushes nothing) or NOT YET (the owner's word overrides minTasks). A line, never a run or a
-  // push; it stops nothing, so it is on.
   // ciProof (DP-5, lib/gateEvidence.js pushProof): true lets a green CI run of every workflow in ciProofWorkflows on
   // exactly the tip count as the full gate in push-check and the push guard (one gh call, never a wait). Off by
   // default: it trusts the remote CI setup in place of the local full gate, so turning it on needs the confirmation.
-  push: { mode: 'owner', minTasks: 10, warnTasks: 50, maxAgeHours: null, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', heldLine: true, nextStep: true, ciProof: false, ciProofWorkflows: [] },
+  push: { mode: 'owner', minTasks: 10, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [] },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
@@ -425,11 +414,9 @@ const STANDARD = Object.freeze({
   // finding of a FINDINGS line as `<reviewer>#<round>:<code>`, and done (set done, the done step of merge) refuses while
   // one is open (`ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`). stop false = done passes and
   // says so. Lite turns it off unless the file sets it, since a first try should not meet a new hard stop.
-  // deltaClose (IN-10 #41): a review after a fix round with H=0 and M=0 closes that reviewer's earlier H and M items as
-  // "fixed <tip>"; false leaves them for review-item --commit.
-  // ownFiles (IN-10b #48): a task that review items are placed in owns their files; a file another active task owns
-  // is named instead. false leaves owned_files as they were.
-  reviewItems: { stop: true, deltaClose: true, ownFiles: true },
+  // Fixed since SETTINGS-CUT-B: a review after a fix round with H=0 and M=0 closes that reviewer's earlier H and M items
+  // as "fixed <tip>" (IN-10 #41), and a task that review items are placed in owns their files (IN-10b #48).
+  reviewItems: { stop: true },
   fold: { auto: false }, // FOLD-3 (lib/logic/foldWire.js): fold at add and at fill, deferred LOWs ride a fix round; off by default
   // Optional migration flow (e.g. database migrations that must be numbered and pushed after merge).
   // With folder = null everything to do with migrations is turned off (no number blocks, no push in merge).
@@ -529,9 +516,7 @@ const STANDARD = Object.freeze({
   // and a zone task without one is told to prove the choice can be reversed. The block appears only when it applies.
   // toolCatalog (tc1): the "Tools here" block (missionText.js toolCatalog), on: about 150 tokens that spare denied npx tries.
   mission: { riskFirst: true, toolCatalog: true },
-  // Door and blast radius (MS-1, lib/mergeDanger.js; the switch is lib/doorShow.js): show = the mission and reviewer
-  // sentences, the DOOR line at receive and the values on cards, decide and the PR body. Display only, never a stop.
-  mergeDanger: { show: true },
+  // Door and blast radius (MS-1, lib/mergeDanger.js) are always shown since SETTINGS-CUT-B (lib/doorShow.js).
   // The checks before a task starts (PS-1..4, lib/startChecks.js), each a WARNING or NOTE only, never a stop (so all on):
   // missionPaths = paths the mission names outside owned_files / shared_patch / reads (add and start), emptyOwnership = a
   // K, D or D+ with no owned_files (add and start), sizeNotSet = a D or D+ without content_min is stored as null and
@@ -751,11 +736,7 @@ const STANDARD = Object.freeze({
   // one time log row per delivery and rows in "Decided for you". On by default: read from the diff receive already has,
   // no tokens, never a stop. false = none of it.
   decisionSignals: { enabled: true, deleteMin: 3, bigDiffLines: 300 },
-  // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs): the same normalized failure `repeats` times
-  // with file edits between gives the track one neutral additionalContext line, once per failure signature. On by
-  // default: about one line of tokens, only on a loop that costs far more, and it never stops or denies. false = no
-  // line and no edit count.
-  loopHint: { enabled: true, repeats: 3 },
+  // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs) is always on at 3 repeats since SETTINGS-CUT-B.
   // The local test run log (scripts/test-runs.mjs, TC-1): one row per `npm run test:changed` and plain `npm test` run in
   // <dataFolder>/test-runs.jsonl (time, mode, picked and total files, run time, exit, test and failed counts), read with
   // `node scripts/test-changed.mjs --stats`. It never leaves the machine and is capped in size; a failure to log never
@@ -892,11 +873,8 @@ const STANDARD = Object.freeze({
     allSlotsFreeMemoryPct: process.platform === 'darwin' ? null : 15, // LG-1 (07.12): 40 was too strict on a normal dev machine; keep above minFreeMemoryPct
     allSlotsCpuPct: null,
     minSlotsCpuPct: null,
-    // labelOutside (FL-10): the LOAD line and the load guard say whose load it is, the queue's tracks or other
-    // programs (lib/loadSlots.js loadAttribution, an estimate), with a hint that fits. Default on: it only reads, stops
-    // nothing and costs no tokens beyond one clause. Friction: two short lines more under a LOAD line; false = the
-    // line of before exactly.
-    labelOutside: true,
+    // The LOAD line and the load guard always say whose load it is (FL-10, lib/loadSlots.js loadAttribution), fixed
+    // since SETTINGS-CUT-B.
     // topProcesses (FEEDBACK #67, lib/loadSlots.js topProcesses): under a LOAD line, the top 5 processes by memory now
     // (name, MB, pid). Default on: one process listing only when a LOAD line is printed, it stops nothing and costs no
     // tokens beyond a line; a failed listing gives no list. false = no listing.
@@ -1429,6 +1407,18 @@ const RETIRED_SETTINGS = Object.freeze({
   'tidy.doctor': 'on',
   'doctor.installCheck': 'on',
   'issues.refsTrailer': 'on',
+  'push.heldLine': 'on',
+  'push.nextStep': 'on',
+  'push.warnTasks': '50',
+  'push.maxAgeHours': 'none (the batch age no longer makes a batch ready)',
+  'reviewItems.deltaClose': 'on',
+  'reviewItems.ownFiles': 'on',
+  'mergeDanger.show': 'on',
+  'loopHint.enabled': 'on',
+  'loopHint.repeats': '3',
+  'gates.progress': 'on',
+  'gates.fixWithoutTestWarning': 'on',
+  'loadGuard.labelOutside': 'on',
 });
 
 /**

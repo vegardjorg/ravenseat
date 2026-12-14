@@ -635,7 +635,7 @@ A new rule gets both cells, so a rule that no longer prevents anything can be fo
 | Agent and CI setup, hooks, settings: not without ownership | write guard denies the main tree's control files (`lib/controlFiles.js`); merge guard on protected paths | a track (running as the owner) changing the files that steer every session | never: safety floor |
 | Precheck, done command and targeted tests for every class (gates=TARGETED); no track runs `--quick` or `--full`; never your own check script | text only; `ravenseat receive` runs the quick gates on the delivered tip, the single gate-line run per delivery (`gate_check`) | a second gate run per delivery in the machine's gate line | gate runs cost no machine time |
 | D and D+: no `--full` before delivery; the full gate runs after the merge and before a push | text only; receive reruns the quick gates, the orchestrator runs `--full` after merging | a full suite per track in the machine's gate line | origin unknown |
-| Read the log of a red gate instead of rerunning it | text only; `loopHint` adds one line after three repeats (never a stop) | rerun loops of the same red gate | the `loopHint` rows show no repeats |
+| Read the log of a red gate instead of rerunning it | text only; the loop line adds one line after three repeats (never a stop) | rerun loops of the same red gate | the loop line shows no repeats |
 | Own test runs through `ravenseat heavy` | text only | parallel test runs that overload the machine | the machine gate slots cover every test run |
 | Done command and acceptance criteria are fixed | `ravenseat edit` refuses from a track worktree (`lib/doneCheck.js` `doneLockError`); the orchestrator runs the done command | a track loosening its own done check to pass | never: safety floor |
 | Owner questions through `ravenseat question` with every card field | `ravenseat question` refuses a missing field or category; a free-text question reaches the owner marked "Not filled in by the agent" | questions reaching the owner without context, choices or a recommendation | never: cheap |
@@ -945,8 +945,7 @@ from the queue's agents). `review.requireFindings` (default `true`, Advanced) tu
 weakened guard. A class with no reviewers (K, U) has nothing to wait for, and the light review (`reviewer-light`, for a
 K task in a project without gates) is advice: its findings become items, but the gate never waits for it.
 
-A fix without a proven red test is a warning at `receive` by default (`gates.fixWithoutTestWarning`, on, can leave only
-the plain red on base line). With `gates.redOnBaseStrict` on (opt-in),
+A fix without a proven red test is a warning at `receive` (always on). With `gates.redOnBaseStrict` on (opt-in),
 `merge` also stops on it, and `merge <id> --allow-no-test` goes past it on the owner's word, logged as
 `no-test-overridden`; the agent guard keeps that flag from the queue's agents too.
 
@@ -971,7 +970,7 @@ finding marked `mechanical` or `before-merge` belongs to this merge, so it can o
 could not be read can only be rejected, after reading the report. `--batch` and `--defer-all-L` add to an open task
 labelled `review-rest` in the same project, or make one (`<project>-RV<n>`, or `<feature>-RV<n>` without a project,
 `<id>-RV<n>` without either; class K, low value, the batch queue in Full mode). Its title names every source track, and
-it owns the files the items name (`reviewItems.ownFiles`). The finding text goes into that task as data, never as
+it owns the files the items name. The finding text goes into that task as data, never as
 instructions. When only the batch queue is left, `show` names the next step (`batch pack`, or `edit <id> --json
 '{"batched":false}'` to start one alone).
 
@@ -1160,11 +1159,11 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   the base branch (`lib/pushBatch.js`).
 - **The verdict.** `ravenseat push-check` prints `Batch: N merged task(s) / M commit(s) unpushed, oldest <age> old; base
   GREEN|RED|not checked at <sha>` and one verdict line (`--json` has it under `batch`):
-  - `READY`: at least `push.minTasks` merged tasks, or the oldest work is older than `push.maxAgeHours`;
+  - `READY`: at least `push.minTasks` merged tasks;
   - `NOT YET (n of minTasks)`: below the threshold;
   - `BLOCKED`: the base is red at the tip (the [base gate](#the-base-gate-a-red-base-stops-the-merges)), the remote has
     commits the base branch does not, or (mode `threshold`) there are commits outside the queue;
-  - `LARGE`: at least `push.warnTasks` merged tasks: push recommended (a large batch makes a red CI harder to bisect).
+  - `LARGE`: at least 50 merged tasks (fixed): push recommended (a large batch makes a red CI harder to bisect).
     A warning, never a block;
   - `NOTHING`: nothing to push.
   The verdict does not change push-check's exit code: 0, or in mode `threshold` 2 for commits outside the queue. In mode
@@ -1193,8 +1192,6 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
 |---|---|---|
 | `push.mode` | `"owner"` | `"owner"`: push only on the owner's word. `"threshold"`: the orchestrator may push on `READY` or `LARGE` |
 | `push.minTasks` | `10` | Merged tasks for `READY`; below it the guard asks. `0` = no lower limit |
-| `push.warnTasks` | `50` | From this many merged tasks the verdict is `LARGE` (push recommended). `0` = off |
-| `push.maxAgeHours` | `null` | When set, unpushed work older than this makes the batch `READY` below `minTasks` |
 | `push.ciWatch` | `"off"` | `"github"`: the optional CI watch after a batch push (`ravenseat push-check --watch-ci <sha>`, needs `gh`) |
 | `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `60`, `90` | The CI watch's poll interval and its cap (exit 10 after it) |
 | `push.pr` | `"off"` | `"draft"`: `ravenseat pr` opens one draft pull request per batch from `ravenseat/batch-<date>` |
@@ -1218,9 +1215,8 @@ redacted with the secret patterns of `lib/secretScan.js`, in `<dataFolder>/ci-<s
 name that file and never hold the log. A second watch of the same sha (a rerun) finds the task or the question and
 adds nothing. `ravenseat doctor` checks the keys.
 
-**Recommendation.** New users: keep `"owner"`. Projects with expensive CI: `"threshold"` with `minTasks` 10 and
-`warnTasks` 50, then tune; the numbers are yours to choose. A `maxAgeHours` (for example 24) keeps a slow week from
-holding work back.
+**Recommendation.** New users: keep `"owner"`. Projects with expensive CI: `"threshold"` with `minTasks` 10, then tune;
+the number is yours to choose.
 
 **Cheaper CI per push.** `ravenseat doctor` scans `.github/workflows/*.yml` that run on push (a text scan, no YAML parser):
 

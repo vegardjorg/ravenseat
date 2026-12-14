@@ -226,7 +226,7 @@ describe('ravenseat doctor', () => {
 
   it('push config: valid keys pass, bad values FAIL, an unknown push key WARNs', () => {
     let p = project({
-      config: { push: { mode: 'threshold', minTasks: 10, warnTasks: 50, maxAgeHours: 24 }, loadGuard: { minFreeMemoryPct: null } },
+      config: { push: { mode: 'threshold', minTasks: 10 }, loadGuard: { minFreeMemoryPct: null } },
       checks: 'config',
     });
     expect(p.run().out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);

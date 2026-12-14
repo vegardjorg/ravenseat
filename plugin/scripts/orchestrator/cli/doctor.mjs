@@ -62,8 +62,8 @@
 //               "running X, installed Y: restart Claude Code" when older than the install it belongs to, INFO when the
 //               install is older than the repo's plugin/.claude-plugin/plugin.json), every install
 //               marked active here, other project or turned off here, a WARN when two are on for this folder (with the
-//               enabledPlugins line, never written), an INFO for files that cannot be read; never FAIL; off with
-//               doctor.installCheck false
+//               enabledPlugins line, never written), an INFO for files that cannot be read; never FAIL; always on
+//               (fixed since SETTINGS-CUT-B)
 //   code mode   only while Claude Code's Code Mode is on (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE in the environment or in
 //               ~/.claude/settings.json, read only, lib/codeMode.js): one INFO row on what it means for the guards and
 //               the cost figures; never WARN or FAIL, none with codeMode.policy off

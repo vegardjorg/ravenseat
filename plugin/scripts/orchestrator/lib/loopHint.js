@@ -22,7 +22,7 @@
 // toolTrouble.record keeps the entries per agent in tool-trouble.json (under the store lock), and hook-tool-trouble.mjs
 // gives the line when the entry's hinted equals its at (the failure that crossed the threshold).
 //
-// Settings: loopHint.enabled (on) and loopHint.repeats (3), lib/settings/guards.js.
+// No setting: always on at 3 repeats since SETTINGS-CUT-B.
 // Used by: lib/toolTrouble.js, hook-tool-trouble.mjs, hook-track-context.mjs.// =============================================================
 'use strict';
 
@@ -41,11 +41,12 @@ const STALE_MS = 24 * 60 * 60 * 1000;
 
 const isEdit = (tool) => EDIT_TOOLS.has(String(tool ?? ''));
 
-/** The setting as { on, repeats }: on unless loopHint.enabled is false, repeats an integer of at least 2 (else 3). */
-function setting(cfg) {
-  const lh = cfg?.loopHint ?? {};
-  const r = Number(lh.repeats);
-  return { on: lh.enabled !== false, repeats: Number.isInteger(r) && r >= 2 ? r : REPEATS };
+/**
+ * The setting as { on, repeats }: always on at 3 repeats since SETTINGS-CUT-B (loopHint.enabled and loopHint.repeats
+ * are retired). hook-tool-trouble.mjs still passes the config; it is ignored.
+ */
+function setting() {
+  return { on: true, repeats: REPEATS };
 }
 
 const stateDir = () => process.env.LOOP_HINT_STATE || path.join(os.tmpdir(), 'queue-loop-hint');

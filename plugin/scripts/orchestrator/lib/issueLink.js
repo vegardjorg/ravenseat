@@ -14,7 +14,7 @@
 // anyone who can open an issue, and a link built from it could point anywhere.
 //
 // `Closes #12` is never written: a push to the default branch would then close the issue on GitHub, an outward
-// action the owner did not ask for. issues.refsTrailer (default on) turns the Refs trailer off.
+// action the owner did not ask for. The Refs trailer is always written (fixed since SETTINGS-CUT-B).
 //
 // Pure, no I/O. Used by: cli/issues.mjs, cli/tasks.mjs and cli/taskEdit.mjs (--issue), cli/view.mjs (show),
 // cli/plans.mjs (plan show), lib/queueBoard.js (the card), lib/logic/validate.js and lib/queuePlan.js (the shape),

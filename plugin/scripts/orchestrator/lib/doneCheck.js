@@ -14,7 +14,7 @@
 // cap needs its own resolved question (`<id>.fixcap<N>`), so the owner is asked again if the next round also fails.
 //
 // Secrets: the command's output can hold anything the project prints (tokens in an error, env dumps). Only the TAIL is
-// kept (config().doneCheck.tailLines, default 40 lines, each cut to LINE_MAX characters); the full output is never written
+// kept (40 lines, fixed since SETTINGS-CUT-B, each cut to LINE_MAX characters); the full output is never written
 // to disk or to queue.json, and the tail itself goes only to a file in the scratchpad and into the fix brief.
 //
 // The finish line is fixed before the start: `acceptance` (an optional list of short criteria, `ravenseat add --accept` or

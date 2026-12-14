@@ -304,11 +304,6 @@ const ROWS = Object.freeze([
   row('loadGuard.idleFloorFreeMemoryPct', 'load', 'integer', 'Free memory floor with no track running (%)',
     'With no track running, one track may start even below the minimum free memory, unless free memory is below this ' +
     'floor. Empty = no exception: the minimum stops also when nothing runs.'),
-  // FL-10: the orchestrator blamed the queue's tracks for load from other programs. Friction: two short lines under a
-  // LOAD line; default on, as it only reads, stops nothing and costs no tokens beyond one clause.
-  row('loadGuard.labelOutside', 'load', 'onoff', 'Say whose load it is',
-    'Under a LOAD line, an estimate of how much memory the queue tracks use and how much is outside the queue, with ' +
-    'a hint: wait for a track, or close other programs. Off = the LOAD line without it.'),
   // FEEDBACK #67: the guard said memory was low but not what used it. Friction: one process listing (tasklist or ps,
   // 3 s limit) only when a LOAD line is printed, and one or two short lines; default on, as it only reads, stops
   // nothing and costs no tokens beyond those lines. A failed listing gives no list.
@@ -391,15 +386,6 @@ const ROWS = Object.freeze([
     }),
   row('gateTemp.enabled', 'load', 'onoff', 'Temp folder per gate run',
     'Each gate run gets its own temp folder, removed afterwards, so what the tests leave goes with it.'),
-  // Friction: stops nothing. It costs a few tokens where a session reads the output (about 15 per line): one line a
-  // minute in the main checkout on a terminal, one per 5 minutes in a track's worktree or when stdout is not a terminal
-  // (an agent's transcript, dp1 r1 #14), and none for a command under a minute. On by
-  // default because the owner asked for it (05.12.2026: a 36-minute full run said nothing until the end). In this
-  // group, not Gates: it is about the wait for a long run, and the Gates group is at its 25-row cap.
-  row('gates.progress', 'load', 'onoff', 'Progress lines during a gate run',
-    'A full run first says the median time of the last green full runs, and a gate command that runs over a minute ' +
-    'prints one "still running, N min" line per minute on a terminal (per 5 minutes in a track or for an agent). Off: ' +
-    'only the result lines.'),
   // GATE-WD. In this group, not Gates, for the same reason: the Gates group is at its 25-row cap.
   row('gates.noProgressMin', 'load', 'integer', 'Gate no-progress limit (minutes)', 'A gate step with no output for this long is stopped as STALLED (not completed, not red), the gate slot is freed and the rest of the run is not started. 0 = off.'),
   // The process guard (lib/processGuard.js, roadmap 0s, owner 16.11).
