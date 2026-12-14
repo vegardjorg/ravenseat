@@ -283,6 +283,27 @@ function precheckLines(r, { changedCount, base, totalSec }) {
   return out;
 }
 
+/**
+ * INSP-33: the gate row's `errors` for a precheck run, `{ <check name>: first error line }` for each red check, so the
+ * inspection queue (lib/failureSignature.js fromGateRow) tells one precheck failure from another. Without it every red
+ * of a check had the empty excerpt, and three different ratchets (raw queue seed, hermetic env, raw rename) counted as
+ * "test-ratchets failed 5 times the same way". A header line that ends with ":" ("REPO GUARDS RED (...):") names no
+ * failure and is skipped; of the rest, the first that says error or fail (node --check prints "file:1" before its
+ * SyntaxError) wins, else the first of the rest, else the first line.
+ * @param {{ name: string, status: string, errors?: string[] }[]} results runPrecheck's results
+ * @returns {Record<string, string>|null} null when no red check has an error line
+ */
+function rowErrors(results) {
+  const out = {};
+  for (const x of results ?? []) {
+    if (x?.status !== 'RED' || !Array.isArray(x.errors) || !x.errors.length) continue;
+    const named = x.errors.filter((l) => !/:\s*$/.test(String(l)));
+    const line = named.find((l) => /error|fail|✗|×|assert/i.test(String(l))) ?? named[0] ?? x.errors[0];
+    out[x.name] = String(line).trim();
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 module.exports = {
   BUDGET_SEC,
   standardChecks,
@@ -291,4 +312,5 @@ module.exports = {
   errorLines,
   runPrecheck,
   precheckLines,
+  rowErrors,
 };
