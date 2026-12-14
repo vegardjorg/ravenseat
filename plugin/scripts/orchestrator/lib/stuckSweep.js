@@ -464,12 +464,14 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     if (!r.running) continue;
     const quiet = Number(r.quietMs ?? 0);
     if (quiet < setup.runQuietMin * 60_000) continue;
+    // EVLOCK-FAIR-1: a run (a merge's gate) that waits for the project's evidence lock says so, with the lock's holder.
+    const lockWait = require('./gateQueueView.js').lockWaitText(facts.gate?.lock, r.track ?? null);
     out.push({
       state: 'stuckRun',
       task: r.track ?? null,
       key: `stuckRun:${r.id}`,
       run: r.id,
-      text: `${r.what ?? r.command ?? 'a run'} (run ${r.id}) running for ${ageText(Number(r.ageMs ?? quiet))}, no output for ${ageText(quiet)}`,
+      text: `${r.what ?? r.command ?? 'a run'} (run ${r.id}) running for ${ageText(Number(r.ageMs ?? quiet))}, no output for ${ageText(quiet)}${lockWait ? `; ${lockWait}` : ''}`,
       next: `${cli} ${r.command ?? 'gates'} --wait ${r.id}; if it stays quiet, the GATE QUEUE line of ${cli} pulse-check --include-owner says who holds the slot`,
       action: null,
     });
