@@ -304,6 +304,9 @@ if (command === 'init') {
 } else if (command === 'release-notes') {
   // ---- GH-5: a release notes draft from the merged tasks; --github --post makes a draft release (lib/releaseNotes.js) ----
   await (await import('./cli/ghWrite.mjs')).cmdReleaseNotes();
+} else if (command === 'changelog') {
+  // ---- CHANGELOG-CURATE-1: the release step lists flagged changelog fragments and folds or drops each one ----
+  (await import('./cli/changelog.mjs')).cmdChangelog();
 } else if (command === 'audit') {
   // ---- AU-2: the periodic audit (cli/audit.mjs; the format rules in lib/auditLedger.js) ----
   await (await import('./cli/audit.mjs')).cmdAudit();

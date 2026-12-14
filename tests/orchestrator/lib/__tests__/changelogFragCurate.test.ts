@@ -46,5 +46,60 @@ describe('CHANGELOG-FRAG-2: curate a fragment before the fold', () => {
     const line = CF.flaggedLine('changelog.d/X.md', mixed.internal);
     expect(line).toMatch(/^CHANGELOG FLAGGED: changelog\.d\/X\.md looks internal/);
     expect(line).toContain('release step');
+    expect(line).toContain('ravenseat changelog flagged');
+  });
+});
+
+describe('CHANGELOG-CURATE-1: the release step curates the flagged fragments', () => {
+  type Review = { file: string; flagged: boolean; errors: string[]; internal: string[]; entries: { kind: string; text: string }[] };
+
+  it('fragmentPath takes a bare name, name.md or changelog.d/name.md, and refuses paths, .. and README', () => {
+    expect(CF.fragmentPath('X-1')).toBe('changelog.d/X-1.md');
+    expect(CF.fragmentPath('X-1.md')).toBe('changelog.d/X-1.md');
+    expect(CF.fragmentPath('changelog.d\\X-1.md')).toBe('changelog.d/X-1.md');
+    expect(CF.fragmentPath('./changelog.d/X-1.md')).toBe('changelog.d/X-1.md');
+    for (const bad of ['', '../X-1', 'src/X-1.md', 'changelog.d/sub/X-1.md', 'a..b', 'README', '-x', 'X 1']) {
+      expect(CF.fragmentPath(bad), bad).toBeNull();
+    }
+  });
+
+  it('reviewFragment flags an internal line, a line in the wrong form and an empty file; a user line is not flagged', () => {
+    const user: Review = CF.reviewFragment('changelog.d/A.md', 'Fixed: merge shows the cost (A-1).\n');
+    expect(user).toMatchObject({ flagged: false, errors: [], internal: [], entries: [{ kind: 'Fixed', text: 'Merge shows the cost.' }] });
+    const internal: Review = CF.reviewFragment('changelog.d/B.md', 'Changed: CI runs on every push.');
+    expect(internal.flagged).toBe(true);
+    expect(internal.internal).toEqual(['"CI runs on every push.": CI']);
+    expect(CF.reviewFragment('changelog.d/C.md', 'just words').errors[0]).toMatch(/is not "<Added/);
+    expect(CF.reviewFragment('changelog.d/D.md', '# only a comment\n')).toMatchObject({ flagged: true, errors: ['no entries'] });
+  });
+
+  it('curateReport lists only the flagged ones with their lines and reasons, then the next commands; none: one line', () => {
+    const list = [
+      CF.reviewFragment('changelog.d/A.md', 'Fixed: merge shows the cost.'),
+      CF.reviewFragment('changelog.d/B.md', 'Changed: the test suite runs faster.'),
+    ];
+    const out: string[] = CF.curateReport(list);
+    expect(out[0]).toBe('CHANGELOG FLAGGED: 1 of 2 fragment(s) in changelog.d/ wait for the release step.');
+    expect(out).toContain('  changelog.d/B.md');
+    expect(out).toContain('    Changed: The test suite runs faster.');
+    expect(out).toContain('    why: "The test suite runs faster.": own tests');
+    expect(out.join('\n')).not.toContain('changelog.d/A.md');
+    expect(out[out.length - 1]).toMatch(/ravenseat changelog fold <name> \[--as .*ravenseat changelog drop <name>/);
+    expect(CF.curateReport(list, { all: true }).join('\n')).toContain('changelog.d/A.md  (not flagged)');
+    expect(CF.curateReport([list[0]])).toEqual(['CHANGELOG: no flagged fragment in changelog.d/ (1 fragment(s) there).']);
+  });
+
+  it('foldReviewed folds a flagged fragment as it is or as the owner\'s --as line, ids stripped; a bad line changes nothing', () => {
+    const log = '# Changelog\n\n## Unreleased\n\n### Fixed\n- Old.\n\n## 1.0.0\n';
+    const as = CF.foldReviewed(log, 'Changed: the test suite runs faster (X-1).', 'Changed: Gates finish sooner, so a merge waits less (X-1).');
+    expect(as.entries).toEqual([{ kind: 'Changed', text: 'Gates finish sooner, so a merge waits less.' }]);
+    expect(as.text).toContain('### Changed\n- Gates finish sooner, so a merge waits less.');
+    expect(as.text.indexOf('### Changed')).toBeLessThan(as.text.indexOf('## 1.0.0'));
+    const plain = CF.foldReviewed(log, 'Fixed: CI watch names the run (X-1).');
+    expect(plain.text).toContain('### Fixed\n- Old.\n- CI watch names the run.');
+    expect(CF.foldReviewed(log, 'Fixed: ok', 'not a line')).toEqual({ error: '"not a line" is not "<Added|Changed|Fixed|Hardened>: <text>"' });
+    expect(CF.foldReviewed(log, '# nothing')).toEqual({ error: 'the fragment has no entry to fold' });
+    expect(CF.foldReviewed(log, 'Fixed: ok', '')).toEqual({ error: '--as has no entry to fold' });
+    expect(CF.foldReviewed(log, 'Fixed: $& $1 stays')).toMatchObject({ entries: [{ text: '$& $1 stays' }] });
   });
 });
