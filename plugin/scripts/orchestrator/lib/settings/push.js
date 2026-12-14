@@ -316,6 +316,14 @@ const ROWS = Object.freeze([
     'until answered), and asynchronously after a detected push (postPush), with a per-hook timeoutSec (1 to 300, ' +
     'default 60). Receives allowlisted RAVENSEAT_* env vars and JSON on stdin; exit 0 passes, 2 holds with an owner ' +
     'question (answered once, the step passes on the next run), any other code fails.', { edit: 'file' }),
+  // GIT-SIGN-1 (lib/commitSign.js). Friction: none; an empty list adds nothing, and the time limit only applies when
+  // git signs commits (commit.gpgsign on).
+  row('commits.trailers', 'push', 'list', 'Trailers on merge commits',
+    'Lines in "Token: value" form (for example "Signed-off-by: Name <mail>") added once each to ravenseat\'s merge ' +
+    'commit messages. A line in another form is left out, and doctor names it. Empty = none.', { edit: 'file' }),
+  row('commits.signTimeoutSec', 'push', 'integer', 'Commit signing time limit (seconds)',
+    'With commit.gpgsign on, a ravenseat commit is stopped after this long with one COMMIT SIGNING line, so a signing ' +
+    'prompt in a hidden shell cannot hang a merge. 5 to 600; another value means 60.'),
   // GL-6 (lib/gateClass.js). Here, not under Gates (at its cap of 25 rows): it is the gate receive and merge run on one
   // track. Friction: none by default ({} runs gates.quick for every class). Set, a K track runs a lighter list at
   // receive and merge; the full gate before push and CI still run everything, and a track whose diff touches a
