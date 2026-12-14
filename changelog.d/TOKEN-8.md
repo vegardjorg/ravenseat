@@ -1,0 +1,1 @@
+Added: ravenseat add --rules prints the queue rules (mode, projects, required fields, size and value limits, batch rule) from the live config, and an add refusal carries the same block and says a batch was checked together with none written.
