@@ -434,6 +434,19 @@ function missionPathLine(task, paths, { ravenseat = 'ravenseat' } = {}) {
   );
 }
 
+/**
+ * Is `s` (no trailing "/") a folder the protected lists name: an entry is `s/` itself or lies below it? Floor
+ * (lib/mergeGuard.js CORE_PROTECTED) and list, compared without case; a glob entry never counts.
+ */
+function isFolderEntry(s, list) {
+  const G = require('./mergeGuard.js');
+  const dir = `${norm(s).toLowerCase()}/`;
+  return [...G.CORE_PROTECTED, ...(list ?? [])].some((e) => {
+    const n = norm(e).toLowerCase();
+    return !/[*?]/.test(n) && n.startsWith(dir);
+  });
+}
+
 /** OWN-ADDQ: the id of a task's ownership question (the same id receive's OWNER line and lib/questionActions.js use). */
 const filesQuestionId = (id) => `Q-${id}-FILES`;
 /** OWN-ADDQ: the two options; the first carries the action that adds the files. */
@@ -467,9 +480,10 @@ function protectedNamedPaths(task, protectedPaths, { exists = () => false, ignor
     // "scripts/orchestrator") is protected only in its folder form, and never becomes an owned-files question for a
     // whole folder; the track adds the files it needs (lib/grantDecision.js decides each one).
     if (!s || s.endsWith('/') || OFA.pathError(s) || !OFA.isProtected(s, list)) continue;
-    // A name without an extension whose folder form is protected ("scripts/orchestrator" under "scripts/") is a
-    // folder too; a bare file name without one (Makefile, Gemfile) has no protected folder form and stays.
-    if (!s.split('/').pop().includes('.') && OFA.isProtected(`${s}/`, list)) continue;
+    // A name without an extension that is itself a protected folder entry, or the folder above one
+    // ("scripts/orchestrator" for "scripts/orchestrator/"), is a folder too. An extensionless FILE inside a protected
+    // folder (.husky/pre-commit, .github/CODEOWNERS) is no folder entry and stays a question (GRANT-FILTER-1 review L2).
+    if (!s.split('/').pop().includes('.') && isFolderEntry(s, list)) continue;
     if (!out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
   }
   return out.slice(0, ACTION_MAX_FILES);
@@ -509,8 +523,14 @@ function forbiddenPaths(task, files) {
   const sentences = text.split(/\r?\n|(?<=[.!?])\s+/).filter((x) => x.trim());
   const out = [];
   for (const f of files ?? []) {
+    const folder = String(f).endsWith('/');
     const key = String(f).replace(/\/$/, '').toLowerCase();
-    const hits = sentences.filter((x) => x.toLowerCase().includes(key));
+    // Whole path tokens, as lib/autoAgreed.js missionNames reads them (GRANT-FILTER-1 review L2, a parser
+    // differential): apps/x.js is not named by apps/x.json. A longer form (plugin/lib/x.js for lib/x.js) still names
+    // it, a sentence's closing dot is no part of the path, and a folder key also matches a path below it.
+    const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![\\w.-])${esc}(?![\\w${folder ? '' : '/'}-]|\\.[\\w])`, 'i');
+    const hits = sentences.filter((x) => re.test(x));
     if (hits.length && hits.every((x) => FORBIDS.test(x))) out.push(f);
   }
   return out;

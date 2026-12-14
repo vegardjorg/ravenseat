@@ -30,7 +30,7 @@ const T = (extra: Record<string, unknown> = {}) => ({
   id: 'A',
   status: 'running',
   title: 'Setting for the merge',
-  mission: 'Change merge/mergeChecks.mjs:331 and settings/push.js:218; see `lib/queueConfig.js`.',
+  mission: 'Change merge/afterMerge.mjs:331 and settings/push.js:218; see `lib/queueConfig.js`.',
   owned_files: [],
   ...extra,
 });
@@ -98,12 +98,12 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
   it('grants an existing test file and an existing file the mission names, with the reason', () => {
     const r = plan(T(), [
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
-      'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs',
+      'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
       'plugin/scripts/orchestrator/lib/queueConfig.js',
     ]);
     expect(r.add).toEqual([
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
-      'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs',
+      'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
     ]);
     expect(r.granted.map((g: { reason: string }) => g.reason)).toEqual(['a test file of the track', 'named in the mission']);
     // Review M1: queueConfig.js is named but carries the config rules, so it stays the owner's.
@@ -140,13 +140,13 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
   });
 
   it('merge.autoAgreed false: today\'s refusal, the owner adds them', () => {
-    const r = plan(T(), ['plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts', 'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs'], OFF);
+    const r = plan(T(), ['plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts', 'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs'], OFF);
     expect(r.add).toEqual([]);
     expect(r.refused).toHaveLength(2);
   });
 
   it('a file another active task owns or a hotspot is still refused for everyone', () => {
-    const p = 'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs';
+    const p = 'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs';
     const other = { id: 'B', status: 'running', owned_files: [p] };
     const r = OFA.addFilesPlan(T(), [p], { tasks: [other], protectedPaths: PROT, autoGrant: AA.grantFor(T(), { config: ON, protectedPaths: PROT }) });
     expect(r.add).toEqual([]);
@@ -172,22 +172,22 @@ describe('receiveLines: what the track may add itself is no owner question', () 
     const t = T();
     const changed = [
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
-      'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs',
+      'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
       'plugin/scripts/orchestrator/lib/pushGuard.js',
     ];
     const lines = OFA.receiveLines(t, changed, { protectedPaths: PROT, autoGrant: AA.grantFor(t, { config: ON, protectedPaths: PROT }) });
     const auto = lines.find((l: string) => l.startsWith('AUTO-GRANT'));
-    expect(auto).toContain('edit A --add-files plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts,plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs');
+    expect(auto).toContain('edit A --add-files plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts,plugin/scripts/orchestrator/cli/merge/afterMerge.mjs');
     expect(auto).not.toContain('--by owner');
     const owner = lines.find((l: string) => l.startsWith('OWNER:'));
     expect(owner).toContain('--add-files plugin/scripts/orchestrator/lib/pushGuard.js --by owner');
-    expect(owner).not.toContain('mergeChecks.mjs');
+    expect(owner).not.toContain('afterMerge.mjs');
   });
 
   it('without autoGrant (merge.autoAgreed off) every path is in the owner command, as before', () => {
-    const lines = OFA.receiveLines(T(), ['plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs'], { protectedPaths: PROT });
+    const lines = OFA.receiveLines(T(), ['plugin/scripts/orchestrator/cli/merge/afterMerge.mjs'], { protectedPaths: PROT });
     expect(lines.some((l: string) => l.startsWith('AUTO-GRANT'))).toBe(false);
-    expect(lines.find((l: string) => l.startsWith('OWNER:'))).toContain('mergeChecks.mjs --by owner');
+    expect(lines.find((l: string) => l.startsWith('OWNER:'))).toContain('afterMerge.mjs --by owner');
   });
 });
 

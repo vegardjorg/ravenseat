@@ -380,6 +380,10 @@ export function cmdEdit() {
     'plan_review',
     // The owner-edit stamp is written by this command itself (below), never set by hand.
     'edited_at',
+    // The approval record is written only by `approve` (cli/owner.mjs cmdApprove): an edit --json with approved_by and
+    // approved would pass lib/grantDecision.js ownerApproved without an owner approval (GRANT-FILTER-1 review M1).
+    'approved',
+    'approved_by',
   ])
     delete field[f];
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.

@@ -406,6 +406,7 @@ function calibrate(
  * The cap for `fill`: how many NEW tracks can be started when the quota forecast must last until the reset.
  * mode 'off' or unknown suggestion: no limit. Otherwise: maxNew = max(0, suggestion − active), but never below 1 when
  * nothing is running (the queue should not stand completely still on a forecast). 'notice' only gives the message; 'cap' limits.
+ * When the pace so far lasts past the reset (p.holds), never a cap: nothing within the suggestion, else a notice that says so.
  * @returns {{ limit: number|null, message: string|null }}
  */
 function quotaCap(p, activeOnes) {
@@ -420,6 +421,17 @@ function quotaCap(p, activeOnes) {
       ? 'reset day unknown; ravenseat capacity'
       : `resets ${timeText(p.to, tz)}`;
   const five = p.fiveHour ? ` 5-hour window ${p.fiveHour.percent.toFixed(0)} %.` : '';
+  // FILL-MSG-1 (owner 12.12): an empty time after the reset means the pace so far lasts past it. Then "at most N
+  // concurrent tracks last until the reset" contradicted the line before it ("empty friday 18.12 ... resets tuesday
+  // 15.12"); the notice says the pace lasts and never caps, also in cap mode.
+  if (p.holds)
+    return {
+      limit: null,
+      message:
+        `Quota: ${p.pct.toFixed(0)} % used${source}, empty ${timeText(p.emptyAverage, tz)} at this pace (${resets}): ` +
+        `the pace so far lasts past the reset.${five} ${activeOnes} running now (suggested ${p.suggestionTrack}); ` +
+        'no cap while the pace lasts, ravenseat capacity shows it.',
+    };
   const text =
     `Quota: ${p.pct.toFixed(0)} % used${source}, empty ${timeText(p.emptyAverage, tz)} at this pace ` +
     `(${resets}).${five} ` +

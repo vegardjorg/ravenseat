@@ -11,7 +11,8 @@
 //   refuse  (never granted, never asked; as before): not a repo-relative path, a hotspot, a file another active task owns.
 //   ask     (the owner adds it): a folder entry, and the short HARD list (hardReason): the guard and hook core, the
 //           permission and settings files, CI workflows, secrets and env files, migrations, the queue config, the
-//           agent and editor setup, the modules that carry the grant, guard and config rules, red team tests, and
+//           agent and editor setup, the modules that carry the grant, guard and config rules, the code that runs or
+//           reads the gates and reviews (GATE_MODULE), red team tests, and
 //           every protected bare name or glob (manifests and lockfiles, test/lint/type configs, CLAUDE.md ...). An
 //           owner-approved task (`approve --by owner` on record, never a JSON field) whose mission names exactly that
 //           hard-list file, outside a "do not touch" sentence, is granted instead, with the reason logged.
@@ -62,14 +63,18 @@ const CATALOG = /(^|\/)(docs\/queue\/catalog|\.ravenseat\/queue\/catalog)\//i;
 /** The queue's own config files (also on the floor, lib/mergeGuard.js CORE_PROTECTED). */
 const QUEUE_CONFIG = /(^|\/)(queue\.config\.json|settings\.queue\.json|claude\.queue\.md)$/i;
 
-/** The protected list the guard reads: undefined is the default list (as ownedFilesAdd.protectedBeyondCodeFolder). */
-function listOf(protectedPaths) {
-  return protectedPaths === undefined ? require('./queueConfig.js').STANDARD.protectedPaths : (protectedPaths ?? []);
-}
+/**
+ * The code that runs or reads the gates and the reviews (GRANT-FILTER-1 review L1/L2): a track that could change it
+ * could weaken the checks its own delivery passes. The quick gate, the gate runner and precheck, the test-weakening
+ * and review-signal checks, the gate evidence, the review items and the merge checks, receive, the test runners and
+ * the shipped CI template.
+ */
+const GATE_MODULE =
+  /(^|\/)(lib\/(quickGate|gateRun|gatePrecheck|gateEvidence|knownBugGate|testWeakening|reviewSignals|reviewItems)\.js$|(gates|receive|test-changed|test-phases|precheck-guards)\.mjs$|merge\/mergeChecks\.mjs$|templates\/ci-[^/]*$)/i;
 
 /** The protected bare name or glob (not a folder entry) that matches the path, or null. */
 function protectedName(s, protectedPaths) {
-  for (const e of [...G.CORE_PROTECTED, ...listOf(protectedPaths)]) {
+  for (const e of [...G.CORE_PROTECTED, ...OFA.protectedList(protectedPaths)]) {
     const n = OFA.norm(e);
     if (!n || n.endsWith('/')) continue;
     if (G.inList(s, [n])) return n;
@@ -95,6 +100,7 @@ function hardReason(p, protectedPaths) {
   if (CI_PATH.test(low)) return 'a CI workflow or repo automation';
   if (RED_TEAM.test(low)) return 'a red team test (it checks the guards)';
   if (RULE_MODULE.test(low)) return 'a module that carries the grant, guard, merge or config rules';
+  if (GATE_MODULE.test(low)) return 'code that runs or reads the gates and reviews';
   if (GUARD_NAME.test(name)) return 'the guard, hook, permission or settings core';
   if (SETUP_FOLDER.test(low)) return 'hook, agent, skill or editor setup';
   if (CATALOG.test(low)) return 'the project catalog (the rules a track works under)';
@@ -128,9 +134,6 @@ function forbidsChange(task, s) {
   return require('./startChecks.js').forbiddenPaths(text, [key]).length > 0;
 }
 
-/** The folder of a path ('' at the root). */
-const dirOf = (s) => (s.includes('/') ? s.slice(0, s.lastIndexOf('/') + 1).toLowerCase() : '');
-
 /**
  * Why a protected, non-hard path is plausible for the task, or null.
  * @param {object} task
@@ -145,7 +148,7 @@ function plausibleReason(task, s) {
   if (/^changelog(\.[a-z]+)?$/.test(name)) return 'the CHANGELOG';
   if (/(^|\/)docs?\//.test(low) || /\.(md|mdx|markdown|txt|rst|adoc)$/.test(name)) return 'a doc';
   if (/(usage|help)/.test(name)) return 'a usage or help text';
-  const near = (task?.owned_files ?? []).map((e) => OFA.norm(e)).find((e) => e && !e.endsWith('/') && dirOf(e) === dirOf(s));
+  const near = (task?.owned_files ?? []).map((e) => OFA.norm(e)).find((e) => e && !e.endsWith('/') && OFA.dirOf(e) === OFA.dirOf(s));
   if (near) return `next to the owned file ${near}`;
   if (/^(plugin|scripts)\//.test(low)) return 'a non-guard file under plugin/ or scripts/';
   return null;
@@ -179,7 +182,7 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' };
     return { decision: ASK, reason: `${hard}: the owner adds it`, rule: 'hard' };
   }
-  if (!OFA.mustConfirm(s, listOf(protectedPaths), { existsAtBase }))
+  if (!OFA.mustConfirm(s, OFA.protectedList(protectedPaths), { existsAtBase }))
     return { decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' };
   if (!AA.on(config)) return { decision: ASK, reason: 'merge.autoAgreed off: the owner adds a protected path', rule: 'setting-off' };
   // A proposal (or a cancelled task) is not agreed work: its protected files wait for the owner (review M2, round 2), so

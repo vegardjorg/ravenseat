@@ -87,6 +87,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - after a compaction the stop or drain state, active tasks, next decision and owner messages always fit; rules, questions, handover and queue view have their own caps, and other sessions keep their reminder state.
 - an away loop started with `pulse-check --until HH:MM` now ends once that time has passed, and `ravenseat undo` says plainly when the merge lock has no holder and how to clear it.
 - a plan review ask that names no file goes back to the triage helper for clarification instead of counting as ok (after 2 rounds it becomes one owner question), the file reference is read from a FILES line first, and a triage with a PLANREVIEW part gets an answer budget sized to its rows (1,600 characters, 2,000 with a zone) instead of 800.
+- fill's quota notice no longer caps or says "at most N tracks last until the reset" when the pace lasts past the reset; batch pack --auto skips ids whose mission file exists; gate and review code joins the owned-files hard list, a "do not touch" path is read as a whole token, an owner answer's file add no longer shows as AUTO-GRANTED, and edit --json no longer writes an approval record.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
