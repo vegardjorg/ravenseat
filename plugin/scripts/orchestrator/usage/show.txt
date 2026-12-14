@@ -5,3 +5,8 @@ node scripts/orchestrator/queue.mjs show --full [--all]           (table: status
                                                                --project also give the full one)
 
 node scripts/orchestrator/queue.mjs show [--all] [--project <pid>] [--grouped]   (--grouped: project → feature → tasks)
+node scripts/orchestrator/queue.mjs show --filter <text> [--all]  (only the rows whose id or title holds the text, any case;
+                                                               also proposals, batch groups and outside-queue rows;
+                                                               0 hits: one line with the count; over 50: cut and said)
+node scripts/orchestrator/queue.mjs show --ids <a,b,...>          (only those tasks; with --filter both must match)
+  An unknown flag (e.g. --grep) fails in one line with exit 2; there is no query language.

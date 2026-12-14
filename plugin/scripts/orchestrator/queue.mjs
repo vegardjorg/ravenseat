@@ -41,6 +41,16 @@ if (MODULE_COMMANDS[command] && !CLOUD_WHILE_OFF && !KK.featureOn(MODULE_COMMAND
   process.exit(0);
 }
 
+// TOKEN-14 (lib/showArgs.js): show's flags are checked before anything reads the queue; an unknown one fails in one
+// line (exit 2) instead of printing the full table as if it were the answer.
+if (command === 'show') {
+  const bad = require('./lib/showArgs.js').showArgError(a.slice(1));
+  if (bad) {
+    console.error(bad);
+    process.exit(2);
+  }
+}
+
 // The stuck sweep's throttled run (JAM-9, lib/stuckPiggyback.js) rides on the commands that touch the queue.
 // JAM-9d: show and a merge plan only report; they never start a receive or edit the queue.
 if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'))) {
@@ -61,7 +71,7 @@ if (command === 'init') {
   (await import('./cli/view.mjs')).cmdInfo();
 } else if (
   command === 'show' &&
-  !['--full', '--all', '--grouped', '--project'].some((f) => a.includes(f))
+  !['--full', '--all', '--grouped', '--project', '--filter', '--ids'].some((f) => a.includes(f))
 ) {
   (await import('./cli/view.mjs')).cmdShowSummary();
 } else if (command === 'show') {
