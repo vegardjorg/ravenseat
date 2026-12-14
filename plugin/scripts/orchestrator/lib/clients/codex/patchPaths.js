@@ -22,9 +22,10 @@
 // option, after any runner. The plain form is read by its paths; every other line that names it is refused, except two
 // narrow cases: (1) the pattern argument of grep, rg, git grep (without -O), findstr or Select-String on a line with no
 // pipe into a shell, and (2) the -m/--message value of a `git commit` that is the only command on the line. An exempt
-// word has no substitution, backslash or line break, and a line that defines a function or alias or sets PATH keeps no
-// exception. Names built at run time (a variable, command output, a script written earlier) are not text and are not
-// seen: this is a text rule, not a sandbox.
+// word has no substitution, backslash, line break or curly quote (U+2018 to U+201E, which PowerShell reads as quote
+// marks), and a line that defines a function or alias or sets PATH keeps no exception. Names built at run time (a
+// variable, command output, a script written earlier) and names a shell expands (brace expansion apply_pa{t,}ch, a
+// glob apply_pat?h) are not text and are not seen: this is a text rule, not a sandbox.
 //
 // INERT: nothing calls this outside ./hooks.js, ./policy.js and the tests; no hook is registered (plans/codex-orchestrator-build-
 // plan-2026-12-07.md B6). Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts and clientCodexSec.test.ts.
@@ -455,10 +456,17 @@ function pipesIntoShell(line, commands) {
 const REDEFINES = /\(\s*\)|\bfunction\b|\b(?:alias|set-alias|new-alias|sal|nal)\b|\bPATH\s*[+:]?=|\$env:path\b/i;
 
 /**
- * An exempt word must read the same in bash, PowerShell and cmd: no backslash (cmd and PowerShell end "x\" at the
- * quote, bash does not) and no line break (cmd ends the command there).
+ * The curly quotes PowerShell also reads as quote marks: single U+2018 to U+201B, double U+201C to U+201E. Bash reads
+ * them as plain letters, so a word holding one can be one word to bash and several to PowerShell.
  */
-const plain = (w) => !w.subst && !/[\\\r\n]/.test(w.raw);
+const PS_CURLY_QUOTES = /[‘-„]/;
+
+/**
+ * An exempt word must read the same in bash, PowerShell and cmd: no backslash (cmd and PowerShell end "x\" at the
+ * quote, bash does not), no line break (cmd ends the command there) and no curly quote (PowerShell ends a quote there,
+ * delta review H1).
+ */
+const plain = (w) => !w.subst && !/[\\\r\n]/.test(w.raw) && !PS_CURLY_QUOTES.test(w.raw);
 
 /** True when the line names apply_patch outside the two exceptions (the exempt words blanked, the rest checked whole). */
 function namesOutsideExceptions(line) {
@@ -503,4 +511,4 @@ function fromShell(command, cwd) {
   }
 }
 
-module.exports = { targets, fromShell };
+module.exports = { targets, fromShell, PS_CURLY_QUOTES };

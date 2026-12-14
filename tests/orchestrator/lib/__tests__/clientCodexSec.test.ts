@@ -145,6 +145,24 @@ describe('CX-SEC-1 (1): apply_patch through the shell', () => {
     expect(PP.fromShell(command, cwd), command).toHaveProperty('refused', expect.stringMatching(/apply_patch/));
   });
 
+  // Delta review H1: PowerShell ends a quote at a curly quote too, so an exempt word with one is not one word there.
+  it.each([
+    ['U+2018', `grep 'x‘; apply_patch; ‘y' a.js`],
+    ['U+2019', `grep 'x’; apply_patch; ’y' a.js`],
+    ['U+201A', `grep 'x‚; apply_patch; ‚y' a.js`],
+    ['U+201B', `grep 'x‛; apply_patch; ‛y' a.js`],
+    ['U+201C', `grep "x“; apply_patch; “y" a.js`],
+    ['U+201D', `grep "x”; apply_patch; ”y" a.js`],
+    ['U+201E', `git commit -m "x„; apply_patch; „y"`],
+  ])('refuses an exempt word with the curly quote %s, which PowerShell ends a quote at', (_name, command) => {
+    expect(PP.fromShell(command, cwd), command).toHaveProperty('refused', expect.stringMatching(/apply_patch/));
+  });
+
+  it('refuses a grep pattern that PowerShell splits at curly quotes to run apply_patch', () => {
+    const command = `grep 'x’; apply_patch ('*** Begin Patch'+[char]10+'*** Add File: CLAUDE.md'); ‘y' a.js`;
+    expect(PP.fromShell(command, cwd), command).toHaveProperty('refused', expect.stringMatching(/apply_patch/));
+  });
+
   it.each([
     // Exception 1: the pattern of grep, rg, git grep, findstr or Select-String, with no pipe into a shell.
     'grep "apply_patch" src/a.js',
