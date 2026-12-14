@@ -15,6 +15,8 @@ const TL = require('../../../../plugin/scripts/orchestrator/lib/timeLogRows.js')
   trackFromBranch: (branch: string | null, prefix?: string) => string | null;
   gateAttempt: (text: string | null, key: { kind: string; track?: string | null; branch?: string | null }) => number;
   gateRow: (r: Record<string, unknown>) => Record<string, unknown>;
+  gateLayerRow: (r: Record<string, unknown>) => Record<string, unknown> | null;
+  logLayer: (file: string, r: Record<string, unknown>) => boolean;
   sessionCompactRow: (r: Record<string, unknown>) => Record<string, unknown>;
   trackCompactRows: (r: Record<string, unknown>) => Record<string, unknown>[];
   appendRows: (file: string, rows: unknown) => boolean;
@@ -132,6 +134,33 @@ describe('gateRow', () => {
     expect(TL.gateRow({ ...r, layers: [] }).layers).toEqual([]);
     expect(TL.gateRow(r)).not.toHaveProperty('layers');
     expect(TL.gateRow({ ...r, layers: 'fastLane' })).not.toHaveProperty('layers');
+  });
+
+  it('GATE-COUNT-2: gateLayerRow is its own event for a known layer, null for an unknown one', () => {
+    const row = TL.gateLayerRow({ time: 't', layer: 'reuseTip', source: 'merge', track: 'A', sha: 'abc', reason: 'x'.repeat(300) });
+    expect(row).toMatchObject({ schema_v: 1, time: 't', event: 'gateLayer', layer: 'reuseTip', source: 'merge', track: 'A', sha: 'abc' });
+    expect(String(row?.reason)).toHaveLength(200);
+    expect(row).not.toHaveProperty('kind'); // never a gate run's field: no reader of gate rows can take it for a run
+    const bare = TL.gateLayerRow({ layer: 'ciProof', source: 'push-check' });
+    expect(bare).toMatchObject({ event: 'gateLayer', layer: 'ciProof', track: null });
+    expect(bare).not.toHaveProperty('sha');
+    expect(bare).not.toHaveProperty('reason');
+    expect(TL.gateLayerRow({ layer: 'typo', source: 'merge' })).toBeNull();
+  });
+
+  it('GATE-COUNT-2: logLayer appends one row, writes nothing for an unknown layer, and never throws', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-layer-'));
+    try {
+      const file = path.join(dir, 'times.jsonl');
+      expect(TL.logLayer(file, { layer: 'deferral', source: 'receive', track: 'A' })).toBe(true);
+      expect(TL.logLayer(file, { layer: 'typo', source: 'receive' })).toBe(false);
+      const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0])).toMatchObject({ event: 'gateLayer', layer: 'deferral', source: 'receive', track: 'A' });
+      expect(TL.logLayer('', { layer: 'deferral', source: 'receive' })).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('GATE-COUNT-1: lock_wait_sec is the evidence lock wait apart from wait_sec, left out when not measured', () => {

@@ -39,7 +39,7 @@ describe('event row schema and docs/events.md writer-match (SEAM-3)', () => {
     for (const name of Object.values(GL.EVENTS) as string[]) {
       expect(documented.has(name), `missing in docs/events.md: ${name}`).toBe(true);
     }
-    for (const name of ['start', 'done', 'gate', 'compact', 'config-changed-outside-cli']) {
+    for (const name of ['start', 'done', 'gate', 'gateLayer', 'compact', 'config-changed-outside-cli']) {
       expect(documented.has(name), `missing in docs/events.md: ${name}`).toBe(true);
     }
   });
@@ -64,6 +64,7 @@ describe('event row schema and docs/events.md writer-match (SEAM-3)', () => {
       }),
       ER.pushRow({ time: T, detectedAt: T, remote: 'origin', branch: 'main', from: 'a', tip: 'b', batch: { tasks: ['A'], taskCount: 1, commits: 2 }, health: 'green', verdict: 'READY' }),
       TL.gateRow({ time: T, track: 'A', branch: 'queue/A', kind: 'quick', gates: ['npm test'], failed: ['npm test'], durationSec: 3, exit: 1, timedOut: true, attempt: 2, errors: { 'npm test': 'err' }, notRun: [], flaky: [], flakyFiles: [], durations: { 'npm test': 3 }, sha: 'abc', clean: true, tree: 't', setupHash: 'h', toolchain: 'tc', evidence: true, waitSec: 1, minFreeMemoryPct: 40, startFreeMemoryPct: 50 }),
+      TL.gateLayerRow({ time: T, layer: 'deferral', source: 'receive', track: 'A', sha: 'abc', reason: 'deferred to batch gate' }),
       TL.sessionCompactRow({ time: T, sessionId: 'S1', orchestrator: true }),
       ...TL.trackCompactRows({ time: T, agentId: 'a1', agentType: 'track', track: 'A', before: 0, after: 1 }),
       TL.killedDoneRow({ time: T, start: { wave: 'queue', track: 'A', agent_id: 'a1', agent_type: 'track' }, stat: { cost_usd: 0.5, tokens: { input: 1 } } }),

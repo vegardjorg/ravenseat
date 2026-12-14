@@ -27,7 +27,8 @@
 //     Both are null below MIN_FACTOR_RUNS green timed runs.
 //   - reuse: the GF-6 measurement (lib/gateReuse.js), how many runs an earlier green run on the same tree, setup and
 //     toolchain would have spared. One line; it skips nothing.
-//   - layers (GATE-COUNT-1): per gate layer, the rows whose `layers` name it, over the rows that record `layers`.
+//   - layers (GATE-COUNT-1): per gate layer, the rows whose `layers` name it, over the rows that record `layers`;
+//     GATE-COUNT-2: and apart, the gateLayer rows (a layer that acted outside a gates.mjs run).
 // Pure functions without I/O. Tested in lib/__tests__/gateHealth.test.ts.
 // =============================================================
 'use strict';
@@ -71,14 +72,17 @@ function percentile(sorted, p) {
   return sorted[Math.min(sorted.length, Math.max(1, Math.ceil(p * sorted.length))) - 1];
 }
 
-/** The gate and flakyGate rows from the time log text; other rows and broken lines are skipped. */
+/**
+ * The gate, flakyGate and gateLayer (GATE-COUNT-2) rows from the time log text; other rows and broken lines are
+ * skipped. Readers of gate runs filter on event 'gate', so a gateLayer row is only counted by layerCounts.
+ */
 function rowsFromText(text) {
   const out = [];
   for (const line of String(text ?? '').split(/\r?\n/)) {
-    if (!line.includes('"gate"') && !line.includes('"flakyGate"')) continue; // cheap skip before JSON.parse
+    if (!line.includes('"gate"') && !line.includes('"flakyGate"') && !line.includes('"gateLayer"')) continue; // cheap skip before JSON.parse
     try {
       const r = JSON.parse(line);
-      if (r?.event === 'gate' || r?.event === 'flakyGate') out.push(r);
+      if (r?.event === 'gate' || r?.event === 'flakyGate' || r?.event === 'gateLayer') out.push(r);
     } catch {
       // error-ignored: a half-written line; the rest of the log still counts
     }
@@ -146,31 +150,50 @@ function gateHealth(rows, { minRuns = MIN_RUNS, window = WINDOW, recent = RECENT
 /**
  * GATE-COUNT-1: per gate layer (lib/timeLogRows.js LAYER_IDS) the gate rows that name it in `layers`, over every gate
  * row that records the field (`recorded`; older rows have none, so they are not counted as "no layer acted").
- * @returns {{ recorded: number, counts: { layer: string, runs: number }[] }}
+ * GATE-COUNT-2: plus the gateLayer rows (lib/timeLogRows.js gateLayerRow), one per act of a layer outside a gates.mjs
+ * run (receive's deferral, merge's reuse, the push check's CI proof), counted apart as `acts` (`outside` in total).
+ * @returns {{ recorded: number, outside: number, counts: { layer: string, runs: number, acts: number }[] }}
  */
 function layerCounts(rows) {
-  const n = new Map(LAYER_IDS.map((id) => [id, 0]));
+  const n = new Map(LAYER_IDS.map((id) => [id, { runs: 0, acts: 0 }]));
   let recorded = 0;
+  let outside = 0;
   for (const r of rows ?? []) {
+    if (r?.event === 'gateLayer') {
+      if (!n.has(r.layer)) continue;
+      outside++;
+      n.get(r.layer).acts++;
+      continue;
+    }
     if (r?.event !== 'gate' || !Array.isArray(r.layers)) continue;
     recorded++;
-    for (const id of new Set(r.layers)) if (n.has(id)) n.set(id, n.get(id) + 1);
+    for (const id of new Set(r.layers)) if (n.has(id)) n.get(id).runs++;
   }
-  return { recorded, counts: [...n].map(([layer, runs]) => ({ layer, runs })) };
+  return { recorded, outside, counts: [...n].map(([layer, c]) => ({ layer, runs: c.runs, acts: c.acts })) };
 }
 
-/** The layer lines: one per layer with its count, or one line when no row records layers yet. */
+/**
+ * The layer lines: one per layer with its count (and its acts outside a run, when it has any), or one line when no
+ * row records layers yet.
+ */
 function layerLines(l) {
-  if (!l?.recorded) return ['Gate layers: no gate run in the time log records its layers yet (runs from GATE-COUNT-1 on do).'];
+  if (!l?.recorded && !l?.outside) return ['Gate layers: no gate run in the time log records its layers yet (runs from GATE-COUNT-1 on do).'];
   return [
-    `Gate layers (how many of the ${l.recorded} run(s) that record layers each one acted on):`,
-    ...l.counts.map((c) => `  ${c.layer}: ${c.runs} run(s)`),
+    `Gate layers (how many of the ${l.recorded} run(s) that record layers each one acted on` +
+      (l.outside ? `, and its ${l.outside} act(s) outside a gate run: receive's deferral, merge's reuse, the push check's CI proof` : '') +
+      '):',
+    ...l.counts.map((c) => `  ${c.layer}: ${c.runs} run(s)${c.acts ? `, ${c.acts} act(s) outside a run` : ''}`),
   ];
 }
 
 /** The lines for `ravenseat gates --health`. */
 function healthLines(h) {
-  if (!h.runs) return ['Gate health: No gate runs in the time log yet (every ravenseat gates run adds one).'];
+  if (!h.runs)
+    return [
+      'Gate health: No gate runs in the time log yet (every ravenseat gates run adds one).',
+      // GATE-COUNT-2: a deferral or reuse is logged without a run, so its count shows even then.
+      ...(h.layers?.outside ? layerLines(h.layers) : []),
+    ];
   const s = (x) => (x == null ? '?' : `${x} s`);
   const out = [`Gate health (${h.runs} run(s) in the time log and its archives; slowest by p95 first):`];
   const load = (c) =>
