@@ -124,6 +124,9 @@
 // with one REFUSED line (the host, never the URL), so a probe that writes never reaches a shared database.
 //
 //   --evidence  record evidence also outside the main checkout (the push guard denies it to queue agents).
+//   --merge  (EVLOCK-FAIR-1) this is a merge's gate run (ravenseat merge passes it): first in the evidence lock's line
+//            (a merge holds the merge lock, so every other merge waits behind it), then the others by arrival; while it
+//            waits it prints an EVIDENCE LOCK heartbeat once a minute, also into its merge's wait-mode output.
 //   --cwd <folder>  run in that folder (ravenseat receive: the track's worktree).
 //   --in <task-id>  (PERM-2) run in that task's worktree, found as receive finds it (cli/testRun.mjs trackFolder), from any
 //            folder of the project, so no `cd` first. Unknown id or no worktree: exit 1 with the reason; with --cwd: exit 2.
@@ -170,6 +173,9 @@ const { timeLog } = require('./lib/queueConfig.js');
 const args = process.argv.slice(2);
 const quick = args.includes('--quick');
 const full = args.includes('--full');
+// EVLOCK-FAIR-1: a merge's own gate run (cli/merge/mergeSteps.mjs passes --merge). Only with --evidence or in the main
+// checkout does it change anything: it goes first in the evidence lock's line.
+const MERGE_RUN = args.includes('--merge');
 const precheck = args.includes('--precheck');
 const delta = args.includes('--delta');
 /** A --delta run's base and class (set before the first command): { base, back, cls }. */
@@ -1626,9 +1632,14 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // takes the command rerun's place: a run with that pass never gets a command rerun (ranAfterFileRerun in RERUN), so
     // it still fits in the three budgets (first run, file rerun, skipped commands).
     ...GQ.beatFields(QUEUE_SETUP, { liveKept: true, ceilingSec: leaseStartSec() }),
+    // EVLOCK-FAIR-1: a merge's gate run (merge passes --merge) is first in the lock's line, and its holder and ticket say so.
+    ...(MERGE_RUN ? { merge: true } : {}),
   };
   // One try while the slot is held (never taking a holder that only looks silent: that needs a waiter's second look).
-  const first = slot ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
+  // EVLOCK-FAIR-1: only when nobody waits in the lock's line, so a run that arrives as the lock comes free never takes it
+  // ahead of a waiter (readLine drops a dead waiter's ticket).
+  const lineEmpty = GQ.readLine(lockRoot).length === 0;
+  const first = slot && lineEmpty ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
   // The lock holder beats from the moment it holds the lock, also while it waits for its slot again.
   const holdLock = (s) => {
     evidenceSlot = s;
@@ -1640,18 +1651,42 @@ if (evidenceWanted().wanted && evidenceFile()) {
     openEvidenceWindow();
   } else {
     // Only when another run holds the lock: a lock folder with a file error fails open in acquireWait, slot kept.
-    const gaveBack = !!slot && first.holders.length > 0;
+    // EVLOCK-FAIR-1: no try at all (first null) means others wait in the lock's line: the slot goes back as well.
+    const gaveBack = !!slot && (!first || first.holders.length > 0);
     if (gaveBack) {
       releaseSlot();
       console.log('GATE QUEUE: the evidence lock of this project is held by another run, so this run gives its slot back while it waits for the lock, then takes its turn in line again.');
     }
     const end = waitDeadline();
+    // EVLOCK-FAIR-1 item 3: a heartbeat line while it waits (once a minute), also into the output of the wait-mode run
+    // this run is part of (merge captures its gate run's stdout until it ends), so `merge --wait` shows the wait.
+    const lockT0 = Date.now();
+    const beatOut = MERGE_RUN ? GQ.waitRunOutFile(process.env) : null;
+    const lockHeartbeat = setInterval(() => {
+      const ahead = GQ.orderWaiters(GQ.readLine(lockRoot, { prune: false }), { agingMs: GQ.evidenceLockOrder({ agingMin: QUEUE_SETUP.agingMin }).agingMs });
+      const mine = ahead.findIndex((t) => t.pid === process.pid);
+      const line = GQ.lockBeatLine({
+        waitedMs: Date.now() - lockT0,
+        holders: GQ.heldBy(lockRoot, 1).filter((h) => h.pid != null),
+        merge: MERGE_RUN,
+        position: mine >= 0 ? mine + 1 : null,
+        ahead: mine >= 0 ? mine : 0,
+      });
+      console.log(line);
+      try {
+        if (beatOut) fs.appendFileSync(beatOut, `${line}\n`);
+      } catch {
+        // error-ignored: the line is on stdout already
+      }
+    }, 60_000);
     const got = await GQ.acquireWait({
       root: lockRoot,
       slots: 1,
       pollMs: 250,
       deadline: end,
       who,
+      // EVLOCK-FAIR-1: a line of tickets, merge first, then by arrival (before: whoever polled first after a release).
+      order: GQ.evidenceLockOrder({ merge: MERGE_RUN, agingMin: QUEUE_SETUP.agingMin }),
       onWait: (holders) =>
         console.log(
           `EVIDENCE: another gate run of this project is recording evidence (${holders.map((h) => `${h.track ?? h.kind ?? '?'}, pid ${h.pid ?? '?'}`).join('; ')}); ` +
@@ -1662,6 +1697,7 @@ if (evidenceWanted().wanted && evidenceFile()) {
             (LANE_CAP_SEC ? ' The fast lane has gate slots of its own, not an evidence lock of its own, so it does not skip that run.' : ''),
         ),
     });
+    clearInterval(lockHeartbeat);
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
     // GATE-COUNT-1: recorded as lock_wait_sec; the slot wait after it goes into waitSec (takeSlot) as before.
     if (Number.isFinite(got.waitSec)) lockWaitSec = got.waitSec;

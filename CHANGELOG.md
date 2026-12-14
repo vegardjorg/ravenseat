@@ -65,6 +65,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Claude Code agent worktree locks no longer keep merged worktrees for ever: the merged task's own agent-locked worktree goes after the merge, cleanup-worktree --all takes --unlock-agent-locked, and a detached sweep runs at most every 6 h (never a manual lock, an active task's agent or a transcript newer than 3 h)
 - an apply batch stays undoable as one group: its entries also go to a group file, so undo takes the whole batch while queue.json keeps a short changelog, undo works across other writers' entries or names the conflict before any change, and apply says per operation what undo covers (Applied / Failed / Not run, Undo available / Manual reversal).
 - a track that ends with no commits and only registered owner questions now waits on the owner instead of standing as running, and pulse-check names running tasks whose attempts all ended with nothing to receive.
+- the evidence lock has a waiting line (a merge's gate first, then by arrival), pulse-check's GATE QUEUE line names its waiters and holder, and a merge's gate prints a heartbeat while it waits.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.

@@ -9,7 +9,8 @@
 //   runItems       pulse-check's RUN items: finishedRuns, then marks them said and forgets runs whose files are gone
 //                  (writes pulse-check-said.json only when it changed). The waiter never calls it: it must not mark.
 //   runFacts       the running runs with how long each has been quiet (for lib/stuckSweep.js detect, stuckRun).
-//   gateSnapshot   the gate queue's holders and waiters ({} when it is off or cannot be read; onError hears why).
+//   gateSnapshot   the gate queue's holders and waiters ({} when it is off or cannot be read; onError hears why), with
+//                  `lock`: the project's evidence lock and its line (EVLOCK-FAIR-1, evidenceLockRoot).
 // The said memory is kept out of the runs folder, whose housekeeping (waitMode.sweep) reads every `<word>-<id>.json`
 // there as a run.
 //
@@ -162,7 +163,12 @@ function gateSnapshot({ onError = null } = {}) {
     const { config } = require('./queueConfig.js');
     const setup = require('./gateQueue.js').setupFrom(config());
     if (!setup.enabled) return {};
-    return require('./gateQueueView.js').snapshot({ root: setup.root, slots: setup.slots, agingMin: setup.agingMin });
+    const V = require('./gateQueueView.js');
+    const snap = V.snapshot({ root: setup.root, slots: setup.slots, agingMin: setup.agingMin });
+    // EVLOCK-FAIR-1: the project's evidence lock and its line, for the STUCK line of a run that waits for it.
+    const lockRoot = evidenceLockRoot();
+    if (lockRoot) snap.lock = V.snapshot({ root: lockRoot, slots: 1, agingMin: setup.agingMin });
+    return snap;
   } catch (e) {
     try {
       onError?.(e);
@@ -173,4 +179,17 @@ function gateSnapshot({ onError = null } = {}) {
   }
 }
 
-module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot };
+/**
+ * EVLOCK-FAIR-1: the project's evidence-lock root (lib/gateEvidence.js lockRoot of the store in the data folder), the
+ * one gates.mjs waits for; null when the data folder cannot be found.
+ */
+function evidenceLockRoot() {
+  try {
+    const GE = require('./gateEvidence.js');
+    return GE.lockRoot(GE.storeFile(require('./queueConfig.js').dataFolder()));
+  } catch {
+    return null; // error-ignored: no data folder, no lock to show
+  }
+}
+
+module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot, evidenceLockRoot };
