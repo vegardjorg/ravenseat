@@ -84,9 +84,12 @@ describe('containment and fail-closed', () => {
       fs.rmSync(outside, { recursive: true, force: true });
     }
   });
-  it('throws when a data file is missing (fails closed)', () => {
+  it('fails closed with a guard message when a data file is missing or corrupt', () => {
     fs.rmSync(path.join(repo, 'tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json'));
-    expect(() => checkFiles(['plugin/scripts/x.js'], repo)).toThrow();
+    put('tests/orchestrator/__tests__/redteam/rawQueueSeed.baseline.json', '{ not json');
+    const out = checkFiles(['plugin/scripts/x.js'], repo);
+    expect(out.some((l) => l.startsWith('baseline unreadable: renameAllowed.baseline.json'))).toBe(true);
+    expect(out.some((l) => l.startsWith('baseline unreadable: rawQueueSeed.baseline.json'))).toBe(true);
   });
 });
 

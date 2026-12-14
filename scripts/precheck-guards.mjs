@@ -28,9 +28,19 @@ const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
  */
 export function checkFiles(files, repo = REPO) {
   const problems = [];
-  const hermeticBase = readHermeticBaseline(repo);
-  const seedBase = readQueueSeedBaseline(repo);
-  const renameAllowed = readRenameAllowed(repo);
+  // A missing or corrupt baseline is a guard message, never a raw stack trace (review M2 of round 1).
+  const baseline = (name, read) => {
+    try {
+      return read(repo) ?? {};
+    } catch (e) {
+      problems.push(`baseline unreadable: ${name}: ${e.message.split('\n')[0]}`);
+      return null;
+    }
+  };
+  const hermeticBase = baseline('hermeticEnv.baseline.json', readHermeticBaseline);
+  const seedBase = baseline('rawQueueSeed.baseline.json', readQueueSeedBaseline);
+  const renameAllowed = baseline('renameAllowed.baseline.json', readRenameAllowed);
+  if (!hermeticBase || !seedBase || !renameAllowed) return problems;
   for (const raw of files) {
     const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
     if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
