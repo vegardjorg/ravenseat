@@ -175,8 +175,11 @@ const short = (sha) => String(sha ?? '').slice(0, 12);
  *     carries this git identity, so a test identity (or none) sends every task solo, where merge-track.mjs stops it.
  *   helperPaths: the custom helpers' agent files (lib/queueHelpers.js customPaths), which merge-track.mjs adds to the
  *     merge guard's protected paths. helperError: they could not be read, which sends every task solo (fail closed).
+ *   queue: the queue the run read (BM-AUDIT-2, P1-1: given by the caller, else read here once), and entries(): the
+ *     evidence store's entries, read on the first call only (lib/batchMerge.js readOnce; a caller such as the pulse
+ *     passes its own, so the store is read once per pulse). batchFacts reads neither file again per task.
  */
-function batchShared() {
+function batchShared({ queue = null, entries = null } = {}) {
   const GI = require('./lib/gitIdentity.js');
   const { ident, refused } = GI.readIdentity(GIT_ROOT);
   const out = {
@@ -185,14 +188,37 @@ function batchShared() {
       : null,
     helperPaths: [],
     helperError: null,
+    queue: queue ?? read(),
+    entries: entries ?? evidenceReader(),
   };
   try {
     const HELP = require('./lib/queueHelpers.js');
-    out.helperPaths = HELP.customPaths(HELP.helperSetup(CONFIG, read()));
+    out.helperPaths = HELP.customPaths(HELP.helperSetup(CONFIG, out.queue));
   } catch (e) {
     out.helperError = `the custom helper paths could not be read (${e?.message ?? e})`;
   }
   return out;
+}
+
+/**
+ * BM-AUDIT-2 (P1-1): the evidence store's entries, read once on the first call (lib/batchMerge.js readOnce). Exported
+ * for the pulse (cli/pulseCheck.mjs), which hands one reader to the auto batch's count and the MERGE BATCH item.
+ */
+export function evidenceReader() {
+  return BM.readOnce(() => require('./lib/gateEvidence.js').readStore(require('./lib/gateEvidence.js').storeFile(FOLDER)).entries);
+}
+
+/**
+ * BM-AUDIT-2 (P1-4.1): the evidence store's fact for a task's tip, as batchFacts reads it (lib/batchMerge.js tipGate on
+ * the quick commands receive ran for it), for the auto batch's count (cli/pulseCheck.mjs autoReady, lib/batchMerge.js
+ * mergeReady). null when the evidence is off or the track has no quick gate (receive's record decides then, as before).
+ * `entries` is a reader (evidenceReader), called only when needed.
+ */
+export function evidenceGate(o, tip, entries) {
+  if (GE_MODE === 'off' || !tip) return null;
+  const commands = trackGates(o, { tip }).commands;
+  if (!commands.length) return null;
+  return BM.tipGate(o, tip, entries(), { commands, setupHash: require('./lib/gateEvidence.js').setupHash(CONFIG.gates) });
 }
 
 /**
@@ -201,14 +227,15 @@ function batchShared() {
  * run): under the queue lock with the first use's baseline written, as the solo merge does. Read-only (the plan, the
  * pulse): no log yet is nothing missing (the first use's baseline would record every row), and nothing is written.
  */
-function ownerRowsStop(id, { write }) {
+function ownerRowsStop(id, { write, queue = null }) {
   if (GE_MODE === 'off' || CONFIG.ownerLog?.check === false) return null;
   const OL = require('./lib/ownerLog.js');
   try {
     let r;
     if (write) r = underLock(() => OL.check(FOLDER, read(), id, { save: saveOwnerLog }));
     else if (OL.load(FOLDER).state === 'missing') return null;
-    else r = OL.check(FOLDER, read(), id);
+    // BM-AUDIT-2 (P1-1): read-only, the run's own queue (batchShared), not a read per task.
+    else r = OL.check(FOLDER, queue ?? read(), id);
     if (r.baseline) console.log(`Owner log started (${OL.logFile(FOLDER)}): the owner rows in the queue now are its baseline.`);
     if (!r.missing.length) return null;
     const labels = r.missing.slice(0, 3).map((x) => x.label).join('; ');
@@ -223,7 +250,12 @@ function ownerRowsStop(id, { write }) {
 
 /**
  * The facts lib/batchMerge.js eligibility reads, for one task (no writes unless `register`: the review items and the
- * owner log's first baseline, as merge). `shared`: batchShared(), read once per run.
+ * owner log's first baseline, as merge). `shared`: batchShared(), read once per run: the queue and the evidence store
+ * are never read again per task (BM-AUDIT-2, P1-1).
+ * BM-AUDIT-2 (P1-1): the facts are gathered in eligibility's order and checked twice on the way, so a task already
+ * ruled out (D+, an open block, no commits ahead, a red or missing gate, ...) costs no full git diff, no review read and
+ * no owner log check. Each check sees every fact eligibility reads before the reason it can give, so the reason is the
+ * one the full facts would give; a task that is out has only the facts up to its reason (eligibility reads no more).
  */
 function batchFacts(o, tasks, { register, shared = batchShared() }) {
   const branch = o.branch ?? branchFor(o.id);
@@ -231,6 +263,9 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   const f = { branch, tip, identityStop: shared.identityStop };
   if (!tip) return f;
   f.ahead = Number(gitOut(['rev-list', '--count', `refs/heads/${BASE}..${tip}`]) ?? 0);
+  f.blockCode = L.openBlockOf(o)?.code ?? null;
+  // The cheap stops (status, a hold, D+, the identity, no commits ahead, PARTIAL, a secret, an open block, migr_block).
+  if (!BM.eligibility(o, f).ok) return f;
   // The merge guard on the task's OWN diff (base...tip), as merge-track.mjs runs it: the custom helpers' agent files
   // are protected paths there too (RV-BM1).
   const MG = require('./lib/mergeGuard.js');
@@ -238,6 +273,36 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   const changes = nameStatus.code === 0 ? MG.readDiff(nameStatus.out) : [];
   const files = [...new Set(changes.flatMap((c) => c.paths))];
   f.files = files;
+  f.migration = o.migr_block ? null : (files.find((p) => MG.isMigrationPath(p, CONFIG.migrations)) ?? null);
+  const MH = require('./lib/mergeHooks.js');
+  f.mergeHooks = MH.HOOK_STEPS.some((s) => MH.hasHook(CONFIG, s));
+  f.ownerWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, shared.queue.resolved);
+  // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
+  const GE = require('./lib/gateEvidence.js');
+  // GL-6: the same list receive ran for this track (evidence.mjs trackGates), so its green evidence is not called stale.
+  const commands = trackGates(o, { tip }).commands;
+  // EX-S10 (review BM-2 L4): under off, only receive's gate_check ON THIS TIP counts as green; a missing or older one
+  // is 'missing' (the task merges solo, where mergeChecks reads it as before), never a free green in the batch.
+  if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : o.gate_check?.tip === tip && o.gate_check?.ok === true ? 'green' : 'missing';
+  else if (!commands.length) f.gate = 'off';
+  else {
+    // RV-BM2: a receive gate deferred (wide) or stopped at its budget with nothing red, on this tip: the batch gate decides,
+    // as receive's BATCH GATE DECIDES line says (lib/batchMerge.js receiveWaived). HF-1: so does a green entry on exactly
+    // this tip under an older gate setup ('stale', capped per batch with staleCap).
+    f.gate = BM.tipGate(o, tip, shared.entries(), { commands, setupHash: GE.setupHash(CONFIG.gates) });
+  }
+  const doneWhen = typeof o.done_when === 'string' ? o.done_when.trim() : '';
+  if (!doneWhen) f.done = 'off';
+  else if (GE_MODE === 'off') {
+    const last = o.done_check;
+    f.done = last?.tip === tip && last.command === doneWhen ? (last.ok ? 'green' : 'red') : 'missing';
+  } else {
+    const known = GE.latestDone(shared.entries(), { sha: tip, command: doneWhen, task: o.id });
+    f.done = !known ? 'missing' : known.ok === true ? 'green' : 'red';
+  }
+  // Everything up to the done command is known: a migration, merge hooks, an owner wait, a red or missing gate or done
+  // command sends the task solo before the guard, the review and the full diff are read.
+  if (!BM.eligibility(o, f).ok) return f;
   const guard = MG.assessGuard({
     changes,
     ownedFiles: o.owned_files ?? [],
@@ -260,39 +325,12 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   // A hotspot changed without the task's hotspot_patch (lib/hotspots.js unagreed, the paths merge-track.mjs reads).
   const H = require('./lib/hotspots.js');
   f.hotspots = H.unagreed(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)), o, H.hotspotsOf(CONFIG));
-  f.migration = o.migr_block ? null : (files.find((p) => MG.isMigrationPath(p, CONFIG.migrations)) ?? null);
-  const MH = require('./lib/mergeHooks.js');
-  f.mergeHooks = MH.HOOK_STEPS.some((s) => MH.hasHook(CONFIG, s));
-  f.blockCode = L.openBlockOf(o)?.code ?? null;
-  f.ownerWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
-  // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
-  const GE = require('./lib/gateEvidence.js');
-  // GL-6: the same list receive ran for this track (evidence.mjs trackGates), so its green evidence is not called stale.
-  const commands = trackGates(o, { tip }).commands;
-  // EX-S10 (review BM-2 L4): under off, only receive's gate_check ON THIS TIP counts as green; a missing or older one
-  // is 'missing' (the task merges solo, where mergeChecks reads it as before), never a free green in the batch.
-  if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : o.gate_check?.tip === tip && o.gate_check?.ok === true ? 'green' : 'missing';
-  else if (!commands.length) f.gate = 'off';
-  else {
-    // RV-BM2: a receive gate deferred (wide) or stopped at its budget with nothing red, on this tip: the batch gate decides,
-    // as receive's BATCH GATE DECIDES line says (lib/batchMerge.js receiveWaived). HF-1: so does a green entry on exactly
-    // this tip under an older gate setup ('stale', capped per batch with staleCap).
-    f.gate = BM.tipGate(o, tip, GE.readStore(GE.storeFile(FOLDER)).entries, { commands, setupHash: GE.setupHash(CONFIG.gates) });
-  }
-  const doneWhen = typeof o.done_when === 'string' ? o.done_when.trim() : '';
-  if (!doneWhen) f.done = 'off';
-  else if (GE_MODE === 'off') {
-    const last = o.done_check;
-    f.done = last?.tip === tip && last.command === doneWhen ? (last.ok ? 'green' : 'red') : 'missing';
-  } else {
-    const known = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, command: doneWhen, task: o.id });
-    f.done = !known ? 'missing' : known.ok === true ? 'green' : 'red';
-  }
   // The review gate and the review items, as merge reads them (mergeChecks).
   const RI = require('./lib/reviewItems.js');
   const reports = reviewReports(o);
   if (register) registerReviewItems(o.id, reports);
-  const fresh = read().tasks.find((x) => x.id === o.id) ?? o;
+  // A real run registered review items just now, so it reads the queue again; the plan and the pulse use the run's queue.
+  const fresh = (register ? read() : shared.queue).tasks.find((x) => x.id === o.id) ?? o;
   if (RI.requireOn(CONFIG)) {
     // REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check solo merge makes).
     const gate = RI.mergeGate(o, { tip, reports });
@@ -322,15 +360,16 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   if (QS.shareOf(CONFIG).on && files.some((p) => QS.sharedFile(p, CONFIG)))
     f.shareStop = 'it changes a shared queue file (the tracking guard runs in a solo merge)';
   else {
-    const added = gitRun(['diff', '--name-only', '-z', '--diff-filter=ACMR', `refs/heads/${BASE}...${tip}`, '--']);
+    // BM-AUDIT-2 (P1-1): the added and changed files from the name-status diff above (lib/batchMerge.js addedFiles), not a
+    // second git diff of the same range.
     const refused =
-      added.code !== 0
+      nameStatus.code !== 0
         ? 'its diff could not be read for what must stay out of git'
-        : QS.denyReason({ files: added.out.split('\0').filter(Boolean), cfg: CONFIG, cache: null, cli: CLI });
+        : QS.denyReason({ files: BM.addedFiles(changes), cfg: CONFIG, cache: null, cli: CLI });
     if (refused)
       f.shareStop = `${CONFIG.share?.trackingGuard === 'warn' ? 'share.trackingGuard warn (the solo merge merges it with a WARNING): ' : ''}${refused}`;
   }
-  f.ownerRowsStop = ownerRowsStop(o.id, { write: register });
+  f.ownerRowsStop = ownerRowsStop(o.id, { write: register, queue: shared.queue });
   f.pick = receivePick(o);
   return f;
 }
@@ -387,24 +426,28 @@ function runTimesNow() {
   return { ...BM.runTimes(rows, { gateRows, commands }), file };
 }
 
-/** The plan's cost lines: one per task in the chain with its pick, the COST line and the one VERDICT line. */
-function planVerdict(chain, setup) {
+/** The plan's cost lines: one per task in the chain with its pick, the COST line and the one VERDICT line (returned). */
+function planVerdict(chain, setup, say = (l) => console.log(l)) {
   for (const c of chain)
-    console.log(
+    say(
       `BATCH ${c.id}: ${c.pick == null ? 'pick unknown (no pick line in its receive gate log; counted as a full pick)' : `pick ${Math.round(c.pick * 100)} % of the test files`}`,
     );
   const t = runTimesNow();
   const cost = BM.batchCost({ shares: chain.map((c) => c.pick ?? null), Q: t.Q, F: t.F });
-  console.log(`COST: ${cost.text} (run times from ${t.file})`);
-  console.log(`VERDICT: ${BM.verdictLine({ ids: chain.map((c) => c.id), cost, minSize: setup.minSize })}`);
+  say(`COST: ${cost.text} (run times from ${t.file})`);
+  const verdict = BM.verdictLine({ ids: chain.map((c) => c.id), cost, minSize: setup.minSize });
+  say(`VERDICT: ${verdict}`);
+  return verdict;
 }
 
 /**
  * The pulse's batch item (cli/pulseCheck.mjs): with at least two tasks in review, their batch facts read-only (no review
  * items registered, nothing packed), and one `MERGE BATCH` line when lib/batchMerge.js batchTrigger holds. Never throws.
+ * BM-AUDIT-2 (P1-1): the pulse's own queue and its evidence reader (evidenceReader) are used, so the item reads neither
+ * queue.json nor the evidence store again.
  * @returns {{ ids: string[], line: string }|null}
  */
-export function batchPulseItem(queue) {
+export function batchPulseItem(queue, { entries = null } = {}) {
   try {
     const use = L.spaceUse(queue);
     if (use.review < 2) return null;
@@ -414,7 +457,7 @@ export function batchPulseItem(queue) {
       .filter((x) => x.status === 'review')
       .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
     const eligible = [];
-    const shared = batchShared();
+    const shared = batchShared({ queue, entries });
     let stale = 0;
     for (const o of review) {
       const f = batchFacts(o, tasks, { register: false, shared });
@@ -468,16 +511,25 @@ async function cmdMergeBatch() {
   }
   const folder = scratchpadFor(null) ?? FOLDER;
   if (!plan) guardBeforeMerge({ id: 'batch', force: false, folder });
-  const tasks = read().tasks;
+  const queue = read();
+  const tasks = queue.tasks;
   for (const id of ids) if (!tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
   const chosen = ids.length
     ? ids.map((id) => tasks.find((x) => x.id === id))
     : tasks.filter((x) => x.status === 'review').sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
   const candidates = [];
   const solo = [];
-  const shared = batchShared();
+  const shared = batchShared({ queue });
+  // BM-AUDIT-2 (P1-4.2): `--plan --json` (the auto batch's run, cli/pulseCheck.mjs autoRunSteps) prints one JSON line,
+  // { verdict, chain, solo, next, lines }, read with lib/batchMerge.js planFromJson; `lines` are the plan's text lines.
+  const json = plan && a.includes('--json');
+  const planLines = [];
+  const say = (l) => (json ? planLines.push(l) : console.log(l));
+  const sayPlan = (data) => {
+    if (json) console.log(JSON.stringify({ ...data, lines: planLines }));
+  };
   const heldSplit = RH.splitHeld(chosen, { cli: CLI, what: 'merge --batch' });
-  for (const l of heldSplit.lines) console.log(l);
+  for (const l of heldSplit.lines) say(l);
   let stale = 0;
   for (const o of heldSplit.keep) {
     const f = batchFacts(o, tasks, { register: !plan, shared });
@@ -492,13 +544,17 @@ async function cmdMergeBatch() {
       });
     else solo.push({ id: o.id, reason: e.reason });
   }
-  for (const s of solo) console.log(`SOLO ${s.id}: ${s.reason} (${CLI} merge ${s.id})`);
+  for (const s of solo) say(`SOLO ${s.id}: ${s.reason} (${CLI} merge ${s.id})`);
   if (candidates.length < setup.minSize) {
-    console.log(
+    say(
       `No batch: ${candidates.length} task(s) may go in one, and a batch needs ${setup.minSize}. ` +
         `${candidates.length ? `Merge ${candidates.map((c) => c.id).join(', ')} with ${CLI} merge <id>.` : ''}`.trim(),
     );
-    if (plan) console.log(`VERDICT: ${BM.verdictLine({ ids: candidates.map((c) => c.id), minSize: setup.minSize })}`);
+    if (plan) {
+      const verdict = BM.verdictLine({ ids: candidates.map((c) => c.id), minSize: setup.minSize });
+      say(`VERDICT: ${verdict}`);
+      sayPlan({ verdict: BM.verdictOf(verdict), chain: candidates.map((c) => c.id), solo, next: [] });
+    }
     if (lockCtl) lockCtl.release();
     process.exitCode = plan ? 0 : 1;
     return;
@@ -508,11 +564,15 @@ async function cmdMergeBatch() {
   const message = messageWriter();
   if (plan) {
     const p = BM.pack({ git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
-    console.log(`BATCH ${p.chain.map((c) => c.id).join(' ') || '(none)'} on ${BASE} ${short(mainHead)}: one gate run for ${p.chain.length} merge(s).`);
-    for (const c of p.chain) if (c.union.length) console.log(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
-    for (const w of p.waiting) console.log(`NEXT BATCH ${w.id}: ${w.reason}`);
-    planVerdict(p.chain, setup);
-    console.log(`Nothing was changed. Run it: ${CLI} merge --batch ${p.chain.map((c) => c.id).join(' ')}`);
+    say(`BATCH ${p.chain.map((c) => c.id).join(' ') || '(none)'} on ${BASE} ${short(mainHead)}: one gate run for ${p.chain.length} merge(s).`);
+    for (const c of p.chain) if (c.union.length) say(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
+    for (const w of p.waiting) say(`NEXT BATCH ${w.id}: ${w.reason}`);
+    const verdict = planVerdict(p.chain, setup, say);
+    say(`Nothing was changed. Run it: ${CLI} merge --batch ${p.chain.map((c) => c.id).join(' ')}`);
+    sayPlan({
+      verdict: BM.verdictOf(verdict), chain: p.chain.map((c) => c.id), solo,
+      next: p.waiting.map((w) => ({ id: w.id, reason: w.reason })),
+    });
     return;
   }
   // Staged changes in the main checkout, or uncommitted work in a file the batch changes, make the fast-forward fail at
@@ -654,10 +714,13 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   // as one argv word: no shell here, a slot of the gate queue as every heavy run (the same queue folder as gates.mjs),
   // and the time bound BATCH_TIMEOUT_MS.files around the wait and the run.
   const filesRun = (sha, commands) => {
-    if (injected) return BM.filesVerdict(injected({ step: 'batch-files', cmd: commands.join(' ; '), args: [], tip: sha, base: mainHead }).code);
+    // BM-AUDIT-2 (P1-3.2): the gate's own QUEUE_GATE_BASE and run kind (lib/batchMerge.js filesRunEnv), so the red files
+    // run as the batch gate ran them; the temp folder is the heavy run's own (cli/heavy.mjs, FR-22), as gates.mjs's.
+    const base = require('./lib/gateEnv.js').gateEnv(process.env).env;
+    for (const k of ['QUEUE_GATE_QUEUE_DIR', 'QUEUE_GATE_QUEUE']) if (process.env[k] != null) base[k] = process.env[k];
+    const env = BM.filesRunEnv(base, { base: mainHead });
+    if (injected) return BM.filesVerdict(injected({ step: 'batch-files', cmd: commands.join(' ; '), args: [], tip: sha, base: mainHead, env }).code);
     const cwd = copy.at(sha);
-    const { env } = require('./lib/gateEnv.js').gateEnv(process.env);
-    for (const k of ['QUEUE_GATE_QUEUE_DIR', 'QUEUE_GATE_QUEUE']) if (process.env[k] != null) env[k] = process.env[k];
     let red = false;
     for (const c of commands) {
       const heavyArgs = [path.join(HERE, 'queue.mjs'), 'heavy', '--', c];
@@ -927,10 +990,14 @@ function doneBatchTask(c, state) {
     doneCommand: !!o.done_when,
     reviewed: reviewerFindingsLines(o).length > 0,
   });
+  // BM-AUDIT-2 (P1-6): the first reviewer start is read from the time log BEFORE the queue edit, so the queue lock is
+  // never held while the log (several MB, and its monthly archives) is read. writeDoneRecord keeps an existing t_review.
+  const from = o.t_receive ?? null;
+  const reviewStart = o.t_review ? null : TK.firstReviewStart(readTimeLog({ from }), c.id, { types: L.REVIEWER_TYPES, from });
   edit((queue) => {
     const ox = queue.tasks.find((x) => x.id === c.id);
     if (!ox) return null;
-    BM.writeDoneRecord(ox, { verified, commit: c.commit, resume: Boolean(state.resumed), diffLines: c.diff_lines ?? null, name: c.name ?? null, reviewStart: (x) => TK.firstReviewStart(readTimeLog({ from: x.t_receive ?? null }), c.id, { types: L.REVIEWER_TYPES, from: x.t_receive ?? null }), batch: { tip: state.tip, base: state.base_before, tasks: state.landed.map((x) => x.id) } });
+    BM.writeDoneRecord(ox, { verified, commit: c.commit, resume: Boolean(state.resumed), diffLines: c.diff_lines ?? null, name: c.name ?? null, reviewStart, batch: { tip: state.tip, base: state.base_before, tasks: state.landed.map((x) => x.id) } });
     return null;
   });
   return null;
