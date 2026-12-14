@@ -18,6 +18,9 @@
 //             whose matcher takes Bash, PowerShell, Write or Edit (none, "*" or a pattern that matches one): such a hook
 //             can answer the guards' approval questions (approvals.ask, push.ownerAsk) without you. Only named, never
 //             changed: the hook may be yours on purpose (lib/approvalAsk.js permissionHookFindings).
+//   permissions  PERM-8: OK when Ravenseat's managed rules in .claude/settings.local.json match the Permission prompts
+//             switches; INFO before setup --settings wrote them; WARN per rule removed or changed by hand, or still there
+//             while its switch is off (checkPermissionRules). Tested in lib/__tests__/doctorPermissions.test.ts.
 //   away-mode INFO with approvals.mode, whether the owner is away now, and the open queued asks (lib/awayMode.js).
 //   node-modules  WARN when package.json lists dependencies and the main checkout's node_modules is missing, empty, or has
 //             no .bin and none of the packages (FR-51: a worktree removal through a junction emptied it); INFO when the
@@ -153,6 +156,113 @@ export function checkPermissionHooks({ root = MAIN_TREE, files = settingsFiles({
   ];
 }
 
+/** The Permission prompts groups (lib/settings/permissions.js), each one switch under the master permissions.enabled. */
+export const PERMISSION_GROUPS = Object.freeze(['queueRead', 'queueWork', 'gitLocal', 'folders', 'checkpoints', 'tests']);
+const PERMISSION_KINDS = Object.freeze({ allow: 'allow rule', ask: 'ask rule', additionalDirectories: 'working folder' });
+/** WARN rows the permissions row shows before one "and N more" row. */
+const PERMISSION_ROWS_MAX = 8;
+
+/** A JSON file: { value } | { missing: true } | { error }. */
+function readJsonFile(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    return e?.code === 'ENOENT' ? { missing: true } : { error: e?.code ?? e?.message ?? 'error' };
+  }
+  try {
+    return { value: JSON.parse(text) };
+  } catch (e) {
+    return { error: `does not parse (${e.message})` };
+  }
+}
+
+const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+
+/**
+ * permissions (PERM-8, plans/orchestrator-permissions-2026-12-07.md section 7 layer C): do the rules Ravenseat keeps in
+ * .claude/settings.local.json still match the Permission prompts switches? Prevents: a managed rule removed or changed
+ * by hand (or by "Yes, and don't ask again" or /fewer-permission-prompts) without anyone noticing, and a switch that is
+ * off while its rule still allows. Reads the record (<data folder>/permissions-managed.json, lib/permissionSync.js),
+ * the settings file and the switches (queue.config.json permissions, queue.json on top); the wanted rules come from the
+ * same generator setup uses (lib/permissionRules.js rulesFor), so the row and `setup --settings` never disagree.
+ *   OK    n rules in settings.local.json match the switches
+ *   INFO  no record: setup --settings has not written the rules yet (with the command); also when the switches are unknown
+ *   WARN  one row per rule: wanted but missing (removed or changed by hand, or never written), or still there while its
+ *         switch is off (written by Ravenseat: setup removes it; added by hand: setup leaves it), and a record or
+ *         settings file that does not parse. A rule the broad-permissions check (lib/broadPermissions.js) would flag
+ *         gets its words, so the two checks agree.
+ * Read only: nothing is written. Remove when: with the permission rules feature.
+ */
+export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = CONFIG, queueFile = FILE, queue } = {}) {
+  const PS = require('./lib/permissionSync.js');
+  const PRL = require('./lib/permissionRules.js');
+  const BP = require('./lib/broadPermissions.js');
+  const name = 'permissions';
+  const file = PS.FILE_REL;
+  const setup = `${CLI} setup --settings`;
+  if (cfg?.configError) return [info(name, `the permission switches are unknown (queue.config.json does not parse); ${file} not checked`, 'fix queue.config.json (its own doctor row names the error), then run doctor again')];
+  const q = queue !== undefined ? { value: queue } : readJsonFile(queueFile); // `queue`: the parsed queue.json (tests)
+  if (q.error) return [info(name, `the permission switches are unknown (queue.json: ${q.error}); ${file} not checked`, 'fix queue.json (its own doctor row names the error), then run doctor again')];
+
+  const recordPath = PS.recordFile(folder);
+  const rec = readJsonFile(recordPath);
+  if (rec.missing)
+    return [info(name, `${setup} has not written permission rules yet, so the Permission prompts switches change nothing in ${file}`, `${setup} --dry shows the rules; ${setup} writes them`)];
+  if (rec.error || !isPlain(rec.value))
+    return [warn(name, `${recordPath} ${rec.error ?? 'is not a JSON object'}: Ravenseat no longer knows which rules in ${file} it wrote`, `fix or delete it (deleting means no rule is removed), then ${setup}`)];
+  const cur = readJsonFile(path.join(root, '.claude', 'settings.local.json'));
+  const perms = cur.missing ? {} : isPlain(cur.value) ? cur.value.permissions ?? {} : null;
+  if (cur.error || !isPlain(perms))
+    return [warn(name, `${file} ${cur.error ?? 'has no permissions object'}: Ravenseat's permission rules cannot be checked`, `fix it, then ${setup}`)];
+
+  const switches = PS.switchesFor(cfg, q.value ?? null);
+  const base = { projectRoot: root, worktreeRoots: [], dataFolder: folder, gates: cfg?.gates };
+  const want = PRL.rulesFor({ ...base, switches });
+  const groups = PERMISSION_GROUPS.map((g) => [g, PRL.rulesFor({ ...base, switches: { enabled: true, [g]: true } })]);
+  const groupOf = (k, e) => groups.find(([, r]) => r[k].includes(e))?.[0] ?? null;
+  const masterOn = switches.enabled === true;
+  const found = [];
+  for (const k of Object.keys(PERMISSION_KINDS)) {
+    const inFile = strings(perms[k]);
+    const mine = strings(rec.value[k]);
+    const label = PERMISSION_KINDS[k];
+    for (const e of want[k]) {
+      if (inFile.includes(e)) continue;
+      const g = groupOf(k, e);
+      found.push(
+        mine.includes(e)
+          ? [`${label} ${e} (permissions.${g}) is missing from ${file}: removed or changed by hand`, `${setup} writes it again`]
+          : [`${label} ${e} is not in ${file}: permissions.${g} is on but the rule was never written`, `${setup} writes it`],
+      );
+    }
+    for (const e of [...new Set(inFile)]) {
+      if (want[k].includes(e)) continue;
+      const g = groupOf(k, e);
+      const off = !masterOn ? 'permissions.enabled is off' : g ? `permissions.${g} is off` : 'no switch writes it now';
+      const kind = k === 'allow' ? BP.kindOf(e) : null;
+      const broad = kind ? ` (the broad-permissions check: ${BP.KINDS[kind]})` : '';
+      if (mine.includes(e) && (k !== 'ask' || g))
+        found.push([`${label} ${e} is still in ${file} while ${off}${broad}`, `${setup} removes it (it is recorded as Ravenseat's)`]);
+      else if (mine.includes(e))
+        found.push([`${label} ${e} is still in ${file} while ${off}; it is not an ask rule Ravenseat writes, so setup leaves it`, `remove it from ${file} by hand if you do not want it`]);
+      else if (g && k !== 'ask')
+        found.push([
+          `${label} ${e} is still in ${file} while ${off}${broad}; Ravenseat did not write it (a hand edit, "Yes, and don't ask again" or /fewer-permission-prompts), so ${setup} leaves it`,
+          `remove it from ${file} by hand, or turn the switch on (${CLI} settings set ${off.split(' ')[0]} true)`,
+        ]);
+    }
+  }
+  if (!found.length) {
+    const n = want.allow.length + want.ask.length + want.additionalDirectories.length;
+    return [ok(name, masterOn ? `${n} rules in ${file} match your switches` : `permissions.enabled is off and no Ravenseat rule is left in ${file}`)];
+  }
+  const rows = found.slice(0, PERMISSION_ROWS_MAX).map(([m, f]) => warn(name, m, f));
+  if (found.length > PERMISSION_ROWS_MAX) rows.push(warn(name, `and ${found.length - PERMISSION_ROWS_MAX} more rule(s) in ${file} that do not match your switches`, setup));
+  return rows;
+}
+
 /** The commit to check for a done task: the stored merge commit when it resolves, else the branch when it exists. */
 function workRef(o) {
   for (const sha of [o?.merge_commit, o?.merge_sha]) {
@@ -278,4 +388,4 @@ export function checkCommitSigning({ cfg = CONFIG, setup = null } = {}) {
 }
 
 /** The checks in the order cmdDoctor prints them. */
-export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCostGuard, checkCommitSigning];
+export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkPermissionRules, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCostGuard, checkCommitSigning];
