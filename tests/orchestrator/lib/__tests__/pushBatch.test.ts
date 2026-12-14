@@ -18,6 +18,7 @@ import path from 'node:path';
 
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 import { assess } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const G = require('../../../../plugin/scripts/orchestrator/lib/queueGit.js');
 const C = require('../../../../plugin/scripts/orchestrator/lib/logic/commits.js');
@@ -343,7 +344,7 @@ function project(push: object, { red = false, extra = {} as Record<string, unkno
   const r = makeRepo();
   const data = path.join(r.root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(r.dir, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, ownerAsk: false, ...push }, ...extra }));
   const env = {

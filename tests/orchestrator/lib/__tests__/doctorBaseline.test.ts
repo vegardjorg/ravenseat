@@ -17,6 +17,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 const QUEUE = path.join(PLUGIN, 'scripts', 'orchestrator', 'queue.mjs');
@@ -52,8 +53,7 @@ function project({ config = {}, files = {}, loose = {}, env: extra = {} }: { con
   const data = path.join(os.tmpdir(), `queue-baseline-data-${path.basename(root)}`);
   temporary.push(data);
   fs.mkdirSync(data);
-  const queueFile = path.join(data, 'queue.json');
-  fs.writeFileSync(queueFile, JSON.stringify({ tasks: [], projects: {} }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(data, 'queue.config.json');
   const setConfig = (c: object) => fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: null }, ...c }));
   setConfig(config);
@@ -70,7 +70,7 @@ function project({ config = {}, files = {}, loose = {}, env: extra = {} }: { con
     write(l);
     written = Object.keys(l);
     setConfig(c);
-    fs.writeFileSync(queueFile, JSON.stringify(queue ?? { tasks: [], projects: {} }));
+    seedQueue(data, { projects: {}, extra: queue });
     fs.rmSync(path.join(data, 'claude'), { recursive: true, force: true });
     if (userClaude !== undefined) {
       fs.mkdirSync(path.join(data, 'claude'), { recursive: true });
@@ -617,7 +617,7 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     expect(shown).not.toContain('scripts/.queue/queue.json');
     // Set aside on the Checks tab (or a no in setup, the same dismiss): an important gap still shows in plain doctor
     // (owner decision 2026-11-18), as a key in a tracked file must not go quiet with the card; --all shows it too.
-    fs.writeFileSync(path.join(p.env.QUEUE_FOLDER, 'queue.json'), JSON.stringify({ tasks: [], projects: {}, checksPanel: { dismissed: ['allowlist-scan'] } }));
+    seedQueue(p.env.QUEUE_FOLDER, { projects: {}, extra: { checksPanel: { dismissed: ['allowlist-scan'] } } });
     r = p.run();
     expect(r.checks.filter((c) => c.name === 'allowlist').map((c) => c.status)).toEqual(['INFO']);
     expect(r.checks.filter((c) => c.name === 'gitignore').map((c) => c.status)).toEqual(['INFO']);

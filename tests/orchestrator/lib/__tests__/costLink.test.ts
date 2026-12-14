@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost');
@@ -223,7 +224,7 @@ describe('EFF-0a: doctor names the missing status line in one INFO row and chang
     g('commit', '-q', '-m', 'start');
     const data = path.join(root, 'data');
     fs.mkdirSync(data);
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+    seedQueue(data, { projects: {} });
     const configFile = path.join(root, 'queue.config.json');
     fs.writeFileSync(configFile, '{}');
     const home = path.join(root, 'claude-home');

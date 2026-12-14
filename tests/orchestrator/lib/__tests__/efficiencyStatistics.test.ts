@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
 import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SX = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections.js');
@@ -230,7 +231,7 @@ describe('ravenseat cost and the board agree (one fixture)', () => {
     fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
     g(['add', '--', 'README.md']);
     g(['commit', '-q', '-m', 'start']);
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue));
+    seedQueue(folder, { projects: {}, extra: { created: queue.created, changelog: [] }, tasks: queue.tasks.map((t) => ({ domain: 'd', mission: 'm', ...t })) });
     fs.writeFileSync(log, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({}));

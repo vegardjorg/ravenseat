@@ -19,6 +19,7 @@ import path from 'node:path';
 import * as GE from '../../../../plugin/scripts/orchestrator/lib/gateEvidence';
 import * as GQ from '../../../../plugin/scripts/orchestrator/lib/gateQueue';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const A = 'a'.repeat(40);
 const LIB = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'gateEvidence.js');
@@ -162,9 +163,7 @@ describe('ravenseat merge --resume and the done command (RACE-1)', () => {
       content_min: 30, depends_on: [], waiting_on: [], owned_files: ['a.txt'], started: '2026-01-01T00:00:00.000Z', branch: 'queue/A',
     };
     const queueFile = path.join(folder, 'queue.json');
-    const writeQueue = () =>
-      fs.writeFileSync(queueFile, JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks: [task] }));
-    writeQueue();
+    seedQueue(folder, { now: '2026-01-01T00:00:00.000Z', extra: { next_migr: 3600 }, tasks: [task] });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
     // The merge runner (as __tests__/queueMergeResume.test.ts): plain git for the merge, a scenario file for the other steps.

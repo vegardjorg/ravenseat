@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const C = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts.js');
@@ -172,7 +173,7 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
       limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
       next_migr: 100,
     };
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
+    seedQueue(folder, { limits: queue.limits, extra: { question: queue.question, resolved: [], resolutions: {}, next_migr: 100 }, tasks: queue.tasks });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(
       configFile,

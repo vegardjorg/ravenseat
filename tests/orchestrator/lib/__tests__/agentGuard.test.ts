@@ -18,6 +18,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 import { describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const AG = require('../../../../plugin/scripts/orchestrator/lib/agentGuard.js');
@@ -181,7 +182,7 @@ describe('B3: the hooks end to end read the setting', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-b3-'));
     const folder = path.join(root, 'q');
     fs.mkdirSync(folder);
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+    seedQueue(folder);
     const file = path.join(root, config ? 'queue.config.json' : 'no-config.json');
     if (config) fs.writeFileSync(file, JSON.stringify(config));
     const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: file };

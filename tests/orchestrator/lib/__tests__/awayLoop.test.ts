@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const W = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as any;
@@ -146,7 +147,7 @@ describe('hook-context.mjs: the owner is back (FL-5 item 2) and the offer (item 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-away-loop-'));
     config = {};
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ tasks: [], limits: {}, next_migr: 100 }));
+    seedQueue(folder, { extra: { next_migr: 100 } });
     run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']);
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));

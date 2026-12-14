@@ -14,6 +14,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, appendFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type TrackAnswer = null | { key: string; cause: string; message: string; compactions: number };
 
@@ -451,7 +452,7 @@ describe('the track hooks as processes (echoed payload)', () => {
   });
 
   it('hook-after-compact: one session row per compaction, orchestrator only for the bound session', () => {
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+    seedQueue(folder);
     writeFileSync(join(folder, 'orchestrator.json'), JSON.stringify({ session_id: 'orch' }));
     // QUEUE_GIT: a folder that is not a repo, so the unpushed count never reads the real repo.
     const env = { QUEUE_GIT: folder };

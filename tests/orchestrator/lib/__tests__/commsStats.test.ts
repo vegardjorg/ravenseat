@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CS = require('../../../../plugin/scripts/orchestrator/lib/commsStats.js') as any;
@@ -241,7 +242,7 @@ describe('ravenseat stats comms (CLI)', () => {
   });
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'comms-stats-'));
   temporary.push(folder);
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks: [] }));
+  seedQueue(folder, { projects: {} });
   const hour = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
   const lines = [user(hour(3), 'forklar dette'), say(hour(3), 'Recommendation: yes.'), user(hour(2), 'ok'), say(hour(2), long(1500))];
   const transcripts = path.join(folder, 'transcripts');

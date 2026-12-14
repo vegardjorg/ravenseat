@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const H = require('../../../../plugin/scripts/orchestrator/lib/hotspots.js');
@@ -99,7 +100,7 @@ describe('the merge', () => {
     g('switch', '-q', 'main');
     const data = path.join(repo, 'data');
     fs.mkdirSync(data);
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A', status: 'review', branch: 'queue/A', owned_files: ['src/a.ts'] }] }));
+    seedQueue(data, { tasks: [{ id: 'A', title: 'A', domain: 'd', class: 'K', mission: 'm', status: 'review', branch: 'queue/A', owned_files: ['src/a.ts'] }] });
     const cfg = path.join(repo, 'cfg.json');
     fs.writeFileSync(cfg, JSON.stringify({ baseBranch: 'main', hotspots: ['src/routes.ts'] }));
     const env = { ...process.env, QUEUE_ROOT: repo, QUEUE_CONFIG: cfg, QUEUE_FOLDER: data, QUEUE_TIME_LOG: path.join(data, 'times.jsonl') };
