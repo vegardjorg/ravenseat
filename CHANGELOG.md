@@ -78,6 +78,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - the evidence lock has a waiting line (a merge's gate first, then by arrival), pulse-check's GATE QUEUE line names its waiters and holder, and a merge's gate prints a heartbeat while it waits.
 - the test pick no longer takes a folder name in a path.join/resolve call (scripts/orchestrator/queue.mjs) as the orchestrator command, so a change under cli/ picks about 40 fewer tests.
 - a mission file in a queue data folder outside the project (QUEUE_DIR, a temp copy) is read again by batch pack, the prompt build, add and cloud-package; the mission path name, link and containment rules still apply there.
+- after a compaction the stop or drain state, active tasks, next decision and owner messages always fit; rules, questions, handover and queue view have their own caps, and other sessions keep their reminder state.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.

@@ -1,0 +1,270 @@
+// =============================================================
+// afterCompactBudget.test.ts (TOKEN-17): the after-compact text reserves room for its core first (the stop or drain
+// state, the active tasks, the next decision, the owner's last messages, the resume instruction), and the rules, the
+// "Now" part, the other questions and the queue view each have their own cap, so a long question list or a long rule
+// block never cuts the core. Questions are shown whole (never cut inside a choice); the rest by count and id. The quiet
+// reminder state is forgotten per session after a compaction, so another session's records survive. Pure logic and
+// small temp files only; the hooks as processes are in tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts.
+// =============================================================
+import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+type Q = { sp: string; text?: string | null; recommendation?: string | null; choices?: string[] };
+type Active = { id: string; status: string; title: string };
+/* eslint-disable @typescript-eslint/no-require-imports */
+const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard.js') as {
+  STANDARD: object;
+  AFTER_COMPACT_MAX_DRAW: number;
+  AFTER_COMPACT_CAPS: Record<string, number>;
+  activeTasks: (queue: unknown) => Active[];
+  afterCompactText: (input: Record<string, unknown>) => string;
+};
+const W = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as {
+  quietFile: (folder: string) => string | null;
+  quietSays: (ids: string[], o: Record<string, unknown>) => boolean;
+  quietForget: (state: unknown, sid: string) => { write: boolean; state: { lines: Record<string, { ids: string[] }> } };
+  forgetQuiet: (folder: string | null, o?: { file?: string | null; session?: string | null }) => boolean;
+  hookQuietSession: (sid: string | null | undefined) => string | null;
+  decideLine: (queue: unknown, o?: Record<string, unknown>) => string | null;
+};
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const g = KV.STANDARD;
+const MAX = KV.AFTER_COMPACT_MAX_DRAW;
+const DRAIN = 'Queue drained since 2026-12-14 08:00 UTC (owner break); `ravenseat resume` to start new tracks.';
+const ACTIVE: Active[] = [
+  { id: 'TOKEN-17', status: 'running', title: 'After-compact budget' },
+  { id: 'TOKEN-9', status: 'review', title: 'Test command' },
+  { id: 'HOTFIX-142', status: 'picked', title: 'Mission files' },
+];
+const DECIDE = '3 waiting on you: Q-1, Q-2, Q-3, I recommend: Option A';
+const OWNER = 'The owner\'s last messages (verbatim, redacted):\n  - "stopp køen, ikke start noe nytt før jeg sier fra"';
+/** n questions with a long text and three choices each. */
+const manyQuestions = (n: number, textLen = 300): Q[] =>
+  Array.from({ length: n }, (_, i) => ({
+    sp: `Q-${i + 1}`,
+    text: `Question ${i + 1} ${'t'.repeat(textLen)}`,
+    recommendation: 'choice 1',
+    choices: [`choice 1 of Q-${i + 1}: keep it`, `choice 2 of Q-${i + 1}: drop it`, `choice 3 of Q-${i + 1}: later`],
+  }));
+const full = (extra: Record<string, unknown> = {}) =>
+  KV.afterCompactText({
+    show: 'ACTIVE (3):\n' + 'x'.repeat(50_000),
+    question: manyQuestions(60),
+    unpushed: 2,
+    base: 'main',
+    compactions: 3,
+    g,
+    now: 'n'.repeat(6_000),
+    rules: '## Orchestrator rules\n' + Array.from({ length: 200 }, (_, i) => `- rule ${i} ${'r'.repeat(60)}`).join('\n'),
+    drain: DRAIN,
+    active: ACTIVE,
+    decide: DECIDE,
+    owner: OWNER,
+    away: 'Away mode: on until 18:00.',
+    restore: 'Shell and git:\n- one\n- two',
+    ...extra,
+  });
+
+describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
+  it('a long question list, a long rule block, a long "Now" and a long queue never cut the stop state or the active tasks', () => {
+    const t = full();
+    expect(t.length).toBeLessThanOrEqual(MAX);
+    expect(t).toContain(DRAIN);
+    for (const a of ACTIVE) expect(t).toContain(`${a.id} (${a.status})`);
+    expect(t).toContain('Active tasks (3): ');
+    expect(t).toContain(`Next decision: ${DECIDE}`);
+    expect(t).toContain('RESUME NOW');
+    expect(t).toMatch(/Full state: .*show.*decide/);
+    expect(t).toContain('Away mode: on until 18:00.');
+    // The core comes before every capped part.
+    const coreEnd = t.indexOf('Full state:');
+    for (const later of ['## Orchestrator rules', 'Open owner questions', 'The queue (ravenseat show):'])
+      expect(t.indexOf(later)).toBeGreaterThan(coreEnd);
+  });
+
+  it('a stop message from the owner survives everything long around it', () => {
+    const t = full();
+    expect(t).toContain('stopp køen, ikke start noe nytt før jeg sier fra');
+    expect(t.indexOf('stopp køen')).toBeLessThan(t.indexOf('## Orchestrator rules'));
+  });
+
+  it('a long project rule block is cut at its own cap with a marker, and the core and the questions head stay', () => {
+    const t = full({ rules: '## Orchestrator rules\n' + 'rule line\n'.repeat(5_000) });
+    expect(t.length).toBeLessThanOrEqual(MAX);
+    expect(t).toContain('rules truncated; read "## Orchestrator rules"');
+    const rules = t.slice(t.indexOf('## Orchestrator rules'), t.indexOf('rules truncated'));
+    expect(rules.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.rules);
+    expect(t).toContain(DRAIN);
+    expect(t).toContain('Active tasks (3): ');
+    expect(t).toMatch(/Open owner questions \(60\):/);
+  });
+
+  it('questions are whole entries: every shown one has all its choices; the rest are named by count and id', () => {
+    const qs = manyQuestions(60);
+    const t = full({ question: qs });
+    const shown = qs.filter((q) => t.includes(`  ${q.sp}: `));
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.length).toBeLessThan(qs.length);
+    for (const q of shown) for (const c of q.choices ?? []) expect(t).toContain(c);
+    // No choice of a question that is not shown is in the text (no entry is cut in half).
+    for (const q of qs.filter((x) => !shown.includes(x))) expect(t).not.toContain(`choice 1 of ${q.sp}:`);
+    const over = t.split('\n').find((l) => l.includes('more not shown here')) ?? '';
+    expect(over).toContain(`${qs.length - shown.length} more not shown here: Q-${shown.length + 1}`);
+    expect(over).toMatch(/ravenseat decide/);
+  });
+
+  it('a question too big for the room is never cut: it goes to the count and id line', () => {
+    const huge: Q = { sp: 'Q-BIG', text: 'short', choices: Array.from({ length: 40 }, (_, i) => `option ${i} ${'o'.repeat(150)}`) };
+    const t = full({ question: [huge] });
+    expect(t).not.toContain('option 0 ');
+    expect(t).toContain('1 more not shown here: Q-BIG');
+  });
+
+  it('a short input keeps every part whole, as before', () => {
+    const t = KV.afterCompactText({
+      show: 'ACTIVE (1):\n  X  running  queue/X',
+      question: [{ sp: 'Q1', text: 'Should we?', recommendation: 'yes', choices: ['yes', 'no'] }],
+      unpushed: 0,
+      compactions: 1,
+      g,
+      now: '- current state',
+      rules: '## Orchestrator rules\n- one',
+      active: [],
+    });
+    expect(t).toContain('Active tasks: none.');
+    expect(t).toContain('Q1: Should we? (recommendation: yes)\n    1. yes\n    2. no');
+    expect(t).toContain('- current state');
+    expect(t).toContain('ACTIVE (1):\n  X  running  queue/X');
+    expect(t).not.toContain('truncated');
+    expect(t).not.toContain('Next decision');
+  });
+
+  it('a decide line longer than its cap is left out whole (so the hook never acknowledges a cut line)', () => {
+    const long = `1 waiting on you: Q-1, I recommend: ${'z'.repeat(KV.AFTER_COMPACT_CAPS.decide)}`;
+    expect(full({ decide: long })).not.toContain('Next decision');
+  });
+
+  it('many active tasks: whole entries within the cap and +k more', () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ id: `T-${i}`, status: 'running', title: 'a title' }));
+    const line = full({ active: many }).split('\n').find((l) => l.startsWith('Active tasks (50): ')) ?? '';
+    expect(line.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.active);
+    expect(line).toMatch(/; \+\d+ more \(ravenseat show\)$/);
+  });
+
+  it('activeTasks: running, picked and review, in queue order; nothing for a broken queue', () => {
+    const queue = {
+      tasks: [
+        { id: 'A', status: 'waiting', title: 'a' },
+        { id: 'B', status: 'running', title: 'b' },
+        { id: 'C', status: 'done' },
+        { id: 'D', status: 'review' },
+        { id: 'E', status: 'picked', title: 'e' },
+        null,
+      ],
+    };
+    expect(KV.activeTasks(queue)).toEqual([
+      { id: 'B', status: 'running', title: 'b' },
+      { id: 'D', status: 'review', title: '' },
+      { id: 'E', status: 'picked', title: 'e' },
+    ]);
+    expect(KV.activeTasks({ tasks: 'x' })).toEqual([]);
+    expect(KV.activeTasks(null)).toEqual([]);
+  });
+});
+
+describe('the quiet reminder is forgotten per session after a compaction (TOKEN-17)', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const folder = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'token17-quiet-'));
+    dirs.push(d);
+    return d;
+  };
+  const read = (f: string) => JSON.parse(fs.readFileSync(f, 'utf8')) as { lines: Record<string, unknown> };
+
+  it('quietForget (pure): only the records of the given session id go, the hook key and the cursor key alike', () => {
+    const state = {
+      lines: {
+        'decide hook|s1': { ids: ['Q-1'] },
+        'waiting queue A|s1': { ids: ['Q-1'] },
+        'decide hook|s2': { ids: ['Q-1'] },
+        'waiting queue B|s2': { ids: ['Q-2'] },
+        'waiting -': { ids: [] },
+      },
+    };
+    const r = W.quietForget(state, 's1');
+    expect(r.write).toBe(true);
+    expect(Object.keys(r.state.lines).sort()).toEqual(['decide hook|s2', 'waiting -', 'waiting queue B|s2']);
+    // A session id that is only a part of another one is not matched.
+    expect(W.quietForget({ lines: { 'decide hook|s10': { ids: [] } } }, 's1').write).toBe(false);
+    expect(W.quietForget(null, 's1')).toEqual({ write: false, state: { lines: {} } });
+  });
+
+  it('two sessions, two compactions: the other session keeps its record both times', () => {
+    const dir = folder();
+    const file = W.quietFile(dir) as string;
+    expect(file).toBeTruthy(); // the waiting-line family row (lib/store/families.js)
+    const s1 = { folder: dir, kind: 'decide', session: W.hookQuietSession('s1') };
+    const s2 = { folder: dir, kind: 'decide', session: W.hookQuietSession('s2') };
+    expect(W.quietSays(['Q-1'], s1)).toBe(true);
+    expect(W.quietSays(['Q-1'], s2)).toBe(true);
+    for (let round = 0; round < 2; round++) {
+      expect(W.forgetQuiet(dir, { session: 's1' })).toBe(true);
+      expect(Object.keys(read(file).lines)).toEqual(['decide hook|s2']);
+      // s2 is not reminded again by s1's compaction; s1 is.
+      expect(W.quietSays(['Q-1'], s2)).toBe(false);
+      expect(W.quietSays(['Q-1'], s1)).toBe(true);
+      expect(W.quietSays(['Q-1'], s1)).toBe(false);
+    }
+  });
+
+  it('backward compatible: without a session the whole file goes; a missing or old file is handled', () => {
+    const dir = folder();
+    const file = W.quietFile(dir) as string;
+    expect(file).toBeTruthy();
+    // An entry written before TOKEN-17 (same format, keyed by kind and session) still reads and is forgotten per session.
+    fs.writeFileSync(file, JSON.stringify({ lines: { 'waiting queue A|s1': { ids: ['Q-1'], at: '2026-12-01T00:00:00.000Z' }, 'decide hook|s2': { ids: ['Q-1'], at: '2026-12-01T00:00:00.000Z' } } }));
+    expect(W.quietSays(['Q-1'], { folder: dir, kind: 'decide', session: 'hook|s2' })).toBe(false);
+    expect(W.forgetQuiet(dir, { session: 's1' })).toBe(true);
+    expect(Object.keys(read(file).lines)).toEqual(['decide hook|s2']);
+    expect(W.forgetQuiet(dir)).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    // Nothing on file: nothing to forget, never throws.
+    expect(W.forgetQuiet(dir, { session: 's1' })).toBe(true);
+    fs.writeFileSync(file, '{broken');
+    expect(W.forgetQuiet(dir, { session: 's1' })).toBe(true);
+    expect(W.forgetQuiet(null)).toBe(false);
+  });
+
+  it('hookQuietSession: one key for giving and acknowledging the reminder; null without a session id', () => {
+    expect(W.hookQuietSession('abc')).toBe('hook|abc');
+    expect(W.hookQuietSession(null)).toBeNull();
+    expect(W.hookQuietSession('')).toBeNull();
+  });
+});
+
+describe('decideLine: a changed recommendation gives the line again with the same ids (TOKEN-17)', () => {
+  const NOW = Date.parse('2026-12-14T12:00:00.000Z');
+  const queueWith = (recommendation: string) => ({
+    tasks: [{ id: 'T1', title: 'T1', domain: 'client', class: 'K', status: 'waiting', mission: 'x', waiting_on: ['Q-1'] }],
+    question: { 'Q-1': { text: 'Pick?', recommendation, added_at: new Date(NOW - 60_000).toISOString() } },
+  });
+  let dir = '';
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('same ids and recommendation: quiet; a new recommendation: the line; reminder full: every time', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token17-rec-'));
+    expect(W.quietFile(dir)).toBeTruthy();
+    const quiet = { folder: dir, session: 'hook|s1' };
+    expect(W.decideLine(queueWith('Option A'), { now: NOW, quiet })).toMatch(/^1 waiting on you: Q-1, I recommend: Option A$/);
+    expect(W.decideLine(queueWith('Option A'), { now: NOW, quiet })).toBeNull();
+    expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet })).toMatch(/I recommend: Option B$/);
+    expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet })).toBeNull();
+    expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet, reminder: 'full' })).toMatch(/Option B$/);
+  });
+});

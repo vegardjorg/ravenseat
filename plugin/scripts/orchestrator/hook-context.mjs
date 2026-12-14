@@ -322,7 +322,8 @@ function waitingReminder(input) {
     const OW = require('./lib/ownerWait.js');
     if (OW.inTrackSession(input)) return null;
     // U3 (audit 12.12 section 4.1): OQ-QUIET, the line only when the set of waiting ids changed in this session.
-    const quiet = { folder: QUEUE_FOLDER, session: input.session ? `hook|${input.session}` : null };
+    // TOKEN-17: the same session key hook-after-compact.mjs acknowledges a fitted reminder under (hookQuietSession).
+    const quiet = { folder: QUEUE_FOLDER, session: OW.hookQuietSession(input.session) };
     const line = OW.decideLine(readJson(QUEUE_FILE), { reminder, now: Date.now(), quiet });
     return line ? { additionalContext: line } : null;
   } catch {
