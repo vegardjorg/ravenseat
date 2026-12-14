@@ -193,7 +193,9 @@ describe('through the hooks as hooks.json wires them', () => {
       ['guard-ask', 'write'],
       ['guard-deny', 'write'],
     ]);
-    const off = project({ config: { approvals: { ask: false } }, tasks: [task('A')] });
+    // PERM-12: the merge override asks with approvals.ask off while permissions.queueWork is on (the default; held in
+    // redteam/permissionRules.test.ts), so this off case turns that group off too.
+    const off = project({ config: { approvals: { ask: false }, permissions: { queueWork: false } }, tasks: [task('A')] });
     expect(decide(off, 'Write', { file_path: path.join(off.repo, 'CLAUDE.md'), content: 'x' }).decision).toBeNull();
     expect(decide(off, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision).toBeNull();
   }, 60_000);

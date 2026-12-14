@@ -3,7 +3,12 @@
 //
 // init writes the data folder and an empty queue (never touches an existing one), mode reads or writes the lite/full
 // mode, add takes one task, a list or a lite title (with the small-task guard, the batch queue and the plan links),
-// and classify proposes (or with --execute sets) the project of tasks.
+// and classify proposes (or with --execute sets) the project of tasks. task-checks (PLAN-1 / AUDIT-1) runs add's
+// zero-token checks (lib/startChecks.js addCheckLines) over the open tasks without writing.
+//
+// new_files (PLAN-1, a task field): the owned files the task creates. add refuses an owned file that is not on the base
+// branch and looks like a typo of one that is ("did you mean"), unless new_files (or "path (new)" in the text) marks it
+// new; each new_files entry must also be in owned_files.
 //
 // Why a module: queue.mjs was one file of about 6,300 lines. It is now a thin entry point (the usage comment and the
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
@@ -20,7 +25,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
-  require, startCheckLines, readMission, pathProbes,
+  require, startCheckLines, readMission, pathProbes, BASE, GIT_ROOT,
 } from './context.mjs';
 import { highestMigr, logTime } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
@@ -332,6 +337,17 @@ export function cmdAdd() {
   if (ownedGlobs.errors.length) die(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`);
   const newExists = newPathsThatExist(newOnes);
   if (newExists.length) die(`Nothing added:\n  ${newExists.join('\n  ')}`);
+  // PLAN-1 (lib/startChecks.js addCheckLines): an owned file that is not on the base branch, is not marked new (the
+  // new_files field or "(new)") and looks like a typo of a file that is there refuses the add with "did you mean"; a
+  // malformed new_files, or one the task does not own, too. The base file list is read once (null: no refusal).
+  const baseFiles = !LITE && sc().setup(CONFIG).addChecks ? baseFileList() : null;
+  const addErrors = [];
+  for (const n of newOnes) {
+    if (!n || typeof n !== 'object') continue;
+    const { errors } = sc().addCheckLines(withMissionText(n), { config: CONFIG, baseFiles, lite: LITE, ravenseat: CLI });
+    for (const e of errors) addErrors.push(`${n.id ?? '(without id)'}: ${e}`);
+  }
+  if (addErrors.length) die(`Nothing added:\n  ${addErrors.join('\n  ')}`);
   // CHANGELOG-FRAG-1: no task owns CHANGELOG.md; the track writes changelog.d/<id>.md and merge folds it in.
   const CF = require('./lib/changelogFrag.js');
   // Review 13.12 P2: these lines are said after the add has passed validation and been saved, never before a
@@ -560,6 +576,10 @@ export function cmdAdd() {
   // A task in an accepted sensitive zone (PG-5, lib/catalogZones.js noteLine): one NOTE line each. Advice
   // only; nothing is read while no zone is accepted.
   const zoneNotes = zoneNoteLines(newOnes);
+  // PLAN-1: the add checks' lines (lib/startChecks.js addCheckLines): a missing owned file that may be new, a new_files
+  // entry that exists, the test file of an owned source file, files shared with another task without a depends_on path,
+  // a temporary path, an efficiency task without its measurement. Not for a track's proposal (as the start checks).
+  const addLines = track ? [] : addCheckAfter(newOnes, baseFiles);
   // --answer-json (the board and scripts): one JSON line instead of the text, with the link problems in it.
   if (a.includes('--answer-json')) {
     console.log(
@@ -575,6 +595,7 @@ export function cmdAdd() {
         ...(notBuilding.length ? { notBuilding } : {}),
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
+        ...(addLines.length ? { addChecks: addLines } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
         ...(filesQuestions.length
           ? {
@@ -625,9 +646,10 @@ export function cmdAdd() {
     for (const [wrong, right] of Object.entries(WRONG_NAMES))
       if (Object.hasOwn(n, wrong)) console.log(`WARNING: ${n.id}: the queue does not read "${wrong}"; the field is ${right}.`);
   // Any other field no task has (lib/taskFields.js), with the nearest known one: `owns` for owned_files (live test).
+  // PLAN-1: new_files is read here (lib/startChecks.js addCheckLines), so it is no unknown field whatever the list says.
   const TF = require('./lib/taskFields.js');
   for (const n of newOnes)
-    for (const u of TF.unknownFields(n, Object.keys(WRONG_NAMES))) console.log(TF.unknownFieldWarning(n.id, u));
+    for (const u of TF.unknownFields(n, [...Object.keys(WRONG_NAMES), 'new_files'])) console.log(TF.unknownFieldWarning(n.id, u));
   // CX-0a fix round 1 (L4): a client that only runs read-only here, given writing work (class K, D or D+).
   for (const n of newOnes) {
     const cw = TF.clientWarning(n);
@@ -637,6 +659,7 @@ export function cmdAdd() {
   for (const line of notBuilding) console.log(line);
   if (largeBatch) console.log(largeBatch);
   for (const line of zoneNotes) console.log(line);
+  for (const line of addLines) console.log(line);
   // Owning a protected path is what lets a change there past the merge guard, so it should not happen unnoticed.
   const protectedPaths = autoAcceptContext(read()).protectedPaths;
   for (const n of newOnes) {
@@ -875,6 +898,98 @@ function noOwnedFilesLine(n, protectedPaths) {
   } catch {
     return null; // error-ignored: a warning line, never a stop of the add
   }
+}
+
+/** The task with its mission as text (a mission file is read), for the pure checks in lib/startChecks.js. */
+function withMissionText(n) {
+  try {
+    return { ...n, mission: n?.mission == null ? '' : (readMission(n).text ?? '') };
+  } catch {
+    return { ...n, mission: '' }; // error-ignored: an unreadable mission file costs the text checks, never the add
+  }
+}
+
+/**
+ * PLAN-1: the base branch's files (git ls-tree of refs/heads/<base> in the queue's repo), or null when git cannot list
+ * them (no repo, no base branch): the checks then refuse nothing. GIT_* repo variables are dropped, as taskEdit's baseGit.
+ */
+function baseFileList() {
+  const env = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_REPLACE_REF_BASE', 'GIT_NAMESPACE'])
+    delete env[k];
+  if (!BASE || !GIT_ROOT) return null;
+  const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.quotepath=off', '-C', GIT_ROOT, 'ls-tree', '-r', '--name-only', `refs/heads/${BASE}`], {
+    encoding: 'utf8',
+    env,
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (r.status !== 0 || typeof r.stdout !== 'string') return null;
+  return r.stdout.split(/\r?\n/).filter(Boolean);
+}
+
+/**
+ * PLAN-1: the add checks' lines for the tasks just added, against the queue as written (lib/startChecks.js
+ * addCheckLines; the rank is the queue's score, so "a higher-ranked waiting task" is the one the queue starts first).
+ * A failure costs the lines, never the add.
+ */
+function addCheckAfter(newOnes, baseFiles) {
+  try {
+    const queue = read();
+    const tasks = queue.tasks ?? [];
+    const rank = (t) => L.score(t, tasks, Date.now(), queue.projects ?? {});
+    const out = [];
+    for (const n of newOnes) {
+      if (!n || typeof n !== 'object') continue;
+      const stored = tasks.find((x) => x.id === n.id) ?? n;
+      out.push(...sc().addCheckLines(withMissionText({ ...stored, mission: n.mission }), { config: CONFIG, baseFiles, tasks, rank, lite: LM.isLite(CONFIG), ravenseat: CLI }).lines);
+    }
+    return out;
+  } catch {
+    return []; // error-ignored: advice lines; the tasks are already added
+  }
+}
+
+/** The statuses `task-checks` looks at: the tasks that have not started yet. */
+const TASK_CHECK_STATUSES = ['proposed', 'waiting'];
+
+/**
+ * `ravenseat task-checks [<id>...] [--json]` (PLAN-1 / AUDIT-1): the add checks (lib/startChecks.js addCheckLines) over
+ * the open tasks (proposed and waiting), or the named ones, without writing anything. What add would refuse now is an
+ * ERROR line here, since the task is already in the queue. Exit 0 always: advice for the orchestrator and the owner,
+ * which a by-hand audit did before (69 tasks with problems on 10.12).
+ */
+export function cmdTaskChecks() {
+  const ids = positional(1, []).filter((x) => !String(x).startsWith('--'));
+  const json = a.includes('--json');
+  const LITE = LM.isLite(CONFIG);
+  if (LITE || !sc().setup(CONFIG).addChecks) {
+    const why = LITE ? 'lite mode has no ownership' : 'planChecks.addChecks is false';
+    if (json) console.log(JSON.stringify({ ok: true, checked: 0, tasks: [], off: why }));
+    else console.log(`task-checks: nothing checked (${why}).`);
+    return;
+  }
+  const queue = read();
+  const tasks = queue.tasks ?? [];
+  const unknown = ids.filter((id) => !tasks.some((x) => x.id === id));
+  if (unknown.length) die(`task-checks: unknown task(s): ${unknown.join(', ')}`);
+  const pick = ids.length ? tasks.filter((x) => ids.includes(x.id)) : tasks.filter((x) => TASK_CHECK_STATUSES.includes(x.status));
+  const baseFiles = baseFileList();
+  const rank = (t) => L.score(t, tasks, Date.now(), queue.projects ?? {});
+  const found = [];
+  for (const t of pick) {
+    const r = sc().addCheckLines(withMissionText(t), { config: CONFIG, baseFiles, tasks, rank, ravenseat: CLI });
+    const lines = [...r.errors.map((e) => `ERROR: ${t.id}: ${e} (add would refuse this now)`), ...r.lines];
+    if (lines.length) found.push({ id: t.id, errors: r.errors, lines });
+  }
+  if (json) {
+    console.log(JSON.stringify({ ok: true, checked: pick.length, baseFiles: baseFiles != null, tasks: found }));
+    return;
+  }
+  for (const f of found) for (const l of f.lines) console.log(l);
+  console.log(
+    `task-checks: ${pick.length} task(s) checked, ${found.length} with findings` +
+      `${baseFiles == null ? ' (no base branch file list: the owned-path check was skipped)' : ''}.`,
+  );
 }
 
 /**

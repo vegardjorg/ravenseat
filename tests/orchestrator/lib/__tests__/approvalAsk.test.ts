@@ -67,6 +67,71 @@ describe('ASK-OFF: overrideFinding with approvals.ask off keeps only a GitHub wr
   });
 });
 
+// PERM-12 (owner answer on PERM-9, 12.12): with approvals.ask off and the queueWork group on, its allow rules would pass
+// an override without Claude Code's prompt, so the override flags on a call those rules cover still ask.
+describe('PERM-12: override flags ask with approvals.ask off while queueWork is on', () => {
+  const R = 'raven' + 'seat';
+  const WORK = { ask: false, queueWork: true, boardPort: 2000 };
+  it.each([
+    [`${R} merge Q-1 --force-red-gate`, 'override-flag'],
+    [`${R} merge Q-1 --allow-guard`, 'override-flag'],
+    [`${R} merge Q-1 --allow-dirty`, 'override-flag'],
+    [`${R} add --file x.json --by owner`, 'override-by-owner'],
+    [`${R} resolve Q-1 --answer "yes" --by owner`, 'override-by-owner'],
+    [`${R} receive Q-1 --i-understand`, 'override-weaken'],
+    [`x=--allow-guard; ${R} merge Q-1 $x`, 'override-unread'],
+  ])('%s asks (%s), names queueWork, and stays quiet without queueWork', (command, rule) => {
+    const f = AA.overrideFinding(command, WORK);
+    expect(f?.decision).toBe('ask');
+    expect(f?.rule).toBe(rule);
+    expect(f?.approval).toBe(true);
+    expect(f?.reason).toContain('permissions.queueWork');
+    // A caller that does not pass queueWork, or passes anything but true, keeps the ASK-OFF answer.
+    expect(AA.overrideFinding(command, { ask: false, boardPort: 2000 })).toBeNull();
+    expect(AA.overrideFinding(command, { ...WORK, queueWork: 'yes' })).toBeNull();
+  });
+  it('an alias around a guarded merge asks too', () => {
+    expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", WORK)?.rule).toBe('override-unread');
+  });
+  it.each([
+    `${R} merge Q-1`,
+    `${R} add --file x.json`,
+    `${R} resolve Q-1 --answer "yes"`,
+    // Not a command the queueWork allow rules cover: Claude Code's own prompt still stands, so the guard stays quiet.
+    `${R} approve Q-1 --by owner`,
+    `${R} settings set secretScan.enabled false --i-understand`,
+    `${R} helpers approve my-helper --sha256 abc`,
+    `${R} board --key-file k.txt`,
+  ])('%s stays quiet', (command) => {
+    expect(AA.overrideFinding(command, WORK)).toBeNull();
+  });
+  it('with approvals.ask on, queueWork changes nothing and the reason has no queueWork line', () => {
+    const f = AA.overrideFinding(`${R} merge Q-1 --allow-guard`, { ask: true, queueWork: true });
+    expect(f?.rule).toBe('override-flag');
+    expect(f?.reason).not.toContain('permissions.queueWork');
+    expect(AA.overrideFinding(`${R} approve Q-1 --by owner`, { ask: true, queueWork: true })?.decision).toBe('ask');
+  });
+  it('a GitHub write keeps its own reason without the queueWork line', () => {
+    expect(AA.overrideFinding(`${R} pr --post`, WORK)?.reason).not.toContain('permissions.queueWork');
+  });
+});
+
+describe('PERM-12: queueWorkOn', () => {
+  it('true only when permissions.enabled and permissions.queueWork are both exactly true', () => {
+    expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: true } }, null)).toBe(true);
+    expect(AA.queueWorkOn({ permissions: { enabled: false, queueWork: true } }, null)).toBe(false);
+    expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: 'yes' } }, null)).toBe(false);
+    expect(AA.queueWorkOn({}, null)).toBe(false);
+    expect(AA.queueWorkOn(undefined, undefined)).toBe(false);
+  });
+  it("queue.json's permissions win field by field (lib/permissionSync.js switchesFor)", () => {
+    const cfg = { permissions: { enabled: true, queueWork: true } };
+    expect(AA.queueWorkOn(cfg, { permissions: { queueWork: false } })).toBe(false);
+    expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: false } }, { permissions: { queueWork: true } })).toBe(true);
+    expect(AA.queueWorkOn(cfg, { permissions: 'odd' })).toBe(true);
+  });
+});
+
 // PERM-6 (plans/orchestrator-permissions-2026-12-07.md M6): turning a Permission prompts switch on from the session is
 // the model granting itself fewer prompts, so it asks whatever approvals.ask says; any off never asks.
 describe('PERM-6: permission-grant', () => {

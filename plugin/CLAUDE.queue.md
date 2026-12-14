@@ -50,7 +50,7 @@ The owner need not type commands. Read requests in any language as queue actions
 - "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
 - "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
 - "what about plan X", "update the plan" → `plans`.
-- "add this as a helper agent", "legg til denne som hjelpeagent", "review the helper agent X" → `add-helper`.
+- "add this as a helper agent", "review the helper agent X" → `add-helper`.
 - A task planned and agreed in this chat: offer to queue it in the same turn, add it on yes; if
   the owner said always queue planned work, add it unasked and say so.
 Run the `ravenseat` commands yourself; show the owner the result, not the command.
@@ -66,15 +66,13 @@ Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave
 - Always commit with a pathspec: `git commit -- <files>` (new files: `git add` first); others may have staged files.
 - Never force push; the orchestrator pushes only the base branch.
 - **No GitHub posts:** never create, edit, close or comment on an issue, PR, gist or release, nor write with `gh api`,
-  on any GitHub repo, Ravenseat's too, unless the owner asked for that post in this session; a doctor row or a hint is
-  not the owner.
+  on any GitHub repo unless the owner asked for that post in this session.
 
 ## Worktrees and tracks
 - Never `npm install` in a worktree (shared folders are links). Clean up worktrees only with
   `ravenseat cleanup-worktree`.
 - Never kill processes by pattern; stop only the pid you started.
-- Helpers for analysis, measurement or research outside a task: `subagent_type: researcher` (plugin:
-  `ravenseat:researcher`), never general-purpose; name the folder it may write to.
+- Helpers for analysis, measurement or research outside a task: subagent_type `researcher`, never general-purpose; name the folder it may write to.
 - `ravenseat gates`, `receive` and `merge`: run them in the foreground with Bash timeout 600000, never `run_in_background`
   or a poll loop. On a `RUNNING` line, run its `Next:` command with the Bash timeout it names.
-  Exception, the orchestrator only: when the RUNNING line has `In the background:`, run that command (`--wait <id> --until-done`) with `run_in_background`; it notifies once when the run ends, and its exit 75 (STALLED, interrupt) is never green: run it again to resume.
+  Orchestrator only: run a RUNNING line's `In the background:` command with `run_in_background`; exit 75 is never green, rerun it.
