@@ -32,9 +32,22 @@
 //                           when it is done, so "DONE" is the track's own word. [] turns it off.
 //   PS-4 ownerQuestionCount at `receive`: ownerQuestions=<n> on the RESULT line against the items under the report's
 //                           owner question heading. A mismatch is a NOTE, so a question the count left out is still read.
+//   PLAN-1 addChecks        at `add` and in `task-checks` (addCheckLines; AUDIT-1 and OWNED-PREFLIGHT-1 folded in), from
+//                           the base branch's file list, no model: (a) every owned file exists on the base branch or is
+//                           marked new (the task's new_files field, or "path (new)" in its text). A missing one with a
+//                           likely meant file (the same specific name elsewhere, the same name in another case, the same
+//                           stem with another extension) REFUSES the add with "did you mean"; a missing one without is a
+//                           WARNING only, since it may be a new file. A new_files entry that exists is a WARNING, one not
+//                           in owned_files refuses. (b) a NOTE naming the test file of an owned source file the task
+//                           does not own. (c) owned files shared with a running, review or higher-ranked waiting task
+//                           and no depends_on path between them: the ids and the ready depends_on fix. (d) a mission
+//                           naming a temporary path (%TEMP%, AppData\Local\Temp, a scratchpad folder, /tmp/). (e) an
+//                           efficiency task (title or label) without a before number, a script and a threshold (owner
+//                           rule 10.12). Friction: FR-67, two tasks with non-existent paths cost a track; 32 of 52 track
+//                           question stops on 13.12 were a missing or wrong owned path.
 //
-// Settings: planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount (all on by default, since none
-// can stop work), .maxTaskMin (180, 0 = off), .criteriaClasses (["D", "D+"], [] = off) and .ownershipProse ("warn",
+// Settings: planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount, .addChecks (all on by default),
+// .maxTaskMin (180, 0 = off), .criteriaClasses (["D", "D+"], [] = off) and .ownershipProse ("warn",
 // "refuse" or "off"). Friction: one line per task at add and start, only when the check finds something.
 //
 // Pure logic: the caller passes `exists` (does a repo-relative path exist in the tree) and may pass `ignored` (is it
@@ -71,6 +84,8 @@ function setup(config) {
     emptyOwnership: on('emptyOwnership'),
     sizeNotSet: on('sizeNotSet'),
     ownerQuestionCount: on('ownerQuestionCount'),
+    // PLAN-1: the checks at add and in `task-checks` (addCheckLines). Off: no refusal and no line from them.
+    addChecks: on('addChecks'),
     // PS-6: a number of minutes, 0 = off; anything else (missing, negative, text) is the default.
     maxTaskMin: Number.isFinite(own.maxTaskMin) && own.maxTaskMin >= 0 ? own.maxTaskMin : MAX_TASK_MIN,
     // PS-7: a list of classes, [] = off; anything that is not a list is the default.
@@ -684,6 +699,321 @@ function ownerQuestionNote({ result, reportText = null, reply = null, config = {
   );
 }
 
+// ---- PLAN-1: the checks at add (owned files exist, new files marked, shared files, temp paths, efficiency) ----------
+
+/** File stems too common to say which file was meant (index.js in a new folder is a new file, not a typo). */
+const GENERIC_STEMS = new Set([
+  'index', 'main', 'mod', 'app', 'lib', 'util', 'utils', 'helpers', 'types', 'type', 'config', 'constants', 'setup',
+  'test', 'tests', 'readme', 'package', 'license', 'changelog', 'init', '__init__', 'default', 'styles', 'style',
+]);
+/** "path (new)" / "path (ny)" in owned_files, the title or the text: the older new-file mark (cli/add.mjs NEW-EXISTS-1). */
+const NEW_MARK = /([\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)\s*\((?:new|ny)\)/gi;
+const IS_GLOB = /[*?[\]{}]/;
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+const stemOf = (name) => {
+  const i = name.lastIndexOf('.');
+  return i > 0 ? name.slice(0, i) : name;
+};
+
+/**
+ * The base file closest to a path that is not there, as { path, strong }, or null. strong (refuse at add): the same path
+ * in another case, the same specific file name in another folder (not index.js and the like), or the same stem with
+ * another extension in the same folder (eslint.config.mjs for eslint.config.js). A name two edits away in the same
+ * folder, or a common name elsewhere, is a hint only (strong false): it may well be a new file.
+ * @param {string} p
+ * @param {string[]} files the base branch's files
+ */
+function nearestPath(p, files) {
+  const want = norm(p).replace(/\/$/, '');
+  if (!want || !Array.isArray(files) || !files.length) return null;
+  const { editDistance } = require('./cliHelp.js');
+  const low = want.toLowerCase();
+  const cut = (l) => (l.includes('/') ? l.slice(0, l.lastIndexOf('/')) : '');
+  const name = low.split('/').pop();
+  const dir = cut(low);
+  const stem = stemOf(name);
+  const specific = stem.length >= 4 && !GENERIC_STEMS.has(stem);
+  const all = files
+    .map((f) => norm(f))
+    .filter(Boolean)
+    .map((f) => {
+      const l = f.toLowerCase();
+      return { f, l, n: l.split('/').pop(), d: cut(l) };
+    });
+  const pick = (c) => c.map((x) => [editDistance(low, x.l), x]).sort((x, y) => x[0] - y[0] || x[1].l.localeCompare(y[1].l))[0][1].f;
+  const same = all.find((x) => x.l === low);
+  if (same) return { path: same.f, strong: true };
+  const byName = all.filter((x) => x.n === name);
+  if (byName.length) return { path: pick(byName), strong: specific };
+  const sameStem = stem.length >= 3 ? all.filter((x) => x.d === dir && stemOf(x.n) === stem) : [];
+  if (sameStem.length) return { path: pick(sameStem), strong: true };
+  const near = name.length >= 5 ? all.filter((x) => x.d === dir && editDistance(name, x.n) <= 2) : [];
+  if (near.length) return { path: pick(near), strong: false };
+  return null;
+}
+
+/** PLAN-1: the paths a task marks as new (new_files, and "path (new)" in owned_files, title, mission, done_when), lower case. */
+function newMarked(task) {
+  const out = new Set();
+  for (const f of strings(task?.new_files)) if (norm(f)) out.add(norm(f).toLowerCase());
+  const text = [...strings(task?.owned_files), task?.title, task?.mission, task?.done_when]
+    .filter((x) => typeof x === 'string')
+    .join('\n')
+    .replace(/\\/g, '/');
+  for (const m of text.matchAll(NEW_MARK)) out.add(norm(m[1]).toLowerCase());
+  return out;
+}
+
+/**
+ * PLAN-1: the new_files field's shape (a list of repo-relative file paths; no folder, no glob). [] when it is absent.
+ * The field (owner choice 14.12, over a "+" prefix in owned_files): the stored owned_files stay plain paths, so the
+ * guards, overlaps and every reader of owned_files are unchanged; new_files only says which of them do not exist yet.
+ */
+function newFilesErrors(task) {
+  if (task?.new_files == null) return [];
+  if (!Array.isArray(task.new_files)) return ['new_files must be a list of repo-relative file paths'];
+  const OFA = require('./ownedFilesAdd.js');
+  const out = [];
+  for (const f of task.new_files) {
+    const p = typeof f === 'string' ? OFA.norm(f) : '';
+    if (!p) out.push(`new_files entry ${JSON.stringify(f)} is not a path`);
+    else if (p.endsWith('/')) out.push(`new_files "${p}" is a folder; list the new files in it`);
+    else if (IS_GLOB.test(p)) out.push(`new_files "${p}" is a glob; list the new files by exact path`);
+    else if (OFA.pathError(p)) out.push(`new_files "${p}": ${OFA.pathError(p)}`);
+  }
+  return out;
+}
+
+/**
+ * PLAN-1 (a): the owned files that are not on the base branch and not marked new ({ path, near, strong } each), the
+ * new_files entries that exist there, and the new_files entries the task does not own (owned_files, shared_patch or
+ * hotspot_patch). Folder entries and globs are not checked. `baseFiles` null or not a list (git could not list the base
+ * branch): no missing and no existing finding, never a refusal on a guess. Pure.
+ * @param {object} task the mission as text
+ * @param {string[] | null} baseFiles
+ */
+function ownedPathFindings(task, baseFiles) {
+  const OFA = require('./ownedFilesAdd.js');
+  const out = { missing: [], newExists: [], newNotOwned: [] };
+  const owned = strings(task?.owned_files);
+  const lists = [...owned, ...strings(task?.shared_patch), ...strings(task?.hotspot_patch)].map((x) => OFA.norm(x.replace(/\s*\((?:new|ny)\)\s*$/i, '')));
+  const newList = strings(task?.new_files)
+    .map((x) => OFA.norm(x))
+    .filter((x) => x && !x.endsWith('/') && !IS_GLOB.test(x));
+  for (const f of newList) if (!OFA.covered(f, lists)) out.newNotOwned.push(f);
+  if (!Array.isArray(baseFiles)) return out;
+  const exact = new Set(baseFiles.map((f) => norm(f)));
+  const marked = newMarked(task);
+  const seen = new Set();
+  for (const raw of owned) {
+    const p = OFA.norm(raw.replace(/\s*\((?:new|ny)\)\s*$/i, ''));
+    if (!p || p.endsWith('/') || IS_GLOB.test(p) || exact.has(p) || seen.has(p)) continue;
+    seen.add(p);
+    if (marked.has(p.toLowerCase())) continue;
+    const n = nearestPath(p, baseFiles);
+    out.missing.push({ path: p, near: n?.path ?? null, strong: !!n?.strong });
+  }
+  for (const f of newList) if (exact.has(f)) out.newExists.push(f);
+  return out;
+}
+
+/** PLAN-1 (a): the refusals at add (without the task id; the caller adds it), from ownedPathFindings. */
+function ownedPathErrors(task, findings) {
+  const out = [];
+  for (const m of findings?.missing ?? [])
+    if (m.strong)
+      out.push(
+        `owned_files "${m.path}" is not on the base branch; did you mean ${m.near}? Fix the path, or list it in new_files if it is a new file`,
+      );
+  for (const p of findings?.newNotOwned ?? [])
+    out.push(`new_files "${p}" is not in owned_files; a new file is owned like any other, so list it in owned_files too`);
+  return out;
+}
+
+/** PLAN-1 (a): the WARNING lines after the add: missing files without a likely meant one, new_files that exist. */
+function ownedPathLines(task, findings, { ravenseat = 'ravenseat' } = {}) {
+  const out = [];
+  const weak = (findings?.missing ?? []).filter((m) => !m.strong);
+  if (weak.length) {
+    const named = weak
+      .slice(0, MAX_PROSE_NAMED)
+      .map((m) => (m.near ? `${m.path} (did you mean ${m.near}?)` : m.path))
+      .join(', ');
+    const more = weak.length > MAX_PROSE_NAMED ? ` and ${weak.length - MAX_PROSE_NAMED} more` : '';
+    out.push(
+      `WARNING: ${task.id}: owned path(s) not on the base branch and not in new_files: ${named}${more}. A new file: ` +
+        `list it in the task's new_files (${ravenseat} edit ${task.id} --json '{"new_files":[...]}'); a typo: fix it in owned_files.`,
+    );
+  }
+  for (const p of findings?.newExists ?? [])
+    out.push(
+      `WARNING: ${task.id}: new_files names ${p}, which already exists on the base branch: the track would overwrite or ` +
+        'duplicate it. Drop it from new_files, or name a new path.',
+    );
+  return out;
+}
+
+const SOURCE_EXT = /\.[cm]?[jt]sx?$/i;
+const TEST_FILE = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+/** At most this many source/test pairs on the test file NOTE. */
+const MAX_TEST_PAIRS = 3;
+
+/**
+ * PLAN-1 (b, OWNED-PREFLIGHT-1): the NOTE for owned source files whose test file (<stem>.test.* / <stem>.spec.* on the
+ * base branch, one or two of them) the task does not own, or null. A common stem (index) is skipped. Pure.
+ */
+function testFileLine(task, baseFiles, { ravenseat = 'ravenseat' } = {}) {
+  if (!Array.isArray(baseFiles) || !task?.id) return null;
+  const OFA = require('./ownedFilesAdd.js');
+  const owned = strings(task?.owned_files).map((x) => OFA.norm(x));
+  const lists = [...owned, ...strings(task?.shared_patch), ...strings(task?.hotspot_patch)];
+  const tests = new Map();
+  for (const f of baseFiles) {
+    const p = norm(f);
+    const m = p.toLowerCase().split('/').pop().match(/^(.+)\.(?:test|spec)\.[cm]?[jt]sx?$/);
+    if (m) tests.set(m[1], [...(tests.get(m[1]) ?? []), p]);
+  }
+  const pairs = [];
+  for (const p of owned) {
+    if (!SOURCE_EXT.test(p) || TEST_FILE.test(p)) continue;
+    const stem = stemOf(p.split('/').pop()).toLowerCase();
+    if (stem.length < 3 || GENERIC_STEMS.has(stem)) continue;
+    const hits = tests.get(stem) ?? [];
+    if (!hits.length || hits.length > 2 || hits.some((h) => OFA.covered(h, lists))) continue;
+    for (const h of hits) if (!pairs.some((x) => x[1] === h)) pairs.push([p, h]);
+  }
+  if (!pairs.length) return null;
+  const shown = pairs.slice(0, MAX_TEST_PAIRS);
+  return (
+    `NOTE: ${task.id}: owns source file(s) whose test file on the base branch it does not own: ` +
+    `${shown.map(([s, t]) => `${s} -> ${t}`).join(', ')}${pairs.length > shown.length ? ` and ${pairs.length - shown.length} more` : ''}. ` +
+    `If the track is to change the test, add it now: ${ravenseat} edit ${task.id} --add-files ${shown.map((x) => x[1]).join(',')}.`
+  );
+}
+
+/** Is `to` reachable from `from` through depends_on (ids only; another repo's task is skipped)? */
+function dependsReach(from, to, byId) {
+  const seen = new Set();
+  const stack = [from];
+  while (stack.length) {
+    const id = stack.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const d of strings(byId.get(id)?.depends_on)) {
+      if (d === to) return true;
+      if (!seen.has(d)) stack.push(d);
+    }
+  }
+  return false;
+}
+
+/**
+ * PLAN-1 (c): the WARNING for owned files shared with a running, review or picked task, or a waiting task that ranks at
+ * least as high (`rank`, default the value; add passes the queue's score), when no depends_on path joins the two either
+ * way: the ids with the shared files, and the ready depends_on fix. Null when none. Pure.
+ * @param {object} task
+ * @param {object[]} tasks the queue's tasks (the task itself may be in it)
+ * @param {{ rank?: (t: object) => number, ravenseat?: string }} o
+ */
+function sharedOwnerLine(task, tasks, { rank, ravenseat = 'ravenseat' } = {}) {
+  const OFA = require('./ownedFilesAdd.js');
+  const mine = strings(task?.owned_files);
+  if (!task?.id || !mine.length) return null;
+  const all = (Array.isArray(tasks) ? tasks : []).filter((x) => x && typeof x === 'object');
+  const byId = new Map(all.map((x) => [x.id, x]));
+  byId.set(task.id, task);
+  const score = (t) => {
+    try {
+      const v = typeof rank === 'function' ? rank(t) : Number(t?.value ?? 5);
+      return Number.isFinite(v) ? v : 0;
+    } catch {
+      return 0; // error-ignored: a task without a rank counts as the lowest, so the line is advice only
+    }
+  };
+  const own = score(task);
+  const hits = [];
+  for (const o of all) {
+    if (o.id === task.id) continue;
+    const live = G.ACTIVE_OWNER_STATUSES.includes(o.status);
+    if (!live && !(o.status === 'waiting' && score(o) >= own)) continue;
+    const theirs = strings(o.owned_files);
+    const shared = mine.filter((m) => theirs.some((t) => OFA.overlap(m, t)));
+    if (!shared.length) continue;
+    if (dependsReach(task.id, o.id, byId) || dependsReach(o.id, task.id, byId)) continue;
+    hits.push({ id: o.id, status: o.status, shared });
+  }
+  if (!hits.length) return null;
+  const deps = [...new Set([...strings(task.depends_on), ...hits.map((h) => h.id)])];
+  return (
+    `WARNING: ${task.id} shares owned files with ${hits.map((h) => `${h.id} (${h.status}: ${h.shared.join(', ')})`).join(', ')} ` +
+    `and no depends_on path joins them: two tracks would change the same files, and one waits or conflicts at the merge. ` +
+    `If ${task.id} is to come after: ${ravenseat} edit ${task.id} --json '${JSON.stringify({ depends_on: deps })}'.`
+  );
+}
+
+/** PLAN-1 (d): a temporary path in a task's text: %TEMP%, $env:TEMP, $TMPDIR, AppData\Local\Temp, a scratchpad folder, /tmp/. */
+const TEMP_PATH = /%TE?MP%|\$env:TE?MP\b|\$TMPDIR\b|AppData[\\/]+Local[\\/]+Temp\b|[\\/]scratchpad[\\/]|(?:^|[\s"'`(=])\/tmp\//i;
+
+/** PLAN-1 (d): the WARNING for a title, mission or done_when that names a temporary path, or null. Pure. */
+function tempPathLine(task) {
+  const text = [task?.title, task?.mission, task?.done_when].filter((x) => typeof x === 'string').join('\n');
+  const m = text.match(TEMP_PATH);
+  if (!m || !task?.id) return null;
+  return (
+    `WARNING: ${task.id}: the mission names a temporary path (${m[0].trim()}): it is gone after a reboot or a cleanup, ` +
+    'and a track in another session cannot read it. Copy the file into the repo (plans/ or docs/) and point the mission there.'
+  );
+}
+
+const EFFICIENCY_TITLE = /\b(?:efficien\w*|faster|speed[\s-]?up|slow(?:er|ness|down)?|latency|perf(?:ormance)?|quicker|cheaper|token[\s-]?sav\w*)\b/i;
+const EFFICIENCY_LABEL = /^(?:efficiency|perf(?:ormance)?|speed)$/i;
+const BEFORE_NUMBER = /\d+(?:[.,]\d+)?\s*(?:ms|s|secs?|seconds?|min|mins|minutes?|h|hours?|%|tokens?|k|calls?|mb|kb|gb|files?|runs?)(?![\w])/i;
+const MEASURE_SCRIPT = /\b(?:node|npm run|npx|bash|pwsh|ravenseat|hyperfine|vitest)\s+\S+|(?:^|[\s`'"(])(?:[\w.-]+\/)*scripts?\/\S+|\bscript\b/i;
+const THRESHOLD = /\b(?:threshold|below|under|at least|at most|less than|more than|fewer than|or less|or more|terskel|minst|maks)\b|[<>≤≥]=?\s*\d/i;
+
+/**
+ * PLAN-1 (e, owner 10.12): the WARNING for an efficiency task (a title word or an efficiency label) whose title, mission,
+ * done_when and acceptance lack a before number, the script that measures it or a threshold below which nothing is
+ * built, or null. The after number comes from the track (track-result.md). Pure.
+ */
+function efficiencyLine(task) {
+  if (!task?.id) return null;
+  const labelled = strings(task.labels).some((l) => EFFICIENCY_LABEL.test(l.trim()));
+  if (!labelled && !EFFICIENCY_TITLE.test(String(task.title ?? ''))) return null;
+  const text = [task.title, task.mission, task.done_when, ...strings(task.acceptance)].filter((x) => typeof x === 'string').join('\n');
+  const missing = [];
+  if (!BEFORE_NUMBER.test(text)) missing.push('a before number');
+  if (!MEASURE_SCRIPT.test(text)) missing.push('the script that measures it');
+  if (!THRESHOLD.test(text)) missing.push('a threshold below which nothing is built');
+  if (!missing.length) return null;
+  return (
+    `WARNING: ${task.id}: an efficiency task without its measurement (missing: ${missing.join(', ')}). Owner rule 10.12: ` +
+    'an efficiency task carries a before number, the script that measures it, a threshold below which nothing is built, ' +
+    'and the after number in track-result.md. Add them to the mission or the acceptance.'
+  );
+}
+
+/**
+ * PLAN-1: every check at add for one task, as { errors, lines }: errors refuse the add (the caller prefixes the id),
+ * lines are said after it. Nothing in lite mode (no ownership) or with planChecks.addChecks false. `task-checks` runs the
+ * same over the open tasks (AUDIT-1), where an error is a line too.
+ * @param {object} task the mission as text
+ * @param {{ config?: object, baseFiles?: string[] | null, tasks?: object[], rank?: (t: object) => number, ravenseat?: string, lite?: boolean }} o
+ */
+function addCheckLines(task, { config = {}, baseFiles = null, tasks = [], rank, ravenseat = 'ravenseat', lite = false } = {}) {
+  if (lite || !setup(config).addChecks) return { errors: [], lines: [] };
+  const f = ownedPathFindings(task, baseFiles);
+  const errors = [...newFilesErrors(task), ...ownedPathErrors(task, f)];
+  const lines = [
+    ...ownedPathLines(task, f, { ravenseat }),
+    testFileLine(task, baseFiles, { ravenseat }),
+    sharedOwnerLine(task, tasks, { rank, ravenseat }),
+    tempPathLine(task),
+    efficiencyLine(task),
+  ].filter(Boolean);
+  return { errors, lines };
+}
+
 module.exports = {
   MAX_NAMED,
   SIZE_NOT_SET,
@@ -713,4 +1043,15 @@ module.exports = {
   warningLines,
   questionItems,
   ownerQuestionNote,
+  nearestPath,
+  newMarked,
+  newFilesErrors,
+  ownedPathFindings,
+  ownedPathErrors,
+  ownedPathLines,
+  testFileLine,
+  sharedOwnerLine,
+  tempPathLine,
+  efficiencyLine,
+  addCheckLines,
 };
