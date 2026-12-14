@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The quota line in fill and capacity labels Claude's own reading as "measured, N min old", shows the 5-hour window when present, and sizes the queue's share with a constant calibrated from each fresh reading.
 - the board, `ravenseat settings`, `settings advise` and the configuration docs list only the 46 core settings; the rest are internal and still work, doctor names the ones your file sets, and `ravenseat settings prune` removes them (diff first, `--yes` to write).
 - seven more test files seed their start queue with seedQueue instead of hand-written queue JSON; the ratchet baseline is lowered to match.
+- fewer hook processes per tool call: the push guard runs the dialog-shape and owner-first checks itself, owner-first starts only for agent calls, the context hook records the thinking level and the dialog alert records approval waits.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

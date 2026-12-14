@@ -11,15 +11,22 @@
 // OWNER-ACK (owner 11.12): every tool call (matcher "*") is denied while an owner message that has come in has had no
 // line of text since, so the owner always gets a receipt first. Off by default since U3 (owner 12.12, Q-U1): on with
 // ownerQuestions.ack true in queue.config.json or RAVENSEAT_OWNER_ACK=on; RAVENSEAT_OWNER_ACK=off still turns it off.
+// HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the decision is ownerFirstDeny below, and hook-push-guard.mjs runs it for Bash,
+// PowerShell and Monitor in its own process. hooks.json starts this file for every OTHER tool (matcher
+// `^(?!(?:Bash|PowerShell|Monitor)$).*`, a regex over the tool name), so a shell call starts no process for it while
+// every tool that had OWNER-ACK still gets it (Read, Edit, Write, Agent ...). The leading ^ keeps the exclusion right
+// whether or not the matcher is anchored by the reader.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 // Q-U3 (owner 12.12): surely outside a Ravenseat project (lib/outsideProject.js, node builtins only): exit at once.
+// Only as a hook process: imported (the push guard, a test), the importer decides.
 try {
-  if (require('./lib/outsideProject.js').outside()) process.exit(0);
+  if (process.argv[1] && /hook-owner-first\.mjs$/i.test(process.argv[1]) && require('./lib/outsideProject.js').outside()) process.exit(0);
 } catch {
   // error-ignored: not sure, the payload's folder decides below
 }
@@ -79,40 +86,54 @@ function readTail(file) {
   }
 }
 
-function main(raw) {
-  if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return;
-  // The payload and the transcript through the Claude Code adapter (lib/clients/claude: hookInput.js, ownerPending.js).
-  const H = require('./lib/clients/claude/hookInput.js');
-  const p = H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, '')));
-  if (!p || p.agent.id || p.agent.type) return; // a subagent: the owner talks to the main session
+/**
+ * HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the OWNER-FIRST / OWNER-ACK decision for one hook payload in the core's names
+ * (lib/clients/claude/hookInput.js read), or null for no decision. hook-push-guard.mjs runs it in its own process for
+ * Bash, PowerShell and Monitor, so this hook's own entry needs only the tools the push guard does not see (all others).
+ * May write the OWNER-ACK mark (once per owner message), as the hook always did; a mark it cannot write is one stderr
+ * line and no decision. Off with RAVENSEAT_OWNER_FIRST=off.
+ * @param {object | null} p
+ * @returns {{ reason: string, rule: 'owner-first' | 'owner-ack' } | null}
+ */
+export function ownerFirstDeny(p) {
+  if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
+  if (!p || !p.tool || !p.agent || p.agent.id || p.agent.type) return null; // a subagent: the owner talks to the main session
   const project = p.transcript ? projectWithQueue(p.cwd) : null;
-  if (!project) return;
+  if (!project) return null;
   const { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason } = require('./lib/clients/claude/ownerPending.js');
   const input = p.tool.input || {};
   let step = null;
   if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
   else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
   const ack = ownerAckOn(project);
-  if (!step && !ack) return;
+  if (!step && !ack) return null;
   const state = ownerPending(readTail(p.transcript));
-  if (!state.pending) return;
+  if (!state.pending) return null;
   // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
   // for a message that has come in: one still waiting in the input queue arrives after this tool call.
-  if (step) return void process.stdout.write(JSON.stringify(H.deny('PreToolUse', denyReason(state, step))));
-  if (state.waiting) return;
+  if (step) return { reason: denyReason(state, step), rule: 'owner-first' };
+  if (state.waiting) return null;
   // The receipt is written in the same assistant message as this tool call, and Claude Code flushes that text line to
   // the transcript only after PreToolUse (11.12: a 600 ms wait and a 2 s poll both still denied, FR-86). So the
   // transcript cannot show the receipt yet, and waiting cannot fix it: OWNER-ACK denies once per owner message (the
   // reminder), and the next call for the same message passes. The mark is per transcript, in the temp folder.
   const mark = ackMark(p.transcript);
-  if (readMark(mark) === String(state.at)) return;
+  if (readMark(mark) === String(state.at)) return null;
   // U3 (audit 12.12 P0-2.4): without a mark every call for this message would be denied again, a loop with no way out.
   // An unwritable temp folder fails open with one line on stderr.
   if (!writeMark(mark, String(state.at))) {
     process.stderr.write(`hook-owner-first: cannot write the receipt mark in ${path.dirname(mark)}; OWNER-ACK lets the call through\n`);
-    return;
+    return null;
   }
-  process.stdout.write(JSON.stringify(H.deny('PreToolUse', ackReason(state, p.tool.name))));
+  return { reason: ackReason(state, p.tool.name), rule: 'owner-ack' };
+}
+
+function main(raw) {
+  if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return;
+  // The payload and the transcript through the Claude Code adapter (lib/clients/claude: hookInput.js, ownerPending.js).
+  const H = require('./lib/clients/claude/hookInput.js');
+  const d = ownerFirstDeny(H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, ''))));
+  if (d) process.stdout.write(JSON.stringify(H.deny('PreToolUse', d.reason)));
 }
 
 /** The mark file of one transcript: which owner message OWNER-ACK has denied once already. */
@@ -140,15 +161,28 @@ function writeMark(file, value) {
   }
 }
 
-let raw = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (c) => (raw += c));
-process.stdin.on('end', () => {
+/** True when this file is the process's own script (not imported by the push guard or a test). */
+function runAsHook() {
   try {
-    main(raw);
-  } catch (e) {
-    process.stderr.write(`hook-owner-first: ${e && e.message} (no decision)\n`);
+    const self = fileURLToPath(import.meta.url);
+    const arg = process.argv[1] ? fs.realpathSync(path.resolve(process.argv[1])) : '';
+    return path.resolve(arg).toLowerCase() === fs.realpathSync(self).toLowerCase();
+  } catch {
+    return false; // error-ignored: not sure, so no stdin read (an import never runs the hook)
   }
-  // exitCode, not exit(): a piped stdout on Windows is written asynchronously, and exit() can cut the decision off.
-  process.exitCode = 0;
-});
+}
+
+if (runAsHook()) {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => (raw += c));
+  process.stdin.on('end', () => {
+    try {
+      main(raw);
+    } catch (e) {
+      process.stderr.write(`hook-owner-first: ${e && e.message} (no decision)\n`);
+    }
+    // exitCode, not exit(): a piped stdout on Windows is written asynchronously, and exit() can cut the decision off.
+    process.exitCode = 0;
+  });
+}

@@ -1,0 +1,220 @@
+// =============================================================
+// hookMerge.test.ts: HOOK-MERGE-1 (GUARD-INVENTORY 4.3). The push guard runs the DIALOG-1 shape check and OWNER-FIRST /
+// OWNER-ACK in its own process. These cases prove the folded checks give the same decision and the same message as each
+// old hook did on its fixtures (the old hooks' message formulas, rebuilt here from their libraries), and that the push
+// guard's answer and the folded denials combine as Claude Code combined the separate hooks (a deny wins).
+// In process only: the hooks are imported as libraries, no process is started.
+// =============================================================
+import { describe, it, expect, afterAll } from 'vitest';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+(globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+const { foldedDenies, withFolded } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+const { ownerFirstDeny } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
+const OP = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
+const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/hookInput.js');
+
+const J = (o: object) => JSON.stringify(o);
+const owner = (at: string, text: string) => J({ type: 'user', origin: { kind: 'human' }, timestamp: at, message: { role: 'user', content: text } });
+const said = (at: string, text: string) => J({ type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+const shapeOpts = { shape: { hasQueue: () => true, env: {} } };
+
+/** The old hook-prompt-shape.mjs message for one command, from lib/promptShape.js as the old hook built it. */
+const oldShapeReason = (command: string) => {
+  const s = shapeOf(command);
+  return `DIALOG GUARD: a ${s.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${s.fix}.`;
+};
+
+describe('HOOK-MERGE-1: the prompt-shape check inside the push guard', () => {
+  const fixtures = [
+    'git commit -m "x" -- $(git ls-files)',
+    'echo "$(date)"',
+    "cat <<'EOF' > f\nx\nEOF",
+    "node -e \"require('fs').writeFileSync('f','x')\"",
+    'git worktree remove c:/p/.claude/worktrees/agent-1',
+  ];
+  it.each(fixtures)('denies %j with the old hook message', (command) => {
+    const p = HK.read({ tool_name: 'Bash', tool_input: { command } });
+    const got = foldedDenies(p, shapeOpts);
+    expect(got).toEqual([{ decision: 'deny', reason: oldShapeReason(command), rule: 'prompt-shape', guard: 'prompt-shape' }]);
+    expect(promptShapeDeny(p, shapeOpts.shape)?.reason).toBe(oldShapeReason(command));
+  });
+
+  it('no decision where the old hook gave none: a plain line, another tool, the off switch, no queue', () => {
+    expect(foldedDenies(HK.read({ tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);
+    expect(foldedDenies(HK.read({ tool_name: 'PowerShell', tool_input: { command: 'echo $(date)' } }), shapeOpts)).toEqual([]);
+    const p = HK.read({ tool_name: 'Bash', tool_input: { command: 'echo $(date)' } });
+    expect(promptShapeDeny(p, { hasQueue: () => true, env: { QUEUE_PROMPT_SHAPE: 'off' } })).toBeNull();
+    expect(promptShapeDeny(p, { hasQueue: () => false, env: {} })).toBeNull();
+  });
+});
+
+describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
+  const dirs: string[] = [];
+  afterAll(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+  /** A project with a queue and a transcript whose last line is an owner message with no answer. */
+  const project = (config: object, text: string, at: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-merge-'));
+    dirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'queue.config.json'), JSON.stringify(config));
+    fs.mkdirSync(path.join(dir, 'scripts', '.queue'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
+    const tr = path.join(dir, 't.jsonl');
+    fs.writeFileSync(tr, [said('2026-12-14T10:00:00Z', 'ok'), owner(at, text)].join('\n') + '\n');
+    return { dir, tr };
+  };
+
+  it('a queue step waits for the answer with the old message; a subagent and a plain line pass', () => {
+    const { dir, tr } = project({}, 'Hvorfor?', '2026-12-14T10:01:00Z');
+    const command = 'ravenseat fill --scratchpad s';
+    const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command } });
+    const want = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), OP.isQueueStep(command));
+    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'owner-first', guard: 'owner-first' }]);
+    expect(ownerFirstDeny(p)?.reason).toBe(want);
+    expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'Bash', tool_input: { command } }), shapeOpts)).toEqual([]);
+    expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);
+  });
+
+  it('OWNER-ACK (on): the first call without a command (Monitor) gets the receipt deny once per owner message', () => {
+    const { dir, tr } = project({ ownerQuestions: { ack: true } }, 'Ser du dette?', '2026-12-14T10:02:00Z');
+    const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Monitor', tool_input: {} });
+    const first = foldedDenies(p, shapeOpts);
+    expect(first).toHaveLength(1);
+    expect(first[0].rule).toBe('owner-ack');
+    expect(first[0].reason).toBe(OP.ackReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'Monitor'));
+    expect(foldedDenies(p, shapeOpts)).toEqual([]);
+  });
+
+  it('OWNER-ACK (on), review M1: an Edit call gets the receipt deny while an owner message has come in, none while it is still queued', () => {
+    const { dir, tr } = project({ ownerQuestions: { ack: true } }, 'Hva med Edit?', '2026-12-14T10:03:00Z');
+    const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Edit', tool_input: { file_path: 'a.txt', old_string: 'a', new_string: 'b' } });
+    const d = ownerFirstDeny(p);
+    expect(d?.rule).toBe('owner-ack');
+    expect(d?.reason).toBe(OP.ackReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'Edit'));
+    // A message still waiting in the input queue arrives after this call: no receipt can be asked for yet.
+    const q = project({ ownerQuestions: { ack: true } }, 'eldre', '2026-12-14T10:04:00Z');
+    fs.appendFileSync(q.tr, J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-14T10:05:00Z', content: 'Ny melding' }) + '\n');
+    const state = OP.ownerPending(fs.readFileSync(q.tr, 'utf8'));
+    expect(state.waiting).toBe(true);
+    expect(ownerFirstDeny(HK.read({ cwd: q.dir, transcript_path: q.tr, tool_name: 'Edit', tool_input: { file_path: 'a.txt' } }))).toBeNull();
+  });
+});
+
+describe('HOOK-MERGE-1: the push guard answer with the folded denials', () => {
+  const shape = { decision: 'deny', reason: 'DIALOG GUARD: x', rule: 'prompt-shape', guard: 'prompt-shape' };
+  const ownerD = { decision: 'deny', reason: 'OWNER FIRST: y', rule: 'owner-first', guard: 'owner-first' };
+  it('nothing folded: the push guard answer as it was', () => {
+    const r = { decision: 'ask', reason: 'push-guard: z', rule: 'r', guard: 'push', pkg: null, note: null, guarded: false };
+    expect(withFolded(r, [])).toBe(r);
+  });
+  it('a folded deny wins over an ask, a context line and no answer, with its own rule and guard', () => {
+    for (const r of [
+      { decision: 'ask', reason: 'push-guard: z', rule: 'r', guard: 'push', pkg: 'p', note: null, guarded: false },
+      { decision: null, note: 'heavy', guarded: true },
+      { decision: null, note: null, guarded: false, plain: true },
+    ]) {
+      const got = withFolded(r, [shape, ownerD]);
+      expect(got).toMatchObject({ decision: 'deny', reason: 'DIALOG GUARD: x\nOWNER FIRST: y', rule: 'prompt-shape', guard: 'prompt-shape', pkg: null, plain: false });
+      expect(got.note).toBe(r.note);
+    }
+  });
+  it('a push guard deny keeps its rule and puts the folded reasons after its own', () => {
+    const r = { decision: 'deny', reason: 'push-guard: no', rule: 'force-push', guard: 'push', pkg: null, note: null, guarded: true };
+    expect(withFolded(r, [ownerD])).toEqual({ ...r, reason: 'push-guard: no\nOWNER FIRST: y' });
+  });
+});
+
+// Round 2: the thinking level runs inside the context hook and the approval wait inside the dialog alert, and the
+// settings list one process where there were two.
+const { recordEffort } = await import('../../../../plugin/scripts/orchestrator/hook-effort.mjs');
+const { recordApprovalWait } = await import('../../../../plugin/scripts/orchestrator/hook-approval-wait.mjs');
+const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+
+describe('HOOK-MERGE-1: the thinking level as a library (run by the context hook)', () => {
+  const dirs: string[] = [];
+  const before = process.env.QUEUE_FOLDER;
+  afterAll(() => {
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+    dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
+  });
+  const folder = (withQueue: boolean) => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-merge-effort-'));
+    dirs.push(d);
+    if (withQueue) fs.writeFileSync(path.join(d, 'queue.json'), '{"tasks":[]}');
+    process.env.QUEUE_FOLDER = d;
+    return d;
+  };
+  it('writes effort.json with the level and the session, as the old hook did', () => {
+    const d = folder(true);
+    recordEffort({ effort: { level: 'medium' }, session_id: 's1' }, {});
+    const got = JSON.parse(fs.readFileSync(path.join(d, 'effort.json'), 'utf8'));
+    expect(got).toMatchObject({ level: 'medium', session: 's1' });
+  });
+  it('falls back to CLAUDE_EFFORT, and writes nothing without a queue.json or a level', () => {
+    const d = folder(true);
+    recordEffort({}, { CLAUDE_EFFORT: 'high' });
+    expect(JSON.parse(fs.readFileSync(path.join(d, 'effort.json'), 'utf8')).level).toBe('high');
+    const e = folder(false);
+    recordEffort({ effort: { level: 'medium' } }, {});
+    expect(fs.existsSync(path.join(e, 'effort.json'))).toBe(false);
+    const f = folder(true);
+    recordEffort({}, {});
+    expect(fs.existsSync(path.join(f, 'effort.json'))).toBe(false);
+  });
+  it('never throws on a bad payload', () => {
+    folder(true);
+    expect(() => recordEffort(null as unknown as object, {})).not.toThrow();
+  });
+});
+
+describe('HOOK-MERGE-1: the approval wait as a library (run by the dialog alert)', () => {
+  it('acts only on a permission prompt: another notification or no payload is no work', () => {
+    expect(recordApprovalWait(null)).toBeUndefined();
+    expect(recordApprovalWait({ notification: 'idle_prompt', transcript: '/nowhere/x.jsonl' })).toBeUndefined();
+  });
+});
+
+describe('HOOK-MERGE-1: one process per event where there were two', () => {
+  const scripts = (file: string) => {
+    const s = JSON.parse(fs.readFileSync(path.join(PLUGIN, file), 'utf8'));
+    const out: { event: string; matcher?: string; script: string }[] = [];
+    for (const [event, groups] of Object.entries(s.hooks) as [string, { matcher?: string; hooks: { args?: string[] }[] }[]][])
+      for (const g of groups) for (const h of g.hooks) out.push({ event, matcher: g.matcher, script: path.basename(h.args?.[0] ?? '') });
+    return out;
+  };
+  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first on every tool but the shell ones', (file) => {
+    const all = scripts(file);
+    const names = all.map((x) => x.script);
+    for (const gone of ['hook-prompt-shape.mjs', 'hook-effort.mjs', 'hook-approval-wait.mjs']) expect(names).not.toContain(gone);
+    const of = all.filter((x) => x.script === 'hook-owner-first.mjs');
+    expect(of).toHaveLength(1);
+    expect(of[0].event).toBe('PreToolUse');
+    // Review M1: every tool that had owner-first on "*" still starts it, except the three the push guard covers (so a
+    // shell call starts one process for both). Read both ways a reader may take the regex: anchored and as a search.
+    const anchored = new RegExp(`^(?:${of[0].matcher})$`);
+    const search = new RegExp(String(of[0].matcher));
+    for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Agent', 'Task', 'NotebookEdit', 'WebFetch', 'mcp__x__y', 'BashOutput']) {
+      expect(anchored.test(tool), tool).toBe(true);
+      expect(search.test(tool), tool).toBe(true);
+    }
+    for (const tool of ['Bash', 'PowerShell', 'Monitor']) {
+      expect(anchored.test(tool), tool).toBe(false);
+      expect(search.test(tool), tool).toBe(false);
+    }
+    expect(all.filter((x) => x.event === 'UserPromptSubmit').map((x) => x.script)).toEqual(['hook-context.mjs']);
+    expect(all.filter((x) => x.event === 'Notification').map((x) => x.script)).toEqual(['hook-dialog-alert.mjs']);
+    expect(all.find((x) => x.script === 'hook-push-guard.mjs')?.matcher).toBe('Bash|PowerShell|Monitor');
+  });
+  it('the hosts call the folded work', () => {
+    const src = (f: string) => fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', f), 'utf8');
+    expect(src('hook-context.mjs')).toMatch(/import\('\.\/hook-effort\.mjs'\)\)\.recordEffort\(raw\)/);
+    expect(src('hook-dialog-alert.mjs')).toMatch(/import\('\.\/hook-approval-wait\.mjs'\)\)\.recordApprovalWait\(input\)/);
+  });
+});
