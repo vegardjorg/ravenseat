@@ -88,7 +88,8 @@ describe('the checks before a task starts, at add and start', () => {
 
   it('a task that owns what its mission names gets no path line', () => {
     const p = setup();
-    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row'] })));
+    // PLAN-1: lib/store.js is not on the base branch, so it is marked new (without new_files it gets the owned-path line).
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row'] })));
     expect(r.code, r.error).toBe(0);
     expect(r.out).not.toContain('WARNING: D1');
     expect(p.tasks()[0].content_min).toBe(40);
@@ -96,14 +97,15 @@ describe('the checks before a task starts, at add and start', () => {
 
   it('a D task without criteria gets the line at add and start; --no-criteria-reason is stored and quiets it (PS-7)', () => {
     const p = setup();
-    const owned = { owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 40 };
+    const owned = { owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40 };
     const r = p.run('add', '--json', JSON.stringify(dTask(owned)));
     expect(r.code, r.error).toBe(0);
     expect(r.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
     const s = p.run('start', 'D1', '--force');
     expect(s.code, s.error).toBe(0);
     expect(s.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
-    const q = p.run('add', '--json', JSON.stringify(dTask({ ...owned, id: 'D2' })), '--no-criteria-reason', 'a spike: the report is the result');
+    // D2 shares D1's files; depends_on D1 keeps the PLAN-1 shared-owner line quiet.
+    const q = p.run('add', '--json', JSON.stringify(dTask({ ...owned, id: 'D2', depends_on: ['D1'] })), '--no-criteria-reason', 'a spike: the report is the result');
     expect(q.code, q.error).toBe(0);
     expect(q.out, q.out).not.toContain('WARNING: D2');
     expect(p.tasks().find((x) => x.id === 'D2')!.no_criteria_reason).toBe('a spike: the report is the result');
@@ -163,5 +165,18 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.code, r.error).toBe(0);
     expect(r.out).not.toContain('WARNING: D1');
     expect(p.tasks()[0].content_min).toBe(30);
+  });
+
+  // PLAN-1 smoke: the base branch's file list reaches the add check through the CLI (the logic is unit tested in
+  // lib/__tests__/startChecks.test.ts). Red first: before PLAN-1 this add exited 0.
+  it('PLAN-1: add refuses an owned path that is a typo of a base file, with did you mean; new_files must be owned', () => {
+    const p = setup();
+    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['src/widgets/A.ts'], content_min: 40, acceptance: ['x'] })));
+    expect(r.code).not.toBe(0);
+    expect(r.error + r.out).toContain('owned_files "src/widgets/A.ts" is not on the base branch; did you mean src/widgets/a.ts?');
+    const n = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['src/widgets/a.ts'], new_files: ['lib/x.js'], content_min: 40, acceptance: ['x'] })));
+    expect(n.code).not.toBe(0);
+    expect(n.error + n.out).toContain('new_files "lib/x.js" is not in owned_files');
+    expect(p.tasks()).toEqual([]);
   });
 });
