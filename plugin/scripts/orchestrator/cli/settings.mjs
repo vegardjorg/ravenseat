@@ -372,8 +372,8 @@ function showAdvice() {
     timeLogText = ''; // error-ignored: no time log yet, so no gate times or usage to advise from
   }
   const facts = SA.readFacts({ root: GIT_ROOT, config: CONFIG, timeLogText });
-  // SETTINGS-HIDE-1: advice only for the public rows.
-  const diffs = SA.differences({ facts, config: CONFIG, queue: queueOrEmpty(), cli: CLI, rows: R().PUBLIC_SETTINGS });
+  // SETTINGS-HIDE-1, SETTINGS-TUNE-1: advice for the public and the tunable rows.
+  const diffs = SA.differences({ facts, config: CONFIG, queue: queueOrEmpty(), cli: CLI, rows: R().ADVISED_SETTINGS });
   if (a.includes('--json')) console.log(JSON.stringify({ facts, differences: diffs }, null, 2));
   else console.log(SA.adviseLines(diffs, { cli: CLI }).join('\n'));
 }
