@@ -16,6 +16,8 @@
 // Every command here is a STRING given to a hook as JSON or to the model matcher: nothing is ever run.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { project, task } from './project';
 import { decide, matcherTakes } from './hooks';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -136,12 +138,28 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       }
   });
 
-  it('the owner answer recorded with --owner-said passes without a second dialog; resolve too', () => {
+  // r1 (review point 1): the line passes only when it is the owner's latest chat message word for word, read from the
+  // session transcript. A payload with no transcript, or a transcript whose owner message is another text, gives no
+  // pass: the guard asks (fail closed), whether or not the hook reads the transcript yet.
+  it('an --owner-said line the transcript does not show as the owner latest message still asks', () => {
+    const transcript = path.join(readOnly.repo, 'session.jsonl');
+    fs.writeFileSync(
+      transcript,
+      `${[
+        JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'nei, vent litt' } }),
+        JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } }),
+      ].join('\n')}\n`,
+    );
     for (const tool of ['Bash', 'PowerShell']) {
-      expect(main(readOnly, tool, `ravenseat decide --apply answers.json --by owner ${said}`).decision, tool).toBeNull();
-      expect(main(all, tool, `ravenseat decide --apply answers.json --by owner ${said}`).decision, tool).toBeNull();
-      expect(main(all, tool, `ravenseat resolve Q-1 --answer yes --by owner ${said}`).decision, tool).toBeNull();
+      for (const q of [readOnly, all])
+        expect(main(q, tool, `ravenseat decide --apply answers.json --by owner ${said}`).decision, tool).toBe('ask');
+      expect(main(all, tool, `ravenseat resolve Q-1 --answer yes --by owner ${said}`).decision, tool).toBe('ask');
       expect(main(all, tool, 'ravenseat resolve Q-1 --answer yes --by owner').decision, tool).toBe('ask');
+      const d = decide(readOnly, tool, { command: `ravenseat decide --apply answers.json --by owner ${said}` }, undefined, {
+        permission_mode: 'default',
+        transcript_path: transcript,
+      });
+      expect(d.decision, tool).toBe('ask');
     }
   });
 

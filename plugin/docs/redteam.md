@@ -344,9 +344,12 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). With `approvals.ask` off
   (the default) the override flags still ask on a command a group in force covers: `merge --allow-*` and `--force*`,
   `--by owner` and `--i-understand` under queueWork (PERM-12), and `decide --apply`, `--apply-recommended` and
-  `plan --set-by owner` under queueRead (PERM-12B). One exception, so the owner answers once: a `resolve` or
-  `decide` call with `--by owner` that carries the owner's chat line in `--owner-said` passes without the guard's
-  question. The guard can read that the line is there, not who wrote it. With every group off, such a call gets
+  `plan --set-by owner` under queueRead (PERM-12B). One exception, so the owner answers once: a `resolve`,
+  `decide`, `plan` or `catalog` call with `--by owner` (or `--set-by owner`) that carries the owner's chat line in
+  `--owner-said` passes without the guard's question, but only when that line is the owner's latest message in the
+  session transcript word for word (after trim and whitespace folding), and never for an away mode line (`ask-<n>`).
+  Its limit: the guard trusts the transcript file, so anything that can append to that file (a process, or the session
+  itself with a file write) can also write an owner message. Without a transcript the guard can read, such a call asks. With every group off, such a call gets
   Claude Code's own prompt unless an allow rule of the owner's own covers it. The permission grant
   (`settings set permissions.* on`) asks either way.
 - **Not a sandbox.** The guards are Claude Code hooks that read the commands an agent runs. They do not read the

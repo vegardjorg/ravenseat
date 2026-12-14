@@ -63,12 +63,15 @@
 // (every answer of a /decide round, each its own --by owner child), `decide --apply-recommended`, `decide --seen
 // --by owner` and `plan ... --set-by owner` passed without any question. They now ask while that group is in force, like
 // the queueWork overrides (fail closed: a caller that only says true counts as both groups). (2) The owner answers once:
-// a resolve or decide call with `--by owner` (or decide's --apply-recommended) that carries the owner's chat line in
-// `--owner-said "<line>"` (OWNER-SAID below; the owner mark of ASK-OFF, "my yes in the chat is my word, record the
-// line") is the owner's answer recorded, and passes without a second dialog. The line must be one the guard can read:
-// not empty, not a flag, not built at run time. It passes only its own call (a merge --allow-* or an --i-understand on
-// the same line still asks), never another command (add, plan, merge, receive keep their question), never --by
-// theBoard, and never with approvals.ask on, where the dialog is the yes and the line only a record.
+// a resolve, decide, plan or catalog call with `--by owner` / `--set-by owner` (or decide's --apply-recommended) that
+// carries the owner's chat line in `--owner-said "<line>"` (OWNER-SAID below; the owner mark of ASK-OFF, "my yes in the
+// chat is my word, record the line") is the owner's answer recorded, and passes without a second dialog. The line must
+// be one the guard can read (not empty, not a flag, not built at run time) and, since r1, the owner's latest chat
+// message word for word after trim and whitespace folding: the push guard reads it from the session transcript
+// (ownerLineOfTranscript, the hook payload's transcript_path), so a line the owner did not write never passes. A caller
+// that passes no owner message gets no pass. It passes only its own call (a merge --allow-* or an --i-understand on the
+// same line still asks), never another command (add, approve, merge, receive keep their question), never --by theBoard,
+// never a call that names an away mode line (ask-<n>), and never with approvals.ask on, where the dialog is the yes.
 //
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
@@ -79,7 +82,8 @@
 // Limits, on purpose: this tells a person at the Claude Code session (screen or Remote Control) from the model on the
 // usual path. It does not stop a hostile process running as the owner, a script file the model writes and runs, or a
 // PermissionRequest hook that answers yes by itself (doctor names a broad one, row permission-hook).
-// Pure. Tested in lib/__tests__/approvalAsk.test.ts and __tests__/redteam/approvalAsk.test.ts.
+// Pure, except the readers that name a file (answerFileText, opsFileText, ownerLineOfTranscript: they never throw).
+// Tested in lib/__tests__/approvalAsk.test.ts and __tests__/redteam/approvalAsk.test.ts.
 // =============================================================
 'use strict';
 
@@ -386,27 +390,62 @@ function coveringGroup(name, groups) {
 /** PERM-12B: decide's own owner command (--apply-recommended records owner answers in bulk), kept like --by owner. */
 const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'override-owner-command' && call.name === 'decide');
 
-/** PERM-12B: the commands whose --by owner call records the owner's answer (an owner question, a /decide round). */
-const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide']);
+/**
+ * PERM-12B: the commands whose owner call records the owner's answer: an owner question (resolve), a /decide round
+ * (decide), the plan register (plan --set-by owner) and the project catalog (catalog accept --by owner). r1 (review
+ * point 2): plan and catalog too, both under the queueRead allow rules.
+ */
+const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide', 'plan', 'catalog']);
+
+/** PERM-12B r1 (review point 4): an away mode line queued as owner question ask-<n> (lib/awayMode.js ID_RE), anywhere in a word. */
+const ASK_ID = /(?:^|[^\w-])ask-\d+(?![\w-])/i;
 
 /**
- * PERM-12B: true when this override is the owner's answer recorded: a resolve or decide call with `--by owner` (exactly
- * the word owner, any case; never theBoard) or decide's --apply-recommended, rule override-by-owner or
- * override-owner-command, that carries `--owner-said` with a line the guard can read: not empty after ownerSaidText, not
- * a flag in its place (ownerSaidSplit's own reading, the one the CLI uses), and no value built at run time.
+ * The owner's latest chat message the caller passes (overrideFinding's ownerLine: a string, or a function the push guard
+ * gives that reads the session transcript, ownerLineOfTranscript), or null. A function is called at most once per
+ * line through `memo`; one that throws counts as no message (fail closed).
  */
-function recordedOwnerAnswer(call, o) {
-  if (!OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''))) return false;
+function ownerLineFrom(ownerLine, memo) {
+  if (memo.done) return memo.value;
+  memo.done = true;
+  try {
+    const v = typeof ownerLine === 'function' ? ownerLine() : ownerLine;
+    memo.value = typeof v === 'string' && ownerLineKey(v) ? v : null;
+  } catch {
+    memo.value = null; // error-ignored: no owner message known; the question stays
+  }
+  return memo.value;
+}
+
+/**
+ * PERM-12B: true when this override is the owner's answer recorded: a resolve, decide, plan or catalog call with
+ * `--by owner` or `--set-by owner` (exactly the word owner, any case; never theBoard, on either flag) or decide's
+ * --apply-recommended, rule override-by-owner or override-owner-command, that carries `--owner-said` with a line the
+ * guard can read: not empty, not a flag in its place (splitSaid, the CLI's own reading), and no value built at run time.
+ * r1 (review points 1 and 4): the line must be the owner's latest chat message word for word, after trim and whitespace
+ * folding on both sides (ownerLineKey; never a part of it, a paraphrase or another case), and no word of the call may
+ * name an away mode line (ask-<n>): such a line runs as the owner once answered, so it keeps its dialog.
+ * @param {{ name: string, args: string[] }} call
+ * @param {{ rule: string }} o overrideOf
+ * @param {string|null} ownerSaid the owner's latest chat message (ownerLineFrom), or null
+ */
+function recordedOwnerAnswer(call, o, ownerSaid) {
+  if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
+  const name = String(call.name ?? '');
+  if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
-  const byOwner = o.rule === 'override-by-owner' && String(valueOf(args, '--by') ?? '').trim().toLowerCase() === 'owner';
-  const recommended = o.rule === 'override-owner-command' && call.name === 'decide';
+  const by = ['--by', '--set-by'].map((f) => valueOf(args, f)).filter((v) => v != null).map((v) => v.trim().toLowerCase());
+  const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
+  const recommended = o.rule === 'override-owner-command' && name === 'decide' && by.every((v) => v === 'owner');
   if (!byOwner && !recommended) return false;
+  if (args.some((x) => ASK_ID.test(x))) return false;
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
     const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
     if (v != null && SC.isBuiltWord(v)) return false;
   }
-  return Boolean(ownerSaidSplit(args).said);
+  const { raw } = splitSaid(args);
+  return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
 }
 
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
@@ -893,10 +932,18 @@ function dataWordsLine(command, platform = process.platform) {
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * @param {string} command
  * @param {{ ask?: boolean, queueWork?: boolean, boardPort?: number, tipOf?: (id: string) => string|null,
- *   platform?: string }} [o] tipOf: the short tip of a track's branch; platform: process.platform by default (darwin
- *   reads heredoc notes the bash 3.2 way); queueWork: the group is in force (queueWorkOn), read only when ask is false
+ *   platform?: string, ownerLine?: string|(() => string|null) }} [o] tipOf: the short tip of a track's branch; platform:
+ *   process.platform by default (darwin reads heredoc notes the bash 3.2 way); queueWork: the group is in force
+ *   (queueWorkOn), read only when ask is false; ownerLine: the owner's latest chat message (the push guard reads it from
+ *   the session transcript, ownerLineOfTranscript), read only for an owner call that carries --owner-said. Missing: no
+ *   call passes as the owner's recorded answer (fail closed).
  */
 function overrideFinding(command, o = {}) {
+  if (typeof o.ownerLine === 'function') {
+    const memo = { done: false, value: null };
+    const read = o.ownerLine;
+    o = { ...o, ownerLine: () => ownerLineFrom(read, memo) };
+  }
   // ASK-OFF: with approvals.ask off (o.ask exactly false) only a GitHub write's --post and a permission grant (PERM-6)
   // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
   // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
@@ -951,23 +998,27 @@ const UNREAD = Symbol('unread');
 /** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
 function findingOf(
   command,
-  { boardPort = 2000, tipOf, outboundPreview, answersOf, opsOf, outboundOnly = false, queueWork = false } = {},
+  { boardPort = 2000, tipOf, outboundPreview, answersOf, opsOf, outboundOnly = false, queueWork = false, ownerLine = null } = {},
   cleanOnly = false,
 ) {
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
   // PERM-12: with ask off, a QUEUE_WORK_RULES override still asks on a call the allow rules of a group in force cover
-  // (PERM-12B: queueRead's decide and plan too), unless it is the owner's answer recorded with their chat line.
+  // (PERM-12B: queueRead's decide and plan too), unless it is the owner's answer recorded with their chat line, word for
+  // word the owner's latest message (r1: ownerLine, read once and only for such a call).
   const groups = groupsOf(queueWork);
   const via = new Set();
+  const memo = { done: false, value: null };
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
     if (!o) continue;
     if (outboundOnly && !ALWAYS_RULES.has(o.rule)) {
       const group = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
-      if (!group || recordedOwnerAnswer(call, o)) continue;
+      if (!group) continue;
+      const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
+      if (mayPass && recordedOwnerAnswer(call, o, ownerLineFrom(ownerLine, memo))) continue;
       via.add(group);
     }
     rule = rule ?? o.rule;
@@ -1077,17 +1128,55 @@ function permissionHookFindings(files) {
 // hands the line on in RAVENSEAT_OWNER_SAID (a child of `ravenseat apply` sees it too, like RAVENSEAT_CHANGE_GROUP), and
 // the change log entry keeps it as owner_said (ownerSaidEntry). Without the flag nothing changes and nothing is refused.
 // A record for troubleshooting, not a proof: the CLI never refuses or passes anything on it. One use in the guard
-// (PERM-12B, the owner answers once): with approvals.ask off, a resolve or decide --by owner call that carries a
-// readable line passes the question the queueWork and queueRead allow rules would otherwise bring (recordedOwnerAnswer).
+// (PERM-12B, the owner answers once): with approvals.ask off, a resolve, decide, plan or catalog owner call whose line is
+// the owner's latest chat message word for word passes the question the queueWork and queueRead allow rules would
+// otherwise bring (recordedOwnerAnswer, ownerLineOf).
 /** The flag, the environment variable that carries the line to the change log, and its length cap. */
 const OWNER_SAID_FLAG = '--owner-said';
 const OWNER_SAID_ENV = 'RAVENSEAT_OWNER_SAID';
 const OWNER_SAID_MAX = 500;
 
+/** A chat line folded the way the guard compares it: control characters as spaces, whitespace folded, trimmed; no cap. */
+function ownerLineKey(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** The chat line as stored: control characters as spaces, whitespace folded, cut to OWNER_SAID_MAX; '' when empty. */
 function ownerSaidText(value) {
-  const t = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const t = ownerLineKey(value);
   return t.length > OWNER_SAID_MAX ? `${t.slice(0, OWNER_SAID_MAX - 1)}…` : t;
+}
+
+/**
+ * The arguments without `--owner-said`, and the last line given as written (raw), or null. Only a line that is not empty
+ * once folded counts. A flag with no value (the end, or the next word is a flag) is dropped and the next word stays.
+ */
+function splitSaid(argv) {
+  const args = [];
+  let raw = null;
+  const list = Array.isArray(argv) ? argv : [];
+  const take = (v) => {
+    if (ownerLineKey(v)) raw = String(v);
+  };
+  for (let i = 0; i < list.length; i += 1) {
+    const x = String(list[i]);
+    if (x.startsWith(`${OWNER_SAID_FLAG}=`)) {
+      take(x.slice(OWNER_SAID_FLAG.length + 1));
+      continue;
+    }
+    if (x !== OWNER_SAID_FLAG) {
+      args.push(list[i]);
+      continue;
+    }
+    const next = list[i + 1];
+    if (next == null || String(next).startsWith('--')) continue;
+    take(next);
+    i += 1;
+  }
+  return { args, raw };
 }
 
 /**
@@ -1097,25 +1186,85 @@ function ownerSaidText(value) {
  * @returns {{ args: string[], said: string|null }}
  */
 function ownerSaidSplit(argv) {
-  const args = [];
-  let said = null;
-  const list = Array.isArray(argv) ? argv : [];
-  for (let i = 0; i < list.length; i += 1) {
-    const x = String(list[i]);
-    if (x.startsWith(`${OWNER_SAID_FLAG}=`)) {
-      said = ownerSaidText(x.slice(OWNER_SAID_FLAG.length + 1)) || said;
+  const { args, raw } = splitSaid(argv);
+  return { args, said: raw == null ? null : ownerSaidText(raw) };
+}
+
+// ---- PERM-12B r1: the owner's latest chat message, from the session transcript --------------------------------------
+
+/** How much of the transcript's end the guard reads for the owner's latest message (a cut start line is skipped). */
+const OWNER_LINE_TAIL = 1024 * 1024;
+
+/** The text blocks of a message's content joined with a space (a string is itself); images and tool results add nothing. */
+function textBlocks(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+    .map((c) => c.text)
+    .join(' ');
+}
+
+/**
+ * The owner's latest chat message in a transcript's JSONL text, or null. An owner message is the rule of
+ * lib/clients/claude/ownerPending.js: a `user` row with origin.kind "human" (never a compaction summary or a subagent's
+ * sidechain row), or a mid-turn `queued_command` attachment from a human. Fail closed: null when an owner message is
+ * still waiting in the input queue (an enqueue no dequeue or remove has taken, that Claude Code did not queue by
+ * itself), since the owner then said something newer that the session has not read; null when none is found.
+ * Pure: the hook passes the text (ownerLineOfTranscript).
+ * @param {string} jsonlText
+ * @returns {string|null}
+ */
+function ownerLineOf(jsonlText) {
+  const E = require('./clients/index.js').clientFor().entries;
+  const system = (t) => typeof t === 'string' && (E.isSystemMessage(t) || E.isLoopPrompt(t));
+  let last = null;
+  let waiting = 0;
+  for (const line of String(jsonlText ?? '').split('\n')) {
+    if (!line || line[0] !== '{') continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+    if (!e || typeof e !== 'object' || e.isSidechain === true) continue;
+    if (e.type === 'queue-operation') {
+      if (system(e.content)) continue;
+      if (e.operation === 'enqueue') waiting += 1;
+      else if ((e.operation === 'dequeue' || e.operation === 'remove') && waiting) waiting -= 1;
       continue;
     }
-    if (x !== OWNER_SAID_FLAG) {
-      args.push(list[i]);
-      continue;
+    if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
+      last = textBlocks(e.message?.content);
+      waiting = 0;
+    } else if (
+      e.type === 'attachment' &&
+      e.attachment?.type === 'queued_command' &&
+      (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
+    ) {
+      last = textBlocks(e.attachment.prompt);
+      if (waiting) waiting -= 1;
     }
-    const next = list[i + 1];
-    if (next == null || String(next).startsWith('--')) continue;
-    said = ownerSaidText(next) || said;
-    i += 1;
   }
-  return { args, said };
+  return waiting ? null : last;
+}
+
+/**
+ * The owner's latest chat message from the session transcript the hook payload names (transcript_path), or null when
+ * there is no path, the file cannot be read, or ownerLineOf finds none. Reads only the file's end, through the client
+ * adapter (clientFor().transcripts.readTail). Never throws.
+ * @param {string|null|undefined} file
+ * @returns {string|null}
+ */
+function ownerLineOfTranscript(file) {
+  if (typeof file !== 'string' || !file) return null;
+  try {
+    const tail = require('./clients/index.js').clientFor().transcripts.readTail(file, OWNER_LINE_TAIL);
+    return tail ? ownerLineOf(tail.text) : null;
+  } catch {
+    return null; // error-ignored: no owner line known; the question stays (fail closed)
+  }
 }
 
 /**
@@ -1139,6 +1288,8 @@ module.exports = {
   ownerSaidText,
   ownerSaidSplit,
   ownerSaidEntry,
+  ownerLineOf,
+  ownerLineOfTranscript,
   ASK_MODES,
   DENY_MODES,
   setupOf,
