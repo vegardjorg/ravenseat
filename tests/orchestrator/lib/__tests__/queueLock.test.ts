@@ -34,6 +34,27 @@ afterAll(() => {
 });
 
 const HOST = os.hostname();
+
+/**
+ * Keeps a lock folder young however slow the machine is (FLAKE-LOAD-2): its mtime 10 minutes ahead gives a negative age,
+ * so neither EMPTY_AGE_MS (2 s) nor the 60 s rule can count it old while a loaded child is still starting up.
+ */
+const keepFresh = (dir: string) => {
+  const ahead = new Date(Date.now() + 600_000);
+  fs.utimesSync(dir, ahead, ahead);
+};
+
+/**
+ * The age in seconds a message gives for a lock set `seconds` old at `setAt`: at least `seconds` minus rounding, at most
+ * that plus the time that has passed since (a loaded machine can take many seconds to start the child that reads it).
+ */
+const expectAgeIn = (text: string, re: RegExp, seconds: number, setAt: number) => {
+  const m = re.exec(text);
+  expect(m, `${re} in: ${text}`).not.toBeNull();
+  const ageS = Number(m![1]);
+  expect(ageS).toBeGreaterThanOrEqual(seconds - 1);
+  expect(ageS).toBeLessThanOrEqual(seconds + Math.ceil((Date.now() - setAt) / 1000) + 1);
+};
 /** A pid that was real a moment ago and is gone now. */
 const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
 
@@ -296,6 +317,7 @@ describe('the atomic steps, without processes', () => {
     it('a fresh one is left alone: a holder can be between mkdir and its token', () => {
       const lock = folder();
       fs.mkdirSync(lock);
+      keepFresh(lock);
       expect(QL.acquire(lock, { waitMs: 0 }).ok).toBe(false);
       expect(fs.readdirSync(lock)).toEqual([]);
     });
@@ -362,6 +384,7 @@ describe('the atomic steps, without processes', () => {
   it('an old lock folder without a token: waits while fresh, then taken by age; files in it do not block', () => {
     const lock = folder();
     fs.mkdirSync(lock);
+    keepFresh(lock);
     expect(QL.acquire(lock, { waitMs: 50 }).ok).toBe(false);
     expect(fs.existsSync(lock)).toBe(true);
     fs.writeFileSync(path.join(lock, 'left-over'), 'x');
@@ -401,12 +424,13 @@ describe('withLock with real processes', () => {
     await p.signal('ready');
     const token = fs.readdirSync(p.lock);
     expect(token).toHaveLength(1);
+    const agedAt = Date.now();
     p.age(300);
 
     const waiter = await p.spawnChild('once', { QUEUE_LOCK_WAIT_MS: '400' }).done;
     expect(waiter.code).toBe(1);
     expect(waiter.err).toContain(`pid ${holder.child.pid} on ${HOST}`);
-    expect(waiter.err).toMatch(/for (29\d|30\d) s now/);
+    expectAgeIn(waiter.err, /for (\d+) s now/, 300, agedAt);
     expect(waiter.err).toMatch(/unlock --force --by owner/);
     expect(waiter.out).toBe('');
     expect(fs.readdirSync(p.lock)).toEqual(token);
@@ -437,6 +461,8 @@ describe('withLock with real processes', () => {
   it('a lock folder from before tokens: a fresh one is left alone, an old one is taken', async () => {
     const p = project();
     fs.mkdirSync(p.lock);
+    // Fresh however long the child takes to start: under load it took over 2 s, aged past EMPTY_AGE_MS and took it.
+    keepFresh(p.lock);
     const fresh = await p.spawnChild('once', { QUEUE_LOCK_WAIT_MS: '200' }).done;
     expect(fresh.code).toBe(1);
     expect(fresh.err).toMatch(/Could not get the lock/);
@@ -584,13 +610,14 @@ describe('ravenseat unlock', () => {
     const p = project();
     const holder = p.spawnChild('return');
     await p.signal('ready');
+    const agedAt = Date.now();
     p.age(90);
     const before = fs.readdirSync(p.lock);
     const r = p.ravenseat(['unlock']);
     expect(r.code).toBe(0);
     expect(r.out).toContain(`pid ${holder.child.pid} on ${HOST}`);
     expect(r.out).toMatch(/alive/);
-    expect(r.out).toMatch(/\b(89|9\d) s\b/);
+    expectAgeIn(r.out, /\b(\d+) s old\b/, 90, agedAt);
     expect(r.out).toContain('--force --by owner');
     expect(fs.readdirSync(p.lock)).toEqual(before);
     p.go();
