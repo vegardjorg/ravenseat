@@ -58,6 +58,27 @@
 // --i-understand (override-weaken). The ordinary call stays quiet, so the allow still saves the prompt it was made for.
 // A caller that passes no queueWork keeps the ASK-OFF answer above (queueWorkOn tells the hook).
 //
+// PERM-12B (follow-up to PERM-12; PL-FINDING-134, security review M1 on PERM-12). Two changes, both with approvals.ask
+// off and only there. (1) The queueRead group's allow rules cover decide and plan, so `decide --apply <file> --by owner`
+// (every answer of a /decide round, each its own --by owner child), `decide --apply-recommended`, `decide --seen
+// --by owner` and `plan ... --set-by owner` passed without any question. They now ask while that group is in force, like
+// the queueWork overrides (fail closed: a caller that only says true counts as both groups). (2) The owner answers once:
+// a resolve, decide, plan or catalog call with `--by owner` / `--set-by owner` (r2: never decide's bulk calls, below) that
+// carries the owner's chat line in `--owner-said "<line>"` (OWNER-SAID below; the owner mark of ASK-OFF, "my yes in the
+// chat is my word, record the line") is the owner's answer recorded, and passes without a second dialog. The line must
+// be one the guard can read (not empty, not a flag, not built at run time) and, since r1, the owner's latest chat
+// message word for word after trim and whitespace folding: the push guard reads it from the session transcript
+// (ownerLineOfTranscript, the hook payload's transcript_path), so a line the owner did not write never passes. A caller
+// that passes no owner message gets no pass. It passes only its own call (a merge --allow-* or an --i-understand on the
+// same line still asks), never another command (add, approve, merge, receive keep their question), never --by theBoard,
+// never a call that names an away mode line (ask-<n>), and never with approvals.ask on, where the dialog is the yes.
+// r2 (security review M1, M2): (a) the bulk decide calls never pass: `decide --apply <file>` and `--apply-recommended`
+// carry answers a model wrote, so a matching owner line does not make them the owner's. (b) One pass per owner message:
+// the first owner call that quotes it spends it (spendOwnerLine, an exclusive file per message in the data folder's
+// owner-said-spent/), and a second call quoting the same message asks. (c) The transcript folder and that record are
+// closed to the session's writes: a file tool write or a shell write that names them asks (ownerRecordWriteFinding,
+// ownerRecordShellFinding), so the session cannot forge an owner message or free a spent one.
+//
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
 // every prompt into a denial, and bypassPermissions is not documented for a hook's ask, so in those two the guard
@@ -67,7 +88,9 @@
 // Limits, on purpose: this tells a person at the Claude Code session (screen or Remote Control) from the model on the
 // usual path. It does not stop a hostile process running as the owner, a script file the model writes and runs, or a
 // PermissionRequest hook that answers yes by itself (doctor names a broad one, row permission-hook).
-// Pure. Tested in lib/__tests__/approvalAsk.test.ts and __tests__/redteam/approvalAsk.test.ts.
+// Pure, except the readers that name a file (answerFileText, opsFileText, ownerLineOfTranscript, ownerAnswerOfTranscript:
+// they never throw) and spendOwnerLine, the one writer (an empty file per spent owner message; never throws).
+// Tested in lib/__tests__/approvalAsk.test.ts and __tests__/redteam/approvalAsk.test.ts.
 // =============================================================
 'use strict';
 
@@ -90,16 +113,33 @@ function setupOf(cfg) {
 }
 
 /**
- * PERM-12: true when the Permission prompts group queueWork is in force, so the allow rules lib/permissionRules.js
- * writes for it cover the queue's work commands: permissions.enabled and permissions.queueWork both exactly true, from
- * queue.config.json with queue.json's permissions on top (lib/permissionSync.js switchesFor, the same reading the
- * rules are written from). Only an exact true counts, as in rulesFor.
+ * PERM-12: the Permission prompts groups whose allow rules (lib/permissionRules.js) cover a queue command that can carry
+ * an override, or false when none is in force: `{ queueWork, queueRead }`, each true when permissions.enabled and that
+ * group are both exactly true, from queue.config.json with queue.json's permissions on top (lib/permissionSync.js
+ * switchesFor, the same reading the rules are written from). Only an exact true counts, as in rulesFor. PERM-12B
+ * (PL-FINDING-134): queueRead counts too, since it covers decide (--apply, --apply-recommended) and plan (--set-by).
+ * The push guard passes the answer on as overrideFinding's queueWork (a truthy object, so its own test still holds).
  * @param {object} cfg the config (lib/queueConfig.js config)
  * @param {object|null} [queue] queue.json, or null when it is not read
+ * @returns {{ queueWork: boolean, queueRead: boolean } | false}
  */
 function queueWorkOn(cfg, queue) {
   const s = require('./permissionSync.js').switchesFor(cfg, queue);
-  return s.enabled === true && s.queueWork === true;
+  if (s.enabled !== true) return false;
+  const groups = { queueWork: s.queueWork === true, queueRead: s.queueRead === true };
+  return groups.queueWork || groups.queueRead ? groups : false;
+}
+
+/**
+ * The groups overrideFinding reads from its queueWork option, or null: exactly true (a caller that only knows a group
+ * is in force, or the push guard's fail-closed answer when the reading failed) counts as both groups; an object as
+ * queueWorkOn returns it counts each field only when exactly true; anything else is none.
+ */
+function groupsOf(v) {
+  if (v === true) return { queueWork: true, queueRead: true };
+  if (!v || typeof v !== 'object') return null;
+  const g = { queueWork: v.queueWork === true, queueRead: v.queueRead === true };
+  return g.queueWork || g.queueRead ? g : null;
 }
 
 /** The tail every approval reason ends with: who should say yes, and the setting. */
@@ -331,16 +371,119 @@ const ALWAYS_RULES = new Set(['outbound-github', 'permission-grant']);
 
 /** PERM-12: the rules that also ask with approvals.ask off while queueWork is on, on a call its allow rules cover. */
 const QUEUE_WORK_RULES = new Set(['override-flag', 'override-by-owner', 'override-weaken']);
-/** PERM-12: the tokens of those rules, for a line the reading cannot see into (fail closed: any queue call). */
-const QUEUE_WORK_TOKEN = /--allow-|--force|--i-understand|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b/i;
+/** PERM-12: the tokens of those rules, for a line the reading cannot see into (fail closed: any queue call). PERM-12B:
+ * decide's --apply-recommended too (the queueRead group covers decide). */
+const QUEUE_WORK_TOKEN = /--allow-|--force|--i-understand|--apply-recommended|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b/i;
 
-/** PERM-12: the reason's added line when only queueWork makes it ask, so the owner sees why with approvals.ask off. */
-const QUEUE_WORK_NOTE =
-  'It asks with approvals.ask off because permissions.queueWork lets this command run without Claude Code\'s own prompt.';
+/** PERM-12: the reason's added line when only a group's allow rules make it ask, so the owner sees why with ask off. */
+const queueWorkNote = (group) =>
+  `It asks with approvals.ask off because permissions.${group} lets this command run without Claude Code's own prompt.`;
 
-/** PERM-12: true when the queueWork allow rules (lib/permissionRules.js GROUPS.queueWork) cover this queue command. */
-function queueWorkCovers(name) {
-  return require('./permissionRules.js').GROUPS.queueWork.includes(String(name ?? ''));
+/**
+ * PERM-12: the group in force whose allow rules (lib/permissionRules.js GROUPS) cover this queue command, or null.
+ * PERM-12B: queueRead covers decide and plan. The two lists share no command.
+ * @param {string} name the queue command
+ * @param {{ queueWork: boolean, queueRead: boolean } | null} groups groupsOf
+ */
+function coveringGroup(name, groups) {
+  if (!groups) return null;
+  const G = require('./permissionRules.js').GROUPS;
+  const n = String(name ?? '');
+  if (groups.queueWork && G.queueWork.includes(n)) return 'queueWork';
+  if (groups.queueRead && G.queueRead.includes(n)) return 'queueRead';
+  return null;
+}
+
+/** PERM-12B: decide's own owner command (--apply-recommended records owner answers in bulk), kept like --by owner. */
+const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'override-owner-command' && call.name === 'decide');
+
+/**
+ * PERM-12B: the commands whose owner call records the owner's answer: an owner question (resolve), a /decide round
+ * (decide), the plan register (plan --set-by owner) and the project catalog (catalog accept --by owner). r1 (review
+ * point 2): plan and catalog too, both under the queueRead allow rules.
+ */
+const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide', 'plan', 'catalog']);
+
+/** PERM-12B r1 (review point 4): an away mode line queued as owner question ask-<n> (lib/awayMode.js ID_RE), anywhere in a word. */
+const ASK_ID = /(?:^|[^\w-])ask-\d+(?![\w-])/i;
+
+/** r2 (review point 1): decide's bulk calls, whose answers a model wrote (a file, or "the recommended ones"): never a pass. */
+const BULK_DECIDE = new Set(['--apply', '--apply-recommended']);
+
+/**
+ * The owner's latest chat message the caller passes (overrideFinding's ownerLine: a string, `{ text, key }`, or a
+ * function the push guard gives that reads the session transcript, ownerAnswerOfTranscript), as `{ text, key }`, or
+ * null. key names the message for the one pass it gives (r2): the transcript row's uuid, else a hash of its text. A
+ * function is called at most once per line through `memo`; one that throws counts as no message (fail closed).
+ */
+function ownerLineFrom(ownerLine, memo) {
+  if (memo.done) return memo.value;
+  memo.done = true;
+  try {
+    const v = typeof ownerLine === 'function' ? ownerLine() : ownerLine;
+    const text = typeof v === 'string' ? v : v && typeof v === 'object' && typeof v.text === 'string' ? v.text : null;
+    if (text == null || !ownerLineKey(text)) memo.value = null;
+    else {
+      const key = v && typeof v === 'object' && typeof v.key === 'string' && v.key ? v.key : `text:${hashOf(ownerLineKey(text))}`;
+      memo.value = { text, key };
+    }
+  } catch {
+    memo.value = null; // error-ignored: no owner message known; the question stays
+  }
+  return memo.value;
+}
+
+/** A sha256 hex of a text (the names of the spent record). */
+const hashOf = (text) => require('node:crypto').createHash('sha256').update(String(text)).digest('hex');
+
+/**
+ * r2 (review point 2): spends the owner message `key` through the caller's ownerSpend (the push guard's spendOwnerLine),
+ * at most once per key in one overrideFinding call (`spent`, so a line judged twice, GUARD-ARGV, gets the same answer).
+ * True only when this call is the first to use it; no spender, an error or anything but true is no pass (fail closed).
+ */
+function spendOnce(ownerSpend, key, spent) {
+  if (spent.has(key)) return spent.get(key);
+  let ok = false;
+  try {
+    ok = typeof ownerSpend === 'function' && ownerSpend(key) === true;
+  } catch {
+    ok = false; // error-ignored: not spent, so no pass; the question stays
+  }
+  spent.set(key, ok);
+  return ok;
+}
+
+/**
+ * PERM-12B: true when this override is the owner's answer recorded: a resolve, decide, plan or catalog call with
+ * `--by owner` or `--set-by owner` (exactly the word owner, any case; never theBoard, on either flag), rule
+ * override-by-owner, that carries `--owner-said` with a line the guard can read: not empty, not a flag in its place
+ * (splitSaid, the CLI's own reading), and no value built at run time.
+ * r1 (review points 1 and 4): the line must be the owner's latest chat message word for word, after trim and whitespace
+ * folding on both sides (ownerLineKey; never a part of it, a paraphrase or another case), and no word of the call may
+ * name an away mode line (ask-<n>): such a line runs as the owner once answered, so it keeps its dialog.
+ * r2 (review point 1): never decide's bulk calls (BULK_DECIDE: --apply <file>, --apply-recommended). Their answers are a
+ * file or a list a model made, so a matching owner line is no proof the owner gave each of them; they keep the dialog.
+ * @param {{ name: string, args: string[] }} call
+ * @param {{ rule: string }} o overrideOf
+ * @param {string|null} ownerSaid the owner's latest chat message (ownerLineFrom's text), or null
+ */
+function recordedOwnerAnswer(call, o, ownerSaid) {
+  if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
+  const name = String(call.name ?? '');
+  if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
+  const args = (call.args ?? []).map(String);
+  if (name === 'decide' && args.some((x) => BULK_DECIDE.has(flagName(x)))) return false;
+  const by = ['--by', '--set-by'].map((f) => valueOf(args, f)).filter((v) => v != null).map((v) => v.trim().toLowerCase());
+  const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
+  if (!byOwner) return false;
+  if (args.some((x) => ASK_ID.test(x))) return false;
+  for (let i = 0; i < args.length; i += 1) {
+    const x = args[i];
+    const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
+    if (v != null && SC.isBuiltWord(v)) return false;
+  }
+  const { raw } = splitSaid(args);
+  return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
 }
 
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
@@ -827,15 +970,28 @@ function dataWordsLine(command, platform = process.platform) {
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * @param {string} command
  * @param {{ ask?: boolean, queueWork?: boolean, boardPort?: number, tipOf?: (id: string) => string|null,
- *   platform?: string }} [o] tipOf: the short tip of a track's branch; platform: process.platform by default (darwin
- *   reads heredoc notes the bash 3.2 way); queueWork: the group is in force (queueWorkOn), read only when ask is false
+ *   platform?: string, ownerLine?: string|{ text: string, key: string }|(() => string|{ text: string, key: string }|null),
+ *   ownerSpend?: (key: string) => boolean }} [o] tipOf: the short tip of a track's branch; platform: process.platform by
+ *   default (darwin reads heredoc notes the bash 3.2 way); queueWork: the group is in force (queueWorkOn), read only
+ *   when ask is false; ownerLine: the owner's latest chat message (the push guard reads it from the session transcript,
+ *   ownerAnswerOptions), read only for an owner call that carries --owner-said; ownerSpend (r2): spends that message,
+ *   true only for its first use (spendOwnerLine). Either missing: no call passes as the owner's recorded answer (fail
+ *   closed).
  */
 function overrideFinding(command, o = {}) {
+  if (typeof o.ownerLine === 'function') {
+    const memo = { done: false, value: null };
+    const read = o.ownerLine;
+    o = { ...o, ownerLine: () => ownerLineFrom(read, memo) };
+  }
+  // r2: one spend per message for the whole call (a line judged twice, GUARD-ARGV, keeps the first answer).
+  o = { ...o, spent: new Map() };
   // ASK-OFF: with approvals.ask off (o.ask exactly false) only a GitHub write's --post and a permission grant (PERM-6)
   // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
   // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
   // PERM-12: with queueWork exactly true, the QUEUE_WORK_RULES on a call its allow rules cover ask too.
-  if (o.ask === false) o = { ...o, outboundOnly: true, queueWork: o.queueWork === true };
+  // PERM-12B: queueWork is true or queueWorkOn's groups object (groupsOf reads it; anything else is no group).
+  if (o.ask === false) o = { ...o, outboundOnly: true, queueWork: groupsOf(o.queueWork) };
   // A heredoc note that is only data (GUARD-ARGV) is judged on its rewritten line. dataWordsLine rewrites only a line
   // whose every command is a queue call, `git commit` or an inert pipe tail, so a line that really defines an alias or
   // a function never gets here; a note that only names one does, and stays data.
@@ -853,7 +1009,7 @@ function overrideFinding(command, o = {}) {
       decision: 'ask',
       rule: 'override-unread',
       approval: true,
-      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${QUEUE_WORK_NOTE}` : ''} ${TAIL}`,
+      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${queueWorkNote(o.queueWork.queueWork ? 'queueWork' : 'queueRead')}` : ''} ${TAIL}`,
     };
   }
   return findingOf(command, o, false);
@@ -884,20 +1040,46 @@ const UNREAD = Symbol('unread');
 /** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
 function findingOf(
   command,
-  { boardPort = 2000, tipOf, outboundPreview, answersOf, opsOf, outboundOnly = false, queueWork = false } = {},
+  {
+    boardPort = 2000,
+    tipOf,
+    outboundPreview,
+    answersOf,
+    opsOf,
+    outboundOnly = false,
+    queueWork = false,
+    ownerLine = null,
+    ownerSpend = null,
+    spent = new Map(),
+  } = {},
   cleanOnly = false,
 ) {
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
-  // PERM-12: with ask off, a QUEUE_WORK_RULES override still asks on a call the queueWork allow rules cover.
-  const keeps = (o, call) => ALWAYS_RULES.has(o.rule) || (queueWork && QUEUE_WORK_RULES.has(o.rule) && queueWorkCovers(call.name));
-  let viaQueueWork = false;
+  // PERM-12: with ask off, a QUEUE_WORK_RULES override still asks on a call the allow rules of a group in force cover
+  // (PERM-12B: queueRead's decide and plan too), unless it is the owner's answer recorded with their chat line, word for
+  // word the owner's latest message (r1: ownerLine, read once and only for such a call), and only once per message (r2:
+  // the first call that quotes it spends it; a second owner call in this line, or in a later one, asks).
+  const groups = groupsOf(queueWork);
+  const via = new Set();
+  const memo = { done: false, value: null };
+  const used = new Set();
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
-    if (!o || (outboundOnly && !keeps(o, call))) continue;
-    if (outboundOnly && !ALWAYS_RULES.has(o.rule)) viaQueueWork = true;
+    if (!o) continue;
+    if (outboundOnly && !ALWAYS_RULES.has(o.rule)) {
+      const group = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
+      if (!group) continue;
+      const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
+      const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
+      if (line && !used.has(line.key) && recordedOwnerAnswer(call, o, line.text) && spendOnce(ownerSpend, line.key, spent)) {
+        used.add(line.key);
+        continue;
+      }
+      via.add(group);
+    }
     rule = rule ?? o.rule;
     const id = MERGE.has(call.name) ? idsOf(call.args ?? [])[0] : null;
     let tip = null;
@@ -929,13 +1111,13 @@ function findingOf(
   // only when the reading saw all of it (an alias, a function, `start` …): else the line is judged as written.
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
-  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (queueWork && QUEUE_WORK_TOKEN.test(text)))) {
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
     rule = 'override-unread';
-    if (!always) viaQueueWork = true;
+    if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }
   if (!texts.length) return null;
-  if (viaQueueWork) texts.push(QUEUE_WORK_NOTE);
+  for (const group of via) texts.push(queueWorkNote(group));
   return { decision: 'ask', rule, approval: true, reason: `Approval: ${[...new Set(texts)].join(' ')} ${TAIL}` };
 }
 
@@ -1004,16 +1186,57 @@ function permissionHookFindings(files) {
 // the flag out of its arguments before any command reads them (ownerSaidSplit, so the text is never a positional id),
 // hands the line on in RAVENSEAT_OWNER_SAID (a child of `ravenseat apply` sees it too, like RAVENSEAT_CHANGE_GROUP), and
 // the change log entry keeps it as owner_said (ownerSaidEntry). Without the flag nothing changes and nothing is refused.
-// A record for troubleshooting, not a proof: it never makes a command pass that would not pass without it.
+// A record for troubleshooting, not a proof: the CLI never refuses or passes anything on it. One use in the guard
+// (PERM-12B, the owner answers once): with approvals.ask off, a resolve, decide, plan or catalog owner call whose line is
+// the owner's latest chat message word for word passes the question the queueWork and queueRead allow rules would
+// otherwise bring (recordedOwnerAnswer, ownerLineOf), once per message and never for decide --apply or
+// --apply-recommended (r2).
 /** The flag, the environment variable that carries the line to the change log, and its length cap. */
 const OWNER_SAID_FLAG = '--owner-said';
 const OWNER_SAID_ENV = 'RAVENSEAT_OWNER_SAID';
 const OWNER_SAID_MAX = 500;
 
+/** A chat line folded the way the guard compares it: control characters as spaces, whitespace folded, trimmed; no cap. */
+function ownerLineKey(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** The chat line as stored: control characters as spaces, whitespace folded, cut to OWNER_SAID_MAX; '' when empty. */
 function ownerSaidText(value) {
-  const t = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const t = ownerLineKey(value);
   return t.length > OWNER_SAID_MAX ? `${t.slice(0, OWNER_SAID_MAX - 1)}…` : t;
+}
+
+/**
+ * The arguments without `--owner-said`, and the last line given as written (raw), or null. Only a line that is not empty
+ * once folded counts. A flag with no value (the end, or the next word is a flag) is dropped and the next word stays.
+ */
+function splitSaid(argv) {
+  const args = [];
+  let raw = null;
+  const list = Array.isArray(argv) ? argv : [];
+  const take = (v) => {
+    if (ownerLineKey(v)) raw = String(v);
+  };
+  for (let i = 0; i < list.length; i += 1) {
+    const x = String(list[i]);
+    if (x.startsWith(`${OWNER_SAID_FLAG}=`)) {
+      take(x.slice(OWNER_SAID_FLAG.length + 1));
+      continue;
+    }
+    if (x !== OWNER_SAID_FLAG) {
+      args.push(list[i]);
+      continue;
+    }
+    const next = list[i + 1];
+    if (next == null || String(next).startsWith('--')) continue;
+    take(next);
+    i += 1;
+  }
+  return { args, raw };
 }
 
 /**
@@ -1023,25 +1246,682 @@ function ownerSaidText(value) {
  * @returns {{ args: string[], said: string|null }}
  */
 function ownerSaidSplit(argv) {
-  const args = [];
-  let said = null;
-  const list = Array.isArray(argv) ? argv : [];
-  for (let i = 0; i < list.length; i += 1) {
-    const x = String(list[i]);
-    if (x.startsWith(`${OWNER_SAID_FLAG}=`)) {
-      said = ownerSaidText(x.slice(OWNER_SAID_FLAG.length + 1)) || said;
+  const { args, raw } = splitSaid(argv);
+  return { args, said: raw == null ? null : ownerSaidText(raw) };
+}
+
+// ---- PERM-12B r1: the owner's latest chat message, from the session transcript --------------------------------------
+
+/** How much of the transcript's end the guard reads for the owner's latest message (a cut start line is skipped). */
+const OWNER_LINE_TAIL = 1024 * 1024;
+
+/** The text blocks of a message's content joined with a space (a string is itself); images and tool results add nothing. */
+function textBlocks(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+    .map((c) => c.text)
+    .join(' ');
+}
+
+/**
+ * The owner's latest chat message in a transcript's JSONL text, or null. An owner message is the rule of
+ * lib/clients/claude/ownerPending.js: a `user` row with origin.kind "human" (never a compaction summary or a subagent's
+ * sidechain row), or a mid-turn `queued_command` attachment from a human. Fail closed: null when an owner message is
+ * still waiting in the input queue (an enqueue no dequeue or remove has taken, that Claude Code did not queue by
+ * itself), since the owner then said something newer that the session has not read; null when none is found.
+ * Pure: the hook passes the text (ownerLineOfTranscript).
+ * @param {string} jsonlText
+ * @returns {string|null}
+ */
+function ownerLineOf(jsonlText) {
+  return ownerAnswerOf(jsonlText)?.text ?? null;
+}
+
+/**
+ * r2: ownerLineOf with the message's name for its one pass: `{ text, key }`, key `uuid:<the row's uuid>`, or `row:<a
+ * sha256 of the row as written>` for a row without one; null as ownerLineOf.
+ * @param {string} jsonlText
+ * @returns {{ text: string, key: string } | null}
+ */
+function ownerAnswerOf(jsonlText) {
+  const E = require('./clients/index.js').clientFor().entries;
+  const system = (t) => typeof t === 'string' && (E.isSystemMessage(t) || E.isLoopPrompt(t));
+  let last = null;
+  let key = null;
+  const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
+  let waiting = 0;
+  for (const line of String(jsonlText ?? '').split('\n')) {
+    if (!line || line[0] !== '{') continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+    if (!e || typeof e !== 'object' || e.isSidechain === true) continue;
+    if (e.type === 'queue-operation') {
+      if (system(e.content)) continue;
+      if (e.operation === 'enqueue') waiting += 1;
+      else if ((e.operation === 'dequeue' || e.operation === 'remove') && waiting) waiting -= 1;
       continue;
     }
-    if (x !== OWNER_SAID_FLAG) {
-      args.push(list[i]);
-      continue;
+    if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
+      last = textBlocks(e.message?.content);
+      key = keyOf(e, line);
+      waiting = 0;
+    } else if (
+      e.type === 'attachment' &&
+      e.attachment?.type === 'queued_command' &&
+      (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
+    ) {
+      last = textBlocks(e.attachment.prompt);
+      key = keyOf(e, line);
+      if (waiting) waiting -= 1;
     }
-    const next = list[i + 1];
-    if (next == null || String(next).startsWith('--')) continue;
-    said = ownerSaidText(next) || said;
-    i += 1;
   }
-  return { args, said };
+  return waiting || last == null ? null : { text: last, key };
+}
+
+/**
+ * The owner's latest chat message from the session transcript the hook payload names (transcript_path), or null when
+ * there is no path, the file cannot be read, or ownerLineOf finds none. Reads only the file's end, through the client
+ * adapter (clientFor().transcripts.readTail). Never throws.
+ * @param {string|null|undefined} file
+ * @returns {string|null}
+ */
+function ownerLineOfTranscript(file) {
+  return ownerAnswerOfTranscript(file)?.text ?? null;
+}
+
+/** r2: ownerLineOfTranscript with the message's key (ownerAnswerOf), or null. Never throws. */
+function ownerAnswerOfTranscript(file) {
+  if (typeof file !== 'string' || !file) return null;
+  try {
+    const tail = require('./clients/index.js').clientFor().transcripts.readTail(file, OWNER_LINE_TAIL);
+    return tail ? ownerAnswerOf(tail.text) : null;
+  } catch {
+    return null; // error-ignored: no owner line known; the question stays (fail closed)
+  }
+}
+
+// ---- PERM-12B r2: one pass per owner message, and the records the session may not write ----------------------------
+
+/** The folder in the data folder that holds one empty file per owner message a pass has used (spendOwnerLine). */
+const SPENT_DIR = 'owner-said-spent';
+/** Claude Code's auto-memory, inside the transcript folder: the session writes it by design, and no guard reads it. */
+const MEMORY_DIR = 'memory';
+
+/**
+ * r2 (review point 2): records that the owner message `key` gave its one pass. The record is an empty file named by a
+ * hash of the key in `<folder>/owner-said-spent/`, made with an exclusive create, so two hook runs at once cannot both
+ * spend it. True only for the call that made the file; false when it was there already, for no folder or key, and on any
+ * error (fail closed: the question stays). The session's writes there ask (ownerRecordWriteFinding,
+ * ownerRecordShellFinding). Never throws.
+ * @param {string|null|undefined} folder the data folder (lib/queueConfig.js dataFolder)
+ * @param {string} key ownerAnswerOf's key
+ */
+function spendOwnerLine(folder, key) {
+  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+  try {
+    const fs = require('node:fs');
+    const dir = require('node:path').join(folder, SPENT_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    // An exclusive create of an empty file, never a content write: the record stores no text (lib/sinkRegister.js
+    // lists the modules that write agent text; this one writes none).
+    fs.closeSync(fs.openSync(require('node:path').join(dir, hashOf(key).slice(0, 40)), 'wx'));
+    return true;
+  } catch {
+    return false; // error-ignored: spent already (EEXIST) or not writable; no pass, the question stays
+  }
+}
+
+/**
+ * r2: the push guard's owner options for overrideFinding, in one spread: ownerLine reads the owner's latest message from
+ * the payload's transcript_path (ownerAnswerOfTranscript), ownerSpend spends it in the data folder (spendOwnerLine).
+ * @param {string|null|undefined} transcript the hook payload's transcript_path
+ * @param {() => string|null} folderOf the data folder, read only when a pass is about to be given
+ */
+function ownerAnswerOptions(transcript, folderOf) {
+  return {
+    ownerLine: () => ownerAnswerOfTranscript(transcript),
+    ownerSpend: (key) => {
+      let folder = null;
+      try {
+        folder = typeof folderOf === 'function' ? folderOf() : null;
+      } catch {
+        folder = null; // error-ignored: no record, so no pass
+      }
+      return spendOwnerLine(folder, key);
+    },
+  };
+}
+
+/** The transcript folder and the spent record, as given (null for each one unknown). */
+function ownerRecordPlaces(transcript, folderOf) {
+  const path = require('node:path');
+  const dir = typeof transcript === 'string' && transcript && path.isAbsolute(transcript) ? path.dirname(transcript) : null;
+  let folder = null;
+  try {
+    folder = typeof folderOf === 'function' ? folderOf() : null;
+  } catch {
+    folder = null; // error-ignored: the transcript folder is still checked
+  }
+  const spent = typeof folder === 'string' && folder ? path.join(folder, SPENT_DIR) : null;
+  return { dir, spent };
+}
+
+/** The reason of an owner record write ask. */
+const recordReason = (what) =>
+  `Approval: the session writes ${what}. The guard reads the owner's latest chat message from the session transcript ` +
+  "and keeps the owner messages a pass has used in the data folder's owner-said-spent/, so a write there could make up " +
+  `an owner answer or use one twice (PERM-12B). ${TAIL}`;
+
+/**
+ * r2 (review point 3): the ask for a file tool's write (Write, Edit, NotebookEdit) under the folder that holds the
+ * session transcript (transcript_path's folder, ~/.claude/projects/<slug>/, every session's transcript and its subagents'),
+ * or under the spent record (spendOwnerLine), or null. Claude Code's memory folder there (memory/) stays free: a path
+ * counts as memory only when every form of it (lib/pathKey.js keys: as written, and through links) is below memory/.
+ * For every session; the write guard turns it into a deny for a subagent and in dontAsk and bypassPermissions (forMode).
+ * @param {{ filePath: string, transcript?: string|null, folderOf?: () => string|null, platform?: string }} x
+ * @returns {{ decision: 'ask', rule: 'owner-record-write', approval: true, reason: string } | null}
+ */
+function ownerRecordWriteFinding({ filePath, transcript = null, folderOf = null, platform = process.platform }) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  const { dir, spent } = ownerRecordPlaces(transcript, folderOf);
+  const o = { platform };
+  const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });
+  if (spent && PK.inside(filePath, spent, o)) return ask("the guard's record of spent owner messages");
+  if (dir) {
+    const forms = PK.rels(filePath, dir, o);
+    if (forms.some((r) => !r.startsWith(`${MEMORY_DIR}/`))) return ask(`${PK.shown(filePath, dir, o)} in the session transcript folder`);
+  }
+  return null;
+}
+
+/** A redirection (>, >>, &>, *>, 1>, 2>>) and its target word; 2>&1 is none (as lib/controlFiles.js REDIRECT). */
+const RECORD_REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*([^\s;|&<>()]+)/g;
+/** The commands and calls that write, copy over, move or remove a file (the family of lib/controlFiles.js WRITES). */
+const RECORD_WRITES = new RegExp(
+  '\\b(?:tee|cp|mv|rm|ln|dd|truncate|install|sponge|del|erase|copy|move|ren|rename|touch|set-content|add-content|' +
+    'out-file|clear-content|remove-item|move-item|copy-item|new-item|rename-item|writefile(?:sync)?|appendfile(?:sync)?|' +
+    'writealltext|appendalltext|writeallbytes|rmsync|unlink(?:sync)?|renamesync|copyfile(?:sync)?|createwritestream|' +
+    'cpsync|write_text|write_bytes|rd|rmdir(?:sync)?|robocopy|xcopy|rsync|tar|shred|os\\.remove|os\\.unlink|os\\.rmdir|' +
+    'shutil\\.rmtree|shutil\\.move|shutil\\.copy\\w*|rmtree)\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|' +
+    '\\bopen\\s*\\([^)]*,\\s*[wax]b?\\+?\\s*\\)|\\bfind\\b[^;|&]*\\s-(?:delete|exec)|\\bgit\\s+clean\\b',
+  'i',
+);
+
+// ---- PERM-12B r4: the targets of a shell write, read word by word ---------------------------------------------------
+
+/** A shell command that removes or moves (its targets count as sources too: a folder above a record is risky). */
+const SHELL_REMOVE = new Set(['rm', 'rmdir', 'rd', 'del', 'erase', 'unlink', 'shred', 'remove-item', 'ri', 'mv', 'move',
+  'move-item', 'mi', 'ren', 'rename', 'rename-item', 'rni', 'robocopy', 'rsync', 'xcopy']);
+/** A shell command that writes, copies over or creates a file. */
+const SHELL_WRITE = new Set(['cp', 'copy', 'copy-item', 'cpi', 'tee', 'touch', 'truncate', 'dd', 'install', 'ln', 'sponge',
+  'tar', 'new-item', 'ni', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content']);
+/** cmd.exe style commands: a /x word is a switch, not a path. */
+const CMD_SWITCHES = new Set(['rd', 'rmdir', 'del', 'erase', 'robocopy', 'xcopy', 'copy', 'move', 'ren', 'rename']);
+/** Words that only lead a command (the command is the next word). */
+const SHELL_LEAD = new Set(['sudo', 'env', 'command', 'exec', 'nohup', 'time', 'nice', '!', '{', 'then', 'do', 'else',
+  'if', 'elif', 'while', 'until', 'builtin']);
+/** PowerShell parameters whose value is text, not a path. */
+const PS_VALUE = new Set(['-value', '-encoding', '-inputobject', '-itemtype', '-message', '-m']);
+
+/**
+ * PERM-12B r4: a small shell lexer, enough to find what a line writes. Returns the simple commands of the line, each
+ * `{ words, targets }`: words are the command and its arguments, targets the redirection targets. A word is
+ * `{ text, unread }`: the text without quotes, and unread when part of it is only known at run time ($VAR, ${..},
+ * $env:X, %X%, $(...), a backtick, a process substitution). Quotes, $(...) and backticks never split a word;
+ * `;`, `|`, `&`, `(`, `)` and a newline end a command; a here-document body is skipped. Bash and PowerShell lines
+ * both pass through it (a backslash is a path character). Never throws on any string.
+ * @param {string} text
+ * @returns {{ words: {text: string, unread: boolean}[], targets: {text: string, unread: boolean}[] }[]}
+ */
+function shellCommands(text) {
+  const cmds = [];
+  let cur = { words: [], targets: [] };
+  let w = null;
+  let into = 'words'; // where the next word goes: words, targets, or drop (an input file, a here-string, a dup)
+  const docs = [];
+  const n = text.length;
+  const word = () => (w ??= { text: '', unread: false });
+  const flush = () => {
+    if (!w) return;
+    if (/%[A-Za-z_]\w*%/.test(w.text)) w.unread = true;
+    if (into === 'targets') {
+      // a dup (&1, -) is no file, and PowerShell's $null is no file either
+      if (!/^&?\d*-?$/.test(w.text) && !/^\$null$/i.test(w.text)) cur.targets.push(w);
+    } else if (into === 'words') cur.words.push(w);
+    into = 'words';
+    w = null;
+  };
+  const end = () => {
+    flush();
+    if (cur.words.length || cur.targets.length) cmds.push(cur);
+    cur = { words: [], targets: [] };
+    into = 'words';
+  };
+  // From i at an opening ( of $( or <( / >(: the index after its matching ), quotes inside skipped.
+  const closeParen = (i) => {
+    let depth = 0;
+    for (; i < n; i++) {
+      const ch = text[i];
+      if (ch === "'" || ch === '"') {
+        const q = text.indexOf(ch, i + 1);
+        if (q < 0) return n;
+        i = q;
+      } else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return i + 1;
+    }
+    return n;
+  };
+  let i = 0;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '\n') {
+      end();
+      i++;
+      // A here-document body: skip lines up to the delimiter line.
+      while (docs.length) {
+        const { tag, dash } = docs.shift();
+        while (i < n) {
+          const eol = text.indexOf('\n', i);
+          const line = text.slice(i, eol < 0 ? n : eol);
+          i = eol < 0 ? n : eol + 1;
+          if ((dash ? line.replace(/^\t+/, '') : line).trimEnd() === tag) break;
+        }
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      flush();
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      const q = text.indexOf("'", i + 1);
+      word().text += text.slice(i + 1, q < 0 ? n : q);
+      i = q < 0 ? n : q + 1;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let s = '';
+      for (; j < n && text[j] !== '"'; j++) {
+        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`')) {
+          s += text[++j];
+          continue;
+        }
+        if (text[j] === '`' || (text[j] === '$' && /[A-Za-z_{(]/.test(text[j + 1] ?? ''))) word().unread = true;
+        s += text[j];
+      }
+      word().text += s;
+      i = j + 1;
+      continue;
+    }
+    if (ch === '`') {
+      const q = text.indexOf('`', i + 1);
+      word().unread = true;
+      word().text += text.slice(i, q < 0 ? n : q + 1);
+      i = q < 0 ? n : q + 1;
+      continue;
+    }
+    if (ch === '$' && text[i + 1] === '(') {
+      const j = closeParen(i + 1);
+      word().unread = true;
+      word().text += text.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === '$' && /[A-Za-z_{0-9@*#]/.test(text[i + 1] ?? '')) word().unread = true;
+    if (ch === '>' || (ch === '&' && text[i + 1] === '>') || (ch === '<' && text[i + 1] !== '<')) {
+      // A redirection; a word of only digits (or * in PowerShell) right before it is its stream number.
+      if (w && /^(?:\d+|\*)$/.test(w.text) && into === 'words') w = null;
+      else flush();
+      if (ch === '<') {
+        i++;
+        if (text[i] === '(') {
+          i = closeParen(i); // <(...): a read, its inside never writes here
+          continue;
+        }
+        into = 'drop';
+        continue;
+      }
+      if (ch === '&') i++;
+      i++;
+      if (text[i] === '>') i++;
+      if (text[i] === '|') i++;
+      if (text[i] === '&') {
+        // >&1 or >&-: a dup, no file
+        i++;
+        into = /\d|-/.test(text[i] ?? '') ? 'drop' : 'targets';
+        continue;
+      }
+      if (text[i] === '(') {
+        const j = closeParen(i);
+        cur.targets.push({ text: text.slice(i - 1, j), unread: true });
+        i = j;
+        continue;
+      }
+      into = 'targets';
+      continue;
+    }
+    if (ch === '<') {
+      // << or <<- (here-document) or <<< (here-string)
+      flush();
+      i += 2;
+      if (text[i] === '<') {
+        i++;
+        into = 'drop';
+        continue;
+      }
+      const dash = text[i] === '-';
+      if (dash) i++;
+      while (text[i] === ' ' || text[i] === '\t') i++;
+      const m = /^(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;|&<>()]+))/.exec(text.slice(i));
+      if (m) {
+        docs.push({ tag: m[1] ?? m[2] ?? m[3], dash });
+        i += m[0].length;
+      }
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')') {
+      end();
+      i++;
+      continue;
+    }
+    word().text += ch;
+    i++;
+  }
+  end();
+  return cmds;
+}
+
+/** A path as the guard compares it: / for \, lower case, Git Bash /c/ as c:/, no trailing /, . and .. folded. */
+function shellPathForm(p, platform) {
+  let s = String(p).replace(/\\/g, '/').toLowerCase();
+  if (platform === 'win32') s = s.replace(/^\/([a-z])(?=\/|$)/, '$1:');
+  const abs = s.startsWith('/') || /^[a-z]:(?:\/|$)/.test(s);
+  const parts = [];
+  for (const seg of s.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..' && parts.length && parts[parts.length - 1] !== '..') {
+      if (!(abs && parts.length === 1 && /^[a-z]:$/.test(parts[0]))) parts.pop();
+      continue;
+    }
+    parts.push(seg);
+  }
+  if (!abs) return parts.join('/') || '.';
+  return s.startsWith('/') ? `/${parts.join('/')}` : parts.join('/');
+}
+const isAbsForm = (s) => s.startsWith('/') || /^[a-z]:(?:\/|$)/.test(s);
+const segsOf = (s) => (s === '/' ? [''] : s.split('/'));
+const GLOB = /[*?]|\[[^\]]+\]/;
+
+/** A glob segment as a regex (whole segment); a pattern that does not compile matches anything (fail closed). */
+function globSegment(seg) {
+  if (!GLOB.test(seg)) return (s) => s === seg;
+  try {
+    let re = '';
+    for (let k = 0; k < seg.length; k++) {
+      const c = seg[k];
+      if (c === '*') re += '[^/]*';
+      else if (c === '?') re += '[^/]';
+      else if (c === '[' && seg.indexOf(']', k + 2) > 0) {
+        const close = seg.indexOf(']', k + 2);
+        const body = seg.slice(k + 1, close).replace(/^!/, '^').replace(/\\/g, '\\\\');
+        re += `[${body}]`;
+        k = close;
+      } else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+    const rx = new RegExp(`^${re}$`);
+    return (s) => rx.test(s);
+  } catch {
+    return () => true; // error-ignored: an unreadable pattern matches anything, so it asks
+  }
+}
+
+/**
+ * PERM-12B r4: whether a shell write's target can reach a record place, or null. `places` are the transcript folder
+ * (`t`, every write kind) and the spent record (`s`). A target reaches a place when it is the place or inside it, or
+ * when it is a folder above it and the command removes or moves (for the transcript folder any write: a copy over a
+ * folder above it can overwrite the transcript). A wildcard target reaches it when its words could match those paths
+ * segment by segment. A relative target is read from cwd; without cwd it is matched against the ends of the places'
+ * paths (`.queue-data` for a data folder `/work/repo/.queue-data`), and `.` or `..` counts as above every place.
+ * @returns {string|null} what it reaches, for the reason
+ */
+function targetReach(target, kind, { places, cwd, platform }) {
+  let form = shellPathForm(target.replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
+  if (!isAbsForm(form) && cwd) form = shellPathForm(`${cwd}/${form}`, platform);
+  const glob = GLOB.test(form);
+  for (const [name, place] of places) {
+    const above = kind === 'remove' || name === 't';
+    const ps = segsOf(place);
+    if (isAbsForm(form)) {
+      const gs = segsOf(form);
+      const k = gs.indexOf('**');
+      const upto = k >= 0 ? k : gs.length;
+      let ok = true;
+      for (let j = 0; j < Math.min(upto, ps.length) && ok; j++) ok = globSegment(gs[j])(ps[j]);
+      if (!ok) continue;
+      if (k >= 0 && k <= ps.length) return name; // ** after a matching start reaches everything below
+      if (gs.length >= ps.length || above) return name;
+      continue;
+    }
+    // Relative and no cwd: match the end of the place's path (or a folder above it).
+    if (/^\.\.?(?:\/\.\.)*$/.test(form)) {
+      if (above) return name;
+      continue;
+    }
+    const gs = segsOf(form);
+    for (let end = ps.length; end >= gs.length; end--) {
+      const tail = ps.slice(end - gs.length, end);
+      if (!gs.every((g, j) => globSegment(g)(tail[j]))) continue;
+      if (end === ps.length || above) return name;
+    }
+    if (glob) {
+      // a relative wildcard whose start could sit inside the place (cwd unknown): every segment must fit some
+      // segment of the place's path, so `owner-said-sp*` reaches the record and `*.log` does not
+      if (gs.every((g) => ps.some((p) => globSegment(g)(p)))) return name;
+    }
+  }
+  return null;
+}
+
+/**
+ * PERM-12B r4: the targets a simple command writes, each `{ word, kind }` (kind 'remove' or 'write'), or
+ * `{ fed: true }` when the command takes its targets from stdin (xargs). Commands that write nothing give none.
+ */
+function writeTargets(cmd) {
+  const words = cmd.words.slice();
+  let fed = false;
+  while (words.length) {
+    const t = words[0].text.toLowerCase();
+    if (SHELL_LEAD.has(t) || (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-'))) words.shift();
+    else if (t === 'xargs') {
+      fed = true;
+      words.shift();
+      while (words.length && words[0].text.startsWith('-')) {
+        const f = words.shift().text;
+        if (/^-[IdLnPsE]$/.test(f)) words.shift();
+      }
+    } else break;
+  }
+  const out = cmd.targets.map((word) => ({ word, kind: 'write' }));
+  if (!words.length) return out;
+  const name = words[0].text.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+  const args = words.slice(1);
+  let kind = SHELL_REMOVE.has(name) ? 'remove' : SHELL_WRITE.has(name) ? 'write' : null;
+  let paths = args;
+  if (name === 'git') {
+    let j = 0;
+    while (j < args.length && args[j].text.startsWith('-')) j += /^-[Cc]$/.test(args[j].text) ? 2 : 1;
+    if (args[j]?.text.toLowerCase() !== 'clean') return out;
+    kind = 'remove';
+    paths = args.slice(j + 1).filter((a) => !a.text.startsWith('-'));
+    if (!paths.length) paths = [{ text: '.', unread: false }];
+  } else if (name === 'find') {
+    // -exec / -execdir / -ok count only when the command they run removes or writes (PERM-12B-W M2)
+    // (a lead word is skipped; a shell it runs counts, since its script is not read here)
+    const runsWrite = (j) => {
+      let k = j + 1;
+      while (k < args.length && SHELL_LEAD.has(args[k].text.toLowerCase())) k++;
+      const c = (args[k]?.text ?? '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+      return SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c);
+    };
+    const writes = args.some((a, j) =>
+      /^-(?:delete|fprint\w*)$/i.test(a.text) || (/^-(?:exec|execdir|ok|okdir)$/i.test(a.text) && runsWrite(j)));
+    if (!writes) return out;
+    kind = 'remove';
+    const k = args.findIndex((a) => /^[-(!]/.test(a.text));
+    paths = args.slice(0, k < 0 ? args.length : k);
+    if (!paths.length) paths = [{ text: '.', unread: false }];
+  }
+  if (!kind) return out;
+  if (fed) out.push({ fed: true });
+  const lone = [];
+  for (let j = 0; j < paths.length; j++) {
+    const a = paths[j];
+    const t = a.text;
+    if (name === 'dd') {
+      if (/^of=/i.test(t)) lone.push({ ...a, text: t.slice(3) });
+      continue;
+    }
+    if (t.startsWith('-')) {
+      if (PS_VALUE.has(t.toLowerCase())) j++;
+      else if (/^--?[\w-]+=/.test(t)) lone.push({ ...a, text: t.slice(t.indexOf('=') + 1) });
+      continue;
+    }
+    if (CMD_SWITCHES.has(name) && /^\/[a-z]+(?::\S*)?$/i.test(t)) continue;
+    lone.push(a);
+  }
+  for (const word of lone) out.push({ word, kind });
+  return out;
+}
+
+/**
+ * PERM-12B r4 (review M1, M2): the reason a shell line's write cannot be trusted near the owner records, or null.
+ * A write target the guard cannot read (a variable, a substitution, a backtick, a brace list, a ~N short name, or
+ * names from xargs) always asks; a readable or wildcard target asks when it reaches a record (targetReach). Bash
+ * -c, sh -c, cmd /c and powershell -Command strings are read the same way (two levels).
+ */
+/** The commands that change the folder later commands on the line run in. */
+const SHELL_CD = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'push-location', 'pop-location']);
+/** A target word the guard cannot read (as shellWriteReach reads a write target). */
+const unreadWord = (word) => word.unread || /~\d/.test(word.text) || /^~[^/\\]/.test(word.text) || /\{[^}]*(?:,|\.\.)[^}]*\}/.test(word.text);
+
+/**
+ * PERM-12B-W (review M1, the cd gap): what a cd-like command does to the folder of the commands after it, or null when
+ * it is no cd. `{ cwd }` is the new folder (in shellPathForm, relative when the start folder is not known); `{ lost:
+ * true }` when it cannot be read (a glob, a variable, popd, cd -, a relative step above an unknown start).
+ */
+function cdMove(cmd, cwd, platform) {
+  const words = cmd.words.slice();
+  while (words.length && SHELL_LEAD.has(words[0].text.toLowerCase())) words.shift();
+  if (!words.length || !SHELL_CD.has(words[0].text.toLowerCase())) return null;
+  const name = words[0].text.toLowerCase();
+  if (name === 'popd' || name === 'pop-location') return { lost: true };
+  const args = words.slice(1).filter((a) => !/^(?:-(?:[LPe@]|path|literalpath|passthru|stackname)|\/d)$/i.test(a.text));
+  if (args.length > 1) return { lost: true };
+  const a = args[0] ?? { text: '~', unread: false };
+  if (a.text === '-' || unreadWord(a) || GLOB.test(a.text)) return { lost: true };
+  const form = shellPathForm(a.text.replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
+  if (isAbsForm(form)) return { cwd: form };
+  const next = cwd ? shellPathForm(`${cwd}/${form}`, platform) : form;
+  if (!isAbsForm(next) && next.split('/')[0] === '..') return { lost: true };
+  return { cwd: next };
+}
+
+function shellWriteReach(text, ctx, depth = 0) {
+  // a cd carries into the commands after it on the line; a cd the guard cannot read makes later relative targets unread
+  let here = ctx;
+  let lost = !!ctx.lost;
+  for (const cmd of shellCommands(text)) {
+    const move = cdMove(cmd, lost ? null : here.cwd, here.platform);
+    if (move) {
+      if (move.lost) lost = true;
+      else if (!lost || isAbsForm(move.cwd)) {
+        here = { ...here, cwd: move.cwd === '.' ? here.cwd : move.cwd };
+        lost = false;
+      }
+      continue;
+    }
+    const head = cmd.words.map((x) => x.text.toLowerCase());
+    const shell = (head[0] ?? '').replace(/\\/g, '/').split('/').pop().replace(/\.exe$/, '');
+    const inner =
+      /^(?:ba|z|da)?sh$/.test(shell) ? head.findIndex((x) => /^-[a-z]*c$/.test(x))
+        : shell === 'cmd' ? head.findIndex((x) => x === '/c' || x === '/k')
+          : /^(?:pwsh|powershell)$/.test(shell) ? head.findIndex((x) => /^-c(?:ommand)?$/.test(x))
+            : -1;
+    if (inner > 0 && depth < 2) {
+      const rest = cmd.words.slice(inner + 1).map((x) => x.text).join(' ');
+      const r = shellWriteReach(rest, { ...here, lost }, depth + 1);
+      if (r) return r;
+    }
+    for (const t of writeTargets(cmd)) {
+      if (t.fed) return 'from the shell to targets that come from stdin (xargs), which the guard cannot read';
+      const s = t.word.text;
+      if (unreadWord(t.word)) {
+        return 'from the shell to a target only known when it runs (a variable, a substitution, a brace list or a ~N short name), which the guard cannot read';
+      }
+      if (lost && !/^~(?=\/|\\|$)/.test(s) && !isAbsForm(shellPathForm(s, here.platform))) {
+        return 'from the shell to a relative target after a cd the guard cannot read (a glob, a variable, popd or cd -)';
+      }
+      const reach = targetReach(s, t.kind, here);
+      if (reach) return reach === 't' ? 'the session transcript folder from the shell' : 'the spent owner record, or a folder that holds it, from the shell';
+    }
+  }
+  return null;
+}
+
+/**
+ * r2 (review point 3): the ask for a shell line that writes the session transcript folder or the spent record, or null.
+ * Text-based and wide on purpose (fail closed): the line, without quotes, with \ as / and in lower case, names the place
+ * when it holds the transcript folder's name (the project slug), the session id (the transcript's name), `.claude/projects`
+ * or `owner-said-spent`; it writes when a redirection's target names it, or when it has a writing command or call and
+ * names it anywhere. Claude Code's memory folder gets no exception here (a shell write there is rare).
+ * r4 (review M1, M2): then each write is read word by word (shellWriteReach): a write target the guard cannot read
+ * (a variable, a substitution, a backtick, a brace list, a ~N short name, names from xargs) asks, and so does a
+ * target or wildcard that reaches the transcript folder or the spent record, or a folder above them that the line
+ * removes or moves (the data folder itself, scripts/, the repository), read from cwd. Its limit: a path a script or a
+ * program builds at run time is not seen (the guards' general limit; plugin/docs/redteam.md RT-41).
+ * @param {string} command
+ * @param {{ transcript?: string|null, folderOf?: () => string|null, cwd?: string|null, platform?: string }} [x]
+ *   transcript: the hook payload's transcript_path; folderOf: the data folder; cwd: the payload's cwd
+ * @returns {{ decision: 'ask', rule: 'owner-record-write', approval: true, reason: string } | null}
+ */
+function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform } = {}) {
+  const text = String(command ?? '');
+  if (!text) return null;
+  const path = require('node:path');
+  const { dir, spent } = ownerRecordPlaces(transcript, folderOf);
+  const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });
+  const places = [];
+  if (dir) places.push(['t', shellPathForm(dir, platform)]);
+  if (spent) places.push(['s', shellPathForm(spent, platform)]);
+  let structural;
+  try {
+    structural = shellWriteReach(text, { places, cwd: typeof cwd === 'string' && cwd ? shellPathForm(cwd, platform) : null, platform });
+  } catch {
+    structural = 'from the shell in a form the guard could not read'; // error-ignored: unreadable, so it asks (fail closed)
+  }
+  if (structural) return ask(structural);
+  // The spent record by its folder name, wherever the data folder is (also as Git Bash writes the drive, /c/...).
+  const marks = ['.claude/projects', SPENT_DIR];
+  if (dir) {
+    const slug = path.basename(dir).toLowerCase();
+    if (slug.length >= 3) marks.push(slug);
+    const sid = path.basename(transcript).replace(/\.jsonl$/i, '').toLowerCase();
+    if (sid.length >= 8) marks.push(sid);
+  }
+  const form = text.replace(/["'`]/g, '').replace(/\\/g, '/').toLowerCase();
+  const names = (s) => marks.some((m) => s.includes(m));
+  if (!names(form)) return null;
+  const redirect = [...form.matchAll(RECORD_REDIRECT)].some((r) => names(r[1]));
+  if (!redirect && !RECORD_WRITES.test(form)) return null;
+  return { decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason('the session transcript folder or the spent owner record from the shell') };
 }
 
 /**
@@ -1065,6 +1945,15 @@ module.exports = {
   ownerSaidText,
   ownerSaidSplit,
   ownerSaidEntry,
+  ownerLineOf,
+  ownerLineOfTranscript,
+  ownerAnswerOf,
+  ownerAnswerOfTranscript,
+  SPENT_DIR,
+  spendOwnerLine,
+  ownerAnswerOptions,
+  ownerRecordWriteFinding,
+  ownerRecordShellFinding,
   ASK_MODES,
   DENY_MODES,
   setupOf,

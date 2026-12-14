@@ -94,6 +94,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - track, reviewer and triage agents get the allowed shell shapes at start, and a command-substitution deny names the allowed commit form.
 - the precheck locks the number of E2E test files (e2eFiles.baseline.json): a new one replaces an old one or raises max with a reason, a deletion lowers max.
 - the pure speed caps in the secret scan, review signal and gate temp tests count the test thread's CPU time instead of wall time, so a busy machine no longer turns them red.
+- with approvals.ask off, decide --apply, --apply-recommended and plan --set-by owner ask under the queueRead allow rules, and a resolve, decide --seen, plan or catalog owner call passes without a second dialog only when its --owner-said line is the owner's latest chat message word for word, once per message (never for decide's bulk calls or an away mode ask-<n> line); the session's writes to its transcript folder and the spent record ask, and so does a shell write whose target the guard cannot read.
 
 ## 0.27.0 (2026-12-13)
 

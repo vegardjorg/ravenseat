@@ -341,9 +341,30 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   allow covers any `git push`, while `ravenseat show; git push`, `ravenseat show && rm -rf x`, `ravenseat show | sh`
   and a substitution are not fully covered. Its limits: the compound check is a model of Claude Code's rule (every part
   between `;`, `&&`, `||`, `|`, `&` and a newline must match an allow; a substitution is never covered), written in
-  the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). The override asks hold
-  only with `approvals.ask` on; with it off (the default) the main session's `merge --force-red-gate` gets no
-  question from the guard, and under `Bash(ravenseat merge *)` none from Claude Code either. The permission grant
+  the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). With `approvals.ask` off
+  (the default) the override flags still ask on a command a group in force covers: `merge --allow-*` and `--force*`,
+  `--by owner` and `--i-understand` under queueWork (PERM-12), and `decide --apply`, `--apply-recommended` and
+  `plan --set-by owner` under queueRead (PERM-12B). One exception, so the owner answers once: a `resolve`,
+  `decide`, `plan` or `catalog` call with `--by owner` (or `--set-by owner`) that carries the owner's chat line in
+  `--owner-said` passes without the guard's question, but only when that line is the owner's latest message in the
+  session transcript word for word (after trim and whitespace folding), and never for an away mode line (`ask-<n>`).
+  It never passes `decide --apply <file>` or `--apply-recommended`: their answers are a file or a list a model made.
+  Each owner message passes one call: the first that quotes it spends it (a record in the data folder), and a second
+  call quoting the same message asks. The session's writes to the transcript folder and to that record ask too (file
+  tools, and shell lines; Claude Code's `memory/` folder there stays free for file tools). The guard reads each
+  shell write word by word: a target it cannot read (a variable, `$(...)`, a backtick, a brace list, a `~1` short
+  name, names from `xargs`) asks; so does a target or wildcard that reaches the transcript folder or the record, or a
+  folder above them that the line removes or moves (`rm -rf scripts`, `git clean -fdx` at the root), read from the
+  command's folder. Its limit, by design: the guard reads the command line, not what runs. A script file, a program
+  or an interpreter that builds a path at run time in a way no word of the line shows, and a process outside the
+  session, can still write an owner message or remove the record. Known limits of the word reading too: PowerShell
+  colon arguments (`-Path:x`) and writers not in its lists (`curl -o`, `unzip -d`, `Expand-Archive`, `rimraf`); a
+  `cd` is carried into the later commands of the line, and a `cd` it cannot read makes their relative targets ask;
+  `approvals.ask` on is the strict option. Anything the owner can do at the machine, the
+  model can in principle do too, since it runs with the owner's account. The strict option is the dialog path:
+  with `approvals.ask` on, every override asks in Claude Code's own dialog and no chat line passes it. Without a
+  transcript the guard can read, such a call asks. With every group off, such a call gets
+  Claude Code's own prompt unless an allow rule of the owner's own covers it. The permission grant
   (`settings set permissions.* on`) asks either way.
 - **Not a sandbox.** The guards are Claude Code hooks that read the commands an agent runs. They do not read the
   contents of a script the agent runs, and an agent runs with your user account. See
