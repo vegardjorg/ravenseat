@@ -1,0 +1,1 @@
+Added: suite-metric.mjs shows full-suite time per release with a budget check; merged, clean worktrees anywhere on disk are swept after a merge (tidy.sweepAfterMerge); a test keeps queue.json written compact.
