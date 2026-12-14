@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { seedQueue } from '../helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const PG = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
@@ -248,8 +249,7 @@ describe('the main session and a GitHub write (gh-write, approvals.ask)', () => 
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-ghwrite-'));
     try {
       const folder = path.join(root, 'q');
-      fs.mkdirSync(folder);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+      seedQueue(folder, { projects: {} });
       const file = path.join(root, 'queue.config.json');
       const run = (command: string, config: object = {}, permission_mode = 'default') => {
         fs.writeFileSync(file, JSON.stringify(config));

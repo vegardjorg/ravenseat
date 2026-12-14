@@ -18,6 +18,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { seedQueue } from './helpers/seedQueue';
+
 type Task = Record<string, unknown> & { id: string; status: string };
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
@@ -398,8 +400,8 @@ describe('the merge commit of a linked task', () => {
     g('switch', '-q', 'main');
     const data = path.join(repo, 'data');
     fs.mkdirSync(data);
-    const task = { id: 'A', status: 'review', branch: 'queue/A', owned_files: ['b.txt'], ...(issueLink ? { issue: issueLink } : {}) };
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [task] }));
+    const task = { id: 'A', title: 'A', domain: 'd', class: 'K', mission: 'A track.', status: 'review', branch: 'queue/A', owned_files: ['b.txt'], ...(issueLink ? { issue: issueLink } : {}) };
+    seedQueue(data, { projects: {}, tasks: [task] });
     const cfg = path.join(repo, 'cfg.json');
     fs.writeFileSync(cfg, JSON.stringify({ baseBranch: 'main', ...config }));
     const env = { ...process.env, QUEUE_ROOT: repo, QUEUE_CONFIG: cfg, QUEUE_FOLDER: data, QUEUE_TIME_LOG: path.join(data, 'times.jsonl') };
