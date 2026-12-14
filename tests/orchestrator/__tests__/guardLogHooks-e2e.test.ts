@@ -9,6 +9,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from './helpers/runNode';
+import { seedQueue, type SeedTask } from './helpers/seedQueue';
 
 const ORCH = path.resolve(__dirname, '../../../plugin/scripts/orchestrator');
 const made: string[] = [];
@@ -16,33 +18,32 @@ afterAll(() => {
   for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-/** A queue project in a temp folder: queue.config.json and a queue.json in the default data folder. */
-function project(config: object = {}, tasks: object[] = []) {
+const DATA = (dir: string) => path.join(dir, 'scripts', '.queue');
+
+/** A queue project in a temp folder: queue.config.json and a queue.json (seedQueue) in the default data folder. */
+function project(config: object = {}, tasks: SeedTask[] = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-log-2-'));
   made.push(dir);
   fs.writeFileSync(path.join(dir, 'queue.config.json'), JSON.stringify(config));
-  fs.mkdirSync(path.join(dir, 'scripts', '.queue'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'scripts', '.queue', 'queue.json'), JSON.stringify({ tasks }));
+  seedQueue(DATA(dir), { tasks });
   return dir;
 }
 
 /** Runs one hook with the payload; the time log is the project's own times.jsonl. */
 function run(file: string, dir: string, payload: object, extra: Record<string, string> = {}) {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of Object.keys(env)) if (/^(QUEUE_|RAVENSEAT_|TRACK_)/.test(k)) delete env[k];
   const r = spawnSync(process.execPath, [path.join(ORCH, file)], {
     cwd: dir,
     input: JSON.stringify(payload),
     encoding: 'utf8',
     timeout: 30_000,
-    env: {
-      ...env,
+    env: cleanEnv({
+      TRACK_END_STATE: undefined,
       QUEUE_ROOT: dir,
       QUEUE_CONFIG: path.join(dir, 'queue.config.json'),
-      QUEUE_FOLDER: path.join(dir, 'scripts', '.queue'),
+      QUEUE_FOLDER: DATA(dir),
       QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'),
       ...extra,
-    },
+    }),
   });
   expect(r.status, r.stderr).toBe(0);
   return r.stdout;
@@ -97,14 +98,14 @@ describe('GUARD-LOG-2: the hooks write a guard row', () => {
     const repo = path.join(dir, 'repo');
     fs.mkdirSync(repo);
     const git = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env: cleanEnv() }).trim();
     git('init', '-q', '-b', 'trunk');
     fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
     git('add', 'a.txt');
     git('commit', '-q', '-m', 'start');
     const start = git('rev-parse', 'HEAD');
     git('branch', 'queue/T-EMPTY');
-    fs.writeFileSync(path.join(dir, 'scripts', '.queue', 'queue.json'), J({ tasks: [{ id: 'T-EMPTY', branch: 'queue/T-EMPTY', head_start: start }] }));
+    seedQueue(DATA(dir), { tasks: [{ id: 'T-EMPTY', title: 'An empty track', domain: 'core', class: 'K', mission: 'm', branch: 'queue/T-EMPTY', head_start: start }] });
     const tp = path.join(dir, 'agent-b1.jsonl');
     fs.writeFileSync(tp, J({ type: 'user', message: { content: 'The mission is in C:\\x\\prompt-T-EMPTY.md' } }) + '\n');
     const payload = { hook_event_name: 'SubagentStop', agent_type: 'track', agent_id: 'b1', agent_transcript_path: tp, last_assistant_message: 'Done.' };
