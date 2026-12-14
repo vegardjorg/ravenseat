@@ -10,7 +10,7 @@
 //
 // Accessible as a modal dialog with a combobox and a listbox: the field keeps focus, the arrows move the active option
 // (aria-activedescendant, aria-selected), Enter goes, Esc closes and focus goes back, Tab stays inside (QueueA11y).
-// Ctrl+K (or Cmd+K) works only with board.shortcuts and board.palette on, never in a text field, a dialog or while a
+// Ctrl+K (or Cmd+K) never works in a text field, a dialog or while a
 // card is lifted (keysBusy, board/keys.js), so a field's own Ctrl+K is never taken.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
@@ -31,8 +31,6 @@ let paletteSettings = null;
 let paletteSettingsError = null;
 let paletteItems = [];
 let paletteActive = 0;
-
-const paletteOn = () => displayOn('shortcuts') && displayOn('palette');
 
 /**
  * The views: each tab with its ravenseat command (null when the terminal has no single command for it). The label is
@@ -306,7 +304,7 @@ paletteBackground.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey) return;
   if (!(e.ctrlKey || e.metaKey) || String(e.key).toLowerCase() !== 'k') return;
-  if (!paletteOn() || !paletteBackground.hidden || !keysBackground.hidden) return;
+  if (!paletteBackground.hidden || !keysBackground.hidden) return;
   // In the Plans room Ctrl+K stays the Plans command line (plans/work.js); the board palette is for the queue rooms.
   if (window.QueuePlans?.isPlans?.()) return;
   const active = document.activeElement;

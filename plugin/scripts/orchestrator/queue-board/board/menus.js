@@ -73,9 +73,8 @@ const HELP = [
         'from the start, remembered in this browser).',
       'On a wide screen (about 1200 px and up) the panel floats over the right side of the board, so the board does ' +
         'not move when it opens: the board stays usable, a click on another card shows that card, and a click ' +
-        'anywhere else closes the panel (not while a form in it has unsaved changes). Prefer the board to make room ' +
-        'for it? Set "Side panel" to beside in Settings, Board. On a narrower screen it covers the board until you ' +
-        'close it. Esc and Close close it, and focus goes back to the card.',
+        'anywhere else closes the panel (not while a form in it has unsaved changes). On a narrower screen it covers ' +
+        'the board until you close it. Esc and Close close it, and focus goes back to the card.',
     ],
   },
   {

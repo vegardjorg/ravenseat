@@ -1,27 +1,19 @@
 // =============================================================
-// timelineUncertainty.test.ts: the setting and the payload of the Timeline's uncertainty band (roadmap TIDSLINJE T-C;
-// plans/gantt-utredning-2026-11-18.md, bolk C and section 6).
+// timelineUncertainty.test.ts: the payload of the Timeline's uncertainty band (roadmap TIDSLINJE T-C;
+// plans/gantt-utredning-2026-11-18.md, bolk C and section 6). Its setting is gone since SETTINGS-CUT-A (always on).
 //
-// Locks: board.timelineUncertainty is on by default (read only, stops no work, costs no tokens), boardTimeline reads it
-// (a wrong value falls back to on), its Board registry row weakens nothing, needs board.timeline and is full-only, it
-// is in queue.md's settings table and board.md; GET /api/schedule's payload (queueTimeline.timelineData) carries the
+// Locks: GET /api/schedule's payload (queueTimeline.timelineData) carries the
 // band per step and the backtest when it is on, nothing when off; the step rows of the layout take the band (P50 as
 // the step's end, P85 as "likely by"), and the step table has the same numbers.
 // =============================================================
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'fs';
-import { join } from 'path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
-const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
-const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
 const QT = require('../../../../plugin/scripts/orchestrator/lib/queueTimeline.js') as any;
 const U = require('../../../../plugin/scripts/orchestrator/lib/scheduleUncertainty.js') as any;
 const TL = require('../../../../plugin/scripts/orchestrator/lib/timelineLayout.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const resolved = (own: object) => KK.resolveOwn(KK.merge(KK.STANDARD, own), own);
-const DOCS = join(__dirname, '..', '..', '..', '..', 'plugin', 'docs');
 const NOW = Date.parse('2026-11-02T10:00:00.000Z');
 const MIN = 60_000;
 const ago = (min: number) => new Date(NOW - min * MIN).toISOString();
@@ -43,31 +35,6 @@ const queue = {
   focus: { order: ['project:a', 'project:b'], rest: 'fill' },
   tasks: [...[16, 16, 16, 32, 48].map((c, i) => doneK(`D${i}`, c)), task('A1', { project: 'a' }), task('A2', { project: 'a' }), task('B1', { project: 'b' })],
 };
-
-describe('board.timelineUncertainty', () => {
-  it('STANDARD on; boardTimeline reads it, a wrong value falls back to on', () => {
-    expect(KK.STANDARD.board.timelineUncertainty).toBe(true);
-    expect(KK.boardTimeline(resolved({})).uncertainty).toBe(true);
-    expect(KK.boardTimeline(resolved({ board: { timelineUncertainty: false } })).uncertainty).toBe(false);
-    expect(KK.boardTimeline(resolved({ board: { timelineUncertainty: 'x' } })).uncertainty).toBe(true);
-  });
-
-  it('has a Board row that weakens nothing, needs the tab and is full-only', () => {
-    const r = R.rowFor('board.timelineUncertainty');
-    expect(r).toBeTruthy();
-    expect(r.category).toBe('board');
-    expect(r.type).toBe('onoff');
-    expect(r.weakens).toBeNull();
-    expect(r.modes).toEqual(['full']);
-    expect(r.fullWhy).toMatch(/lite/);
-    expect(R.REQUIRES['board.timelineUncertainty']).toContain('board.timeline');
-  });
-
-  it('is in the settings table of queue.md and in board.md', () => {
-    expect(readFileSync(join(DOCS, 'queue', 'configuration.md'), 'utf8')).toMatch(/\| `board\.timelineUncertainty`/);
-    expect(readFileSync(join(DOCS, 'board.md'), 'utf8')).toContain('board.timelineUncertainty');
-  });
-});
 
 describe('the payload and the layout', () => {
   it('timelineData carries the band per step and the backtest when asked, nothing otherwise', () => {

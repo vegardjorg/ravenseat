@@ -4,7 +4,7 @@
 // A first-time user who opens an empty board can explore a populated demo board ("Pebble", a made-up habit tracker).
 // The offer shows while the queue has never had a task: "Show me a demo board", "Not now" (back on the next visit) and
 // "Don't show again" (stored per project in <dataFolder>/demo-offer.json, lib/demoMode.js). The first real task ends it.
-// After that the row at the bottom of Settings ("Show demo board") opens the demo. board.demoOffer false hides the offer.
+// After that the row at the bottom of Settings ("Show demo board") opens the demo. The offer has no setting (SETTINGS-CUT-A).
 //
 // Both a CommonJS module (the server, lib/__tests__/demoMode.test.ts) and a script in the browser (queue-board.mjs serves
 // it as /demoOffer.js and it sets window.QueueDemo), like queueUpdate.js. Pure: no disk, no network.
@@ -20,7 +20,7 @@
 
   /**
    * Does the offer card show? Only on a queue that has never had a task (no task in queue.json and none archived), while
-   * board.demoOffer is on, the project has not said "Don't show again", and this visit has not said "Not now".
+   * `setting` is on (always true since SETTINGS-CUT-A removed board.demoOffer), the project has not said "Don't show again", and this visit has not said "Not now".
    * @param {{ setting: boolean, dismissed: boolean, taskCount: number, archivedCount: number, notNow?: boolean }} o
    * @returns {boolean}
    */

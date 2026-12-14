@@ -241,60 +241,6 @@ function checksSwitchSection(d) {
 }
 
 /**
- * The Blocked column (board.blockedColumn, off by default): `ravenseat board-setting blocked on|off`, the same command
- * Claude Code runs. The server moves the stuck tasks there, so the board redraws from the next state.
- */
-function blockedColumnSection() {
-  if (!t.data?.boardSwitches) return null;
-  const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
-  const box = el('input', {
-    id: 'board-blocked-column',
-    type: 'checkbox',
-    role: 'switch',
-    class: 'switch',
-    checked: boardSwitch('blockedColumn'),
-    'aria-describedby': 'board-blocked-column-help',
-  });
-  box.addEventListener('change', async () => {
-    error.hidden = true;
-    const wanted = box.checked;
-    box.disabled = true;
-    try {
-      const answer = await writeWithGuard('/api/action', { type: 'board-switch', name: 'blockedColumn', on: wanted });
-      if (!answer) {
-        box.checked = !wanted; // cancelled
-        return;
-      }
-      message(wanted ? 'The Blocked column is shown.' : 'The Blocked column is hidden.');
-      await update(true);
-      if (t.setting) drawSettings();
-      $('board-blocked-column')?.focus();
-    } catch (e) {
-      box.checked = !wanted;
-      error.textContent = e.message;
-      error.hidden = false;
-    } finally {
-      box.disabled = false;
-    }
-  });
-  return el(
-    'section',
-    { class: 'setting', 'aria-labelledby': 'setting-blocked-column' },
-    el('h3', { id: 'setting-blocked-column', class: 'setting-title', text: 'Columns' }),
-    el('div', { class: 'helper-head' }, box, el('label', { for: 'board-blocked-column', text: 'Blocked as its own column' })),
-    el('p', {
-      id: 'board-blocked-column-help',
-      class: 'setting-explanation',
-      text:
-        'Tasks with an open blocker that needs action (a merge conflict, red gates, a silent agent, an owner question and the like) ' +
-        'get a column right after In queue, the ones holding back the most first. Tasks that only wait on another task or are on ' +
-        'hold stay in In queue. Saved for everyone.',
-    }),
-    error,
-  );
-}
-
-/**
  * "Board animations" (BANIM-A): cards slide to their new place when the queue changes (queue-board/motion.js). Saved
  * in this browser only (setMotion in board/draw.js). The system's reduced motion always wins: the switch is then off
  * and locked, and the text says why.
@@ -411,11 +357,9 @@ const OWN_PARTS = {
   },
   motion: { draw: () => motionSection() },
   guidance: { covers: (k) => k === 'guidance', at: () => 'guidance-quiet', draw: (d) => guidanceSection(d) },
-  blocked: { covers: (k) => k === 'board.blockedColumn', at: () => 'board-blocked-column', draw: () => blockedColumnSection() },
   cloud: {
-    covers: (k) => k === 'board.showCloud' || k === 'features.cloud' || k.startsWith('cloud.'),
+    covers: (k) => k === 'features.cloud' || k.startsWith('cloud.'),
     at: (k) => {
-      if (k === 'board.showCloud') return 'board-show-cloud';
       const own = k.startsWith('cloud.') ? `cloud-setting-${k.slice(6)}` : null;
       return own && document.getElementById(own) ? own : 'cloud-module';
     },
@@ -839,9 +783,7 @@ function registryRow(d, key) {
 const OWN_SECTION = {
   guidance: 'Guidance',
   'checksPanel.mode': 'Checks',
-  'board.blockedColumn': 'Columns',
   'board.mascot': 'Logo and mascot',
-  'board.showCloud': 'Cloud',
   'features.cloud': 'Cloud',
   helpers: 'Helper agents',
 };

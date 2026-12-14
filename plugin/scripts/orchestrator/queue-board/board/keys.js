@@ -1,6 +1,6 @@
 // =============================================================
 // keys.js: keyboard shortcuts on the whole board and the ? overview (roadmap 0ø J3, plans/jira-vurdering-2026-11-18.md;
-// owner answer 1: on by default, an off button in the overview and in Settings, no keys in text fields).
+// owner answer 1: always on since SETTINGS-CUT-A, no keys in text fields).
 //
 // ? opens the overview, / goes to the search, g and a letter opens a tab (d Decisions, q Queue, c Checks, s Statistics,
 // p Plans), j and k move between cards in Flat and Project lanes. Decisions keeps its own keys (board/decide.js) and the
@@ -8,8 +8,7 @@
 //
 // Never fired: in a text field, a select or anything editable, in a dialog (the side panel while it is modal, the
 // warning and bulk dialogs), while a card is lifted, or with Ctrl, Alt or Cmd held (the browser's own shortcuts are left
-// alone). board.shortcuts false (Settings, Board and advice, or the button in the overview) turns them all off; the card
-// and Decisions keys work either way, since they only act on what has focus.
+// alone). The card and Decisions keys only act on what has focus.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
 // share the page's global scope, so a top-level name in one is visible in all of them, as when they were one
@@ -24,7 +23,7 @@ const SHORTCUTS = [
     keys: [
       ['?', 'This overview'],
       ['/', 'Go to the search'],
-      ['Ctrl K', 'Command palette: go to a view, a card or a setting (J7, board.palette)'],
+      ['Ctrl K', 'Command palette: go to a view, a card or a setting (J7)'],
       ['g d', 'Decisions'],
       ['g q', 'Queue (the view you had)'],
       ['g c', 'Checks'],
@@ -66,40 +65,18 @@ let keysFrom = null;
 const keysBackground = $('keys-background');
 const keysBox = $('keys');
 
-const shortcutsOn = () => displayOn('shortcuts');
-
 /** One key as <kbd> parts: 'g d' gives g, a space and d, so it reads as the two keys in turn. */
 function keyParts(text) {
   if (text === '1 to 4') return [el('kbd', { text: '1' }), ' to ', el('kbd', { text: '4' })];
   return text.split(' ').flatMap((k, i) => (i ? [' ', el('kbd', { text: k })] : [el('kbd', { text: k })]));
 }
 
-/** Turns board.shortcuts on or off through the same writer as Settings (= ravenseat settings set). */
-async function switchShortcuts(on) {
-  try {
-    const answer = await writeWithWeaken('/api/setting', { key: 'board.shortcuts', value: on ? 'on' : 'off' }, null);
-    if (!answer) return;
-    message(
-      on
-        ? 'Keyboard shortcuts are on.'
-        : 'Keyboard shortcuts are off. Settings, Board and advice turns them on again.',
-    );
-    await update(true);
-  } catch (e) {
-    message(`Could not save: ${e.message}`, true);
-  }
-  if (!keysBackground.hidden) drawKeys();
-}
-
 function drawKeys() {
-  const on = shortcutsOn();
   keysBox.replaceChildren(
     el('h2', { id: 'keys-title', class: 'guard-title', text: 'Keyboard shortcuts' }),
     el('p', {
       class: 'keys-state',
-      text: on
-        ? 'One key at a time, never while you type in a field. Ctrl, Alt and Cmd stay with the browser, apart from Ctrl K for the palette.'
-        : 'The shortcuts are off. The keys on a focused card and in Decisions still work.',
+      text: 'One key at a time, never while you type in a field. Ctrl, Alt and Cmd stay with the browser, apart from Ctrl K for the palette.',
     }),
     el(
       'div',
@@ -123,7 +100,7 @@ function drawKeys() {
       'div',
       { class: 'guard-buttons keys-buttons' },
       // J7: the palette from here too, for whoever reads the list before trying the key (palette.js loads after this).
-      on && typeof openPalette === 'function' && displayOn('palette')
+      typeof openPalette === 'function'
         ? el('button', {
             type: 'button',
             class: 'button button-outline',
@@ -134,18 +111,12 @@ function drawKeys() {
             },
           })
         : null,
-      el('button', {
-        type: 'button',
-        class: 'button button-outline',
-        text: on ? 'Turn shortcuts off' : 'Turn shortcuts on',
-        onclick: () => switchShortcuts(!on),
-      }),
       el('button', { type: 'button', id: 'keys-close', class: 'button button-filled', text: 'Close', onclick: closeKeys }),
     ),
   );
 }
 
-/** Opens the overview (also from the help in the gear, with the shortcuts off). */
+/** Opens the overview (also from the help in the gear). */
 function openKeys() {
   keysFrom = document.activeElement;
   drawKeys();
@@ -241,7 +212,7 @@ function keysBusy() {
 
 document.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-  if (!shortcutsOn() || !keysBackground.hidden) return;
+  if (!keysBackground.hidden) return;
   const active = document.activeElement;
   if (inputField(active) || active?.isContentEditable) return;
   if (keysBusy()) return;

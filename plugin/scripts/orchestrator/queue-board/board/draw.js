@@ -112,9 +112,6 @@ function columnContent(col, summary, proposed, batch, column = false) {
     const readyOnes = summary.filter((k) => k.ready);
     const blocked = summary.filter((k) => !k.ready);
     const title = el('h3', { class: 'section-title' });
-    // With the Blocked column on, what only waits here (depends_on, ownership, parking) is called Waiting, so the two
-    // are not both called Blocked.
-    const waitName = shownColumns().includes(BLOCKED_COLUMN) ? 'Waiting' : 'Blocked';
     searchBound(readyOnes, (match) => headingText(title, 'Ready now', match.length));
     parts.push(title, emptyText(readyOnes, 'Nothing is ready now.'));
     if (readyOnes.length) parts.push(groupedList(readyOnes, 'queue', 'ready'));
@@ -123,7 +120,7 @@ function columnContent(col, summary, proposed, batch, column = false) {
         section(
           'blocked',
           blocked,
-          waitName,
+          'Blocked',
           () => groupedList(blocked, 'queue', 'blocked'),
         ),
       );
@@ -637,7 +634,7 @@ function draw() {
   const filtered = {};
   for (const col of ['queue', 'proposed', 'batch', 'blocked', 'inProgress', 'review', 'built'])
     filtered[col] = (k[col] ?? []).filter((x) => visibleWithoutSearch(x, col));
-  // Four or five columns (the Blocked column); the grid in board.css reads the count.
+  // The grid in board.css reads the column count.
   const columns = shownColumns();
   main.style.setProperty('--columns', String(columns.length));
   // The graph has no card nodes: the buffer is left untouched there, so the cards are ready when Flat or lanes show again.

@@ -117,8 +117,6 @@ function action(ctx, b, c) {
       `batch pack ${ids.join(' ')} → ${newId}`,
     );
   }
-  // The gear's switches: the same `ravenseat board-setting cloud|blocked on|off` Claude Code runs (queue.json board.showCloud
-  // and board.blockedColumn).
   // The gear's Cloud section: the same commands Claude Code runs. cloud set checks the value.
   if (type === 'cloud-switch') {
     if (typeof b.on !== 'boolean') return no('invalid cloud switch');
@@ -141,13 +139,6 @@ function action(ctx, b, c) {
         return run(['cloud', 'set', key, value, '--i-understand', '--by', 'owner'], `cloud set ${key} ${value} (weakened, confirmed)`);
     }
     return run(['cloud', 'set', key, value], `cloud set ${key} ${value}`);
-  }
-  // The board switches the gear can set, and the word `ravenseat board-setting` takes for each. Any other name is refused.
-  if (type === 'board-switch') {
-    const word = { showCloud: 'cloud', blockedColumn: 'blocked' }[b.name];
-    if (typeof b.name !== 'string' || !Object.hasOwn(KK.BOARD_SWITCHES, b.name) || !word || typeof b.on !== 'boolean')
-      return no('invalid board switch');
-    return run(['board-setting', word, b.on ? 'on' : 'off'], `board-setting ${word} ${b.on ? 'on' : 'off'}`);
   }
   const id = idOrNull(b.id);
   if (!id) return no('invalid id');

@@ -686,12 +686,12 @@ function sortPart(rows) {
 // lib/awaySummary.js on the server (GET /api/since), the same join `ravenseat since` prints, so they never disagree.
 // Hidden when nothing happened in the window, with board.sinceLast off, or after X for this visit.
 //
-// The window: the browser's own choice (localStorage, a convenience) or board.sinceLastWindow. "Since last seen" is the
+// The window: the browser's own choice (localStorage, a convenience) or last-seen. "Since last seen" is the
 // server-side seen mark; the first answer's start is kept for the whole visit (?from=), so the band does not empty
 // itself when the mark moves. The mark moves when this room has shown the band for SEEN_AFTER_MS while the page is
 // visible (once per visit), or on "Mark seen" (which then starts the band from now). Never on a page hide.
 
-/** The browser's window choice for the band (a per-browser convenience; the default is board.sinceLastWindow). */
+/** The browser's window choice for the band (a per-browser convenience; the default is last-seen). */
 const SINCE_STORAGE = 'queue-board-since-window';
 /** The band on screen this long (and the page visible) counts as seen. */
 const SEEN_AFTER_MS = 5000;
@@ -1419,13 +1419,11 @@ document.addEventListener('keydown', (e) => {
 //      its recommendation and "Open in Decisions". No count: the Decisions tab keeps the board's only counter.
 //   2. the queue's next step from state.next (lib/queueBoard.js nextUp): "Next: <id> <title>", "When a slot frees
 //      up: ..." when no slot is free (the strip's words), with "Open task"; or the stop text with how to resume.
-//   3. only with board.nextStepHints on: a hint for the tab on screen (Plans: the first "now" plan with a next step;
-//      Checks: the most important open suggestion). Other tabs: nothing.
-//   4. nothing applies: no bar (never an empty row).
+//   3. nothing applies: no bar (never an empty row). The tab hints (board.nextStepHints, off by default) are gone
+//      since SETTINGS-CUT-A.
 // It reads and links only; it never answers, writes or posts. Decisions stays the only place to answer.
 // Friction: one row of height on every tab while something applies, and nothing else: no tokens, no writes, never
-// stops work. Steps 1 and 2 repeat what the Decisions count and Next up already say, so they are always on; step 3 adds
-// a hint the owner did not ask for on tabs they open to read, so it is off by default (owner decision 05.12).
+// stops work. Both steps repeat what the Decisions count and Next up already say.
 // The bar is rebuilt only when what it says changes, so the 15-second poll never takes the focus from its button,
 // and it is not a live region (a poll must not talk).
 
@@ -1442,26 +1440,6 @@ function nextStepBar() {
   bar.hidden = true;
   top.after(bar);
   return bar;
-}
-
-/** The suggestion on Checks the owner should see first: open, applies, highest level, then the report's order. */
-function nextStepSuggestion() {
-  const list = (t.checks?.report?.suggestions ?? []).filter((s) => s.state === 'open' && s.applies !== false);
-  const rank = (s) => (CHECKS_LEVELS.includes(s.priority) ? CHECKS_LEVELS.indexOf(s.priority) : CHECKS_LEVELS.length);
-  return list.reduce((best, s) => (!best || rank(s) < rank(best) ? s : best), null);
-}
-
-/** The first plan with priority "now" that has a next step (QueuePlanView.planStatus), or null. */
-function nextStepPlan() {
-  const V = window.QueuePlanView;
-  const entries = window.QueuePlans?.entries?.();
-  if (!V || !Array.isArray(entries)) return null;
-  for (const p of entries) {
-    if (p?.priority !== 'now') continue;
-    const next = V.planStatus(p).next;
-    if (next) return { id: p.id, title: p.title || p.id, next };
-  }
-  return null;
 }
 
 /** The task button's target: leaves Plans for the queue first, then opens the task's panel. */
@@ -1505,31 +1483,6 @@ function nextStepPick() {
       label: 'Open task',
       go: () => nextStepOpenTask(v.id),
     };
-  // 3. The tab hint, only with board.nextStepHints on (off when the state does not say).
-  if (t.data.boardDisplay?.nextStepHints !== true) return null;
-  if (plans) {
-    const p = nextStepPlan();
-    if (p)
-      return {
-        key: `plan:${p.id}`,
-        text: `Plan: ${p.title}, next: ${p.next}`,
-        note: null,
-        label: 'Open plan',
-        go: () => window.QueuePlans?.openEntry?.(p.id),
-      };
-    return null;
-  }
-  if (t.view === 'checks') {
-    const s = nextStepSuggestion();
-    if (s)
-      return {
-        key: `check:${s.key}`,
-        text: `Suggestion: ${s.title}`,
-        note: null,
-        label: 'Show suggestion',
-        go: () => checksGoTo(s.key),
-      };
-  }
   return null;
 }
 

@@ -92,11 +92,10 @@ describe('coverage: every setting has a row', () => {
     expect(names.filter((k: string) => !coveredBy(k, keys))).toEqual([]);
   });
 
-  it('every cloud setting, board switch and module', () => {
+  it('every cloud setting and module', () => {
     const keys = ROW_KEYS();
     const wanted = [
       ...CS.CLOUD_SETTINGS.map((s: { key: string }) => `cloud.${s.key}`),
-      ...Object.keys(QC.BOARD_SWITCHES).map((k) => `board.${k}`),
       ...Object.keys(QC.FEATURES).map((k) => `features.${k}`),
     ];
     expect(wanted.filter((k) => !coveredBy(k, keys))).toEqual([]);
@@ -204,7 +203,7 @@ describe('every row is complete', () => {
     const level = (k: string) => (ROWS.find((x) => x.key === k) as Row).level;
     for (const k of ['productionBranch', 'baseGate.timeoutSec', 'deployCommands', 'migrations.folder', 'push.pr', 'ownerQuestions.mode', 'communication.mode'])
       expect(level(k), k).toBe('basic');
-    for (const k of ['projectName', 'scopeNotes.newFolders', 'scopeNotes.dependencies', 'scopeNotes.drift', 'checksPanel.marker', 'board.demoOffer', 'board.shortcuts', 'board.palette', 'board.sinceLast', 'board.panelMode', 'plans.startView'])
+    for (const k of ['projectName', 'scopeNotes.newFolders', 'scopeNotes.dependencies', 'scopeNotes.drift', 'checksPanel.marker', 'plans.startView'])
       expect(level(k), k).toBe('advanced');
     expect(ROWS.filter((r) => r.level === 'basic').length).toBeLessThanOrEqual(24);
   });
@@ -372,11 +371,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
     expect(withRequires().length).toBe(Object.keys(R.REQUIRES).length);
   });
 
-  // Friction review 22.11: board/palette.js opens on Ctrl+K only while board.shortcuts is on too, so Settings marks it.
-  it('the command palette requires the keyboard shortcuts', () => {
-    expect(reqOf(byKey.get('board.palette'))).toEqual(['board.shortcuts']);
-  });
-
   it('no cycles: following requires never comes back to the row', () => {
     const walk = (key: string, path: string[]): void => {
       expect(path, `a cycle: ${[...path, key].join(' -> ')}`).not.toContain(key);
@@ -450,10 +444,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ...one('scopeNotes.driftGap', 'scopeNotes.driftGapFiles', 'scopeNotes.driftGapShare'),
       ['catalog.checkStop', ['catalog.checks']],
       ['catalog.gateAfter', ['learning.proposals', 'catalog.checks']],
-      ['board.showCloud', ['features.cloud']],
-      ...one('board.timeline', 'board.timelineHorizonDays', 'board.timelineRows', 'board.timelineDrag', 'board.timelineUncertainty'),
-      ['board.timelineDragPreview', ['board.timeline', 'board.timelineDrag']],
-      ['board.palette', ['board.shortcuts']],
       ['client.shapeLog', ['client.canary']],
       ...one('features.plans', 'features.plans.legal', 'features.plans.launch', 'features.plans.documents', 'features.plans.inbox'),
       ...one('features.plans', 'plans.startView', 'plans.roadmapLayout', 'plans.roadmapFoldAfter', 'plans.leadFromDocument', 'plans.searchDocuments'),
@@ -466,8 +456,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    expect(pinned).toHaveLength(88);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(88);
+    expect(pinned).toHaveLength(81);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(81);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
   });
 });
@@ -831,11 +821,23 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 const PUBLIC_MAX = 46;
+const ROWS_MAX = 457;
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
     expect(R.PUBLIC_SETTINGS.length).toBeLessThanOrEqual(PUBLIC_MAX);
     expect(R.CORE.length).toBeLessThanOrEqual(PUBLIC_MAX);
+  });
+
+  // SETTINGS-CUT-A (phase 2, bundle A1): the 18 board.* toggles are gone (none was public, so PUBLIC_MAX stays 46). The
+  // total may only go down too; the next cut lowers ROWS_MAX in its own commit.
+  it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
+    expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
+    const retired = Object.keys(QC.RETIRED_SETTINGS);
+    expect(retired.length).toBe(18);
+    expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
+    expect(retired.filter((k) => Object.hasOwn(QC.STANDARD.board, k.slice('board.'.length)))).toEqual([]);
+    expect(retired.filter((k) => Object.hasOwn(R.REQUIRES, k))).toEqual([]);
   });
 
   it('every CORE key is one registry row, listed once, and PUBLIC_SETTINGS is exactly those rows in registry order', () => {
