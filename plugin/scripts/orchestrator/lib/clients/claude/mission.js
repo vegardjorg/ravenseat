@@ -29,7 +29,7 @@ function missionAddendum(ctx = {}) {
   return {
     template: {
       // Setup, after "File lock errors: try again."
-      SCRIPTS: ' Write scripts with Write, never with a Bash heredoc or\n  `node -e "…"` containing backticks.',
+      SCRIPTS: ' Write files and scripts with Write, never a heredoc, `cat >`\n  or `node -e "…"` containing backticks.',
       // Reading and context: what the client loads by itself.
       AUTOLOAD: '- `CLAUDE.md` and memory files are loaded automatically: never read them.',
       // Reading and context: how to read in excerpts with the client's tools, and the prompt cache.
