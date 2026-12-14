@@ -1,0 +1,1 @@
+Added: `ravenseat doctor` row `permissions`: OK when Ravenseat's rules in .claude/settings.local.json match the Permission prompts switches, INFO before `setup --settings` wrote them, WARN per rule removed or changed by hand or still there while its switch is off
