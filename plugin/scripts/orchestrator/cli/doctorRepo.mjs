@@ -202,9 +202,9 @@ export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = C
   const name = 'permissions';
   const file = PS.FILE_REL;
   const setup = `${CLI} setup --settings`;
-  if (cfg?.configError) return [info(name, `the permission switches are unknown (queue.config.json does not parse); ${file} not checked`, null)];
+  if (cfg?.configError) return [info(name, `the permission switches are unknown (queue.config.json does not parse); ${file} not checked`, 'fix queue.config.json (its own doctor row names the error), then run doctor again')];
   const q = queue !== undefined ? { value: queue } : readJsonFile(queueFile); // `queue`: the parsed queue.json (tests)
-  if (q.error) return [info(name, `the permission switches are unknown (queue.json: ${q.error}); ${file} not checked`, null)];
+  if (q.error) return [info(name, `the permission switches are unknown (queue.json: ${q.error}); ${file} not checked`, 'fix queue.json (its own doctor row names the error), then run doctor again')];
 
   const recordPath = PS.recordFile(folder);
   const rec = readJsonFile(recordPath);
