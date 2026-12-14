@@ -1,0 +1,1 @@
+Fixed: merge reads gate history in order, so an older receive deferral no longer cancels the gate run after a newer time-out; batch merge reads deferrals only from the evidence store, and a deferred or timed-out receive keeps an open gate-red block open.

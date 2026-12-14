@@ -14,7 +14,8 @@
 // Used by: cli/merge.mjs (cmdMerge).
 // Tested in: __tests__/queueBaseGate.test.ts, __tests__/queueMergeResume.test.ts, __tests__/queueGateEvidence.test.ts,
 //   __tests__/redteam/focusStop-cli.test.ts, __tests__/redteam/fixTest-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
-//   __tests__/reviewItemsFlow.test.ts, __tests__/catalogChecksFlow.test.ts, __tests__/redteam/rt13-outside-files.test.ts.
+//   __tests__/reviewItemsFlow.test.ts, __tests__/catalogChecksFlow.test.ts, __tests__/redteam/rt13-outside-files.test.ts,
+//   __tests__/receiveGateDeferred.test.ts.
 // =============================================================
 
 import fs from 'node:fs';

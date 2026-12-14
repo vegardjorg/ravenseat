@@ -780,18 +780,37 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     }
   };
 
+  /**
+   * GATE-STATE-1 (B2): the batch reads a waiver only from ravenseat's evidence store (lib/batchMerge.js receiveWaived):
+   * receive's deferral entry (receiveChecks.mjs recordDeferral), and a quick run stopped only at its time budget.
+   */
+  const waiverStore = (folder: string, entries: Array<Record<string, unknown>>) => {
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    fs.writeFileSync(GE.storeFile(folder), JSON.stringify({ version: 1, entries }));
+  };
+  const quickSetup = () => require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js').setupHash({ quick: ['node check.js'] });
+  const deferralEntry = (task: string, sha: string) => ({
+    id: `def-${task}`, time: new Date().toISOString(), by: 'receive', writer: 'orchestrator', sha, kind: 'deferred', state: 'deferred',
+    ok: null, ran: false, task, gate_setup: quickSetup(), commands: ['node check.js'], deferred: 'batch gate', reason: 'wide',
+  });
+  const timeoutEntry = (sha: string) => ({
+    id: `run-${sha.slice(0, 6)}`, time: new Date().toISOString(), writer: 'orchestrator', sha, kind: 'quick', clean: true,
+    setup_hash: quickSetup(), gates: ['node check.js'], ok: false, timed_out: true, timed_out_gates: ['node check.js'], failed: ['node check.js'],
+  });
+
   it('(1) a receive gate deferred (wide) or stopped at its budget joins the batch, as receive says the batch gate decides', async () => {
     const p = project({ gateEvidence: { mode: 'own' } });
     const a = p.track('A', { 'a.txt': 'A\n' });
     const b = p.track('B', { 'b.txt': 'B\n' });
-    // receive's records (cli/merge/receiveChecks.mjs): no evidence for a deferred gate, none for a wait that gave up.
+    // receive's records (cli/merge/receiveChecks.mjs): the deferral and the time-out are in the evidence store as well.
     Object.assign(p.tasks.find((t) => t.id === 'A') as Task, {
       gate_check: { ok: null, kind: 'quick', tip: a, ran: false, state: 'deferred', deferred: 'batch gate', reason: 'wide' },
     });
     Object.assign(p.tasks.find((t) => t.id === 'B') as Task, {
-      gate_check: { ok: null, kind: 'quick', tip: b, ran: true, exit: 3, timed_out: true, state: 'timeout', reason: 'the wait gave up' },
+      gate_check: { ok: null, kind: 'quick', tip: b, ran: true, exit: 3, timed_out: true, state: 'timeout', evidence_id: `run-${b.slice(0, 6)}` },
     });
     p.writeQueue();
+    waiverStore(p.folder, [deferralEntry('A', a), timeoutEntry(b)]);
     const r = await p.run('merge', '--batch', '--without-fill');
     expect(r.out).not.toMatch(/SOLO [AB]:/);
     expect(r.out).toContain('BATCH DONE: 2 task(s)');
@@ -799,6 +818,23 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     expect(p.ranSteps().filter((s) => s === 'batch-gate')).toHaveLength(1);
     expect(p.find('A').status).toBe('done');
     expect(p.find('B').status).toBe('done');
+  });
+
+  it('(1b) GATE-STATE-1 B2: a deferral only in queue.json (a track can write it) does not join the batch', async () => {
+    const p = project({ gateEvidence: { mode: 'own' } });
+    const a = p.track('A', { 'a.txt': 'A\n' });
+    const b = p.track('B', { 'b.txt': 'B\n' });
+    Object.assign(p.tasks.find((t) => t.id === 'A') as Task, {
+      gate_check: { ok: null, kind: 'quick', tip: a, ran: false, state: 'deferred', deferred: 'batch gate', reason: 'wide' },
+    });
+    Object.assign(p.tasks.find((t) => t.id === 'B') as Task, {
+      gate_check: { ok: null, kind: 'quick', tip: b, ran: false, state: 'deferred', deferred: 'batch gate', reason: 'wide' },
+    });
+    p.writeQueue();
+    waiverStore(p.folder, [deferralEntry('B', b)]);
+    const r = await p.run('merge', '--batch', '--without-fill', '--plan');
+    expect(r.out).toMatch(/SOLO A: no green gate on its tip/);
+    expect(r.out).not.toMatch(/SOLO B:/);
   });
 
   it('(2) exit 7 (the disk under its floor) is no verdict: nothing lands, nobody is blamed, no search', async () => {

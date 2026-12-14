@@ -49,7 +49,8 @@
 // Pure apart from the git and gate functions it is handed (git(args, { input, env }) -> { code, out, err }; the gate and
 // the file runs are callbacks), so the tests drive it against temporary repos. The I/O (the queue, the lock, the copy
 // the gate runs in, the fast-forward, done) is in cli/merge.mjs cmdMergeBatch.
-// Used by: cli/merge.mjs. Tested in: lib/__tests__/batchMerge.test.ts.
+// Used by: cli/merge.mjs, cli/merge/mergeChecks.mjs (standingDeferral). Tested in: lib/__tests__/batchMerge.test.ts,
+//   lib/__tests__/gateWaiver.test.ts.
 // =============================================================
 'use strict';
 
