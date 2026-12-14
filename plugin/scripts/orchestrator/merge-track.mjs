@@ -1058,6 +1058,10 @@ function foldChangelog({ amend }) {
     console.log(`CHANGELOG NOT FOLDED: ${bad.slice(0, 3).join('; ')}. The fragments stay in ${CF.FOLDER}/ for a later merge.`);
     return;
   }
+  // CHANGELOG-FRAG-2: task ids stripped; a fragment that looks internal stays for the release step.
+  const cur = CF.curate(entries);
+  if (cur.internal.length) return void console.log(CF.flaggedLine(f, cur.internal));
+  entries.splice(0, entries.length, ...cur.entries);
   const file = path.join(top, CF.FILE);
   let st = null;
   try {

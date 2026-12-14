@@ -520,6 +520,21 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(p.g(['rev-parse', 'develop^2'])).toBe(tipC);
   });
 
+  it('CHANGELOG-FRAG-2: the batch fold strips the task id; a fragment that looks internal is flagged and stays', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n', 'changelog.d/A.md': 'Added: (A-1) Merge shows the cost.\n' });
+    p.track('C', { 'c.txt': 'C\n', 'changelog.d/C.md': 'Changed: CI runs the red team.\n' });
+    const r = await p.run('merge', '--batch', 'A', 'C', '--without-fill');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/CHANGELOG FOLDED A: 1 line/);
+    expect(r.out).toMatch(/CHANGELOG FLAGGED: changelog\.d\/C\.md looks internal/);
+    const log = p.g(['show', 'develop:CHANGELOG.md']);
+    expect(log).toContain('### Added\n- Merge shows the cost.');
+    expect(log).not.toContain('A-1');
+    expect(log).not.toContain('red team');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'develop', '--', 'changelog.d'])).toBe('changelog.d/C.md');
+  });
+
   it('tasks that may not go in a batch are named SOLO with the reason, and fewer than two eligible is no batch', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });

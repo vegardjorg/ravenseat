@@ -12,6 +12,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. Another run's sealed write counts only when the OS confirms its writer runs this install's gates or CLI script; a write from another install means "no evidence, run again", never red.
 - Test files remove their temp folders, and a test run first sweeps our test folders older than one day.
 - A fix round's read-first list starts with the files its findings name and leaves out the gate commands and the files named only in the gate log tail; first-round lists are unchanged.
+- Merge folds changelog fragments without their task ids, and leaves a fragment that looks like behind-the-scenes work in changelog.d/ for the release step instead of folding it.
 
 ### Fixed
 - The owner-wait tests start every command with an explicit clean environment, and a failing pulse names its exit code and output.
