@@ -99,10 +99,14 @@ const PRELOAD = [
  * gate_check on its tip, and (mode own) a green quick entry in gate-evidence.json. The injected runner
  * (QUEUE_MERGE_RUNNING) is green on every step. `run` starts queue.mjs under the counting preload.
  * Options: `red` ids get a red quick entry on their tip instead, `missing` ids none; `deferred` ids have receive's
- * record deferred on their tip (ok null) instead of green; `merge` is the config's merge block (merge.autoBatch).
+ * record deferred on their tip (ok null) instead of green; `merge` is the config's merge block (merge.autoBatch);
+ * `runnerText(folder)` is the injected runner's source instead of the all-green one.
  */
-type Options = { mode?: 'own' | 'off'; dplus?: string[]; red?: string[]; missing?: string[]; deferred?: string[]; merge?: Record<string, unknown> };
-function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge }: Options = {}) {
+type Options = {
+  mode?: 'own' | 'off'; dplus?: string[]; red?: string[]; missing?: string[]; deferred?: string[]; merge?: Record<string, unknown>;
+  runnerText?: (folder: string) => string;
+};
+function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge, runnerText }: Options = {}) {
   const tips: Record<string, string> = {};
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-audit2-')));
   temporary.push(folder);
@@ -146,7 +150,7 @@ function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = 
     identity: { allow: ['queue-test@example.invalid'] }, ...(merge ? { merge } : {}),
   }));
   const runner = path.join(folder, 'runner.mjs');
-  fs.writeFileSync(runner, "export default () => ({ code: 0, out: 'ALL GREEN' });\n");
+  fs.writeFileSync(runner, runnerText ? runnerText(folder) : "export default () => ({ code: 0, out: 'ALL GREEN' });\n");
   const preload = path.join(folder, 'count-reads.cjs');
   fs.writeFileSync(preload, PRELOAD);
   const counts = path.join(folder, 'counts.json');
@@ -174,7 +178,7 @@ function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = 
     });
   const find = (id: string) =>
     (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Record<string, unknown>[] }).tasks.find((t) => t.id === id);
-  return { run, find, tips, folder };
+  return { run, find, tips, folder, head: () => g(['rev-parse', 'refs/heads/develop']) };
 }
 
 describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
@@ -254,6 +258,36 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
     // Main's code read it inside edit(), under the lock: one read per landed task.
     expect(r.counts['times.jsonl under lock'] ?? 0).toBe(0);
     expect(r.counts['times.jsonl']).toBeGreaterThan(0);
+  });
+
+  it('P1-3.2: a red batch gate runs its red files with the gate env (QUEUE_GATE_BASE = the base head, the run kind)', async () => {
+    // The injected runner: the batch gate is red with one red file; each batch-files run writes the env it got.
+    const runnerText = (folder: string) => [
+      "import fs from 'node:fs';",
+      `const out = ${JSON.stringify(path.join(folder, 'files-env.jsonl'))};`,
+      'export default ({ step, base, env }) => {',
+      "  if (step === 'batch-gate') return { code: 1, out: 'RED: 1 of 1 gate(s) failed\\nRed test files (1): test/broken.test.ts. Run only them: npx vitest run test/broken.test.ts\\n' };",
+      "  if (step === 'batch-files') {",
+      '    fs.appendFileSync(out, JSON.stringify({ base, gateBase: env?.QUEUE_GATE_BASE ?? null, run: env?.QUEUE_GATE_RUN ?? null }) + "\\n");',
+      "    return { code: 0, out: 'ALL GREEN' };",
+      '  }',
+      "  return { code: 0, out: 'ALL GREEN' };",
+      '};',
+      '',
+    ].join('\n');
+    const p = project(['A', 'B'], { mode: 'off', runnerText });
+    const mainHead = p.head();
+    await p.run('merge', '--batch', 'A', 'B');
+    const file = path.join(p.folder, 'files-env.jsonl');
+    expect(fs.existsSync(file)).toBe(true);
+    const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.length).toBeGreaterThan(0);
+    // Main's code ran the red files with the caller's env: no QUEUE_GATE_BASE (the batch gate had one) and no run kind.
+    for (const row of rows) {
+      expect(row.base).toBe(mainHead);
+      expect(row.gateBase).toBe(mainHead);
+      expect(row.run).toBe(BM.filesRunEnv({}, { base: mainHead }).QUEUE_GATE_RUN);
+    }
   });
 });
 
