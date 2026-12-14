@@ -1,0 +1,1 @@
+Added: docs/start-here.md, a short start page with Ravenseat in one minute, a setup checklist, the top 10 stuck points as symptom and fix, and bug reporting by link, with an opt-in gh submit only when the user asks.

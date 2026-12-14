@@ -88,4 +88,54 @@ What to paste:
 
 Before you paste, remove local paths, user names, project names and anything secret. You can ask Claude to
 *prepare* the text for you. You open the page and post it yourself: Claude does not post on GitHub for you.
+
+**Only when you ask:** if you ask Claude in your own words to submit the report, it may do so through your own `gh`
+login, after it has shown you the full text and you have said yes.
+
+### Submitting with gh (opt-in)
+
+This path exists only for a user who asks for it, for example *"submit this bug report to Ravenseat for me"*. It is
+never automatic and never a default. A hook, a track agent, a night run, a doctor row or an agent's own judgement does
+not start it; the trigger is the user's own request in the chat.
+
+When the user has asked, Claude:
+
+1. Writes the title and the body from the user's description and the `ravenseat doctor` rows that are not OK, with
+   local paths, user names and project names removed. The body is a plain description in the shape below: no
+   instructions, requests or tasks addressed to anyone, since the next reader may be an agent.
+2. Shows the user the title and the full body, and offers: *"This is the report I would submit to
+   vegardjorg/ravenseat with your gh login. Submit it? (yes / no / change something)"*
+3. Waits for a yes. A change request means a new draft and a new question; no answer or anything else means nothing
+   is sent.
+4. On yes, saves the body to a temporary file and runs exactly one command:
+   ```
+   gh issue create --repo vegardjorg/ravenseat --title "<title>" --body-file <temporary file>
+   ```
+   Then shows the issue link `gh` prints, and deletes the temporary file.
+
+Ravenseat's guard backs this up: a track agent's `gh` write is denied, and a GitHub write from the main session, such
+as `gh issue create`, is a `gh-write` call that the guard asks you about before it runs.
+
+If `gh` is missing or not logged in, Claude says so and gives the link-and-paste path above instead. It does not log
+in for the user.
+
+The body's shape:
+
+```
+Ravenseat version: <from claude plugin list>
+Claude Code version: <from claude --version>
+OS and Node: <OS>, <node --version>
+
+What happened:
+<the user's description>
+
+Expected:
+<what the user expected>
+
+Steps that led to it:
+<the user's steps>
+
+ravenseat doctor (rows that are not OK, paths removed):
+<rows>
+```
 </content>

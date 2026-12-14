@@ -465,3 +465,15 @@ before any merge, whatever the session says it ran. A session's use is on your p
   everyone, including you.
 
 **Verified by:** nothing; these are the limits. The [red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md#limitations) has the reproductions.
+
+### How do I report a bug?
+
+On the project's GitHub issues page: <https://github.com/vegardjorg/ravenseat/issues>. There is no form. Paste the
+version from `claude plugin list`, your OS and `node --version`, the `ravenseat doctor` rows that are not OK, and what
+you did and expected, with local paths and names removed. Claude can prepare the text; you post it. Claude submits it
+through your `gh` login only when you ask for that yourself, after it has shown you the full text and you said yes.
+Track agents cannot write to GitHub at all, and a GitHub write from the main session asks first. The steps are in
+[Reporting a bug](start-here.md#4-reporting-a-bug).
+
+**Verified by:** [`ghCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/ghCli.test.ts),
+[`clientCanary`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/clientCanary.test.ts).
