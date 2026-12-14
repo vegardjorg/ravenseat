@@ -116,7 +116,9 @@ export const FOLLOW_REPORTS = path.join(FOLDER, 'follow');
 export const TIME_LOG = KK.timeLog();
 // The repo the queue branches are counted in (pick, release, show). QUEUE_GIT overrides (smoke test against a temporary repo).
 export const GIT_ROOT = process.env.QUEUE_GIT ?? MAIN_TREE;
-export const a = process.argv.slice(2);
+const OWNER_SAID = require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2));
+if (OWNER_SAID.said) process.env.RAVENSEAT_OWNER_SAID = OWNER_SAID.said;
+export const a = OWNER_SAID.args;
 export const command = a[0];
 export const val = (name) => {
   const i = a.indexOf(name);
