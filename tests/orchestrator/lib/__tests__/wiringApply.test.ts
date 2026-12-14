@@ -1,0 +1,104 @@
+// =============================================================
+// wiringApply.test.ts: exact-text WIRE lines made on a file (lib/wiringApply.js, WIRE-MAIN-1): applied, anchor missing,
+// anchor twice, the forms that are and are not exact text, the full text from the report, and the merge guard's lines.
+// The real command is in __tests__/wiringApplyFlow.test.ts.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+/* eslint-disable-next-line @typescript-eslint/no-require-imports */
+const WA = require('../../../../plugin/scripts/orchestrator/lib/wiringApply.js');
+/* eslint-disable-next-line @typescript-eslint/no-require-imports */
+const WI = require('../../../../plugin/scripts/orchestrator/lib/wiringItems.js');
+
+/** The items receive records from a report. */
+const itemsOf = (report: string) => WI.mergeItems([], WI.parseWiring(report).items, { now: 'x' }).items;
+
+describe('parseEdit', () => {
+  it('reads after, before and replace, with prose around the spans', () => {
+    expect(WA.parseEdit('after `import x` add `import A`')).toEqual({ kind: 'after', anchor: 'import x', line: 'import A' });
+    expect(WA.parseEdit('in the loop, before `return r;` in the add loop: `check(r);`')).toEqual({ kind: 'before', anchor: 'return r;', line: 'check(r);' });
+    expect(WA.parseEdit("in `SC.warningLines(` options: replace `{ a, skip:` with `{ a, b, skip:`")).toEqual({
+      kind: 'replace',
+      anchor: '{ a, skip:',
+      line: '{ a, b, skip:',
+    });
+  });
+  it('reads a double-backtick span with a backtick inside', () => {
+    expect(WA.parseEdit('after `const a = 1;`: `` const s = `x${a}`; ``')).toEqual({ kind: 'after', anchor: 'const a = 1;', line: 'const s = `x${a}`;' });
+  });
+  it('refuses prose and two edits in one line', () => {
+    expect(WA.parseEdit('under "## Unreleased", in "### Added": `- a line`').error).toMatch(/not an exact-text WIRE line/);
+    expect(WA.parseEdit('append `registry.push(A)` at the end').error).toMatch(/not an exact-text/);
+    expect(WA.parseEdit('replace `a` with `b` and replace `c` with `d`').error).toMatch(/more than one edit/);
+  });
+});
+
+describe('applyEdit', () => {
+  const file = 'export const a = [\n  one,\n  two,\n];\n';
+  it('applied: adds after and before the anchor line with its indentation, and replaces', () => {
+    expect(WA.applyEdit(file, { kind: 'after', anchor: 'one,', line: 'A,' }, 'f.ts')).toEqual({ text: 'export const a = [\n  one,\n  A,\n  two,\n];\n' });
+    expect(WA.applyEdit(file, { kind: 'before', anchor: 'two,', line: 'A,' }, 'f.ts')).toEqual({ text: 'export const a = [\n  one,\n  A,\n  two,\n];\n' });
+    expect(WA.applyEdit(file, { kind: 'replace', anchor: 'two,', line: 'two, three,' }, 'f.ts')).toEqual({ text: 'export const a = [\n  one,\n  two, three,\n];\n' });
+  });
+  it('applied: keeps CRLF line endings and adds after a last line without a newline', () => {
+    expect(WA.applyEdit('a\r\nb', { kind: 'after', anchor: 'a', line: 'x' }).text).toBe('a\r\nx\r\nb');
+    expect(WA.applyEdit('a\nb', { kind: 'after', anchor: 'b', line: 'x' }).text).toBe('a\nb\nx');
+  });
+  it('anchor missing: refused', () => {
+    expect(WA.applyEdit(file, { kind: 'after', anchor: 'three,', line: 'A,' }, 'f.ts').error).toBe('the anchor `three,` is not in f.ts');
+  });
+  it('anchor twice: refused', () => {
+    expect(WA.applyEdit('x\nx\n', { kind: 'after', anchor: 'x', line: 'y' }, 'f.ts').error).toBe('the anchor `x` is in f.ts 2 times (it must be there once)');
+  });
+  it('a line already in the file is refused (a second apply adds nothing)', () => {
+    expect(WA.applyEdit(file, { kind: 'after', anchor: 'one,', line: 'two,' }, 'f.ts').error).toMatch(/already in f\.ts/);
+  });
+});
+
+describe('planApply', () => {
+  const long = `after \`const start = 1;\`: \`const value = ${'x'.repeat(220)};\``;
+  const report = ['RESULT status=DONE', 'WIRE src/a.ts | after `const start = 1;`: `const b = 2;`', `- WIRE src/a.ts | ${long.replace('start = 1', 'b = 2')}`, 'WIRE src/c.ts | replace `old` with `new`'].join('\n');
+  const files: Record<string, string> = { 'src/a.ts': 'const start = 1;\n', 'src/c.ts': 'old\nold\n' };
+  const readFile = (f: string) => files[f] ?? null;
+  it('applied: the full text from the report (not the item cut to 200 characters), in item order on one file', () => {
+    const items = itemsOf(report).slice(0, 2);
+    expect(items[1].text.length).toBeLessThanOrEqual(200);
+    const plan = WA.planApply({ items, reportText: report, readFile });
+    expect(plan.failures).toEqual([]);
+    expect(plan.applied).toEqual(['W1', 'W2']);
+    expect(plan.files.get('src/a.ts').after).toBe(`const start = 1;\nconst b = 2;\nconst value = ${'x'.repeat(220)};\n`);
+  });
+  it('anchor twice in one item fails it, and the other items are still checked', () => {
+    const plan = WA.planApply({ items: itemsOf(report), reportText: report, readFile });
+    expect(plan.failures).toEqual([{ id: 'W3', error: 'the anchor `old` is in src/c.ts 2 times (it must be there once)' }]);
+  });
+  it('an item not in the report, or a missing file, fails', () => {
+    const items = itemsOf(report);
+    expect(WA.planApply({ items: [items[0]], reportText: 'nothing', readFile }).failures[0].error).toMatch(/not in the track report/);
+    expect(WA.planApply({ items: [items[0]], reportText: report, readFile: () => null }).failures[0].error).toBe('src/a.ts does not exist');
+  });
+});
+
+describe('guardLines', () => {
+  it('names orchestrator commits on the track branch and says to apply WIRE on the base after the merge', () => {
+    const lines = WA.guardLines({
+      commits: [
+        { sha: 'a'.repeat(40), message: 'feat: track work' },
+        { sha: 'b'.repeat(40), message: 'chore: wire\n\nQueue: orchestrator' },
+      ],
+      branch: 'queue/X',
+      base: 'main',
+      id: 'X',
+    });
+    expect(lines[0]).toContain('apply WIRE on main after the merge');
+    expect(lines[0]).toContain('bbbbbbbbbbbb');
+    expect(lines[0]).not.toContain('aaaa');
+    expect(lines[1]).toContain('ravenseat wiring X --apply');
+  });
+  it('says nothing without orchestrator commits', () => {
+    expect(WA.guardLines({ commits: [{ sha: 'a', message: 'x' }], branch: 'b', base: 'main', id: 'X' })).toEqual([]);
+  });
+  it('the commit message carries the orchestrator trailer', () => {
+    expect(WA.commitMessage('X', ['W1', 'W2'])).toMatch(/\n\nQueue: orchestrator$/);
+  });
+});

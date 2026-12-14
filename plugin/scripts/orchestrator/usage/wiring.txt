@@ -3,6 +3,12 @@ node scripts/orchestrator/queue.mjs wiring <id> [--json]       (the task's wirin
                                                                report as an open item W1, W2, ...; set done and the
                                                                done step of merge refuse while one is open, unless
                                                                wiring.stop is false)
-node scripts/orchestrator/queue.mjs wiring <id> <item> --commit <sha> | --reject "<reason>" [--by "..."]
-     (closes one: --commit needs a commit in baseBranch that changes the item's file, --reject a non-empty reason;
-      both kept on the item with the time. Refused inside a track worktree; logged, so ravenseat undo takes it back.)
+node scripts/orchestrator/queue.mjs wiring <id> <items> --commit <sha> | --reject "<reason>" [--by "..."]
+     (closes them; <items> is W1 or a list W1,W2: --commit needs a commit in baseBranch that changes each item's file,
+      the sha is resolved once and each item checked on its own; --reject a non-empty reason; both kept on the item
+      with the time. One line of closed items and one per failure. Refused inside a track worktree; logged, so
+      ravenseat undo takes it back.)
+node scripts/orchestrator/queue.mjs wiring <id> [<items>] --apply [--dry-run] [--by "..."]
+     (on baseBranch after the merge: makes the open items' exact-text WIRE lines from track-result.md,
+      after `<anchor>`: `<line>`, before `<anchor>`: `<line>` or replace `<old>` with `<new>`, commits them with the
+      trailer "Queue: orchestrator" and closes them. An anchor missing or not unique refuses the whole apply.)

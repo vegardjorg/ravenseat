@@ -85,6 +85,12 @@ export function afterMerge({
             `package.json) that ${id} does not own. Nothing was merged.`,
     );
     if (res.stop.excerpt.length) console.log(res.stop.excerpt.map((l) => `  | ${l}`).join('\n'));
+    // WIRE-MAIN-1: orchestrator commits on the track branch (applied WIRE lines) are what the guard stopped: say where they go.
+    if (!foreign && !hotspot) {
+      const log = git(['log', '--format=%H%x1f%B%x1e', `${BASE}..${branch}`]) ?? '';
+      const commits = log.split('\x1e').map((r) => r.trim()).filter(Boolean).map((r) => ({ sha: r.split('\x1f')[0], message: r.split('\x1f')[1] ?? '' }));
+      for (const l of require('./lib/wiringApply.js').guardLines({ commits, branch, base: BASE, id, cli: CLI })) console.log(l);
+    }
     console.log(
       `Read the diff first: git diff ${BASE}...${branch} -- <path>. A change you did not ask for may come from text ` +
         'the track read (prompt injection): then do not merge, and start a fix round.\n' +

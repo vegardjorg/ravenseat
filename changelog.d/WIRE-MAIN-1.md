@@ -1,0 +1,1 @@
+Added: `ravenseat wiring <task> --apply` makes exact-text WIRE lines on the base branch with the orchestrator trailer and closes them; `--commit` closes a list of items on one commit; the merge guard says to apply WIRE on the base after the merge when orchestrator commits sit on a track branch.
