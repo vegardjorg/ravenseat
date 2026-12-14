@@ -1098,7 +1098,10 @@ export function outsideCliLines(where) {
     const GL = require('./lib/guardLog.js');
     const SV = require('./lib/settingsView.js');
     const queue = fs.existsSync(path.join(FOLDER, 'queue.json')) ? read() : { tasks: [] };
-    const view = SV.settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder });
+    // The six always-on guards are never weakened, whatever the file says (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js); doctor
+    // names a key still set off in one INFO line.
+    const config = require('./lib/alwaysOn.js').inForce(CONFIG);
+    const view = SV.settingsView({ config, queue, migrations: !!CONFIG.migrations?.folder });
     const weakened = view.categories.flatMap((c) => c.rows).filter((r) => r.weakened).map((r) => ({ key: r.key, value: r.value }));
     if (!weakened.length) return [];
     const keys = GL.outsideCli(weakened, readTimeLog());

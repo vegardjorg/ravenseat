@@ -475,7 +475,7 @@ function gateQueueLine() {
     const V = require('./lib/gateQueueView.js');
     // GATE-FASTLANE-1 item 3: every lane (gate slots, receive lane, fast lane), so a receive waiting for the receive
     // lane is counted; the gate slots alone said "0 waiting" while two receives waited.
-    return V.pulseLine(GQ.machineSnapshot(setup, V.snapshot), { slots: setup.slots });
+    return V.pulseLine(GQ.machineSnapshot(setup, V.snapshot, { evidenceLock: PR.evidenceLockRoot() }), { slots: setup.slots });
   } catch {
     return null; // error-ignored: a line that cannot be read is no line
   }

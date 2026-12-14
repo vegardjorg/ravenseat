@@ -98,7 +98,7 @@ describe('isLoopPrompt', () => {
 // ---- The hook (hook-context.mjs) run as a process against a temporary data folder, never the real one ----
 const ORCHESTRATOR = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const BACK = /The owner is back: stop the away loop now \(CronDelete \/ end the \/loop\), then answer them\./;
-const OFFER = /pulse-check --until/;
+const OFFER = /pulse-check --agent --until/;
 
 describe('hook-context.mjs: the owner is back (FL-5 item 2) and the offer (item 3)', () => {
   let folder: string;

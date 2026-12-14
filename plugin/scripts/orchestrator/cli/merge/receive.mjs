@@ -203,7 +203,8 @@ export function receiveIntake() {
     for (const l of CFP.warningLines(id, changes, { dir: o0.claude_fp.dir, others })) console.log(l);
   }
   // The main tree's control files (lib/controlFiles.js): a change no commit explains while the track ran. Warns only.
-  if (o0.control_fp && CONFIG?.controlFiles?.fingerprint !== false) {
+  // Always on (SAFETY-ALWAYS-ON-1): controlFiles.fingerprint false in the config is ignored (lib/alwaysOn.js).
+  if (o0.control_fp) {
     const others = othersRunning();
     for (const l of controlFileLines(id, o0.control_fp, others)) console.log(l);
   }

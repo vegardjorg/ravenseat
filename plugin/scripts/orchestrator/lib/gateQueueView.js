@@ -43,6 +43,7 @@ function snapshot({ root, slots, now = Date.now(), alive = pidAlive, agingMin = 
       project: h.project,
       kind: h.kind,
       track: h.track,
+      merge: h.merge === true,
       command: h.command,
       ageMin: minutes(now - Date.parse(h.started ?? '')),
       beatAgoSec: Number(h.staleSec) > 0 ? Math.max(0, Math.round((now - seen.mtimeMs) / 1000)) : null,
@@ -63,6 +64,7 @@ function snapshot({ root, slots, now = Date.now(), alive = pidAlive, agingMin = 
     track: t.track,
     command: t.command,
     class: t.class,
+    merge: t.merge === true,
     waitMin: minutes(now - Date.parse(t.arrived ?? '')),
   }));
   return { holders, waiters };
@@ -114,11 +116,47 @@ function doctorRows(snap, { enabled, slots = 1 } = {}) {
   ];
 }
 
+/** A run in the evidence lock's part: "merge quick gates of demo (A-1)" (the merge's gate run says so). */
+function lockWhat(x) {
+  return `${x.merge ? 'merge ' : ''}${what(x)}`;
+}
+
+/**
+ * EVLOCK-FAIR-1: the evidence lock's part of the GATE QUEUE line (machineSnapshot's `lock`): who holds it and who waits
+ * for it in the order they are served (a merge first, then by arrival), with task, kind and wait time. null when
+ * nobody waits for it (a lock held for a moment with nobody behind it is no news).
+ */
+function lockText(lock) {
+  const waiters = lock?.waiters ?? [];
+  if (!waiters.length) return null;
+  const h = (lock.holders ?? [])[0];
+  const held = h ? `held by ${lockWhat(h)}, pid ${h.pid ?? '?'}, ${h.ageMin ?? '?'} min` : 'free, the first in line takes it next';
+  const line = waiters.map((w) => `${w.position}. ${lockWhat(w)}, pid ${w.pid ?? '?'}, ${w.waitMin ?? '?'} min`).join('; ');
+  return `evidence lock: ${held}; ${waiters.length} waiting for it (${line})`;
+}
+
+/**
+ * EVLOCK-FAIR-1: what the STUCK line of a quiet run adds when that run (by task) waits for the evidence lock: the lock
+ * and its holder. null when the task has no ticket in the lock's line. Pure.
+ */
+function lockWaitText(lock, track) {
+  if (!track) return null;
+  const w = (lock?.waiters ?? []).find((x) => x.track === track);
+  if (!w) return null;
+  const h = (lock.holders ?? [])[0];
+  const held = h ? `held by ${lockWhat(h)}, pid ${h.pid ?? '?'}` : 'free, taken next by a run ahead in line';
+  return `it waits for the evidence lock of this project (${held}; place ${w.position} in line)`;
+}
+
 /** The pulse check's one line, or null. Never an ACTION: waiting for a slot is the queue working. */
 function pulseLine(snap, { slots = 1 } = {}) {
   const s = summary(snap, { slots });
-  if (!s) return null;
-  return `GATE QUEUE: ${s.held}; ${s.waiting} waiting${s.waiting ? ` (${s.wait.replace(/^waiting: /, '')})` : ''}.`;
+  const lock = lockText(snap?.lock);
+  if (!s && !lock) return null;
+  const held = s?.held ?? `no slot held (${slots} at a time)`;
+  const waiting = s?.waiting ?? 0;
+  const wait = s?.wait ?? 'waiting: ';
+  return `GATE QUEUE: ${held}; ${waiting} waiting${waiting ? ` (${wait.replace(/^waiting: /, '')})` : ''}${lock ? `; ${lock}` : ''}.`;
 }
 
-module.exports = { COMMAND_CHARS, snapshot, summary, doctorRows, pulseLine };
+module.exports = { COMMAND_CHARS, snapshot, summary, doctorRows, pulseLine, lockText, lockWaitText };
