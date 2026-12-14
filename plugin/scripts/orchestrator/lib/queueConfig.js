@@ -1061,10 +1061,6 @@ const STANDARD = Object.freeze({
   // gets a notice when a running track passes factor x its baseline (the class average or its own estimate); 'off' = no
   // measurement, no notice, no log row. factor: the multiple (3). A track that has delivered never gets a notice.
   costGuard: { mode: 'notify', factor: 3 },
-  // The compaction focus (hook-after-compact.mjs as PreCompact, contextGuard.COMPACT_FOCUS): one fixed short text added
-  // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
-  // compaction, never a block. false = Claude Code's own summary instruction alone.
-  compact: { focus: true },
   // Owner questions (IN-17, CLAUDE.queue.md "Orchestrator rules", contextGuard.afterCompactText). mode: remind = one
   // chat line each and the "N waiting on you" line, never a blocking dialog while anything can run; dialog = ask with
   // the dialog as soon as a question appears. remind stops nothing, so it is the default. format: brief = `ravenseat
@@ -1445,6 +1441,7 @@ const RETIRED_SETTINGS = Object.freeze({
   'add.largeBatchWarn': '5',
   'shape.threshold': '5',
   'zones.detect': 'on',
+  'compact.focus': 'on (a typed /compact <focus> is still used instead)',
 });
 
 /**

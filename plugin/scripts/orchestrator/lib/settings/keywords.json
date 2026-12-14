@@ -273,7 +273,6 @@
   "guidance": ["tips","help","beginner","quiet mode","hints"],
   "board.timeline": ["gantt","schedule","roadmap","eta","when will it be done"],
   "limits.autocompact": ["context window","/compact","tokens","claude forgets"],
-  "compact.focus": ["summary","forgets things","lost context","claude forgets"],
   "ownerQuestions.mode": ["notifications","popup","interruptions","ask me"],
   "ownerQuestions.format": ["how questions look","layout","brief","recommendation"],
   "ownerQuestions.reminder": ["nag","remind me","repeat questions","notifications"],

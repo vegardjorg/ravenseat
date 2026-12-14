@@ -192,7 +192,8 @@ went the same way: `plans.startView` (roadmap), `plans.roadmapLayout` (auto; eac
 `plans.roadmapFoldAfter` (8), `plans.leadFromDocument`, `plans.searchDocuments`, `plans.decisionNote` (all on),
 `features.plans.inbox` (on while `features.plans` is on), `focus.continueWhenEmpty` (off; a focus can still say
 `--continue-when-empty on`), `focus.restDefault` (fill; a focus can still say `--rest wait`), `links.addWarn` (on),
-`add.largeBatchWarn` (5), `shape.threshold` (5) and `zones.detect` (on).
+`add.largeBatchWarn` (5), `shape.threshold` (5), `zones.detect` (on) and `compact.focus` (on; a typed
+`/compact <focus>` is still used instead).
 
 ### Project and git
 
@@ -524,7 +525,6 @@ the rows only so far: nothing reads them yet, and no rule is written (the rule g
 |---|---|---|---|
 | `board.timeline` | `true` (full), `false` (lite) | The Timeline tab: what ran in the last day and runs now, then the schedule (`ravenseat schedule`) as rough bars per focus step or project, with a now line, a table view and the tasks that cannot start; read only (see board.md, Timeline) | Advanced |
 | `limits.autocompact` | `true` | Claude Code compacts the orchestrator session itself and the queue continues | Advanced, queue.json |
-| `compact.focus` | `true` | Every compaction in every session gets one short fixed focus from the PreCompact hook (`hook-after-compact.mjs`): the user's own words and decisions, running work, done versus verified on which sha, and what is not committed, pushed or merged. About 175 tokens once per compaction, never a block; a typed `/compact <focus>` is used instead. `false`: Claude Code's own summary alone | Advanced |
 | `ownerQuestions.reminder` | `ladder` | `ladder`: each owner question in full once (again after compaction, on new facts or when asked), later rounds one line `N waiting on you: <ids>, I recommend ...`; `full`: in full every round; `off`: no reminder line. It stops nothing and saves tokens | Advanced |
 | `ownerQuestions.ack` | `false` | `true`: after each message from you, the main session's first tool call is denied once until it has written one receipt line (received, and what happens with it), OWNER-ACK in `hook-owner-first.mjs`. Costs one extra model round per message, so it is off by default. Queue steps wait for an answer to your message either way (OWNER-FIRST). `RAVENSEAT_OWNER_ACK=on` or `off` overrides it | Advanced |
 | `ownerQuestions.format` | `brief` | How `ravenseat decide` prints the list: `brief` numbers each item `<n>. [<id>] <context>` with `Question:` and `Recommendation:` lines (a question with none says `No recommendation: <reason>` instead, in both formats, and is never applied in bulk) and ends with `Answer "as recommended", or for example "all except 2; 2: <your answer>".`; `plain` is the list as before. It stops nothing and adds a few lines per question | Advanced |

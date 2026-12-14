@@ -578,18 +578,11 @@ describe('the weakening rows from the design', () => {
     expect(QC.STANDARD.instructionSize).toEqual({ mode: 'warn', maxLines: 200, maxChars: 40000 });
   });
 
-  // Compaction focus (owner decision 02.12.2026): one fixed focus text per compaction, Advanced, next to autocompact.
-  it('compact.focus: on by default, Advanced in Board and advice, names its token cost, no weakening', () => {
-    const r = ROWS.find((x) => x.key === 'compact.focus') as Row;
-    expect(r).toBeTruthy();
-    expect(r.type).toBe('onoff');
-    expect(QC.STANDARD.compact).toEqual({ focus: true });
-    expect(r.level).toBe('advanced');
-    expect(r.category).toBe('board');
-    expect(r.weakens).toBe(null);
-    expect(r.explanation).toMatch(/tokens/);
-    const keys = ROWS.map((x) => x.key);
-    expect(keys.indexOf('compact.focus')).toBe(keys.indexOf('limits.autocompact') + 1);
+  // Compaction focus (owner decision 02.12.2026): always on since SETTINGS-CUT-A2; the switch is retired, not a row.
+  it('compact.focus is retired: no row, no default, listed as retired', () => {
+    expect(ROWS.find((x) => x.key === 'compact.focus')).toBeUndefined();
+    expect(QC.STANDARD.compact).toBeUndefined();
+    expect(QC.RETIRED_SETTINGS['compact.focus']).toMatch(/^on/);
   });
 
   it('owner decision 2026-11-12: guidance quiet and kickstart gates are no weakenings', () => {
@@ -820,7 +813,7 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 const PUBLIC_MAX = 46;
-const ROWS_MAX = 444;
+const ROWS_MAX = 443;
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -830,11 +823,12 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
 
   // SETTINGS-CUT-A (phase 2, bundle A1): the 18 board.* toggles are gone (none was public, so PUBLIC_MAX stays 46). The
   // total may only go down too; the next cut lowers ROWS_MAX in its own commit.
-  // SETTINGS-CUT-A2 (bundle A2): 13 plans, focus, features and links toggles are gone (none public): 457 -> 444 rows.
+  // SETTINGS-CUT-A2 (bundle A2): 13 plans, focus, features and links toggles are gone (none public): 457 -> 444 rows;
+  // compact.focus after the owner's grant: 444 -> 443.
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(31);
+    expect(retired.length).toBe(32);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>

@@ -736,6 +736,7 @@ describe('retired settings of bundle A2 in the file (SETTINGS-CUT-A2)', () => {
     links: { addWarn: false, doctor: true },
     zones: { detect: false },
     add: { largeBatchWarn: 0 },
+    compact: { focus: false },
   };
   const config = () => KK.resolveOwn(configFor(own), own);
 
@@ -747,6 +748,7 @@ describe('retired settings of bundle A2 in the file (SETTINGS-CUT-A2)', () => {
       ['links.addWarn', false],
       ['add.largeBatchWarn', 0],
       ['zones.detect', false],
+      ['compact.focus', false],
     ]);
   });
 
@@ -755,9 +757,9 @@ describe('retired settings of bundle A2 in the file (SETTINGS-CUT-A2)', () => {
     const retired = rows.filter((r: any) => /no longer settings/.test(r.message));
     expect(retired).toHaveLength(1);
     expect(retired[0]).toMatchObject({ status: 'INFO', name: 'settings' });
-    expect(retired[0].message).toMatch(/^6 setting\(s\) in queue\.config\.json are no longer settings/);
+    expect(retired[0].message).toMatch(/^7 setting\(s\) in queue\.config\.json are no longer settings/);
     expect(retired[0].message).toContain('focus.continueWhenEmpty true (now always: off (a focus can still say --continue-when-empty on))');
-    expect(rows.filter((r: any) => r.status !== 'INFO' && /startView|continueWhenEmpty|addWarn|largeBatchWarn|zones\.detect/.test(r.message))).toEqual([]);
+    expect(rows.filter((r: any) => r.status !== 'INFO' && /startView|continueWhenEmpty|addWarn|largeBatchWarn|zones\.detect|compact\.focus/.test(r.message))).toEqual([]);
     const set = SV.internalSet({ config: config(), own });
     expect(set.filter((s: any) => s.retired).map((s: any) => s.key)).toContain('features.plans.inbox');
   });
