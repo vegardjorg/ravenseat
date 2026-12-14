@@ -151,7 +151,7 @@ const gitOk = (...a) => spawnSync('git', [...QUOTE_OFF, ...a], { encoding: 'utf8
   const found = ML.gitInProgress(gitPath);
   if (found.length) {
     const tip = spawnSync('git', ['rev-parse', '-q', '--verify', `refs/heads/${branch}`], { encoding: 'utf8' });
-    const own = (tip.stdout || '').trim();
+    const own = tip.status === 0 ? (tip.stdout || '').trim() : ''; // no branch tip read: no match claimed
     const lines = [];
     for (const x of found)
       lines.push(
@@ -460,6 +460,10 @@ function hunker(base, side, name) {
       maxBuffer: 256 << 20,
     },
   );
+  // git diff --no-index exits 1 when the files differ and 0 when not; anything else (or no start) is a failed diff,
+  // whose empty output would read as "nothing changed": stop instead (fails closed).
+  if (r.error || (r.status !== 0 && r.status !== 1))
+    throw new Error(`git diff --no-index failed (${r.error?.code ?? `exit ${r.status}`}): ${String(r.stderr ?? '').trim().slice(0, 200)}`);
   // A diff git calls binary has no hunks, and no hunks would read as "nothing changed" (G1). The stages are checked for
   // this before the text merge; this is the last stop if git still judges the pair binary (a .gitattributes rule).
   if (/^Binary files .* differ$/m.test(r.stdout)) throw new BinaryDiff();

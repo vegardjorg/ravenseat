@@ -79,12 +79,7 @@ function killTree(pid, platform = process.platform, run = spawnSync) {
 
 /** True while `pid` runs (EPERM: it runs, as another user). */
 function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
+  return require('./pidIdentity.js').pidAlive(pid); // the one bare pid check (GL-2)
 }
 
 /**

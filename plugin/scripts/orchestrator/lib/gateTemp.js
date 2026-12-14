@@ -40,14 +40,9 @@ const FULL_ENTRIES = 5000;
 /** What Ravenseat and its tests make in the temp folder. */
 const OWN = /^(ravenseat-|merge-track-|cloud-package-|queue-)/;
 
-/** Is `pid` running? A process we may not signal is running too. */
+/** Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js, the one bare pid check). */
 function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
+  return require('./pidIdentity.js').pidAlive(pid);
 }
 
 /** `env` with the temp variables pointing at `dir`. Without `dir`, `env` itself. Pure. */

@@ -1108,7 +1108,8 @@ export function cmdPulseCheck() {
   let ciRecheckLine = null;
   if (require('./lib/baseHealth.js').ciRedOpenIn(FOLDER)) {
     const r = spawnSync(process.execPath, [path.join(HERE, 'push-check.mjs'), '--ci-recheck'], { encoding: 'utf8', stdio: 'pipe', timeout: 30_000 });
-    const last = String(r.stdout ?? '').trim().split('\n').filter(Boolean).pop();
+    // Not started or timed out (r.error): no line, rather than a cut-off one. Its exit code is part of the recheck's answer.
+    const last = r.error ? null : String(r.stdout ?? '').trim().split('\n').filter(Boolean).pop();
     if (last) ciRecheckLine = last.trim();
   }
   const queue = read();

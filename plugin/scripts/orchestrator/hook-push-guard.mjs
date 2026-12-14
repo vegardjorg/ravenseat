@@ -469,7 +469,8 @@ function trackingDeny(cwd, k, branch) {
       spent('git log --name-only');
       return unread('the push guard ran out of time');
     }
-    const r = spawnSync('git', ['-C', cwd, 'log', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
+    // core.quotepath off: a path with a space or a non-ASCII letter comes back as it is, not quoted (HF-6).
+    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'log', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,

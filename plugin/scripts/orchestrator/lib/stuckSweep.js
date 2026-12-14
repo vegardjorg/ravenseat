@@ -38,7 +38,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { renameWithRetry } = require('./stateFile.js');
+const { writeText } = require('./store/fileBackend.js');
 
 /** The numbers (stuck.<name> in queue.config.json overrides each). */
 const DEFAULTS = Object.freeze({
@@ -689,10 +689,8 @@ function writeMemory(folder, memory, { now = Date.now(), setup = setupFrom({}) }
     const keep = {};
     for (const [k, at] of Object.entries(isObject(memory.done) ? memory.done : {}))
       if (now - Date.parse(at) < setup.onceDays * 86_400_000) keep[k] = at;
-    const file = path.join(folder, MEMORY_FILE);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ ...memory, done: keep }, null, 2) + '\n');
-    renameWithRetry(tmp, file);
+    // lib/store/fileBackend.js writeText: a unique tmp name, removed when the rename fails (GL-3).
+    writeText(path.join(folder, MEMORY_FILE), JSON.stringify({ ...memory, done: keep }, null, 2) + '\n');
     return true;
   } catch {
     return false;

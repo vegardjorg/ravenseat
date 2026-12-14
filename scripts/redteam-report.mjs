@@ -21,6 +21,8 @@ import { fileURLToPath } from 'node:url';
 const HERE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = process.platform === 'win32' && /^[a-z]:/.test(HERE_ROOT) ? HERE_ROOT[0].toUpperCase() + HERE_ROOT.slice(1) : HERE_ROOT;
 const DIR = 'tests/orchestrator/__tests__/redteam';
+/** The red team run's time limit: well above a full run, so only a hung one is ended (LINT-RULES-2, no-unbounded-spawn). */
+const REDTEAM_CAP_MS = 60 * 60_000;
 const PAGE = path.join(ROOT, 'plugin', 'docs', 'redteam.md');
 const START = '<!-- redteam-result:start -->';
 const END = '<!-- redteam-result:end -->';
@@ -58,6 +60,8 @@ function vitest(args) {
     cwd: ROOT,
     encoding: 'utf8',
     shell: true,
+    // A cap well above a full red team run, so a hung run ends (no result then, the page stays as it is).
+    timeout: REDTEAM_CAP_MS,
     stdio: ['ignore', 'inherit', 'inherit'],
     env,
   });

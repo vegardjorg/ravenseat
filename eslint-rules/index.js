@@ -9,9 +9,15 @@ const path = require('node:path');
 const FILES = {
   'archive-aware-stats': './archive-aware-stats.js',
   'date-parse-nan-guard': './date-parse-nan-guard.js',
+  'no-bare-pid-alive': './no-bare-pid-alive.js',
+  'no-direct-tmp-rename': './no-direct-tmp-rename.js',
+  'no-hardcoded-claude-dir': './no-hardcoded-claude-dir.js',
   'no-inherit-stdout': './no-inherit-stdout.js',
   'no-rm-lock-takeover': './no-rm-lock-takeover.js',
+  'no-side-effect-in-exported-script': './no-side-effect-in-exported-script.js',
+  'no-unbounded-spawn': './no-unbounded-spawn.js',
   'no-unchecked-run-out': './no-unchecked-run-out.js',
+  'no-unquoted-git-paths': './no-unquoted-git-paths.js',
 };
 
 const rules = {};

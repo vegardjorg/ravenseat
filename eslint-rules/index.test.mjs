@@ -12,13 +12,19 @@ describe('local ESLint plugin meta', () => {
     expect(plugin.meta.version).toMatch(/^0\.0\.0-[0-9a-f]{12}$/);
   });
 
-  it('exposes the five rules', () => {
+  it('exposes the eleven rules', () => {
     expect(Object.keys(plugin.rules).sort()).toEqual([
       'archive-aware-stats',
       'date-parse-nan-guard',
+      'no-bare-pid-alive',
+      'no-direct-tmp-rename',
+      'no-hardcoded-claude-dir',
       'no-inherit-stdout',
       'no-rm-lock-takeover',
+      'no-side-effect-in-exported-script',
+      'no-unbounded-spawn',
       'no-unchecked-run-out',
+      'no-unquoted-git-paths',
     ]);
     for (const r of Object.values(plugin.rules)) expect(typeof r.create).toBe('function');
   });

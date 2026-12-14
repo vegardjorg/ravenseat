@@ -28,7 +28,8 @@ const SHIM = /(^|\/)bin\/[^/.]+$/;
 function repoFiles(root) {
   let listed;
   try {
-    listed = execFileSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard'], {
+    // core.quotepath off: a path with a space or a non-ASCII letter comes back as it is, not quoted (HF-6).
+    listed = execFileSync('git', ['-C', root, '-c', 'core.quotepath=false', 'ls-files', '--cached', '--others', '--exclude-standard'], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],

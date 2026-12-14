@@ -50,10 +50,17 @@ module.exports = {
     const wrappers = new Set(opt.wrappers);
     const sourceCode = context.sourceCode ?? context.getSourceCode();
 
+    /** True when a value is made from a wrapper call: withArchive(q), f(withArchive(q)).queue, ... (first arguments). */
+    function derived(value) {
+      if (value?.type === 'MemberExpression') return derived(value.object);
+      if (value?.type !== 'CallExpression') return false;
+      return wrappers.has(callName(value)) || derived(value.arguments[0]);
+    }
+
     /** True when the value is the queue with its archive, or a parameter the caller fills (not this file's choice). */
     function archived(value, scopeNode) {
       if (!value) return true; // no argument: the module's own default
-      if (wrappers.has(callName(value))) return true;
+      if (derived(value)) return true;
       if (value.type === 'ConditionalExpression') return archived(value.consequent, scopeNode) && archived(value.alternate, scopeNode);
       if (value.type !== 'Identifier') return false;
       let scope = sourceCode.getScope(scopeNode);
@@ -66,8 +73,8 @@ module.exports = {
           if (def.type === 'Variable' && def.node.type === 'VariableDeclarator') {
             const init = def.node.init;
             // A name set from a wrapper, or reassigned later (let): trust the wrapper when any write is one.
-            if (wrappers.has(callName(init))) return true;
-            return v.references.some((r) => r.isWrite() && r.writeExpr && wrappers.has(callName(r.writeExpr)));
+            if (derived(init)) return true;
+            return v.references.some((r) => r.isWrite() && r.writeExpr && derived(r.writeExpr));
           }
           return true;
         }

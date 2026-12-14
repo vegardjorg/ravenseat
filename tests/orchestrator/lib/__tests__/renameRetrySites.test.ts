@@ -5,7 +5,8 @@
 // rename over it fail with EPERM. Each writer here goes through lib/stateFile.js renameWithRetry, so the first refusal is
 // retried and the write lands. One writer per family: the plain node:fs writers (a spy on fs.renameSync refuses the
 // first rename onto the target) and the writers that take an fs object (a copy of node:fs whose rename refuses once).
-// lib/__tests__/renameGuard.test.ts keeps new raw renames out. Temporary folders only.
+// The lint rule local/no-direct-tmp-rename (eslint-rules/, was renameGuard.test.ts) keeps new raw renames out.
+// Temporary folders only.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';

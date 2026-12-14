@@ -404,7 +404,6 @@ export const BASELINE = [
   'runOnceTimeout.test.ts',
   'scopeDriftOptIn.test.ts',
   'scopeNotes.test.ts',
-  'scriptSyntax.test.ts',
   'secretReads.test.ts',
   'secretScan.test.ts',
   'settingsPermissionSync.test.ts',
