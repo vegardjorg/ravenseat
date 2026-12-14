@@ -375,6 +375,15 @@ const FULL_FILES = {
   'package.json': 'package.json',
   'package-lock.json': 'package-lock.json',
   'scripts/test-env.mjs': 'scripts/test-env.mjs (the test environment the vitest config sets)',
+};
+
+/**
+ * PICK-QUICK-NOFULL-1: FULL outside --gate only. The graph models these three: the command map gives every test that
+ * starts the CLI an edge to queue.mjs, the facade rule (FACADES) passes on only what each importer uses, and the hub
+ * rule stops source fan-out. A --gate pick (maxShare 1, the quick gate) follows the graph for them (measured: 665 ->
+ * 303, 219 and 77 files); npm run test:changed keeps them FULL, and the full gate before push runs everything.
+ */
+const FULL_OUTSIDE_GATE = {
   'plugin/scripts/orchestrator/queue.mjs': 'queue.mjs (the dispatch every command goes through)',
   'plugin/scripts/orchestrator/lib/queueLogic.js': 'lib/queueLogic.js (the facade every command loads)',
   'plugin/scripts/orchestrator/cli/context.mjs': 'cli/context.mjs (the shared state every command loads)',
@@ -2273,9 +2282,11 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   const isCode = (p) => CODE_EXT.test(p);
   const setupFiles = new Set(config.setupFiles.map((s) => s.replace(/^\.\//, '')));
 
-  // 1. FULL by file
+  // 1. FULL by file (a --gate pick, maxShare 1, follows the graph for FULL_OUTSIDE_GATE)
+  const gatePick = maxShare >= 1;
   for (const c of changed) {
     if (FULL_FILES[c.path]) return full(`${FULL_FILES[c.path]} changed`, tests);
+    if (!gatePick && FULL_OUTSIDE_GATE[c.path]) return full(`${FULL_OUTSIDE_GATE[c.path]} changed`, tests);
     if (setupFiles.has(c.path)) return full(`the setup file ${c.path} changed`, tests);
     if (unknownKind(c.path)) return full(`${c.path} changed, a file type the pick has no rule for (it cannot tell what it affects)`, tests);
   }
@@ -2507,8 +2518,9 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   }
   if (deps.has(QUEUE)) for (const d of [...deps.get(QUEUE)]) if (d.startsWith(`${ORCH}/cli/`) && d !== `${ORCH}/cli/context.mjs`) deps.get(QUEUE).delete(d);
 
-  // TSP-7 rule 1: a facade passes on only what each importer uses from it (facadeModel above). A changed facade is FULL
-  // (FULL_FILES), so its own edges are dropped once its importers have theirs.
+  // TSP-7 rule 1: a facade passes on only what each importer uses from it (facadeModel above). Its own edges are dropped
+  // once its importers have theirs; its importers keep their edge to it, so a changed facade (FULL outside --gate,
+  // FULL_OUTSIDE_GATE) still reaches every file that loads it.
   let inner = null;
   for (const f of FACADES) {
     const text = files.get(f);
