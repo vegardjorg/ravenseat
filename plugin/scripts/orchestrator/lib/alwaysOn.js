@@ -32,17 +32,10 @@ const ALWAYS_ON = Object.freeze([
 
 const KEYS = Object.freeze(ALWAYS_ON.map((x) => x.key));
 
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-
-/** The value at a dotted key, or undefined. */
-function valueAt(config, key) {
-  let at = config;
-  for (const part of key.split('.')) {
-    if (!isObject(at)) return undefined;
-    at = at[part];
-  }
-  return at;
-}
+// The shared helpers (cicd-RV12: no local copies): valueAt from optInChecks.js, isObject from settings/rowKit.js. Both
+// files are pure at load time, so the hooks that read this file load nothing more.
+const { valueAt } = require('./optInChecks.js');
+const { isObject } = require('./settings/rowKit.js');
 
 /** Is `key` one of the six? */
 const isAlwaysOn = (key) => KEYS.includes(key);

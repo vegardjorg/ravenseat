@@ -175,6 +175,15 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
   it('an unread decide line with --apply-recommended asks (fail closed)', () => {
     expect(AA.overrideFinding(`x=--apply-recommended; ${R} decide $x --ids all`, READ_ONLY)?.rule).toBe('override-unread');
   });
+  it('cicd-RV12: a repeated --by with owner in any place asks, and never passes on an owner line', () => {
+    // Main's code read only the first --by (as the CLI's val() does), so `--by x --by owner` asked nothing.
+    for (const command of [`${R} decide --seen 1 --by x --by owner`, `${R} decide --seen 1 --by=x --by=owner`, `${R} plan prioritize P-1 now --reason x --set-by x --set-by owner`]) {
+      expect(AA.overrideFinding(command, READ_ONLY)?.rule).toBe('override-by-owner');
+      expect(AA.overrideFinding(`${command} ${SAID}`, READ_SAID)?.decision).toBe('ask');
+    }
+    expect(AA.overrideFinding(`${R} decide --seen 1 --by owner --by x ${SAID}`, READ_SAID)?.decision).toBe('ask');
+    expect(AA.overrideFinding(`${R} decide --seen 1 --by x --by y`, READ_ONLY)).toBeNull();
+  });
   it.each([
     `${R} resolve Q-1 --answer "yes" --by owner ${SAID}`,
     `${R} resolve Q-1 --choice 2 --by owner --owner-said="ja, ta anbefalingen"`,
