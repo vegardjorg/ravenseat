@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { assessGuard, foreignOwners, ownershipPulseLines, globMatch, isProtected, migrCovered, ownerNotes, readDiff, taskIdFromBranch } from '../../../../plugin/scripts/orchestrator/lib/mergeGuard';
+import { NEW_TEST_FILES, assessGuard, foreignOwners, ownershipPulseLines, globMatch, isProtected, migrCovered, ownerNotes, readDiff, taskIdFromBranch } from '../../../../plugin/scripts/orchestrator/lib/mergeGuard';
 import { mergePlan } from '../../../../plugin/scripts/orchestrator/lib/logic/merge';
 import { STANDARD } from '../../../../plugin/scripts/orchestrator/lib/queueConfig';
 
@@ -722,13 +722,17 @@ describe('merge-track.mjs and a test config change', () => {
 // OWN-2 (plans/task-format-research-2026-12-06.md P1): a test file the branch ADDS under __tests__ counts as owned when
 // the task owns a non-test file. Protected paths, the floor and migrations still come first; a changed test file drifts.
 describe('OWN-2: new test files count as owned at merge', () => {
-  const TESTS = STANDARD.mergeGuard.newTestFiles;
   const added = (...paths: string[]) => paths.map((p) => ({ status: 'A', paths: [p] }));
   const guard = (changes: { status: string; paths: string[] }[], ownedFiles: string[], extra: object = {}) =>
-    assessGuard({ changes, ownedFiles, newTestFiles: TESTS, ...extra });
+    assessGuard({ changes, ownedFiles, ...extra });
 
-  it('the default patterns: a file directly in a __tests__ folder named *.test.ts, .js or .mjs', () => {
-    expect(TESTS).toEqual(['**/__tests__/*.test.ts', '**/__tests__/*.test.js', '**/__tests__/*.test.mjs']);
+  it('the fixed patterns: a file directly in a __tests__ folder named *.test.ts, .js or .mjs, and no setting', () => {
+    expect(NEW_TEST_FILES).toEqual(['**/__tests__/*.test.ts', '**/__tests__/*.test.js', '**/__tests__/*.test.mjs']);
+    expect(Object.isFrozen(NEW_TEST_FILES)).toBe(true);
+    // Owner 14.12 (OWN-2-Q-ROWS): fixed patterns, no mergeGuard.newTestFiles row in the settings.
+    expect(STANDARD.mergeGuard).not.toHaveProperty('newTestFiles');
+    // A top-level __tests__ folder counts too ("**/" is also no folder).
+    expect(guard(added('__tests__/x.test.ts'), ['lib/x.js']).autoOwned).toEqual(['__tests__/x.test.ts']);
   });
 
   it('an added lib/__tests__/x.test.ts on a task that owns a non-test file: no stop, no drift, listed as auto-owned', () => {
@@ -741,28 +745,11 @@ describe('OWN-2: new test files count as owned at merge', () => {
     expect(r.autoOwned).toEqual(files);
   });
 
-  it('without newTestFiles the config value is read (default STANDARD; [] turns it off)', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own2-'));
-    const before = process.env.QUEUE_CONFIG;
-    const run = (name: string, text: string) => {
-      const file = path.join(dir, name);
-      fs.writeFileSync(file, text);
-      process.env.QUEUE_CONFIG = file;
-      return assessGuard({ changes: added('lib/__tests__/x.test.ts'), ownedFiles: ['lib/x.js'] });
-    };
-    try {
-      const on = run('default.json', '{}');
-      expect(on.autoOwned).toEqual(['lib/__tests__/x.test.ts']);
-      expect(on.drift).toEqual([]);
-      const off = run('off.json', JSON.stringify({ mergeGuard: { newTestFiles: [] } }));
-      expect(off.autoOwned).toEqual([]);
-      expect(off.drift).toEqual(['lib/__tests__/x.test.ts']);
-      // A value that is no list of strings gives the default.
-      expect(run('bad.json', JSON.stringify({ mergeGuard: { newTestFiles: 'all' } })).autoOwned).toEqual(['lib/__tests__/x.test.ts']);
-    } finally {
-      if (before === undefined) delete process.env.QUEUE_CONFIG;
-      else process.env.QUEUE_CONFIG = before;
-      fs.rmSync(dir, { recursive: true, force: true });
+  it('a newTestFiles value that is no list of strings gives no allowance: the file drifts as before', () => {
+    for (const bad of ['**', [1], null]) {
+      const r = guard(added('lib/__tests__/x.test.ts'), ['lib/x.js'], { newTestFiles: bad });
+      expect(r.autoOwned).toEqual([]);
+      expect(r.drift).toEqual(['lib/__tests__/x.test.ts']);
     }
   });
 

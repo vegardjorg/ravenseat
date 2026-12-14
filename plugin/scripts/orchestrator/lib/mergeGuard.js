@@ -13,7 +13,7 @@
 //   - WARNING: other files outside owned_files + shared_patch (ownership drift). Migrations in the task's migr_block
 //     count as owned. If the task has no ownership at all, no drift warning: nothing was promised, so nothing drifted.
 //     Those files come back as `unlisted`, so a queue task without owned_files still shows what its merge changes.
-//   - OWN-2: a test file the branch ADDS (status A only) that matches mergeGuard.newTestFiles (default: a file directly
+//   - OWN-2: a test file the branch ADDS (status A only) that matches NEW_TEST_FILES (fixed, no setting: a file directly
 //     in a __tests__ folder named *.test.ts, .js or .mjs) counts as owned, listed in `autoOwned`, when the task owns at
 //     least one non-test file. Never on the floor (CORE_PROTECTED, .claude/), and only after the protected path and
 //     migration rules: those still stop or warn first. A changed, renamed or copied test file still drifts. The other
@@ -346,19 +346,10 @@ const isDependencyFile = (p) => isDependencyName(norm(p).toLowerCase().split('/'
 const TEST_FOLDER = /(^|\/)(__tests__|tests?)\//i;
 
 /**
- * OWN-2: the patterns for added test files that count as owned, config().mergeGuard.newTestFiles (default
- * STANDARD.mergeGuard.newTestFiles). A value that is no list of strings gives the default; an empty list turns the
- * allowance off. An unreadable config gives no allowance (the stronger reading: the file drifts as before).
+ * OWN-2: the patterns for an added test file that counts as owned (globMatch rules). Fixed, not a setting (owner 14.12,
+ * OWN-2-Q-ROWS): the allowance only turns a drift warning into a note, so it needs no switch.
  */
-function newTestFilesConfig() {
-  try {
-    const Q = require('./queueConfig.js');
-    const v = Q.config()?.mergeGuard?.newTestFiles;
-    return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : Q.STANDARD.mergeGuard.newTestFiles;
-  } catch {
-    return [];
-  }
-}
+const NEW_TEST_FILES = Object.freeze(['**/__tests__/*.test.ts', '**/__tests__/*.test.js', '**/__tests__/*.test.mjs']);
 
 /** Is an ownership entry a test entry: under a test folder, or a match for the test file patterns? */
 function isTestEntry(e, patterns) {
@@ -374,8 +365,7 @@ function isTestEntry(e, patterns) {
  *   the floor in guardWarned instead (a warning, no stop). Friction: the stop needs --allow-guard per merge; warn is the
  *   off switch, a weakened guard doctor names. The floor (CORE_PROTECTED) and the migration rule stop in both modes: the
  *   floor carries the switches themselves, so a track can never merge a change to them on a warning.
- *   newTestFiles: the OWN-2 patterns (undefined = config().mergeGuard.newTestFiles, read only when an added file needs
- *   it). An added file (status A) that matches, is off the floor and would otherwise drift goes in autoOwned when the
+ *   newTestFiles: the OWN-2 patterns (default NEW_TEST_FILES; the parameter is for tests). An added file (status A) that matches, is off the floor and would otherwise drift goes in autoOwned when the
  *   task's owned_files hold at least one non-test entry (isTestEntry). A task that owns only tests gets no allowance.
  * @returns {{ violations: { path: string, reason: string }[], drift: string[], unlisted: string[], warned: string[],
  *   guardWarned: { path: string, reason: string }[], autoOwned: string[], stop: boolean, overridden: boolean }}
@@ -391,19 +381,18 @@ function assessGuard({
   dependencyFiles = 'stop',
   mode = 'stop',
   warnOnly = WARN_ONLY,
-  newTestFiles = undefined,
+  newTestFiles = NEW_TEST_FILES,
 }) {
   const owned = [...(ownedFiles || []), ...(sharedPatch || [])].map(norm).filter(Boolean);
   const hasOwnership = owned.length > 0 || Boolean(migrBlock);
   const isOwned = (p) => owned.some((e) => covers(e, p)) || migrCovered(p, migrBlock, migrations);
-  // OWN-2: read lazily, so a diff without an added file never loads the config.
-  let testPatterns = null;
-  const patterns = () => (testPatterns ??= Array.isArray(newTestFiles) ? newTestFiles : newTestFilesConfig());
+  // OWN-2: a list that is no list of strings gives no allowance (the file drifts as before).
+  const patterns = Array.isArray(newTestFiles) && newTestFiles.every((x) => typeof x === 'string') ? newTestFiles : [];
   let nonTestOwner = null;
   const ownsNonTest = () =>
-    (nonTestOwner ??= (ownedFiles || []).map(norm).filter(Boolean).some((e) => !isTestEntry(e, patterns())));
+    (nonTestOwner ??= (ownedFiles || []).map(norm).filter(Boolean).some((e) => !isTestEntry(e, patterns)));
   const isNewTest = (e, p) =>
-    e.status === 'A' && e.paths.length === 1 && !isProtected(p, []) && inList(p, patterns()) && ownsNonTest();
+    e.status === 'A' && e.paths.length === 1 && !isProtected(p, []) && inList(p, patterns) && ownsNonTest();
 
   const violations = [];
   const drift = [];
@@ -596,6 +585,7 @@ function ownershipPulseLines(tips, tasks, filesOf) {
 
 module.exports = {
   WARN_ONLY,
+  NEW_TEST_FILES,
   ACTIVE_OWNER_STATUSES,
   foreignOwners,
   branchChangedOf,
