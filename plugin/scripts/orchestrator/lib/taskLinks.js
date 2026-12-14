@@ -23,7 +23,7 @@
 //   READABLE_ROLES        the source roles that are reading material
 //   LINKS_MAX             the cap on readable links (the read-first list's cap)
 // B2 (the WARNING line, the doctor row and plan check's anchor check):
-//   linksSetup(config)    the switches links.addWarn and links.doctor (both on by default)
+//   linksSetup(config)    the switch links.doctor (on by default)
 //   warningLine(rows)     the ONE WARNING line for add/edit, or null
 //   doctorTotals(tasks, linksOf) / doctorMessage(totals)   the doctor row's counts and text (counts only)
 //   anchorHits(text, anchor)  does an anchor find a heading (plan check, V3)
@@ -260,14 +260,15 @@ function check(link, ctx) {
 const CLOSED_STATUSES = ['done', 'cancelled'];
 
 /**
- * The two switches of B2 from queue.config.json `links`: `addWarn` (the add/edit line) and `doctor` (the doctor row).
- * Both on by default; only a boolean false turns one off (any other value keeps the default, as in catalog setupOf).
+ * The switch of B2 from queue.config.json `links`: `doctor` (the doctor row). On by default; only a boolean false turns
+ * it off (any other value keeps the default, as in catalog setupOf). The add/edit line is always on (links.addWarn was
+ * a setting until SETTINGS-CUT-A2).
  * @param {object} [config]
- * @returns {{ addWarn: boolean, doctor: boolean }}
+ * @returns {{ doctor: boolean }}
  */
 function linksSetup(config) {
   const own = config && typeof config.links === 'object' && config.links && !Array.isArray(config.links) ? config.links : {};
-  return { addWarn: own.addWarn !== false, doctor: own.doctor !== false };
+  return { doctor: own.doctor !== false };
 }
 
 /**

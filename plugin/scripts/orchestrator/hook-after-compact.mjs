@@ -26,7 +26,7 @@
 // (contextGuard.COMPACT_FOCUS, about 175 tokens) to stdout for EVERY session, with no binding check: the user's own
 // words, running work, done versus verified on which sha, and what is not committed, pushed or merged. Claude Code adds
 // stdout from a PreCompact hook to the compaction instruction, also on automatic compaction. Nothing when the user
-// typed /compact <focus> (custom_instructions not blank) or compact.focus is false. Static on purpose: live state
+// typed /compact <focus> (custom_instructions not blank); the old compact.focus switch is retired. Static on purpose: live state
 // comes back through SessionStart below, read from source. The hook NEVER blocks a compaction (exit 2 would stop it,
 // and with a small autocompact window the session could then lock up). Registered in plugin/hooks/hooks.json.
 //
@@ -179,8 +179,9 @@ async function main() {
   const input = HK.read(await readIn());
   const sessionId = input.session ?? null;
   if (input.event === 'PreCompact') {
-    // The fixed focus for the summary, for every session (compact.focus). Never blocks (always exit 0).
-    const text = KV.compactFocus({ customInstructions: input.customInstructions, on: K.compact?.focus !== false });
+    // The fixed focus for the summary, for every session (always on: compact.focus is retired since SETTINGS-CUT-A2).
+    // Never blocks (always exit 0).
+    const text = KV.compactFocus({ customInstructions: input.customInstructions, on: true });
     if (text) process.stdout.write(text);
     // U5 (lib/compactRestore.js): a 10-15 line snapshot (git status, active runs, last commits) for this session, read
     // back below after the compaction, independent of the handover note. Fails open.

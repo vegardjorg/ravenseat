@@ -547,18 +547,17 @@ export function cmdAdd() {
   // one row per fixed task (the ids only). At most a warning.
   fsrc().record(() => newOnes.flatMap((n) => fsrc().fixLinks({ id: n.id, fixes: FX.fixesList(n.fixes) ?? [] })));
   // The task links (V1, cli/taskLinksCheck.mjs): a dead link, an anchor without a heading or a gitignored source, after
-  // the write and outside the lock (it reads files and asks git). The tasks are added either way; links.addWarn off
-  // skips the check.
+  // the write and outside the lock (it reads files and asks git). The tasks are added either way.
   const links = linkProblems(newOnes);
   // A description over the soft limit (lib/taskDescription.js): one WARNING line per task; it is stored anyway.
   const descriptionWarning = newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean);
   // "Not building" (roadmap 0f, notBuilding.match): a new task that reads like an entry the owner chose not to build
   // gets one INFO line. Advice only: the task is added either way.
   const notBuilding = notBuildingLines(newOnes.map((n) => ({ id: n.id, text: [n.title, n.description].filter(Boolean).join(' ') })));
-  // A large batch with no plan entry (PG-8, lib/planGate.js, add.largeBatchWarn): one WARNING line that backs up the
+  // A large batch with no plan entry (PG-8, lib/planGate.js): one WARNING line that backs up the
   // shape-first question when /add-to-queue was not used. Never for a track's proposals; never stops the add.
   const largeBatch = track ? null : largeBatchWarning(newOnes);
-  // A task in an accepted sensitive zone (PG-5, lib/catalogZones.js noteLine, zones.detect): one NOTE line each. Advice
+  // A task in an accepted sensitive zone (PG-5, lib/catalogZones.js noteLine): one NOTE line each. Advice
   // only; nothing is read while no zone is accepted.
   const zoneNotes = zoneNoteLines(newOnes);
   // --answer-json (the board and scripts): one JSON line instead of the text, with the link problems in it.
@@ -909,10 +908,8 @@ function zoneNoteLines(added) {
 function largeBatchWarning(added) {
   try {
     const G = require('./lib/planGate.js');
-    const { min } = G.largeBatchSetup(CONFIG);
-    if (!(min > 0)) return null;
     const pace = G.weekPace(read().tasks ?? [], { estimate: L.estimate });
-    return G.largeBatchLine(added, { min, pace, estimate: L.estimate });
+    return G.largeBatchLine(added, { pace, estimate: L.estimate });
   } catch {
     // error-ignored: the warning is advice; the tasks are already added
     return null;

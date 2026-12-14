@@ -441,13 +441,13 @@ async function getPlans(ctx, req, res, url) {
 }
 
 // P5: the plans whose plan document contains the search, with the matching sentence (read only). Only the plan
-// source of each entry (the document folders), through the /api/doc guard; nothing is read while the Plans room or
-// plans.searchDocuments is off. The search text is never logged and never part of an error message.
+// source of each entry (the document folders), through the /api/doc guard; nothing is read while the Plans room is
+// off. The search text is never logged and never part of an error message.
 function getPlanSearch(ctx, req, res, url) {
   const { FEATURES, json, plans } = ctx;
   try {
     const pl = plans();
-    if (!FEATURES.plans || pl.data.view?.searchDocuments === false)
+    if (!FEATURES.plans)
       return json(res, 200, { ok: true, enabled: false, hits: [], partial: false });
     const r = ctx.planSearch(pl.data.entries ?? [], String(url.searchParams.get('q') ?? '').slice(0, 120));
     return json(res, 200, { ok: true, enabled: true, version: pl.version, ...r });

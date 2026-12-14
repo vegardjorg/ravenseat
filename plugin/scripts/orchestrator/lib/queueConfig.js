@@ -25,7 +25,6 @@ const FEATURES = Object.freeze({
   'plans.legal': false, // the Legal surface in Plans
   'plans.launch': false, // the Launch surface in Plans
   'plans.documents': false, // the Documents and agreements surface in Plans
-  'plans.inbox': true, // quick capture in Plans: "+ New plan" and POST /api/plan-capture (P6; it only adds)
   focus: true, // the Focus tab on the board
   statistics: true, // the Statistics tab on the board
   cloud: false, // cloud sessions: the Cloud tab, the cloud filter and detail row, and the cloud commands
@@ -576,40 +575,22 @@ const STANDARD = Object.freeze({
   // exact `ravenseat question` command. On, although it can stop a merge: off, the owner gets a card with no advice.
   // wideProbe (RCV-1): a command receive asks before the quick gate; a FULL line, or a pick of at least wideShare of the test files, defers the gate to the batch gate. null = off.
   receiveChecks: { claims: true, fixRoundLimits: true, fixRoundMaxLines: 200, unregisteredQuestions: true, wideProbe: null, wideShare: 0.6, planBudgetSec: { U: 20, K: 45, D: 180, 'D+': 300 } },
-  // When a focus has ended (every stage done, or its period `to` is over; lib/logic/ranking.js "When the focus has
-  // ended"): continueWhenEmpty false (the default) pauses the queue (fill starts nothing) and asks the owner one
-  // question in "Waiting on you": set a new focus or continue the regular queue. true = the queue continues by itself
-  // (rest fill keeps filling, an expired focus is ranked as without focus), with one line saying so. A focus can
-  // override it: ravenseat focus set ... --continue-when-empty on|off. A project that never set a focus is not affected.
-  // restDefault (B22, owner decision 2026-11-19): what a NEW focus does with the tasks outside its steps when nothing
-  // chooses (`focus set` without --rest, or a board save with no rest and no focus to keep one from). fill (the
-  // default): they start when the focus leaves a slot free. wait: they do not start until the focus changes. fill is
-  // the default because wait can stop work without anything saying so, and anything that can stop work is off by
-  // default; someone who wants a strict focus picks wait once. An existing focus keeps its stored rest.
-  focus: { continueWhenEmpty: false, restDefault: 'fill' },
-  // The Plans room's Roadmap (plans/plans-tab-ux-review-2026-11-19.md P1 to P3, owner decision 2026-11-19: concept B
-  // "as recommended"). None of these can stop work; they only choose what the board shows first. Read fresh by the
-  // board (plansView below), so a change in the gear applies on the next poll.
-  //   startView         where "Plans" opens: roadmap (default), overview or list (Plan entries).
-  //   roadmapLayout     auto (default: columns from 1200 px, one list below), columns or list. A viewer's own choice
-  //                     on the board wins (remembered per browser); below 700 px it is always one list.
-  //   roadmapFoldAfter  rows a long section shows before "Show n more" (0 = never fold); Done is folded until opened.
-  //   leadFromDocument  a plan without a summary shows the lead of its plan document (the server reads it, cached per
-  //                     file). false reads no document for the roadmap; the reader still opens them.
-  //   searchDocuments   P5: the Roadmap and Plan entries search also looks in the plan documents (the server reads them
-  //                     through the /api/doc guard, cached per file) and shows the matching sentence under the row. On
-  //                     by default (owner answer 8, "as recommended"); false for a very large document folder, where
-  //                     the first search after a change has to read every plan document.
+  // A focus (lib/logic/ranking.js "When the focus has ended") pauses the queue when it ends and asks the owner one
+  // question, unless the focus itself says --continue-when-empty on; a new focus without --rest fills the free slots.
+  // Both were settings (focus.continueWhenEmpty, focus.restDefault) until SETTINGS-CUT-A2 (RETIRED_SETTINGS).
+  // The Plans room (plans/plans-tab-ux-review-2026-11-19.md). Read fresh by the board (plansView below), so a change in
+  // the gear applies on the next poll. Plans opens on the Roadmap, the layout is auto (a viewer's own choice wins), a
+  // long section folds after 8 rows, a plan without a summary shows its document's lead, and the search also looks in
+  // the plan documents: fixed since SETTINGS-CUT-A2 (RETIRED_SETTINGS).
   //   inboxTriage       P7: when Claude sorts the Inbox (writes proposals with `ravenseat plan propose`): on-request
   //                     (default: only when /plans runs or the owner asks; it costs tokens), idle (the INBOX line asks
   //                     the orchestrator to sort when a slot is free) or off (plan propose refuses).
   //   inboxAutoApply    P7: false (default): every proposal waits for the owner's Accept on the board. true: a
   //                     proposal for a captured plan that keeps the priority later and names no merge is applied at
   //                     once. Off by default because it changes plans without the owner.
-  //   decisionNote      PG-1 (lib/planGate.js): a plan of size L or XL, or one in an accepted sensitive zone, expects a
-  //                     one-page decision section (plugin docs/decision-note.md, a source with role decision); /plans
-  //                     writes it and plan get shows its state. false: no section is expected and readyCheck is silent.
-  //   readyCheck        PG-3: setting such a plan to ready without a complete section. advisory (default): one
+  //   readyCheck        PG-3: a plan of size L or XL, or one in an accepted sensitive zone, expects a one-page decision
+  //                     section (PG-1, lib/planGate.js, plugin docs/decision-note.md; always on since SETTINGS-CUT-A2).
+  //                     Setting such a plan to ready without a complete section. advisory (default): one
   //                     WARNING naming what is missing. block: the edit is refused (off by default, it stops work).
   //                     off: nothing. A skip with a reason (plan edit --skip-decision) lets it through in every mode.
   //   checkpoint        PG-4 (lib/checkpoint.js): staged queueing. A gated plan (L, XL or a zone), or the "smallest
@@ -628,34 +609,19 @@ const STANDARD = Object.freeze({
   //                     zone plan (three objections and the cheapest test, appended under the section). false
   //                     (default): no offer; it costs one agent run per use, and the premortem lines come first.
   plans: {
-    startView: 'roadmap',
-    roadmapLayout: 'auto',
-    roadmapFoldAfter: 8,
-    leadFromDocument: true,
-    searchDocuments: true,
     inboxTriage: 'on-request',
     inboxAutoApply: false,
-    decisionNote: true,
     readyCheck: 'advisory',
     checkpoint: 'offer',
     postCheck: true,
     tolerance: 1.5,
     devilsAdvocate: false,
   },
-  // The large batch line at add (PG-8, lib/planGate.js largeBatchLine): `ravenseat add` with at least largeBatchWarn
-  // tasks that have no plan entry (or fewer, whose estimate is over a week at the measured pace) prints one WARNING to
-  // consider /plans first. It never stops the add; 0 turns it off.
-  add: { largeBatchWarn: 5 },
   // The shape-first question (PG-2, lib/planGate.js): when a request with no plan entry splits into more than
-  // `threshold` tasks, or meets an accepted sensitive zone, /add-to-queue asks once: shape it first (recommended), the
+  // 5 tasks (fixed since SETTINGS-CUT-A2), or meets an accepted sensitive zone, /add-to-queue asks once: shape it first (recommended), the
   // smallest version first, or all now. nudge: offer (default: the question, never a stop), always-shape (shape
   // without asking first; the user can still decline) or off (as before). `ravenseat plan shape --tasks <n>` prints it.
-  shape: { nudge: 'offer', threshold: 5 },
-  // Sensitive zones (PG-5, lib/catalogZones.js): detect (on) matches tasks against the zones the owner accepted in the
-  // catalog (kind zone) for the plan gate, the plan review, the riskiest assumption, a NOTE line at add and a card
-  // badge. It only raises attention and does nothing while no zone is accepted (Ravenseat ships none; `catalog zones`
-  // proposes some). Off: no task is ever in a zone.
-  zones: { detect: true },
+  shape: { nudge: 'offer' },
   // Read guard (hook-read-guard.mjs): in addition to the built-in lists.
   readGuard: {
     // false = no read denials at all (auto-loaded files, large and long files) and no read hint; privatePaths read:false
@@ -886,12 +852,11 @@ const STANDARD = Object.freeze({
     privateScopes: [],
     auditStop: false,
   },
-  // Task links (lib/taskLinks.js, cli/taskLinksCheck.mjs, roadmap 0p2 step B2). addWarn: add and edit print one WARNING
+  // Task links (lib/taskLinks.js, cli/taskLinksCheck.mjs, roadmap 0p2 step B2). add and edit always print one WARNING
   // line when a task link (a plan source, a `sources` entry, a path in `source`) is dead, its anchor finds no heading,
-  // or the file is gitignored; the task is saved anyway. doctor: one INFO row with counts over the open tasks' links,
-  // only when there is a finding. Both only state facts and stop nothing, so they are on.
+  // or the file is gitignored; the task is saved anyway (links.addWarn until SETTINGS-CUT-A2). doctor: one INFO row
+  // with counts over the open tasks' links, only when there is a finding. It only states facts, so it is on.
   links: {
-    addWarn: true,
     doctor: true,
   },
   // Tidy (lib/tidy.js, cli/tidy.mjs, roadmap 1b): merged worktrees and branches left behind, anywhere on disk.
@@ -1096,10 +1061,6 @@ const STANDARD = Object.freeze({
   // gets a notice when a running track passes factor x its baseline (the class average or its own estimate); 'off' = no
   // measurement, no notice, no log row. factor: the multiple (3). A track that has delivered never gets a notice.
   costGuard: { mode: 'notify', factor: 3 },
-  // The compaction focus (hook-after-compact.mjs as PreCompact, contextGuard.COMPACT_FOCUS): one fixed short text added
-  // to every compaction in every session, unless the user typed /compact <focus>. About 175 tokens once per
-  // compaction, never a block. false = Claude Code's own summary instruction alone.
-  compact: { focus: true },
   // Owner questions (IN-17, CLAUDE.queue.md "Orchestrator rules", contextGuard.afterCompactText). mode: remind = one
   // chat line each and the "N waiting on you" line, never a blocking dialog while anything can run; dialog = ask with
   // the dialog as soon as a question appears. remind stops nothing, so it is the default. format: brief = `ravenseat
@@ -1466,6 +1427,21 @@ const RETIRED_SETTINGS = Object.freeze({
   'board.sinceLastWindow': 'last-seen (each viewer can switch on the band)',
   'board.nextStepHints': 'no tab hints',
   'board.showCloud': 'the Cloud tab comes with features.cloud',
+  // SETTINGS-CUT-A2 (phase 2, bundle A2): the plans, focus, features and links toggles.
+  'plans.startView': 'roadmap',
+  'plans.roadmapLayout': 'auto (each viewer can switch on the Roadmap)',
+  'plans.roadmapFoldAfter': '8',
+  'plans.leadFromDocument': 'on',
+  'plans.searchDocuments': 'on',
+  'plans.decisionNote': 'on',
+  'features.plans.inbox': 'on while features.plans is on',
+  'focus.continueWhenEmpty': 'off (a focus can still say --continue-when-empty on)',
+  'focus.restDefault': 'fill (a focus can still say --rest wait)',
+  'links.addWarn': 'on',
+  'add.largeBatchWarn': '5',
+  'shape.threshold': '5',
+  'zones.detect': 'on',
+  'compact.focus': 'on (a typed /compact <focus> is still used instead)',
 });
 
 /**
@@ -1476,7 +1452,8 @@ const RETIRED_SETTINGS = Object.freeze({
 function retiredSettings(own) {
   const out = [];
   for (const [key, now] of Object.entries(RETIRED_SETTINGS)) {
-    const segs = key.split('.');
+    // A module part keeps its dot under features ("features.plans.inbox" is the key "plans.inbox"), as in FEATURES.
+    const segs = key.startsWith('features.') ? ['features', key.slice('features.'.length)] : key.split('.');
     let v = own;
     for (const s of segs) v = isObject(v) ? v[s] : undefined;
     if (v !== undefined) out.push({ key, segs, value: v, now });
@@ -1484,32 +1461,21 @@ function retiredSettings(own) {
   return out;
 }
 
-/** The highest plans.roadmapFoldAfter (a larger number is taken as this; 0 already means never fold). */
-const ROADMAP_FOLD_MAX = 500;
 /**
- * The Roadmap settings (plans.* in queue.config.json), each checked on its own: a value of the wrong kind falls back to
- * its default, so a hand-edited file never breaks the board. The board gets this object with /api/plans.
+ * The plans settings (plans.* in queue.config.json), each checked on its own: a value of the wrong kind falls back to
+ * its default, so a hand-edited file never breaks the board. The board gets this object with /api/plans. The Roadmap
+ * display settings are fixed since SETTINGS-CUT-A2 (RETIRED_SETTINGS).
  * @param {object} [cfg] the configuration (default: config())
- * @returns {{ startView: string, roadmapLayout: string, roadmapFoldAfter: number, leadFromDocument: boolean,
- *   searchDocuments: boolean, inboxTriage: string, inboxAutoApply: boolean, decisionNote: boolean, readyCheck: string,
- *   checkpoint: string }}
+ * @returns {{ inboxTriage: string, inboxAutoApply: boolean, readyCheck: string, checkpoint: string }}
  */
 function plansView(cfg = config()) {
   const own = isObject(cfg?.plans) ? cfg.plans : {};
   const std = STANDARD.plans;
-  const fold = own.roadmapFoldAfter;
   return {
-    startView: ['roadmap', 'overview', 'list'].includes(own.startView) ? own.startView : std.startView,
-    roadmapLayout: ['auto', 'columns', 'list'].includes(own.roadmapLayout) ? own.roadmapLayout : std.roadmapLayout,
-    roadmapFoldAfter:
-      Number.isInteger(fold) && fold >= 0 ? Math.min(fold, ROADMAP_FOLD_MAX) : std.roadmapFoldAfter,
-    leadFromDocument: typeof own.leadFromDocument === 'boolean' ? own.leadFromDocument : std.leadFromDocument,
-    searchDocuments: typeof own.searchDocuments === 'boolean' ? own.searchDocuments : std.searchDocuments,
     inboxTriage: ['on-request', 'idle', 'off'].includes(own.inboxTriage) ? own.inboxTriage : std.inboxTriage,
     // only a real true turns it on: anything else keeps the owner confirming each proposal
     inboxAutoApply: own.inboxAutoApply === true,
-    // PG-1/PG-3 (lib/planGate.js gateSetup has the same fallbacks): part of the board's cache key, so a change shows
-    decisionNote: typeof own.decisionNote === 'boolean' ? own.decisionNote : std.decisionNote,
+    // PG-3 (lib/planGate.js gateSetup has the same fallback): part of the board's cache key, so a change shows
     readyCheck: ['off', 'advisory', 'block'].includes(own.readyCheck) ? own.readyCheck : std.readyCheck,
     // PG-4 (lib/checkpoint.js checkpointSetup has the same fallback)
     checkpoint: ['off', 'offer', 'always'].includes(own.checkpoint) ? own.checkpoint : std.checkpoint,

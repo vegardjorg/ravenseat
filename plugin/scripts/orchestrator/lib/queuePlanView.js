@@ -121,7 +121,7 @@
   /** The surfaces in the Plans room: the plan entries and the document register (same pattern, own filters). */
   const SURFACES = [
     // The Roadmap (`surface=roadmap`, P1 of plans/plans-tab-ux-review-2026-11-19.md) is the start page when you enter
-    // Plans (plans.startView). The overview is still a surface, but no tab: it sits under More views (`more`) with the
+    // Plans. The overview is still a surface, but no tab: it sits under More views (`more`) with the
     // maps. A web address without surface is still Plan entries, so old links and saved views work as before.
     { id: 'roadmap', text: 'Roadmap' },
     { id: 'overview', text: 'Overview', more: true },
@@ -3903,14 +3903,11 @@
   const HORIZON_CORE = ['waiting', 'now', 'next', 'later', 'done'];
   /** Sections that never fold: they need the owner, so every row stays in sight. */
   const HORIZON_UNFOLDED = ['inbox', 'waiting'];
-  /** plans.roadmapFoldAfter: the default number of rows a long section shows before "Show n more". */
+  /** The number of rows a long section shows before "Show n more" (plans.roadmapFoldAfter until SETTINGS-CUT-A2). */
   const ROADMAP_FOLD_AFTER = 8;
-  /** The widths for plans.roadmapLayout auto: columns from WIDE, always one list below NARROW (a phone). */
+  /** The auto layout: columns from WIDE, always one list below NARROW (a phone). */
   const ROADMAP_WIDE = 1200;
   const ROADMAP_NARROW = 700;
-  const ROADMAP_LAYOUTS = ['auto', 'columns', 'list'];
-  /** plans.startView: where "Plans" at the top opens. */
-  const START_VIEWS = ['roadmap', 'overview', 'list'];
   /** The views under More views (the overview and the maps are tools for plan work, not for reading). */
   const MORE_VIEWS = [
     { id: 'overview', text: 'Overview', state: { surface: 'overview' } },
@@ -4381,13 +4378,13 @@
 
   /**
    * The layout of the roadmap: always one list below ROADMAP_NARROW (a phone gets no sideways scroll); else the
-   * viewer's remembered choice, else plans.roadmapLayout, else auto (columns from ROADMAP_WIDE px).
+   * viewer's remembered choice, else auto (columns from ROADMAP_WIDE px; plans.roadmapLayout is gone since
+   * SETTINGS-CUT-A2).
    * @returns {'columns'|'list'}
    */
-  function roadmapLayout({ width = ROADMAP_WIDE, choice = null, setting = 'auto' } = {}) {
+  function roadmapLayout({ width = ROADMAP_WIDE, choice = null } = {}) {
     if (width < ROADMAP_NARROW) return 'list';
     if (choice === 'columns' || choice === 'list') return choice;
-    if (setting === 'columns' || setting === 'list') return setting;
     return width >= ROADMAP_WIDE ? 'columns' : 'list';
   }
 
@@ -4419,10 +4416,8 @@
     return `${q.length} ${q.length === 1 ? 'task' : 'tasks'}: ${parts.join(', ')}.`;
   }
 
-  /** The search part Plans opens on for plans.startView (an unknown value opens the roadmap). */
-  function startSearch(view) {
-    if (view === 'overview') return '?room=plans&surface=overview';
-    if (view === 'list') return '?room=plans';
+  /** The search part Plans opens on: the Roadmap (plans.startView is gone since SETTINGS-CUT-A2). */
+  function startSearch() {
     return '?room=plans&surface=roadmap';
   }
 
@@ -4634,8 +4629,6 @@
     ROADMAP_FOLD_AFTER,
     ROADMAP_WIDE,
     ROADMAP_NARROW,
-    ROADMAP_LAYOUTS,
-    START_VIEWS,
     MORE_VIEWS,
     horizonFor,
     planStatus,

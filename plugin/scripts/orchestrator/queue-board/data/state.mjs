@@ -131,12 +131,12 @@ export function stateData(ctx) {
   const { CONFIG, FEATURES, MAIN_TREE, ROOT, BASE, TITLE, MASCOT_MODE, MASCOT_FILE } = ctx;
 
   /**
-   * The accepted zones per task for the board (PG-5), or null when zones.detect is off or no zone exists. The board reads
+   * The accepted zones per task for the board (PG-5), or null when no zone exists. The board reads
    * no mission files: the inline mission and the description stand in for the mission text.
    */
-  function zonesNow(fresh) {
+  function zonesNow() {
     if (ctx.demoOn) return null; // the demo has no catalog, and the real one is never read for it
-    const zf = ZONES.zonesOnDisk({ root: MAIN_TREE, dataFolder: ctx.FOLDER, cfg: fresh });
+    const zf = ZONES.zonesOnDisk({ root: MAIN_TREE, dataFolder: ctx.FOLDER });
     if (zf.empty) return null;
     return (o) => {
       const inline = typeof o.mission === 'string' && !/\.md$/i.test(o.mission.trim()) ? o.mission : '';
@@ -432,9 +432,6 @@ export function stateData(ctx) {
     // The "Not building" list (roadmap 0f): the decisions folder's names and times and the owner's record are the key,
     // so a new draft or an accept shows on the next poll.
     const notBuilding = notBuildingNow();
-    // zones.detect (PG-5): read fresh and part of the key. The zones themselves live in the decisions folder, whose names,
-    // times and the owner's record are already notBuilding.key.
-    const zonesDetect = ZONES.zonesSetup(fresh).detect;
     // mergeDanger.show (lib/doorShow.js): read fresh and part of the key; off hides a stored door and blast radius.
     const doorOn = DOOR.on(fresh);
     // U4: the cards marked Seen (`ravenseat decide --seen`, lib/decideSeen.js) leave the inbox; the file's time is in the key.
@@ -443,7 +440,6 @@ export function stateData(ctx) {
       quick &&
       quick.seenStamp === seenStamp &&
       quick.notBuildingKey === notBuilding.key &&
-      quick.zonesDetect === zonesDetect &&
       quick.doorOn === doorOn &&
       quick.listening === listening &&
       quick.displayKey === displayKey &&
@@ -482,7 +478,7 @@ export function stateData(ctx) {
     const data = {
       ...T.board(showQueue, {
         captureAnswers,
-        zonesFor: zonesNow(fresh),
+        zonesFor: zonesNow(),
         uncommitted: g.uncommitted,
         branches,
         branchPrefix: ctx.BRANCH_PREFIX,
@@ -590,7 +586,6 @@ export function stateData(ctx) {
       listening,
       displayKey,
       captureAnswers,
-      zonesDetect,
       doorOn,
       notBuildingKey: notBuilding.key,
       updateKey,

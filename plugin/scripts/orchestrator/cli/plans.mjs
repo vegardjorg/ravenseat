@@ -45,9 +45,8 @@ function decisionGateNow() {
   return {
     setup,
     zonesOf,
-    state: (entry, tasks) => G.decisionState(entry, { readDoc, zones: zonesOf(entry, tasks), on: setup.decisionNote }),
-    forTasks: (tasks) =>
-      G.readyGate({ mode: setup.readyCheck, on: setup.decisionNote, readDoc, zonesFor: (e) => zonesOf(e, tasks) }),
+    state: (entry, tasks) => G.decisionState(entry, { readDoc, zones: zonesOf(entry, tasks) }),
+    forTasks: (tasks) => G.readyGate({ mode: setup.readyCheck, readDoc, zonesFor: (e) => zonesOf(e, tasks) }),
   };
 }
 

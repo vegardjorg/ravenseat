@@ -5,7 +5,7 @@
 // A link that is dead, an anchor that finds no heading, or a gitignored document is cheapest to fix right when it is
 // written, and easy to miss later. So:
 //   V1  add and edit print ONE WARNING line for such a link (the task is saved anyway, exit code unchanged); with
-//       --answer-json the problems go into the JSON answer and no line is printed; links.addWarn false turns it off.
+//       --answer-json the problems go into the JSON answer and no line is printed (always on since SETTINGS-CUT-A2).
 //   V2  doctor has one INFO row `links` with counts for open tasks, only when there is a finding; links.doctor false
 //       turns it off. Counts only, never a path or a title.
 //   V3  plan check reports a plan source whose anchor finds no heading (before this, the miss was a silent null).
@@ -131,10 +131,10 @@ describe('taskLinks: the warning line and the doctor totals (pure)', () => {
     expect(TL.warningLine([{ id: 'T-1', plan: null, problems: [] }], { verb: 'added' })).toBeNull();
   });
 
-  it('linksSetup: both on by default, false turns each off', () => {
-    expect(TL.linksSetup({})).toEqual({ addWarn: true, doctor: true });
-    expect(TL.linksSetup({ links: { addWarn: false } })).toEqual({ addWarn: false, doctor: true });
-    expect(TL.linksSetup({ links: { doctor: false, addWarn: 'yes' } })).toEqual({ addWarn: true, doctor: false });
+  it('linksSetup: doctor on by default, false turns it off; the retired addWarn is ignored', () => {
+    expect(TL.linksSetup({})).toEqual({ doctor: true });
+    expect(TL.linksSetup({ links: { addWarn: false } })).toEqual({ doctor: true });
+    expect(TL.linksSetup({ links: { doctor: false, addWarn: 'yes' } })).toEqual({ doctor: false });
   });
 
   it('doctorTotals adds up open tasks only, and counts nothing-to-read only for a task that links somewhere', () => {
@@ -217,13 +217,6 @@ describe('ravenseat add and edit: one WARNING line for a broken task link (V1)',
     ]);
   }, 60_000);
 
-  it('links.addWarn false turns the line off', () => {
-    const p = project({ links: { addWarn: false } });
-    const r = p.add({ id: 'T-OFF', title: 'Off', plan: 'PL-DEAD' });
-    expect(r.code, r.err).toBe(0);
-    expect(linkWarnings(r.out)).toEqual([]);
-  }, 60_000);
-
   it('edit warns when it writes a broken link, and --answer-json carries it; an unrelated edit says nothing', () => {
     const p = project();
     expect(p.add({ id: 'T-E', title: 'Edit me', plan: 'PL-GOOD' }).code).toBe(0);
@@ -247,7 +240,7 @@ describe('ravenseat add and edit: one WARNING line for a broken task link (V1)',
 
 describe('ravenseat doctor: the links row (V2)', () => {
   it('counts for open tasks, never a path or a task id', () => {
-    const p = project({ links: { addWarn: false } });
+    const p = project();
     expect(p.add({ id: 'D-1', title: 'Dead', plan: 'PL-DEAD' }).code).toBe(0);
     expect(p.add({ id: 'D-2', title: 'Anchor', plan: 'PL-ANCHOR' }).code).toBe(0);
     expect(p.add({ id: 'D-3', title: 'Ignored', plan: 'PL-IGNORED' }).code).toBe(0);
@@ -289,7 +282,7 @@ describe('ravenseat doctor: the links row (V2)', () => {
     expect(p.add({ id: 'G-1', title: 'Good', plan: 'PL-GOOD' }).code).toBe(0);
     expect(p.add({ id: 'G-2', title: 'No links' }).code).toBe(0);
     expect(p.doctor().checks.filter((c) => c.name === 'links')).toEqual([]);
-    const off = project({ links: { doctor: false, addWarn: false } });
+    const off = project({ links: { doctor: false } });
     expect(off.add({ id: 'O-1', title: 'Dead', plan: 'PL-DEAD' }).code).toBe(0);
     expect(off.doctor().checks.filter((c) => c.name === 'links')).toEqual([]);
   }, 120_000);

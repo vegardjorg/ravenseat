@@ -39,8 +39,8 @@ const FOCUS_STEPS_ERROR =
 
 /**
  * Sets the focus (queue.mjs focus set). input: { order: [stage], rest?, to?, name?, drag_with_dependencies?, set_by?,
- * continue_when_empty? } (continue_when_empty: true/false overrides the config focus.continueWhenEmpty for this focus;
- * left out = the config decides; rest left out = the config focus.restDefault, fill by default, B22). An open owner question about the previous focus having ended is dropped.
+ * continue_when_empty? } (continue_when_empty: true/false for this focus; left out = the default, off; rest left out =
+ * fill, B22). An open owner question about the previous focus having ended is dropped.
  * Everything is validated before anything is changed. Warnings (not errors): stages without open tasks, paused projects in a stage, and
  * a focus that gives zero ready tasks now. Changes `queue` only when the error list is empty.
  * @returns {{ error: string[], warnings: string[], focus?: object }}
@@ -63,7 +63,7 @@ function setFocus(queue, input, now = new Date().toISOString()) {
     else if (order.includes(r.stage)) error.push(`${r.stage} appears more than once`);
     else order.push(r.stage);
   }
-  // B22: a rest left out is the setting focus.restDefault (fill unless the project chose wait); an explicit rest wins.
+  // B22: a rest left out is fill (focusRestDefault); an explicit rest wins.
   const rest = input?.rest ?? focusRestDefault();
   if (!FOCUS_REST.includes(rest)) error.push(`rest must be ${FOCUS_REST.join(' or ')}`);
   let to = null;
@@ -79,7 +79,7 @@ function setFocus(queue, input, now = new Date().toISOString()) {
     error.push('drag_with_dependencies must be true/false');
   const continueWhenEmpty = input?.continue_when_empty;
   if (continueWhenEmpty != null && typeof continueWhenEmpty !== 'boolean')
-    error.push('continue_when_empty must be true/false (or left out: the config focus.continueWhenEmpty decides)');
+    error.push('continue_when_empty must be true/false (or left out: the default, off)');
   // How many of the stages the plan view shows in "Now" (the rest of the stages sit in "Next"). View only;
   // the order is the same. If the field is missing, "Now" is the first stage.
   const nowCount = input?.now_count == null ? null : Number(input.now_count);
@@ -360,7 +360,7 @@ function saveFocusPlan(queue, input, now = new Date().toISOString()) {
   let warnings = [];
   if (order.length) {
     // B22: a save without a rest edits the focus it replaces, so that focus keeps its stored rest; only when there is
-    // none (a new focus) does setFocus take the setting focus.restDefault. The board sends its choice explicitly.
+    // none (a new focus) does setFocus take the default rest, fill. The board sends its choice explicitly.
     const keep = input?.rest == null && FOCUS_REST.includes(queue.focus?.rest) ? { rest: queue.focus.rest } : {};
     const s = setFocus(trial, { ...input, ...keep }, now);
     if (s.error.length) return { error: s.error, warnings: s.warnings };
@@ -666,7 +666,7 @@ function cleanFocus(queue, { by = null, now = new Date().toISOString(), dry = fa
 //                       second one; an unanswered one is dropped when the pause is over (new focus, focus off, new
 //                       work in a stage, or the setting turned on). An answered one stays (the decision is kept).
 
-/** Where the setting comes from, in words: "this focus", "config focus.continueWhenEmpty" or "owner answer". */
+/** Where the setting comes from, in words: "this focus", "default" or "owner answer". */
 function focusContinueInfo(queue) {
   const c = focusContinues(queue);
   const from =
@@ -674,13 +674,13 @@ function focusContinueInfo(queue) {
       ? 'this focus'
       : c.source === 'answer'
         ? `owner answer ${focusEndQuestionId(queue?.focus)}`
-        : 'config focus.continueWhenEmpty';
+        : 'default';
   return {
     on: c.on,
     setting: c.setting,
     source: c.source,
     from,
-    setting_from: c.settingSource === 'focus' ? 'this focus' : 'config focus.continueWhenEmpty',
+    setting_from: c.settingSource === 'focus' ? 'this focus' : 'default',
   };
 }
 
@@ -689,8 +689,8 @@ function focusEndHow(queue) {
   const id = focusEndQuestionId(queue?.focus);
   return (
     'Continue: ravenseat focus set … (a new focus), ravenseat focus off, answer the owner question ' +
-    `${id} (ravenseat resolve ${id} --choice 2 continues the regular queue), or set focus.continueWhenEmpty true in ` +
-    'queue.config.json.'
+    `${id} (ravenseat resolve ${id} --choice 2 continues the regular queue), or set the next focus with ` +
+    '--continue-when-empty on.'
   );
 }
 
@@ -769,8 +769,8 @@ function syncFocusEnd(queue, { now = new Date().toISOString() } = {}) {
           text:
             `Focus ${name} ${what}: set a new focus or continue the regular queue? The queue is paused until you ` +
             'choose. "Set a new focus": tell the orchestrator which areas, projects or features come next ' +
-            '(ravenseat focus set ...). "Continue the regular queue": the rest of the queue starts by priority (to make ' +
-            'that the default, set focus.continueWhenEmpty true in queue.config.json).',
+            '(ravenseat focus set ...). "Continue the regular queue": the rest of the queue starts by priority (a focus ' +
+            'set with --continue-when-empty on continues by itself).',
           source: 'ravenseat focus (the focus ended)',
           choices: FOCUS_END_CHOICES,
           recommendation: ready ? goOn : newFocus,

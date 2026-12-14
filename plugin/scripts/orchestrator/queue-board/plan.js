@@ -120,29 +120,19 @@
       // Kept and sent back as it is (owner question 1): the board no longer draws the split.
       now_count: Number(f?.now_count) || 1,
       pause: new Set((data()?.plan?.projects ?? []).filter((p) => p.pause).map((p) => p.pid)),
-      // A saved focus keeps its own rest. Without one, a new focus starts with the setting focus.restDefault (B22), which
-      // the server sends as focusNow.how.rest; the standard default is fill.
-      rest: f
-        ? f.rest === 'fill'
-          ? 'fill'
-          : 'wait'
-        : data()?.focusNow?.how?.rest === 'wait'
-          ? 'wait'
-          : 'fill',
+      // A saved focus keeps its own rest. Without one, a new focus starts with fill (B22).
+      rest: f && f.rest !== 'fill' ? 'wait' : 'fill',
       to: f?.to ? String(f.to).slice(0, 10) : '',
       name: f?.name ?? '',
       drag_with: f ? f.drag_with !== false : true,
-      // When the focus is done: true = continue the regular queue, false = pause, null = the config decides
-      // (focus.continueWhenEmpty). Only this focus's own value is a choice here (focusStatus continue_when_empty).
+      // When the focus is done: true = continue the regular queue, false = pause, null = the default (pause). Only this focus's own value is a choice here (focusStatus continue_when_empty).
       continue_empty:
         f?.continue_when_empty?.setting_from === 'this focus' ? f.continue_when_empty.setting === true : null,
     };
   }
-  /** "Config default (pause)": the config's value is known only while the saved focus has none of its own. */
+  /** "Default (pause)": a focus without its own value pauses (focus.continueWhenEmpty is gone since SETTINGS-CUT-A2). */
   function configDefaultText() {
-    const c = data()?.focus?.continue_when_empty;
-    if (!c || c.setting_from !== 'config focus.continueWhenEmpty') return 'Config default';
-    return `Config default (${c.setting ? 'continue' : 'pause'})`;
+    return 'Default (pause)';
   }
   const normal = (p) => JSON.stringify({ ...p, pause: [...p.pause].sort(), steps: p.steps });
   const current = () => s.draft ?? serverPlan();
@@ -459,7 +449,7 @@
           class: 'plan-field',
           title:
             'What happens when every step is done or the period is over: continue the regular queue by priority, or ' +
-            'pause the queue and ask you (an owner question in Decisions). "Config default" uses focus.continueWhenEmpty.',
+            'pause the queue and ask you (an owner question in Decisions). "Default" pauses.',
         },
         el('span', { text: 'When the focus is done' }),
         el(

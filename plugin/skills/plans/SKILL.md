@@ -48,8 +48,7 @@ Plain text, at most about 20 lines, for a non-technical reader:
 
 ## 3b. Decision section for a large plan
 
-When `plan get` prints a `Decision: missing` or `incomplete` line (size L or XL, or a sensitive zone, while
-`plans.decisionNote` is on), write the one-page section in the plan's investigation document with the headings of
+When `plan get` prints a `Decision: missing` or `incomplete` line (size L or XL, or a sensitive zone), write the one-page section in the plan's investigation document with the headings of
 the plugin's `docs/decision-note.md`: need and evidence, success measure, non-goals, alternatives (at least: do not build, buy
 or integrate, smallest version), cost, stop criteria (a state plus a date), the strongest case against and the cheapest
 test, plus reversibility for a zone. Write the case against as a premortem: "assume this plan failed in 3 months; why?".

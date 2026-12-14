@@ -579,7 +579,6 @@ reason: Users and other services rely on the session format; changing it means a
   contracts such as OpenAPI, GraphQL, proto, JSON schemas and a published package's entry points, sign-in folders,
   encryption code). `--write` writes them as proposed zones (never from a track). It never adds one by itself, and a
   proposed zone changes nothing until you accept it.
-- **The switch:** `zones.detect` (on) turns all of the above off when false.
 - Not built: `zone_skip` and an owner's yes before an irreversible zone change.
 
 ## The dependency audit

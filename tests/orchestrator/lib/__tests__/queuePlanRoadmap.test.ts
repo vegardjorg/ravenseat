@@ -311,15 +311,13 @@ describe('roadmapLayout: the default follows the width, the remembered choice wi
   it('auto: columns from 1200 px, a list below', () => {
     expect(V.roadmapLayout({ width: 1440 })).toBe('columns');
     expect(V.roadmapLayout({ width: 1000 })).toBe('list');
-    expect(V.roadmapLayout({ width: 1440, setting: 'list' })).toBe('list');
-    expect(V.roadmapLayout({ width: 1000, setting: 'columns' })).toBe('columns');
     expect(V.roadmapLayout({ width: 1000, choice: 'columns' })).toBe('columns');
-    expect(V.roadmapLayout({ width: 1440, choice: 'list', setting: 'columns' })).toBe('list');
+    expect(V.roadmapLayout({ width: 1440, choice: 'list' })).toBe('list');
   });
 
   it('always a list on a phone, and an unknown value falls back to auto', () => {
     expect(V.roadmapLayout({ width: 390, choice: 'columns' })).toBe('list');
-    expect(V.roadmapLayout({ width: 1440, choice: 'tiles', setting: 'nope' })).toBe('columns');
+    expect(V.roadmapLayout({ width: 1440, choice: 'tiles' })).toBe('columns');
   });
 });
 
@@ -359,11 +357,8 @@ describe('the url: the roadmap surface and the start view', () => {
     expect(V.writeUrl(t)).toBe('?room=plans&entry=PL-AUTH&surface=roadmap');
   });
 
-  it('the start view setting picks the page Plans opens on', () => {
-    expect(V.startSearch('roadmap')).toBe('?room=plans&surface=roadmap');
-    expect(V.startSearch('overview')).toBe('?room=plans&surface=overview');
-    expect(V.startSearch('list')).toBe('?room=plans');
-    expect(V.startSearch('nonsense')).toBe('?room=plans&surface=roadmap');
+  it('Plans opens on the Roadmap (plans.startView is gone since SETTINGS-CUT-A2)', () => {
+    expect(V.startSearch()).toBe('?room=plans&surface=roadmap');
   });
 
   it('Overview is no longer a tab: it sits under More views with the maps', () => {
@@ -387,18 +382,12 @@ describe('the settings: plans.* in queue.config.json (queueConfig.plansView)', (
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
 
-  it('the defaults: roadmap first, layout by width, fold after 8, the lead on', () => {
+  it('the defaults (the Roadmap display settings are fixed since SETTINGS-CUT-A2)', () => {
     expect(KK.STANDARD.plans).toEqual({
-      startView: 'roadmap',
-      roadmapLayout: 'auto',
-      roadmapFoldAfter: 8,
-      leadFromDocument: true,
-      searchDocuments: true,
       // P7: proposals only on request, and never applied without the owner
       inboxTriage: 'on-request',
       inboxAutoApply: false,
-      // PG-1/PG-3: the decision section expected for large plans, an advisory check at ready
-      decisionNote: true,
+      // PG-3: an advisory check at ready (the decision section for large plans is always expected)
       readyCheck: 'advisory',
       // PG-4: staged queueing offered for gated plans, never applied without a choice
       checkpoint: 'offer',
@@ -417,28 +406,10 @@ describe('the settings: plans.* in queue.config.json (queueConfig.plansView)', (
     expect(KK.plansView({ plans: { tolerance: -1 } }).tolerance).toBe(1.5);
   });
 
-  it('a valid value is kept, an unknown one falls back to the default', () => {
+  it('a retired key is ignored: the view is the defaults', () => {
     expect(
-      KK.plansView({ plans: { startView: 'overview', roadmapLayout: 'list', roadmapFoldAfter: 0, leadFromDocument: false } }),
-    ).toEqual({
-      startView: 'overview',
-      roadmapLayout: 'list',
-      roadmapFoldAfter: 0,
-      leadFromDocument: false,
-      searchDocuments: true,
-      inboxTriage: 'on-request',
-      inboxAutoApply: false,
-      decisionNote: true,
-      readyCheck: 'advisory',
-      checkpoint: 'offer',
-      postCheck: true,
-      tolerance: 1.5,
-      devilsAdvocate: false,
-    });
-    expect(
-      KK.plansView({ plans: { startView: 'x', roadmapLayout: 'tiles', roadmapFoldAfter: -3, leadFromDocument: 'yes' } }),
+      KK.plansView({ plans: { startView: 'overview', roadmapLayout: 'list', roadmapFoldAfter: 0, leadFromDocument: false, decisionNote: false } }),
     ).toEqual(KK.STANDARD.plans);
-    expect(KK.plansView({ plans: { roadmapFoldAfter: 5000 } }).roadmapFoldAfter).toBe(500);
   });
 });
 

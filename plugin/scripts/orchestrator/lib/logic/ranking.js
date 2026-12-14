@@ -10,7 +10,7 @@
 // Tested in lib/__tests__/queueFocus.test.ts, queueLogic.test.ts and queueProjectPick.test.ts (through queueLogic.js).
 // =============================================================
 
-const { cfg, estimate, utcText, isExternalRow, openTask } = require('./base.js');
+const { estimate, utcText, isExternalRow, openTask } = require('./base.js');
 const { projectFor, projectPaused } = require('./projects.js');
 const { blockers, lockUpCount, contenders } = require('./conflicts.js');
 
@@ -192,7 +192,7 @@ function focusApplies(queue, now = Date.now()) {
 // logic/focus.js evaluateFocusStep) or when its period `to` has passed. What happens then is the setting
 // "continue the regular queue automatically when the focus is empty":
 //   queue.json         focus.continue_when_empty: true|false   per focus (ravenseat focus set ... --continue-when-empty on|off); wins
-//   queue.config.json  focus.continueWhenEmpty                 the project's default (false)
+//   default            off (focus.continueWhenEmpty in queue.config.json until SETTINGS-CUT-A2)
 // Off: the queue is paused (every waiting task is out of the ranking, with focusEndText as the reason) until the owner
 // sets a new focus, turns it off, or answers the owner question (focusEndQuestionId) with "Continue the regular queue".
 // On: the queue continues (the old behavior). A project that never set a focus is never affected.
@@ -203,12 +203,12 @@ function focusEndQuestionId(focus) {
   return `focus-done-${stamp || 'unset'}`;
 }
 /**
- * The rest a NEW focus gets when nothing chooses one (B22): queue.config.json focus.restDefault, fill by default. Any
- * value other than wait (missing, mistyped) gives fill, the value that never stops work by itself. Only a new focus
- * reads it (setFocus); a stored focus keeps its own rest, and one with none is still read as wait, as before.
+ * The rest a NEW focus gets when nothing chooses one (B22): fill, the value that never stops work by itself (the setting
+ * focus.restDefault is gone since SETTINGS-CUT-A2). Only a new focus reads it (setFocus); a stored focus keeps its own
+ * rest, and one with none is still read as wait, as before.
  */
 function focusRestDefault() {
-  return cfg()?.focus?.restDefault === 'wait' ? 'wait' : 'fill';
+  return 'fill';
 }
 
 /** The choices of the owner question; the second one lifts the pause (focusContinues). */
@@ -242,7 +242,8 @@ function focusContinues(queue) {
     setting = own;
     settingSource = 'focus';
   } else {
-    setting = cfg()?.focus?.continueWhenEmpty === true;
+    // The default (off): focus.continueWhenEmpty was a setting until SETTINGS-CUT-A2.
+    setting = false;
     settingSource = 'config';
   }
   if (setting) return { on: true, source: settingSource, setting, settingSource };
@@ -257,7 +258,7 @@ function focusEndText(queue, k) {
   const name = queue?.focus?.name ? ` "${queue.focus.name}"` : '';
   return (
     `focus${name} ${k?.expired ? 'period is over' : 'is done'}: queue paused ` +
-    '(ravenseat focus set ... for a new focus, ravenseat focus off, or focus.continueWhenEmpty)'
+    '(ravenseat focus set ... for a new focus, ravenseat focus off, or --continue-when-empty on)'
   );
 }
 

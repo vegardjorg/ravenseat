@@ -1,7 +1,7 @@
 // =============================================================
 // queueFocusEnd.test.ts: what the queue does when a focus has run out (every stage done) or its period is over.
 //
-// The setting `focus.continueWhenEmpty` in queue.config.json (default off), with a per-focus override
+// Default off (the setting focus.continueWhenEmpty is gone since SETTINGS-CUT-A2), with a per-focus value
 // `focus.continue_when_empty` (ravenseat focus set ... --continue-when-empty on|off). Off: the queue is paused (fill starts
 // nothing), the focus gets `finished_at`, and ONE owner question "Focus X is done: set a new focus or continue the
 // regular queue?" is registered (shown in "Waiting on you"); the answer "Continue the regular queue" lifts the pause.
@@ -143,7 +143,7 @@ describe('a finished focus pauses the queue by default (continueWhenEmpty off)',
     expect(n).toMatch(/Focus "Goods" is done/);
     expect(n).toMatch(/paused/);
     expect(n).toMatch(/ravenseat focus set/);
-    expect(n).toMatch(/continueWhenEmpty/);
+    expect(n).toMatch(/--continue-when-empty on/);
   });
 
   it('picking by hand still works (a manual choice, like a paused project)', () => {
@@ -301,19 +301,9 @@ describe('queue.mjs: config key, ravenseat focus output and set (against a copy)
     expect(q.focus!.finished_at).toBeTruthy();
     expect(Object.keys(q.question ?? {})).toHaveLength(1);
     const f = run(['focus']);
-    expect(f.out).toMatch(/continue when empty: off \(config focus\.continueWhenEmpty\)/);
+    expect(f.out).toMatch(/continue when empty: off \(default\)/);
     expect(f.out).toMatch(/FINISHED/);
     expect(run(['next']).out).toMatch(/Nothing can start now/);
-  });
-
-  it('config focus.continueWhenEmpty true: continues, with the informational line', () => {
-    configFile = join(folder, 'queue.config.json');
-    writeFileSync(configFile, JSON.stringify({ focus: { continueWhenEmpty: true } }));
-    const s = run(['set', 'SB-1', 'done', '--without-cost']);
-    expect(s.out).toMatch(/continuing the regular queue/);
-    expect(readQueue().question).toBeUndefined();
-    expect(run(['focus']).out).toMatch(/continue when empty: on \(config focus\.continueWhenEmpty\)/);
-    expect(run(['next']).out).toMatch(/VK-1/);
   });
 
   it('focus set --continue-when-empty on|off sets the per-focus override', () => {

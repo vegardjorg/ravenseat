@@ -8,7 +8,7 @@
 // board's toast says "Added to the inbox ..." with Undo (POST /api/plan-undo with the changelog number). Claude sorts the
 // Inbox later; nothing else is asked here (no id, project, priority or category).
 //
-// `h` is the helpers from plans.js (captureHelp): el, featureOn (features.plans.inbox), capture/setCapture (the form's
+// `h` is the helpers from plans.js (captureHelp): el, featureOn (features.plans), capture/setCapture (the form's
 // state, kept in plans.js so a live redraw keeps what is typed), message, undoToast and refresh. The POST is here.
 // =============================================================
 (function () {

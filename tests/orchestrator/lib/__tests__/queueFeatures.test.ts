@@ -32,8 +32,7 @@ describe('features (pure)', () => {
       'plans.legal': false,
       'plans.launch': false,
       'plans.documents': false,
-      // P6: quick capture ("+ New plan" and the Inbox) is on, since it only adds a button and a section
-      'plans.inbox': true,
+      // P6: quick capture ("+ New plan" and the Inbox) comes with plans; features.plans.inbox is gone (SETTINGS-CUT-A2)
       focus: true,
       statistics: true,
       cloud: false,

@@ -67,12 +67,12 @@ async function focus(ctx, b, queueNow) {
   const input = {
     order,
     ...(nowCount != null ? { now_count: nowCount } : {}),
-    // B22: a plan without a rest is left to saveFocusPlan (the stored focus's rest, else focus.restDefault).
+    // B22: a plan without a rest is left to saveFocusPlan (the stored focus's rest, else fill).
     ...(p.rest != null ? { rest: p.rest } : {}),
     to,
     name: name || null,
     drag_with_dependencies: p.drag_with_dependencies !== false,
-    // When the focus is done (lib/logic/focus.js setFocus): left out = the config focus.continueWhenEmpty decides.
+    // When the focus is done (lib/logic/focus.js setFocus): left out = the default, pause.
     ...(typeof p.continue_when_empty === 'boolean' ? { continue_when_empty: p.continue_when_empty } : {}),
     pause,
     continue: proceed,

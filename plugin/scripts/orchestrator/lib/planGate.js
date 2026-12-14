@@ -5,7 +5,7 @@
 // WHY: Ravenseat is strong on HOW to build and on gating a task's start, but nothing asked WHETHER and HOW MUCH. A
 // large request went straight into many startable tasks, and a large plan reached `ready` by one field edit. Three small
 // pieces, none of which stops work by default:
-//   PG-2  shapeQuestion   when a request with no plan entry splits into more than `shape.threshold` tasks (default 5),
+//   PG-2  shapeQuestion   when a request with no plan entry splits into more than 5 tasks,
 //                         or meets an accepted sensitive zone, /add-to-queue asks ONE question first: shape it
 //                         (recommended), build the smallest version first, or build it all now. "All now" is a fine
 //                         answer; it is recorded on the tasks as `shaped: skipped` (`smallest` for the second answer).
@@ -21,12 +21,12 @@
 // Why advisory by default: for a solo owner the author and the approver are the same person, so a block they lift with
 // one command trains them to lift it. Seeing the gap, and a visible "skipped" mark, keep it honest without a wall.
 //
-// The settings: shape.nudge (off / offer / always-shape, default offer), shape.threshold (default 5),
-// plans.decisionNote (default on), plans.readyCheck (off / advisory / block, default advisory). gateSetup reads them
-// each with its own fallback, so a hand-edited config never breaks a command.
+// The settings: shape.nudge (off / offer / always-shape, default offer) and plans.readyCheck (off / advisory / block,
+// default advisory). gateSetup reads them each with its own fallback, so a hand-edited config never breaks a command.
+// shape.threshold (5), plans.decisionNote (on) and add.largeBatchWarn (5) are fixed since SETTINGS-CUT-A2.
 //
-//   PG-8  largeBatchLine  `ravenseat add` with add.largeBatchWarn (default 5) or more tasks without a plan entry, or an
-//                         estimate over a week at the measured pace, prints one WARNING. Never stops; 0 is off.
+//   PG-8  largeBatchLine  `ravenseat add` with 5 or more tasks without a plan entry, or an estimate over a week at the
+//                         measured pace, prints one WARNING. Never stops.
 //   (PG-4, staged queueing with a checkpoint question, is lib/checkpoint.js.)
 //
 // Pure: no I/O. The caller passes readDoc (the text of a source path, or null) and the zone hits. Used by
@@ -46,7 +46,7 @@ const ROLE = 'decision';
 /** A skip reason is one line of at most this many characters. */
 const REASON_MAX = 300;
 
-const STANDARD = Object.freeze({ nudge: 'offer', threshold: 5, decisionNote: true, readyCheck: 'advisory' });
+const STANDARD = Object.freeze({ nudge: 'offer', threshold: 5, readyCheck: 'advisory' });
 
 /**
  * The headings a decision section has, in template order (plugin/docs/decision-note.md). A heading counts when a
@@ -71,16 +71,15 @@ const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 /**
  * The gate's settings from the configuration, each checked on its own (a wrong value falls back to its default).
  * @param {object} [cfg] the resolved configuration (queueConfig.config())
- * @returns {{ nudge: string, threshold: number, decisionNote: boolean, readyCheck: string }}
+ * The threshold is fixed at 5 (shape.threshold was a setting until SETTINGS-CUT-A2).
+ * @returns {{ nudge: string, threshold: number, readyCheck: string }}
  */
 function gateSetup(cfg = {}) {
   const shape = isObject(cfg?.shape) ? cfg.shape : {};
   const plans = isObject(cfg?.plans) ? cfg.plans : {};
-  const t = shape.threshold;
   return {
     nudge: NUDGES.includes(shape.nudge) ? shape.nudge : STANDARD.nudge,
-    threshold: Number.isInteger(t) && t >= 1 ? t : STANDARD.threshold,
-    decisionNote: typeof plans.decisionNote === 'boolean' ? plans.decisionNote : STANDARD.decisionNote,
+    threshold: STANDARD.threshold,
     readyCheck: READY_CHECKS.includes(plans.readyCheck) ? plans.readyCheck : STANDARD.readyCheck,
   };
 }
@@ -191,13 +190,13 @@ function sectionLines(text, anchor) {
 /**
  * The state of a plan's decision section.
  * @param {object} entry the plan entry
- * @param {{ readDoc?: (path: string) => string|null, zones?: string[], on?: boolean }} [o] readDoc: the text of a source
- *   path; zones: the accepted zone ids the plan meets; on: plans.decisionNote (false: never needed)
+ * @param {{ readDoc?: (path: string) => string|null, zones?: string[] }} [o] readDoc: the text of a source path; zones:
+ *   the accepted zone ids the plan meets
  * @returns {{ state: 'not-needed'|'missing'|'incomplete'|'skipped'|'done', why?: string, missing?: string[],
  *   reason?: string, source?: object, note?: string }}
  */
-function decisionState(entry, { readDoc = () => null, zones = [], on = true } = {}) {
-  const why = on ? needWhy(entry, zones) : null;
+function decisionState(entry, { readDoc = () => null, zones = [] } = {}) {
+  const why = needWhy(entry, zones);
   if (!why) return { state: 'not-needed' };
   const wanted = [...HEADINGS, ...((zones ?? []).filter(Boolean).length ? [REVERSIBILITY] : [])];
   const skip = entry?.decision_skip;
@@ -239,13 +238,13 @@ function decisionLine(s) {
  * The check for editEntry (ctx.decisionGate): (old, fresh) -> { error, warning }. It speaks only when the edit moves
  * the plan TO ready (not when a ready plan gets another field), the plan expects a section, and the section is missing
  * or incomplete with no recorded skip.
- * @param {{ mode: string, on?: boolean, readDoc?: Function, zonesFor?: (entry: object) => string[] }} o mode:
- *   plans.readyCheck; on: plans.decisionNote; zonesFor: the zone ids a plan meets
+ * @param {{ mode: string, readDoc?: Function, zonesFor?: (entry: object) => string[] }} o mode: plans.readyCheck;
+ *   zonesFor: the zone ids a plan meets
  */
-function readyGate({ mode = STANDARD.readyCheck, on = true, readDoc = () => null, zonesFor = () => [] } = {}) {
+function readyGate({ mode = STANDARD.readyCheck, readDoc = () => null, zonesFor = () => [] } = {}) {
   const quiet = { error: null, warning: null };
   return (old, fresh) => {
-    if (mode === 'off' || !on) return quiet;
+    if (mode === 'off') return quiet;
     if (fresh?.maturity !== 'ready' || old?.maturity === 'ready') return quiet;
     let zones = [];
     try {
@@ -254,7 +253,7 @@ function readyGate({ mode = STANDARD.readyCheck, on = true, readDoc = () => null
       // error-ignored: a zone only raises attention; the size rule still applies
       zones = [];
     }
-    const s = decisionState(fresh, { readDoc, zones, on });
+    const s = decisionState(fresh, { readDoc, zones });
     if (s.state !== 'missing' && s.state !== 'incomplete') return quiet;
     const what =
       s.state === 'incomplete'
@@ -285,10 +284,10 @@ function planZones(entry, tasks, zonesFor) {
 
 // ---- PG-8: the large unplanned batch line at add ------------------------------------------------------------------
 //
-// `ravenseat add` with at least `add.largeBatchWarn` tasks (default 5) that have no plan entry, or fewer whose estimate
-// sum is over a week at the measured pace, prints ONE warning: "large batch without a plan entry; consider /plans
-// first". It backs up PG-2 when /add-to-queue was not used. Tasks with `shaped` set already answered the shape-first
-// question, so they do not count. It never stops the add. 0 turns it off.
+// `ravenseat add` with at least LARGE_BATCH tasks (5) that have no plan entry, or fewer whose estimate sum is over a
+// week at the measured pace, prints ONE warning: "large batch without a plan entry; consider /plans first". It backs up
+// PG-2 when /add-to-queue was not used. Tasks with `shaped` set already answered the shape-first question, so they do
+// not count. It never stops the add. (add.largeBatchWarn was a setting until SETTINGS-CUT-A2.)
 
 const LARGE_BATCH = 5;
 /** The pace window: the estimate of the tasks done in the last 28 days, per week. */
@@ -296,12 +295,6 @@ const PACE_DAYS = 28;
 /** Fewer done tasks than this in the window: the pace is not known (queueForecast.MIN_DONE). */
 const PACE_MIN_DONE = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** add.largeBatchWarn from the configuration: a whole number, 0 or more (0 = off); anything else falls back to 5. */
-function largeBatchSetup(cfg = {}) {
-  const v = isObject(cfg?.add) ? cfg.add.largeBatchWarn : undefined;
-  return { min: Number.isInteger(v) && v >= 0 ? v : LARGE_BATCH };
-}
 
 /**
  * The estimate minutes done per week over the last 28 days, or null when fewer than 5 tasks were done in that window.
@@ -327,11 +320,11 @@ function hoursText(min) {
 /**
  * The one WARNING line for a large batch with no plan entry, or null.
  * @param {object[]} added the tasks being added
- * @param {{ min: number, pace?: number|null, estimate: (o: object) => number }} o min: add.largeBatchWarn; pace: the
- *   minutes done per week (weekPace), null when not known
+ * @param {{ pace?: number|null, estimate: (o: object) => number }} o pace: the minutes done per week (weekPace), null
+ *   when not known
  */
-function largeBatchLine(added, { min = LARGE_BATCH, pace = null, estimate } = {}) {
-  if (!(min > 0)) return null;
+function largeBatchLine(added, { pace = null, estimate } = {}) {
+  const min = LARGE_BATCH;
   const loose = (added ?? []).filter((o) => o && !o.plan && o.shaped == null);
   if (!loose.length) return null;
   const sum = loose.reduce((s, o) => s + Number(estimate(o) || 0), 0);
@@ -341,13 +334,12 @@ function largeBatchLine(added, { min = LARGE_BATCH, pace = null, estimate } = {}
   const what = `${loose.length} tasks, ${hoursText(sum)}${long ? ', over a week at the current pace' : ''}`;
   return (
     `WARNING: large batch without a plan entry (${what}); consider /plans first, or link the tasks with --plan <id>. ` +
-    'Nothing was refused (add.largeBatchWarn).'
+    'Nothing was refused.'
   );
 }
 
 module.exports = {
   LARGE_BATCH,
-  largeBatchSetup,
   weekPace,
   largeBatchLine,
   NUDGES,

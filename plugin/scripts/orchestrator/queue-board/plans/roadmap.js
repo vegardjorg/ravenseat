@@ -75,7 +75,7 @@
         oninput: (e) => h.search(e.target.value),
       }),
       h.filterControls?.({ sort: true, trayExtra: narrow ? [group(), density()] : [] }) ?? null,
-      // P6: "+ New plan" (plans/capture.js), null while features.plans.inbox is off.
+      // P6: "+ New plan" (plans/capture.js), null while features.plans is off.
       h.newPlanButton?.() ?? null,
       narrow ? null : group(),
       toggles(h, 'Layout', 'roadmap-layout', [
@@ -292,10 +292,9 @@
   function cells(h, d, match) {
     const t = h.state();
     const prefs = h.prefs();
-    const view = d.view ?? {};
-    const layout = V.roadmapLayout({ width: h.width(), choice: prefs.layout, setting: view.roadmapLayout });
+    const layout = V.roadmapLayout({ width: h.width(), choice: prefs.layout });
     const active = filterActive(t);
-    const foldAfter = Number.isInteger(view.roadmapFoldAfter) ? view.roadmapFoldAfter : V.ROADMAP_FOLD_AFTER;
+    const foldAfter = V.ROADMAP_FOLD_AFTER;
     const compact = Boolean(prefs.compact);
     // P6: the "+ New plan" form opens right under the toolbar (plans/capture.js; null while it is closed).
     const wrap = h.el(

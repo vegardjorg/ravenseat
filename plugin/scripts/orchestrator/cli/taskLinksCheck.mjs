@@ -12,7 +12,7 @@
 // taskLinks reads private (privatePaths read: false) files to check them. That is fine here (the owner's CLI and
 // doctor); it must never run inside a track agent, so nothing a track calls imports this module for that purpose.
 //
-//   linkProblems(tasks)   [{ id, plan, problems }] for the tasks given (add and edit), [] when links.addWarn is off
+//   linkProblems(tasks)   [{ id, plan, problems }] for the tasks given (add and edit)
 //   printLinkWarning(rows, verb)  prints the ONE WARNING line (nothing when there is no problem)
 //   checkLinks()          the doctor row `links` (INFO, counts only), [] without a finding or with links.doctor off
 //   missionLinkLines(tasks)  the READ and PRIVATE header lines of each track block (B3; make-mission.mjs reads them)
@@ -96,12 +96,11 @@ function linkContext() {
 
 /**
  * The link problems of the tasks just added or edited, one row per task (also the ones without a problem, so the JSON
- * answer can show "checked, fine"). [] when links.addWarn is off. Never throws.
+ * answer can show "checked, fine"). Never throws.
  * @param {object[]} tasks
  * @returns {{ id: string, plan: string|null, problems: object[] }[]}
  */
 export function linkProblems(tasks) {
-  if (!TL.linksSetup(CONFIG).addWarn) return [];
   try {
     const ctx = linkContext();
     return (tasks ?? [])

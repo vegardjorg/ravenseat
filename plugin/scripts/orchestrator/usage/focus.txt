@@ -4,15 +4,15 @@ node scripts/orchestrator/queue.mjs focus set <stage> [<stage> ...] [--rest wait
      (stage = area:<oid>, project:<pid>, feature:<pid>/<name>, task:<id> (one task) or a bare area/project/task
       name (written with its type when it names more than one). Everything in stage 1 before everything in stage 2,
       regardless of score; within a stage, score applies. The most specific stage wins (task, feature, project, area).
-      --rest fill: tasks outside the focus fill slots the focus does not use; wait: they do not start. Left out = the
-      config focus.restDefault (fill by default, B22); an explicit --rest wins, and a stored focus keeps its rest.
+      --rest fill: tasks outside the focus fill slots the focus does not use; wait: they do not start. Left out = fill
+      (B22); an explicit --rest wins, and a stored focus keeps its rest.
       Dependencies of focus tasks are dragged along (transitively) unless --without-dependencies. --to YYYY-MM-DD = up to
       and including that day (UTC). Pause on a project takes precedence.
-      When the focus has ENDED (every stage done, or the period over), the setting continueWhenEmpty decides:
-      off (the default, config focus.continueWhenEmpty) = the queue is paused (fill starts nothing), focus.finished_at
+      When the focus has ENDED (every stage done, or the period over), --continue-when-empty decides:
+      off (the default) = the queue is paused (fill starts nothing), focus.finished_at
       is stamped and ONE owner question focus-done-<from> is registered (Waiting on you: "Set a new focus" or
       "Continue the regular queue"; the second lifts the pause). on = the queue continues as without focus, with
-      one line. --continue-when-empty on|off overrides the config for this focus. No focus set = not affected.)
+      one line. --continue-when-empty on|off sets it for this focus. No focus set = not affected.)
 node scripts/orchestrator/queue.mjs focus add <step|id> [--at <n>] [--by "..."]
 node scripts/orchestrator/queue.mjs focus remove <step|id> [--by "..."]
      (change the list in place, the rest of the focus stays as it is. A bare task id = task:<id>. --at is the

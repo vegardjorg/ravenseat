@@ -1035,7 +1035,7 @@ const countText = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
  *           [{ type: 'focus-tab', label }]            open the Focus tab
  *           [{ type: 'batch-pack', ids, label }]      pack the batch queue (the board's bulk dialog)
  *   how     { rest, drag_with, continues }: the focus's own values for "How focus works" (the defaults without a focus;
- *           rest is then the setting focus.restDefault, what a new focus gets)
+ *           rest is then fill, what a new focus gets)
  * Pure; changes nothing. `line` is the focusLine result when the caller has it.
  */
 function focusNow(queue, { now = Date.now(), context = null, line = null } = {}) {
@@ -1043,7 +1043,7 @@ function focusNow(queue, { now = Date.now(), context = null, line = null } = {})
   const f = queue?.focus ?? null;
   const how = {
     // A stored focus: its own rest (one with none is read as wait, as the ranking does). Without a focus: the rest a
-    // new focus would get, the setting focus.restDefault (B22), so the Focus tab preselects it.
+    // new focus would get, fill (B22), so the Focus tab preselects it.
     rest: f ? (f.rest === 'fill' ? 'fill' : 'wait') : L.focusRestDefault(),
     drag_with: f ? f.drag_with_dependencies !== false : true,
     // The setting (the focus's own value, else the config), not an owner answer: what a focus does when it is done.
@@ -2697,15 +2697,15 @@ function planLeadReader(root, io, { max = LEAD_READ_MAX } = {}) {
  * The decision section's state for the plan's detail panel (PG-1/PG-3 of plans/plan-gate-vurdering-2026-11-21.md):
  * decisionFor(entry, tasks) for queuePlanView.plansData. The source with role decision is read through readDocument
  * (the /api/doc guard: only .md in the document folders, no symlinks, a size cap), each file once while its time and
- * size stay the same. A plan that expects no section (not L, XL or a zone, or plans.decisionNote off) gives null and
+ * size stay the same. A plan that expects no section (not L, XL or a zone) gives null and
  * reads nothing. Any error gives "cannot be read", never a broken /api/plans.
  * @param {string} root the folder the sources are relative to (the server's SOURCE_ROOT)
  * @param {{ fs: typeof import('fs'), path: typeof import('path') }} io
- * @param {{ on?: boolean, zonesFor?: (task: object) => object[], max?: number }} [option] on: plans.decisionNote;
- *   zonesFor: catalogZones.zonesOnDisk()'s function (default: no zones)
+ * @param {{ zonesFor?: (task: object) => object[], max?: number }} [option] zonesFor: catalogZones.zonesOnDisk()'s
+ *   function (default: no zones)
  * @returns {(entry: object, tasks: object[]) => object|null}
  */
-function planDecisionReader(root, io, { on = true, zonesFor = null, max = LEAD_READ_MAX } = {}) {
+function planDecisionReader(root, io, { zonesFor = null, max = LEAD_READ_MAX } = {}) {
   const G = require('./planGate.js');
   const cache = new Map(); // path -> { stamp, text }
   const readDoc = (filePath) => {
@@ -2725,7 +2725,7 @@ function planDecisionReader(root, io, { on = true, zonesFor = null, max = LEAD_R
   return (entry, tasks = []) => {
     try {
       const zones = G.planZones(entry, tasks, zonesFor);
-      const s = G.decisionState(entry, { readDoc, zones, on });
+      const s = G.decisionState(entry, { readDoc, zones });
       return s.state === 'not-needed' ? null : s;
     } catch {
       return null;
@@ -2746,7 +2746,7 @@ const DOC_SEARCH_BUDGET_MS = 2000;
  * guard: no symlinks, only .md, at most `max` bytes, the P3 cap), keeps its passages (queuePlanView.documentPassages)
  * while the file's time and size stay the same, and looks for the text in the section of the source's anchor
  * (passagesAt). A file shared by many plans is read once. The cache holds the plain text up to `cacheChars` in all;
- * a file beyond that is searched but not kept (the setting plans.searchDocuments is for such a folder). A search stops
+ * a file beyond that is searched but not kept. A search stops
  * at `limit` hits or after `budgetMs` and says so (partial). Any error for one file only skips that plan.
  * Measured (1000 plan documents, 49 MB): the first search after start about 1.6 s, then about 30 ms.
  * @param {string} root the folder the sources are relative to (the server's SOURCE_ROOT)

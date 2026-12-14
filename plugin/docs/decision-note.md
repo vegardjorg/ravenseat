@@ -6,7 +6,7 @@
 | Where it goes | A section in the plan's own investigation document. No new document type |
 | Linked as | A source with role `decision` on the plan entry, with the section as anchor |
 | Checked by | `ravenseat plan get` (Decision: missing, incomplete, skipped or done) and `plan edit … maturity=ready` |
-| Settings | `plans.decisionNote` (on), `plans.readyCheck` (`advisory`; `block` refuses the edit, `off` says nothing) |
+| Settings | `plans.readyCheck` (`advisory`; `block` refuses the edit, `off` says nothing) |
 
 One page of thinking before a large build, not a ceremony. It asks the questions people skip when they are keen to
 build: is this a real need, what does done look like, what is out, what else could we do, what will it cost, when do we

@@ -980,7 +980,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(run('queue.mjs', ['next']).code).toBe(0);
   });
 
-  it('hook-after-compact as PreCompact: the focus for every session, nothing after a typed focus or when off', () => {
+  it('hook-after-compact as PreCompact: the focus for every session, nothing after a typed focus, retired switch ignored', () => {
     const forCompact = (extra: Record<string, unknown> = {}) => {
       const r = run(
         'hook-after-compact.mjs',
@@ -995,11 +995,11 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(forCompact({ trigger: 'manual', custom_instructions: '' })).toBe(KV.COMPACT_FOCUS);
     // The user's own /compact <focus> wins: nothing is added.
     expect(forCompact({ trigger: 'manual', custom_instructions: 'keep X' })).toBe('');
-    // compact.focus false in queue.config.json: nothing.
+    // compact.focus is retired (SETTINGS-CUT-A2): a config that still sets it false is ignored, the focus stays.
     const configFile = join(folder, 'queue.config.json');
     writeFileSync(configFile, JSON.stringify({ compact: { focus: false } }));
     extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
-    expect(forCompact()).toBe('');
+    expect(forCompact()).toBe(KV.COMPACT_FOCUS);
   });
 
   it('orchestrator stop removes the cursor and with it the wind-down', () => {

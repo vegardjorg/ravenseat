@@ -341,7 +341,7 @@ context size. The system keeps both small:
   compaction, so the summary does not have to carry it. As a PreCompact hook the same file adds one fixed focus of
   about 175 tokens to every compaction in every session (the user's own words and decisions, running work, done
   versus verified on which sha, what is not committed, pushed or merged); a typed `/compact <focus>` is used instead,
-  and `compact.focus` false turns it off. `autoCompactWindow` is set to 300000. Automatic compaction is
+  and there is no switch to turn it off. `autoCompactWindow` is set to 300000. Automatic compaction is
   the default (`ravenseat compact auto`) and uses Claude Code's own compaction (`autoCompactEnabled`, on by default). For
   `ravenseat compact manual`, turn that off too, or Claude Code still compacts at 300k.
 - **Handover note in two parts.** `<dataFolder>/handover-ongoing.md` has a `## Now` section at the top (the current

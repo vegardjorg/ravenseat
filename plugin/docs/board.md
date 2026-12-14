@@ -412,7 +412,7 @@ report, not registered with `ravenseat question`, is marked "Not filled in by th
 "Orchestrator listening" while `ravenseat wait` runs in the orchestrator session (its heartbeat is under 90 s old), so an
 answer starts the next round at once; otherwise "Answers are picked up the next time the orchestrator runs".
 
-The **Plans** workspace is the plan register. It opens on the **Roadmap** (`plans.startView`), which reads top to
+The **Plans** workspace is the plan register. It opens on the **Roadmap**, which reads top to
 bottom: one section per horizon, **Inbox** (plans captured with **+ New plan** and findings a track reported, that nobody has sorted), **Waiting on you**,
 **Now** (in the queue, partly built or worked on), **Next**, **Later** and **Done**, each with its count. A plan is its
 title, one plain sentence (the summary, or when there is none the lead of its plan document, in italics with "From the
@@ -421,7 +421,7 @@ of 7 tasks done · Account · AUTH-3 is running"), and for a plan with tasks a s
 ("43% done"). On a wide screen (from 1200 px) the horizons sit side by side as
 columns; below that they are one list, and below 700 px always a list. **Columns** and **List** override the width
 for you, **Area** groups by area instead of horizon, and **Compact** gives one line per plan; the board remembers these
-choices in your browser. A long section shows 8 plans and then **Show n more** (`plans.roadmapFoldAfter`), Done is
+choices in your browser. A long section shows 8 plans and then **Show n more**, Done is
 folded until you open it, and a search shows every match. `/` goes to the search and `j`/`k` move between the plans.
 
 <p align="center"><img src="../../assets/screenshots/light-08-plans-roadmap.jpg" alt="The Plans room on the Roadmap: Waiting on you, Now, Next, Later and Done as columns" width="800"></p>
@@ -433,13 +433,12 @@ source paths at once. From three characters it also looks in each plan's own doc
 document folders, through the same guard as the reader, at most 512 KB, cached per file until the file changes):
 plans found that way come after the ones whose own words match, with the matching sentence under the row, the match
 marked and the heading it sits under. A line under the toolbar says how many the documents added.
-`plans.searchDocuments` (on) turns this off for a very large document folder.
 
-**+ New plan** (key `n`, on the Roadmap and on Plan entries; `features.plans.inbox`, on) opens a small form: **Title** (required, up to 160 characters) and **What and why, in your own words** (optional; a note past about 2000 characters, saved as written). **Add to inbox** saves at once, without a preview, and the toast offers **Undo**. Claude sorts the Inbox the next time plans are worked on. An empty register shows the same button.
+**+ New plan** (key `n`, on the Roadmap and on Plan entries, while `features.plans` is on) opens a small form: **Title** (required, up to 160 characters) and **What and why, in your own words** (optional; a note past about 2000 characters, saved as written). **Add to inbox** saves at once, without a preview, and the toast offers **Undo**. Claude sorts the Inbox the next time plans are worked on. An empty register shows the same button.
 
 <p align="center"><img src="../../assets/screenshots/light-35-new-plan.jpg" alt="The + New plan form: a title and what and why in your own words, added to the Inbox" width="800"></p>
 
-**Inbox proposals** (`features.plans.inbox`): after `/plans inbox`, each Inbox row on the Roadmap and on its plan page says what Claude suggests ("Claude suggests: App · Now (important) · Investigated · size M"), why, the new summary, the plan it looks like and a folded **Suggested outline**. Nothing is applied until you choose: **Accept** (key `1`, saves at once), **Edit** (key `2`, a small form with the proposal's values, then Accept), **Decline** (key `3`, drops it with an optional reason, or merges it into any other plan) and **Merge into PL-…** (key `4`, when a duplicate was found). The keys work on the row with focus and on the open plan page. Each save goes through the board's write guard, a register changed since you looked answers in words (409), and the toast offers **Undo**. A row without a proposal offers Edit and Drop. `plans.inboxTriage` (`on-request`) and `plans.inboxAutoApply` (off) are in Settings.
+**Inbox proposals**: after `/plans inbox`, each Inbox row on the Roadmap and on its plan page says what Claude suggests ("Claude suggests: App · Now (important) · Investigated · size M"), why, the new summary, the plan it looks like and a folded **Suggested outline**. Nothing is applied until you choose: **Accept** (key `1`, saves at once), **Edit** (key `2`, a small form with the proposal's values, then Accept), **Decline** (key `3`, drops it with an optional reason, or merges it into any other plan) and **Merge into PL-…** (key `4`, when a duplicate was found). The keys work on the row with focus and on the open plan page. Each save goes through the board's write guard, a register changed since you looked answers in words (409), and the toast offers **Undo**. A row without a proposal offers Edit and Drop. `plans.inboxTriage` (`on-request`) and `plans.inboxAutoApply` (off) are in Settings.
 
 The toolbar has the same **Filter** and **Sort** menus as the Tasks room, on the Roadmap and on Plan entries. The
 Filter button says what is in use ("Filter", "Filter · 2", "Filter · Inbox"); its menu has **Show all**, **Quick

@@ -55,7 +55,7 @@
   const VIEW_STORAGE = 'queue-board-plans-views';
   const CLOSED_STORAGE = 'queue-board-plans-doc-closed'; // the document groups you have closed
   // The Roadmap's choices per viewer (layout, group, compact, Details open on the plan page). Only a convenience: with
-  // storage blocked the defaults apply (plans.roadmapLayout and the width).
+  // storage blocked the default applies (auto, by the width).
   const ROADMAP_STORAGE = 'queue-board-plans-roadmap';
   // The Roadmap's scroll boxes (data-scroll): the page part, and the columns on a wide screen (P9).
   const ROADMAP_SCROLLS = ['roadmap', 'roadmap-columns'];
@@ -94,7 +94,6 @@
     // where the Roadmap (and its columns) was scrolled, [top, left] by data-scroll name, so Back from a plan page lands
     // in the same place
     roadmapScroll: {},
-    startPending: false, // Plans was opened before the register came; plans.startView is applied when it does
     // P5: the last answer from /api/plan-search: for which search and register version, the hits by plan id, the search
     // on its way (busy) and whether the server stopped at its limit (partial).
     docSearch: { q: '', version: null, hits: new Map(), busy: null, partial: false },
@@ -275,11 +274,8 @@
   function selectRoom(r) {
     if (r === 'plans') {
       if (isPlans()) return;
-      // Plans opens where you were, else on plans.startView (the Roadmap by default; the overview and the list are the
-      // other choices). Before the register has come the setting is not known yet: the Roadmap is shown, and get()
-      // moves to the chosen start page when the answer comes (startPending).
-      if (!s.lastPlans && !s.data) s.startPending = true;
-      useState(s.lastPlans ?? V.readUrl(V.startSearch(s.data?.view?.startView)));
+      // Plans opens where you were, else on the Roadmap.
+      useState(s.lastPlans ?? V.readUrl(V.startSearch()));
     } else if (isPlans()) useState({ ...s.state, room: 'queue' });
   }
   $('room-plans').addEventListener('click', () => selectRoom('plans'));
@@ -330,16 +326,6 @@
         // the document folders the reader allows come from the configuration on the server.
         if (Array.isArray(answer.data?.read_folders)) V.setReadFolders(answer.data.read_folders);
         s.version = answer.version;
-        // The first answer after Plans was opened from the top: the start page from plans.startView, as long as you
-        // are still on the Roadmap you got while waiting.
-        if (s.startPending) {
-          s.startPending = false;
-          const start = V.startSearch(answer.data?.view?.startView);
-          if (isPlans() && V.writeUrl(s.state) === V.writeUrl(V.readUrl(V.startSearch('roadmap'))) && start !== V.startSearch('roadmap')) {
-            s.state = V.readUrl(start);
-            history.replaceState(null, '', location.pathname + V.writeUrl(s.state));
-          }
-        }
         // while a chip is dragged or lifted in the priority map, the drawing waits until it is dropped.
         // the same while a row menu is open (it redraws when it closes).
         if (isPlans() && !window.QueuePlanMap?.busy() && !window.QueuePlanWork?.busy()) draw();
@@ -356,8 +342,8 @@
   // The search box filters the register here in the browser at once; for a search of at least V.DOC_SEARCH_MIN
   // characters the server also looks in the plan documents (GET /api/plan-search, read only, cached per file there).
   // The answer is kept per search and register version, so a redraw from the poll does not ask again; the plans it adds
-  // come after the plans whose own words match (V.searchWithDocuments). Off with plans.searchDocuments false.
-  const docSearchOn = () => featureOn('plans') && s.data?.view?.searchDocuments !== false;
+  // come after the plans whose own words match (V.searchWithDocuments). Off only with the Plans room.
+  const docSearchOn = () => featureOn('plans');
 
   /** The hits for the search in use (a Map by plan id), asking the server when they are missing or old; null when off. */
   function docHitsFor(search) {
@@ -887,10 +873,10 @@
     filterControls: (opts) =>
       window.QueuePlanFilter ? window.QueuePlanFilter.controls(filterHelp, s.data, opts) : null,
     sort: () => currentSort(),
-    // P6: "+ New plan" and its form (plans/capture.js); null while features.plans.inbox is off.
+    // P6: "+ New plan" and its form (plans/capture.js); null while features.plans is off.
     newPlanButton: () => window.QueuePlanCapture?.button(captureHelp) ?? null,
     captureForm: () => window.QueuePlanCapture?.form(captureHelp) ?? null,
-    // P7: Claude's proposal on an Inbox row (plans/triage.js); null outside the Inbox or with features.plans.inbox off.
+    // P7: Claude's proposal on an Inbox row (plans/triage.js); null outside the Inbox or with features.plans off.
     triageBlock: (p) => window.QueuePlanTriage?.block(triageHelp, p) ?? null,
   };
 
@@ -901,7 +887,7 @@
    */
   const captureHelp = {
     el,
-    featureOn: () => featureOn('plans') && featureOn('plans.inbox'),
+    featureOn: () => featureOn('plans'),
     capture: () => s.capture,
     setCapture: (change, { redraw = true, focus = null } = {}) => {
       Object.assign(s.capture, change);
@@ -923,7 +909,7 @@
    */
   const triageHelp = {
     el,
-    featureOn: () => featureOn('plans') && featureOn('plans.inbox'),
+    featureOn: () => featureOn('plans'),
     data: () => s.data,
     triage: () => s.triage,
     setTriage: (change, { redraw = true, focus = null } = {}) => {
