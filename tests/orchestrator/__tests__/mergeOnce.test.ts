@@ -237,6 +237,24 @@ describe('MERGE-ONCE-1 P1-3: a staged run stopped only at the time budget leaves
     expect(fs.readFileSync(path.join(p.repo, 'shared.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe(lines('track', 'base'));
   }, 180_000);
 
+  // MERGE-REUSE-1 (owner 13.12): the GLOBAL list held only Node manifests, so a non-Node project reused the tip run after
+  // its own manifest moved on the base.
+  it('MERGE-REUSE-1: a pyproject.toml change on the base (a non-Node manifest) runs the gate on the merged tree', () => {
+    const p = stagedProject();
+    p.baseCommit('pyproject.toml', '[project]\nname = "demo"\ndependencies = []\n');
+    p.g(['merge', '-q', '--no-edit', 'develop'], p.worktree);
+    p.commitOk();
+    p.receive();
+    p.baseCommit('pyproject.toml', '[project]\nname = "demo"\ndependencies = ["requests"]\n');
+    const n0 = p.entries().length;
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).not.toContain('REUSED TIP EVIDENCE');
+    expect(p.mergeLog()).toMatch(/every run depends on \(pyproject\.toml\)/);
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
+    expect(p.entries().slice(n0)).toHaveLength(1);
+  }, 180_000);
+
   it('the unverified base-health entry carries timed_out_gates, so the next stop on the same command is red (JAM-1 M1)', () => {
     const p = stagedProject({ gates: { quick: [SLEEPY] }, baseGate: { enabled: true, timeoutSec: 2 } });
     p.commitOk();
