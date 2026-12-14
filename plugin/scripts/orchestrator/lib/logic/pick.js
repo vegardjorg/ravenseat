@@ -2,7 +2,8 @@
 // logic/pick.js: picking a task (a person or session takes it), status changes and the visual QA list.
 //
 // pickable, pick, deliver, release, isOldPick, setStatus, qaList, qaOk and qaDeviation. The evidence in the QA entry
-// lives in logic/evidence.js.
+// lives in logic/evidence.js. The delivery state (awaitingReceive, markReceived, receiveFirstStop: DELIVERY-STATE-1) is
+// required straight from this file by merge and receive (not through the facade).
 //
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
 // Used by queueLogic.js (the facade) and by logic/external.js, cloud.js.
@@ -127,13 +128,47 @@ function pick(
   return { task: o, overridden: force ? h : [] };
 }
 
-/** Delivers a picked task to review (picked → review). `picked_by` stays (history, and takes no agent slot). */
+// ---- The delivery state (DELIVERY-STATE-1, LOG-5 of the logic review 13.12) ------------------------------------------
+// `deliver` puts a picked task in review before anyone has received it: no review package, no reviewer choice, no gate
+// record yet. An empty reviewer list then looked the same as "receive chose no reviewers", and merge had no stop of its
+// own for it. The status model stays: deliver writes delivery_state 'awaiting_receive', every receive that records the
+// delivery writes 'received' (markReceived), and merge and the batch's mergeReady stop on awaitingReceive. A task with
+// no delivery_state (delivered before this field, or received straight from running) is never held by it.
+
+const AWAITING_RECEIVE = 'awaiting_receive';
+const RECEIVED = 'received';
+
+/** Delivered with `ravenseat deliver` and not received since. Pure. */
+function awaitingReceive(o) {
+  return o?.status === 'review' && o.delivery_state === AWAITING_RECEIVE;
+}
+
+/** Receive recorded the delivery: an open 'awaiting_receive' becomes 'received'; a task without the field is left as it is. */
+function markReceived(o) {
+  if (o?.delivery_state === AWAITING_RECEIVE) o.delivery_state = RECEIVED;
+  return o;
+}
+
+/** The merge's stop for a delivery never received, or null. Pure. */
+function receiveFirstStop(o, { cli = 'ravenseat' } = {}) {
+  if (!awaitingReceive(o)) return null;
+  return (
+    `STOP: ${o.id} was delivered (${cli} deliver) but never received: no review package, reviewer choice or gate record ` +
+    `exists for it yet. Receive first: ${cli} receive ${o.id}, then ${cli} merge ${o.id}. Nothing was done.`
+  );
+}
+
+/**
+ * Delivers a picked task to review (picked → review). `picked_by` stays (history, and takes no agent slot). The
+ * delivery waits for receive (delivery_state 'awaiting_receive'); merge refuses it until then.
+ */
 function deliver(queue, id, now = new Date().toISOString()) {
   const o = (queue.tasks ?? []).find((x) => x.id === id);
   if (!o) return { error: `unknown task ${id}` };
   if (o.status !== 'picked') return { error: `${id} is not picked (status ${o.status})` };
   o.status = 'review';
   if (!o.delivered) o.delivered = now;
+  o.delivery_state = AWAITING_RECEIVE;
   return { task: o };
 }
 
@@ -330,6 +365,11 @@ module.exports = {
   pickable,
   pick,
   deliver,
+  AWAITING_RECEIVE,
+  RECEIVED,
+  awaitingReceive,
+  markReceived,
+  receiveFirstStop,
   release,
   isOldPick,
   setStatus,
