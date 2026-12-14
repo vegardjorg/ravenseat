@@ -21,7 +21,7 @@
 // Used by: queue.mjs (dispatch). Tested in: __tests__/sinceFlow.test.ts.
 // =============================================================
 
-import { a, CLI, CONFIG, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
+import { a, CLI, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
 import { baseRedLine, heldBatch } from './baseHealth.mjs';
 import { currentInbox, decisionJson, saveListIds } from './decide.mjs';
 

@@ -44,7 +44,7 @@ const { compare, MARKETPLACE, PLUGIN } = require('./queueUpdate.js');
 const SCOPES = ['local', 'project', 'user'];
 
 /** The setup: always on since SETTINGS-CUT-B (doctor.installCheck retired). */
-function setupOf(config) {
+function setupOf(_config) {
   return { on: true }; // SETTINGS-CUT-B: doctor.installCheck retired, always on
 }
 

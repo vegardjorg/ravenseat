@@ -93,9 +93,9 @@ function installHideDefault(cp = require('node:child_process')) {
  * preload already there is not added twice.
  * @param {Record<string, string | undefined>} env
  * @param {string} [platform]
- * @param {boolean} [enabled] windows.hideConsoles (read from the queue config when left out; on when it cannot be read)
+ * @param {boolean} [enabled] on unless a caller passes false (windows.hideConsoles is retired since SETTINGS-CUT-B)
  */
-function hiddenWindowsEnv(env, platform = process.platform, enabled = configOn()) {
+function hiddenWindowsEnv(env, platform = process.platform, enabled = true) {
   const out = { ...env };
   if (!enabled) return out;
   // RAVENSEAT_HIDE_WINDOWS=off: the escape hatch if the preload ever gets in a project's way (windows show again).
@@ -105,15 +105,6 @@ function hiddenWindowsEnv(env, platform = process.platform, enabled = configOn()
   if (now.includes(part)) return out;
   out.NODE_OPTIONS = now ? `${now} ${part}` : part;
   return out;
-}
-
-/** Always true since SETTINGS-CUT-B (windows.hideConsoles retired); RAVENSEAT_HIDE_WINDOWS=off still turns it off. */
-function configOn() {
-  try {
-    return true;
-  } catch {
-    return true; // error-ignored: the default holds
-  }
 }
 
 module.exports = { installHideDefault, hiddenWindowsEnv, PRELOAD, MARK };

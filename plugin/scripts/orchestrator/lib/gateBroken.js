@@ -29,7 +29,7 @@
 const BASE_CHECK_SEC = 30;
 
 /** Always on since SETTINGS-CUT-B (gates.brokenVerdict retired); the argument is kept for the callers. */
-function on(config) {
+function on(_config) {
   return true;
 }
 
