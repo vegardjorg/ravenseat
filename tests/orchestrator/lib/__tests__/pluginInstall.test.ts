@@ -43,9 +43,16 @@ type Install = { key: string; scope: string; version: string; projectPath?: stri
 
 /**
  * A fixture Claude folder and a project folder. Each install gets a plugin folder in the cache; the ravenseat
- * marketplace clone offers `offered`.
+ * marketplace clone offers `offered` in plugin/, or `sourceOffered` in the folder a git-subdir `source` names.
  */
-function fixture({ installs = [] as Install[], userEnabled = {}, localEnabled = {}, offered = '0.20.0' } = {}) {
+function fixture({
+  installs = [] as Install[],
+  userEnabled = {},
+  localEnabled = {},
+  offered = '0.20.0',
+  source = './plugin' as string | { source: string; url: string; path: string },
+  sourceOffered = null as string | null,
+} = {}) {
   const dir = tempDir('pi-claude-');
   const project = tempDir('pi-project-');
   const paths: Record<string, string> = {};
@@ -60,8 +67,10 @@ function fixture({ installs = [] as Install[], userEnabled = {}, localEnabled = 
   }
   writeJson(path.join(dir, 'plugins', 'installed_plugins.json'), { version: 2, plugins });
   const clone = path.join(dir, 'plugins', 'marketplaces', 'ravenseat');
-  writeJson(path.join(clone, '.claude-plugin', 'marketplace.json'), { name: 'ravenseat', plugins: [{ name: 'ravenseat', source: './plugin' }] });
+  writeJson(path.join(clone, '.claude-plugin', 'marketplace.json'), { name: 'ravenseat', plugins: [{ name: 'ravenseat', source }] });
   pluginAt(path.join(clone, 'plugin'), offered);
+  // A git-subdir source's `path` folder in the same clone offers its own version.
+  if (typeof source === 'object' && sourceOffered) pluginAt(path.join(clone, source.path), sourceOffered);
   const pinned = path.join(project, '.ravenseat');
   writeJson(path.join(dir, 'plugins', 'known_marketplaces.json'), {
     ravenseat: { source: { source: 'github', repo: 'example/ravenseat' }, installLocation: clone },
@@ -146,6 +155,20 @@ describe('the plugin install section', () => {
     expect(rows[0].message).toContain('running ravenseat 0.20.0');
     expect(rows[0].message).toContain('the ravenseat marketplace clone offers 0.21.0');
     expect(rows[0].fix).toBe('claude plugin update ravenseat@ravenseat, then /reload-plugins; then rs setup --settings');
+  });
+
+  it('a git-subdir source in the marketplace clone: the offered version comes from its path (SZ-4)', () => {
+    // `path` names a folder other than plugin/, so the test fails when pluginDirOf ignores it and falls back.
+    const f = fixture({
+      installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }],
+      userEnabled: { 'ravenseat@ravenseat': true },
+      offered: '0.20.0',
+      source: { source: 'git-subdir', url: 'https://github.com/example/ravenseat.git', path: 'pkg' },
+      sourceOffered: '0.21.0',
+    });
+    const rows = PI.doctorRows(f.facts('ravenseat@ravenseat:user'), { cli: 'rs' });
+    expect(rows[0]).toMatchObject({ status: 'WARN', name: 'plugin' });
+    expect(rows[0].message).toContain('the ravenseat marketplace clone offers 0.21.0');
   });
 
   it('a pinned copy is never told to update ravenseat@ravenseat (finding #18)', () => {

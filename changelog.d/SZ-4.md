@@ -1,1 +1,1 @@
-Changed: the marketplace entry fetches only plugin/ (git-subdir source), so a marketplace added by URL installs about 13 MB instead of cloning the whole 50 MB repo
+Changed: the marketplace entry fetches only plugin/ (git-subdir source), so the marketplace can be installed by URL; the install line in the docs follows
