@@ -23,6 +23,7 @@ const { pidAlive } = require('./mergeLock.js');
 const COMMAND_CHARS = 60;
 
 const minutes = (ms) => (Number.isFinite(ms) ? Math.max(0, Math.round(ms / 60_000)) : null);
+const seconds = (ms) => (Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : null);
 
 /**
  * The live holders and waiters of the queue at `root`. Never throws: a folder that cannot be read is an empty queue.
@@ -37,6 +38,7 @@ function snapshot({ root, slots, now = Date.now(), alive = pidAlive, agingMin = 
     if (seen.missing || !seen.holder) continue;
     if (GQ.staleReason(seen.holder, { now, alive, mtimeMs: seen.mtimeMs })) continue;
     const h = seen.holder;
+    const progress = GQ.readProgress(path.join(root, `slot-${i}`));
     holders.push({
       slot: i + 1,
       pid: h.pid,
@@ -47,7 +49,11 @@ function snapshot({ root, slots, now = Date.now(), alive = pidAlive, agingMin = 
       command: h.command,
       ageMin: minutes(now - Date.parse(h.started ?? '')),
       beatAgoSec: Number(h.staleSec) > 0 ? Math.max(0, Math.round((now - seen.mtimeMs) / 1000)) : null,
-      stuck: GQ.stuckReason(h, GQ.readProgress(path.join(root, `slot-${i}`)), { now }),
+      stuck: GQ.stuckReason(h, progress, { now }),
+      // TOKEN-6: the exact age and the command the holder runs now (progress.json, secrets removed), for `ravenseat
+      // status --gates` (lib/statusView.js): planned versus actually running test level.
+      ageSec: seconds(now - Date.parse(h.started ?? '')),
+      running: typeof progress?.command === 'string' ? progress.command : null,
     });
   }
   let tickets = [];
@@ -66,6 +72,7 @@ function snapshot({ root, slots, now = Date.now(), alive = pidAlive, agingMin = 
     class: t.class,
     merge: t.merge === true,
     waitMin: minutes(now - Date.parse(t.arrived ?? '')),
+    waitSec: seconds(now - Date.parse(t.arrived ?? '')),
   }));
   return { holders, waiters };
 }

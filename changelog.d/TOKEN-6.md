@@ -1,0 +1,1 @@
+Added: `ravenseat status [--gates|--runs|--agents|--all] [--json]` shows running and queued gate runs (kind, test files, elapsed, slot or position, planned versus running test level), wait-mode runs with their next command, and where each active task waits, from the queue's own data.
