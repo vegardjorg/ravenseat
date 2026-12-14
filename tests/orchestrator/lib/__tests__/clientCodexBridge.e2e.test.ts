@@ -1,3 +1,4 @@
+/* e2e-ok: runs the Codex bridge.cjs and the test host as node child processes (the exit code cases of CX-INT-1 and CX-SEC-1) */
 // =============================================================
 // clientCodexBridge.e2e.test.ts: the Codex hook bridge as a child process (lib/clients/codex/bridge.cjs). Moved here
 // from clientCodexBridge.test.ts by CX-SEC-1, so the unit file starts no process.
