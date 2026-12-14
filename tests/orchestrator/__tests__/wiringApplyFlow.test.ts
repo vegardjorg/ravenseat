@@ -34,7 +34,13 @@ function project(registry: string) {
   const scratch = path.join(folder, 'scratch');
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
-  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const configFile = path.join(folder, 'queue.config.json');
+  const env = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts') } as NodeJS.ProcessEnv;
+  delete env.QUEUE_SCRATCHPAD;
+  delete env.QUEUE_SESSION;
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g(['init', '-q', '-b', 'develop']);
   // The CLI commits without -c flags: the identity and line endings live in the repo's own config.
   g(['config', 'user.name', 'queue-test']);
@@ -47,12 +53,8 @@ function project(registry: string) {
   const wiring = WI.mergeItems([], WI.parseWiring(REPORT).items, { now: '2026-01-01T00:00:00.000Z' }).items;
   const task = { id: 'A', title: 'Task A', domain: 'd', class: 'K', status: 'review', mission: 'm', depends_on: [], waiting_on: [], owned_files: [], started: '2026-01-01T00:00:00.000Z', branch: 'queue/A', scratchpad: scratch, wiring };
   fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }));
-  const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
   fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), REPORT);
-  const env = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts') } as NodeJS.ProcessEnv;
-  delete env.QUEUE_SCRATCHPAD;
-  delete env.QUEUE_SESSION;
   const run = (args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env, cwd: folder });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
