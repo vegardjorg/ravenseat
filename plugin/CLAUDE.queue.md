@@ -72,7 +72,7 @@ Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave
 - Never `npm install` in a worktree (shared folders are links). Clean up worktrees only with
   `ravenseat cleanup-worktree`.
 - Never kill processes by pattern; stop only the pid you started.
-- Helpers for analysis, measurement or research outside a task: `subagent_type: researcher`, never general-purpose; name the folder it may write to.
+- Helpers for analysis, measurement or research outside a task: subagent_type `researcher`, never general-purpose; name the folder it may write to.
 - `ravenseat gates`, `receive` and `merge`: run them in the foreground with Bash timeout 600000, never `run_in_background`
   or a poll loop. On a `RUNNING` line, run its `Next:` command with the Bash timeout it names.
   Orchestrator only: run a RUNNING line's `In the background:` command with `run_in_background`; exit 75 is never green, rerun it.
