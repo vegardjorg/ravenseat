@@ -10,7 +10,8 @@
 //   detectChecks({ exists, read, list? })  the project's own check commands (Node/TypeScript, Python, Go, Rust, .NET), each with its
 //                                      source; in a monorepo also the packages' (TTM-4, lib/workspaces.js) and `workspace`
 //   gateLists(checks, targeted)        those commands as gates.quick and gates.full
-//   targetedTest({ exists, read })     the targeted vitest quick test gate (`--changed {base}`), or null (base1)
+//   targetedTest({ exists, read })     the targeted quick test gate (vitest `--changed {base}`, jest `--changedSince
+//                                      {base}`), or null (base1, MERGE-REUSE-1)
 //   fastProof({ exists, read, quick })  whether the delta proof before push (DP-1) works with that quick list (DP-3)
 //   gatePrograms(commands), programFound(p, o)   the programs gate commands start, and whether one is installed
 //                                      (doctor's gates line, cli/doctorBaseline.mjs); nothing is run
@@ -190,20 +191,48 @@ function gateLists(checks, targeted = null) {
  * fills {base} with the base commit in a quick or delta run and runs the whole suite without one (lib/deltaClass.js
  * fillBase). Only when the runner is vitest and package.json's test script is itself a plain vitest run
  * (lib/deltaClass.js bareVitest, not through another script): then the gate keeps the script's own arguments. Through
- * npx, which finds the project's own vitest whatever the package manager. null otherwise (jest, pytest: not yet).
+ * npx, which finds the project's own vitest whatever the package manager.
+ * MERGE-REUSE-1 (owner 13.12): a Jest project gets the same narrow quick gate, `npx jest --changedSince {base}`
+ * (jestTargeted), so a non-Vitest project does not run its whole suite in every quick gate. null otherwise (pytest and
+ * the rest: not yet).
  * Friction: none here; it is a proposal that `kickstart gates --apply` writes only on the owner's word.
  * @param {{ exists: (f: string) => boolean, read: (f: string) => string|null }} fsLike
  * @returns {string|null}
  */
 function targetedTest({ exists, read }) {
-  if (!/(?:^|\s)vitest /.test(require('./fixTests.js').suggestCommand({ exists, read }) ?? '')) return null;
+  const runner = require('./fixTests.js').suggestCommand({ exists, read }) ?? '';
   const script = String(parseJson(read('package.json') ?? '')?.scripts?.test ?? '').trim();
+  if (/(?:^|\s)jest /.test(runner)) return jestTargeted(script);
+  if (!/(?:^|\s)vitest /.test(runner)) return null;
   const DC = require('./deltaClass.js');
   if (!/^(?:npx\s+)?vitest\s/.test(script) || !DC.bareVitest(script)) return null;
   const parts = [/^npx\s/.test(script) ? script : `npx ${script}`, '--changed {base}'];
   if (!/(?:^|\s)--passWithNoTests\b/.test(script)) parts.push('--passWithNoTests');
   const command = parts.join(' ');
   return DC.bareVitest(command) ? command : null;
+}
+
+/**
+ * Options that make a Jest run something other than a plain run of the suite: watch modes, its own change selection
+ * (which `--changedSince {base}` replaces), a listing, a coverage run (whose thresholds a part of the suite can miss) or
+ * output that is not the default reporter. A script with one of them gets no targeted form.
+ */
+const JEST_NOT_PLAIN = /(?:^|\s)(?:--watch\w*|--onlyChanged|-o|--changedSince\S*|--lastCommit|--findRelatedTests|--listTests|--coverage\S*|--collectCoverage\S*|--json|--outputFile\S*|--reporters?\S*|--showConfig|--clearCache|--init)(?=\s|=|$)/;
+
+/**
+ * MERGE-REUSE-1: the targeted quick gate for a Jest project: package.json's test script, when it is a plain `jest` run
+ * (no shell text, no option in JEST_NOT_PLAIN), run through npx with `--changedSince {base}` and `--passWithNoTests`.
+ * gates.mjs fills {base} as for vitest (lib/deltaClass.js fillBase: a flag value), and without a base drops the flag, so
+ * the full gate and a run with no base run the whole suite. null for any other form. Pure.
+ * @param {string} script the test script
+ * @returns {string|null}
+ */
+function jestTargeted(script) {
+  const s = String(script ?? '').trim();
+  if (!/^(?:npx\s+)?jest(?:\s|$)/.test(s) || /[;&|`$<>(){}\r\n'"\\]/.test(s) || JEST_NOT_PLAIN.test(s)) return null;
+  const parts = [/^npx\s/.test(s) ? s : `npx ${s}`, '--changedSince {base}'];
+  if (!/(?:^|\s)--passWithNoTests\b/.test(s)) parts.push('--passWithNoTests');
+  return parts.join(' ');
 }
 
 /**

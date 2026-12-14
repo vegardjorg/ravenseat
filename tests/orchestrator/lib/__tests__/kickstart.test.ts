@@ -136,10 +136,55 @@ describe('base1: kickstart proposes the targeted vitest quick gate ({base})', ()
     const plain = K.fastProof({ ...r, quick: ['npm test'] });
     expect(plain).toMatchObject({ state: 'ready', command: 'npm test', targeted: T });
     expect(plain.say).toContain(`\`${T}\``);
-    // jest stays "not yet", with nothing proposed.
+    // jest: the delta proof stays "not yet" (it reads vitest's output only); the targeted quick gate is MERGE-REUSE-1's.
     const jest = repo({ 'package.json': JSON.stringify({ scripts: { test: 'jest' } }) });
     expect(K.fastProof({ ...jest, quick: ['npm test'] })).toMatchObject({ state: 'other-runner' });
-    expect(K.targetedTest(jest)).toBeNull();
+  });
+});
+
+// MERGE-REUSE-1 (owner 13.12): a Jest project got no targeted quick gate (targetedTest was vitest only), so every quick
+// gate ran its whole suite. Now the plain jest test script gets `--changedSince {base}`, which gates.mjs fills or drops.
+describe('MERGE-REUSE-1: kickstart proposes the targeted jest quick gate ({base})', () => {
+  const jestPkg = (test: string, dev = true) =>
+    ({ 'package.json': JSON.stringify({ scripts: { test }, ...(dev ? { devDependencies: { jest: '29' } } : {}) }) });
+  const J = 'npx jest --changedSince {base} --passWithNoTests';
+  const DC = require('../../../../plugin/scripts/orchestrator/lib/deltaClass.js');
+
+  it('a plain jest script gets `--changedSince {base}` and --passWithNoTests once, also without jest in the dependencies', () => {
+    expect(K.targetedTest(repo(jestPkg('jest')))).toBe(J);
+    expect(K.targetedTest(repo(jestPkg('jest', false)))).toBe(J);
+    expect(K.targetedTest(repo(jestPkg('npx jest --passWithNoTests')))).toBe('npx jest --passWithNoTests --changedSince {base}');
+    expect(K.targetedTest(repo(jestPkg('jest --runInBand src')))).toBe('npx jest --runInBand src --changedSince {base} --passWithNoTests');
+  });
+
+  it('nothing for a jest script that is not a plain run, or for another script form', () => {
+    for (const test of [
+      'jest --watch',
+      'jest --watchAll',
+      'jest -o',
+      'jest --onlyChanged',
+      'jest --changedSince=main',
+      'jest --coverage',
+      'jest --json --outputFile=r.json',
+      'jest && echo ok',
+      'cross-env CI=1 jest',
+      'npm run unit',
+      'jestify',
+    ])
+      expect(K.targetedTest(repo(jestPkg(test))), test).toBeNull();
+  });
+
+  it('gates.mjs fills the jest form with a base and runs the whole suite without one', () => {
+    const sha = 'a'.repeat(40);
+    expect(DC.fillBase(J, sha)).toMatchObject({ command: `npx jest --changedSince ${sha} --passWithNoTests`, filled: true });
+    expect(DC.fillBase(J, null)).toMatchObject({ command: 'npx jest --passWithNoTests', fallback: true });
+  });
+
+  it('gateLists puts it in quick; full keeps the whole suite', () => {
+    const r = repo(jestPkg('jest'));
+    const lists = K.gateLists(K.detectChecks(r).checks, K.targetedTest(r));
+    expect(lists.quick).toContain(J);
+    expect(lists.full).not.toContain(J);
   });
 });
 
