@@ -335,3 +335,28 @@ describe('a glob in owned_files (OWN-3)', () => {
     expect(p.task('G-3').owned_files).toEqual(['src/a.ts', 'src/b.ts']);
   });
 });
+
+describe('the queue rules at add (TOKEN-8)', () => {
+  it('add --rules prints the mode and the projects from the live config', () => {
+    const full = project('full').fromMain('add', '--rules');
+    expect(full.code, full.out).toBe(0);
+    expect(full.out).toContain('mode: full');
+    expect(full.out).toContain('projects: p');
+    expect(full.out).toMatch(/content_min up to 10 is too small/);
+    expect(project('lite').fromMain('add', '--rules').out).toContain('mode: lite');
+  });
+
+  it('a file with 3 tasks, 2 invalid, reports both errors with the rules and writes nothing', () => {
+    const p = project('full');
+    const ok = { id: 'V-1', title: 'ok', domain: 'x', class: 'K', mission: 'm', project: 'p', feature: 'f', content_min: 90 };
+    const bad1 = { id: 'V-2', title: 'no domain', class: 'K', mission: 'm', project: 'p', feature: 'f', content_min: 90 };
+    const bad2 = { id: 'V-3', title: 'bad project', domain: 'x', class: 'K', mission: 'm', project: 'nope', feature: 'f', content_min: 90 };
+    const r = p.fromMain('add', '--json', JSON.stringify([ok, bad1, bad2]));
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('V-2: domain missing');
+    expect(r.out).toContain('V-3');
+    expect(r.out).toContain('3 tasks checked together, none written');
+    expect(r.out).toContain('QUEUE RULES (add)');
+    for (const id of ['V-1', 'V-2', 'V-3']) expect(p.task(id)).toBeUndefined();
+  });
+});

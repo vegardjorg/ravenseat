@@ -1055,7 +1055,36 @@ function addCheckLines(
   return { errors, lines };
 }
 
+/**
+ * TOKEN-8: the QUEUE RULES block of `add`: mode, projects, required fields, the size and value limits and the batch queue
+ * rule, from the live config, the project register and the same constants the validation uses (lib/logic/batch.js,
+ * lib/logic/validate.js). Printed by `add --rules` and under the first add error.
+ * @param {{ config?: object, projects?: object, ravenseat?: string }} o
+ */
+function addRulesText({ config = {}, projects = {}, ravenseat = 'ravenseat' } = {}) {
+  const B = require('./logic/batch.js');
+  const lite = require('./liteMode.js').isLite(config);
+  const ids = Object.keys(projects ?? {});
+  const lines = ['QUEUE RULES (add)', `  mode: ${lite ? 'lite' : 'full'}`];
+  if (lite) {
+    lines.push(`  format: ${ravenseat} add "<title>" [--mission ...] [--priority 1-10] [--files a,b]; no small-task guard, no batch queue`);
+    lines.push(`  projects: ${ids.length ? ids.join(', ') : '(none; tasks go to "tasks")'}`);
+    return lines.join('\n');
+  }
+  lines.push(`  format: ${ravenseat} add --file <task.json> (one task, a list, or { "tasks": [...] }) or --json '{...}'; a title alone works only in lite mode`);
+  lines.push('  required: id, title, domain, class (K, D, D+, U), mission (text or path)');
+  lines.push('  also needed: project (one of the list below) and feature (short text)');
+  lines.push(`  projects: ${ids.length ? ids.join(', ') : '(none registered)'}`);
+  const sizes = Object.keys(B.BATCH_MEASURE).map((c) => `${c} ${B.BATCH_MEASURE[c].min} min`).join(', ');
+  lines.push(`  size: content_min up to ${B.SMALL_FIX_MIN} is too small to queue: fix it now or set "batched": true`);
+  lines.push(`  value: with value ${B.SMALL_LOW_VALUE} or lower and content_min below the class minimum (${sizes}; D+ exempt) set "batched": true`);
+  lines.push('  own track on purpose: "own_track": "<reason>"');
+  lines.push('  batch: add a list in one file; every task is checked, all errors come in one answer, and nothing is written unless all pass');
+  return lines.join('\n');
+}
+
 module.exports = {
+  addRulesText,
   MAX_NAMED,
   SIZE_NOT_SET,
   MAX_TASK_MIN,
