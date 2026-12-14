@@ -234,6 +234,9 @@ if (command === 'init') {
   (await import('./cli/stallWatch.mjs')).cmdStallWatch();
 } else if (command === 'pulse-check') {
   (await import('./cli/pulseCheck.mjs')).cmdPulseCheck();
+} else if (command === 'status') {
+  // ---- TOKEN-6: what runs, where it waits and why (gate lanes, wait-mode runs, active tasks), read-only ----
+  (await import('./cli/status.mjs')).cmdStatus();
 } else if (command === 'since') {
   (await import('./cli/since.mjs')).cmdSince();
 } else if (command === 'orchestrator') {

@@ -48,6 +48,7 @@ const GROUPS = [
       { cmd: 'fill', usage: 'fill --scratchpad <dir>', text: 'start as many tracks as the limits allow' },
       { cmd: 'receive', usage: 'receive <id>', text: 'take in a finished track (ravenseat reruns the quick gates on its tip: gate_check) and build the review package' },
       { cmd: 'merge', usage: 'merge <id>', text: 'merge a reviewed track, run the gates, set it done' },
+      { cmd: 'status', usage: 'status [--gates|--runs|--agents]', text: 'what runs, where it waits and why (gate slots, runs, tracks)' },
     ],
   },
 ];
@@ -93,7 +94,7 @@ const QUEUE_COMMANDS = [
   'cloud-package', 'compact', 'conflicts', 'continue', 'controls', 'cost', 'decide', 'deliver', 'deliveries', 'diagnose', 'doctor', 'draft-result', 'edit', 'edit-many', 'explain', 'external',
   'fill', 'finding', 'focus', 'fold', 'follow', 'forecast', 'gate', 'guards', 'guidance', 'handover', 'heavy', 'helpers', 'info', 'init', 'inspection', 'issues', 'instructions', 'kickstart', 'limit', 'machine', 'merge', 'migr', 'mode', 'next', 'next-migr',
   'orchestrator', 'owner-log', 'park', 'pause', 'pick', 'pickable', 'pin-local', 'plan', 'pr', 'private', 'project', 'projects', 'proposals', 'pulse-check', 'qa', 'question', 'rank', 'receive', 'relay',
-  'release', 'release-notes', 'rescue', 'resolutions', 'resolve', 'resume', 'review-item', 'run', 'schedule', 'secrets', 'set', 'settings', 'share', 'show', 'since', 'start', 'state', 'stats', 'store', 'surface', 'sync', 'task-checks', 'test', 'tidy', 'trackFile', 'triage', 'unblock', 'undo', 'unlock', 'update', 'wait', 'wiring', 'xreview',
+  'release', 'release-notes', 'rescue', 'resolutions', 'resolve', 'resume', 'review-item', 'run', 'schedule', 'secrets', 'set', 'settings', 'share', 'show', 'since', 'start', 'state', 'stats', 'status', 'store', 'surface', 'sync', 'task-checks', 'test', 'tidy', 'trackFile', 'triage', 'unblock', 'undo', 'unlock', 'update', 'wait', 'wiring', 'xreview',
 ];
 
 /** Short names ravenseat.mjs maps to a script file (ravenseat board = queue-board.mjs). */
