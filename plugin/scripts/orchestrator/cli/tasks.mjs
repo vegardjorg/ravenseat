@@ -546,6 +546,7 @@ export function cmdAdd() {
     };
   });
   for (const l of fragLines) console.log(l);
+  for (const l of require('./lib/taskSize.js').addWarnings(newOnes)) console.log(l);
   if (fragMigrated)
     try {
       fs.writeFileSync(fragMarker, `${fragMigrated}\n`);

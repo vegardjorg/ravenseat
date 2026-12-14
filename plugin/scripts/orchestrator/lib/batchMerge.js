@@ -845,6 +845,7 @@ function writeDoneRecord(ox, { verified, commit = null, resume = false, now = Da
   if (commit) ox.merge_commit = commit;
   if (batch) ox.merge_batch = { tip: batch.tip, base: batch.base, tasks: [...(batch.tasks ?? [])], at: ox.t_merge };
   if (diffLines != null) ox.diff_lines = diffLines;
+  if (diffLines != null) { const r = require('./taskSize.js').linesPerContentMin(ox); if (r != null) ox.lines_per_content_min = r; }
   // The files the task actually changed (lib/ownershipHints.js): `add` uses them to suggest owned_files for new tasks.
   if (name != null) ox.changed_files = require('./ownershipHints.js').changedFilesOf(String(name).split(/\r?\n/));
   const tReview = typeof reviewStart === 'function' ? reviewStart(ox) : reviewStart;
