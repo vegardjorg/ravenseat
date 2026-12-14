@@ -232,6 +232,19 @@ describe('queue.mjs cancel and edit --answer-json', () => {
     expect(find('E-3').edited_at).toBeUndefined();
   }, 60_000);
 
+  // GRANT-FILTER-1 review M1: the approval record (approved_by + approved) is written only by `approve`; --json cannot
+  // set it, or lib/grantDecision.js ownerApproved would see an owner approval that never happened.
+  it('edit --json drops approved_by and approved: the task stays unapproved', async () => {
+    const r = await ravenseat('edit', 'E-1', '--json', '{"approved_by":"owner","approved":"t"}', '--by', 'test');
+    expect(r.status).toBe(1);
+    expect(find('E-1').approved_by).toBeUndefined();
+    expect(find('E-1').approved).toBeUndefined();
+    expect((await ravenseat('edit', 'E-1', '--json', '{"value":5,"approved_by":"owner","approved":"t"}', '--by', 'test')).status).toBe(0);
+    expect(find('E-1').value).toBe(5);
+    expect(find('E-1').approved_by).toBeUndefined();
+    expect(find('E-1').approved).toBeUndefined();
+  }, 60_000);
+
   // Owner 22.11 (rest1 question 2): edit-many run by the owner stamps edited_at like one owner edit; an agent's run, a
   // task the file leaves as it was and a run from a track worktree do not.
   it('edit-many by the owner stamps edited_at on the tasks it changed; another --by, a no-op and a track branch do not', async () => {
