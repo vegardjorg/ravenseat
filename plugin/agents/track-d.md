@@ -31,6 +31,12 @@ branch, merging and pushing; you only do your track.
   or it cannot start) or a command needs a Windows-only cmdlet (for example `Get-CimInstance`), and say why in
   `track-result.md`. The push guard denies PowerShell lines it cannot read (`$env:X = …`, `$LASTEXITCODE`, `$_` in a
   script block, a variable as the command); in Bash write `X=value command` instead.
+- **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
+  (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,
+  heredocs (`<<EOF`), `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no
+  `&&` or `;` in git lines. Commit with `git commit -m "<text>" -- <paths>`; test with `npx vitest run <files>`.
+- **Edit anchors:** use the shortest unique `old_string` around the real change; more lines only for similar
+  functions or repeated blocks.
 - Gates (TPL-1, every class): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files,
   stops at the first red one), the task's done command and your targeted tests, then deliver with `gates=TARGETED`.
   Never run the quick or the full gate yourself: `ravenseat receive` runs the gate on your delivered tip, and the full
