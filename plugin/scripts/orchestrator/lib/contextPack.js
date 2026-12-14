@@ -54,11 +54,67 @@ const dirOf = (p) => {
 
 /** The line (1-based) where `name` is defined in the file, or null. */
 function definitionLine(lines, name) {
-  const re = new RegExp(
-    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+${name.replace(/\$/g, '\\$')}\\b`,
-  );
+  const re = defRegex(name);
   for (let i = 0; i < lines.length; i++) if (re.test(lines[i])) return i + 1;
   return null;
+}
+
+function defRegex(name) {
+  return new RegExp(
+    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+${name.replace(/\$/g, '\\$')}\\b`,
+  );
+}
+
+/**
+ * CTX-START-1: where a `name` that was at `line` of a file is now (pure). A name is only trusted when exactly one
+ * declaration of it is in the same file: 'same' (still at the line), 'moved' (one match elsewhere), 'ambiguous'
+ * (several: `candidates`), 'gone' (none). The result only updates navigation, never the validity of an approval.
+ * @param {string} text the file's current text
+ * @param {string} name
+ * @param {number} line the 1-based line the reference named
+ * @returns {{ status: 'same' | 'moved' | 'ambiguous' | 'gone', line?: number, candidates?: number[] }}
+ */
+function resolveMoved(text, name, line) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const re = defRegex(name);
+  const hits = [];
+  for (let i = 0; i < lines.length; i++) if (re.test(lines[i])) hits.push(i + 1);
+  if (hits.includes(line)) return { status: 'same', line };
+  if (hits.length === 1) return { status: 'moved', line: hits[0] };
+  if (hits.length > 1) return { status: 'ambiguous', candidates: hits.slice(0, 3) };
+  return { status: 'gone' };
+}
+
+const REF_FILE = '[\\w@./-]+\\.(?:js|mjs|cjs|ts|tsx|jsx|mts|cts)';
+
+/**
+ * `file:line name` references in a mission or review text (pure): [{ file, line, name }]. The name is the identifier
+ * right after the line number (optionally in backticks or after `(`); a reference without a name is not listed.
+ * @param {string} text
+ */
+function parseRefs(text) {
+  const re = new RegExp(`(${REF_FILE}):(\\d+)(?:[\\s:,(\`'"]+)(${ID})`, 'g');
+  const out = [];
+  const seen = new Set();
+  let m;
+  while ((m = re.exec(String(text ?? '')))) {
+    const key = `${m[1]}:${m[2]}:${m[3]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ file: posix(m[1]), line: Number(m[2]), name: m[3] });
+  }
+  return out;
+}
+
+/** Code files named in a text (the mission and the read-first list), as navigation candidates only (pure). */
+function namedFiles(text, exists, max = 3) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(new RegExp(REF_FILE, 'g'))) {
+    const p = posix(m[0]);
+    if (!out.includes(p) && !isTestFile(p) && exists(p)) out.push(p);
+    if (out.length >= max) break;
+  }
+  return out;
 }
 
 /**
@@ -309,9 +365,19 @@ function buildPack(o) {
 
   // Sections, one per owned file.
   const sections = [];
+  const facts = new Map(); // CTX-START-1: what startBlock shows, per owned code file
   for (const f of files) {
     const lines = [`## ${f}`];
     const text = o.read(f);
+    if (text !== null && text !== undefined && CODE_EXT.test(f) && !isTestFile(f)) {
+      facts.set(f, {
+        lineCount: text.replace(/\r?\n$/, '').split(/\r?\n/).length,
+        exports: exportNames(text),
+        importers: [...importers.get(f)].filter((p) => !isTestFile(p)).sort(),
+        tests: [...tests.get(f)].sort(),
+        imports: importSpecs(text, o.scan ?? null).filter((s) => /^\.\.?\//.test(s)),
+      });
+    }
     if (text === null || text === undefined) {
       lines.push('- new file (not in the tree yet)');
     }
@@ -361,6 +427,8 @@ function buildPack(o) {
       `${o.scanner ? ` via ${o.scanner}` : ''}, git log), not by a model. A map to start from: open a file before you ` +
       'edit it, and the gate may pick more tests than listed here.',
   ];
+  if (o.navOnly)
+    header.push('', 'The files below are not owned by this task: they are named in its mission, shown for navigation only.');
   if (patterns.length) header.push('', ...patterns.map((p) => `- ${p}: a folder or pattern, not mapped`));
   const head = `${header.join('\n')}\n`;
 
@@ -385,7 +453,119 @@ function buildPack(o) {
     const end = footer();
     text = `${text.slice(0, Math.max(0, maxChars - end.length - 2))}\n${end}`.slice(0, maxChars);
   }
-  return { text, cut };
+  return { text, cut, facts };
+}
+
+const START_MAX_CHARS = 1100;
+const lineClip = (s, n) => clip(String(s).trim().replace(/\s+/g, ' '), n);
+
+/** The `describe/it/test` title line (1-based line, title) of a test text that best fits `name`, or null (pure). */
+function pickTest(text, name) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const re = /^\s*(?:it|test)(?:\.\w+)?\(\s*(['"`])(.+?)\1/;
+  let first = null;
+  for (let i = 0; i < lines.length; i++) {
+    const m = re.exec(lines[i]);
+    if (!m) continue;
+    if (m[2].includes(name)) return { line: i + 1, title: m[2] };
+    first = first ?? { line: i + 1, title: m[2] };
+  }
+  return first;
+}
+
+/**
+ * CTX-START-1: the start block under the READY line (pure; lines, about 1,000 characters at most): roots, files that
+ * exist only in the main tree, per owned file its size and local imports, per symbol the definition (file:line and
+ * signature), one real call, one related test with the exact run command, moved references and the map's path.
+ * No mandatory read, no model: it only repeats what buildPack already read.
+ * @param {object} o
+ * @param {Map<string, object>} o.facts from buildPack
+ * @param {(p: string) => string | null} o.read
+ * @param {string[]} [o.mainOnly] known root files that exist in the main tree and are missing in the worktree
+ * @param {string} [o.mainTree] the main tree's path, for the main-only line
+ * @param {string} [o.mission] mission text (symbol preference, moved references)
+ * @param {string | null} [o.runFiles] tests.runFiles of queue.config.json, `{files}` placeholder
+ * @param {string | null} [o.runner] detectRunner result
+ * @param {string} [o.packPath]
+ * @param {boolean} [o.navOnly] the files are candidates from the mission, not owned
+ * @returns {string[]}
+ */
+function startBlock(o) {
+  const out = [];
+  const facts = [...(o.facts ?? new Map())];
+  const mission = String(o.mission ?? '');
+  if (facts.length) {
+    const dirs = facts.map(([f]) => dirOf(f));
+    let root = dirs[0];
+    for (const d of dirs) while (root && d !== root && !d.startsWith(`${root}/`)) root = dirOf(root);
+    out.push(`Root  ${root || '.'}/ (all paths relative to the worktree root)${o.navOnly ? '; candidates from the mission, not owned' : ''}`);
+  }
+  if (o.mainOnly?.length)
+    out.push(`Main tree only (missing here, read by absolute path${o.mainTree ? ` under ${o.mainTree}` : ''}): ${o.mainOnly.join(', ')}`);
+  let shown = 0;
+  for (const [f, fact] of facts) {
+    if (shown >= 2) break;
+    shown++;
+    const imp = [...new Set(fact.imports)].slice(0, 4).join(', ');
+    out.push(`File  ${f} ${fact.lineCount} lines${imp ? `; imports ${imp}` : ''}`);
+    const ex = fact.exports.filter((e) => e.name !== 'default');
+    const fileLines = (o.read(f) ?? '').split(/\r?\n/);
+    const isFn = (e) => /\bfunction\b|=>/.test(fileLines[e.line - 1] ?? '');
+    const sym =
+      ex.find((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(mission)) ?? ex.find(isFn) ?? ex[0];
+    if (!sym) continue;
+    const text = o.read(f) ?? '';
+    const sig = (text.split(/\r?\n/)[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
+    out.push(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`);
+    const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
+    let use = null;
+    for (const c of fact.importers) {
+      const ct = o.read(c);
+      if (!ct) continue;
+      const cl = ct.split(/\r?\n/);
+      for (let i = 0; i < cl.length; i++) {
+        if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !defRegex(sym.name).test(cl[i])) {
+          use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
+          break;
+        }
+      }
+      if (use) break;
+    }
+    out.push(use ?? (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'));
+    const t = fact.tests[0];
+    if (t) {
+      const tt = o.read(t);
+      const pick = tt ? pickTest(tt, sym.name) : null;
+      out.push(`Test  ${t}${pick ? `:${pick.line}  ${lineClip(pick.title, 70)}` : ''}`);
+      // Only real import statements (a string literal in a test body is not a helper).
+      const helper = tt
+        ? [...tt.matchAll(/^\s*import\s[^;'"]*?from\s+['"](\.[^'"]+)['"]/gm)].map((m) => m[1]).find((s) => stemOf(s) !== stemOf(f))
+        : null;
+      const cmd = o.runFiles
+        ? o.runFiles.replace('{files}', t)
+        : o.runner
+          ? runCommand([t], o.runner)
+          : null;
+      out.push(`Run   ${cmd ?? 'test runner unknown: run the test file with the project command'}${helper ? `  (helper: ${helper})` : ''}`);
+    } else out.push('Test  none found (direct imports and name mentions only)');
+  }
+  // Moved references: `file:line name` in the mission, checked against the current text of the same file.
+  for (const r of parseRefs(mission)) {
+    const t = o.read(r.file);
+    if (!t) continue;
+    const m = resolveMoved(t, r.name, r.line);
+    if (m.status === 'moved') out.push(`Moved ${r.file}:${r.line} ${r.name} -> :${m.line}`);
+    else if (m.status === 'ambiguous') out.push(`Moved? ${r.file}:${r.line} ${r.name}: several matches at :${m.candidates.join(', :')}`);
+    if (out.length > 14) break;
+  }
+  if (o.packPath) out.push(`Map   ${o.packPath}`);
+  if (out.join('\n').length > START_MAX_CHARS) {
+    const keep = out.filter((l) => l.startsWith('Map'));
+    const body = out.filter((l) => !l.startsWith('Map'));
+    while (body.length && [...body, ...keep].join('\n').length > START_MAX_CHARS) body.pop();
+    return [...body, ...keep];
+  }
+  return out;
 }
 
 /**
@@ -430,6 +610,11 @@ function detectRunner(root) {
  * @param {number} [o.maxChars]
  * @param {number} [o.timeLimitMs]
  * @param {number} [o.started] Date.now() when the work started (to count the scanner load)
+ * @param {string} [o.mission] CTX-START-1: mission text (symbol choice and moved references in the start block)
+ * @param {string[]} [o.mainOnly] known root files that exist only in the main tree
+ * @param {string} [o.mainTree]
+ * @param {string | null} [o.runFiles] tests.runFiles of queue.config.json
+ * @param {boolean} [o.navOnly] the files are mission candidates, not owned
  * @returns {Promise<{ file?: string, ms: number, cut: string[], error?: string }>}
  */
 async function writeContextPack(o) {
@@ -503,6 +688,7 @@ async function writeContextPack(o) {
       exists,
       scan: o.scan ?? null,
       scanner: o.scan ? 'scripts/test-changed.mjs scanCode' : 'a regex',
+      navOnly: o.navOnly,
       runner: detectRunner(o.root),
       maxChars: o.maxChars,
       deadline: t0 + Math.round(limit * 0.7),
@@ -522,7 +708,23 @@ async function writeContextPack(o) {
     fs.mkdirSync(o.folder, { recursive: true });
     const file = path.join(o.folder, 'context-pack.md');
     fs.writeFileSync(file, text);
-    return { file, ms, cut: pack.cut };
+    let start = [];
+    try {
+      start = startBlock({
+        facts: pack.facts,
+        read,
+        mainOnly: o.mainOnly,
+        mainTree: o.mainTree,
+        mission: o.mission,
+        runFiles: o.runFiles,
+        runner: detectRunner(o.root),
+        packPath: file,
+        navOnly: o.navOnly,
+      });
+    } catch {
+      // error-ignored: the start block is a help; the map itself is written
+    }
+    return { file, ms, cut: pack.cut, start };
   } catch (e) {
     return { ms: Date.now() - t0, cut: [], error: String(e?.message ?? e) };
   }
@@ -534,6 +736,10 @@ module.exports = {
   exportNames,
   importSpecs,
   resolveSpec,
+  resolveMoved,
+  parseRefs,
+  namedFiles,
+  startBlock,
   isTestFile,
   runCommand,
   parseLog,

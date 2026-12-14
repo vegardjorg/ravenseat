@@ -1,0 +1,1 @@
+Added: prepare-track prints a short start block under READY (roots, main-tree-only files, definition, one call, one test with the project's run command) and finds a moved `file:line name` reference again by name when unique.

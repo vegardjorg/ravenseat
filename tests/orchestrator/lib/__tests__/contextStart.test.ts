@@ -1,0 +1,89 @@
+// CTX-START-1: the start block under the READY line and the moved-line lookup (pure logic, no process).
+import { createRequire } from 'node:module';
+import { describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const CP = require('../../../../plugin/scripts/orchestrator/lib/contextPack.js') as any;
+
+describe('resolveMoved', () => {
+  const text = ['// head', 'const a = 1;', '', 'export function ownerPending(x) {', '  return x;', '}'].join('\n');
+
+  it('keeps a line that is still right', () => {
+    expect(CP.resolveMoved(text, 'ownerPending', 4)).toEqual({ status: 'same', line: 4 });
+  });
+
+  it('finds a moved definition by name when it is unique', () => {
+    expect(CP.resolveMoved(text, 'ownerPending', 29)).toEqual({ status: 'moved', line: 4 });
+  });
+
+  it('shows alternatives instead of a guess when the name is defined twice', () => {
+    const two = `${text}\nfunction ownerPending() {}\n`;
+    const r = CP.resolveMoved(two, 'ownerPending', 29);
+    expect(r.status).toBe('ambiguous');
+    expect(r.candidates).toEqual([4, 7]);
+  });
+
+  it('says gone when the name is not defined in the file', () => {
+    expect(CP.resolveMoved(text, 'missing', 3).status).toBe('gone');
+  });
+});
+
+describe('parseRefs and namedFiles', () => {
+  it('reads file:line name references and skips ones without a name', () => {
+    const refs = CP.parseRefs('see lib/a.js:29 `ownerPending` and lib/b.ts:5: x, also lib/c.js:7.');
+    expect(refs.map((r: any) => `${r.file}:${r.line}:${r.name}`)).toEqual(['lib/a.js:29:ownerPending', 'lib/b.ts:5:x']);
+  });
+
+  it('lists existing code files named in a text, not tests', () => {
+    const exists = (p: string) => p !== 'gone.js';
+    const got = CP.namedFiles('a/x.js, gone.js, a/x.test.ts and b/y.mjs', exists);
+    expect(got).toEqual(['a/x.js', 'b/y.mjs']);
+  });
+});
+
+describe('startBlock', () => {
+  const files: Record<string, string> = {
+    'src/a.js': "import { h } from './h.js';\nexport function doIt(x) {\n  return x;\n}\n",
+    'src/user.js': "import { doIt } from './a.js';\nconst r = doIt(2);\n",
+    'tests/a.test.ts': "import { x } from './helper';\nimport { doIt } from '../src/a.js';\nit('does it', () => {});\n",
+  };
+  const read = (p: string) => files[p] ?? null;
+  const pack = CP.buildPack({
+    track: 'T',
+    owned: ['src/a.js'],
+    read,
+    files: Object.keys(files),
+    grep: () => Object.keys(files),
+    log: () => '',
+  });
+
+  it('shows root, definition, a real call, a test with the project command and the map', () => {
+    const lines: string[] = CP.startBlock({
+      facts: pack.facts,
+      read,
+      mainOnly: ['queue.config.json', 'plans/'],
+      runFiles: 'npx vitest run {files}',
+      packPath: '/tmp/map.md',
+    });
+    const text = lines.join('\n');
+    expect(text).toContain('Root  src/');
+    expect(text).toContain('queue.config.json, plans/');
+    expect(text).toContain('src/a.js 4 lines');
+    expect(text).toContain('Def   src/a.js:2  function doIt(x) {');
+    expect(text).toContain('Use   src/user.js:2');
+    expect(text).toContain('Test  tests/a.test.ts:3  does it');
+    expect(text).toContain('Run   npx vitest run tests/a.test.ts  (helper: ./helper)');
+    expect(text.endsWith('Map   /tmp/map.md')).toBe(true);
+    expect(text.length).toBeLessThan(1100);
+  });
+
+  it('does not guess a runner command when none is known', () => {
+    const text = CP.startBlock({ facts: pack.facts, read, runner: null }).join('\n');
+    expect(text).toContain('test runner unknown');
+  });
+
+  it('reports a moved mission reference by name', () => {
+    const text = CP.startBlock({ facts: pack.facts, read, mission: 'bug at src/a.js:29 doIt' }).join('\n');
+    expect(text).toContain('Moved src/a.js:29 doIt -> :2');
+  });
+});
