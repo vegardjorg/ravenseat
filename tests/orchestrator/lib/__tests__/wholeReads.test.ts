@@ -11,6 +11,7 @@
 // The fixtures are synthetic transcripts in Claude Code's JSONL shape, with neutral paths.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost');
@@ -217,7 +218,7 @@ describe('queue.mjs cost --reads from real files', () => {
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(path.join(root, 'src', 'big.js'), 'x\n'.repeat(1000));
     fs.writeFileSync(path.join(root, 'src', 'small.js'), 'y\n'.repeat(10));
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ resolved: [], projects: {}, tasks: [] }));
+    seedQueue(folder, { projects: {} });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, '{}');
     const tr = path.join(folder, 'transcripts');

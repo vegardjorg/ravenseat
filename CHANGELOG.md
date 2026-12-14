@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - fewer hook processes per tool call: the push guard runs the dialog-shape and owner-first checks itself, owner-first starts only for agent calls, the context hook records the thinking level and the dialog alert records approval waits.
 - 24 more lib test files seed their start queue with seedQueue instead of hand-written queue JSON; the raw-write ratchet baseline drops accordingly.
 - 18 board.* display switches are no longer settings (their defaults always apply); `ravenseat board-setting` and the optional Blocked column are gone, and `ravenseat doctor` names a retired key still in queue.config.json in one INFO line (`settings prune --yes` removes it).
+- 29 more lib tests (questionActions through writeWarn) seed their start queue with seedQueue; the raw-seed ratchet baseline is lowered to match.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

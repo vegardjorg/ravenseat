@@ -12,6 +12,7 @@
 // Everything runs against a temporary git repo (git check-ignore is real), never the real project.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,7 +56,7 @@ function project(config: Record<string, unknown> = {}) {
   g('commit', '-q', '-m', 'start');
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  seedQueue(data, { projects: {} });
   const entry = (id: string, sources: object[]) => ({
     id,
     title: `Entry ${id}`,

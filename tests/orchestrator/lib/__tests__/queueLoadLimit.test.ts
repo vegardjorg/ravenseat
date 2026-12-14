@@ -9,6 +9,7 @@
 // the queue in a temporary folder (QUEUE_FOLDER) with the measurement replaced by QUEUE_LOAD.
 // =============================================================
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -180,7 +181,8 @@ describe('queue.mjs: the load guard', () => {
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-load-'));
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...queueWith(), next_migr: 100 }));
+    const { tasks, limits } = queueWith();
+    seedQueue(folder, { tasks, limits, extra: { next_migr: 100 } });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

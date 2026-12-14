@@ -4,6 +4,7 @@
 // (QUEUE_UPDATE_URL, honoured only for a loopback address), so no test goes on the network.
 // =============================================================
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -46,7 +47,7 @@ function project() {
   g('commit', '-q', '-m', 'start');
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A-1', status: 'waiting', class: 'K' }], projects: {} }));
+  seedQueue(data, { projects: {}, tasks: [{ id: 'A-1', title: 'A-1', domain: 'd', mission: 'm', status: 'waiting', class: 'K' }] });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, '{}');
   const env: NodeJS.ProcessEnv = {

@@ -13,6 +13,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Task = {
   id: string;
@@ -285,7 +286,9 @@ describe('queue.mjs: config key, ravenseat focus output and set (against a copy)
     folder = mkdtempSync(join(tmpdir(), 'queue-focus-end-'));
     const queue = finishedQueue();
     queue.tasks[0].status = 'running';
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...queue, next_migr: 1000 }, null, 2));
+    // The start queue, written the way add writes it (seedQueue, SEED-QUEUE-5).
+    const { tasks, projects, limits, ...extra } = queue;
+    seedQueue(folder, { tasks, projects, limits, extra: { ...extra, next_migr: 1000 } });
     configFile = null;
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));

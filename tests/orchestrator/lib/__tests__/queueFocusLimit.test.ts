@@ -22,6 +22,11 @@ import net from 'node:net';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { boardOpen, keyFileArgs } from './boardKey';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
+
+// A start queue built here, written the way init and add write it (seedQueue, SEED-QUEUE-5).
+const seedFrom = (folder: string, { tasks, projects, limits, ...extra }: Record<string, any>) =>
+  seedQueue(folder, { tasks, projects, limits, extra });
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as {
@@ -176,7 +181,7 @@ describe('the CLI: focus set, focus add and focus save', () => {
     }
   }
   const readQueue = () => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
-  const writeQueue = (q: unknown) => writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...(q as object), next_migr: 1000 }, null, 2));
+  const writeQueue = (q: Record<string, unknown>) => seedFrom(folder, { ...q, next_migr: 1000 });
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-focus-limit-'));
     writeQueue(makeQueue());
@@ -261,8 +266,7 @@ describe('the board API: POST /api/focus { plan }', () => {
       DISABLE_UPDATES: '1',
     };
     execFileSync(process.execPath, [QUEUE_MJS, 'init'], { cwd: root, env, stdio: 'ignore' });
-    const start = JSON.parse(readFileSync(queueFile(), 'utf8'));
-    writeFileSync(queueFile(), JSON.stringify({ ...start, ...makeQueue() }, null, 2));
+    seedFrom(folder, makeQueue());
     const port = await new Promise<number>((done) => {
       const s = net.createServer().listen(0, '127.0.0.1', () => {
         const p = (s.address() as net.AddressInfo).port;

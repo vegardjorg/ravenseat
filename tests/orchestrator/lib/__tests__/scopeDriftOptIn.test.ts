@@ -11,6 +11,7 @@
 // lite mode; (5) with both off, the reviewers and the write warnings are exactly as before.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -148,8 +149,7 @@ describe('V7 in the hook', () => {
     fs.mkdirSync(data);
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...own }));
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, resolved: [],
-      tasks: [{ id: 'A-1', title: 'a', status: 'running', class: 'K', domain: 'd', value: 5, content_min: 30, depends_on: [], waiting_on: [], owned_files: ['src/a.ts'], mission: 'x' }] }));
+    seedQueue(data, { now: '2026-01-01T00:00:00.000Z', tasks: [{ id: 'A-1', title: 'a', status: 'running', class: 'K', domain: 'd', owned_files: ['src/a.ts'], mission: 'x' }] });
     const sess = path.join(folder, 'tr', 'sess', 'subagents');
     fs.mkdirSync(sess, { recursive: true });
     fs.writeFileSync(path.join(sess, 'agent-ag1.jsonl'), JSON.stringify({ type: 'user', message: { content: 'You are track A-1. Read prompt-A-1.md.' } }) + '\n');

@@ -11,6 +11,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const RH = require('../../../../plugin/scripts/orchestrator/lib/logic/reviewHold.js') as any;
@@ -489,8 +490,10 @@ describe('queue.mjs park and continue on a task in review (against a copy)', () 
   const readQueue = () => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-review-hold-'));
-    const queue = queueWith([reviewTask('R-1'), reviewTask('R-2'), task('W-1')]);
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...queue, next_migr: 1000 }, null, 2));
+    // add stores evidence as one { type, ref } object (logic/evidence.js), not the list the unit fixture uses.
+    const inReview = (id: string) => reviewTask(id, { evidence: { type: 'test', ref: [`lib/__tests__/${id}.test.ts`] } });
+    const { tasks, projects, limits } = queueWith([inReview('R-1'), inReview('R-2'), task('W-1')]);
+    seedQueue(folder, { tasks, projects, limits, extra: { next_migr: 1000 } });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

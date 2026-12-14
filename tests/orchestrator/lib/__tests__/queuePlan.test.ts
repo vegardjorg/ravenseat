@@ -5,6 +5,7 @@
 // queue or the real register). See docs/plan-register.md.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
@@ -628,7 +629,8 @@ describe('queue.mjs plan …: against a copy in a temporary folder', () => {
     sources = join(folder, 'root');
     mkdirSync(join(sources, 'docs'), { recursive: true });
     writeFileSync(join(sources, 'docs', 'export-plan.md'), '# plan\n');
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(QUEUE, null, 2));
+    // add needs a mission; the plan commands do not read it (seedQueue, SEED-QUEUE-5).
+    seedQueue(folder, { now: QUEUE.changed, tasks: QUEUE.tasks.map((t) => ({ mission: 'x', ...t })), projects: QUEUE.projects, extra: { areas: QUEUE.areas, question: QUEUE.question } });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

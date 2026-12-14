@@ -11,6 +11,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Parked = { by: string; at: string; reason?: string; to?: string };
 type Task = {
@@ -177,6 +178,9 @@ const o = (id: string, extra: Partial<Task> = {}): Task => ({
   ...extra,
 });
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+// A start queue built here, written the way add writes it (seedQueue, SEED-QUEUE-5).
+const seedFrom = (folder: string, { tasks, projects, limits, ...extra }: Queue & Record<string, unknown>) =>
+  seedQueue(folder, { tasks, projects, limits, extra });
 const ids = (queue: Queue) => L.selectNext(queue, NOW).map((v) => v.id);
 
 // Two areas (goods, ui) and one project without an area (tool). Value drives the base score: ui tasks have
@@ -792,7 +796,7 @@ describe('queue.mjs: focus evaluate, focus clean and automatic removal (against 
     const queue = focusQueue(['project:warehouse', 'project:calendar', 'project:security']);
     setField(queue, 'SB-1', { status: 'done' });
     setField(queue, 'S-1', { status: 'proposed' });
-    writeQueue({ ...queue, next_migr: 1000 });
+    seedFrom(folder, { ...queue, next_migr: 1000 });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
@@ -877,7 +881,7 @@ describe('queue.mjs: area, areas, focus, park, continue (against a copy)', () =>
     const queue = reasonQueue();
     delete queue.areas;
     for (const p of Object.values(queue.projects!)) delete p.area;
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify({ ...queue, next_migr: 1000 }, null, 2));
+    seedFrom(folder, { ...queue, next_migr: 1000 });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

@@ -5,6 +5,7 @@
 // writing, without a register) against a copy in a temporary folder (never the real INDEX or the real register).
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -259,7 +260,7 @@ describe('make-index.mjs', () => {
     index = join(folder, 'root', 'docs', 'INDEX.md');
     writeFileSync(index, INDEX);
     writeFileSync(join(folder, 'root', 'docs', 'new-plan.md'), '# New\n');
-    writeFileSync(join(queue, 'queue.json'), JSON.stringify(QUEUE));
+    seedQueue(queue, { projects: QUEUE.projects });
     writeFileSync(
       join(queue, 'plans.json'),
       JSON.stringify({

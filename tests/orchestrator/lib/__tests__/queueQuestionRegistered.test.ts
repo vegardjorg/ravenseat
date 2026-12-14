@@ -7,6 +7,7 @@
 // `ravenseat question` command (audit gap 1, receiveChecks.unregisteredQuestions); off, the card is marked as before.
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -107,7 +108,7 @@ describe('queue.mjs receive with owner questions', () => {
       migr_block: null,
       scratchpad: scratch,
     };
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task], question }));
+    seedQueue(folder, { now: task.started, extra: { next_migr: 3600, question }, tasks: [task] });
     if (config) fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify(config));
     fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
     fs.writeFileSync(

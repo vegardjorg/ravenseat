@@ -10,6 +10,7 @@
 // platform has.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,7 +66,7 @@ function project() {
   fs.writeFileSync(path.join(shared, 'sentinel.txt'), 'keep me\n');
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', tidy: { minAgeHours: 0 } }));
   const wts = path.join(top, 'tester');

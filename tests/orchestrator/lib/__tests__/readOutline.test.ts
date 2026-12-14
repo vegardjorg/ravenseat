@@ -7,6 +7,7 @@
 // found, too large, too slow, the setting off) gives the old denial text byte for byte, and that nothing throws.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -161,7 +162,7 @@ describe('through the hook (hook-read-guard.mjs)', () => {
   const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
   /** Runs the read guard with a temporary queue and config, and returns the denial text ('' when nothing is written). */
   function deny(target: string, readGuard: Record<string, unknown> | undefined) {
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+    seedQueue(folder);
     fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', ...(readGuard ? { readGuard } : {}) }));
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { spawnSync } = require('node:child_process');

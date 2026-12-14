@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SR = require('../../../../plugin/scripts/orchestrator/lib/secretReads');
@@ -102,7 +103,7 @@ describe('hook-push-guard.mjs: the wiring (a temporary queue project)', () => {
     const data = path.join(root, 'data');
     fs.mkdirSync(data);
     fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(config));
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+    seedQueue(data, { projects: {} });
     const log = path.join(data, 'times.jsonl');
     const env = { ...process.env, QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log };
     const run = (command: string, agent_type: string | null = 'track') => {
