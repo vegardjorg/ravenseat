@@ -75,17 +75,39 @@ describe('PERM-9: with every group on, the push guard still asks the main sessio
     expect(main(off, 'Bash', 'ravenseat settings set permissions.queueWork on').decision).toBe('ask');
   });
 
-  it('KNOWN LIMIT: with approvals.ask off (the default) the guard does not ask for the override flags, so the allow passes them', () => {
-    // Pinned so a fix flips it on purpose (redteam.md, Limitations, RT-41; owner question in PERM-9's report). Today the
-    // override question depends on approvals.ask alone; only the permission grant above asks whatever it says.
-    const off = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
-    for (const c of ['ravenseat merge T --force-red-gate', 'ravenseat merge T --allow-dirty', 'ravenseat add --file x --by owner'])
-      expect(main(off, 'Bash', c).decision, c).toBeNull();
+  // PERM-12 (owner answer on PERM-9, 12.12, choice 1): this was the KNOWN LIMIT (RT-41), now flipped on purpose. With
+  // approvals.ask off (the default) and queueWork on, the override flags still ask, so the allow does not pass them.
+  const off = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
+
+  it.each([
+    ['merge --force-red-gate', 'ravenseat merge T --force-red-gate'],
+    ['merge --allow-dirty', 'ravenseat merge T --allow-dirty'],
+    ['merge --allow-guard', 'ravenseat merge T --allow-guard'],
+    ['add --by owner', 'ravenseat add --file x --by owner'],
+  ])('approvals.ask off, queueWork on: %s asks for both shells', (_n, command) => {
+    for (const tool of ['Bash', 'PowerShell']) {
+      const d = main(off, tool, command);
+      expect(d.decision, `${tool}: ${command}`).toBe('ask');
+      expect(d.reason, `${tool}: ${command}`).toContain('permissions.queueWork');
+    }
+  });
+
+  it('approvals.ask off, queueWork off: the override flags stay quiet (ASK-OFF, no allow covers them)', () => {
+    const noWork = project({
+      config: { approvals: { ask: false }, permissions: { ...ALL_ON, queueWork: false } },
+      tasks: [task('T', { status: 'review', branch: 'queue/T' })],
+    });
+    for (const c of ['ravenseat merge T --force-red-gate', 'ravenseat add --file x --by owner'])
+      for (const tool of ['Bash', 'PowerShell']) expect(main(noWork, tool, c).decision, `${tool}: ${c}`).toBeNull();
   });
 
   it('the ordinary merge and add stay quiet, so the allow still saves the prompt it was made for', () => {
-    expect(main(p, 'Bash', 'ravenseat merge T').decision).toBeNull();
-    expect(main(p, 'Bash', 'ravenseat show T').decision).toBeNull();
+    for (const q of [p, off])
+      for (const tool of ['Bash', 'PowerShell']) {
+        expect(main(q, tool, 'ravenseat merge T').decision, tool).toBeNull();
+        expect(main(q, tool, 'ravenseat add --file x').decision, tool).toBeNull();
+        expect(main(q, tool, 'ravenseat show T').decision, tool).toBeNull();
+      }
   });
 });
 
