@@ -115,3 +115,78 @@ describe('HOOK-MERGE-1: the push guard answer with the folded denials', () => {
     expect(withFolded(r, [ownerD])).toEqual({ ...r, reason: 'push-guard: no\nOWNER FIRST: y' });
   });
 });
+
+// Round 2: the thinking level runs inside the context hook and the approval wait inside the dialog alert, and the
+// settings list one process where there were two.
+const { recordEffort } = await import('../../../../plugin/scripts/orchestrator/hook-effort.mjs');
+const { recordApprovalWait } = await import('../../../../plugin/scripts/orchestrator/hook-approval-wait.mjs');
+const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+
+describe('HOOK-MERGE-1: the thinking level as a library (run by the context hook)', () => {
+  const dirs: string[] = [];
+  const before = process.env.QUEUE_FOLDER;
+  afterAll(() => {
+    if (before === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = before;
+    dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
+  });
+  const folder = (withQueue: boolean) => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-merge-effort-'));
+    dirs.push(d);
+    if (withQueue) fs.writeFileSync(path.join(d, 'queue.json'), '{"tasks":[]}');
+    process.env.QUEUE_FOLDER = d;
+    return d;
+  };
+  it('writes effort.json with the level and the session, as the old hook did', () => {
+    const d = folder(true);
+    recordEffort({ effort: { level: 'medium' }, session_id: 's1' }, {});
+    const got = JSON.parse(fs.readFileSync(path.join(d, 'effort.json'), 'utf8'));
+    expect(got).toMatchObject({ level: 'medium', session: 's1' });
+  });
+  it('falls back to CLAUDE_EFFORT, and writes nothing without a queue.json or a level', () => {
+    const d = folder(true);
+    recordEffort({}, { CLAUDE_EFFORT: 'high' });
+    expect(JSON.parse(fs.readFileSync(path.join(d, 'effort.json'), 'utf8')).level).toBe('high');
+    const e = folder(false);
+    recordEffort({ effort: { level: 'medium' } }, {});
+    expect(fs.existsSync(path.join(e, 'effort.json'))).toBe(false);
+    const f = folder(true);
+    recordEffort({}, {});
+    expect(fs.existsSync(path.join(f, 'effort.json'))).toBe(false);
+  });
+  it('never throws on a bad payload', () => {
+    folder(true);
+    expect(() => recordEffort(null as unknown as object, {})).not.toThrow();
+  });
+});
+
+describe('HOOK-MERGE-1: the approval wait as a library (run by the dialog alert)', () => {
+  it('acts only on a permission prompt: another notification or no payload is no work', () => {
+    expect(recordApprovalWait(null)).toBeUndefined();
+    expect(recordApprovalWait({ notification: 'idle_prompt', transcript: '/nowhere/x.jsonl' })).toBeUndefined();
+  });
+});
+
+describe('HOOK-MERGE-1: one process per event where there were two', () => {
+  const scripts = (file: string) => {
+    const s = JSON.parse(fs.readFileSync(path.join(PLUGIN, file), 'utf8'));
+    const out: { event: string; matcher?: string; script: string }[] = [];
+    for (const [event, groups] of Object.entries(s.hooks) as [string, { matcher?: string; hooks: { args?: string[] }[] }[]][])
+      for (const g of groups) for (const h of g.hooks) out.push({ event, matcher: g.matcher, script: path.basename(h.args?.[0] ?? '') });
+    return out;
+  };
+  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first only on Agent|Task', (file) => {
+    const all = scripts(file);
+    const names = all.map((x) => x.script);
+    for (const gone of ['hook-prompt-shape.mjs', 'hook-effort.mjs', 'hook-approval-wait.mjs']) expect(names).not.toContain(gone);
+    expect(all.filter((x) => x.script === 'hook-owner-first.mjs')).toEqual([{ event: 'PreToolUse', matcher: 'Agent|Task', script: 'hook-owner-first.mjs' }]);
+    expect(all.filter((x) => x.event === 'UserPromptSubmit').map((x) => x.script)).toEqual(['hook-context.mjs']);
+    expect(all.filter((x) => x.event === 'Notification').map((x) => x.script)).toEqual(['hook-dialog-alert.mjs']);
+    expect(all.find((x) => x.script === 'hook-push-guard.mjs')?.matcher).toBe('Bash|PowerShell|Monitor');
+  });
+  it('the hosts call the folded work', () => {
+    const src = (f: string) => fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', f), 'utf8');
+    expect(src('hook-context.mjs')).toMatch(/import\('\.\/hook-effort\.mjs'\)\)\.recordEffort\(raw\)/);
+    expect(src('hook-dialog-alert.mjs')).toMatch(/import\('\.\/hook-approval-wait\.mjs'\)\)\.recordApprovalWait\(input\)/);
+  });
+});

@@ -185,6 +185,14 @@ async function hook() {
   const input = await readInput();
   // A session that ends closes its waits, also with the alert turned off meanwhile.
   if (input.event === 'SessionEnd') return sessionEnd(input);
+  // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the approval wait (hook-approval-wait.mjs: which track waits, or the main
+  // session's permission-prompt row) is recorded here, in this process, first and whatever notify says, as the separate
+  // hook did. An error in it never stops the alert.
+  try {
+    (await import('./hook-approval-wait.mjs')).recordApprovalWait(input);
+  } catch {
+    // error-ignored: never in the way, as hook-approval-wait.mjs was
+  }
   const s = DA.settings(QC.config());
   if (!s.enabled) return;
   if (!DA.KINDS.includes(input.notification) || !input.transcript) return;
