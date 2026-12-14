@@ -687,6 +687,56 @@ describe('internal keys in the file: doctor INFO line and prune (SETTINGS-HIDE-1
   });
 });
 
+// SETTINGS-TUNE-1 (owner 14.12): a TUNABLE key (lib/settingsRegistry.js TUNABLE) is real project or machine tuning, so
+// prune and doctor keep it, `settings --changed` lists it when it differs from its default, and plain `settings` and the
+// board still list only CORE.
+describe('tunable keys: kept by prune and doctor, listed by --changed (SETTINGS-TUNE-1)', () => {
+  const own = { scopeNotes: { ignoreNames: ['generated'] }, gates: { quarantine: 'report' }, testChanged: { workers: 3 } };
+  const config = () => KK.resolveOwn(configFor(own), own);
+
+  it('prune on a config that sets scopeNotes.ignoreNames keeps it; the plain internal key is still pruned', () => {
+    const set = SV.internalSet({ config: config(), own });
+    expect(set.map((s: any) => s.key)).toEqual(['gates.quarantine']);
+    expect(SV.pruneLines(set).join('\n')).not.toContain('scopeNotes.ignoreNames');
+    const line = SV.internalLine({ config: config(), own });
+    expect(line.message).toContain('gates.quarantine');
+    expect(line.message).not.toMatch(/scopeNotes|testChanged/);
+  });
+
+  it('a file that sets only tunable keys has nothing to prune and no doctor INFO line', () => {
+    const only = { loadGuard: { minFreeMemoryPct: 20 }, hotspots: ['src/nav.ts'], capacity: { resetDay: 1 } };
+    const c = KK.resolveOwn(configFor(only), only);
+    expect(SV.internalSet({ config: c, own: only })).toEqual([]);
+    expect(SV.internalLine({ config: c, own: only })).toBe(null);
+  });
+
+  it('--changed lists a tunable key that differs from its default, marked; plain settings and the board list only CORE', () => {
+    const v = SV.settingsView({ config: config(), queue: { tasks: [] }, publicOnly: true });
+    const listed = v.categories.flatMap((c: any) => c.rows.map((r: any) => r.key));
+    expect(listed.every((k: string) => R.isPublic(k))).toBe(true);
+    expect(v.tunableChanged.map((r: any) => r.key).sort()).toEqual(['scopeNotes.ignoreNames', 'testChanged.workers']);
+    const changed = SV.cliLines(v, { cli: 'ravenseat', changed: true }).join('\n');
+    expect(changed).toMatch(/^ +scopeNotes\.ignoreNames .*\[tunable\]/m);
+    expect(changed).toMatch(/^ +testChanged\.workers .*\[tunable\]/m);
+    expect(changed).toContain('Scope and catalog');
+    expect(changed).not.toMatch(/^ +gates\.quarantine /m);
+    const plain = SV.cliLines(v, { cli: 'ravenseat', all: true }).join('\n');
+    expect(plain).not.toMatch(/scopeNotes\.ignoreNames|testChanged\.workers/);
+  });
+
+  it('a tunable key at its default is not listed by --changed', () => {
+    const v = SV.settingsView({ config: configFor({}), queue: { tasks: [] }, publicOnly: true });
+    expect(v.tunableChanged).toEqual([]);
+    expect(SV.cliLines(v, { changed: true }).join('\n')).not.toContain('[tunable]');
+  });
+
+  it('detailLines says a tunable key is kept by prune and may be proposed by advise', () => {
+    const text = SV.detailLines('scopeNotes.ignoreNames', { config: configFor({}), queue: {}, own: {}, cli: 'ravenseat' }).join('\n');
+    expect(text).toContain('Tunable:');
+    expect(text).not.toContain('settings prune removes it');
+  });
+});
+
 // SETTINGS-CUT-A: a board.* toggle that is gone, still in someone's file, is never an error: doctor names it in one
 // INFO line with the old value next to what now always applies, and `settings prune` removes it.
 describe('retired settings in the file: doctor INFO line and prune (SETTINGS-CUT-A)', () => {
