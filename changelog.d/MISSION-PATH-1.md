@@ -1,0 +1,1 @@
+Hardened: mission paths are read through one shared rule for the board and the CLI (inside the project, no links, no hidden, env or secret names, only .md, .txt, .json); a refused path stays plain text.
