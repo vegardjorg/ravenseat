@@ -18,6 +18,8 @@
 //   --sizes                            also the folder sizes (off by default: it walks every file of every worktree)
 //   --unlock-agent-locked              TIDY-LOCK-1: Claude Code's own agent lock ("claude agent agent-<id>") no longer keeps
 //                                      a merged, clean worktree; it is unlocked, removed, and locked again if removal fails
+//                                      (never for an active task's agent or a transcript changed within 3 h)
+//   ravenseat tidy --auto-sweep        the detached sweep a merge starts at most every 6 h (<dataFolder>/tidy-auto.json)
 //
 // Never touches the main checkout or the worktree it runs in, never `git worktree remove`, never `git branch -D`.
 // The push guard denies the command to queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS): deleting is
@@ -130,6 +132,11 @@ function tidyOne(target, execute, unlockAgentLocked = false) {
 }
 
 export async function cmdTidy() {
+  // TIDY-LOCK-1: the detached child a merge starts (lib/tidy.js startAutoSweep); its marker was written by the parent.
+  if (a.includes('--auto-sweep')) {
+    for (const line of T.runAutoSweep(tidyOptions({ unlockAgentLocked: true }))) console.log(line);
+    return;
+  }
   const execute = a.includes('--execute');
   // TIDY-LOCK-1: a worktree kept only by Claude Code's agent lock may go (a manual lock always stays).
   const unlockAgentLocked = a.includes('--unlock-agent-locked');

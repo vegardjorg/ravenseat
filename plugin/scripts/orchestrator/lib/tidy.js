@@ -29,6 +29,9 @@
 // tidyWorktree() is the one-worktree form (`tidy --worktree <path>`, FR-18): the same rules without the age rule.
 // sweepAfterMerge() (TIDY-AUTO) is execute() after a merge: every rule including the age rule, git status only of
 // candidates (lazyStatus), at most every 30 minutes (<dataFolder>/tidy-sweep.json).
+// TIDY-LOCK-1: Claude Code locks each subagent worktree ("claude agent agent-<id> (pid N)") and never unlocks it.
+// canUnlockAgentLock lifts only that lock, never for an active task's agent or a transcript changed within 3 h; a merge
+// runs the sweep as a detached child (startAutoSweep / runAutoSweep, at most every 6 h, <dataFolder>/tidy-auto.json).
 //
 // Pure where it can be: scan() and the removers take every input as a parameter (main, base, prefix, tasks, cwd), so
 // the tests run against temporary repos. Used by cli/tidy.mjs, cli/doctor.mjs (the INFO row), cli/merge.mjs
@@ -250,7 +253,7 @@ function keepReason(f) {
   if (f.isMain) return 'the main checkout';
   if (f.isCurrent) return 'the command runs in it';
   if (f.missing) return 'the folder is gone (git worktree prune clears the record)';
-  if (f.locked) return 'locked';
+  if (f.locked) return f.lockNote ? `locked: ${f.lockNote}` : 'locked';
   if (f.baseCheckedOut) return 'has the base branch checked out';
   if (f.activeTask) return `used by the active task ${f.activeTask}`;
   if (!f.merged) return 'not merged';
@@ -292,10 +295,29 @@ function scan(o) {
   const mainBranch = all[0]?.branch ?? null;
   const keep = protectedBranches({ base, production: o.production, exclude: o.exclude, mainBranch });
   const isAncestor = (rev) => !!rev && git(['merge-base', '--is-ancestor', rev, base]).ok;
+  // TIDY-LOCK-1: the agent transcripts' times, read once and only when an agent lock may be lifted.
+  let transcripts = null;
+  const transcriptMsOf = (id) => {
+    if (!transcripts) transcripts = agentTranscriptTimes(o.transcriptsDir === undefined ? defaultTranscriptsDir(main) : o.transcriptsDir);
+    return transcripts.get(id) ?? null;
+  };
 
   const worktrees = all.map((w, i) => {
     const isMain = i === 0 || same(w.path, mainPath);
     const missing = w.prunable || !fs.existsSync(w.path);
+    const unlock =
+      !isMain && w.locked && o.unlockAgentLocked && isAgentLock(w.lockReason)
+        ? canUnlockAgentLock({
+            lockReason: w.lockReason,
+            branch: w.branch,
+            wtPath: w.path,
+            tasks: o.tasks,
+            prefix,
+            transcriptMs: transcriptMsOf(agentFromLockReason(w.lockReason)),
+            now,
+            minAgeHours: o.agentMinAgeHours ?? AGENT_MIN_AGE_HOURS,
+          })
+        : null;
     const f = {
       path: w.path,
       branch: w.branch,
@@ -305,7 +327,9 @@ function scan(o) {
       missing,
       // TIDY-LOCK-1: Claude Code locks an agent's worktree ("claude agent agent-<id> (pid N)") and never unlocks it; with
       // unlockAgentLocked that lock alone no longer keeps a merged, clean worktree no active task uses. A manual lock does.
-      locked: w.locked && !(o.unlockAgentLocked && isAgentLock(w.lockReason)),
+      // canUnlockAgentLock refuses an active task's agent and a transcript changed below agentMinAgeHours (default 3).
+      locked: w.locked && !unlock?.ok,
+      lockNote: unlock && !unlock.ok ? unlock.reason : null,
       agentLock: w.locked && isAgentLock(w.lockReason) ? w.lockReason : null,
       baseCheckedOut: !!w.branch && keep.has(w.branch),
       activeTask: isMain ? null : activeTaskFor({ branch: w.branch, wtPath: w.path }, o.tasks, prefix),
@@ -447,8 +471,94 @@ function removeLinkOnly(p) {
  * the folder. Returns { status: 'removed' | 'skipped' | 'error', reason }.
  */
 /** TIDY-LOCK-1: the lock Claude Code puts on a subagent's worktree, "claude agent agent-<id> (pid N)"; never a manual one. */
+const AGENT_LOCK = /^claude agent agent-([0-9a-z]+)\b/i;
+/** TIDY-LOCK-1: an agent whose transcript changed within this many hours may still run, so its lock stays. */
+const AGENT_MIN_AGE_HOURS = 3;
+
+/** The agent id (lower case, without "agent-") of a Claude Code agent lock, or null for any other lock (a manual one). */
+function agentFromLockReason(reason) {
+  const m = AGENT_LOCK.exec(String(reason ?? '').trim());
+  return m ? m[1].toLowerCase() : null;
+}
+
 function isAgentLock(reason) {
-  return /^claude agent agent-[0-9a-z]+\b/i.test(String(reason ?? '').trim());
+  return agentFromLockReason(reason) !== null;
+}
+
+/**
+ * The active task whose own fields name the agent, or null: an attempt's session_id (the agent id, lib/logic/attempt.js),
+ * or agent-<id> in its agent, worktree or branch.
+ */
+function activeTaskOfAgent(agentId, tasks) {
+  const needle = `agent-${agentId}`;
+  for (const o of tasks ?? []) {
+    if (!o || !ACTIVE.has(o.status)) continue;
+    const sessions = Array.isArray(o.attempts) ? o.attempts.map((x) => x?.session_id) : [];
+    const fields = [o.agent, ...sessions, o.worktree, o.branch, o.cloud?.branch].filter((x) => typeof x === 'string');
+    if (fields.some((x) => x.toLowerCase() === agentId || x.toLowerCase().includes(needle))) return o.id ?? '?';
+  }
+  return null;
+}
+
+/**
+ * TIDY-LOCK-1 (HMS KO-RYDD-AUTO parity): may this lock be lifted? Pure apart from activeTaskFor's path compare. Refuses
+ * a lock that is not Claude Code's agent lock (a manual lock always stays), an agent or branch/worktree an active task
+ * uses (running, review, picked, external), and an agent whose transcript changed within minAgeHours (default 3: it may
+ * still run). transcriptMs: the transcript's mtime, or null when none was found (then the worktree's own age rule is
+ * the guard). Returns { ok, agentId, reason }.
+ */
+function canUnlockAgentLock({ lockReason, branch = null, wtPath = null, tasks = [], prefix = 'queue/', transcriptMs = null, now = Date.now(), minAgeHours = AGENT_MIN_AGE_HOURS } = {}) {
+  const agentId = agentFromLockReason(lockReason);
+  if (!agentId) return { ok: false, agentId: null, reason: 'a manual lock (not a Claude Code agent lock)' };
+  const byAgent = activeTaskOfAgent(agentId, tasks);
+  if (byAgent) return { ok: false, agentId, reason: `the agent belongs to the active task ${byAgent}` };
+  const byTree = activeTaskFor({ branch, wtPath }, tasks, prefix);
+  if (byTree) return { ok: false, agentId, reason: `used by the active task ${byTree}` };
+  const hours = Number.isFinite(Number(minAgeHours)) ? Math.max(0, Number(minAgeHours)) : AGENT_MIN_AGE_HOURS;
+  if (hours > 0 && Number.isFinite(transcriptMs) && transcriptMs > 0 && now - transcriptMs < hours * 3600e3)
+    return { ok: false, agentId, reason: `the agent's transcript changed within ${hours} h (it may still run)` };
+  return { ok: true, agentId, reason: 'a Claude Code agent lock with no live agent' };
+}
+
+/**
+ * The mtime of each agent transcript under a transcripts folder (<dir>/<session>/subagents/agent-<id>.jsonl), read
+ * once per scan: one readdir per session. Missing folder: an empty map.
+ */
+function agentTranscriptTimes(dir) {
+  const out = new Map();
+  if (!dir) return out;
+  let TR;
+  try {
+    TR = require('./clients/claude/transcript.js');
+  } catch {
+    return out; // error-ignored: no transcript client, so no transcript facts (the worktree age rule still holds)
+  }
+  let sessions = [];
+  try {
+    sessions = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  } catch {
+    return out; // error-ignored: no transcripts folder
+  }
+  for (const s of sessions)
+    for (const { agent, file } of TR.listSubagents(dir, s.name)) {
+      try {
+        const ms = fs.statSync(file).mtimeMs;
+        const id = String(agent).toLowerCase();
+        if (!out.has(id) || out.get(id) < ms) out.set(id, ms);
+      } catch {
+        // error-ignored: a transcript that vanished
+      }
+    }
+  return out;
+}
+
+/** The transcripts folder of the main tree (the client's rule), or null. */
+function defaultTranscriptsDir(main) {
+  try {
+    return require('./clients/claude/transcript.js').transcriptsDir(main);
+  } catch {
+    return null; // error-ignored: no client
+  }
 }
 
 /**
@@ -565,12 +675,14 @@ function execute(o) {
 /**
  * tidy.afterMerge: the worktrees of one merged branch (anywhere on disk) and the branch, by the same rules. Only the
  * worktrees with that branch checked out are looked at; everything else is left alone.
+ * TIDY-LOCK-1: o.onlyAgentLocked looks only at the ones Claude Code's agent lock holds (merge-track's own cleanup took
+ * the unlocked one already and refuses a locked one), so the merged task's own agent worktree goes by default.
  */
 function tidyBranch(branch, o) {
   const picture = scan({ ...o, sizes: false, onlyBranch: branch });
   const git = gitIn(o.main);
   const out = [];
-  for (const w of picture.worktrees.filter((x) => x.branch === branch && !x.isMain)) {
+  for (const w of picture.worktrees.filter((x) => x.branch === branch && !x.isMain && (!o.onlyAgentLocked || x.agentLock))) {
     if (!w.removable) {
       out.push(`Tidy: ${w.path} kept: ${w.reason}.`);
       continue;
@@ -594,21 +706,21 @@ const SWEEP_MARKER = 'tidy-sweep.json';
 const SWEEP_EVERY_MINUTES = 30;
 
 /** true when no sweep ran in the last `everyMinutes` (no marker, or one that does not parse, counts as due). */
-function sweepDue(dataFolder, everyMinutes, now = Date.now()) {
+function sweepDue(dataFolder, everyMinutes, now = Date.now(), marker = SWEEP_MARKER) {
   if (!dataFolder || everyMinutes <= 0) return true;
   try {
-    const at = Date.parse(JSON.parse(fs.readFileSync(path.join(dataFolder, SWEEP_MARKER), 'utf8')).at);
+    const at = Date.parse(JSON.parse(fs.readFileSync(path.join(dataFolder, marker), 'utf8')).at);
     return !Number.isFinite(at) || now - at >= everyMinutes * 60e3 || at > now;
   } catch {
     return true;
   }
 }
 
-function writeSweepMarker(dataFolder, row) {
+function writeSweepMarker(dataFolder, row, marker = SWEEP_MARKER) {
   if (!dataFolder) return;
   try {
     // The store's atomic writer (unique tmp name, rename): a marker cut half way would only mean one sweep too many.
-    require('./store/fileBackend.js').writeText(path.join(dataFolder, SWEEP_MARKER), JSON.stringify(row) + '\n');
+    require('./store/fileBackend.js').writeText(path.join(dataFolder, marker), JSON.stringify(row) + '\n');
   } catch {
     // error-ignored: without the marker the next merge sweeps again, which is only slower
   }
@@ -626,12 +738,14 @@ function writeSweepMarker(dataFolder, row) {
 function sweepAfterMerge(o) {
   const now = o.now ?? Date.now();
   const every = Number.isFinite(o.everyMinutes) && o.everyMinutes >= 0 ? o.everyMinutes : SWEEP_EVERY_MINUTES;
-  if (!sweepDue(o.dataFolder, every, now)) return [];
-  writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: false });
+  const marker = o.marker ?? SWEEP_MARKER;
+  // o.force: the caller checked and wrote the marker itself (startAutoSweep, before it started the detached child).
+  if (!o.force && !sweepDue(o.dataFolder, every, now, marker)) return [];
+  if (!o.force) writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: false }, marker);
   const r = execute({ ...o, demo: false, lazyStatus: true, unlockAgentLocked: o.unlockAgentLocked !== false });
   const trees = r.removed.filter((x) => x.kind === 'worktree');
   const branches = r.removed.filter((x) => x.kind === 'branch');
-  writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: true, worktrees: trees.length, branches: branches.length, stopped: r.stopped ?? null });
+  writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: true, worktrees: trees.length, branches: branches.length, stopped: r.stopped ?? null }, marker);
   const out = [];
   if (trees.length || branches.length) {
     const names = trees.slice(0, 5).map((x) => x.name).join(', ');
@@ -642,6 +756,69 @@ function sweepAfterMerge(o) {
   }
   if (r.stopped) out.push(`Tidy sweep: stopped: ${r.stopped}. The merge stands; run tidy by hand to look.`);
   return out;
+}
+
+/**
+ * TIDY-LOCK-1 (HMS KO-RYDD-AUTO parity): the background sweep. A merge no longer waits for the sweep: it starts one
+ * detached child (`<queue.mjs> tidy --auto-sweep`) at most once per AUTO_EVERY_MINUTES (6 h), throttled by
+ * <dataFolder>/tidy-auto.json, which is written BEFORE the start so two quick merges never start two sweeps. Fail-open:
+ * nothing here throws, and a child that fails changes nothing the merge did. Constants, not settings (scope freeze 14.12).
+ */
+const AUTO_MARKER = 'tidy-auto.json';
+const AUTO_EVERY_MINUTES = 360;
+/** The sweep removes nothing changed within this many hours, whatever tidy.minAgeHours says. */
+const AUTO_MIN_AGE_HOURS = 3;
+
+/**
+ * Starts the detached sweep when it is due. o: { dataFolder, script, args = ['tidy', '--auto-sweep'], cwd, env, now,
+ * spawn }. Under the test runner (VITEST) only an injected spawn runs, so a test's temporary repo never gets a child
+ * that outlives it. Returns { started, reason, pid }.
+ */
+function startAutoSweep(o = {}) {
+  try {
+    const env = o.env ?? process.env;
+    const now = o.now ?? Date.now();
+    if (!o.spawn && env.VITEST) return { started: false, reason: 'under the test runner' };
+    if (!o.dataFolder || !o.script) return { started: false, reason: 'no data folder or script' };
+    if (!sweepDue(o.dataFolder, AUTO_EVERY_MINUTES, now, AUTO_MARKER)) return { started: false, reason: 'not due' };
+    writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: false, started: true }, AUTO_MARKER);
+    const spawn = o.spawn ?? require('node:child_process').spawn;
+    const child = spawn(process.execPath, [o.script, ...(o.args ?? ['tidy', '--auto-sweep'])], {
+      cwd: o.cwd,
+      env,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child?.on?.('error', () => {}); // error-ignored: fail-open, the marker holds the next try off for 6 h
+    child?.unref?.();
+    return { started: true, reason: 'started', pid: child?.pid ?? null };
+  } catch (e) {
+    return { started: false, reason: `could not start: ${e?.message ?? e}` };
+  }
+}
+
+/**
+ * The detached child's work (`tidy --auto-sweep`): sweepAfterMerge with the 6 h marker and its age rule of at least 3 h.
+ * It removes, anywhere on disk, every merged, clean worktree no active task uses, with agent locks lifted by
+ * canUnlockAgentLock; a zero-commit detached or worktree-agent-* leftover under .claude/worktrees/ is one of them (its
+ * HEAD is a commit of the base, so it counts as merged). Never throws: returns its lines.
+ */
+function runAutoSweep(o) {
+  try {
+    const minAge = Number(o.minAgeHours);
+    return sweepAfterMerge({
+      ...o,
+      force: true,
+      marker: AUTO_MARKER,
+      everyMinutes: AUTO_EVERY_MINUTES,
+      minAgeHours: Math.max(Number.isFinite(minAge) ? minAge : 0, AUTO_MIN_AGE_HOURS),
+      unlockAgentLocked: true,
+    });
+  } catch (e) {
+    writeSweepMarker(o.dataFolder, { at: new Date(o.now ?? Date.now()).toISOString(), done: false, error: String(e?.message ?? e).slice(0, 200) }, AUTO_MARKER);
+    return [`Tidy sweep: failed: ${e?.message ?? e}`];
+  }
 }
 
 /**
@@ -699,6 +876,10 @@ module.exports = {
   removeLinkOnly,
   removeFolderSafely,
   isAgentLock,
+  agentFromLockReason,
+  canUnlockAgentLock,
+  agentTranscriptTimes,
+  AGENT_MIN_AGE_HOURS,
   removeWorktreeFolder,
   execute,
   tidyBranch,
@@ -707,5 +888,9 @@ module.exports = {
   SWEEP_EVERY_MINUTES,
   sweepDue,
   sweepAfterMerge,
+  AUTO_MARKER,
+  AUTO_EVERY_MINUTES,
+  startAutoSweep,
+  runAutoSweep,
   doctorText,
 };

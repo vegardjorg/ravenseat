@@ -11,7 +11,13 @@ import {
   shouldCleanUp,
   removeLinkOnly,
   removeFolderTree,
+  assess,
+  agentUnlockFor,
+  cleanupRegistered,
+  worktreeList,
 } from '../../../plugin/scripts/orchestrator/cleanup-worktree.mjs';
+import { execFileSync } from 'node:child_process';
+import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
 
 const ok = {
   underWorktreesFolder: true,
@@ -174,5 +180,102 @@ test('isUnder sees through another spelling of the same folder (a link here, a s
     expect(isUnder(path.join(base, 'other'), path.join(alias, '.claude', 'worktrees'))).toBe(false);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// ---- TIDY-LOCK-1: --unlock-agent-locked (Claude Code locks each agent worktree and never unlocks it) ----
+const AGENT = 'claude agent agent-e6f7d591891494877 (pid 7171)';
+
+/** A temporary repo on main with an agent worktree under .claude/worktrees/ (zero commits, so merged), locked as given. */
+function lockedRepo(lockReason) {
+  const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-unlock-')));
+  const main = path.join(top, 'repo');
+  fs.mkdirSync(main);
+  copyRepo(main, { branch: 'main', files: { 'README.md': 'x\n', '.gitignore': '.claude/\nnode_modules\n' }, message: 'start' });
+  const g = (...args) => execFileSync('git', args, { cwd: main, stdio: 'pipe', encoding: 'utf8', env: cleanGitEnv() });
+  const wt = path.join(main, '.claude', 'worktrees', 'agent-e6f7d591891494877');
+  g('worktree', 'add', '-q', wt, '-b', 'worktree-agent-e6f7d591891494877', 'main');
+  g('worktree', 'lock', '--reason', lockReason, wt);
+  const w = worktreeList(main).find((x) => x.path.toLowerCase() === path.resolve(wt).toLowerCase());
+  return { top, main, g, wt, w };
+}
+const okUnlock = { ok: true, agentId: 'e6f7d591891494877', reason: 'a Claude Code agent lock with no live agent' };
+
+test('the porcelain keeps the lock reason; agentUnlockFor refuses a manual lock, an active task and a fresh transcript', () => {
+  const r = lockedRepo(AGENT);
+  try {
+    expect(r.w).toMatchObject({ locked: true, lockReason: AGENT });
+    const now = Date.now();
+    expect(agentUnlockFor({ ...r.w, lockReason: 'owner keeps this one' }, { main: r.main, tasks: [], times: new Map(), now })).toMatchObject({ ok: false, agentId: null });
+    const active = agentUnlockFor(r.w, { main: r.main, tasks: [{ id: 'T-1', status: 'running', agent: 'agent-e6f7d591891494877' }], times: new Map(), now });
+    expect(active.ok).toBe(false);
+    expect(active.reason).toMatch(/active task T-1/);
+    const fresh = agentUnlockFor(r.w, { main: r.main, tasks: [], times: new Map([['e6f7d591891494877', now - 600e3]]), now });
+    expect(fresh.reason).toMatch(/transcript changed within 3 h/);
+    expect(agentUnlockFor(r.w, { main: r.main, tasks: [], times: new Map(), now }).ok).toBe(true);
+    expect(agentUnlockFor({ ...r.w, locked: false }, { main: r.main })).toBeNull();
+  } finally {
+    fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
+test('without --unlock-agent-locked an agent-locked worktree stays untouched; a refused agent lock names its reason', () => {
+  const r = lockedRepo(AGENT);
+  try {
+    expect(assess(r.w, { against: 'main', main: r.main }).reason).toBe('locked');
+    expect(cleanupRegistered(r.w, { against: 'main', minAgeHours: 0, main: r.main }).status).toBe('skipped');
+    const refused = { ok: false, agentId: 'e6f7d591891494877', reason: 'the agent belongs to the active task T-2' };
+    expect(assess(r.w, { against: 'main', main: r.main, unlockAgentLocked: true, unlock: refused }).reason).toBe('locked: the agent belongs to the active task T-2');
+    expect(fs.existsSync(r.wt)).toBe(true);
+    expect(r.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
+  } finally {
+    fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
+test('a manual lock stays even with --unlock-agent-locked', () => {
+  const r = lockedRepo('owner keeps this one');
+  try {
+    const res = cleanupRegistered(r.w, { against: 'main', minAgeHours: 0, main: r.main, unlockAgentLocked: true });
+    expect(res.status).toBe('skipped');
+    expect(fs.existsSync(r.wt)).toBe(true);
+    expect(r.g('worktree', 'list', '--porcelain')).toContain('locked owner keeps this one');
+  } finally {
+    fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
+test('with --unlock-agent-locked a merged, clean agent-locked worktree is unlocked and removed, its link target untouched', () => {
+  const r = lockedRepo(AGENT);
+  try {
+    const shared = path.join(r.main, 'node_modules');
+    fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, 'sentinel.txt'), 'keep me\n');
+    fs.symlinkSync(shared, path.join(r.wt, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const res = cleanupRegistered(r.w, { against: 'main', minAgeHours: 0, main: r.main, unlockAgentLocked: true, unlock: okUnlock });
+    expect(res.status, res.message).toBe('removed');
+    expect(fs.existsSync(r.wt)).toBe(false);
+    expect(r.g('worktree', 'list')).not.toContain('agent-e6f7d591891494877');
+    expect(fs.readFileSync(path.join(shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  } finally {
+    fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
+test('a removal that fails after the unlock locks the worktree again with the original reason', () => {
+  const r = lockedRepo(AGENT);
+  try {
+    let lockedDuring = null;
+    const removeImpl = (w) => {
+      lockedDuring = r.g('worktree', 'list', '--porcelain').includes(`locked ${AGENT}`);
+      return { status: 'skipped', message: `${w.path}: refused` };
+    };
+    const res = cleanupRegistered(r.w, { against: 'main', minAgeHours: 0, main: r.main, unlockAgentLocked: true, unlock: okUnlock, removeImpl });
+    expect(res.status).toBe('skipped');
+    expect(lockedDuring).toBe(false);
+    expect(fs.existsSync(r.wt)).toBe(true);
+    expect(r.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
+  } finally {
+    fs.rmSync(r.top, { recursive: true, force: true });
   }
 });

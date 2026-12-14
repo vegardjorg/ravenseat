@@ -560,3 +560,149 @@ describe('ravenseat tidy: the sweep after a merge (TIDY-AUTO)', () => {
     expect(T.sweepDue(p.data, 30, now)).toBe(true);
   });
 });
+
+describe('ravenseat tidy: when an agent lock may be lifted (TIDY-LOCK-1, KO-RYDD-AUTO parity)', () => {
+  const AGENT = 'claude agent agent-c4d7d591891494877 (pid 5151)';
+  const NOW = Date.parse('2026-12-14T12:00:00Z');
+
+  it('agentFromLockReason reads only "claude agent agent-<id>"; a manual lock gives null', () => {
+    expect(T.agentFromLockReason(AGENT)).toBe('c4d7d591891494877');
+    expect(T.agentFromLockReason('  claude agent agent-ABC12  ')).toBe('abc12');
+    for (const manual of ['owner keeps this one', '', null, undefined, 'claude agent', 'agent-c4d7 by hand', 'locked by claude agent agent-1'])
+      expect(T.agentFromLockReason(manual), String(manual)).toBeNull();
+  });
+
+  it('canUnlockAgentLock refuses a manual lock, an active task (by agent id or by branch) and a fresh transcript', () => {
+    const manual = T.canUnlockAgentLock({ lockReason: 'owner keeps this one', now: NOW });
+    expect(manual).toMatchObject({ ok: false, agentId: null });
+    expect(manual.reason).toMatch(/manual lock/);
+
+    const byAgent = T.canUnlockAgentLock({ lockReason: AGENT, tasks: [{ id: 'A-1', status: 'running', worktree: 'C:/x/.claude/worktrees/agent-c4d7d591891494877' }], now: NOW });
+    expect(byAgent).toMatchObject({ ok: false, agentId: 'c4d7d591891494877' });
+    expect(byAgent.reason).toMatch(/active task A-1/);
+    const byBranch = T.canUnlockAgentLock({ lockReason: AGENT, branch: 'queue/B-1', tasks: [{ id: 'B-1', status: 'review' }], now: NOW });
+    expect(byBranch.reason).toMatch(/active task B-1/);
+    const bySession = T.canUnlockAgentLock({ lockReason: AGENT, tasks: [{ id: 'S-1', status: 'running', attempts: [{ id: 'a1', session_id: 'c4d7d591891494877' }] }], now: NOW });
+    expect(bySession.reason).toMatch(/active task S-1/);
+    // A done task with the same agent does not hold the lock.
+    expect(T.canUnlockAgentLock({ lockReason: AGENT, tasks: [{ id: 'D-1', status: 'done', agent: 'agent-c4d7d591891494877' }], now: NOW }).ok).toBe(true);
+
+    const fresh = T.canUnlockAgentLock({ lockReason: AGENT, transcriptMs: NOW - 2 * 3600e3, now: NOW });
+    expect(fresh.ok).toBe(false);
+    expect(fresh.reason).toMatch(/transcript changed within 3 h/);
+    expect(T.canUnlockAgentLock({ lockReason: AGENT, transcriptMs: NOW - 4 * 3600e3, now: NOW }).ok).toBe(true);
+    expect(T.canUnlockAgentLock({ lockReason: AGENT, transcriptMs: NOW - 2 * 3600e3, now: NOW, minAgeHours: 1 }).ok).toBe(true);
+    expect(T.AGENT_MIN_AGE_HOURS).toBe(3);
+  });
+
+  it('scan keeps an agent-locked worktree whose transcript changed within 3 h, and lets it go once the transcript is old', () => {
+    const p = project();
+    const wt = p.worktree('agent-fresh-1');
+    p.g('worktree', 'lock', '--reason', AGENT, wt);
+    const transcripts = path.join(p.top, 'transcripts');
+    const file = path.join(transcripts, 'session-1', 'subagents', 'agent-c4d7d591891494877.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}\n');
+    const now = Date.now();
+    fs.utimesSync(file, new Date(now - 3600e3), new Date(now - 3600e3));
+    const o = p.opts({ execute: true, unlockAgentLocked: true, transcriptsDir: transcripts, now });
+    const kept = T.tidyWorktree(wt, o);
+    expect(kept.status).toBe('kept');
+    expect(kept.reason).toMatch(/^locked: the agent's transcript changed within 3 h/);
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(p.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
+
+    fs.utimesSync(file, new Date(now - 5 * 3600e3), new Date(now - 5 * 3600e3));
+    expect(T.tidyWorktree(wt, o).status).toBe('removed');
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+  });
+
+  it("tidyBranch with onlyAgentLocked (the merge default) removes the merged task's own agent-locked worktree, nothing else", () => {
+    const p = project();
+    const own = p.worktree('queue-M-1');
+    p.g('worktree', 'lock', '--reason', AGENT, own);
+    const lines = T.tidyBranch('queue-M-1', p.opts({ minAgeHours: 0, agentMinAgeHours: 0, unlockAgentLocked: true, onlyAgentLocked: true }));
+    expect(lines.join('\n')).toMatch(/removed/);
+    expect(fs.existsSync(own)).toBe(false);
+    expect(p.g('worktree', 'list')).not.toContain('queue-M-1');
+
+    const plain = p.worktree('queue-M-2');
+    expect(T.tidyBranch('queue-M-2', p.opts({ minAgeHours: 0, unlockAgentLocked: true, onlyAgentLocked: true }))).toEqual([]);
+    expect(fs.existsSync(plain)).toBe(true);
+  });
+});
+
+describe('ravenseat tidy: the detached background sweep (TIDY-LOCK-1)', () => {
+  const AGENT = 'claude agent agent-d5e7d591891494877 (pid 6161)';
+
+  it('startAutoSweep starts one detached child at most every 6 h, marker first, and never throws', () => {
+    const p = project();
+    const calls: { cmd: string; args: string[]; opts: Record<string, unknown> }[] = [];
+    const spawn = (cmd: string, args: string[], opts: Record<string, unknown>) => {
+      calls.push({ cmd, args, opts });
+      return { pid: 4711, on: () => undefined, unref: () => undefined };
+    };
+    const now = Date.parse('2026-12-14T12:00:00Z');
+    const first = T.startAutoSweep({ dataFolder: p.data, script: 'queue.mjs', cwd: p.root, now, spawn });
+    expect(first).toMatchObject({ started: true, pid: 4711 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual(['queue.mjs', 'tidy', '--auto-sweep']);
+    expect(calls[0].opts).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true });
+    expect(JSON.parse(fs.readFileSync(path.join(p.data, T.AUTO_MARKER), 'utf8'))).toMatchObject({ started: true });
+    expect(T.AUTO_EVERY_MINUTES).toBe(360);
+
+    expect(T.startAutoSweep({ dataFolder: p.data, script: 'queue.mjs', now: now + 5 * 3600e3, spawn }).started).toBe(false);
+    expect(T.startAutoSweep({ dataFolder: p.data, script: 'queue.mjs', now: now + 6 * 3600e3 + 1, spawn }).started).toBe(true);
+    expect(calls).toHaveLength(2);
+
+    const broken = T.startAutoSweep({
+      dataFolder: p.data,
+      script: 'queue.mjs',
+      now: now + 13 * 3600e3,
+      spawn: () => {
+        throw new Error('no node');
+      },
+    });
+    expect(broken).toMatchObject({ started: false });
+    expect(broken.reason).toMatch(/no node/);
+    // Under the test runner nothing starts without an injected spawn.
+    expect(T.startAutoSweep({ dataFolder: p.data, script: 'queue.mjs', now: now + 40 * 3600e3 }).reason).toBe('under the test runner');
+  });
+
+  it('runAutoSweep removes stale merged and zero-commit agent leftovers under .claude/worktrees; fresh, dirty and active ones stay', () => {
+    const p = project();
+    const wtRoot = path.join(p.root, '.claude', 'worktrees');
+    fs.mkdirSync(wtRoot, { recursive: true });
+    const old = new Date(Date.now() - 4 * 3600e3);
+    const age = (wt: string) => {
+      fs.utimesSync(wt, old, old);
+      const m = fs.readFileSync(path.join(wt, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m);
+      const gd = path.resolve(wt, (m as RegExpMatchArray)[1].trim());
+      for (const f of [path.join(gd, 'HEAD'), path.join(gd, 'logs', 'HEAD')]) if (fs.existsSync(f)) fs.utimesSync(f, old, old);
+    };
+    // A zero-commit worktree-agent-* branch, agent-locked, and a zero-commit detached one: both old.
+    const agentWt = path.join(wtRoot, 'agent-d5e7d591891494877');
+    p.g('worktree', 'add', '-q', agentWt, '-b', 'worktree-agent-d5e7d591891494877', 'main');
+    p.g('worktree', 'lock', '--reason', AGENT, agentWt);
+    const detached = path.join(wtRoot, 'agent-detached-1');
+    p.g('worktree', 'add', '-q', '--detach', detached, 'main');
+    // A zero-commit one changed just now, and an old one with uncommitted work.
+    const fresh = path.join(wtRoot, 'agent-fresh-2');
+    p.g('worktree', 'add', '-q', '--detach', fresh, 'main');
+    const dirty = path.join(wtRoot, 'agent-dirty-2');
+    p.g('worktree', 'add', '-q', '--detach', dirty, 'main');
+    fs.writeFileSync(path.join(dirty, 'wip.txt'), 'x\n');
+    // A stale merged queue worktree an active task still uses.
+    const active = p.worktree('queue-R-1');
+    for (const wt of [agentWt, detached, dirty, active]) age(wt);
+
+    const tasks = [{ id: 'R-1', status: 'running', branch: 'queue-R-1' }];
+    const lines = T.runAutoSweep(p.opts({ minAgeHours: 0, transcriptsDir: null, tasks }));
+    expect(lines.join('\n')).toMatch(/Tidy sweep: 2 merged, clean worktree\(s\)/);
+    for (const wt of [agentWt, detached]) expect(fs.existsSync(wt), wt).toBe(false);
+    for (const wt of [fresh, dirty, active]) expect(fs.existsSync(wt), wt).toBe(true);
+    expect(p.branches()).not.toContain('worktree-agent-d5e7d591891494877');
+    expect(JSON.parse(fs.readFileSync(path.join(p.data, T.AUTO_MARKER), 'utf8'))).toMatchObject({ done: true, worktrees: 2 });
+  });
+});
