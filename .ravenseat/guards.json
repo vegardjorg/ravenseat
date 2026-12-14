@@ -588,7 +588,7 @@
     {
       "id": "B-1",
       "title": "Stuck sweep (lib/stuckSweep.js)",
-      "explain": "Restarts receive for a delivered task nobody receives, and a stuck push. Repeats on the same task point at receive; can go when receive never stalls.",
+      "explain": "Restarts receive for a delivered task nobody receives, and a stuck push. Since GUARD-FOLD-B2 also B-2's cases: a receive that never finishes, a gate slot holder with no progress. Can go when receive never stalls.",
       "kind": "review",
       "against": {
         "signature": null,
@@ -609,7 +609,7 @@
     {
       "id": "B-2",
       "title": "Rescue pulse (cli/rescuePulse.mjs)",
-      "explain": "Offers a stalled delivered task again at the pulse or after compaction. Keys on the same failure as B-1 (delivered and not moving); merge candidate, owner question open.",
+      "explain": "Folded into B-1 (GUARD-FOLD-B2, owner 14.12): the stall offer warned about the same stalls as the stuck sweep a second time; its two own cases are B-1 rows now, and rescue.offer is gone.",
       "kind": "review",
       "against": {
         "signature": null,
@@ -618,7 +618,7 @@
       "command": null,
       "task": null,
       "built": "2026-12-14",
-      "status": "active",
+      "status": "retired",
       "measures": {
         "runs": null,
         "redRuns": null,

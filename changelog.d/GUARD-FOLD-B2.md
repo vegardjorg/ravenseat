@@ -1,0 +1,1 @@
+Changed: the rescue pulse's stall offer (guard B-2) is folded into the stuck sweep (B-1), so a stall is reported once; the sweep now also names a delivery its receive has not finished and a gate slot holder with no progress, and `rescue.offer` is gone.
