@@ -21,26 +21,19 @@ const SKIP = new Set(['node_modules', '.git', '.claude', 'dist', 'coverage']);
 
 // Raw queue writes per file left after SEED-QUEUE-2 package 1 (with the ones main added before it merged). Lower or remove an entry when a file is converted.
 const BASELINE: Record<string, number> = {
-  'bench/__tests__/cli.test.ts': 1,
   // Raw writes main added after the batch base (hotfix batch 12.12); convert them in a later package.
   'tests/orchestrator/__tests__/helpers/gateEvidenceFlowProject.ts': 1,
   'tests/orchestrator/lib/__tests__/hookQueueRead.test.ts': 1,
   'tests/orchestrator/lib/__tests__/ownerMark.test.ts': 1,
   'tests/orchestrator/lib/__tests__/queueArchive.test.ts': 1,
-  'tests/orchestrator/__tests__/gateEvidenceFlow.test.ts': 1,
-  'tests/orchestrator/__tests__/gateQueueFlow.test.ts': 2,
   'tests/orchestrator/__tests__/gitSurfaceBaseline.test.ts': 1,
-  'tests/orchestrator/__tests__/guardsClassFlow.test.ts': 1,
-  'tests/orchestrator/__tests__/historyFlow.test.ts': 1,
   'tests/orchestrator/__tests__/queueBaseGate.test.ts': 2,
   'tests/orchestrator/__tests__/queueClient.test.ts': 1,
   'tests/orchestrator/__tests__/queueDrainFlow.test.ts': 1,
   'tests/orchestrator/__tests__/queueFaultInjection.test.ts': 1,
-  'tests/orchestrator/__tests__/queueIssues.test.ts': 1,
   'tests/orchestrator/__tests__/queueUndoMerge.test.ts': 1,
-  'tests/orchestrator/__tests__/redteam/ghCli.test.ts': 1,
   'tests/orchestrator/__tests__/redteam/project.ts': 1,
-  'tests/orchestrator/__tests__/storeJournalFlow.test.ts': 4,
+  'tests/orchestrator/__tests__/storeJournalFlow.test.ts': 1,
   'tests/orchestrator/__tests__/waitModeFlow.test.ts': 1,
   'tests/orchestrator/lib/__tests__/addFilesQuestion.test.ts': 1,
   'tests/orchestrator/lib/__tests__/agentGuard.test.ts': 1,

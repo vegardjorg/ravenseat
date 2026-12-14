@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as FX from './fixtures';
+import { seedQueue } from '../../tests/orchestrator/__tests__/helpers/seedQueue';
 
 const CLI = path.join(__dirname, '..', 'bench.mjs');
 const REPO = path.resolve(__dirname, '..', '..');
@@ -21,7 +22,8 @@ const run = (args: string[], env: Record<string, string> = {}) =>
 function project() {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-cli-'));
   tmp.push(d);
-  fs.writeFileSync(path.join(d, 'queue.json'), JSON.stringify(FX.queue()));
+  // The fixture's tasks as add stores them (title, domain and mission are what add requires; the bench reads neither).
+  seedQueue(d, { projects: {}, tasks: FX.queue().tasks.map((t) => ({ title: t.id, domain: 'bench', mission: 'bench fixture', ...t })) });
   fs.writeFileSync(path.join(d, 'times.jsonl'), FX.timeRows().map((r) => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(d, 'load.jsonl'), FX.loadRows().map((r) => JSON.stringify(r)).join('\n'));
   const tr = path.join(d, 'transcripts');

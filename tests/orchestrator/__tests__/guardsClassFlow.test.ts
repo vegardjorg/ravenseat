@@ -16,6 +16,8 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { seedQueue } from './helpers/seedQueue';
+
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 
@@ -44,7 +46,7 @@ function project({ tasks = [] as object[], files = {} as Record<string, string> 
   fs.writeFileSync(globalConfig, '');
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode: 'lite' }));
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ limits: {}, resolved: [], projects: {}, tasks }));
+  seedQueue(data, { mode: 'lite', projects: {}, tasks });
   const env = {
     ...process.env,
     GIT_CONFIG_GLOBAL: globalConfig,
