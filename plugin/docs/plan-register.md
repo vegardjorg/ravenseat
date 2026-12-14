@@ -78,12 +78,12 @@ undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.
 
 A light gate that asks WHETHER and HOW MUCH before a large build. None of it stops work by default.
 
-- **Shape large requests first** (`shape.nudge` `offer`, `shape.threshold` `5`). When a request with no plan entry
+- **Shape large requests first** (`shape.nudge` `offer`). When a request with no plan entry
   would split into more than 5 tasks, or touches an accepted [sensitive zone](catalog.md), `/add-to-queue` asks once:
   shape it first (recommended: up to three questions and a one-page note as a plan entry), the smallest version first,
   or build it all now. "All now" is fine and is recorded on the tasks (`shaped: skipped`; `smallest` for the second
   answer). `always-shape` shapes without asking first; `off` is as before. `plan shape --tasks <n>` prints the question.
-- **Decision section for large plans** (`plans.decisionNote` on). A plan of size L or XL, or in a zone, gets a one-page
+- **Decision section for large plans**. A plan of size L or XL, or in a zone, gets a one-page
   section in its investigation document from `/plans`: need and evidence, success measure, non-goals, alternatives,
   cost, stop criteria, the strongest case against, the cheapest test, and reversibility for a zone. Template:
   [decision-note.md](decision-note.md). Link it as a source with role `decision`; `plan get` prints `Decision: missing`,
@@ -92,9 +92,9 @@ A light gate that asks WHETHER and HOW MUCH before a large build. None of it sto
   menu) on such a plan without a complete section prints one WARNING naming what is missing. `block` refuses the edit
   (off by default: for a solo owner a block they lift alone becomes a self-stamp); `off` says nothing. A skip recorded
   with `--skip-decision "<reason>"` lets it through in every mode and stays visible on the plan.
-- **Large batch line at add** (`add.largeBatchWarn` `5`). An `add` of 5 or more tasks with no plan entry and no
+- **Large batch line at add**. An `add` of 5 or more tasks with no plan entry and no
   shaping answer, or of fewer whose estimate is over a week at the pace of the last 28 days, prints one WARNING line
-  with the estimate in hours. Nothing is refused; `0` turns the line off.
+  with the estimate in hours. Nothing is refused.
 
 ### Staged queueing
 
@@ -176,7 +176,7 @@ estimate, owned files), while a finding is an observation nobody has looked at y
 - The tool-owned field `inbox: { at, by }` marks it as captured. It is removed when the entry is sorted: a new priority or maturity, or `plan edit <id> --field inbox=null`. A queue task with `--plan <id>` or a drop also takes it out of the Inbox.
 - The same title again while it still waits in the Inbox writes nothing. A sorted plan with the same title gives a warning.
 - `orchestrator pulse` and `ravenseat show` print an `INBOX:` line with the count; `plan inbox` lists them. `plan undo` takes a capture back.
-- Off with `features.plans.inbox` (the board then has no **+ New plan**, and `POST /api/plan-capture` answers 403).
+- Off with `features.plans` (the board then has no **+ New plan**, and `POST /api/plan-capture` answers 403).
 
 ### Proposals (sorting the Inbox)
 

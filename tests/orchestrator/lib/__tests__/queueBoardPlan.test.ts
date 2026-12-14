@@ -260,7 +260,7 @@ describe('board(): place, area and sorting with focus', () => {
 
   it('with focus on Calendar (rest waiting): Calendar first with nr/by, Goods outside with a reason', () => {
     const queue = reasonQueue();
-    // rest wait chosen explicitly: a new focus without a rest takes focus.restDefault, fill by default (B22).
+    // rest wait chosen explicitly: a new focus without a rest takes fill (B22).
     L.saveFocusPlan(queue, { order: ['project:ui'], rest: 'wait' }, '2026-10-07T11:00:00.000Z');
     const t = T.board(queue, { now: NOW });
     expect(t.focus).toMatchObject({ active: true, now_count: 1 });

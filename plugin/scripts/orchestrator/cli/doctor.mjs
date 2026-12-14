@@ -126,7 +126,7 @@ const MIN_NODE = 20;
 /** A lock older than this was left by a process that died (the same limit as withLock in cli/context.mjs). */
 const STALE_LOCK_MS = 60_000;
 /** The config objects whose keys are fixed: an unknown key in them is a typo. The others are open maps. */
-const CLOSED = ['identity', 'cloud', 'gates', 'migrations', 'readGuard', 'loadGuard', 'qa', 'capacity', 'board', 'contextGuard', 'features', 'documents', 'proposals', 'push', 'secretScan', 'gitignoreCheck', 'permissionsCheck', 'dbGuard', 'testWeakening', 'focus', 'gateQueue', 'gateTemp', 'usageLimit', 'stateSnapshots', 'reads', 'agentGuard', 'agentPushBlock', 'controlFiles', 'guardLog', 'gateEvidence', 'ownership', 'history', 'share', 'client', 'updates', 'notBuilding', 'deps', 'tidy', 'issues', 'codeMode', 'processGuard', 'tracks', 'doctor'];
+const CLOSED = ['identity', 'cloud', 'gates', 'migrations', 'readGuard', 'loadGuard', 'qa', 'capacity', 'board', 'contextGuard', 'features', 'documents', 'proposals', 'push', 'secretScan', 'gitignoreCheck', 'permissionsCheck', 'dbGuard', 'testWeakening', 'gateQueue', 'gateTemp', 'usageLimit', 'stateSnapshots', 'reads', 'agentGuard', 'agentPushBlock', 'controlFiles', 'guardLog', 'gateEvidence', 'ownership', 'history', 'share', 'client', 'updates', 'notBuilding', 'deps', 'tidy', 'issues', 'codeMode', 'processGuard', 'tracks', 'doctor'];
 
 const ok = (name, message) => ({ status: 'OK', name, message, fix: null });
 const warn = (name, message, fix) => ({ status: 'WARN', name, message, fix });
@@ -314,10 +314,14 @@ function checkConfig() {
   const unknown = [];
   const wrong = [];
   const skip = (k) => k.startsWith('$') || k.startsWith('_');
+  // A retired setting (lib/queueConfig.js RETIRED_SETTINGS) is ignored and named in one INFO line by the settings
+  // check, so it is no unknown key here; a top-level object that only held retired keys (zones) neither.
+  const retired = Object.keys(KK.RETIRED_SETTINGS ?? {});
+  const retiredTop = (k) => retired.some((r) => r.startsWith(`${k}.`));
   for (const [k, v] of Object.entries(own)) {
     if (skip(k)) continue;
     if (!Object.hasOwn(S, k)) {
-      unknown.push(k);
+      if (!retiredTop(k)) unknown.push(k);
       continue;
     }
     // protectedPaths: a list, or { add: [...], remove: [...] } (lib/mergeGuard.js resolveProtectedPaths).
@@ -332,7 +336,7 @@ function checkConfig() {
     for (const [n, w] of Object.entries(v)) {
       if (skip(n)) continue;
       if (!Object.hasOwn(S[k], n)) {
-        if (CLOSED.includes(k)) unknown.push(`${k}.${n}`);
+        if (CLOSED.includes(k) && !retired.includes(`${k}.${n}`)) unknown.push(`${k}.${n}`);
         continue;
       }
       // issues.labelMap's shape is checked by checkIssues (a WARN with the fix, never a FAIL): a broken map only turns

@@ -233,7 +233,7 @@ export function cmdFocus() {
     const order = positional(2, ['--rest', '--to', '--name', '--by', '--continue-when-empty']);
     const rest = val('--rest');
     // --continue-when-empty on|off: this focus's own answer to "continue the regular queue when the focus has ended"
-    // (overrides the config focus.continueWhenEmpty). Left out = the config decides.
+    // Left out = the default, off (pause and ask).
     const cweRaw = val('--continue-when-empty');
     const cwe = cweRaw == null ? undefined : { on: true, off: false }[String(cweRaw).toLowerCase()];
     if (cweRaw != null && cwe === undefined) die(`--continue-when-empty must be on or off (got ${cweRaw})`);
@@ -443,9 +443,9 @@ export function cmdFocus() {
         'No focus set: the queue is ranked by score and projectBonus.\n' +
           'Set: ravenseat focus set area:<oid> project:<pid> feature:<pid>/<name> ... [--rest wait|fill] [--to <date>]' +
           ' [--continue-when-empty on|off]\n' +
-          `Outside a new focus (without --rest): ${L.focusRestDefault()} (config focus.restDefault)\n` +
+          `Outside a new focus (without --rest): ${L.focusRestDefault()} (default)\n` +
           `When a focus has ended: continue when empty: ${L.focusContinues(queue).setting ? 'on' : 'off'} ` +
-          '(config focus.continueWhenEmpty)',
+          '(default; --continue-when-empty on|off per focus)',
       );
     } else {
       const uncommitted = uncommittedPaths();

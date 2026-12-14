@@ -45,7 +45,7 @@ export function plansData(ctx) {
   let planSearch = T.planDocSearcher(ctx.SOURCE_ROOT, { fs, path });
   // PG-1/PG-3: the decision section's state for a large plan's detail panel (queueBoard.planDecisionReader: the same
   // guard, cached per file by time and size). The zones are read again with each new plans() answer, so an accepted zone
-  // shows within a minute; plans.decisionNote off reads nothing (the caller passes no reader).
+  // shows within a minute; the Plans room off reads nothing (the caller passes no reader).
   const planDecisionFor = () => {
     let zonesFor = null;
     try {
@@ -101,9 +101,9 @@ export function plansData(ctx) {
         queueInfo,
         queuePlan: P,
         donePerWeek,
-        // No document is read while the Plans room is off or plans.leadFromDocument is false.
-        leadFor: FEATURES.plans && view.leadFromDocument ? planLead : null,
-        decisionFor: FEATURES.plans && view.decisionNote ? planDecisionFor() : null,
+        // No document is read while the Plans room is off.
+        leadFor: FEATURES.plans ? planLead : null,
+        decisionFor: FEATURES.plans ? planDecisionFor() : null,
       }),
       exists: fs.existsSync(ctx.PLAN_FILE),
       view,

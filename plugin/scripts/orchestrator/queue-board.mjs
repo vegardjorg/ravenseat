@@ -68,7 +68,7 @@
 //     GET /api/doc?path=… reads one markdown document for the reading view (the allowlist is in queuePlanView.readPathError,
 //     the path guard against .., hidden files, symlinks and other file types in queueBoard.readDocument). GET /api/plan-search?q=…
 //     gives the plans whose plan document contains the search, with the matching sentence (queueBoard.planDocSearcher, P5;
-//     off with plans.searchDocuments false). GET /api/plan-check gives the
+//     off with the Plans room). GET /api/plan-check gives the
 //     unregistered documents (queue.mjs plan check), and POST /api/plan-new and /api/plan-source run `queue.mjs plan new`
 //     and `plan edit <id> --set {sources}` with --set-by owner, --dry and --expect-changed.
 //     The Legal, Decisions and Launch views read the same data. An answer to an owner question goes via

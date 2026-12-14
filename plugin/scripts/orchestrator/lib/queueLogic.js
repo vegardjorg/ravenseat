@@ -271,7 +271,7 @@ module.exports = {
   focusApplies,
   ownStep,
   parkedNow,
-  // When the focus has ended (all stages done or the period over): continueWhenEmpty, the record and the question
+  // When the focus has ended (all stages done or the period over): continue_when_empty, the record and the question
   focusEndQuestionId,
   FOCUS_END_CHOICES,
   focusRanEmpty,

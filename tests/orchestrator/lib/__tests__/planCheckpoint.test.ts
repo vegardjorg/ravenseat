@@ -15,7 +15,7 @@
 //     - the forecast counts every task, the staged rest included,
 //     - the board card of a task that waits on it carries `checkpoint` (the "Waiting on checkpoint" badge).
 //   PG-8  the large unplanned batch line at add (lib/planGate.js largeBatchLine): 5 unplanned warn, 5 with a plan or
-//     4 do not, 0 is off, shaped tasks were already asked, and the estimate over a week at the measured pace warns.
+//     4 do not, shaped tasks were already asked, and the estimate over a week at the measured pace warns.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 
@@ -264,33 +264,25 @@ describe('PG-8 the large unplanned batch line', () => {
   const batch = (n: number, own: object = {}) => Array.from({ length: n }, (_, i) => task(`NB-${i + 1}`, 'waiting', own));
   const est = (o: any) => L.estimate(o);
 
-  it('the setting: 5 by default, 0 is off, a bad value falls back', () => {
-    expect(G.largeBatchSetup({}).min).toBe(5);
-    expect(G.largeBatchSetup({ add: { largeBatchWarn: 0 } }).min).toBe(0);
-    expect(G.largeBatchSetup({ add: { largeBatchWarn: 8 } }).min).toBe(8);
-    expect(G.largeBatchSetup({ add: { largeBatchWarn: -1 } }).min).toBe(5);
-    expect(G.largeBatchSetup({ add: { largeBatchWarn: 'x' } }).min).toBe(5);
-  });
-
-  it('5 unplanned warn; 5 with a plan, 4, and 0 (off) do not', () => {
-    expect(G.largeBatchLine(batch(5), { min: 5, estimate: est })).toMatch(
+  it('5 unplanned warn (fixed at 5 since SETTINGS-CUT-A2); 5 with a plan and 4 do not', () => {
+    expect(G.LARGE_BATCH).toBe(5);
+    expect(G.largeBatchLine(batch(5), { estimate: est })).toMatch(
       /^WARNING: large batch without a plan entry \(5 tasks.*\); consider \/plans first/,
     );
-    expect(G.largeBatchLine(batch(5, { plan: 'PL-EX-1' }), { min: 5, estimate: est })).toBeNull();
-    expect(G.largeBatchLine(batch(4), { min: 5, estimate: est })).toBeNull();
-    expect(G.largeBatchLine(batch(9), { min: 0, estimate: est })).toBeNull();
+    expect(G.largeBatchLine(batch(5, { plan: 'PL-EX-1' }), { estimate: est })).toBeNull();
+    expect(G.largeBatchLine(batch(4), { estimate: est })).toBeNull();
   });
 
   it('tasks that already answered the shape question do not count', () => {
-    expect(G.largeBatchLine(batch(6, { shaped: 'skipped' }), { min: 5, estimate: est })).toBeNull();
+    expect(G.largeBatchLine(batch(6, { shaped: 'skipped' }), { estimate: est })).toBeNull();
   });
 
   it('fewer tasks, but over a week at the measured pace, warn too', () => {
     // 3 tasks of 90 min (plus overhead) against a pace of 120 min a week.
-    const line = G.largeBatchLine(batch(3), { min: 5, pace: 120, estimate: est });
+    const line = G.largeBatchLine(batch(3), { pace: 120, estimate: est });
     expect(line).toMatch(/over a week at the current pace/);
-    expect(G.largeBatchLine(batch(3), { min: 5, pace: 100_000, estimate: est })).toBeNull();
-    expect(G.largeBatchLine(batch(1), { min: 5, pace: 10, estimate: est })).toBeNull();
+    expect(G.largeBatchLine(batch(3), { pace: 100_000, estimate: est })).toBeNull();
+    expect(G.largeBatchLine(batch(1), { pace: 10, estimate: est })).toBeNull();
   });
 
   it('weekPace: the estimate done per week over 28 days, null with fewer than 5 done', () => {

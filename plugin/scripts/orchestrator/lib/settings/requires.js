@@ -97,13 +97,6 @@ const REQUIRES = Object.freeze({
   'features.plans.legal': ['features.plans'],
   'features.plans.launch': ['features.plans'],
   'features.plans.documents': ['features.plans'],
-  'features.plans.inbox': ['features.plans'],
-  // The Roadmap rows: without the Plans room there is no roadmap, and queue-board.mjs plans() reads no plan document.
-  'plans.startView': ['features.plans'],
-  'plans.roadmapLayout': ['features.plans'],
-  'plans.roadmapFoldAfter': ['features.plans'],
-  'plans.leadFromDocument': ['features.plans'],
-  'plans.searchDocuments': ['features.plans'],
   // lib/loadSlots.js: adaptive off keeps every slot open, so the scaling numbers are not read.
   'loadGuard.minSlots': ['loadGuard.adaptive'],
   'loadGuard.allSlotsFreeMemoryPct': ['loadGuard.adaptive'],

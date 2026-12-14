@@ -720,7 +720,7 @@ describe('the wiring (index.html, queue-board.mjs and the new files)', () => {
       expect(code(f)).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|eval\(/);
     expect(plans).toMatch(/window\.QueuePlanOverview\.side\(workHelp, d\)/);
     expect(plans).toMatch(/window\.QueuePlanWork\.optionLine\(workHelp, d\)/);
-    // Plans opens on plans.startView (the Roadmap by default), no longer on the overview.
+    // Plans opens on the Roadmap, no longer on the overview.
     expect(plans).toMatch(/V\.readUrl\(V\.startSearch\(/);
     expect(plans).toMatch(/wait: true/);
   });

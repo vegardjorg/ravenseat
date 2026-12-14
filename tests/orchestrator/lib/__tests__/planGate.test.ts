@@ -1,6 +1,6 @@
 // The light plan gate (lib/planGate.js, PG-1..PG-3 of plans/plan-gate-vurdering-2026-11-21.md):
 //   PG-2  shapeQuestion: one question with three answers when a request with no plan entry splits into more than
-//         shape.threshold tasks (default 5) or meets a sensitive zone; nothing below it, nothing when off.
+//         5 tasks or meets a sensitive zone; nothing below it, nothing when off.
 //   PG-1  decisionState: an L/XL or zone plan expects a decision section (a source with role `decision`) with fixed
 //         headings; it says missing, incomplete (which headings), skipped (with the reason) or done.
 //   PG-3  readyGate: setting such a plan to ready without a complete section gives one WARNING (advisory, the
@@ -54,8 +54,8 @@ const readDoc = (text: string | null) => () => text;
 
 describe('PG-2 shapeQuestion', () => {
   const setup = G.gateSetup({});
-  it('the defaults: offer, threshold 5, decision note on, ready check advisory', () => {
-    expect(setup).toEqual({ nudge: 'offer', threshold: 5, decisionNote: true, readyCheck: 'advisory' });
+  it('the defaults: offer, threshold 5, ready check advisory', () => {
+    expect(setup).toEqual({ nudge: 'offer', threshold: 5, readyCheck: 'advisory' });
   });
 
   it('a request that splits into 6 tasks with no plan gets the question with three answers, shaping recommended', () => {
@@ -84,11 +84,11 @@ describe('PG-2 shapeQuestion', () => {
     expect(q?.mode).toBe('always-shape');
   });
 
-  it('a wrong value in the config falls back to the default', () => {
+  it('a wrong value in the config falls back to the default; the retired shape.threshold is ignored', () => {
     expect(G.gateSetup({ shape: { nudge: 'yes', threshold: -2 }, plans: { readyCheck: 'hard', decisionNote: 'x' } })).toEqual(
-      { nudge: 'offer', threshold: 5, decisionNote: true, readyCheck: 'advisory' },
+      { nudge: 'offer', threshold: 5, readyCheck: 'advisory' },
     );
-    expect(G.gateSetup({ shape: { threshold: 8 } }).threshold).toBe(8);
+    expect(G.gateSetup({ shape: { threshold: 8 } }).threshold).toBe(5);
   });
 
   it('the recorded answer on a task: shaped is skipped or smallest, anything else is an error', () => {
@@ -156,10 +156,6 @@ describe('PG-1 decisionState', () => {
     expect(G.decisionState({ ...withNote(), decision_skip: skip }, { readDoc: readDoc(FULL_NOTE) }).state).toBe('done');
   });
 
-  it('plans.decisionNote off: no section is expected', () => {
-    expect(G.decisionState(entry(), { readDoc: readDoc(null), on: false }).state).toBe('not-needed');
-  });
-
   it('the line for plan get', () => {
     expect(G.decisionLine({ state: 'not-needed' })).toBeNull();
     expect(G.decisionLine({ state: 'done' })).toBe('Decision: done');
@@ -171,7 +167,7 @@ describe('PG-1 decisionState', () => {
 
 describe('PG-3 readyGate', () => {
   const gate = (mode: string, text: string | null = null, zones: string[] = []) =>
-    G.readyGate({ mode, on: true, readDoc: readDoc(text), zonesFor: () => zones });
+    G.readyGate({ mode, readDoc: readDoc(text), zonesFor: () => zones });
 
   it('advisory: an L plan set to ready without the section gives one warning naming what is missing', () => {
     const r = gate('advisory')(entry(), { ...entry(), maturity: 'ready' });
@@ -216,12 +212,12 @@ describe('the plan register wiring', () => {
 
   it('editEntry passes the warning through and refuses on a block', () => {
     const r = reg();
-    const g = G.readyGate({ mode: 'advisory', on: true, readDoc: readDoc(null), zonesFor: () => [] });
+    const g = G.readyGate({ mode: 'advisory', readDoc: readDoc(null), zonesFor: () => [] });
     const w = P.editEntry(r, 'PL-EX-1', { maturity: 'ready' }, { role: 'owner', projects, decisionGate: g });
     expect(w.error).toEqual([]);
     expect(w.warnings.some((x: string) => /decision section/i.test(x))).toBe(true);
     const r2 = reg();
-    const b = G.readyGate({ mode: 'block', on: true, readDoc: readDoc(null), zonesFor: () => [] });
+    const b = G.readyGate({ mode: 'block', readDoc: readDoc(null), zonesFor: () => [] });
     const refused = P.editEntry(r2, 'PL-EX-1', { maturity: 'ready' }, { role: 'owner', projects, decisionGate: b });
     expect(refused.error[0]).toMatch(/refused/);
     expect(r2.entries[0].maturity).toBe('planned');

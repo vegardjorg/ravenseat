@@ -33,12 +33,11 @@ const QARCH = require('../../lib/queueArchive.js');
 // queue.mjs plan capture (same lock, changelog and undo), with the text in a temporary file so it never goes on a
 // command line. The same title again while it waits in the Inbox writes nothing (`duplicate`). No --expect-changed:
 // adding never conflicts with a change made meanwhile, and the CLI picks a free id under the lock; a refusal still
-// comes back as 409 (planWriteAnswer). Off with features.plans.inbox.
+// comes back as 409 (planWriteAnswer). Off with features.plans.
 async function planCapture(ctx, b) {
   const { FEATURES, queueJson, tmpDir } = ctx;
   const no = (message, status = 400) => ({ status, answer: { ok: false, message } });
-  if (!FEATURES.plans || !FEATURES['plans.inbox'])
-    return no('Quick capture is off (features.plans.inbox in queue.config.json).', 403);
+  if (!FEATURES.plans) return no('Quick capture is off (features.plans in queue.config.json).', 403);
   const c = INBOX.captureInput(b);
   if (c.error.length) return no(c.error.join('\n'));
   const tmp = path.join(tmpDir(), `queue-board-${process.pid}-${crypto.randomUUID()}.json`);
@@ -65,12 +64,11 @@ async function planCapture(ctx, b) {
 // --set-by owner and --by theBoard, so nothing is applied without the owner's click). Saved at once (one changelog
 // entry; the answer's `log` is what Undo sends to POST /api/plan-undo), with --expect-changed from the register the
 // owner looked at, so a session that changed it meanwhile gives 409 with outdated: true (planWriteAnswer). The edits
-// and the reason go in a temporary file, never on a command line. Off with features.plans.inbox.
+// and the reason go in a temporary file, never on a command line. Off with features.plans.
 async function planProposal(ctx, b) {
   const { FEATURES, queueJson, tmpDir } = ctx;
   const no = (message, status = 400) => ({ status, answer: { ok: false, message } });
-  if (!FEATURES.plans || !FEATURES['plans.inbox'])
-    return no('The Inbox is off (features.plans.inbox in queue.config.json).', 403);
+  if (!FEATURES.plans) return no('The Inbox is off (features.plans in queue.config.json).', 403);
   const c = PROPOSALS.boardCall(b);
   if (c.error.length) return no(c.error.join('\n'));
   const tmp = c.file ? path.join(tmpDir(), `queue-board-${process.pid}-${crypto.randomUUID()}.json`) : null;

@@ -276,14 +276,10 @@ describe('ravenseat doctor: the safety baseline', () => {
     expect(c[1]).toMatchObject({ status: 'WARN', message: 'unknown key(s) ignored: secretScan.enable' });
     p.reset({ config: { productionBranch: 5 } });
     expect(p.lines('config')[0].message).toMatch(/productionBranch must be a branch name or null/);
-    // focus.continueWhenEmpty (continue the regular queue when the focus has ended): known, boolean, closed object.
-    p.reset({ config: { focus: { continueWhenEmpty: true } } });
+    // A retired setting (SETTINGS-CUT-A2, focus.continueWhenEmpty, a whole retired object like zones) is no unknown key
+    // and no wrong type: the settings check names it in one INFO line, never an error here.
+    p.reset({ config: { focus: { continueWhenEmpty: 'yes' }, zones: { detect: false }, links: { addWarn: false } } });
     expect(p.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]);
-    p.reset({ config: { focus: { continueWhenEmpty: 'yes', continueWhenEmty: true } } });
-    const fc = p.lines('config');
-    expect(fc[0]).toMatchObject({ status: 'FAIL' });
-    expect(fc[0].message).toMatch(/focus\.continueWhenEmpty is string, expected boolean/);
-    expect(fc[1]).toMatchObject({ status: 'WARN', message: 'unknown key(s) ignored: focus.continueWhenEmty' });
   }, 60_000);
 
   it('config: an unset timeLog after dataFolder moved WARNs while the old time log is still there (IN-5 delta review L2)', () => {

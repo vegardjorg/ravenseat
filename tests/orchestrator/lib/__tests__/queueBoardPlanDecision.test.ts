@@ -82,11 +82,10 @@ describe('planDecisionReader', () => {
     expect(read(large({ sources: [], decision_skip: { reason: 'r', at: 'x', by: 'owner' } }), []).state).toBe('skipped');
   });
 
-  it('a small plan gives null and reads nothing; decisionNote off gives null', () => {
+  it('a small plan gives null and reads nothing', () => {
     const { io, counter } = countingFs();
     expect(T.planDecisionReader(root, io)(large({ size: 'S' }), [])).toBeNull();
     expect(counter.reads).toBe(0);
-    expect(T.planDecisionReader(root, io, { on: false })(large(), [])).toBeNull();
   });
 
   it('a path outside the document folders cannot be read: missing with a note, never an error', () => {

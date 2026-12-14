@@ -515,7 +515,7 @@ describe('setFocus and parseStep', () => {
     expect(L.setFocus(queue, { order: [] }, ISO).error[0]).toMatch(/at least one step/);
   });
 
-  // The rest default is focus.restDefault, fill unless the project chose wait (B22).
+  // The rest default is fill (B22; focus.restDefault is gone since SETTINGS-CUT-A2).
   it('the default is rest fill and drag along; warns about pause, an empty stage and zero ready ones', () => {
     const queue = reasonQueue();
     queue.projects!.warehouse.pause = true;
@@ -890,7 +890,7 @@ describe('queue.mjs: area, areas, focus, park, continue (against a copy)', () =>
     const areasRun = run(['areas']);
     expect(areasRun.out).toMatch(/goods +2 waiting · 2 ready/);
     expect(areasRun.out).toMatch(/without-area/);
-    // --rest wait explicitly: without it a new focus takes focus.restDefault, fill by default (B22).
+    // --rest wait explicitly: without it a new focus takes fill (B22).
     const s = run(['focus', 'set', 'goods', '--name', 'Goods first', '--rest', 'wait']);
     expect(s.code).toBe(0);
     expect(s.out).toMatch(/Focus set: 1 Goods · rest waiting/);

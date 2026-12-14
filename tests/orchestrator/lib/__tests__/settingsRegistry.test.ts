@@ -203,7 +203,7 @@ describe('every row is complete', () => {
     const level = (k: string) => (ROWS.find((x) => x.key === k) as Row).level;
     for (const k of ['productionBranch', 'baseGate.timeoutSec', 'deployCommands', 'migrations.folder', 'push.pr', 'ownerQuestions.mode', 'communication.mode'])
       expect(level(k), k).toBe('basic');
-    for (const k of ['projectName', 'scopeNotes.newFolders', 'scopeNotes.dependencies', 'scopeNotes.drift', 'checksPanel.marker', 'plans.startView'])
+    for (const k of ['projectName', 'scopeNotes.newFolders', 'scopeNotes.dependencies', 'scopeNotes.drift', 'checksPanel.marker', 'plans.inboxTriage'])
       expect(level(k), k).toBe('advanced');
     expect(ROWS.filter((r) => r.level === 'basic').length).toBeLessThanOrEqual(24);
   });
@@ -445,8 +445,7 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['catalog.checkStop', ['catalog.checks']],
       ['catalog.gateAfter', ['learning.proposals', 'catalog.checks']],
       ['client.shapeLog', ['client.canary']],
-      ...one('features.plans', 'features.plans.legal', 'features.plans.launch', 'features.plans.documents', 'features.plans.inbox'),
-      ...one('features.plans', 'plans.startView', 'plans.roadmapLayout', 'plans.roadmapFoldAfter', 'plans.leadFromDocument', 'plans.searchDocuments'),
+      ...one('features.plans', 'features.plans.legal', 'features.plans.launch', 'features.plans.documents'),
       ...one('loadGuard.adaptive', 'loadGuard.minSlots', 'loadGuard.allSlotsFreeMemoryPct', 'loadGuard.allSlotsCpuPct', 'loadGuard.minSlotsCpuPct'),
       ...one('gateQueue.enabled', 'gateQueue.slots', 'gateQueue.heavyAfterSec', 'gateQueue.agingMin', 'gateQueue.staleMin', 'gateQueue.maxWaitMin'),
       ...one('gateQueue.enabled', 'gateQueue.stuckMin', 'gateQueue.fastSlots', 'gateQueue.fastMaxFiles', 'gateQueue.fastMaxMin', 'processGuard.heavyQueue'),
@@ -456,8 +455,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    expect(pinned).toHaveLength(81);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(81);
+    expect(pinned).toHaveLength(75);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(75);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
   });
 });
@@ -821,7 +820,7 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 const PUBLIC_MAX = 46;
-const ROWS_MAX = 457;
+const ROWS_MAX = 444;
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -831,13 +830,20 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
 
   // SETTINGS-CUT-A (phase 2, bundle A1): the 18 board.* toggles are gone (none was public, so PUBLIC_MAX stays 46). The
   // total may only go down too; the next cut lowers ROWS_MAX in its own commit.
+  // SETTINGS-CUT-A2 (bundle A2): 13 plans, focus, features and links toggles are gone (none public): 457 -> 444 rows.
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(18);
+    expect(retired.length).toBe(31);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
-    expect(retired.filter((k) => Object.hasOwn(QC.STANDARD.board, k.slice('board.'.length)))).toEqual([]);
+    // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
+    const isDefault = (k: string) =>
+      at(QC.STANDARD, k) !== undefined || (k.startsWith('features.') && Object.hasOwn(QC.FEATURES, k.slice('features.'.length)));
+    expect(retired.filter(isDefault)).toEqual([]);
     expect(retired.filter((k) => Object.hasOwn(R.REQUIRES, k))).toEqual([]);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const KW = require('../../../../plugin/scripts/orchestrator/lib/settings/keywords.json');
+    expect(retired.filter((k) => Object.hasOwn(KW, k))).toEqual([]);
   });
 
   it('every CORE key is one registry row, listed once, and PUBLIC_SETTINGS is exactly those rows in registry order', () => {

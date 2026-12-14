@@ -32,52 +32,6 @@ const ROWS = Object.freeze([
   row('features.plans.documents', 'plans', 'onoff', 'Documents surface',
     'The Documents and agreements surface in Plans, with the documents the plan register tracks. Off by default; it ' +
     'shows only while features.plans is on.', { fullWhy: WHY_PLANS }),
-  // Quick capture (plans-tab-ux-review-2026-11-19.md P6, owner decision 2026-11-19 "as recommended").
-  // Friction: none added; it removes the step of writing a plan entry file for an idea (only a title is asked for, and
-  // Undo takes a capture back). It stops nothing and weakens no guard. Default on, because it only adds a button and
-  // the Inbox section; off for a board where nobody should add plans (ravenseat plan capture still works).
-  row('features.plans.inbox', 'plans', 'onoff', 'New plan (quick capture)',
-    'The "+ New plan" button and form in Plans: a title (and, if you like, a few sentences) goes straight into the ' +
-    'Inbox, with Undo. On by default; it shows only while features.plans is on. The CLI ravenseat plan capture ' +
-    'always works.'),
-  // The Roadmap (plans/plans-tab-ux-review-2026-11-19.md P1 to P3, owner decision 2026-11-19: concept B "as
-  // recommended", with columns on a wide screen). None of the four can stop work or weaken a guard: they choose what the
-  // board shows first, so none has a weakening value.
-  // Friction: none for a reader; the roadmap removes the three or four clicks it took to see a plan's own words. The
-  // Overview and the maps are one click further (More views), which is the cost. Default roadmap, because the owner
-  // found the plans unreadable from the Overview; overview and list stay for those who want the old start.
-  row('plans.startView', 'plans', 'choice', 'Plans opens on',
-    'Where Plans opens: roadmap (default: the plans in horizons, in plain words), overview (the area cards) or list ' +
-    '(Plan entries). The other pages stay one click away under More views.',
-    { choices: ['roadmap', 'overview', 'list'] }),
-  // Friction: none; a viewer switches the layout on the board with one click and the board remembers it per browser,
-  // so this row is only the project's starting point. Default auto, because five columns do not fit below about 1200 px
-  // and a phone must never scroll sideways; on a wide screen columns show the most plans per screen.
-  row('plans.roadmapLayout', 'plans', 'choice', 'Roadmap layout',
-    'auto (default): the horizons side by side as columns from 1200 px, one list below. columns or list: always that. ' +
-    'A viewer\'s own choice on the board wins, and below 700 px it is always one list.',
-    { choices: ['auto', 'columns', 'list'] }),
-  // Friction: one click ("Show n more") to see the rest of a long section. Default 8, so a register of 300+ plans still
-  // fits each section on one screen; Inbox and Waiting on you never fold (they need the owner), Done is folded until
-  // opened, and nothing folds while a search or filter is active. 0 never folds.
-  row('plans.roadmapFoldAfter', 'plans', 'integer', 'Rows before a section folds',
-    'How many plans a long roadmap section shows before "Show n more" (default 8; 0 = never fold). Inbox and ' +
-    'Waiting on you always show every plan, Done is folded until opened, and a search shows every match.'),
-  // Friction: none; it only adds text. The server reads each plan document once per change (cached by time and size,
-  // through the /api/doc guard, at most 512 KB), so the cost is a stat per plan per minute. On by default because two
-  // thirds of real plans have no summary and would show "No summary yet". Off for a project whose documents are huge
-  // or slow to read.
-  row('plans.leadFromDocument', 'plans', 'onoff', 'Lead from the plan document',
-    'A plan without a summary shows the first lines of its plan document on the roadmap, marked "From the plan ' +
-    'document". Off: no document is read for the roadmap; the reader still opens them.'),
-  // P5. Friction: none; it only adds plans to a search, below the ones whose title or summary match, with the matching
-  // sentence under the row. The server reads each plan document once per change (the /api/doc guard, at most 512 KB,
-  // passages cached per file by time and size), so a repeated search costs a stat per plan. On by default (owner answer
-  // 8 of the plan, "as recommended"). Off for a very large document folder, where the first search after many changes
-  // has to read every plan document; the search then covers the register's own words only.
-  row('plans.searchDocuments', 'plans', 'onoff', 'Search the plan documents',
-    'On: the plan search also looks in each plan\'s document and shows the matching sentence under the row, after the ' +
-    'plans whose title or summary match. Off: the search covers the register only (for a very large document folder).'),
   // P7 (plans-tab-ux-review-2026-11-19.md section 8, owner answer 5 "as recommended"). Sorting costs tokens, so it is
   // not automatic by default.
   // Friction: on-request means a captured idea waits until someone runs /plans inbox (the INBOX line in the pulse and
@@ -102,27 +56,15 @@ const ROWS = Object.freeze([
     }),
   // The light plan gate (plans/plan-gate-vurdering-2026-11-21.md PG-1..PG-3, owner decision 2026-11-21 "as
   // recommended"; lib/planGate.js). None of the defaults can stop work.
-  // PG-2. Friction: one question, only for a request with no plan entry that splits into more than shape.threshold tasks
+  // PG-2. Friction: one question, only for a request with no plan entry that splits into more than 5 tasks
   // or meets an accepted zone; "Build it all now" is one answer and is recorded (shaped: skipped). About 50 tokens in the
   // always-loaded instructions. Offer is the default: it never stops work and it reaches the user who would never open
   // /plans. always-shape is for those who want to be asked more; off is today's behaviour.
   row('shape.nudge', 'plans', 'choice', 'Shape large requests first',
-    'When a request with no plan entry would become more than shape.threshold tasks, or touches a sensitive zone, ' +
+    'When a request with no plan entry would become more than 5 tasks, or touches a sensitive zone, ' +
     '/add-to-queue asks once: shape it first (recommended: up to three questions and a one-page note), the smallest ' +
     'version first, or build it all now. offer (default): that question. always-shape: shape without asking first. ' +
     'off: no question.', { choices: ['offer', 'always-shape', 'off'] }),
-  // Friction: none by itself; it sets where the question above starts. Default 5: about a week of tracks, and a request
-  // of up to five tasks is usually clear enough to build as asked.
-  row('shape.threshold', 'plans', 'integer', 'Tasks before the shape question',
-    'The shape-first question comes when a request would split into more than this many tasks (default 5). A zone ' +
-    'hit asks whatever the count.'),
-  // PG-1. Friction: 10 to 20 minutes of agent writing and a page of reading per large plan (L, XL or a zone); nothing for
-  // small ones. On by default: it is text the owner reads in the report anyway, with the parts people skip (non-goals,
-  // stop criteria, the case against) made explicit. Off: no section is expected and the ready check is silent.
-  row('plans.decisionNote', 'plans', 'onoff', 'Decision section for large plans',
-    'A plan of size L or XL, or one in a sensitive zone, gets a one-page decision section from /plans (need, success ' +
-    'measure, non-goals, alternatives, cost, stop criteria, the case against, the cheapest test), linked as a source ' +
-    'with role decision; plan get shows missing, skipped or done. Off: no section is expected.'),
   // PG-3. Friction: one WARNING line in advisory mode, only when a large plan is set to ready without a complete
   // section. Block stops the edit, so it is off by default: a solo owner who lifts their own block learns to lift it.
   row('plans.readyCheck', 'plans', 'choice', 'Check at ready',
@@ -140,12 +82,6 @@ const ROWS = Object.freeze([
     'or Stop). offer (default): offered, you choose per plan. always: without asking. off: all tasks start as usual.',
     // Full only in lite (friction review 22.11): the lite path of /add-to-queue skips the planning steps, staging too.
     { choices: ['offer', 'always', 'off'], fullWhy: 'the lite /add-to-queue adds one task per thing asked and skips staged queueing' }),
-  // PG-5 (lib/catalogZones.js). Friction: none while no zone is accepted (Ravenseat ships none; `catalog zones` only
-  // proposes). With accepted zones: one NOTE line at add and a card badge, never a stop. On by default for that reason.
-  row('zones.detect', 'plans', 'onoff', 'Match tasks against sensitive zones',
-    'Tasks are matched against the zones you accepted in the catalog (data model, public contracts, sign-in, keys): ' +
-    'a NOTE line at add, a badge on the card, and the plan gate, plan review and riskiest assumption cover them. It ' +
-    'does nothing until a zone is accepted. Off: no task is ever in a zone.'),
   // PG-6 (lib/planPostCheck.js). Friction: one Statistics row per built plan (display), and for a plan with a decision
   // section one owner question that holds no task, so nothing waits on it. On by default: it is the only way the
   // estimates learn, and the question asks for one click.
@@ -167,22 +103,6 @@ const ROWS = Object.freeze([
     'On: /plans offers a challenger run for an XL or sensitive-zone plan. It reads only the decision section and the ' +
     'code (not the investigation) and adds the three strongest objections and the cheapest test under the section. ' +
     'Off (default): no offer.'),
-  // PG-8 (lib/planGate.js largeBatchLine). Friction: one WARNING line at add, never a stop. Default 5: the same size the
-  // shape-first question starts at (shape.threshold), so a batch that skipped /add-to-queue still hears it once.
-  row('add.largeBatchWarn', 'plans', 'integer', 'Warn about a large unplanned batch',
-    'ravenseat add with at least this many tasks that have no plan entry (or fewer, whose estimate is over a week at ' +
-    'the measured pace) prints one warning to consider /plans first. Nothing is refused. 0: no warning.'),
-  row('focus.continueWhenEmpty', 'plans', 'onoff', 'Continue when the focus ends',
-    'Off: the queue pauses and asks you when a focus has ended. On: it continues with the regular queue.',
-    { fullWhy: 'lite has no focus steps to end' }),
-  // B22 (owner decision 2026-11-19, owner question 3 of plans/fokus-vurdering-2026-11-18.md). Default fill (STANDARD in
-  // lib/queueConfig.js): wait can stop work without anything saying so, and anything that can stop work is off by
-  // default. Friction: someone who wants a strict focus picks wait once. Only a new focus reads it (`focus set` without
-  // --rest, a new focus from the Focus tab); an explicit --rest or the board's choice wins, a stored focus keeps its rest.
-  row('focus.restDefault', 'plans', 'choice', 'Outside focus',
-    'What happens to tasks outside a new focus. fill (default): they start when the focus leaves a slot free. ' +
-    'wait: they do not start until the focus changes, so slots can stay empty.',
-    { fullWhy: 'lite has no focus steps', choices: ['fill', 'wait'] }),
   // IN-8 (finding #25): renamed from modules and projectModuleSuggestion, so the config says area like the CLI and the
   // board. The old names are still read (INTERNAL in lib/settingsRegistry.js); doctor names the new key. No new switch.
   row('areas', 'plans', 'list', 'Areas',
@@ -205,11 +125,6 @@ const ROWS = Object.freeze([
     'The index file make-index maintains. Empty turns the index off.', { edit: 'file', fullWhy: WHY_PLANS }),
   row('planBackup', 'plans', 'text', 'Plan backup script',
     'A script that backs up the plan register (`plan backup`).', { edit: 'file', fullWhy: WHY_PLANS }),
-  // Task links (lib/taskLinks.js, cli/taskLinksCheck.mjs, roadmap 0p2 B2, guards V1 and V2). On in both modes: each
-  // only states a fact and stops nothing, so off is no weakening. The rows are worded as in the plan (§ 4).
-  row('links.addWarn', 'plans', 'onoff', 'Warn on broken task links',
-    'add and edit print one WARNING line when a task link (plan sources, sources, a path in source) is dead, its ' +
-    'anchor finds no heading, or the file is gitignored. The task is added anyway. It stops nothing.'),
   row('links.doctor', 'plans', 'onoff', 'Task links in doctor',
     'Doctor shows one INFO row with counts for open tasks: dead links, anchors without a heading, gitignored sources ' +
     'and tasks with nothing to read. Counts only, never content. It stops nothing.'),

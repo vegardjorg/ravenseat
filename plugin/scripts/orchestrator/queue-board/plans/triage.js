@@ -13,7 +13,7 @@
 // origin, JSON only, the key, the size cap, one write at a time, and --expect-changed with the version the owner looked
 // at, so a register changed meanwhile gives 409 in words), and the toast offers Undo (POST /api/plan-undo).
 //
-// `h` is the helpers from plans.js (triageHelp): el, featureOn (features.plans.inbox), data (the /api/plans payload),
+// `h` is the helpers from plans.js (triageHelp): el, featureOn (features.plans), data (the /api/plans payload),
 // triage/setTriage (the form state, kept in plans.js so a live redraw keeps what is typed), message, undoToast and
 // refresh. The writing lives here, as in capture.js and work.js: plans.js itself only reads.
 // =============================================================
@@ -362,7 +362,7 @@
   }
 
   /**
-   * The proposal block for an Inbox row, or null (not in the Inbox, or features.plans.inbox off). The words come first
+   * The proposal block for an Inbox row, or null (not in the Inbox, or features.plans off). The words come first
    * ("Claude suggests ..."), so a screen reader hears them before the buttons; the group is labelled by them.
    */
   function block(h, p) {

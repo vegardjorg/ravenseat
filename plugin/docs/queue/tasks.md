@@ -125,7 +125,7 @@ The task is added (or changed) anyway, with the same exit code. `edit` checks on
 print one JSON line instead of the text, and the problems are in its `linkProblems`
 (`[{ "id", "problems": [{ "kind": "dead"|"anchor"|"ignored"|"plan", "path", "anchor", "from" }] }]`). An anchor is a
 section number (`§ 3.2`, the most stable) or heading text (`#sync`), found the same way as in the mission.
-`links.addWarn: false` turns the check off. Links that broke later are counted by the `links` row in
+The check is always on. Links that broke later are counted by the `links` row in
 `ravenseat doctor` (`links.doctor`), and `ravenseat plan check` names a plan source whose anchor finds no heading.
 
 **In the mission.** When the mission is made (`fill`, `trackFile` and `make-mission.mjs`), the task's reading

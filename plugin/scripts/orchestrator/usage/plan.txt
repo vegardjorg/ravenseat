@@ -10,7 +10,7 @@ node scripts/orchestrator/queue.mjs plan edit <id> [--field name=val ...] [--set
      setting an L/XL or zone plan to ready without a complete section warns (plans.readyCheck advisory) or is
      refused (block)
 node scripts/orchestrator/queue.mjs plan shape --tasks <n> [--zones D-0001,...] [--plan <PL-id>] [--json]
-     (the shape-first question for a request that splits into more than shape.threshold tasks; read-only)
+     (the shape-first question for a request that splits into more than 5 tasks; read-only)
 node scripts/orchestrator/queue.mjs plan checkpoint [--plan <PL-id>] [--smallest] [--stage <id,id>] [--success "..."]
      [--json]   (PG-4, lib/checkpoint.js: stage a gated plan? With --stage, the CP-<plan> question for the add file:
      the rest waits on it, and it stays hidden until the stage tasks are done; read-only)

@@ -144,7 +144,7 @@ describe('staged queueing and the large batch line in the CLI', () => {
     expect(readQueue().tasks.find((o: { id: string }) => o.id === 'AB-2').parked).toBeUndefined();
   });
 
-  it('add: 5 unplanned tasks warn once, 4 do not, with a plan do not, largeBatchWarn 0 does not', () => {
+  it('add: 5 unplanned tasks warn once, 4 do not, with a plan do not (add.largeBatchWarn is gone)', () => {
     const five = run(['add', '--file', file('five.json', ['A1', 'A2', 'A3', 'A4', 'A5'].map((id) => task(id)))]);
     expect(five.code, five.error).toBe(0);
     expect(five.out.match(/WARNING: large batch without a plan entry \(5 tasks/g)?.length).toBe(1);
@@ -153,7 +153,5 @@ describe('staged queueing and the large batch line in the CLI', () => {
     expect(
       run(['add', '--file', file('planned.json', ['C1', 'C2', 'C3', 'C4', 'C5'].map((id) => task(id, { plan: 'PL-SM-1' })))]).out,
     ).not.toMatch(/large batch/);
-    useConfig({ add: { largeBatchWarn: 0 } });
-    expect(run(['add', '--file', file('off.json', ['D1', 'D2', 'D3', 'D4', 'D5'].map((id) => task(id)))]).out).not.toMatch(/large batch/);
   });
 });
