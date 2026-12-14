@@ -246,8 +246,7 @@ export function tracksData(ctx) {
           read.push({ ...x, text });
         }
         const p = RI.progress({
-          required: o.review_reviewers,
-          since: o.review_at ?? o.t_receive ?? null,
+          ...RI.gateOf(o),
           reports: RI.reportsOf(read, o.review_reviewers, L),
         });
         if (p) list.push({ id: o.id, ...p });
