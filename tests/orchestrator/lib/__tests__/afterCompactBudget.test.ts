@@ -147,6 +147,21 @@ describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
     expect(full({ decide: long })).not.toContain('Next decision');
   });
 
+  it('cicd-RV15: a long drain reason is cut in the middle; the resume hint at the end stays', () => {
+    const drain = `Queue drained since 2026-12-14 08:00 UTC (${'r'.repeat(600)}); \`ravenseat resume\` to start new tracks.`;
+    const line = full({ drain }).split('\n').find((l) => l.startsWith('Queue drained since')) ?? '';
+    // Main's code cut from the end at the cap, so the hint was gone.
+    expect(line.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.drain);
+    expect(line).toMatch(/…; `ravenseat resume` to start new tracks\.$/);
+  });
+
+  it('cicd-RV15: the queue view has its own cap, also when the other parts leave more room', () => {
+    const t = full({ question: [], now: '', rules: '', restore: '' });
+    const view = t.slice(t.indexOf('The queue (ravenseat show):\n') + 'The queue (ravenseat show):\n'.length);
+    expect(view.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.show);
+    expect(view).toMatch(/truncated; run ravenseat show\)$/);
+  });
+
   it('many active tasks: whole entries within the cap and +k more', () => {
     const many = Array.from({ length: 50 }, (_, i) => ({ id: `T-${i}`, status: 'running', title: 'a title' }));
     const line = full({ active: many }).split('\n').find((l) => l.startsWith('Active tasks (50): ')) ?? '';
@@ -195,11 +210,13 @@ describe('the quiet reminder is forgotten per session after a compaction (TOKEN-
         'decide hook|s2': { ids: ['Q-1'] },
         'waiting queue B|s2': { ids: ['Q-2'] },
         'waiting -': { ids: [] },
+        'waiting queue C|-': { ids: ['Q-3'] },
       },
     };
     const r = W.quietForget(state, 's1');
     expect(r.write).toBe(true);
-    expect(Object.keys(r.state.lines).sort()).toEqual(['decide hook|s2', 'waiting -', 'waiting queue B|s2']);
+    // cicd-RV15: the records no session id is bound to ('-', a cursor not bound yet) go too, as the whole-file delete did.
+    expect(Object.keys(r.state.lines).sort()).toEqual(['decide hook|s2', 'waiting queue B|s2']);
     // A session id that is only a part of another one is not matched.
     expect(W.quietForget({ lines: { 'decide hook|s10': { ids: [] } } }, 's1').write).toBe(false);
     expect(W.quietForget(null, 's1')).toEqual({ write: false, state: { lines: {} } });

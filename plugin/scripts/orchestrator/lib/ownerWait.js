@@ -328,6 +328,9 @@ function hookQuietSession(sessionId) {
  * Pure (TOKEN-17): the state without the records of one Claude Code session. A record's key is "<kind> <session>"; it
  * belongs to session id `sid` when its session part is `sid` or ends with "|<sid>" (hook|<sid> from the hooks,
  * <pulse name>|<sid> from the cursor). Records of every other session stay as they are. `write` is true when a record went.
+ * cicd-RV15 (TOKEN-17 review): a record no session id is bound to (the session part "-", no cursor, or "<pulse name>|-",
+ * a cursor not bound yet) goes too, as the old whole-file delete did: no other session can own it, and forgetting it
+ * costs at most one more reminder line.
  * @returns {{ write: boolean, state: { lines: object } }}
  */
 function quietForget(state, sid) {
@@ -335,7 +338,7 @@ function quietForget(state, sid) {
   const lines = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const mine = (key) => {
     const s = String(key).slice(String(key).indexOf(' ') + 1);
-    return s === sid || s.endsWith(`|${sid}`);
+    return s === sid || s.endsWith(`|${sid}`) || s === '-' || s.endsWith('|-');
   };
   const kept = Object.fromEntries(Object.entries(lines).filter(([key]) => !mine(key)));
   return { write: Object.keys(kept).length !== Object.keys(lines).length, state: { lines: kept } };
