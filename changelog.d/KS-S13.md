@@ -1,0 +1,1 @@
+Fixed: the F-216 todo guard test no longer throws while the gap is open, so CI no longer names its "removals: []" line as the cause of a red npm test; a new guard test keeps every todo case in tests/guards quiet in TAP.
