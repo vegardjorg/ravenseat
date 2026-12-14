@@ -17,6 +17,7 @@ const { foldedDenies, withFolded } = await import('../../../../plugin/scripts/or
 const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
 const { ownerFirstDeny } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
 const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
+const { ruleWord } = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const OP = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
 const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/hookInput.js');
 
@@ -42,7 +43,7 @@ describe('HOOK-MERGE-1: the prompt-shape check inside the push guard', () => {
   it.each(fixtures)('denies %j with the old hook message', (command) => {
     const p = HK.read({ tool_name: 'Bash', tool_input: { command } });
     const got = foldedDenies(p, shapeOpts);
-    expect(got).toEqual([{ decision: 'deny', reason: oldShapeReason(command), rule: 'prompt-shape', guard: 'prompt-shape' }]);
+    expect(got).toEqual([{ decision: 'deny', reason: oldShapeReason(command), rule: ruleWord(shapeOf(command).kind), guard: 'prompt-shape' }]);
     expect(promptShapeDeny(p, shapeOpts.shape)?.reason).toBe(oldShapeReason(command));
   });
 
@@ -75,7 +76,7 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     const command = 'ravenseat fill --scratchpad s';
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command } });
     const want = OP.denyReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), OP.isQueueStep(command));
-    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'owner-first', guard: 'owner-first' }]);
+    expect(foldedDenies(p, shapeOpts)).toEqual([{ decision: 'deny', reason: want, rule: 'fill', guard: 'owner-first' }]);
     expect(ownerFirstDeny(p)?.reason).toBe(want);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'Bash', tool_input: { command } }), shapeOpts)).toEqual([]);
     expect(foldedDenies(HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git status' } }), shapeOpts)).toEqual([]);

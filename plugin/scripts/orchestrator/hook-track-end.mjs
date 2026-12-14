@@ -117,6 +117,14 @@ async function main() {
     stateFile(input.agent.id),
     JSON.stringify({ agent_id: input.agent.id, track, time: new Date().toISOString() }),
   );
+  // GUARD-LOG-2: the block's row in the time log (lib/guardLog.js, guardLog.enabled): guard track-end, the rule, the
+  // agent and the task. Measurement only: the block stands without its row.
+  try {
+    const GL = require('./lib/guardLog.js');
+    GL.recordHook({ guard: 'track-end', rule: GL.TRACK_END_RULE, decision: 'deny', input, ms: GL.elapsedMs() });
+  } catch {
+    // error-ignored: the block is written below either way
+  }
   process.stdout.write(JSON.stringify(answer));
 }
 
