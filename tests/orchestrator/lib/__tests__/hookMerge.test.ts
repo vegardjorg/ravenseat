@@ -90,6 +90,20 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
     expect(first[0].reason).toBe(OP.ackReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'Monitor'));
     expect(foldedDenies(p, shapeOpts)).toEqual([]);
   });
+
+  it('OWNER-ACK (on), review M1: an Edit call gets the receipt deny while an owner message has come in, none while it is still queued', () => {
+    const { dir, tr } = project({ ownerQuestions: { ack: true } }, 'Hva med Edit?', '2026-12-14T10:03:00Z');
+    const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Edit', tool_input: { file_path: 'a.txt', old_string: 'a', new_string: 'b' } });
+    const d = ownerFirstDeny(p);
+    expect(d?.rule).toBe('owner-ack');
+    expect(d?.reason).toBe(OP.ackReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'Edit'));
+    // A message still waiting in the input queue arrives after this call: no receipt can be asked for yet.
+    const q = project({ ownerQuestions: { ack: true } }, 'eldre', '2026-12-14T10:04:00Z');
+    fs.appendFileSync(q.tr, J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-14T10:05:00Z', content: 'Ny melding' }) + '\n');
+    const state = OP.ownerPending(fs.readFileSync(q.tr, 'utf8'));
+    expect(state.waiting).toBe(true);
+    expect(ownerFirstDeny(HK.read({ cwd: q.dir, transcript_path: q.tr, tool_name: 'Edit', tool_input: { file_path: 'a.txt' } }))).toBeNull();
+  });
 });
 
 describe('HOOK-MERGE-1: the push guard answer with the folded denials', () => {
@@ -175,11 +189,25 @@ describe('HOOK-MERGE-1: one process per event where there were two', () => {
       for (const g of groups) for (const h of g.hooks) out.push({ event, matcher: g.matcher, script: path.basename(h.args?.[0] ?? '') });
     return out;
   };
-  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first only on Agent|Task', (file) => {
+  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first on every tool but the shell ones', (file) => {
     const all = scripts(file);
     const names = all.map((x) => x.script);
     for (const gone of ['hook-prompt-shape.mjs', 'hook-effort.mjs', 'hook-approval-wait.mjs']) expect(names).not.toContain(gone);
-    expect(all.filter((x) => x.script === 'hook-owner-first.mjs')).toEqual([{ event: 'PreToolUse', matcher: 'Agent|Task', script: 'hook-owner-first.mjs' }]);
+    const of = all.filter((x) => x.script === 'hook-owner-first.mjs');
+    expect(of).toHaveLength(1);
+    expect(of[0].event).toBe('PreToolUse');
+    // Review M1: every tool that had owner-first on "*" still starts it, except the three the push guard covers (so a
+    // shell call starts one process for both). Read both ways a reader may take the regex: anchored and as a search.
+    const anchored = new RegExp(`^(?:${of[0].matcher})$`);
+    const search = new RegExp(String(of[0].matcher));
+    for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Agent', 'Task', 'NotebookEdit', 'WebFetch', 'mcp__x__y', 'BashOutput']) {
+      expect(anchored.test(tool), tool).toBe(true);
+      expect(search.test(tool), tool).toBe(true);
+    }
+    for (const tool of ['Bash', 'PowerShell', 'Monitor']) {
+      expect(anchored.test(tool), tool).toBe(false);
+      expect(search.test(tool), tool).toBe(false);
+    }
     expect(all.filter((x) => x.event === 'UserPromptSubmit').map((x) => x.script)).toEqual(['hook-context.mjs']);
     expect(all.filter((x) => x.event === 'Notification').map((x) => x.script)).toEqual(['hook-dialog-alert.mjs']);
     expect(all.find((x) => x.script === 'hook-push-guard.mjs')?.matcher).toBe('Bash|PowerShell|Monitor');

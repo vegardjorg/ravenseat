@@ -858,6 +858,21 @@ if (!AS_LIBRARY) {
     try {
       const p = HK.read(read(input));
       const command = p?.tool.input?.command;
+      // HOOK-TIMEOUT: a run that decides nothing (no row of its own, `logged`) but was slow writes one guard-slow row with
+      // its run time (lib/guardLog.js recordSlow), on whichever exit it takes. Synchronous, as an exit listener must be.
+      // HOOK-MERGE-1 review L1: registered before the folded checks, so a slow fold shows too; the config is read here
+      // only when the run had not read it yet (a call without a command never reads it otherwise).
+      let logged = false;
+      let k = null;
+      process.on('exit', () => {
+        if (logged || !p) return;
+        try {
+          const GL = require('./lib/guardLog.js');
+          GL.recordSlow({ guard: 'push', ms: GL.elapsedMs(), input: p }, { cfg: k ?? config() });
+        } catch {
+          // error-ignored: the row is measurement only
+        }
+      });
       // HOOK-MERGE-1: the folded checks first (they read no git and no config), so a call without a command (Monitor)
       // still gets OWNER-ACK, as the old hook on matcher "*" gave it.
       const denies = foldedDenies(p);
@@ -865,19 +880,7 @@ if (!AS_LIBRARY) {
         if (!denies.length) process.exit(0);
         return void writeThenExit(JSON.stringify(HK.deny('PreToolUse', denies.map((d) => d.reason).join('\n'))));
       }
-      const k = config();
-      // HOOK-TIMEOUT: a run that decides nothing (no row of its own, `logged`) but was slow writes one guard-slow row with
-      // its run time (lib/guardLog.js recordSlow), on whichever exit it takes. Synchronous, as an exit listener must be.
-      let logged = false;
-      process.on('exit', () => {
-        if (logged) return;
-        try {
-          const GL = require('./lib/guardLog.js');
-          GL.recordSlow({ guard: 'push', ms: GL.elapsedMs(), input: p }, { cfg: k });
-        } catch {
-          // error-ignored: the row is measurement only
-        }
-      });
+      k = config();
       // The decision (GT-M1: decideShell above, the same function the tests call); the answer and its row below.
       const r = withFolded(decideShell(p, { k }), denies);
       // The heavy-run line of context (lib/heavyCommand.js), sent with whatever is answered.

@@ -12,9 +12,10 @@
 // line of text since, so the owner always gets a receipt first. Off by default since U3 (owner 12.12, Q-U1): on with
 // ownerQuestions.ack true in queue.config.json or RAVENSEAT_OWNER_ACK=on; RAVENSEAT_OWNER_ACK=off still turns it off.
 // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the decision is ownerFirstDeny below, and hook-push-guard.mjs runs it for Bash,
-// PowerShell and Monitor in its own process. hooks.json starts this file only for Agent|Task, so the other tools of
-// every session (subagents included) no longer start a node process that exits at once. With OWNER-ACK on, the receipt
-// reminder is then given on the first shell or agent call after the owner message (once per message, as before).
+// PowerShell and Monitor in its own process. hooks.json starts this file for every OTHER tool (matcher
+// `^(?!(?:Bash|PowerShell|Monitor)$).*`, a regex over the tool name), so a shell call starts no process for it while
+// every tool that had OWNER-ACK still gets it (Read, Edit, Write, Agent ...). The leading ^ keeps the exclusion right
+// whether or not the matcher is anchored by the reader.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
@@ -88,7 +89,7 @@ function readTail(file) {
 /**
  * HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the OWNER-FIRST / OWNER-ACK decision for one hook payload in the core's names
  * (lib/clients/claude/hookInput.js read), or null for no decision. hook-push-guard.mjs runs it in its own process for
- * Bash, PowerShell and Monitor, so this hook's own entry needs only the tools the push guard does not see (Agent, Task).
+ * Bash, PowerShell and Monitor, so this hook's own entry needs only the tools the push guard does not see (all others).
  * May write the OWNER-ACK mark (once per owner message), as the hook always did; a mark it cannot write is one stderr
  * line and no decision. Off with RAVENSEAT_OWNER_FIRST=off.
  * @param {object | null} p
