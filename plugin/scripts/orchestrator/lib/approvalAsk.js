@@ -1763,7 +1763,17 @@ function writeTargets(cmd) {
     paths = args.slice(j + 1).filter((a) => !a.text.startsWith('-'));
     if (!paths.length) paths = [{ text: '.', unread: false }];
   } else if (name === 'find') {
-    if (!args.some((a) => /^-(?:delete|exec|execdir|ok|fprint\w*)$/i.test(a.text))) return out;
+    // -exec / -execdir / -ok count only when the command they run removes or writes (PERM-12B-W M2)
+    // (a lead word is skipped; a shell it runs counts, since its script is not read here)
+    const runsWrite = (j) => {
+      let k = j + 1;
+      while (k < args.length && SHELL_LEAD.has(args[k].text.toLowerCase())) k++;
+      const c = (args[k]?.text ?? '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+      return SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c);
+    };
+    const writes = args.some((a, j) =>
+      /^-(?:delete|fprint\w*)$/i.test(a.text) || (/^-(?:exec|execdir|ok|okdir)$/i.test(a.text) && runsWrite(j)));
+    if (!writes) return out;
     kind = 'remove';
     const k = args.findIndex((a) => /^[-(!]/.test(a.text));
     paths = args.slice(0, k < 0 ? args.length : k);
@@ -1797,8 +1807,47 @@ function writeTargets(cmd) {
  * names from xargs) always asks; a readable or wildcard target asks when it reaches a record (targetReach). Bash
  * -c, sh -c, cmd /c and powershell -Command strings are read the same way (two levels).
  */
+/** The commands that change the folder later commands on the line run in. */
+const SHELL_CD = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'push-location', 'pop-location']);
+/** A target word the guard cannot read (as shellWriteReach reads a write target). */
+const unreadWord = (word) => word.unread || /~\d/.test(word.text) || /^~[^/\\]/.test(word.text) || /\{[^}]*(?:,|\.\.)[^}]*\}/.test(word.text);
+
+/**
+ * PERM-12B-W (review M1, the cd gap): what a cd-like command does to the folder of the commands after it, or null when
+ * it is no cd. `{ cwd }` is the new folder (in shellPathForm, relative when the start folder is not known); `{ lost:
+ * true }` when it cannot be read (a glob, a variable, popd, cd -, a relative step above an unknown start).
+ */
+function cdMove(cmd, cwd, platform) {
+  const words = cmd.words.slice();
+  while (words.length && SHELL_LEAD.has(words[0].text.toLowerCase())) words.shift();
+  if (!words.length || !SHELL_CD.has(words[0].text.toLowerCase())) return null;
+  const name = words[0].text.toLowerCase();
+  if (name === 'popd' || name === 'pop-location') return { lost: true };
+  const args = words.slice(1).filter((a) => !/^(?:-(?:[LPe@]|path|literalpath|passthru|stackname)|\/d)$/i.test(a.text));
+  if (args.length > 1) return { lost: true };
+  const a = args[0] ?? { text: '~', unread: false };
+  if (a.text === '-' || unreadWord(a) || GLOB.test(a.text)) return { lost: true };
+  const form = shellPathForm(a.text.replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
+  if (isAbsForm(form)) return { cwd: form };
+  const next = cwd ? shellPathForm(`${cwd}/${form}`, platform) : form;
+  if (!isAbsForm(next) && next.split('/')[0] === '..') return { lost: true };
+  return { cwd: next };
+}
+
 function shellWriteReach(text, ctx, depth = 0) {
+  // a cd carries into the commands after it on the line; a cd the guard cannot read makes later relative targets unread
+  let here = ctx;
+  let lost = !!ctx.lost;
   for (const cmd of shellCommands(text)) {
+    const move = cdMove(cmd, lost ? null : here.cwd, here.platform);
+    if (move) {
+      if (move.lost) lost = true;
+      else if (!lost || isAbsForm(move.cwd)) {
+        here = { ...here, cwd: move.cwd === '.' ? here.cwd : move.cwd };
+        lost = false;
+      }
+      continue;
+    }
     const head = cmd.words.map((x) => x.text.toLowerCase());
     const shell = (head[0] ?? '').replace(/\\/g, '/').split('/').pop().replace(/\.exe$/, '');
     const inner =
@@ -1808,16 +1857,19 @@ function shellWriteReach(text, ctx, depth = 0) {
             : -1;
     if (inner > 0 && depth < 2) {
       const rest = cmd.words.slice(inner + 1).map((x) => x.text).join(' ');
-      const r = shellWriteReach(rest, ctx, depth + 1);
+      const r = shellWriteReach(rest, { ...here, lost }, depth + 1);
       if (r) return r;
     }
     for (const t of writeTargets(cmd)) {
       if (t.fed) return 'from the shell to targets that come from stdin (xargs), which the guard cannot read';
       const s = t.word.text;
-      if (t.word.unread || /~\d/.test(s) || /^~[^/\\]/.test(s) || /\{[^}]*(?:,|\.\.)[^}]*\}/.test(s)) {
+      if (unreadWord(t.word)) {
         return 'from the shell to a target only known when it runs (a variable, a substitution, a brace list or a ~N short name), which the guard cannot read';
       }
-      const reach = targetReach(s, t.kind, ctx);
+      if (lost && !/^~(?=\/|\\|$)/.test(s) && !isAbsForm(shellPathForm(s, here.platform))) {
+        return 'from the shell to a relative target after a cd the guard cannot read (a glob, a variable, popd or cd -)';
+      }
+      const reach = targetReach(s, t.kind, here);
       if (reach) return reach === 't' ? 'the session transcript folder from the shell' : 'the spent owner record, or a folder that holds it, from the shell';
     }
   }

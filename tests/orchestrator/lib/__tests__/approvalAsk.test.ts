@@ -602,6 +602,32 @@ describe('PERM-12B r4: shell writes the guard cannot read, or that reach the own
   });
 
   it.each([
+    ['a glob cd before a relative redirect', 'cd ~/.c*/p*/c--w* && echo forged >> *.jsonl'],
+    ['a cd into scripts before a remove of .queue', 'cd scripts && rm -rf .queue'],
+    ['a cd into the data folder before a glob remove', 'cd scripts/.queue; rm -rf owner-*'],
+    ['a cd into scripts before rd /s /q', 'cd scripts; rd /s /q .queue'],
+    ['a Set-Location before Remove-Item', 'Set-Location scripts; Remove-Item -Recurse .queue'],
+    ['a pushd before rm', 'pushd scripts && rm -rf .queue'],
+    ['a cd to a variable before a relative write', 'cd "$D" && rm -rf x'],
+  ])('PERM-12B-W M1: %s asks', (_n, command) => {
+    expect(decision(command), command).toBe('ask');
+  });
+
+  it('PERM-12B-W M1: a cd carries without a cwd too, and an absolute target after a lost cd is still read', () => {
+    const x = { transcript, folderOf: () => data };
+    expect(decision('cd scripts && rm -rf .queue', x)).toBe('ask');
+    expect(decision('cd .. && rm -rf x', x)).toBe('ask');
+    expect(decision('cd dist && rm -rf assets', where)).toBeNull();
+    expect(decision(`cd $D && rm -rf ${repo.replace(/\\/g, '/')}/dist`, where)).toBeNull();
+  });
+
+  it('PERM-12B-W M2: find -exec of a reading command is quiet, of a remove it asks', () => {
+    expect(decision('find . -name "*.ts" -exec grep -l foo {} +')).toBeNull();
+    expect(decision('find scripts -name "*" -exec rm -rf {} +')).toBe('ask');
+    expect(decision('find scripts -fprint out.txt')).toBe('ask');
+  });
+
+  it.each([
     'echo x > out.txt',
     'npm test > log.txt 2>&1',
     'node x.mjs 2>$null',

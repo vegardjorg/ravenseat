@@ -357,7 +357,10 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   folder above them that the line removes or moves (`rm -rf scripts`, `git clean -fdx` at the root), read from the
   command's folder. Its limit, by design: the guard reads the command line, not what runs. A script file, a program
   or an interpreter that builds a path at run time in a way no word of the line shows, and a process outside the
-  session, can still write an owner message or remove the record. Anything the owner can do at the machine, the
+  session, can still write an owner message or remove the record. Known limits of the word reading too: PowerShell
+  colon arguments (`-Path:x`) and writers not in its lists (`curl -o`, `unzip -d`, `Expand-Archive`, `rimraf`); a
+  `cd` is carried into the later commands of the line, and a `cd` it cannot read makes their relative targets ask;
+  `approvals.ask` on is the strict option. Anything the owner can do at the machine, the
   model can in principle do too, since it runs with the owner's account. The strict option is the dialog path:
   with `approvals.ask` on, every override asks in Claude Code's own dialog and no chat line passes it. Without a
   transcript the guard can read, such a call asks. With every group off, such a call gets
