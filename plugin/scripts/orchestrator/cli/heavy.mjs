@@ -35,6 +35,10 @@
 // its syntax error (lib/heavyCommand.js shellRejected) gets one line saying nothing ran, and such a run never ends 0.
 // Exit codes: the command's, unchanged; 2 for a usage error (no `--` or no command) or a line too long to start; 127 for
 // a program path that does not exist; 1 when the shell could not start the command yet the line ended 0.
+// TOKEN-16: `ravenseat heavy --now -- npx vitest run <files>` (a targeted run: 1 to HC.TARGETED_MAX test files, the rule
+// of lib/gateQueue.js isTargetedRun) takes no slot and no place in line (no fast lane, no lane cap) and starts at once,
+// with the same temp folder, tree guard, short output (lib/outputTrim.js) and exit code as any heavy run. --now on any
+// other line is refused with exit 2 before anything starts (lib/heavyCommand.js nowPlan).
 // Used by: queue.mjs (dispatch). Tested in: __tests__/heavyFlow.test.ts and lib/__tests__/heavyCommand.test.ts.
 // =============================================================
 
@@ -52,7 +56,9 @@ const GB = require('./lib/gateBroken.js');
 const OT = require('./lib/outputTrim.js');
 const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
 
-const USE = 'Use: ravenseat heavy [--verbose] -- <command>   (for example: ravenseat heavy -- npm test; default output is short, the full log is named on the last line)';
+const USE =
+  'Use: ravenseat heavy [--verbose] [--now] -- <command>   (for example: ravenseat heavy -- npm test; default output is short, the full log is named on the last line; ' +
+  '--now: a targeted run, npx vitest run <1 to 10 test files>, starts at once without a slot)';
 /** The running command's output sink, so a signal can still print the short form (W8). */
 let activeSink = null;
 /** How much of the command the slot records. */
@@ -227,6 +233,12 @@ export async function cmdHeavy() {
     console.error(tooLong.line);
     process.exit(tooLong.code);
   }
+  // TOKEN-16: --now starts a targeted run at once, without a slot; on any other line it is refused before the queue.
+  const now = HC.nowPlan({ now: HC.nowFlag(args), targeted: GQ.isTargetedRun(words, HC.TARGETED_MAX) });
+  if (now.refused) {
+    console.error(now.refused.line);
+    process.exit(now.refused.code);
+  }
 
   const setup = GQ.setupFrom(CONFIG);
   const lane = GQ.heavyLane(words, setup);
@@ -265,7 +277,8 @@ export async function cmdHeavy() {
     }
   }
 
-  if (setup.enabled) {
+  if (now.now) console.error(now.line);
+  else if (setup.enabled) {
     if (lane.fast) console.error(lane.line);
     const mainTree = path.resolve(ROOT) === path.resolve(MAIN_TREE);
     const got = await GQ.acquireWait({
@@ -287,7 +300,7 @@ export async function cmdHeavy() {
     if (slot && setup.staleMin > 0) beat = GQ.startBeat(slot);
   } else console.error('GATE QUEUE: off (gateQueue.enabled false or QUEUE_GATE_QUEUE=off), so the command runs at once.');
 
-  const cap = GQ.startLaneCap(setup.enabled ? lane : null, { onOver: () => child && TR.killTree(child.pid) });
+  const cap = GQ.startLaneCap(setup.enabled && !now.now ? lane : null, { onOver: () => child && TR.killTree(child.pid) });
   // FR-22: made after the wait, so a run in line holds no folder; gateTemp.enabled false keeps the shared temp folder.
   tempDir = CONFIG?.gateTemp?.enabled === false ? null : GT.create();
   const code = await runCommand(

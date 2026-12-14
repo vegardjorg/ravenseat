@@ -1,0 +1,1 @@
+Added: `ravenseat heavy --now -- npx vitest run <files>` runs a targeted test run (1 to 10 files) at once without a machine slot and prints the short result format with the real exit code; a flaky conflict-prediction test no longer depends on machine load.
