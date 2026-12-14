@@ -9,7 +9,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -271,7 +271,7 @@ describe('queue.mjs: nightPause and limit', () => {
       limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 },
       next_migr: 100,
     };
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(queue));
+    seedQueue(folder, { tasks: queue.tasks, limits: queue.limits, extra: { next_migr: queue.next_migr } });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

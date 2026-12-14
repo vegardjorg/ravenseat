@@ -11,6 +11,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Question = {
   type: string;
@@ -307,13 +308,11 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     // intake triage verdict before `start` (queueTriage.js), and since RETRIAGE-1 the OWNER_ANSWER bonus no longer
     // counts as an edit that makes it fresh.
     const fresh = new Date().toISOString();
-    const queue: Queue = {
+    seedQueue(folder, {
       tasks: [up('A', { waiting_on: ['Q8'], added_at: fresh }), up('B', { waiting_on: ['J2'], added_at: fresh })],
-      resolved: [],
       limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 },
-      next_migr: 100,
-    };
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(queue));
+      extra: { next_migr: 100 },
+    });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
   // A new plain question carries the card fields.

@@ -10,6 +10,7 @@
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { boardOpen, keyFileArgs } from './boardKey';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -156,8 +157,8 @@ beforeAll(async () => {
     DISABLE_UPDATES: '1',
   };
   expect((await ravenseat('init')).status).toBe(0);
-  const q = readQueue();
-  q.tasks = [
+  // The start tasks over the queue init wrote, the way add writes them (seedQueue, SEED-QUEUE-5).
+  seedQueue(folder, { tasks: [
     task('W-1', 'waiting'),
     task('W-2', 'waiting'),
     task('W-3', 'waiting'),
@@ -168,8 +169,7 @@ beforeAll(async () => {
     task('P-2', 'proposed', { added_by: 'X-9' }),
     task('R-1', 'running', { branch: 'queue/R-1', started: '2026-10-31T08:00:00.000Z' }),
     task('V-1', 'review', { branch: 'queue/V-1', started: '2026-10-31T08:00:00.000Z' }),
-  ];
-  fs.writeFileSync(queueFile(), JSON.stringify(q, null, 2));
+  ] });
 }, 30_000);
 afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

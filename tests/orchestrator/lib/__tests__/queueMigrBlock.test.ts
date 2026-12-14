@@ -8,6 +8,7 @@
 // (QUEUE_FOLDER) with a migration flow in its own config (QUEUE_CONFIG). Never the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -246,7 +247,7 @@ describe('queue.mjs: start, next-migr and migr move skip taken blocks (against a
         task('B'),
       ],
     };
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
+    seedQueue(folder, { tasks: queue.tasks, limits: queue.limits, extra: { next_migr: queue.next_migr } });
     // A was moved by hand to 120–129 in its prompt file; the queue still says 110–119.
     fs.writeFileSync(
       path.join(scratch, 'prompt-A.md'),
