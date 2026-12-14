@@ -1,33 +1,19 @@
 // =============================================================
 // batchMergeAudit2.test.ts: the pure rules of BM-AUDIT-2, the P1 findings of the batch merge audit
 // (plans/batch-merge-audit-2026-12-12.md) in lib/batchMerge.js. No process is started here; the CLI smoke tests are
-// in batchMergeAudit2.e2e.test.ts.
+// and the half-write cases of the auto batch's files (P1-4.3, an fs spy) are in batchMergeAudit2.e2e.test.ts.
 //
 // Locks: (P1-3.1) findCulprit narrows its search to what the mapped check proved (no prefix asked twice); (P1-3.2)
 // filesRunEnv gives the red-files run the batch gate's QUEUE_GATE_BASE and run kind; (P1-4.1) mergeReady reads the
-// evidence store's fact; (P1-4.2) planFromJson reads the plan's JSON line, never a text line; (P1-4.3) the auto
-// batch's lock and memory are written whole (a write that dies part way leaves the old file, or none); (P1-1)
-// addedFiles derives the ACMR list from name-status, readOnce reads once.
+// evidence store's fact; (P1-4.2) planFromJson reads the plan's JSON line, never a text line; (P1-1) addedFiles
+// derives the ACMR list from name-status, readOnce reads once.
 // =============================================================
 
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
-
-const temporary: string[] = [];
-afterAll(() => {
-  for (const m of temporary) {
-    try { fs.rmSync(m, { recursive: true, force: true }); } catch { /* left for the OS */ }
-  }
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-});
 
 const chainOf = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `T${i + 1}`, commit: `c${i + 1}`, files: [`T${i + 1}.test.ts`] }));
 const filesOf = (c: { files: string[] }) => c.files;
@@ -119,60 +105,6 @@ describe('BM-AUDIT-2 P1-4.2: planFromJson reads the plan JSON line', () => {
   it('verdictOf reads verdictLine', () => {
     expect(BM.verdictOf(BM.verdictLine({ ids: ['A', 'B'], cost: { pays: true, text: 't' }, minSize: 2 }))).toBe('BATCH');
     expect(BM.verdictOf(BM.verdictLine({ ids: ['A'], minSize: 2 }))).toBe('SOLO');
-  });
-});
-
-describe('BM-AUDIT-2 P1-4.3: the auto batch lock and memory are written whole', () => {
-  const folder = () => {
-    const f = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bm-audit2-auto-')));
-    temporary.push(f);
-    return f;
-  };
-  /** fs.writeFileSync that writes the first 5 characters and then fails (a write that dies part way). */
-  const dyingWrites = () => {
-    const real = fs.writeFileSync;
-    return vi.spyOn(fs, 'writeFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView) => {
-      real(file, String(data).slice(0, 5));
-      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
-    }) as typeof fs.writeFileSync);
-  };
-
-  it('a memory write that dies part way leaves the last memory readable', () => {
-    const f = folder();
-    expect(BM.writeAutoMemory(f, { key: 'A,B@abc', at: 'x', ids: ['A', 'B'] })).toBe(true);
-    dyingWrites();
-    expect(BM.writeAutoMemory(f, { key: 'A,B,C@abc', at: 'y', ids: ['A', 'B', 'C'] })).toBe(false);
-    vi.restoreAllMocks();
-    // Main's code wrote straight into auto-batch.json: half a file, read as no memory at all.
-    expect(BM.readAutoMemory(f)).toMatchObject({ key: 'A,B@abc' });
-    expect(fs.readdirSync(f).filter((n) => n.includes('.tmp-'))).toEqual([]);
-  });
-
-  it('a lock refresh that dies part way leaves the lock whole', () => {
-    const f = folder();
-    expect(BM.takeAutoLock(f, { now: Date.parse('2026-12-14T10:00:00Z'), key: 'k' }).ok).toBe(true);
-    dyingWrites();
-    expect(BM.refreshAutoLock(f, { now: Date.parse('2026-12-14T10:05:00Z') })).toBe(false);
-    vi.restoreAllMocks();
-    const lock = JSON.parse(fs.readFileSync(path.join(f, 'auto-batch.lock'), 'utf8'));
-    expect(lock).toMatchObject({ pid: process.pid, at: '2026-12-14T10:00:00.000Z', key: 'k' });
-    expect(BM.refreshAutoLock(f, { now: Date.parse('2026-12-14T10:06:00Z') })).toBe(true);
-    expect(JSON.parse(fs.readFileSync(path.join(f, 'auto-batch.lock'), 'utf8')).at).toBe('2026-12-14T10:06:00.000Z');
-    BM.releaseAutoLock(f);
-  });
-
-  it('a lock take that dies part way leaves no half lock behind', () => {
-    const f = folder();
-    dyingWrites();
-    expect(BM.takeAutoLock(f, { key: 'k' }).ok).toBe(false);
-    vi.restoreAllMocks();
-    // Main's code left a five-character auto-batch.lock, read as held by a run that has just started.
-    expect(fs.existsSync(path.join(f, 'auto-batch.lock'))).toBe(false);
-    expect(fs.readdirSync(f)).toEqual([]);
-    expect(BM.takeAutoLock(f, { key: 'k' }).ok).toBe(true);
-    // The create stays exclusive: a second take finds it held.
-    expect(BM.takeAutoLock(f, { key: 'k', pid: process.pid + 1 }).ok).toBe(false);
-    BM.releaseAutoLock(f);
   });
 });
 

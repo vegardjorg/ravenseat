@@ -1,0 +1,1 @@
+Changed: Batch merge reads queue.json and the gate evidence once per pulse, skips git diffs for tasks already ruled out, narrows the culprit search, reads the plan as JSON, and writes the auto batch lock and memory whole.
