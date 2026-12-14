@@ -80,6 +80,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - six safety guards (agent push block, control file and state file write guards, control file fingerprint, merge guard, private file stop at push and merge) stay on when queue.config.json sets them off; their settings rows are read only, `settings set` refuses them and doctor names such keys in one INFO line.
 - Antigravity adapter: the bridge trusts a policy only by real path, as a policy host outside fixtures and worktrees; all 14 roles pass the hook check; GEMINI.md and .gemini/ are protected at merge; shell-line gaps in the hook guard closed.
 - six recent bug classes are lint rules now (tmp renames, unbounded network children, import side effects, quoted git paths, bare pid checks, the hand-built Claude folder), the slow scan tests they replace are gone, and the remaining fail-open and archive-blind sites are fixed.
+- mission paths are read through one shared rule for the board, the CLI and the cost guard hook (inside the project, no links, no hidden, env or secret names, only .md, .txt, .json); a refused path stays plain text.
 
 ## 0.27.0 (2026-12-13)
 

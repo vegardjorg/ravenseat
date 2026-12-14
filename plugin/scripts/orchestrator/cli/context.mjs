@@ -171,25 +171,24 @@ export function branchInfo(branch) {
   const lastCommit = commits > 0 ? git(['log', '-1', '--format=%cI', branch]) : null;
   return { exists: true, commits, lastCommit };
 }
-/** The mission file (absolute path) when `mission` is a path that exists in the worktree or the main tree, otherwise null. */
+/** The shared mission path rule (lib/missionPath.js, MISSION-PATH-1): root, link and name guards, as on the board. */
+function missionPathOf(o) {
+  return require('./lib/missionPath.js').resolveMissionPath(o?.mission, { roots: [ROOT, MAIN_TREE], dataFolder: FOLDER });
+}
+/**
+ * The mission file (absolute real path) when `mission` is a path the shared rule allows and that exists in the worktree
+ * or the main tree, otherwise null. A refused path (outside the project, a link, a hidden or secret name) is null too.
+ */
 export function missionFile(o) {
-  const s = String(o.mission ?? '');
-  if (!s || s.includes('\n')) return null;
-  for (const root of [ROOT, MAIN_TREE]) {
-    const filePath = path.resolve(root, s);
-    try {
-      if (fs.statSync(filePath).isFile()) return filePath;
-    } catch {
-      /* does not exist here */
-    }
-  }
-  return null;
+  return missionPathOf(o)?.file ?? null;
 }
 /** The mission text of a task to be packed: the file (worktree or main tree), otherwise the text in the queue file. */
 export function readMission(o) {
   const s = String(o.mission ?? '');
-  const file = missionFile(o);
-  if (file) return { text: fs.readFileSync(file, 'utf8'), path: s };
+  const found = missionPathOf(o);
+  if (found?.file) return { text: fs.readFileSync(found.file, 'utf8'), path: s };
+  // A refused path is never read: it stays plain mission text (MISSION-PATH-1).
+  if (found?.refused) return { text: s, path: null };
   if (!s.includes('\n') && /\.md$/i.test(s.trim()))
     return { error: `${o.id}: could not find the mission file ${s}` };
   return { text: s, path: null };
