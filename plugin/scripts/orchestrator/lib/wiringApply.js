@@ -198,6 +198,15 @@ function planApply({ items, reportText, readFile }) {
   return { files, applied, failures };
 }
 
+/**
+ * The planned files whose new text has more secret-pattern hits than the old (`hits(text)` counts them, the caller passes
+ * lib/askBundle.js redact). The text is inserted as it is, so such an apply is refused instead of redacted.
+ * @returns {string[]}
+ */
+function secretFiles(plan, hits) {
+  return [...(plan?.files ?? new Map())].filter(([, f]) => hits(f.after) > hits(f.before)).map(([file]) => file);
+}
+
 /** The commit message for an apply: the subject, the items, and the orchestrator trailer. */
 function commitMessage(id, applied) {
   return `chore(${id}): apply wiring ${applied.join(', ')}\n\nThe track's WIRE lines, applied by ravenseat wiring ${id} --apply.\n\nQueue: orchestrator`;
@@ -219,4 +228,4 @@ function guardLines({ commits, branch, base, id, cli = 'ravenseat' }) {
   ];
 }
 
-module.exports = { FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, commitMessage, guardLines };
+module.exports = { FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines };

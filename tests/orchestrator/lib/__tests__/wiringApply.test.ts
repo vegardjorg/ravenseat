@@ -79,6 +79,23 @@ describe('planApply', () => {
   });
 });
 
+describe('secretFiles', () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const { redact } = require('../../../../plugin/scripts/orchestrator/lib/askBundle.js');
+  const hits = (t: string) => redact(t).count;
+  it('a WIRE line that adds a secret-looking value refuses its file (the --apply check); a plain line passes', () => {
+    const report = ['WIRE src/a.ts | after `const start = 1;`: `const API_KEY = "fake-a1b2c3d4e5f6g7h8i9j0";`', 'WIRE src/b.ts | after `const b = 1;`: `const c = 2;`'].join('\n');
+    const files: Record<string, string> = { 'src/a.ts': 'const start = 1;\n', 'src/b.ts': 'const b = 1;\n' };
+    const plan = WA.planApply({ items: itemsOf(report), reportText: report, readFile: (f: string) => files[f] ?? null });
+    expect(plan.failures).toEqual([]);
+    expect(WA.secretFiles(plan, hits)).toEqual(['src/a.ts']);
+  });
+  it('a secret already in the file before is not counted again', () => {
+    const plan = { files: new Map([['x', { before: 'const API_KEY = "fake-a1b2c3d4e5f6g7h8i9j0";\n', after: 'const API_KEY = "fake-a1b2c3d4e5f6g7h8i9j0";\nconst c = 2;\n' }]]) };
+    expect(WA.secretFiles(plan, hits)).toEqual([]);
+  });
+});
+
 describe('guardLines', () => {
   it('names orchestrator commits on the track branch and says to apply WIRE on the base after the merge', () => {
     const lines = WA.guardLines({

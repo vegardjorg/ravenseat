@@ -178,7 +178,7 @@ function apply(id, itemIds) {
   // The track's text goes into the repo as it is (a redacted line would be wrong code), so a line that looks like a
   // secret refuses the apply instead (lib/sinkRegister.js: the same patterns as lib/askBundle.js redact).
   const { redact } = require('./lib/askBundle.js');
-  const secret = files.filter((file) => redact(plan.files.get(file).after).count > redact(plan.files.get(file).before).count);
+  const secret = WA.secretFiles(plan, (text) => redact(text).count);
   if (secret.length) die(`Nothing written: the WIRE text for ${secret.join(', ')} looks like it holds a secret. Read the report and apply by hand.`);
   if (a.includes('--dry-run')) {
     console.log(`DRY RUN: would apply ${plan.applied.join(', ')} on ${BASE} in ${files.join(', ')} and commit with the orchestrator trailer.`);
