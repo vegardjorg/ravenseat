@@ -305,6 +305,7 @@ export function readCursor() {
 }
 /** Updates the cursor (session name: --session, otherwise QUEUE_SESSION, otherwise the previous). An error never stops the queue. */
 export function pulseCursor(event) {
+  if (process.env.QUEUE_TICK === 'run-once') return null; // STALL-1: a run --once tick's steps are not the orchestrator's pulse
   try {
     fs.mkdirSync(FOLDER, { recursive: true });
     const m = L.newCursor(readCursor(), { session: val('--session') ?? process.env.QUEUE_SESSION, event });
