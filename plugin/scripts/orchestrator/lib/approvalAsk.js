@@ -1368,7 +1368,9 @@ function spendOwnerLine(folder, key) {
     const fs = require('node:fs');
     const dir = require('node:path').join(folder, SPENT_DIR);
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(require('node:path').join(dir, hashOf(key).slice(0, 40)), '', { flag: 'wx' });
+    // An exclusive create of an empty file, never a content write: the record stores no text (lib/sinkRegister.js
+    // lists the modules that write agent text; this one writes none).
+    fs.closeSync(fs.openSync(require('node:path').join(dir, hashOf(key).slice(0, 40)), 'wx'));
     return true;
   } catch {
     return false; // error-ignored: spent already (EEXIST) or not writable; no pass, the question stays
