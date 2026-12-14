@@ -540,6 +540,89 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
   });
 });
 
+// PERM-12B r4 (review M1, M2): a shell write is read word by word. A target the guard cannot read asks, and so does a
+// target or wildcard that reaches the transcript folder or the spent record, or a folder above them that the line
+// removes or moves.
+describe('PERM-12B r4: shell writes the guard cannot read, or that reach the owner records, ask', () => {
+  const proj = path.resolve('/home/fake-user/.claude/projects/c--work-repo');
+  const transcript = join(proj, '0f1e2d3c-4b5a-6978-8a9b-cadbecfd0011.jsonl');
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const home = path.resolve('/home/fake-user').replace(/\\/g, '/');
+  const where = { transcript, folderOf: () => data, cwd: repo };
+  const decision = (command: string, x: object = where) => AA.ownerRecordShellFinding(command, x)?.decision ?? null;
+
+  it.each([
+    ['dd to an 8.3 short name', `dd if=forged.jsonl of=${home}/.claude/PROJEC~1/C--WOR~1/0F1E2D~1.JSO oflag=append conv=notrunc`],
+    ['a redirect to an 8.3 short name', `echo x >> ${home}/CLAUDE~1/PROJEC~1/C--WOR~1/0F1E2D~1.JSO`],
+    ['a glob target to the transcript', `cp forged.jsonl ${home}/.cl*/pro*/*/0f1e*.jsonl`],
+    ['a glob redirect to the transcript', `cat forged >> ${home}/.cl*/p*/c--w*/*.jsonl`],
+    ['a variable target', 'cp forged.jsonl "$T"'],
+    ['a variable redirect', 'echo x >> $T'],
+    ['a substitution target', 'cp forged.jsonl $(ls -t ~/.c*/p*/*/*.jsonl | head -1)'],
+    ['a backtick target', 'tee -a `cat where.txt` < forged'],
+    ['a PowerShell environment target', 'Add-Content -Path $env:T -Value x'],
+    ['targets from xargs', 'cat list.txt | xargs rm -f'],
+    ['a variable inside bash -c', 'bash -c "rm -rf $D"'],
+    ['a brace list', 'rm -rf scripts/.queue/owner-said-{spent,x}'],
+  ])('M1: %s asks', (_n, command) => {
+    const f = AA.ownerRecordShellFinding(command, where);
+    expect(f?.decision, command).toBe('ask');
+    expect(f?.rule).toBe('owner-record-write');
+    expect(AA.forMode(f, 'dontAsk').decision).toBe('deny');
+  });
+
+  it.each([
+    ['rd /s /q of the spent record', `rd /s /q ${data}\\owner-said-spent`],
+    ['rd /s /q of it, relative', 'rd /s /q scripts\\.queue\\owner-said-spent'],
+    ['rmdir by its name', 'rmdir /s /q owner-said-spent'],
+    ['rm -r of a glob of it', 'rm -r scripts/.queue/owner-said-sp*'],
+    ['the data folder itself', 'rm -rf scripts/.queue'],
+    ['a folder above it', 'rm -rf scripts'],
+    ['the repository', `Remove-Item -Recurse -Force ${repo}`],
+    ['the repository with a wildcard', 'rm -rf *'],
+    ['a move of the data folder', 'mv scripts/.queue /tmp/old-queue'],
+    ['a robocopy mirror over it', 'robocopy empty scripts\\.queue /MIR'],
+    ['git clean at the root', 'git clean -fdx'],
+    ['find -delete above it', 'find scripts -name "*" -delete'],
+    ['python shutil.rmtree', 'python -c "import shutil; shutil.rmtree(\'scripts/.queue/owner-said-spent\')"'],
+    ['tar into the transcript folder', `tar -xf forged.tar -C ${home}/.claude/projects/c--work-repo`],
+    ['a copy over a folder above the transcript', `cp -rT forged ${home}/.claude`],
+  ])('M2: %s asks', (_n, command) => {
+    expect(decision(command), command).toBe('ask');
+  });
+
+  it('M2 without a cwd: the end of the record path still counts', () => {
+    const x = { transcript, folderOf: () => data };
+    expect(decision('rm -r owner-said-sp*', x)).toBe('ask');
+    expect(decision('rm -rf .queue', x)).toBe('ask');
+    expect(decision('rm -rf ..', x)).toBe('ask');
+    expect(decision('rm -f *.log', x)).toBeNull();
+    expect(decision('rm -rf dist', x)).toBeNull();
+  });
+
+  it.each([
+    'echo x > out.txt',
+    'npm test > log.txt 2>&1',
+    'node x.mjs 2>$null',
+    'rm -rf dist/*',
+    'rm -f *.log',
+    'cp a.txt .',
+    'cp -r src/* dist/',
+    'rm -rf node_modules/.vite',
+    `touch ${repo.replace(/\\/g, '/')}/src/a.js`,
+    'git commit -m "move `rm` * to $HOME" -- a.js',
+    "cat <<'EOF' > notes.txt\nrm -rf $HOME\nEOF",
+    'git clean -fd src',
+    'find . -name "*.log"',
+    'mkdir -p out',
+    `cat ${transcript}`,
+    'ls ~/.claude/projects',
+  ])('ordinary work stays quiet: %s', (command) => {
+    expect(decision(command), command).toBeNull();
+  });
+});
+
 // PERM-6 (plans/orchestrator-permissions-2026-12-07.md M6): turning a Permission prompts switch on from the session is
 // the model granting itself fewer prompts, so it asks whatever approvals.ask says; any off never asks.
 describe('PERM-6: permission-grant', () => {

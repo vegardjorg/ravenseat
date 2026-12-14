@@ -351,9 +351,16 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   It never passes `decide --apply <file>` or `--apply-recommended`: their answers are a file or a list a model made.
   Each owner message passes one call: the first that quotes it spends it (a record in the data folder), and a second
   call quoting the same message asks. The session's writes to the transcript folder and to that record ask too (file
-  tools, and shell lines that name them; Claude Code's `memory/` folder there stays free). Its limit: the guard trusts
-  the transcript file, so a process outside the session, or a script file whose path names none of these, can still
-  write an owner message. Without a transcript the guard can read, such a call asks. With every group off, such a call gets
+  tools, and shell lines; Claude Code's `memory/` folder there stays free for file tools). The guard reads each
+  shell write word by word: a target it cannot read (a variable, `$(...)`, a backtick, a brace list, a `~1` short
+  name, names from `xargs`) asks; so does a target or wildcard that reaches the transcript folder or the record, or a
+  folder above them that the line removes or moves (`rm -rf scripts`, `git clean -fdx` at the root), read from the
+  command's folder. Its limit, by design: the guard reads the command line, not what runs. A script file, a program
+  or an interpreter that builds a path at run time in a way no word of the line shows, and a process outside the
+  session, can still write an owner message or remove the record. Anything the owner can do at the machine, the
+  model can in principle do too, since it runs with the owner's account. The strict option is the dialog path:
+  with `approvals.ask` on, every override asks in Claude Code's own dialog and no chat line passes it. Without a
+  transcript the guard can read, such a call asks. With every group off, such a call gets
   Claude Code's own prompt unless an allow rule of the owner's own covers it. The permission grant
   (`settings set permissions.* on`) asks either way.
 - **Not a sandbox.** The guards are Claude Code hooks that read the commands an agent runs. They do not read the
