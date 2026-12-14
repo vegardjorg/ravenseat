@@ -434,6 +434,10 @@ function foldFragment(git, { tree, tip, id }) {
   if (shown.code !== 0) return no(`${f}: not readable at ${short(tip)}`);
   const p = CF.parseFragment(shown.out);
   if (p.errors.length) return no(`${f}: ${p.errors.slice(0, 3).join('; ')}`);
+  // CHANGELOG-FRAG-2: task ids stripped; a fragment that looks internal stays for the release step.
+  const cur = CF.curate(p.entries);
+  if (cur.internal.length) return { tree: null, line: CF.flaggedLine(f, cur.internal) };
+  p.entries = cur.entries;
   const log = entryAt(tree, CF.FILE);
   if (log && !regular(log)) return no(`${CF.FILE} is not a regular file`);
   const before = log ? git(['cat-file', 'blob', log.oid]) : { code: 0, out: '# Changelog\n' };

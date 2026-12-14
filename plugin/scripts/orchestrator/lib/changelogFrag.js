@@ -14,7 +14,10 @@
 // Folding at merge, not at release: the merge commit already exists for every task and runs in the staging copy
 // (MERGE-ONCE-1), so main never sees a half-folded state; a release step would need its own commit and a new command.
 //
-// Used by: merge-track.mjs (foldChangelog), cli/tasks.mjs (add: dropOwned, migrateQueue).
+// CHANGELOG-FRAG-2: the fold strips task ids (stripIds) and leaves a fragment that looks internal for the release step
+// (curate, flaggedLine), see below.
+//
+// Used by: merge-track.mjs (foldChangelog), lib/batchMerge.js (foldFragment), cli/tasks.mjs (add: dropOwned, migrateQueue).
 // Tested in: tests/orchestrator/lib/__tests__/changelogFrag.test.ts.
 // =============================================================
 'use strict';
@@ -95,6 +98,74 @@ function fold(changelog, entries) {
   return lines.join(eol);
 }
 
+// CHANGELOG-FRAG-2 (owner 14.12): the CHANGELOG is for users. A fragment is written only for a user-visible change, one
+// line, user effect first, no task id; internal work (our own tests, CI, red team, refactors with no user effect) writes
+// none. The fold strips task ids from what it folds and leaves a fragment that looks internal in changelog.d/ for the
+// release step to curate before tagging (never folded blind, never deleted).
+/** A task id token: CHANGELOG-FRAG-1, GATE-STATE-1, IN-10b, P1-4, H12 is too short to tell from words and is left. */
+const ID = /\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[a-z]?\b/g;
+/** Tokens of that shape that are words, not task ids. */
+const NOT_IDS = /^(UTF|SHA|ISO|ES|HTTP|TLS|RFC|CVE|IPV|ECMA|WCAG|AES|RSA|BASE)-/;
+const isId = (t) => !NOT_IDS.test(t);
+const ID_LIST = String.raw`[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[a-z]?(?:\s*[,/&]\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[a-z]?)*`;
+
+/**
+ * `text` without its task ids: a bracketed list of ids (`(X-1)`, `[X-1, Y-2]`) anywhere, and a leading `X-1:` or `X-1 -`.
+ * An id inside the sentence is left (taking it out would break the sentence); looksInternal names it instead.
+ */
+function stripIds(text) {
+  let s = String(text ?? '');
+  s = s.replace(new RegExp(String.raw`\s*[([](${ID_LIST})[)\]]`, 'g'), (all, ids) =>
+    ids.split(/\s*[,/&]\s*/).every(isId) ? '' : all,
+  );
+  const lead = new RegExp(String.raw`^\s*(${ID_LIST})\s*(?::|-|–)\s+`).exec(s);
+  if (lead && lead[1].split(/\s*[,/&]\s*/).every(isId)) s = s.slice(lead[0].length);
+  s = s.replace(/\s{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+/** Words that mark work with no user effect (the owner's list 14.12: own test suite, CI, red team, refactors). */
+const INTERNAL = [
+  [/\b(?:test suite|our (?:own )?tests?|own tests?|unit tests?|flaky tests?|vitest|test helpers?|fixtures?)\b/i, 'own tests'],
+  [/\b(?:CI|GitHub Actions)\b/, 'CI'],
+  [/\bred ?team\b/i, 'red team'],
+  [/\brefactor(?:s|ed|ing)?\b/i, 'refactor'],
+  [/\b(?:internal(?:ly)?|no user effect|code clean-?up)\b/i, 'internal'],
+];
+
+/** Why one entry (after stripIds) looks internal, or null: the first matching word group, or a task id left in it. */
+function looksInternal(text) {
+  const s = String(text ?? '');
+  for (const [re, why] of INTERNAL) if (re.test(s)) return why;
+  const left = (s.match(ID) ?? []).filter(isId);
+  return left.length ? `names task id ${left[0]}` : null;
+}
+
+/**
+ * One fragment's entries made ready to fold: each text without its task ids, and the reasons the fragment looks
+ * internal ("<entry start>: <why>"). Any reason: the caller folds nothing and leaves the fragment for the release step.
+ * @returns {{ entries: { kind: string, text: string }[], internal: string[] }}
+ */
+function curate(entries) {
+  const out = [];
+  const internal = [];
+  for (const e of entries ?? []) {
+    const text = stripIds(e.text);
+    const why = text ? looksInternal(text) : 'empty without its task id';
+    if (why) internal.push(`"${text.slice(0, 40)}": ${why}`);
+    out.push({ kind: e.kind, text });
+  }
+  return { entries: out, internal };
+}
+
+/** The line merge prints for a fragment it leaves for the release step. */
+function flaggedLine(file, internal) {
+  return (
+    `CHANGELOG FLAGGED: ${file} looks internal (${internal.slice(0, 2).join('; ')}); not folded, left in ${FOLDER}/ ` +
+    'for the release step to curate before tagging.'
+  );
+}
+
 /** Is an owned_files entry CHANGELOG.md (any case, a `./` prefix, or a " (new)" note after it)? */
 function isChangelogEntry(entry) {
   const s = String(entry ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\s+\(new\)$/i, '');
@@ -114,7 +185,8 @@ function dropOwned(task) {
 function addWarning(id) {
   return (
     `WARNING: ${id}: CHANGELOG.md dropped from owned_files: no task owns it (CHANGELOG-FRAG-1). The track writes its ` +
-    `entry as ${FOLDER}/${id}.md ("Changed: <one line>"), and ravenseat merge folds it into CHANGELOG.md.`
+    `entry as ${FOLDER}/${id}.md ("Changed: <one line>", only for a user-visible change, no task id), and ravenseat ` +
+    'merge folds it into CHANGELOG.md.'
   );
 }
 
@@ -122,7 +194,8 @@ function addWarning(id) {
 function bonusText(id) {
   return (
     `CHANGELOG-FRAG-1: write your changelog entry as ${FOLDER}/${id}.md (one line "<Added|Changed|Fixed|Hardened>: <text>"), ` +
-    'not in CHANGELOG.md; ravenseat merge folds it into CHANGELOG.md under the open release.'
+    'not in CHANGELOG.md, and only for a user-visible change (no task id); ravenseat merge folds it into CHANGELOG.md ' +
+    'under the open release.'
   );
 }
 
@@ -153,5 +226,5 @@ function migrateQueue(queue, addBonus) {
 
 module.exports = {
   FOLDER, FILE, KINDS, OPEN, NOT_STARTED, AT_WORK,
-  isFragment, parseFragment, fold, isChangelogEntry, dropOwned, addWarning, bonusText, migrateQueue,
+  isFragment, parseFragment, fold, stripIds, looksInternal, curate, flaggedLine, isChangelogEntry, dropOwned, addWarning, bonusText, migrateQueue,
 };
