@@ -1,0 +1,1 @@
+Added: `add` lints acceptance criteria (rules AC1-AC6: vague word, no check in brackets, too many parts, bug fix without a red-first case, security work without a denial, visual work without states) in one warning line, and asks visual, security-touching or over-60-minute K tasks for criteria.
