@@ -155,8 +155,14 @@ export function dailyUsageFor(queue) {
     return 0;
   }
 }
+/**
+ * The cost model from the measured tasks only (CLW-4): an older $0 stored for a task whose client reports no token use
+ * (lib/costMeasures.js measuredQueue) never pulls a class median down. The tasks stay, so times still count.
+ */
+const measuredCostModel = (queue) =>
+  CE.costModel(require('./lib/costMeasures.js').measuredQueue(queue, { drop: false }).queue);
 /** The summed calibrated cost estimate (USD) of what selectNext would start now (lib/costEstimate.js). */
-export function nextCostUsd(queue, uncommitted, model = CE.costModel(queue)) {
+export function nextCostUsd(queue, uncommitted, model = measuredCostModel(queue)) {
   return L.selectNext(queue, Date.now(), { uncommitted }).reduce(
     (s, v) => s + CE.calibratedCost(queue.tasks.find((o) => o.id === v.id), model).usd,
     0,
@@ -167,7 +173,7 @@ export function nextCostUsd(queue, uncommitted, model = CE.costModel(queue)) {
  * model), the tasks that can start now with their estimate, the sum, and the daily budget outlook when a budget is set.
  */
 export function costEstimateState(queue, uncommitted, usage) {
-  const model = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
+  const model = measuredCostModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
   // uncommitted null = a guard stops new starts: nothing would start, so no next list.
   const can = uncommitted == null ? [] : L.selectNext(queue, Date.now(), { uncommitted });
   const next = can.map((v) => {
@@ -800,8 +806,12 @@ export function makeTrackBlocks(queue, idList) {
  */
 export function measureTask(o) {
   const agents = taskAgents(o);
-  const cost = measureCost(agents);
-  attachPhases(o, cost, agents);
+  // CLW-4: a task run in a client that reports no token use has no cost here (lib/costMeasures.js usageNotMeasured).
+  // The agents found are not its run, so their sum would be a false $0: the cost is null, and saveMeasurement removes
+  // an older stored one. The findings and the RESULT line are still read.
+  const notMeasured = require('./lib/costMeasures.js').usageNotMeasured(o);
+  const cost = notMeasured ? null : measureCost(agents);
+  if (cost) attachPhases(o, cost, agents);
   const findingsFlag = values('--findings');
   const findings = findingsFlag.length
     ? L.batchFindings(findingsFlag.map((f) => L.parseFindings(f)))
@@ -813,7 +823,7 @@ export function measureTask(o) {
   const resultText = val('--result') ?? (o.result ? null : lastTrackReply(agents));
   // VER-1: the rules stamp of every agent type that ran on the task (the reviewers too), saved by saveMeasurement.
   const rules = rulesFor(agents.map((a) => ({ type: a.type, model: a.row?.model ?? null })));
-  return { cost, findings, result: resultText ? L.parseResult(resultText) : null, rules };
+  return { cost, notMeasured, findings, result: resultText ? L.parseResult(resultText) : null, rules };
 }
 // ---- VER-1: the rules stamp (lib/rulesStamp.js): plugin version, mission and agent file blob ids, model ----
 /** The plugin that runs (this install's root) and the project whose mission template copy the tracks got. */
@@ -920,22 +930,31 @@ export function turnWarningLines(o) {
   }
 }
 export function saveMeasurement(o, m) {
-  o.cost = m.cost;
+  // A cost that is not measured (CLW-4) is left out, never stored as $0; an older stored one is removed.
+  if (m.cost) o.cost = m.cost;
+  else delete o.cost;
   if (m.findings) o.findings = m.findings;
   if (m.result) o.result = m.result;
   if (m.rules) applyRules(o, m.rules, { prefer: 'prev' });
 }
-/** "Cost X: $12.3 (3 agent(s), 25.1 mill. tokens, 140 turns) · findings H=0 M=1 L=2 (1 report(s))". */
+/**
+ * "Cost X: $12.3 (3 agent(s), 25.1 mill. tokens, 140 turns) · findings H=0 M=1 L=2 (1 report(s))"; for a task whose
+ * client reports no token use "Cost X: not measured (client codex reports no token use) · ..." (CLW-4).
+ */
 export function measurementLine(o) {
-  const k = o.cost;
-  const mill = (k.tokens.sum / 1e6).toFixed(1);
+  const C = require('./lib/costMeasures.js');
+  const client = C.usageNotMeasured(o);
+  const k = client ? null : o.cost;
+  const head = k
+    ? `Cost ${o.id}: $${k.usd} (${k.agents.length} agent(s), ${(k.tokens.sum / 1e6).toFixed(1)} mill. tokens, ${k.turns} turns)`
+    : `Cost ${o.id}: ${client ? C.notMeasuredText(client) : C.NOT_MEASURED}`;
   return (
-    `Cost ${o.id}: $${k.usd} (${k.agents.length} agent(s), ${mill} mill. tokens, ${k.turns} turns)` +
+    head +
     (o.findings
       ? ` · findings H=${o.findings.H} M=${o.findings.M} L=${o.findings.L} (${o.findings.reports} report(s))`
       : ' · no FINDINGS line found') +
     (o.result ? ` · RESULT ${o.result.status ?? '?'}` : '') +
-    require('./lib/costMeasures.js').phaseText(k.phases)
+    (k ? C.phaseText(k.phases) : '')
   );
 }
 /** "7d", "24h", "90m" or a date/ISO time -> ISO time; null when nothing is given. */

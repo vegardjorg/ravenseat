@@ -1,0 +1,1 @@
+Fixed: a task run in Codex or Antigravity (a client that reports no token use) shows its cost as "not measured" in set done, cost, cost --by-model, calibrate and info, is never stored as $0, and no longer pulls the class medians or the USD per merged change down.

@@ -42,8 +42,13 @@ const INFO_FIELD = [
   'review_package',
 ];
 
-/** The value of a field, also with a dot (`cost.usd`, `result.line`). undefined when it does not exist. */
+/**
+ * The value of a field, also with a dot (`cost.usd`, `result.line`). undefined when it does not exist. `cost` and its
+ * parts of a task run in a client that reports no token use are "not measured" (CLW-4), never an older stored $0.
+ */
 function infoField(o, field) {
+  if (/^cost(?:\.|$)/.test(String(field)) && require('../costMeasures.js').usageNotMeasured(o))
+    return require('../costMeasures.js').NOT_MEASURED;
   let v = o;
   for (const chunk of String(field).split('.')) {
     if (v == null || typeof v !== 'object' || !(chunk in v)) return undefined;
@@ -80,7 +85,13 @@ function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
     if (f === 'title') out.push(...extra.description);
   }
   out.push(...extra.links);
-  if (costEstimate && Number.isFinite(costEstimate.usd))
+  // CLW-4: a task run in a client that reports no token use (lib/costMeasures.js usageNotMeasured) has no measured
+  // cost: its estimate gets no ~$ (the class median is other clients' cost), and its cost line says not measured.
+  const CM = require('../costMeasures.js');
+  const unmeasured = CM.usageNotMeasured(o);
+  if (unmeasured && costEstimate)
+    out.push(`estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · cost ${CM.notMeasuredText(unmeasured)}`);
+  else if (costEstimate && Number.isFinite(costEstimate.usd))
     out.push(
       // A D or D+ without its own size counts 30 content minutes: said as a guess (PS-3, lib/startChecks.js).
       `estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · ~$${costEstimate.usd} (` +
@@ -101,7 +112,8 @@ function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
     for (const l of WI.itemLines(o)) out.push(`  ${l}`);
   }
   if (o.result?.line) out.push(`result: ${o.result.line}`);
-  if (o.cost)
+  if (unmeasured && (o.cost || o.status === 'done')) out.push(`cost: ${CM.notMeasuredText(unmeasured)}`);
+  else if (o.cost)
     out.push(
       `cost: $${o.cost.usd} (${o.cost.agents?.length ?? 0} agent(s), ${o.cost.turns ?? '?'} turns)`,
     );
