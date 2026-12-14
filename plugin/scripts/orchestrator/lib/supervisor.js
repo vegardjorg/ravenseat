@@ -154,7 +154,8 @@ function acquireTickLock(folder, { pid = process.pid, now, isAlive } = {}) {
     return { ok: false, reason: `could not take the run lock: ${e?.message ?? e}`, holder: null };
   }
   if (!r.ok) {
-    const holder = r.state?.tokens?.[0]?.owner ?? null;
+    // The first token with a usable owner (GATE-5), not simply the first: a newer unreadable token hides the live holder.
+    const holder = QL.holderToken(r.state)?.owner ?? null;
     const reason = r.verdict?.holderAlive
       ? `another ravenseat run --once is active (pid ${holder?.pid ?? '?'})`
       : `another ravenseat run --once holds or is taking the run lock (${r.verdict?.reason ?? 'lost the race for it'})`;

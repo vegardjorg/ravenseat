@@ -140,7 +140,8 @@ function takeLock(startedAt) {
   fs.rmSync(LEGACY_LOCK, { force: true });
   const got = QL.acquire(LOCK_DIR, { waitMs: 0, staleAgeMs: OTHER_HOST_STALE_MS, isAlive, meta: { startedAt } });
   if (got.ok) return { me: got.me };
-  const holder = got.state?.tokens?.[0]?.owner;
+  // The first token with a usable owner (GATE-5): an unreadable newer token must not hide the live waiter below it.
+  const holder = QL.holderToken(got.state)?.owner;
   if (holder) return { held: holder };
   die(`Could not take ${LOCK_DIR} (try again, or look with ${CLI} unlock).`);
 }

@@ -439,13 +439,23 @@ function holderText(token) {
   return usableOwner(o) ? `pid ${o.pid} on ${o.hostname}, started ${o.started ?? '?'}` : 'no readable owner';
 }
 
+/**
+ * The holder of a lock: the first token (newest generation first) with a usable owner, or null. Never simply the first token: a
+ * newer token can be unreadable (half written, or gone between the listing and the read) and would hide the live
+ * holder below it (GATE-5, RACE-3b).
+ * @param {{ tokens?: { owner: object|null }[] }|null|undefined} state  readState's result, or acquire's `state`
+ */
+function holderToken(state) {
+  return (state?.tokens ?? []).find((t) => usableOwner(t?.owner)) ?? null;
+}
+
 /** The error when the wait ran out. `folder` is the data folder and `ravenseat` the command to show. */
 function heldMessage({ folder, ravenseat = 'ravenseat', verdict, state, waitedMs = WAIT_MS }) {
   const tried = `tried for ${Math.round(waitedMs / 1000)} s`;
   const how = `Look with ${ravenseat} unlock; release it with ${ravenseat} unlock --force --by owner.`;
   if (!state) return `Could not get the lock on ${folder} (${tried}). Try again.`;
   const ageS = Math.round(state.ageMs / 1000);
-  const token = state.tokens[0];
+  const token = holderToken(state);
   if (verdict?.holderAlive)
     return (
       `Could not get the lock on ${folder} (${tried}): ${holderText(token)} holds it, for ${ageS} s now, and is still ` +
@@ -494,5 +504,6 @@ module.exports = {
   release,
   forceRelease,
   holderText,
+  holderToken,
   heldMessage,
 };
