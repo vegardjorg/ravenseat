@@ -88,6 +88,9 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
     const o = queue.tasks.find((x) => x.id === s.id);
     const m = readMission(o);
     const prompt = path.join(scratch, `triage-${o.id}.md`);
+    // The plan review on the same step (DR-1): the checklist joins the prompt, one agent for both. TOKEN-18: with a
+    // PLANREVIEW part the agent's message has the larger budget (lib/queueTriage.js triageStep, answerBudget).
+    const { planReview, agent } = T.triageStep({ ...s, id: o.id }, prompt);
     fs.writeFileSync(
       prompt,
       T.triagePrompt(o, {
@@ -97,11 +100,10 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
         missionText: m.error ? `(${m.error})` : m.text,
         missionPath: m.path,
         ravenseat: CLI,
-        // The plan review on the same step (DR-1): the checklist joins the prompt, one agent for both.
-        planReview: s.plan ? { zones: s.zones ?? [] } : null,
+        planReview,
       }) + '\n',
     );
-    agents.push({ id: o.id, subagent_type: T.TRIAGE, prompt, message: T.triageMessage(o.id, prompt) });
+    agents.push(agent);
     lines.push(`  ${o.id}: ${s.reason}. Prompt ${prompt}`);
   }
   const plans = steps.filter((s) => s.plan).length;
@@ -113,7 +115,10 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
       ...lines,
       `  When each answers: ${CLI} triage <id> --verdict <ready|done|stale|adjust> --note "<its note>" (the TRIAGE line).`,
       ...(plans
-        ? [`  With a PLANREVIEW line too: add --plan <ok|notes|ask> --plan-note "<its notes>" to the same command.`]
+        ? [
+            `  With a PLANREVIEW line too: add --plan <ok|notes|ask> --plan-note "<its notes>" --plan-files "<its FILES line>" ` +
+              'to the same command.',
+          ]
         : []),
     ],
   };
@@ -127,7 +132,7 @@ export function askedLine(list) {
 
 /** `ravenseat triage` (the usage is at the top of queue.mjs). */
 export function cmdTriage() {
-  const [id] = positional(1, ['--verdict', '--note', '--by', '--scratchpad', '--plan', '--plan-note']);
+  const [id] = positional(1, ['--verdict', '--note', '--by', '--scratchpad', '--plan', '--plan-note', '--plan-files']);
   if (!id) {
     const queue = read();
     const s = triageState(queue);
@@ -166,7 +171,10 @@ export function cmdTriage() {
   // --plan ok|notes|ask [--plan-note "..."]: the plan review's answer (DR-1, lib/planReview.js), with or without a verdict.
   const plan = val('--plan');
   if (!verdict && !plan)
-    die(`triage <id> --verdict <${T.VERDICTS.join('|')}> [--note "..."] [--plan <${PR.RESULTS.join('|')}> --plan-note "..."] [--by "..."]`);
+    die(
+      `triage <id> --verdict <${T.VERDICTS.join('|')}> [--note "..."] [--plan <${PR.RESULTS.join('|')}> --plan-note "..." ` +
+        '[--plan-files "<the FILES line>"]] [--by "..."]',
+    );
   const head = git(['rev-parse', BASE]);
   const r = edit((queue) => {
     let question = null;
@@ -180,7 +188,14 @@ export function cmdTriage() {
     let p = null;
     // A done or stale verdict already waits on the owner; the plan review is recorded either way.
     if (plan) {
-      p = PR.recordPlanReview(queue, id, { result: plan, note: val('--plan-note'), setup: PR.setupOf(CONFIG), by: val('--by') });
+      // --plan-files: the helper's FILES line, the structured file field (review round 2); the note's regex is the fallback.
+      p = PR.recordPlanReview(queue, id, {
+        result: plan,
+        note: val('--plan-note'),
+        files: val('--plan-files'),
+        setup: PR.setupOf(CONFIG),
+        by: val('--by'),
+      });
       if (p.error) die(`Nothing recorded: ${p.error}`);
       o = p.task;
     }
@@ -188,7 +203,18 @@ export function cmdTriage() {
   });
   if (plan) {
     const p = r.plan;
-    if (p.dropped) console.log(`${id}: plan review ${plan} dropped: the note names no file (a path, file:line or not), so it counts as ok.`);
+    if (p.clarify)
+      console.log(
+        `${id}: plan review ask names no file, so it is not recorded as ok: sent back for clarification. ${id} does ` +
+          `not start; the next fill (or ${CLI} triage ${id} --prompt) asks the helper again with its note quoted.`,
+      );
+    else if (p.vague)
+      console.log(
+        `${id}: plan review ask names no file again, after ${PR.CLARIFY_MAX} clarification rounds: no new triage run, it ` +
+          `goes to the owner. It does not start: owner question ${p.question} (${PR.CHOICES.join(' / ')}); the ask is in ` +
+          `the mission. Ask the owner at the end of the round; the answer: ${CLI} resolve ${p.question} --choice <1-2>.`,
+      );
+    else if (p.dropped) console.log(`${id}: plan review ${plan} dropped: the note names no file (a path, file:line or not), so it counts as ok.`);
     else if (p.question)
       console.log(
         `${id}: plan review ask. It does not start: owner question ${p.question} (${PR.CHOICES.join(' / ')}). ` +
@@ -205,6 +231,7 @@ export function cmdTriage() {
   // The triage row (lib/eventRows.js): the verdicts per week (fail open).
   logEvent(ER.triageRow({ task: id, verdict, by: val('--by') ?? null }));
   if (verdict === 'ready' && r.plan?.question) console.log(`${id}: triage ready; it waits on ${r.plan.question} first.`);
+  else if (verdict === 'ready' && r.plan?.clarify) console.log(`${id}: triage ready; it waits on a clarified plan review first.`);
   else if (verdict === 'ready') console.log(`${id}: triage ready. It can start (the next fill).`);
   else if (verdict === 'adjust')
     console.log(`${id}: triage adjust. The note is added to the mission (TRIAGE bonus in the track block); it can start (the next fill).`);
