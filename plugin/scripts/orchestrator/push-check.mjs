@@ -264,7 +264,11 @@ function textReport() {
   );
   if (back)
     out.push(
-      `NB: ${FROM} has ${back} commit(s) not in ${TO}; the push will be rejected until they are merged in (do not rewrite).`,
+      `NB: ${FROM} has ${back} commit(s) not in ${TO}; the push will be rejected until they are merged in (do not rewrite).` +
+        // GIT-SYNC-1: the command that does it (only for the default range: sync brings in <remote>/<baseBranch>).
+        (FROM === `${K.remote}/${K.baseBranch}` && TO === K.baseBranch
+          ? ` ${require('./lib/projectRoot.js').cliCommand()} sync fetches and brings them in under the merge lock, or stops with the conflicting paths.`
+          : ''),
     );
   if (!plan.total) out.push('Nothing to push.');
   else if (!plan.externalOnes.length)

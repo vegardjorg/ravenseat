@@ -1,0 +1,174 @@
+// =============================================================
+// queueSync.test.ts: `ravenseat sync` (cli/sync.mjs) end to end, against temporary repos: a bare "origin", the main
+// checkout cloned from it, and a colleague's clone that moves origin/main.
+//
+// Locks the three acceptance criteria of GIT-SYNC-1: (1) origin ahead and main with nothing unpushed: a fast-forward,
+// no merge commit; (2) origin ahead and main with an unpushed queue merge on other files: a merge commit (first parent
+// the old main, second the origin tip, the orchestrator trailer), the base health reset (no current verdict, a
+// `synced` history entry) and a git-sync row in the time log; (3) both changed the same file: STOP with the path,
+// exit 2, main, the working tree and the base health unchanged, no merge in progress.
+// The pure part (plan, trial-merge output, health reset, lines): tests/orchestrator/lib/__tests__/gitSync.test.ts.
+// Never the main repo or the real queue: QUEUE_FOLDER, QUEUE_CONFIG, QUEUE_GIT point into os.tmpdir().
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { cleanGitEnv } from './fixtures/gitTemplate';
+
+const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) {
+    try { fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* left for the OS */ }
+  }
+});
+
+/** spawnSync's result shape without blocking the worker (the tests run concurrently). */
+function spawnAsync(args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+  return new Promise<{ status: number | null; out: string }>((resolve) => {
+    // hermetic-env: options.env is the project's own env (setup().env)
+    const child = spawn(process.execPath, [QUEUE, ...args], { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (d: string) => { out += d; });
+    child.stderr.setEncoding('utf8').on('data', (d: string) => { out += d; });
+    child.on('error', (e) => resolve({ status: null, out: out + String(e) }));
+    child.on('close', (status) => resolve({ status, out }));
+  });
+}
+
+/** origin (bare) with main at "start", the main checkout and a colleague's clone, a queue folder and a config. */
+function setup() {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-sync-'));
+  temporary.push(folder);
+  const origin = path.join(folder, 'origin.git');
+  const repo = path.join(folder, 'repo');
+  const other = path.join(folder, 'other');
+  const gitEnv = cleanGitEnv();
+  const g = (cwd: string, args: string[]) =>
+    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (cwd: string, file: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), text);
+  };
+  const commit = (cwd: string, files: Record<string, string>, message: string) => {
+    for (const [f, t] of Object.entries(files)) write(cwd, f, t);
+    g(cwd, ['add', '--', ...Object.keys(files)]);
+    g(cwd, ['commit', '-q', '-m', message]);
+    return g(cwd, ['rev-parse', 'HEAD']);
+  };
+  fs.mkdirSync(origin);
+  g(origin, ['init', '-q', '--bare', '-b', 'main']);
+  fs.mkdirSync(repo);
+  g(repo, ['init', '-q', '-b', 'main']);
+  commit(repo, { 'lib/a.js': 'a\n', 'shared.txt': 'one\n' }, 'start');
+  g(repo, ['remote', 'add', 'origin', origin]);
+  g(repo, ['push', '-q', 'origin', 'main']);
+  g(repo, ['fetch', '-q', 'origin']);
+  g(folder, ['clone', '-q', origin, other]);
+  fs.writeFileSync(
+    path.join(folder, 'queue.json'),
+    JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks: [] }),
+  );
+  const configFile = path.join(folder, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', remote: 'origin' }));
+  const timeLog = path.join(folder, 'times.jsonl');
+  const env: NodeJS.ProcessEnv = {
+    ...gitEnv,
+    // commit-tree in the sync needs an identity; the test never touches the user's git config.
+    GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
+    GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
+    QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: timeLog, QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+  };
+  const healthFile = path.join(folder, 'base-health.json');
+  return {
+    folder, repo, other, g, commit, env, healthFile, timeLog,
+    tip: (cwd: string, ref = 'refs/heads/main') => g(cwd, ['rev-parse', ref]),
+    /** The colleague moves origin/main (a PR merge, Dependabot). */
+    colleague: (files: Record<string, string>, message: string) => {
+      const sha = commit(other, files, message);
+      g(other, ['push', '-q', 'origin', 'main']);
+      return sha;
+    },
+    /** An unpushed queue merge on main (a --no-ff merge of queue/X, as ravenseat merge leaves it). */
+    queueMerge: (files: Record<string, string>) => {
+      g(repo, ['checkout', '-q', '-b', 'queue/X']);
+      commit(repo, files, 'feat(X): work');
+      g(repo, ['checkout', '-q', 'main']);
+      g(repo, ['merge', '-q', '--no-ff', '-m', "Merge branch 'queue/X'", 'queue/X']);
+      return g(repo, ['rev-parse', 'HEAD']);
+    },
+    sync: (...args: string[]) => spawnAsync(['sync', ...args], { cwd: repo, env }),
+  };
+}
+
+describe.concurrent('ravenseat sync', () => {
+  it('(1) origin ahead, main clean: a fast-forward, no merge commit', async () => {
+    const p = setup();
+    const before = p.tip(p.repo);
+    const theirs = p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    const r = await p.sync();
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('origin/main has 1 commit(s) not in main; main has 0 not pushed.');
+    expect(r.out).toContain(`SYNCED: main fast-forwarded ${before.slice(0, 12)} -> ${theirs.slice(0, 12)}`);
+    expect(p.tip(p.repo)).toBe(theirs);
+    expect(fs.readFileSync(path.join(p.repo, 'dep.txt'), 'utf8')).toBe('bumped\n');
+    expect(p.g(p.repo, ['status', '--porcelain', '--untracked-files=no'])).toBe('');
+    // A second run has nothing to do.
+    const again = await p.sync();
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toMatch(/nothing to sync/);
+  }, 60_000);
+
+  it('(2) origin ahead, main with an unpushed queue merge: a merge commit, the base health reset', async () => {
+    const p = setup();
+    const ours = p.queueMerge({ 'lib/x.js': 'x\n' });
+    const theirs = p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    const green = { tip: ours, branch: 'main', status: 'green', at: '2026-12-14T09:00:00.000Z', commands: ['node check.js'] };
+    fs.writeFileSync(p.healthFile, JSON.stringify({ current: green, history: [green] }));
+    // The dry run reports and changes nothing.
+    const dry = await p.sync('--dry-run');
+    expect(dry.status, dry.out).toBe(0);
+    expect(dry.out).toMatch(/DRY RUN: the trial merge is clean/);
+    expect(p.tip(p.repo)).toBe(ours);
+    const r = await p.sync();
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('origin/main has 1 commit(s) not in main; main has 2 not pushed.');
+    expect(r.out).toMatch(/SYNCED: merged origin\/main \(1 commit\(s\)\) into main/);
+    const tip = p.tip(p.repo);
+    expect(p.g(p.repo, ['rev-parse', `${tip}^1`, `${tip}^2`]).split(/\r?\n/)).toEqual([ours, theirs]);
+    expect(p.g(p.repo, ['log', '-1', '--format=%B', tip])).toMatch(/^Queue: orchestrator$/m);
+    expect(fs.readFileSync(path.join(p.repo, 'dep.txt'), 'utf8')).toBe('bumped\n');
+    expect(fs.readFileSync(path.join(p.repo, 'lib/x.js'), 'utf8')).toBe('x\n');
+    // The base health: the old green no longer describes the base, so no current verdict; the history says why.
+    const health = JSON.parse(fs.readFileSync(p.healthFile, 'utf8'));
+    expect(health.current).toBeNull();
+    expect(health.history.at(-1)).toMatchObject({ tip, status: 'synced', synced_from: ours, mode: 'merge', was: { status: 'green' } });
+    expect(r.out).toMatch(/BASE: health reset/);
+    const rows = fs.readFileSync(p.timeLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.filter((x) => x.event === 'git-sync').at(-1)).toMatchObject({ mode: 'merge', from: ours, to: tip, behind: 1, ahead: 2 });
+  }, 60_000);
+
+  it('(3) a conflict: STOP with the paths, exit 2, main and the base health unchanged', async () => {
+    const p = setup();
+    const ours = p.queueMerge({ 'shared.txt': 'ours\n' });
+    p.colleague({ 'shared.txt': 'theirs\n' }, 'edit shared');
+    const red = { tip: ours, branch: 'main', status: 'red', at: '2026-12-14T09:00:00.000Z', fix_task: 'X-BASE1' };
+    const healthBefore = JSON.stringify({ current: red, history: [red] });
+    fs.writeFileSync(p.healthFile, healthBefore);
+    const r = await p.sync();
+    expect(r.status, r.out).toBe(2);
+    expect(r.out).toMatch(/STOP: merging origin\/main into main has conflicts in 1 path/);
+    expect(r.out).toContain('  shared.txt');
+    expect(r.out).toContain(`main is unchanged at ${ours.slice(0, 12)}`);
+    expect(p.tip(p.repo)).toBe(ours);
+    expect(fs.readFileSync(path.join(p.repo, 'shared.txt'), 'utf8')).toBe('ours\n');
+    expect(p.g(p.repo, ['status', '--porcelain', '--untracked-files=no'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'MERGE_HEAD'))).toBe(false);
+    expect(fs.readFileSync(p.healthFile, 'utf8')).toBe(healthBefore);
+  }, 60_000);
+});

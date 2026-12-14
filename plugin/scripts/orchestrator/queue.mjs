@@ -225,6 +225,8 @@ if (command === 'init') {
   (await import('./cli/owner.mjs')).cmdQa();
 } else if (command === 'external') {
   (await import('./cli/external.mjs')).cmdExternal();
+} else if (command === 'sync') {
+  (await import('./cli/sync.mjs')).cmdSync();
 } else if (command === 'rescue') {
   (await import('./cli/rescuePulse.mjs')).cmdRescue();
 } else if (command === 'pulse-check') {
