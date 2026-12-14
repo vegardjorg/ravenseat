@@ -4,10 +4,15 @@
 // line, the off switch, and an error that is one line and never a throw.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const PB = require('../../../../plugin/scripts/orchestrator/lib/stuckPiggyback.js') as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const SW = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -128,6 +133,45 @@ describe('stuck piggyback (JAM-9d)', () => {
     // ahead unknown (null) or > 0: the receive as before.
     PB.run({ ...o, now: NOW + 6 * MIN, gather: () => ({ deliveries: [{ id: 'B', status: 'DONE', mtimeMs: NOW - 30 * MIN, ahead: 2 }] }) });
     expect(calls).toEqual([['receive', 'B']]);
+  });
+
+  it('FR-62: a live receive claim (a foreground receive waiting for the lane) counts as received', () => {
+    const { calls, o } = rig();
+    const r = PB.run({ ...o, gather: () => ({ ...delivered, receiveClaims: ['A'] }) });
+    expect(calls).toEqual([]);
+    expect(r.acted).toEqual([]);
+    // A claim of another id also takes the one receive per sweep (the receive lane is busy).
+    const other = rig();
+    const r2 = PB.run({ ...other.o, gather: () => ({ ...delivered, receiveClaims: ['B'] }) });
+    expect(other.calls).toEqual([]);
+    expect(r2.lines.join(' ')).toMatch(/need a look/);
+  });
+
+  it('FR-62: receiveClaimIds reads the live claims in <folder>/receive-claims and skips dead or broken ones', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jam9d-'));
+    try {
+      expect(SW.receiveClaimIds(dir)).toEqual([]);
+      fs.mkdirSync(path.join(dir, 'receive-claims'));
+      fs.writeFileSync(path.join(dir, 'receive-claims', 'p--A.json'), JSON.stringify({ pid: 101, id: 'A', started: null }));
+      fs.writeFileSync(path.join(dir, 'receive-claims', 'p--B.json'), JSON.stringify({ pid: 202, id: 'B', started: null }));
+      fs.writeFileSync(path.join(dir, 'receive-claims', 'p--C.json'), '{broken');
+      expect(SW.receiveClaimIds(dir, { alive: (h: Any) => h.pid === 101 })).toEqual(['A']);
+      // The piggyback reads them itself when gather does not give them.
+      fs.writeFileSync(path.join(dir, 'receive-claims', 'p--A.json'), JSON.stringify({ pid: process.pid, id: 'A' }));
+      const { calls, o } = rig();
+      PB.run({ ...o, folder: dir, lock: null, gather: () => delivered });
+      expect(calls).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('liveReceiveCount: runs and claims, one id counted once', () => {
+    const runs = [{ running: true, command: 'receive', track: 'A', args: ['A'] }, { running: false, command: 'receive', track: 'B' }];
+    expect(SW.liveReceiveCount(runs)).toBe(1);
+    expect(SW.liveReceiveCount(runs, ['A'])).toBe(1);
+    expect(SW.liveReceiveCount(runs, ['A', 'C'])).toBe(2);
+    expect(SW.liveReceiveCount([], ['C'])).toBe(1);
   });
 
   it('a lock held by another run skips this run without reading the memory', () => {

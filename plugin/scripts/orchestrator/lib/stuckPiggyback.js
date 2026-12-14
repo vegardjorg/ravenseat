@@ -58,11 +58,14 @@ function run(o) {
     const marked = { ...memory, [mark]: new Date(now).toISOString() };
     write(o.folder, marked, { now, setup });
     // The watchdog is the PULSE STOPPED line below, so the detector's pulseStale row is not asked for here.
-    const facts = { ...(o.gather?.() ?? {}), now, checkHeartbeat: false };
+    const gathered = o.gather?.() ?? {};
+    // JAM-9d (FR-62): the live receive claims, when gather does not give them (a foreground receive counts as received).
+    const receiveClaims = Array.isArray(gathered.receiveClaims) ? gathered.receiveClaims : SW.receiveClaimIds(o.folder);
+    const facts = { ...gathered, receiveClaims, now, checkHeartbeat: false };
     const stale = SW.heartbeatStale(memory.heartbeat, { now, setup, cli });
     let planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory: marked, mode: 'piggyback', pulseStale: !!stale });
     if (o.readOnly) planned = planned.map((f) => (f.step === 'act' || f.step === 'queued' ? { ...f, step: 'line' } : f));
-    const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli, liveReceives: SW.liveReceiveCount(facts.runs) });
+    const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
     if (r.acted.length) write(o.folder, r.memory, { now, setup });
     return { lines: summary(r, { stale: o.readOnly ? null : stale, cli }), ran: true, acted: r.acted };
   } catch (e) {

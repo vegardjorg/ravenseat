@@ -268,6 +268,8 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     if (r.track) receiving.add(r.track);
     for (const a of Array.isArray(r.args) ? r.args : []) receiving.add(a);
   }
+  // JAM-9d (FR-62): a live receive claim (receiveClaimIds) is a receive too, also one waiting for the receive lane.
+  for (const id of Array.isArray(facts.receiveClaims) ? facts.receiveClaims : []) receiving.add(String(id));
 
   // delivered
   for (const d of facts.deliveries ?? []) {
@@ -498,9 +500,43 @@ function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}), cli = 'ra
 
 // ---- Plan and act ------------------------------------------------------------------------------------------
 
-/** GL-2b: the receive runs still running in `runs` (lib/pulseRuns.js runFacts), for act's liveReceives. */
-function liveReceiveCount(runs) {
-  return (Array.isArray(runs) ? runs : []).filter((r) => r?.running && r.command === 'receive').length;
+/**
+ * GL-2b: the receive runs still running in `runs` (lib/pulseRuns.js runFacts), for act's liveReceives. JAM-9d (FR-62):
+ * plus the live receive claims (receiveClaimIds) no running run names, so a foreground receive counts once.
+ */
+function liveReceiveCount(runs, claims = []) {
+  const live = (Array.isArray(runs) ? runs : []).filter((r) => r?.running && r.command === 'receive');
+  const named = new Set();
+  for (const r of live) for (const a of [r.track, ...(Array.isArray(r.args) ? r.args : [])]) if (a) named.add(String(a));
+  return live.length + (Array.isArray(claims) ? claims : []).filter((id) => !named.has(String(id))).length;
+}
+
+/**
+ * JAM-9d (FR-62): the ids of the live receive claims in <folder>/receive-claims (cli/merge/receiveChecks.mjs
+ * claimReceive: one `<project>--<id>.json` with pid and start time per receive, from the claim until it ends). A receive
+ * in another session's foreground, waiting for the receive lane or running its gate, has no wait-mode run, only this
+ * claim: it counts as received, so the sweep starts no second one. A claim whose process is gone, or that cannot be
+ * read, does not count. `alive` is lib/pidIdentity.js holderAlive (tests pass their own). Never throws.
+ */
+function receiveClaimIds(folder, { alive = null } = {}) {
+  try {
+    const dir = path.join(folder, 'receive-claims');
+    if (!fs.existsSync(dir)) return [];
+    const isAlive = alive ?? ((h) => require('./pidIdentity.js').holderAlive({ pid: h.pid, started: h.started ?? null }));
+    const ids = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        const held = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+        if (held?.id != null && Number.isInteger(held.pid) && isAlive(held)) ids.push(String(held.id));
+      } catch {
+        // error-ignored: a claim being written or removed right now is not a live receive
+      }
+    }
+    return ids;
+  } catch {
+    return []; // error-ignored: no claims folder that can be read, so no claim holds an id
+  }
 }
 
 /**
@@ -674,6 +710,7 @@ module.exports = {
   DEFAULTS,
   MAX_RECEIVES_PER_SWEEP,
   liveReceiveCount,
+  receiveClaimIds,
   MEMORY_FILE,
   STATES,
   setupFrom,
