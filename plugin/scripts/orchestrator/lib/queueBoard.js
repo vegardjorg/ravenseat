@@ -455,6 +455,7 @@ function buildBoard(
         o.parked && L.parkedNow(o, now)
           ? { reason: o.parked.reason ?? null, to: o.parked.to ?? null, by: o.parked.by ?? null }
           : null,
+      held: require('./logic/base.js').holdOf(o),
       blockers,
       start,
       old,
