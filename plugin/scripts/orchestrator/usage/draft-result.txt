@@ -1,4 +1,5 @@
-node scripts/orchestrator/queue.mjs draft-result [<id>] [--scratchpad <root>] [--out <file>] [--log <file>]... [--force] [--print]   (a track's track-result.md skeleton from git and its gate runs; status stays TODO. cli/draftResult.mjs)
+node scripts/orchestrator/queue.mjs draft-result [<id>] [--scratchpad <root>] [--out <file>] [--log <file>]... [--force] [--print] [--judgement <json file>]   (a track's track-result.md skeleton from git and its gate runs; status stays TODO. cli/draftResult.mjs)
+     --judgement <file>: the whole report in one call from the track's judgement JSON (lib/draftResult.js buildReport).
      (a track reports something it noticed outside its scope instead of fixing it: an idea in the plan register,
       PL-FINDING-<n>, priority later, linked to the task (default: the task of the worktree's queue branch) and
       deduplicated on the normalized title (the same title again adds the task and files and counts it). New until

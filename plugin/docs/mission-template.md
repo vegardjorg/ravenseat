@@ -275,10 +275,7 @@ A fixed bug another change could easily repeat gets one line `GATE <failure clas
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 <!-- /when -->
 <!-- when: !fix -->
-**Report:** after the last commit and the green precheck, `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>"`
-writes `<folder>/track-result.md` from git and your gate runs (RESULT line, commits, files, gate summary; a missing run
-stays TODO, never a pass). Fill in only the judgement: status, the TODOs, deviations, evidence (the long version
-goes there<CLIENT_REPORT_WITH>, NEVER in the answer). The answer STARTS with the same RESULT line, no spaces inside the values:
+**Report:** after the last commit and the green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions ids, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun) and run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes the whole `<folder>/track-result.md` from git, your gate runs and the JSON (a missing run stays TODO, never a pass) and prints the RESULT line and warnings; no Read or Edit of the file (the long version goes there<CLIENT_REPORT_WITH>, NEVER in the answer). The answer STARTS with the same RESULT line, no spaces inside the values:
 `RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
 for example `RESULT status=DONE branch=queue/X commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
 (`gates`: `TARGETED` = precheck, done command and targeted tests green; `RED` = red; `edge` = server functions to deploy).
