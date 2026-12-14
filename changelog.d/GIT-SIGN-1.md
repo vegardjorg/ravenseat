@@ -1,0 +1,1 @@
+Added: ravenseat's own commits stop with one clear line when commit signing needs a prompt, doctor shows the commit.gpgsign setting, and an optional commits.trailers setting adds trailers such as Signed-off-by to merge commits

@@ -22,6 +22,8 @@
 //   node-modules  WARN when package.json lists dependencies and the main checkout's node_modules is missing, empty, or has
 //             no .bin and none of the packages (FR-51: a worktree removal through a junction emptied it); INFO when the
 //             folder cannot be read. Tested in lib/__tests__/doctorMainModules.test.ts.
+//   commit-signing  INFO with commit.gpgsign / gpg.format and what happens to ravenseat's commits in a hidden shell, and
+//             the commits.trailers count; WARN for ssh signing without a key or a bad trailer line (lib/commitSign.js).
 // Git runs read-only (rev-parse, diff --name-only, merge-base --is-ancestor). Nothing is written.
 //
 // Kept apart from cli/doctor.mjs so other doctor changes merge cleanly. Used by: cli/doctor.mjs (REPO_CHECKS).
@@ -264,5 +266,16 @@ export function checkCostGuard({ cfg = CONFIG } = {}) {
     : [info('cost-guard', `costGuard.mode notify: a running track that passes ${s.factor}x its baseline (class average or own estimate) gives the orchestrator one notice`, `nothing to do; ${CLI} settings set costGuard.factor <n> changes the multiple`)];
 }
 
+/**
+ * commit-signing (GIT-SIGN-1): commit.gpgsign and gpg.format in the main checkout, what that means for ravenseat's
+ * commits in a hidden shell, and the configured commits.trailers (lib/commitSign.js doctorRow). INFO, or WARN for ssh
+ * signing without a key or a bad trailer line. Read only.
+ */
+export function checkCommitSigning({ cfg = CONFIG, setup = null } = {}) {
+  const CS = require('./lib/commitSign.js');
+  const r = CS.doctorRow(setup ?? CS.readSigning({ cwd: GIT_ROOT }), cfg);
+  return [(r.status === 'WARN' ? warn : info)('commit-signing', r.message, r.fix)];
+}
+
 /** The checks in the order cmdDoctor prints them. */
-export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCostGuard];
+export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCostGuard, checkCommitSigning];
