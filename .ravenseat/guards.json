@@ -881,6 +881,26 @@
         "lastRed": null,
         "countFrom": "none yet: base-health.json only (no time log row)"
       }
+    },
+    {
+      "id": "G-15",
+      "title": "Path builder folder word is not a command word",
+      "explain": "The PICK-PATHWORD-1 regression test in scripts/__tests__/testChanged.test.mjs already stops this class in the quick gate (red on 36b6bd6c^, green now); a separate guard would only repeat it, and the sibling guard G-3 was retired as fragile.",
+      "kind": "none",
+      "against": {
+        "signature": null,
+        "lesson": "A one-word string literal was taken as a command word even when it was a folder argument of path.join or path.resolve"
+      },
+      "command": null,
+      "task": "GATE-17",
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
