@@ -278,7 +278,14 @@ export function receiveRecord({
     );
   if (prompts.length)
     for (const l of L.concurrentBlock(
-      prompts.map((p) => ({ subagent_type: p.type, prompt: p.file, bare: customReviewers.has(p.type) })),
+      // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
+      // reviewer's first message binds its report however the orchestrator starts it (the file's content holds it too).
+      prompts.map((p) => ({
+        subagent_type: p.type,
+        prompt: p.file,
+        bare: customReviewers.has(p.type),
+        ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
+      })),
     ))
       console.log(l);
   else

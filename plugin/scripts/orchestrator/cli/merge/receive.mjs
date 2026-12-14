@@ -687,7 +687,9 @@ export function receivePackage({
     const file = path.join(folder, `reviewer-${type}.md`);
     const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable });
     fs.writeFileSync(file, `${text}${binding ? `\n${binding}` : ''}\n`);
-    return { type, file };
+    // The binding goes in the dispatch message too (receiveRecord): a reviewer started with a pointer message reads the
+    // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
+    return { type, file, binding };
   });
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,

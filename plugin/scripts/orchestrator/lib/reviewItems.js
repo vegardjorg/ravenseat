@@ -443,6 +443,16 @@ function bindingLine({ sha, round }) {
 }
 
 /**
+ * The message receive's dispatch line gives each reviewer (fix round 1, H1): a pointer to its prompt file WITH the
+ * binding. The orchestrator starts reviewers with a pointer message, and the prompt file's own binding line then sits only
+ * in a Read tool result, which the transcript digest never keeps; in the message it is the agent's first user message.
+ * The path names rev-<id>, so the cost link (logic/results.js missionNamesTask) still finds the task.
+ */
+function reviewerMessage(file, binding) {
+  return `Your review task is in ${file}: read it first and follow it. ${binding}`;
+}
+
+/**
  * The binding in a reviewer's mission, or null. Two lines that disagree are null too: nothing guesses which one counts.
  * @returns {{ sha: string, round: number } | null}
  */
@@ -841,6 +851,7 @@ module.exports = {
   roundOf,
   reportRound,
   bindingLine,
+  reviewerMessage,
   bindingOf,
   gateOf,
   reviewGate,

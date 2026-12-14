@@ -275,6 +275,13 @@ describe('the review binding: tip, commit and round', () => {
     expect(R.bindingOf('Review binding: commit abc123, review round 1')).toBeNull();
     expect(R.bindingOf(`${line}\n${R.bindingLine({ sha: B, round: 2 })}`)).toBeNull();
     expect(R.bindingOf(`${line}\n${line}`)).toEqual({ sha: A, round: 2 });
+    // Fix round 1 (H1): the dispatch message is a pointer to the prompt that carries the binding on its own.
+    const msg = R.reviewerMessage('C:\\s\\rev-A\\reviewer-reviewer.md', line);
+    expect(msg).toMatch(/^Your review task is in C:\\s\\rev-A\\reviewer-reviewer\.md: read it first/);
+    expect(R.bindingOf(msg)).toEqual({ sha: A, round: 2 });
+    // The cost link still finds the task in it (the rev-<id> path).
+    const transcript = `${JSON.stringify({ type: 'user', message: { content: msg } })}\n`;
+    expect(RES.missionNamesTask(transcript, 'A')).toBe(true);
   });
 
   it('reportsOf reads the binding from the mission, never from the answer', () => {
