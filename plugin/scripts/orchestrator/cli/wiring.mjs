@@ -175,6 +175,11 @@ function apply(id, itemIds) {
     die(`Nothing written: ${plan.failures.length} of ${items.length} item(s) cannot be applied as exact text. Fix the file or apply by hand and close with --commit.`);
   }
   const files = [...plan.files.keys()];
+  // The track's text goes into the repo as it is (a redacted line would be wrong code), so a line that looks like a
+  // secret refuses the apply instead (lib/sinkRegister.js: the same patterns as lib/askBundle.js redact).
+  const { redact } = require('./lib/askBundle.js');
+  const secret = files.filter((file) => redact(plan.files.get(file).after).count > redact(plan.files.get(file).before).count);
+  if (secret.length) die(`Nothing written: the WIRE text for ${secret.join(', ')} looks like it holds a secret. Read the report and apply by hand.`);
   if (a.includes('--dry-run')) {
     console.log(`DRY RUN: would apply ${plan.applied.join(', ')} on ${BASE} in ${files.join(', ')} and commit with the orchestrator trailer.`);
     return;
