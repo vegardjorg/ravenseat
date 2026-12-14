@@ -39,7 +39,8 @@ export function promptShapeDeny(p, o = {}) {
   if (!hasQueue()) return null;
   return {
     reason: `DIALOG GUARD: a ${shape.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${shape.fix}.`,
-    rule: 'prompt-shape',
+    // GUARD-LOG-2: the rule on the guard row is the shape's kind as a word ("command-substitution", "heredoc").
+    rule: require('./lib/guardLog.js').promptShapeRule(shape.kind),
   };
 }
 
@@ -74,6 +75,22 @@ if (runAsHook()) {
     process.exit(0);
   }
   const HK = require('./lib/clients/index.js').clientFor().hooks;
-  const d = promptShapeDeny(HK.read(input), { hasQueue: () => true });
-  if (d) process.stdout.write(JSON.stringify(HK.deny('PreToolUse', d.reason)));
+  const p = HK.read(input);
+  const d = promptShapeDeny(p, { hasQueue: () => true });
+  if (d) {
+    // GUARD-LOG-2: one guard-deny row (lib/guardLog.js, guardLog.enabled): the guard and the shape's kind, never the
+    // command. The push guard writes the same row when it runs this check for a Bash call (HOOK-MERGE-1).
+    logDeny(p, d.rule);
+    process.stdout.write(JSON.stringify(HK.deny('PreToolUse', d.reason)));
+  }
+}
+
+/** The deny's row in the time log. Never throws: the row is measurement only. */
+function logDeny(p, rule) {
+  try {
+    const GL = require('./lib/guardLog.js');
+    GL.recordHook({ guard: 'prompt-shape', rule, decision: 'deny', input: p, ms: GL.elapsedMs() });
+  } catch {
+    // error-ignored: the decision stands without its row
+  }
 }

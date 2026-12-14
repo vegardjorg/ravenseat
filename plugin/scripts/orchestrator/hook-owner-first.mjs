@@ -111,7 +111,8 @@ export function ownerFirstDeny(p) {
   if (!state.pending) return null;
   // A queue step waits for the answer (OWNER-FIRST). Any other tool call waits only for a receipt (OWNER-ACK), and only
   // for a message that has come in: one still waiting in the input queue arrives after this tool call.
-  if (step) return { reason: denyReason(state, step), rule: 'owner-first' };
+  // GUARD-LOG-2: the rule is the step held back as a word ("fill", "batch-pack", "agent-track"), for the guard row.
+  if (step) return { reason: denyReason(state, step), rule: require('./lib/guardLog.js').ownerFirstRule(step) };
   if (state.waiting) return null;
   // The receipt is written in the same assistant message as this tool call, and Claude Code flushes that text line to
   // the transcript only after PreToolUse (11.12: a 600 ms wait and a 2 s poll both still denied, FR-86). So the
@@ -132,8 +133,18 @@ function main(raw) {
   if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return;
   // The payload and the transcript through the Claude Code adapter (lib/clients/claude: hookInput.js, ownerPending.js).
   const H = require('./lib/clients/claude/hookInput.js');
-  const d = ownerFirstDeny(H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, ''))));
-  if (d) process.stdout.write(JSON.stringify(H.deny('PreToolUse', d.reason)));
+  const p = H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, '')));
+  const d = ownerFirstDeny(p);
+  if (!d) return;
+  // GUARD-LOG-2: one guard-deny row (lib/guardLog.js, guardLog.enabled): owner-first with the step, or owner-ack (the
+  // row names it from the rule), never the command. The push guard writes the same row for a shell call (HOOK-MERGE-1).
+  try {
+    const GL = require('./lib/guardLog.js');
+    GL.recordHook({ guard: 'owner-first', rule: d.rule, decision: 'deny', input: p, ms: GL.elapsedMs() });
+  } catch {
+    // error-ignored: the decision stands without its row
+  }
+  process.stdout.write(JSON.stringify(H.deny('PreToolUse', d.reason)));
 }
 
 /** The mark file of one transcript: which owner message OWNER-ACK has denied once already. */

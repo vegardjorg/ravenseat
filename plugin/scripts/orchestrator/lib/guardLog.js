@@ -6,7 +6,7 @@
 // guard is worth a look whatever the reason. So every deny and ask from the push guard (hook-push-guard.mjs), the write
 // guard (hook-write-guard.mjs) and the read guard (hook-read-guard.mjs) appends one row to the time log:
 //   { time, wave: "guard", track: <task id or null>, event: "guard-deny"|"guard-ask"|"guard-log"|"guard-slow",
-//     guard: "push"|"write"|"read"|"secrets", rule, agent_type ("main" for the main session), agent_id?, ms? }
+//     guard: "push"|"write"|"read"|"secrets"|"prompt-shape"|"owner-first"|"owner-ack"|"track-end", rule, agent_type ("main" for the main session), agent_id?, ms? }
 // guard-log is an allowed read of secrets that is logged (guards.secretReads "log", lib/secretReads.js).
 // Never the command, a path or a file's content: the rule is a short word the guard sets, cut to [a-z0-9-] here, so a
 // command text cannot ride along even by mistake. That is also why the literal redaction of the project's .env values
@@ -27,7 +27,10 @@
 // =============================================================
 'use strict';
 
-const GUARDS = new Set(['push', 'write', 'read', 'secrets']);
+// GUARD-LOG-2 (GUARD-INVENTORY 4.1): the dialog-shape check (hook-prompt-shape.mjs), OWNER-FIRST and OWNER-ACK
+// (hook-owner-first.mjs) and the track-end gate (hook-track-end.mjs) write a guard-deny row too, under their own names.
+// They run inside the push guard for shell calls (HOOK-MERGE-1) and as their own hook otherwise; both write the same row.
+const GUARDS = new Set(['push', 'write', 'read', 'secrets', 'prompt-shape', 'owner-first', 'owner-ack', 'track-end']);
 // guard-log: an allowed decision that is logged on purpose (guard "secrets", lib/secretReads.js: an agent printed a
 // secret file or the environment). Not counted as deny or ask; lib/secretReads.js counts it for the Checks tab.
 // guard-slow: a run that decided nothing but took SLOW_MS or more (HOOK-TIMEOUT). Not a deny or ask either.
@@ -64,6 +67,45 @@ function word(x) {
 const bareType = (t) => (typeof t === 'string' && t ? t.replace(/^[^:]+:/, '') : null);
 
 /**
+ * GUARD-LOG-2: a fixed label (a dialog shape's kind, a queue step) as a rule word: lower case, every run of other
+ * characters one "-", at most 40 characters ("command substitution" -> "command-substitution", "batch pack" ->
+ * "batch-pack"). Only for labels the guard itself sets, never agent text; word() still checks the result.
+ */
+function ruleWord(text) {
+  const s = String(text ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+  return word(s);
+}
+
+/** The rule of a dialog-shape deny (hook-prompt-shape.mjs): the shape's kind as a word. */
+const promptShapeRule = (kind) => ruleWord(kind);
+
+/**
+ * The rule of an OWNER-FIRST deny (hook-owner-first.mjs): the queue step held back ("fill", "batch-pack"), or for an
+ * agent start "agent-" and its bare type ("Starting ravenseat:track" -> "agent-track").
+ */
+function ownerFirstRule(step) {
+  const m = /^Starting\s+(.+)$/.exec(String(step ?? ''));
+  return m ? ruleWord(`agent-${bareType(m[1])}`) : ruleWord(step);
+}
+
+/** The rule of a track-end block (hook-track-end.mjs): a track that stopped with no own commit and no end line. */
+const TRACK_END_RULE = 'no-commit-no-result';
+
+/**
+ * The guard name on a row. OWNER-ACK is decided by the owner-first check (rule "owner-ack", and the push guard writes
+ * its folded denies under "owner-first"), so its row is named "owner-ack" here, in one place for both paths.
+ */
+function guardName(guard, rule) {
+  if (guard === 'owner-first' && rule === 'owner-ack') return 'owner-ack';
+  return GUARDS.has(guard) ? guard : 'other';
+}
+
+/**
  * One row. decision "deny" or "ask"; agentType null = the main session.
  * pkg (tc1 item 5): the npm package name of an npx-unknown decision, kept only when it is an npm name
  * (lib/pushGuard.js agentPackagesOf) and only on that rule, never command text.
@@ -78,7 +120,7 @@ function row({ guard, rule, decision, agentType = null, agentId = null, task = n
     wave: 'guard',
     track: typeof task === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(task) ? task : null,
     event: EVENTS[decision] ?? EVENTS.deny,
-    guard: GUARDS.has(guard) ? guard : 'other',
+    guard: guardName(guard, word(rule)),
     rule: word(rule),
     agent_type: word(bareType(agentType) ?? 'main'),
   };
@@ -421,6 +463,10 @@ module.exports = {
   EVENTS,
   OVERRIDES,
   row,
+  ruleWord,
+  promptShapeRule,
+  ownerFirstRule,
+  TRACK_END_RULE,
   record,
   testRunWithoutLog,
   taskFor,
