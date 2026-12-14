@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat doctor` row `permissions`: OK when Ravenseat's rules in .claude/settings.local.json match the Permission prompts switches, INFO before `setup --settings` wrote them, WARN per rule removed or changed by hand or still there while its switch is off
 - the gate layers that act without a gate run (receive's deferral, merge's reuse of receive's or the tip's green run) write a gateLayer row to the time log, and `ravenseat gates --health` counts them per layer as acts outside a run.
 - stall watch: `pulse-check --stale <min>` (read-only, exit 17 on a stale orchestrator pulse), `--tick` for an OS scheduled task (one alert per stale period, one `run --once` without auto-merge, nothing on a drained queue) and `--schedule` (prints the Task Scheduler and cron lines); `run --once` refuses with exit 18 while a live orchestrator pulsed within `--live-min` minutes and skips fill on a drained queue.
+- `add` refuses an owned path that is a likely typo of a base-branch file (did you mean), takes a `new_files` field for files a task creates, and warns on shared files without depends_on, temporary paths in a mission and efficiency tasks without a measurement; `task-checks` runs the same checks over the open tasks.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
