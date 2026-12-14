@@ -27,6 +27,7 @@ const G = require('../../../../plugin/scripts/orchestrator/lib/queueGit.js');
 type Task = Record<string, unknown> & { id: string; status: string };
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+const MERGE_LOCK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'mergeLock.js');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
 
 /**
@@ -142,6 +143,7 @@ function project(extra: Record<string, unknown> = {}) {
     [
       "import { spawnSync } from 'node:child_process';",
       "import fs from 'node:fs';",
+      "import { createRequire } from 'node:module';",
       `const ID = ${JSON.stringify(ID)};`,
       'export default ({ step, cmd, args, tip }) => {',
       `  fs.appendFileSync(${JSON.stringify(steps)}, step + '\\n');`,
@@ -163,6 +165,16 @@ function project(extra: Record<string, unknown> = {}) {
       "      const c = spawnSync('git', ['-C', repo, ...ID, 'commit-tree', 'develop^{tree}', '-p', 'develop', '-m', 'moved mid-batch'], { encoding: 'utf8' }).stdout.trim();",
       "      spawnSync('git', ['-C', repo, 'update-ref', 'refs/heads/develop', c]);",
       '    }',
+      // BM-LOCK-SHORT-1: { probeLock: true } has a second process try the merge lock while the batch gate runs (it
+      // writes ok or held to lock-probe.txt and gives a taken lock back); { holdLock: true } leaves the lock held by a
+      // live process other than the batch's (the test worker), as a solo merge running its own gates would.
+      "    if (step === 'batch-gate' && forced.probeLock) {",
+      `      spawnSync(process.execPath, [${JSON.stringify(path.join(folder, 'probe.cjs'))}, process.env.QUEUE_FOLDER, ${JSON.stringify(path.join(folder, 'lock-probe.txt'))}]);`,
+      '    }',
+      "    if (step === 'batch-gate' && forced.holdLock && !fs.existsSync(process.env.QUEUE_FOLDER + '/.mergeLock')) {",
+      `      const ML = createRequire(import.meta.url)(${JSON.stringify(MERGE_LOCK)});`,
+      "      ML.acquire(process.env.QUEUE_FOLDER, { task: 'SOLO', command: 'merge', pid: process.ppid, retryMs: 0 });",
+      '    }',
       '    if (forced[step]) return forced[step];',
       "    const broken = spawnSync('git', ['-C', repo, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
       "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
@@ -172,6 +184,17 @@ function project(extra: Record<string, unknown> = {}) {
       "  const r = spawnSync(cmd, args, { cwd: repo, encoding: 'utf8', env: process.env });",
       "  return { code: r.status ?? 1, out: (r.stdout ?? '') + (r.stderr ?? '') };",
       '};',
+      '',
+    ].join('\n'),
+  );
+  // BM-LOCK-SHORT-1: the second process of { probeLock } (see the runner): one try at the merge lock, no retry.
+  fs.writeFileSync(
+    path.join(folder, 'probe.cjs'),
+    [
+      `const ML = require(${JSON.stringify(MERGE_LOCK)});`,
+      "const got = ML.acquire(process.argv[2], { task: 'PROBE', command: 'merge', retryMs: 0 });",
+      'if (got.ok) ML.release(process.argv[2], got.lock);',
+      "require('node:fs').appendFileSync(process.argv[3], (got.ok ? 'ok' : 'held') + '\\n');",
       '',
     ].join('\n'),
   );
@@ -574,6 +597,32 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(r.out).toMatch(/NOT MERGED: develop moved during the batch/);
     expect(p.firstParent()).toEqual(['moved mid-batch']);
     for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
+  });
+
+  it('BM-LOCK-SHORT-1 (red first): a second merge can take the merge lock while the batch runs its staging gate; the batch still lands', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.force({ probeLock: true });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code, r.out).toBe(0);
+    expect(fs.readFileSync(path.join(p.folder, 'lock-probe.txt'), 'utf8').trim()).toBe('ok');
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    for (const id of ['A', 'B']) expect(p.find(id).status).toBe('done');
+    expect(fs.existsSync(path.join(p.folder, '.mergeLock'))).toBe(false);
+  });
+
+  it('BM-LOCK-SHORT-1: a merge holding the lock when the green batch would fast-forward lands nothing and says who holds it', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.force({ holdLock: true });
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/NOT MERGED: the merge lock is held by merge SOLO/);
+    expect(p.firstParent()).toEqual([]);
+    for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
+    expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
   });
 });
 

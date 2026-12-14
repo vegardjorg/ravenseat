@@ -54,9 +54,12 @@ export function mergeCommitFor(tip, base) {
  * a normal end, die()/process.exit (the 'exit' handler), an uncaught error (also 'exit') and Ctrl-C or a kill
  * (the signal handlers, which also record the interruption in the merge state). A hard crash (power, kill -9) leaves
  * the lock behind; the next merge sees that its pid is gone and takes it over.
+ * onHeld (BM-LOCK-SHORT-1, merge --batch at its fast-forward): called with acquire's answer when another merge holds
+ * the lock, and its result returned, instead of the stop; without it a held lock stops the command as before.
  */
-export function takeMergeLock(id, { resume }) {
+export function takeMergeLock(id, { resume, onHeld = null }) {
   const got = ML.acquire(FOLDER, { task: id, command: resume ? 'merge --resume' : 'merge' });
+  if (!got.ok && onHeld) return onHeld(got);
   if (!got.ok) die(ML.heldMessage({ file: got.file, holder: got.holder, ravenseat: CLI, id }));
   if (got.tookOver) {
     const h = got.tookOver.holder;
