@@ -109,6 +109,17 @@ function isProtected(p, protectedPaths) {
   return false;
 }
 
+/** The protected list the guard reads (G.isProtected): undefined is the default list, null none. One copy (lib/grantDecision.js uses it). */
+function protectedList(protectedPaths) {
+  return protectedPaths === undefined ? require('./queueConfig.js').STANDARD.protectedPaths : (protectedPaths ?? []);
+}
+
+/** The folder of a normalised path, lower case with its trailing "/" ('' at the root). */
+function dirOf(s) {
+  const p = String(s ?? '');
+  return p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1).toLowerCase() : '';
+}
+
 /**
  * Is a path inside the code folder `code` protected by more than the code folder itself (RV-OF1, review B1)? The
  * merge guard's own matcher (mergeGuard.js inList) runs over the floor and the configured list without the folder
@@ -118,8 +129,7 @@ function isProtected(p, protectedPaths) {
  * depth counts too (the merge guard stops on it). Any of those makes the path the owner's, new or not.
  */
 function protectedBeyondCodeFolder(s, code, protectedPaths) {
-  // The same list G.isProtected reads: undefined is the default list.
-  const list = protectedPaths === undefined ? require('./queueConfig.js').STANDARD.protectedPaths : (protectedPaths ?? []);
+  const list = protectedList(protectedPaths);
   const rest = [...G.CORE_PROTECTED, ...list].filter((e) => {
     const n = norm(e).toLowerCase();
     return !(n.endsWith('/') && !/[*?]/.test(n) && code.startsWith(n));
@@ -237,6 +247,16 @@ function addedRemark(files, { by = 'track' } = {}) {
 }
 
 /**
+ * Did the owner make the add? Only the exact names the writers use: "owner" (cli/taskEdit.mjs, for the OWNER_BY set
+ * only) and "owner (answer to <question>)" (an owner answer's action, cli/owner.mjs). "owner bot" or "owner-ish" is not
+ * the owner (GRANT-FILTER-1 review L3).
+ */
+function isOwnerBy(by) {
+  const s = String(by ?? '').trim();
+  return s === 'owner' || /^owner \(answer to [^()]*\)$/.test(s);
+}
+
+/**
  * The files added during the track, read back from the task's remarks (in order, no duplicates).
  * notByOwner (GRANT-FILTER-1 review L1, round 2): leave out the adds the owner made ("(by owner)"), so an owner
  * grant never reads as an automatic one.
@@ -247,10 +267,13 @@ function addedDuringTrack(task, { notByOwner = false } = {}) {
     const s = String(r ?? '');
     const at = s.indexOf(FILES_ADDED_PREFIX);
     if (at < 0) continue;
-    const tail = s.slice(at + FILES_ADDED_PREFIX.length);
-    const by = /\(by ([^)]*)\)\s*$/.exec(tail)?.[1] ?? '';
-    if (notByOwner && /^owner\b/i.test(by.trim())) continue;
-    const rest = tail.replace(/\s*\(by [^)]*\)\s*$/, '');
+    const tail = s.slice(at + FILES_ADDED_PREFIX.length).trimEnd();
+    // "(by <who>)" at the end; <who> may hold parentheses of its own ("owner (answer to Q-X-FILES)", lib/questionActions.js
+    // via cli/owner.mjs), so the last " (by " decides, never the first ")" (GRANT-FILTER-1 review L1).
+    const cut = tail.endsWith(')') ? tail.lastIndexOf(' (by ') : -1;
+    const by = cut >= 0 ? tail.slice(cut + 5, -1) : '';
+    if (notByOwner && isOwnerBy(by)) continue;
+    const rest = cut >= 0 ? tail.slice(0, cut) : tail;
     for (const p of splitFiles(rest)) if (!out.includes(p)) out.push(p);
   }
   return out;
@@ -424,6 +447,9 @@ module.exports = {
   norm,
   overlap,
   covered,
+  protectedList,
+  dirOf,
+  isOwnerBy,
   grantedRemark,
   grantedOf,
   autoGranted,

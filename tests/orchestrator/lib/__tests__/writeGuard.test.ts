@@ -120,6 +120,16 @@ describe('push guard shell writes to the permission record (PLF-28)', () => {
       expect(GE.tamperReason(c), c).toBeNull();
     }
   });
+
+  // HOOK-FAILCLOSED-1 security M1: the deny-rule record (setup.mjs denyRecordFile) is refused to a shell write too.
+  it('refuses a shell write to the deny-rule record permissions-deny-managed.json, lets a read through', () => {
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as { tamperReason: (c: string) => string | null };
+    const rec = '.queue/permissions-deny-managed.json';
+    for (const c of [`echo '{}' > ${rec}`, `echo x >> ${rec}`, `cp /tmp/forged.json ${rec}`, `rm ${rec}`]) {
+      expect(GE.tamperReason(c), c).toMatch(/permissions-deny-managed\.json/);
+    }
+    expect(GE.tamperReason(`cat ${rec}`)).toBeNull();
+  });
 });
 
 describe('hook-write-guard.mjs', () => {
