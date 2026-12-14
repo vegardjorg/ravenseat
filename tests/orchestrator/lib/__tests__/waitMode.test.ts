@@ -5,7 +5,7 @@
 // Bash timeout never over Claude Code's 600 s maximum, which commands use it, the setting in the registry (Advanced), and
 // that the common track text and CLAUDE.queue.md tell agents to run these in the foreground and follow the RUNNING line.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -229,5 +229,124 @@ describe('a wait ends as soon as the run is done (rest4 item 8)', () => {
     expect(r).toEqual({ done: true, exit: 0 });
     expect(Date.now() - t0).toBeLessThan(10_000);
     fs.rmSync(folder, { recursive: true, force: true });
+  }, 20_000);
+});
+
+// TOKEN-3: a backgrounded wait (`--wait <id> --until-done`, Bash run_in_background) lasts until the run ends and exits
+// once with its result; the foreground wait keeps its block budget and exit 75; the RUNNING line names the background
+// form when the prompt cache outlives 5 min. The block budget here is 1 s and the run takes about 2.5 s, so "longer
+// than the budget" is the same case as a run over 280 s under the default budget.
+describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
+  const os = require('node:os');
+  const sink = { write: (_s: string, cb?: () => void) => (cb?.(), true) };
+  const plant = (id: string) => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-until-done-'));
+    const folder = W.runsFolder(data);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify({ id, command: 'gates', startedAt: new Date().toISOString(), what: 'ravenseat gates --quick' }));
+    fs.writeFileSync(path.join(folder, `${id}.out`), 'out\n');
+    fs.writeFileSync(path.join(folder, `${id}.pid`), String(process.pid));
+    return { data, folder };
+  };
+  const captured = async (fn: () => Promise<number>) => {
+    let printed = '';
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(((s: unknown, ...rest: unknown[]) => {
+      printed += String(s);
+      const cb = rest.find((r) => typeof r === 'function') as (() => void) | undefined;
+      cb?.();
+      return true;
+    }) as typeof process.stdout.write);
+    try {
+      const code = await fn();
+      return { code, printed };
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  const setup = (more: object = {}) => ({ blockSec: 1, hardSec: 3600, stallSec: 1800, cacheTtlSec: 3600, ...more });
+  const call = (args: string[], data: string, more: object = {}) =>
+    captured(() => W.main({ command: 'gates', args, childArgv: [], setup: setup(more), cwd: data, dataFolder: data, cli: 'ravenseat' }));
+
+  it('the cache TTL: 1 h by default, 5 min with an API key, Bedrock or Vertex; a setting wins', () => {
+    expect(W.cacheTtlFrom({}, {})).toBe(3600);
+    expect(W.cacheTtlFrom({}, { ANTHROPIC_API_KEY: 'fake-key' })).toBe(300);
+    expect(W.cacheTtlFrom({}, { CLAUDE_CODE_USE_BEDROCK: '1' })).toBe(300);
+    expect(W.cacheTtlFrom({}, { CLAUDE_CODE_USE_VERTEX: '1' })).toBe(300);
+    expect(W.cacheTtlFrom({}, { ANTHROPIC_API_KEY: '' })).toBe(3600);
+    expect(W.cacheTtlFrom({ wait: { cacheTtlSec: 300 } }, {})).toBe(300);
+    expect(W.cacheTtlFrom({ wait: { cacheTtlSec: 3600 } }, { ANTHROPIC_API_KEY: 'fake-key' })).toBe(3600);
+    expect(W.cacheTtlFrom({ wait: { cacheTtlSec: 3600 } }, { QUEUE_CACHE_TTL_SEC: '300' })).toBe(300);
+    expect(W.setupFrom({}, {})).toMatchObject({ stallSec: 1800, cacheTtlSec: 3600 });
+    expect(W.setupFrom({ wait: { stallSec: 60 } }, { QUEUE_WAIT_STALL_SEC: '5' }).stallSec).toBe(5);
+    expect(W.backgroundPays({ cacheTtlSec: 3600 })).toBe(true);
+    expect(W.backgroundPays({ cacheTtlSec: 300 })).toBe(false);
+  });
+
+  it('acceptance 3: the RUNNING line names the background form; the foreground Next: stays last and unchanged', () => {
+    const o = { what: 'ravenseat gates --quick', id: 'gates-abc', startedAt: '2026-11-13T10:00:00.000Z', command: 'gates', cli: 'ravenseat', blockSec: 280 };
+    const bg = W.runningLine({ ...o, background: true });
+    expect(bg).toContain('In the background: ravenseat gates --wait gates-abc --until-done (Bash run_in_background');
+    // The parse the flow tests and agents use still finds the foreground command.
+    const m = /^RUNNING: .+, started .+\. Next: ravenseat (.+) \(Bash timeout (\d+)\)$/.exec(bg);
+    expect(m?.[1]).toBe('gates --wait gates-abc');
+    expect(W.runningLine(o)).not.toMatch(/until-done/);
+    expect(W.wanted({ command: 'gates', args: ['--until-done'], isTTY: true, setup: { blockSec: 0 } })).toBe(true);
+  });
+
+  it('acceptance 1: --wait <id> --until-done on a run longer than the block budget exits once, with the final result', async () => {
+    const { data, folder } = plant('gates-cccc');
+    setTimeout(() => fs.writeFileSync(path.join(folder, 'gates-cccc.done.json'), JSON.stringify({ exit: 4 })), 2500);
+    try {
+      const t0 = Date.now();
+      const { code, printed } = await call(['--wait', 'gates-cccc', '--until-done'], data);
+      expect(code).toBe(4);
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(2000);
+      expect(printed).toContain('out\n');
+      expect(printed).not.toMatch(/RUNNING/);
+    } finally {
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it('acceptance 2: the foreground --wait keeps the block budget, exits 75 and prints both forms', async () => {
+    const { data } = plant('gates-dddd');
+    try {
+      const t0 = Date.now();
+      const { code, printed } = await call(['--wait', 'gates-dddd'], data);
+      expect(code).toBe(75);
+      expect(Date.now() - t0).toBeLessThan(10_000);
+      expect(printed).toMatch(/RUNNING: .*In the background: ravenseat gates --wait gates-dddd --until-done .*Next: ravenseat gates --wait gates-dddd \(Bash timeout \d+\)/);
+      // With a 5 min cache the 280 s cadence stays: the line names only the foreground form.
+      const short = await call(['--wait', 'gates-dddd'], data, { cacheTtlSec: 300 });
+      expect(short.code).toBe(75);
+      expect(short.printed).not.toMatch(/until-done/);
+    } finally {
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('a backgrounded wait on a run that prints nothing ends STALLED with exit 75, never green', async () => {
+    const { data } = plant('gates-eeee');
+    try {
+      const { code, printed } = await call(['--wait', 'gates-eeee', '--until-done'], data, { stallSec: 1 });
+      expect(code).toBe(75);
+      expect(printed).toMatch(/STALLED: ravenseat gates --quick \(run gates-eeee\) printed nothing/);
+      expect(printed).toMatch(/RUNNING: /);
+    } finally {
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it('an interrupt ends the wait not done, and the shown offsets are saved so a restarted wait resumes', async () => {
+    const { data, folder } = plant('gates-ffff');
+    try {
+      const signal = { aborted: false };
+      setTimeout(() => (signal.aborted = true), 500);
+      const r = await W.waitFor({ folder, id: 'gates-ffff', blockSec: 1, untilDone: true, signal, stdout: sink, stderr: sink, fromStart: true });
+      expect(r).toEqual({ done: false, interrupted: true });
+      expect(JSON.parse(fs.readFileSync(path.join(folder, 'gates-ffff.shown.json'), 'utf8')).out).toBe(4);
+    } finally {
+      fs.rmSync(data, { recursive: true, force: true });
+    }
   }, 20_000);
 });
