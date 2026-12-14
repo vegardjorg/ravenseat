@@ -19,3 +19,4 @@ node scripts/orchestrator/queue.mjs add --json '{"id":"A-1",...}' [--approved] [
 node scripts/orchestrator/queue.mjs add --file <task.json> --plan <PL-id>   (links tasks without their own `plan` to
      the plan entry; an unknown or merged entry is refused, the project is taken from the entry when missing, and the entry
      becomes in-queue automatically. The field `plan` can also be in the file, and is set on existing tasks with edit-many.)
+     "new_files": ["path", ...] (PLAN-1): the owned files the task creates. add refuses an owned file that is not on the base branch and looks like a typo of one that is (did you mean); a missing file without such a match is a WARNING; list new files here (each also in owned_files). Also warned: shared files without depends_on, temp paths, efficiency tasks without a measurement.

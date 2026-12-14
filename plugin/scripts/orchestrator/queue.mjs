@@ -283,6 +283,8 @@ if (command === 'init') {
   (await import('./cli/plans.mjs')).planCommand();
 } else if (command === 'classify') {
   (await import('./cli/tasks.mjs')).cmdClassify();
+} else if (command === 'task-checks') {
+  (await import('./cli/tasks.mjs')).cmdTaskChecks();
 } else if (command === 'handover') {
   // ---- The ongoing handover note in two parts (rules: lib/queueHandover.js) ----
   (await import('./cli/orchestrator.mjs')).handoverCommand();
