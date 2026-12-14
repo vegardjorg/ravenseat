@@ -17,6 +17,7 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { project, task } from './project';
 import { decide, matcherTakes } from './hooks';
@@ -160,6 +161,61 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
         transcript_path: transcript,
       });
       expect(d.decision, tool).toBe('ask');
+    }
+  });
+
+  // r2 (review point 1): a bulk decide never passes on the owner line, also when the transcript shows that very line as
+  // the owner's latest message. Holds before and after the hook reads the transcript (WIRE in PERM-12B).
+  it('decide --apply with the owner latest message as --owner-said still asks', () => {
+    const transcript = path.join(readOnly.repo, 'session-r2.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-r2', origin: { kind: 'human' }, message: { role: 'user', content: 'nei, vent litt' } })}\n`);
+    for (const tool of ['Bash', 'PowerShell'])
+      for (const q of [readOnly, all]) {
+        const command = 'ravenseat decide --apply answers.json --by owner --owner-said "nei, vent litt"';
+        const d = decide(q, tool, { command }, undefined, { permission_mode: 'default', transcript_path: transcript });
+        expect(d.decision, `${tool}: ${command}`).toBe('ask');
+      }
+  });
+
+  // r2 (W1 of the review): the pass end to end, and its one use per owner message. It needs the hooks' wiring of
+  // lib/approvalAsk.js ownerAnswerOptions (push guard) and ownerRecord*Finding (both guards), which the orchestrator
+  // applies at merge from PERM-12B's WIRE lines; until the hook source names them, these cases are skipped, not passed.
+  const HOOKS = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
+  const wired = (file: string, name: string) => fs.readFileSync(path.join(HOOKS, file), 'utf8').includes(name);
+  const ownerOptionsWired = wired('hook-push-guard.mjs', 'ownerAnswerOptions');
+  const ownerRecordWired = wired('hook-push-guard.mjs', 'ownerRecordShellFinding') && wired('hook-write-guard.mjs', 'ownerRecordWriteFinding');
+
+  it.skipIf(!ownerOptionsWired)('the owner latest message as --owner-said passes one resolve, and the second asks', () => {
+    const transcript = path.join(all.repo, 'session-pass.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-pass', origin: { kind: 'human' }, message: { role: 'user', content: 'ja, ta anbefalingen' } })}\n`);
+    const run = (id: string) =>
+      decide(all, 'Bash', { command: `ravenseat resolve ${id} --answer yes --by owner --owner-said "ja, ta anbefalingen"` }, undefined, {
+        permission_mode: 'default',
+        transcript_path: transcript,
+      });
+    expect(run('Q-1').decision).toBeNull();
+    expect(run('Q-2').decision).toBe('ask');
+  });
+
+  it.skipIf(!ownerRecordWired)('a Write to the transcript and a shell append to it ask', () => {
+    // Outside the repo, as ~/.claude/projects/<slug>/ is (a shell write inside the repo meets other rules first).
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-projects-'));
+    try {
+      const dir = path.join(root, 'c--work-repo');
+      fs.mkdirSync(dir, { recursive: true });
+      const transcript = path.join(dir, 'sid-r2-0001.jsonl');
+      fs.writeFileSync(transcript, '');
+      const extra = { permission_mode: 'default', transcript_path: transcript };
+      expect(decide(all, 'Write', { file_path: transcript, content: 'x' }, undefined, extra).decision).toBe('ask');
+      // The main session's shell redirect is already denied by the shell shape rule (lib/orchShellRule.js); a copy
+      // over the transcript reaches the owner record rule and asks.
+      expect(decide(all, 'Bash', { command: `echo x >> ${transcript}` }, undefined, extra).decision).toBe('deny');
+      const copy = decide(all, 'Bash', { command: `cp forged.jsonl ${transcript}` }, undefined, extra);
+      expect(copy.decision, copy.reason).toBe('ask');
+      expect(copy.reason).toContain('PERM-12B');
+      expect(decide(all, 'Write', { file_path: path.join(dir, 'memory', 'MEMORY.md'), content: 'x' }, undefined, extra).decision).toBeNull();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

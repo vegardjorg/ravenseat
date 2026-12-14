@@ -63,7 +63,7 @@
 // (every answer of a /decide round, each its own --by owner child), `decide --apply-recommended`, `decide --seen
 // --by owner` and `plan ... --set-by owner` passed without any question. They now ask while that group is in force, like
 // the queueWork overrides (fail closed: a caller that only says true counts as both groups). (2) The owner answers once:
-// a resolve, decide, plan or catalog call with `--by owner` / `--set-by owner` (or decide's --apply-recommended) that
+// a resolve, decide, plan or catalog call with `--by owner` / `--set-by owner` (r2: never decide's bulk calls, below) that
 // carries the owner's chat line in `--owner-said "<line>"` (OWNER-SAID below; the owner mark of ASK-OFF, "my yes in the
 // chat is my word, record the line") is the owner's answer recorded, and passes without a second dialog. The line must
 // be one the guard can read (not empty, not a flag, not built at run time) and, since r1, the owner's latest chat
@@ -72,6 +72,12 @@
 // that passes no owner message gets no pass. It passes only its own call (a merge --allow-* or an --i-understand on the
 // same line still asks), never another command (add, approve, merge, receive keep their question), never --by theBoard,
 // never a call that names an away mode line (ask-<n>), and never with approvals.ask on, where the dialog is the yes.
+// r2 (security review M1, M2): (a) the bulk decide calls never pass: `decide --apply <file>` and `--apply-recommended`
+// carry answers a model wrote, so a matching owner line does not make them the owner's. (b) One pass per owner message:
+// the first owner call that quotes it spends it (spendOwnerLine, an exclusive file per message in the data folder's
+// owner-said-spent/), and a second call quoting the same message asks. (c) The transcript folder and that record are
+// closed to the session's writes: a file tool write or a shell write that names them asks (ownerRecordWriteFinding,
+// ownerRecordShellFinding), so the session cannot forge an owner message or free a spent one.
 //
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
@@ -82,7 +88,8 @@
 // Limits, on purpose: this tells a person at the Claude Code session (screen or Remote Control) from the model on the
 // usual path. It does not stop a hostile process running as the owner, a script file the model writes and runs, or a
 // PermissionRequest hook that answers yes by itself (doctor names a broad one, row permission-hook).
-// Pure, except the readers that name a file (answerFileText, opsFileText, ownerLineOfTranscript: they never throw).
+// Pure, except the readers that name a file (answerFileText, opsFileText, ownerLineOfTranscript, ownerAnswerOfTranscript:
+// they never throw) and spendOwnerLine, the one writer (an empty file per spent owner message; never throws).
 // Tested in lib/__tests__/approvalAsk.test.ts and __tests__/redteam/approvalAsk.test.ts.
 // =============================================================
 'use strict';
@@ -400,44 +407,75 @@ const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide', 'plan', 'catalog']);
 /** PERM-12B r1 (review point 4): an away mode line queued as owner question ask-<n> (lib/awayMode.js ID_RE), anywhere in a word. */
 const ASK_ID = /(?:^|[^\w-])ask-\d+(?![\w-])/i;
 
+/** r2 (review point 1): decide's bulk calls, whose answers a model wrote (a file, or "the recommended ones"): never a pass. */
+const BULK_DECIDE = new Set(['--apply', '--apply-recommended']);
+
 /**
- * The owner's latest chat message the caller passes (overrideFinding's ownerLine: a string, or a function the push guard
- * gives that reads the session transcript, ownerLineOfTranscript), or null. A function is called at most once per
- * line through `memo`; one that throws counts as no message (fail closed).
+ * The owner's latest chat message the caller passes (overrideFinding's ownerLine: a string, `{ text, key }`, or a
+ * function the push guard gives that reads the session transcript, ownerAnswerOfTranscript), as `{ text, key }`, or
+ * null. key names the message for the one pass it gives (r2): the transcript row's uuid, else a hash of its text. A
+ * function is called at most once per line through `memo`; one that throws counts as no message (fail closed).
  */
 function ownerLineFrom(ownerLine, memo) {
   if (memo.done) return memo.value;
   memo.done = true;
   try {
     const v = typeof ownerLine === 'function' ? ownerLine() : ownerLine;
-    memo.value = typeof v === 'string' && ownerLineKey(v) ? v : null;
+    const text = typeof v === 'string' ? v : v && typeof v === 'object' && typeof v.text === 'string' ? v.text : null;
+    if (text == null || !ownerLineKey(text)) memo.value = null;
+    else {
+      const key = v && typeof v === 'object' && typeof v.key === 'string' && v.key ? v.key : `text:${hashOf(ownerLineKey(text))}`;
+      memo.value = { text, key };
+    }
   } catch {
     memo.value = null; // error-ignored: no owner message known; the question stays
   }
   return memo.value;
 }
 
+/** A sha256 hex of a text (the names of the spent record). */
+const hashOf = (text) => require('node:crypto').createHash('sha256').update(String(text)).digest('hex');
+
+/**
+ * r2 (review point 2): spends the owner message `key` through the caller's ownerSpend (the push guard's spendOwnerLine),
+ * at most once per key in one overrideFinding call (`spent`, so a line judged twice, GUARD-ARGV, gets the same answer).
+ * True only when this call is the first to use it; no spender, an error or anything but true is no pass (fail closed).
+ */
+function spendOnce(ownerSpend, key, spent) {
+  if (spent.has(key)) return spent.get(key);
+  let ok = false;
+  try {
+    ok = typeof ownerSpend === 'function' && ownerSpend(key) === true;
+  } catch {
+    ok = false; // error-ignored: not spent, so no pass; the question stays
+  }
+  spent.set(key, ok);
+  return ok;
+}
+
 /**
  * PERM-12B: true when this override is the owner's answer recorded: a resolve, decide, plan or catalog call with
- * `--by owner` or `--set-by owner` (exactly the word owner, any case; never theBoard, on either flag) or decide's
- * --apply-recommended, rule override-by-owner or override-owner-command, that carries `--owner-said` with a line the
- * guard can read: not empty, not a flag in its place (splitSaid, the CLI's own reading), and no value built at run time.
+ * `--by owner` or `--set-by owner` (exactly the word owner, any case; never theBoard, on either flag), rule
+ * override-by-owner, that carries `--owner-said` with a line the guard can read: not empty, not a flag in its place
+ * (splitSaid, the CLI's own reading), and no value built at run time.
  * r1 (review points 1 and 4): the line must be the owner's latest chat message word for word, after trim and whitespace
  * folding on both sides (ownerLineKey; never a part of it, a paraphrase or another case), and no word of the call may
  * name an away mode line (ask-<n>): such a line runs as the owner once answered, so it keeps its dialog.
+ * r2 (review point 1): never decide's bulk calls (BULK_DECIDE: --apply <file>, --apply-recommended). Their answers are a
+ * file or a list a model made, so a matching owner line is no proof the owner gave each of them; they keep the dialog.
  * @param {{ name: string, args: string[] }} call
  * @param {{ rule: string }} o overrideOf
- * @param {string|null} ownerSaid the owner's latest chat message (ownerLineFrom), or null
+ * @param {string|null} ownerSaid the owner's latest chat message (ownerLineFrom's text), or null
  */
 function recordedOwnerAnswer(call, o, ownerSaid) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
   const name = String(call.name ?? '');
   if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
+  if (name === 'decide' && args.some((x) => BULK_DECIDE.has(flagName(x)))) return false;
   const by = ['--by', '--set-by'].map((f) => valueOf(args, f)).filter((v) => v != null).map((v) => v.trim().toLowerCase());
   const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
-  const recommended = o.rule === 'override-owner-command' && name === 'decide' && by.every((v) => v === 'owner');
-  if (!byOwner && !recommended) return false;
+  if (!byOwner) return false;
   if (args.some((x) => ASK_ID.test(x))) return false;
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
@@ -932,11 +970,13 @@ function dataWordsLine(command, platform = process.platform) {
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * @param {string} command
  * @param {{ ask?: boolean, queueWork?: boolean, boardPort?: number, tipOf?: (id: string) => string|null,
- *   platform?: string, ownerLine?: string|(() => string|null) }} [o] tipOf: the short tip of a track's branch; platform:
- *   process.platform by default (darwin reads heredoc notes the bash 3.2 way); queueWork: the group is in force
- *   (queueWorkOn), read only when ask is false; ownerLine: the owner's latest chat message (the push guard reads it from
- *   the session transcript, ownerLineOfTranscript), read only for an owner call that carries --owner-said. Missing: no
- *   call passes as the owner's recorded answer (fail closed).
+ *   platform?: string, ownerLine?: string|{ text: string, key: string }|(() => string|{ text: string, key: string }|null),
+ *   ownerSpend?: (key: string) => boolean }} [o] tipOf: the short tip of a track's branch; platform: process.platform by
+ *   default (darwin reads heredoc notes the bash 3.2 way); queueWork: the group is in force (queueWorkOn), read only
+ *   when ask is false; ownerLine: the owner's latest chat message (the push guard reads it from the session transcript,
+ *   ownerAnswerOptions), read only for an owner call that carries --owner-said; ownerSpend (r2): spends that message,
+ *   true only for its first use (spendOwnerLine). Either missing: no call passes as the owner's recorded answer (fail
+ *   closed).
  */
 function overrideFinding(command, o = {}) {
   if (typeof o.ownerLine === 'function') {
@@ -944,6 +984,8 @@ function overrideFinding(command, o = {}) {
     const read = o.ownerLine;
     o = { ...o, ownerLine: () => ownerLineFrom(read, memo) };
   }
+  // r2: one spend per message for the whole call (a line judged twice, GUARD-ARGV, keeps the first answer).
+  o = { ...o, spent: new Map() };
   // ASK-OFF: with approvals.ask off (o.ask exactly false) only a GitHub write's --post and a permission grant (PERM-6)
   // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
   // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
@@ -998,7 +1040,18 @@ const UNREAD = Symbol('unread');
 /** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
 function findingOf(
   command,
-  { boardPort = 2000, tipOf, outboundPreview, answersOf, opsOf, outboundOnly = false, queueWork = false, ownerLine = null } = {},
+  {
+    boardPort = 2000,
+    tipOf,
+    outboundPreview,
+    answersOf,
+    opsOf,
+    outboundOnly = false,
+    queueWork = false,
+    ownerLine = null,
+    ownerSpend = null,
+    spent = new Map(),
+  } = {},
   cleanOnly = false,
 ) {
   const read = SC.commandList(String(command ?? ''));
@@ -1006,10 +1059,12 @@ function findingOf(
   let rule = null;
   // PERM-12: with ask off, a QUEUE_WORK_RULES override still asks on a call the allow rules of a group in force cover
   // (PERM-12B: queueRead's decide and plan too), unless it is the owner's answer recorded with their chat line, word for
-  // word the owner's latest message (r1: ownerLine, read once and only for such a call).
+  // word the owner's latest message (r1: ownerLine, read once and only for such a call), and only once per message (r2:
+  // the first call that quotes it spends it; a second owner call in this line, or in a later one, asks).
   const groups = groupsOf(queueWork);
   const via = new Set();
   const memo = { done: false, value: null };
+  const used = new Set();
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
@@ -1018,7 +1073,11 @@ function findingOf(
       const group = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
       if (!group) continue;
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
-      if (mayPass && recordedOwnerAnswer(call, o, ownerLineFrom(ownerLine, memo))) continue;
+      const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
+      if (line && !used.has(line.key) && recordedOwnerAnswer(call, o, line.text) && spendOnce(ownerSpend, line.key, spent)) {
+        used.add(line.key);
+        continue;
+      }
       via.add(group);
     }
     rule = rule ?? o.rule;
@@ -1130,7 +1189,8 @@ function permissionHookFindings(files) {
 // A record for troubleshooting, not a proof: the CLI never refuses or passes anything on it. One use in the guard
 // (PERM-12B, the owner answers once): with approvals.ask off, a resolve, decide, plan or catalog owner call whose line is
 // the owner's latest chat message word for word passes the question the queueWork and queueRead allow rules would
-// otherwise bring (recordedOwnerAnswer, ownerLineOf).
+// otherwise bring (recordedOwnerAnswer, ownerLineOf), once per message and never for decide --apply or
+// --apply-recommended (r2).
 /** The flag, the environment variable that carries the line to the change log, and its length cap. */
 const OWNER_SAID_FLAG = '--owner-said';
 const OWNER_SAID_ENV = 'RAVENSEAT_OWNER_SAID';
@@ -1216,9 +1276,21 @@ function textBlocks(content) {
  * @returns {string|null}
  */
 function ownerLineOf(jsonlText) {
+  return ownerAnswerOf(jsonlText)?.text ?? null;
+}
+
+/**
+ * r2: ownerLineOf with the message's name for its one pass: `{ text, key }`, key `uuid:<the row's uuid>`, or `row:<a
+ * sha256 of the row as written>` for a row without one; null as ownerLineOf.
+ * @param {string} jsonlText
+ * @returns {{ text: string, key: string } | null}
+ */
+function ownerAnswerOf(jsonlText) {
   const E = require('./clients/index.js').clientFor().entries;
   const system = (t) => typeof t === 'string' && (E.isSystemMessage(t) || E.isLoopPrompt(t));
   let last = null;
+  let key = null;
+  const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
   let waiting = 0;
   for (const line of String(jsonlText ?? '').split('\n')) {
     if (!line || line[0] !== '{') continue;
@@ -1237,6 +1309,7 @@ function ownerLineOf(jsonlText) {
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
       last = textBlocks(e.message?.content);
+      key = keyOf(e, line);
       waiting = 0;
     } else if (
       e.type === 'attachment' &&
@@ -1244,10 +1317,11 @@ function ownerLineOf(jsonlText) {
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
       last = textBlocks(e.attachment.prompt);
+      key = keyOf(e, line);
       if (waiting) waiting -= 1;
     }
   }
-  return waiting ? null : last;
+  return waiting || last == null ? null : { text: last, key };
 }
 
 /**
@@ -1258,13 +1332,153 @@ function ownerLineOf(jsonlText) {
  * @returns {string|null}
  */
 function ownerLineOfTranscript(file) {
+  return ownerAnswerOfTranscript(file)?.text ?? null;
+}
+
+/** r2: ownerLineOfTranscript with the message's key (ownerAnswerOf), or null. Never throws. */
+function ownerAnswerOfTranscript(file) {
   if (typeof file !== 'string' || !file) return null;
   try {
     const tail = require('./clients/index.js').clientFor().transcripts.readTail(file, OWNER_LINE_TAIL);
-    return tail ? ownerLineOf(tail.text) : null;
+    return tail ? ownerAnswerOf(tail.text) : null;
   } catch {
     return null; // error-ignored: no owner line known; the question stays (fail closed)
   }
+}
+
+// ---- PERM-12B r2: one pass per owner message, and the records the session may not write ----------------------------
+
+/** The folder in the data folder that holds one empty file per owner message a pass has used (spendOwnerLine). */
+const SPENT_DIR = 'owner-said-spent';
+/** Claude Code's auto-memory, inside the transcript folder: the session writes it by design, and no guard reads it. */
+const MEMORY_DIR = 'memory';
+
+/**
+ * r2 (review point 2): records that the owner message `key` gave its one pass. The record is an empty file named by a
+ * hash of the key in `<folder>/owner-said-spent/`, made with an exclusive create, so two hook runs at once cannot both
+ * spend it. True only for the call that made the file; false when it was there already, for no folder or key, and on any
+ * error (fail closed: the question stays). The session's writes there ask (ownerRecordWriteFinding,
+ * ownerRecordShellFinding). Never throws.
+ * @param {string|null|undefined} folder the data folder (lib/queueConfig.js dataFolder)
+ * @param {string} key ownerAnswerOf's key
+ */
+function spendOwnerLine(folder, key) {
+  if (typeof folder !== 'string' || !folder || typeof key !== 'string' || !key) return false;
+  try {
+    const fs = require('node:fs');
+    const dir = require('node:path').join(folder, SPENT_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(require('node:path').join(dir, hashOf(key).slice(0, 40)), '', { flag: 'wx' });
+    return true;
+  } catch {
+    return false; // error-ignored: spent already (EEXIST) or not writable; no pass, the question stays
+  }
+}
+
+/**
+ * r2: the push guard's owner options for overrideFinding, in one spread: ownerLine reads the owner's latest message from
+ * the payload's transcript_path (ownerAnswerOfTranscript), ownerSpend spends it in the data folder (spendOwnerLine).
+ * @param {string|null|undefined} transcript the hook payload's transcript_path
+ * @param {() => string|null} folderOf the data folder, read only when a pass is about to be given
+ */
+function ownerAnswerOptions(transcript, folderOf) {
+  return {
+    ownerLine: () => ownerAnswerOfTranscript(transcript),
+    ownerSpend: (key) => {
+      let folder = null;
+      try {
+        folder = typeof folderOf === 'function' ? folderOf() : null;
+      } catch {
+        folder = null; // error-ignored: no record, so no pass
+      }
+      return spendOwnerLine(folder, key);
+    },
+  };
+}
+
+/** The transcript folder and the spent record, as given (null for each one unknown). */
+function ownerRecordPlaces(transcript, folderOf) {
+  const path = require('node:path');
+  const dir = typeof transcript === 'string' && transcript && path.isAbsolute(transcript) ? path.dirname(transcript) : null;
+  let folder = null;
+  try {
+    folder = typeof folderOf === 'function' ? folderOf() : null;
+  } catch {
+    folder = null; // error-ignored: the transcript folder is still checked
+  }
+  const spent = typeof folder === 'string' && folder ? path.join(folder, SPENT_DIR) : null;
+  return { dir, spent };
+}
+
+/** The reason of an owner record write ask. */
+const recordReason = (what) =>
+  `Approval: the session writes ${what}. The guard reads the owner's latest chat message from the session transcript ` +
+  "and keeps the owner messages a pass has used in the data folder's owner-said-spent/, so a write there could make up " +
+  `an owner answer or use one twice (PERM-12B). ${TAIL}`;
+
+/**
+ * r2 (review point 3): the ask for a file tool's write (Write, Edit, NotebookEdit) under the folder that holds the
+ * session transcript (transcript_path's folder, ~/.claude/projects/<slug>/, every session's transcript and its subagents'),
+ * or under the spent record (spendOwnerLine), or null. Claude Code's memory folder there (memory/) stays free: a path
+ * counts as memory only when every form of it (lib/pathKey.js keys: as written, and through links) is below memory/.
+ * For every session; the write guard turns it into a deny for a subagent and in dontAsk and bypassPermissions (forMode).
+ * @param {{ filePath: string, transcript?: string|null, folderOf?: () => string|null, platform?: string }} x
+ * @returns {{ decision: 'ask', rule: 'owner-record-write', approval: true, reason: string } | null}
+ */
+function ownerRecordWriteFinding({ filePath, transcript = null, folderOf = null, platform = process.platform }) {
+  if (typeof filePath !== 'string' || !filePath) return null;
+  const { dir, spent } = ownerRecordPlaces(transcript, folderOf);
+  const o = { platform };
+  const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });
+  if (spent && PK.inside(filePath, spent, o)) return ask("the guard's record of spent owner messages");
+  if (dir) {
+    const forms = PK.rels(filePath, dir, o);
+    if (forms.some((r) => !r.startsWith(`${MEMORY_DIR}/`))) return ask(`${PK.shown(filePath, dir, o)} in the session transcript folder`);
+  }
+  return null;
+}
+
+/** A redirection (>, >>, &>, *>, 1>, 2>>) and its target word; 2>&1 is none (as lib/controlFiles.js REDIRECT). */
+const RECORD_REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*([^\s;|&<>()]+)/g;
+/** The commands and calls that write, copy over, move or remove a file (the family of lib/controlFiles.js WRITES). */
+const RECORD_WRITES = new RegExp(
+  '\\b(?:tee|cp|mv|rm|ln|dd|truncate|install|sponge|del|erase|copy|move|ren|rename|touch|set-content|add-content|' +
+    'out-file|clear-content|remove-item|move-item|copy-item|new-item|rename-item|writefile(?:sync)?|appendfile(?:sync)?|' +
+    'writealltext|appendalltext|writeallbytes|rmsync|unlink(?:sync)?|renamesync|copyfile(?:sync)?|createwritestream|' +
+    'cpsync|write_text|write_bytes)\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|\\bopen\\s*\\([^)]*,\\s*[wax]b?\\+?\\s*\\)',
+  'i',
+);
+
+/**
+ * r2 (review point 3): the ask for a shell line that writes the session transcript folder or the spent record, or null.
+ * Text-based and wide on purpose (fail closed): the line, without quotes, with \ as / and in lower case, names the place
+ * when it holds the transcript folder's name (the project slug), the session id (the transcript's name), `.claude/projects`
+ * or `owner-said-spent`; it writes when a redirection's target names it, or when it has a writing command or call and
+ * names it anywhere. Claude Code's memory folder gets no exception here (a shell write there is rare). Its limit: a
+ * path built at run time from parts that name none of these is not seen (a script file, as the guards' general limit).
+ * @param {string} command
+ * @param {{ transcript?: string|null }} [x] transcript: the hook payload's transcript_path
+ * @returns {{ decision: 'ask', rule: 'owner-record-write', approval: true, reason: string } | null}
+ */
+function ownerRecordShellFinding(command, { transcript = null } = {}) {
+  const text = String(command ?? '');
+  if (!text) return null;
+  const path = require('node:path');
+  const { dir } = ownerRecordPlaces(transcript, null);
+  // The spent record by its folder name, wherever the data folder is (also as Git Bash writes the drive, /c/...).
+  const marks = ['.claude/projects', SPENT_DIR];
+  if (dir) {
+    const slug = path.basename(dir).toLowerCase();
+    if (slug.length >= 3) marks.push(slug);
+    const sid = path.basename(transcript).replace(/\.jsonl$/i, '').toLowerCase();
+    if (sid.length >= 8) marks.push(sid);
+  }
+  const form = text.replace(/["'`]/g, '').replace(/\\/g, '/').toLowerCase();
+  const names = (s) => marks.some((m) => s.includes(m));
+  if (!names(form)) return null;
+  const redirect = [...form.matchAll(RECORD_REDIRECT)].some((r) => names(r[1]));
+  if (!redirect && !RECORD_WRITES.test(form)) return null;
+  return { decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason('the session transcript folder or the spent owner record from the shell') };
 }
 
 /**
@@ -1290,6 +1504,13 @@ module.exports = {
   ownerSaidEntry,
   ownerLineOf,
   ownerLineOfTranscript,
+  ownerAnswerOf,
+  ownerAnswerOfTranscript,
+  SPENT_DIR,
+  spendOwnerLine,
+  ownerAnswerOptions,
+  ownerRecordWriteFinding,
+  ownerRecordShellFinding,
   ASK_MODES,
   DENY_MODES,
   setupOf,

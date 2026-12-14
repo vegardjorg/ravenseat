@@ -348,8 +348,12 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   `decide`, `plan` or `catalog` call with `--by owner` (or `--set-by owner`) that carries the owner's chat line in
   `--owner-said` passes without the guard's question, but only when that line is the owner's latest message in the
   session transcript word for word (after trim and whitespace folding), and never for an away mode line (`ask-<n>`).
-  Its limit: the guard trusts the transcript file, so anything that can append to that file (a process, or the session
-  itself with a file write) can also write an owner message. Without a transcript the guard can read, such a call asks. With every group off, such a call gets
+  It never passes `decide --apply <file>` or `--apply-recommended`: their answers are a file or a list a model made.
+  Each owner message passes one call: the first that quotes it spends it (a record in the data folder), and a second
+  call quoting the same message asks. The session's writes to the transcript folder and to that record ask too (file
+  tools, and shell lines that name them; Claude Code's `memory/` folder there stays free). Its limit: the guard trusts
+  the transcript file, so a process outside the session, or a script file whose path names none of these, can still
+  write an owner message. Without a transcript the guard can read, such a call asks. With every group off, such a call gets
   Claude Code's own prompt unless an allow rule of the owner's own covers it. The permission grant
   (`settings set permissions.* on`) asks either way.
 - **Not a sandbox.** The guards are Claude Code hooks that read the commands an agent runs. They do not read the
