@@ -252,6 +252,9 @@ function eligibility(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
   if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
+  // DELIVERY-STATE-1: delivered with `ravenseat deliver` and never received (merge's receiveFirstStop, mergeReady): a gate
+  // that is off, green or stale on the tip does not stand in for the receive.
+  if (require('./logic/pick.js').awaitingReceive(o)) return no(`delivered but not received yet (ravenseat receive ${o.id} first)`);
   if (o.class === 'D+') return no('class D+ always merges solo');
   if (f.identityStop) return no(f.identityStop);
   if (!f.tip) return no('its branch does not exist');
@@ -1161,6 +1164,8 @@ function mergeReady(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
   if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
+  // DELIVERY-STATE-1: delivered with `ravenseat deliver` and never received (the same stop as merge's receiveFirstStop).
+  if (require('./logic/pick.js').awaitingReceive(o)) return no(`delivered but not received yet (ravenseat receive ${o.id} first)`);
   if (!f.tip) return no('its branch does not exist');
   if (f.unreceived) return no(`a delivery (${f.unreceived}) is not received yet`);
   const partial = partialReason(o, f);

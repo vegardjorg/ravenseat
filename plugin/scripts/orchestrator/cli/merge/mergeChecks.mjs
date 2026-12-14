@@ -346,6 +346,13 @@ export async function mergeChecks() {
       `${id} has status ${o.status}; merge applies to review (after receive and an approved review). ` +
         '--force only for running/picked on the owner\'s word.',
     );
+  // DELIVERY-STATE-1 (LOG-5): `ravenseat deliver` put the task in review, and no receive has recorded the delivery yet
+  // (no package, reviewer choice or gate record), so an empty reviewer list here means "not chosen", not "none needed".
+  // No override: receive is the way through. A resume is past the merge already; a task without the field never stops.
+  if (!resume) {
+    const receiveFirst = require('./lib/logic/pick.js').receiveFirstStop(o, { cli: CLI });
+    if (receiveFirst) die(receiveFirst);
+  }
   // A merge of a running or picked task skips receive: logged like the other overrides (lib/guardLog.js counts it).
   if (force && ['running', 'picked'].includes(o.status)) logTime(id, 'force-merged', `status ${o.status}${resume ? ', resume' : ''}`);
   const gi = branchInfo(branch);

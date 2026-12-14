@@ -107,6 +107,8 @@ export function receiveRecord({
     if (wiringRead.items.length && result?.status !== 'PARTIAL')
       o.wiring = WI.mergeItems(o.wiring, wiringRead.items, { now: new Date().toISOString(), source: wiringRead.source }).items;
     o.review_package = folder;
+    // DELIVERY-STATE-1: a delivery from `ravenseat deliver` is received now; merge no longer stops on "receive first".
+    require('./lib/logic/pick.js').markReceived(o);
     applyRules(o, rules); // VER-1: plugin, mission and agent blob ids, model
     // Adoption: the report that has been read is no longer a new delivery (pulse and deliveries skip it).
     if (trackFound.report) {

@@ -179,7 +179,8 @@ export function cmdDeliver() {
     return s;
   });
   console.log(
-    `${id}: review (delivered by ${r.task.picked_by ?? '?'}). The orchestrator merges ${r.task.branch ?? branchFor(id)}.`,
+    `${id}: review, awaiting receive (delivered by ${r.task.picked_by ?? '?'}). Next: ${CLI} receive ${id}; merge of ` +
+      `${r.task.branch ?? branchFor(id)} stops until then.`,
   );
 }
 
