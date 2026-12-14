@@ -3,3 +3,4 @@ node scripts/orchestrator/queue.mjs heavy -- <command>            (runs a heavy 
                                                                so parallel tracks take turns; waits for a free slot, gives
                                                                the command's exit code back. Without the queue it just
                                                                runs. cli/heavy.mjs)
+node scripts/orchestrator/queue.mjs heavy --now -- <command>      (targeted tests now: no slot, short result format; at most 10 files)

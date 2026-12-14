@@ -859,7 +859,7 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } 
     ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
     ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
     `- gates: ${code(`${cli} gates --precheck`)} (every class; receive runs the quick gate, its commands in the line above)`,
-    ...(deps.has('vitest') ? [`- targeted tests: ${code(plain)}${heavy ? ` (at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
+    ...(deps.has('vitest') ? [`- targeted tests: ${code(plain)}${heavy ? ` (short output, no slot: ${code(`${cli} heavy --now -- ${plain}`)}; at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
     `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
     '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',
     '',
