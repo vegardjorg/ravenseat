@@ -41,14 +41,33 @@ function fakeTestChanged() {
   return { tc: `node "${file}"`, calls };
 }
 
-function setup() {
+type Store = { entries: Array<Record<string, unknown>> };
+/** GATE-STATE-1: ravenseat's evidence store of the temp queue, read and written as a fixture. */
+const storeOf = (folder: string) => {
+  const file = path.join(folder, 'gate-evidence.json');
+  return {
+    read: (): Store => JSON.parse(fs.readFileSync(file, 'utf8')),
+    write: (s: Store) => fs.writeFileSync(file, JSON.stringify(s)),
+  };
+};
+/** A quick run on the deferred tip, setup and commands that stopped only at its time budget (lib/baseHealth.js timeoutOnly). */
+const timeoutEntry = (d: Record<string, unknown>) => {
+  const commands = d.commands as string[];
+  return {
+    id: 'fake-timeout-1', time: new Date().toISOString(), writer: 'orchestrator', sha: d.sha, kind: 'quick', clean: true,
+    setup_hash: d.gate_setup, gates: [...commands], ok: false, timed_out: true,
+    timed_out_gates: [commands[commands.length - 1]], failed: [commands[commands.length - 1]],
+  };
+};
+
+function setup(extra: object = {}) {
   const f = fakeTestChanged();
   const lint = 'node -e "process.exit(0)"';
   const gates = { quick: [lint, `${f.tc} --gate`], byClass: { K: [lint, `${f.tc} --gate --unit-only`] } };
   const p = project({
     gates: gates.quick,
     config: { gates, receiveChecks: { wideProbe: `${f.tc} --gate --list` }, baseGate: { enabled: true } },
-    tasks: [task('A', { class: 'K' })],
+    tasks: [task('A', { class: 'K', ...extra })],
   });
   p.localDelivers('A');
   // A green base on main (the base gate's guard before the merge then runs nothing): only the track's gate is counted.
@@ -118,5 +137,48 @@ describe('DEFER-MERGE-1: a quick gate receive deferred never runs inside ravense
     const m = merge(p, 'A');
     expect(m.out).not.toMatch(/was deferred at receive/);
     expect(gateRuns().length).toBeGreaterThan(0);
+  }, 240_000);
+});
+
+describe('GATE-STATE-1 (LOG-9, B3): the newest gate decision on the tip wins', () => {
+  it('deferral then a time-out on the same tip: merge runs the gate (the old deferral does not cancel it)', () => {
+    const { p, A, gateRuns } = setup();
+    expect(p.run('receive', 'A').code).toBe(0);
+    expect(A().gate_check).toMatchObject({ state: 'deferred' });
+    const s = storeOf(p.folder);
+    const store = s.read();
+    const d = store.entries.find((e) => e.kind === 'deferred') as Record<string, unknown>;
+    expect(d).toBeTruthy();
+    store.entries.push(timeoutEntry(d));
+    s.write(store);
+    const m = merge(p, 'A');
+    expect(m.out).toMatch(/stopped by the time budget .* merge runs them once now/);
+    expect(m.out).not.toMatch(/was deferred at receive/);
+    expect(gateRuns().length).toBeGreaterThan(0);
+  }, 240_000);
+
+  it('a time-out then a newer deferral: merge honours the deferral and runs no gate', () => {
+    const { p, A, gateRuns } = setup();
+    expect(p.run('receive', 'A').code).toBe(0);
+    const s = storeOf(p.folder);
+    const store = s.read();
+    const at = store.entries.findIndex((e) => e.kind === 'deferred');
+    expect(at).toBeGreaterThanOrEqual(0);
+    store.entries.splice(at, 0, timeoutEntry(store.entries[at]));
+    s.write(store);
+    const m = merge(p, 'A');
+    expect(m.code, m.out).toBe(0);
+    expect(m.out).toMatch(/UNVERIFIED: A's quick gate at \w+ was deferred at receive/);
+    expect(m.out).not.toMatch(/merge runs them once now/);
+    expect(gateRuns()).toEqual([]);
+    expect(A().status).toBe('done');
+  }, 240_000);
+
+  it('B3: a deferred receive keeps an open gate-red block open', () => {
+    const { p, A } = setup({ blocks: [{ code: 'gate-red', from: '2026-12-13T00:00:00.000Z', note: 'fake red gate' }] });
+    const r = p.run('receive', 'A');
+    expect(r.out).toMatch(/GATE DEFERRED/);
+    const open = ((A() as { blocks?: Array<{ code: string; to?: string }> }).blocks ?? []).find((b) => !b.to);
+    expect(open?.code).toBe('gate-red');
   }, 240_000);
 });

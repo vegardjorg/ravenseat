@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A bonus edit no longer asks for a new triage or plan review; a plan note that names a file path is kept.
 - the board no longer lists files the grant decision allows as owner-needed, and shows each automatic file grant under "Decided for you" with its reason and an undo command.
 - a task run in Codex or Antigravity (a client that reports no token use) shows its cost as "not measured" in set done, cost, cost --by-model, calibrate and info, is never stored as $0, and no longer pulls the class medians or the USD per merged change down.
+- merge reads gate history in order, so an older receive deferral no longer cancels the gate run after a newer time-out; batch merge reads deferrals only from the evidence store, and a deferred or timed-out receive keeps an open gate-red block open.
 
 ### Hardened
 - a guard test stops lock code from reading the holder from the first token, so an unreadable newer token cannot hide a live holder (GATE-5).

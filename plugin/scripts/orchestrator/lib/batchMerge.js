@@ -49,7 +49,8 @@
 // Pure apart from the git and gate functions it is handed (git(args, { input, env }) -> { code, out, err }; the gate and
 // the file runs are callbacks), so the tests drive it against temporary repos. The I/O (the queue, the lock, the copy
 // the gate runs in, the fast-forward, done) is in cli/merge.mjs cmdMergeBatch.
-// Used by: cli/merge.mjs. Tested in: lib/__tests__/batchMerge.test.ts.
+// Used by: cli/merge.mjs, cli/merge/mergeChecks.mjs (standingDeferral). Tested in: lib/__tests__/batchMerge.test.ts,
+//   lib/__tests__/gateWaiver.test.ts.
 // =============================================================
 'use strict';
 
@@ -99,26 +100,73 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
 }
 
 /**
- * RV-BM2: a receive gate that was neither green nor red (RCV-1, cli/merge/receiveChecks.mjs), recorded on exactly this
- * tip: 'deferred' (a wide gate deferred to the batch gate) or 'timeout' (stopped at its time budget with no failing
- * test, or its wait for a slot gave up). Receive tells the owner "BATCH GATE DECIDES" (cli/merge/receiveRecord.mjs), so
- * such a task joins a batch, and the batch's full gate on the chain is its verdict. `known` is the newest trusted
- * quick/full evidence entry on the tip: any other run than the one receive judged (a newer red, a green) decides
- * instead, so this is null then. null too for any other gate record. Pure.
+ * GATE-STATE-1 (LOG-9): receive's deferral of the quick gate on exactly this tip that still stands, read in store order
+ * (the store is append-only, so a later entry is a newer decision). DEFER-MERGE-1 matches the deferral: ravenseat's own
+ * entry (writer orchestrator, kind 'deferred', ran false), this task, this tip, the same gate setup hash and command
+ * list. It stands only when no trusted quick/full run on the tip under the same setup and commands came after it: a
+ * newer run (a time-out, a red, a green) is the newer decision, so an old deferral never cancels the run merge owes
+ * after a newer time-out. An open gate-red block voids it. Security review M1 and B2: never read from gate_check in
+ * queue.json (a file a track can write). Solo (cli/merge/mergeChecks.mjs mergeDeferred) and batch merge (receiveWaived)
+ * both read it here. Pure.
  * @param {object} o the task
  * @param {string|null} tip its branch tip
- * @param {{ id?: string, ok?: boolean }|null} known
+ * @param {object[]} entries the evidence store's entries, in store order
+ * @param {{ commands: string[], setupHash: string }} q the track's quick commands and the current setup hash
+ * @returns {object|null} the deferral entry, or null
+ */
+function standingDeferral(o, tip, entries, { commands = [], setupHash = null } = {}) {
+  if (!tip || !o?.id) return null;
+  if ((o.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to)) return null;
+  const GE = require('./gateEvidence.js');
+  const list = Array.isArray(entries) ? entries : [];
+  const want = (commands ?? []).join('\n');
+  let at = -1;
+  list.forEach((e, i) => {
+    if (
+      e && e.kind === 'deferred' && e.writer === GE.WRITER && e.state === 'deferred' && e.ok === null && e.ran === false &&
+      e.sha === tip && e.task === o.id && e.gate_setup === setupHash && Array.isArray(e.commands) && e.commands.join('\n') === want
+    )
+      at = i;
+  });
+  if (at < 0) return null;
+  const run = GE.latest(list, { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
+  return run && list.lastIndexOf(run) > at ? null : list[at];
+}
+
+/**
+ * RV-BM2: a receive gate that was neither green nor red (RCV-1, cli/merge/receiveChecks.mjs) on exactly this tip:
+ * 'deferred' (a wide gate deferred to the batch gate) or 'timeout' (stopped at its time budget with no failing test).
+ * Receive tells the owner "BATCH GATE DECIDES" (cli/merge/receiveRecord.mjs), so such a task joins a batch, and the
+ * batch's full gate on the chain is its verdict. GATE-STATE-1 (B2): read only from ravenseat's evidence store, as solo
+ * merge does: the newest trusted quick/full entry on the tip (`known`, the same query as mergeChecks mergeGateKnown)
+ * decides when it is green (null here) or red for another reason than the time budget (null); a deferral counts only
+ * while it is newer than that entry (standingDeferral), else a time-out-only entry is 'timeout'. A wait for a slot that
+ * gave up leaves no entry, so it is no waiver here (the task merges solo, where the gate runs). Pure.
+ * @param {object} o the task
+ * @param {string|null} tip its branch tip
+ * @param {object[]} entries the evidence store's entries
+ * @param {{ commands: string[], setupHash: string }} q the track's quick commands and the current setup hash
  * @returns {'deferred'|'timeout'|null}
  */
-function receiveWaived(o, tip, known = null) {
+function receiveWaived(o, tip, entries, { commands = [], setupHash = null } = {}) {
+  if (!tip) return null;
+  const GE = require('./gateEvidence.js');
+  const known = GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
+  if (known?.ok === true) return null;
+  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only) return null;
+  if (standingDeferral(o, tip, entries, { commands, setupHash })) return 'deferred';
+  return known ? 'timeout' : null;
+}
+
+/**
+ * The auto batch's count only (mergeReady): receive's gate record in queue.json said 'deferred' or 'timeout' on exactly
+ * this tip. Not a merge decision: the batch's facts read the evidence store (tipGate, receiveWaived), and solo merge
+ * reads it too. Pure.
+ */
+function recordWaived(o, tip) {
   const rc = o?.gate_check;
-  if (!rc || typeof rc !== 'object' || !tip || rc.tip !== tip || rc.ok !== null) return null;
-  if (rc.state === 'deferred') return known ? null : 'deferred';
-  if (rc.state === 'timeout') {
-    if (!known) return 'timeout';
-    return known.ok !== true && rc.evidence_id && known.id === rc.evidence_id ? 'timeout' : null;
-  }
-  return null;
+  if (!rc || typeof rc !== 'object' || !tip || rc.tip !== tip || rc.ok !== null) return false;
+  return rc.state === 'deferred' || rc.state === 'timeout';
 }
 
 /**
@@ -138,7 +186,7 @@ function tipGate(o, tip, entries, { commands, setupHash }) {
   const kinds = ['quick', 'full'];
   const known = GE.latest(entries, { sha: tip, kinds, commands, setupHash, legacy: false });
   if (known?.ok === true) return 'green';
-  const waived = receiveWaived(o, tip, known);
+  const waived = receiveWaived(o, tip, entries, { commands, setupHash });
   if (waived) return waived;
   if (known) return 'red';
   // Any orchestrator entry on the tip that ran gate commands, whatever setup it ran under. Not "every command of today's
@@ -1088,7 +1136,7 @@ function mergeReady(o, f = {}) {
   if (partial) return no(partial);
   if (f.blockCode) return no(`an open block (${f.blockCode})`);
   // RV-BM2: a receive gate deferred or stopped at its budget on this tip counts too (the batch gate decides it).
-  if ((o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) && !receiveWaived(o, f.tip, null)) return no('no green quick gate on its tip');
+  if ((o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) && !recordWaived(o, f.tip)) return no('no green quick gate on its tip');
   return { ok: true, reason: null };
 }
 
@@ -1370,6 +1418,8 @@ module.exports = {
   filesVerdict,
   teeArgs,
   receiveWaived,
+  standingDeferral,
+  recordWaived,
   tipGate,
   staleCap,
   findCulprit,

@@ -14,7 +14,8 @@
 // Used by: cli/merge.mjs (cmdMerge).
 // Tested in: __tests__/queueBaseGate.test.ts, __tests__/queueMergeResume.test.ts, __tests__/queueGateEvidence.test.ts,
 //   __tests__/redteam/focusStop-cli.test.ts, __tests__/redteam/fixTest-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
-//   __tests__/reviewItemsFlow.test.ts, __tests__/catalogChecksFlow.test.ts, __tests__/redteam/rt13-outside-files.test.ts.
+//   __tests__/reviewItemsFlow.test.ts, __tests__/catalogChecksFlow.test.ts, __tests__/redteam/rt13-outside-files.test.ts,
+//   __tests__/receiveGateDeferred.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
@@ -62,6 +63,8 @@ function mergeGateKnown(o, tip) {
   // JAM-1: red only because the time budget stopped it (no red command before it): no evidence either way, so merge runs
   // the gates once itself (mergeGateRun), and that run decides. Not a stop, and no owner's word needed.
   if (known.ok !== true && BH.timeoutOnly({ entry: known }).only) {
+    // GATE-STATE-1: a deferral receive made after this time-out is the newer decision; its UNVERIFIED line says so below.
+    if (mergeDeferred(o, tip)) return { stop: null, run: true };
     console.log(
       `The quick gates at ${String(tip).slice(0, 12)} were stopped by the time budget (${known.kind}, ravenseat's own run ` +
         `at ${known.time}) with no other red command: that is no evidence either way, so merge runs them once now.`,
@@ -83,19 +86,15 @@ function mergeGateKnown(o, tip) {
  * base check or the pre-push gate runs it. Returns the record, or null (the gate runs as before).
  * Security review M1: the deferral is read only from ravenseat's evidence store (receiveChecks.mjs recordDeferral, writer
  * orchestrator), never from gate_check in queue.json, which a track can write.
+ * GATE-STATE-1 (LOG-9): the newest gate decision wins. A trusted run on the tip after the deferral (a time-out that
+ * mergeGateKnown reads as "run again") supersedes it, so merge runs the gate; a deferral after the run still stands.
+ * The rule is lib/batchMerge.js standingDeferral, which batch merge reads as well.
  */
 function mergeDeferred(o, tip) {
-  if (!tip || !o?.id) return null;
-  if ((o.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to)) return null;
   const GE = require('./lib/gateEvidence.js');
-  const want = GE.setupHash(CONFIG.gates);
-  const commands = trackGates(o, { tip }).commands.join('\n');
-  const found = GE.readStore(GE.storeFile(FOLDER)).entries.filter(
-    (e) =>
-      e.kind === 'deferred' && e.writer === GE.WRITER && e.state === 'deferred' && e.ok === null && e.ran === false &&
-      e.sha === tip && e.task === o.id && e.gate_setup === want && Array.isArray(e.commands) && e.commands.join('\n') === commands,
-  );
-  return found.at(-1) ?? null;
+  return require('./lib/batchMerge.js').standingDeferral(o, tip, GE.readStore(GE.storeFile(FOLDER)).entries, {
+    commands: trackGates(o, { tip }).commands, setupHash: GE.setupHash(CONFIG.gates),
+  });
 }
 
 /**
