@@ -41,6 +41,10 @@
 // keys that have no counterpart in STANDARD. The coverage test (lib/__tests__/settingsRegistry.test.ts) fails when a key
 // in STANDARD, a limit, a cloud setting, a board switch or a module has no row.
 //
+// CORE (SETTINGS-HIDE-1, owner 14.12) lists the public rows: only they are listed by the board, `ravenseat settings`,
+// `settings advise` and the main tables of the docs. Every other row is internal: read as before, never listed. A
+// ratchet test keeps the public count from growing.
+//
 // Owner decisions B1-B5 (plans/ROADMAP.md): B1 (agentPushBlock.enabled), B2 (gateEvidence.mode, .external: gates,
 // advanced, both modes, choices own/external/off, external and off weaken) and B3 (agentGuard.enabled, .except) have
 // their rows, and so does B4 (ownership.sharedPatchCollides: files, advanced, full only because shared_patch is the full

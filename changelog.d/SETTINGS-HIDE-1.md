@@ -1,0 +1,1 @@
+Changed: the board, `ravenseat settings`, `settings advise` and the configuration docs list only the 46 core settings; the rest are internal and still work, doctor names the ones your file sets, and `ravenseat settings prune` removes them (diff first, `--yes` to write).

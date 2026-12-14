@@ -269,6 +269,7 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(JSON.parse(p.run(['state']).out).wiring).toHaveLength(1);
     expect(p.run(['doctor']).all).toContain('wiring.stop off');
     expect(p.run(['settings']).all).toMatch(/Weakened guards: 1 \(wiring\.stop/);
-    expect(p.run(['settings', '--advanced']).all).toMatch(/wiring\.stop[^\n]*\[weakened\]/);
+    // SETTINGS-HIDE-1: wiring.stop is internal, so its row is shown by its key, not in the list.
+    expect(p.run(['settings', 'wiring.stop']).all).toContain('Now: off (set in queue.config.json). Weaker than the default.');
   });
 });

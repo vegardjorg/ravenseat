@@ -80,28 +80,38 @@ describe('ravenseat settings (read)', () => {
     expect(r.out).toContain('Limits and cost');
     expect(r.out).toMatch(/limits\.maxConcurrent +5/);
     expect(r.out).not.toContain('limits.maxDPlus');
-    expect(r.out).toMatch(/\+ \d+ advanced \(--advanced\), 2 full mode only \(--all\)/);
+    // SETTINGS-HIDE-1: only the public rows are listed; planReview.classes is the public full-only one.
+    expect(r.out).toMatch(/\+ \d+ advanced \(--advanced\)/);
+    expect(r.out).toContain('+ 1 full mode only (--all)');
     expect(r.out).not.toContain('[advanced]');
     const adv = await ravenseat(['settings', '--advanced']);
-    expect(adv.out).toMatch(/maxFixRounds +3 .*\[advanced\]/);
-    expect(adv.out).not.toContain('limits.maxDPlus');
+    expect(adv.out).toMatch(/remote +origin .*\[advanced\]/);
+    expect(adv.out).not.toContain('planReview.classes');
     const all = await ravenseat(['settings', '--all']);
-    expect(all.out).toMatch(/limits\.maxDPlus .*\[full mode only: lite has one task type \(class K\)\]/);
+    expect(all.out).toMatch(/planReview\.classes .*\[full mode only: /);
+    // An internal row is not listed, not even with --all.
+    expect(all.out).not.toContain('limits.maxDPlus');
+    expect(all.out).not.toMatch(/^ +maxFixRounds /m);
   });
 
   it('a category, --changed and --json', async () => {
-    fs.writeFileSync(configFile(), '{\n  "mode": "full",\n  "gitSurface": "off"\n}\n');
+    fs.writeFileSync(configFile(), '{\n  "mode": "full",\n  "gitSurface": "off",\n  "secretScan": { "enabled": false }\n}\n');
     const gates = await ravenseat(['settings', 'gates']);
     expect(gates.out.split('\n')).toContain('Gates');
     expect(gates.out).not.toContain('Tests and evidence');
     expect(gates.out).not.toContain('Limits and cost');
     const changed = await ravenseat(['settings', '--changed']);
-    expect(changed.out).toMatch(/gitSurface +off .*\[weakened\]/);
+    expect(changed.out).toMatch(/secretScan\.enabled +off .*\[weakened\]/);
     expect(changed.out).not.toContain('limits.maxConcurrent');
-    expect(changed.out.split('\n')[0]).toBe('Mode: full. Weakened guards: 1 (gitSurface off).');
+    // SETTINGS-HIDE-1: gitSurface is internal, so it has no row, but the first line still names it as weakened.
+    expect(changed.out).not.toMatch(/^ +gitSurface /m);
+    expect(changed.out.split('\n')[0]).toBe('Mode: full. Weakened guards: 2 (secretScan.enabled off, gitSurface off).');
     const json = JSON.parse((await ravenseat(['settings', '--json'])).out);
     expect(json.mode).toBe('full');
-    expect(json.weakened.map((w: { key: string }) => w.key)).toEqual(['gitSurface']);
+    expect(json.weakened.map((w: { key: string; internal?: boolean }) => [w.key, !!w.internal])).toEqual([
+      ['secretScan.enabled', false],
+      ['gitSurface', true],
+    ]);
     expect(json.categories.map((c: { id: string }) => c.id)).toContain('guards');
   });
 
@@ -115,15 +125,38 @@ describe('ravenseat settings (read)', () => {
     expect(one.out).toContain('Default: warn in lite, stop in full.');
     expect(one.out).toContain('Protects against: ');
     expect(one.out).toContain('Change it: ravenseat settings set gitSurface <stop|warn|off>');
-    const group = await ravenseat(['settings', 'learning.']);
+    // SETTINGS-HIDE-1: an internal row is still shown in full by its key, and says it is not listed.
+    expect(one.out).toContain('Internal: not listed by ravenseat settings');
+    const group = await ravenseat(['settings', 'push.']);
     expect(group.code, group.err).toBe(0);
-    expect(group.out).toMatch(/learning\.repeats +on/);
-    expect(group.out).not.toMatch(/^ +inspection\.mode /m);
-    const wrong = await ravenseat(['settings', 'gitSurfac']);
+    expect(group.out).toMatch(/push\.mode +/);
+    expect(group.out).not.toMatch(/^ +push\.heldLine /m);
+    expect(group.out).not.toMatch(/^ +gates\.quick /m);
+    // A prefix with only internal rows is no list.
+    expect((await ravenseat(['settings', 'learning.'])).code).toBe(1);
+    const wrong = await ravenseat(['settings', 'push.mod']);
     expect(wrong.code).toBe(1);
-    expect(wrong.err).toMatch(/No setting or category "gitSurfac"\. Did you mean gitSurface/);
+    expect(wrong.err).toMatch(/No setting or category "push\.mod"\. Did you mean push\.mode/);
     // A category still works as before.
     expect((await ravenseat(['settings', 'gates'])).out.split('\n')).toContain('Gates');
+  });
+});
+
+// SETTINGS-HIDE-1: `settings prune` shows the diff first and writes only with --yes, keeping the rest of the file.
+describe('ravenseat settings prune', () => {
+  it('lists the internal keys with their defaults, changes nothing without --yes, and removes them with it', async () => {
+    const text = '{\n  "mode": "full",\n  "gates": {\n    "quarantine": "report",\n    "timeoutSec": 600\n  },\n  "push": { "mode": "owner" }\n}\n';
+    fs.writeFileSync(configFile(), text);
+    const dry = await ravenseat(['settings', 'prune']);
+    expect(dry.code, dry.err).toBe(0);
+    expect(dry.out).toContain('Would remove 1 internal setting(s) from queue.config.json');
+    expect(dry.out).toContain('  - gates.quarantine: report -> default off');
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(text);
+    const yes = await ravenseat(['settings', 'prune', '--yes']);
+    expect(yes.code, yes.err).toBe(0);
+    expect(yes.out).toContain('Removed 1 internal setting(s)');
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(text.replace('    "quarantine": "report",\n', ''));
+    expect((await ravenseat(['settings', 'prune'])).out).toContain('Nothing to do.');
   });
 });
 
