@@ -1,0 +1,1 @@
+Added: `ravenseat sync` brings the base branch up to date when the remote moved, under the merge lock: a fast-forward, a merge after a clean trial merge, or a stop with the conflicting paths; never a rebase or force.

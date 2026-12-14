@@ -1,0 +1,8 @@
+node scripts/orchestrator/queue.mjs sync [--dry-run]
+     (brings baseBranch up to date when <remote>/<baseBranch> moved, under the merge lock: git fetch, then a report of
+      what moved; a fast-forward when baseBranch has nothing unpushed, a merge commit when the trial merge (git merge-tree)
+      is clean, else STOP with the conflicting paths and nothing changed (exit 2). A sync that changed baseBranch resets
+      the base health (a red stays red until a check). Never a rebase, a force or a push. --dry-run: fetch, report and
+      trial merge only.)
+Run it when push-check says the remote has commits not in baseBranch. The main checkout must be on baseBranch with no
+merge or rebase in progress; refused from a track worktree. Exit 0 synced or up to date, 1 refused or failed, 2 conflicts.
