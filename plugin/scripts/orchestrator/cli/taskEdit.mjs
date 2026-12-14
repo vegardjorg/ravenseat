@@ -151,6 +151,8 @@ export function cmdSet() {
   let reviewOff = null;
   // The plan tolerance lines (TOL-1), said after the write.
   let tolLines = [];
+  // The reason of the owner's hold this set cleared (PULSE-HOLD-2), or null.
+  let holdCleared = null;
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -183,6 +185,12 @@ export function cmdSet() {
     const s = L.setStatus(o, status, now);
     if (s.error) die(s.error);
     qa = s.qa;
+    // PULSE-HOLD-2: a status set by hand is the owner taking the task in hand, so it clears the hold (said below,
+    // unless the task closes: a done or cancelled task holds nothing anyway).
+    if (o.hold) {
+      if (status !== 'done' && status !== 'cancelled') holdCleared = o.hold.reason ?? '';
+      delete o.hold;
+    }
     if (val('--remark')) o.remarks = [...(o.remarks ?? []), `${now} ${val('--remark')}`];
     if (measurement) saveMeasurement(o, measurement);
     if (status === 'done' || status === 'cancelled') require('./lib/logic/foldParts.js').hostClosed(queue, o, { now });
@@ -214,6 +222,8 @@ export function cmdSet() {
     `${id}: ${status}${qa ? ' · label visual: now in the owner QA list (ravenseat qa)' : ''}`,
   );
   for (const l of tolLines) console.log(l);
+  if (holdCleared != null)
+    console.log(`${id}: the owner's hold is cleared (${holdCleared}); pulse-check reports it and fill can start it again.`);
   if (postCheckAdded)
     console.log(
       `${postCheckAdded.entry.id} is built: owner question ${postCheckAdded.id} asks whether its success measure was met ` +
@@ -331,6 +341,11 @@ export function cmdEdit() {
   // --issue 12 | owner/name#12 | none links the task to a GitHub issue (GH-2, lib/issueLink.js); the repo of a bare
   // number is the origin remote's. none (or "") removes the link.
   if (a.includes('--issue')) field.issue = issueArg();
+  // PULSE-HOLD-2: --unhold (or "hold": null in --json) clears the owner's hold; a hold is only set by
+  // pulse-check --hold <id> --reason, which stamps its time.
+  if (a.includes('--unhold')) field.hold = null;
+  if ('hold' in field && field.hold != null)
+    die(`edit ${id}: a hold is set with ${CLI} pulse-check --hold ${id} --reason "<why>"; edit only clears it (--unhold).`);
   // --risk-first "<assumption>" sets the riskiest assumption (lib/riskFirst.js, DR-2); --risk-first "" removes it.
   // Locked after the start like --accept (lib/doneCheck.js LOCKED_FIELDS): only --by owner changes it then.
   if (a.includes('--risk-first')) field.risk_first = String(val('--risk-first') ?? '').trim() || null;
@@ -369,7 +384,7 @@ export function cmdEdit() {
     delete field[f];
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
   const unknownFlags = a.filter(
-    (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--by'].includes(x),
+    (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--unhold', '--by'].includes(x),
   );
   if (!Object.keys(field).length && bonus == null && !read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
   if (!Object.keys(field).length && bonus == null)
@@ -458,7 +473,7 @@ export function cmdEdit() {
     if (o.batched === false) delete o.batched;
     // null removes the done command, the criteria and the task's own fix-round cap (the config cap applies again).
     // And null (--risk-first "") removes the riskiest assumption, null (--no-criteria-reason "") the PS-7 reason.
-    for (const k of ['done_when', 'acceptance', 'max_fix_rounds', 'risk_first', 'no_criteria_reason', 'model', 'effort'])
+    for (const k of ['done_when', 'acceptance', 'max_fix_rounds', 'risk_first', 'no_criteria_reason', 'model', 'effort', 'hold'])
       if (k in field && field[k] == null) delete o[k];
     if ('model' in field || 'effort' in field) require('./lib/modelRouting.js').normalizeModelAndEffort(o);
     if ('merge_waiting_on' in field && !(Array.isArray(field.merge_waiting_on) && field.merge_waiting_on.length)) delete o.merge_waiting_on;

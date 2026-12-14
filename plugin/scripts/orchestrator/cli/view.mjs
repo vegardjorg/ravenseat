@@ -30,6 +30,8 @@ import { installInfo, showUpdateLine } from './update.mjs';
 // Each library is loaded on first use (SPD-6): a plain `show` or `state` never needs the history join. The paths stay
 // static strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
 const sc = () => require('./lib/startChecks.js');
+// PULSE-HOLD-2: "[HELD] " before the title of a task the owner holds (pulse-check --hold), on every status.
+const heldTag = (o) => (require('./lib/logic/base.js').holdOf(o) ? '[HELD] ' : '');
 // `info <id> --history` (roadmap 0ø J5): the same join as the board's History in the detail panel.
 const hist = () => require('./lib/taskHistory.js');
 const ta = () => require('./lib/timeLogArchive.js');
@@ -217,7 +219,7 @@ export function cmdShow() {
           const r = rows.find((x) => x.o === o);
           const col = `    ${o.id.padEnd(12)} ${o.status.padEnd(8)} ${String(o.class ?? '?').padEnd(2)} ${`${L.estimate(o)}m`.padEnd(5)} ${costCol(o).padEnd(6)} `;
           // A D or D+ without its own size (PS-3, lib/startChecks.js): the 30-minute estimate is a guess, so say it.
-          console.log(col + cut(`${sc().sizeNotSet(o) ? `[${sc().SIZE_NOT_SET}] ` : ''}${o.title}`, WIDTH - col.length));
+          console.log(col + cut(`${heldTag(o)}${sc().sizeNotSet(o) ? `[${sc().SIZE_NOT_SET}] ` : ''}${o.title}`, WIDTH - col.length));
           if (o.status === 'picked') under(pickLine(o), 6);
           else if (r.h.length) under(r.h.join(' · '), 6);
         }
@@ -237,7 +239,7 @@ export function cmdShow() {
         ...(rk.applies
           ? [(r ? (r.parked ? 'parked' : L.stepText(r).split(' ')[0]) : '').padEnd(7)]
           : []),
-        `${sc().sizeNotSet(o) ? `[${sc().SIZE_NOT_SET}] ` : ''}${o.title}`,
+        `${heldTag(o)}${sc().sizeNotSet(o) ? `[${sc().SIZE_NOT_SET}] ` : ''}${o.title}`,
       ];
       console.log(col.join(' '));
       if (o.status === 'picked') console.log(`${' '.repeat(13)}↳ ${pickLine(o)}`);
