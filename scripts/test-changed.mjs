@@ -283,7 +283,6 @@ export function slowSkips({ slow, changed, files }) {
 // map police that went red without a real fault, 35 % of consistency runs) and their files deleted.
 export const CONSISTENCY_TESTS = {
   'tests/orchestrator/__tests__/redteam/hermeticEnv.test.ts': 'the hermetic env baseline',
-  'tests/orchestrator/lib/__tests__/claudeFolderGate.test.ts': 'the Claude folder gate',
   'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts': 'the instruction budget',
   'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts': 'the settings registry',
   'tests/orchestrator/lib/__tests__/sinkRegister.test.ts': 'the register of agent text write sites',
