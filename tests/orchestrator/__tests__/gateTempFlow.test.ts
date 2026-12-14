@@ -160,6 +160,7 @@ describe('ravenseat doctor', () => {
     expect(line?.status).toBe('OK');
     expect(line?.message).toContain('3 entries');
     expect(line?.message).toContain('pip 2');
-    expect(checks.filter((c) => /gateTemp/.test(c.message))).toEqual([]);
+    // A known key: no WARN or FAIL names it (an internal-setting INFO line may list it).
+    expect(checks.filter((c) => /gateTemp/.test(c.message) && c.status !== 'INFO')).toEqual([]);
   });
 });

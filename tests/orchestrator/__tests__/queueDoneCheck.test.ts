@@ -163,7 +163,9 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     const p1 = fs.readFileSync(path.join(scratch, 'prompt-A-r1.md'), 'utf8');
     expect(p1).toContain('The done command is RED (exit 1)');
     expect(p1).toContain('fail line 59');
-    expect(p1).not.toContain('fail line 54');
+    // doneCheck.tailLines is retired (SETTINGS-CUT-B): the tail is always the last 40 lines (20..59).
+    expect(p1).toContain('fail line 20');
+    expect(p1).not.toContain('fail line 19');
     expect(p1).not.toContain('SECRET-EARLY');
     // The mission itself states the done command, so the agent runs it before it reports.
     expect(p1).toContain('**Done command (binding):**');
