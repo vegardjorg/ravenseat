@@ -128,7 +128,6 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
   it.each([
     ['decide --apply --by owner', 'ravenseat decide --apply answers.json --by owner'],
     ['decide --apply-recommended', 'ravenseat decide --apply-recommended --ids all'],
-    ['plan --set-by owner', 'ravenseat plan prioritize P-1 now --reason x --set-by owner'],
   ])('%s: an allow rule covers it, and the guard asks for both shells', (_n, command) => {
     expect(rulesOn(readOnly.repo).allow).toContain(command.startsWith('ravenseat plan') ? 'Bash(ravenseat plan *)' : 'Bash(ravenseat decide *)');
     for (const q of [readOnly, all])
@@ -136,6 +135,21 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
         const d = main(q, tool, command);
         expect(d.decision, `${tool}: ${command}`).toBe('ask');
         expect(d.reason, `${tool}: ${command}`).toContain('permissions.queueRead');
+      }
+  });
+
+  // PERM-12C (owner 14.12: a dialog at night stops the queue): an owner call that would ask only for a missing
+  // --owner-said is denied at once with the fix line, in both shells, never a dialog; the allow rule still covers it.
+  it.each([
+    ['plan --set-by owner', 'ravenseat plan prioritize P-1 now --reason x --set-by owner', 'Bash(ravenseat plan *)', [readOnly, all]],
+    ['resolve --by owner', 'ravenseat resolve Q-1 --answer yes --by owner', 'Bash(ravenseat resolve *)', [all]],
+  ])('%s without --owner-said: denied with the fix line for both shells', (_n, command, rule, projects) => {
+    expect(rulesOn(readOnly.repo).allow).toContain(rule);
+    for (const q of projects as Project[])
+      for (const tool of ['Bash', 'PowerShell']) {
+        const d = main(q, tool, command);
+        expect(d.decision, `${tool}: ${command}`).toBe('deny');
+        expect(d.reason, `${tool}: ${command}`).toContain('add --owner-said "<the owner');
       }
   });
 
@@ -155,7 +169,8 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       for (const q of [readOnly, all])
         expect(main(q, tool, `ravenseat decide --apply answers.json --by owner ${said}`).decision, tool).toBe('ask');
       expect(main(all, tool, `ravenseat resolve Q-1 --answer yes --by owner ${said}`).decision, tool).toBe('ask');
-      expect(main(all, tool, 'ravenseat resolve Q-1 --answer yes --by owner').decision, tool).toBe('ask');
+      // PERM-12C: without --owner-said the call is denied with the fix line instead (the test above).
+      expect(main(all, tool, 'ravenseat resolve Q-1 --answer yes --by owner').decision, tool).toBe('deny');
       const d = decide(readOnly, tool, { command: `ravenseat decide --apply answers.json --by owner ${said}` }, undefined, {
         permission_mode: 'default',
         transcript_path: transcript,

@@ -22,26 +22,70 @@ const require = createRequire(import.meta.url);
 
 /**
  * The DIALOG-1 deny reason for one hook payload in the core's names (hookInput.js read), or null for no decision.
- * Only the Bash tool; off with QUEUE_PROMPT_SHAPE=off; only in a project with a queue (lib/projectRoot.js hasQueue,
+ * Only the Bash tool (PERM-12C's owner call check: PowerShell too); off with QUEUE_PROMPT_SHAPE=off; only in a project with a queue (lib/projectRoot.js hasQueue,
  * asked last and only when a shape is found, so a plain line costs no file read).
  * @param {{ tool?: { name?: string, input?: { command?: unknown } } } | null} p
- * @param {{ env?: NodeJS.ProcessEnv, hasQueue?: () => boolean }} [o]
+ * PERM-12C: also a main-session owner call that would ask only for a missing --owner-said (ownerSaidDeny below).
+ * @param {{ env?: NodeJS.ProcessEnv, hasQueue?: () => boolean, approvals?: () => { ask: boolean, queueWork: unknown } }} [o]
+ *   approvals: the approval setup (approvals.ask and the Permission prompts groups); read from the config by default
  * @returns {{ reason: string, rule: string } | null}
  */
 export function promptShapeDeny(p, o = {}) {
   const env = o.env ?? process.env;
   if (env.QUEUE_PROMPT_SHAPE === 'off') return null;
   const tool = p?.tool;
+  const hasQueue = o.hasQueue ?? (() => require('./lib/projectRoot.js').hasQueue());
+  // PERM-12C: the owner call's dialog comes from the push guard in either shell, so its deny reads PowerShell too.
+  if (tool?.name === 'PowerShell') return ownerSaidDeny(p, o, hasQueue);
   if (tool?.name !== 'Bash') return null;
   const shape = require('./lib/promptShape.js').shapeOf(tool.input?.command);
-  if (!shape) return null;
-  const hasQueue = o.hasQueue ?? (() => require('./lib/projectRoot.js').hasQueue());
+  if (!shape) return ownerSaidDeny(p, o, hasQueue);
   if (!hasQueue()) return null;
   return {
     reason: `DIALOG GUARD: a ${shape.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${shape.fix}.`,
     // GUARD-LOG-2: the rule on the guard row is the shape's kind as a word ("command-substitution", "heredoc").
     rule: require('./lib/guardLog.js').promptShapeRule(shape.kind),
   };
+}
+
+/** A line that may hold an owner call: the only lines ownerSaidDeny reads on (a plain line costs no config read). */
+const OWNER_CALL_SHAPED = /--(?:set-)?by[\s=]+["']?owner\b/i;
+
+/**
+ * PERM-12C (owner 14.12: a dialog at night stops the queue until morning, and that time does not come back): a
+ * main-session `resolve|decide|plan|catalog ... --by owner` (plan: --set-by owner) that the push guard would ask about
+ * only because it has no readable --owner-said is denied at once with the fix line (lib/approvalAsk.js ownerSaidMissing,
+ * the push guard's own reading). Only while approvals.ask is off and a Permission prompts group that covers the command
+ * is in force; approvals.ask on keeps its dialog (the dialog is the yes there). A subagent is never read here: the agent
+ * guard denies its --by owner anyway. Fails open: an error or an unreadable setup is no decision.
+ */
+function ownerSaidDeny(p, o, hasQueue) {
+  const command = p?.tool?.input?.command;
+  if (typeof command !== 'string' || !OWNER_CALL_SHAPED.test(command)) return null;
+  if (typeof p?.agent?.id === 'string' && p.agent.id !== '') return null;
+  try {
+    if (!hasQueue()) return null;
+    const setup = (o.approvals ?? approvalSetup)();
+    if (!setup) return null;
+    const fix = require('./lib/approvalAsk.js').ownerSaidMissing(command, setup);
+    return fix ? { reason: fix, rule: 'owner-said-missing' } : null;
+  } catch {
+    return null; // error-ignored: no decision; the push guard's own question stays
+  }
+}
+
+/** The approval setup as the push guard reads it: approvals.ask, and the groups from the config and queue.json. */
+function approvalSetup() {
+  const AA = require('./lib/approvalAsk.js');
+  const QC = require('./lib/queueConfig.js');
+  const k = QC.config();
+  let queue = null;
+  try {
+    queue = require('./lib/hookQueueRead.js').queueOf(QC.dataFolder());
+  } catch {
+    queue = null; // error-ignored: no data folder; the config's switches alone
+  }
+  return { ask: AA.setupOf(k).ask, queueWork: AA.queueWorkOn(k, queue) };
 }
 
 /** True when this file is the process's own script (not imported by the push guard or a test). */

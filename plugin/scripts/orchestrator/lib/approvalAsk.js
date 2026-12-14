@@ -486,6 +486,56 @@ function recordedOwnerAnswer(call, o, ownerSaid) {
   return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
 }
 
+/**
+ * PERM-12C (owner 14.12: a dialog at night stops the queue until morning): the fix line for a main-session line with an
+ * owner call that would reach the override-by-owner dialog only because it lacks a readable `--owner-said`, or null.
+ * The same reading as overrideFinding (dataWordsLine, SC.commandList, callAt, overrideOf, keptRule, coveringGroup) and
+ * the same conditions as recordedOwnerAnswer, short of the owner line itself: approvals.ask exactly false, a group in
+ * force that covers the command (queueWork for resolve, queueRead for decide, plan, catalog), --by / --set-by exactly
+ * owner (never theBoard), no away mode line (ask-<n>), never decide's bulk calls (--apply <file>, --apply-recommended:
+ * --owner-said never passes them, r2, so a deny that names it would only lead to the same dialog). Missing means no
+ * --owner-said, an empty one, or one built at run time. A line with a part the reading cannot see gets no fix line (its
+ * own question stays). Pure; never throws (an error is no fix line, so the question stays).
+ * @param {string} command
+ * @param {{ ask?: boolean, queueWork?: unknown, platform?: string }} [o] as overrideFinding's
+ * @returns {string|null}
+ */
+function ownerSaidMissing(command, { ask, queueWork, platform = process.platform } = {}) {
+  try {
+    if (ask !== false) return null;
+    const groups = groupsOf(queueWork);
+    if (!groups) return null;
+    const text = dataWordsLine(command, platform) ?? String(command ?? '');
+    const read = SC.commandList(text);
+    if (read.unsure.length || read.commands.some((c) => c.opaque)) return null;
+    for (const c of read.commands) {
+      const call = callAt(c.t, c.i0);
+      const o = call ? overrideOf(call) : null;
+      if (!o || o.rule !== 'override-by-owner' || !OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''))) continue;
+      if (!coveringGroup(call.name, groups)) continue;
+      const args = (call.args ?? []).map(String);
+      if (call.name === 'decide' && args.some((x) => BULK_DECIDE.has(flagName(x)))) continue;
+      const by = ['--by', '--set-by'].map((f) => valueOf(args, f)).filter((v) => v != null).map((v) => v.trim().toLowerCase());
+      if (!by.includes('owner') || !by.every((v) => v === 'owner')) continue;
+      if (args.some((x) => ASK_ID.test(x))) continue;
+      const built = args.some((x, i) => (x === OWNER_SAID_FLAG ? SC.isBuiltWord(args[i + 1] ?? '') : x.startsWith(`${OWNER_SAID_FLAG}=`) && SC.isBuiltWord(x.slice(OWNER_SAID_FLAG.length + 1))));
+      if (splitSaid(args).raw != null && !built) continue;
+      const flag = valueOf(args, '--set-by') != null ? '--set-by owner' : '--by owner';
+      // The ids only (never a flag's value, such as the owner word or a note).
+      const shown = [NAMES.CLI_NAME, call.name, ...idsOf(args.filter((_, i) => !String(args[i - 1] ?? '').startsWith('-')))].join(' ');
+      return (
+        `OWNER-SAID GUARD: \`${shown}\` with ${flag} and no readable --owner-said would ask the owner in a dialog ` +
+        `(approvals.ask off, permissions.${coveringGroup(call.name, groups)} on), which stops the work until they answer. ` +
+        `Instead: add --owner-said "<the owner's latest chat message, word for word>" to the same call, or leave the step ` +
+        'for the owner when they have not said it in the chat.'
+      );
+    }
+    return null;
+  } catch {
+    return null; // error-ignored: no fix line; the push guard's own question stays
+  }
+}
+
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
 function outboundKind(name, sub, args) {
   if (!args.some((x) => flagName(x) === '--post')) return null;
@@ -1963,6 +2013,7 @@ module.exports = {
   taskIdsOf,
   overrideOf,
   overrideFinding,
+  ownerSaidMissing,
   boardApi,
   controlWriteFinding,
   broadMatcher,
