@@ -1029,8 +1029,8 @@ function valueEnd(src, at) {
  * @returns {string}
  */
 function removeJsonText(text, segs) {
-  const bom = /^﻿/.test(String(text ?? '')) ? '﻿' : '';
-  const src = String(text ?? '').replace(/^﻿/, '');
+  const bom = /^\uFEFF/.test(String(text ?? '')) ? '\uFEFF' : '';
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
   if (!src.trim()) return String(text ?? '');
   const obj = JSON.parse(src);
   if (!isObject(obj)) throw new Error('the file must be a JSON object');

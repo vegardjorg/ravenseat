@@ -721,7 +721,7 @@ describe('removeJsonText: prune keeps the form of the file', () => {
 
   it('a key the file does not set gives the same text; a BOM is kept; a key under features keeps its dot', () => {
     expect(SV.removeJsonText(file, ['gates', 'nope'])).toBe(file);
-    expect(SV.removeJsonText(`﻿${file}`, ['gates', 'quarantine']).startsWith('﻿{')).toBe(true);
+    expect(SV.removeJsonText(`\uFEFF${file}`, ['gates', 'quarantine']).startsWith('\uFEFF{')).toBe(true);
     const f = '{ "features": { "plans.legal": true, "cloud": true } }';
     expect(JSON.parse(SV.removeJsonText(f, ['features', 'plans.legal']))).toEqual({ features: { cloud: true } });
   });
