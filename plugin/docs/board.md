@@ -495,7 +495,7 @@ shared legend above the cards explains the symbols and colors: priority is prima
 and neutral for Later (never red, which means an error), the same colors as in the list, the tree map and the
 dependencies of Plan entries. **Details** under each card lists every group with its word
 and count; a click on the card opens Plan entries filtered on the area. **Plan entries** shows the entries as a list (the Priority map, Tree map and Dependencies
-are under More views), with the toolbar's search, Filter and Sort (no left filter column) and the details of the selected entry, and **Open the plan page** for the reading
+are under More views), with the toolbar's search, Filter, Sort and **Clean up plans** ([below](#clean-up-plans-and-add-to-queue); no left filter column) and the details of the selected entry, and **Open the plan page** for the reading
 view of the same entry. **Documents and agreements**, **Legal**, **Decisions** and **Launch**
 show the documents, the legal points, the owner decisions and what stands between the plan and launch.
 
@@ -650,6 +650,34 @@ takes the path to an agent file (`.md`) and an optional name, and posts to `/api
 `ravenseat helpers add`: the file is copied, scanned and registered, and stays off. The board has no way to approve a
 helper: approval is `ravenseat helpers approve`, after Claude has read the file and the owner has said yes (the `add-helper`
 skill), and `/api/helper` refuses to switch on a helper that is not approved.
+
+## Clean up plans and Add to queue
+
+**Clean up plans** sits in the toolbar of Plan entries. It opens a panel under the toolbar with one row per plan entry
+that is not dropped: the computed verdict as a chip, one line of evidence and one button. The verdicts come from
+`ravenseat plan cleanup --json` (read-only; what each verdict means is in
+[the plan register](plan-register.md#cleaning-up-the-register)). The buttons:
+
+| Verdict | Button | What it does |
+|---|---|---|
+| built? close, maybe fixed | **Close** | Drops the entry, with the reason prefilled from the verdict |
+| stale? | **Keep** | Records that you checked it (`plan verify` by the owner), which resets the entry's age |
+| add-as-task candidate | **Add as task** | Opens the Add to queue form for the entry |
+| dead source path, anchor without heading, possible duplicate | **Open entry** | The entry's details, where you edit or combine it |
+| in queue, no action | none | |
+
+Rows where "does the code cover this plan?" matters also have a quieter **Ask an agent**: it adds a proposed
+read-only task (`ASK-…`) linked to the entry, and its answer shows on the next cleanup. Rows can be selected (a
+checkbox each) and closed or kept together.
+
+**Add to queue** is on the Documents tab of a plan entry, and the cleanup row's **Add as task** opens the same form: a
+dialog with the task id (from the entry id, `PL-FINDING-12` gives `FINDING-12`), title, class, domain, mission (the
+entry's title, summary and sources) and files. **Preview** runs `ravenseat add --plan <id> --proposed --dry` and
+writes nothing; **Add to queue** saves the same form. The task is always a proposal linked to the entry: it starts only
+after you approve it, and the entry shows "in queue" meanwhile.
+
+Every write here is your click with a preview first, through the `ravenseat` CLI. A register or queue that changed
+since the preview answers in words and asks for a new preview, and the toast offers **Undo** after Close and Keep.
 
 ## Keyboard shortcuts
 

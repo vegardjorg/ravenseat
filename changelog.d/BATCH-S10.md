@@ -1,0 +1,1 @@
+Added: Clean up plans and Add to queue are documented (the verdicts, the buttons, proposed tasks); queue agents may run the read-only plan cleanup, and --owner-said keeps the owner's confirming chat line with an owner change.

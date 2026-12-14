@@ -964,7 +964,6 @@ const OWNER_SAID_MAX = 500;
 
 /** The chat line as stored: control characters as spaces, whitespace folded, cut to OWNER_SAID_MAX; '' when empty. */
 function ownerSaidText(value) {
-  // eslint-disable-next-line no-control-regex
   const t = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   return t.length > OWNER_SAID_MAX ? `${t.slice(0, OWNER_SAID_MAX - 1)}…` : t;
 }
