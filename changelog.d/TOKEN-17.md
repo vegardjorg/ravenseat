@@ -1,0 +1,1 @@
+Fixed: after a compaction the stop or drain state, active tasks, next decision and owner messages always fit; rules, questions, handover and queue view have their own caps, and other sessions keep their reminder state.

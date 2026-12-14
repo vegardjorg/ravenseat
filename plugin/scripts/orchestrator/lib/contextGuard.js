@@ -462,8 +462,8 @@ const AFTER_COMPACT_NOW_MAX = 4_000;
  * TOKEN-17: each part of the after-compact text has its own cap (characters). The core (stop or drain state, active
  * tasks, the next decision, the owner's last messages, the away rule, the resume instruction and the pointer to the full
  * state) is built first and never trimmed by the parts after it. The rest is shared in this order: orchestrator rules,
- * the U5 restore (shell and git bullets, snapshot), the handover "Now" part, the other open questions (whole entries
- * only), then the queue view, which takes what is left.
+ * the U5 restore (shell and git bullets, snapshot), the other open questions (whole entries only), the handover "Now"
+ * part, then the queue view, which takes what is left.
  */
 const AFTER_COMPACT_CAPS = Object.freeze({
   drain: 300,
@@ -475,7 +475,7 @@ const AFTER_COMPACT_CAPS = Object.freeze({
   rules: 3_000,
   restore: 2_200,
   now: AFTER_COMPACT_NOW_MAX,
-  questions: 2_500,
+  questions: 2_000,
   questionText: 400,
 });
 /** Room kept for the line that names the questions that did not fit (count and ids). */
@@ -668,8 +668,8 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   TOKEN-17, the core (built first, each part capped by AFTER_COMPACT_CAPS, never trimmed by a later part):
  *   `drain` (the stop or drain state), `active` (activeTasks; undefined = no line), `decide` (the next decision,
  *   ownerWait.decideLine), `owner` (the owner's last messages, compactRestore.ownerBlock), `away` (the away rule) and
- *   `rescue`, then the resume instruction and a pointer to the full state. The rules, `restore`, the "Now" part, the
- *   questions (whole entries; the rest by count and id) and the queue view each get their own cap after it.
+ *   `rescue`, then the resume instruction and a pointer to the full state. The rules, `restore`, the questions (whole
+ *   entries; the rest by count and id), the "Now" part and the queue view each get their own cap after it, in that order.
  */
 function afterCompactText({
   show,
@@ -735,6 +735,10 @@ function afterCompactText({
     ? take(String(rules).trimEnd(), C.rules, '\n… (rules truncated; read "## Orchestrator rules" in CLAUDE.queue.md)')
     : '';
   const restorePart = str(restore) ? take(str(restore), C.restore, '\n… (truncated)') : '';
+  // The other questions before the "Now" part: a capped share, whole entries only, the rest named by count and id.
+  // With choices, they follow numbered on their own lines (the owner answers with ravenseat resolve <id> --choice <n>).
+  const questionsPart = questionsBlock(question, Math.max(0, Math.min(C.questions, left - AFTER_COMPACT_OVERFLOW_ROOM)));
+  left -= questionsPart.length;
   let nowPart = '';
   if (now === null)
     nowPart = take(
@@ -745,17 +749,13 @@ function afterCompactText({
     );
   else if (typeof now === 'string' && now.trim()) {
     const title = 'The handover note, "Now" part (read from the file just now):\n';
-    // Keeps room for the questions block's head and overflow line.
-    const room = Math.min(C.now, left - AFTER_COMPACT_OVERFLOW_ROOM - 40);
+    const room = Math.min(C.now, left);
     const body = room > title.length ? clip(now.trimEnd(), room - title.length, '\n… (truncated; run ravenseat handover now)') : '';
     if (body) {
       nowPart = title + body;
       left -= nowPart.length;
     }
   }
-  // With choices, they follow numbered on their own lines (the owner answers with ravenseat resolve <id> --choice <n>).
-  const questionsPart = questionsBlock(question, Math.max(0, Math.min(C.questions, left - AFTER_COMPACT_OVERFLOW_ROOM)));
-  left -= questionsPart.length;
   const v = String(show ?? '').trimEnd();
   const showPart = clip(v, Math.max(0, left), '\n… (truncated; run ravenseat show)');
   const text = [head, rulesPart, modeLine, nowPart, unpushedLine, questionsPart, restorePart, showHead]
