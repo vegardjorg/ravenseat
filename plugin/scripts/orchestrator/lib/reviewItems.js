@@ -20,7 +20,9 @@
 //
 // THE MERGE GATE (reviewGate, owner decision 16.11 on proposal 4 of the external review): receive records which
 // reviewers it chose (review_reviewers, lib/deltaReview.js). merge stops when one of them has no FINDINGS report after
-// that receive, or when the newest report of one has H>0. `--allow-unreviewed` is the owner's override and is logged.
+// that receive, or when the newest report of one has H>0. REVIEW-SHA-1: only reports bound to the reviewed commit and
+// round count, and a branch tip other than review_sha is a stale review ("receive again"), in solo and batch merge alike
+// (mergeGate). `--allow-unreviewed` is the owner's override and is logged.
 // review.requireFindings false turns the gate off (a weakened guard).
 //
 // The reviewer's text is DATA: the line parser (lib/findingLine.js) caps, masks and validates it; nothing here runs it,
@@ -93,10 +95,13 @@ function itemsFromReport(report, { reviewer, round, sha = null }) {
 }
 
 /**
- * The commit a report reviewed: the package tip receive saved (review_sha), when the report ended after that receive
- * (review_at). An older report belongs to an earlier package, whose tip is no longer known: null, so nothing guesses.
+ * The commit a report reviewed. A report with a binding (REVIEW-SHA-1: the commit and round receive wrote into its
+ * prompt, `bound`) reviewed that commit. Without one: the package tip receive saved (review_sha), when the report ended
+ * after that receive (review_at). An older report belongs to an earlier package, whose tip is no longer known: null, so
+ * nothing guesses.
  */
-function reviewedSha(o, time) {
+function reviewedSha(o, time, bound = null) {
+  if (bound?.sha) return bound.sha;
   const at = Date.parse(o?.review_at ?? '');
   const t = Date.parse(time ?? '');
   return o?.review_sha && Number.isFinite(at) && Number.isFinite(t) && t > at ? o.review_sha : null;
@@ -126,8 +131,10 @@ const deltaCloseOn = (config) => config?.reviewItems?.deltaClose !== false;
  * last review is fixed (lib/deltaReview.js packageSection). When a reviewer's newest report is such a review with H=0
  * and M=0, its open H and M items from earlier rounds were fixed: each is closed as "fixed <tip>", the tip that review
  * covered. LOWs stay: the delta review is not asked about them. A report without a known tip closes nothing.
+ * REVIEW-SHA-1: a report with a binding (`bound`) has its own round and commit, so a late reviewer of an earlier round
+ * is never read as the delta review of the next one (LOG-12).
  * @param {object} o the task (review_items, resumed, review_sha, review_at)
- * @param {{ type: string, time: string, report: object|null }[]} reports
+ * @param {{ type: string, time: string, report: object|null, bound?: { sha: string, round: number }|null }[]} reports
  * @returns {{ key: string, ref: string, note: string }[]}
  */
 function greenDeltaCloses(o, reports) {
@@ -139,8 +146,8 @@ function greenDeltaCloses(o, reports) {
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
       .at(-1);
     if (!last) continue;
-    const round = roundOf(o?.resumed, last.time);
-    const tip = reviewedSha(o, last.time);
+    const round = reportRound(o, last);
+    const tip = reviewedSha(o, last.time, last.bound);
     if (round < 2 || !tip) continue;
     if (Number(last.report.counts?.H ?? 0) > 0 || Number(last.report.counts?.M ?? 0) > 0) continue;
     for (const x of openItems(o))
@@ -420,21 +427,81 @@ function roundOf(resumed, time) {
 /** Reviewers the merge gate never waits for: the light review is a helper for missing checks, not a class reviewer. */
 const ADVISORY_REVIEWERS = ['reviewer-light'];
 
+// ---- The review binding (REVIEW-SHA-1, LOG-1 and LOG-12 of the logic review 13.12) ---------------------------------
+// receive writes one line into each reviewer prompt: the commit the package covers and the review round. The reviewer
+// does nothing with it; it is in the agent's mission (the first user message of its transcript), so reportsOf reads it
+// back as `bound`. The gate counts only reports bound to the task's review_sha and round (gateOf): a late reviewer of an
+// earlier round, or of an earlier commit, stays in the history (its findings still become items) but never stands in
+// for the current review. The round is the one roundOf gives at the receive's review_at (lib/deltaReview.js
+// reviewRecord keeps review_at only while no fix round came), so receive and the gate agree without a new field.
+
+const BINDING_RE = /\bReview binding: commit ([0-9a-f]{40}(?:[0-9a-f]{24})?), review round (\d{1,4})\b/g;
+
+/** The line receive adds to a reviewer prompt (cli/merge/receive.mjs). */
+function bindingLine({ sha, round }) {
+  return `Review binding: commit ${sha}, review round ${round} (ravenseat counts your report for this commit and round only; nothing to do for you).`;
+}
+
+/**
+ * The binding in a reviewer's mission, or null. Two lines that disagree are null too: nothing guesses which one counts.
+ * @returns {{ sha: string, round: number } | null}
+ */
+function bindingOf(mission) {
+  const found = [...String(mission ?? '').matchAll(BINDING_RE)].map((m) => ({ sha: m[1], round: Number(m[2]) }));
+  if (!found.length) return null;
+  return found.every((b) => b.sha === found[0].sha && b.round === found[0].round) ? found[0] : null;
+}
+
+/** The review round a report belongs to: its binding's, else the fix rounds started before it ended (roundOf). */
+function reportRound(o, r) {
+  return Number.isInteger(r?.bound?.round) ? r.bound.round : roundOf(o?.resumed, r?.time);
+}
+
+/**
+ * The review the task's last receive recorded, as the gate reads it: the chosen reviewers, the receive's time, the
+ * commit the package covered and the round. Shared by solo merge (cli/merge/mergeChecks.mjs), batch merge
+ * (cli/merge.mjs batchFacts) and receive (reviewComplete), so all read the same review.
+ */
+function gateOf(o) {
+  return {
+    required: o?.review_reviewers,
+    since: o?.review_at ?? o?.t_receive ?? null,
+    sha: typeof o?.review_sha === 'string' && o.review_sha ? o.review_sha : null,
+    round: Number.isFinite(Date.parse(o?.review_at ?? '')) ? roundOf(o?.resumed, o.review_at) : null,
+  };
+}
+
+/** Is a report bound to this commit and round? A report without a binding never is. */
+const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?.bound?.sha === sha && r.bound.round === round;
+
 /**
  * The merge gate. required: the reviewers the last receive chose. since: that receive's time. reports: { type, time,
- * report } per reviewer transcript (report = logic/results.js reportFindings, null when none). A reviewer is missing
- * when no report of its type ended after `since`; the newest such report decides its H.
+ * report, bound } per reviewer transcript (report = logic/results.js reportFindings, null when none). A reviewer is
+ * missing when no report of its type ended after `since`; the newest such report decides its H.
+ * REVIEW-SHA-1: with `sha` given (gateOf: the merge always gives it), a report counts only when it is bound to that sha
+ * and `round`; `tip` (the branch tip about to merge) other than `sha` is a stale review (commits after it), and an
+ * invalid or missing `since` with reviewers required is every reviewer missing (fail closed, B4 of 14.12). Without
+ * `sha` (the board badge until it passes gateOf), the time rule alone, as before.
  * reviewer-light is never required (ADVISORY_REVIEWERS): its findings still become items, but it stands in for the
  * checks a K project lacks, so a stop on it would block every K task in a project without gates.
- * @returns {{ missing: string[], high: { type: string, H: number }[] }}
+ * @returns {{ missing: string[], high: { type: string, H: number }[], stale: null | { sha: string|null, tip: string|null },
+ *   noSince: boolean, sha: string|null, round: number|null }}
  */
-function reviewGate({ required, since, reports }) {
+function reviewGate({ required, since, reports, sha, round, tip }) {
+  const bind = sha !== undefined;
   const from = Date.parse(since ?? '');
-  const out = { missing: [], high: [] };
+  const out = { missing: [], high: [], stale: null, noSince: false, sha: bind ? (sha ?? null) : null, round: bind ? (round ?? null) : null };
   const types = (Array.isArray(required) ? required : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
+  if (!types.length) return out;
+  if (tip !== undefined && (!tip || tip !== sha)) out.stale = { sha: sha ?? null, tip: tip || null };
+  if (!Number.isFinite(from)) {
+    out.noSince = true;
+    out.missing.push(...types);
+    return out;
+  }
   for (const type of types) {
     const mine = (reports ?? [])
-      .filter((r) => r?.type === type && r.report && (!Number.isFinite(from) || Date.parse(r.time ?? '') > from))
+      .filter((r) => r?.type === type && r.report && Date.parse(r.time ?? '') > from && (!bind || boundTo(r, sha, round)))
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
     const last = mine.at(-1);
     if (!last) out.missing.push(type);
@@ -443,41 +510,76 @@ function reviewGate({ required, since, reports }) {
   return out;
 }
 
+/** The merge gate on a task's recorded review and the tip about to merge: the one check solo and batch merge share. */
+function mergeGate(o, { tip, reports }) {
+  return reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
+}
+
+/**
+ * Is the review receive recorded done: every chosen reviewer (light aside) reported for its commit and round, with no
+ * HIGH? receive asks it before a delta package for commits after the review (lib/deltaReview.js deltaScope `reviewed`).
+ */
+function reviewComplete(o, reports) {
+  const g = reviewGate({ ...gateOf(o), reports });
+  const types = (Array.isArray(o?.review_reviewers) ? o.review_reviewers : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
+  return types.length > 0 && !g.noSince && !g.missing.length && !g.high.length;
+}
+
 /**
  * The gate as progress, for the "reviews k/n" badge on a card in Review (0l bolk 4): the same verdict merge gives, before
  * anyone runs merge. total: the chosen reviewers the gate waits for (light never counts); done: those with a FINDINGS
- * report after the last receive. null when the gate waits for nobody.
+ * report after the last receive (bound to its commit and round when `sha` is given: pass gateOf(o)). null when the gate
+ * waits for nobody.
  * @returns {null | { done: number, total: number, missing: string[], high: { type: string, H: number }[] }}
  */
-function progress({ required, since, reports }) {
+function progress({ required, since, reports, sha, round }) {
   const types = (Array.isArray(required) ? required : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
   if (!types.length) return null;
-  const g = reviewGate({ required: types, since, reports });
+  const g = reviewGate({ required: types, since, reports, ...(sha !== undefined ? { sha, round } : {}) });
   return { done: types.length - g.missing.length, total: types.length, missing: g.missing, high: g.high };
 }
 
 /**
  * The reviewer reports from a task's agents ({ type, row, text } each, as cli/tracks.mjs taskAgents or the board finds
- * them): one per reviewer transcript with text, with the time of its last done row and the parsed report (null when the
- * answer has no FINDINGS). A type the plugin does not know still counts when receive chose it (a custom helper).
- * `logic` is lib/queueLogic.js (REVIEWER_TYPES, reportFindings, lastAnswer), passed in so this file stays free of the
- * transcript readers. Shared by the CLI (cli/reviewItem.mjs) and the board, so both read alike.
+ * them): one per reviewer transcript with text, with the time of its last done row, the parsed report (null when the
+ * answer has no FINDINGS) and the binding in its mission (`bound`, null when none). A type the plugin does not know
+ * still counts when receive chose it (a custom helper).
+ * `logic` is lib/queueLogic.js (REVIEWER_TYPES, reportFindings, lastAnswer, firstUserMessage), passed in so this file
+ * stays free of the transcript readers. Shared by the CLI (cli/reviewItem.mjs) and the board, so both read alike.
  */
 function reportsOf(agents, chosen, logic) {
   const want = new Set(Array.isArray(chosen) ? chosen : []);
   const known = Array.isArray(logic?.REVIEWER_TYPES) ? logic.REVIEWER_TYPES : [];
+  const mission = (text) => (typeof logic?.firstUserMessage === 'function' ? logic.firstUserMessage(text) : null);
   return (agents ?? [])
     .filter((x) => x?.text && (known.includes(x.type) || want.has(x.type)))
-    .map((x) => ({ type: x.type, time: x.row?.time ?? null, report: logic.reportFindings(logic.lastAnswer(x.text)) }));
+    .map((x) => ({
+      type: x.type,
+      time: x.row?.time ?? null,
+      report: logic.reportFindings(logic.lastAnswer(x.text)),
+      bound: bindingOf(mission(x.text)),
+    }));
 }
 
 /** The stop lines for the merge gate (null when it passes). */
 function gateLines(id, gate, { cli = 'ravenseat' } = {}) {
-  if (!gate.missing.length && !gate.high.length) return null;
+  if (!gate.missing.length && !gate.high.length && !gate.stale) return null;
+  const short = (s) => String(s ?? '').slice(0, 12);
+  const again = `${cli} receive ${id} (a delta review covers only the new commits)`;
   const parts = [];
-  if (gate.missing.length)
+  if (gate.stale)
     parts.push(
-      `no FINDINGS report after the last receive from ${gate.missing.join(', ')} (receive chose them; run each and let it answer)`,
+      `review stale, receive again: the review covered ${gate.stale.sha ? short(gate.stale.sha) : 'no recorded commit'} and the branch is at ` +
+        `${gate.stale.tip ? short(gate.stale.tip) : 'a tip that could not be read'} (commits after the review); ${again}`,
+    );
+  if (gate.noSince)
+    parts.push(`the last receive has no readable review time, so no report can be placed after it; ${cli} receive ${id} again`);
+  else if (gate.missing.length)
+    parts.push(
+      `no FINDINGS report after the last receive from ${gate.missing.join(', ')} (receive chose them; run each and let it answer` +
+        (gate.sha
+          ? `; only a report for commit ${short(gate.sha)}, review round ${gate.round ?? '?'} counts: one of an earlier round or commit stays in the history)`
+          : ')'),
     );
   if (gate.high.length)
     parts.push(`HIGH finding(s) in the newest review: ${gate.high.map((h) => `${h.type} H=${h.H}`).join(', ')} (a fix round: ${cli} resume ${id} --reason fix, then ${cli} receive ${id})`);
@@ -737,7 +839,13 @@ module.exports = {
   evidenceNote,
   closeItem,
   roundOf,
+  reportRound,
+  bindingLine,
+  bindingOf,
+  gateOf,
   reviewGate,
+  mergeGate,
+  reviewComplete,
   progress,
   reportsOf,
   gateLines,

@@ -67,6 +67,65 @@ describe('deltaScope', () => {
   });
 });
 
+// REVIEW-SHA-1 acceptance 3: commits after a done review (merge said "review stale") get a delta of only the new commits.
+describe('deltaScope after a stale review', () => {
+  const noFix = { ...o, resumed: [] };
+  const base = { o: noFix, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R };
+
+  it('a done review and commits after it, with no fix round: the delta covers only the new commits', () => {
+    expect(DR.deltaScope({ ...base, reviewed: () => true })).toEqual({
+      delta: { from: 'aaa111', to: 'ccc333', round: null, findings: null, stale: true },
+      why: null,
+    });
+    expect(DR.deltaScope({ ...base, reviewed: true }).delta).toMatchObject({ stale: true });
+  });
+
+  it('a review that is not done gives the whole package, so the commits before it are reviewed too', () => {
+    for (const reviewed of [undefined, false, () => false]) {
+      const r = DR.deltaScope({ ...base, reviewed });
+      expect(r.delta).toBeNull();
+      expect(r.why).toMatch(/no fix round since the last review, and the last review is not done/);
+    }
+  });
+
+  it('the reports are read only when they decide: a fix round, a rewritten history or the same tip never ask', () => {
+    let asked = 0;
+    const reviewed = () => {
+      asked += 1;
+      return true;
+    };
+    expect(DR.deltaScope({ ...base, o, reviewed }).delta).toMatchObject({ round: 1 });
+    expect(DR.deltaScope({ ...base, isAncestor: () => false, reviewed }).delta).toBeNull();
+    expect(DR.deltaScope({ ...base, tip: 'aaa111', reviewed }).delta).toBeNull();
+    expect(asked).toBe(0);
+  });
+
+  it('the stale delta has its own package section and reviewer line', () => {
+    const d = { from: 'aaa1112223334445', to: 'ccc3334445556667', round: null, findings: null, stale: true };
+    const text = DR.packageSection(d).join('\n');
+    expect(text).toContain('## Delta review (commits after the last review)');
+    expect(text).toContain('`git diff aaa111222333..ccc333444555`');
+    expect(text).not.toContain('fix round ?');
+    expect(DR.reviewerLine(d)).toMatch(/the last review is done, and diff\.patch holds only the commits after it/);
+  });
+});
+
+describe('reviewRecord keeps review_at only for the same review round (REVIEW-SHA-1)', () => {
+  const prev = { review_sha: 't', review_at: '2026-11-13T10:00:00.000Z', review_reviewers: ['reviewer', 'reviewer-tests'], resumed: [] as object[] };
+  const now = '2026-11-13T12:00:00.000Z';
+  const rec = (p: object, tip = 't', reviewers = ['reviewer-tests', 'reviewer']) => DR.reviewRecord({ tip, mergeBase: 'm', now, reviewers, prev: p });
+
+  it('the same tip and reviewers with no fix round since keeps the time; a fix round, a new tip or other reviewers is new', () => {
+    expect(rec(prev).review_at).toBe(prev.review_at);
+    expect(rec({ ...prev, resumed: [{ reason: 'fix', time: '2026-11-13T11:00:00.000Z' }] }).review_at).toBe(now);
+    expect(rec({ ...prev, resumed: [{ reason: 'context', time: '2026-11-13T11:00:00.000Z' }] }).review_at).toBe(prev.review_at);
+    expect(rec(prev, 'u').review_at).toBe(now);
+    expect(rec(prev, 't', ['reviewer']).review_at).toBe(now);
+    expect(rec({ ...prev, review_at: 'garbage' }).review_at).toBe(now);
+    expect(rec(null).review_at).toBe(now);
+  });
+});
+
 describe('reviewRecord, packageSection and the reviewer prompt', () => {
   it('reviewRecord is what receive saves after it made reviewer prompts', () => {
     expect(DR.reviewRecord({ tip: 't', mergeBase: 'm', now: '2026-11-13T12:00:00.000Z', reviewers: ['reviewer'] })).toEqual({

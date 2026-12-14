@@ -70,9 +70,10 @@ const USE =
   'review-item <task> --round <n> --commit <sha> | review-item <task> --map "<item>=<task|batch|fixed:sha>,..."';
 
 /**
- * The reviewer reports of a task: one per reviewer transcript, with the type, the time its last done row was written
- * and the parsed report (null when the answer has no FINDINGS). A reviewer type the plugin does not know still counts
- * when receive chose it (a custom helper).
+ * The reviewer reports of a task: one per reviewer transcript, with the type, the time its last done row was written,
+ * the parsed report (null when the answer has no FINDINGS) and the review binding in its prompt (`bound`, REVIEW-SHA-1).
+ * A reviewer type the plugin does not know still counts when receive chose it (a custom helper). Every report is kept
+ * (the history); the merge gate (RI.mergeGate) counts only the ones bound to the current commit and round.
  */
 export function reviewReports(o) {
   return RI.reportsOf(taskAgents(o), o.review_reviewers, L);
@@ -94,8 +95,9 @@ export function registerReviewItems(id, reports) {
     const items = withReport.flatMap((r) =>
       RI.itemsFromReport(r.report, {
         reviewer: r.type,
-        round: RI.roundOf(o.resumed, r.time),
-        sha: RI.reviewedSha(o, r.time),
+        // REVIEW-SHA-1: a bound report's own round and commit, so a late reviewer of an earlier round keeps its round.
+        round: RI.reportRound(o, r),
+        sha: RI.reviewedSha(o, r.time, r.bound),
       }),
     );
     const m = RI.mergeItems(o.review_items, items, { now });
