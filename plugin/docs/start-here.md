@@ -76,8 +76,8 @@ notice (the board shows a banner, and `ravenseat doctor` has an INFO row; see
 
 ## 4. Reporting a bug
 
-Bugs go on the project's GitHub issues page: <https://github.com/vegardjorg/ravenseat/issues>. There is no form; a
-plain issue is fine.
+Bugs go on the project's GitHub issues page: <https://github.com/vegardjorg/ravenseat/issues>. You open it and post
+yourself; Claude does not post there for you unless you ask (see below). There is no form; a plain issue is fine.
 
 What to paste:
 
