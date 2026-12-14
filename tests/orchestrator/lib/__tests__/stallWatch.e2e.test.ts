@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const QUEUE_MJS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const GIT_ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
@@ -28,6 +29,11 @@ afterAll(() => {
   }
 });
 
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
+
 const minAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
 /** A temporary repo and queue folder; the orchestrator marker is `cursor`, the queue may be drained. */
@@ -36,21 +42,13 @@ function setup({ cursor, drained = false }: { cursor: object; drained?: boolean 
   temps.push(folder);
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
-  const gitEnv = cleanEnv({}, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+  const gitEnv = childEnv();
   const git = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { env: gitEnv, stdio: 'ignore', timeout: 30_000 });
   git(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
   git(['add', 'README.md']);
   git(['commit', '-q', '-m', 'init']);
-  const queue = {
-    tasks: [{ id: 'WAITING-K', title: 'Waiting', domain: 'core', class: 'K', status: 'waiting', waiting_on: [] }],
-    question: {},
-    resolved: [],
-    resolutions: {},
-    limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
-    ...(drained ? { drain: { since: '2026-12-14T08:00:00.000Z', reason: 'night' } } : {}),
-  };
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
+  seedQueue(folder, { extra: drained ? { drain: { since: '2026-12-14T08:00:00.000Z', reason: 'night' } } : {} });
   fs.writeFileSync(path.join(folder, 'orchestrator.json'), JSON.stringify(cursor, null, 2) + '\n');
   const alertFile = path.join(folder, 'alert.txt');
   const notifyCode = `require('fs').appendFileSync(${JSON.stringify(alertFile)}, process.argv[1] + '\\n')`;
