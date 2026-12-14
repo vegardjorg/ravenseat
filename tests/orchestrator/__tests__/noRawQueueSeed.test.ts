@@ -45,6 +45,8 @@ const BASELINE: Record<string, number> = {
   // Mid-test rewrites of a queue the test already holds (SEED-QUEUE-4 left them: tamper, added questions, field edits).
   'tests/orchestrator/lib/__tests__/awayMode.test.ts': 2,
   'tests/orchestrator/lib/__tests__/contextGuard.test.ts': 2,
+  // A unit file (a reader's own test): importing seedQueue would move it to the E2E pool.
+  'tests/orchestrator/lib/__tests__/controls.test.ts': 1,
   'tests/orchestrator/lib/__tests__/gateEvidenceAppendLock.test.ts': 1,
   'tests/orchestrator/lib/__tests__/ownerWait.test.ts': 4,
   'tests/orchestrator/lib/__tests__/planCheckpointCli.test.ts': 1,

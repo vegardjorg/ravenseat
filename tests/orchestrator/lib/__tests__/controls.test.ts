@@ -6,7 +6,6 @@ import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const C = require('../../../../plugin/scripts/orchestrator/lib/controls.js');
@@ -211,7 +210,7 @@ describe('the dismissal (ravenseat controls dismiss)', () => {
   it('readDismissal reads the data folder, and an unreadable file is no dismissal', () => {
     const folder = emptyFolder();
     expect(C.readDismissal(folder)).toBeNull();
-    seedQueue(folder, { extra: { controlsDismissed: { missing: ['no gates'], at } } });
+    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ controlsDismissed: { missing: ['no gates'], at } }));
     expect(C.readDismissal(folder)).toEqual({ missing: ['no gates'], at });
     fs.writeFileSync(path.join(folder, 'queue.json'), '{ not json');
     expect(C.readDismissal(folder)).toBeNull();
