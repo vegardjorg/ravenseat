@@ -28,7 +28,7 @@ import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 
 import {
-  a, BASE, byName, CLI, die, edit, FOLDER, git, GIT_ROOT, MAIN_TREE, positional, PREFIX, queueBranchId, read, require, ROOT,
+  a, BASE, byName, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, MAIN_TREE, positional, PREFIX, queueBranchId, read, require, ROOT,
 } from './context.mjs';
 import { logTime } from './tracks.mjs';
 import { BASE_SETUP, BH, readHealth, recordVerdict, redLines, runCheckNow, unverifiedLine } from './baseHealth.mjs';
@@ -222,11 +222,19 @@ export async function cmdUndoMerge() {
         `Set the task back yourself if that is right: ${CLI} set ${id} waiting --remark "undone by hand". Nothing was done.`,
     );
   }
-  const commit = gitRun(['commit', '-q', '-F', '-'], UM.commitMessage({ id, sha, subject: row.subject }));
+  // GIT-SIGN-1: with commit.gpgsign on, a time limit and one line that names signing (lib/commitSign.js).
+  const signed = require('./lib/commitSign.js').commitRun(['commit', '-q', '-F', '-'], {
+    cwd: GIT_ROOT,
+    input: UM.commitMessage({ id, sha, subject: row.subject }),
+    cfg: CONFIG,
+    prefix: ['-c', 'core.quotepath=off'],
+    what: 'the revert commit',
+  });
+  const commit = { code: signed.status ?? 1, out: `${signed.stdout}${signed.stderr}`.trim() };
   if (commit.code !== 0) {
     const aborted = gitRun(['revert', '--abort']).code === 0;
     die(
-      `${CLI} undo ${id}: git commit failed (a commit hook?):\n${commit.out.split(/\r?\n/).slice(-15).join('\n')}\n` +
+      `${CLI} undo ${id}: git commit failed (${signed.signing ? 'commit signing' : 'a commit hook?'}):\n${signed.signing ? `${signed.signing}\n` : ''}${commit.out.split(/\r?\n/).slice(-15).join('\n')}\n` +
         (aborted ? 'The revert was aborted (git revert --abort). Nothing was done.' : `git revert --abort failed too: check ${GIT_ROOT} with git status.`),
     );
   }

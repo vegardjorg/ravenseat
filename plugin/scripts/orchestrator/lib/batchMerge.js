@@ -91,12 +91,16 @@ const subjectFor = (branch, into = 'main') =>
  */
 function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
   const subject = subjectFor(c.branch, into);
-  if (!c?.issue) return subject;
-  try {
-    return require('./issueLink.js').withRefs(subject, c.issue, { originRepo, config });
-  } catch {
-    return subject;
+  let message = subject;
+  if (c?.issue) {
+    try {
+      message = require('./issueLink.js').withRefs(subject, c.issue, { originRepo, config });
+    } catch {
+      message = subject;
+    }
   }
+  // GIT-SIGN-1: commits.trailers (e.g. Signed-off-by) on ravenseat's merge commit, after the Refs trailer.
+  return require('./commitSign.js').withTrailers(message, config);
 }
 
 /**
