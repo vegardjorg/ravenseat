@@ -26,6 +26,7 @@
 // =============================================================
 'use strict';
 
+const os = require('node:os');
 const path = require('node:path');
 const { TOOLS } = require('./facts.js');
 const { WRITE_TOOLS, READ_TOOLS } = require('./toolPaths.js');
@@ -76,8 +77,10 @@ const WRITING_FLAG = /^(?:--output|--pre(?:=|$)|--pre-glob|--hostname-bin|-O|--o
  * in turnTools: the null target must END the token (`> nul/../AGENTS.md` is a real redirect into AGENTS.md).
  */
 function redirects(text) {
+  // Fix round 2 (security M1): the test runs on the raw line, quotes not taken out: the shell reads `\"` as a literal
+  // quote, so a `>` between two of them is a real redirect. A `>` inside a real quoted argument is refused too (a false
+  // deny, fail closed).
   const plain = String(text)
-    .replace(/"[^"]*"|'[^']*'/g, '""')
     .replace(/\d?>&\d(?=\s|$|[;&|)])/g, '')
     .replace(/(?:\d|&)?>>?\s*(?:\/dev\/null|nul)(?=\s|$|[;&|)])/gi, '');
   return />/.test(plain);
@@ -135,22 +138,18 @@ function hookFileOf(filePath, { own = null, appData = true } = {}) {
 }
 
 /**
- * True when every form of filePath (lib/pathKey.js keys, real path included) lies below `.gemini/antigravity/brain/<own>`
- * (own = the caller's conversationId): the read-only roles' artifact folder (fix round 1, reviewer L3).
+ * True when every form of filePath (lib/pathKey.js keys, the real path included, so a junction out is judged by where
+ * it leads) lies strictly below `<home>/.gemini/antigravity/brain/<own>` (own = the caller's conversationId): the
+ * read-only roles' artifact folder (fix round 1, reviewer L3). Fix round 2 (L1): anchored to the home folder, so a
+ * `.gemini/antigravity/brain/<own>` copy inside the repo does not count; an own id that is no plain word never matches.
  */
-function inOwnBrain(filePath, own) {
-  if (typeof filePath !== 'string' || !filePath || typeof own !== 'string' || !own) return false;
-  const ownPart = asWindowsReads(own.toLowerCase());
+function inOwnBrain(filePath, own, home) {
+  if (typeof filePath !== 'string' || !filePath || typeof home !== 'string' || !home) return false;
+  if (typeof own !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(own)) return false;
+  const root = path.join(home, '.gemini', 'antigravity', 'brain', own);
   const keys = PK.keys(filePath);
-  return (
-    keys.length > 0 &&
-    keys.every((k) => {
-      const parts = k.toLowerCase().split('/').map(asWindowsReads);
-      return parts.some(
-        (p, i) => p === '.gemini' && parts[i + 1] === 'antigravity' && parts[i + 2] === 'brain' && parts[i + 3] === ownPart && i + 4 < parts.length,
-      );
-    })
-  );
+  const below = PK.rels(filePath, root);
+  return keys.length > 0 && below.length === keys.length && below.every((r) => r !== '');
 }
 
 const hookGuard = (what, role) => {
@@ -226,9 +225,20 @@ async function strictest(paths, assess, label) {
 
 /**
  * @param {{ lookupRun: Function, assessWrite: Function, assessShell: Function, assessOtherTool: Function,
- *   assessRead?: Function|null, assessSubagent?: Function|null, onEvent?: Function|null }} o
+ *   assessRead?: Function|null, assessSubagent?: Function|null, onEvent?: Function|null, home?: string }} o
+ *   home: the user's home folder (default os.homedir()), the anchor of the read-only roles' brain folder (inOwnBrain)
  */
-function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, assessRead = null, assessSubagent = null, onEvent = null }) {
+function createPolicy({
+  lookupRun,
+  assessWrite,
+  assessShell,
+  assessOtherTool,
+  assessRead = null,
+  assessSubagent = null,
+  onEvent = null,
+  home = os.homedir(),
+}) {
+  if (typeof home !== 'string' || !path.isAbsolute(home)) throw new TypeError('home must be an absolute path');
   for (const [name, fn] of Object.entries({ lookupRun, assessWrite, assessShell, assessOtherTool })) {
     if (typeof fn !== 'function') throw new TypeError(`${name} callback required`);
   }
@@ -255,7 +265,7 @@ function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, as
         // Fix round 1 (reviewer L3): their own brain folder (Antigravity's artifacts for this conversation) stays open to
         // them, as to the writing roles; every other path, and a call with no path, is denied.
         const paths = input.tool.paths;
-        if (READ_ONLY_ROLES.has(context.role) && (paths.length === 0 || !paths.every((p) => inOwnBrain(p, input.conversationId)))) {
+        if (READ_ONLY_ROLES.has(context.role) && (paths.length === 0 || !paths.every((p) => inOwnBrain(p, input.conversationId, home)))) {
           return { kind: 'deny', reason: `Read-only guard: role "${context.role}" may not use ${name}; deliver the report as the final reply.` };
         }
         return strictest(

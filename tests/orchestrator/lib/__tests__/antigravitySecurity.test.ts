@@ -180,7 +180,7 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
   const track = { client: 'antigravity', session: 'conv-worker-1', role: 'track' };
   const orch = { client: 'antigravity', session: 'conv-orch', role: 'orchestrator' };
   const pass = () => ({ kind: 'pass' });
-  const mod = createPolicy({ lookupRun: () => track, assessWrite: pass, assessShell: pass, assessOtherTool: pass });
+  const mod = createPolicy({ lookupRun: () => track, assessWrite: pass, assessShell: pass, assessOtherTool: pass, home });
   const ask = (ctx: typeof track, name: string, args: object) =>
     hooks.evaluate(
       { hookEventName: 'PreToolUse', conversationId: ctx.session, cwd, toolCall: { id: 't', name, args } },
@@ -215,6 +215,9 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
       // Fix round 1, security M2: a null target that does not end the token is a real redirect.
       'cat x > nul/../AGENTS.md',
       'cat x 2>nul/../.agents/hooks.json',
+      // Fix round 2, security M1: an escaped quote is literal for the shell, so the > between is a real redirect.
+      'cat x \\"> AGENTS.md; echo \\"',
+      "cat x \\'> AGENTS.md; echo \\'",
       // Fix round 1, security L1: rg runs --hostname-bin as a program.
       'rg --hostname-bin ./evil x AGENTS.md',
       "sed -n '1w AGENTS.md' x",
@@ -252,6 +255,35 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
     }
     const mixed = await ask(reviewer, 'multi_replace_file_content', { TargetFile: path.join(brain, 'conv-rev', 'a.md'), Paths: [path.join(cwd, 'b.js')] });
     expect(mixed.decision).toBe('deny');
+  });
+
+  it('the read-only brain folder is anchored to the home .gemini; a repo copy, a .. climb and a junction out do not count (fix round 2, L1, L2)', async () => {
+    const reviewer = { client: 'antigravity', session: 'conv-rev', role: 'reviewer' };
+    const brain = path.join(home, '.gemini', 'antigravity', 'brain');
+    const sep = path.sep;
+    for (const p of [
+      path.join(cwd, '.gemini', 'antigravity', 'brain', 'conv-rev', 'r.md'),
+      `${brain}${sep}conv-rev${sep}..${sep}conv-worker-1${sep}task.md`,
+      `${brain}${sep}conv-rev${sep}..${sep}..${sep}..${sep}settings.json`,
+      `${brain}${sep}conv-rev`,
+    ]) {
+      expect((await ask(reviewer, 'write_to_file', { TargetFile: p, CodeContent: 'x' })).decision, p).toBe('deny');
+    }
+    // A junction inside the own brain folder that leads into the repo is judged by where it leads.
+    const realHome = path.join(temp, 'home');
+    const realBrain = path.join(realHome, '.gemini', 'antigravity', 'brain', 'conv-rev');
+    const repo = path.join(temp, 'repo');
+    fs.mkdirSync(realBrain, { recursive: true });
+    fs.mkdirSync(repo, { recursive: true });
+    linkDir(repo, path.join(realBrain, 'link'));
+    const onReal = createPolicy({ lookupRun: () => reviewer, assessWrite: pass, assessShell: pass, assessOtherTool: pass, home: realHome });
+    const write = (p: string) =>
+      hooks.evaluate(
+        { hookEventName: 'PreToolUse', conversationId: 'conv-rev', cwd: repo, toolCall: { id: 't', name: 'write_to_file', args: { TargetFile: p, CodeContent: 'x' } } },
+        { policy: onReal.decide, runContext: reviewer },
+      );
+    expect(await write(path.join(realBrain, 'review.md'))).toEqual({});
+    expect((await write(path.join(realBrain, 'link', 'src.js'))).decision).toBe('deny');
   });
 
   it('every working-folder argument is checked, not only Cwd', async () => {
