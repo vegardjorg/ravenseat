@@ -2007,9 +2007,19 @@ a.issue-link:hover {
   border: 1px solid var(--color-outline-variant);
 }
 
+/* The card's title and its one "?" toggletip (ST-A): the title left, the "?" at the right edge. */
 .graph figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--distance-sm);
   margin-bottom: var(--distance-sm);
   font-weight: 600;
+}
+
+/* A chart with no data shows only its empty line under the title (no axes, legend or advice). */
+.graph .graph-empty {
+  margin: 0;
 }
 
 /* Scoped to the chart card (S1): the Dependencies view has its own .graph-svg rule (height: 100%), which
@@ -2172,7 +2182,8 @@ a.issue-link:hover {
   stroke-width: 1.5;
 }
 
-/* "Does this look bad?": one quiet line under a chart, the setting buttons inline (the gear's deep link). */
+/* The advice under a chart whose threshold is crossed (the reason first), or "Does this look bad?" under a table: one
+   quiet line, the setting buttons inline (the gear's deep link). The same buttons in a chart's "?" look the same. */
 .graph-advice {
   margin: var(--distance-sm) 0 0;
   font-size: var(--text-xs);
@@ -2181,7 +2192,8 @@ a.issue-link:hover {
 .graph-advice-q {
   font-weight: 600;
 }
-.graph-advice .graph-setting {
+.graph-advice .graph-setting,
+.toggletip .graph-setting {
   min-height: 28px;
   margin: 0 var(--distance-xs) 0 0;
   padding: 0 var(--distance-xs);

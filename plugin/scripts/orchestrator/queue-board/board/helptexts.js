@@ -27,4 +27,67 @@ const HELP_TEXTS = Object.freeze({
     tip: 'Efficiency counts the last 28 days, the same window as ravenseat cost, so the two agree.',
     help: 'statistics',
   },
+  // ---- ST-A: the "?" on each Statistics chart (statistics.js graph(): definition, what to do, the settings) ----
+  'stat.chart.costDays': {
+    tip: 'Cost per day in dollars: the list price of the tokens (API equivalent), not the invoice. Night is the night-run window.',
+    more: {
+      text: 'Set or lower the daily quota; a large night share is work the night run can take.',
+      settings: ['limits.dailyBudget', 'limits.nightRun'],
+    },
+  },
+  'stat.chart.costPhases': {
+    tip: "Each class's measured cost split in build, review and fix rounds. A task gets its phase cost when ravenseat set marks it done.",
+    more: {
+      text: 'Over a quarter in fix rounds: the tasks are too large or the done command is unclear; split D tasks.',
+      settings: ['maxFixRounds'],
+    },
+  },
+  'stat.chart.tokens': {
+    tip: 'Cost per token kind per day. Cache read is cheap; cache write is context sent again after a pause or a new agent.',
+    more: {
+      text: 'Cache write over 30 % of the cost: the context is written again. Smaller tasks or fewer pauses help.',
+      settings: ['cost.contextThresholdK'],
+    },
+  },
+  'stat.chart.cacheExpiry': {
+    tip: 'Cache expiries per day. A pause longer than the cache lifetime writes the whole context again, at the cache write price.',
+    more: { text: 'Many expiries: agents wait, on a gate slot or on an answer from you.', settings: ['gateQueue.slots'] },
+  },
+  'stat.chart.context': {
+    tip: "Each dot is one track's context at its end. The cap is autoCompactWindow (settings.json) or the 300k default; near is over 80 % of it.",
+    more: { text: 'More than 1 in 5 near the cap: make the tasks smaller.', settings: ['fixRound.continueMaxContextK'] },
+  },
+  'stat.chart.dialogNights': {
+    tip: 'Minutes a permission dialog waited inside the night window, per night, from the time log. An alert is a notification sent while it waited.',
+    more: {
+      text: 'Many minutes most nights: the night stops on a dialog; let more run without asking, or get alerted sooner.',
+      settings: ['notify.afterMin', 'limits.nightWindow'],
+    },
+  },
+  'stat.chart.queue': {
+    tip: 'Tasks finished per day, stacked by class, and the tasks added per day as a line.',
+    more: {
+      text: 'More added than finished for weeks: fewer new tasks, or more tracks if the machine has room.',
+      settings: ['limits.maxConcurrent'],
+    },
+  },
+  'stat.chart.taskTime': {
+    tip: 'Median per class. Work is start to delivered; review and merge is delivered to done. The line is the estimate; 1.00 × is as estimated.',
+    more: { text: 'Far from the estimate line: calibrate the class weights with ravenseat calibrate.' },
+  },
+  'stat.chart.machine': {
+    tip: 'Fills and starts the load guard delayed (limited) or stopped per day because free memory was low.',
+    more: {
+      text: 'Often limited or stopped: fewer tracks at a time, or a lower free memory level for all slots.',
+      settings: ['limits.maxConcurrent', 'loadGuard.allSlotsFreeMemoryPct'],
+    },
+  },
+  'stat.chart.gateWait': {
+    tip: 'How long a gate run waited for a free gate slot, per day. p50 is the typical wait; p95 is the slowest 1 in 20.',
+    more: { text: 'Wait p95 longer than the gate itself: more gate slots, if the machine has the memory.', settings: ['gateQueue.slots'] },
+  },
+  'stat.chart.concurrency': {
+    tip: 'The typical (p50) gate time by the number of tracks running when the gate started (from the queue: started to delivered).',
+    more: { text: 'The gate time more than doubles from 2 to 4 tracks: lower the most at a time.', settings: ['limits.maxConcurrent'] },
+  },
 });

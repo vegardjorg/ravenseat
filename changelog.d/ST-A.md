@@ -1,0 +1,1 @@
+Changed: Statistics chart cards have one "?" with the definition, advice and settings; the advice shows inline only when its threshold is crossed, empty charts show one line instead of axes, money axes say "$" and chart values use the board's tooltips.
