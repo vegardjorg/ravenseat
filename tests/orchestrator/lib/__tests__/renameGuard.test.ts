@@ -14,28 +14,13 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { rawRenameLines, readRenameAllowed } from '../../../../scripts/lib/repoGuardScans.mjs';
+
 const REPO = path.resolve(__dirname, '..', '..', '..', '..');
+const ALLOWED: Record<string, { count: number; why: string }> = readRenameAllowed(REPO);
 const ROOTS = ['plugin', 'scripts'].map((d) => path.join(REPO, d));
-
-/** File (repo-relative, forward slashes) -> how many raw renames it may have, and why. */
-const ALLOWED: Record<string, { count: number; why: string }> = {
-  'plugin/scripts/orchestrator/lib/store/memoryBackend.js': { count: 1, why: 'the in-memory fs defines renameSync itself; it renames nothing on disk' },
-  'plugin/scripts/orchestrator/lib/stateFile.js': { count: 1, why: 'renameWithRetry itself' },
-  'scripts/test-changed.mjs': {
-    count: 1,
-    why: 'the test-pick scan cache (TC-CACHE-1): a failed rename only skips this run\'s cache write, the pick never depends on it; scripts/ does not import the plugin',
-  },
-  'plugin/scripts/orchestrator/lib/gateQueue.js': {
-    count: 2,
-    why: 'taking over a stale gate slot: the rename aside is the atomic claim (a second taker must fail at once); a failed claim is looked at again next round by design',
-  },
-  'plugin/scripts/orchestrator/hook-dialog-alert.mjs': {
-    count: 2,
-    why: 'taking over a dead waiter lock: the rename aside is the atomic claim and the give-back (a second waiter must fail at once, audit 11.12)',
-  },
-};
-
-const RAW = /\brenameSync\s*\(/;
+// The scan lives in scripts/lib/repoGuardScans.mjs, the allow list in redteam/renameAllowed.baseline.json, so `ravenseat gates --precheck` runs the same check
+// on the changed files (PRECHECK-GUARDS-1). A new raw rename needs an entry in redteam/renameAllowed.baseline.json, with a reason.
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   let entries: fs.Dirent[];
@@ -59,13 +44,8 @@ function rawRenames(): Record<string, number[]> {
   for (const root of ROOTS) {
     for (const file of sourceFiles(root)) {
       const rel = path.relative(REPO, file).split(path.sep).join('/');
-      fs.readFileSync(file, 'latin1')
-        .split('\n')
-        .forEach((line, i) => {
-          const t = line.trim();
-          if (t.startsWith('//') || t.startsWith('*')) return;
-          if (RAW.test(line)) (found[rel] ??= []).push(i + 1);
-        });
+      const lines = rawRenameLines(fs.readFileSync(file, 'latin1'));
+      if (lines.length) found[rel] = lines;
     }
   }
   return found;
