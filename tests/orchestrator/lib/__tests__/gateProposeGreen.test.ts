@@ -19,7 +19,8 @@ describe('no gate proposal from a gate result (GATE-PROPOSE-GREEN-1)', () => {
   });
 
   it('a gate timeout is no known bug', () => {
-    for (const line of ['GATE TIMEOUT after 30 min (receive quick gate)', 'GATE: quick gate TIMED OUT, no failing test', 'GATE NOT COMPLETED (exit 3)'])
+    // The first is receive's own line (cli/merge/receiveChecks.mjs), as a track reply may quote it.
+    for (const line of ["GATE TIMEOUT: A's quick gates stopped at the time budget with no failing test", 'GATE TIMEOUT after 30 min (receive quick gate)','GATE: quick gate TIMED OUT, no failing test', 'GATE NOT COMPLETED (exit 3)'])
       expect(KB.parseGate(line), line).toBeNull();
   });
 
