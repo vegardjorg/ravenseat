@@ -50,8 +50,10 @@ branch (`queue/<ID>`), with a self-contained mission file.
 ### A repeated pulse: `ravenseat pulse-check`
 
 A scheduled or looped pulse (for example a prompt that runs every 30 minutes overnight) runs ONE command per tick:
-`ravenseat pulse-check --session "<session>" --scratchpad <dir>`. It is read-only apart from the orchestrator marker
-(the same update `orchestrator pulse` makes) and never starts, receives or merges anything.
+`ravenseat pulse-check --agent --session "<session>" --scratchpad <dir>`. It is read-only apart from the orchestrator
+marker (the same update `orchestrator pulse` makes) and its shown-lines memory, and never starts, receives or merges
+anything. `--agent` is for a model's prompt: `ACTION` exits 0 there, so a tick with work is not shown as a failed call;
+the status is always the first line. A script leaves `--agent` out and keeps exit 13 on `ACTION`.
 
 - `SILENT` (one line, exit 0): nothing needs the orchestrator. Answer with one line and stop: no status text, no other
   command. Each tick then costs one short turn.
@@ -69,6 +71,13 @@ A scheduled or looped pulse (for example a prompt that runs every 30 minutes ove
   `FOR THE OWNER: <n> open question(s), <m> finished cloud track(s) to collect on your yes (...)`, for the morning; it
   does not change the exit code. With a slot of the machine's gate queue held, a `GATE QUEUE:` line before it says who
   holds it and who waits (also after ACTION items); a plain `SILENT` stays one line.
+- Known lines are said once: a `CONFLICTS`, `INSPECTION` or `STUCK` line is shown in full the first time and when it
+  changes (a stable signature per conflict set, inspection set and stuck state with its severity, not the raw text, so
+  a new time or wording is no change). After that one display line, `Unchanged: N conflicts, M inspections` (and
+  `K stuck`), says they are still open; it is never an item, so a tick with only unchanged lines is `SILENT` plus that
+  line. Shown is not handled: the lines come back in full on any change, after 60 minutes, in a new session and with
+  `--full`. Deliveries, blocks, runs and every other line are never held back. The memory is
+  `<dataFolder>/pulse-check-shown.json`.
 - Exit 2 is a usage error (an unknown flag or a flag without its value); nothing is written then.
 
 `pulse-check` writes nothing the pulse keeps (no cloud-check gate, no conflict cache, no inspection state), so a tick

@@ -1,7 +1,7 @@
 // =============================================================
 // cli/pulseCheck.mjs: `ravenseat pulse-check`, the orchestrator's pulse in one read-only call.
 //
-//   ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--until <HH:MM|ISO> [--max-ticks <n>]]
+//   ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--agent] [--full] [--until <HH:MM|ISO> [--max-ticks <n>]]
 //
 // The away loop (FL-5): a recurring check the orchestrator sets up while the owner is away passes --until (and maybe
 // --max-ticks). Each tick is counted in <dataFolder>/away-loop.json (lib/ownerWait.js); when the time has passed, the
@@ -86,7 +86,14 @@
 // offset sidecar <time log>.pulse.idx when an active task made the pulse read the log (PULSE-PARSE, pulseLog). Outside the sweep and the auto batch it
 // never starts, receives, merges, accepts, collects, deletes or marks anything (the cleanup sweep's removals aside), and writes no cache the pulse keeps.
 // Runs in-process through ravenseat.mjs like every queue command.
-// Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then).
+// Said once (TOKEN-5, lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line is shown in full the first time and on
+// change (a stable signature per conflict set, inspection set and stuck state with its level, not the raw text); after
+// that it is left out and one display line `Unchanged: N conflicts, M inspections[, K stuck] ...` says it is still open
+// (never an item: a pulse with only unchanged lines is SILENT plus that line). Shown is not handled: it comes back in full
+// on any change, after 60 min, in a new session and with --full; RECEIVE, blocks, RUN and every other line are never
+// filtered. Memory: <dataFolder>/pulse-check-shown.json (written only when it changed; never on a run --once tick).
+// Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then). --agent (TOKEN-5, for a model's pulse
+// prompt): ACTION exits 0 too, the status is the first line; 2 stays the usage error. Scripts keep 13.
 //
 // Used by: queue.mjs (dispatch). Tested in: __tests__/pulseCheckFlow.test.ts.
 // =============================================================
@@ -112,6 +119,7 @@ import { triageState } from './triage.mjs';
 
 const AT = require('./lib/logic/attempt.js');
 const PR = require('./lib/pulseRuns.js');
+const PS = require('./lib/pulseSaid.js');
 
 /** The exit code when something needs the orchestrator (0-7, 10-12 and 75 are taken; see the usage in queue.mjs). */
 export const EXIT_ACTION = 13;
@@ -121,7 +129,7 @@ export const EXIT_USAGE = 2;
 const OW = require('./lib/ownerWait.js');
 
 const USE =
-  'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--until <HH:MM|ISO> [--max-ticks <n>]]' +
+  'Use: ravenseat pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--agent] [--full] [--until <HH:MM|ISO> [--max-ticks <n>]]' +
   ' | pulse-check --hold <id> --reason "<why>" | pulse-check --unhold <id>';
 const WITH_VALUE = {
   '--session': 'session',
@@ -132,12 +140,13 @@ const WITH_VALUE = {
   '--unhold': 'unhold',
   '--reason': 'reason',
 };
-const FLAGS = ['--include-owner'];
+// TOKEN-5: --agent (ACTION exits 0, for a model's pulse prompt) and --full (every line in full, no Unchanged line).
+const FLAGS = { '--include-owner': 'includeOwner', '--agent': 'agent', '--full': 'full' };
 const B = require('./lib/logic/base.js');
 
 /** The arguments after the command word, or the reason they are wrong. */
 export function parseArgs(args) {
-  const out = { session: null, scratchpad: null, includeOwner: false, until: null, maxTicks: null, hold: null, unhold: null, reason: null };
+  const out = { session: null, scratchpad: null, includeOwner: false, agent: false, full: false, until: null, maxTicks: null, hold: null, unhold: null, reason: null };
   for (let i = 0; i < args.length; i += 1) {
     const x = args[i];
     if (Object.hasOwn(WITH_VALUE, x)) {
@@ -145,7 +154,7 @@ export function parseArgs(args) {
       if (v == null || v.startsWith('--')) return { error: `${x} needs a value` };
       out[WITH_VALUE[x]] = v;
       i += 1;
-    } else if (FLAGS.includes(x)) out.includeOwner = true;
+    } else if (Object.hasOwn(FLAGS, x)) out[FLAGS[x]] = true;
     else return { error: x.startsWith('-') ? `unknown flag ${x}` : `unexpected argument "${x}"` };
   }
   // FL-5: the away loop's end. --until is HH:MM (the next such local time) or an ISO time; --max-ticks needs --until.
@@ -1159,8 +1168,19 @@ export function cmdPulseCheck() {
     ...drainedItems(queue),
   ];
   // Any other item that names a held task (a conflict, a wiring item ...) is left out too.
-  const { items } = withoutHeld(rawItems, heldIds);
+  const { items: allItems } = withoutHeld(rawItems, heldIds);
+  // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
+  // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
+  // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
+  const said = PS.apply(FOLDER, [...allItems, ...sweep.lines], {
+    cursor: readCursor(),
+    full: args.full,
+    skip: process.env.QUEUE_TICK === 'run-once',
+    cli: CLI,
+  });
+  const items = allItems.filter((l) => !said.hidden.has(l));
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];
+  if (said.line) lines.push(said.line);
   // IN-18: while the queue is drained, one display line after the first (never an item, never the exit code), so a
   // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
   const drain = L.drainLine(queue, CLI);
@@ -1168,7 +1188,7 @@ export function cmdPulseCheck() {
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...waiting.lines, ...sweep.lines, ...auto.lines);
+  lines.push(...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
   if (items.length || args.includeOwner) lines.push(...auto.quiet);
@@ -1187,5 +1207,7 @@ export function cmdPulseCheck() {
   // AW-5: SILENT with no running track closes an open queue session (one queue-idle row; nothing when none is open).
   if (!items.length) logQueueSession({ kind: 'quiet', queue });
   // exitCode, not process.exit: output to a pipe is written in full before the process ends.
-  process.exitCode = items.length ? EXIT_ACTION : 0;
+  // TOKEN-5: --agent exits 0 on ACTION too (the status is the first line), so a model's pulse is no failed call; a
+  // script without --agent keeps 13.
+  process.exitCode = items.length && !args.agent ? EXIT_ACTION : 0;
 }

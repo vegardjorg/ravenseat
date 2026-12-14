@@ -1,5 +1,5 @@
-node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner]
-                                   [--until <HH:MM|ISO> [--max-ticks <n>]]
+node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchpad <dir>] [--include-owner] [--agent]
+                                   [--full] [--until <HH:MM|ISO> [--max-ticks <n>]]
      (--until, for an away loop (FL-5): once the time has passed, --max-ticks is passed or the owner came back, it
       prints only "LOOP END: <why>. Stop the recurring check." and the session deletes the loop; ticks are kept in
       away-loop.json. Otherwise: the pulse in one read-only call, for a repeated or scheduled pulse: exactly SILENT (exit 0) when nothing needs
@@ -9,8 +9,12 @@ node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchp
       items on a merged task), and what only orchestrator pulse acts on: CLOUD (a cloud track finished, stopped or
       with a tip not read yet), CONFLICTS (a predicted conflict not reported yet), AUTO-ACCEPT (proposals the
       owner's rules would take), INSPECTION (a proposal the hourly scan would add). --include-owner adds FOR THE
-      OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. Writes only the orchestrator
-      marker; never starts, receives, merges, accepts or collects. Exit 2 on a usage error. cli/pulseCheck.mjs)
+      OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. CONFLICTS, INSPECTION and STUCK
+      lines are shown in full once and on change; unchanged ones give one line "Unchanged: N conflicts, M
+      inspections" (TOKEN-5, <dataFolder>/pulse-check-shown.json; again in full after 60 min or in a new session);
+      --full shows every line in full. --agent (for a model's pulse prompt): ACTION exits 0, the status is the first
+      line. Writes only the orchestrator marker and that memory; never starts, receives, merges, accepts or
+      collects. Exit 2 on a usage error. cli/pulseCheck.mjs)
 node scripts/orchestrator/queue.mjs pulse-check --stale <min> [--tick | --schedule [--every <min>]]
      (the stall watch, STALL-1. --stale alone is read-only: it reads the orchestrator marker and prints FRESH (exit
       0), STALE (exit 17: the last pulse is older than <min> minutes) or NO PULSE (no marker, exit 0); it writes

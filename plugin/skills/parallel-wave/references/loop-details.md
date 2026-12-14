@@ -9,8 +9,10 @@ Part of the `parallel-wave` skill. The core states each step in one or two lines
    of them in the same turn with exactly that message. At loop start and each round without start/set:
    `ravenseat orchestrator pulse --session "<session>"`.
    - **On a repeated pulse tick** (a scheduled or looped prompt) run ONLY
-     `ravenseat pulse-check --session "<session>" --scratchpad <scratch>`: on `SILENT` answer one line and stop, no
-     status text; on `ACTION: <n>` do the listed items, each with the command on its line.
+     `ravenseat pulse-check --agent --session "<session>" --scratchpad <scratch>` (`--agent`: ACTION exits 0, so the
+     call is no failed call; the status is the first line): on `SILENT` answer one line and stop, no status text; on
+     `ACTION: <n>` do the listed items, each with the command on its line. An `Unchanged: N conflicts, M inspections`
+     line means lines shown in full before are still open (not handled); `--full` shows them again.
    - **The owner first:** a message from the owner is answered before the next queue step, and a queue the owner
      stopped stays stopped. Otherwise little status text: one plain line after each merge or fix, nothing after a
      background notification that changes nothing for the owner. Keep turns short; a hand-back does not start a

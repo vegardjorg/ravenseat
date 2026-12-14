@@ -7,7 +7,8 @@
 // Locks: (1) a hung run gives a HUNG line in `ravenseat pulse-check` and an open block "hung run <run> (...)" on its
 // task; the line names only known task ids, never a flag value (`--max 3`); (2) a failed busy reading (an unreadable
 // run file) never closes that block; (3) once the run no longer hangs and the reading is clean, the next pulse closes the
-// block, even though no run hangs any more.
+// block, even though no run hangs any more; (4) TOKEN-5: `pulse-check --agent` exits 0 on ACTION (status in the first
+// line), 13 without --agent, 2 on a bad use.
 // Runs ravenseat.mjs against a temporary queue and repo. Never the main repo.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -124,6 +125,18 @@ describe('SLOT-FREE-2 A4 on the pulse path', () => {
     fs.rmSync(path.join(p.runs, 'receive-bad1.json'));
     p.run('pulse-check');
     expect(blocksOf(p.queue(), 'R-1')[0].to).toEqual(expect.any(String));
+  });
+
+  it('TOKEN-5: --agent exits 0 on ACTION with the status first; without it 13; a bad use is 2', () => {
+    const p = project([task('R-1')]);
+    hungRun(p.runs, 'merge-hang4', 'merge', ['R-1']);
+    const agent = p.run('pulse-check', '--agent');
+    expect(agent.out).toMatch(/^ACTION: \d+\n/);
+    expect(agent.code).toBe(0);
+    expect(p.run('pulse-check').code).toBe(13);
+    const bad = p.run('pulse-check', '--agent', '--no-such-flag');
+    expect(bad.code).toBe(2);
+    expect(bad.err).toMatch(/unknown flag --no-such-flag/);
   });
 
   it('hotfix 13.12 P1-8b (red first): a held task is never named HUNG and never blocked; its run is no "HUNG -" line', () => {
