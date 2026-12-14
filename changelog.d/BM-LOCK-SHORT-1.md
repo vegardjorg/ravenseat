@@ -1,0 +1,1 @@
+Changed: `merge --batch` holds the merge lock only for the fast-forward and done steps, so other merges are no longer held up while its staging gates and culprit search run; the base tip is checked again under the lock.
