@@ -373,6 +373,19 @@ describe("a file another active task owns (ownership 1, plans/ROADMAP.md)", () =
     expect(owners(foreignOwners(['src/run.js'], mine, [mine, running], of({ C: [] })))).toEqual(['C']);
     expect(owners(foreignOwners(['src/shared.js'], mine, [mine, review], { sharedPatchCollides: true }))).toEqual(['B']);
   });
+  // PARK-RELEASE-2 (finding PL-FINDING-122): a parked task released its claims (conflicts.js releasedNow), so the merge
+  // guard, receive and the write guard no longer count it as a file owner. A park whose `to` has passed holds again.
+  it('a parked task is no foreign owner; a park that has run out holds its files again', () => {
+    const mine = { id: 'A', status: 'review', owned_files: ['src/a.js'] };
+    const parked = { id: 'B', status: 'review', owned_files: ['src/shared.js'], parked: { at: '2026-12-14T00:00:00Z' } };
+    const parkedRunning = { id: 'C', status: 'running', owned_files: ['src/run.js'], parked: { at: '2026-12-14T00:00:00Z' } };
+    const expired = { id: 'D', status: 'review', owned_files: ['src/old.js'], parked: { at: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z' } };
+    const all = [mine, parked, parkedRunning, expired];
+    expect(foreignOwners(['src/shared.js', 'src/run.js'], mine, all, { sharedPatchCollides: true })).toEqual([]);
+    expect(foreignOwners(['src/old.js'], mine, all, { sharedPatchCollides: true })).toEqual([{ path: 'src/old.js', owner: 'D' }]);
+    // The pulse uses the same rule: no OWNERSHIP line for a file only a parked task owns.
+    expect(ownershipPulseLines([{ id: 'A' }], all, () => ['src/shared.js'])).toEqual([]);
+  });
   it('the pulse gets one line per track that changes another task\'s files, and nothing for an unknown diff', () => {
     const files: Record<string, string[] | null> = { A: ['a.txt', 'b.txt', 'e.txt'], B: ['b.txt'], E: null };
     const lines = ownershipPulseLines([{ id: 'A' }, { id: 'B' }, { id: 'E' }], tasks, (t: { id: string }) => files[t.id]);
