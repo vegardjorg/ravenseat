@@ -283,6 +283,604 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "H-1",
+      "title": "Push guard hook (hook-push-guard)",
+      "explain": "Denies or asks before an irreversible or unsafe shell step: push, force push, deploy, queue commands from agents, state-file writes, network, npx. Can go only if Claude Code permissions cover every rule.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "push, force push, migration or deploy, queue commands from agents, unreadable commands, state-file writes, network calls and unknown npx from a shell call"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/pushGuard.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event guard-deny and guard-ask with guard push, by rule"
+      }
+    },
+    {
+      "id": "H-2",
+      "title": "Dialog-shape hook (hook-prompt-shape, DIALOG-1)",
+      "explain": "Denies shell shapes that open an approval dialog (command substitution, heredoc writes) before the dialog stops the queue. Can go when Claude Code no longer asks on those shapes.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a shell shape that opens an approval dialog and stops the queue until the owner answers (09.12: 4 h 20 min)"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/promptShape.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event guard-deny with guard prompt-shape"
+      }
+    },
+    {
+      "id": "H-3",
+      "title": "Owner-first hook (hook-owner-first, OWNER-FIRST and OWNER-ACK)",
+      "explain": "Holds a queue step or tool call in the main session while an owner message has no answer. Can go when the orchestrator answers the owner first without it; OWNER-ACK needs a precision count first.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a queue step or tool call taken while an owner message in the main session is still unanswered"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/claudeOwnerPending.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event guard-deny with guard owner-first or owner-ack"
+      }
+    },
+    {
+      "id": "H-4",
+      "title": "Read guard hook (hook-read-guard)",
+      "explain": "Denies a second read of auto-loaded files (CLAUDE.md, memory) and a whole read of a long file. Can go when Claude Code stops such reads itself.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "auto-loaded files read again and long files read whole, each a large read the context already has or does not need"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/__tests__/readGuardToolResults.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event guard-deny with guard read, by rule"
+      }
+    },
+    {
+      "id": "H-5",
+      "title": "Write guard hook (hook-write-guard)",
+      "explain": "Denies agent writes to gate evidence, queue.json, base-health.json and control files. An integrity guard: a low fire rate is expected and is no reason to retire it.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "an agent write to trusted state: gate evidence, queue.json, base-health.json, hooks and settings"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/writeGuard.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event guard-deny with guard write, and event guard-overridden"
+      }
+    },
+    {
+      "id": "H-6",
+      "title": "Track context hook (hook-track-context, contextGuard)",
+      "explain": "Stops a track past the hard context limit and counts compactions; the only guard on subagent context. Can go when Claude Code limits subagent context itself.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a track that runs past the hard context limit instead of handing over"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/contextGuard.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event contextGuard (hard, compaction) and event compact"
+      }
+    },
+    {
+      "id": "H-7",
+      "title": "Track end hook (hook-track-end)",
+      "explain": "Blocks a track that stops with no commit and no RESULT line, so the round is not lost. Can go when tracks never end without a report.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a track that stops with no commit and no RESULT line, losing the round"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/contextGuardTrack.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event guard-deny with guard track-end"
+      }
+    },
+    {
+      "id": "H-8",
+      "title": "Agent time hook (hook-time)",
+      "explain": "Writes the start and done rows for every agent; catches nothing, it is the measurement base for cost and for this registry. Can go only with a replacement measurement.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "no catch: without start and done rows there is no measure of agent time or cost"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event start and done (its own rows)"
+      }
+    },
+    {
+      "id": "H-9",
+      "title": "Dialog wait hooks (hook-approval-wait, hook-dialog-alert)",
+      "explain": "Notes a track waiting on a permission dialog and alerts after notify.afterMin. Can go when no dialog can reach a track.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a track waiting on a permission dialog that nobody sees"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event dialog-wait (alerted when the wait passed notify.afterMin)"
+      }
+    },
+    {
+      "id": "H-10",
+      "title": "Tool trouble hook (hook-tool-trouble)",
+      "explain": "Records a track that is refused or loops on a failing tool and feeds the board; the loop hint has no measured catch yet. Can go if the hint stays unused.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a track that is refused or loops on the same failing tool call"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "tool-trouble.json failures and loop hints (no time log row)"
+      }
+    },
+    {
+      "id": "H-11",
+      "title": "Usage limit hook (hook-usage-limit)",
+      "explain": "Notes a turn that ended on the usage limit so the queue pauses instead of starting tracks that fail at once. Can go when Claude Code pauses the work itself.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a turn that ended on the usage limit while the queue keeps starting tracks"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "none yet: no time log row (StopFailure on the usage limit)"
+      }
+    },
+    {
+      "id": "H-12",
+      "title": "Main-session context and effort hooks (hook-context, hook-effort)",
+      "explain": "Warns, winds down and stops on main-session context growth, and sets the effort level. Can go when Claude Code shows context growth itself.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "main-session context growing past the point where every turn gets expensive or compaction loses state"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "none yet: no time log row (UserPromptSubmit)"
+      }
+    },
+    {
+      "id": "H-13",
+      "title": "After-compact hook (hook-after-compact)",
+      "explain": "Restores the queue state after a compaction, which the rule to compact and never start a new session depends on. Can go when compaction keeps that state itself.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "queue state lost from the main session after a compaction"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event compact"
+      }
+    },
+    {
+      "id": "H-14",
+      "title": "Session end hook (hook-session-end)",
+      "explain": "Writes the last cost row of a session; catches nothing, measurement only. Can go only with a replacement cost row.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "no catch: without it the last part of a session's cost is missing"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event session (its own rows)"
+      }
+    },
+    {
+      "id": "B-1",
+      "title": "Stuck sweep (lib/stuckSweep.js)",
+      "explain": "Restarts receive for a delivered task nobody receives, and a stuck push. Repeats on the same task point at receive; can go when receive never stalls.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a delivered task nobody receives, and a push that is stuck"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event stuck-fixed, by action"
+      }
+    },
+    {
+      "id": "B-2",
+      "title": "Rescue pulse (cli/rescuePulse.mjs)",
+      "explain": "Offers a stalled delivered task again at the pulse or after compaction. Keys on the same failure as B-1 (delivered and not moving); merge candidate, owner question open.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a delivered task that stalls and is not offered again"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "rescue-pulse.json offers (keys again:delivered:<id>; no time log row)"
+      }
+    },
+    {
+      "id": "B-3",
+      "title": "Pulse check (cli/pulseCheck.mjs)",
+      "explain": "Shows silent tracks and waiting work to the orchestrator. Its cost fix is described in the load review 6.1; can go only with another view of silent tracks.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a silent track or waiting work the orchestrator does not see"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "none yet: runs counted from transcripts (no time log row)"
+      }
+    },
+    {
+      "id": "B-4",
+      "title": "Load guard (loadGuard)",
+      "explain": "Holds track starts on a machine short of memory. Overridden more often than it limited, so its threshold may be off; can go if the override reasons show it never helps.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "tracks started on a machine short of memory"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/queueLoadLimit.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event load (limited, stopped, overridden)"
+      }
+    },
+    {
+      "id": "B-5",
+      "title": "Cost guard (costGuard)",
+      "explain": "Flags a task costing 3x its class average. Off (mode off), no catch acted on, and ravenseat cost shows the same outliers; retire candidate, owner question open.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a task costing three times its class average"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/lib/__tests__/costGuard.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "cost-guard-log.jsonl rows (no time log row)"
+      }
+    },
+    {
+      "id": "B-6",
+      "title": "Base gate (baseGate)",
+      "explain": "Runs the quick gate on the main tip per merge to find a red base early. Off since 10.12; CI watch (B-7) and push.ciProof carry the proof; retire candidate, owner question open.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a red main tip found only after the next merge"
+      },
+      "command": null,
+      "fixture": "tests/orchestrator/__tests__/queueBaseGate.test.ts",
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event baseGate and base-red-overridden"
+      }
+    },
+    {
+      "id": "B-7",
+      "title": "CI watch (cli/ciWatch.mjs)",
+      "explain": "Reads the CI verdict after a push and files a fix when it is red; the proof the base gate used to give. Can go only if push waits on CI itself.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "red CI after a push that nobody looks at"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event ciWatch, by verdict"
+      }
+    },
+    {
+      "id": "B-8",
+      "title": "Decision signals at receive (lib/decisionSignals.js)",
+      "explain": "Flags a delivery that made an owner-level choice without asking. All rows so far are one category; can go if nobody acts on the signal.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a delivery that made an owner-level choice without asking the owner"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event decision, by category"
+      }
+    },
+    {
+      "id": "B-9",
+      "title": "Flaky gate detection",
+      "explain": "Reruns a red gate and marks it flaky when the rerun is green, so a false red does not block a merge. Can go when the gates have no flaky tests.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a false red gate from a flaky test that blocks a merge"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event flakyGate and flaky"
+      }
+    },
+    {
+      "id": "B-10",
+      "title": "Guard-slow log (HOOK-TIMEOUT)",
+      "explain": "Logs a guard run close to its hook timeout; the only measure of hook latency. Can go only with another latency measure.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a hook that slows towards its timeout on a loaded machine"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event guard-slow"
+      }
+    },
+    {
+      "id": "B-11",
+      "title": "Cleanup sweep (cli/cleanupSweep.mjs)",
+      "explain": "Removes stale run keys, worktrees, runs and tmp folders after merges. Cheap and does work every run; can go when nothing is left behind.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "stale run keys, worktrees and tmp folders left behind after tracks"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "cleanup-log.jsonl rows, by kind (no time log row)"
+      }
+    },
+    {
+      "id": "B-12",
+      "title": "Control files changed at merge",
+      "explain": "Notes a branch that touches hooks, settings or config at merge; informs, never denies. Can go if the merge guard's protected paths cover it.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a branch that changes hooks, settings or config without the merge saying so"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event config-changed-outside-cli and setting-changed"
+      }
+    },
+    {
+      "id": "B-13",
+      "title": "Secrets scan (cli/secrets.mjs)",
+      "explain": "Scans the tree and history for secrets when the owner runs it; zero standing cost. Kept as a product check.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a secret committed to the tree or the history"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "time log rows event secrets-scan and secrets-clean"
+      }
+    },
+    {
+      "id": "B-14",
+      "title": "Away mode and watchdog (cli/away.mjs, lib/baseHealth.js, lib/stuckPiggyback.js)",
+      "explain": "Keeps the queue moving and the base checked while the owner is away. Not measured yet: no time log row, so nothing to retire on.",
+      "kind": "review",
+      "against": {
+        "signature": null,
+        "lesson": "a queue that stops or a red base nobody sees while the owner is away"
+      },
+      "command": null,
+      "task": null,
+      "built": "2026-12-14",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null,
+        "countFrom": "none yet: base-health.json only (no time log row)"
+      }
     }
   ]
 }

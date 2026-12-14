@@ -1,0 +1,1 @@
+Added: the guard registry lists the 14 hooks (H-1..H-14) and 14 background checks (B-1..B-14) from the guard inventory, each with what it catches, when it can go, and the time-log rows it counts from.
