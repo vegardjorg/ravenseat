@@ -297,8 +297,11 @@ function endedItems(queue) {
     if (!attempts.length || AT.hasOpen(attempts)) continue;
     const block = L.openBlockOf(o);
     const asked = block?.code === 'track-question';
-    const open = asked ? (Array.isArray(block.registered) ? block.registered : []).filter((q) => !resolved.has(q)) : [];
-    if (asked && (Number(block.unfilled) > 0 || !open.length)) continue;
+    const registered = asked && Array.isArray(block.registered) ? block.registered : [];
+    const open = registered.filter((q) => !resolved.has(q));
+    // Fix round 1 (M1): every registered question answered while the block stayed open (the 14.12 order) is a line too.
+    const answered = asked && registered.length > 0 && !open.length;
+    if (asked && (Number(block.unfilled) > 0 || !registered.length)) continue;
     const branch = o.branch ?? branchFor(o.id);
     const count = String(gitRead(['rev-list', '--count', `${BASE}..refs/heads/${branch}`]) ?? '').trim();
     if (!/^\d+$/.test(count) || Number(count) > 0) continue;
@@ -306,7 +309,9 @@ function endedItems(queue) {
     out.push({
       id: o.id,
       line: `ENDED ${o.id}: running, but every attempt has ended (${outcome}) and ${branch} has no commits ahead of ${BASE}, so receive refuses it. ` +
-        (open.length
+        (answered
+          ? `The owner has answered its question(s) (${registered.join(', ')}). Next: ${CLI} receive ${o.id} (closes the question and puts it back in the queue for fill)`
+          : open.length
           ? `Its track asked the owner (${open.join(', ')}). Next: ${CLI} receive ${o.id} (moves it to waiting on you)`
           : `Next: ${CLI} receive ${o.id} (a registered owner question moves it to waiting on you), else ${CLI} resume ${o.id} --reason context or ${CLI} set ${o.id} waiting`),
     });

@@ -112,11 +112,17 @@ export function receiveIntake() {
     }
     // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
     // (status waiting, the questions on waiting_on), never running. Resolving them lets fill start a round with the answer.
+    if (waitsOn && !waitsOn.open.length)
+      die(
+        `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
+          `and the owner has answered (${waitsOn.answered.join(', ')}), so ${id} is back in the queue (status waiting), not running.\n` +
+          `Next: ${CLI} fill starts a new round with the answer (or ${CLI} set ${id} cancelled --remark "<why>").`,
+      );
     if (waitsOn)
       die(
         `Nothing to receive: ${branch} has no commits ahead of ${BASE}. ${id}'s track asked the owner and made no commits, ` +
-          `so ${id} now waits on you (status waiting, waiting on ${waitsOn.join(', ')}), not running.\n` +
-          `Next: ${CLI} resolve ${waitsOn.join(' ')} --answer "<text>"; ${CLI} fill then starts a new round with the answer ` +
+          `so ${id} now waits on you (status waiting, waiting on ${waitsOn.open.join(', ')}), not running.\n` +
+          `Next: ${CLI} resolve ${waitsOn.open.join(' ')} --answer "<text>"; ${CLI} fill then starts a new round with the answer ` +
           `(or ${CLI} set ${id} cancelled --remark "<why>").`,
       );
     die(
@@ -236,18 +242,24 @@ function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
  * with the open registered questions on waiting_on, so the start rules hold it until they are resolved; resolve closes
  * the track-question block (questions.js closeAnsweredBlocks) and fill starts a new round with the answer. A question
  * asked only in free text (unfilled) has no id to wait on, so that task stays running for `resume --answer` as before.
- * @returns {string[]|null} the question ids the task now waits on, or null when it was left as it was
+ * Fix round 1 (M1): questions the owner resolved before receive ran (the 14.12 order) close the block at once and the
+ * task goes to waiting with nothing open, so fill can start it with the answer.
+ * @returns {{ open: string[], answered: string[] }|null} the questions it waits on and the ones already answered, or null
+ *   when the task was left as it was
  */
 function waitOnOwner(queue, o) {
   const block = L.openBlockOf(o);
   if (!o || o.status !== 'running' || block?.code !== 'track-question' || Number(block.unfilled) > 0) return null;
+  const registered = Array.isArray(block.registered) ? block.registered : [];
+  if (!registered.length) return null;
   const resolved = new Set(queue?.resolved ?? []);
-  const open = (Array.isArray(block.registered) ? block.registered : []).filter((q) => !resolved.has(q));
-  if (!open.length) return null;
-  const s = L.setStatus(o, 'waiting', new Date().toISOString());
+  const open = registered.filter((q) => !resolved.has(q));
+  const now = new Date().toISOString();
+  const s = L.setStatus(o, 'waiting', now);
   if (s?.error) return null;
-  o.waiting_on = [...new Set([...(o.waiting_on ?? []), ...open])];
-  return open;
+  if (open.length) o.waiting_on = [...new Set([...(o.waiting_on ?? []), ...open])];
+  else L.closeBlock(o, { now: Date.parse(now) });
+  return { open, answered: registered.filter((q) => resolved.has(q)) };
 }
 
 /**

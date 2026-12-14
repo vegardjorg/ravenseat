@@ -5,6 +5,7 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import path from 'node:path';
 import { project, registerTempCleanup, task } from './helpers/queueAttemptProject';
 
 registerTempCleanup();
@@ -25,7 +26,13 @@ function endedWithQuestion() {
   if (!p.g(['branch', '--list', 'queue/A'])) p.g(['branch', 'queue/A']);
   const q = JSON.parse(fs.readFileSync(p.file, 'utf8'));
   q.question = {
-    'Q-A1': { type: 'question', text: 'Add .claude/settings.json to the task?', track: 'A', added_at: new Date().toISOString() },
+    'Q-A1': {
+      type: 'question',
+      text: 'Add .claude/settings.json to the task?',
+      track: 'A',
+      choices: ['Add it', 'Leave it out'],
+      added_at: new Date().toISOString(),
+    },
   };
   const a = q.tasks.find((x: { id: string }) => x.id === 'A');
   a.attempts = [{ id: 'a1', client: 'claude', role: 'track', round: 1, state: 'ended', ended: new Date().toISOString(), outcome: 'stopped' }];
@@ -63,6 +70,46 @@ describe('a track that ends with 0 commits and only owner questions (TRACK-ENDQ-
     expect(a.status).toBe('waiting');
     expect((a.blocks ?? []).some((b) => !b.to)).toBe(false);
     expect(p.run(['show']).out).toContain('STARTABLE NOW (1');
+    // fill really starts the new round, with the answer in the mission.
+    const fill = p.run(['fill', '--ids', 'A']);
+    expect(fill.code, fill.error).toBe(0);
+    expect(p.find('A').status).toBe('running');
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-A.md'), 'utf8')).toContain('Yes, add it.');
+  });
+
+  it('a --choice answer frees the task the same way', () => {
+    const p = endedWithQuestion();
+    p.run(['receive', 'A']);
+    const res = p.run(['resolve', 'Q-A1', '--choice', '1', '--by', 'owner']);
+    expect(res.code, res.error).toBe(0);
+    expect((p.find('A').blocks as { to?: string }[] | undefined ?? []).some((b) => !b.to)).toBe(false);
+    const fill = p.run(['fill', '--ids', 'A']);
+    expect(fill.code, fill.error).toBe(0);
+    expect(p.find('A').status).toBe('running');
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-A.md'), 'utf8')).toContain('Add it');
+  });
+
+  it('a question the owner answered before receive ran: the block closes and the task goes back to the queue (M1)', () => {
+    const p = endedWithQuestion();
+    // The 14.12 order: the card was open, the owner answered, and only then did anyone receive the task.
+    const q = JSON.parse(fs.readFileSync(p.file, 'utf8'));
+    q.tasks.find((x: { id: string }) => x.id === 'A').blocks = [
+      { code: 'track-question', from: new Date().toISOString(), registered: ['Q-A1'], unfilled: 0 },
+    ];
+    q.resolved = ['Q-A1'];
+    q.resolutions = { 'Q-A1': { time: new Date().toISOString(), answer: 'Yes, add it.', by: 'owner', logged: false } };
+    fs.writeFileSync(p.file, JSON.stringify(q));
+    const pulse = p.run(['pulse-check']);
+    expect(pulse.out).toContain('ENDED A:');
+    expect(pulse.out).toContain('The owner has answered its question(s) (Q-A1)');
+    const r = p.run(['receive', 'A']);
+    expect(r.error).toContain('back in the queue (status waiting)');
+    const a = p.find('A') as { status: string; waiting_on?: string[]; blocks?: { to?: string }[] };
+    expect(a.status).toBe('waiting');
+    expect(a.waiting_on ?? []).toEqual([]);
+    expect((a.blocks ?? []).some((b) => !b.to)).toBe(false);
+    expect(p.run(['show']).out).toContain('STARTABLE NOW (1');
+    expect(p.run(['pulse-check']).out).not.toContain('ENDED A');
   });
 
   it('pulse-check names the running task with ended attempts and nothing to receive, with the command to move it', () => {
