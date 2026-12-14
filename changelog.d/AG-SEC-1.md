@@ -1,0 +1,1 @@
+Hardened: Antigravity adapter: the bridge trusts a policy only by real path, as a policy host outside fixtures and worktrees; all 14 roles pass the hook check; GEMINI.md and .gemini/ are protected at merge; shell-line gaps in the hook guard closed.

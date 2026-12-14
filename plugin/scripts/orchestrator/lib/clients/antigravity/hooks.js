@@ -23,8 +23,30 @@ const TOOL_PATHS = require('./toolPaths.js');
 
 const TOOL_EVENTS = new Set(['PreToolUse', 'PostToolUse']);
 const INJECTABLE_EVENTS = new Set(['SessionStart', 'PreInvocation', 'PostInvocation']);
-/** The run roles a trusted run context may carry (an unknown one is refused, never treated as the orchestrator). */
-const ALLOWED_ROLES = new Set(['orchestrator', 'track', 'reviewer', 'researcher', 'helper']);
+/**
+ * The agent roles ./index.js dispatches, in one place (AG-SEC-1, audit P0: ALLOWED_ROLES had 5 roles while index.js
+ * sent 14, so 11 of them threw "Unknown run role" on every hook event). Read-only roles get Workspace inherit and no
+ * write tools; writing roles get write tools and a shared workspace. index.js takes both lists from here.
+ */
+const READ_ONLY_ROLES = new Set([
+  'triage',
+  'ask',
+  'reviewer',
+  'reviewer-security',
+  'reviewer-tests',
+  'reviewer-gap',
+  'reviewer-design',
+  'reviewer-docs',
+  'reviewer-challenger',
+  'reviewer-area',
+  'reviewer-light',
+]);
+const WRITING_ROLES = new Set(['track', 'track-d', 'researcher']);
+/**
+ * The run roles a trusted run context may carry: every dispatched role, the orchestrator and a helper session (an
+ * unknown one is refused, never treated as the orchestrator).
+ */
+const ALLOWED_ROLES = new Set(['orchestrator', 'helper', ...WRITING_ROLES, ...READ_ONLY_ROLES]);
 
 function object(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${label} must be an object`);
@@ -201,6 +223,8 @@ async function evaluate(raw, { policy, runContext }) {
 module.exports = {
   EVENTS: HOOK_EVENTS,
   ALLOWED_ROLES,
+  READ_ONLY_ROLES,
+  WRITING_ROLES,
   read,
   deny,
   ask,

@@ -16,7 +16,10 @@
 // send_input) is treated the same way before assessShell when its working folder (the hook's cwd or a `Cwd` argument)
 // is such a folder or its line names `.agents` or `.gemini`. The line check reads text only, so like lib/writeGuard.js
 // it stops mistakes and casual tampering, not a determined script; paths (write targets, working folders) are checked
-// as real paths (lib/pathKey.js), so a link into a protected folder counts.
+// as real paths (lib/pathKey.js), so a link into a protected folder counts. AG-SEC-1 (audit 12.12, example-RV25): the
+// line check reads trailing dots, spaces and `:stream` as Windows does, a line that only reads (onlyReads) may name the
+// files, every working-folder argument counts and a blank one is the hook's cwd, and of the brain folders only the
+// caller's own is exempt (none for a shell working folder).
 // No defaults that allow: the four required callbacks must be given, and a callback answer outside pass, ask,
 // force_ask and deny throws. Pure apart from the real path lookup (no writes). Tested in
 // lib/__tests__/antigravityHooks.test.ts.
@@ -26,7 +29,10 @@
 const path = require('node:path');
 const { TOOLS } = require('./facts.js');
 const { WRITE_TOOLS, READ_TOOLS } = require('./toolPaths.js');
+const { READ_ONLY_ROLES } = require('./hooks.js');
 const PK = require('../../pathKey.js');
+const TT = require('../../turnTools.js');
+const SC = require('../../shellCommands.js');
 
 const SUBAGENT_TOOLS = new Set(TOOLS.subagent);
 const PRECEDENCE = Object.freeze({ pass: 0, ask: 1, force_ask: 2, deny: 3 });
@@ -44,17 +50,57 @@ const PRECEDENCE = Object.freeze({ pass: 0, ask: 1, force_ask: 2, deny: 3 });
  * stays guarded, and a `.agents` or `.gemini` folder inside the app data is guarded again.
  */
 const GEMINI_APP_DATA = Object.freeze(['antigravity/brain', 'antigravity/playground']);
-/** The folder names in a shell line, as a whole path part (so `my.agents` or `.agentsx` is not one). */
-const HOOK_FOLDER_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])\.(?:agents|gemini)(?=$|[\s"'`\\/);,|&<>])/i;
-/** AG-INT-1c: AGENTS.md or GEMINI.md named in a shell line, as a whole file name. */
-const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md(?=$|[\s"'`\\/);,|&<>:])/i;
+/**
+ * The folder names in a shell line, as a whole path part (so `my.agents` or `.agentsx` is not one). AG-SEC-1
+ * (example-RV25 reviewer#2 L2): trailing dots and spaces and a `:stream` suffix count, as Windows reads the part
+ * (`.agents./hooks.json` and `.agents:s/hooks.json` are `.agents`), the same as asWindowsReads does for paths.
+ */
+const HOOK_FOLDER_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])\.(?:agents|gemini)[. ]*(?=$|[\s"'`\\/);,|&<>:])/i;
+/** AG-INT-1c: AGENTS.md or GEMINI.md named in a shell line, as a whole file name (`AGENTS.md.` too, AG-SEC-1). */
+const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md[. ]*(?=$|[\s"'`\\/);,|&<>:])/i;
+
+/**
+ * AG-SEC-1 (audit A P1, the false deny): a line that only reads may name AGENTS.md or `.agents` (git diff AGENTS.md,
+ * cat .agents/hooks.json). Only reads means lib/turnTools.js readOnlyBash says so (no redirection, nothing unreadable)
+ * AND every command is one whose arguments cannot name a file to write: the reading words below without the ones that
+ * can (sed `w`, find -fprint, tree -o, sort -o, uniq OUT, less, more), git only with its reading subcommands and no
+ * global option before it (`-c diff.external=...`), and no output or program flag (--output, --pre, -O).
+ */
+const ONLY_READ_WORDS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'git']);
+const NEUTRAL_WORDS = new Set(['cd', 'pwd', 'echo', 'true', 'cut', 'tr', 'nl']);
+const GIT_ONLY_READS = new Set(['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files']);
+const WRITING_FLAG = /^(?:--output|--pre(?:=|$)|--pre-glob|-O|--open-files-in-pager)/;
+
+function onlyReads(text) {
+  try {
+    if (!TT.readOnlyBash(text)) return false;
+    return SC.commandList(text).commands.every((c) => {
+      if (NEUTRAL_WORDS.has(c.word)) return true;
+      if (!ONLY_READ_WORDS.has(c.word)) return false;
+      const args = c.t.slice(c.i0 + 1);
+      if (args.some((a) => WRITING_FLAG.test(String(a)))) return false;
+      return c.word !== 'git' || GIT_ONLY_READS.has(args[0]);
+    });
+  } catch {
+    return false; // A line the reader cannot judge is no read.
+  }
+}
 
 /** A path part as Windows reads it: no `:stream` suffix, no trailing dots or spaces (`.agents.` is `.agents`). */
 const asWindowsReads = (part) => part.replace(/:.*$/, '').replace(/[. ]+$/, '');
 
-/** What the hook guard protects at this path (a label), or null. Real paths through lib/pathKey.js, so a link counts. */
-function hookFileOf(filePath) {
+/**
+ * What the hook guard protects at this path (a label), or null. Real paths through lib/pathKey.js, so a link counts.
+ * The app data exemption (AG-SEC-1, example-RV25 reviewer-security#2 L1, L2): a brain folder is exempt only for its own
+ * conversation (`brain/<own>`, own = the caller's conversationId; another conversation's brain, the orchestrator's
+ * too, stays guarded), and with appData false (a shell call's working folder, where a relative path in the line can
+ * climb out) nothing under `.gemini` is exempt.
+ * @param {string} filePath
+ * @param {{ own?: string|null, appData?: boolean }} [o]
+ */
+function hookFileOf(filePath, { own = null, appData = true } = {}) {
   if (typeof filePath !== 'string' || !filePath) return null;
+  const ownPart = typeof own === 'string' && own ? asWindowsReads(own.toLowerCase()) : null;
   for (const k of PK.keys(filePath)) {
     const parts = k.toLowerCase().split('/').map(asWindowsReads);
     if (parts.includes('.agents')) return '.agents/';
@@ -62,8 +108,13 @@ function hookFileOf(filePath) {
     // that rewrites them steers every later run (protected at the merge too since TTM-3).
     const last = parts[parts.length - 1];
     if (last === 'agents.md' || last === 'gemini.md') return `${last === 'agents.md' ? 'AGENTS.md' : 'GEMINI.md'} (instructions Antigravity loads by itself)`;
-    const appData = (i) => GEMINI_APP_DATA.includes(parts.slice(i + 1, i + 3).join('/'));
-    if (parts.some((p, i) => p === '.gemini' && !appData(i))) return '.gemini/';
+    const exempt = (i) => {
+      if (!appData) return false;
+      const area = parts.slice(i + 1, i + 3).join('/');
+      if (!GEMINI_APP_DATA.includes(area)) return false;
+      return area !== 'antigravity/brain' || (!!ownPart && parts[i + 3] === ownPart);
+    };
+    if (parts.some((p, i) => p === '.gemini' && !exempt(i))) return '.gemini/';
   }
   return PK.rels(filePath, __dirname).length > 0 ? 'the Antigravity bridge and policy folder' : null;
 }
@@ -77,33 +128,44 @@ const hookGuard = (what, role) => {
     : { kind: 'deny', reason: `${reason} Role "${role}" may not change it.` };
 };
 
+/** An argument that names a working folder (Cwd, WorkingDirectory, Dir, folder ...): agy's name is not verified (B2). */
+const DIR_ARG = /(?:cwd|dir|directory|folder)$/i;
+
 /**
- * The folders a shell call runs in (fix round 1, security M1): the hook's cwd and a `Cwd` argument (run_command's
- * working folder; relative: from the hook's cwd). A Cwd that is not a usable string throws, fail closed.
+ * The folders a shell call runs in (fix round 1, security M1): the hook's cwd and every working-folder argument
+ * (relative: from the hook's cwd). AG-SEC-1 (example-RV25): every argument whose name looks like one counts, not only
+ * `Cwd` (reviewer-security#2 L3), and a blank one is the hook's cwd (reviewer#2 L1: `Cwd: ""` was exit 2 for every
+ * role). A Cwd that is no string, and any such argument with a NUL byte or a line break, throws (fail closed).
  */
 function shellDirs(input) {
   const dirs = [input.cwd];
-  const cwdArg = input.tool.input?.Cwd;
-  if (cwdArg !== undefined && cwdArg !== null) {
-    if (typeof cwdArg !== 'string' || !cwdArg.trim() || /[\0\r\n]/.test(cwdArg)) {
-      throw new Error('run_command Cwd must be a non-empty string without NUL bytes or line breaks');
+  const args = input.tool.input && typeof input.tool.input === 'object' ? input.tool.input : {};
+  for (const [key, value] of Object.entries(args)) {
+    if (!DIR_ARG.test(key) || value === undefined || value === null) continue;
+    if (typeof value !== 'string') {
+      if (key === 'Cwd') throw new Error('run_command Cwd must be a string without NUL bytes or line breaks');
+      continue;
     }
-    dirs.push(path.resolve(input.cwd, cwdArg));
+    if (/[\0\r\n]/.test(value)) throw new Error(`run_command ${key} must be a string without NUL bytes or line breaks`);
+    if (value.trim()) dirs.push(path.resolve(input.cwd, value));
   }
   return dirs;
 }
 
 /**
- * The hook guard for a shell call: a working folder in a hook folder, or a line that names `.agents` or `.gemini` (a
- * mistake guard; see the header). Denied for every role but the orchestrator, who gets force_ask (fix round 1, L1).
+ * The hook guard for a shell call: a working folder in a hook folder (app data under `.gemini` included, AG-SEC-1), or
+ * a line that names `.agents`, `.gemini`, AGENTS.md or GEMINI.md and does more than read (onlyReads; a mistake guard,
+ * see the header). Denied for every role but the orchestrator, who gets force_ask (fix round 1, L1).
  */
 function shellHookGuard(text, input, context) {
   for (const dir of shellDirs(input)) {
-    const what = hookFileOf(dir);
+    const what = hookFileOf(dir, { appData: false });
     if (what) return hookGuard(`${what} (the command's working folder)`, context.role);
   }
-  if (HOOK_FOLDER_IN_SHELL.test(text)) return hookGuard('.agents/ or .gemini/', context.role);
-  return INSTRUCTION_FILE_IN_SHELL.test(text) ? hookGuard('AGENTS.md or GEMINI.md', context.role) : null;
+  const folder = HOOK_FOLDER_IN_SHELL.test(text);
+  const instructions = INSTRUCTION_FILE_IN_SHELL.test(text);
+  if ((!folder && !instructions) || onlyReads(text)) return null;
+  return folder ? hookGuard('.agents/ or .gemini/', context.role) : hookGuard('AGENTS.md or GEMINI.md', context.role);
 }
 
 /** A guard deny wins at once; otherwise the stricter of the guard and the queue's own rule (a rule deny still wins). */
@@ -155,10 +217,15 @@ function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, as
       const name = input.tool.name;
 
       if (WRITE_TOOLS.has(name)) {
+        // AG-SEC-1: the read-only roles now pass the hook's role check (they threw before), so a write tool is denied
+        // for them here, whatever the client gives them (index.js dispatches them without write tools; unverified, A2).
+        if (READ_ONLY_ROLES.has(context.role)) {
+          return { kind: 'deny', reason: `Read-only guard: role "${context.role}" may not use ${name}; deliver the report as the final reply.` };
+        }
         return strictest(
           input.tool.paths,
           (filePath) => {
-            const what = hookFileOf(filePath);
+            const what = hookFileOf(filePath, { own: input.conversationId });
             return guarded(what ? hookGuard(what, context.role) : null, async () =>
               checkResult(await assessWrite({ input, context, filePath }), 'write'),
             );

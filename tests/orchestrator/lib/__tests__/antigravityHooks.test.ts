@@ -7,13 +7,12 @@
 // every role but the orchestrator; manage_task send_input goes through the shell rule; the real lib/writeGuard.js
 // denies gate-evidence forgery through write_file. The bridge's stdin read is bounded in size and time (the waitBounds
 // guard) and never prints the payload or the error text. Ported from the prototype's test/policy.test.cjs and the
-// bridge part of test/connection.test.cjs. Offline: no network, no file written by the tests; the bridge's main() runs
-// as a node child process (runNode: time limit, clean env) with the policy fixtures in lib/clients/antigravity/fixtures/.
+// bridge part of test/connection.test.cjs. Offline: no network, no file written, no process (the bridge as a child
+// process is antigravityBridge.e2e.test.ts).
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
-import { runNode } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
@@ -428,39 +427,4 @@ describe('antigravity bridge', () => {
   });
 });
 
-describe('antigravity bridge as a child process (main, the exit code)', () => {
-  const BRIDGE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', 'bridge.cjs');
-  const FIX = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', 'fixtures');
-  const payload = JSON.stringify(preTool('conv-1', 'run_command', { CommandLine: 'git status' }));
-  const runBridge = (policy: string) => runNode(BRIDGE, ['--policy', path.join(FIX, policy)], { input: payload, timeoutMs: 15_000 });
-
-  it('a clean policy: exit 0 and the answer on stdout', () => {
-    const r = runBridge('policyPass.cjs');
-    expect(r.timedOut, r.out).toBe(false);
-    expect(r.code, r.out).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({});
-  });
-
-  it('a policy that never answers and keeps a handle open: exit 2 with a deny, inside the limits (reviewer L1)', () => {
-    const r = runBridge('policyHang.cjs');
-    expect(r.timedOut, r.out).toBe(false);
-    expect(r.code, r.out).toBe(2);
-    expect(JSON.parse(r.stdout).decision).toBe('deny');
-    expect(r.stderr).toMatch(/failed to evaluate/);
-    expect(r.ms).toBeLessThan(bridge.HARD_EXIT_MS);
-  });
-
-  it('an uncaught throw from a policy timer: exit 2, not node exit 1, and no error text (security M1)', () => {
-    const r = runBridge('policyTimerThrow.cjs');
-    expect(r.timedOut, r.out).toBe(false);
-    expect(r.code, r.out).toBe(2);
-    expect(JSON.parse(r.stdout.trim().split('\n')[0]).decision).toBe('deny');
-    expect(r.out).not.toContain('fake-timer-boom-777');
-  });
-
-  it('a relative or missing policy path: exit 2 with the usage line', () => {
-    const r = runNode(BRIDGE, ['--policy', 'policy.cjs'], { input: payload, timeoutMs: 15_000 });
-    expect(r.code, r.out).toBe(2);
-    expect(r.stderr).toMatch(/Usage/);
-  });
-});
+// The bridge as a child process (main, serve, the exit code) is in antigravityBridge.e2e.test.ts (AG-SEC-1).

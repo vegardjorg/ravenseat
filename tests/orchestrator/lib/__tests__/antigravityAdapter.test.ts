@@ -296,7 +296,8 @@ describe('antigravity setup plan (data only)', () => {
 
     const cmd = buildHookPlan(win);
     expect(cmd.shell).toBe('cmd');
-    expect(cmdOf(cmd)).toBe('"C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs"');
+    // AG-SEC-1: cmd /c strips the outer quotes of a line that starts with one, so the cmd form starts with `call`.
+    expect(cmdOf(cmd)).toBe('call "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs"');
     const ps = buildHookPlan({ ...win, shell: 'powershell' });
     expect(ps.shell).toBe('powershell');
     expect(cmdOf(ps)).toBe('& "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs"');
@@ -309,7 +310,7 @@ describe('antigravity setup plan (data only)', () => {
     }
     expect(() => buildHookPlan({ ...win, shell: 'bash' })).toThrow(/shell/);
     expect(() => buildHookPlan({ node: abs('n'), bridge: abs('b'), policy: abs('p'), platform: 'linux', shell: 'powershell' })).toThrow(/shell/);
-    expect(buildHookPlan({ node: '/opt/rs/n', bridge: '/opt/rs/b', policy: '/opt/rs/p', platform: 'linux' }).shell).toBe('sh');
+    expect(buildHookPlan({ node: '/opt/rs/n', bridge: '/opt/rs/b', policy: '/opt/rs/policyHost.cjs', platform: 'linux' }).shell).toBe('sh');
     // Absolute by the target platform, whatever the host is (CI builds the win32 plan on ubuntu).
     expect(() => buildHookPlan({ node: 'C:\\rs\\n', bridge: 'C:\\rs\\b', policy: 'C:\\rs\\p', platform: 'linux' })).toThrow(/Absolute/);
   });
