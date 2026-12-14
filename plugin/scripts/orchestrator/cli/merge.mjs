@@ -294,8 +294,10 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   if (register) registerReviewItems(o.id, reports);
   const fresh = read().tasks.find((x) => x.id === o.id) ?? o;
   if (RI.requireOn(CONFIG)) {
-    const gate = RI.reviewGate({ required: o.review_reviewers, since: o.review_at ?? o.t_receive ?? null, reports });
-    if (RI.gateLines(o.id, gate, { cli: CLI })) f.reviewStop = 'the review gate is not met (a reviewer missing or a high finding)';
+    // REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check solo merge makes).
+    const gate = RI.mergeGate(o, { tip, reports });
+    if (gate.stale) f.reviewStop = `review stale, receive again: commits after the review (${CLI} receive ${o.id}; a delta review covers only the new commits)`;
+    else if (RI.gateLines(o.id, gate, { cli: CLI })) f.reviewStop = 'the review gate is not met (a reviewer missing or a high finding)';
   }
   if (!f.reviewStop && RI.stopOn(CONFIG) && RI.refusalLines(fresh, { cli: CLI })) f.reviewStop = 'open review items';
   const WI = require('./lib/wiringItems.js');

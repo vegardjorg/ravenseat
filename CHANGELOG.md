@@ -36,6 +36,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a task whose receive gate gave up waiting for a gate slot joins a batch merge again, read from ravenseat's own evidence store.
 - the stuck sweep counts a live receive claim (a receive in another session waiting for the receive lane) as received, so it starts no second receive.
 
+### Hardened
+- merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
+
 ## 0.27.0 (2026-12-13)
 
 **A merge tests the merged result once before the base moves, small receive gates get a fast lane, and tracks write their changelog entry as a fragment that merge folds in.**

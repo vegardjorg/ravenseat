@@ -416,6 +416,7 @@ export function receivePackage({
   // ---- The package's diff and files (lib/deltaReview.js): after a fix round, only the commits since the last review,
   // with the findings the fix round got and the whole diff as a context file. Otherwise the whole diff, as before.
   const DR = require('./lib/deltaReview.js');
+  const RI = require('./lib/reviewItems.js');
   const reviewTip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const reviewBase = git(['merge-base', BASE, branch]) || null;
   const picked = DR.deltaScope({
@@ -426,6 +427,9 @@ export function receivePackage({
     reviewers,
     full: a.includes('--full-review'),
     partial: result?.status === 'PARTIAL',
+    // REVIEW-SHA-1: commits after a done review (merge said "review stale") get a delta of only the new commits. Read
+    // only when it decides (no fix round since the review): the reviewer transcripts are not read on every receive.
+    reviewed: () => RI.reviewComplete(o0, RI.reportsOf(taskAgents(o0), o0.review_reviewers, L)),
   });
   const delta = picked.delta;
   const range = delta ? `${delta.from}..${delta.to}` : scope;
@@ -675,10 +679,17 @@ export function receivePackage({
   })();
   // review.catchableBy (GF-3, off by default): one more line in each reviewer prompt asking for catchable_by.
   const catchable = require('./lib/findingLine.js').catchableOn(CONFIG);
+  // REVIEW-SHA-1: the commit and review round this package covers, as one line in each prompt (RI.bindingLine). The
+  // merge gate counts a report only when its prompt carried the task's review_sha and round. The round is the one the
+  // record gets (lib/deltaReview.js reviewRecord keeps review_at only while no fix round came since).
+  const binding = reviewTip ? RI.bindingLine({ sha: reviewTip, round: RI.roundOf(o0.resumed, new Date().toISOString()) }) : null;
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
-    fs.writeFileSync(file, L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable }) + '\n');
-    return { type, file };
+    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable });
+    fs.writeFileSync(file, `${text}${binding ? `\n${binding}` : ''}\n`);
+    // The binding goes in the dispatch message too (receiveRecord): a reviewer started with a pointer message reads the
+    // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
+    return { type, file, binding };
   });
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,
