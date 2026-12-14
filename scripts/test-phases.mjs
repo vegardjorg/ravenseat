@@ -44,9 +44,8 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CONSISTENCY_TESTS } from './test-changed.mjs';
+import { CONSISTENCY_TESTS, devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { heavyE2eExcludes, PHASE_EXCLUDE, sequencerClass } from './test-sequencer.mjs';
-import { devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 import { createRequire } from 'node:module';
 

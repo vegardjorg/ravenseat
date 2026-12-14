@@ -240,6 +240,15 @@ function findingsOf(text, { counts = null, classes } = {}) {
 }
 
 /**
+ * GATE-PROPOSE-GREEN-1 (FR-90): a gate result written after `GATE` ("GATE: precheck GREEN (eslint 6 s, ...). Targeted
+ * tests GREEN: ...", "GATE TIMEOUT after 30 min") names no failing finding, so it is never a known bug. Read as one:
+ * an upper-case status word (GREEN, TIMEOUT, TIMED OUT, NOT COMPLETED, PASS, PASSED, OK) and no upper-case RED.
+ * Upper case only, so a failure class in plain words ("a timeout hides a red test") still counts.
+ */
+const GATE_STATUS = /\b(?:GREEN|TIMEOUT|TIMED OUT|NOT COMPLETED|PASS(?:ED)?|OK)\b/;
+const gateResultLine = (head) => GATE_STATUS.test(head) && !/\bRED\b/.test(head);
+
+/**
  * The first GATE line in a report, old or new form. Upper case only, so a heading "Gate: ..." is not one.
  *   new  `GATE <class id> @ <place> | <sentence>`: the title is the class title.
  *   old  `GATE <words> [@ <file:line>]` or `GATE: <words>`: the words are the title, the class is other.
@@ -257,6 +266,7 @@ function parseGateLine(text, { classes = FC.coreClasses() } = {}) {
   const at = /^(.*\S)\s+@\s+(\S+)\s*$/.exec(before);
   const head = oneLine(at ? at[1] : before);
   if (!head || /^(none|n\/a|no|-)$/i.test(head)) return null;
+  if (gateResultLine(head)) return null;
   let where = null;
   if (at) {
     const place = parsePlace(at[2]);
