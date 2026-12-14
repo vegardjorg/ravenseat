@@ -107,7 +107,7 @@ function parseRefs(text) {
 }
 
 /** Code files named in a text (the mission and the read-first list), as navigation candidates only (pure). */
-function namedFiles(text, exists, max = 3) {
+function missionCodeFiles(text, exists, max = 3) {
   const out = [];
   for (const m of String(text ?? '').matchAll(new RegExp(REF_FILE, 'g'))) {
     const p = posix(m[0]);
@@ -365,7 +365,7 @@ function buildPack(o) {
 
   // Sections, one per owned file.
   const sections = [];
-  const facts = new Map(); // CTX-START-1: what startBlock shows, per owned code file
+  const facts = new Map(); // CTX-START-1: what readyStartBlock shows, per owned code file
   for (const f of files) {
     const lines = [`## ${f}`];
     const text = o.read(f);
@@ -490,7 +490,7 @@ function pickTest(text, name) {
  * @param {boolean} [o.navOnly] the files are candidates from the mission, not owned
  * @returns {string[]}
  */
-function startBlock(o) {
+function readyStartBlock(o) {
   const out = [];
   const facts = [...(o.facts ?? new Map())];
   const mission = String(o.mission ?? '');
@@ -502,36 +502,39 @@ function startBlock(o) {
   }
   if (o.mainOnly?.length)
     out.push(`Main tree only (missing here, read by absolute path${o.mainTree ? ` under ${o.mainTree}` : ''}): ${o.mainOnly.join(', ')}`);
-  let shown = 0;
   for (const [f, fact] of facts) {
-    if (shown >= 2) break;
-    shown++;
     const imp = [...new Set(fact.imports)].slice(0, 4).join(', ');
     out.push(`File  ${f} ${fact.lineCount} lines${imp ? `; imports ${imp}` : ''}`);
     const ex = fact.exports.filter((e) => e.name !== 'default');
     const fileLines = (o.read(f) ?? '').split(/\r?\n/);
     const isFn = (e) => /\bfunction\b|=>/.test(fileLines[e.line - 1] ?? '');
-    const sym =
-      ex.find((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(mission)) ?? ex.find(isFn) ?? ex[0];
-    if (!sym) continue;
+    const named = ex.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(mission));
+    // Every symbol the mission names (up to 3), else one: the first function, else the first export.
+    const syms = named.length ? named.slice(0, 3) : [ex.find(isFn) ?? ex[0]].filter(Boolean);
+    if (!syms.length) continue;
+    if (named.length > 3)
+      out.push(`      +${named.length - 3} more symbols named in the mission, not shown: ${named.slice(3).map((e) => e.name).join(', ')}`);
     const text = o.read(f) ?? '';
-    const sig = (text.split(/\r?\n/)[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
-    out.push(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`);
-    const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
-    let use = null;
-    for (const c of fact.importers) {
-      const ct = o.read(c);
-      if (!ct) continue;
-      const cl = ct.split(/\r?\n/);
-      for (let i = 0; i < cl.length; i++) {
-        if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !defRegex(sym.name).test(cl[i])) {
-          use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
-          break;
+    for (const sym of syms) {
+      const sig = (text.split(/\r?\n/)[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
+      out.push(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`);
+      const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
+      let use = null;
+      for (const c of fact.importers) {
+        const ct = o.read(c);
+        if (!ct) continue;
+        const cl = ct.split(/\r?\n/);
+        for (let i = 0; i < cl.length; i++) {
+          if (call.test(cl[i]) && !/^\s*(\/\/|\*|import\b)/.test(cl[i]) && !defRegex(sym.name).test(cl[i])) {
+            use = `Use   ${c}:${i + 1}  ${lineClip(cl[i], 80)}`;
+            break;
+          }
         }
+        if (use) break;
       }
-      if (use) break;
+      out.push(use ?? (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'));
     }
-    out.push(use ?? (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'));
+    const sym = syms[0];
     const t = fact.tests[0];
     if (t) {
       const tt = o.read(t);
@@ -562,8 +565,12 @@ function startBlock(o) {
   if (out.join('\n').length > START_MAX_CHARS) {
     const keep = out.filter((l) => l.startsWith('Map'));
     const body = out.filter((l) => !l.startsWith('Map'));
-    while (body.length && [...body, ...keep].join('\n').length > START_MAX_CHARS) body.pop();
-    return [...body, ...keep];
+    let dropped = 0;
+    while (body.length && [...body, `+${dropped} more lines not shown (cap)`, ...keep].join('\n').length > START_MAX_CHARS) {
+      body.pop();
+      dropped++;
+    }
+    return [...body, `+${dropped} more lines not shown (cap; the map has the rest)`, ...keep];
   }
   return out;
 }
@@ -710,7 +717,7 @@ async function writeContextPack(o) {
     fs.writeFileSync(file, text);
     let start = [];
     try {
-      start = startBlock({
+      start = readyStartBlock({
         facts: pack.facts,
         read,
         mainOnly: o.mainOnly,
@@ -721,8 +728,9 @@ async function writeContextPack(o) {
         packPath: file,
         navOnly: o.navOnly,
       });
-    } catch {
-      // error-ignored: the start block is a help; the map itself is written
+    } catch (e) {
+      // error-ignored: the start block is a help; the map itself is written (RAVENSEAT_DEBUG=1 shows why it failed)
+      if (process.env.RAVENSEAT_DEBUG) console.error(`[contextPack] start block failed: ${String(e?.message ?? e)}`);
     }
     return { file, ms, cut: pack.cut, start };
   } catch (e) {
@@ -738,8 +746,8 @@ module.exports = {
   resolveSpec,
   resolveMoved,
   parseRefs,
-  namedFiles,
-  startBlock,
+  missionCodeFiles,
+  readyStartBlock,
   isTestFile,
   runCommand,
   parseLog,

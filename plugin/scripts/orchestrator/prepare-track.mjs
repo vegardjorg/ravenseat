@@ -271,7 +271,7 @@ let startLines = []; // CTX-START-1: the start block printed under the READY lin
     const missionText = [task?.mission, ...(task?.reads ?? [])].filter((s) => typeof s === 'string').join('\n');
     let navOnly = false;
     if (task && !owned.length) {
-      const cand = CP0.namedFiles(missionText, (p) => fs.existsSync(path.join(WT, p)));
+      const cand = CP0.missionCodeFiles(missionText, (p) => fs.existsSync(path.join(WT, p)));
       if (cand.length) {
         owned.push(...cand);
         navOnly = true;

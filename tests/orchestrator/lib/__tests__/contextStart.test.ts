@@ -28,7 +28,7 @@ describe('resolveMoved', () => {
   });
 });
 
-describe('parseRefs and namedFiles', () => {
+describe('parseRefs and missionCodeFiles', () => {
   it('reads file:line name references and skips ones without a name', () => {
     const refs = CP.parseRefs('see lib/a.js:29 `ownerPending` and lib/b.ts:5: x, also lib/c.js:7.');
     expect(refs.map((r: any) => `${r.file}:${r.line}:${r.name}`)).toEqual(['lib/a.js:29:ownerPending', 'lib/b.ts:5:x']);
@@ -36,12 +36,12 @@ describe('parseRefs and namedFiles', () => {
 
   it('lists existing code files named in a text, not tests', () => {
     const exists = (p: string) => p !== 'gone.js';
-    const got = CP.namedFiles('a/x.js, gone.js, a/x.test.ts and b/y.mjs', exists);
+    const got = CP.missionCodeFiles('a/x.js, gone.js, a/x.test.ts and b/y.mjs', exists);
     expect(got).toEqual(['a/x.js', 'b/y.mjs']);
   });
 });
 
-describe('startBlock', () => {
+describe('readyStartBlock', () => {
   const files: Record<string, string> = {
     'src/a.js': "import { h } from './h.js';\nexport function doIt(x) {\n  return x;\n}\n",
     'src/user.js': "import { doIt } from './a.js';\nconst r = doIt(2);\n",
@@ -58,7 +58,7 @@ describe('startBlock', () => {
   });
 
   it('shows root, definition, a real call, a test with the project command and the map', () => {
-    const lines: string[] = CP.startBlock({
+    const lines: string[] = CP.readyStartBlock({
       facts: pack.facts,
       read,
       mainOnly: ['queue.config.json', 'plans/'],
@@ -77,13 +77,24 @@ describe('startBlock', () => {
     expect(text.length).toBeLessThan(1100);
   });
 
+  it('shows every symbol the mission names and says so when the cap cuts lines', () => {
+    const f2: Record<string, string> = { ...files, 'src/a.js': `${files['src/a.js']}export function other() {}\nexport const third = 1;\n` };
+    const r2 = (p: string) => f2[p] ?? null;
+    const p2 = CP.buildPack({ track: 'T', owned: ['src/a.js'], read: r2, files: Object.keys(f2), grep: () => Object.keys(f2), log: () => '' });
+    const text = CP.readyStartBlock({ facts: p2.facts, read: r2, mission: 'change doIt and other' }).join('\n');
+    expect(text).toContain('function doIt');
+    expect(text).toContain('function other');
+    const cut = CP.readyStartBlock({ facts: p2.facts, read: r2, mission: `doIt other ${'x'.repeat(0)}`, mainOnly: ['a'.repeat(1200)], packPath: 'm' }).join('\n');
+    expect(cut).toMatch(/more lines not shown/);
+  });
+
   it('does not guess a runner command when none is known', () => {
-    const text = CP.startBlock({ facts: pack.facts, read, runner: null }).join('\n');
+    const text = CP.readyStartBlock({ facts: pack.facts, read, runner: null }).join('\n');
     expect(text).toContain('test runner unknown');
   });
 
   it('reports a moved mission reference by name', () => {
-    const text = CP.startBlock({ facts: pack.facts, read, mission: 'bug at src/a.js:29 doIt' }).join('\n');
+    const text = CP.readyStartBlock({ facts: pack.facts, read, mission: 'bug at src/a.js:29 doIt' }).join('\n');
     expect(text).toContain('Moved src/a.js:29 doIt -> :2');
   });
 });
