@@ -409,6 +409,10 @@ function deferredSetup(commands) {
  * tamper check never see it, as with a done entry. Not written: merge finds no record and runs the gate (safe side).
  */
 function recordDeferral(o, record) {
+  // GATE-COUNT-2: the deferral layer acted with no gates.mjs run, so it gets its own time log row (measurement only).
+  require('./lib/timeLogRows.js').logLayer(TIME_LOG, {
+    layer: 'deferral', source: 'receive', track: String(o.id), sha: record.tip, reason: `deferred to ${record.deferred}`,
+  });
   const GE = require('./lib/gateEvidence.js');
   const e = {
     id: `def-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`,

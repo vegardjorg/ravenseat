@@ -99,6 +99,10 @@ export async function mergeSteps({
 }) {
   // JAM-1: set by mergeChecks (the tip run) or by the staged merge's own run (MERGE-ONCE-1): merged unverified.
   let unverifiedNow = unverified;
+  // GATE-COUNT-2: one time log row per reuse (reuseReceive or reuseTip), the gate layers that act with no gates.mjs run,
+  // so `ravenseat gates --health` counts them (lib/gateHealth.js layerCounts). Written at the gates step only (a staged
+  // merge's reuse reaches it too, through mergeOut), so one merge counts once. Measurement only: never changes the merge.
+  const logReuse = (layer) => logEvent(require('./lib/timeLogRows.js').gateLayerRow({ layer, source: 'merge', track: id, sha: trackTip }));
   // Before the merge: the branch against base. When resuming: the track against the base before its merge commit.
   const against = resume ? (beforeMerge ?? BASE) : BASE;
   const name = git(['diff', '--name-only', `${against}...${trackTip}`]);
@@ -706,6 +710,7 @@ export async function mergeSteps({
       const reuse = /^REUSED RECEIVE EVIDENCE (\S+) \| (.*)$/m.exec(mergeOut);
       if (reuse && reuse[1] === trackTip) {
         const why = `reused receive evidence ${short(reuse[1])}: ${reuse[2]}`;
+        logReuse('reuseReceive');
         const r = BASE_SETUP.enabled && BASE_SETUP.sameAsQuick ? skipped(why) : { code: 0, out: `skipped: ${why}` };
         writeLog(`===== gates (${why}) =====\n${r.out}`);
         return r;
@@ -715,6 +720,7 @@ export async function mergeSteps({
       const tipReuse = /^REUSED TIP EVIDENCE (\S+) \| (.*)$/m.exec(mergeOut);
       if (tipReuse && tipReuse[1] === trackTip) {
         const why = `reused the tip's green gate ${short(tipReuse[1])}: ${tipReuse[2]}`;
+        logReuse('reuseTip');
         writeLog(`===== gates (${why}) =====`);
         return { code: 0, out: `skipped: ${why}` };
       }

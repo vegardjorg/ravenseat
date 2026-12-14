@@ -25,6 +25,9 @@
 //                 (lib/failureSignature.js), so the inspection queue (lib/inspection.js) can group repeated failures.
 //                 MEASUREMENT ONLY: the time log is a file every agent appends to, so a gate row proves nothing. What
 //                 ravenseat receive, ravenseat merge and the push check rely on is the gate evidence store (lib/gateEvidence.js).
+//   gate layer    { time, event: "gateLayer", layer, source, track, sha?, reason? }   GATE-COUNT-2: a layer of LAYER_IDS
+//                 that acted where no gates.mjs run happens (receive's deferral, merge's reuse, the push check's CI
+//                 proof); counted next to the gate rows' `layers` by lib/gateHealth.js layerCounts. Measurement only.
 //   compaction    { time, event: "compact", scope: "session", session_id, orchestrator }   a main session (SessionStart
 //                 compact; orchestrator = the session is the bound orchestrator, contextGuard.afterCompactBound)
 //                 { time, event: "compact", scope: "track", agent_id, agent_type, track, compactions }   one row per new
@@ -160,6 +163,39 @@ function gateRow(r) {
   return row;
 }
 
+/**
+ * GATE-COUNT-2: one row per act of a gate layer that happens where no gates.mjs run does, so the layer's count in
+ * `ravenseat gates --health` (lib/gateHealth.js layerCounts) is not stuck at 0: receive's deferral of a wide or
+ * over-budget quick gate (deferral), merge's reuse of receive's green run (reuseReceive) or of the tip's (reuseTip),
+ * and the push check's CI proof (ciProof). Its own event (`gateLayer`, not a `gate` row), so no reader of gate runs
+ * (attempts, reuse, the claim check, the per-command health) ever takes it for a run. Recording only. Null for a
+ * layer outside LAYER_IDS (appendRows skips it).
+ * @param {{ time?: string, layer: string, source: string, track?: string|null, sha?: string|null, reason?: string|null }} r
+ */
+function gateLayerRow(r) {
+  if (!LAYER_IDS.includes(r?.layer)) return null;
+  const row = {
+    schema_v: EVENT_SCHEMA_VERSION,
+    time: r.time ?? new Date().toISOString(),
+    event: 'gateLayer',
+    layer: r.layer,
+    source: String(r.source ?? 'unknown'),
+    track: r.track ?? null,
+  };
+  if (typeof r.sha === 'string' && r.sha) row.sha = r.sha;
+  if (typeof r.reason === 'string' && r.reason) row.reason = r.reason.slice(0, 200);
+  return row;
+}
+
+/** GATE-COUNT-2: appends one gateLayerRow to the time log `file`. Never throws (appendRows); false when nothing was written. */
+function logLayer(file, r) {
+  try {
+    return appendRows(file, [gateLayerRow(r)]);
+  } catch {
+    return false; // error-ignored: the time log is for measurement only
+  }
+}
+
 /** A main session's compaction row (SessionStart with source compact). */
 function sessionCompactRow({ time, sessionId, orchestrator }) {
   return {
@@ -268,6 +304,8 @@ module.exports = {
   trackFromBranch,
   gateAttempt,
   gateRow,
+  gateLayerRow,
+  logLayer,
   sessionCompactRow,
   trackCompactRows,
   appendRows,

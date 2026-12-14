@@ -55,6 +55,44 @@ describe('gate layer counts (GATE-COUNT-1)', () => {
     ]);
     expect(lines.some((l) => l.startsWith('  fastLane'))).toBe(false);
   });
+
+  it('GATE-COUNT-2: gateLayer rows count as acts outside a run, apart from the runs, and never as a gate run', () => {
+    const layer = (i: number, l: string, source = 'merge') => TL.gateLayerRow({ time: at(i), layer: l, source, track: 'A', sha: 'abc' });
+    const rows = [
+      gate(0, { gates: ['a'], layers: ['fastLane'] }),
+      layer(1, 'deferral', 'receive'),
+      layer(2, 'reuseTip'),
+      layer(3, 'reuseTip'),
+      layer(4, 'reuseReceive'),
+      layer(5, 'ciProof', 'push-check'),
+      { event: 'gateLayer', layer: 'typo', time: at(6) }, // an unknown layer is skipped
+    ];
+    const h = G.gateHealth(rows);
+    expect(h.runs).toBe(1);
+    expect(h.layers.recorded).toBe(1);
+    expect(h.layers.outside).toBe(5);
+    const by = Object.fromEntries(h.layers.counts.map((c: { layer: string }) => [c.layer, c]));
+    expect(by.reuseTip).toEqual({ layer: 'reuseTip', runs: 0, acts: 2 });
+    expect(by.fastLane).toEqual({ layer: 'fastLane', runs: 1, acts: 0 });
+    const lines: string[] = G.healthLines(h);
+    expect(lines).toContain('  deferral: 0 run(s), 1 act(s) outside a run');
+    expect(lines).toContain('  reuseReceive: 0 run(s), 1 act(s) outside a run');
+    expect(lines).toContain('  ciProof: 0 run(s), 1 act(s) outside a run');
+    expect(lines).toContain('  fastLane: 1 run(s)');
+    expect(lines.some((l) => l.startsWith('Gate layers (how many of the 1 run(s)') && l.includes('5 act(s) outside a gate run'))).toBe(true);
+  });
+
+  it('GATE-COUNT-2: rowsFromText keeps gateLayer rows, and acts show even with no gate run yet', () => {
+    const text = [
+      JSON.stringify(TL.gateLayerRow({ time: at(0), layer: 'deferral', source: 'receive', track: 'A' })),
+      JSON.stringify({ event: 'start', track: 'A' }),
+    ].join('\n');
+    const rows = G.rowsFromText(text);
+    expect(rows.map((r: { event: string }) => r.event)).toEqual(['gateLayer']);
+    const lines: string[] = G.healthLines(G.gateHealth(rows));
+    expect(lines[0]).toMatch(/^Gate health: No gate runs/);
+    expect(lines).toContain('  deferral: 0 run(s), 1 act(s) outside a run');
+  });
 });
 
 describe('gateHealth', () => {

@@ -1,0 +1,1 @@
+Added: the gate layers that act without a gate run (receive's deferral, merge's reuse of receive's or the tip's green run) write a gateLayer row to the time log, and `ravenseat gates --health` counts them per layer as acts outside a run.

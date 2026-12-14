@@ -152,6 +152,14 @@ describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the b
     expect(p.stepsRun()).toEqual(['staged-merge', 'done']);
     expect(p.entries().length).toBe(n0);
     expect(p.g(['rev-parse', 'develop^1'])).toBe(before);
+    // GATE-COUNT-2: the reuse acted with no gate run, so it has one gateLayer row in the time log (counted once).
+    const layerRows = fs
+      .readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8')
+      .split('\n')
+      .filter((l) => l.includes('"gateLayer"'))
+      .map((l) => JSON.parse(l));
+    expect(layerRows).toHaveLength(1);
+    expect(layerRows[0]).toMatchObject({ event: 'gateLayer', layer: 'reuseTip', source: 'merge', track: 'A' });
   }, 180_000);
 
   it('A4: a base change that is only the package.json version does not widen the gate', () => {

@@ -92,6 +92,14 @@ describe('DEFER-MERGE-1: a quick gate receive deferred never runs inside ravense
     expect(A().gate_check).toMatchObject({ state: 'deferred', ok: null, ran: false });
     expect(A().gate_check?.setup_hash).toBeTruthy();
     expect(gateRuns()).toEqual([]);
+    // GATE-COUNT-2: the deferral acted with no gate run, so it has its own gateLayer row in the time log.
+    const layerRows = fs
+      .readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8')
+      .split('\n')
+      .filter((l) => l.includes('"gateLayer"'))
+      .map((l) => JSON.parse(l));
+    expect(layerRows).toHaveLength(1);
+    expect(layerRows[0]).toMatchObject({ event: 'gateLayer', layer: 'deferral', source: 'receive', track: 'A', sha: A().gate_check?.tip });
     const m = merge(p, 'A');
     expect(m.code, m.out).toBe(0);
     expect(m.out).toMatch(/UNVERIFIED: A's quick gate at \w+ was deferred at receive .*deferred to the batch\/pre-push gate; push-check \/ CI proof covers it/);

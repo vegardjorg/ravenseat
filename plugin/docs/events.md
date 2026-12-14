@@ -39,6 +39,7 @@ Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, 
 | `event` | Key fields | Emitted when |
 |---|---|---|
 | `gate` | `track`, `branch`, `kind`, `gates`, `failed`, `duration_s`, `ok`, `exit`, `attempt`, `timed_out?`, `errors?`, `not_run?`, `flaky?`, `flaky_files?`, `durations?`, `rerun_durations?`, `sha?`, `clean?`, `tree?`, `setup_hash?`, `toolchain?`, `evidence?`, `wait_sec?`, `lock_wait_sec?`, `layers?`, `min_free_memory_pct?`, `start_free_memory_pct?` | `gates.mjs` finishes a quick, full or precheck run (`lib/timeLogRows.js gateRow`; `layers` lists the gate layers that acted, `lib/timeLogRows.js LAYER_IDS`). |
+| `gateLayer` | `layer`, `source`, `track`, `sha?`, `reason?` | A gate layer acted where no `gates.mjs` run happens: receive's deferral, merge's reuse of receive's or the tip's green run, the push check's CI proof (`lib/timeLogRows.js gateLayerRow`; counted per layer by `ravenseat gates --health`). |
 | `baseGate` | `tip`, `ok`, `skipped`, `duration_s`, `made_red_by`, `fix_task?`, `note?` | A base-branch health verdict is recorded (`lib/eventRows.js baseGateRow`). |
 | `flakyGate` | `tip`, `commands`, `source`, `task?` | A red gate command passed on immediate rerun on the same commit (`lib/eventRows.js flakyGateRow`). |
 | `mergeConflict` | `task`, `files`, `branch`, `guard?` | `ravenseat merge` stopped in the merge step (`lib/eventRows.js mergeConflictRow`). |
