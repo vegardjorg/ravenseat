@@ -428,6 +428,11 @@ describe('the CLI: ravenseat conflicts, the pulse, ravenseat merge and ravenseat
 
   it('an old git: the pulse has the note, and doctor an INFO line', () => {
     const c = cli({ QUEUE_GIT_VERSION: '2.30.0' });
+    // FLAKY-CONFLICT-1: the pulse runs the prediction with the default 4 s budget, which a loaded machine can exceed
+    // (PARTIAL instead of the pair). A complete run with the budget lifted fills the cache first; the pulse then reads
+    // the same complete result for the unchanged state (cache.last), so wall-clock load never decides this test.
+    const warm = JSON.parse(c.run('conflicts', '--json', '--budget-ms', '600000').out) as Result & { partial: boolean; mode: string };
+    expect(warm).toMatchObject({ partial: false, mode: 'file-overlap' });
     const p = c.run('orchestrator', 'pulse', '--session', 'test');
     expect(p.out).toMatch(/NOTE: git 2\.30\.0 is older than 2\.38/);
     expect(p.out).toContain('PREDICTED CONFLICT A x B: f.txt');
