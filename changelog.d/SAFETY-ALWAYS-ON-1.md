@@ -1,0 +1,1 @@
+Hardened: the agent push block, the control file and state file write guards, the control file fingerprint and the private file stop at merge stay on when queue.config.json sets them off; doctor names such keys in one INFO line and `settings set` refuses the off value.

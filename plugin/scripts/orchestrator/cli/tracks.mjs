@@ -725,13 +725,19 @@ export function markStarted(queue, o, { agent = null, head = null, scratchpad = 
       delete o.claude_fp;
     }
   }
-  // The main tree's control files before the track runs (lib/controlFiles.js, controlFiles.fingerprint); receive compares.
-  if (CONFIG?.controlFiles?.fingerprint !== false) {
-    try {
-      o.control_fp = require('./lib/controlFiles.js').fingerprint(controlWhere());
-    } catch {
-      delete o.control_fp;
-    }
+  recordControlFp(o);
+  return o;
+}
+/**
+ * The main tree's control files before the track runs (lib/controlFiles.js) on the task as `control_fp`; receive
+ * compares. Always on (SAFETY-ALWAYS-ON-1, owner 14.12): controlFiles.fingerprint false in the config is ignored
+ * (lib/alwaysOn.js). A fingerprint that cannot be made leaves no field.
+ */
+export function recordControlFp(o) {
+  try {
+    o.control_fp = require('./lib/controlFiles.js').fingerprint(controlWhere());
+  } catch {
+    delete o.control_fp;
   }
   return o;
 }

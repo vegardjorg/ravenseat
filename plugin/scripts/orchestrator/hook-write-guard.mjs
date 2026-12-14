@@ -308,14 +308,9 @@ export function decideWrite(input, ctx = {}) {
   } catch {
     policy = {}; // an unreadable config: the default, every subagent guarded
   }
-  // guards.stateFiles (lib/writeGuard.js): false switches the state file rule off (a weakened guard); an unreadable config
-  // keeps it on. The control file rule below is separate (controlFiles.guard) and keeps queue.config.json closed.
-  let stateFiles = true;
-  try {
-    stateFiles = c.config().guards?.stateFiles !== false;
-  } catch {
-    stateFiles = true;
-  }
+  // The state file rule (lib/writeGuard.js) is always on (SAFETY-ALWAYS-ON-1, owner 14.12): guards.stateFiles false in
+  // the config is ignored and doctor names it (lib/alwaysOn.js). The control file rule below is separate and on as well.
+  const stateFiles = true;
   const agentGuard = { ...policy, subagent };
   // The queue's state files first, then the main tree's control files (lib/controlFiles.js, controlFiles.guard).
   const answer =
@@ -414,7 +409,8 @@ function controlAnswer(agentType, abs, guardedTypes, agentGuard, c = writeContex
       configFile: c.configFile(k.root),
       guardedTypes,
       agentGuard,
-      enabled: k.controlFiles?.guard !== false,
+      // Always on (SAFETY-ALWAYS-ON-1, owner 14.12): controlFiles.guard false in the config is ignored (lib/alwaysOn.js).
+      enabled: true,
     });
   } catch {
     return null;
