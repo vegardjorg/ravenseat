@@ -200,6 +200,9 @@ export function cmdShow() {
   // SPINNING (lib/trackSpin.js): busy, but no real work. Shown only; nothing is stopped.
   const spinning = require('./lib/trackSpin.js').spinLines(findSpinning(queue, { silent: silentList }), { cli: CLI });
   if (spinning.length) console.log(`${spinning.join('\n')}\n`);
+  // PARK-RELEASE-1: one line when parked tasks released their file claims.
+  const released = L.releasedLines(queue.tasks, { cli: CLI });
+  if (released.length) console.log(`${released.join('\n')}\n`);
   if (a.includes('--grouped')) {
     // Tree: project -> feature -> tasks, narrow enough for a narrow terminal window.
     for (const p of L.groups(

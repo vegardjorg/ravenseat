@@ -12,6 +12,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
 - A fix round's read-first list starts with the files its findings name and leaves out the gate commands and files named only in the gate log tail; first-round lists are unchanged.
 - Changelog entries folded at merge no longer carry task ids, and an entry that looks like behind-the-scenes work stays in `changelog.d/` for the release step instead of landing in CHANGELOG.md.
+- a parked task no longer blocks other tasks on the files it owns; `continue` claims them again when they are free, or waits with the blocker named
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

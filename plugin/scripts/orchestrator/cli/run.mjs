@@ -527,12 +527,15 @@ export async function cmdFill() {
   let triageWaiting = [];
   // U2 (audit P0-4.4): set when a soft start stop lets only a red base's fix task through (L.baseFixPass).
   let onlyBaseFix = null;
+  // PARK-RELEASE-1: held tasks `continue` left waiting whose files are free again claim them now (under the lock).
+  let reclaimed = [];
   // Under the lock: select (selectNext, or --ids) and mark started. With --ids a task that is already running gets
   // only new prompt files (e.g. after make-mission failed); a pending one must be startable now (otherwise start --force
   // on the owner's word first).
   const selected = edit((queue) => {
     // Done focus stages are taken out before the selection (does not change the order: a done stage has no tasks).
     autoCleanFocus(queue, 'fill');
+    reclaimed = L.reclaimReady(queue);
     for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
     const triage = triageState(queue, { uncommitted });
@@ -674,6 +677,8 @@ export async function cmdFill() {
   if (loadMessage) console.log(loadMessage);
   for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
   { const su = L.spaceUse(read()); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
+  if (reclaimed.length) console.log(`CLAIMED AGAIN (continue asked, files free now; off hold): ${reclaimed.join(', ')}`); // PARK-RELEASE-1
+  for (const l of L.releasedLines(read().tasks, { cli: CLI })) console.log(l); // PARK-RELEASE-1
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
   const triageOut = writeTriageSteps(read(), triageSteps, { scratch, head });
