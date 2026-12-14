@@ -299,7 +299,9 @@ function rowErrors(results) {
     if (x?.status !== 'RED' || !Array.isArray(x.errors) || !x.errors.length) continue;
     const named = x.errors.filter((l) => !/:\s*$/.test(String(l)));
     const line = named.find((l) => /error|fail|✗|×|assert/i.test(String(l))) ?? named[0] ?? x.errors[0];
-    out[x.name] = String(line).trim();
+    // Review M1 (security): the row keeps a short, redacted line only, as the full gate's errors do (gates.mjs,
+    // failureSignature.gateExcerpt): normalize redacts secrets first and caps the line at 200 characters.
+    out[x.name] = require('./failureSignature.js').normalize(String(line));
   }
   return Object.keys(out).length ? out : null;
 }

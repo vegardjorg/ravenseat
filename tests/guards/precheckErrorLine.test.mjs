@@ -41,13 +41,27 @@ test('two different repo-guards reds are two signatures, each naming its guard',
   assert.notEqual(seed.id, rename.id);
 });
 
+test('the stored line is redacted and short: a token a check printed never reaches the gate row (review M1)', () => {
+  // A ghp_-shaped fake, built at run time so no secret-shaped literal sits in the source.
+  const token = 'fake-' + 'ghp_' + 'Ab1'.repeat(13);
+  const secret = token.slice('fake-'.length);
+  const long = 'x'.repeat(400);
+  const results = [{ name: 'repo-guards', status: 'RED', errors: [HEADER, `Error: push refused for ${token} ${long}`] }];
+  const errors = P.rowErrors(results);
+  const row = { event: 'gate', kind: 'precheck', track: 'T', failed: ['repo-guards'], errors };
+  assert.ok(errors?.['repo-guards'], 'no error line stored');
+  assert.ok(!JSON.stringify(row).includes(secret), `the token is in the row: ${errors['repo-guards']}`);
+  assert.ok(errors['repo-guards'].length <= 200, `the stored line is ${errors['repo-guards'].length} characters`);
+});
+
 test('only red checks get a line; no red check gives no errors at all', () => {
   const results = [
     { name: 'eslint', status: 'GREEN' },
     { name: 'repo-guards', status: 'RED', errors: [HEADER, 'hermeticEnv: tests/orchestrator/x.test.ts: 1 hit(s), baseline 0'] },
     { name: 'later', status: 'NOT RUN' },
   ];
-  assert.deepEqual(P.rowErrors(results), { 'repo-guards': 'hermeticEnv: tests/orchestrator/x.test.ts: 1 hit(s), baseline 0' });
+  // Stored normalized (numbers <n>), as the full gate's excerpt is.
+  assert.deepEqual(P.rowErrors(results), { 'repo-guards': 'hermeticEnv: tests/orchestrator/x.test.ts: <n> hit(s), baseline <n>' });
   assert.equal(P.rowErrors([{ name: 'eslint', status: 'GREEN' }]), null);
   assert.deepEqual(P.rowErrors([{ name: 'x', status: 'RED', errors: ['only a header:'] }]), { x: 'only a header:' });
 });
