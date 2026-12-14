@@ -65,6 +65,23 @@ describe('reviewPoints', () => {
     expect(R.reviewPoints({ o, type: 'reviewer', missionText: mission })).toEqual({ criteria: 0, checks: 3 });
     expect(R.reviewPoints({ o: { id: 'B' }, type: 'reviewer-gap' })).toEqual({ criteria: 0, checks: 0 });
   });
+
+  it("leaves out the template's own delivery checklist", () => {
+    const text = [mission, '## Before you deliver (checklist)', '- [ ] Changed only your owned files', '- [ ] Precheck green'].join('\n');
+    expect(R.reviewPoints({ o, type: 'reviewer', missionText: text }).checks).toBe(3);
+  });
+
+  it('counts the open folded parts for reviewer-gap', () => {
+    const queue = {
+      tasks: [
+        { id: 'A', acceptance: ['one'] },
+        { id: 'P2', status: 'cancelled', folded_into: 'A', fold: { part: 'A.2' }, acceptance: ['x', 'y'], done_when: 'npm t' },
+        { id: 'P3', status: 'done', folded_into: 'A', fold: { part: 'A.3' }, acceptance: ['z'] },
+      ],
+    };
+    // A's one criterion, plus the open part's two and its done command; the done part is not asked about.
+    expect(R.reviewPoints({ o: queue.tasks[0], type: 'reviewer-gap', queue }).criteria).toBe(4);
+  });
 });
 
 describe('reviewerPrompt budget', () => {

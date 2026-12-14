@@ -651,6 +651,11 @@ function reviewerBudget(points, { floor = REVIEW_BUDGET.floor } = {}) {
 
 /** A checklist point in the mission: `- [ ] ...` or `- [x] ...` (also `*`). */
 const CHECKLIST_RE = /^\s*[-*]\s+\[[ xX]\]\s+\S/;
+/**
+ * The mission template's own delivery checklist ("Before you deliver"), the same on every track: not counted, or every
+ * review would get the same raised budget. Only the task's own checklist points count.
+ */
+const GENERIC_CHECKLIST = /^Before you deliver\b/i;
 
 /**
  * What the reviewer has to answer point by point. criteria: reviewer-gap's acceptance lines (the criteria, the done
@@ -668,7 +673,13 @@ function reviewPoints({ o, type, queue = null, missionText = null }) {
       for (const p of require('./foldParts.js').partsOf(queue, o.id))
         if (p.status !== 'done' && typeof p.fold?.part === 'string') criteria += DC.acceptanceList(p).length + hasDone(p);
   }
-  const checks = typeof missionText === 'string' ? missionText.split(/\r?\n/).filter((l) => CHECKLIST_RE.test(l)).length : 0;
+  let checks = 0;
+  let generic = false;
+  for (const l of typeof missionText === 'string' ? missionText.split(/\r?\n/) : []) {
+    const h = /^#{1,6}\s+(.*)$/.exec(l);
+    if (h) generic = GENERIC_CHECKLIST.test(h[1]);
+    else if (!generic && CHECKLIST_RE.test(l)) checks++;
+  }
   return { criteria, checks };
 }
 
