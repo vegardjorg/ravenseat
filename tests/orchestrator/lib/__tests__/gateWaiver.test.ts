@@ -30,6 +30,11 @@ const timeout = (over: Entry = {}): Entry =>
   run({ id: 'run-t', ok: false, timed_out: true, timed_out_gates: [commands[1]], failed: [commands[1]], ...over });
 const red = (over: Entry = {}): Entry => run({ id: 'run-r', ok: false, failed: [commands[1]], ...over });
 const task = (over: Entry = {}) => ({ id: 'X', status: 'review', ...over });
+/** GATE-WAIT-1: receive's entry for a gate whose wait for a slot gave up (cli/merge/receiveChecks.mjs recordWaitGaveUp). */
+const waitGaveUp = (over: Entry = {}): Entry => ({
+  id: 'wgu-1', time: '2026-12-13T10:30:00.000Z', by: 'receive', writer: 'orchestrator', sha: tip, kind: 'wait-gave-up',
+  state: 'timeout', ok: null, ran: false, task: 'X', gate_setup: setupHash, commands: [...commands], reason: 'slot wait ran out', ...over,
+});
 
 describe('GATE-STATE-1: the newest gate decision on a tip wins (standingDeferral)', () => {
   it('a deferral alone stands (DEFER-MERGE-1 as before)', () => {
@@ -103,6 +108,40 @@ describe('GATE-STATE-1 (B2): batch merge reads the waiver from the evidence stor
     expect(BM.tipGate(forged, tip, [], q)).toBe('missing');
     const forgedTimeout = task({ gate_check: { ok: null, tip, state: 'timeout', evidence_id: 'run-r' } });
     expect(BM.tipGate(forgedTimeout, tip, [red()], q)).toBe('red');
+  });
+
+  it('GATE-WAIT-1: a gate whose slot wait gave up is timeout through receive\'s store entry, never through gate_check', () => {
+    const gaveUp = waitGaveUp();
+    expect(BM.standingWaitGaveUp(task(), tip, [gaveUp], q)).toBe(gaveUp);
+    expect(BM.receiveWaived(task(), tip, [gaveUp], q)).toBe('timeout');
+    expect(BM.tipGate(task(), tip, [gaveUp], q)).toBe('timeout');
+    // gate_check alone (state timeout, no evidence_id) waives nothing.
+    const forged = task({ gate_check: { ok: null, tip, state: 'timeout', exit: 3 } });
+    expect(BM.tipGate(forged, tip, [], q)).toBe('missing');
+  });
+
+  it('GATE-WAIT-1: a newer trusted run decides; a deferral still says deferred; a real red stays red', () => {
+    expect(BM.tipGate(task(), tip, [waitGaveUp(), run()], q)).toBe('green');
+    expect(BM.tipGate(task(), tip, [waitGaveUp(), red()], q)).toBe('red');
+    expect(BM.tipGate(task(), tip, [red(), waitGaveUp()], q)).toBe('red');
+    expect(BM.receiveWaived(task(), tip, [waitGaveUp(), deferral()], q)).toBe('deferred');
+    expect(BM.standingWaitGaveUp(task(), tip, [waitGaveUp(), timeout()], q)).toBeNull();
+    expect(BM.receiveWaived(task(), tip, [waitGaveUp(), timeout()], q)).toBe('timeout');
+  });
+
+  it('GATE-WAIT-1: the entry matches only this task, tip, setup, command list and ravenseat as writer; a gate-red block voids it', () => {
+    for (const e of [
+      waitGaveUp({ task: 'Y' }),
+      waitGaveUp({ sha: 'b'.repeat(40) }),
+      waitGaveUp({ gate_setup: 'fake-setup-2' }),
+      waitGaveUp({ commands: [commands[0]] }),
+      waitGaveUp({ writer: 'track' }),
+      waitGaveUp({ ran: true }),
+      waitGaveUp({ state: 'deferred' }),
+      waitGaveUp({ kind: 'deferred' }),
+    ])
+      expect(BM.receiveWaived(task(), tip, [e], q)).toBeNull();
+    expect(BM.receiveWaived(task({ blocks: [{ code: 'gate-red' }] }), tip, [waitGaveUp()], q)).toBeNull();
   });
 
   it('mergeReady (the auto batch count only) still reads the record in queue.json', () => {

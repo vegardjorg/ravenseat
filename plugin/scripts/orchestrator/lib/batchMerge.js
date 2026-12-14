@@ -114,7 +114,28 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
  * @param {{ commands: string[], setupHash: string }} q the track's quick commands and the current setup hash
  * @returns {object|null} the deferral entry, or null
  */
-function standingDeferral(o, tip, entries, { commands = [], setupHash = null } = {}) {
+function standingDeferral(o, tip, entries, q = {}) {
+  return standingReceiveEntry(o, tip, entries, q, 'deferred', 'deferred');
+}
+
+/** GATE-WAIT-1: the kind of receive's store entry for a gate whose wait for a slot gave up (receiveChecks.mjs recordWaitGaveUp). */
+const WAIT_GAVE_UP_KIND = 'wait-gave-up';
+
+/**
+ * GATE-WAIT-1: receive's entry for a quick gate on exactly this tip whose wait for a gate queue slot or the evidence lock
+ * gave up (cli/merge/receiveChecks.mjs waitGaveUp, recordWaitGaveUp: kind 'wait-gave-up', state 'timeout', ran false),
+ * that still stands: the same match and the same "a newer trusted run decides" rule as standingDeferral. Pure.
+ * @returns {object|null} the entry, or null
+ */
+function standingWaitGaveUp(o, tip, entries, q = {}) {
+  return standingReceiveEntry(o, tip, entries, q, WAIT_GAVE_UP_KIND, 'timeout');
+}
+
+/**
+ * The newest receive entry of `kind` (state `state`, ok null, ran false, writer orchestrator) for this task, tip, setup
+ * hash and command list, while no trusted quick/full run on the tip came after it and no gate-red block is open. Pure.
+ */
+function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null } = {}, kind, state) {
   if (!tip || !o?.id) return null;
   if ((o.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to)) return null;
   const GE = require('./gateEvidence.js');
@@ -123,7 +144,7 @@ function standingDeferral(o, tip, entries, { commands = [], setupHash = null } =
   let at = -1;
   list.forEach((e, i) => {
     if (
-      e && e.kind === 'deferred' && e.writer === GE.WRITER && e.state === 'deferred' && e.ok === null && e.ran === false &&
+      e && e.kind === kind && e.writer === GE.WRITER && e.state === state && e.ok === null && e.ran === false &&
       e.sha === tip && e.task === o.id && e.gate_setup === setupHash && Array.isArray(e.commands) && e.commands.join('\n') === want
     )
       at = i;
@@ -140,8 +161,9 @@ function standingDeferral(o, tip, entries, { commands = [], setupHash = null } =
  * batch's full gate on the chain is its verdict. GATE-STATE-1 (B2): read only from ravenseat's evidence store, as solo
  * merge does: the newest trusted quick/full entry on the tip (`known`, the same query as mergeChecks mergeGateKnown)
  * decides when it is green (null here) or red for another reason than the time budget (null); a deferral counts only
- * while it is newer than that entry (standingDeferral), else a time-out-only entry is 'timeout'. A wait for a slot that
- * gave up leaves no entry, so it is no waiver here (the task merges solo, where the gate runs). Pure.
+ * while it is newer than that entry (standingDeferral), else a time-out-only entry is 'timeout'. GATE-WAIT-1: a wait for a
+ * slot that gave up is 'timeout' too, through receive's own store entry for it (standingWaitGaveUp), never through
+ * gate_check in queue.json. Pure.
  * @param {object} o the task
  * @param {string|null} tip its branch tip
  * @param {object[]} entries the evidence store's entries
@@ -155,7 +177,8 @@ function receiveWaived(o, tip, entries, { commands = [], setupHash = null } = {}
   if (known?.ok === true) return null;
   if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only) return null;
   if (standingDeferral(o, tip, entries, { commands, setupHash })) return 'deferred';
-  return known ? 'timeout' : null;
+  if (known) return 'timeout';
+  return standingWaitGaveUp(o, tip, entries, { commands, setupHash }) ? 'timeout' : null;
 }
 
 /**
@@ -1423,6 +1446,8 @@ module.exports = {
   teeArgs,
   receiveWaived,
   standingDeferral,
+  standingWaitGaveUp,
+  WAIT_GAVE_UP_KIND,
   recordWaived,
   tipGate,
   staleCap,

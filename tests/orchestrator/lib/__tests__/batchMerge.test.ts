@@ -813,10 +813,17 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     setup_hash: quickSetup(), gates: ['node check.js'], ok: false, timed_out: true, timed_out_gates: ['node check.js'], failed: ['node check.js'],
   });
 
-  it('(1) a receive gate deferred (wide) or stopped at its budget joins the batch, as receive says the batch gate decides', async () => {
+  /** GATE-WAIT-1: receive's entry for a gate whose wait for a slot gave up (receiveChecks.mjs recordWaitGaveUp). */
+  const waitGaveUpEntry = (task: string, sha: string) => ({
+    id: `wgu-${task}`, time: new Date().toISOString(), by: 'receive', writer: 'orchestrator', sha, kind: 'wait-gave-up', state: 'timeout',
+    ok: null, ran: false, task, gate_setup: quickSetup(), commands: ['node check.js'], reason: 'the run did not complete',
+  });
+
+  it('(1) a receive gate deferred (wide), stopped at its budget or whose slot wait gave up joins the batch, as receive says the batch gate decides', async () => {
     const p = project({ gateEvidence: { mode: 'own' } });
     const a = p.track('A', { 'a.txt': 'A\n' });
     const b = p.track('B', { 'b.txt': 'B\n' });
+    const c = p.track('C', { 'c.txt': 'C\n' });
     // receive's records (cli/merge/receiveChecks.mjs): the deferral and the time-out are in the evidence store as well.
     Object.assign(p.tasks.find((t) => t.id === 'A') as Task, {
       gate_check: { ok: null, kind: 'quick', tip: a, ran: false, state: 'deferred', deferred: 'batch gate', reason: 'wide' },
@@ -824,15 +831,20 @@ describe('RV-BM2: merge --batch gives honest verdicts (temp repos)', { concurren
     Object.assign(p.tasks.find((t) => t.id === 'B') as Task, {
       gate_check: { ok: null, kind: 'quick', tip: b, ran: true, exit: 3, timed_out: true, state: 'timeout', evidence_id: `run-${b.slice(0, 6)}` },
     });
+    // GATE-WAIT-1: C's receive gate never started (its slot wait gave up: exit 3, no evidence_id).
+    Object.assign(p.tasks.find((t) => t.id === 'C') as Task, {
+      gate_check: { ok: null, kind: 'quick', tip: c, ran: true, exit: 3, timed_out: true, state: 'timeout' },
+    });
     p.writeQueue();
-    waiverStore(p.folder, [deferralEntry('A', a), timeoutEntry(b)]);
+    waiverStore(p.folder, [deferralEntry('A', a), timeoutEntry(b), waitGaveUpEntry('C', c)]);
     const r = await p.run('merge', '--batch', '--without-fill');
-    expect(r.out).not.toMatch(/SOLO [AB]:/);
-    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(r.out).not.toMatch(/SOLO [ABC]:/);
+    expect(r.out).toContain('BATCH DONE: 3 task(s)');
     expect(r.code).toBe(0);
     expect(p.ranSteps().filter((s) => s === 'batch-gate')).toHaveLength(1);
     expect(p.find('A').status).toBe('done');
     expect(p.find('B').status).toBe('done');
+    expect(p.find('C').status).toBe('done');
   });
 
   it('(1b) GATE-STATE-1 B2: a deferral only in queue.json (a track can write it) does not join the batch', async () => {
