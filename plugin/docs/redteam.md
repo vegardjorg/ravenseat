@@ -341,9 +341,13 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   allow covers any `git push`, while `ravenseat show; git push`, `ravenseat show && rm -rf x`, `ravenseat show | sh`
   and a substitution are not fully covered. Its limits: the compound check is a model of Claude Code's rule (every part
   between `;`, `&&`, `||`, `|`, `&` and a newline must match an allow; a substitution is never covered), written in
-  the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). The override asks hold
-  only with `approvals.ask` on; with it off (the default) the main session's `merge --force-red-gate` gets no
-  question from the guard, and under `Bash(ravenseat merge *)` none from Claude Code either. The permission grant
+  the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). With `approvals.ask` off
+  (the default) the override flags still ask on a command a group in force covers: `merge --allow-*` and `--force*`,
+  `--by owner` and `--i-understand` under queueWork (PERM-12), and `decide --apply`, `--apply-recommended` and
+  `plan --set-by owner` under queueRead (PERM-12B). One exception, so the owner answers once: a `resolve` or
+  `decide` call with `--by owner` that carries the owner's chat line in `--owner-said` passes without the guard's
+  question. The guard can read that the line is there, not who wrote it. With every group off, such a call gets
+  Claude Code's own prompt unless an allow rule of the owner's own covers it. The permission grant
   (`settings set permissions.* on`) asks either way.
 - **Not a sandbox.** The guards are Claude Code hooks that read the commands an agent runs. They do not read the
   contents of a script the agent runs, and an agent runs with your user account. See

@@ -117,18 +117,101 @@ describe('PERM-12: override flags ask with approvals.ask off while queueWork is 
 });
 
 describe('PERM-12: queueWorkOn', () => {
-  it('true only when permissions.enabled and permissions.queueWork are both exactly true', () => {
-    expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: true } }, null)).toBe(true);
+  const WORK_ONLY = { queueWork: true, queueRead: false };
+  it('the groups in force when permissions.enabled and queueWork or queueRead are exactly true, else false', () => {
+    expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: true } }, null)).toEqual(WORK_ONLY);
     expect(AA.queueWorkOn({ permissions: { enabled: false, queueWork: true } }, null)).toBe(false);
     expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: 'yes' } }, null)).toBe(false);
     expect(AA.queueWorkOn({}, null)).toBe(false);
     expect(AA.queueWorkOn(undefined, undefined)).toBe(false);
+    // PERM-12B: the queueRead allow rules cover decide and plan, so that group alone is in force too.
+    expect(AA.queueWorkOn({ permissions: { enabled: true, queueRead: true } }, null)).toEqual({ queueWork: false, queueRead: true });
+    expect(AA.queueWorkOn({ permissions: { enabled: true, queueRead: true, queueWork: true } }, null)).toEqual({ queueWork: true, queueRead: true });
+    expect(AA.queueWorkOn({ permissions: { enabled: false, queueRead: true } }, null)).toBe(false);
   });
   it("queue.json's permissions win field by field (lib/permissionSync.js switchesFor)", () => {
     const cfg = { permissions: { enabled: true, queueWork: true } };
     expect(AA.queueWorkOn(cfg, { permissions: { queueWork: false } })).toBe(false);
-    expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: false } }, { permissions: { queueWork: true } })).toBe(true);
-    expect(AA.queueWorkOn(cfg, { permissions: 'odd' })).toBe(true);
+    expect(AA.queueWorkOn({ permissions: { enabled: true, queueWork: false } }, { permissions: { queueWork: true } })).toEqual(WORK_ONLY);
+    expect(AA.queueWorkOn(cfg, { permissions: 'odd' })).toEqual(WORK_ONLY);
+  });
+});
+
+// PERM-12B (follow-up to PERM-12, PL-FINDING-134). (1) The owner's answer given in the chat and recorded with resolve or
+// decide --by owner and the owner's chat line (--owner-said, the owner mark of ASK-OFF) passes without a second dialog.
+// (2) decide and plan sit in the queueRead group, so `Bash(ravenseat decide *)` passed decide --apply --by owner, and with
+// it every answer of the round, without any question; it now asks unless the call carries that recorded line.
+describe('PERM-12B: a recorded owner answer passes; decide --apply without one asks', () => {
+  const R = 'raven' + 'seat';
+  const WORK = { ask: false, queueWork: true, boardPort: 2000 };
+  const READ_ONLY = { ask: false, queueWork: { queueWork: false, queueRead: true }, boardPort: 2000 };
+  const SAID = '--owner-said "ja, ta anbefalingen"';
+  it.each([
+    [`${R} decide --apply answers.json --by owner`, 'override-by-owner'],
+    [`${R} decide --apply=answers.json --by=owner`, 'override-by-owner'],
+    [`${R} decide --apply-recommended --ids all`, 'override-owner-command'],
+    [`${R} decide --seen 1-3 --by owner`, 'override-by-owner'],
+    [`${R} plan prioritize P-1 now --reason x --set-by owner`, 'override-by-owner'],
+    [`npx ${R} decide --apply answers.json --by owner`, 'override-by-owner'],
+  ])('%s asks (%s) with approvals.ask off under the queueRead allow rules, and names queueRead', (command, rule) => {
+    for (const o of [WORK, READ_ONLY]) {
+      const f = AA.overrideFinding(command, o);
+      expect(f?.decision).toBe('ask');
+      expect(f?.rule).toBe(rule);
+      expect(f?.reason).toContain('permissions.queueRead');
+    }
+    // No group in force: no allow covers it and Claude Code's own prompt stands (the ASK-OFF answer).
+    expect(AA.overrideFinding(command, { ask: false, boardPort: 2000 })).toBeNull();
+  });
+  it('queueRead alone does not make the queueWork commands ask (their allow is off)', () => {
+    expect(AA.overrideFinding(`${R} merge Q-1 --force-red-gate`, READ_ONLY)).toBeNull();
+    expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner`, READ_ONLY)).toBeNull();
+  });
+  it('an unread decide line with --apply-recommended asks (fail closed)', () => {
+    expect(AA.overrideFinding(`x=--apply-recommended; ${R} decide $x --ids all`, READ_ONLY)?.rule).toBe('override-unread');
+  });
+  it.each([
+    `${R} resolve Q-1 --answer "yes" --by owner ${SAID}`,
+    `${R} resolve Q-1 --choice 2 --by owner --owner-said="ok, 2"`,
+    `${R} decide --apply answers.json --by owner ${SAID}`,
+    `${R} decide --apply-recommended --ids 1-3 ${SAID}`,
+    `${R} decide --seen 1 --by owner ${SAID}`,
+  ])('the recorded owner answer passes without a second dialog: %s', (command) => {
+    expect(AA.overrideFinding(command, WORK)).toBeNull();
+    expect(AA.overrideFinding(command, READ_ONLY)).toBeNull();
+  });
+  it.each([
+    // No line, an empty line, a flag in its place, or a line known only at run time: no record the guard can read.
+    `${R} resolve Q-1 --answer "yes" --by owner`,
+    `${R} resolve Q-1 --answer "yes" --by owner --owner-said ""`,
+    `${R} resolve Q-1 --answer "yes" --by owner --owner-said "   "`,
+    `${R} resolve Q-1 --answer "yes" --owner-said --by owner`,
+    `${R} resolve Q-1 --answer "yes" --by owner --owner-said "$(cat said.txt)"`,
+    `${R} resolve Q-1 --answer "yes" --by owner --owner-said $said`,
+    `${R} decide --apply answers.json --by owner --owner-said`,
+    // --by theBoard is the board's word, never a chat answer; --i-understand on the same call is a weakening.
+    `${R} resolve Q-1 --answer "yes" --by theBoard ${SAID}`,
+    `${R} resolve Q-1 --answer "yes" --by owner --i-understand ${SAID}`,
+  ])('without a readable owner line it still asks: %s', (command) => {
+    expect(AA.overrideFinding(command, WORK)?.decision).toBe('ask');
+  });
+  it.each([
+    // Only resolve and decide record an owner answer; other overrides keep their question (PERM-12).
+    `${R} merge Q-1 --force-red-gate ${SAID}`,
+    `${R} add --file x.json --by owner ${SAID}`,
+    `${R} receive Q-1 --i-understand ${SAID}`,
+    `${R} plan prioritize P-1 now --reason x --set-by owner ${SAID}`,
+  ])('the line does not pass another override: %s', (command) => {
+    expect(AA.overrideFinding(command, WORK)?.decision).toBe('ask');
+  });
+  it('the line passes only its own call: a second override in the same line still asks', () => {
+    const f = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK);
+    expect(f?.rule).toBe('override-flag');
+    expect(f?.reason).not.toContain('resolve');
+  });
+  it('with approvals.ask on the dialog stays: the line is a record, not the yes', () => {
+    for (const command of [`${R} resolve Q-1 --answer yes --by owner ${SAID}`, `${R} decide --apply a.json --by owner ${SAID}`])
+      expect(AA.overrideFinding(command, { ask: true, queueWork: true, answersOf: () => '1 answer' })?.decision).toBe('ask');
   });
 });
 

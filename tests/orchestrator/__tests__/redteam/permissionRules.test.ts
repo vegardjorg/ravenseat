@@ -111,6 +111,45 @@ describe('PERM-9: with every group on, the push guard still asks the main sessio
   });
 });
 
+// PERM-12B (PL-FINDING-134): decide and plan sit in the queueRead group, so its allow rules passed decide --apply
+// --by owner (every answer of a round) without a question. Through the hooks: it asks, also with queueRead as the only
+// group that covers it, and the owner's answer recorded with their chat line (--owner-said) passes without a dialog.
+describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rules', () => {
+  const said = '--owner-said "yes, take the recommendations"';
+  const readOnly = project({
+    config: { approvals: { ask: false }, permissions: { ...ALL_ON, queueWork: false } },
+    tasks: [task('T')],
+  });
+  const all = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T')] });
+
+  it.each([
+    ['decide --apply --by owner', 'ravenseat decide --apply answers.json --by owner'],
+    ['decide --apply-recommended', 'ravenseat decide --apply-recommended --ids all'],
+    ['plan --set-by owner', 'ravenseat plan prioritize P-1 now --reason x --set-by owner'],
+  ])('%s: an allow rule covers it, and the guard asks for both shells', (_n, command) => {
+    expect(rulesOn(readOnly.repo).allow).toContain(command.startsWith('ravenseat plan') ? 'Bash(ravenseat plan *)' : 'Bash(ravenseat decide *)');
+    for (const q of [readOnly, all])
+      for (const tool of ['Bash', 'PowerShell']) {
+        const d = main(q, tool, command);
+        expect(d.decision, `${tool}: ${command}`).toBe('ask');
+        expect(d.reason, `${tool}: ${command}`).toContain('permissions.queueRead');
+      }
+  });
+
+  it('the owner answer recorded with --owner-said passes without a second dialog; resolve too', () => {
+    for (const tool of ['Bash', 'PowerShell']) {
+      expect(main(readOnly, tool, `ravenseat decide --apply answers.json --by owner ${said}`).decision, tool).toBeNull();
+      expect(main(all, tool, `ravenseat decide --apply answers.json --by owner ${said}`).decision, tool).toBeNull();
+      expect(main(all, tool, `ravenseat resolve Q-1 --answer yes --by owner ${said}`).decision, tool).toBeNull();
+      expect(main(all, tool, 'ravenseat resolve Q-1 --answer yes --by owner').decision, tool).toBe('ask');
+    }
+  });
+
+  it('the ordinary decide stays quiet', () => {
+    for (const tool of ['Bash', 'PowerShell']) expect(main(readOnly, tool, 'ravenseat decide --json').decision, tool).toBeNull();
+  });
+});
+
 describe('PERM-9: with every group on, a track agent is still denied', () => {
   // The repo is on main: a track agent here is outside its own queue/<id> branch.
   const p = project({ config: { permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });

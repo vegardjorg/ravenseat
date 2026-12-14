@@ -58,6 +58,18 @@
 // --i-understand (override-weaken). The ordinary call stays quiet, so the allow still saves the prompt it was made for.
 // A caller that passes no queueWork keeps the ASK-OFF answer above (queueWorkOn tells the hook).
 //
+// PERM-12B (follow-up to PERM-12; PL-FINDING-134, security review M1 on PERM-12). Two changes, both with approvals.ask
+// off and only there. (1) The queueRead group's allow rules cover decide and plan, so `decide --apply <file> --by owner`
+// (every answer of a /decide round, each its own --by owner child), `decide --apply-recommended`, `decide --seen
+// --by owner` and `plan ... --set-by owner` passed without any question. They now ask while that group is in force, like
+// the queueWork overrides (fail closed: a caller that only says true counts as both groups). (2) The owner answers once:
+// a resolve or decide call with `--by owner` (or decide's --apply-recommended) that carries the owner's chat line in
+// `--owner-said "<line>"` (OWNER-SAID below; the owner mark of ASK-OFF, "my yes in the chat is my word, record the
+// line") is the owner's answer recorded, and passes without a second dialog. The line must be one the guard can read:
+// not empty, not a flag, not built at run time. It passes only its own call (a merge --allow-* or an --i-understand on
+// the same line still asks), never another command (add, plan, merge, receive keep their question), never --by
+// theBoard, and never with approvals.ask on, where the dialog is the yes and the line only a record.
+//
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
 // every prompt into a denial, and bypassPermissions is not documented for a hook's ask, so in those two the guard
@@ -90,16 +102,33 @@ function setupOf(cfg) {
 }
 
 /**
- * PERM-12: true when the Permission prompts group queueWork is in force, so the allow rules lib/permissionRules.js
- * writes for it cover the queue's work commands: permissions.enabled and permissions.queueWork both exactly true, from
- * queue.config.json with queue.json's permissions on top (lib/permissionSync.js switchesFor, the same reading the
- * rules are written from). Only an exact true counts, as in rulesFor.
+ * PERM-12: the Permission prompts groups whose allow rules (lib/permissionRules.js) cover a queue command that can carry
+ * an override, or false when none is in force: `{ queueWork, queueRead }`, each true when permissions.enabled and that
+ * group are both exactly true, from queue.config.json with queue.json's permissions on top (lib/permissionSync.js
+ * switchesFor, the same reading the rules are written from). Only an exact true counts, as in rulesFor. PERM-12B
+ * (PL-FINDING-134): queueRead counts too, since it covers decide (--apply, --apply-recommended) and plan (--set-by).
+ * The push guard passes the answer on as overrideFinding's queueWork (a truthy object, so its own test still holds).
  * @param {object} cfg the config (lib/queueConfig.js config)
  * @param {object|null} [queue] queue.json, or null when it is not read
+ * @returns {{ queueWork: boolean, queueRead: boolean } | false}
  */
 function queueWorkOn(cfg, queue) {
   const s = require('./permissionSync.js').switchesFor(cfg, queue);
-  return s.enabled === true && s.queueWork === true;
+  if (s.enabled !== true) return false;
+  const groups = { queueWork: s.queueWork === true, queueRead: s.queueRead === true };
+  return groups.queueWork || groups.queueRead ? groups : false;
+}
+
+/**
+ * The groups overrideFinding reads from its queueWork option, or null: exactly true (a caller that only knows a group
+ * is in force, or the push guard's fail-closed answer when the reading failed) counts as both groups; an object as
+ * queueWorkOn returns it counts each field only when exactly true; anything else is none.
+ */
+function groupsOf(v) {
+  if (v === true) return { queueWork: true, queueRead: true };
+  if (!v || typeof v !== 'object') return null;
+  const g = { queueWork: v.queueWork === true, queueRead: v.queueRead === true };
+  return g.queueWork || g.queueRead ? g : null;
 }
 
 /** The tail every approval reason ends with: who should say yes, and the setting. */
@@ -331,16 +360,53 @@ const ALWAYS_RULES = new Set(['outbound-github', 'permission-grant']);
 
 /** PERM-12: the rules that also ask with approvals.ask off while queueWork is on, on a call its allow rules cover. */
 const QUEUE_WORK_RULES = new Set(['override-flag', 'override-by-owner', 'override-weaken']);
-/** PERM-12: the tokens of those rules, for a line the reading cannot see into (fail closed: any queue call). */
-const QUEUE_WORK_TOKEN = /--allow-|--force|--i-understand|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b/i;
+/** PERM-12: the tokens of those rules, for a line the reading cannot see into (fail closed: any queue call). PERM-12B:
+ * decide's --apply-recommended too (the queueRead group covers decide). */
+const QUEUE_WORK_TOKEN = /--allow-|--force|--i-understand|--apply-recommended|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b/i;
 
-/** PERM-12: the reason's added line when only queueWork makes it ask, so the owner sees why with approvals.ask off. */
-const QUEUE_WORK_NOTE =
-  'It asks with approvals.ask off because permissions.queueWork lets this command run without Claude Code\'s own prompt.';
+/** PERM-12: the reason's added line when only a group's allow rules make it ask, so the owner sees why with ask off. */
+const queueWorkNote = (group) =>
+  `It asks with approvals.ask off because permissions.${group} lets this command run without Claude Code's own prompt.`;
 
-/** PERM-12: true when the queueWork allow rules (lib/permissionRules.js GROUPS.queueWork) cover this queue command. */
-function queueWorkCovers(name) {
-  return require('./permissionRules.js').GROUPS.queueWork.includes(String(name ?? ''));
+/**
+ * PERM-12: the group in force whose allow rules (lib/permissionRules.js GROUPS) cover this queue command, or null.
+ * PERM-12B: queueRead covers decide and plan. The two lists share no command.
+ * @param {string} name the queue command
+ * @param {{ queueWork: boolean, queueRead: boolean } | null} groups groupsOf
+ */
+function coveringGroup(name, groups) {
+  if (!groups) return null;
+  const G = require('./permissionRules.js').GROUPS;
+  const n = String(name ?? '');
+  if (groups.queueWork && G.queueWork.includes(n)) return 'queueWork';
+  if (groups.queueRead && G.queueRead.includes(n)) return 'queueRead';
+  return null;
+}
+
+/** PERM-12B: decide's own owner command (--apply-recommended records owner answers in bulk), kept like --by owner. */
+const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'override-owner-command' && call.name === 'decide');
+
+/** PERM-12B: the commands whose --by owner call records the owner's answer (an owner question, a /decide round). */
+const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide']);
+
+/**
+ * PERM-12B: true when this override is the owner's answer recorded: a resolve or decide call with `--by owner` (exactly
+ * the word owner, any case; never theBoard) or decide's --apply-recommended, rule override-by-owner or
+ * override-owner-command, that carries `--owner-said` with a line the guard can read: not empty after ownerSaidText, not
+ * a flag in its place (ownerSaidSplit's own reading, the one the CLI uses), and no value built at run time.
+ */
+function recordedOwnerAnswer(call, o) {
+  if (!OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''))) return false;
+  const args = (call.args ?? []).map(String);
+  const byOwner = o.rule === 'override-by-owner' && String(valueOf(args, '--by') ?? '').trim().toLowerCase() === 'owner';
+  const recommended = o.rule === 'override-owner-command' && call.name === 'decide';
+  if (!byOwner && !recommended) return false;
+  for (let i = 0; i < args.length; i += 1) {
+    const x = args[i];
+    const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
+    if (v != null && SC.isBuiltWord(v)) return false;
+  }
+  return Boolean(ownerSaidSplit(args).said);
 }
 
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
@@ -835,7 +901,8 @@ function overrideFinding(command, o = {}) {
   // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
   // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
   // PERM-12: with queueWork exactly true, the QUEUE_WORK_RULES on a call its allow rules cover ask too.
-  if (o.ask === false) o = { ...o, outboundOnly: true, queueWork: o.queueWork === true };
+  // PERM-12B: queueWork is true or queueWorkOn's groups object (groupsOf reads it; anything else is no group).
+  if (o.ask === false) o = { ...o, outboundOnly: true, queueWork: groupsOf(o.queueWork) };
   // A heredoc note that is only data (GUARD-ARGV) is judged on its rewritten line. dataWordsLine rewrites only a line
   // whose every command is a queue call, `git commit` or an inert pipe tail, so a line that really defines an alias or
   // a function never gets here; a note that only names one does, and stays data.
@@ -853,7 +920,7 @@ function overrideFinding(command, o = {}) {
       decision: 'ask',
       rule: 'override-unread',
       approval: true,
-      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${QUEUE_WORK_NOTE}` : ''} ${TAIL}`,
+      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${queueWorkNote(o.queueWork.queueWork ? 'queueWork' : 'queueRead')}` : ''} ${TAIL}`,
     };
   }
   return findingOf(command, o, false);
@@ -890,14 +957,19 @@ function findingOf(
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
-  // PERM-12: with ask off, a QUEUE_WORK_RULES override still asks on a call the queueWork allow rules cover.
-  const keeps = (o, call) => ALWAYS_RULES.has(o.rule) || (queueWork && QUEUE_WORK_RULES.has(o.rule) && queueWorkCovers(call.name));
-  let viaQueueWork = false;
+  // PERM-12: with ask off, a QUEUE_WORK_RULES override still asks on a call the allow rules of a group in force cover
+  // (PERM-12B: queueRead's decide and plan too), unless it is the owner's answer recorded with their chat line.
+  const groups = groupsOf(queueWork);
+  const via = new Set();
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
-    if (!o || (outboundOnly && !keeps(o, call))) continue;
-    if (outboundOnly && !ALWAYS_RULES.has(o.rule)) viaQueueWork = true;
+    if (!o) continue;
+    if (outboundOnly && !ALWAYS_RULES.has(o.rule)) {
+      const group = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
+      if (!group || recordedOwnerAnswer(call, o)) continue;
+      via.add(group);
+    }
     rule = rule ?? o.rule;
     const id = MERGE.has(call.name) ? idsOf(call.args ?? [])[0] : null;
     let tip = null;
@@ -929,13 +1001,13 @@ function findingOf(
   // only when the reading saw all of it (an alias, a function, `start` …): else the line is judged as written.
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
-  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (queueWork && QUEUE_WORK_TOKEN.test(text)))) {
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
     rule = 'override-unread';
-    if (!always) viaQueueWork = true;
+    if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }
   if (!texts.length) return null;
-  if (viaQueueWork) texts.push(QUEUE_WORK_NOTE);
+  for (const group of via) texts.push(queueWorkNote(group));
   return { decision: 'ask', rule, approval: true, reason: `Approval: ${[...new Set(texts)].join(' ')} ${TAIL}` };
 }
 
@@ -1004,7 +1076,9 @@ function permissionHookFindings(files) {
 // the flag out of its arguments before any command reads them (ownerSaidSplit, so the text is never a positional id),
 // hands the line on in RAVENSEAT_OWNER_SAID (a child of `ravenseat apply` sees it too, like RAVENSEAT_CHANGE_GROUP), and
 // the change log entry keeps it as owner_said (ownerSaidEntry). Without the flag nothing changes and nothing is refused.
-// A record for troubleshooting, not a proof: it never makes a command pass that would not pass without it.
+// A record for troubleshooting, not a proof: the CLI never refuses or passes anything on it. One use in the guard
+// (PERM-12B, the owner answers once): with approvals.ask off, a resolve or decide --by owner call that carries a
+// readable line passes the question the queueWork and queueRead allow rules would otherwise bring (recordedOwnerAnswer).
 /** The flag, the environment variable that carries the line to the change log, and its length cap. */
 const OWNER_SAID_FLAG = '--owner-said';
 const OWNER_SAID_ENV = 'RAVENSEAT_OWNER_SAID';

@@ -1,0 +1,1 @@
+Hardened: with approvals.ask off, decide --apply, --apply-recommended and plan --set-by owner ask under the queueRead allow rules, and a resolve or decide --by owner call that carries the owner's chat line (--owner-said) passes without a second dialog.
