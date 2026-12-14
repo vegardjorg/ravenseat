@@ -116,9 +116,26 @@ const RUNNERS = new Set([
 /**
  * Commands that never run their arguments as code: a quoted argument of theirs is data, so `grep "apply_patch" a.js` and
  * `git commit -m "apply_patch fix"` are not a patch (CX-SEC-1: the old reader split on every quote and denied them).
- * git counts only without `-c`/`--config-env`, which can define an alias that runs a shell command.
+ * git counts only for a subcommand in GIT_DATA and without `-c`/`--config-env`/`--exec-path`.
  */
 const DATA_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'git']);
+/**
+ * Fix round 1 (review H1): the git subcommands that run nothing from their arguments. Any other (rebase -x, submodule
+ * foreach, bisect run, an alias) has its quoted arguments read as commands.
+ */
+const GIT_DATA = new Set(['commit', 'log', 'grep', 'show', 'diff']);
+/** git's global options that take the next word as their value. */
+const GIT_VALUE_OPTIONS = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix']);
+
+/** The git subcommand of words (words[0] is git): the first word that is no global option or its value. */
+function gitSubcommand(words) {
+  for (let k = 1; k < words.length; k++) {
+    const t = words[k].text;
+    if (GIT_VALUE_OPTIONS.has(t)) k++;
+    else if (!t.startsWith('-')) return t;
+  }
+  return null;
+}
 /** Commands whose output is their argument or stdin: data too, but not when piped on (`echo '...' | bash` runs it). */
 const ECHO_COMMANDS = new Set(['echo', 'printf', 'cat', 'tee']);
 /** How deep quoted text is read again as a command line (bash -c "sh -c '...'"); deeper counts as a patch (fail closed). */
@@ -136,8 +153,10 @@ const SHELL_PATCH =
  * CX-SEC-1: quote aware, so a quoted argument stays one word of its command; `;`, `&`, `|`, parentheses, braces, a
  * backtick, `$(` and a line break outside quotes start a new command; a backslash escapes the next character; `$'...'`
  * is an ANSI-C quote; the body of a here-document is skipped as the shell skips it (a `'` there opens no quote). A
- * double-quoted `$(` or backtick marks the word `subst` (the shell runs it). Not a full shell parser (no variable,
- * alias or glob expansion): the caller treats what it cannot place as a patch.
+ * double-quoted `$(` or backtick marks the word `subst` (the shell runs it). A command list is marked `piped` when its
+ * output is read on (`|`, `$(...)`, backticks, `<(...)`, `>(...)`) and `writes` when its stdout goes to a file.
+ * Not a full shell parser (no variable, alias or glob expansion, and a script file run on a LATER line or call is not
+ * seen): the caller treats what it cannot place as a patch.
  */
 function simpleCommands(line) {
   const commands = [];
@@ -156,12 +175,19 @@ function simpleCommands(line) {
     } else items.push(word);
     word = null;
   };
+  // Fix round 1 (review H1): the output of a command inside `$(...)`, `<(...)`, `>(...)` or backticks is read by
+  // something else (bash <(echo ...), bash -c "$(echo ...)"), so such a command is marked `piped` like `echo ... | sh`.
+  const open = [];
+  let inTick = false;
+  const outputRead = () => inTick || open.includes('output');
   const endCommand = () => {
     endWord();
     if (items.length) commands.push(items);
     items = [];
+    items.piped = outputRead();
   };
   let i = 0;
+  items.piped = false;
   while (i < line.length) {
     const c = line[i];
     if (c === '\n') {
@@ -190,6 +216,7 @@ function simpleCommands(line) {
       continue;
     }
     if (c === '$' && line[i + 1] === '(') {
+      open.push('output');
       endCommand();
       i += 2;
       continue;
@@ -197,6 +224,15 @@ function simpleCommands(line) {
     if (/[;&|(){}`]/.test(c)) {
       // A single `|` (or `|&`) sends the output to the next command; `||` does not.
       if (c === '|' && line[i + 1] !== '|' && line[i - 1] !== '|') items.piped = true;
+      const last = items.at(-1);
+      if (c === '(' && !word && last?.redir && (last.redir === '<' || last.redir === '>') && /[<>]/.test(line[i - 1])) {
+        // Process substitution: `>(sh)` reads the output of this command, `<(...)` gives its output to this command.
+        items.pop();
+        if (last.redir === '>') items.piped = true;
+        open.push('output');
+      } else if (c === '(') open.push('group');
+      else if (c === ')') open.pop();
+      else if (c === '`') inTick = !inTick;
       endCommand();
       i++;
       continue;
@@ -208,6 +244,8 @@ function simpleCommands(line) {
       endWord();
       const bare = op.replace(/^\d+/, '');
       items.push({ redir: bare });
+      // Review L2: stdout written to a file (> x.sh), which a later command on the line can run.
+      if (['>', '>>', '>|'].includes(bare) && /^1?$/.test(op.slice(0, op.length - bare.length))) items.writes = true;
       if (bare === '<<' || bare === '<<-') wantTag = bare;
       i += op.length;
       continue;
@@ -276,7 +314,8 @@ function names(word, set) {
  */
 function runsPatch(line, depth = 0) {
   if (depth > MAX_DEPTH) return true;
-  return simpleCommands(line).some((items) => {
+  const commands = simpleCommands(line);
+  return commands.some((items) => {
     let index = 0;
     let runner = false;
     // Skip environment assignments, `!`, redirections with their targets, and runner words.
@@ -295,10 +334,17 @@ function runsPatch(line, depth = 0) {
     const name = programName(words[0].text);
     if (names(words[0], PATCH_COMMANDS)) return true;
     if (runner && words.some((w) => names(w, PATCH_COMMANDS))) return true;
-    // git -c can define an alias that runs a shell command (alias.x='!apply_patch'): there any mention counts.
-    const gitConfig = name === 'git' && words.some((w) => w.text === '-c' || w.text.startsWith('--config-env'));
+    // git -c can define an alias that runs a shell command (alias.x='!apply_patch'), --exec-path picks the programs git
+    // runs: there any mention counts.
+    const gitConfig =
+      name === 'git' && words.some((w) => w.text === '-c' || /^--(?:config-env|exec-path)/.test(w.text));
     if (gitConfig && words.some((w) => /apply_?patch/i.test(w.text))) return true;
-    const data = (DATA_COMMANDS.has(name) && !gitConfig) || (ECHO_COMMANDS.has(name) && !items.piped);
+    // Output that is read on (a pipe, $(...), a process substitution) or written to a file while another command on the
+    // line can run it (cat <<'EOF' > x.sh ... sh x.sh, review L2) is not data.
+    const outputRuns = items.piped || ((items.writes || name === 'tee') && commands.length > 1);
+    const data =
+      (DATA_COMMANDS.has(name) && (name !== 'git' || (GIT_DATA.has(gitSubcommand(words)) && !outputRuns))) ||
+      (ECHO_COMMANDS.has(name) && !outputRuns);
     return words
       .slice(1)
       .some((w) => (w.subst || (w.quoted && !data)) && runsPatch(w.text, depth + 1));

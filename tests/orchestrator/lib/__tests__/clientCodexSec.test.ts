@@ -71,6 +71,24 @@ describe('CX-SEC-1 (1): apply_patch through the shell', () => {
     }
   });
 
+  // Fix round 1 (review H1, L2): git subcommands that run a command, process substitution, $(...) and backticks, and a
+  // script written and run on the same line are read, not taken as data.
+  it.each([
+      `git rebase -x "apply_patch <<'EOF'\n${patch}\nEOF" HEAD~1`,
+      `git submodule foreach 'apply_patch <<EOF'`,
+      `git bisect run sh -c 'apply_patch <<EOF'`,
+      `git --exec-path=/tmp/x commit -m "apply_patch fix"`,
+      `bash <(echo 'apply_patch <<EOF')`,
+      `echo 'apply_patch <<EOF' > >(sh)`,
+      `bash -c "$(echo 'apply_patch <<EOF')"`,
+      'eval `echo \'apply_patch <<EOF\'`',
+      `cat <<'EOF' > x.sh\n${heredoc('apply_patch')}EOF\nsh x.sh\n`,
+      `printf 'apply_patch <<EOF' > x.sh; bash x.sh`,
+      `echo 'apply_patch <<EOF' | tee x.sh; sh x.sh`,
+  ])('reads a git subcommand that runs a command, and output a shell reads or a later command runs: %s', (command) => {
+    expect(PP.fromShell(command, cwd), command).not.toBeNull();
+  });
+
   it('leaves a line that only names apply_patch as data to the shell rule (no false deny)', () => {
     for (const command of [
       'grep "apply_patch" src/a.js',
@@ -81,6 +99,9 @@ describe('CX-SEC-1 (1): apply_patch through the shell', () => {
       'echo "apply_patch is read by the hook"',
       "cat <<'EOF' > notes.md\napply_patch <<X\nEOF\n",
       'git log --grep="apply_patch" || echo none',
+      'git -C repo log --grep="apply_patch"',
+      `git commit -m "$(cat <<'EOF'\nfix: the apply_patch reader\nEOF\n)"`,
+      'grep "apply_patch" a.js | head -5',
     ]) {
       expect(PP.fromShell(command, cwd), command).toBeNull();
     }
