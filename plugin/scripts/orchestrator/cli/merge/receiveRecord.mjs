@@ -26,6 +26,9 @@ const GUIDANCE = require('./lib/guidance.js');
 const WI = require('./lib/wiringItems.js');
 const FSRC = require('./lib/findingSources.js');
 
+/** GATE-STATE-1 (B3): only a green quick gate, or none set up, ends an open gate-red; deferred or timeout prove nothing. */
+const gateClosesRed = (gateCheck) => gateCheck?.status === 'green' || gateCheck?.status === 'off';
+
 /** The longest piece of the track's own text (a PART line's note) receive prints in an UNFOLDED line. */
 const PART_NOTE_MAX = 200;
 
@@ -126,8 +129,10 @@ export function receiveRecord({
       JSON.stringify([...record.review_reviewers].sort()) === JSON.stringify([...(o.review_reviewers ?? [])].sort());
     if (record && sameReview && o.review_at) record.review_at = o.review_at;
     if (record) Object.assign(o, record);
-    // The gates and the done command are green on this delivery: an earlier gate-red is over.
-    if (result?.status !== 'PARTIAL' && L.openBlockOf(o)?.code === 'gate-red') L.closeBlock(o);
+    // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
+    // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
+    // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
+    if (result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red') L.closeBlock(o);
     // The secret scan (H5): hits open secret-found and are kept on the task (secret_found), which the merge reads, so an
     // agent's own `ravenseat block` (which closes the open block) does not let the merge through. A clean, complete scan
     // closes both; an incomplete one (or atReceive off) changes nothing.

@@ -1076,16 +1076,10 @@ describe('RV-BM2: the pure verdict rules', { concurrent: true, timeout: 240_000 
     expect(state.skipped).toHaveLength(1);
   });
 
-  it('receiveWaived: deferred or timeout on exactly this tip, unless another run on the tip decides', async () => {
+  // GATE-STATE-1: receiveWaived reads the evidence store now (lib/__tests__/gateWaiver.test.ts has its cases).
+  it('receiveWaived: a deferred or timeout tip joins the batch', async () => {
     const tip = 'a'.repeat(40);
     const o = (gate_check: Record<string, unknown>) => ({ id: 'X', status: 'review', gate_check });
-    expect(BM.receiveWaived(o({ ok: null, tip, state: 'deferred' }), tip, null)).toBe('deferred');
-    expect(BM.receiveWaived(o({ ok: null, tip, state: 'deferred' }), 'b'.repeat(40), null)).toBeNull();
-    expect(BM.receiveWaived(o({ ok: null, tip, state: 'deferred' }), tip, { id: 'e2', ok: false })).toBeNull();
-    expect(BM.receiveWaived(o({ ok: null, tip, state: 'timeout', evidence_id: 'e1' }), tip, { id: 'e1', ok: false })).toBe('timeout');
-    expect(BM.receiveWaived(o({ ok: null, tip, state: 'timeout', evidence_id: 'e1' }), tip, { id: 'e2', ok: false })).toBeNull();
-    expect(BM.receiveWaived(o({ ok: null, tip, state: 'timeout' }), tip, null)).toBe('timeout');
-    expect(BM.receiveWaived(o({ ok: false, tip, state: 'timeout' }), tip, null)).toBeNull();
     const ok = { tip, ahead: 1, done: 'off' };
     expect(BM.eligibility({ id: 'X', status: 'review', class: 'K' }, { ...ok, gate: 'deferred' }).ok).toBe(true);
     expect(BM.eligibility({ id: 'X', status: 'review', class: 'K' }, { ...ok, gate: 'timeout' }).ok).toBe(true);
