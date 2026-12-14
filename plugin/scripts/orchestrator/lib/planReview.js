@@ -96,7 +96,8 @@ function stripEcho(text, o = null) {
  */
 function fileRefs(note, { files = null, task = null } = {}) {
   const raw = oneLine(note);
-  const m = raw.match(/(?:^|\s)`?FILES:`?\s*(.*)$/i);
+  // Case-sensitive on purpose: prose such as "two files: a.js and b.js" is no structured field.
+  const m = raw.match(/(?:^|\s)`?FILES:`?\s*(.*)$/);
   const text = stripEcho(m ? raw.slice(0, m.index) : raw, task);
   const given = Array.isArray(files) ? files.join(', ') : files;
   const structured = m != null || (given != null && oneLine(given) !== '');

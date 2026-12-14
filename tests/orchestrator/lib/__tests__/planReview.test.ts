@@ -311,6 +311,11 @@ describe('recording the answer (recordPlanReview)', () => {
     expect(rec('src/api/users.ts:40 keeps rows forever.').r.clarify).toBeUndefined();
     expect(rec('Decide the retention rule.').r.clarify).toBe(true);
     expect(PR.fileRefs('x FILES: none, e.g. 3.5')).toEqual({ text: 'x', files: [], names: false });
+    // Lowercase "files:" in prose is no structured field: the note is kept whole and the regex decides.
+    const prose = PR.fileRefs('The change touches two files: a.js:12 and b.js:30 conflict.');
+    expect(prose.files).toBeNull();
+    expect(prose.text).toContain('a.js:12 and b.js:30 conflict');
+    expect(prose.names).toBe(true);
   });
 
   it('TOKEN-18 r2: the echo (answer words, the task title, the prompt intro) is cut before the answer is measured', () => {
