@@ -45,7 +45,7 @@ not check ends with `Unverified: <what>, because <why>.` Two findings that canno
 
 ## Answer
 
-At most about 800 characters. First line exactly: `FINDINGS H=<n> M=<n> L=<n>`. Then one line per finding, LOW too:
+At most the budget in your prompt (about 800 characters when it names none). First line exactly: `FINDINGS H=<n> M=<n> L=<n>`. Then one line per finding, LOW too:
 `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
 (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
 Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, other (or -).)

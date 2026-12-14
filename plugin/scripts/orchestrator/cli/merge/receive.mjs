@@ -760,7 +760,7 @@ export function receivePackage({
   const binding = reviewTip ? RI.bindingLine({ sha: reviewTip, round: RI.roundOf(o0.resumed, new Date().toISOString()) }) : null;
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
-    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable });
+    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null });
     fs.writeFileSync(file, `${text}${binding ? `\n${binding}` : ''}\n`);
     // The binding goes in the dispatch message too (receiveRecord): a reviewer started with a pointer message reads the
     // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
