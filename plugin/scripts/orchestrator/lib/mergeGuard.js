@@ -423,7 +423,7 @@ const ACTIVE_OWNER_STATUSES = ['running', 'review', 'picked'];
 
 /**
  * The changed paths that ANOTHER active task owns (its owned_files; a shared_patch is shared by design, so it is no
- * ownership here). Before this, such a change merged with only "WARNING ownership drift", and stopped only when git saw
+ * ownership here). A parked task (conflicts.js releasedNow) owns nothing until it is continued. Before this, such a change merged with only "WARNING ownership drift", and stopped only when git saw
  * a text conflict. Used by merge-track.mjs (a stop), receive and the pulse (early notes).
  *
  * B4 (review G3, config ownership.sharedPatchCollides, default on): the task's OWN shared_patch no longer covers a path
@@ -448,8 +448,12 @@ function foreignOwners(paths, task, tasks, opts = {}) {
   // finished track parked in review no longer stops every merge that touches a file it only listed. Running and picked
   // tasks keep their whole list: they may still change any of it.
   const changedOf = typeof opts.changedOf === 'function' ? opts.changedOf : null;
+  // PARK-RELEASE-2 (finding PL-FINDING-122): a parked task has released its claims, the same rule as conflicts.js
+  // activeFor (releasedNow), so it is no owner here either. Required lazily: this module stays pure for its tests.
+  const { releasedNow } = require('./logic/conflicts.js');
+  const now = Date.now();
   const others = (tasks ?? [])
-    .filter((o) => o && o.id !== task.id && ACTIVE_OWNER_STATUSES.includes(o.status))
+    .filter((o) => o && o.id !== task.id && ACTIVE_OWNER_STATUSES.includes(o.status) && !releasedNow(o, now))
     .map((o) => {
       const owned = (o.owned_files ?? []).map(norm).filter(Boolean);
       if (o.status !== 'review' || !changedOf) return { id: o.id, owned };

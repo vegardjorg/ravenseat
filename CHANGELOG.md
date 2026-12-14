@@ -29,6 +29,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Merge reads gate history in order, so an older receive deferral no longer cancels the gate run after a newer time-out; batch merge reads deferrals only from the evidence store, and a deferred or timed-out receive keeps an open gate-red block open.
 - The wait mode's hard cap counts gate time, not time queued for the gate slot, so a merge is no longer ended after a green gate; merge reuse counts non-Node manifests as an overlap; kickstart proposes a targeted Jest quick gate (`--changedSince {base}`).
 - doctor, wait, the run supervisor and the lock-held message name the live lock holder even when a newer lock token cannot be read.
+- the merge guard, receive and the write guard no longer count a parked task as a file owner.
 
 ## 0.27.0 (2026-12-13)
 
