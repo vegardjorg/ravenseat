@@ -562,7 +562,9 @@ function checkLock() {
   if (!state) return [ok('lock', 'no lock held')];
   const seconds = Math.round(state.ageMs / 1000);
   // The same rule withLock uses: a live holder on this machine is never taken over, however old its lock is.
-  const owner = state.tokens[0]?.owner ?? null;
+  // The first token with a usable owner, never simply the first: a newer unreadable token would hide the live holder (GATE-5).
+  const holder = QL.holderToken(state);
+  const owner = holder?.owner ?? null;
   const verdict = QL.assessLock({ owner, ageMs: state.ageMs, hostname: os.hostname(), isAlive: QL.pidAlive });
   if (verdict.action === 'take_over')
     return [warn('lock', `stale lock ${LOCK} (${seconds} s old)`, 'the next writing command takes it over')];
@@ -570,7 +572,7 @@ function checkLock() {
   return [
     warn(
       'lock',
-      `lock ${LOCK} held for ${seconds} s by a live process (${owner ? QL.holderText(state.tokens[0]) : 'unknown'})`,
+      `lock ${LOCK} held for ${seconds} s by a live process (${owner ? QL.holderText(holder) : 'unknown'})`,
       `${CLI} unlock shows the holder; if it hangs, stop it, or release the lock with ${CLI} unlock --force --by owner`,
     ),
   ];

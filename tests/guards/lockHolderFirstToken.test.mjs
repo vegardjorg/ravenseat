@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ROOT = process.env.GATE5_ROOT ? path.resolve(process.env.GATE5_ROOT) : REPO;
@@ -29,28 +30,8 @@ if (process.env.GATE5_ROOT) console.error(`lockHolderFirstToken: GATE5_ROOT is s
 const SCAN = ['plugin/scripts', 'scripts'];
 
 /** `<repo-relative file> | <the matched text>` -> reason. Keyed on the text, not the line, so an edit nearby does not break it. */
-const EXCEPTIONS = new Map([
-  [
-    'plugin/scripts/orchestrator/cli/doctor.mjs | state.tokens[0]?.owner',
-    'known site of the same class, outside GATE-5 ownership; its fix is proposed as a follow-up task (track-result.md)',
-  ],
-  [
-    'plugin/scripts/orchestrator/cli/doctor.mjs | state.tokens[0]',
-    'the same doctor.mjs site (holderText of the same token); fixed with the line above',
-  ],
-  [
-    'plugin/scripts/orchestrator/cli/wait.mjs | got.state?.tokens?.[0]?.owner',
-    'known site of the same class, outside GATE-5 ownership; its fix is proposed as a follow-up task (track-result.md)',
-  ],
-  [
-    'plugin/scripts/orchestrator/lib/supervisor.js | r.state?.tokens?.[0]?.owner',
-    'known site of the same class, outside GATE-5 ownership; its fix is proposed as a follow-up task (track-result.md)',
-  ],
-  [
-    'plugin/scripts/orchestrator/lib/queueLock.js | state.tokens[0]',
-    'known site of the same class (heldMessage), outside GATE-5 ownership; its fix is proposed as a follow-up task',
-  ],
-]);
+// The doctor, wait, supervisor and queueLock heldMessage sites were fixed in LOCK-HOLDER-1 (QL.holderToken).
+const EXCEPTIONS = new Map([]);
 
 // `<expr>tokens[0]`, `tokens?.[0]`, `tokens.at(0)`, `tokens?.at(0)`, with the rest of the access chain after it.
 const INDEX = /[\w$.?]*\btokens\s*(?:\?\.\s*)?(?:\[\s*0\s*\]|\.at\(\s*0\s*\))(?:\s*\?\.\s*[\w$]+|\s*\.\s*[\w$]+)?/g;
@@ -118,6 +99,25 @@ test('the reproduction, other shapes: plain index, .at(0) and a destructured fir
 
 test('the highest generation from tokens[0] is allowed (the list is sorted by generation)', () => {
   assert.deepEqual(firstTokenReads('newOwner({ generation: (state.tokens[0]?.generation ?? 0) + 1 });\n'), []);
+});
+
+// The shared helper the fixed sites use (LOCK-HOLDER-1): pure, no lock folder, no process.
+const QL = createRequire(import.meta.url)(path.join(REPO, 'plugin/scripts/orchestrator/lib/queueLock.js'));
+const LIVE = { pid: 4242, hostname: 'box', started: '2026-12-14T00:00:00Z' };
+const HIDDEN = { ageMs: 5000, tokens: [{ generation: 3, owner: null }, { generation: 2, owner: { pid: 'x' } }, { generation: 1, owner: LIVE }], other: [] };
+
+test('holderToken skips unreadable newer tokens and returns the live holder below them', () => {
+  assert.equal(QL.holderToken(HIDDEN)?.owner, LIVE);
+  assert.equal(QL.holderToken({ ageMs: 0, tokens: [{ generation: 1, owner: null }], other: [] }), null);
+  assert.equal(QL.holderToken(null), null);
+  assert.equal(QL.holderToken({}), null);
+});
+
+test('heldMessage names the live holder below an unreadable newer token', () => {
+  const msg = QL.heldMessage({ folder: 'q', state: HIDDEN, verdict: { holderAlive: true }, waitedMs: 1000 });
+  assert.match(msg, /pid 4242 on box/);
+  assert.doesNotMatch(msg, /no readable owner/);
+  assert.match(QL.heldMessage({ folder: 'q', state: { ageMs: 0, tokens: [{ generation: 1, owner: null }], other: [] } }), /no readable owner/);
 });
 
 test('no lock holder is read from the first token (pick the first usable token)', () => {

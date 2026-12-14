@@ -438,7 +438,9 @@ describe('EVIDENCE-LOCK-1 (A3): a run that dies while recording leaves nothing t
     const t0 = Date.now();
     const o = GE.openWindow(file, { env: cleanEnv(), waitMs: 10_000, pollMs: 50 });
     expect(o.opened).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(5_000);
+    // Below the 10 s waitMs, so it still proves a takeover and not a wait that ran out; 5 s was too tight under a
+    // loaded gate (5082 ms seen twice), the dead-pid probe and the polls are slower there.
+    expect(Date.now() - t0).toBeLessThan(8_000);
     expect(GE.liveWindows(file, { except: o.window.id })).toEqual([]);
     expect(GE.recordRun({ file, before: o.window, entry: runEntry('after'), env: cleanEnv() })).toEqual({ recorded: true, tampered: false });
     // Compacted at once: the dead window does not hold the store open.
