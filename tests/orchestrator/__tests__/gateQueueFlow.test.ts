@@ -25,7 +25,7 @@ const QUEUE = path.join(HERE, 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 /** One running track, the state `machine` reads as "a track runs". */
 const RUNNING_A = { id: 'A', title: 'A', domain: 'd', class: 'K', mission: 'A track.', status: 'running' };
-const sleepGate =(ms: number) => `node -e "setTimeout(()=>{},${ms})"`;
+const sleepGate = (ms: number) => `node -e "setTimeout(()=>{},${ms})"`;
 
 const temporary: string[] = [];
 afterAll(() => {
