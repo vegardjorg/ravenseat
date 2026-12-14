@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, settingsChoice, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
 import { cleanEnv } from './helpers/runNode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
@@ -177,6 +177,79 @@ describe('setup.mjs mergeSettings', () => {
       'hook-time.mjs',
       'hook-track-end.mjs',
     ]);
+  });
+
+  // HOOK-MERGE-2: an install from before HOOK-MERGE-1 keeps the folded hooks and the owner-first '*' group; setup takes
+  // them out, adds owner-first on its new matcher, and leaves the project's own hooks (also in a shared group) alone.
+  it('an older install loses the retired hook entries, the project`s own hooks stay', () => {
+    mkdirSync(join(target, '.claude'));
+    const file = join(target, '.claude', 'settings.json');
+    const q = (script: string, timeout = 10) => ({ type: 'command', command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/scripts/orchestrator/${script}`], timeout });
+    const own = { type: 'command', command: 'node tools/my-hook.mjs', timeout: 5 };
+    const ownPrompt = { type: 'command', command: 'node tools/my-prompt.mjs' };
+    writeFileSync(
+      file,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            { matcher: 'Bash|PowerShell|Monitor', hooks: [{ ...q('hook-push-guard.mjs', 30), onFailure: 'block' }] },
+            { matcher: 'Bash', hooks: [{ type: 'command', command: 'node scripts/orchestrator/hook-prompt-shape.mjs', timeout: 10 }] },
+            { matcher: '*', hooks: [q('hook-owner-first.mjs'), own] },
+          ],
+          UserPromptSubmit: [{ hooks: [q('hook-effort.mjs'), q('hook-context.mjs'), ownPrompt] }],
+          Notification: [
+            { matcher: 'permission_prompt', hooks: [q('hook-dialog-alert.mjs')] },
+            { matcher: 'permission_prompt', hooks: [q('hook-approval-wait.mjs')] },
+          ],
+        },
+      }),
+    );
+    const notes = mergeSettings(target, { hooks: true }).join('\n');
+    for (const s of ['PreToolUse hook-prompt-shape.mjs (matcher Bash)', 'PreToolUse hook-owner-first.mjs (matcher *)', 'UserPromptSubmit hook-effort.mjs', 'Notification hook-approval-wait.mjs (matcher permission_prompt)'])
+      expect(notes).toContain(`hook removed (retired): ${s}`);
+    const after: Settings = JSON.parse(readFileSync(file, 'utf8'));
+    const text = readFileSync(file, 'utf8');
+    for (const s of ['hook-prompt-shape.mjs', 'hook-effort.mjs', 'hook-approval-wait.mjs']) expect(text).not.toContain(s);
+    // owner-first: out of the '*' group (the project's own hook keeps it), in once on the shipped matcher.
+    const shipped: Settings = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8'));
+    const shippedMatcher = shipped.hooks.PreToolUse.find((g) => g.hooks.some((h) => line(h).includes('hook-owner-first.mjs')))?.matcher;
+    expect(shippedMatcher).not.toBe('*');
+    const ownerFirst = after.hooks.PreToolUse.filter((g) => g.hooks.some((h) => line(h).includes('hook-owner-first.mjs')));
+    expect(ownerFirst.map((g) => g.matcher)).toEqual([shippedMatcher]);
+    expect(after.hooks.PreToolUse.find((g) => g.matcher === '*')?.hooks).toEqual([own]);
+    expect(after.hooks.PreToolUse.some((g) => g.matcher === 'Bash')).toBe(false);
+    expect(after.hooks.UserPromptSubmit).toHaveLength(1);
+    expect(after.hooks.UserPromptSubmit[0].hooks.map(line)).toEqual([line(q('hook-context.mjs') as Hook), line(ownPrompt)]);
+    expect(after.hooks.Notification).toHaveLength(1);
+    // The result lists the same queue scripts per event as the shipped file, plus the project's own two.
+    const scripts = scriptsPerEvent(after);
+    const want = scriptsPerEvent(shipped);
+    expect(scripts.PreToolUse.filter((s) => s !== line(own))).toEqual(want.PreToolUse);
+    expect(scripts.UserPromptSubmit.filter((s) => s !== line(ownPrompt))).toEqual(want.UserPromptSubmit);
+    expect(scripts.Notification).toEqual(want.Notification);
+    // A second run changes nothing.
+    const before = readFileSync(file, 'utf8');
+    expect(mergeSettings(target, { hooks: true }).join('\n')).not.toContain('hook removed');
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('removeRetiredHooks matches the retired matcher only, and drops a group or event left empty', () => {
+    const key = (h: Hook) => /(hook-[\w-]+\.mjs)/.exec(line(h))?.[1] ?? line(h);
+    const of = (script: string) => ({ command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/scripts/orchestrator/${script}`] });
+    const hooks: Record<string, unknown[]> = {
+      PreToolUse: [{ matcher: 'Read', hooks: [of('hook-owner-first.mjs')] }],
+      UserPromptSubmit: [{ hooks: [of('hook-effort.mjs')] }],
+      Notification: [{ matcher: 'permission_prompt', hooks: [of('hook-approval-wait.mjs'), { command: 'mine' }] }],
+    };
+    expect(removeRetiredHooks(hooks, key)).toEqual([
+      'hook removed (retired): UserPromptSubmit hook-effort.mjs',
+      'hook removed (retired): Notification hook-approval-wait.mjs (matcher permission_prompt)',
+    ]);
+    expect(hooks).toEqual({
+      PreToolUse: [{ matcher: 'Read', hooks: [of('hook-owner-first.mjs')] }],
+      Notification: [{ matcher: 'permission_prompt', hooks: [{ command: 'mine' }] }],
+    });
+    expect(RETIRED_HOOKS.map((r) => r.script)).toContain('hook-owner-first.mjs');
   });
 
   const settingsFile = () => join(target, '.claude', 'settings.json');

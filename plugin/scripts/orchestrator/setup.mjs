@@ -972,6 +972,60 @@ function mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes) {
 }
 
 /**
+ * HOOK-MERGE-2: the queue hook entries earlier versions of settings.queue.json shipped and the current one does not.
+ * mergeSettings only adds, so without this list a vendored install kept them: extra node starts, a shape deny shown
+ * twice, a permission prompt counted twice. HOOK-MERGE-1 folded hook-prompt-shape.mjs into the push guard,
+ * hook-effort.mjs into hook-context.mjs and hook-approval-wait.mjs into hook-dialog-alert.mjs (any event), and moved
+ * hook-owner-first.mjs off its '*' group onto every non-shell tool. An entry is the queue's own by its script
+ * (scripts/orchestrator/hook-x.mjs), so the project's own hooks never match. Add a line when a later version retires
+ * or re-matches a hook.
+ * @type {readonly {script: string, event?: string, matcher?: string}[]}
+ */
+export const RETIRED_HOOKS = Object.freeze([
+  { script: 'hook-prompt-shape.mjs' },
+  { script: 'hook-effort.mjs' },
+  { script: 'hook-approval-wait.mjs' },
+  { script: 'hook-owner-first.mjs', event: 'PreToolUse', matcher: '*' },
+]);
+
+/**
+ * Takes the RETIRED_HOOKS entries out of a settings `hooks` object, in place. Only the retired hook leaves its group:
+ * the project's own hooks in the same group stay, and a group (or event) left empty is dropped. `hookKey` gives the
+ * queue script a hook runs (hook-x.mjs). Returns the change notes ("hook removed (retired): <event> <script>").
+ */
+export function removeRetiredHooks(hooks, hookKey, retired = RETIRED_HOOKS) {
+  const notes = [];
+  if (!hooks || typeof hooks !== 'object') return notes;
+  for (const [event, groups] of Object.entries(hooks)) {
+    if (!Array.isArray(groups)) continue;
+    const kept = [];
+    let changed = false;
+    for (const g of groups) {
+      if (!g || !Array.isArray(g.hooks)) {
+        kept.push(g);
+        continue;
+      }
+      const out = g.hooks.filter((h) => {
+        const script = hookKey(h);
+        const gone = retired.some((r) => r.script === script && (r.event === undefined || r.event === event) && (r.matcher === undefined || r.matcher === (g.matcher ?? '')));
+        if (gone) notes.push(`hook removed (retired): ${event} ${script}${g.matcher !== undefined ? ` (matcher ${g.matcher})` : ''}`);
+        return !gone;
+      });
+      if (out.length === g.hooks.length) {
+        kept.push(g);
+        continue;
+      }
+      changed = true;
+      if (out.length) kept.push({ ...g, hooks: out });
+    }
+    if (!changed) continue;
+    if (kept.length) hooks[event] = kept;
+    else delete hooks[event];
+  }
+  return notes;
+}
+
+/**
  * Merges settings.queue.json into <target>/.claude/settings.json: missing keys are added, existing values are kept, and
  * hooks (only with `hooks`) are added when the same command is not there yet. Without `keys` the keys are only listed.
  */
@@ -1095,6 +1149,9 @@ export function mergeSettings(target, o = {}) {
           h.args = [`\${CLAUDE_PROJECT_DIR}/scripts/orchestrator/${m[1]}`];
           changes.push(`hook made exec form: ${m[1]}`);
         }
+    // HOOK-MERGE-2: hook entries a later plugin no longer ships are taken out (RETIRED_HOOKS), before the shipped ones
+    // are added, so a re-matched hook (owner-first) gets its new group instead of counting as there.
+    changes.push(...removeRetiredHooks(existing.hooks, hookKey));
     for (const [event, groups] of Object.entries(fresh.hooks ?? {})) {
       const list = (existing.hooks[event] = existing.hooks[event] ?? []);
       const there = keys(list);
