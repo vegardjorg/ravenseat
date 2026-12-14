@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs pulse-check --stale and run --once in temporary repos (the CLI smoke of STALL-1) */
 // =============================================================
 // stallWatch.e2e.test.ts: the stall watch through the CLI (STALL-1), against a temporary queue and repo:
 //   - `pulse-check --stale <min>` is read-only and exits 17 on a stale pulse, 0 on a fresh one (criterion 1);
