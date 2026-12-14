@@ -61,7 +61,7 @@ const SINKS = Object.freeze([
   row('cli/merge/blocks.mjs', 'metadata', null, "migr move rewrites the block number in ravenseat's own prompt files; names track-result.md only in a message"),
   row('hook-context.mjs', 'metadata', null, 'the pulse cursor and the cost guard state'),
   // Reads track reports for the stuck sweep; what it writes is the said-runs memory (PULSE-NOISE, FR-57).
-  row('cli/pulseCheck.mjs', 'metadata', null, "the said-runs memory (pulse-check-said.json): run ids and times only; the stuck fix's log holds ravenseat's own output"),
+  row('cli/pulseCheck.mjs', 'metadata', null, "the said-runs memory (pulse-check-said.json): run ids and times only; the shown-lines memory (pulse-check-shown.json, lib/pulseSaid.js, TOKEN-5): kinds, states, task ids, hashes and times; the stuck fix's log holds ravenseat's own output"),
   row('hook-track-context.mjs', 'metadata', null, 'per-agent state: which notices fired, compaction counts'),
   row('hook-track-end.mjs', 'metadata', null, 'per-agent state: the track id and the time of a block'),
   row('hook-owner-first.mjs', 'metadata', null, "the deny-once mark per transcript: the owner message's time only"),
