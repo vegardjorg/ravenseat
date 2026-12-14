@@ -1064,6 +1064,32 @@ describe('PLF-27: a spread of literal lists beside queue.mjs is read, not taken 
   });
 });
 
+describe('PICK-PATHWORD-1: a folder name in a path.join/resolve argument list is not a command word', () => {
+  // path.resolve(__dirname, '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs') ran the 'orchestrator' command, so
+  // 322 tests depended on cli/orchestrator.mjs and its imports; here the folder is called merge
+  const flow = (body) => repo({ [`${O}/__tests__/folderFlow.test.ts`]: body });
+  const picks = (files, changed) => names(pick([changed], files, { maxShare: 1, hubShare: 1 }));
+
+  it('a one-word path part is no command word; the same word run as a command still is', () => {
+    const viaResolve = "const Q = path.resolve(__dirname, '..', 'merge', 'queue.mjs');\nrun(Q, ['show']);";
+    const viaJoin = "const Q = join(HERE, 'merge', 'queue.mjs');\nrun(Q, ['show']);";
+    expect(picks(flow(viaResolve), `${O}/cli/merge.mjs`)).not.toContain('folderFlow.test.ts');
+    expect(picks(flow(viaJoin), `${O}/cli/merge.mjs`)).not.toContain('folderFlow.test.ts');
+    // the command it does run still picks it
+    expect(picks(flow(viaResolve), `${O}/cli/view.mjs`)).toContain('folderFlow.test.ts');
+    // q('merge') and a list after queue.mjs still run merge
+    const q = "const Q = path.resolve(__dirname, '..', 'merge', 'queue.mjs');\nconst q = (...a) => run(Q, a);\nq('merge', 'A');";
+    expect(picks(flow(q), `${O}/cli/merge.mjs`)).toContain('folderFlow.test.ts');
+    expect(picks(flow("const Q = path.join(DIR, 'queue.mjs');\nrun(Q, ['merge']);"), `${O}/cli/merge.mjs`)).toContain('folderFlow.test.ts');
+  });
+
+  it('scanCode: words leave out the whole one-word arguments of join and resolve only', () => {
+    const s = scanCode("path.join(A, 'orchestrator', x('start'), ['next'], 'a' + b);\nq('merge');\nresolve(D, 'show');");
+    expect(s.strings).toEqual(['orchestrator', 'start', 'next', 'a', 'merge', 'show']);
+    expect(s.words).toEqual(['start', 'next', 'a', 'merge']);
+  });
+});
+
 describe('PICK-GATEWAY-3: labels, the picker itself and test files are not dependency edges', () => {
   const picks = (files, changed) => names(pick([changed], files, { maxShare: 1, hubShare: 1 }));
 
