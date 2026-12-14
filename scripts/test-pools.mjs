@@ -9,6 +9,9 @@
 //     (ENV_WRITE, TEST-LEVEL-3: the pure ones, such as testChangedEstimate, each got an e2e fork of their own). The
 //     unit pool has no isolation, so a value a file sets would reach the next file in the same thread. The lib files
 //     keep their P2 rule: the ones that write process.env save and restore it, as the audit checked;
+//     Known limit (cicd-RV4, TEST-LEVEL-3 review): a text scan sees env writes only. Other shared state (a module
+//     singleton a test mutates, files written to the cwd, temp folders never cleaned up) is not visible here; those
+//     files rely on the review and on cleaning up in afterEach, as the unit-pool files do today;
 //   - eslint-rules/*.test.(ts|mjs) that import only vitest, eslint, node:module and relative files, and use no vi.*
 //     (GL-2b: RuleTester runs in memory; the spawn calls in them are code strings the rule reads).
 // =============================================================

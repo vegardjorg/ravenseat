@@ -8,7 +8,7 @@
 // test-pick: stop at util.js, other.js, util.test.ts, flow.test.ts, cli.test.ts, rule.test.mjs (fake repo names)
 import { describe, expect, it } from 'vitest';
 import { unitOnlyPick } from '../test-changed.mjs';
-import { isUnitFile } from '../test-pools.mjs';
+import { ENV_WRITE, isUnitFile } from '../test-pools.mjs';
 
 const LIB = 'plugin/scripts/orchestrator/lib';
 const UNIT = 'tests/orchestrator/lib/__tests__';
@@ -50,5 +50,42 @@ describe('unitOnlyPick', () => {
     });
     expect(pick.tests).toEqual([`${E2E}/cli.test.ts`, `${UNIT}/settingsRegistry.test.ts`]);
     expect(pick.why.get(`${E2E}/cli.test.ts`)).toBe('changed');
+  });
+});
+
+// cicd-RV4 (TEST-LEVEL-3 review): ENV_WRITE. The texts are built from ENV so that this file's own text has no
+// env write and stays in the unit pool.
+describe('ENV_WRITE: a direct process env write keeps a scripts/__tests__ file out of the unit pool', () => {
+  const ENV = ['process', 'env'].join('.');
+  const SCRIPT = 'scripts/__tests__/x.test.mjs';
+
+  it.each([
+    `${ENV}.X = 1;`,
+    `${ENV}.X ||= '1';`,
+    `${ENV}.X ??= '1';`,
+    `${ENV}.X &&= '1';`,
+    `${ENV}['X'] = '1';`,
+    `${ENV}[key]='1';`,
+    `delete ${ENV}.X;`,
+    `delete ${ENV}['X'];`,
+    `Object.assign(${ENV}, { X: '1' });`,
+  ])('a write: %s', (text) => {
+    expect(ENV_WRITE.test(text)).toBe(true);
+    expect(isUnitFile(SCRIPT, text)).toBe(false);
+  });
+
+  it.each([
+    `if (${ENV}.X === 1) {}`,
+    `if (${ENV}.X == '1') {}`,
+    `const copy = { ...${ENV} };`,
+    `const v = ${ENV}.X ?? 'd';`,
+    `run({ env: { ...${ENV}, X: '1' } });`,
+  ])('a read or a copy: %s', (text) => {
+    expect(ENV_WRITE.test(text)).toBe(false);
+    expect(isUnitFile(SCRIPT, text)).toBe(true);
+  });
+
+  it('a lib test keeps its P2 rule: an env write there does not move it out of the unit pool', () => {
+    expect(isUnitFile('tests/orchestrator/lib/__tests__/x.test.ts', `${ENV}.X = 1;`)).toBe(true);
   });
 });

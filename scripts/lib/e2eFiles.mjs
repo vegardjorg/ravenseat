@@ -63,8 +63,19 @@ export function isE2eFile(rel, text) {
   return INCLUDE_RE.some((r) => r.test(p)) && !isUnitFile(p, text);
 }
 
-/** The repo's E2E test files, repo-relative with forward slashes, sorted. Skips node_modules and dot folders. */
-export function listE2eFiles(repo) {
+/**
+ * The repo's E2E test files, repo-relative with forward slashes, sorted. Skips node_modules and dot folders. Throws an
+ * Error naming the file when a test file cannot be read (cicd-RV4: checkE2eFiles turns it into a guard message).
+ * `read` is fs.readFileSync, swappable for a test.
+ */
+export function listE2eFiles(repo, { read = fs.readFileSync } = {}) {
+  const textOf = (child) => {
+    try {
+      return read(path.join(repo, child), 'utf8');
+    } catch (e) {
+      throw new Error(`cannot read ${child}: ${String(e?.code ?? e?.message ?? e).split('\n')[0]}`, { cause: e });
+    }
+  };
   const out = [];
   const walk = (rel) => {
     let entries;
@@ -78,7 +89,7 @@ export function listE2eFiles(repo) {
       const child = `${rel}/${e.name}`;
       if (e.isDirectory()) walk(child);
       else if (e.isFile() && /\.test\.(ts|mjs)$/.test(e.name) && INCLUDE_RE.some((r) => r.test(child)))
-        if (isE2eFile(child, fs.readFileSync(path.join(repo, child), 'utf8'))) out.push(child);
+        if (isE2eFile(child, textOf(child))) out.push(child);
     }
   };
   for (const root of ROOTS) walk(root);
@@ -98,10 +109,32 @@ export function readE2eBaseline(repo) {
 /**
  * The ratchet's problems for a count against the baseline: [] when equal. Over max names the E2E files among the
  * changed ones (the likely new files) and the fix; under max says to lower max. Pure.
- * @param {{ files: string[], max: number, changed?: string[] }} input
+ * cicd-RV4 (E2E-RATCHET-1 review): each reasons[] entry must name an E2E file that exists, once. That ties a reason to a
+ * real file (a raise with a made-up or stale entry is caught, and a deleted file's reason must go with it). Whether a
+ * raise came with a new entry in the same change needs the base branch's baseline, which this pure check does not read.
+ * @param {{ files: string[], max: number, changed?: string[], reasons?: { file: string }[] }} input
  * @returns {string[]}
  */
-export function e2eRatchet({ files, max, changed = [] }) {
+export function e2eRatchet({ files, max, changed = [], reasons = [] }) {
+  const reasonProblems = reasonsCheck(files, reasons);
+  const count = countProblems({ files, max, changed });
+  return [...count, ...reasonProblems];
+}
+
+function reasonsCheck(files, reasons) {
+  const known = new Set(files);
+  const seen = new Set();
+  const out = [];
+  reasons.forEach((r, i) => {
+    const f = String(r?.file ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!known.has(f)) out.push(`e2eFiles: reasons[${i}] names ${f}, which is not an E2E test file: remove the entry from ${BASELINE_REL}, or fix its path`);
+    else if (seen.has(f)) out.push(`e2eFiles: reasons[${i}] names ${f} a second time: one entry per file`);
+    seen.add(f);
+  });
+  return out;
+}
+
+function countProblems({ files, max, changed }) {
   const n = files.length;
   if (n === max) return [];
   if (n < max) return [`e2eFiles: ${n} E2E test file(s), baseline max ${max}: lower max to ${n} in ${BASELINE_REL}, so the drop is locked in`];
@@ -115,12 +148,18 @@ export function e2eRatchet({ files, max, changed = [] }) {
 }
 
 /** The whole check for a repo: read the baseline (a guard message when it is missing or broken), count, compare. */
-export function checkE2eFiles(repo, changed = []) {
+export function checkE2eFiles(repo, changed = [], { read } = {}) {
   let base;
   try {
     base = readE2eBaseline(repo);
   } catch (e) {
     return [`baseline unreadable: e2eFiles.baseline.json: ${String(e?.message ?? e).split('\n')[0]}`];
   }
-  return e2eRatchet({ files: listE2eFiles(repo), max: base.max, changed });
+  let files;
+  try {
+    files = listE2eFiles(repo, read ? { read } : {});
+  } catch (e) {
+    return [`e2eFiles: ${String(e?.message ?? e).split('\n')[0]}`];
+  }
+  return e2eRatchet({ files, max: base.max, changed, reasons: base.reasons });
 }
