@@ -1669,6 +1669,12 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
   });
+  it('PC-1b: the read-only plan cleanup is free; the writing plan sub-words stay denied', () => {
+    for (const c of [`${R} plan cleanup`, `${R} plan cleanup --json`, `${R} plan show`, `${R} plan get P-1`])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }]) expect(answer(c, ctx), c).toBeNull();
+    for (const c of [`${R} plan new P-9 --title x`, `${R} plan edit P-1 --status done`, `${R} plan accept P-1`, `${R} plan undo`])
+      expect(answer(c), c).toBe('deny queue-command');
+  });
   it('FR-6: the unread-queue deny names the way out', () => {
     // The unread part in its own segment (a `$` in the queue call itself is denied first, fix round 2).
     const a = assess(`$P x; ${R} show`, { ...STD, ...TRACK });
