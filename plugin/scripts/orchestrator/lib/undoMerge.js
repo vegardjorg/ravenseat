@@ -195,7 +195,36 @@ function reopen(task, { at, merge, revert, by = 'ravenseat' }) {
   return task;
 }
 
+/**
+ * The text when the merge lock refuses `undo <id>` (lib/mergeLock.js acquire gave ok false). `file` is the lock's path,
+ * `holder` the running merge or undo when one could be read, `seen` what the lock folder showed when none was, and
+ * `folderLock` whether `file` is the lock folder (not an old merge.lock file).
+ */
+function lockRefusal({ id, ravenseat = 'ravenseat', file, holder = null, seen = null, folderLock = false }) {
+  const again = `${ravenseat} undo ${id}`;
+  const h = holder;
+  if (h)
+    return (
+      `${again}: ${h.command ?? 'merge'} ${h.task ?? '?'} is running (pid ${h.pid ?? '?'} on ${h.host ?? '?'}, started ${h.started ?? '?'}). ` +
+      `One merge or undo at a time: wait for it, then run ${again} again. If it hangs, or its machine is gone, stop it and ` +
+      `delete ${file}. Nothing was done.`
+    );
+  // PL-FINDING-7: no holder in the lock folder is said as such (as lib/mergeLock.js heldMessage), with the way out; it is
+  // never called an unreadable lock file, and there is nothing to wait for.
+  if (seen || folderLock)
+    return (
+      `${again}: the merge lock has no holder: ${seen ?? 'an empty lock folder or a token that cannot be read'}. Nothing was done.\n` +
+      `A merge may be starting or ending at this moment: run ${again} again. If it stays like this, no merge or undo ` +
+      `holds it: delete ${file}, then run ${again} again.`
+    );
+  return (
+    `${again}: another merge may be running (the lock file cannot be read). One merge or undo at a time: wait for it, ` +
+    `then run ${again} again. If no merge runs, delete ${file}. Nothing was done.`
+  );
+}
+
 module.exports = {
+  lockRefusal,
   LOG_FORMAT,
   parseLog,
   findMerge,

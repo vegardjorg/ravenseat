@@ -446,7 +446,8 @@ const AWAY_LOOP_FILE = require('./store/families.js').family('away-loop').file;
 
 /**
  * The end time of `--until`: HH:MM is the next such local time (today, or tomorrow when it has passed), otherwise an
- * ISO time (it must name a date). Null for anything else.
+ * ISO time (it must name a date). Null for anything else. A loop's end is resolved once: awayLoopTick keeps the recorded
+ * end when a passed HH:MM comes back rolled to tomorrow (UNTIL-1).
  */
 function parseUntil(text, now = Date.now()) {
   const s = String(text ?? '').trim();
@@ -479,6 +480,11 @@ function clockText(ms) {
  * @returns {{ state: object, end: string|null }}
  */
 function awayLoopTick(state, { until, maxTicks = null, now = Date.now() }) {
+  // UNTIL-1: pulse-check parses --until on every tick, and parseUntil rolls an HH:MM that has passed to tomorrow. A
+  // recorded loop with the same clock time whose end has passed, and the given end its next day, is the same loop:
+  // its recorded (first-tick) end counts, so the loop ends by time instead of starting over every tick.
+  if (state && typeof state === 'object' && (state.max_ticks ?? null) === maxTicks && rolledEnd(Date.parse(state.until), until, now))
+    until = Date.parse(state.until);
   const untilIso = new Date(until).toISOString();
   const nowIso = new Date(now).toISOString();
   const same = state && typeof state === 'object' && state.until === untilIso && (state.max_ticks ?? null) === maxTicks;
@@ -490,6 +496,16 @@ function awayLoopTick(state, { until, maxTicks = null, now = Date.now() }) {
   else if (maxTicks != null && next.ticks > maxTicks) why = `${maxTicks} ticks reached`;
   if (why) next.ended = { at: nowIso, why };
   return { state: next, end: why };
+}
+
+/**
+ * Is `next` the HH:MM `prev` rolled to its next day by parseUntil? `prev` has passed, `next` is still ahead, both show
+ * the same local clock time, and they are a day apart (23 to 25 h, for a daylight saving change in between).
+ */
+function rolledEnd(prev, next, now) {
+  if (!Number.isFinite(prev) || !Number.isFinite(next) || prev > now || next <= now) return false;
+  const gap = next - prev;
+  return gap >= 23 * 3600_000 && gap <= 25 * 3600_000 && clockText(prev) === clockText(next);
 }
 
 /** The one line pulse-check prints when the loop has ended. */

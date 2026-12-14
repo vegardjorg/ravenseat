@@ -8,7 +8,8 @@
 //   - parseUntil: HH:MM is the next such local time (today, or tomorrow when it has passed), an ISO time is itself, and
 //     anything else is null;
 //   - awayLoopTick: a new loop starts at tick 1; the same loop counts on; the end comes when the time has passed or
-//     after max ticks (the tick after the last allowed one); a loop the hook ended stays ended;
+//     after max ticks (the tick after the last allowed one); a loop the hook ended stays ended; an HH:MM end parsed
+//     again each tick (rolled to tomorrow once passed) still ends the loop by time (UNTIL-1);
 //   - isLoopPrompt: the loop's own scheduled prompt (it names pulse-check --until) is not the owner.
 // The pulse-check flow is in __tests__/pulseCheckFlow.test.ts, the hook in the hook section below.
 // =============================================================
@@ -72,6 +73,34 @@ describe('awayLoopTick', () => {
     }
     const end = W.awayLoopTick(s, { until, maxTicks: 3, now: at(22, 4) });
     expect(end.end).toMatch(/3 ticks/);
+  });
+
+  // UNTIL-1: pulse-check parses --until HH:MM again on every tick, and parseUntil rolls a passed HH:MM to tomorrow, so
+  // the loop used to start over with tomorrow's end and never ended by time.
+  it('--until HH:MM as pulse-check passes it (parsed again each tick) ends once the time has passed', () => {
+    const tick = (state: unknown, now: number) => W.awayLoopTick(state, { until: W.parseUntil('23:00', now), maxTicks: null, now });
+    const r1 = tick(null, at(22, 0));
+    expect(r1.end).toBeNull();
+    const r2 = tick(r1.state, at(22, 50));
+    expect(r2.end).toBeNull();
+    expect(r2.state.ticks).toBe(2);
+    const r3 = tick(r2.state, at(23, 5));
+    expect(r3.end).toMatch(/23:00 has passed/);
+    expect(r3.state.until).toBe(new Date(at(23, 0)).toISOString());
+    expect(r3.state.started).toBe(r1.state.started);
+    // and it stays ended on the next tick, which re-parses to tomorrow again
+    expect(tick(r3.state, at(23, 20)).end).toMatch(/23:00 has passed/);
+  });
+
+  it('a recorded loop with another clock time, or one not yet due, is not taken for a rolled HH:MM', () => {
+    const r = W.awayLoopTick(null, { until: at(23, 0), maxTicks: null, now: at(22, 0) });
+    // another end time: a new loop at tick 1
+    const other = W.awayLoopTick(r.state, { until: at(23, 30), maxTicks: null, now: at(22, 10) });
+    expect(other.state.ticks).toBe(1);
+    expect(other.end).toBeNull();
+    // a loop that already ended stays ended, as before
+    const ended = { ...r.state, ended: { at: 'x', why: 'the owner is back' } };
+    expect(W.awayLoopTick(ended, { until: at(23, 0) + 24 * 3600_000, maxTicks: null, now: at(23, 10) }).state.ticks).toBe(1);
   });
 
   it('another --until is a new loop; an ended loop stays ended', () => {
