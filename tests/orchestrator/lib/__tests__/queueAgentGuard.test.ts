@@ -15,7 +15,7 @@
 //   M2  ask and reviewer-area (and every agent file in plugin/agents/) are guarded agents.
 // The logic: lib/pushGuard.js, lib/shellCommands.js, lib/trackGuard.js (PLUGIN_AGENT_TYPES).
 // =============================================================
-// test-pick: stop at merge-track.mjs, gates.mjs, ravenseat.mjs (command text the guard only judges; this file starts only hook-push-guard.mjs)
+// test-pick: stop at merge-track.mjs, merge.mjs, gates.mjs, ravenseat.mjs (command text the guard only judges; this file starts only hook-push-guard.mjs)
 // test-pick: stop at ghWrite.mjs (named in a comment only; nothing here runs or imports it)
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
