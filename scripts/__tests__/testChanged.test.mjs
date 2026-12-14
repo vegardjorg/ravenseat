@@ -735,6 +735,27 @@ describe('TSP-7: a one-file change in lib/ no longer reaches most of the suite',
     expect(names(a)).not.toContain('showFlow.test.ts');
   });
 
+  // PICK-QUICK-NOFULL-1: the dispatch and the two facades are modelled by the graph (the command map, the facade rule),
+  // so a --gate pick (maxShare 1) follows it; npm run test:changed (the share cliff) keeps them FULL.
+  for (const f of [`${O}/queue.mjs`, `${O}/lib/queueLogic.js`, `${O}/cli/context.mjs`]) {
+    it(`${f.slice(O.length + 1)} changed: a --gate pick goes through the graph, without --gate it stays FULL`, () => {
+      const g = pick([f], facadeRepo(), { maxShare: 1, hubShare: 1 });
+      expect(g.mode).toBe('some');
+      expect(names(g)).not.toContain('other.test.ts');
+      expect(g.tests.length).toBeLessThan(g.total);
+      const n = pick([f], facadeRepo());
+      expect(n.mode).toBe('full');
+      expect(n.reason).toMatch(/changed/);
+    });
+  }
+
+  it('a changed queue.mjs in a --gate pick reaches the tests that start it', () => {
+    const g = pick([`${O}/queue.mjs`], facadeRepo(), { maxShare: 1, hubShare: 1 });
+    expect(names(g)).toEqual(expect.arrayContaining(['mergeFlow.test.ts', 'showFlow.test.ts']));
+    const l = pick([`${O}/lib/queueLogic.js`], facadeRepo(), { maxShare: 1, hubShare: 1 });
+    expect(names(l)).toContain('logicA.test.ts');
+  });
+
   it('a relative name in a source means the file it resolves to, not every file with that base name', () => {
     const files = repo({
       [`${O}/cli/tracks.mjs`]: 'export const t = 1;',
