@@ -1,0 +1,1 @@
+Fixed: setup of a vendored install now removes the hook entries HOOK-MERGE-1 retired (prompt-shape, effort, approval-wait and the owner-first `*` group), so they no longer run twice; your own hooks stay.
