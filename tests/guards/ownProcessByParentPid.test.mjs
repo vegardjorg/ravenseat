@@ -21,6 +21,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,12 +57,15 @@ function parentPidCompares(text) {
   return out;
 }
 
-/** The .js/.mjs/.cjs files under a folder, test folders left out. */
+/**
+ * The .js/.mjs/.cjs files under a folder, test folders left out. Dot-folders are left out too: scripts/.queue holds
+ * gitignored clean-gate copies of the repo, whose old lines are not this tree's code.
+ */
 function sources(dir) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name === '__tests__') continue;
+    if (e.name === 'node_modules' || e.name === '__tests__' || (e.isDirectory() && e.name.startsWith('.'))) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) out.push(...sources(p));
     else if (/\.(?:m|c)?js$/.test(e.name)) out.push(p);
@@ -105,6 +109,18 @@ test('other reads of process.ppid and prose are not caught', () => {
   assert.deepEqual(parentPidCompares(' * match its runner by process.ppid === runner, which an extra process breaks.\n'), []);
   assert.deepEqual(parentPidCompares('// never: pid === process.ppid\n'), []);
   assert.deepEqual(parentPidCompares('const f = (p) => process.ppid;\n'), []);
+});
+
+test('a comparison under a dot-folder (scripts/.queue clean-gate copies) is not scanned', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate8-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'scripts', '.queue', 'clean-gate'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'scripts', '.queue', 'clean-gate', 'copy.mjs'), BUGGY);
+    fs.writeFileSync(path.join(tmp, 'scripts', 'live.mjs'), BUGGY);
+    assert.deepEqual(hits(tmp), [`scripts/live.mjs | ${BUGGY.trim()}`]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('no process recognises its own run by its parent pid (hand down an own run id instead)', () => {
