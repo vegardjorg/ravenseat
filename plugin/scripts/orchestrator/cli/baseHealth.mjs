@@ -446,9 +446,13 @@ export function heldPushLine() {
   }
 }
 
-/** The tracked changes in the main checkout (`git status` without untracked files), as text. */
+/**
+ * The tracked changes in the main checkout (`git status` without untracked files), as text. A git status that fails
+ * reads as changed (fails closed): the callers warn or stop instead of taking an unread checkout for a clean one.
+ */
 function trackedChanges() {
   const r = spawnSync('git', ['-C', GIT_ROOT, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' });
+  if (r.error || r.status !== 0) return `(git status failed: ${r.error?.code ?? `exit ${r.status}`})`;
   return (r.stdout ?? '').trim();
 }
 

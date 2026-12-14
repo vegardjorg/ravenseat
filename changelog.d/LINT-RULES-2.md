@@ -1,0 +1,1 @@
+Hardened: six recent bug classes are lint rules now (tmp renames, unbounded network children, import side effects, quoted git paths, bare pid checks, the hand-built Claude folder), the slow scan tests they replace are gone, and the remaining fail-open and archive-blind sites are fixed.

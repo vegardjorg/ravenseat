@@ -46,7 +46,7 @@ import * as CW from '../cleanup-worktree.mjs';
 const require = createRequire(import.meta.url);
 const WM = require('../lib/waitMode.js');
 const QL = require('../lib/queueLock.js');
-const { renameWithRetry } = require('../lib/stateFile.js');
+const { writeText } = require('../lib/store/fileBackend.js');
 
 /** The sweep runs at most this often from the pulse (the owner's 15 minutes). */
 export const SWEEP_EVERY_MS = 15 * 60 * 1000;
@@ -490,10 +490,8 @@ export function due(folder, now = Date.now()) {
   return !Number.isFinite(at) || now - at >= SWEEP_EVERY_MS || at > now;
 }
 function writeMarker(folder, value) {
-  const file = path.join(folder, MARKER);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`);
-  renameWithRetry(tmp, file);
+  // lib/store/fileBackend.js writeText: a unique tmp name, removed when the rename fails (GL-3).
+  writeText(path.join(folder, MARKER), `${JSON.stringify(value)}\n`);
 }
 
 /** One row per removal; the log keeps its last LOG_KEEP_ROWS rows when it passes LOG_MAX_BYTES. */
@@ -504,9 +502,7 @@ function appendLog(folder, rows) {
   try {
     if (fs.statSync(file).size <= LOG_MAX_BYTES) return;
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-LOG_KEEP_ROWS);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${lines.join('\n')}\n`);
-    renameWithRetry(tmp, file);
+    writeText(file, `${lines.join('\n')}\n`);
   } catch {
     // error-ignored: the trim runs again on the next removal
   }

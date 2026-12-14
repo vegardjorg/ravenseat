@@ -506,14 +506,9 @@ function removeCopy({ base, name, gitCwd, runGit = runGitDefault }) {
   return { removed: true };
 }
 
-/** Is `pid` running? A process we may not signal is running too. */
+/** Is `pid` running? A process we may not signal is running too (lib/pidIdentity.js, the one bare pid check). */
 function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
+  return require('./pidIdentity.js').pidAlive(pid);
 }
 
 /**

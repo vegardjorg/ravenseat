@@ -487,13 +487,15 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
         'again with --done-cwd <folder>. Nothing changed.',
     );
   const at = spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
-  const head = (at.stdout ?? '').trim();
+  const head = at.status === 0 ? (at.stdout ?? '').trim() : '';
   if (head !== tip)
     die(
       `${o.id}: ${cwd} is at ${head.slice(0, 12) || '?'}, not at the tip of ${branch} (${String(tip).slice(0, 12)}); the ` +
         'gates must run on the delivered commit. Check the branch out there and run receive again. Nothing changed.',
     );
   const dirty = spawnSync('git', ['-C', cwd, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' });
+  if (dirty.status !== 0)
+    die(`${o.id}: git status failed in ${cwd} (exit ${dirty.status ?? dirty.error?.code}); the gates must run on a checkout that is known clean. Nothing changed.`);
   if ((dirty.stdout ?? '').trim())
     die(
       `${o.id}: ${cwd} has uncommitted tracked changes; a gate run there would not be bound to ${branch} at ` +

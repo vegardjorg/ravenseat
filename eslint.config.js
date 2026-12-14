@@ -31,6 +31,20 @@ function boardGlobals() {
   return out;
 }
 
+// LINT-RULES-2: the storage layer renames its own tmp files (fileBackend writes, stateFile retries, the store journal).
+const TMP_RENAME_OK = [
+  'plugin/scripts/orchestrator/lib/store/fileBackend.js',
+  'plugin/scripts/orchestrator/lib/stateFile.js',
+  'plugin/scripts/orchestrator/lib/store/index.js',
+];
+// The raw-rename allow list (count and reason per file), shared with the precheck scan (scripts/precheck-guards.mjs).
+function renameAllowed() {
+  const file = path.join(__dirname, 'tests', 'orchestrator', '__tests__', 'redteam', 'renameAllowed.baseline.json');
+  return JSON.parse(fs.readFileSync(file, 'utf8')).files;
+}
+// A comparison with a client id on either side, or a switch case on one (eslint-rules/client-name-checks.js).
+const { CLIENT_NAME_CHECKS } = require('./eslint-rules/client-name-checks.js');
+
 const base = [
   // The gitignored folders too: agent worktrees under .claude/ are full repo copies, the rest is local work.
   { ignores: ['node_modules/**', '**/*.ts', 'coverage/**', '.claude/**', 'demo/**', 'media/**', 'plans/**', 'scripts/.queue/**'] },
@@ -67,10 +81,53 @@ const base = [
     plugins: { local },
     rules: {
       'local/no-rm-lock-takeover': 'error',
-      'local/no-unchecked-run-out': 'warn', // 7 sites on 12.12, spawnSync(...).stdout with no status read
-      'local/archive-aware-stats': 'warn', // 2 sites on 12.12, forecast({ queue }) in cli/cost.mjs and cli/schedule.mjs
+      'local/no-unchecked-run-out': 'error',
+      'local/archive-aware-stats': 'error',
       'local/date-parse-nan-guard': 'warn', // 70 sites on 12.12
     },
+  },
+  // LINT-RULES-2: bug classes from 11.-12.12 as per-file AST rules, in place of the repo scan tests they replace
+  // (renameGuard, claudeFolderGate, part 2 of networkTimeLimits, clientNameGate). The source under plugin/, scripts/ and
+  // bench/, tests left out (the scans skipped them too).
+  {
+    files: ['plugin/**/*.{js,mjs,cjs}', 'scripts/**/*.{js,mjs,cjs}', 'bench/**/*.{js,mjs,cjs}'],
+    ignores: [`${BOARD}/**/*.js`, '**/__tests__/**', '**/*.test.*'],
+    plugins: { local },
+    rules: {
+      'local/no-direct-tmp-rename': ['error', { allow: TMP_RENAME_OK, rawAllowed: renameAllowed() }],
+      'local/no-unbounded-spawn': 'error',
+      'local/no-unquoted-git-paths': 'error',
+      'local/no-bare-pid-alive': 'error',
+      'local/no-hardcoded-claude-dir': 'error',
+    },
+  },
+  // LINT-RULES-2: the remaining sites are in guard files a queue track may not change (owner grant asked); 'warn' for
+  // exactly those files until they are fixed, then this block goes.
+  {
+    files: ['plugin/scripts/orchestrator/merge-track.mjs'],
+    rules: { 'local/no-unchecked-run-out': 'warn' }, // 2 sites: tip.stdout (154) and r.stdout (464) with no status read
+  },
+  {
+    files: ['plugin/scripts/orchestrator/hook-push-guard.mjs'],
+    rules: { 'local/no-unquoted-git-paths': 'warn' }, // 1 site: git log --name-only (472) without core.quotepath=false
+  },
+  {
+    files: ['plugin/scripts/orchestrator/hook-dialog-alert.mjs', 'plugin/scripts/orchestrator/lib/processGuard.js'],
+    rules: { 'local/no-bare-pid-alive': 'warn' }, // 1 site each: a local alive(pid) beside lib/pidIdentity.js pidAlive
+  },
+  // SHARD-BAL: a repo script with exports runs its command only behind an import.meta entry guard.
+  {
+    files: ['scripts/**/*.mjs'],
+    ignores: ['**/__tests__/**', '**/*.test.*'],
+    plugins: { local },
+    rules: { 'local/no-side-effect-in-exported-script': 'error' },
+  },
+  // The core never asks for the client name (was clientNameGate.test.ts): outside lib/clients/ no comparison with, or
+  // switch case on, a client id. The core asks the adapter (lib/clients/index.js clientFor) for its capabilities.
+  {
+    files: ['plugin/scripts/orchestrator/**/*.{js,mjs}'],
+    ignores: ['plugin/scripts/orchestrator/lib/clients/**', '**/__tests__/**'],
+    rules: { 'no-restricted-syntax': ['error', ...CLIENT_NAME_CHECKS] },
   },
   // A hook answers with one JSON object on stdout and the pulse with its lines: no child writes into them.
   {

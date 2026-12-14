@@ -22,6 +22,9 @@ tester.run('archive-aware-stats', rule, {
     `function costModel(queue) { return 1; } function f(q) { return costModel(q); }`,
     `const p = CH.forecast({ queue: QARCH.withArchive(read(), FOLDER), events });`,
     `function g(queue) { return CH.forecast({ queue, events }); }`,
+    // LINT-RULES-2: a value made from the wrapped queue (cli/tracks.mjs measuredCostModel).
+    `const m = CE.costModel(CM.measuredQueue(QARCH.withArchive(read(), FOLDER), { drop: false }).queue);`,
+    `const { queue: measured } = CM.measuredQueue(QARCH.withArchive(read(), FOLDER)); const m = CE.costModel(measured);`,
     // Another forecast (no queue option).
     `const f = QF.forecast({ done, remaining: 3 });`,
   ],
@@ -41,6 +44,11 @@ tester.run('archive-aware-stats', rule, {
     },
     {
       code: `const queue = read(); const p = CH.forecast({ queue, events });`,
+      errors: [{ messageId: 'bare' }],
+    },
+    // A value made from the queue without its archive is still bare.
+    {
+      code: `const m = CE.costModel(CM.measuredQueue(read(), { drop: false }).queue);`,
       errors: [{ messageId: 'bare' }],
     },
   ],

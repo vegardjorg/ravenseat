@@ -144,14 +144,7 @@ function actedLine(actions) {
 
 /** Is the process with this pid alive? (EPERM = it exists but belongs to someone else.) */
 function pidAlive(pid) {
-  const n = Number(pid);
-  if (!Number.isInteger(n) || n <= 0) return false;
-  try {
-    process.kill(n, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
+  return require('./pidIdentity.js').pidAlive(pid); // the one bare pid check (GL-2)
 }
 
 /**

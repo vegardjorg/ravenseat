@@ -47,6 +47,7 @@ const SCRIPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 function claudeAuth() {
   const c = CS.claudeCommand();
   const r = spawnSync(c.command, [...c.before, 'auth', 'status'], { encoding: 'utf8', timeout: REMOTE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (r.error) return null; // not started or timed out: unread (the exit code itself is part of the answer)
   try {
     return String(JSON.parse(r.stdout).authMethod ?? '') || null;
   } catch {

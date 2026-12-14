@@ -222,7 +222,8 @@ export function cmdCapacity() {
     });
   }
   // QUOTA-REAL-1: the status line's reading is the percent and the reset when there is one; the estimate only without.
-  const p = CH.forecast({ queue: read(), events, now, observed: CH.readObserved(FOLDER) });
+  // With the archived tasks: the cost model and the track hours read done work, which moves to queue-archive.json.
+  const p = CH.forecast({ queue: require('./lib/queueArchive.js').withArchive(read(), FOLDER), events, now, observed: CH.readObserved(FOLDER) });
   if (a.includes('--json')) console.log(JSON.stringify(p, null, 2));
   else console.log(CH.lines(p).join('\n'));
 }

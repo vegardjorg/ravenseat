@@ -91,12 +91,7 @@ function using(io, fn) {
  * dead; EPERM = alive (another user's process). Any other error also counts as alive: not taking over is the safe side.
  */
 function pidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code !== 'ESRCH';
-  }
+  return require('./pidIdentity.js').pidAlive(pid); // the one bare pid check (GL-2)
 }
 
 /**

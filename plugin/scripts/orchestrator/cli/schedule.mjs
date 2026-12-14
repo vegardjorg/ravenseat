@@ -37,7 +37,8 @@ export function cmdSchedule() {
   let quotaSlots = null;
   try {
     const running = (queue.tasks ?? []).filter((o) => o.status === 'running').length;
-    const p = CH.forecast({ queue, events: TK.usageEvents(readTimeLog({ from: now - 8 * 86_400_000 })), observed: CH.readObserved(FOLDER) });
+    // With the archived tasks: the cost model and the track hours read done work (queue-archive.json).
+    const p = CH.forecast({ queue: require('./lib/queueArchive.js').withArchive(queue, FOLDER), events: TK.usageEvents(readTimeLog({ from: now - 8 * 86_400_000 })), observed: CH.readObserved(FOLDER) });
     quotaSlots = SC.quotaSlotsFrom(p, running);
   } catch {
     quotaSlots = null;

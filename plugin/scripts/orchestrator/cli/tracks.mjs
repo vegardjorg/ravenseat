@@ -157,10 +157,11 @@ export function dailyUsageFor(queue) {
 }
 /**
  * The cost model from the measured tasks only (CLW-4): an older $0 stored for a task whose client reports no token use
- * (lib/costMeasures.js measuredQueue) never pulls a class median down. The tasks stay, so times still count.
+ * (lib/costMeasures.js measuredQueue) never pulls a class median down. The tasks stay, so times still count. With the
+ * archived tasks (lib/queueArchive.js withArchive, idempotent): done work moves to queue-archive.json.
  */
 const measuredCostModel = (queue) =>
-  CE.costModel(require('./lib/costMeasures.js').measuredQueue(queue, { drop: false }).queue);
+  CE.costModel(require('./lib/costMeasures.js').measuredQueue(require('./lib/queueArchive.js').withArchive(queue, FOLDER), { drop: false }).queue);
 /** The summed calibrated cost estimate (USD) of what selectNext would start now (lib/costEstimate.js). */
 export function nextCostUsd(queue, uncommitted, model = measuredCostModel(queue)) {
   return L.selectNext(queue, Date.now(), { uncommitted }).reduce(
@@ -173,7 +174,7 @@ export function nextCostUsd(queue, uncommitted, model = measuredCostModel(queue)
  * model), the tasks that can start now with their estimate, the sum, and the daily budget outlook when a budget is set.
  */
 export function costEstimateState(queue, uncommitted, usage) {
-  const model = measuredCostModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
+  const model = measuredCostModel(queue);
   // uncommitted null = a guard stops new starts: nothing would start, so no next list.
   const can = uncommitted == null ? [] : L.selectNext(queue, Date.now(), { uncommitted });
   const next = can.map((v) => {
