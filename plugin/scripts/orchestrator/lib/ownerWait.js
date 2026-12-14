@@ -496,7 +496,7 @@ function awayOfferLine({ cfg, orchestrator, isPause, state, now = Date.now(), cl
   const until = hours < 24 ? clockText(end) : new Date(end).toISOString();
   return (
     `Away loop offer (awayLoop.offer): ask the owner ONE question: keep the queue moving while they are away with a ` +
-    `recurring check (CronCreate or /loop) whose prompt runs \`${cli} pulse-check --until ${until}\` (${hours} h, it ` +
+    `recurring check (CronCreate or /loop) whose prompt runs \`${cli} pulse-check --agent --until ${until}\` (${hours} h, it ` +
     `ends itself then or when they write again)? Set it up only on a yes.`
   );
 }

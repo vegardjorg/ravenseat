@@ -204,7 +204,7 @@ function loopLines({ everyMin = DEFAULTS.everyMin, hours = DEFAULTS.maxHours, no
   const until = `${new Date(end).toISOString().slice(0, 16)}Z`;
   const scratchPart = scratch ? ` --scratchpad ${scratch}` : '';
   const prompt =
-    `Rescue pulse: go through ${checklist} in order. Run \`${cli} pulse-check --include-owner --until ${until}${scratchPart}\` ` +
+    `Rescue pulse: go through ${checklist} in order. Run \`${cli} pulse-check --agent --include-owner --until ${until}${scratchPart}\` ` +
     `and act on its lines as the checklist says. Answer one line "Pulse HH:MM: OK", else only the FOUND items and ` +
     `"N waiting on you". On LOOP END: stop this loop (CronDelete, or end the /loop).`;
   const hourly = everyMin >= 60;
