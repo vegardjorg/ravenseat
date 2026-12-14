@@ -1,3 +1,4 @@
+/* e2e-ok: runs hook-push-guard.mjs as a process in a temporary git project (the folded OWNER-ACK exit path) */
 // =============================================================
 // hookMergeSpawn.test.ts: HOOK-MERGE-1 end to end (review L2). The push guard as a process answers a call without a
 // command (Monitor) with the folded OWNER-ACK deny, through its own exit path (writeThenExit), and the answer is the
