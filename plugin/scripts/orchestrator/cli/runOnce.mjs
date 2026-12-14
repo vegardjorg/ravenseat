@@ -10,7 +10,8 @@
 // STALL-1: refused (exit 18, "another orchestrator is active") while the orchestrator marker shows a bound session that
 // pulsed within --live-min minutes (default 30; lib/stallWatch.js liveOrchestrator), so a scheduled tick never works the
 // queue beside a live orchestrator. A drained queue (pause --drain) gets no fill step: a stopped queue stays stopped.
-// The steps run with QUEUE_TICK=run-once, so a tick is not counted as the orchestrator's pulse.
+// The steps run with QUEUE_TICK=run-once, so cli/context.mjs pulseCursor can leave the marker alone for them: a tick
+// is not the orchestrator's pulse (that line in pulseCursor is STALL-1's wiring item).
 // Exit codes: 0 work left, 3 idle, 14 waiting on owner, 18 another orchestrator is active, 1 error.
 // =============================================================
 import fs from 'node:fs';
