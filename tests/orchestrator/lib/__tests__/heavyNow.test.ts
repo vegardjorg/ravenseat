@@ -6,7 +6,7 @@
 // once with one NO SLOT line; --now on any other line is refused with exit 2 and nothing runs. The stored outputs the
 // direct runs gave (plans/tokenoptimalisering-arkitektur-2026-12-13.md L09) keep, in the short view, what decides the
 // run: failing test names, counts, time, the exit code and the log path, the zero-test and skip lines, a crash, a
-// timeout, and unknown output as it is. Pure: no process starts here (the smoke runs are in heavyNowFlow.test.ts).
+// timeout, and unknown output as it is. Pure: no process starts here (the smoke runs are in __tests__/heavyFlow.test.ts).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
