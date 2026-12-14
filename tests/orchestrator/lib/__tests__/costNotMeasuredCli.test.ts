@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs set done, cost and info in a temporary folder (the CLI call sites of CLW-4) */
 // =============================================================
 // costNotMeasuredCli.test.ts: one smoke test of the CLI paths for a task run in a client that reports no token use
 // (CLW-4): `set <id> done` stores no cost and says not measured, `cost` leaves it out of the figures and lists it, and
@@ -47,15 +48,17 @@ describe('queue.mjs set done, cost and info for an unmeasured client task', () =
           tokens: { input: 0, output: 20_000, cache_read: 0, cache_written: 0 },
         });
       fs.writeFileSync(log, `${row('own1', 'X-1')}\n${row('cx1', 'CX-1')}\n`);
-      const env = {
-        ...process.env,
+      // Hermetic (redteam/hermeticEnv.test.ts): the parent's GIT_*, QUEUE_* and RAVENSEAT_* never reach the child.
+      const env: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) if (!/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) env[k] = v;
+      Object.assign(env, {
         QUEUE_FOLDER: folder,
         QUEUE_CONFIG: configFile,
         QUEUE_ROOT: folder,
         QUEUE_GIT: folder,
         QUEUE_TIME_LOG: log,
         QUEUE_TRANSCRIPTS: path.join(folder, 'no-transcripts'),
-      };
+      });
       const run = (...args: string[]) => {
         const r = spawnSync(process.execPath, [path.join(ORCHESTRATOR, 'queue.mjs'), ...args], { encoding: 'utf8', env });
         return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };

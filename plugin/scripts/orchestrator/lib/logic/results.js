@@ -398,9 +398,8 @@ function costStatistics(queue, { since = null } = {}) {
   // older $0 stored for it is not a measurement either; such tasks are listed apart in `notMeasured`.
   const CM = require('../costMeasures.js');
   const { queue: measured, notMeasured: unmeasured } = CM.measuredQueue(queue);
-  const inWindow = (x) => !since || Date.parse(x.started ?? x.done ?? '') >= Date.parse(since);
   const notMeasured = unmeasured
-    .filter((x) => x.status === 'done' && inWindow(x))
+    .filter((x) => x.status === 'done' && CM.startedSince(x, since))
     .map((x) => ({ id: x.id, class: x.class, done: x.done, client: x.client }))
     .sort((a, b) => String(b.done).localeCompare(String(a.done)));
   const rows = (measured.tasks ?? [])

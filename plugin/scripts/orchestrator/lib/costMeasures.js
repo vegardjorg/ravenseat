@@ -1219,13 +1219,23 @@ function measuredQueue(queue, { drop = true, reportsUsage = clientReportsUsage }
 }
 
 /**
+ * Did the task start (or, without a start, finish) at or after `since` (ISO)? True without `since`, and true when either
+ * time cannot be read: an unmeasured task is listed rather than hidden.
+ */
+function startedSince(x, since) {
+  if (!since) return true;
+  const t = Date.parse(x?.started ?? x?.done ?? '');
+  const from = Date.parse(since);
+  if (!Number.isFinite(t) || !Number.isFinite(from)) return true;
+  return t >= from;
+}
+
+/**
  * The note above the cost figures for the finished tasks among `notMeasured` (measuredQueue), per client; null when
  * there are none. `since` (ISO) keeps those started (or done) since then, as the cost window does.
  */
 function notMeasuredLine(notMeasured, { since = null } = {}) {
-  const done = (notMeasured ?? []).filter(
-    (x) => x.status === 'done' && (!since || Date.parse(x.started ?? x.done ?? '') >= Date.parse(since)),
-  );
+  const done = (notMeasured ?? []).filter((x) => x.status === 'done' && startedSince(x, since));
   if (!done.length) return null;
   const per = new Map();
   for (const x of done) per.set(x.client, (per.get(x.client) ?? 0) + 1);
@@ -1241,6 +1251,7 @@ module.exports = {
   usageNotMeasured,
   notMeasuredText,
   measuredQueue,
+  startedSince,
   notMeasuredLine,
   UNRECORDED,
   agentSettings,
