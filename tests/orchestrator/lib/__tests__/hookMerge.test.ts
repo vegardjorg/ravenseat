@@ -93,14 +93,16 @@ describe('HOOK-MERGE-1: OWNER-FIRST / OWNER-ACK inside the push guard', () => {
   });
 
   it('OWNER-ACK (on), review M1: an Edit call gets the receipt deny while an owner message has come in, none while it is still queued', () => {
-    const { dir, tr } = project({ ownerQuestions: { ack: true } }, 'Hva med Edit?', '2026-12-14T10:03:00Z');
+    // Times relative to now: a queued entry older than QUEUED_MAX_MS (10 min) no longer holds, so fixed dates went red.
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const { dir, tr } = project({ ownerQuestions: { ack: true } }, 'Hva med Edit?', ago(3));
     const p = HK.read({ cwd: dir, transcript_path: tr, tool_name: 'Edit', tool_input: { file_path: 'a.txt', old_string: 'a', new_string: 'b' } });
     const d = ownerFirstDeny(p);
     expect(d?.rule).toBe('owner-ack');
     expect(d?.reason).toBe(OP.ackReason(OP.ownerPending(fs.readFileSync(tr, 'utf8')), 'Edit'));
     // A message still waiting in the input queue arrives after this call: no receipt can be asked for yet.
-    const q = project({ ownerQuestions: { ack: true } }, 'eldre', '2026-12-14T10:04:00Z');
-    fs.appendFileSync(q.tr, J({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-14T10:05:00Z', content: 'Ny melding' }) + '\n');
+    const q = project({ ownerQuestions: { ack: true } }, 'eldre', ago(2));
+    fs.appendFileSync(q.tr, J({ type: 'queue-operation', operation: 'enqueue', timestamp: ago(1), content: 'Ny melding' }) + '\n');
     const state = OP.ownerPending(fs.readFileSync(q.tr, 'utf8'));
     expect(state.waiting).toBe(true);
     expect(ownerFirstDeny(HK.read({ cwd: q.dir, transcript_path: q.tr, tool_name: 'Edit', tool_input: { file_path: 'a.txt' } }))).toBeNull();
