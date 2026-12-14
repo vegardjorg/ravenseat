@@ -16,15 +16,18 @@
 // or space (CLAUDE.md. is written as CLAUDE.md) or a colon after a drive letter (CLAUDE.md::$DATA is CLAUDE.md).
 //
 // CX-INT-1b (review L3): fromShell(command, cwd) reads the patch a shell call runs (`apply_patch <<'EOF'`, which Codex
-// applies as a patch), so ./policy.js sends its targets to the write rule; any other form that runs apply_patch is
-// refused with a reason, and a line that only names apply_patch (grep apply_patch) is not a patch.
-// CX-SEC-1 (audit 12.12, P1): the line is read quote aware (simpleCommands), so `apply_patch<<'EOF'`, `nice -n 5
-// apply_patch`, `env -u FOO apply_patch`, `apply_patch.exe`, `$'apply_patch'`, `'apply'_patch` and a patch a shell reads
-// from a quoted text or a here-document are seen, while a quoted argument of grep, rg or git (`git commit -m
-// "apply_patch fix"`) stays data. `cd - && apply_patch` is refused (cd - goes to $OLDPWD, not to a dir named -).
+// applies as a patch), so ./policy.js sends its targets to the write rule.
+// CX-SEC-1 fix round 2 (owner decision 14.12, fail closed): a shell line that NAMES apply_patch (or applypatch) anywhere
+// is an apply_patch attempt: quoted, escaped, in an env assignment, a redirect target, a $(...), a heredoc body, a git
+// option, after any runner. The plain form is read by its paths; every other line that names it is refused, except two
+// narrow cases: (1) the pattern argument of grep, rg, git grep (without -O), findstr or Select-String on a line with no
+// pipe into a shell, and (2) the -m/--message value of a `git commit` that is the only command on the line. An exempt
+// word has no substitution, backslash or line break, and a line that defines a function or alias or sets PATH keeps no
+// exception. Names built at run time (a variable, command output, a script written earlier) are not text and are not
+// seen: this is a text rule, not a sandbox.
 //
 // INERT: nothing calls this outside ./hooks.js, ./policy.js and the tests; no hook is registered (plans/codex-orchestrator-build-
-// plan-2026-12-07.md B6). Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts.
+// plan-2026-12-07.md B6). Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts and clientCodexSec.test.ts.
 // =============================================================
 'use strict';
 
@@ -103,60 +106,45 @@ function targets(command, cwd) {
   return [...paths];
 }
 
-/** The names Codex runs a patch under (codex-rs apply-patch: `apply_patch` and the `applypatch` alias). */
-const PATCH_COMMANDS = new Set(['apply_patch', 'applypatch']);
-/**
- * Words that run a later word as the command. CX-SEC-1 (audit 12.12): after one of them EVERY later word is checked,
- * because their flags take values (`nice -n 5`, `env -u FOO`, `timeout 5`) that a word-by-word skip read as the command.
- */
-const RUNNERS = new Set([
-  'env', 'exec', 'command', 'sudo', 'doas', 'nohup', 'time', 'xargs', 'nice', 'ionice', 'builtin', 'eval', 'timeout',
-  'stdbuf', 'setsid', 'chrt', 'taskset', 'unbuffer', 'busybox',
-]);
-/**
- * Commands that never run their arguments as code: a quoted argument of theirs is data, so `grep "apply_patch" a.js` and
- * `git commit -m "apply_patch fix"` are not a patch (CX-SEC-1: the old reader split on every quote and denied them).
- * git counts only for a subcommand in GIT_DATA and without `-c`/`--config-env`/`--exec-path`.
- */
-const DATA_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'git']);
-/**
- * Fix round 1 (review H1): the git subcommands that run nothing from their arguments. Any other (rebase -x, submodule
- * foreach, bisect run, an alias) has its quoted arguments read as commands.
- */
-const GIT_DATA = new Set(['commit', 'log', 'grep', 'show', 'diff']);
-/** git's global options that take the next word as their value. */
-const GIT_VALUE_OPTIONS = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix']);
+/** The word Codex runs a patch under (codex-rs apply-patch: `apply_patch` and the `applypatch` alias), in any case. */
+const MENTION = /apply_?patch/i;
 
-/** The git subcommand of words (words[0] is git): the first word that is no global option or its value. */
-function gitSubcommand(words) {
-  for (let k = 1; k < words.length; k++) {
-    const t = words[k].text;
-    if (GIT_VALUE_OPTIONS.has(t)) k++;
-    else if (!t.startsWith('-')) return t;
-  }
-  return null;
-}
-/** Commands whose output is their argument or stdin: data too, but not when piped on (`echo '...' | bash` runs it). */
-const ECHO_COMMANDS = new Set(['echo', 'printf', 'cat', 'tee']);
-/** How deep quoted text is read again as a command line (bash -c "sh -c '...'"); deeper counts as a patch (fail closed). */
-const MAX_DEPTH = 4;
 /**
- * The two forms read: `apply_patch <<'EOF'` and `cd <dir> && apply_patch <<'EOF'`, the body, then the delimiter
- * alone on its last line. The dir is a plain word or single- or double-quoted without shell expansion; a dir that starts
- * with `-` is an option (`cd -` goes to $OLDPWD), so that form is refused (CX-SEC-1).
+ * The line with what only hides letters taken out: a backslash-newline, ANSI-C and echo escapes (\x61, \u0061, \141)
+ * decoded, then backslashes, quotes, backticks, the cmd escape ^ and an empty $() removed. More matches only ever mean
+ * a refusal (fail closed), never a pass.
+ */
+function normalize(text) {
+  return text
+    .replace(/\\\r?\n/g, '')
+    .replace(/\\x([0-9a-fA-F]{1,2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\U([0-9a-fA-F]{1,8})/g, (_, hex) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)))
+    .replace(/\\0?([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)))
+    .replace(/[\\'"`^]/g, '')
+    .replace(/\$\(\s*\)/g, '');
+}
+
+/** True when the text names apply_patch once the hiding is taken out. */
+function mentions(text) {
+  return MENTION.test(normalize(text));
+}
+
+/**
+ * The plain form read: `apply_patch <<'EOF'` or `cd <dir> && apply_patch <<'EOF'`, the body, then the delimiter alone
+ * on its last line. The dir is a plain word or single- or double-quoted without shell expansion; a dir that starts with
+ * `-` is an option (`cd -` goes to $OLDPWD), so that form is refused (CX-SEC-1).
  */
 const SHELL_PATCH =
   /^\s*(?:cd\s+(?:'([^']+)'|"([^"$`\\]+)"|([^\s'"$`\\;&|<>()~*?[\]{}-][^\s'"$`\\;&|<>()~*?[\]{}]*))\s*&&\s*)?(?:apply_patch|applypatch)\s*<<\s*(['"]?)(\w+)\4[ \t]*\n([\s\S]*?)\n\5[ \t]*\n?$/;
 
 /**
- * The simple commands of a shell line, each a list of words ({ text, quoted, subst }) and redirections ({ redir }).
- * CX-SEC-1: quote aware, so a quoted argument stays one word of its command; `;`, `&`, `|`, parentheses, braces, a
- * backtick, `$(` and a line break outside quotes start a new command; a backslash escapes the next character; `$'...'`
- * is an ANSI-C quote; the body of a here-document is skipped as the shell skips it (a `'` there opens no quote). A
- * double-quoted `$(` or backtick marks the word `subst` (the shell runs it). A command list is marked `piped` when its
- * output is read on (`|`, `$(...)`, backticks, `<(...)`, `>(...)`) and `writes` when its stdout goes to a file.
- * Not a full shell parser (no variable, alias or glob expansion, and a script file run on a LATER line or call is not
- * seen): the caller treats what it cannot place as a patch.
+ * The simple commands of a shell line, each a list of words ({ text, subst, start, end }, start and end the offsets of
+ * the word as written) and redirections ({ redir }). Only what the two exceptions need: quotes keep a word whole; `;`,
+ * `&`, `|`, parentheses, braces, a backtick, `$(`, `<(`, `>(` and a line break outside quotes start a new command; a
+ * command inside `$(...)`, backticks or a process substitution is `nested` (a shell reads its output); a double-quoted
+ * `$(` or backtick marks the word `subst`; a here-document body is skipped (it stays in the rest of the line, which is
+ * checked as a whole). Not a full shell parser: what it misplaces is not exempt, so it is refused.
  */
 function simpleCommands(line) {
   const commands = [];
@@ -164,49 +152,39 @@ function simpleCommands(line) {
   let word = null;
   const heredocs = [];
   let wantTag = null;
-  // `raw` is the word as written: PowerShell (Codex on Windows) reads C:\tools\apply_patch.exe as a path, bash as escapes.
-  const startWord = () => (word ??= { text: '', quoted: false, subst: false, start: i });
+  const open = [];
+  let inTick = false;
+  let i = 0;
+  const startWord = () => (word ??= { text: '', subst: false, start: i });
   const endWord = () => {
     if (!word) return;
+    word.end = i;
     word.raw = line.slice(word.start, i);
     if (wantTag) {
-      heredocs.push({ tag: word.text, strip: wantTag === '<<-', expands: !word.quoted, owner: items });
+      heredocs.push({ tag: word.text, strip: wantTag === '<<-' });
       wantTag = null;
     } else items.push(word);
     word = null;
   };
-  // Fix round 1 (review H1): the output of a command inside `$(...)`, `<(...)`, `>(...)` or backticks is read by
-  // something else (bash <(echo ...), bash -c "$(echo ...)"), so such a command is marked `piped` like `echo ... | sh`.
-  const open = [];
-  let inTick = false;
-  const outputRead = () => inTick || open.includes('output');
   const endCommand = () => {
     endWord();
     if (items.length) commands.push(items);
     items = [];
-    items.piped = outputRead();
+    items.nested = inTick || open.includes('output');
   };
-  let i = 0;
-  items.piped = false;
+  items.nested = false;
   while (i < line.length) {
     const c = line[i];
     if (c === '\n') {
       endCommand();
       i++;
-      // The bodies of the here-documents opened on this line, up to each delimiter line: the body is the stdin of the
-      // command that opened it (bash <<'EOF' runs it), so it is kept as one quoted word of that command; an unquoted
-      // delimiter lets the shell run `$(...)` and backticks in the body, so such a body is substituted text too.
-      for (const { tag, strip, expands, owner } of heredocs.splice(0)) {
-        const body = [];
+      for (const { tag, strip } of heredocs.splice(0)) {
         while (i < line.length) {
           const end = line.indexOf('\n', i);
           const raw = line.slice(i, end < 0 ? line.length : end);
           i = end < 0 ? line.length : end + 1;
           if ((strip ? raw.replace(/^\t+/, '') : raw) === tag) break;
-          body.push(raw);
         }
-        const text = body.join('\n');
-        owner.push({ text, quoted: true, subst: expands && /\$\(|`/.test(text) });
       }
       continue;
     }
@@ -215,22 +193,14 @@ function simpleCommands(line) {
       i++;
       continue;
     }
-    if (c === '$' && line[i + 1] === '(') {
+    if ((c === '$' || c === '<' || c === '>') && line[i + 1] === '(') {
       open.push('output');
       endCommand();
       i += 2;
       continue;
     }
     if (/[;&|(){}`]/.test(c)) {
-      // A single `|` (or `|&`) sends the output to the next command; `||` does not.
-      if (c === '|' && line[i + 1] !== '|' && line[i - 1] !== '|') items.piped = true;
-      const last = items.at(-1);
-      if (c === '(' && !word && last?.redir && (last.redir === '<' || last.redir === '>') && /[<>]/.test(line[i - 1])) {
-        // Process substitution: `>(sh)` reads the output of this command, `<(...)` gives its output to this command.
-        items.pop();
-        if (last.redir === '>') items.piped = true;
-        open.push('output');
-      } else if (c === '(') open.push('group');
+      if (c === '(') open.push('group');
       else if (c === ')') open.pop();
       else if (c === '`') inTick = !inTick;
       endCommand();
@@ -244,8 +214,6 @@ function simpleCommands(line) {
       endWord();
       const bare = op.replace(/^\d+/, '');
       items.push({ redir: bare });
-      // Review L2: stdout written to a file (> x.sh), which a later command on the line can run.
-      if (['>', '>>', '>|'].includes(bare) && /^1?$/.test(op.slice(0, op.length - bare.length))) items.writes = true;
       if (bare === '<<' || bare === '<<-') wantTag = bare;
       i += op.length;
       continue;
@@ -259,7 +227,6 @@ function simpleCommands(line) {
     if (c === "'" || (c === '$' && line[i + 1] === "'")) {
       const ansi = c === '$';
       const w = startWord();
-      w.quoted = true;
       i += ansi ? 2 : 1;
       while (i < line.length && line[i] !== "'") {
         if (ansi && line[i] === '\\' && i + 1 < line.length) {
@@ -272,7 +239,6 @@ function simpleCommands(line) {
     }
     if (c === '"' || (c === '$' && line[i + 1] === '"')) {
       const w = startWord();
-      w.quoted = true;
       i += c === '$' ? 2 : 1;
       while (i < line.length && line[i] !== '"') {
         if (line[i] === '\\' && /["\\$`\n]/.test(line[i + 1] ?? '')) {
@@ -293,7 +259,17 @@ function simpleCommands(line) {
   return commands;
 }
 
-/** The program a word names: its base name, without case and without a Windows program suffix (apply_patch.exe). */
+/** The words of a command, without redirections and their targets (a here-document's delimiter is kept apart already). */
+function wordsOf(items) {
+  const words = [];
+  for (let k = 0; k < items.length; k++) {
+    if (!items[k].redir) words.push(items[k]);
+    else if (items[k].redir !== '<<' && items[k].redir !== '<<-') k++;
+  }
+  return words;
+}
+
+/** The program a word names: its base name, without case and without a Windows program suffix (bash.exe). */
 function programName(text) {
   return text
     .split(/[\\/]/)
@@ -302,53 +278,197 @@ function programName(text) {
     .replace(/\.(?:exe|cmd|bat|com)$/, '');
 }
 
-/** True when the word names one of the programs in names, read as bash reads it or as written (PowerShell). */
-function names(word, set) {
-  return set.has(programName(word.text ?? '')) || set.has(programName(word.raw ?? ''));
+/** What runs text it reads: a pipe into one of these makes the search exception void. */
+const SHELLS = new Set([
+  'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'busybox', 'pwsh', 'powershell', 'cmd', 'xargs', 'eval', 'source', '.',
+  'iex', 'invoke-expression',
+]);
+
+/**
+ * The pattern words of a grep-like argument list: the values of -e / --regexp, else the first operand. An option that
+ * takes a value (valueShort letters, valueLong names) skips it, so `rg --pre apply_patch` is no pattern. An unknown
+ * option with a value shifts the pattern onto the value: the real pattern is then no pattern, so it is refused.
+ */
+function grepPatterns(args, valueShort, valueLong) {
+  const found = [];
+  let explicit = false;
+  let operand = false;
+  let ended = false;
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text;
+    if (!ended && t === '--') ended = true;
+    else if (!ended && t.startsWith('--')) {
+      const eq = t.indexOf('=');
+      const name = eq < 0 ? t : t.slice(0, eq);
+      if (name === '--regexp') {
+        explicit = true;
+        if (eq >= 0) found.push(args[k]);
+        else if (args[k + 1]) found.push(args[++k]);
+      } else if (eq < 0 && valueLong.has(name)) k++;
+    } else if (!ended && t.length > 1 && t.startsWith('-')) {
+      for (let p = 1; p < t.length; p++) {
+        if (t[p] === 'e') {
+          explicit = true;
+          if (p + 1 < t.length) found.push(args[k]);
+          else if (args[k + 1]) found.push(args[++k]);
+          break;
+        }
+        if (valueShort.includes(t[p])) {
+          if (p + 1 === t.length) k++;
+          break;
+        }
+      }
+    } else {
+      if (!explicit && !operand) found.push(args[k]);
+      operand = true;
+    }
+  }
+  return found;
+}
+
+const GREP_LONG = new Set([
+  '--file', '--after-context', '--before-context', '--context', '--max-count', '--label', '--directories', '--devices',
+  '--include', '--exclude', '--exclude-dir', '--exclude-from', '--binary-files', '--group-separator',
+]);
+const RG_LONG = new Set([
+  '--after-context', '--before-context', '--context', '--encoding', '--file', '--glob', '--iglob', '--threads',
+  '--max-columns', '--max-count', '--max-depth', '--max-filesize', '--replace', '--type', '--type-not', '--type-add',
+  '--type-clear', '--pre', '--pre-glob', '--ignore-file', '--path-separator', '--colors', '--color', '--sort', '--sortr',
+  '--context-separator', '--field-match-separator', '--field-context-separator', '--dfa-size-limit',
+  '--regex-size-limit', '--engine', '--hostname-bin', '--hyperlink-format',
+]);
+const GIT_GREP_LONG = new Set(['--max-depth', '--threads', '--after-context', '--before-context', '--context', '--max-count']);
+const SELECT_STRING_VALUES = new Set(['-path', '-literalpath', '-include', '-exclude', '-encoding', '-context', '-culture']);
+
+/** findstr: the /C: strings, else the first word that is no /option. */
+function findstrPatterns(args) {
+  const literal = args.filter((w) => /^\/c:/i.test(w.text));
+  return literal.length ? literal : args.filter((w) => !w.text.startsWith('/')).slice(0, 1);
+}
+
+/** Select-String (PowerShell): the -Pattern value, else the first positional word. */
+function selectStringPatterns(args) {
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text.toLowerCase();
+    if (t === '-pattern') return args[k + 1] ? [args[k + 1]] : [];
+    if (t.startsWith('-pattern:')) return [args[k]];
+  }
+  for (let k = 0; k < args.length; k++) {
+    const t = args[k].text.toLowerCase();
+    if (SELECT_STRING_VALUES.has(t)) k++;
+    else if (!t.startsWith('-')) return [args[k]];
+  }
+  return [];
+}
+
+/** git's leading words up to the subcommand: only -C <dir> and --no-pager (git -c, --exec-path, an env prefix: none). */
+function gitSubcommandIndex(words) {
+  let k = 1;
+  while (k < words.length && words[k].text.startsWith('-')) {
+    if (words[k].text === '-C') k += 2;
+    else if (words[k].text === '--no-pager') k++;
+    else return -1;
+  }
+  return k < words.length ? k : -1;
 }
 
 /**
- * True when one command in the shell line runs apply_patch: by name, by path, as apply_patch.exe, after env, nice,
- * xargs and the like, or inside quoted text a command runs (bash -c "..."), or inside a `$(...)`. A quoted argument of a
- * DATA_COMMANDS command is data, unless the shell would substitute inside it.
+ * Exception 1: the pattern words of a search command (the program word first, by bare name; not inside $(...),
+ * backticks or a process substitution; no word with a substitution).
  */
-function runsPatch(line, depth = 0) {
-  if (depth > MAX_DEPTH) return true;
-  const commands = simpleCommands(line);
-  return commands.some((items) => {
-    let index = 0;
-    let runner = false;
-    // Skip environment assignments, `!`, redirections with their targets, and runner words.
-    while (index < items.length) {
-      const item = items[index];
-      // A here-document's delimiter is not a word of the command (simpleCommands keeps it apart); other targets are.
-      if (item.redir) index += item.redir === '<<' || item.redir === '<<-' ? 1 : 2;
-      else if (/^\w+=/.test(item.text) || item.text === '!') index++;
-      else if (names(item, RUNNERS)) {
-        runner = true;
-        index++;
-      } else break;
+function searchPatterns(items) {
+  if (items.nested || items[0]?.redir) return [];
+  const words = wordsOf(items);
+  const program = /^(?:grep|rg|git|findstr)(?:\.exe)?$|^select-string$/i.exec(words[0]?.text ?? '');
+  if (!program) return [];
+  const name = programName(words[0].text);
+  const args = words.slice(1);
+  let found = [];
+  if (name === 'grep') found = grepPatterns(args, 'ABCDdfm', GREP_LONG);
+  else if (name === 'rg') found = grepPatterns(args, 'ABCEfgjMmrtTd', RG_LONG);
+  else if (name === 'findstr') found = findstrPatterns(args);
+  else if (name === 'select-string') found = selectStringPatterns(args);
+  else {
+    const sub = gitSubcommandIndex(words);
+    if (sub < 0 || words[sub].text !== 'grep') return [];
+    // -O / --open-files-in-pager runs a program on the matches; git takes a long option by any unique prefix.
+    const rest = words.slice(sub + 1);
+    if (rest.some((w) => /^-[^-]*O/.test(w.text) || w.text.startsWith('--op'))) return [];
+    found = grepPatterns(rest, 'ABCfm', GIT_GREP_LONG);
+  }
+  return found.filter(plain);
+}
+
+/** Exception 2: the -m / --message words of a `git commit` that is the only command on the line, with no substitution. */
+function commitMessage(commands) {
+  if (commands.length !== 1) return [];
+  const items = commands[0];
+  if (items[0]?.redir || items.some((w) => w.subst)) return [];
+  const words = wordsOf(items);
+  if (!/^git(?:\.exe)?$/i.test(words[0]?.text ?? '')) return [];
+  const sub = gitSubcommandIndex(words);
+  if (sub < 0 || words[sub].text !== 'commit') return [];
+  const found = [];
+  for (let k = sub + 1; k < words.length; k++) {
+    const t = words[k].text;
+    if (t === '--') break;
+    if (t === '--message' || t === '-m') {
+      if (words[k + 1]) found.push(words[++k]);
+    } else if (t.startsWith('--message=')) found.push(words[k]);
+    else if (/^-[A-Za-z]+$/.test(t)) {
+      // A short cluster (-am "msg", -mmsg); -c, -C, -F and -t take a value too.
+      for (let p = 1; p < t.length; p++) {
+        if (t[p] === 'm') {
+          if (p + 1 < t.length) found.push(words[k]);
+          else if (words[k + 1]) found.push(words[++k]);
+          break;
+        }
+        if ('cCFt'.includes(t[p])) {
+          if (p + 1 === t.length) k++;
+          break;
+        }
+      }
     }
-    const words = items.slice(index).filter((item) => !item.redir);
-    if (!words.length) return false;
-    const name = programName(words[0].text);
-    if (names(words[0], PATCH_COMMANDS)) return true;
-    if (runner && words.some((w) => names(w, PATCH_COMMANDS))) return true;
-    // git -c can define an alias that runs a shell command (alias.x='!apply_patch'), --exec-path picks the programs git
-    // runs: there any mention counts.
-    const gitConfig =
-      name === 'git' && words.some((w) => w.text === '-c' || /^--(?:config-env|exec-path)/.test(w.text));
-    if (gitConfig && words.some((w) => /apply_?patch/i.test(w.text))) return true;
-    // Output that is read on (a pipe, $(...), a process substitution) or written to a file while another command on the
-    // line can run it (cat <<'EOF' > x.sh ... sh x.sh, review L2) is not data.
-    const outputRuns = items.piped || ((items.writes || name === 'tee') && commands.length > 1);
-    const data =
-      (DATA_COMMANDS.has(name) && (name !== 'git' || (GIT_DATA.has(gitSubcommand(words)) && !outputRuns))) ||
-      (ECHO_COMMANDS.has(name) && !outputRuns);
-    return words
-      .slice(1)
-      .some((w) => (w.subst || (w.quoted && !data)) && runsPatch(w.text, depth + 1));
-  });
+  }
+  return found.filter(plain);
+}
+
+/**
+ * True when the line has a pipe or a process substitution and a word names a shell (any word, as after env, xargs or
+ * a path; `.` and `source` only as a command's first word, so `grep -rn apply_patch . | head` keeps its exception).
+ */
+function pipesIntoShell(line, commands) {
+  if (!/(?:^|[^|])\|(?!\|)|[<>]\(/.test(line)) return false;
+  return commands.some((items) =>
+    wordsOf(items).some((w, k) => {
+      const name = programName(w.text);
+      // A variable as the command (| $SHELL) may be any shell.
+      return (SHELLS.has(name) && (k === 0 || (name !== '.' && name !== 'source'))) || (k === 0 && w.raw.startsWith('$'));
+    }),
+  );
+}
+
+/**
+ * Outside quotes: a function or alias definition, or a PATH change, which can make `grep apply_patch` run another
+ * program than grep (grep(){ "$1" < p; }; grep apply_patch). Such a line keeps no exception.
+ */
+const REDEFINES = /\(\s*\)|\bfunction\b|\b(?:alias|set-alias|new-alias|sal|nal)\b|\bPATH\s*[+:]?=|\$env:path\b/i;
+
+/**
+ * An exempt word must read the same in bash, PowerShell and cmd: no backslash (cmd and PowerShell end "x\" at the
+ * quote, bash does not) and no line break (cmd ends the command there).
+ */
+const plain = (w) => !w.subst && !/[\\\r\n]/.test(w.raw);
+
+/** True when the line names apply_patch outside the two exceptions (the exempt words blanked, the rest checked whole). */
+function namesOutsideExceptions(line) {
+  if (REDEFINES.test(line.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ' '))) return mentions(line);
+  const commands = simpleCommands(line);
+  const exempt = new Set(commitMessage(commands));
+  if (!pipesIntoShell(line, commands)) for (const items of commands) for (const w of searchPatterns(items)) exempt.add(w);
+  let rest = line;
+  for (const w of [...exempt].sort((a, b) => b.start - a.start)) rest = `${rest.slice(0, w.start)} ${rest.slice(w.end)}`;
+  return mentions(rest);
 }
 
 /**
@@ -356,15 +476,21 @@ function runsPatch(line, depth = 0) {
  * patch, so its targets must reach the write rule as an apply_patch call's do, not the shell rule.
  * @param {string} command the shell command line
  * @param {string} cwd the absolute working directory of the call
- * @returns {null | { paths: string[] } | { refused: string }} null when no command in the line runs apply_patch;
- *   the targets of the forms SHELL_PATCH reads; refused (with a reason) for any other form or an unreadable patch
+ * @returns {null | { paths: string[] } | { refused: string }} null when the line does not name apply_patch or names it
+ *   only in a search pattern or a commit message; the targets of the plain form; refused (with a reason) otherwise
  */
 function fromShell(command, cwd) {
-  if (typeof command !== 'string' || !runsPatch(command)) return null;
+  if (typeof command !== 'string' || !mentions(command)) return null;
   const normalized = command.replace(/\r\n/g, '\n');
   const match = SHELL_PATCH.exec(normalized);
-  if (!match)
-    return { refused: "apply_patch through the shell is read only as apply_patch <<'EOF' (optionally after cd <dir> &&)" };
+  if (!match) {
+    if (!namesOutsideExceptions(normalized)) return null;
+    return {
+      refused:
+        "A shell command that names apply_patch runs only as apply_patch <<'EOF' (optionally after cd <dir> &&); " +
+        'it may otherwise name it only as a grep, rg, git grep, findstr or Select-String pattern or a git commit message',
+    };
+  }
   const [, singleDir, doubleDir, bareDir, tagQuote, , body] = match;
   // Without a quoted delimiter the shell expands $, backtick and backslash in the body: the file written may differ.
   if (!tagQuote && /[$`\\]/.test(body)) return { refused: 'apply_patch with an unquoted heredoc that the shell would expand' };

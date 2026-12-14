@@ -2,9 +2,9 @@
 // clientCodexSec.test.ts: the Codex adapter fixes of CX-SEC-1 (audit plans/codex-antigravity-middleware-audit-2026-12-12.md,
 // part B). Pure: no process, no network; one temp folder for the policy path that is a folder.
 //
-// Locks: (1) patchPaths.fromShell catches the apply_patch forms the old reader let through (apply_patch<<'EOF',
-// nice -n 5, env -u FOO, apply_patch.exe, cd - &&) and leaves grep "apply_patch" and git commit -m "apply_patch fix" to
-// the shell rule; (2) bridge.run checks the payload before the policy's resolveContext, trustedPolicyPath refuses the
+// Locks: (1) patchPaths.fromShell reads the plain apply_patch heredoc by its paths and refuses every other line that
+// names apply_patch (the flipped rule of fix round 2), except a grep/rg/git grep/findstr/Select-String pattern with no
+// pipe into a shell and a lone git commit message, which go to the shell rule; (2) bridge.run checks the payload before the policy's resolveContext, trustedPolicyPath refuses the
 // fixtures and a folder, and failClosedOn turns EPIPE and a crash into exit 2; (3) setupPlan refuses a UNC path and a
 // trailing backslash on Windows; events survive two error events in a row and a usage without cached_input_tokens;
 // (4) the end checklist of a Codex track has no commit or gates step, and the default checklist keeps both.
@@ -89,22 +89,96 @@ describe('CX-SEC-1 (1): apply_patch through the shell', () => {
     expect(PP.fromShell(command, cwd), command).not.toBeNull();
   });
 
-  it('leaves a line that only names apply_patch as data to the shell rule (no false deny)', () => {
-    for (const command of [
-      'grep "apply_patch" src/a.js',
-      'git commit -m "apply_patch fix"',
-      "git commit -m 'apply_patch: read the cd - form'",
-      'grep -rn apply_patch src',
-      "rg 'apply_patch <<' plugin",
-      'echo "apply_patch is read by the hook"',
-      "cat <<'EOF' > notes.md\napply_patch <<X\nEOF\n",
-      'git log --grep="apply_patch" || echo none',
-      'git -C repo log --grep="apply_patch"',
-      `git commit -m "$(cat <<'EOF'\nfix: the apply_patch reader\nEOF\n)"`,
-      'grep "apply_patch" a.js | head -5',
-    ]) {
-      expect(PP.fromShell(command, cwd), command).toBeNull();
-    }
+  // Fix round 2 (owner decision 14.12, the flipped rule): a line that names apply_patch anywhere outside the two
+  // exceptions is refused, so a shape the reader never learned to place fails closed.
+  it.each([
+    // reviewer#1:H1, reviewer#2:H1: an env assignment, a redirect target, GIT_PAGER, git grep -O, rebase -x, submodule
+    // foreach, bisect run (unquoted too).
+    'X=apply_patch true',
+    "GIT_PAGER='apply_patch' git log",
+    'GIT_PAGER=apply_patch git grep -n foo',
+    'echo x > apply_patch',
+    'git grep -Oapply_patch foo',
+    'git grep --open-files-in-pager=apply_patch foo',
+    'git grep -O apply_patch',
+    'git rebase -x apply_patch HEAD~1',
+    'git submodule foreach apply_patch',
+    'git bisect run apply_patch',
+    'git -c alias.x=!apply_patch grep foo',
+    // reviewer#2:L1: unquoted apply_patch after a program that is no runner the old list knew.
+    'parallel apply_patch ::: a',
+    'watch apply_patch',
+    'foo apply_patch',
+    // reviewer#1:L2: a heredoc body that names it (a script written for a later call).
+    `cat <<'EOF' > x.sh\n${heredoc('apply_patch')}EOF\n`,
+    "cat <<'EOF' > notes.md\napply_patch <<X\nEOF\n",
+    // reviewer#2:L2: an escaped or hidden word (backslash, ANSI-C hex, line continuation, cmd ^, PowerShell backtick, case).
+    heredoc('a\\pply_patch'),
+    heredoc('apply\\_patch'),
+    "$'\\x61pply_patch'",
+    'apply_pa\\\ntch',
+    'apply^_patch',
+    'apply`_patch',
+    'APPLY_PATCH',
+    // The exceptions do not stretch: a search piped into a shell, a pattern with a substitution, rg --pre, a commit
+    // message next to another command or with a substitution, and every other mention.
+    'grep -h apply_patch notes.txt | sh',
+    'rg -o apply_patch x | xargs -I{} sh -c {}',
+    'Select-String apply_patch notes.txt | iex',
+    'grep "$(apply_patch)" a.js',
+    'rg --pre apply_patch foo',
+    'rg --pre=apply_patch foo',
+    'grep apply_patch a.js; apply_patch',
+    'git commit -m "apply_patch fix" && sh x.sh',
+    `git commit -m "$(cat <<'EOF'\nfix: the apply_patch reader\nEOF\n)"`,
+    'git -c core.editor=x commit -m "apply_patch fix"',
+    'git log --grep="apply_patch"',
+    'echo "apply_patch is read by the hook"',
+    // An exempt word must read the same in every shell, and grep must stay grep.
+    'grep "x\\"; apply_patch; \\"y" a.js',
+    'grep "a\nb apply_patch" a.js',
+    'grep(){ "$1" < p.txt; }; grep apply_patch',
+    'function grep { & $args[0] }; grep apply_patch',
+    'PATH=.:$PATH; grep apply_patch',
+    'grep -h apply_patch notes.txt | $SHELL',
+  ])('refuses a line that names apply_patch outside the two exceptions: %s', (command) => {
+    expect(PP.fromShell(command, cwd), command).toHaveProperty('refused', expect.stringMatching(/apply_patch/));
+  });
+
+  it.each([
+    // Exception 1: the pattern of grep, rg, git grep, findstr or Select-String, with no pipe into a shell.
+    'grep "apply_patch" src/a.js',
+    'grep -rn apply_patch src',
+    'grep -A 3 -e apply_patch a.js',
+    'grep -rn apply_patch . | head -5',
+    'cd src && grep -rn applypatch .',
+    "rg 'apply_patch <<' plugin",
+    "rg -n -g '*.js' apply_patch",
+    'git grep -n applypatch',
+    'git -C repo grep -e apply_patch',
+    'findstr /S /C:"apply_patch" *.js',
+    'findstr apply_patch a.js',
+    "Select-String -Pattern 'apply_patch' -Path *.js",
+    'Select-String apply_patch a.js',
+    // Exception 2: the -m / --message value of a git commit that is the only command on the line.
+    'git commit -m "apply_patch fix"',
+    "git commit -m 'apply_patch: read the cd - form'",
+    'git commit -am "fix the applypatch alias"',
+    'git commit --message="apply_patch reader"',
+    'git -C repo commit -m "apply_patch" -m "second paragraph"',
+  ])('leaves a search pattern or a commit message that names apply_patch to the shell rule: %s', (command) => {
+    expect(PP.fromShell(command, cwd), command).toBeNull();
+  });
+
+  it('still reads a plain apply_patch heredoc by its paths', () => {
+    const two = '*** Begin Patch\n*** Update File: a.js\n@@\n-a\n+b\n*** Add File: b/c.md\n+x\n*** End Patch';
+    expect(PP.fromShell(`apply_patch <<'EOF'\n${two}\nEOF\n`, cwd)).toEqual({
+      paths: [path.join(cwd, 'a.js'), path.join(cwd, 'b', 'c.md')],
+    });
+    expect(PP.fromShell(`cd sub && applypatch <<"P"\n${two}\nP`, cwd)).toEqual({
+      paths: [path.join(cwd, 'sub', 'a.js'), path.join(cwd, 'sub', 'b', 'c.md')],
+    });
+    expect(PP.fromShell('ls -la', cwd)).toBeNull();
   });
 });
 
