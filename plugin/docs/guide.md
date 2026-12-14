@@ -2,7 +2,8 @@
 
 Install options, lite mode in detail, the first run in full mode, daily use, how the loop works, cloud sessions, the
 board's detail panel and settings, the full safety baseline, guarantees and limits, and what is not included. The
-[README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md).
+[README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md). New to Ravenseat?
+[Start here](start-here.md): the one-minute version, a setup checklist, the top 10 stuck points and how to report a bug.
 
 ## What it solves
 

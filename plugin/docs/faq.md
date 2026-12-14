@@ -5,6 +5,8 @@ built, their status and the full map are on the [red team page](https://github.c
 `npm run test:changed` runs only the tests your change can reach, and the whole suite runs before a push (see the
 README).
 
+Stuck on install, setup or a first task? [Start here](start-here.md) has the top 10 stuck points as symptom and fix.
+
 ### Can Ravenseat break my repo or lose my uncommitted work?
 
 Not in the ways the tests try. Your uncommitted, untracked, staged and stashed work is checked after every red team
