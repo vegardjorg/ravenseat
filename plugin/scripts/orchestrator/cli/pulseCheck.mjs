@@ -104,6 +104,7 @@ import { a, autoAcceptIn, BASE, branchFor, CLI, CONFIG, edit, FOLDER, gitRead, H
 import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
+import { roundQuestions } from './merge/receive.mjs';
 import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
@@ -289,7 +290,6 @@ function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = f
  * @returns {{ id: string, line: string }[]}
  */
 function endedItems(queue) {
-  const resolved = new Set(queue.resolved ?? []);
   const out = [];
   for (const o of queue.tasks ?? []) {
     if (o.status !== 'running' || L.isExternalRow(o)) continue;
@@ -297,11 +297,14 @@ function endedItems(queue) {
     if (!attempts.length || AT.hasOpen(attempts)) continue;
     const block = L.openBlockOf(o);
     const asked = block?.code === 'track-question';
-    const registered = asked && Array.isArray(block.registered) ? block.registered : [];
-    const open = registered.filter((q) => !resolved.has(q));
+    const all = asked && Array.isArray(block.registered) ? block.registered : [];
+    // Fix round 2 (M1): only this round's questions count (merge/receive.mjs roundQuestions, shared with receive). An
+    // earlier round's answered question beside a new free-text one is free text: decide already lists it, no line.
+    const { mine: registered, open } = roundQuestions(queue, o, all);
+    const total = all.length + (Number(block?.unfilled) || 0);
     // Fix round 1 (M1): every registered question answered while the block stayed open (the 14.12 order) is a line too.
     const answered = asked && registered.length > 0 && !open.length;
-    if (asked && (Number(block.unfilled) > 0 || !registered.length)) continue;
+    if (asked && (registered.length < total || !registered.length)) continue;
     const branch = o.branch ?? branchFor(o.id);
     const count = String(gitRead(['rev-list', '--count', `${BASE}..refs/heads/${branch}`]) ?? '').trim();
     if (!/^\d+$/.test(count) || Number(count) > 0) continue;

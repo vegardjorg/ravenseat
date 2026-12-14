@@ -112,6 +112,44 @@ describe('a track that ends with 0 commits and only owner questions (TRACK-ENDQ-
     expect(p.run(['pulse-check']).out).not.toContain('ENDED A');
   });
 
+  it('an answered question from an earlier round does not stand in for a new free-text question (fix round 2, M1)', () => {
+    const p = endedWithQuestion();
+    // Round 1 asked Q-A1 and the owner answered it; round 2 (attempt a2, started after both) asks in free text only.
+    const old = new Date(Date.now() - 3_600_000).toISOString();
+    const r2 = new Date(Date.now() - 600_000).toISOString();
+    const q = JSON.parse(fs.readFileSync(p.file, 'utf8'));
+    q.question['Q-A1'].added_at = old;
+    q.resolved = ['Q-A1'];
+    q.resolutions = { 'Q-A1': { time: old, answer: 'Yes, add it.', by: 'owner', logged: true } };
+    const a = q.tasks.find((x: { id: string }) => x.id === 'A');
+    a.attempts = [
+      { id: 'a1', client: 'claude', role: 'track', round: 0, state: 'ended', reserved: old, ended: old, outcome: 'stopped' },
+      { id: 'a2', client: 'claude', role: 'track', round: 1, state: 'ended', reserved: r2, ended: r2, outcome: 'stopped' },
+    ];
+    fs.writeFileSync(p.file, JSON.stringify(q));
+    p.report(
+      'A',
+      [
+        'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=1 edge=-',
+        '',
+        '## Owner questions',
+        '',
+        '- Should the hook also cover PowerShell? Recommended: yes.',
+      ].join('\n'),
+    );
+    const r = p.run(['receive', 'A']);
+    expect(r.error).toContain('Nothing to receive');
+    expect(r.error).not.toContain('back in the queue');
+    const t = p.find('A') as { status: string; blocks?: { code: string; to?: string; registered?: string[]; unfilled?: number }[] };
+    expect(t.status).toBe('running');
+    const open = (t.blocks ?? []).find((b) => !b.to);
+    expect(open?.code).toBe('track-question');
+    expect(open?.registered).toEqual([]);
+    expect(open?.unfilled).toBe(1);
+    expect(JSON.stringify(JSON.parse(p.run(['decide', '--json']).out).items)).toContain('PowerShell');
+    expect(p.run(['pulse-check']).out).not.toContain('The owner has answered');
+  });
+
   it('pulse-check names the running task with ended attempts and nothing to receive, with the command to move it', () => {
     const p = endedWithQuestion();
     // The block receive would open, as a receive before this change left it (status still running).
