@@ -20,14 +20,27 @@
 'use strict';
 
 /** The trailer lib/logic/commits.js hasOrchestratorTrailer reads (push-check, external). */
-const ORCHESTRATOR_TRAILER = 'Queue: orchestrator';
-/** The base health history kept (lib/baseHealth.js HISTORY_MAX, the same 20). */
-const HISTORY_MAX = 20;
+const { ORCHESTRATOR_TRAILER } = require('./logic/commits.js');
+/** The base health history kept, the same as every other base health write. */
+const { HISTORY_MAX } = require('./baseHealth.js');
 /** The exit code of `ravenseat sync` when the trial merge has conflicts (nothing was changed). */
 const EXIT_CONFLICT = 2;
 
 const short = (sha) => String(sha ?? '').slice(0, 12);
 const count = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
+
+/**
+ * The count from `git rev-list --count <range>`: a whole number, or null when git failed (null output) or printed
+ * something else. Never 0 for a failure: a failed count read as 0 would call the base up to date, or plan a
+ * fast-forward over unpushed work. Pure.
+ * @param {string|null|undefined} out the trimmed output, null when git failed
+ * @returns {number|null}
+ */
+function parseCount(out) {
+  if (out == null) return null;
+  const s = String(out).trim();
+  return /^\d+$/.test(s) ? Number(s) : null;
+}
 
 /**
  * What sync does, from `behind` (commits in <remote>/<base> not in <base>) and `ahead` (unpushed commits on <base>).
@@ -155,6 +168,7 @@ module.exports = {
   ORCHESTRATOR_TRAILER,
   HISTORY_MAX,
   EXIT_CONFLICT,
+  parseCount,
   syncPlan,
   parseMergeTree,
   mergeMessage,

@@ -60,7 +60,12 @@ function gitTimed(args) {
 
 const firstLine = (s) => String(s ?? '').trim().split(/\r?\n/).filter(Boolean).at(-1) ?? '';
 const tipOf = (ref) => git(['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
-const countOf = (range) => Number(git(['rev-list', '--count', range]) ?? 0) || 0;
+/** The commit count of a range; a failed rev-list stops the sync (never read as 0). */
+const countOf = (range) => {
+  const n = GS.parseCount(git(['rev-list', '--count', range]));
+  if (n === null) die(`${CLI} sync: git rev-list --count ${range} failed, so what to bring in is not known. ${BASE} was not changed.`);
+  return n;
+};
 
 /** The checks before the lock: a track worktree, the git surface, the checkout's branch and an operation in progress. */
 function refuseUnsafe({ dryRun }) {
@@ -82,15 +87,22 @@ function refuseUnsafe({ dryRun }) {
     );
 }
 
-/** The merge lock for the whole sync, released however the process ends. */
+/**
+ * The merge lock for the whole sync, released however the process ends: as cli/merge/lock.mjs takeMergeLock (the
+ * 'exit' handler and SIGINT/SIGTERM/SIGHUP, the tookOver note, ML.heldMessage's wording for a held, empty or unreadable
+ * lock). Not takeMergeLock itself: it records the holder as `merge <id>` and its messages say `merge <id> --resume`;
+ * sync records `sync` and has nothing to resume (it changes the base in one fast-forward at the end).
+ */
 function takeLock() {
   const got = ML.acquire(FOLDER, { task: null, command: 'sync' });
   if (!got.ok) {
-    const h = got.holder;
-    die(
-      `${CLI} sync: ${h ? `${h.command ?? 'merge'} ${h.task ?? ''} is running (pid ${h.pid ?? '?'})` : 'another merge is running'}; ` +
-        'run it again when that is done. Nothing was done.',
-    );
+    // heldMessage says "run <cli> merge <id> again"; for sync the command to run again is sync.
+    const MARK = '\u0000sync\u0000';
+    die(ML.heldMessage({ file: got.file, holder: got.holder, ravenseat: CLI, id: MARK }).split(`${CLI} merge ${MARK}`).join(`${CLI} sync`));
+  }
+  if (got.tookOver) {
+    const h = got.tookOver.holder;
+    console.log(`NB: took over a stale merge lock (${h?.command ?? 'merge'} ${h?.task ?? '?'}: ${got.tookOver.reason}).`);
   }
   let released = false;
   const release = () => {
@@ -103,6 +115,16 @@ function takeLock() {
     }
   };
   process.on('exit', release);
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    try {
+      process.on(sig, () => {
+        release();
+        process.exit(130);
+      });
+    } catch {
+      /* a signal this platform does not have */
+    }
+  }
   return release;
 }
 

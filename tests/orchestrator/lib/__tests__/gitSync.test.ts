@@ -30,6 +30,27 @@ describe('syncPlan', () => {
   });
 });
 
+describe('parseCount: a failed rev-list is never 0', () => {
+  it('a whole number is the count', () => {
+    expect(GS.parseCount('0')).toBe(0);
+    expect(GS.parseCount(' 12\n')).toBe(12);
+  });
+  it('null (git failed), empty or other output is null, so sync stops instead of calling the base up to date', () => {
+    expect(GS.parseCount(null)).toBeNull();
+    expect(GS.parseCount(undefined)).toBeNull();
+    expect(GS.parseCount('')).toBeNull();
+    expect(GS.parseCount('fatal: bad revision')).toBeNull();
+    expect(GS.parseCount('-1')).toBeNull();
+  });
+});
+
+describe('the shared constants are the owners\' own', () => {
+  it('the trailer is lib/logic/commits.js ORCHESTRATOR_TRAILER and the history cap lib/baseHealth.js HISTORY_MAX', () => {
+    expect(GS.ORCHESTRATOR_TRAILER).toBe(C.ORCHESTRATOR_TRAILER);
+    expect(GS.HISTORY_MAX).toBe(BH.HISTORY_MAX);
+  });
+});
+
 describe('parseMergeTree', () => {
   it('exit 0 is clean with the tree', () => {
     expect(GS.parseMergeTree(`${T}\0`, 0)).toEqual({ ok: true, clean: true, tree: T, conflicts: [] });
