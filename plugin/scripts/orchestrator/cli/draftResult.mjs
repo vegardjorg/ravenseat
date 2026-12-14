@@ -10,6 +10,12 @@
 //        (<id> or <id>-r<N>) under the scratchpad root (--scratchpad, QUEUE_SCRATCHPAD or the root saved on the task).
 //        --log: the log(s) to read the test counts from (default <folder>/gates.log, the precheck's --log file; the
 //        last summary found wins). An existing track-result.md is kept unless --force; --print writes to stdout only.
+//   ravenseat draft-result [<id>] --judgement <json file> [same options]
+//        DRAFT-WRITE-1: the whole report in one call. The track Writes one small JSON (status, summary, ownerQuestions,
+//        assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, suspicious,
+//        append) and this builds track-result.md from it and the facts above, then prints the RESULT line and any
+//        warnings, so the track needs no Read or Edit of the file. A draft or an earlier judgement report is rebuilt
+//        without --force; a hand-written one is kept unless --force. Rules: lib/draftResult.js buildReport.
 // The rules (what counts as proven, the format) are in lib/draftResult.js.
 //
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/draftResult.test.ts.
@@ -47,10 +53,10 @@ function lines(text) {
 }
 
 export function cmdDraftResult() {
-  const withValue = ['--scratchpad', '--out', '--log'];
+  const withValue = ['--scratchpad', '--out', '--log', '--judgement'];
   const fromBranch = trackBranchHere();
   const id = positional(1, withValue)[0] ?? (fromBranch ? fromBranch.slice(PREFIX.length) : null);
-  if (!id) die(`Use: ${CLI} draft-result <id> [--scratchpad <root>] [--out <file>] [--log <file>] [--force] [--print]`);
+  if (!id) die(`Use: ${CLI} draft-result <id> [--scratchpad <root>] [--judgement <json file>] [--out <file>] [--log <file>] [--force] [--print]`);
   const queue = read();
   const o = queue.tasks.find((t) => t.id === id);
   if (!o) die(`No task ${id} in the queue.`);
@@ -96,7 +102,7 @@ export function cmdDraftResult() {
     else if (!tests) tests = { source: l, counts: null };
   }
 
-  const text = DR.buildDraft({
+  const facts = {
     id,
     branch,
     base: BASE,
@@ -108,7 +114,46 @@ export function cmdDraftResult() {
     migr: DR.migrRange(changed, MIGR.folder ?? null),
     acceptance: o.acceptance ?? null,
     cls: o.class,
-  });
+  };
+
+  const judgementFile = val('--judgement');
+  if (a.includes('--judgement') && !judgementFile) die('--judgement needs the JSON file the track wrote.');
+  if (judgementFile) {
+    let raw;
+    try {
+      raw = fs.readFileSync(path.resolve(judgementFile), 'utf8');
+    } catch (e) {
+      die(`Cannot read the judgement file ${judgementFile}: ${e.code ?? e.message}`);
+    }
+    const parsed = DR.parseJudgement(raw);
+    if (parsed.errors.length) die(`${parsed.errors.join('; ')}. Nothing written.`);
+    const report = DR.buildReport(facts, parsed.judgement);
+    const warnings = [...parsed.warnings, ...report.warnings];
+    if (a.includes('--print')) {
+      process.stdout.write(`${report.text}\n`);
+      for (const w of warnings) console.error(`Warning: ${w}`);
+      return;
+    }
+    // A draft (status TODO) or an earlier judgement report is rebuilt; a hand-written report needs --force.
+    if (fs.existsSync(file) && !a.includes('--force')) {
+      let old = '';
+      try {
+        old = fs.readFileSync(file, 'utf8');
+      } catch {
+        // error-ignored: unreadable counts as hand-written, so it is kept
+      }
+      const draft = /^RESULT status=TODO\b/.test(old) || old.includes(DR.JUDGED_MARK);
+      if (!draft) die(`${file} exists and was not built by draft-result; kept as it is. --force replaces it.`);
+    }
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(file, `${report.text}\n`);
+    console.log(`Report written: ${file}`);
+    console.log(report.result);
+    for (const w of warnings) console.log(`Warning: ${w}`);
+    return;
+  }
+
+  const text = DR.buildDraft(facts);
 
   if (a.includes('--print')) {
     process.stdout.write(`${text}\n`);

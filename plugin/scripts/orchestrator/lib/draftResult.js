@@ -21,6 +21,8 @@
 // status is ALWAYS `TODO` (acceptance criterion 2: it never writes status=DONE): a draft is not a delivery, and
 // lib/logic/resume.js deliverySignal ignores a report whose status is not DONE or PARTIAL, so the draft never looks
 // delivered. probe, ownerQuestions and edge are TODO too: only the track knows them.
+// buildReport (DRAFT-WRITE-1, `--judgement <file>`) merges the same facts with the track's judgement JSON into the
+// final report in one call; its rules are at parseJudgement below.
 //
 // Pure functions only; cli/draftResult.mjs does the git calls and the file I/O.
 // Used by: cli/draftResult.mjs. Tested in: lib/__tests__/draftResult.test.ts.
@@ -207,4 +209,196 @@ function buildDraft(d) {
   return out.join('\n');
 }
 
-module.exports = { TODO, gateRuns, gateFor, neededKind, gatesValue, testCounts, migrRange, buildDraft };
+// ---- the judgement file (DRAFT-WRITE-1) ------------------------------------------------------------------------
+//
+// `ravenseat draft-result <id> --judgement <json file>`: the track Writes one small JSON with what only it knows, and
+// the command builds the whole track-result.md in one step (no Read and Edit round trip on the draft). The facts above
+// stay facts: the judgement never sets branch, commits, migr or gates. Rules:
+//   - status: DONE or PARTIAL as the track says; anything else stays TODO. DONE with a RED gate run on the tip becomes
+//     PARTIAL (a red run is never delivered as done). A missing gate run stays gates=TODO, never a pass.
+//   - ownerQuestions on the RESULT line is the number of question ids given.
+//   - WIRE, GATE and EVIDENCE lines are kept only in their own form (one line each); a line in another form is left
+//     out with a warning, so a free-text field can never become a claim receive reads.
+//   - free text (summary, assumptions, ...) is defused: no line starts with a claim word (RESULT, GATE, WIRE, EVIDENCE,
+//     FINDING), no `status=` and no heading, so the sections and the RESULT line stay as the facts built them.
+
+/** The marker in the heading of a report built from a judgement file: the CLI may rebuild such a file without --force. */
+const JUDGED_MARK = 'built by draft-result --judgement';
+
+const JUDGEMENT_KEYS = [
+  'status', 'summary', 'ownerQuestions', 'assumptions', 'deviations', 'evidence', 'wire', 'gate', 'door', 'blast',
+  'probe', 'edge', 'acceptance', 'notRun', 'suspicious', 'append',
+];
+const LIST_MAX = 40;
+const TEXT_MAX = 4000;
+const CLAIM_WORD = /^([\s>*`_-]*)(RESULT|FINDINGS?|GATE|WIRE|EVIDENCE)\b/;
+
+/** One line of free text from the track: no claim word at the start, no `status=`, no heading, no markup that hides it. */
+function proseLine(v) {
+  return defuse(v)
+    .replace(/^[\s#]+/, '')
+    .replace(CLAIM_WORD, (_, pre, w) => `${pre}${w[0]}${w.slice(1).toLowerCase()}`)
+    .trim();
+}
+
+/** Free text that may have several lines: each line defused, at most TEXT_MAX characters in all. */
+function prose(v) {
+  return String(v ?? '')
+    .slice(0, TEXT_MAX)
+    .split(/\r?\n/)
+    .map((l) => (/^\s*$/.test(l) ? '' : proseLine(l)))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** A list field: a string is one entry; entries are strings, at most LIST_MAX. */
+function list(v) {
+  if (v == null || v === '') return [];
+  const arr = Array.isArray(v) ? v : [v];
+  return arr.filter((x) => x != null && String(x).trim() !== '').slice(0, LIST_MAX).map((x) => String(x));
+}
+
+/** One claim line (WIRE, GATE, EVIDENCE): the line as given if it has that form, else null. */
+const CLAIM_FORMS = {
+  WIRE: /^WIRE\s+\S+\s*\|\s*\S.*$/,
+  GATE: /^GATE\s+\S.*\s@\s*\S+.*$/,
+  EVIDENCE: /^EVIDENCE\s+(screenshot|test|manual)(=\S.*)?$/,
+};
+function claimLine(kind, v) {
+  const s = String(v ?? '').trim();
+  if (/[\r\n]/.test(s)) return null;
+  const line = s.startsWith(kind) ? s : `${kind} ${s}`;
+  return CLAIM_FORMS[kind].test(line) && !/status\s*=/i.test(line) ? line : null;
+}
+
+/**
+ * Reads the judgement JSON text. { judgement, errors, warnings }: errors (bad JSON, not an object) stop the command;
+ * warnings (an unknown key, a bad status) are printed and the report is still built.
+ */
+function parseJudgement(text) {
+  let j;
+  try {
+    j = JSON.parse(String(text ?? '').replace(/^﻿/, ''));
+  } catch (e) {
+    return { judgement: null, errors: [`the judgement file is not JSON: ${e.message}`], warnings: [] };
+  }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return { judgement: null, errors: ['the judgement file must be one JSON object'], warnings: [] };
+  const warnings = Object.keys(j)
+    .filter((k) => !JUDGEMENT_KEYS.includes(k))
+    .map((k) => `unknown key "${k}" left out (known: ${JUDGEMENT_KEYS.join(', ')})`);
+  return { judgement: j, errors: [], warnings };
+}
+
+/**
+ * The whole track-result.md from the facts (the same input as buildDraft) and the track's judgement.
+ * @returns {{ text: string, status: string, warnings: string[], result: string }}
+ */
+function buildReport(d, judgement) {
+  const j = judgement && typeof judgement === 'object' ? judgement : {};
+  const warnings = [];
+  const commits = Array.isArray(d.commits) ? d.commits : [];
+  const changed = Array.isArray(d.changed) ? d.changed : [];
+  const gate = d.gate ?? { value: TODO, run: null };
+  const gates = word(gate.value);
+
+  let status = String(j.status ?? '').trim().toUpperCase();
+  if (status !== 'DONE' && status !== 'PARTIAL') {
+    warnings.push(`status "${String(j.status ?? '')}" is not DONE or PARTIAL: the RESULT line keeps status=TODO`);
+    status = TODO;
+  }
+  if (status === 'DONE' && gates === 'RED') {
+    warnings.push('the gate run on the tip is RED: status=DONE became PARTIAL');
+    status = 'PARTIAL';
+  }
+  if (gates === TODO) warnings.push(`no ${gate.kind ?? 'precheck'} run on the tip with a clean tree: gates=TODO (run it, then build the report again)`);
+
+  const questions = [];
+  for (const q of list(j.ownerQuestions)) {
+    if (/^[A-Za-z0-9][\w.-]{0,79}$/.test(q.trim())) questions.push(q.trim());
+    else warnings.push(`owner question id "${q.slice(0, 40)}" left out: an id is letters, digits, ".", "_" or "-"`);
+  }
+  // probe and edge keep their own characters (`red→green(12/12)`); only a space or `=` could break the fixed line.
+  const opt = (v, dflt) => (v == null || String(v).trim() === '' ? dflt : String(v).trim().slice(0, 80).replace(/[\s=`*]/g, '_'));
+  const result =
+    `RESULT status=${status} branch=${word(d.branch)} commits=${commits.length} migr=${word(d.migr ?? '-')} ` +
+    `gates=${gates} probe=${opt(j.probe, '-')} ownerQuestions=${questions.length} edge=${opt(j.edge, '-')}`;
+
+  const out = [result, ''];
+  out.push(`# ${word(d.id)}: track result (${JUDGED_MARK}: facts from git and the gate runs, judgement from the track)`, '');
+  out.push(`Branch ${word(d.branch)} against ${word(d.base)}, tip ${d.tip ? String(d.tip).slice(0, 12) : 'unknown'}.`, '');
+  const summary = prose(j.summary);
+  if (!summary) warnings.push('no summary given');
+  out.push('## Summary', '', summary || `${TODO}: what changed and why.`, '');
+
+  out.push('## Gates', '');
+  if (gate.run) out.push(gateLine(gate.run));
+  else out.push(`- No gate run on the tip with a clean tree in the time log (${gate.kind ?? 'precheck'}): gates unknown, not a pass.`);
+  for (const n of list(j.notRun)) out.push(`- Not run: ${proseLine(n)}`);
+  out.push('');
+
+  out.push('## Tests', '');
+  if (d.tests?.counts) {
+    const c = d.tests.counts;
+    const files = c.files ? `; files: ${c.files.passed} passed, ${c.files.failed} failed (${c.files.total} total)` : '';
+    out.push(`Tests: ${counts(c.tests)}${files}. From ${defuse(d.tests.source)}`);
+  } else out.push(`No test summary found${d.tests?.source ? ` in ${defuse(d.tests.source)}` : ''}: test counts unknown.`);
+  out.push('');
+
+  out.push(`## Commits (${commits.length})`, '');
+  if (commits.length) for (const c of commits) out.push(`- ${String(c.sha ?? '').slice(0, 12)} ${defuse(c.subject)}`);
+  else out.push('- none');
+  out.push('');
+
+  out.push(`## Changed files (${changed.length})`, '');
+  if (changed.length) for (const c of changed) out.push(`- ${defuse(c.status)} ${defuse(c.path)}`);
+  else out.push('- none');
+  const append = list(j.append);
+  if (append.length) out.push('', `Append-only files touched: ${append.map(proseLine).join(', ')}`);
+  out.push('');
+
+  const acc = Array.isArray(d.acceptance) ? d.acceptance : [];
+  const how = Array.isArray(j.acceptance) ? j.acceptance : [];
+  if (acc.length || how.length) {
+    out.push('## Acceptance criteria', '');
+    acc.forEach((a, i) => {
+      const h = how[i] == null || String(how[i]).trim() === '' ? null : proseLine(how[i]);
+      if (!h) warnings.push(`acceptance criterion ${i + 1} has no answer`);
+      out.push(`${i + 1}. ${defuse(a)}: ${h ?? `${TODO} MET|NOT MET|UNCLEAR, and how`}`);
+    });
+    for (let i = acc.length; i < how.length; i++) out.push(`${i + 1}. ${proseLine(how[i])}`);
+    out.push('');
+  }
+
+  const section = (title, items) => {
+    out.push(`## ${title}`, '');
+    if (items.length) for (const x of items) out.push(`- ${proseLine(x)}`);
+    else out.push('none');
+    out.push('');
+  };
+  out.push('## Owner questions', '', questions.length ? questions.map((q) => `- ${q}`).join('\n') : 'none', '');
+  section('Assumptions', list(j.assumptions));
+  section('Deviations', list(j.deviations));
+  const suspicious = list(j.suspicious);
+  if (suspicious.length) section('Suspicious content', suspicious);
+
+  const claims = [];
+  for (const [key, kind] of [['wire', 'WIRE'], ['gate', 'GATE'], ['evidence', 'EVIDENCE']]) {
+    for (const v of list(j[key])) {
+      const line = claimLine(kind, v);
+      if (line) claims.push(line);
+      else warnings.push(`${key} line left out, it is not in the form ${kind === 'WIRE' ? 'WIRE <file> | <line>' : kind === 'GATE' ? 'GATE <class> @ <file:line>' : 'EVIDENCE screenshot|test|manual[=<ref>]'}: "${String(v).slice(0, 60)}"`);
+    }
+  }
+  out.push('## Wiring, known bugs and evidence', '', ...(claims.length ? claims : ['none']), '');
+
+  const door = String(j.door ?? '').trim().toLowerCase();
+  if (door === 'one-way' || door === 'two-way') out.push(`Door: ${door}`);
+  else if (j.door != null) warnings.push(`door "${String(j.door).slice(0, 20)}" left out: one-way or two-way`);
+  const blast = String(j.blast ?? '').trim().toLowerCase();
+  if (/^[a-z][a-z-]{0,19}$/.test(blast)) out.push(`Blast radius: ${blast}`);
+  else if (j.blast != null) warnings.push(`blast "${String(j.blast).slice(0, 20)}" left out: one word (local, module, users, data)`);
+  return { text: out.join('\n').replace(/\n+$/, ''), status, warnings, result };
+}
+
+module.exports = { TODO, JUDGED_MARK, gateRuns, gateFor, neededKind, gatesValue, testCounts, migrRange, buildDraft, parseJudgement, buildReport };

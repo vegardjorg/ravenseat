@@ -1,0 +1,1 @@
+Added: `ravenseat draft-result <id> --judgement <json file>` builds the whole track-result.md in one call from git, the gate runs and the track's judgement; a missing gate run stays TODO and a red one keeps status from DONE.
