@@ -38,6 +38,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
+- the time-budget merge, queue lock and evidence-lock tests wait on conditions instead of wall-clock bounds, so a loaded machine no longer turns them red.
 
 ## 0.27.0 (2026-12-13)
 

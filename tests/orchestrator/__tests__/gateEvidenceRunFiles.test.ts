@@ -115,7 +115,10 @@ function holder(dir: string, file: string, { tableFrom = '', writers = writersOf
         "  if (!blocked && fs.existsSync(path.join(ctl, 'block.json'))) {\n" +
         "    blocked = true; const ms = JSON.parse(fs.readFileSync(path.join(ctl, 'block.json'), 'utf8')).ms;\n" +
         "    put(path.join(ctl, 'blocking.json'), '{}');\n" +
-        '    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n' +
+        // Blocked (no event loop) until the test says unblock or `ms` ran out, then says so: a condition, not a sleep.
+        "    const end = Date.now() + ms; const cell = new Int32Array(new SharedArrayBuffer(4));\n" +
+        "    while (!fs.existsSync(path.join(ctl, 'unblock')) && Date.now() < end) Atomics.wait(cell, 0, 0, 20);\n" +
+        "    put(path.join(ctl, 'unblocked.json'), '{}');\n" +
         '  }\n' +
         "  if (fs.existsSync(path.join(ctl, 'go.json'))) {\n" +
         // The watch stays on: recordRun stops it under the lock, after this run's own check (review r2 F-H2).
@@ -148,11 +151,18 @@ function holder(dir: string, file: string, { tableFrom = '', writers = writersOf
       put('forge.cjs', code);
       return wait('forged.json') as Promise<{ code: number; out: string }>;
     },
-    /** Blocks the run's main thread for `ms` (its watch runs on in its worker thread); resolves when the block starts. */
+    /**
+     * Blocks the run's main thread (its watch runs on in its worker thread) until unblock() or `ms` at the most;
+     * resolves when the block starts.
+     */
     block: (ms: number) => {
       put('block.json', JSON.stringify({ ms }));
       return wait('blocking.json');
     },
+    /** Ends the block; the run writes unblocked.json as its main thread runs again. */
+    unblock: () => put('unblock', ''),
+    /** Has the main thread come out of the block (unblocked.json)? */
+    unblocked: () => fs.existsSync(path.join(ctl, 'unblocked.json')),
     record: async (e: unknown) => {
       put('go.json', JSON.stringify(e));
       const r = await wait('result.json');
@@ -435,12 +445,13 @@ describe('EVIDENCE-LOCK-1 (A3): a run that dies while recording leaves nothing t
     expect(GQ.tryAcquire({ root: GE.lockRoot(file), slots: 1, who: { kind: 'evidence-append' }, pid: gone }).ok).toBe(true);
     fs.mkdirSync(GE.windowsDir(file), { recursive: true });
     fs.writeFileSync(path.join(GE.windowsDir(file), 'gw-dead.json'), JSON.stringify({ pid: gone, until: new Date(Date.now() + 3_600_000).toISOString() }));
-    const t0 = Date.now();
-    const o = GE.openWindow(file, { env: cleanEnv(), waitMs: 10_000, pollMs: 50 });
-    expect(o.opened).toBe(true);
-    // Below the 10 s waitMs, so it still proves a takeover and not a wait that ran out; 5 s was too tight under a
-    // loaded gate (5082 ms seen twice), the dead-pid probe and the polls are slower there.
-    expect(Date.now() - t0).toBeLessThan(8_000);
+    const waitMs = 10_000;
+    const o = GE.openWindow(file, { env: cleanEnv(), waitMs, pollMs: 50 });
+    // The dead holder never releases, and its slot has no heartbeat (the age rule is hours), so the only way to open
+    // inside the wait is the dead-pid takeover: a wait that ran out gives opened false with gaveUp. Judged by the
+    // library's own wait and not by a wall-clock bound, which a loaded gate broke twice (5082 ms, then 9398 ms).
+    expect(o.opened, JSON.stringify({ gaveUp: o.gaveUp, waitedMs: o.waitedMs })).toBe(true);
+    expect(o.gaveUp).toBeUndefined();
     expect(GE.liveWindows(file, { except: o.window.id })).toEqual([]);
     expect(GE.recordRun({ file, before: o.window, entry: runEntry('after'), env: cleanEnv() })).toEqual({ recorded: true, tampered: false });
     // Compacted at once: the dead window does not hold the store open.
@@ -451,16 +462,18 @@ describe('EVIDENCE-LOCK-1 (A3): a run that dies while recording leaves nothing t
 
 describe('EVIDENCE-LOCK-1 review r2 friction: an honest write is never refused because a window was busy or the OS slow', () => {
   // F-H2, M2: the clean copy's setup (spawnSync git worktree/tar) or the lock wait blocks the run's main thread.
-  it('a window whose main thread is blocked for 20 s still answers, and an honest concurrent write stays green', async () => {
+  it('a window whose main thread is blocked still answers, and an honest concurrent write stays green', async () => {
     const dir = tempDir();
     const file = GE.storeFile(dir);
     const run = holder(dir, file);
     await run.ready();
-    await run.block(20_000);
-    const t0 = Date.now();
+    // Blocked until this test ends it (60 s at the most): a write that needed the main thread would wait out the whole
+    // block, so the block, not a wall-clock bound that a loaded gate broke (15125 ms), tells the two apart.
+    await run.block(60_000);
     expect(appendFromProcess(dir, file, runEntry('other', B))).toBe('true');
-    // The watch (a worker thread) acked it while the main thread was blocked: no wait for the block to end.
-    expect(Date.now() - t0).toBeLessThan(15_000);
+    // The watch (a worker thread) acked it while the main thread was still blocked: no wait for the block to end.
+    expect(run.unblocked(), 'the write returned only after the block ended').toBe(false);
+    run.unblock();
     const r = await run.record(runEntry('run'));
     expect(r).toMatchObject({ recorded: true, tampered: false });
     expect(times(file)).toEqual(['other', 'run']);
@@ -565,24 +578,34 @@ describe('EVIDENCE-LOCK-1 review r2 friction: an honest write is never refused b
 });
 
 describe('EVIDENCE-LOCK-1 (A1, A4): two gate runs of one project run their commands at the same time', () => {
-  /** A main checkout (it records evidence) with 2 gate slots; the full gate takes `fullSec`, the quick one `quickSec`. */
-  function project(fullSec: number, quickSec: number) {
+  /**
+   * A main checkout (it records evidence) with 2 gate slots. The quick gate takes `quickSec`; the full gate runs until the
+   * test calls release() (`fullCapSec` at the most), so how long it runs is set by the order of events, not by a guess
+   * of how slow a loaded machine is (FLAKE-LOAD-2).
+   */
+  function project(fullCapSec: number, quickSec: number) {
     const folder = tempDir('queue-evrun-flow-');
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
     const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
     g(['init', '-q', '-b', 'main']);
     const script = path.join(folder, 'step.cjs');
-    // Writes its start and end time, so the test sees whether the two runs' commands overlapped.
+    // Writes <out>.started when it starts and its start and end time at the end, so the test sees whether the two runs'
+    // commands overlapped. With a release file it ends when that file shows up (`sec` at the most).
+    const release = path.join(folder, 'release');
     fs.writeFileSync(
       script,
-      "const fs = require('fs'); const [out, sec] = process.argv.slice(2); const t0 = Date.now();\n" +
-        "setTimeout(() => { fs.writeFileSync(out, JSON.stringify({ start: t0, end: Date.now() })); }, Number(sec) * 1000);\n",
+      "const fs = require('fs'); const [out, sec, release] = process.argv.slice(2); const t0 = Date.now();\n" +
+        "fs.writeFileSync(out + '.started', String(t0));\n" +
+        "const done = () => fs.writeFileSync(out, JSON.stringify({ start: t0, end: Date.now() }));\n" +
+        'if (!release) setTimeout(done, Number(sec) * 1000);\n' +
+        'else { const t = setInterval(() => { if (fs.existsSync(release) || Date.now() > t0 + Number(sec) * 1000) { clearInterval(t); done(); } }, 50); }\n',
     );
-    const step = (name: string, sec: number) => `node "${script}" "${path.join(folder, `${name}.json`)}" ${sec}`;
+    const step = (name: string, sec: number, until = '') =>
+      `node "${script}" "${path.join(folder, `${name}.json`)}" ${sec}${until ? ` "${until}"` : ''}`;
     fs.writeFileSync(
       path.join(repo, 'queue.config.json'),
-      JSON.stringify({ baseBranch: 'main', dataFolder: 'data', gateQueue: { slots: 2 }, gates: { quick: [step('quick', quickSec)], full: [step('full', fullSec)], flakyRerun: false } }),
+      JSON.stringify({ baseBranch: 'main', dataFolder: 'data', gateQueue: { slots: 2 }, gates: { quick: [step('quick', quickSec)], full: [step('full', fullCapSec, release)], flakyRerun: false } }),
     );
     fs.writeFileSync(path.join(repo, '.gitignore'), 'data/\n');
     g(['add', '--', 'queue.config.json', '.gitignore']);
@@ -606,16 +629,27 @@ describe('EVIDENCE-LOCK-1 (A1, A4): two gate runs of one project run their comma
       );
     };
     const span = (name: string) => JSON.parse(fs.readFileSync(path.join(folder, `${name}.json`), 'utf8')) as { start: number; end: number };
+    /** Resolves once the named step's command has started (its .started file). */
+    const started = async (name: string) => {
+      const f = path.join(folder, `${name}.json.started`);
+      const end = Date.now() + 90_000;
+      while (!fs.existsSync(f)) {
+        if (Date.now() > end) throw new Error(`the ${name} command never started`);
+        await sleep(50);
+      }
+    };
     const entries = () => GE.readStore(path.join(repo, 'data', GE.FILE_NAME)).entries;
-    return { start, span, entries };
+    return { start, span, started, release: () => fs.writeFileSync(release, ''), entries };
   }
 
-  it('a short quick gate next to a running full gate ends in about its own time, not after the full run; both green, neither tampered', async () => {
-    const p = project(30, 3);
+  it('a short quick gate next to a running full gate ends in its own time, not after the full run; both green, neither tampered', async () => {
+    const p = project(90, 3);
     const full = p.start('--full');
     // The full run has its window open and its command running before the quick run starts.
-    await new Promise((r) => setTimeout(r, 4_000));
+    await p.started('full');
     const quick = await p.start('--quick');
+    // Only now may the full command end: a quick run that waited for the full run would wait out the 90 s cap first.
+    p.release();
     const fullDone = await full;
     const all = `${fullDone.out}\n----\n${quick.out}`;
     expect(fullDone.code, all).toBe(0);
@@ -625,11 +659,12 @@ describe('EVIDENCE-LOCK-1 (A1, A4): two gate runs of one project run their comma
     const q = p.span('quick');
     expect(q.start, all).toBeLessThan(f.end);
     expect(q.end, all).toBeLessThan(f.end);
-    // A4: the quick run (3 s command + the runner's own start-up and bookkeeping) ended while the full run still ran,
-    // well before what was left of it; before EVIDENCE-LOCK-1 it waited for the whole full run.
+    // A4: the quick run (3 s command + the runner's own start-up and bookkeeping) ended, all of it, while the full run's
+    // command still ran; before EVIDENCE-LOCK-1 it waited for the whole full run. Judged by order, not by a wall-clock
+    // bound (a loaded gate broke the 20 s one), so it holds however slow the machine is.
     console.log(`A4 measure: quick run ${quick.ms} ms, full run ${fullDone.ms} ms, quick ended ${fullDone.ended - quick.ended} ms before the full run`);
+    expect(quick.ended, all).toBeLessThan(f.end);
     expect(quick.ended, all).toBeLessThan(fullDone.ended);
-    expect(quick.ms, all).toBeLessThan(20_000);
     expect(all).not.toMatch(/EVIDENCE: another gate run of this project is recording evidence/);
     expect(all).not.toMatch(/TAMPERED|tampered/);
     const kinds = p.entries().map((e) => [e.kind, e.ok, e.tampered ?? false]);

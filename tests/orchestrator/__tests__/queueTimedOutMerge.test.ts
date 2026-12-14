@@ -50,7 +50,25 @@ function gate() {
   return { command: `node "${file}"`, set };
 }
 
-const CONFIG = { baseGate: { timeoutSec: 2 } };
+/**
+ * The time budget, per phase (FLAKE-LOAD-2). The green phase (cloud collect) gets a wide one: a green gate ends at once,
+ * so it costs no time here, but under a loaded machine node's own start-up took over 2 s and the green run stopped at the
+ * budget. The phases under test then get the 2 s the messages name; only sleeping runs reach it there. Each ravenseat
+ * call reads queue.config.json anew, so the change applies from the next call.
+ */
+const GREEN_BUDGET_SEC = 120;
+const CONFIG = { baseGate: { timeoutSec: GREEN_BUDGET_SEC } };
+const budget = (p: ReturnType<typeof project>, sec: number) =>
+  fs.writeFileSync(p.configFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(p.configFile, 'utf8')), baseGate: { timeoutSec: sec } }));
+/**
+ * Records main green in the green phase, where the main checkout's gate is green: merge then trusts that health and
+ * runs no base check of its own before the merge. That check would run the green gate under the 2 s budget, and under
+ * load a slow node start-up there reads as a time-out (BASE UNVERIFIED) that the scenario never meant.
+ */
+const baseGreen = (p: ReturnType<typeof project>) => {
+  p.run('base', '--recheck');
+  expect(health(p).current).toMatchObject({ status: 'green', tip: p.g(['rev-parse', 'main']) });
+};
 
 /** ravenseat's own gates run on the track's worktree, as receive runs it: trusted evidence for the tip. */
 function gatesOnTrack(p: ReturnType<typeof project>, id: string) {
@@ -81,6 +99,7 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     const p = project({ gates: [g.command], config: CONFIG });
     p.cloudDelivers('A');
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    budget(p, 2);
     // The newest evidence on the tip: stopped by the budget, no failed test (red on main before JAM-1: STOP same-tip).
     g.set('sleep');
     const own = gatesOnTrack(p, 'A');
@@ -115,6 +134,8 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     const p = project({ gates: [g.command], config: CONFIG });
     p.cloudDelivers('A');
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    baseGreen(p);
+    budget(p, 2);
     g.set('fail-then-sleep', 'green');
     expect(gatesOnTrack(p, 'A').status).not.toBe(0);
 
@@ -132,6 +153,8 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     const p = project({ gates: [g.command], config: CONFIG });
     p.cloudDelivers('A');
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    baseGreen(p);
+    budget(p, 2);
     g.set('sleep', 'green');
     // The previous tip stopped at the budget (ravenseat's own run, trusted evidence for track A).
     expect(gatesOnTrack(p, 'A').status).not.toBe(0);
@@ -154,6 +177,7 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     p.cloudDelivers('A');
     p.cloudDelivers('B');
     expect(p.run('cloud', 'collect').out).toMatch(/Gates GREEN/);
+    budget(p, 2);
     g.set('sleep');
     // A as in the first test: its newest evidence stopped at the budget, so it merges unverified and the base too.
     expect(gatesOnTrack(p, 'A').status).not.toBe(0);
