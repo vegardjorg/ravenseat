@@ -39,7 +39,7 @@ the additions to it, the base branch and the commit to check against.
 
 ## Answer
 
-At most about 800 characters. First line exactly one of:
+At most about 800 characters, or the limit your start message names (larger with a PLANREVIEW part). First line exactly one of:
 `TRIAGE ready` · `TRIAGE done` · `TRIAGE stale` · `TRIAGE adjust`
 
 Then at most 5 short lines: the evidence (`file:line`), the reason or the corrected note. A point you could not check

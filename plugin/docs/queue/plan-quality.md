@@ -14,7 +14,7 @@ mission makes that the code contradicts. Only notes with `file:line` count.
 
 - **Risky:** the class is in `planReview.classes` (default `["D+"]`), or the task meets an accepted sensitive zone
   ([catalog.md](../catalog.md#sensitive-zones); none by default). Never a fix task or a continuation.
-- **The answer:** `PLANREVIEW ok|notes|ask`, recorded with `ravenseat triage <id> --plan <ok|notes|ask> --plan-note "..."`
+- **The answer:** `PLANREVIEW ok|notes|ask`, recorded with `ravenseat triage <id> --plan <ok|notes|ask> --plan-note "..." --plan-files "<the FILES line>"`. The FILES line (or --plan-files) decides whether the answer names a file; `FILES: -` means none. An ask without a file comes back for clarification twice, then it becomes an owner question.
   (with or without `--verdict`). `notes` go into the mission as an addition; the task then starts.
 - **`planReview.mode`:** `advisory` (the default; an `ask` is a note too), `block` (an `ask` becomes the owner question
   `planreview-<id>` before the start; off by default because it stops work) or `off`.
