@@ -253,6 +253,7 @@ const branchText = CONTINUE
 // A short map of the task's owned files in <scratchpad>/<TRACK>/context-pack.md: exports with lines, importers, tests
 // with the run command, the last 5 commits. Best effort on the branch just set: it never denies, and a track works
 // the same without it. The task is read from the queue file (a fix round X-r1 is task X).
+let startLines = []; // CTX-START-1: the start block printed under the READY line
 {
   const t0 = Date.now();
   let note = 'context pack skipped (no owned files)';
@@ -263,18 +264,49 @@ const branchText = CONTINUE
     const ids = [TRACK, TRACK.replace(/-r\d+$/i, '')];
     const task = (queue.tasks ?? []).find((t) => ids.includes(t?.id));
     if (!task) note = 'context pack skipped (no task in the queue)';
-    const owned = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
+    const ownedFiles = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
+    // CTX-START-1: without owned files the code paths the mission and the read-first list name are navigation candidates
+    // only (never ownership); the map then says so.
+    const CP0 = require('./lib/contextPack.js');
+    const missionText = [task?.mission, ...(task?.reads ?? [])].filter((s) => typeof s === 'string').join('\n');
+    const { owned, navOnly } = task
+      ? CP0.ownedOrCandidates(ownedFiles, missionText, (p) => fs.existsSync(path.join(WT, p)))
+      : { owned: ownedFiles, navOnly: false };
     if (owned.length) {
-      const CP = require('./lib/contextPack.js');
+      const CP = CP0;
       // The test pick's lexer, read-only, from the plugin's own repo copy (absent in an installed plugin: regex then).
       const here = path.dirname(fileURLToPath(import.meta.url));
       const scan = await CP.loadScanner(path.resolve(here, '..', '..', '..', 'scripts', 'test-changed.mjs'));
-      const r = await CP.writeContextPack({ root: WT, track: TRACK, owned, folder: SCRATCH, scan, started: t0 });
+      // Known root files that only the main tree has (local config, plans/): not in a fresh worktree.
+      const mainOnly = CP.mainOnlyFiles(
+        (p) => fs.existsSync(path.join(MAIN, p)),
+        (p) => fs.existsSync(path.join(WT, p)),
+      );
+      const r = await CP.writeContextPack({
+        root: WT,
+        track: TRACK,
+        owned,
+        folder: SCRATCH,
+        scan,
+        started: t0,
+        mission: missionText,
+        mainOnly,
+        mainTree: MAIN,
+        runFiles: K.tests?.runFiles ?? null,
+        navOnly,
+      });
       note = r.error ? `context pack skipped (${r.error})` : `context pack ${r.file} (${r.ms} ms)`;
+      if (!r.error && r.start?.length) startLines = r.start;
     }
   } catch (e) {
     note = `context pack skipped (${String(e?.message ?? e).slice(0, 120)})`;
   }
   status.push(note);
 }
-console.log(`READY ${TRACK}: branch ${BRANCH} @ ${sha}${branchText}, ${status.join(', ')}`);
+// The first line stays as parsers match it (^READY <ID>:); the start block follows on the lines below.
+console.log(
+  require('./lib/contextPack.js').readyOutput(
+    `READY ${TRACK}: branch ${BRANCH} @ ${sha}${branchText}, ${status.join(', ')}`,
+    startLines,
+  ),
+);
