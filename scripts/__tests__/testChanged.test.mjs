@@ -45,6 +45,7 @@ import {
   readSlow,
   runWords,
   scanCode,
+  seamLines,
   selectTests,
   skipsFull,
   SLOW_LIST,
@@ -52,6 +53,7 @@ import {
   stopAt,
   testListings,
   transitiveImporters,
+  unreasonedSeam,
   withConsistency,
   withoutHeavy,
 } from '../test-changed.mjs';
@@ -347,6 +349,86 @@ describe('the pick: FULL', () => {
   it('a computed require() in a file the change does not reach does not', () => {
     const files = repo({ [`${O}/lib/loader.js`]: 'module.exports = (n) => require(n);' });
     expect(pick([`${O}/lib/other.js`], files).mode).toBe('some');
+  });
+
+  it('PICK-SEAM-1: a computed require() with a reasoned "computed load of" marker is not a computed load', () => {
+    const same = "const U = require('./util.js');\nconst TR = require(treeRun); // test-pick: computed load of the tree-run path (the tee's caller passes it on argv)";
+    const above = "const U = require('./util.js');\n  // test-pick: computed load of a worker seam (a test hands the table module)\n  const t = d.x ? require(d.x).t : U;";
+    for (const text of [same, above]) {
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: text }), { maxShare: 1 });
+      expect(r.mode).toBe('some');
+    }
+  });
+
+  it('PICK-SEAM-1: an unreasoned marker, one without a what, or one two lines away still gives FULL', () => {
+    const cases = [
+      "const U = require('./util.js');\nconst TR = require(x); // test-pick: computed load of the tree-run path",
+      "const U = require('./util.js');\nconst TR = require(x); // test-pick: computed load of (a reason)",
+      "const U = require('./util.js');\n// test-pick: computed load of a path (from argv)\n\nconst TR = require(x);",
+      "const U = require('./util.js');\nconst A = require(a); // test-pick: computed load of a path (from argv)\nconst B = require(b);",
+    ];
+    for (const text of cases) {
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: text }), { maxShare: 1 });
+      expect(r.mode).toBe('full');
+      expect(r.reason).toMatch(/loader\.js.*computed/);
+    }
+    const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: cases[0] }), { maxShare: 1 });
+    expect(r.reason).toMatch(/needs a what and a \(reason\)/);
+  });
+
+  it('PICK-SEAM-1: a marker with no what, or with no reason, exempts nothing and is reported', () => {
+    const noWhat = 'const TR = require(x); // test-pick: computed load of (from argv)';
+    const noReason = 'const TR = require(x); // test-pick: computed load of the tree-run path';
+    for (const text of [noWhat, noReason]) {
+      expect(seamLines(text).size).toBe(0);
+      expect(unreasonedSeam(text)).toBe(true);
+      expect(scanCode(text).computed).toEqual(['require']);
+      expect(scanCode(text).seamed).toEqual([]);
+    }
+    expect(unreasonedSeam('const TR = require(x); // test-pick: computed load of a path (from argv)')).toBe(false);
+  });
+
+  it('PICK-SEAM-1: the marker never covers a load that can point into the repo (a literal, __dirname, path.join/resolve)', () => {
+    const marker = ' // test-pick: computed load of a plugin (argv)';
+    const cases = [
+      'require(path.join(__dirname, n))',
+      'require(path.resolve(n))',
+      'require(`./plugins/${n}.js`)',
+      "require(n + '.js')",
+      'require(__dirname + n)',
+      'import(new URL(n, import.meta.url).href)',
+      // r2: a call inside the argument (a helper can build a repo path), and a name assigned from a repo-bound value
+      'require(libPath(n))',
+      'require(pluginPath(n).file)',
+      'require(fromJoin)',
+      'require(fromTpl)',
+      'require(fromUrl)',
+    ];
+    const pre = "const fromJoin = path.join(__dirname, n);\nlet fromTpl;\nfromTpl = `./p/${n}`;\nconst fromUrl = new URL(n, import.meta.url);\n";
+    for (const load of cases) {
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: `const U = require('./util.js');\n${pre}const P = ${load};${marker}` }), { maxShare: 1 });
+      expect(r.mode, load).toBe('full');
+      expect(r.reason).toMatch(/covers only a bare run-time value/);
+    }
+  });
+
+  it('PICK-SEAM-1: a name from argv or a plain value still passes the marker', () => {
+    const marker = ' // test-pick: computed load of a path (argv)';
+    for (const text of [
+      `const [a, treeRun] = process.argv.slice(1);\nconst TR = require(treeRun);${marker}`,
+      `const p = process.argv[2];\nconst TR = require(p);${marker}`,
+      `const TR = require(opts.mod);${marker}`,
+    ]) {
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: `const U = require('./util.js');\n${text}` }), { maxShare: 1 });
+      expect(r.mode, text).toBe('some');
+    }
+  });
+
+  it('PICK-SEAM-1: the marker is for source files only: a marked test still loads any file (computed reader)', () => {
+    const marked = "const m = require(name); // test-pick: computed load of a fixture (a test seam)\nit('x', () => m());";
+    const files = repo({ [`${O}/__tests__/dyn.test.ts`]: marked });
+    expect(names(pick([`${O}/hook-guard.mjs`], files, { maxShare: 1 }))).toContain('dyn.test.ts');
+    expect(scanCode(marked).seamed).toEqual(['require']);
   });
 
   it('the env seam import(pathToFileURL(path.resolve(process.env.X)).href) is not a computed import', () => {
