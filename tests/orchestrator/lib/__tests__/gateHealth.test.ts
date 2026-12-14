@@ -162,6 +162,66 @@ describe('gateHealth', () => {
   });
 });
 
+describe('rerun green and flaky files (TSTL-8C)', () => {
+  const by = (h: { commands: { command: string }[] }, c: string) => h.commands.find((x) => x.command === c);
+
+  it('a red, then a later green run of the same command on the same clean commit counts one rerunGreen, apart from flaky', () => {
+    const rows = [
+      gate(0, { gates: ['lint', 'test'], failed: ['test'], exit: 1, sha: 's1', clean: true }),
+      gate(1, { gates: ['other'], sha: 's1', clean: true }), // another command between them does not break the pair
+      gate(2, { gates: ['lint', 'test'], sha: 's1', clean: true }),
+      gate(3, { gates: ['test'], sha: 's1', clean: true }), // a second green: the red is already paired
+    ];
+    const h = G.gateHealth(rows);
+    expect(by(h, 'test')).toMatchObject({ red: 1, rerunGreen: 1, flaky: 0 });
+    expect(by(h, 'lint')).toMatchObject({ rerunGreen: 0 });
+    const lines: string[] = G.healthLines(h);
+    expect(lines).toContain('Rerun green (red, then green on a later run of the same clean commit; not counted as flaky): test (1)');
+    expect(lines.some((l) => l.startsWith('Flaky ('))).toBe(false);
+  });
+
+  it('keeps the last red per sha: two red runs then one green count one pair; a green on another sha counts none', () => {
+    const rows = [
+      gate(0, { gates: ['t'], failed: ['t'], exit: 1, sha: 'a', clean: true }),
+      gate(1, { gates: ['t'], failed: ['t'], exit: 1, sha: 'a', clean: true }),
+      gate(2, { gates: ['t'], sha: 'b', clean: true }),
+      gate(3, { gates: ['t'], sha: 'a', clean: true }),
+      gate(4, { gates: ['t'], sha: 'a', clean: true }),
+    ];
+    expect(by(G.gateHealth(rows), 't')).toMatchObject({ red: 2, rerunGreen: 1 });
+  });
+
+  it('a dirty-tree run never pairs, red or green, and a row without sha does not either', () => {
+    const dirtyRed = [gate(0, { gates: ['t'], failed: ['t'], exit: 1, sha: 'a', clean: false }), gate(1, { gates: ['t'], sha: 'a', clean: true })];
+    const dirtyGreen = [gate(0, { gates: ['t'], failed: ['t'], exit: 1, sha: 'a', clean: true }), gate(1, { gates: ['t'], sha: 'a', clean: false })];
+    const noSha = [gate(0, { gates: ['t'], failed: ['t'], exit: 1, clean: true }), gate(1, { gates: ['t'], clean: true })];
+    for (const rows of [dirtyRed, dirtyGreen, noSha]) {
+      const h = G.gateHealth(rows);
+      expect(by(h, 't')).toMatchObject({ rerunGreen: 0 });
+      expect(G.healthLines(h).some((l: string) => l.startsWith('Rerun green'))).toBe(false);
+    }
+  });
+
+  it('a row with flaky_files and no flaky counts in flakyFiles with the top files; a row with flaky does not', () => {
+    const rows = [
+      gate(0, { gates: ['t'], failed: ['t'], exit: 1, flakyFiles: ['a.test.ts', 'b.test.ts'] }),
+      gate(1, { gates: ['t'], failed: ['t'], exit: 1, flakyFiles: ['a.test.ts'] }),
+      gate(2, { gates: ['t'], flaky: ['t'], flakyFiles: ['c.test.ts'] }), // a flaky run: counted as flaky already
+    ];
+    const h = G.gateHealth(rows);
+    expect(h.flakyFiles).toEqual({ runs: 2, top: [{ file: 'a.test.ts', count: 2 }, { file: 'b.test.ts', count: 1 }] });
+    expect(by(h, 't')).toMatchObject({ flaky: 1 });
+    expect(G.healthLines(h)).toContain('Flaky files (green on a file rerun while the run stayed red): 2 run(s); most often a.test.ts (2), b.test.ts (1)');
+  });
+
+  it('names at most 5 flaky files, and no line without any', () => {
+    const files = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'];
+    const h = G.gateHealth([gate(0, { gates: ['t'], failed: ['t'], exit: 1, flakyFiles: files })]);
+    expect(h.flakyFiles.top).toHaveLength(5);
+    expect(G.healthLines(G.gateHealth([gate(0, { gates: ['t'] })])).some((l: string) => l.startsWith('Flaky files'))).toBe(false);
+  });
+});
+
 // ---- Process: `gates.mjs --health` reads the time log and its rotated archives ----
 describe('gates.mjs --health', () => {
   const temporary: string[] = [];

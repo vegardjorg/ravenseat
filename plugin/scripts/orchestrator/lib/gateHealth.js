@@ -29,6 +29,13 @@
 //     toolchain would have spared. One line; it skips nothing.
 //   - layers (GATE-COUNT-1): per gate layer, the rows whose `layers` name it, over the rows that record `layers`;
 //     GATE-COUNT-2: and apart, the gateLayer rows (a layer that acted outside a gates.mjs run).
+//   - rerun green (TSTL-8C c): per command the last red run on a clean tree is kept by its `sha`; a later green run of
+//     that command on the same sha, also clean, counts one `rerunGreen` (and clears the red, so a pair counts once).
+//     A dirty-tree run never pairs: the uncommitted change may be what turned it green. Shown apart from flaky (a
+//     flaky run is red-then-green inside one run; this is two runs), and it does not count as flaky.
+//   - flaky files (TSTL-8C d): a row with `flaky_files` and no `flaky` (a file rerun where some files went green but
+//     the run stayed red) adds one to `flakyFiles.runs`, and its files to the top list. A row with `flaky` is already
+//     counted as a flaky run, so its files are not counted again.
 // Pure functions without I/O. Tested in lib/__tests__/gateHealth.test.ts.
 // =============================================================
 'use strict';
@@ -47,6 +54,8 @@ const CALM_FREE_PCT = 40;
 /** A calm factor from here says the gate itself became slower; a factor now from LOAD_NOW (with a low calm one) says load. */
 const SLOWER = 1.5;
 const LOAD_NOW = 2;
+/** How many flaky files the health view names. */
+const TOP_FLAKY_FILES = 5;
 
 const round1 = (x) => Math.round(x * 10) / 10;
 
@@ -95,15 +104,21 @@ function rowsFromText(text) {
  * @param {{ minRuns?: number, window?: number, recent?: number, calmFreePct?: number }} [opts]
  * @returns {{ runs: number, minRuns: number, commands: { command: string, runs: number, red: number, flaky: number,
  *   timed: number, p50: number|null, p95: number|null, max: number|null, best: number|null, latest: number|null,
- *   loadNow: number|null, loadCalm: number|null }[], neverRed: object[] }}
+ *   loadNow: number|null, loadCalm: number|null, rerunGreen: number }[], neverRed: object[],
+ *   flakyFiles: { runs: number, top: { file: string, count: number }[] } }}
  */
 function gateHealth(rows, { minRuns = MIN_RUNS, window = WINDOW, recent = RECENT, calmFreePct = CALM_FREE_PCT } = {}) {
   const per = new Map();
   const of = (c) => {
-    if (!per.has(c)) per.set(c, { command: c, runs: 0, red: 0, flaky: 0, secs: [], green: [] });
+    if (!per.has(c)) per.set(c, { command: c, runs: 0, red: 0, flaky: 0, rerunGreen: 0, secs: [], green: [] });
     return per.get(c);
   };
   let runs = 0;
+  /** TSTL-8C c: `${command}\n${sha}` of the last clean red run not yet paired with a green one. */
+  const redBySha = new Set();
+  /** TSTL-8C d: rows with flaky_files and no flaky, and how often each file was named. */
+  let flakyFileRuns = 0;
+  const fileCounts = new Map();
   for (const r of rows ?? []) {
     if (r?.event === 'flakyGate') {
       if (String(r.source ?? '').startsWith('track gate')) continue;
@@ -116,10 +131,16 @@ function gateHealth(rows, { minRuns = MIN_RUNS, window = WINDOW, recent = RECENT
     runs++;
     const failed = new Set(Array.isArray(r.failed) ? r.failed : []);
     const free = Number.isFinite(r.min_free_memory_pct) ? r.min_free_memory_pct : Number.isFinite(r.start_free_memory_pct) ? r.start_free_memory_pct : null;
+    const pairable = r.clean === true && typeof r.sha === 'string' && r.sha !== '';
     for (const c of gates) {
       const x = of(c);
       x.runs++;
       if (failed.has(c)) x.red++;
+      if (pairable) {
+        const key = `${c}\n${r.sha}`;
+        if (failed.has(c)) redBySha.add(key);
+        else if (redBySha.delete(key)) x.rerunGreen++;
+      }
       const d = r.durations?.[c];
       let sec = null;
       if (Number.isFinite(d)) sec = d;
@@ -128,8 +149,21 @@ function gateHealth(rows, { minRuns = MIN_RUNS, window = WINDOW, recent = RECENT
       x.secs.push(sec);
       if (!failed.has(c)) x.green.push({ sec, free });
     }
-    for (const c of Array.isArray(r.flaky) ? r.flaky : []) of(c).flaky++;
+    const flaky = Array.isArray(r.flaky) ? r.flaky : [];
+    for (const c of flaky) of(c).flaky++;
+    const files = Array.isArray(r.flaky_files) ? r.flaky_files.filter((f) => typeof f === 'string' && f) : [];
+    if (files.length && !flaky.length) {
+      flakyFileRuns++;
+      for (const f of new Set(files)) fileCounts.set(f, (fileCounts.get(f) ?? 0) + 1);
+    }
   }
+  const flakyFiles = {
+    runs: flakyFileRuns,
+    top: [...fileCounts]
+      .map(([file, count]) => ({ file, count }))
+      .sort((a, b) => b.count - a.count || a.file.localeCompare(b.file))
+      .slice(0, TOP_FLAKY_FILES),
+  };
   const commands = [...per.values()]
     .map(({ secs, green, ...x }) => {
       const s = secs.sort((a, b) => a - b);
@@ -144,7 +178,7 @@ function gateHealth(rows, { minRuns = MIN_RUNS, window = WINDOW, recent = RECENT
     })
     .sort((a, b) => (b.p95 ?? -1) - (a.p95 ?? -1) || b.runs - a.runs || a.command.localeCompare(b.command));
   const neverRed = commands.filter((c) => c.runs >= minRuns && c.red === 0 && c.flaky === 0);
-  return { runs, minRuns, commands, neverRed, reuse: GR.gateReuse(rows), layers: layerCounts(rows) };
+  return { runs, minRuns, commands, neverRed, flakyFiles, reuse: GR.gateReuse(rows), layers: layerCounts(rows) };
 }
 
 /**
@@ -217,6 +251,16 @@ function healthLines(h) {
   }
   const flaky = h.commands.filter((c) => c.flaky > 0).sort((a, b) => b.flaky - a.flaky);
   if (flaky.length) out.push(`Flaky (red, then green on a rerun): ${flaky.map((c) => `${c.command} (${c.flaky})`).join(', ')}`);
+  const rerun = h.commands.filter((c) => c.rerunGreen > 0).sort((a, b) => b.rerunGreen - a.rerunGreen);
+  if (rerun.length)
+    out.push(
+      `Rerun green (red, then green on a later run of the same clean commit; not counted as flaky): ${rerun.map((c) => `${c.command} (${c.rerunGreen})`).join(', ')}`,
+    );
+  if (h.flakyFiles?.runs)
+    out.push(
+      `Flaky files (green on a file rerun while the run stayed red): ${h.flakyFiles.runs} run(s); most often ` +
+        h.flakyFiles.top.map((f) => `${f.file} (${f.count})`).join(', '),
+    );
   for (const c of h.neverRed)
     out.push(
       `HINT: ${c.command} was never red in ${c.runs} run(s) and may not catch anything: try breaking the code it guards ` +
