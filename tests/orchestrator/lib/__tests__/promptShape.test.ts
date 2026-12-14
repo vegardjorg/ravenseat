@@ -63,6 +63,16 @@ describe('promptShape (DIALOG-1)', () => {
     expect(shapeOf('git commit -m "$(cat m)" -- a.js')?.fix).toContain('git commit -m "<plain text, no backticks>" -- <paths>');
   });
 
+  it('TOKEN-9: the deny text of a commit with substitution names the allowed form', async () => {
+    const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+    const d = promptShapeDeny(
+      { tool: { name: 'Bash', input: { command: 'git commit -m "$(cat msg.txt)" -- a.js' } } },
+      { env: {}, hasQueue: () => true },
+    );
+    expect(d?.reason).toContain('command substitution');
+    expect(d?.reason).toContain('git commit -m "<plain text, no backticks>" -- <paths>');
+  });
+
   it('TOKEN-9: the track, track-d, reviewer and triage prompts carry the shell shape rule', () => {
     const dir = path.resolve(__dirname, '../../../../plugin/agents');
     for (const f of ['track.md', 'track-d.md']) {

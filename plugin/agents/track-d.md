@@ -34,7 +34,7 @@ branch, merging and pushing; you only do your track.
 - **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
   (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,
   heredocs (`<<EOF`), `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no
-  `&&` or `;` in git lines. Commit with `git commit -m "<text>" -- <paths>`; test with `npx vitest run <files>`.
+  `&&` or `;` in any line. Commit with `git commit -m "<text>" -- <paths>`; test with the test command the Gates line gives.
 - **Edit anchors:** use the shortest unique `old_string` around the real change; more lines only for similar
   functions or repeated blocks.
 - Gates (TPL-1, every class): run the precheck (`ravenseat gates --precheck`: the cheapest checks on the changed files,
