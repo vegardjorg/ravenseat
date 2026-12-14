@@ -22,6 +22,7 @@ const BM = require('../../../plugin/scripts/orchestrator/lib/batchMerge.js') as 
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const QUEUE = path.join(PLUGIN, 'scripts', 'orchestrator', 'queue.mjs');
+const MERGE_TRACK = path.join(PLUGIN, 'scripts', 'orchestrator', 'merge-track.mjs');
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
@@ -86,6 +87,53 @@ describe('the configured trailer on ravenseat\'s merge commit', () => {
     expect(trailers).toBe('Signed-off-by: Fake Owner <fake-owner@yourdomain.test>');
     expect(g('log', '-1', '--format=%s').trim()).toBe("Merge branch 'queue/X'");
   }, 60_000);
+});
+
+/** A temp repo with a queue and one track branch queue/X (no issue link), for a solo merge-track.mjs run. */
+function trackRepo(config: object, gitConfig: [string, string][] = []) {
+  const { root, g } = repo();
+  const data = path.join(root, '.queue-data');
+  seedQueue(data);
+  const configFile = path.join(data, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', identity: { allow: ['fake-owner@yourdomain.test'] }, ...config }));
+  fs.writeFileSync(path.join(root, '.git', 'info', 'exclude'), '.queue-data/\n');
+  g('switch', '-q', '-c', 'queue/X');
+  fs.writeFileSync(path.join(root, 'a.txt'), 'a\n');
+  g('add', 'a.txt');
+  g('commit', '-q', '-m', 'work');
+  g('switch', '-q', 'main');
+  for (const [k, v] of gitConfig) g('config', k, v);
+  const env = gitEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(data, 'times.jsonl') });
+  const mergeTrack = () => {
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, [MERGE_TRACK, 'queue/X', '--keep-worktree'], { cwd: root, env, encoding: 'utf8', timeout: 120_000 });
+    return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, ms: Date.now() - t0 };
+  };
+  return { root, g, mergeTrack };
+}
+
+describe('merge-track.mjs: a solo merge with commits.trailers and with signing', () => {
+  it('a task with no issue link gets the configured trailer on its merge commit', () => {
+    const p = trackRepo({ commits: { trailers: ['Signed-off-by: Fake Owner <fake-owner@yourdomain.test>'] } });
+    const r = p.mergeTrack();
+    expect(r.code, r.out).toBe(0);
+    expect(p.g('log', '-1', '--format=%s').trim()).toBe("Merge branch 'queue/X'");
+    expect(p.g('log', '-1', '--format=%(trailers:only)').trim()).toBe('Signed-off-by: Fake Owner <fake-owner@yourdomain.test>');
+  }, 120_000);
+
+  it('a signing failure in the merge commit stops within seconds with the COMMIT SIGNING line', () => {
+    const p = trackRepo({}, [
+      ['commit.gpgsign', 'true'],
+      ['gpg.program', 'fake-no-such-signer'],
+    ]);
+    const head = p.g('rev-parse', 'HEAD').trim();
+    const r = p.mergeTrack();
+    expect(r.code).not.toBe(0);
+    expect(r.out).toMatch(/COMMIT SIGNING FAILED: the merge commit could not be signed \(commit\.gpgsign=true, gpg\.format=openpgp\)/);
+    expect(r.out).toMatch(/git config commit\.gpgsign false/);
+    expect(p.g('rev-parse', 'HEAD').trim()).toBe(head);
+    expect(r.ms).toBeLessThan(60_000);
+  }, 120_000);
 });
 
 describe('ravenseat doctor: the commit-signing row', () => {

@@ -117,11 +117,12 @@ function commitRun(args, { cwd = process.cwd(), env = process.env, input, cfg = 
 }
 
 /**
- * commitRun in the shape of a plain spawnSync of git in the current folder (merge-track.mjs gitOk): the signing line,
- * when there is one, goes first in stderr, so the caller's existing error print shows it. One-line wiring for a caller.
+ * commitRun in the shape of a plain spawnSync of git (merge-track.mjs gitOk): the signing line, when there is one, goes
+ * first in stderr, so the caller's existing error print shows it. `o` = commitRun's options; the caller passes the same
+ * cwd, env and prefix its own git calls use (merge-track.mjs: the staging copy it runs in, QUOTE_OFF).
  */
-function commitOk(cfg, what, ...args) {
-  const r = commitRun(args, { cfg, what });
+function commitOk(o, ...args) {
+  const r = commitRun(args, o);
   return { status: r.status, stdout: r.stdout, stderr: r.signing ? `${r.signing}\n${r.stderr}` : r.stderr, error: r.error, signing: r.signing };
 }
 

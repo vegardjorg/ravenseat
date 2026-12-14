@@ -71,6 +71,18 @@ describe('commitRun', () => {
     expect(ok.signing).toBeNull();
   });
 
+  it('commitOk (merge-track.mjs merge commit) runs in the given cwd with the given prefix and puts the signing line first in stderr', () => {
+    const f = fake({ status: 128, stdout: '', stderr: GPG_ERR });
+    const env = { PATH: 'x' };
+    const r = CS.commitOk({ cfg: {}, what: 'the merge commit', cwd: 'C:/staging-copy', env, prefix: ['-c', 'core.quotepath=off'], setup: ON, run: f.run }, 'merge', '--no-ff', '-m', 'm', 'abc');
+    expect(f.calls[0].args).toEqual(['-c', 'core.quotepath=off', 'merge', '--no-ff', '-m', 'm', 'abc']);
+    expect(f.calls[0].opts.cwd).toBe('C:/staging-copy');
+    expect(f.calls[0].opts.env).toBe(env);
+    expect(r.status).toBe(128);
+    expect(r.stderr.split('\n')[0]).toMatch(/^COMMIT SIGNING FAILED: the merge commit could not be signed/);
+    expect(r.stderr).toContain('fatal: failed to write commit object');
+  });
+
   it('falls back to the default time limit for a value out of range', () => {
     expect(CS.settings({ commits: { signTimeoutSec: 1 } }).signTimeoutSec).toBe(CS.DEFAULT_TIMEOUT_SEC);
     expect(CS.settings({ commits: { signTimeoutSec: 'x' } }).signTimeoutSec).toBe(CS.DEFAULT_TIMEOUT_SEC);

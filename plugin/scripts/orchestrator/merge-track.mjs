@@ -199,7 +199,12 @@ const TIP = (() => {
 // stays in it, so the queue still finds the task in the base's history (lib/logic/commits.js queueIdFromMerge).
 // One message writer (BM-2): lib/batchMerge.js subjectFor/messageFor, shared with the batch merge.
 const BM = require('./lib/batchMerge.js');
-const mergeMessage = (into) => BM.subjectFor(branch, into);
+// GIT-SIGN-1: messageFor adds commits.trailers, so a task without an issue link gets them too.
+const mergeMessage = (into) => BM.messageFor({ branch }, { into, config: K });
+// GIT-SIGN-1: ravenseat's commits here (merge, changelog amend, merge conclusion) run through lib/commitSign.js: with
+// commit.gpgsign on, a time limit and one COMMIT SIGNING line first in stderr. Same cwd, env and prefix as gitOk.
+const CS = require('./lib/commitSign.js');
+const commitOk = (what, ...a) => CS.commitOk({ cfg: K, what, cwd: process.cwd(), env: process.env, prefix: QUOTE_OFF }, ...a);
 
 // Windows locks large files for a moment after git has written them (virus scanner or file watcher): the write gives
 // UNKNOWN/EBUSY/EPERM. Try again a few times with a short pause before giving up.
@@ -765,7 +770,7 @@ const mergeSubject = (() => {
     return mergeMessage(now);
   }
 })();
-const m = gitOk('merge', '--no-ff', '-m', mergeSubject, TIP);
+const m = commitOk('the merge commit', 'merge', '--no-ff', '-m', mergeSubject, TIP);
 const conflicts = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
 if (m.status !== 0 && !conflicts.length) {
   console.error(`git merge failed without conflicts:\n${m.stdout}${m.stderr}`);
@@ -1118,7 +1123,7 @@ function foldChangelog({ amend }) {
   // --force: with the merge still open the fragment's index entry differs from HEAD (the base side), which plain rm refuses.
   const steps = [['rm', '-q', '--force', '--', ...frags], ['add', '--', CF.FILE], ...(amend ? [['commit', '-q', '--amend', '--no-edit']] : [])];
   for (const s of steps) {
-    const r = gitOk(...s);
+    const r = s[0] === 'commit' ? commitOk('the changelog amend', ...s) : gitOk(...s);
     if (r.status === 0) continue;
     rollback();
     console.log(`CHANGELOG NOT FOLDED: git ${s[0]} failed (${`${r.stderr}${r.stdout}`.trim().split('\n')[0]}); the fragments stay.`);
@@ -1136,7 +1141,7 @@ if (!mergeInProgress) {
   process.exit(0);
 }
 foldChangelog({ amend: false });
-const c = gitOk('commit', '--no-edit');
+const c = commitOk('the merge commit', 'commit', '--no-edit');
 if (c.status !== 0 && !/nothing to commit/.test(`${c.stdout}${c.stderr}`)) {
   console.error(`commit failed:\n${c.stdout}${c.stderr}`);
   process.exit(1);
