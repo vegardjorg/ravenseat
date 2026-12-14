@@ -359,4 +359,17 @@ describe('the queue rules at add (TOKEN-8)', () => {
     expect(r.out).toContain('QUEUE RULES (add)');
     for (const id of ['V-1', 'V-2', 'V-3']) expect(p.task(id)).toBeUndefined();
   });
+
+  // cicd-RV16 (TOKEN-8 review M1): the early refusals (bad JSON, an empty batch) carry the rules too.
+  it('a JSON parse error and an empty batch also print the rules once', () => {
+    const p = project('full');
+    const bad = p.fromMain('add', '--json', '{not json');
+    expect(bad.code).not.toBe(0);
+    expect(bad.out).toContain('not valid JSON');
+    expect(bad.out.split('QUEUE RULES (add)').length - 1).toBe(1);
+    const empty = p.fromMain('add', '--json', '{"tasks": []}');
+    expect(empty.code).not.toBe(0);
+    expect(empty.out).toContain('Nothing to add');
+    expect(empty.out).toContain('QUEUE RULES (add)');
+  });
 });

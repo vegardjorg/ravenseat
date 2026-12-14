@@ -236,7 +236,8 @@ export function cmdAdd() {
       id: val('--id'),
       by: val('--by'),
     });
-    if (q.error.length) die(`Nothing added: ${q.error.join('; ')}`);
+    // cicd-RV16 (TOKEN-8 review M1): every add refusal carries the rules once, not only the validation ones.
+    if (q.error.length) refuse(`Nothing added: ${q.error.join('; ')}`, read().projects);
     // A mistyped dependency would hold the task back for good, without a word.
     // An archived task (lib/queueArchive.js) is known too: it comes back to the queue in the write.
     const now = read();
@@ -244,9 +245,9 @@ export function cmdAdd() {
     // A `<repo>:<id>` entry is another repo's task (lib/crossRepo.js): its repo name is checked here, the task itself
     // only when this one could start (it waits until that task is done there, which may not exist yet).
     const repoErrors = xr().errorsFromConfig(q.task, CONFIG);
-    if (repoErrors.length) die(`Nothing added: ${repoErrors.join('; ')}`);
+    if (repoErrors.length) refuse(`Nothing added: ${repoErrors.join('; ')}`, now.projects);
     const unknown = (q.task.depends_on ?? []).filter((d) => !known.has(d) && !xr().isRepoDep(d));
-    if (unknown.length) die(`Nothing added: --depends names unknown task(s): ${unknown.join(', ')}`);
+    if (unknown.length) refuse(`Nothing added: --depends names unknown task(s): ${unknown.join(', ')}`, now.projects);
     source = JSON.stringify(q.task);
   }
   if (!source)
@@ -255,7 +256,7 @@ export function cmdAdd() {
   try {
     content = JSON.parse(source);
   } catch (e) {
-    die(`add: the task is not valid JSON (${e.message}). On Windows, write it to a file and use --file.`);
+    refuse(`add: the task is not valid JSON (${e.message}). On Windows, write it to a file and use --file.`, read().projects);
   }
   // { "tasks": [...], "question": {...} } adds tasks and the text of the questions they wait on in
   // the same write. An object without an id with one of these fields is that form; otherwise it is one task (as before).
@@ -273,7 +274,7 @@ export function cmdAdd() {
   // cmdApprove), never by the add's JSON: lib/grantDecision.js ownerApproved reads it, so a task cannot approve itself.
   for (const n of newOnes) if (n && typeof n === 'object') delete n.approved_by;
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
-    die('Nothing to add (both tasks and question are empty).');
+    refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once
   // it starts). Several tasks, or a task with its own `acceptance`, take them in the file instead.
   const accepts = values('--accept');
@@ -342,9 +343,9 @@ export function cmdAdd() {
     die('--plan requires a plan entry id (ravenseat plan show)');
   // OWN-3: a glob in owned_files becomes the exact tracked paths; a glob that matches nothing refuses the whole add.
   const ownedGlobs = expandOwnedGlobs(newOnes);
-  if (ownedGlobs.errors.length) die(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`);
+  if (ownedGlobs.errors.length) refuse(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`, read().projects);
   const newExists = newPathsThatExist(newOnes);
-  if (newExists.length) die(`Nothing added:\n  ${newExists.join('\n  ')}`);
+  if (newExists.length) refuse(`Nothing added:\n  ${newExists.join('\n  ')}`, read().projects);
   // PLAN-1 (lib/startChecks.js addCheckLines): an owned file that is not on the base branch, is not marked new (the
   // new_files field or "(new)") and looks like a typo of a file that is there refuses the add with "did you mean"; a
   // malformed new_files, or one the task does not own, too. The base file list is read once (null: no refusal).
