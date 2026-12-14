@@ -27,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat status [--gates|--runs|--agents|--all] [--json]` shows running and queued gate runs (kind, test files, elapsed, slot or position, planned versus running test level), wait-mode runs with their next command, and where each active task waits, from the queue's own data.
 - ravenseat add --rules prints the queue rules (mode, projects, required fields, size and value limits, batch rule) from the live config, and an add refusal carries the same block and says a batch was checked together with none written.
 - docs/start-here.md, a short start page with Ravenseat in one minute, a setup checklist, the top 10 stuck points as symptom and fix, and bug reporting by link, with an opt-in gh submit only when the user asks.
+- `ravenseat draft-result <id> --judgement <json file>` builds the whole track-result.md in one call from git, the gate runs and the track's judgement; a missing gate run stays TODO and a red one keeps status from DONE.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
