@@ -1,0 +1,1 @@
+Changed: a backgrounded `--wait <id> --until-done` waits until a gates, receive or merge run ends and exits once with its result; the RUNNING line names it when the prompt cache lasts 1 h, the foreground 280 s cadence stays for a 5 min cache.

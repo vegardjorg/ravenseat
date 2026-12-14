@@ -654,10 +654,15 @@ pre-push always run their own lists.
 
 **Waiting for a long run.** `ravenseat gates`, `receive` and `merge` block for at most `wait.blockSec` (default 280 s, under
 the 5 minute prompt cache). A run not done by then goes on detached, and the call ends (exit 75) with one line:
-`RUNNING: <what> (run <id>), started <time>. Next: ravenseat <command> --wait <id> (Bash timeout <ms>)`. Tracks and the
-orchestrator start these calls in the foreground with Bash timeout 600000 and, on RUNNING, run the `Next:` command; never
-`run_in_background` or a poll loop, so a long gate costs one more blocking call instead of a notification turn on the
-whole context. The same command on the same commit is never started twice while one runs. Details, the hard cap and how
+`RUNNING: <what> (run <id>), started <time>. In the background: ravenseat <command> --wait <id> --until-done (...). Next:
+ravenseat <command> --wait <id> (Bash timeout <ms>)`. Tracks start these calls in the foreground with Bash timeout 600000
+and, on RUNNING, run the `Next:` command; never a poll loop. The orchestrator, which has other work while a run goes on,
+runs the `In the background:` command with Bash `run_in_background` (the one exception to "never `run_in_background`" for
+these calls): it waits until the run ends and exits once with the result, so a long receive or merge costs one
+notification turn instead of an exit 75 and a restart every 280 s. An exit 75 from it (`STALLED:`, or an interrupt) is
+never green: run the same command again to resume the run. When the line has no `In the background:` part (a 5 min
+prompt cache: API key, Bedrock, Vertex, or `wait.cacheTtlSec: 300`), the 280 s foreground cadence is the cheaper one and
+stays. The same command on the same commit is never started twice while one runs. Details, the hard cap and how
 to turn it off: [queue.md, "Long calls: the wait mode"](queue.md#long-calls-the-wait-mode).
 
 **Gate rows in the time log.** Every `--quick`, `--full` and `--precheck` run appends one row to the time log:
