@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "ravenseat",
-      "source": "./plugin",
+      "source": { "source": "git-subdir", "url": "https://github.com/vegardjorg/ravenseat.git", "path": "plugin" },
       "description": "Ravenseat, a kanban board and project manager for Claude Code: tasks with visible dependencies, a focus that finishes one feature before the next, and parallel worktree agents that work through it."
     }
   ]
