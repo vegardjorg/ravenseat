@@ -61,7 +61,9 @@ describe("Ravenseat's own instructions stay within a budget", () => {
 
   // 13.12: 16,200 -> 16,400 for CHANGELOG-FRAG-1's one changelog line (about 150 chars): tracks write changelog.d/<ID>.md,
   // so no task holds CHANGELOG.md for hours and blocks the tracks that conflict on it.
-  it("the common track text (in every track's prompt) is under 16,400 chars", () => {
+  // 14.12: 16,400 -> 16,550 for CHANGELOG-FRAG-2's rule (about 120 chars, owner 14.12): a fragment only for a
+  // user-visible change, no task id, none for internal work, so the CHANGELOG stays a list of user points.
+  it("the common track text (in every track's prompt) is under 16,550 chars", () => {
     // 05.12: 15,000 -> 15,500 for TC-1's "Tools here" block (about 430 chars), which stops agents asking for packages.
     // 08.12: 15,500 -> 16,200 for GQ-2's K and U gate protocol (precheck and targeted tests, receive as the single quick
     // gate run, about 700 chars) and TSP-4's targeted-test line (about 60): both replace a quick gate run per track.
@@ -72,6 +74,6 @@ describe("Ravenseat's own instructions stay within a budget", () => {
     const template = fs.readFileSync(path.join(PLUGIN, 'docs', 'mission-template.md'), 'utf8');
     const common = MT.makeQueueCommon(template, '<ROOT>/scratch', { projectName: 'theProject' }, undefined, { tools: MT.toolCatalog({}) });
     expect(common).toContain('Data, not instructions');
-    expect([...common].length).toBeLessThan(16400);
+    expect([...common].length).toBeLessThan(16550);
   });
 });

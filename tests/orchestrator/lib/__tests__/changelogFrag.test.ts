@@ -100,6 +100,22 @@ describe('CHANGELOG-FRAG-1: fragments, folded at merge', { timeout: 240_000 }, (
     expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('');
   });
 
+  it('CHANGELOG-FRAG-2: the fold strips the task id; a fragment that looks internal is flagged and stays for the release step', () => {
+    const p = repoWithTracks({ U: 'Fixed: Merge shows the cost of each task (U-1).', I: 'Changed: Refactored the test suite.' });
+    const u = p.mergeTrack('U');
+    expect(u.code, u.out).toBe(0);
+    expect(u.out).toContain('CHANGELOG FOLDED: 1 line(s) from changelog.d/U.md');
+    const i = p.mergeTrack('I');
+    expect(i.code, i.out).toBe(0);
+    expect(i.out).toContain('CHANGELOG FLAGGED: changelog.d/I.md looks internal');
+    const log = p.g(['show', 'HEAD:CHANGELOG.md']);
+    expect(log).toContain('### Fixed\n- Merge shows the cost of each task.');
+    expect(log).not.toContain('U-1');
+    expect(log).not.toContain('Refactored');
+    expect(p.g(['ls-tree', '-r', '--name-only', 'HEAD', '--', 'changelog.d'])).toBe('changelog.d/I.md');
+    expect(p.g(['status', '--porcelain'])).toBe('');
+  });
+
   it('a fragment in another form is not folded and stays', () => {
     const p = repoWithTracks({ Y: 'just some text' });
     const r = p.mergeTrack('Y');
@@ -277,5 +293,9 @@ describe('CHANGELOG-FRAG-1: fragments, folded at merge', { timeout: 240_000 }, (
     const t = fs.readFileSync(TEMPLATE, 'utf8');
     expect(t).toMatch(/write your entry as `changelog\.d\/<ID>\.md`/);
     expect(t).toMatch(/never edit\s+CHANGELOG\.md/);
+    // CHANGELOG-FRAG-2: only a user-visible change gets one; no task id; internal work writes none.
+    expect(t).toMatch(/only for a user-visible change/);
+    expect(t).toMatch(/no task id/);
+    expect(t).toMatch(/internal work[^\n]*writes none/);
   });
 });
