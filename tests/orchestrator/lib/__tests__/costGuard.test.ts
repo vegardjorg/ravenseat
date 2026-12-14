@@ -301,6 +301,9 @@ describe('hook-context.mjs: the cost guard end to end', () => {
     try {
       return execFileSync(process.execPath, [join(ORCHESTRATOR, file), ...args], {
         env: env(),
+        // The temporary folder is the tree the hook runs in, so the mission file (folder/X.md) lies inside a root the
+        // shared mission path rule allows (lib/missionPath.js, MISSION-PATH-1); a path outside every root is never read.
+        cwd: folder,
         encoding: 'utf8',
         input,
         stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],

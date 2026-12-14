@@ -37,6 +37,7 @@ const G = require('../../lib/queueGit.js');
 const MG = require('../../lib/mergeGuard.js');
 const OFA = require('../../lib/ownedFilesAdd.js');
 const AA = require('../../lib/autoAgreed.js');
+const MP = require('../../lib/missionPath.js');
 // A missing queue.json reads as an empty queue on the board (an empty board with the demo offer); a broken one throws.
 const SF = require('../../lib/stateFile.js');
 const PB = require('../../lib/stuckPiggyback.js');
@@ -611,30 +612,14 @@ export function stateData(ctx) {
     const s = String(o.mission ?? '');
     // The demo's missions are text; a path in one is never read from the real project.
     if (s && !s.includes('\n') && !ctx.demoOn) {
-      for (const root of [ROOT, MAIN_TREE]) {
-        const filePath = path.resolve(root, s);
-        if (!filePath.startsWith(root + path.sep)) continue;
+      // Steps 1-3 and the name rules (no hidden, env or secret names; only .md, .txt, .json) live in the shared rule
+      // the CLI uses too (lib/missionPath.js, MISSION-PATH-1).
+      const found = MP.resolveMissionPath(s, { roots: [ROOT, MAIN_TREE], dataFolder: ctx.FOLDER });
+      if (found?.file) {
         try {
-          // Step 2: walk from the real root, part by part, and refuse any link on the way.
-          const realRoot = fs.realpathSync.native(root);
-          const parts = path.relative(root, filePath).split(path.sep);
-          let here = realRoot;
-          let linked = false;
-          for (const d of parts) {
-            here = path.join(here, d);
-            if (fs.lstatSync(here).isSymbolicLink()) {
-              linked = true;
-              break;
-            }
-          }
-          if (linked) continue;
-          // Step 3: the real path must be the path we walked, nothing else.
-          const real = fs.realpathSync.native(here);
-          if (real !== path.join(realRoot, ...parts)) continue;
-          if (fs.statSync(real).isFile())
-            return { text: fs.readFileSync(real, 'utf8').slice(0, 200_000), path: s };
+          return { text: fs.readFileSync(found.file, 'utf8').slice(0, 200_000), path: s };
         } catch {
-          /* does not exist here */
+          /* gone between the check and the read */
         }
       }
     }

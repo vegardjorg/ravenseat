@@ -174,20 +174,15 @@ function agentTranscript(agentId) {
   }
 }
 
-/** The class from the mission file (path in o.mission, or the text itself), otherwise o.class. */
+/**
+ * The class from the mission file (path in o.mission, or the text itself), otherwise o.class. The path goes through the
+ * shared mission path rule (lib/missionPath.js, MISSION-PATH-1): a refused path is never read.
+ */
 function classFor(o) {
-  const s = String(o.mission ?? '');
-  let text = s.includes('\n') ? s : null;
-  if (!text && s) {
-    for (const root of [process.cwd(), MAIN_TREE]) {
-      try {
-        text = fs.readFileSync(path.resolve(root, s), 'utf8');
-        break;
-      } catch {
-        // not here
-      }
-    }
-  }
+  const text = require('./lib/missionPath.js').readMissionText(o.mission, {
+    roots: [process.cwd(), MAIN_TREE],
+    dataFolder: QUEUE_FOLDER,
+  });
   return COST.classFromMission(text) ?? o.class ?? null;
 }
 
