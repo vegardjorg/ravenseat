@@ -1,4 +1,6 @@
-node scripts/orchestrator/queue.mjs run --once [--auto-merge] [--dry-run] [--no-launch] [--scratchpad <dir>] [--json]
+node scripts/orchestrator/queue.mjs run --once [--auto-merge] [--dry-run] [--no-launch] [--live-min <min>] [--scratchpad <dir>] [--json]
      (one stateless headless orchestrator tick: pulse -> receive deliveries -> optional --auto-merge -> fill through
       tracks.launch, under a single-tick lock, each step bounded by the gate budget. Never passes --force,
-      --allow-partial or --by owner. Exit 0 work left, 3 idle, 14 waiting on the owner, 1 error. cli/runOnce.mjs)
+      --allow-partial or --by owner. Refused (exit 18, another orchestrator is active) while the orchestrator marker
+      shows a bound session that pulsed within --live-min minutes (default 30). A drained queue gets no fill step.
+      Exit 0 work left, 3 idle, 14 waiting on the owner, 18 another orchestrator is active, 1 error. cli/runOnce.mjs)

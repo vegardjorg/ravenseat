@@ -1,0 +1,144 @@
+/* e2e-ok: runs queue.mjs pulse-check --stale and run --once in temporary repos (the CLI smoke of STALL-1) */
+// =============================================================
+// stallWatch.e2e.test.ts: the stall watch through the CLI (STALL-1), against a temporary queue and repo:
+//   - `pulse-check --stale <min>` is read-only and exits 17 on a stale pulse, 0 on a fresh one (criterion 1);
+//   - `run --once` refuses with exit 18 while a bound orchestrator pulsed within --live-min (criterion 3);
+//   - `pulse-check --stale <min> --tick` on a drained queue sends nothing and starts no tick (criterion 4).
+// The rules themselves are unit tested in stallWatch.test.ts.
+// =============================================================
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
+
+const QUEUE_MJS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+const GIT_ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
+const LOCK_FILE = '.lockRunOnce';
+
+const temps: string[] = [];
+afterAll(() => {
+  for (const d of temps) {
+    try {
+      fs.rmSync(d, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+});
+
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
+
+const minAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+
+/** A temporary repo and queue folder; the orchestrator marker is `cursor`, the queue may be drained. */
+function setup({ cursor, drained = false }: { cursor: object; drained?: boolean }) {
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-stall-')));
+  temps.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  const gitEnv = childEnv();
+  const git = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { env: gitEnv, stdio: 'ignore', timeout: 30_000 });
+  git(['init', '-q', '-b', 'main']);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
+  git(['add', 'README.md']);
+  git(['commit', '-q', '-m', 'init']);
+  seedQueue(folder, { extra: drained ? { drain: { since: '2026-12-14T08:00:00.000Z', reason: 'night' } } : {} });
+  fs.writeFileSync(path.join(folder, 'orchestrator.json'), JSON.stringify(cursor, null, 2) + '\n');
+  const alertFile = path.join(folder, 'alert.txt');
+  const notifyCode = `require('fs').appendFileSync(${JSON.stringify(alertFile)}, process.argv[1] + '\\n')`;
+  const configFile = path.join(folder, 'queue.config.json');
+  fs.writeFileSync(
+    configFile,
+    JSON.stringify({ gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off', notify: { command: [process.execPath, '-e', notifyCode] } }),
+  );
+  const env = cleanEnv(
+    {
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_WAIT: 'off',
+      QUEUE_STUCK_PIGGYBACK: 'off',
+      TZ: 'UTC',
+    },
+    gitEnv,
+  );
+  const run = (args: string[]) =>
+    new Promise<{ code: number | null; out: string }>((resolve) => {
+      execFile(process.execPath, [QUEUE_MJS, ...args], { cwd: repo, env, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+        resolve({ code, out: `${stdout ?? ''}\n${stderr ?? ''}` });
+      });
+    });
+  const snapshot = () =>
+    Object.fromEntries(
+      fs
+        .readdirSync(folder)
+        .filter((f) => f !== 'repo')
+        .sort()
+        .map((f) => [f, fs.statSync(path.join(folder, f)).isFile() ? fs.readFileSync(path.join(folder, f), 'utf8') : 'dir']),
+    );
+  return { folder, alertFile, run, snapshot };
+}
+
+describe('stall watch through the CLI (STALL-1)', { concurrent: true, timeout: 120_000 }, () => {
+  it('pulse-check --stale is read-only: exit 17 on a pulse older than N minutes, exit 0 on a fresh one', async () => {
+    const stale = setup({ cursor: { session: 'orch', updated: minAgo(45), event: 'pulse-check', session_id: 'fake-session' } });
+    const before = stale.snapshot();
+    const r = await stale.run(['pulse-check', '--stale', '30']);
+    expect(r.code, r.out).toBe(17);
+    expect(r.out).toMatch(/STALE: the orchestrator's last pulse was 45 min ago/);
+    expect(stale.snapshot()).toEqual(before);
+
+    const fresh = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse-check' } });
+    const f = await fresh.run(['pulse-check', '--stale', '30']);
+    expect(f.code, f.out).toBe(0);
+    expect(f.out).toMatch(/FRESH: /);
+  });
+
+  it('run --once refuses (exit 18) while a bound orchestrator pulsed within --live-min, and takes no lock', async () => {
+    const live = setup({ cursor: { session: 'orch', updated: minAgo(3), event: 'fill', session_id: 'fake-session' } });
+    const before = live.snapshot();
+    const r = await live.run(['run', '--once', '--dry-run', '--live-min', '30']);
+    expect(r.code, r.out).toBe(18);
+    expect(r.out).toMatch(/STOP: another orchestrator is active/);
+    expect(fs.existsSync(path.join(live.folder, LOCK_FILE))).toBe(false);
+    expect(live.snapshot()).toEqual(before);
+  });
+
+  it('pulse-check --stale --tick on a drained queue: no alert, no tick, the queue stays stopped', async () => {
+    const drained = setup({ cursor: { session: 'orch', updated: minAgo(90), event: 'pulse-check' }, drained: true });
+    const before = drained.snapshot();
+    const r = await drained.run(['pulse-check', '--stale', '30', '--tick']);
+    expect(r.code, r.out).toBe(17);
+    expect(r.out).toMatch(/drained/);
+    expect(r.out).not.toMatch(/RUN --once/);
+    expect(fs.existsSync(drained.alertFile)).toBe(false);
+    expect(drained.snapshot()).toEqual(before);
+  });
+
+  it('pulse-check --stale --tick on a stale pulse: one alert per stale period and a run --once tick each time', async () => {
+    const stale = setup({ cursor: { session: 'orch', updated: minAgo(50), event: 'pulse-check', session_id: 'fake-session' } });
+    const first = await stale.run(['pulse-check', '--stale', '30', '--tick']);
+    expect(first.code, first.out).toBe(17);
+    expect(first.out).toMatch(/ALERT sent through notify\.command/);
+    expect(first.out).toMatch(/TICK: run --once --live-min 30 \(no --auto-merge/);
+    expect(first.out).toMatch(/RUN --once: received 0, merged 0/);
+    // A second tick never alerts again: the same stale period says "already sent" (lib/stallWatch.js staleTick, unit
+    // tested); until the tick's own steps stop writing the marker (the context.mjs wiring, QUEUE_TICK), the first tick's
+    // fill may have made the pulse look fresh, which alerts nothing either.
+    const second = await stale.run(['pulse-check', '--stale', '30', '--tick']);
+    expect([0, 17], second.out).toContain(second.code);
+    expect(second.out).not.toMatch(/ALERT sent/);
+    const alerts = fs.readFileSync(stale.alertFile, 'utf8').trim().split('\n');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatch(/^Ravenseat: the orchestrator has not pulsed for 50 min/);
+  });
+});

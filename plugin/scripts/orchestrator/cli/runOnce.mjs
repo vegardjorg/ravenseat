@@ -7,16 +7,22 @@
 // runStepBounded, lib/treeRun.js), and never passes --force, --allow-partial or --by owner. merge.autoAgreed
 // (lib/autoAgreed.js) does not change that: a PARTIAL delivery is skipped here (lib/supervisor.js findReadyToMerge) and
 // waits for an attended merge (partial-auto) or a finished delivery.
-// Exit codes: 0 work left, 3 idle, 14 waiting on owner, 1 error.
+// STALL-1: refused (exit 18, "another orchestrator is active") while the orchestrator marker shows a bound session that
+// pulsed within --live-min minutes (default 30; lib/stallWatch.js liveOrchestrator), so a scheduled tick never works the
+// queue beside a live orchestrator. A drained queue (pause --drain) gets no fill step: a stopped queue stays stopped.
+// The steps run with QUEUE_TICK=run-once, so cli/context.mjs pulseCursor can leave the marker alone for them: a tick
+// is not the orchestrator's pulse (that line in pulseCursor is STALL-1's wiring item).
+// Exit codes: 0 work left, 3 idle, 14 waiting on owner, 18 another orchestrator is active, 1 error.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, CLI, CONFIG, die, FOLDER, HERE, MAIN_TREE, read, require, val } from './context.mjs';
+import { a, CLI, CONFIG, die, FOLDER, HERE, L, MAIN_TREE, read, readCursor, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
 
 const SUP = require('./lib/supervisor.js');
 const RH = require('./lib/logic/reviewHold.js');
+const SW = require('./lib/stallWatch.js');
 const QUEUE_MJS = path.join(HERE, 'queue.mjs');
 
 // RACE-2: the limits follow the gate budget (a receive runs the quick gates for up to baseGate.timeoutSec and may wait for
@@ -29,7 +35,7 @@ function runStep(args, timeoutMs) {
     args,
     cwd: MAIN_TREE,
     timeoutMs,
-    env: { ...process.env, QUEUE_WAIT: 'off' },
+    env: { ...process.env, QUEUE_WAIT: 'off', QUEUE_TICK: 'run-once' },
   });
 }
 
@@ -49,7 +55,19 @@ export function autoMergeRefusal(config, autoMerge) {
 
 export function cmdRunOnce() {
   if (!a.includes('--once')) {
-    die(`Use: ${CLI} run --once [--auto-merge] [--dry-run] [--no-launch] [--scratchpad <dir>] [--json]`, 1);
+    die(`Use: ${CLI} run --once [--auto-merge] [--dry-run] [--no-launch] [--live-min <min>] [--scratchpad <dir>] [--json]`, 1);
+  }
+  const asJson = a.includes('--json');
+  // STALL-1: another orchestrator that pulsed within --live-min minutes works the queue; this tick stays out of its way.
+  const liveMin = a.includes('--live-min') ? SW.parseMinutes(val('--live-min')) : SW.DEFAULT_LIVE_MIN;
+  if (liveMin == null) die('run --once: --live-min takes minutes above 0, at most a week.', 1);
+  const live = SW.liveOrchestrator(readCursor(), { now: Date.now(), liveMin });
+  if (live) {
+    const stop = SW.refusalText(live, { cli: CLI, liveMin });
+    if (asJson) console.log(JSON.stringify({ schema: 'ravenseat.runOnce.v1', ok: false, error: stop, exit_code: SW.EXIT_OTHER_ORCHESTRATOR }));
+    else console.error(stop);
+    process.exitCode = SW.EXIT_OTHER_ORCHESTRATOR;
+    return;
   }
   const autoMerge = a.includes('--auto-merge');
   // Tracks started through tracks.launch run outside Claude Code's agent guards (agentGuard.js knows an agent by its
@@ -61,7 +79,6 @@ export function cmdRunOnce() {
   if (refusal) die(refusal, 1);
   const dryRun = a.includes('--dry-run');
   const noLaunch = a.includes('--no-launch');
-  const asJson = a.includes('--json');
   // The default scratch lives in the queue's own data folder, never a fixed shared folder under the system temp.
   const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? path.join(FOLDER, 'run-once');
   fs.mkdirSync(scratch, { recursive: true });
@@ -150,8 +167,10 @@ export function cmdRunOnce() {
       }
     }
 
-    // 4. Fill (invokes tracks.launch when configured unless --no-launch)
-    if (!dryRun && !stopForOwner) {
+    // 4. Fill (invokes tracks.launch when configured unless --no-launch). A drained queue (pause --drain, IN-18) gets
+    // no fill step at all (STALL-1): fill would refuse with exit 15 anyway, and a stopped queue stays stopped.
+    summary.drained = Boolean(L.drainOf(read()));
+    if (!dryRun && !stopForOwner && !summary.drained) {
       const fillArgs = ['fill', '--scratchpad', scratch, ...(noLaunch ? ['--no-launch'] : [])];
       const f = runStep(fillArgs, TIMEOUTS.fill);
       const m = /FILLED (\d+) track/.exec(f.out);
@@ -184,6 +203,7 @@ export function cmdRunOnce() {
       );
       for (const e of summary.errors) console.error(`  error: ${e}`);
       for (const l of summary.held ?? []) console.log(`  ${l}`);
+      if (summary.drained) console.log(`  ${L.drainLine(read(), CLI) ?? 'The queue is drained.'} No fill this tick.`);
       if (stopForOwner)
         console.log(`  CONTROL FILES CHANGED in ${summary.controlChanged.join(', ')}: no merge and no fill this tick; look first.`);
     }

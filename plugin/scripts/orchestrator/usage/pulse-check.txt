@@ -11,3 +11,11 @@ node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchp
       owner's rules would take), INSPECTION (a proposal the hourly scan would add). --include-owner adds FOR THE
       OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. Writes only the orchestrator
       marker; never starts, receives, merges, accepts or collects. Exit 2 on a usage error. cli/pulseCheck.mjs)
+node scripts/orchestrator/queue.mjs pulse-check --stale <min> [--tick | --schedule [--every <min>]]
+     (the stall watch, STALL-1. --stale alone is read-only: it reads the orchestrator marker and prints FRESH (exit
+      0), STALE (exit 17: the last pulse is older than <min> minutes) or NO PULSE (no marker, exit 0); it writes
+      nothing, not even the marker. --tick is the stale path for an OS scheduled task: on a stale pulse it sends
+      notify.command once per stale period (<dataFolder>/stall-watch.json) and runs one `run --once --live-min <min>`,
+      never --auto-merge, --force or --by owner; a drained queue (pause --drain) gets no alert and no tick.
+      --schedule prints the Task Scheduler and cron lines (every --every minutes, default 10); Ravenseat installs
+      nothing. cli/stallWatch.mjs, lib/stallWatch.js)
