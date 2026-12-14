@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
 - the time-budget merge, queue lock and evidence-lock tests wait on conditions instead of wall-clock bounds, so a loaded machine no longer turns them red.
 - a guard test stops a process from recognising its own run by its parent pid, which an extra shell or guard process in between breaks.
+- with approvals.ask off and permissions.queueWork on, merge --force*/--allow-*, --by owner and --i-understand on a queue work command still ask, so the managed allow rules never pass an override without a question.
 
 ## 0.27.0 (2026-12-13)
 

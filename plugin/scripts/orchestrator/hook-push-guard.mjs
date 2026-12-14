@@ -54,7 +54,8 @@
 // remote write, is denied. Every deny and ask is one row in the time log (lib/guardLog.js): guard, rule, agent, task.
 // The main session's overrides (lib/approvalAsk.js, approvals.ask): merge with --allow-* or --force*, --i-understand,
 // --by owner, surface/owner-log accept, helpers approve and a call to the board's API get "ask", Claude Code's own
-// dialog, with the command, the task, the flags and the track tip in the reason. In push mode "owner" every plain push
+// dialog, with the command, the task, the flags and the track tip in the reason. With approvals.ask off, the flags on a
+// command the queueWork allow rules cover still ask while that group is on (PERM-12). In push mode "owner" every plain push
 // of baseBranch by the main session asks too (push.ownerAsk, lib/pushBatch.js ownerQuestion). In the permission modes
 // dontAsk and bypassPermissions (the payload's permission_mode) such an ask is a deny with the way out instead.
 // Away mode (AUTO-2, lib/awayMode.js: approvals.mode queue or night, or `ravenseat away on`): every main-session ask is
@@ -557,6 +558,25 @@ function git(cwd, args) {
 const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b|--apply-recommended\b|--key-file\b|\bsettings\s+set\b/i;
 // A permission grant (PERM-6) still asks with approvals.ask off (approvalAsk.js ASK-OFF), so it is read on either way.
 const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
+
+/**
+ * PERM-12: the Permission prompts group queueWork in force (lib/approvalAsk.js queueWorkOn), from the config and
+ * queue.json (lib/hookQueueRead.js, the hooks' cached read). No data folder or no readable queue.json: the config alone.
+ * Any other error answers true, so the override asks (fail closed: an extra question, never a pass).
+ */
+function queueWorkInForce(k, c) {
+  try {
+    let queue = null;
+    try {
+      queue = require('./lib/hookQueueRead.js').queueOf(c.dataFolder());
+    } catch {
+      queue = null; // error-ignored: no data folder; the config's switches alone
+    }
+    return require('./lib/approvalAsk.js').queueWorkOn(k, queue);
+  } catch {
+    return true;
+  }
+}
 // gh1 item 3: the GitHub CLI as a word (`gh`, `gh.exe`, a path to it), so the main session's gh writes reach the
 // gh-write ask (lib/pushGuard.js ghWriteFinding). A false hit only means the line is read.
 const GH_SHAPED = /(^|[\s;&|("'`\\/{])gh(\.exe)?(?=$|[\s;&|)"'`}])/i;
@@ -731,8 +751,14 @@ export function decideShell(p, ctx = {}) {
   // V1 (P0-3, owner decision Q-U2): a subagent the agent guard leaves out gets the main session's rules, never weaker
   // ones: its overrides, gh writes and asks go the main session's way (approvals, away mode).
   const approvalsOn = !guarded && require('./lib/approvalAsk.js').setupOf(k).ask;
+  // PERM-12 (owner answer on PERM-9): with approvals.ask off, the override flags still ask while the Permission prompts
+  // group queueWork is in force, since its allow rules would pass them without Claude Code's prompt. queue.json (its
+  // permissions win, lib/permissionSync.js switchesFor) is read only for a line that can hold an override.
+  const queueWorkAsk = !guarded && !approvalsOn && OVERRIDE_SHAPED.test(command) && queueWorkInForce(k, c);
   // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
-  const maybeOverride = !guarded && ((approvalsOn && OVERRIDE_SHAPED.test(command)) || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command));
+  const maybeOverride =
+    !guarded &&
+    ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command));
   if (!gitContext && !guarded && !maybeOverride) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.
@@ -803,6 +829,7 @@ export function decideShell(p, ctx = {}) {
       !guarded
         ? {
             ask: approvalsOn,
+            queueWork: queueWorkAsk,
             boardPort: Number(k.board?.port ?? 2000),
             tipOf: (id) => c.git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
             // A GitHub write's --post (cli/ghWrite.mjs): the saved preview's targets and visibility for the question.
