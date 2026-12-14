@@ -36,6 +36,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Batch merge reads queue.json and the gate evidence once per pulse, skips git diffs for tasks already ruled out, narrows the culprit search, reads the plan as JSON, and writes the auto batch lock and memory whole.
 - review-item list prints one row per open finding with its allowed kinds, the close syntax once, and a --map/--round/--defer-all-L hint when two or more items fit.
 - 14 plans, focus, links, add, shape, zones and compaction-focus settings are fixed at their defaults; a config that still sets one gets a doctor INFO line and `settings prune` removes it
+- a backgrounded `--wait <id> --until-done` waits until a gates, receive or merge run ends and exits once with its result; the RUNNING line names it when the prompt cache lasts 1 h, the foreground 280 s cadence stays for a 5 min cache.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

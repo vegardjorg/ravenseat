@@ -131,12 +131,26 @@ for at most `wait.blockSec` (default 280 s). A run that is done by then prints e
 exit code. A run that is not done goes on in a detached process, and the call ends (exit 75) with one line:
 
 ```
-RUNNING: ravenseat gates --quick (run gates-mbx1k2a3f9c1), started 2026-11-13 10:00:00 UTC. Next: ravenseat gates --wait gates-mbx1k2a3f9c1 (Bash timeout 300000)
+RUNNING: ravenseat gates --quick (run gates-mbx1k2a3f9c1), started 2026-11-13 10:00:00 UTC. In the background: ravenseat gates --wait gates-mbx1k2a3f9c1 --until-done (Bash run_in_background, no timeout; one notification when the run ends). Next: ravenseat gates --wait gates-mbx1k2a3f9c1 (Bash timeout 300000)
 ```
 
-The next command waits for the same run, shows only the output the earlier call did not show, and blocks again for at
-most `wait.blockSec`. Run it in the foreground with the Bash timeout the line names; never `run_in_background`, never a
-poll loop. The first call goes in the foreground with Bash timeout 600000 (the tool's maximum): it ends by itself after
+The `Next:` command waits for the same run, shows only the output the earlier call did not show, and blocks again for at
+most `wait.blockSec`. A track runs it in the foreground with the Bash timeout the line names; never a poll loop.
+
+**The backgrounded form** (`In the background:`, `--wait <id> --until-done`) is the one exception to "never
+`run_in_background`": it is for a session that has other work while the run goes on (the orchestrator). Started with Bash
+`run_in_background`, it waits until the run ends and exits once with the run's own output and exit code, so the session
+gets one notification instead of an exit 75 and a restart every 280 s. It ends early, always with exit 75 and the RUNNING
+line (never green), when the run printed nothing for `wait.stallSec` (default 1800 s; a `STALLED:` line first) or on an
+interrupt; the same command resumes the same run by id and shows only what was not shown yet. `--until-done` also works on
+the first call (`ravenseat receive <id> --until-done`); it never reaches the command itself and is not part of the run's key.
+
+The line names the backgrounded form only when the prompt cache outlives 5 min (`wait.cacheTtlSec`, or
+`QUEUE_CACHE_TTL_SEC`): a subscription session writes a 1 h cache, so a long wait keeps it warm. An API key, Bedrock or
+Vertex session gets a 5 min cache (detected from `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`),
+where one wait past 5 min costs a cold write of the whole context (about 12 warm rounds), so there the 280 s cadence stays
+and the line names only `Next:`. A subscription in overage also falls back to 5 min and cannot be detected: set
+`wait.cacheTtlSec: 300` then. The first call goes in the foreground with Bash timeout 600000 (the tool's maximum): it ends by itself after
 `wait.blockSec`, so the larger timeout costs nothing and also covers a raised budget. A `--wait <id>` on a finished run
 whose output was already shown in full prints the whole output again, with the run's exit code, since the caller has
 evidently lost it.

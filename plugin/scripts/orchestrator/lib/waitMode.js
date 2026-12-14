@@ -20,6 +20,12 @@
 //     process (lib/pidIdentity.js).
 //   - Off: wait.blockSec 0, QUEUE_WAIT=off (the runner sets it for the command it runs, so nothing nests), or a terminal
 //     (a person at a terminal waits as before). `--wait <id>` always works.
+//   - TOKEN-3: `--until-done` (with `--wait <id>` or on the first call) is the form for Bash `run_in_background`: it
+//     waits past blockSec until the run ends and prints its result once (one notification, not a restart every 280 s).
+//     It still ends early, never green (exit 75): when the run printed nothing for wait.stallSec (a stall), or on an
+//     interrupt; the same command resumes the same run by id (the shown offsets are saved as it goes). The RUNNING line
+//     names this form when the client's prompt cache lasts longer than 5 min (wait.cacheTtlSec; default 1 h, 5 min with
+//     an API key, Bedrock or Vertex, where the 280 s cadence stays cheaper than one cold cache write).
 // The run files are a relay for what the command printed, not evidence: the queue state and the gate evidence store
 // (lib/gateEvidence.js) stay what receive, merge and the push check rely on.
 // =============================================================
@@ -65,6 +71,13 @@ const STARTING_MS = 30_000;
  * past that is a reused one (LH-4).
  */
 const LOST_MARGIN_MS = 10 * 60 * 1000;
+/** TOKEN-3: the flag of the backgrounded wait (waits until the run ends). Never passed on to the command itself. */
+const UNTIL_DONE = '--until-done';
+/** TOKEN-3: a backgrounded wait ends (exit 75, STALLED) when the run printed nothing for this long. 0 = never. */
+const DEFAULT_STALL_SEC = 1800;
+/** TOKEN-3: the prompt cache TTL of a subscription session (1 h) and of an API key, Bedrock or Vertex session (5 min). */
+const LONG_CACHE_TTL_SEC = 3600;
+const SHORT_CACHE_TTL_SEC = 300;
 
 /** A whole number >= 0 from a config or env value, or null. */
 function wholeOrNull(v) {
@@ -89,7 +102,31 @@ function setupFrom(cfg = {}, env = process.env) {
   const budgets = [cfg?.gates?.timeoutSec, cfg?.baseGate?.timeoutSec, cfg?.doneCheck?.timeoutSec, 900].map((v) => wholeOrNull(v) ?? 0);
   const hardEnv = wholeOrNull(env.QUEUE_WAIT_HARD_SEC);
   const hardSec = hardEnv && hardEnv > 0 ? hardEnv : Math.max(3600, Math.round(1.5 * Math.max(...budgets)) + 900);
-  return { blockSec, hardSec };
+  const stallSec = wholeOrNull(env.QUEUE_WAIT_STALL_SEC) ?? wholeOrNull(cfg?.wait?.stallSec) ?? DEFAULT_STALL_SEC;
+  return { blockSec, hardSec, stallSec, cacheTtlSec: cacheTtlFrom(cfg, env) };
+}
+
+/**
+ * TOKEN-3: the prompt cache TTL (s) the session gets. A setting wins (QUEUE_CACHE_TTL_SEC, then wait.cacheTtlSec: the
+ * only way to say "subscription in overage", which no environment shows). Otherwise 5 min when the client bills through
+ * an API key, Bedrock or Vertex (they write a 5 min cache), else 1 h (a subscription writes 1 h: 1,154 of 1,154 rounds
+ * measured 10.12, CACHE-TTL-AGENT). Pure.
+ */
+function cacheTtlFrom(cfg = {}, env = process.env) {
+  const set = wholeOrNull(env.QUEUE_CACHE_TTL_SEC) ?? wholeOrNull(cfg?.wait?.cacheTtlSec);
+  if (set !== null && set > 0) return set;
+  const on = (v) => v != null && String(v).trim() !== '' && !/^(0|false|no|off)$/i.test(String(v).trim());
+  if (on(env.ANTHROPIC_API_KEY) || on(env.CLAUDE_CODE_USE_BEDROCK) || on(env.CLAUDE_CODE_USE_VERTEX)) return SHORT_CACHE_TTL_SEC;
+  return LONG_CACHE_TTL_SEC;
+}
+
+/**
+ * TOKEN-3: does a backgrounded wait until the end pay off? Only when the cache outlives 5 min: with a 5 min cache one
+ * long wait costs a cold write of the whole context (about 12 warm rounds), so the 280 s cadence stays. Pure.
+ */
+function backgroundPays(setup) {
+  const ttl = Number(setup?.cacheTtlSec);
+  return (Number.isFinite(ttl) && ttl > 0 ? ttl : LONG_CACHE_TTL_SEC) > SHORT_CACHE_TTL_SEC;
 }
 
 /** The Bash timeout (ms) to give the call: the budget and 20 s for the start and the end, never over 600000. */
@@ -100,17 +137,31 @@ function bashTimeoutMs(blockSec) {
 /** Does this call use the wait mode? `--wait <id>` always does; otherwise not for --health/--help or a terminal. */
 function wanted({ command, args = [], isTTY = false, setup }) {
   if (!COMMANDS.includes(command)) return false;
-  if (args.includes('--wait')) return true;
+  // TOKEN-3: --until-done always waits too (the flag is stripped before the command runs, so it never reaches it).
+  if (args.includes('--wait') || args.includes(UNTIL_DONE)) return true;
   if (args.some((a) => a === '--health' || a === '--help' || a === '-h')) return false;
   if (isTTY) return false;
   return Number(setup?.blockSec) > 0;
 }
 
-/** The RUNNING line (one line, the last one the call prints). */
-function runningLine({ what, id, startedAt, command, cli, blockSec }) {
+/**
+ * The RUNNING line (one line, the last one the call prints). TOKEN-3: with `background` (backgroundPays) it first names
+ * the backgrounded form, `--wait <id> --until-done` with Bash run_in_background (one notification when the run ends);
+ * the foreground `Next:` command stays last and unchanged, so every reader of the line still finds it.
+ */
+function runningLine({ what, id, startedAt, command, cli, blockSec, background = false }) {
   const t = new Date(startedAt);
   const at = Number.isFinite(t.getTime()) ? `${t.toISOString().slice(0, 19).replace('T', ' ')} UTC` : 'at an unknown time';
-  return `RUNNING: ${what} (run ${id}), started ${at}. Next: ${cli} ${command} --wait ${id} (Bash timeout ${bashTimeoutMs(blockSec)})`;
+  const bg = background
+    ? ` In the background: ${cli} ${command} --wait ${id} ${UNTIL_DONE} (Bash run_in_background, no timeout; one notification when the run ends).`
+    : '';
+  return `RUNNING: ${what} (run ${id}), started ${at}.${bg} Next: ${cli} ${command} --wait ${id} (Bash timeout ${bashTimeoutMs(blockSec)})`;
+}
+
+/** TOKEN-3: the STALLED line of a backgrounded wait whose run printed nothing for stallSec (then the RUNNING line). */
+function stalledLine({ what, id, stallSec }) {
+  const min = Math.max(1, Math.round((Number(stallSec) || 0) / 60));
+  return `STALLED: ${what} (run ${id}) printed nothing for ${min} min; it may queue for a gate slot or hang (the hard cap ends a hang). Not green.`;
 }
 
 /** The folder of the run files. */
@@ -394,9 +445,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Shows the run's output from where the earlier calls stopped (or from the start) and waits for at most blockSec.
- * @returns {Promise<{ done: true, exit: number } | { done: false }>}
+ * TOKEN-3: `untilDone` waits past blockSec until the run ends, saving the shown offsets as output comes (a restarted
+ * wait resumes there); it ends early only when the run printed nothing for `stallSec` (> 0) or `signal.aborted` is set.
+ * @returns {Promise<{ done: true, exit: number } | { done: false, stalled?: true, interrupted?: true }>}
  */
-async function waitFor({ folder, id, blockSec, fromStart = false, stdout = process.stdout, stderr = process.stderr }) {
+async function waitFor({ folder, id, blockSec, fromStart = false, stdout = process.stdout, stderr = process.stderr, untilDone = false, stallSec = 0, signal = null }) {
   const f = files(folder, id);
   const shown = fromStart ? null : readJson(f.shown);
   let at = { out: Number(shown?.out) || 0, err: Number(shown?.err) || 0 };
@@ -420,10 +473,17 @@ async function waitFor({ folder, id, blockSec, fromStart = false, stdout = proce
     };
     if (at.out >= size(f.out) && at.err >= size(f.err)) at = { out: 0, err: 0 };
   }
-  const deadline = Date.now() + blockSec * 1000;
+  const deadline = untilDone ? Infinity : Date.now() + blockSec * 1000;
+  const stallMs = untilDone && Number(stallSec) > 0 ? Number(stallSec) * 1000 : Infinity;
+  let lastProgress = Date.now();
   for (;;) {
+    const before = at.out + at.err;
     at.out = await pump(f.out, at.out, stdout);
     at.err = await pump(f.err, at.err, stderr);
+    if (at.out + at.err !== before) {
+      lastProgress = Date.now();
+      if (untilDone) save(); // a long wait that is stopped resumes from here, not from the last exit
+    }
     const s = runState(folder, id);
     if (s.done) {
       at.out = await pump(f.out, at.out, stdout);
@@ -436,6 +496,14 @@ async function waitFor({ folder, id, blockSec, fromStart = false, stdout = proce
       const line = `RED: the run ${id} ended without a result (its process is gone, for example after a restart). Run the command again.\n`;
       await new Promise((resolve) => stderr.write(line, () => resolve()));
       return { done: true, exit: 1 };
+    }
+    if (signal?.aborted) {
+      save();
+      return { done: false, interrupted: true };
+    }
+    if (Date.now() - lastProgress >= stallMs) {
+      save();
+      return { done: false, stalled: true };
     }
     if (Date.now() >= deadline) {
       save();
@@ -486,11 +554,45 @@ function guardEnv(o) {
  * @param {{ command: string, args: string[], childArgv: string[], setup: { blockSec: number, hardSec: number },
  *   cwd: string, dataFolder: string|null, cli: string }} o
  */
-async function main(o) {
+async function main(input) {
+  // TOKEN-3: --until-done is the wait's own flag: out of the arguments, the key and the command the runner starts.
+  const untilDone = input.args.includes(UNTIL_DONE);
+  const o = {
+    ...input,
+    args: input.args.filter((a) => a !== UNTIL_DONE),
+    childArgv: (input.childArgv ?? []).filter((a) => a !== UNTIL_DONE),
+  };
   const folder = runsFolder(o.dataFolder);
   const blockSec = o.setup.blockSec > 0 ? o.setup.blockSec : DEFAULT_BLOCK_SEC;
-  const say = (line) => new Promise((resolve) => process.stdout.write(`${line}\n`, () => resolve()));
+  const background = backgroundPays(o.setup);
+  // The streams (process.stdout and process.stderr; a test passes its own).
+  const stdout = o.stdout ?? process.stdout;
+  const stderr = o.stderr ?? process.stderr;
+  const say = (line) => new Promise((resolve) => stdout.write(`${line}\n`, () => resolve()));
   const what = `${o.cli} ${o.command}${o.args.length ? ` ${o.args.join(' ')}` : ''}`;
+  // An interrupt ends a long wait with the RUNNING line (the run goes on; the same command resumes it), never green.
+  const signal = { aborted: false };
+  const onSignal = () => {
+    signal.aborted = true;
+  };
+  const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  if (untilDone) for (const sig of SIGNALS) process.on(sig, onSignal);
+  try {
+    return await mainWait({ o, folder, blockSec, background, say, what, untilDone, signal, stdout, stderr });
+  } finally {
+    if (untilDone) for (const sig of SIGNALS) process.removeListener(sig, onSignal);
+  }
+}
+
+/** main's body once the flags are read: the exit code of the run, or RUNNING_EXIT with the RUNNING line. */
+async function mainWait({ o, folder, blockSec, background, say, what, untilDone, signal, stdout, stderr }) {
+  const stallSec = Number(o.setup.stallSec) >= 0 ? Number(o.setup.stallSec) : DEFAULT_STALL_SEC;
+  const waitOpts = { blockSec, untilDone, stallSec, signal, stdout, stderr };
+  const notDone = async (r, meta, id) => {
+    if (r.stalled) await say(stalledLine({ what: meta.what, id, stallSec }));
+    await say(runningLine({ what: meta.what, id, startedAt: meta.startedAt, command: o.command, cli: o.cli, blockSec, background }));
+    return RUNNING_EXIT;
+  };
   if (o.args.includes('--wait')) {
     const id = option(o.args, '--wait');
     const s = id && /^[a-z]+-[a-z0-9]+$/.test(id) ? runState(folder, id) : { missing: true };
@@ -502,10 +604,9 @@ async function main(o) {
       process.stderr.write(`ravenseat: run ${id} is a ${s.meta.command} run: wait for it with ${o.cli} ${s.meta.command} --wait ${id}.\n`);
       return 2;
     }
-    const r = await waitFor({ folder, id, blockSec });
+    const r = await waitFor({ folder, id, ...waitOpts });
     if (r.done) return r.exit;
-    await say(runningLine({ what: s.meta.what, id, startedAt: s.meta.startedAt, command: o.command, cli: o.cli, blockSec }));
-    return RUNNING_EXIT;
+    return notDone(r, s.meta, id);
   }
   const runCwd = o.command === 'gates' && option(o.args, '--cwd') ? path.resolve(o.cwd, option(o.args, '--cwd')) : o.cwd;
   const key = runKey({ command: o.command, args: o.args, cwd: runCwd, sha: headOf(runCwd) });
@@ -515,10 +616,9 @@ async function main(o) {
       `ALREADY RUNNING: the same ${run.meta.what} is already running on this commit (run ${run.id}, started ` +
         `${String(run.meta.startedAt).slice(11, 19)} UTC); this call waits for it instead of starting a second one.`,
     );
-  const r = await waitFor({ folder, id: run.id, blockSec, fromStart: true });
+  const r = await waitFor({ folder, id: run.id, fromStart: true, ...waitOpts });
   if (r.done) return r.exit;
-  await say(runningLine({ what: run.meta.what, id: run.id, startedAt: run.meta.startedAt, command: o.command, cli: o.cli, blockSec }));
-  return RUNNING_EXIT;
+  return notDone(r, run.meta, run.id);
 }
 
 module.exports = {
@@ -526,6 +626,11 @@ module.exports = {
   MAX_BLOCK_SEC,
   RUNNING_EXIT,
   RUN_ENV,
+  UNTIL_DONE,
+  DEFAULT_STALL_SEC,
+  cacheTtlFrom,
+  backgroundPays,
+  stalledLine,
   creditFileOf,
   capSec,
   capLeftMs,
