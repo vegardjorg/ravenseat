@@ -54,7 +54,13 @@ describe('promptShapeDeny: an owner call without --owner-said (PERM-12C)', () =>
     expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`, 'agent-1'), opts())).toBeNull();
     expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), { ...opts(), hasQueue: () => false })).toBeNull();
     expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), { ...opts(), env: { QUEUE_PROMPT_SHAPE: 'off' } })).toBeNull();
-    expect(promptShapeDeny({ tool: { name: 'PowerShell', input: { command: `${R} resolve Q-1 --by owner` } } }, opts())).toBeNull();
+    expect(promptShapeDeny({ tool: { name: 'Write', input: { command: `${R} resolve Q-1 --by owner` } } }, opts())).toBeNull();
+  });
+  it('the PowerShell tool gets the owner call deny too (the push guard asks there as well), never the DIALOG-1 shapes', () => {
+    const ps = (command: string) => ({ tool: { name: 'PowerShell', input: { command } }, agent: {} });
+    expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner`), opts())?.rule).toBe('owner-said-missing');
+    expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner --owner-said "${LINE}"`), opts())).toBeNull();
+    expect(promptShapeDeny(ps('echo "$(date)"'), opts())).toBeNull();
   });
   it('a plain line never reads the setup', () => {
     let reads = 0;

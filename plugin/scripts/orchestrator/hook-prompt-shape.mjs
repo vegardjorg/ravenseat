@@ -22,7 +22,7 @@ const require = createRequire(import.meta.url);
 
 /**
  * The DIALOG-1 deny reason for one hook payload in the core's names (hookInput.js read), or null for no decision.
- * Only the Bash tool; off with QUEUE_PROMPT_SHAPE=off; only in a project with a queue (lib/projectRoot.js hasQueue,
+ * Only the Bash tool (PERM-12C's owner call check: PowerShell too); off with QUEUE_PROMPT_SHAPE=off; only in a project with a queue (lib/projectRoot.js hasQueue,
  * asked last and only when a shape is found, so a plain line costs no file read).
  * @param {{ tool?: { name?: string, input?: { command?: unknown } } } | null} p
  * PERM-12C: also a main-session owner call that would ask only for a missing --owner-said (ownerSaidDeny below).
@@ -34,8 +34,10 @@ export function promptShapeDeny(p, o = {}) {
   const env = o.env ?? process.env;
   if (env.QUEUE_PROMPT_SHAPE === 'off') return null;
   const tool = p?.tool;
-  if (tool?.name !== 'Bash') return null;
   const hasQueue = o.hasQueue ?? (() => require('./lib/projectRoot.js').hasQueue());
+  // PERM-12C: the owner call's dialog comes from the push guard in either shell, so its deny reads PowerShell too.
+  if (tool?.name === 'PowerShell') return ownerSaidDeny(p, o, hasQueue);
+  if (tool?.name !== 'Bash') return null;
   const shape = require('./lib/promptShape.js').shapeOf(tool.input?.command);
   if (!shape) return ownerSaidDeny(p, o, hasQueue);
   if (!hasQueue()) return null;
