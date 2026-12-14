@@ -91,18 +91,6 @@ const REQUIRES = Object.freeze({
   // proposal also needs learning.proposals (cli/catalog.mjs proposeRuleGates).
   'catalog.checkStop': ['catalog.checks'],
   'catalog.gateAfter': ['learning.proposals', 'catalog.checks'],
-  // board/top.js applyFeatures: the Cloud tab comes with the cloud module.
-  'board.showCloud': ['features.cloud'],
-  // board/timeline.js: with the Timeline tab off nothing is fetched or drawn, so its horizon and rows are not read.
-  'board.timelineHorizonDays': ['board.timeline'],
-  'board.timelineRows': ['board.timeline'],
-  // board/timeline.js (T-B): the drag lives on the Timeline, and the preview is a step of the drag.
-  'board.timelineDrag': ['board.timeline'],
-  'board.timelineDragPreview': ['board.timeline', 'board.timelineDrag'],
-  // T-C: the band is drawn on the Timeline only.
-  'board.timelineUncertainty': ['board.timeline'],
-  // board/palette.js paletteOn: Ctrl+K opens the palette only while the shortcuts are on as well.
-  'board.palette': ['board.shortcuts'],
   // cli/checks.mjs canaryFacts: with the canary off no transcript is read, so no shape is logged.
   'client.shapeLog': ['client.canary'],
   // lib/queueConfig.js features: a part is off while its parent is off.

@@ -239,19 +239,13 @@ function featureOn(name) {
   const f = t.data?.features;
   return !f || f[name] === true;
 }
-/** A board switch (state.boardSwitches, lib/queueConfig.js boardSwitches): off until the state says it is on. */
-function boardSwitch(name) {
-  return t.data?.boardSwitches?.[name] === true;
-}
 /**
  * Hides the tabs and the Plans button of the modules that are off, and leaves a view (or the Plans room) that was
  * just switched off. Runs on every new state; cheap.
  */
 function applyFeatures() {
   for (const [view, name] of Object.entries(VIEW_FEATURE)) $(`show-${view}`).hidden = !featureOn(name);
-  // The Cloud tab comes with the module, unless the board switch showCloud is off (`ravenseat board-setting cloud off` or Settings, Cloud). A saved
-  // Cloud view still opens without the tab (the view shows a note), so only a module that is off leaves the view.
-  if (!boardSwitch('showCloud')) $('show-cloud').hidden = true;
+  // The Cloud tab comes with the module (board.showCloud is gone since SETTINGS-CUT-A).
   // The Timeline tab (T-A) follows board.timeline; a view that was just switched off goes back to Flat.
   $('show-timeline').hidden = !timelineOn();
   if (t.view === 'timeline' && t.data && !timelineOn()) setView('flat');
@@ -339,10 +333,10 @@ function cloudSettingRow(s) {
 
 /**
  * The gear's "Cloud" section. The first switch is all of the cloud part: off, nothing about the cloud shows anywhere. The rest only
- * shows with it on. Changes run `ravenseat cloud on|off`, `cloud set` and `board-setting cloud on|off`, the same commands Claude Code can run.
+ * shows with it on. Changes run `ravenseat cloud on|off` and `cloud set`, the same commands Claude Code can run.
  */
 function boardSection() {
-  if (!t.data?.boardSwitches) return null;
+  if (!t.data) return null;
   const cloudModule = featureOn('cloud');
   const main = el('input', {
     id: 'cloud-module',
@@ -363,26 +357,6 @@ function boardSection() {
     await update(true);
     if (t.setting) drawSettings();
   });
-  const box = el('input', {
-    id: 'board-show-cloud',
-    type: 'checkbox',
-    role: 'switch',
-    class: 'switch',
-    checked: boardSwitch('showCloud'),
-    disabled: !cloudModule,
-    'aria-describedby': 'board-show-cloud-help',
-  });
-  box.addEventListener('change', async () => {
-    box.disabled = true;
-    try {
-      const answer = await writeWithGuard('/api/action', { type: 'board-switch', name: 'showCloud', on: box.checked });
-      if (answer) message(box.checked ? 'The Cloud tab is shown.' : 'The Cloud tab is hidden.');
-    } catch (e) {
-      message(`Could not save: ${e.message}`, true);
-    }
-    await update(true);
-    if (t.setting) drawSettings();
-  });
   return el(
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-board' },
@@ -393,13 +367,12 @@ function boardSection() {
       class: 'setting-explanation',
       text: 'Tracks that run in Claude Code on the web, on your plan. Off hides all of it. What it needs: ravenseat cloud setup.',
     }),
-    cloudModule ? el('div', { class: 'helper-head' }, box, el('label', { for: 'board-show-cloud', text: 'Show the Cloud tab' })) : null,
     cloudModule ? (t.data?.cloudSettings ?? []).map(cloudSettingRow) : null,
     cloudModule
       ? el('p', {
           id: 'board-show-cloud-help',
           class: 'setting-explanation',
-          text: 'Everything here is saved for everyone. Claude Code: ravenseat cloud settings, ravenseat board-setting cloud on|off.',
+          text: 'Everything here is saved for everyone. Claude Code: ravenseat cloud settings.',
         })
       : null,
   );

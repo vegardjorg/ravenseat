@@ -9,11 +9,11 @@
 //     waits on the owner. Only the chart container scrolls sideways, never the page.
 //   - Table: the same tasks with proper headers, for screen readers and for copying.
 //   - Under both: the tasks that cannot start with the reason, and the precision line.
-// The settings: board.timeline (the tab), board.timelineHorizonDays (days ahead), board.timelineRows (the default rows;
-// this browser can switch, remembered in localStorage). Colors only from the theme tokens (board.css .tl-*).
+// The setting: board.timeline (the tab). 3 days ahead, rows per focus step by default (this browser can switch to
+// project, remembered in localStorage). Colors only from the theme tokens (board.css .tl-*).
 // T-B: with board.timelineDrag on, order can be changed here (never time): board/timelinemove.js has the drag, the
 // keyboard moves, the preview and the save; this file marks what can move and calls it.
-// T-C: with board.timelineUncertainty on, each focus step row has a shaded band from P50 to P85 (the payload's
+// T-C: each focus step row has a shaded band from P50 to P85 (the payload's
 // `uncertainty`, lib/scheduleUncertainty.js), its label says "done around X (likely by Y)", the table view has a step
 // table with the same numbers, and the notes carry the backtest line (or why there is no band). Tasks get no band.
 // The planned bars of a step with a band draw no "Likely range" whisker (the legend drops it when no bar has one), and
@@ -51,7 +51,7 @@ function timelinePrefs() {
 function saveTimelinePrefs(p) {
   store.setItem(TL_STORE, JSON.stringify(p));
 }
-const timelineRows = () => timelinePrefs().rows ?? (t.data?.boardTimeline?.rows === 'project' ? 'project' : 'step');
+const timelineRows = () => timelinePrefs().rows ?? 'step';
 
 /**
  * The data-focus key of what had focus in the view (a switch button, a bar, a table link), so a redraw (new data, a
@@ -498,7 +498,7 @@ function drawTimeline() {
   const TL = window.QueueTimelineLayout;
   const prefs = timelinePrefs();
   const by = timelineRows();
-  const horizon = TL.horizonDays(t.data?.boardTimeline?.horizonDays);
+  const horizon = TL.horizonDays();
   const d = t.timeline.data;
   const head = el(
     'div',
@@ -562,7 +562,7 @@ function drawTimeline() {
         }),
       );
   }
-  // T-C: a step with a band (board.timelineUncertainty and enough measured tasks).
+  // T-C: a step with a band (enough measured tasks).
   const banded = rows.some((r) => r.likelyBy != null);
   if (!rows.length) view.append(el('p', { class: 'empty', text: 'Nothing ran in the last day and nothing is planned.' }));
   else if (prefs.display === 'table') {

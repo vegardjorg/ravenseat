@@ -2,69 +2,16 @@
 // queueBoardJ14Data.test.ts: the server side of the board's tab count, shortcuts and quick filters (roadmap 0ø J1, J3,
 // J4; plans/jira-vurdering-2026-11-18.md, owner answers 18.11 as recommended).
 //
-// Locks: (1) the three display settings have their STANDARD defaults (all on), lite turns quickFilters off unless the
-// file sets it, and boardDisplay reads only real booleans; (2) each has a registry row (quickFilters with its
-// defaultByMode); (3) every card carries changed_at, the newest of the task's own times (no new log file, owner answer
-// 3), and gate_red for an open task whose gate failed (an open gate-red block, or a red gate_check).
+// Locks: every card carries changed_at, the newest of the task's own times (no new log file, owner answer 3), and
+// gate_red for an open task whose gate failed (an open gate-red block, or a red gate_check). The display settings are
+// gone since SETTINGS-CUT-A (always on).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
-const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
 const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
-
-const resolved = (own: object) => KK.resolveOwn(KK.merge(KK.STANDARD, own), own);
-
-describe('the display settings', () => {
-  it('all three are on in STANDARD (full)', () => {
-    expect(KK.STANDARD.board.titleCount).toBe(true);
-    expect(KK.STANDARD.board.shortcuts).toBe(true);
-    expect(KK.STANDARD.board.quickFilters).toBe(true);
-    expect(KK.boardDisplay(resolved({}))).toEqual({ titleCount: true, shortcuts: true, quickFilters: true, palette: true, structuredSearch: true, nextStepHints: false });
-  });
-
-  it('lite turns the quick filters off, unless the file sets them', () => {
-    expect(KK.boardDisplay(resolved({ mode: 'lite' })).quickFilters).toBe(false);
-    expect(KK.boardDisplay(resolved({ mode: 'lite' })).shortcuts).toBe(true);
-    expect(KK.boardDisplay(resolved({ mode: 'lite', board: { quickFilters: true } })).quickFilters).toBe(true);
-  });
-
-  it('a value that is not a boolean falls back to the default; false turns it off', () => {
-    expect(KK.boardDisplay(resolved({ board: { shortcuts: 'no', titleCount: false } }))).toEqual({
-      titleCount: false,
-      shortcuts: true,
-      quickFilters: true,
-      palette: true,
-      structuredSearch: true,
-      nextStepHints: false,
-    });
-    expect(KK.boardDisplay(null)).toEqual({ titleCount: true, shortcuts: true, quickFilters: true, palette: true, structuredSearch: true, nextStepHints: false });
-  });
-
-  it('each has a registry row in Board and advice; quickFilters follows the mode', () => {
-    for (const key of ['board.titleCount', 'board.shortcuts', 'board.quickFilters']) {
-      const row = R.rowFor(key);
-      expect(row, key).toBeTruthy();
-      expect(row.category, key).toBe('board');
-      expect(row.type, key).toBe('onoff');
-      expect(row.weakens, key).toBeNull();
-    }
-    expect(R.rowFor('board.quickFilters').defaultByMode).toEqual({ lite: false, full: true });
-  });
-
-  it('board.nextStepHints (GitHub #3 step 3) is off by default in both modes, with its own row; true turns it on', () => {
-    expect(KK.STANDARD.board.nextStepHints).toBe(false);
-    expect(KK.boardDisplay(resolved({ mode: 'lite' })).nextStepHints).toBe(false);
-    expect(KK.boardDisplay(resolved({ board: { nextStepHints: true } })).nextStepHints).toBe(true);
-    expect(KK.boardDisplay(resolved({ board: { nextStepHints: 'yes' } })).nextStepHints).toBe(false);
-    const row = R.rowFor('board.nextStepHints');
-    expect(row?.category).toBe('board');
-    expect(row?.type).toBe('onoff');
-    expect(row?.weakens).toBeNull();
-  });
-});
 
 describe('changed_at and gate_red on the cards', () => {
   const iso = (h: number) => new Date(Date.UTC(2026, 10, 20, h)).toISOString();

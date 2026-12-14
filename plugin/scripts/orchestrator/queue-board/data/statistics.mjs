@@ -351,24 +351,23 @@ export function statisticsData(ctx) {
     if (scheduleCache.key === key) return scheduleCache.data;
     const queue = SF.readQueueOrEmpty(ctx.FILE);
     const caps = scheduleCaps(queue);
-    // T-C (board.timelineUncertainty): the band is played up to 200 times (lib/scheduleUncertainty.js runsFor caps it by
-    // the open tasks), so it is kept per queue stamp and BAND_MINUTES instead of per minute; the backtest only reads the
-    // past, so it is kept per UTC day and the number of done tasks.
-    let extra = {};
-    if (settings.uncertainty) {
-      const bandKey = JSON.stringify([stamp, caps, Math.floor(now / (BAND_MINUTES * 60_000))]);
-      if (bandCache.key !== bandKey) bandCache = { key: bandKey, data: UNC.uncertainty(queue, { now, ...caps }) };
-      const doneCount = (queue.tasks ?? []).filter((o) => o?.status === 'done').length;
-      const backtestKey = JSON.stringify([Math.floor(now / 86_400_000), doneCount, (queue.tasks ?? []).length]);
-      if (backtestCache.key !== backtestKey) backtestCache = { key: backtestKey, data: UNC.backtest(queue, { now }) };
-      extra = { uncertainty: true, band: bandCache.data, backtest: backtestCache.data };
-    }
+    // T-C: the band is played up to 200 times (lib/scheduleUncertainty.js runsFor caps it by the open tasks), so it is
+    // kept per queue stamp and BAND_MINUTES instead of per minute; the backtest only reads the past, so it is kept per UTC
+    // day and the number of done tasks.
+    const bandKey = JSON.stringify([stamp, caps, Math.floor(now / (BAND_MINUTES * 60_000))]);
+    if (bandCache.key !== bandKey) bandCache = { key: bandKey, data: UNC.uncertainty(queue, { now, ...caps }) };
+    const doneCount = (queue.tasks ?? []).filter((o) => o?.status === 'done').length;
+    const backtestKey = JSON.stringify([Math.floor(now / 86_400_000), doneCount, (queue.tasks ?? []).length]);
+    if (backtestCache.key !== backtestKey) backtestCache = { key: backtestKey, data: UNC.backtest(queue, { now }) };
+    const extra = { uncertainty: true, band: bandCache.data, backtest: backtestCache.data };
     const data = { enabled: true, settings, version: key, ...QT.timelineData(queue, { now, ...caps, ...extra }) };
     scheduleCache = { key, data };
     return data;
   }
   /** T-C: how long the band is kept (minutes), and the band and backtest caches. */
   const BAND_MINUTES = 5;
+  // The "Since you left" window when the board has not picked one (the seen mark; 24 h without one).
+  const SINCE_DEFAULT = 'last-seen';
   let bandCache = { key: null, data: null };
   let backtestCache = { key: null, data: null };
 
@@ -409,18 +408,15 @@ export function statisticsData(ctx) {
 
   // ---- "Since you left" (roadmap 3e AW-2, AW-3, AW-8; lib/awaySummary.js) ---------------------------------------------
   /**
-   * The band at the top of Decisions: the window (the board's choice, else board.sinceLastWindow), the summary on the
-   * queue with its archive and the time log rows the cache already keeps, and "Decided" for the same window. `from` is
-   * the start the board opened with, so the window stays put for the visit while the seen mark moves. With
-   * board.sinceLast off only { on: false } (nothing is read).
+   * The band at the top of Decisions: the window (the board's choice, else last-seen), the summary on the queue with its
+   * archive and the time log rows the cache already keeps, and "Decided" for the same window. `from` is the start the
+   * board opened with, so the window stays put for the visit while the seen mark moves.
    */
   function sinceData({ choice = null, from = null } = {}) {
     const fresh = KK.config({ fresh: true });
-    const setup = KK.boardSince(fresh);
-    if (!setup.on) return { on: false, default_choice: setup.window };
     const now = Date.now();
     const seen = SEEN.readSeen(ctx.FOLDER);
-    const w = AWAY.resolveWindow({ choice: choice ?? setup.window, seen, from, now });
+    const w = AWAY.resolveWindow({ choice: choice ?? SINCE_DEFAULT, seen, from, now });
     // Decided for you carries a delivery's door and blast radius; hidden while mergeDanger.show is off (lib/doorShow.js).
     const queue = DOOR.hideStored(QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER), fresh);
     const log = timeLogRows();
@@ -433,7 +429,7 @@ export function statisticsData(ctx) {
     }
     return {
       on: true,
-      default_choice: setup.window,
+      default_choice: SINCE_DEFAULT,
       seen,
       window: { ...w, text: AWAY.windowText(w) },
       summary: AWAY.awaySummary({ queue, rows: [...(log.events ?? []), ...(log.redGates ?? [])], from: w.from, to: w.to, waiting }),

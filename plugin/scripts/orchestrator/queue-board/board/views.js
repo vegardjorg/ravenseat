@@ -882,9 +882,8 @@ t.viewName = null;
 
 // ---- Quick filter buttons (roadmap 0ø J4) ----
 // Three buttons over the columns, each on and off with one click; several combine (a card must match each one that is
-// on). They apply to every column, unlike the quick filters in the Filter menu. board.quickFilters false (the default
-// in lite) hides the row and stops filtering, so a button left on in a browser cannot hide cards nobody can see why.
-// What is pressed is remembered per browser.
+// on). They apply to every column, unlike the quick filters in the Filter menu. What is pressed is remembered per
+// browser.
 const QUICK_STORAGE = 'queue-board-quick';
 const QUICK_DAY_MS = 86_400_000;
 const QUICK_FILTERS = [
@@ -916,15 +915,15 @@ t.quick = (() => {
   }
 })();
 
-/** Does the card pass every quick filter button that is on? Always true while the row is switched off. */
+/** Does the card pass every quick filter button that is on? */
 function quickMatch(k) {
-  if (!t.quick.size || !displayOn('quickFilters')) return true;
+  if (!t.quick.size) return true;
   return QUICK_FILTERS.every((q) => !t.quick.has(q.id) || q.matches(k));
 }
 
 /** How many quick filter buttons filter now (the empty state counts them with the filters). */
 function quickCount() {
-  return displayOn('quickFilters') ? t.quick.size : 0;
+  return t.quick.size;
 }
 
 /** Turns all quick filter buttons off (the empty state's "Clear filters"). */
@@ -933,11 +932,11 @@ function clearQuick() {
   saveLocally(QUICK_STORAGE, []);
 }
 
-/** The row: shown in Flat, Project lanes and Dependencies with board.quickFilters on. Called from draw(). */
+/** The row: shown in Flat, Project lanes and Dependencies. Called from draw(). */
 function drawQuickFilters() {
   const row = $('quick-filters');
   if (!row) return;
-  row.hidden = !t.data || !displayOn('quickFilters') || !['flat', 'lanes', 'graph'].includes(t.view);
+  row.hidden = !t.data || !['flat', 'lanes', 'graph'].includes(t.view);
   if (row.hidden) return;
   const focused = row.contains(document.activeElement) ? document.activeElement.dataset.quick : null;
   row.replaceChildren(

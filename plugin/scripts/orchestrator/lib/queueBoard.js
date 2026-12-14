@@ -268,8 +268,6 @@ function gateRed(o) {
  *   (<remote>/<baseBranch>, the paths changed locally since then, the mission text) for queueLogic.cloudSuitable on the cards in the queue and in
  *   cloud sessions. Without `cloud` the cards get no suitability. `silent`: queueLogic.silentTracks (the server measures
  *   it, cached); the card gets `silent: { minutes, last_activity }` or null.
- *   `blockedColumn` (board.blockedColumn): adds columns.blocked with the stuck tasks, taken out of their own column
- *   (takeBlocked).
  */
 function board(queue, option = {}) {
   // The lookups for the whole queue (id map, active ones, successors, conflicts) are built once for the board, not per
@@ -300,7 +298,6 @@ function buildBoard(
     // OF-2: tasks in review whose branch changes protected paths they do not own ([{ id, files }], measured by the
     // server with ownedFilesAdd.missingProtected, as receive's OWNER line). A Decisions card with one Approve each.
     missingFiles = [],
-    blockedColumn = false,
     captureAnswers = null,
     // PG-5: the accepted sensitive zones a task meets (catalogZones.zonesOnDisk()'s function); null: no zone badges.
     zonesFor = null,
@@ -552,7 +549,6 @@ function buildBoard(
       if (q.type === 'question' && CAT.looksLasting([q.text, q.recommendation, ...(q.choices ?? []).map((c) => c.label)].join(' ')))
         q.keep_suggested = true;
   }
-  if (blockedColumn) columns.blocked = takeBlocked(columns, map, now);
   const line = focusLine(queue, { now, context: fk, canStart: next.startable.map((v) => v.id) });
 
   return {
@@ -588,47 +584,6 @@ function buildBoard(
     // null when the caller did not say (tests, old callers): no button.
     captureAnswers,
   };
-}
-
-/** The columns a stuck task can leave for Blocked (built is finished, so its open blockers no longer count). */
-const BLOCKED_FROM = ['queue', 'proposed', 'batch', 'inProgress', 'review'];
-
-/**
- * The Blocked column (board.blockedColumn): takes the cards whose task has an open blocker that needs action
- * (queueLogic.stuckBlockOf) out of their own column (mutates `columns`), so a task is never in two columns. Each card
- * gets `home` (the column it came from, for the detail panel's actions) and `block` (the code, the start and the age,
- * written with queueLogic.ageText like `ravenseat blockers`). Sorted by what the task holds back (unlocks: count, then
- * minutes), then by how long the blocker has stood (oldest first), then id.
- * @returns {object[]} the cards in Blocked
- */
-function takeBlocked(columns, map, now) {
-  const out = [];
-  for (const col of BLOCKED_FROM) {
-    const keep = [];
-    for (const k of columns[col]) {
-      const b = L.stuckBlockOf(map.perId.get(k.id));
-      if (!b) {
-        keep.push(k);
-        continue;
-      }
-      const ms = Math.max(0, now - Date.parse(b.from));
-      // Whole minutes, so the state (and its version) changes at most once a minute, as the other ages on the board.
-      const minutes = Math.round(ms / 60_000);
-      out.push({
-        ...k,
-        home: col,
-        block: { code: b.code, from: b.from, note: b.note ?? null, minutes, age: L.ageText(minutes * 60_000) },
-      });
-    }
-    columns[col] = keep;
-  }
-  return out.sort(
-    (a, b) =>
-      (b.unlocks?.count ?? 0) - (a.unlocks?.count ?? 0) ||
-      (b.unlocks?.minutes ?? 0) - (a.unlocks?.minutes ?? 0) ||
-      Date.parse(a.block.from) - Date.parse(b.block.from) ||
-      a.id.localeCompare(b.id),
-  );
 }
 
 /** The last entry in the changelog that is not undone, in short (for "Undo last"), or null. */

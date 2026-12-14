@@ -42,7 +42,8 @@
 //   settings    one WARN line naming every guard weaker than its default (the registry's weakens, lib/settingsView.js
 //               doctorRows), INFO for what lite softens and for each protectedPaths.remove entry; quiet guidance keeps it.
 //               One INFO line names the internal settings queue.config.json still sets, old value next to the default
-//               (SETTINGS-HIDE-1, lib/settingsView.js internalLine; `settings prune` removes them)
+//               (SETTINGS-HIDE-1, lib/settingsView.js internalLine; `settings prune` removes them), and one INFO line the
+//               retired settings it still sets, which are ignored (SETTINGS-CUT-A, retiredLine)
 //   merge, hooks-off, permission-hook, in-base (cli/doctorRepo.mjs): a lingering MERGE_HEAD in the main checkout,
 //               disableAllHooks in a Claude Code settings file, done tasks whose merge commit or branch is not in
 //               baseBranch (all WARN); a PermissionRequest hook in the project settings that can answer the guards'

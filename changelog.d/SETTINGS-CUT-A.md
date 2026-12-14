@@ -1,0 +1,1 @@
+Changed: 18 board.* display switches are no longer settings (their defaults always apply); `ravenseat board-setting` and the optional Blocked column are gone, and `ravenseat doctor` names a retired key still in queue.config.json in one INFO line (`settings prune --yes` removes it).

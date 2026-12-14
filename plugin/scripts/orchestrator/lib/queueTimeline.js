@@ -7,8 +7,8 @@
 //     ran part left of the now line,
 //   - projects / projectTitles / titles: the project of each task (queueLogic.projectFor with the register) and the
 //     register's titles, for the rows per project and the table.
-//   - uncertainty / backtest (T-C, board.timelineUncertainty): lib/scheduleUncertainty.js's P50 to P85 band per focus
-//     step and its backtest line; null when the setting is off. The server may pass cached ones in.
+//   - uncertainty / backtest (T-C, always on since SETTINGS-CUT-A): lib/scheduleUncertainty.js's P50 to P85 band per
+//     focus step and its backtest line. The server may pass cached ones in.
 // cacheKey: the board server keeps one payload per key (the queue's bytes, the settings and the minute), so a poll does
 // not play the queue again while nothing changed; the minute keeps the running tasks' remaining time fresh.
 //
@@ -67,7 +67,7 @@ function timelineData(queue, option = {}) {
   }
   const projectTitles = {};
   for (const [pid, p] of Object.entries(register)) projectTitles[pid] = typeof p?.title === 'string' && p.title ? p.title : pid;
-  // T-C (board.timelineUncertainty): the band per focus step and the backtest (lib/scheduleUncertainty.js), with the
+  // T-C: the band per focus step and the backtest (lib/scheduleUncertainty.js), with the
   // same moment, caps and time zone as the schedule. The caller may pass the band or the backtest it has cached (the
   // board server keeps the band a few minutes and the backtest a day).
   let uncertainty = null;

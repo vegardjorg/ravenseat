@@ -34,9 +34,8 @@
 //   - GUARD RULES: every write call runs queueBoard.assess first. stop → 422, warning → 409 until the call sends
 //     `confirm: true`, info → the action is done and the texts are sent with the response. queue.mjs still refuses on its own.
 //   - MASCOT: GET /mascot sends the phrases from the optional <dataFolder>/mascot-phrases.json (or the neutral default
-//     set), and the state has `mascot` ({ mode, file }) and `mascotNumbers` (lib/queueMascot.js). The mode is
-//     board.mascot in queue.config.json ("chatty", "events" or "off"); --mascot <mode> overrides it. "off" turns the
-//     speech bubble off for every viewer.
+//     set), and the state has `mascot` ({ mode, file }) and `mascotNumbers` (lib/queueMascot.js). The mode is chatty
+//     (each viewer picks in the gear); --mascot <mode> overrides it. "off" turns the speech bubble off for every viewer.
 //   - DEPENDENCIES: the graph with circles and strokes is computed in the browser by lib/queueGraph.js (served as /queueGraph.js) from
 //     the same state, once per version and filter, so the search and the filter menu work the same.
 //   - WAITING ON YOU: the state has `inbox` (owner question, QA, proposed, what is stuck) and `next` ("Next up").
@@ -44,11 +43,7 @@
 //     --by owner` and `queue.mjs approve <id…> --by owner`. DECISIONS (board/decide.js) is the same inbox as one list by
 //     impact (lib/queueDecisions.js, also `ravenseat decide`); its writes are the same calls, plus { type: 'flag-stuck', id }
 //     (= `queue.mjs block <id> other --note …`) for stuck work. The inbox also has `decided` ("Decided today").
-//   - BOARD SWITCHES: state.boardSwitches (lib/queueConfig.js boardSwitches). The Cloud tab shows only with features.cloud
-//     AND board.showCloud (default false); POST /api/action { type: 'board-switch', name: 'showCloud', on } runs
-//     `queue.mjs board-setting cloud on|off`. A saved Cloud view still opens with the tab hidden (with a note).
-//     board.blockedColumn (default false; name 'blockedColumn', `board-setting blocked on|off`) gives state.columns.blocked:
-//     queueBoard.board moves the tasks with an open blocker that needs action there, out of their own column.
+//   - The Cloud tab comes with features.cloud (board.showCloud and board.blockedColumn are gone since SETTINGS-CUT-A).
 //   - CLOUD: the cards in the queue and in cloud sessions get queueLogic.cloudSuitable (<remote>/<baseBranch> and local changes are read with git,
 //     at most every minute). "Copy cloud package" fetches /api/cloudPackage (= `queue.mjs cloud-package <id>`), and "Started in cloud",
 //     "Completed in cloud" and "Cancel cloud" go via `queue.mjs cloud start|done|cancel`.
@@ -221,8 +216,7 @@ if (a.includes('--help') || a.includes('-h')) {
   console.log(
     `Kanban board for the work queue.\n\n  ${require('./lib/projectRoot.js').cliCommand()} board [--port <nr>] [--mascot chatty|events|off]\n\n` +
       `The default port is board.port in queue.config.json (now ${CONFIG.board?.port ?? 2000}).\n` +
-      `The mascot's speech bubble is board.mascot in queue.config.json (now ${CONFIG.board?.mascot ?? 'chatty'}); ` +
-      '--mascot off turns it off for every viewer.\n' +
+      'Each viewer picks the mascot in the gear; --mascot off turns its speech bubble off for every viewer.\n' +
       'The board opens itself in your browser with its key (new for every run); the key is never printed.\n' +
       `  ${require('./lib/projectRoot.js').cliCommand()} board open [--follow] [--port <nr>]   opens the running board again\n` +
       `  ${require('./lib/projectRoot.js').cliCommand()} board open --task <id> [--no-open]   opens it on that card (--no-open: prints the link without the key)\n` +
@@ -311,11 +305,11 @@ async function openRunningBoard() {
   else console.error(line);
   process.exit(ok ? 0 : 1);
 }
-// The mascot mode: --mascot overrides board.mascot. "off" = no speech bubble at all, for every viewer.
-const MASCOT_INPUT = val('--mascot') ?? CONFIG.board?.mascot ?? M.DEFAULT_MODE;
+// The mascot mode: --mascot, else the default (chatty). "off" = no speech bubble at all, for every viewer.
+const MASCOT_INPUT = val('--mascot') ?? M.DEFAULT_MODE;
 const MASCOT_MODE = M.normalizeMode(MASCOT_INPUT);
 if (!MASCOT_MODE) {
-  console.error(`--mascot / board.mascot must be one of ${M.MODES.join(', ')} (got "${MASCOT_INPUT}")`);
+  console.error(`--mascot must be one of ${M.MODES.join(', ')} (got "${MASCOT_INPUT}")`);
   process.exit(1);
 }
 const HOST = '127.0.0.1';
@@ -746,11 +740,11 @@ function useDemo(on) {
 let demoCountCache = { key: null, count: 0, archived: 0 };
 /**
  * state().demo: { on, offer, setting }. The offer (lib/demoOffer.js offerShown) is read from the REAL queue: shown while it
- * has never had a task, board.demoOffer is on and the project has not said "Don't show again". "Not now" is the
- * browser's own (one visit, sessionStorage).
+ * has never had a task and the project has not said "Don't show again". "Not now" is the browser's own (one visit,
+ * sessionStorage). The offer is always on since SETTINGS-CUT-A (board.demoOffer is gone), so `setting` is true.
  */
-function demoNow(fresh) {
-  const setting = fresh?.board?.demoOffer !== false;
+function demoNow() {
+  const setting = true;
   if (demoOn) return { on: true, offer: false, setting };
   let key = 'none';
   try {

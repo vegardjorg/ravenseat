@@ -119,8 +119,6 @@ if (command === 'init') {
   (await import('./cli/kickstart.mjs')).cmdKickstart();
 } else if (command === 'gate') {
   (await import('./cli/gate.mjs')).cmdGate();
-} else if (command === 'board-setting') {
-  (await import('./cli/board.mjs')).cmdBoard();
 } else if (command === 'triage') {
   (await import('./cli/triage.mjs')).cmdTriage();
 } else if (command === 'compact') {

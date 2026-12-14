@@ -1134,71 +1134,15 @@ const STANDARD = Object.freeze({
   board: {
     port: 2000,
     title: 'Queue board',
-    // The mascot's speech bubble: "chatty" (everything), "events" (only events and clicks) or "off" (no bubbles at
-    // all, for every viewer; the choice in the gear is then locked). `queue-board.mjs --mascot <mode>` overrides it.
-    mascot: 'chatty',
     // The old name of updates.check (below), still read: false here turns the check off too. Not a registry row of its
     // own (settingsRegistry.js INTERNAL); new configs use updates.check.
     updateCheck: true,
-    // The Cloud tab: features.cloud is the switch for all of it, so the tab comes with it. false keeps the tab away with the module on.
-    // queue.json board.showCloud wins (written by `ravenseat board-setting cloud on|off` and the gear). A saved Cloud view still opens.
-    showCloud: true,
-    // The Blocked column: tasks with an open blocker that needs action (queueLogic.STUCK_BLOCK_CODES) get a column of
-    // their own right after In queue. Off by default. queue.json board.blockedColumn wins (written by
-    // `ravenseat board-setting blocked on|off` and the gear).
-    blockedColumn: false,
-    // How the side panel (a task, Settings, the help) sits on a wide screen (QA-1c Q5). "float": over the board as an
-    // overlay, so nothing in the work area reflows when it opens or closes, and a click outside closes it. "beside":
-    // the board makes room for it (the docked panel from before), for those who prefer to read the board next to it.
-    // Below 1200 px it is a modal sheet in both. Read fresh by the board, so a change in the gear applies at once.
-    panelMode: 'float',
     // The key stays out of Claude's view (0l bolk 5): the board opens itself in the browser with the key and prints
     // the link without it; `ravenseat board open` opens it again. false prints the link with the key (weakened).
     hideKey: true,
-    // The browser tab title starts with what waits on the owner, "(3) Queue board" (roadmap 0ø J1): the Decisions count
-    // only, not running tracks, so the number means "you are needed". false keeps the plain title. Read fresh.
-    titleCount: true,
-    // Keyboard shortcuts on the whole board (J3): ? lists them, / search, g and a letter for a tab, j and k between
-    // cards. Never in text fields or dialogs. false turns them all off (the Decisions keys and the card keys stay).
-    shortcuts: true,
-    // The command palette on Ctrl+K (J7): find a view, a card or a setting and go there, or copy its ravenseat command.
-    // It never changes anything. Needs shortcuts on too. false leaves Ctrl+K to the browser.
-    palette: true,
-    // Structured search (J6): class:D status:blocked age>2d and the like in the search box, with suggestions. Plain
-    // words search as before. false treats everything as plain words again.
-    structuredSearch: true,
-    // The quick filter buttons over the columns (J4): Changed 24 h, Older than usual, Red gate. Off in lite unless set
-    // (resolveOwn below), so the lite board stays simple.
-    quickFilters: true,
-    // "Since you left" (roadmap 3e AW-2): a band at the top of Decisions with what happened in the window (merged,
-    // recovered, blocked, waiting, spend, the latest events). Display only, on in lite and full. Read fresh by GET /api/since.
-    sinceLast: true,
-    // Its window: last-seen (the seen mark in <dataFolder>/seen.json, 24 h when there is none), 24h or 7d. A browser
-    // may pick another choice for itself on the band; this is the default.
-    sinceLastWindow: 'last-seen',
-    // The "Next step" bar's tab hints (GitHub #3 step 3): on Plans the first "now" plan with a next step, on Checks the
-    // most important open suggestion, when nothing waits on the owner and the queue has no next task. Display only.
-    // Off by default (owner decision 05.12): the bar then shows only decisions and the queue's next task. Read fresh.
-    nextStepHints: false,
     // The Timeline tab (roadmap TIDSLINJE T-A): the schedule (lib/queueSchedule.js) as a read-only chart and table.
-    // Display only. Off in lite unless set (resolveOwn below), like the quick filters. Read fresh by the board server.
+    // Display only. Off in lite unless set (resolveOwn below). Read fresh by the board server.
     timeline: true,
-    // How many days ahead the Timeline shows (1 to 14; boardTimeline clamps). Beyond a few days the plan is mostly noise.
-    timelineHorizonDays: 3,
-    // The Timeline's rows: 'step' (one per focus step, what decides the order) or 'project'. A viewer can switch on the tab.
-    timelineRows: 'step',
-    // T-B: drag a task bar up or down in its focus step (ravenseat rank) or a step row (focus save) to change the order.
-    // It writes only order, through the same server paths as the cards and the Focus tab, always with Undo.
-    timelineDrag: true,
-    // T-B: a drop first shows the dry run and what it does to the plan, then Save or Cancel. false saves at once, with
-    // Undo in the toast.
-    timelineDragPreview: true,
-    // T-C: a band per focus step on the Timeline (P50 to P85 from a Monte Carlo over the measured ratios) and the
-    // backtest's precision line. Read only; false shows the plan's bars and step ends without them.
-    timelineUncertainty: true,
-    // Demo mode (owner decision 22.11, lib/demoMode.js): an empty board that never had a task offers a made-up demo board
-    // in its own folder, locked down on the server. On in lite and full; false hides the offer (Settings still opens it).
-    demoOffer: true,
   },
   // AUTO-3 (owner 09.12.2026: one approval dialog froze the queue 4 h 20 min overnight): when a dialog in the main
   // session (a permission prompt, or Claude waiting for input) has waited afterMin minutes, hook-dialog-alert.mjs sends
@@ -1361,9 +1305,7 @@ function resolveOwn(k, own = {}) {
     if (own.scopeNotes?.drift === undefined) k.scopeNotes = { ...k.scopeNotes, drift: false };
     // Lite has no focus stages, so the Focus tab would stay empty.
     if (own.features?.focus === undefined) k.features = { ...k.features, focus: false };
-    // The lite board stays simple: no quick filter row (J4, owner answer 6).
-    if (own.board?.quickFilters === undefined) k.board = { ...k.board, quickFilters: false };
-    // Nor a Timeline tab (spec section 6: on in full, off in lite).
+    // The lite board stays simple: no Timeline tab (spec section 6: on in full, off in lite).
     if (own.board?.timeline === undefined) k.board = { ...k.board, timeline: false };
   }
   // learning.idleGuardDays is the one row for the idle guard line (0x L2); the old switch off still means off.
@@ -1487,104 +1429,59 @@ function features(cfg = config()) {
 }
 
 /**
- * The board's own switches: STANDARD.board merged with config board and then queue.json `board` (the owner's choice
- * from `ravenseat board-setting` or the gear, which wins). Only the known boolean switches (BOARD_SWITCHES) and real booleans count.
- * @param {object} [cfg] the configuration (default: config())
- * @param {object} [queue] queue.json (its `board` object), or null
- * @returns {{ showCloud: boolean, blockedColumn: boolean }}
- */
-const BOARD_SWITCHES = Object.freeze({
-  showCloud: 'the Cloud tab on the board (with features.cloud on)',
-  blockedColumn: 'the Blocked column on the board (tasks with an open blocker that needs action)',
-});
-function boardSwitches(cfg = config(), queue = null) {
-  const out = {};
-  for (const k of Object.keys(BOARD_SWITCHES)) {
-    const own = queue?.board?.[k];
-    const set = cfg?.board?.[k];
-    out[k] = typeof own === 'boolean' ? own : typeof set === 'boolean' ? set : STANDARD.board[k] === true;
-  }
-  return out;
-}
-
-/** The values of board.panelMode (QA-1c Q5); the first is the default. */
-const PANEL_MODES = Object.freeze(['float', 'beside']);
-/**
- * The side panel's mode on a wide screen: board.panelMode from the configuration when it is one of PANEL_MODES, else
- * the default (float). An unknown value never breaks the board; it falls back to the default.
- * @param {object} [cfg] the configuration (default: config())
- * @returns {'float'|'beside'}
- */
-function boardPanelMode(cfg = config()) {
-  const v = cfg?.board?.panelMode;
-  return PANEL_MODES.includes(v) ? v : STANDARD.board.panelMode;
-}
-
-/** The board's display switches (roadmap 0ø J1, J3, J4, J6, J7, GitHub #3), each a plain on/off in queue.config.json board. */
-const BOARD_DISPLAY = Object.freeze(['titleCount', 'shortcuts', 'quickFilters', 'palette', 'structuredSearch', 'nextStepHints']);
-/**
- * The display switches for the board's state: board.titleCount, .shortcuts, .quickFilters, .palette (J7),
- * .structuredSearch (J6) and .nextStepHints (GitHub #3, the Next step bar's tab hints, off by default) from the
- * configuration (lite already resolved by resolveOwn), each a real boolean or its STANDARD default. Read fresh by the board server,
- * so `settings set` reaches an open board on its next poll.
+ * The Timeline tab (roadmap TIDSLINJE T-A): board.timeline, a real boolean or its STANDARD default (lite already
+ * resolved by resolveOwn). Read fresh by the board server, so `settings set` reaches an open board on its next poll.
+ * The horizon (3 days), the rows (step), the drag with its preview and the uncertainty band are fixed since
+ * SETTINGS-CUT-A (RETIRED_SETTINGS).
  * @param {object|null} [cfg] the configuration (default: config())
- * @returns {{ titleCount: boolean, shortcuts: boolean, quickFilters: boolean, palette: boolean, structuredSearch: boolean,
- *   nextStepHints: boolean }}
- */
-function boardDisplay(cfg = config()) {
-  const out = {};
-  for (const k of BOARD_DISPLAY) {
-    const v = cfg?.board?.[k];
-    out[k] = typeof v === 'boolean' ? v : STANDARD.board[k] === true;
-  }
-  return out;
-}
-
-/** The window choices of board.sinceLastWindow (the same list as lib/awaySummary.js WINDOWS). */
-const SINCE_WINDOWS = Object.freeze(['last-seen', '24h', '7d']);
-/**
- * "Since you left" on the board (roadmap 3e AW-2): board.sinceLast and board.sinceLastWindow, each a real value or its
- * STANDARD default. Read fresh by GET /api/since, so `settings set` reaches an open board on its next fetch.
- * @param {object|null} [cfg] the configuration (default: config())
- * @returns {{ on: boolean, window: 'last-seen'|'24h'|'7d' }}
- */
-function boardSince(cfg = config()) {
-  const b = cfg?.board ?? {};
-  return {
-    on: typeof b.sinceLast === 'boolean' ? b.sinceLast : STANDARD.board.sinceLast,
-    window: SINCE_WINDOWS.includes(b.sinceLastWindow) ? b.sinceLastWindow : STANDARD.board.sinceLastWindow,
-  };
-}
-
-/** The Timeline's row choices (board.timelineRows) and the horizon's bounds in days (board.timelineHorizonDays). */
-const TIMELINE_ROWS = Object.freeze(['step', 'project']);
-const TIMELINE_HORIZON = Object.freeze({ min: 1, max: 14 });
-/**
- * The Timeline tab (roadmap TIDSLINJE T-A): board.timeline, .timelineHorizonDays (a whole number, clamped to 1..14) and
- * .timelineRows, and (T-B) .timelineDrag and .timelineDragPreview, each a real value or its STANDARD default (lite
- * already resolved by resolveOwn). Read fresh by the board server, so `settings set` reaches an open board on its next
- * poll.
- * @param {object|null} [cfg] the configuration (default: config())
- * T-C adds .timelineUncertainty (uncertainty).
- * @returns {{ on: boolean, horizonDays: number, rows: 'step'|'project', drag: boolean, dragPreview: boolean,
- *   uncertainty: boolean }}
+ * @returns {{ on: boolean }}
  */
 function boardTimeline(cfg = config()) {
   const b = isObject(cfg?.board) ? cfg.board : {};
-  const h = b.timelineHorizonDays;
-  return {
-    on: typeof b.timeline === 'boolean' ? b.timeline : STANDARD.board.timeline,
-    horizonDays:
-      typeof h === 'number' && Number.isFinite(h)
-        ? Math.min(TIMELINE_HORIZON.max, Math.max(TIMELINE_HORIZON.min, Math.round(h)))
-        : STANDARD.board.timelineHorizonDays,
-    rows: TIMELINE_ROWS.includes(b.timelineRows) ? b.timelineRows : STANDARD.board.timelineRows,
-    // T-B: the drag for order and its preview (both on by default; a value that is not a boolean is the default).
-    drag: typeof b.timelineDrag === 'boolean' ? b.timelineDrag : STANDARD.board.timelineDrag,
-    dragPreview: typeof b.timelineDragPreview === 'boolean' ? b.timelineDragPreview : STANDARD.board.timelineDragPreview,
-    // T-C: the band per focus step (P50 to P85) and the backtest's precision line (on by default).
-    uncertainty: typeof b.timelineUncertainty === 'boolean' ? b.timelineUncertainty : STANDARD.board.timelineUncertainty,
-  };
+  return { on: typeof b.timeline === 'boolean' ? b.timeline : STANDARD.board.timeline };
+}
+
+/**
+ * Settings that are gone (SETTINGS-CUT-A, owner 14.12, phase 2 of the settings cut): the key and the behaviour that now
+ * always applies. A queue.config.json that still sets one is never an error: the key is ignored, and doctor names it in
+ * one INFO line with the old value next to this text (lib/settingsView.js retiredLine); `ravenseat settings prune`
+ * removes it.
+ */
+const RETIRED_SETTINGS = Object.freeze({
+  'board.mascot': 'chatty (each viewer picks in the gear; queue-board.mjs --mascot still overrides)',
+  'board.blockedColumn': 'no Blocked column',
+  'board.panelMode': 'float',
+  'board.demoOffer': 'on',
+  'board.titleCount': 'on',
+  'board.shortcuts': 'on',
+  'board.palette': 'on',
+  'board.structuredSearch': 'on',
+  'board.quickFilters': 'on',
+  'board.timelineHorizonDays': '3',
+  'board.timelineRows': 'step (each viewer can switch on the tab)',
+  'board.timelineDrag': 'on',
+  'board.timelineDragPreview': 'on',
+  'board.timelineUncertainty': 'on',
+  'board.sinceLast': 'on',
+  'board.sinceLastWindow': 'last-seen (each viewer can switch on the band)',
+  'board.nextStepHints': 'no tab hints',
+  'board.showCloud': 'the Cloud tab comes with features.cloud',
+});
+
+/**
+ * The retired settings (RETIRED_SETTINGS) that queue.config.json as written (`own`) still sets, in table order.
+ * @param {object|null} own the file's own object
+ * @returns {{ key: string, segs: string[], value: unknown, now: string }[]}
+ */
+function retiredSettings(own) {
+  const out = [];
+  for (const [key, now] of Object.entries(RETIRED_SETTINGS)) {
+    const segs = key.split('.');
+    let v = own;
+    for (const s of segs) v = isObject(v) ? v[s] : undefined;
+    if (v !== undefined) out.push({ key, segs, value: v, now });
+  }
+  return out;
 }
 
 /** The highest plans.roadmapFoldAfter (a larger number is taken as this; 0 already means never fold). */
@@ -1657,14 +1554,8 @@ module.exports = {
   features,
   featureOn,
   featureOffText,
-  BOARD_SWITCHES,
-  boardSwitches,
-  PANEL_MODES,
-  boardPanelMode,
-  BOARD_DISPLAY,
-  boardDisplay,
-  SINCE_WINDOWS,
-  boardSince,
   boardTimeline,
+  RETIRED_SETTINGS,
+  retiredSettings,
   plansView,
 };
