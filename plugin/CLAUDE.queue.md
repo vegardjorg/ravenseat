@@ -77,3 +77,4 @@ Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave
   `ravenseat:researcher`), never general-purpose; name the folder it may write to.
 - `ravenseat gates`, `receive` and `merge`: run them in the foreground with Bash timeout 600000, never `run_in_background`
   or a poll loop. On a `RUNNING` line, run its `Next:` command with the Bash timeout it names.
+  Exception, the orchestrator only: when the RUNNING line has `In the background:`, run that command (`--wait <id> --until-done`) with `run_in_background`; it notifies once when the run ends, and its exit 75 (STALLED, interrupt) is never green: run it again to resume.
