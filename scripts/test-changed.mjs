@@ -628,7 +628,7 @@ export function scanCode(text) {
       const arg = tokens[k + 2];
       if (literal(arg)) specs.push(arg.v);
       else if (envSeam(tokens, k + 2)) continue;
-      else if ((seams ??= seamLines(text)).has(lineOf(t.at)) && runTimeArg(tokens, k + 2)) seamed.push(t.v);
+      else if ((seams ??= seamLines(text)).has(lineOf(t.at)) && runTimeArg(tokens, k + 2, text)) seamed.push(t.v);
       else computed.push(t.v);
     }
   }
@@ -667,18 +667,33 @@ export function seamLines(text) {
   return lines;
 }
 
-/** PICK-SEAM-1: is a loader's argument (from tokens[from] to its closing ")") a bare run-time value the marker may cover? */
-export function runTimeArg(tokens, from) {
+/**
+ * PICK-SEAM-1: is a loader's argument (from tokens[from] to its closing ")") a bare run-time value the marker may cover?
+ * No call inside it (a helper such as pluginPath(n) can build a repo path), and, for a single name, no assignment in
+ * the file (`text`) from a literal, a template, __dirname, path.join/resolve, new URL or import.meta.
+ */
+export function runTimeArg(tokens, from, text = '') {
   let depth = 1;
   for (let k = from; k < tokens.length; k++) {
     const t = tokens[k];
-    if (t.t === 'punc' && (t.v === '(' || t.v === '[')) depth++;
+    if (t.t === 'punc' && t.v === '(') return false;
+    if (t.t === 'punc' && t.v === '[') depth++;
     else if (t.t === 'punc' && (t.v === ')' || t.v === ']')) {
-      if (--depth === 0) return k > from;
+      if (--depth === 0) return k > from && !(k === from + 1 && repoBound(text, tokens[from].v));
     } else if (t.t === 'id') {
       if (t.v === '__dirname' || t.v === '__filename' || t.v === 'join' || t.v === 'resolve' || t.v === 'import') return false;
     } else if (t.t !== 'punc' || !['.', '?'].includes(t.v)) return false; // a literal, a number, a regex, an operator
   }
+  return false;
+}
+
+const REPO_BOUND = /['"`]|\b__dirname\b|\b__filename\b|\bjoin\s*\(|\bresolve\s*\(|\bnew\s+URL\b|\bimport\s*\.\s*meta\b/;
+
+/** Is the name `id` assigned anywhere in the text (a declaration or a plain "=") from something that can name a repo file? */
+function repoBound(text, id) {
+  if (!id || !/^[A-Za-z_$][\w$]*$/.test(id)) return true;
+  const esc = id.replace(/\$/g, '\\$');
+  for (const m of text.matchAll(new RegExp(`(?:^|[^\\w$.])${esc}\\s*=(?![=>])([^;\\n]*)`, 'g'))) if (REPO_BOUND.test(m[1])) return true;
   return false;
 }
 
@@ -2731,7 +2746,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
     const hint = unreasonedSeam(text)
       ? '; its "test-pick: computed load of" marker needs a what and a (reason)'
       : seamLines(text).size
-        ? '; a "test-pick: computed load of" marker covers only a bare run-time value on its line or the next (no literal, __dirname or path.join/resolve)'
+        ? '; a "test-pick: computed load of" marker covers only a bare run-time value on its line or the next (no call, literal, __dirname or path.join/resolve, and not a name assigned from one)'
         : '';
     return full(`${p} has a ${word}() with a computed argument (cannot be followed${hint})`, tests);
   }

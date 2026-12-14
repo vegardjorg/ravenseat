@@ -397,11 +397,30 @@ describe('the pick: FULL', () => {
       "require(n + '.js')",
       'require(__dirname + n)',
       'import(new URL(n, import.meta.url).href)',
+      // r2: a call inside the argument (a helper can build a repo path), and a name assigned from a repo-bound value
+      'require(libPath(n))',
+      'require(pluginPath(n).file)',
+      'require(fromJoin)',
+      'require(fromTpl)',
+      'require(fromUrl)',
     ];
+    const pre = "const fromJoin = path.join(__dirname, n);\nlet fromTpl;\nfromTpl = `./p/${n}`;\nconst fromUrl = new URL(n, import.meta.url);\n";
     for (const load of cases) {
-      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: `const U = require('./util.js');\nconst P = ${load};${marker}` }), { maxShare: 1 });
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: `const U = require('./util.js');\n${pre}const P = ${load};${marker}` }), { maxShare: 1 });
       expect(r.mode, load).toBe('full');
       expect(r.reason).toMatch(/covers only a bare run-time value/);
+    }
+  });
+
+  it('PICK-SEAM-1: a name from argv or a plain value still passes the marker', () => {
+    const marker = ' // test-pick: computed load of a path (argv)';
+    for (const text of [
+      `const [a, treeRun] = process.argv.slice(1);\nconst TR = require(treeRun);${marker}`,
+      `const p = process.argv[2];\nconst TR = require(p);${marker}`,
+      `const TR = require(opts.mod);${marker}`,
+    ]) {
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: `const U = require('./util.js');\n${text}` }), { maxShare: 1 });
+      expect(r.mode, text).toBe('some');
     }
   });
 
