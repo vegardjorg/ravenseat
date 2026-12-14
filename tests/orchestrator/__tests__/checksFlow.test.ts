@@ -307,12 +307,13 @@ describe('ravenseat checks: the switches', () => {
     expect(after.marker).toBe(true);
     expect(after.suggestions.find((s: Card) => s.key === 'stack-review-signals')).toBeUndefined();
     expect(p.run('checks', 'packs', '--apply').all).toContain('already on');
-    // instructionSize.mode off hides slim-instructions; client.canary off gives no card for a new row type.
+    // instructionSize.mode off hides slim-instructions; the canary is always on (client.canary retired), so a new
+    // row type still gives its card with a leftover canary false.
     p.setConfig({ instructionSize: { mode: 'off' }, client: { canary: false } });
     p.transcript([TURN, { type: 'brand-new-row', version: '2.1.400' }]);
     const keys = p.keys();
     expect(keys).not.toContain('slim-instructions');
-    expect(keys).not.toContain('client-format');
+    expect(keys).toContain('client-format');
     expect(keys).not.toContain('share-backup');
     // share-backup (from the lifecycle chain): a card only in a repo known to be private; Turn on writes share and the .gitignore.
     fs.writeFileSync(path.join(p.folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'private', remote: 'https://github.com/x/y.git', checkedAt: new Date().toISOString() }));

@@ -94,7 +94,8 @@ function wholeOrNull(v) {
  * against it: they are credited on top (capSec, lib/gateQueue.js creditWait).
  */
 function setupFrom(cfg = {}, env = process.env) {
-  let blockSec = wholeOrNull(cfg?.wait?.blockSec) ?? DEFAULT_BLOCK_SEC;
+  // SETTINGS-CUT-B: wait.blockSec is retired; the env hatches below stay.
+  let blockSec = DEFAULT_BLOCK_SEC;
   const fromEnv = wholeOrNull(env.QUEUE_WAIT_BLOCK_SEC);
   if (fromEnv !== null) blockSec = fromEnv;
   if (/^(off|0|false|no)$/i.test(String(env.QUEUE_WAIT ?? ''))) blockSec = 0;

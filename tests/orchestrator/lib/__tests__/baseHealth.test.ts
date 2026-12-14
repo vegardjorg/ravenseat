@@ -68,10 +68,10 @@ describe('baseGateSetup', () => {
       baseGate: { commands: ['npm run lint', ' npm test ', ''], timeoutSec: 60, tailLines: 7 },
       doneCheck: { tailLines: 3 },
     });
-    expect(own).toMatchObject({ enabled: true, commands: ['npm run lint', 'npm test'], sameAsQuick: false, timeoutSec: 60, tailLines: 7 });
-    // An explicit empty list turns it off even with quick gates; tailLines falls back to doneCheck.
+    // SETTINGS-CUT-B: baseGate.tailLines and doneCheck.tailLines are retired; the tail is 40 lines.
+    expect(own).toMatchObject({ enabled: true, commands: ['npm run lint', 'npm test'], sameAsQuick: false, timeoutSec: 60, tailLines: 40 });
+    // An explicit empty list turns it off even with quick gates.
     expect(BH.baseGateSetup({ gates: { quick: ['x'] }, baseGate: { commands: [] } }).enabled).toBe(false);
-    expect(BH.baseGateSetup({ gates: { quick: ['x'] }, doneCheck: { tailLines: 3 } }).tailLines).toBe(3);
   });
 });
 

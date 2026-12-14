@@ -43,9 +43,9 @@ const { compare, MARKETPLACE, PLUGIN } = require('./queueUpdate.js');
 /** The scopes from the most specific to the least: a more specific install of the same name is the one used. */
 const SCOPES = ['local', 'project', 'user'];
 
-/** The setting (lib/queueConfig.js STANDARD.doctor.installCheck). */
+/** The setup: always on since SETTINGS-CUT-B (doctor.installCheck retired). */
 function setupOf(config) {
-  return { on: config?.doctor?.installCheck !== false };
+  return { on: true }; // SETTINGS-CUT-B: doctor.installCheck retired, always on
 }
 
 /** A path made comparable: resolved, without a trailing separator, lower case on Windows. */
@@ -446,7 +446,7 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   }
   if (f.unread.length)
     out.push(row('INFO', `could not read ${f.unread.map((u) => `${u.file} (${u.why})`).join(', ')}: the rows that need it are left out`,
-      `${cli} settings set doctor.installCheck off hides this section`));
+      'Claude Code writes these files when a plugin is installed; nothing to do when Ravenseat runs from a copy'));
   return out;
 }
 

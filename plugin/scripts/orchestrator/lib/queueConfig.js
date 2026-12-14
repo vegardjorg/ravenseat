@@ -74,10 +74,6 @@ const STANDARD = Object.freeze({
     // A known bug that can happen again (lib/knownBugGate.js): 'propose' = a task the owner approves, 'auto' = approved at
     // once (it uses tokens without asking), 'off' = nothing.
     fromKnownBugs: 'propose',
-    // IN-10b #54: a GATE line whose file a test in the same delivery tests becomes a recommendation (no task, with the
-    // command to propose it anyway) instead of a proposal waiting on you. On: the regression test already guards the
-    // place, and a proposal costs your time. false = always propose.
-    testCovers: true,
     // Red on base (lib/redOnBase.js): at receive, the track's new or changed test files run on the tip (they must pass)
     // and, with the track's code change taken away, one at a time (at least one must fail: the FAIL_TO_PASS idea). A
     // warning, never a stop. null = off. "<command>" with {files} where the quoted files go (else at the end), e.g.
@@ -118,10 +114,6 @@ const STANDARD = Object.freeze({
     // and no file rerun can turn it green. Off by default (every command runs, as before); true = stop at the first red.
     failFast: false,
     quarantine: 'off', // FLAKY-Q (lib/quarantine.js): 'report' = a red only in test files listed in <dataFolder>/quarantine.json (reason, added_by, expires) is green with a note, an RPC-timeout-only vitest red is a load note; expired entries count as red. 'off' = today's behaviour.
-    // "The gate cannot run" (lib/gateBroken.js): a red quick gate at receive whose own first program is missing here,
-    // and the same on the base, gives one owner question tied to the gates setup hash instead of a fix round. On by
-    // default: it only replaces a round that cannot help. false = a fix round as before.
-    brokenVerdict: true,
     // The time budget (seconds) for the whole list when a track runs its own gates (`ravenseat gates --quick|--full` in
     // its worktree, without --timeout-sec): a gate over it is red. null = baseGate.timeoutSec (900), 0 = no budget.
     // receive and merge pass baseGate.timeoutSec themselves; the main checkout has no budget unless one is passed.
@@ -153,27 +145,20 @@ const STANDARD = Object.freeze({
   // the owner log does not know; false = no check, the gates still run. gateEvidence.mode off also skips it. A weakened guard.
   ownerLog: { check: true },
   // The done command (task field `done_when`, lib/doneCheck.js): `receive` and `merge` run it in the track's worktree.
-  // timeoutSec = the time budget per run (a run over it is red); tailLines = how many of the last output lines are kept
-  // for the fix brief (only the tail, so a secret printed early in a long run is not copied around).
+  // timeoutSec = the time budget per run (a run over it is red). The fix brief keeps the last 40 output lines (fixed
+  // since SETTINGS-CUT-B; only the tail, so a secret printed early in a long run is not copied around).
   // enabled false = the done command runs nowhere (a weakened guard); receive and merge say so in one line.
-  doneCheck: { enabled: true, timeoutSec: 600, tailLines: 40 },
+  doneCheck: { enabled: true, timeoutSec: 600 },
   tests: { runFiles: null }, // PERM-2: the shell line ravenseat test runs on named test files ({files}), e.g. "npx vitest run {files}"; null = not set
   // The base gate (lib/baseHealth.js): after `ravenseat merge` the base branch's new tip is checked in the main checkout and the
   // verdict recorded per tip; a red base stops further merges until a fix task makes it green. enabled: "auto" (on when
   // there are commands), true or false. commands: null = the quick gates (then the merge step's own gates run is the
   // check, nothing runs twice), or a list (e.g. the full gate) run after the quick gates. timeoutSec = the budget for
-  // the whole list; tailLines = the output lines kept for the fix task (null = doneCheck.tailLines). flakyRerun: a red
+  // the whole list (the fix task keeps the last 40 output lines, as the done command). flakyRerun: a red
   // check reruns only the failed commands once on the same sha first; green then is "flaky" (a finding, no freeze).
-  baseGate: { enabled: 'auto', commands: null, timeoutSec: 900, tailLines: null, flakyRerun: true },
-  // The wait mode for long calls (lib/waitMode.js): `ravenseat gates`, `receive` and `merge` block for at most blockSec
-  // seconds (default 280, under the 5 minute prompt cache; at most 590, the Bash tool's limit is 600 s). A run not done by
-  // then goes on detached, and the call prints one RUNNING line with the next command (`<command> --wait <id>`) and the
-  // Bash timeout for it. 0 = off (the call blocks until done, as before). QUEUE_WAIT=off turns it off for one call.
-  wait: { blockSec: 280 },
-  // Hidden windows below detached runs on Windows (lib/hideWindows.cjs): the wait mode, gates, the tree guard and the
-  // update check pass a preload on through NODE_OPTIONS, so their git, cmd and npm calls open no console window each.
-  // false = windows show as before. RAVENSEAT_HIDE_WINDOWS=off does the same for one shell. Other platforms: no effect.
-  windows: { hideConsoles: true },
+  baseGate: { enabled: 'auto', commands: null, timeoutSec: 900, flakyRerun: true },
+  // SETTINGS-CUT-B: the wait mode (lib/waitMode.js, 280 s, QUEUE_WAIT=off and QUEUE_WAIT_BLOCK_SEC stay) and the hidden
+  // windows on Windows (lib/hideWindows.cjs, RAVENSEAT_HIDE_WINDOWS=off stays) have no setting any more.
   // The inspection queue (lib/inspection.js, `ravenseat inspection`): the same failure signature (lib/failureSignature.js)
   // in at least minRepeats incidents within windowDays days becomes ONE proposal to build a guard. mode on or off.
   // registryFile = the tracked guard registry (lib/guardRegistry.js), relative to the project root.
@@ -569,12 +554,12 @@ const STANDARD = Object.freeze({
   // The checks at receive that hold the track's word against the record (lib/receiveClaims.js), each a WARN line in the
   // output and the review package, never a stop, 0 tokens (so on): claims = gates=OK, probe red then green and added
   // tests against the track's gate rows in the time log (RA-1); fixRoundLimits = a fix round's own diff against green
-  // gates, the task's owned files, the protected paths and fixRoundMaxLines changed lines (LN-2; 200: a fix is a few
+  // gates, the task's owned files, the protected paths and 200 changed lines (LN-2, fixed; a fix is a few
   // dozen lines, past 200 it is new work that wants its own review). unregisteredQuestions (audit gap 1, the one stop
   // here): ownerQuestions=<n> with fewer than n questions registered sends the delivery back as a fix round with the
   // exact `ravenseat question` command. On, although it can stop a merge: off, the owner gets a card with no advice.
   // wideProbe (RCV-1): a command receive asks before the quick gate; a FULL line, or a pick of at least wideShare of the test files, defers the gate to the batch gate. null = off.
-  receiveChecks: { claims: true, fixRoundLimits: true, fixRoundMaxLines: 200, unregisteredQuestions: true, wideProbe: null, wideShare: 0.6, planBudgetSec: { U: 20, K: 45, D: 180, 'D+': 300 } },
+  receiveChecks: { claims: true, fixRoundLimits: true, unregisteredQuestions: true, wideProbe: null, wideShare: 0.6, planBudgetSec: { U: 20, K: 45, D: 180, 'D+': 300 } },
   // A focus (lib/logic/ranking.js "When the focus has ended") pauses the queue when it ends and asks the owner one
   // question, unless the focus itself says --continue-when-empty on; a new focus without --rest fills the free slots.
   // Both were settings (focus.continueWhenEmpty, focus.restDefault) until SETTINGS-CUT-A2 (RETIRED_SETTINGS).
@@ -865,31 +850,22 @@ const STANDARD = Object.freeze({
     doctor: true,
   },
   // Tidy (lib/tidy.js, cli/tidy.mjs, roadmap 1b): merged worktrees and branches left behind, anywhere on disk.
-  // doctor: one INFO row with the count and size of what `ravenseat tidy --execute` would remove (only when there is
-  // something); display only, so on. afterMerge: after a merge, the task's worktrees outside .claude/worktrees go too,
-  // by the same rules; off, because deleting cannot be undone, even when the branch is merged. minAgeHours: a worktree
-  // changed more recently stays (a fresh worktree with no commits looks merged); 3, as cleanup-worktree --all.
+  // afterMerge: after a merge, the task's worktrees outside .claude/worktrees go too, by the same rules; off, because
+  // deleting cannot be undone, even when the branch is merged. minAgeHours: a worktree changed more recently stays (a
+  // fresh worktree with no commits looks merged); 3, as cleanup-worktree --all. Doctor's tidy row and its plugin
+  // section are fixed since SETTINGS-CUT-B.
   tidy: {
-    doctor: true,
     afterMerge: false,
     minAgeHours: 3,
   },
-  // Doctor's own sections (cli/doctor.mjs). installCheck (IN-2, lib/pluginInstall.js): the "plugin" section, which
-  // Ravenseat installs Claude Code lists, which one runs here, two on at once, a running copy older than its marketplace
-  // clone. Reads local files only, warns, costs 0 tokens and stops nothing, so on; off exists because it reads files
-  // outside the project (the Claude folder's plugin lists and user settings).
-  doctor: {
-    installCheck: true,
-  },
-  // GitHub issues (GH-1 and GH-2: cli/issues.mjs, lib/githubIssues.js, lib/issueLink.js). refsTrailer: a task linked to
-  // an issue gets "Refs: #12" in its merge commit; local, no network, and it never closes the issue, so on. labelMap:
+  // GitHub issues (GH-1 and GH-2: cli/issues.mjs, lib/githubIssues.js, lib/issueLink.js). A task linked to an issue
+  // always gets "Refs: #12" in its merge commit (local, never closes the issue; fixed since SETTINGS-CUT-B). labelMap:
   // `ravenseat issues import` routes an issue by its labels ({ "ready-for-agent": "task", "needs-info": "plan",
   // "bug": "K" }); empty = off, so every import is a plan in the Inbox unless --as task says otherwise.
   // onPush (GH-3, cli/ghWrite.mjs): what `ravenseat issues report --post` does to a linked issue after a push: "off"
   // (nothing; the command refuses), "comment" or "close", with a fixed template, after a preview and the owner's y/N.
   // Off by default: it sends data out, often to a public repo.
   issues: {
-    refsTrailer: true,
     labelMap: {},
     onPush: 'off',
   },
@@ -965,15 +941,11 @@ const STANDARD = Object.freeze({
   // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
   // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
   usageLimit: { pause: true, scope: 'queue' },
-  // The client format canary (lib/clientCanary.js, roadmap 0w W4). canary: doctor reads the tail of the project's newest
-  // transcript and names a Claude Code version newer than the fixtures and rows read differently (one row, never FAIL),
-  // and the Checks tab gets one medium card while such rows are seen. It shows, it never stops. Off hides both.
-  // shapeLog: `ravenseat checks` writes the shape (keys, types, short codes, no values) of each new API error form in
+  // The client format canary (lib/clientCanary.js, roadmap 0w W4) is always on since SETTINGS-CUT-B, as is the
+  // WAITING FOR CLIENT line (CX-0a). shapeLog: `ravenseat checks` writes the shape (keys, types, short codes, no values) of each new API error form in
   // the newer system form to <dataFolder>/client-shapes.jsonl, so the form can be confirmed for the fixtures. Off by
   // default: it writes a file nobody reads unless they report a form.
-  // waitingLine (CX-0a): next and fill print one WAITING FOR CLIENT line per waiting task for another client, with the
-  // pick command. A line that stops nothing, so on; off hides it (the task still never starts as an agent here).
-  client: { canary: true, shapeLog: false, waitingLine: true },
+  client: { shapeLog: false },
   // Code Mode (lib/codeMode.js, C3): "warn" = one doctor INFO row while CLAUDE_CODE_EXPERIMENTAL_CODE_MODE is on (read
   // from the environment and ~/.claude/settings.json, never set), "off" = no row. No deny: Ravenseat supports the
   // official feature. The REPL counts in `ravenseat cost` are measurement and have no setting.
@@ -1087,10 +1059,6 @@ const STANDARD = Object.freeze({
   // maxHours>`. Off by default, since a loop costs tokens every tick. maxHours (10, one night) is where it ends itself.
   awayLoop: { offer: false, maxHours: 10 },
   rescue: { offer: true, everyMin: 5, maxHours: 10 }, // RESCUE-1, lib/rescuePulse.js: the stall offer (on: it costs nothing), the loop's minutes and hours
-  // The grouped digest on return (FL-3, cli/since.mjs, lib/awaySummary.js digestGroups): groupQuestions = `ravenseat
-  // since` groups what waits by what the owner does and numbers it once. On, since it replaces a longer catch-up and
-  // stops nothing; false = the one "Waiting on you: N" line of before.
-  report: { groupQuestions: true },
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name
@@ -1447,6 +1415,20 @@ const RETIRED_SETTINGS = Object.freeze({
   'shape.threshold': '5',
   'zones.detect': 'on',
   'compact.focus': 'on (a typed /compact <focus> is still used instead)',
+  // SETTINGS-CUT-B (phase 2, bundle B1): CLI output lines and one-line flags.
+  'report.groupQuestions': 'on',
+  'client.canary': 'on',
+  'client.waitingLine': 'on',
+  'doneCheck.tailLines': '40',
+  'baseGate.tailLines': '40',
+  'wait.blockSec': '280 (QUEUE_WAIT=off and QUEUE_WAIT_BLOCK_SEC still apply)',
+  'windows.hideConsoles': 'on (RAVENSEAT_HIDE_WINDOWS=off still turns it off)',
+  'gates.brokenVerdict': 'on',
+  'receiveChecks.fixRoundMaxLines': '200',
+  'gates.testCovers': 'on',
+  'tidy.doctor': 'on',
+  'doctor.installCheck': 'on',
+  'issues.refsTrailer': 'on',
 });
 
 /**

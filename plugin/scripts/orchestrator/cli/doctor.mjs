@@ -1227,17 +1227,15 @@ function pluginFacts() {
   return installFacts;
 }
 
-/** The plugin install section (doctor.installCheck, on by default). Read only and offline; never FAIL. */
+/** The plugin install section (always on; doctor.installCheck retired). Read only and offline; never FAIL. */
 function checkPluginInstall() {
   const PI = require('./lib/pluginInstall.js');
-  if (!PI.setupOf(CONFIG).on) return [];
   const f = pluginFacts();
   return f ? PI.doctorRows(f, { cli: CLI }) : [];
 }
 
 function checkCanary() {
   const CC = require('./lib/clientCanary.js');
-  if (!CC.setupOf(CONFIG).on) return [];
   // The fix names the update of the copy that runs here (finding #18), not always ravenseat@ravenseat.
   const pinned = require('./lib/pluginInstall.js').pinnedUpdate(pluginFacts());
   const row = CC.doctorRow(CC.readLatest(MAIN_TREE), { cli: CLI, ...(pinned ? { update: pinned } : {}) });
@@ -1347,7 +1345,6 @@ function checkDepsAudit() {
  * something. Never WARN or FAIL. Reads only (git with GIT_OPTIONAL_LOCKS=0); the size walks only the removable folders.
  */
 function checkTidy() {
-  if (CONFIG.tidy?.doctor === false) return [];
   const T = require('./lib/tidy.js');
   const d = T.doctorText(T.scan(tidyOptions({ sizes: 'removable' })).totals, CLI);
   return d ? [info('tidy', d.message, d.fix)] : [];

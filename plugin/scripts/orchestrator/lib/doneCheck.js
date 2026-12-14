@@ -231,7 +231,7 @@ function doneCheckSetup(cfg = {}) {
   const k = cfg?.doneCheck ?? {};
   return {
     timeoutSec: positiveInt(k.timeoutSec, DEFAULT_TIMEOUT_SEC),
-    tailLines: positiveInt(k.tailLines, DEFAULT_TAIL_LINES),
+    tailLines: DEFAULT_TAIL_LINES, // SETTINGS-CUT-B: doneCheck.tailLines retired
   };
 }
 

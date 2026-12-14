@@ -86,8 +86,8 @@ function refsLine(v, origin) {
   return `Refs: ${local ? '' : v.repo}#${v.number}`;
 }
 
-/** Is the Refs trailer on (issues.refsTrailer, default on)? */
-const refsOn = (config) => config?.issues?.refsTrailer !== false;
+/** The Refs trailer is always on since SETTINGS-CUT-B (issues.refsTrailer retired). */
+const refsOn = () => true;
 
 /**
  * The commit message with the Refs trailer, added once. A message whose last paragraph is already a trailer block

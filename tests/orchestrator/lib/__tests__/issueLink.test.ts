@@ -5,7 +5,7 @@
 // link is built only from that stored repo (which comes from the origin remote), never from text in the issue; (3)
 // `--issue 12` takes the repo from the origin remote, `--issue owner/name#12` names it; (4) the Refs trailer is
 // "Refs: #12" for the origin repo and "Refs: owner/name#12" for another, and never says Closes; (5) the trailer is
-// added once, after a blank line, and not at all with issues.refsTrailer false.
+// added once, after a blank line, always (issues.refsTrailer is retired).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
@@ -87,7 +87,7 @@ describe('the Refs trailer', () => {
     const out = IL.withRefs(msg, { repo: 'acme/tool', number: 12 }, { originRepo: 'acme/tool', config: {} });
     expect(out).toBe('Merge queue/A-1: title\n\nRefs: #12');
     expect(IL.withRefs(out, { repo: 'acme/tool', number: 12 }, { originRepo: 'acme/tool', config: {} })).toBe(out);
-    expect(IL.withRefs(msg, { repo: 'acme/tool', number: 12 }, { originRepo: 'acme/tool', config: { issues: { refsTrailer: false } } })).toBe(msg);
+    expect(IL.withRefs(msg, { repo: 'acme/tool', number: 12 }, { originRepo: 'acme/tool', config: { issues: { refsTrailer: false } } })).toBe(out); // refsTrailer retired: always on
     expect(IL.withRefs(msg, null, { originRepo: 'acme/tool', config: {} })).toBe(msg);
   });
   it('joins an existing trailer block', () => {

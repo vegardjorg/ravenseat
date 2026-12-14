@@ -84,10 +84,6 @@ const ROWS = Object.freeze([
   row('rescue.offer', 'limits', 'onoff', 'Offer a rescue pulse', 'When the queue looks stalled (the stuck sweep meets the same item twice, a gate slot holder makes no progress, or a delivery waits unreceived), pulse-check and the text after a compaction carry one line, once per stall, offering ravenseat rescue on. Off: no offer.'),
   row('rescue.everyMin', 'limits', 'integer', 'Rescue pulse minutes', 'How often the rescue pulse from ravenseat rescue on runs (5 by default; 1 to 59 minutes, or whole hours).'),
   row('rescue.maxHours', 'limits', 'integer', 'Rescue pulse hours', 'How long the rescue pulse runs before pulse-check --until ends it (10 by default).'),
-  // FL-3. Friction: none; it stops nothing and replaces a longer catch-up with a few grouped lines, so it is on.
-  row('report.groupQuestions', 'board', 'onoff', 'Group what waits on return',
-    'ravenseat since groups what waits on you (Decide before build, You must do yourself, Before release, Small ' +
-    'findings to batch, Operations) and numbers it once, so you can answer "1, 3 as recommended". Off: one count line.'),
   row('board.port', 'board', 'integer', 'Board port',
     'The local port the board listens on (2000 by default). Change it when another program already uses that port.'),
   row('board.title', 'board', 'text', 'Board title', 'The title in the board\'s header and browser tab.'),
@@ -121,24 +117,11 @@ const ROWS = Object.freeze([
   row('instructionSize.maxChars', 'board', 'integer', 'Instruction characters in all',
     'Advice when everything loaded at the start of a session has more characters than this. 40,000 is where Claude ' +
     'Code itself warns.'),
-  // The client format canary (lib/clientCanary.js, roadmap 0w W4). On by default in both modes: it only shows (one
-  // doctor row, one medium card that never lights the red marker) and stops nothing, so off weakens no guard. The shape
-  // log is off by default: it writes a file in the data folder that is only of use when someone reports a form.
-  row('client.canary', 'board', 'onoff', 'Notice when Claude Code changes its log format',
-    'Doctor reads the tail of the newest Claude Code transcript and says when the version is newer than the formats ' +
-    'Ravenseat was tested on, or rows read differently (new row types, turns without usage, unknown API errors); the ' +
-    'Checks tab shows one card while such rows are seen. Type names and counts only, never content. It stops nothing. ' +
-    'On by default, so a change that could make the cost and time numbers wrong is seen early. Off: no row and no card.'),
+  // The client format canary (lib/clientCanary.js, roadmap 0w W4) is always on since SETTINGS-CUT-B. The shape log is
+  // off by default: it writes a file in the data folder that is only of use when someone reports a form.
   row('client.shapeLog', 'board', 'onoff', 'Log new API error forms',
     '`ravenseat checks` writes the shape of each new API error form (keys and value types, short codes, no text) to ' +
     'client-shapes.jsonl in the data folder, so the form can be confirmed and reported. Off by default.'),
-  // CX-0a. Friction: none, one line per waiting task for another client in next and fill; it stops nothing and the
-  // tokens are a line the orchestrator reads anyway. On by default: without it such a task waits without a word. Off
-  // only hides the lines; the task still never starts as an agent here (no setting turns that off).
-  row('client.waitingLine', 'board', 'onoff', 'Say which tasks wait for another client',
-    '`ravenseat next` and `fill` print one WAITING FOR CLIENT line per waiting task whose `client` is not the ' +
-    'orchestrator\'s (for example codex), with the command that runs it by hand (`ravenseat pick <id>`). Such a task ' +
-    'never starts as an agent here either way. On by default; off hides the lines, and `show --full` still gives the reason.'),
   // Friction: none. One INFO row in doctor while Code Mode is on; it never stops anything and costs no tokens, so warn
   // is the default (C3, owner 23.11; not the 16.11 deny). No deny value: the stance is to support the official feature.
   // The REPL counts in `ravenseat cost` (lib/turnTools.js) get no row: pure measurement, like the other turn figures.

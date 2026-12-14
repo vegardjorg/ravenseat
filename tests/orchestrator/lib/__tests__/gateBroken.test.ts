@@ -29,10 +29,9 @@ const GB = require('../../../../plugin/scripts/orchestrator/lib/gateBroken.js') 
 const HASH = 'abcdef0123456789'.repeat(4);
 
 describe('gateBroken', () => {
-  it('is on by default and off only with false', () => {
+  it('is always on (gates.brokenVerdict retired in SETTINGS-CUT-B)', () => {
     expect(GB.on({})).toBe(true);
-    expect(GB.on({ gates: { brokenVerdict: true } })).toBe(true);
-    expect(GB.on({ gates: { brokenVerdict: false } })).toBe(false);
+    expect(GB.on({ gates: { brokenVerdict: false } })).toBe(true);
   });
 
   it('finds the first program after env assignments and quotes', () => {

@@ -184,11 +184,10 @@ function refuseOtherClient(o) {
 
 /**
  * The "waiting for <client>" lines for next and fill (CX-0a): each waiting task for another client that nothing else
- * holds back, with the command that runs it by hand. Friction: none, a line that stops nothing; client.waitingLine
- * false (default true) hides them, and show --full still gives the reason.
+ * holds back, with the command that runs it by hand. Friction: none, a line that stops nothing;
+ * show --full gives the reason too (always on: client.waitingLine retired in SETTINGS-CUT-B).
  */
 function clientWaitLines(queue, uncommitted = []) {
-  if (CONFIG.client?.waitingLine === false) return [];
   return (queue.tasks ?? [])
     .filter((o) => o.status === 'waiting' && !L.isBatched(o))
     .filter((o) => !L.blockers(o, queue.tasks, queue.resolved).length && !L.uncommittedCollision(o, uncommitted))

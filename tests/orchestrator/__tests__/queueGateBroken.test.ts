@@ -6,7 +6,7 @@
 // owner-question and keeps the verdict on the task (gate_broken); (2) a second receive with the same setup asks no new
 // question and starts no round; (3) a changed gates setup forgets the old verdict (a new hash, a new question);
 // (4) "Cannot find module" from the track's own code is a code failure: a fix round as before; (5) with
-// gates.brokenVerdict false the old behaviour is kept (a fix round).
+// gates.brokenVerdict is retired (SETTINGS-CUT-B): always on.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT) with a worktree for the
 // track branch, as queueGateEvidence.test.ts. Never the main repo or the real queue.
 // =============================================================
@@ -192,14 +192,6 @@ describe('ravenseat receive: the gate cannot run', () => {
     expect(r2.out).toContain('ran in a clean copy of');
   });
 
-  it('gates.brokenVerdict false keeps the old behaviour: a fix round', () => {
-    const p = project({ gates: { quick: [MISSING], brokenVerdict: false } });
-    p.report();
-    const r = p.run('receive', 'A');
-    expect(r.out).not.toContain('GATE CANNOT RUN');
-    expect(r.out).toContain('RESUME A-r1 (fix)');
-    expect(r.code).toBe(1);
-  });
 });
 
 // The same receive harness for the owner mark (lib/ownerMark.js, roadmap 0æ N4): a report that claims owner approval

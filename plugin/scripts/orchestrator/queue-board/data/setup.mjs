@@ -94,13 +94,11 @@ export function setupData(ctx) {
   /**
    * The tidy line in Settings > Project (lib/tidy.js, roadmap 1b): the same count as doctor's tidy row, with the command
    * to copy. Read only. Kept for five minutes, since it runs git status in every worktree; null value fields = unknown.
-   * tidy.doctor false hides the count (the line still shows the command).
    */
   const TIDY_CACHE_MS = 5 * 60_000;
   let tidyCache = null;
   function tidySummary(queue, config) {
     const command = `${require('../../lib/projectRoot.js').cliCommand()} tidy`;
-    if (config.tidy?.doctor === false) return { off: true, command };
     if (tidyCache && Date.now() - tidyCache.at < TIDY_CACHE_MS) return tidyCache.value;
     let value;
     try {

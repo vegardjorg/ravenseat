@@ -13,7 +13,7 @@
 //   hiddenWindowsEnv(env)   a copy of env whose NODE_OPTIONS also loads the preload (hideWindowsPreload.cjs), so every
 //                           node process below a detached start installs the default too, children and grandchildren
 //                           alike. Only on Windows (the flag means nothing elsewhere, so other platforms get env as is),
-//                           and not with windows.hideConsoles false in queue.config.json or RAVENSEAT_HIDE_WINDOWS=off
+//                           and not with RAVENSEAT_HIDE_WINDOWS=off
 //                           (escape hatches: hiding a window has no friction, so it is on by default).
 //
 // windowsHide changes nothing for the user beyond the missing window: output, exit codes and stdio are the same.
@@ -107,10 +107,10 @@ function hiddenWindowsEnv(env, platform = process.platform, enabled = configOn()
   return out;
 }
 
-/** windows.hideConsoles from the queue config; true when the config cannot be read (the default). */
+/** Always true since SETTINGS-CUT-B (windows.hideConsoles retired); RAVENSEAT_HIDE_WINDOWS=off still turns it off. */
 function configOn() {
   try {
-    return require('./queueConfig.js').config()?.windows?.hideConsoles !== false;
+    return true;
   } catch {
     return true; // error-ignored: the default holds
   }

@@ -29,7 +29,7 @@ describe('a regression test in the delivery covers the GATE place (IN-10b #54)',
     expect(G.coveringTest(null, block('src/errors.test.ts', ['x']), isTest)).toBeNull();
     expect(G.coveringTest('src/a.ts:1', block('src/a.test.ts', ['x']), isTest)).toBeNull();
     expect(G.testCoversOn({})).toBe(true);
-    expect(G.testCoversOn({ gates: { testCovers: false } })).toBe(false);
+    expect(G.testCoversOn({ gates: { testCovers: false } })).toBe(true); // retired (SETTINGS-CUT-B)
   });
 });
 
