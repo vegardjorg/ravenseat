@@ -86,6 +86,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - six recent bug classes are lint rules now (tmp renames, unbounded network children, import side effects, quoted git paths, bare pid checks, the hand-built Claude folder), the slow scan tests they replace are gone, and the remaining fail-open and archive-blind sites are fixed.
 - mission paths are read through one shared rule for the board, the CLI and the cost guard hook (inside the project, no links, no hidden, env or secret names, only .md, .txt, .json); a refused path stays plain text.
 - track, reviewer and triage agents get the allowed shell shapes at start, and a command-substitution deny names the allowed commit form.
+- the precheck locks the number of E2E test files (e2eFiles.baseline.json): a new one replaces an old one or raises max with a reason, a deletion lowers max.
 
 ## 0.27.0 (2026-12-13)
 

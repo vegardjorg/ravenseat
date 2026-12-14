@@ -4,7 +4,8 @@
 //
 // Usage (queue.config.json gates.precheck): node scripts/precheck-guards.mjs {changed}
 //
-// Runs hermeticEnv (HE-1), renameGuard and noRawQueueSeed (SEED-QUEUE-2) as plain text scans, with no vitest and no child
+// Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2) and the e2eFiles count ratchet (E2E-RATCHET-1:
+// the repo's E2E test files against e2eFiles.baseline.json, scripts/lib/e2eFiles.mjs) as plain text scans, with no vitest and no child
 // process, so a small diff takes well under a second. These guards used to be caught only at receive, each costing a fix
 // round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
 // repoGuardScans.mjs), so this check and the tests cannot disagree; the tests still run at receive and in the full gate.
@@ -15,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { checkE2eFiles } from './lib/e2eFiles.mjs';
 import { rawRenameLines, rawQueueSeedCount, readHermeticBaseline, readQueueSeedBaseline, readRenameAllowed, scanHermetic } from './lib/repoGuardScans.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,10 +26,14 @@ const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
  * The guard failures for the given repo-relative files (forward slashes). Files that do not exist are skipped.
  * @param {string[]} files
  * @param {string} [repo]
+ * @param {{ e2e?: boolean }} [opts] e2e: also run the e2eFiles count ratchet. It counts the whole repo, not the given
+ *   files, so the command (every precheck) turns it on; a caller that checks single files in a throw-away repo leaves it off.
  * @returns {string[]}
  */
-export function checkFiles(files, repo = REPO) {
+export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
   const problems = [];
+  // e2eFiles: the count ratchet; a missing or broken baseline is a guard message from checkE2eFiles, never a stack trace.
+  const e2eProblems = e2e ? checkE2eFiles(repo, files) : [];
   // A missing or corrupt baseline is a guard message, never a raw stack trace (review M2 of round 1).
   const baseline = (name, read) => {
     try {
@@ -40,7 +46,7 @@ export function checkFiles(files, repo = REPO) {
   const hermeticBase = baseline('hermeticEnv.baseline.json', readHermeticBaseline);
   const seedBase = baseline('rawQueueSeed.baseline.json', readQueueSeedBaseline);
   const renameAllowed = baseline('renameAllowed.baseline.json', readRenameAllowed);
-  if (!hermeticBase || !seedBase || !renameAllowed) return problems;
+  if (!hermeticBase || !seedBase || !renameAllowed) return [...problems, ...e2eProblems];
   for (const raw of files) {
     const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
     if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
@@ -88,16 +94,16 @@ export function checkFiles(files, repo = REPO) {
       }
     }
   }
-  return problems;
+  return [...problems, ...e2eProblems];
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const problems = checkFiles(process.argv.slice(2));
+  const problems = checkFiles(process.argv.slice(2), REPO, { e2e: true });
   if (problems.length) {
     console.error('REPO GUARDS RED (the same checks the guard tests make, caught here before commit):');
     for (const p of problems) console.error(p);
     process.exit(1);
   }
-  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed)');
+  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, e2eFiles)');
 }
