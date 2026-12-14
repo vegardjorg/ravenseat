@@ -324,12 +324,66 @@ function perIdFor(tasks) {
   return ix.perId;
 }
 
-/** The tasks with an active status (ACTIVE), in queue order (from the index when it applies). */
+/**
+ * PARK-RELEASE-1 (owner 14.12, case OWN-2): has this task released its file claims? An active task (in practice one
+ * held in review, logic/reviewHold.js) that is parked now: `parked` set and its `to` not passed (the same rule as
+ * ranking.js parkedNow, kept here so conflicts.js needs no ranking.js). Its owned_files stay recorded; they only stop
+ * blocking other tasks until `ravenseat continue` claims them again (focus.js proceed).
+ */
+function releasedNow(o, now = Date.now()) {
+  const p = o?.parked;
+  if (!p || typeof p !== 'object' || !ACTIVE.has(o.status)) return false;
+  const to = p.to ? Date.parse(p.to) : NaN;
+  return !(Number.isFinite(to) && to <= now);
+}
+
+/**
+ * The tasks with an active status (ACTIVE) that hold their claims, in queue order (from the index when it applies). A
+ * parked one (releasedNow) is left out, so start, fill, next and the blockers never wait on a file it only listed.
+ */
 function activeFor(tasks) {
   const ix = indexFor(tasks);
-  if (!ix) return tasks.filter((x) => ACTIVE.has(x.status));
-  ix.active ??= tasks.filter((x) => ACTIVE.has(x.status));
+  const pick = () => tasks.filter((x) => ACTIVE.has(x.status) && !releasedNow(x));
+  if (!ix) return pick();
+  ix.active ??= pick();
   return ix.active;
+}
+
+/**
+ * The parked tasks that released files now: [{ id, files }] in queue order (only the ones with owned_files).
+ */
+function releasedList(tasks, now = Date.now()) {
+  return (tasks ?? [])
+    .filter((o) => releasedNow(o, now) && (o.owned_files ?? []).length)
+    .map((o) => ({ id: o.id, files: (o.owned_files ?? []).map(norm) }));
+}
+
+/**
+ * One line for show and fill when parked tasks released files (empty when none did): who and how many files, and that
+ * `continue` claims them again or waits.
+ */
+function releasedLines(tasks, { cli = 'ravenseat', now = Date.now() } = {}) {
+  const list = releasedList(tasks, now);
+  if (!list.length) return [];
+  const parts = list.map((x) => `${x.id} (${x.files.length === 1 ? x.files[0] : `${x.files.length} files`})`);
+  return [
+    `RELEASED by parked tasks: ${parts.join(', ')}; they block no other task until ${cli} continue <id> claims them ` +
+      'again (or waits while another task owns one).',
+  ];
+}
+
+/**
+ * The claim check for `continue` (PARK-RELEASE-1): the first conflict between a parked task and an active task that
+ * holds its claims (activeFor without the task itself), or null when its files are free. Never steals: the caller keeps
+ * the task waiting while this is not null.
+ * @returns {ReturnType<typeof conflictPart>}
+ */
+function claimConflict(o, tasks) {
+  for (const a of tasks.filter((x) => x !== o && x.id !== o.id && ACTIVE.has(x.status) && !releasedNow(x))) {
+    const k = conflictPart(o, a);
+    if (k) return k;
+  }
+  return null;
 }
 
 /** The successors per task: id → the ids that have it in `depends_on` (for successors; build it once for many calls). */
@@ -449,6 +503,10 @@ module.exports = {
   blockerParts,
   blockers,
   mergeWaitingOn,
+  releasedNow,
+  releasedList,
+  releasedLines,
+  claimConflict,
   childrenMap,
   successors,
   lockUpCount,

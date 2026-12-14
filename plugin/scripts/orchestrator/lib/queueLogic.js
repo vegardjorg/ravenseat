@@ -79,7 +79,7 @@ const {
 const { validate, validateNewField, dependencyCycles, cycleError } = require('./logic/validate.js');
 const {
   fileOverlap, conflictPart, conflict, blockerParts, blockers, mergeWaitingOn, childrenMap, successors, lockUpCount, contenders, dbKey,
-  readsMode, readsOverlaps,
+  readsMode, readsOverlaps, releasedNow, releasedList, releasedLines, claimConflict,
 } = require('./logic/conflicts.js');
 const {
   blockersWithPause, WITHOUT_AREA, FOCUS_REST, areaFor, parseStep, stepMatch, focusApplies, ownStep, parkedNow,
@@ -114,7 +114,7 @@ const {
 } = require('./logic/edit.js');
 const {
   setFocus, removeFocus, addFocusStep, removeFocusStep, FOCUS_PLAN_MAX, FOCUS_STEPS_MAX, FOCUS_STEPS_ERROR, saveFocusPlan, focusStatus, evaluateFocusStep, focusWithoutDone, cleanFocus,
-  restText, focusCleanLines, setArea, areaOverview, park, proceed, focusEnd, syncFocusEnd, dropFocusEndQuestions,
+  restText, focusCleanLines, setArea, areaOverview, park, proceed, waitsLines, reclaimReady, focusEnd, syncFocusEnd, dropFocusEndQuestions,
   focusEndLine,
 } = require('./logic/focus.js');
 const {
@@ -314,6 +314,12 @@ module.exports = {
   areaOverview,
   park,
   continue: proceed,
+  waitsLines,
+  reclaimReady,
+  releasedNow,
+  releasedList,
+  releasedLines,
+  claimConflict,
   migrBlockText,
   pickable,
   pick,

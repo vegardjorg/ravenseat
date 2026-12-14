@@ -575,6 +575,8 @@ export function cmdContinue() {
   });
   if (r.still.length) console.log(`Off hold: ${r.still.join(', ')}`);
   if (r.notParked.length) console.log(`Was not parked: ${r.notParked.join(', ')}`);
+  // PARK-RELEASE-1: a file another active task owns now is never taken; the task waits with the blocker named.
+  for (const l of L.waitsLines(r.waits, { cli: CLI, tasks: read().tasks })) console.log(l);
   if (undoHint()) console.log(undoHint());
   // SLOT-FREE-1 fix round 3 (M1): a continued review task takes its slot back, also when the slots are full. One
   // warning line then (run.mjs overSlotWarning has the same wording); no hard cap.

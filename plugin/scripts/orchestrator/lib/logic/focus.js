@@ -14,7 +14,7 @@
 
 const { PID_PATTERN, estimate, utcText, isExternalRow, isBatched, openTask, openQuestion } = require('./base.js');
 const { projectFor, projectPaused, projectOverview, withIndex } = require('./projects.js');
-const { blockerParts, blockers } = require('./conflicts.js');
+const { blockerParts, blockers, claimConflict } = require('./conflicts.js');
 const {
   WITHOUT_AREA, OLD_WITHOUT_AREA, FOCUS_REST, FOCUS_MAX_TEXT, areaFor, parseStep, stepMatch, ownStep, parkedNow, rankingContext,
   focusSpace, parseToDate, stepTitle, focusText, focusApplies, focusRanEmpty, focusContinues, focusEndQuestionId,
@@ -1036,12 +1036,13 @@ function park(queue, ids, { by, reason = null, to = null, now = new Date().toISO
 /**
  * Takes tasks off hold (queue.mjs continue). Unknown ids are errors (nothing is changed); one that was not parked is reported.
  * A task held in review is continued only by the owner or the orchestrator (`by`; an agent is refused, all or nothing).
- * @returns {{ error: string[], still?: string[], notParked?: string[] }}
+ * @returns {{ error: string[], still?: string[], notParked?: string[], waits?: { id: string, with: string, text: string }[] }} (`waits` only when a file is taken)
  */
-function proceed(queue, ids, { by = null } = {}) {
+function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {}) {
   const list = [...new Set(ids ?? [])];
   if (!list.length) return { error: ['continue <id> …'] };
-  const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
+  const tasks = queue.tasks ?? [];
+  const perId = new Map(tasks.map((o) => [o.id, o]));
   const error = list.filter((id) => !perId.has(id)).map((id) => `unknown task ${id}`);
   if (error.length) return { error };
   const heldOnes = list.filter((id) => perId.get(id).parked && perId.get(id).status === RH.HOLD_STATUS);
@@ -1049,14 +1050,66 @@ function proceed(queue, ids, { by = null } = {}) {
   if (actor) return { error: [actor] };
   const still = [];
   const notParked = [];
+  // PARK-RELEASE-1: a parked task released its file claims. `continue` claims them again when they are free; when an
+  // active task owns one now, it waits with the blocker named and never steals.
+  const waits = [];
   for (const id of list) {
     const o = perId.get(id);
-    if (o.parked) {
+    if (!o.parked) {
+      notParked.push(id);
+      continue;
+    }
+    if (o.status === RH.HOLD_STATUS) {
+      // A held review task: it stays released (parked, so merges skip it) with the claim asked for; fill claims it
+      // again by itself once the owner is done (reclaimReady).
+      const k = claimConflict(o, tasks);
+      if (k) {
+        o.parked = { ...o.parked, reclaim: { at: now, with: k.with, text: k.text } };
+        waits.push({ id, with: k.with, text: k.text });
+        continue;
+      }
       delete o.parked;
       still.push(id);
-    } else notParked.push(id);
+      continue;
+    }
+    // A waiting or proposed task: an ordinary waiting task again; its blockers name an owner that holds a file.
+    delete o.parked;
+    still.push(id);
+    const k = claimConflict(o, tasks);
+    if (k) waits.push({ id, with: k.with, text: k.text });
   }
-  return { error: [], still, notParked };
+  return { error: [], still, notParked, ...(waits.length ? { waits } : {}) };
+}
+
+/**
+ * The lines for the tasks `continue` left waiting (proceed `waits`): "WAITS <id>: <conflict>; …".
+ * @param {{ id: string, text: string }[]} waits
+ */
+function waitsLines(waits, { cli = 'ravenseat', tasks = [] } = {}) {
+  const perId = new Map((tasks ?? []).map((o) => [o.id, o]));
+  return (waits ?? []).map((w) =>
+    perId.get(w.id)?.status === RH.HOLD_STATUS
+      ? `WAITS ${w.id}: ${w.text}; its files stay released (held, nothing stolen), and ${cli} fill claims them again ` +
+        'when that task is done'
+      : `WAITS ${w.id}: ${w.text}; it waits as an ordinary waiting task until that task is done`,
+  );
+}
+
+/**
+ * PARK-RELEASE-1: claims again for the held tasks `continue` left waiting (parked.reclaim) whose files are free now:
+ * takes them off hold (as proceed does) and returns the ids. Called by fill under the lock. Mutates the queue.
+ * @returns {string[]}
+ */
+function reclaimReady(queue, now = Date.now()) {
+  const tasks = queue?.tasks ?? [];
+  const out = [];
+  for (const o of tasks) {
+    if (o.status !== RH.HOLD_STATUS || !o.parked?.reclaim || !parkedNow(o, now)) continue;
+    if (claimConflict(o, tasks)) continue;
+    delete o.parked;
+    out.push(o.id);
+  }
+  return out;
 }
 
 module.exports = {
@@ -1082,4 +1135,6 @@ module.exports = {
   areaOverview,
   park,
   proceed,
+  waitsLines,
+  reclaimReady,
 };
