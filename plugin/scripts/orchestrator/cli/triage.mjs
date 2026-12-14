@@ -88,8 +88,9 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
     const o = queue.tasks.find((x) => x.id === s.id);
     const m = readMission(o);
     const prompt = path.join(scratch, `triage-${o.id}.md`);
-    // The plan review on the same step (DR-1): the checklist joins the prompt, one agent for both.
-    const planReview = s.plan ? { zones: s.zones ?? [] } : null;
+    // The plan review on the same step (DR-1): the checklist joins the prompt, one agent for both. TOKEN-18: with a
+    // PLANREVIEW part the agent's message has the larger budget (lib/queueTriage.js triageStep, answerBudget).
+    const { planReview, agent } = T.triageStep({ ...s, id: o.id }, prompt);
     fs.writeFileSync(
       prompt,
       T.triagePrompt(o, {
@@ -102,8 +103,7 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
         planReview,
       }) + '\n',
     );
-    // TOKEN-18: with a PLANREVIEW part the answer budget is larger (lib/queueTriage.js answerBudget).
-    agents.push({ id: o.id, subagent_type: T.TRIAGE, prompt, message: T.triageMessage(o.id, prompt, { planReview }) });
+    agents.push(agent);
     lines.push(`  ${o.id}: ${s.reason}. Prompt ${prompt}`);
   }
   const plans = steps.filter((s) => s.plan).length;
@@ -194,6 +194,11 @@ export function cmdTriage() {
       console.log(
         `${id}: plan review ask names no file, so it is not recorded as ok: sent back for clarification. ${id} does ` +
           `not start; the next fill (or ${CLI} triage ${id} --prompt) asks the helper again with its note quoted.`,
+      );
+    else if (p.fallback)
+      console.log(
+        `${id}: plan review ask names no file again, after a clarification round: recorded as notes. The ask is added ` +
+          'to the mission (PLAN REVIEW in the track block); it can start.',
       );
     else if (p.dropped) console.log(`${id}: plan review ${plan} dropped: the note names no file (a path, file:line or not), so it counts as ok.`);
     else if (p.question)

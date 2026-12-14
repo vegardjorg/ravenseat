@@ -132,6 +132,20 @@ describe('one step with the triage', () => {
     const plan = T.triagePrompt(risky(), { reason: 'x', base: 'main', planReview: { zones: [] } });
     expect(plain).toMatch(/At most about 800 characters\. Do not repeat the task, the mission or this prompt/);
     expect(plan).toMatch(/At most about 1,600 characters\./);
+    // Review round 1 (gap L3): the zone case, 2,000 in the message and the prompt.
+    expect(T.triageMessage('DB1', 'p.md', { planReview: { zones: [zone] } })).toMatch(/at most approx\. 2,000 characters \(the TRIAGE and the PLANREVIEW part\)\./);
+    expect(T.triagePrompt(risky(), { reason: 'x', base: 'main', planReview: { zones: [zone] } })).toMatch(/At most about 2,000 characters\./);
+  });
+
+  it('TOKEN-18 r1: the step writeTriageSteps starts (triageStep) carries the budget in its message', () => {
+    const plan = T.triageStep({ id: 'DB1', plan: true, zones: [] }, 'C:\\s\\triage-DB1.md');
+    expect(plan.planReview).toEqual({ zones: [] });
+    expect(plan.agent).toMatchObject({ id: 'DB1', subagent_type: T.TRIAGE, prompt: 'C:\\s\\triage-DB1.md' });
+    expect(plan.agent.message).toMatch(/at most approx\. 1,600 characters/);
+    expect(T.triageStep({ id: 'DB1', plan: true, zones: [zone] }, 'p.md').agent.message).toMatch(/2,000 characters/);
+    const plain = T.triageStep({ id: 'K1', plan: false }, 'p.md');
+    expect(plain.planReview).toBe(null);
+    expect(plain.agent.message).toMatch(/at most approx\. 800 characters\.$/);
   });
 });
 
@@ -233,6 +247,30 @@ describe('recording the answer (recordPlanReview)', () => {
     expect(q.tasks[0].plan_review.clarify).toBeUndefined();
     expect(PR.needsPlanReview(q.tasks[0], q, { setup: planSetup() }).need).toBe(false);
     expect(PR.clarifyLines(q.tasks[0])).toEqual([]);
+  });
+
+  it('TOKEN-18 r1: a second ask without a file on the same task falls back to notes, no further triage', () => {
+    const q: any = { tasks: [risky()] };
+    const first = PR.recordPlanReview(q, 'DB1', { result: 'ask', note: 'Decide the retention rule first.', setup: planSetup(), now: ago(0) });
+    expect(first.clarify).toBe(true);
+    expect(q.tasks[0].plan_review.clarify_n).toBe(1);
+    expect(PR.clarifyLines(q.tasks[0]).join('\n')).toMatch(/This is the last round/);
+    const again = PR.recordPlanReview(q, 'DB1', { result: 'ask', note: 'Still: decide the retention rule.', setup: planSetup(), now: ago(0) });
+    expect(again).toMatchObject({ error: null, clarify: false, fallback: true, question: null });
+    const o = q.tasks[0];
+    expect(o.plan_review).toMatchObject({ result: 'notes', fallback: 'ask', clarify_n: 1, note: 'Still: decide the retention rule.' });
+    expect(o.plan_review.clarify).toBeUndefined();
+    // The ask is not lost: it is in the mission, and the task can start (no new triage step).
+    expect(o.bonus.at(-1).text).toMatch(/^PLAN REVIEW notes \(2026-11-01\): an ask that named no file after 1 clarification round\(s\): Still/);
+    expect(PR.needsPlanReview(o, q, { setup: planSetup() }).need).toBe(false);
+    expect(T.triageCandidates(q, { now: NOW, setup: T.triageSetup(conf(), q), planSetup: planSetup() })).toEqual([]);
+    expect(PR.summary(o)).toMatch(/^notes \(2026-11-01, an ask without a file after 1 clarification round\(s\)\)/);
+    // Block mode falls back the same way: no owner question for a vague ask.
+    const b: any = { tasks: [risky()] };
+    const block = planSetup({ planReview: { mode: 'block' } });
+    PR.recordPlanReview(b, 'DB1', { result: 'ask', note: 'Vague.', setup: block, now: ago(0) });
+    expect(PR.recordPlanReview(b, 'DB1', { result: 'ask', note: 'Vague again.', setup: block, now: ago(0) }).fallback).toBe(true);
+    expect(b.question ?? {}).toEqual({});
   });
 
   it('refuses an unknown result, a missing note, an unknown or started task', () => {

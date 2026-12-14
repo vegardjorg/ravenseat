@@ -340,6 +340,16 @@ function triageMessage(id, promptPath, { planReview = null } = {}) {
 }
 
 /**
+ * One triage step's plan review part and agent (cli/triage.mjs writeTriageSteps): `step` is a triageCandidates entry
+ * ({ id, plan, zones }). planReview is null without a plan part; the agent's message carries the matching budget.
+ * @returns {{ planReview: { zones: object[] }|null, agent: { id: string, subagent_type: string, prompt: string, message: string } }}
+ */
+function triageStep(step, promptPath) {
+  const planReview = step?.plan ? { zones: step.zones ?? [] } : null;
+  return { planReview, agent: { id: step.id, subagent_type: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview }) } };
+}
+
+/**
  * The triage prompt file: the task, its mission and owned files, and the answer format. `missionText` is the mission
  * (the file's text when the mission is a path); `head` the base branch's commit the check is against.
  */
@@ -447,6 +457,7 @@ module.exports = {
   triageMessage,
   answerBudget,
   ANSWER_ROWS,
+  triageStep,
   triagePrompt,
   verdictStatistics,
   whenText,

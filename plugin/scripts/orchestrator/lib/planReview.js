@@ -25,7 +25,8 @@
 // (TOKEN-18, plans/tokenoptimalisering-arkitektur-2026-12-13.md L12): a shortened answer can lose the file and still
 // carry a real owner point, so it goes back for clarification. It is recorded (plan_review.clarify, the note kept) but
 // does not count as a review: the task stays a triage candidate, does not start, and the next prompt asks the helper to
-// name the file (clarifyLines) or answer ok or notes.
+// name the file (clarifyLines) or answer ok or notes. One round only (CLARIFY_MAX): a second ask without a file is
+// recorded as notes (the ask in the mission bonus) and the task can start, so a vague ask never loops.
 //
 // Pure logic (no file I/O). Used by lib/queueTriage.js and cli/triage.mjs. Tested in lib/__tests__/planReview.test.ts.
 // =============================================================
@@ -50,6 +51,8 @@ const NAMES_FILE = new RegExp(
   ].join('|'),
 );
 const NOTE_MAX = 1500;
+/** TOKEN-18: the clarification rounds for an ask that names no file; the next such ask is recorded as notes. */
+const CLARIFY_MAX = 1;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const ms = (s) => (s ? Date.parse(s) : NaN);
@@ -129,7 +132,8 @@ function clarifyLines(o) {
     'The last plan review answered `PLANREVIEW ask` but named no file, so it did not count and the task did not start.',
     `Its note: "${note}"`,
     'Answer the point again with the `file:line` (or the path) it is about. If you cannot point at a file, answer',
-    '`PLANREVIEW notes` with what you can show, or `PLANREVIEW ok`.',
+    '`PLANREVIEW notes` with what you can show, or `PLANREVIEW ok`. This is the last round: another ask without a file',
+    'is recorded as a note and the task starts.',
   ];
 }
 
@@ -189,6 +193,7 @@ const CHOICES = Object.freeze(['Keep and start anyway', 'Rewrite']);
  * writes it under the lock).
  * @returns {{ error: string|null, question?: string|null, dropped?: boolean, clarify?: boolean, task?: object }}
  *   clarify: an ask that names no file went back for clarification (TOKEN-18); the task does not start on it.
+ *   fallback: the same after CLARIFY_MAX rounds, recorded as notes instead; the task can start.
  */
 function recordPlanReview(queue, id, { result, note = null, setup, by = null, now = new Date().toISOString() } = {}) {
   const L = require('./queueLogic.js');
@@ -205,7 +210,21 @@ function recordPlanReview(queue, id, { result, note = null, setup, by = null, no
   // TOKEN-18: an ask that names no file goes back for clarification, never to ok. The note is kept (plan_review.note
   // and a remark) and the review does not count (reviewTime), so the task waits on a new answer.
   if (result === 'ask' && !NAMES_FILE.test(text)) {
-    o.plan_review = { result: 'ask', at: now, clarify: true, note: text, ...(by ? { by: String(by) } : {}) };
+    const rounds = needsClarification(o) ? Number(o.plan_review.clarify_n) || 1 : 0;
+    // Review round 1 (M1): at most CLARIFY_MAX rounds, so a vague ask cannot start a new triage agent on every fill.
+    // After that the ask is recorded as notes (in the mission, so the point is not lost) and the task can start.
+    if (rounds >= CLARIFY_MAX) {
+      const f = L.addToBonus(
+        o,
+        `PLAN REVIEW notes (${day}): an ask that named no file after ${rounds} clarification round(s): ${text} (a read-only review before the start: check the point against the code)`,
+        now,
+      );
+      if (f) return { error: f };
+      o.plan_review = { result: 'notes', at: now, note: text, fallback: 'ask', clarify_n: rounds, ...(by ? { by: String(by) } : {}) };
+      o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ask names no file again, recorded as notes: ${text.slice(0, 200)}`];
+      return { error: null, question: null, dropped: false, clarify: false, fallback: true, task: o };
+    }
+    o.plan_review = { result: 'ask', at: now, clarify: true, clarify_n: rounds + 1, note: text, ...(by ? { by: String(by) } : {}) };
     o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ask names no file, sent back for clarification: ${text.slice(0, 200)}`];
     return { error: null, question: null, dropped: false, clarify: true, task: o };
   }
@@ -263,7 +282,9 @@ function summary(o) {
   const day = typeof r.at === 'string' ? r.at.slice(0, 10) : '?';
   const extra = r.clarify
     ? ', sent back for clarification (it names no file)'
-    : r.dropped
+    : r.fallback
+      ? `, an ask without a file after ${r.clarify_n ?? 1} clarification round(s)`
+      : r.dropped
       ? `, a ${r.dropped} note dropped (it names no file)`
       : r.question
         ? `, owner question ${r.question}`
@@ -276,6 +297,7 @@ module.exports = {
   RESULTS,
   DEFAULTS,
   CHOICES,
+  CLARIFY_MAX,
   FILE_LINE,
   setupOf,
   riskReasons,
