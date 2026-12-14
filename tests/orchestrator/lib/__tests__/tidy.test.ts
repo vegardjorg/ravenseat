@@ -582,6 +582,8 @@ describe('ravenseat tidy: when an agent lock may be lifted (TIDY-LOCK-1, KO-RYDD
     expect(byAgent.reason).toMatch(/active task A-1/);
     const byBranch = T.canUnlockAgentLock({ lockReason: AGENT, branch: 'queue/B-1', tasks: [{ id: 'B-1', status: 'review' }], now: NOW });
     expect(byBranch.reason).toMatch(/active task B-1/);
+    const bySession = T.canUnlockAgentLock({ lockReason: AGENT, tasks: [{ id: 'S-1', status: 'running', attempts: [{ id: 'a1', session_id: 'c4d7d591891494877' }] }], now: NOW });
+    expect(bySession.reason).toMatch(/active task S-1/);
     // A done task with the same agent does not hold the lock.
     expect(T.canUnlockAgentLock({ lockReason: AGENT, tasks: [{ id: 'D-1', status: 'done', agent: 'agent-c4d7d591891494877' }], now: NOW }).ok).toBe(true);
 

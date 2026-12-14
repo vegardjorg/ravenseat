@@ -485,12 +485,16 @@ function isAgentLock(reason) {
   return agentFromLockReason(reason) !== null;
 }
 
-/** The active task whose own fields name the agent (agent-<id> in its agent, worktree or branch), or null. */
+/**
+ * The active task whose own fields name the agent, or null: an attempt's session_id (the agent id, lib/logic/attempt.js),
+ * or agent-<id> in its agent, worktree or branch.
+ */
 function activeTaskOfAgent(agentId, tasks) {
   const needle = `agent-${agentId}`;
   for (const o of tasks ?? []) {
     if (!o || !ACTIVE.has(o.status)) continue;
-    const fields = [o.agent, o.agent_id, o.agentId, o.worktree, o.branch, o.cloud?.branch].filter((x) => typeof x === 'string');
+    const sessions = Array.isArray(o.attempts) ? o.attempts.map((x) => x?.session_id) : [];
+    const fields = [o.agent, ...sessions, o.worktree, o.branch, o.cloud?.branch].filter((x) => typeof x === 'string');
     if (fields.some((x) => x.toLowerCase() === agentId || x.toLowerCase().includes(needle))) return o.id ?? '?';
   }
   return null;
