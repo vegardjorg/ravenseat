@@ -24,7 +24,7 @@ const GATES = path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'gates.mjs');
 const require = createRequire(import.meta.url);
 const FS = require(path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'lib', 'failureSignature.js'));
 
-const ERRORS_OPEN = 'INSP-33: gates.mjs --precheck logs its row without errors (WIRE line pending)';
+const ERRORS_OPEN = null;
 
 /** The parent's env without GIT_*, HOME and RAVENSEAT_* (the child must not read the parent's repo or track). */
 function scrubbedEnv(extra) {
