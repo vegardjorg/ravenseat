@@ -8,6 +8,7 @@
 // running tasks with the remaining time, and the per focus step P50 end. The CLI is run against a temporary queue.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -385,7 +386,7 @@ describe('ravenseat schedule (CLI)', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-schedule-'));
     folders.push(folder);
     const tasks = [task('A'), task('B', { depends_on: ['A'] }), task('C', { class: 'D' })];
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queueOf(tasks)));
+    const { queue: seeded } = seedQueue(folder, { limits: { maxConcurrent: 5 }, projects: {}, tasks: tasks.map((t) => ({ domain: `dom-${t.id}`, mission: `The mission for ${t.id}.`, ...t })) });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, '{}');
     const env = {
@@ -422,6 +423,6 @@ describe('ravenseat schedule (CLI)', () => {
     expect(cli('schedule', '--bogus').code).toBe(2);
     expect(cli('schedule', 'extra').code).toBe(2);
     expect(cli('schedule', '--next', '0').code).toBe(2);
-    expect(JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'))).toEqual(queueOf(tasks));
+    expect(JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'))).toEqual(seeded);
   });
 });

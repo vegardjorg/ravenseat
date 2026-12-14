@@ -15,6 +15,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Bonus = { time: string; text: string };
 type Task = {
@@ -215,18 +216,15 @@ describe('queue.mjs: add/edit reject, state/show give notices, resolve writes th
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'queue-answer-'));
-    const queue: Queue = {
+    seedQueue(folder, {
       tasks: [
         up('A', { waiting_on: ['SP-M8d'] }),
         // Old data: free text from before the block.
         up('B', { status: 'proposed', waiting_on: [FREE_TEXT], added_by: 'X-9' }),
       ],
-      resolved: [],
-      question: registered(),
       limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 },
-      next_migr: 100,
-    };
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(queue));
+      extra: { question: registered(), next_migr: 100 },
+    });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

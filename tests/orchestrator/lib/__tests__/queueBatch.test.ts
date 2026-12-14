@@ -8,6 +8,7 @@
 // (QUEUE_FOLDER), never the real one.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
@@ -604,18 +605,17 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     mkdirSync(join(folder, 'source'));
     for (const id of ['VA-1', 'VA-2'])
       writeFileSync(join(folder, 'source', `${id}.md`), `# ${id}\n\nMission for ${id}.\n`);
-    const queue: Queue = {
+    // VA-3 depends on VA-1 from before (old data); batch pack must redirect it.
+    seedQueue(folder, {
       projects: REGISTER,
-      next_migr: 2840,
+      extra: { next_migr: 2840 },
       tasks: [
         up('VA-1', { batched: true, content_min: 50, mission: join(folder, 'source', 'VA-1.md') }),
         up('VA-2', { batched: true, content_min: 45, mission: join(folder, 'source', 'VA-2.md') }),
         up('VA-3', { depends_on: ['VA-1'] }),
         up('VA-4', { class: 'D' }),
       ],
-    };
-    // VA-3 depends on VA-1 from before (old data); batch pack must redirect it.
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(queue));
+    });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

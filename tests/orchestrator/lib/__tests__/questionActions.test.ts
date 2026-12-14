@@ -8,10 +8,11 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
 function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
@@ -121,7 +122,8 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     }
   }
   const readQueue = (): Queue => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
-  const writeQueue = (q: Queue) => writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+  const writeQueue = ({ tasks, limits, ...extra }: Queue) =>
+    seedQueue(folder, { limits, extra, tasks: tasks.map((t) => ({ domain: 'd', mission: 'm', ...t })) });
   const owned = () => readQueue().tasks.find((t) => t.id === 'OF-1')?.owned_files;
 
   beforeEach(() => {

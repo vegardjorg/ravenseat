@@ -7,6 +7,7 @@
 // of the queue in a temporary folder (fill skips the untriaged task and starts the others, the verdicts, config off).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -281,7 +282,7 @@ function harness(tasks: Task[], config: Record<string, unknown> = {}) {
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', 'README.md']);
   g(['commit', '-q', '-m', 'start']);
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: ago(0), limits: {}, next_migr: 1, resolved: [], tasks }));
+  seedQueue(folder, { now: ago(0), extra: { next_migr: 1 }, tasks });
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify(config));
   fs.mkdirSync(path.join(folder, 'docs'));
