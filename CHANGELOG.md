@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `scripts/precheck-guards.mjs` runs the hermeticEnv, renameGuard and noRawQueueSeed guards on the changed files in about 0.1 s without vitest, so precheck catches them before commit; the guard tests share its scans.
 - the dialog-shape check, OWNER-FIRST/OWNER-ACK and the track-end gate now write a guard row to the time log (guard name and a rule word, never the command), so doctor and the board count them.
 - the guard registry lists the 14 hooks (H-1..H-14) and 14 background checks (B-1..B-14) from the guard inventory, each with what it catches, when it can go, and the time-log rows it counts from.
+- gate rows in the time log record the evidence lock wait (`lock_wait_sec`) and the gate layers that acted on the run (`layers`), and `ravenseat gates --health` prints a count per layer.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.

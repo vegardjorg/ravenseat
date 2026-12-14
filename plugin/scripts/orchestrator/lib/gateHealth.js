@@ -27,11 +27,13 @@
 //     Both are null below MIN_FACTOR_RUNS green timed runs.
 //   - reuse: the GF-6 measurement (lib/gateReuse.js), how many runs an earlier green run on the same tree, setup and
 //     toolchain would have spared. One line; it skips nothing.
+//   - layers (GATE-COUNT-1): per gate layer, the rows whose `layers` name it, over the rows that record `layers`.
 // Pure functions without I/O. Tested in lib/__tests__/gateHealth.test.ts.
 // =============================================================
 'use strict';
 
 const GR = require('./gateReuse.js');
+const { LAYER_IDS } = require('./timeLogRows.js');
 
 /** Runs before "never red" says anything. */
 const MIN_RUNS = 50;
@@ -138,7 +140,32 @@ function gateHealth(rows, { minRuns = MIN_RUNS, window = WINDOW, recent = RECENT
     })
     .sort((a, b) => (b.p95 ?? -1) - (a.p95 ?? -1) || b.runs - a.runs || a.command.localeCompare(b.command));
   const neverRed = commands.filter((c) => c.runs >= minRuns && c.red === 0 && c.flaky === 0);
-  return { runs, minRuns, commands, neverRed, reuse: GR.gateReuse(rows) };
+  return { runs, minRuns, commands, neverRed, reuse: GR.gateReuse(rows), layers: layerCounts(rows) };
+}
+
+/**
+ * GATE-COUNT-1: per gate layer (lib/timeLogRows.js LAYER_IDS) the gate rows that name it in `layers`, over every gate
+ * row that records the field (`recorded`; older rows have none, so they are not counted as "no layer acted").
+ * @returns {{ recorded: number, counts: { layer: string, runs: number }[] }}
+ */
+function layerCounts(rows) {
+  const n = new Map(LAYER_IDS.map((id) => [id, 0]));
+  let recorded = 0;
+  for (const r of rows ?? []) {
+    if (r?.event !== 'gate' || !Array.isArray(r.layers)) continue;
+    recorded++;
+    for (const id of new Set(r.layers)) if (n.has(id)) n.set(id, n.get(id) + 1);
+  }
+  return { recorded, counts: [...n].map(([layer, runs]) => ({ layer, runs })) };
+}
+
+/** The layer lines: one per layer with its count, or one line when no row records layers yet. */
+function layerLines(l) {
+  if (!l?.recorded) return ['Gate layers: no gate run in the time log records its layers yet (runs from GATE-COUNT-1 on do).'];
+  return [
+    `Gate layers (how many of the ${l.recorded} run(s) that record layers each one acted on):`,
+    ...l.counts.map((c) => `  ${c.layer}: ${c.runs} run(s)`),
+  ];
 }
 
 /** The lines for `ravenseat gates --health`. */
@@ -174,7 +201,8 @@ function healthLines(h) {
     );
   if (!h.neverRed.length) out.push(`No command has gone ${h.minRuns} or more runs without a red one.`);
   if (h.reuse) out.push(GR.reuseLine(h.reuse));
+  if (h.layers) out.push(...layerLines(h.layers));
   return out;
 }
 
-module.exports = { MIN_RUNS, WINDOW, RECENT, CALM_FREE_PCT, percentile, rowsFromText, loadFactor, gateHealth, healthLines };
+module.exports = { MIN_RUNS, WINDOW, RECENT, CALM_FREE_PCT, percentile, rowsFromText, loadFactor, gateHealth, healthLines, layerCounts, layerLines };

@@ -30,6 +30,33 @@ describe('gateRow keeps the per-command durations', () => {
   });
 });
 
+describe('gate layer counts (GATE-COUNT-1)', () => {
+  it('one line per layer with its count over the rows that record layers; older rows are not counted', () => {
+    const rows = [
+      gate(0, { gates: ['a'], layers: ['fastLane', 'dynamicBudget'] }),
+      gate(1, { gates: ['a'], layers: ['fastLane'] }),
+      gate(2, { gates: ['a'], layers: [] }),
+      gate(3, { gates: ['a'] }), // an older row without the field
+    ];
+    const h = G.gateHealth(rows);
+    expect(h.layers.recorded).toBe(3);
+    const lines: string[] = G.healthLines(h);
+    expect(lines).toContain('Gate layers (how many of the 3 run(s) that record layers each one acted on):');
+    expect(lines).toContain('  fastLane: 2 run(s)');
+    expect(lines).toContain('  dynamicBudget: 1 run(s)');
+    expect(lines).toContain('  ciProof: 0 run(s)');
+    expect(lines.filter((l) => / run\(s\)$/.test(l) && l.startsWith('  ') && !l.includes(' red, '))).toHaveLength(TL.LAYER_IDS.length);
+  });
+
+  it('says so in one line when no row records layers yet', () => {
+    const lines: string[] = G.healthLines(G.gateHealth([gate(0, { gates: ['a'] })]));
+    expect(lines.filter((l) => l.startsWith('Gate layers'))).toEqual([
+      'Gate layers: no gate run in the time log records its layers yet (runs from GATE-COUNT-1 on do).',
+    ]);
+    expect(lines.some((l) => l.startsWith('  fastLane'))).toBe(false);
+  });
+});
+
 describe('gateHealth', () => {
   it('per command: runs, red, flaky, p50 and p95, slowest first', () => {
     const rows = [

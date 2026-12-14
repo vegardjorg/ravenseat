@@ -123,6 +123,23 @@ describe('gateRow', () => {
     expect(row.rerun_durations).toEqual({ 'vitest run': 0.034, lint: 12.346 });
     expect(TL.gateRow({ kind: 'quick', durationSec: 1, exit: 0 })).not.toHaveProperty('rerun_durations');
   });
+
+  it('GATE-COUNT-1: layers keeps only known ids, once each, in LAYER_IDS order; absent when not passed', () => {
+    const r = { kind: 'quick', durationSec: 1, exit: 0 };
+    const row = TL.gateRow({ ...r, layers: ['quarantine', 'fastLane', 'typo', 'fastLane', 'delta'] });
+    expect(row.layers).toEqual(['fastLane', 'quarantine', 'delta']);
+    // An empty list is a run where no layer acted, and is kept apart from an older row without the field.
+    expect(TL.gateRow({ ...r, layers: [] }).layers).toEqual([]);
+    expect(TL.gateRow(r)).not.toHaveProperty('layers');
+    expect(TL.gateRow({ ...r, layers: 'fastLane' })).not.toHaveProperty('layers');
+  });
+
+  it('GATE-COUNT-1: lock_wait_sec is the evidence lock wait apart from wait_sec, left out when not measured', () => {
+    const r = { kind: 'full', durationSec: 10, exit: 0 };
+    expect(TL.gateRow({ ...r, waitSec: 30, lockWaitSec: 4 })).toMatchObject({ wait_sec: 30, lock_wait_sec: 4, duration_s: 10 });
+    expect(TL.gateRow({ ...r, lockWaitSec: 0 }).lock_wait_sec).toBe(0);
+    expect(TL.gateRow({ ...r, lockWaitSec: null })).not.toHaveProperty('lock_wait_sec');
+  });
 });
 
 describe('compaction rows', () => {
