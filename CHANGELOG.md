@@ -10,6 +10,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat changelog flagged` lists the changelog lines merge held back for review, with the reason, and `changelog fold` or `changelog drop` settles each one before a release.
 - suite-metric.mjs shows full-suite time per release with a budget check; merged, clean worktrees anywhere on disk are swept after a merge (at most every 30 minutes); a test keeps queue.json written compact.
 - ravenseat's own commits stop with one clear line when commit signing needs a prompt, doctor shows the commit.gpgsign setting, and an optional commits.trailers setting adds trailers such as Signed-off-by to merge commits
+- Clean up plans and Add to queue are documented (the verdicts, the buttons, proposed tasks); queue agents may run the read-only plan cleanup, and --owner-said keeps the owner's confirming chat line with an owner change.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.

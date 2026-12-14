@@ -879,7 +879,7 @@ function readOnlyArgs(args, { flags = [], valued = {}, words = (w) => w.length =
  * The queue commands a queue agent may run (an allow-list; everything else is denied for them). What tracks and the
  * review and helper agents legitimately need (agents/*.md, docs/mission-template.md): the setup and the gates, the
  * read-only views, and the few writes that report upwards (a finding, an owner question, a blocker, deliver). A list
- * value limits the command to those sub-words (`ravenseat plan show|get`). `add` has its own rule (agentAddReason).
+ * value limits the command to those sub-words (`ravenseat plan show|get|cleanup`). `add` has its own rule (agentAddReason).
  */
 const AGENT_QUEUE_COMMANDS = Object.freeze({
   'prepare-track': true,
@@ -897,7 +897,8 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   question: true,
   block: true,
   deliver: true,
-  plan: ['show', 'get'],
+  // PC-1b: `plan cleanup [--json]` only reads (cli/plans.mjs planCleanup: git log on the base branch and the plan check).
+  plan: ['show', 'get', 'cleanup'],
   // The project catalog (lib/catalog.js): read it and search it (find, lib/catalogIndex.js) before writing a helper or
   // picking a library; init, accept and index are the owner's.
   catalog: ['show', 'check', 'find'],
@@ -926,7 +927,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), setup --dry, heavy -- <command>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the
@@ -1076,6 +1077,10 @@ function agentQueueReason(call, where = {}) {
     if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()) || !PLAIN.test(String(who ?? '')))
       return withNext(`A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`, askNext(where));
   }
+  // OWNER-SAID (lib/approvalAsk.js ownerSaidSplit): the owner's confirming chat line is the main session's to record; a
+  // queue agent never quotes the owner, even on a command where the change log would not keep it.
+  if (call.args.some((x) => x === '--owner-said' || String(x).startsWith('--owner-said=')))
+    return withNext('A queue agent never records the owner\'s word (`--owner-said`); ask the owner with ravenseat question.', askNext(where));
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed)

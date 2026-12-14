@@ -950,7 +950,73 @@ function permissionHookFindings(files) {
   return out;
 }
 
+// OWNER-SAID (owner 10.12.2026, with approvals.ask off): "it is by owner by definition when I accepted a proposal here in
+// the chat; we do not need an external audit trail, store my confirming chat line so we can troubleshoot". An owner-marked
+// command (--by owner, --set-by owner, --by theBoard) may carry `--owner-said "<the owner's chat line>"`; the CLI takes
+// the flag out of its arguments before any command reads them (ownerSaidSplit, so the text is never a positional id),
+// hands the line on in RAVENSEAT_OWNER_SAID (a child of `ravenseat apply` sees it too, like RAVENSEAT_CHANGE_GROUP), and
+// the change log entry keeps it as owner_said (ownerSaidEntry). Without the flag nothing changes and nothing is refused.
+// A record for troubleshooting, not a proof: it never makes a command pass that would not pass without it.
+/** The flag, the environment variable that carries the line to the change log, and its length cap. */
+const OWNER_SAID_FLAG = '--owner-said';
+const OWNER_SAID_ENV = 'RAVENSEAT_OWNER_SAID';
+const OWNER_SAID_MAX = 500;
+
+/** The chat line as stored: control characters as spaces, whitespace folded, cut to OWNER_SAID_MAX; '' when empty. */
+function ownerSaidText(value) {
+  const t = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.length > OWNER_SAID_MAX ? `${t.slice(0, OWNER_SAID_MAX - 1)}…` : t;
+}
+
+/**
+ * Takes `--owner-said <line>` and `--owner-said=<line>` out of a command's arguments. The last one given wins. A flag
+ * with no value (the end, or the next word is a flag) is dropped and the next word stays an argument.
+ * @param {string[]} argv the arguments after the script (process.argv.slice(2))
+ * @returns {{ args: string[], said: string|null }}
+ */
+function ownerSaidSplit(argv) {
+  const args = [];
+  let said = null;
+  const list = Array.isArray(argv) ? argv : [];
+  for (let i = 0; i < list.length; i += 1) {
+    const x = String(list[i]);
+    if (x.startsWith(`${OWNER_SAID_FLAG}=`)) {
+      said = ownerSaidText(x.slice(OWNER_SAID_FLAG.length + 1)) || said;
+      continue;
+    }
+    if (x !== OWNER_SAID_FLAG) {
+      args.push(list[i]);
+      continue;
+    }
+    const next = list[i + 1];
+    if (next == null || String(next).startsWith('--')) continue;
+    said = ownerSaidText(next) || said;
+    i += 1;
+  }
+  return { args, said };
+}
+
+/**
+ * The part a change log entry gets from the owner's chat line: `{ owner_said }` when the change is the owner's (by is
+ * owner or theBoard, any case) and a line was given, else nothing. Spread into the entry (lib/logic/edit.js logChange,
+ * lib/queuePlan.js logChange).
+ * @param {string|null} by who made the change
+ * @param {string|undefined} said the line (default: RAVENSEAT_OWNER_SAID, set by the CLI from --owner-said)
+ * @returns {{ owner_said?: string }}
+ */
+function ownerSaidEntry(by, said = typeof process !== 'undefined' ? process.env?.[OWNER_SAID_ENV] : undefined) {
+  if (!OWNER_WORDS.has(String(by ?? '').trim().toLowerCase())) return {};
+  const t = ownerSaidText(said);
+  return t ? { owner_said: t } : {};
+}
+
 module.exports = {
+  OWNER_SAID_FLAG,
+  OWNER_SAID_ENV,
+  OWNER_SAID_MAX,
+  ownerSaidText,
+  ownerSaidSplit,
+  ownerSaidEntry,
   ASK_MODES,
   DENY_MODES,
   setupOf,
