@@ -592,10 +592,20 @@ export function scanCode(text) {
   const specs = [];
   const strings = [];
   const computed = [];
+  // PICK-PATHWORD-1: `words` is `strings` without the one-word literals that are a whole argument of a path builder
+  // (path.join/resolve, join, resolve): path.resolve(__dirname, 'scripts', 'orchestrator', 'queue.mjs') names a folder,
+  // it runs no 'orchestrator' command (513 such literals in 322 tests picked cli/orchestrator.mjs and its imports).
+  const words = [];
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
-    if (t.t === 'str') strings.push(t.v);
-    else if (t.t === 'tpl') strings.push(...templateParts(t.v));
+    if (t.t === 'str') {
+      strings.push(t.v);
+      if (!pathPart(tokens, k)) words.push(t.v);
+    } else if (t.t === 'tpl') {
+      const parts = templateParts(t.v);
+      strings.push(...parts);
+      words.push(...parts);
+    }
     if (t.t !== 'id') continue;
     const prev = tokens[k - 1];
     const next = tokens[k + 1];
@@ -608,7 +618,38 @@ export function scanCode(text) {
       else if (!envSeam(tokens, k + 2)) computed.push(t.v);
     }
   }
-  return { specs, strings, computed };
+  return { specs, strings, computed, words };
+}
+
+/** Path builders whose one-word arguments are path parts (path.join, path.posix.resolve, join, resolve). */
+const PATH_BUILDER = new Set(['join', 'resolve']);
+
+/**
+ * Is the string token at k a whole argument of a path builder call: join(ROOT, 'orchestrator', 'queue.mjs')? The token
+ * must stand alone between ( or , and , or ), and the call's ( must follow `join` or `resolve` (a.join or a bare call).
+ */
+function pathPart(tokens, k) {
+  if (!(isP(tokens[k - 1], '(') || isP(tokens[k - 1], ','))) return false;
+  if (!(isP(tokens[k + 1], ')') || isP(tokens[k + 1], ','))) return false;
+  // walk back to the ( that opens this argument list
+  let depth = 0;
+  for (let j = k - 1; j >= 0; j--) {
+    const t = tokens[j];
+    if (t.t !== 'punc') continue;
+    if (t.v === ')' || t.v === ']' || t.v === '}') depth++;
+    else if (t.v === '[' || t.v === '{') {
+      if (depth === 0) return false; // an array or object literal, not a call's arguments
+      depth--;
+    } else if (t.v === '(') {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      const callee = tokens[j - 1];
+      return callee?.t === 'id' && PATH_BUILDER.has(callee.v);
+    }
+  }
+  return false;
 }
 
 /**
@@ -632,7 +673,7 @@ export function blobSha(text) {
 }
 
 const strArray = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string');
-const validScan = (s) => !!s && typeof s === 'object' && strArray(s.specs) && strArray(s.strings) && strArray(s.computed);
+const validScan = (s) => !!s && typeof s === 'object' && strArray(s.specs) && strArray(s.strings) && strArray(s.computed) && strArray(s.words);
 const validEntries = (e) => !!e && typeof e === 'object' && !Array.isArray(e);
 
 /**
@@ -2409,7 +2450,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
     if (typeof text !== 'string') continue;
     const inTests = underTests(p);
     if (isCode(p)) {
-      const { specs, strings, computed } = scanOf(p, text);
+      const { specs, strings, computed, words } = scanOf(p, text);
       for (const s of specs) for (const target of resolve(p, s, exists)) addDep(p, target);
       for (const s of strings) {
         if (/^\.\.?\//.test(s)) for (const target of resolve(p, s.split(/[?#]/)[0], exists)) addDep(p, target);
@@ -2423,7 +2464,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
         const inStrings = new Set(strings.flatMap((s) => [...namesIn(s)]));
         const stopped = (target) => stop.names.some((n) => (n.includes('/') ? target === n || target.endsWith(`/${n}`) : base(target) === n));
         const keep = (n, target) => !(isTest(target) && !inStrings.has(n)) && !stopped(target);
-        mentionEdges(p, [text], strings, false, undefined, null, keep);
+        mentionEdges(p, [text], words, false, undefined, null, keep);
         // TSTL-1: a listing counts only when it can list the repo (listsRepoFolders), not a temp folder the test made
         if (computed.length) {
           treeReaderTests.add(p);
@@ -2442,7 +2483,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
         // source that names one mostly reads it, through a table of names the path rule cannot follow.
         const use = { runs: runsProcesses(text), reads: READS.test(text) };
         const readKeep = use.runs ? null : (n, target) => !CODE_EXT.test(target) || readsFile(p, target);
-        if (p !== PICKER) mentionEdges(p, strings, strings, true, use, text, readKeep);
+        if (p !== PICKER) mentionEdges(p, strings, words, true, use, text, readKeep);
         if (computed.length) computedIn.set(p, computed[0]);
         if (listsFiles(text) && LOCATES_ITSELF.test(text)) {
           treeReaderSources.add(p);
