@@ -143,7 +143,7 @@ describe('the loop lines (rescue on)', () => {
     expect(l.loop).toBe(`/loop 5m ${l.prompt}`);
     expect(l.cron).toBe('*/5 * * * *');
     expect(l.prompt).toMatch(/C:\/p\/docs\/pulse-checklist\.md/);
-    expect(l.prompt).toMatch(/ravenseat pulse-check --include-owner --until 2026-12-10T08:00Z/);
+    expect(l.prompt).toMatch(/ravenseat pulse-check --agent --include-owner --until 2026-12-10T08:00Z/);
     // The away loop's own rules read it as the loop's prompt (so the owner-back hook and LOOP END work on it).
     expect(OW.isLoopPrompt(l.prompt)).toBe(true);
     expect(OW.parseUntil(l.until, NOW)).toBe(NOW + 10 * 3600_000);

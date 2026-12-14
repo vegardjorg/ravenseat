@@ -7,7 +7,9 @@
 // dropped in auto mode anyway. So every rule comes from this one function, from a fixed allowlist per group, and
 // nothing else writes them. Practice: allowlist, least privilege, fail closed, one pure function that is easy to test.
 // Claude Code's own matcher enforces the rules; a guard's ask still beats an allow (deny > ask > allow), so overrides
-// such as `ravenseat merge --force-red-gate` keep asking under `Bash(ravenseat merge *)`.
+// such as `ravenseat merge --force-red-gate` keep asking under `Bash(ravenseat merge *)`. That holds with
+// approvals.ask off too: while queueWork is in force, the push guard asks for merge --allow-* / --force*, --by owner
+// and --i-understand on a command these rules cover (PERM-12, owner answer on PERM-9; lib/approvalAsk.js queueWorkOn).
 //
 //   rulesFor({ switches, projectRoot, worktreeRoots, dataFolder, gates })
 //     -> { allow: string[], ask: string[], additionalDirectories: string[] }, each list sorted and without duplicates,
@@ -37,7 +39,10 @@ const QUEUE_READ = Object.freeze([
   'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help',
 ]);
 
-/** Queue commands that change only the local queue; every override (--force, --allow-*, --by owner) still asks. */
+/**
+ * Queue commands that change only the local queue; every override (merge --force* / --allow-*, --by owner,
+ * --i-understand) still asks, also with approvals.ask off (PERM-12: lib/approvalAsk.js reads this list).
+ */
 const QUEUE_WORK = Object.freeze([
   'add', 'edit', 'edit-many', 'fill', 'start', 'next', 'receive', 'merge', 'triage', 'gates', 'test', 'question',
   'resolve', 'block', 'unblock', 'park', 'pause', 'resume', 'rank', 'focus', 'finding', 'handover', 'prepare-track',

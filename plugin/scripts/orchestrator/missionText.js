@@ -10,7 +10,9 @@
 //                                client (addendum = its missionAddendum function; Claude Code when it is left out)
 //   toolCatalog({ pkg, bin, cli })  the "Tools here" block (tc1, mission.toolCatalog), from package.json and .bin names
 //   fillClient(text, pieces, eol) fills the <CLIENT_*> placeholders from addendum.template
-//   filterClass(text, k)      keeps only the <!-- class: … --> … <!-- /class --> sections that apply to class k
+//   filterClass(text, k, flags)  keeps only the <!-- class: … --> … <!-- /class --> sections that apply to class k, and
+//                                the <!-- when: … --> sections that hold for the task flags (TOKEN-15)
+//   missionFlags({ task, body, cls })  those flags: fix round, gate task, QA evidence, security (unknown task = all on)
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
 //   sectionPointers(text, read)   appends "(line A–B)" after "file.md § N" and "file.md#heading"
 //   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
@@ -103,6 +105,11 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
       `(\`${require('./lib/projectRoot.js').cliCommand()} show\`, works from the worktree). Never touch what they own.`,
       '',
       // Here and not in the template: a project keeps its own copy of the template, and this reaches it with the plugin update.
+      // TOKEN-15: a fix round gets the one-line form (filterClass, flag fix); the full syntax stays for first rounds.
+      '<!-- when: fix -->',
+      `**New work:** never build it; note it with \`${require('./lib/projectRoot.js').cliCommand()} finding "<title>"\` or propose it (\`${require('./lib/projectRoot.js').cliCommand()} help add\`), and name the id in the report.`,
+      '<!-- /when -->',
+      '<!-- when: !fix -->',
       '**New work you discover** (outside the mission, or a follow-up bug): do not build it, propose it:',
       `\`${require('./lib/projectRoot.js').cliCommand()} add --json '{"id":"<new id>","title":"<short title>","mission":"<what, why, where, how to check it>"}'\`.`,
       'It waits for approval; the owner decides size and priority. A track may have 3 open proposals.',
@@ -111,6 +118,7 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
       `and nothing else in the same command. On Windows, or with quotes in the text, write the JSON to a file in \`<folder>\`${addendum.newWorkWrite ?? ''} and use \`--file\`.`,
       'Mention the id in the report, and a HIGH security finding in its own section.',
       `Noticed something outside your scope? Run \`${require('./lib/projectRoot.js').cliCommand()} finding "<title>" [--detail "..."] [--files a,b]\` instead of fixing it.`,
+      '<!-- /when -->',
     ].join('\n'),
   );
   s = swap(s, '<BRANCH>', '__BRANCH__');
@@ -124,7 +132,12 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
   // since the track agent files ask for the two lines by default. On (the default): the text is unchanged.
   const DS = require('./lib/doorShow.js');
   const doorOn = DS.on(k);
-  if (!doorOn) s = DS.trimTemplate(s);
+  // The sentence is in the full report section and in its fix-round short form (TOKEN-15): trim until none is left.
+  for (let i = 0; !doorOn && i < 4; i++) {
+    const t = DS.trimTemplate(s);
+    if (t === s) break;
+    s = t;
+  }
   const header = [
     '## SHARED PROTOCOL FOR TRACKS FROM THE WORK QUEUE (binding)',
     '',
@@ -134,13 +147,25 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
       'below are selected for it.',
     `Base branch: ${CODE}${base}${CODE}. Quick gate: ${gateText(k.gates?.quick)}. ` +
       `Full gate: ${gateText(k.gates?.full)}.`,
-    // tc1 (mission.toolCatalog): the "Tools here" block (toolCatalog), when the caller read one.
-    ...(tools ? [tools.replace(/\n$/, '')] : []),
+    // tc1 (mission.toolCatalog): the "Tools here" block (toolCatalog), when the caller read one. TOKEN-15: a fix round
+    // keeps its gate, test and always lines; the package lists stay for first rounds.
+    ...(tools ? toolSections(tools.replace(/\n$/, '')) : []),
     ...(doorOn ? [] : [DS.OFF_TRACK]),
     '',
     '',
   ].join('\n');
   return header + s.replace(/^## Common protocol[^\n]*\n/, '');
+}
+
+// The "Tools here" lines that only list package names (toolCatalog): a fix round leaves them out.
+const TOOL_LIST_LINE = /^- (?:npm run|devDependencies|node_modules\/\.bin): /;
+
+/** The tools block as when sections: whole for a first round, without the name lists for a fix round. */
+function toolSections(tools) {
+  const lines = String(tools).split('\n');
+  const short = lines.filter((l) => !TOOL_LIST_LINE.test(l));
+  if (short.length === lines.length) return [tools];
+  return ['<!-- when: fix -->', ...short, '<!-- /when -->', '<!-- when: !fix -->', tools, '<!-- /when -->'];
 }
 
 /**
@@ -155,33 +180,86 @@ function templateName(root) {
   return `${path.relative(root, docs).split(path.sep).join('/')}/mission-template.md`;
 }
 
-const START = /^\s*<!--\s*class:\s*([^>]*?)\s*-->\s*$/;
-const END = /^\s*<!--\s*\/class\s*-->\s*$/;
+const START = /^\s*<!--\s*(class|when):\s*([^>]*?)\s*-->\s*$/;
+const END = /^\s*<!--\s*\/(class|when)\s*-->\s*$/;
+
+/**
+ * TOKEN-15: the task facts the `<!-- when: … -->` sections of the shared protocol are chosen by. The defaults are the
+ * full first-round text (no fix-round short forms, every rare section in), so a caller that knows nothing (a wave
+ * without a queue task, a project's own older template) gets what it always got.
+ *   fix       a fix round (the track block has "## Fix round N for"): the short forms replace the long ones
+ *   gate      a gate task (label `gate`, or a title "Gate: …"): the red-first rules
+ *   evidence  the task has a label in qa.evidenceLabels (the same test as receive: lib/logic/evidence.js)
+ *   security  class D+ or a `security` label: the three-line threat model
+ */
+const DEFAULT_FLAGS = Object.freeze({ fix: false, gate: true, evidence: true, security: true });
+
+/**
+ * The flags for one mission from its task and track block. Pure. With no task the metadata is unknown, so gate,
+ * evidence and security stay on (the whole text); fix follows the block alone (resume.js writes the heading).
+ * @param {{ task?: object|null, body?: string, cls?: string|null, evidenceLabels?: string[] }} o
+ */
+function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['visual'] } = {}) {
+  const fix = FIX_ROUND_HEADING.test(String(body ?? ''));
+  if (!task || typeof task !== 'object') return { ...DEFAULT_FLAGS, fix };
+  const labels = Array.isArray(task.labels) ? task.labels.filter((x) => typeof x === 'string') : [];
+  const wanted = Array.isArray(evidenceLabels) ? evidenceLabels : ['visual'];
+  return {
+    fix,
+    gate: labels.includes('gate') || /^\s*Gate:/i.test(String(task.title ?? '')),
+    evidence: wanted.some((l) => labels.includes(l)),
+    security: cls === 'D+' || !CLASSES.includes(cls) || labels.includes('security'),
+  };
+}
+
+/** The flags as one short text for make-mission's line ("fix round; no gate, evidence"). */
+function flagText(flags) {
+  const f = { ...DEFAULT_FLAGS, ...(flags ?? {}) };
+  const off = ['gate', 'evidence', 'security'].filter((k) => !f[k]);
+  return [f.fix ? 'fix round' : 'first round', off.length ? `no ${off.join(', ')}` : ''].filter(Boolean).join('; ');
+}
+
+/** Does a `when:` condition list hold? Every word must: `x` is flags.x, `!x` its opposite; an unknown name counts as on. */
+function whenHolds(words, flags) {
+  return words.every((w) => {
+    const not = w.startsWith('!');
+    const name = not ? w.slice(1) : w;
+    const on = Object.prototype.hasOwnProperty.call(flags, name) ? Boolean(flags[name]) : true;
+    return not ? !on : on;
+  });
+}
 
 /**
  * Keeps only the class sections that apply to the class. An unknown or missing class gives EVERYTHING (safe: nothing
  * binding is dropped). The marker lines are always removed, and three or more line breaks are collapsed to two.
+ * TOKEN-15: `<!-- when: fix -->`, `<!-- when: !fix -->`, `<!-- when: gate -->` … `<!-- /when -->` sections follow the
+ * task flags (missionFlags; left out = DEFAULT_FLAGS, the full first-round text). An unknown class also uses the
+ * defaults, so it keeps the full text on a fix round too.
  * @param {string} text
  * @param {string|null} class K, D, D+ or U
+ * @param {Partial<typeof DEFAULT_FLAGS>|null} [flags]
  */
-function filterClass(text, cls) {
+function filterClass(text, cls, flags = null) {
   const known = CLASSES.includes(cls);
+  const f = known && flags && typeof flags === 'object' ? { ...DEFAULT_FLAGS, ...flags } : DEFAULT_FLAGS;
   const stack = [];
   const out = [];
   for (const l of String(text).split('\n')) {
     const m = l.match(START);
     if (m) {
-      stack.push(m[1].split(/[\s,]+/).filter(Boolean));
+      const words = m[2].split(/[\s,]+/).filter(Boolean);
+      stack.push(m[1] === 'class' ? known ? words.includes(cls) : true : whenHolds(words, f));
       continue;
     }
-    if (END.test(l)) {
-      if (!stack.length) throw new Error('<!-- /class --> without a start');
+    const e = l.match(END);
+    if (e) {
+      if (!stack.length) throw new Error(`<!-- /${e[1]} --> without a start`);
       stack.pop();
       continue;
     }
-    if (!known || stack.every((list) => list.includes(cls))) out.push(l);
+    if (stack.every(Boolean)) out.push(l);
   }
-  if (stack.length) throw new Error('<!-- class: … --> without <!-- /class -->');
+  if (stack.length) throw new Error('<!-- class: … --> or <!-- when: … --> without its end marker');
   return out.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
@@ -534,6 +612,50 @@ function readFirstBlock(list) {
   return l.length ? [READ_FIRST_HEADING, ...l.map((p) => `- ${p}`)].join('\n') : '';
 }
 
+// ---- TOKEN-15 (review L11): sizes in the read-first list ----
+// A first turn that opens every listed file whole made small tasks dear in all later turns (29 whole reads of over
+// 10,000 chars). The list keeps its one heading and its entries (lib/readFirstReminder.js reads them), but a big file is
+// named with its size: one with a range or section stays in place with "read this range, widen it when needed", one
+// without moves to the end as a reference to grep first. Small files are unchanged, so a small mission keeps its bytes.
+const BIG_FILE_LINES = 300;
+
+/** The file of one read-first entry ("a.md:3-9", "a.md § 2 (line 3–9)", "`a b.md`"), without its range. */
+function entryFile(entry) {
+  let s = String(entry ?? '').trim();
+  const quoted = /^`([^`]+)`/.exec(s);
+  if (quoted) return quoted[1].trim();
+  s = s.replace(/\s*\(line[^)]*\)\s*$/i, '').replace(/\s*§.*$/, '').replace(/#.*$/, '');
+  return s.replace(/:\d+(?:[-–]\d+)?$/, '').trim();
+}
+
+/**
+ * The read-first block with sizes for big files (TOKEN-15). `linesOf(file)` gives the line count of an entry's file, or
+ * null when unknown (the entry is then left as it is). Pure; a linesOf that throws counts as unknown.
+ * @param {string} block the readFirstBlock text (after sectionPointers)
+ * @param {(file: string) => number|null} linesOf
+ * @param {number} [big] the line count above which a file counts as big
+ */
+function readFirstSizes(block, linesOf, big = BIG_FILE_LINES) {
+  const lines = String(block ?? '').split('\n');
+  if (lines[0] !== READ_FIRST_HEADING || typeof linesOf !== 'function') return String(block ?? '');
+  const keep = [];
+  const refs = [];
+  for (const l of lines.slice(1)) {
+    const m = /^- (.+)$/.exec(l);
+    let n = null;
+    try {
+      n = m ? linesOf(entryFile(m[1])) : null;
+    } catch {
+      n = null; // an unreadable file keeps its plain entry
+    }
+    if (!m || !Number.isInteger(n) || n <= big) keep.push(l);
+    else if (/:\d+(?:[-–]\d+)?$|\(line [^)]*\)$|§/.test(m[1]))
+      keep.push(`${l} (lines: ${n} in all; read this range, widen it when callers or side effects need it)`);
+    else refs.push(`${l} (lines: ${n}; reference: ${CODE}grep -n${CODE} first, then Read a range)`);
+  }
+  return [lines[0], ...keep, ...refs].join('\n');
+}
+
 /** The start of the line for a private document: the agent asks for an excerpt instead of opening the file. */
 const PRIVATE_LINE = 'Private, ask the orchestrator for an excerpt (do not open it):';
 
@@ -706,6 +828,8 @@ module.exports = {
   withoutGateNoise,
   readFirstList,
   readFirstBlock,
+  readFirstSizes,
+  BIG_FILE_LINES,
   privateBlock,
   repoFileExists,
   repoFileRoot,
@@ -713,6 +837,9 @@ module.exports = {
   makeQueueCommon,
   fillClient,
   filterClass,
+  DEFAULT_FLAGS,
+  missionFlags,
+  flagText,
   classFromBlock,
   sectionArea,
   sectionPointers,

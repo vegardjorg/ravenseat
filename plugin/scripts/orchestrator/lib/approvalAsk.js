@@ -50,6 +50,14 @@
 // writes ask (pushGuard ghWriteFinding), an owner-mode push asks (push.ownerAsk), and a GitHub write's --post asks
 // (rule outbound-github: overrideFinding with ask false keeps only that rule).
 //
+// PERM-12 (owner answer on PERM-9, 12.12, choice 1): with the Permission prompts group queueWork in force
+// (permissions.enabled and permissions.queueWork, queue.json on top of queue.config.json), the allow rules
+// `ravenseat merge *`, `ravenseat add *` ... in settings.local.json would pass an override without Claude Code's own
+// prompt. So with approvals.ask off and queueWork on, the override flags on a call those rules cover still ask, like the
+// permission grant: merge --allow-* / --force* (override-flag), --by owner / --set-by owner (override-by-owner) and
+// --i-understand (override-weaken). The ordinary call stays quiet, so the allow still saves the prompt it was made for.
+// A caller that passes no queueWork keeps the ASK-OFF answer above (queueWorkOn tells the hook).
+//
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
 // every prompt into a denial, and bypassPermissions is not documented for a hook's ask, so in those two the guard
@@ -79,6 +87,19 @@ const DENY_MODES = Object.freeze(['dontAsk', 'bypassPermissions']);
  */
 function setupOf(cfg) {
   return { ask: cfg?.approvals?.ask === true, post: true };
+}
+
+/**
+ * PERM-12: true when the Permission prompts group queueWork is in force, so the allow rules lib/permissionRules.js
+ * writes for it cover the queue's work commands: permissions.enabled and permissions.queueWork both exactly true, from
+ * queue.config.json with queue.json's permissions on top (lib/permissionSync.js switchesFor, the same reading the
+ * rules are written from). Only an exact true counts, as in rulesFor.
+ * @param {object} cfg the config (lib/queueConfig.js config)
+ * @param {object|null} [queue] queue.json, or null when it is not read
+ */
+function queueWorkOn(cfg, queue) {
+  const s = require('./permissionSync.js').switchesFor(cfg, queue);
+  return s.enabled === true && s.queueWork === true;
 }
 
 /** The tail every approval reason ends with: who should say yes, and the setting. */
@@ -307,6 +328,20 @@ const GRANT_TOKEN = /\bsettings\s+set\s+\S*permissions\./i;
 
 /** The rules that ask whatever approvals.ask says (ASK-OFF keeps them): a GitHub write and a permission grant. */
 const ALWAYS_RULES = new Set(['outbound-github', 'permission-grant']);
+
+/** PERM-12: the rules that also ask with approvals.ask off while queueWork is on, on a call its allow rules cover. */
+const QUEUE_WORK_RULES = new Set(['override-flag', 'override-by-owner', 'override-weaken']);
+/** PERM-12: the tokens of those rules, for a line the reading cannot see into (fail closed: any queue call). */
+const QUEUE_WORK_TOKEN = /--allow-|--force|--i-understand|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b/i;
+
+/** PERM-12: the reason's added line when only queueWork makes it ask, so the owner sees why with approvals.ask off. */
+const QUEUE_WORK_NOTE =
+  'It asks with approvals.ask off because permissions.queueWork lets this command run without Claude Code\'s own prompt.';
+
+/** PERM-12: true when the queueWork allow rules (lib/permissionRules.js GROUPS.queueWork) cover this queue command. */
+function queueWorkCovers(name) {
+  return require('./permissionRules.js').GROUPS.queueWork.includes(String(name ?? ''));
+}
 
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
 function outboundKind(name, sub, args) {
@@ -791,14 +826,16 @@ function dataWordsLine(command, platform = process.platform) {
 /**
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * @param {string} command
- * @param {{ boardPort?: number, tipOf?: (id: string) => string|null, platform?: string }} [o] tipOf: the short tip of a
- *   track's branch; platform: process.platform by default (darwin reads heredoc notes the bash 3.2 way)
+ * @param {{ ask?: boolean, queueWork?: boolean, boardPort?: number, tipOf?: (id: string) => string|null,
+ *   platform?: string }} [o] tipOf: the short tip of a track's branch; platform: process.platform by default (darwin
+ *   reads heredoc notes the bash 3.2 way); queueWork: the group is in force (queueWorkOn), read only when ask is false
  */
 function overrideFinding(command, o = {}) {
   // ASK-OFF: with approvals.ask off (o.ask exactly false) only a GitHub write's --post and a permission grant (PERM-6)
   // still ask (also when the reading cannot see them), like a gh write (lib/pushGuard.js ghWriteFinding, gh1 round 5):
   // a post to GitHub and fewer prompts stay the owner's click. A caller that does not pass ask gets every rule.
-  if (o.ask === false) o = { ...o, outboundOnly: true };
+  // PERM-12: with queueWork exactly true, the QUEUE_WORK_RULES on a call its allow rules cover ask too.
+  if (o.ask === false) o = { ...o, outboundOnly: true, queueWork: o.queueWork === true };
   // A heredoc note that is only data (GUARD-ARGV) is judged on its rewritten line. dataWordsLine rewrites only a line
   // whose every command is a queue call, `git commit` or an inert pipe tail, so a line that really defines an alias or
   // a function never gets here; a note that only names one does, and stays data.
@@ -811,12 +848,12 @@ function overrideFinding(command, o = {}) {
   // token anywhere (`alias m='ravenseat merge'; m A-1 --allow-guard`, `m(){ ravenseat "$@"; }; m merge A-1 --force`,
   // or the token inside the body), is the guarded call. The reading does not expand aliases or functions, so the line
   // is judged as one unread queue call.
-  if (!o.outboundOnly && aliasWrapsQueue(command)) {
+  if ((!o.outboundOnly || (o.queueWork && QUEUE_WORK_TOKEN.test(command))) && aliasWrapsQueue(command)) {
     return {
       decision: 'ask',
       rule: 'override-unread',
       approval: true,
-      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session. ${TAIL}`,
+      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${QUEUE_WORK_NOTE}` : ''} ${TAIL}`,
     };
   }
   return findingOf(command, o, false);
@@ -845,14 +882,22 @@ function aliasWrapsQueue(command) {
 const UNREAD = Symbol('unread');
 
 /** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
-function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, answersOf, opsOf, outboundOnly = false } = {}, cleanOnly = false) {
+function findingOf(
+  command,
+  { boardPort = 2000, tipOf, outboundPreview, answersOf, opsOf, outboundOnly = false, queueWork = false } = {},
+  cleanOnly = false,
+) {
   const read = SC.commandList(String(command ?? ''));
   const texts = [];
   let rule = null;
+  // PERM-12: with ask off, a QUEUE_WORK_RULES override still asks on a call the queueWork allow rules cover.
+  const keeps = (o, call) => ALWAYS_RULES.has(o.rule) || (queueWork && QUEUE_WORK_RULES.has(o.rule) && queueWorkCovers(call.name));
+  let viaQueueWork = false;
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
-    if (!o || (outboundOnly && !ALWAYS_RULES.has(o.rule))) continue;
+    if (!o || (outboundOnly && !keeps(o, call))) continue;
+    if (outboundOnly && !ALWAYS_RULES.has(o.rule)) viaQueueWork = true;
     rule = rule ?? o.rule;
     const id = MERGE.has(call.name) ? idsOf(call.args ?? [])[0] : null;
     let tip = null;
@@ -883,11 +928,14 @@ function findingOf(command, { boardPort = 2000, tipOf, outboundPreview, answersO
   // A rewritten line (GUARD-ARGV) counts only when nothing in it is unread, and, when it still names an override token,
   // only when the reading saw all of it (an alias, a function, `start` …): else the line is judged as written.
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
-  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (!outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text))) {
+  const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (queueWork && QUEUE_WORK_TOKEN.test(text)))) {
     rule = 'override-unread';
+    if (!always) viaQueueWork = true;
     texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }
   if (!texts.length) return null;
+  if (viaQueueWork) texts.push(QUEUE_WORK_NOTE);
   return { decision: 'ask', rule, approval: true, reason: `Approval: ${[...new Set(texts)].join(' ')} ${TAIL}` };
 }
 
@@ -1020,6 +1068,7 @@ module.exports = {
   ASK_MODES,
   DENY_MODES,
   setupOf,
+  queueWorkOn,
   forMode,
   awayDeny,
   taskIdsOf,

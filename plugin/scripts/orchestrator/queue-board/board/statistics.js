@@ -20,8 +20,15 @@ function s(tag, attr, ...children) {
   for (const b of children.flat()) if (b != null && b !== false) e.append(b);
   return e;
 }
-/** The tooltip in a chart. */
-const tips = (text) => s('title', { text });
+/**
+ * The tip of a chart element (ST-A): attributes for s(), { 'data-tip': text }, shown by tips.js (TIP-1) at once along a
+ * row of bars and on hover, never a native SVG <title> (slow, unstyled). Spread them into the element's attributes.
+ */
+const tips = (text) => ({ 'data-tip': String(text ?? '') });
+/** "$25", "$2.5", "$0.25": the money axes say their unit (ST-A); axisTop picks a top whose ticks read as their value. */
+const axisMoney = (v) => `$${counts(v, Number.isInteger(v) ? 0 : Number.isInteger(v * 10) ? 1 : 2)}`;
+/** The line a chart draws instead of empty axes when it has no value above zero (ST-A). */
+const emptyChart = (text) => el('p', { class: 'empty graph-empty', text: text ?? 'No data in the window yet.' });
 const CLASS_CSS = { K: 's-K', D: 's-D', 'D+': 's-Dp', U: 's-U' };
 const counts = (x, d = 0) =>
   Number(x ?? 0).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -49,12 +56,13 @@ function roundUp(x) {
  * distinctness only. Self-contained on purpose: lib/__tests__/queueBoardStatsAxis.test.ts runs this function alone.
  */
 function axisTop(max, format) {
-  const plain = /^-?[\d,]*\.?\d+(?: [A-Za-z%]+)?$/;
+  // A money label ("$2.5") is a plain number too (ST-A): the "$" is dropped before the value is compared.
+  const plain = /^\$?-?[\d,]*\.?\d+(?: [A-Za-z%]+)?$/;
   const reads = (top) => {
     const values = [0, top / 2, top];
     const labels = values.map((v) => String(format(v)));
     if (new Set(labels).size < 3) return false;
-    return labels.every((l, i) => !plain.test(l) || Math.abs(Number(l.split(' ')[0].replace(/,/g, '')) - values[i]) < 1e-9);
+    return labels.every((l, i) => !plain.test(l) || Math.abs(Number(l.split(' ')[0].replace(/[$,]/g, '')) - values[i]) < 1e-9);
   };
   const x = max > 0 ? max : 0;
   let first = 1;
@@ -157,7 +165,9 @@ const labelStep = () => (GW < 450 ? 4 : 2);
  * Stacked bars per day. `series`: [{ key, css }]; `stroke`: horizontal line (quota); `line` (optional): one more
  * series drawn as a solid line with points over the bars ({ key, css }), such as "Added" over the finished bars.
  */
-function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line }) {
+function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empty }) {
+  // No value above zero (a quota line alone is no data): the empty line, not three gridlines and 0/1/2 ticks.
+  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0) || (line && (r[line.key] ?? 0) > 0))) return emptyChart(empty);
   const B = GW;
   const H = 200;
   const V = 52;
@@ -187,7 +197,7 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line }) {
   const width = Math.max(4, step * 0.7);
   rows.forEach((r, i) => {
     const x = V + i * step + (step - width) / 2;
-    const g = s('g', null, tips(tipsFor(r)));
+    const g = s('g', tips(tipsFor(r)));
     let bottom = 0;
     for (const se of series) {
       const v = r[se.key] ?? 0;
@@ -219,13 +229,7 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line }) {
     );
   }
   if (stroke)
-    svg.append(
-      s(
-        'line',
-        { x1: V, x2: B - HO, y1: y(stroke.val), y2: y(stroke.val), class: stroke.css },
-        tips(stroke.tips),
-      ),
-    );
+    svg.append(s('line', { x1: V, x2: B - HO, y1: y(stroke.val), y2: y(stroke.val), class: stroke.css, ...tips(stroke.tips) }));
   return svg;
 }
 
@@ -249,7 +253,8 @@ function valuePlace(barEnd, text, lineXs, edge) {
  * is the end of the axis; without it the axis ends at a round number at or above `max`. The value texts are drawn
  * last, so a text lies on top of the lines, and they move past a line that would cross them.
  */
-function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format }) {
+function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format, empty }) {
+  if (!groups.some((g) => g.rows.some((r) => r.parts.some((d) => d.val > 0)))) return emptyChart(empty);
   const B = GW;
   const V = GW < 450 ? 72 : 96;
   const HO = GW < 450 ? 64 : 84;
@@ -292,7 +297,7 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
           text: r.label,
         }),
       );
-      const chunk = s('g', null, tips(r.tips));
+      const chunk = s('g', tips(r.tips));
       let from = 0;
       for (const d of r.parts) {
         if (!(d.val > 0)) continue;
@@ -315,23 +320,11 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
       y += ROW + BETWEEN;
     }
     for (const st of g.strokes ?? [])
-      svg.append(
-        s(
-          'line',
-          { x1: x(st.val), x2: x(st.val), y1: y0 - 3, y2: y - BETWEEN + 3, class: st.css },
-          tips(st.tips),
-        ),
-      );
+      svg.append(s('line', { x1: x(st.val), x2: x(st.val), y1: y0 - 3, y2: y - BETWEEN + 3, class: st.css, ...tips(st.tips) }));
     y += GROUP - BETWEEN;
   }
   for (const st of strokes)
-    svg.append(
-      s(
-        'line',
-        { x1: x(st.val), x2: x(st.val), y1: TO - 2, y2: H - BU, class: st.css },
-        tips(st.tips),
-      ),
-    );
+    svg.append(s('line', { x1: x(st.val), x2: x(st.val), y1: TO - 2, y2: H - BU, class: st.css, ...tips(st.tips) }));
   svg.append(...values);
   return svg;
 }
@@ -340,7 +333,8 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
  * Lines per day (In versus out). `series`: [{ key, css }]; every series becomes a line with a point per
  * day, and every day has a tooltip over the whole height (like the bar chart).
  */
-function lineGraphAt({ rows, series, tipsFor, format, summary }) {
+function lineGraphAt({ rows, series, tipsFor, format, summary, empty }) {
+  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0))) return emptyChart(empty);
   const B = GW;
   const H = 200;
   const V = 52;
@@ -377,14 +371,7 @@ function lineGraphAt({ rows, series, tipsFor, format, summary }) {
       );
   }
   rows.forEach((r, i) => {
-    svg.append(
-      s(
-        'g',
-        null,
-        tips(tipsFor(r)),
-        s('rect', { x: x(i) - step / 2, y: TO, width: step, height: ph, class: 'match' }),
-      ),
-    );
+    svg.append(s('g', tips(tipsFor(r)), s('rect', { x: x(i) - step / 2, y: TO, width: step, height: ph, class: 'match' })));
     if ((rows.length - 1 - i) % labelStep() === 0)
       svg.append(s('text', { x: x(i), y: H - 8, 'text-anchor': 'middle', text: date(r.day) }));
   });
@@ -396,16 +383,69 @@ const length = (min) =>
   min == null ? 'no data' : min >= 48 * 60 ? `${counts(min / 1440, 1)} d` : duration(min);
 
 /**
- * A chart with its question as the title, the explanation (the colors), a short remark (e.g. how many are excluded) and
- * the "Does this look bad?" line (`advice`, an element from adviceLine).
+ * Whether a chart's advice threshold is crossed (ST-A, review P4 and M5): the reason in words when it is, else null. The
+ * advice line then shows inline under the chart; otherwise it waits in the card's "?" (the same text and setting
+ * buttons). Self-contained on purpose: lib/__tests__/queueBoardStatsS1.test.ts runs this function alone.
+ *   quota       { days: [usd per day], quota }     a day over the daily quota
+ *   fixShare    { share }                           fix rounds over 25 % of the phase cost
+ *   cacheWrite  { share }                           cache write over 30 % of the token cost
+ *   nearCap     { near, total }                     more than 1 in 5 tracks over 80 % of the cap
+ *   gateWait    { waitP95, gateP50 }                the p95 wait for a gate slot longer than the gate's own p50
+ *   queueGrows  { added: [per day], done: [...] }   more added than done in each of the last two weeks (oldest first)
  */
-function graph(title, content, explanation, remark, advice) {
+function chartCrossed(kind, x) {
+  const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+  if (kind === 'quota') {
+    if (!(x.quota > 0)) return null;
+    const over = x.days.filter((u) => u > x.quota).length;
+    return over ? `${many(over, 'day', 'days')} over the daily quota.` : null;
+  }
+  if (kind === 'fixShare') return x.share > 25 ? `Fix rounds are ${x.share} % of the cost.` : null;
+  if (kind === 'cacheWrite') return x.share > 30 ? `Cache write is ${x.share} % of the token cost.` : null;
+  if (kind === 'nearCap') return x.total > 0 && x.near / x.total > 0.2 ? `${x.near} of ${x.total} tracks near the cap.` : null;
+  if (kind === 'gateWait')
+    return x.waitP95 != null && x.gateP50 != null && x.waitP95 > x.gateP50
+      ? `The slow wait (p95 ${x.waitP95} s) is longer than a gate (p50 ${x.gateP50} s).`
+      : null;
+  if (kind === 'queueGrows') {
+    if (x.done.length < 14 || x.added.length < 14) return null;
+    const week = (a, w) => a.slice(a.length - 7 * (w + 1), a.length - 7 * w).reduce((sum, v) => sum + (v ?? 0), 0);
+    return [0, 1].every((w) => week(x.added, w) > week(x.done, w)) ? 'More added than done in each of the last two weeks.' : null;
+  }
+  return null;
+}
+
+/** The advice under a chart whose threshold is crossed: the reason, the registry's `more.text` and its setting buttons. */
+function crossedLine(reason, more) {
+  return el(
+    'p',
+    { class: 'graph-advice' },
+    el('span', { class: 'graph-advice-q', text: `${reason} ` }),
+    more.text,
+    more.settings?.length ? el('span', { class: 'graph-advice-keys' }, more.settings.map(settingButton)) : null,
+  );
+}
+
+/**
+ * A chart card (ST-A): its question as the title with one "?" toggletip (`o.help`, a HELP_TEXTS key: the definition,
+ * the basis, what to do and the setting buttons), the chart, the explanation (the colours), `o.inline` (a short figure
+ * from the data, such as "Fix rounds 18 %") and the advice line only when `o.crossed` (a reason from chartCrossed) is
+ * set. A chart with no data (an .empty line from the builders) shows that line alone: no legend, figure or advice.
+ */
+function graph(title, content, explanation, o = {}) {
+  const empty = !!content?.classList?.contains('empty');
+  const entry = o.help ? helpText(o.help) : null;
   return el(
     'figure',
-    { class: 'graph' },
-    el('figcaption', { text: title }),
+    { class: empty ? 'graph graph-is-empty' : 'graph', 'data-help': o.help ?? null },
+    el(
+      'figcaption',
+      null,
+      el('span', { class: 'graph-title', text: title }),
+      entry ? toggletip(o.help, { label: title }) : null,
+    ),
     content,
-    explanation?.length
+    !empty && explanation?.length
       ? el(
           'ul',
           { class: 'explanation', 'aria-hidden': 'true' },
@@ -422,8 +462,8 @@ function graph(title, content, explanation, remark, advice) {
           ),
         )
       : null,
-    remark ? el('p', { class: 'graph-remark', text: remark }) : null,
-    advice ?? null,
+    !empty && o.inline ? el('p', { class: 'graph-remark', text: o.inline }) : null,
+    !empty && o.crossed && entry?.more?.text ? crossedLine(o.crossed, entry.more) : null,
   );
 }
 
@@ -777,8 +817,9 @@ function transcriptMetricsSection(m, windowDays) {
 }
 
 // ---- The reworked tab (plans/stats-vurdering-2026-11-18.md S2 to S7): a top row of five numbers, then the sections
-// Cost and tokens, Flow, Quality and Machine. Every chart has one question as its title and a "Does this look bad?" line
-// whose buttons open the gear on the setting to change (openSettings, then focusSetting on the row). ----
+// Cost and tokens, Flow, Quality and Machine. Every chart has one question as its title and one "?" whose setting
+// buttons open the gear on the setting to change (openSettings, then focusSetting on the row); its advice shows inline
+// only when the chart's own threshold is crossed (chartCrossed). The tables keep their "Does this look bad?" line. ----
 
 /** A quiet button that opens Settings on one registry row (the gear's own deep link, board/settings.js). */
 function settingButton(key) {
@@ -825,16 +866,18 @@ function dotStripAt({ points, cap, summary }) {
   for (const v of [0, cap])
     svg.append(s('text', { x: x(v), y: H - 6, 'text-anchor': v ? 'middle' : 'start', text: thousand(v) }));
   svg.append(
-    s('line', { x1: x(cap), x2: x(cap), y1: 6, y2: mid + 12, class: 'line-cap' }, tips(`Cap ${thousand(cap)}`)),
+    s('line', { x1: x(cap), x2: x(cap), y1: 6, y2: mid + 12, class: 'line-cap', ...tips(`Cap ${thousand(cap)}`) }),
     s('text', { x: x(cap) - 4, y: 12, 'text-anchor': 'end', text: `cap ${thousand(cap)}` }),
   );
   for (const p of points)
     svg.append(
-      s(
-        'circle',
-        { cx: x(p.end), cy: mid, r: 5, class: `point dot ${p.end > cap * 0.8 ? 's-near' : 's-context'}` },
-        tips(`${p.track ?? 'track'}: ${thousand(p.end)}`),
-      ),
+      s('circle', {
+        cx: x(p.end),
+        cy: mid,
+        r: 5,
+        class: `point dot ${p.end > cap * 0.8 ? 's-near' : 's-context'}`,
+        ...tips(`${p.track ?? 'track'}: ${thousand(p.end)}`),
+      }),
     );
   return svg;
 }
@@ -967,19 +1010,20 @@ function costSectionOf(d) {
           { key: 'dayPart', css: 's-day' },
           { key: 'night', css: 's-night' },
         ],
-        format: (v) => counts(v),
+        format: axisMoney,
         tipsFor: (r) => `${date(r.day)}: ${usd(r.usd)}, of which night ${usd(r.night)}`,
         stroke: n.dailyBudget ? { val: n.dailyBudget, css: 'line-quota', tips: `Daily quota ${usd(n.dailyBudget)}` } : null,
         summary:
           `Cost per day in the last ${d.windowDays} days: ${usd(costTotal)} in total, ${nightShare} % at night (${night})` +
           (n.dailyBudget ? `, daily quota ${usd(n.dailyBudget)}.` : '.'),
+        empty: `No cost logged in the last ${d.windowDays} days.`,
       }),
       [['s-day', 'Day'], ['s-night', `Night (${night})`], ...(n.dailyBudget ? [['line-quota', 'Daily quota', true]] : [])],
-      `USD, API equivalent. ${nightShare} % at night.`,
-      adviceLine('Set or lower the daily quota; a large night share is work the night run can take.', [
-        'limits.dailyBudget',
-        'limits.nightRun',
-      ]),
+      {
+        help: 'stat.chart.costDays',
+        inline: `${nightShare} % at night.`,
+        crossed: chartCrossed('quota', { days: d.costPerDay.map((r) => r.usd), quota: n.dailyBudget }),
+      },
     ),
   ];
   if (c) {
@@ -1005,18 +1049,20 @@ function costSectionOf(d) {
                 ],
               })),
               max: Math.max(0.01, ...c.phases.map((p) => p.build + p.review + p.fix)),
-              format: (v) => counts(v),
+              format: axisMoney,
               summary:
                 'Cost per class split in build, review and fix rounds: ' +
                 c.phases.map((p) => `${p.class} ${usd(p.build + p.review + p.fix)}`).join(', ') +
                 (c.fixShare != null ? `. Fix rounds ${c.fixShare} % of it.` : '.'),
+              empty: 'No measured phase cost yet.',
             })
-          : el('p', { class: 'empty', text: 'No done task with a measured cost per phase yet (ravenseat set <id> done).' }),
+          : emptyChart('No measured phase cost yet.'),
         [['s-work', 'Build'], ['s-review', 'Review'], ['s-fix', 'Fix rounds']],
-        c.fixShare != null ? `Fix rounds are ${c.fixShare} % of the cost.` : null,
-        adviceLine('Fix rounds over a quarter of the cost: the tasks are too large or the done command is unclear; split D tasks.', [
-          'maxFixRounds',
-        ]),
+        {
+          help: 'stat.chart.costPhases',
+          inline: c.fixShare != null ? `Fix rounds ${c.fixShare} %.` : null,
+          crossed: chartCrossed('fixShare', { share: c.fixShare }),
+        },
       ),
       graph(
         'What do we pay for in tokens?',
@@ -1028,16 +1074,18 @@ function costSectionOf(d) {
             { key: 'cache_read', css: 's-cache-read' },
             { key: 'cache_write', css: 's-cache-write' },
           ],
-          format: (v) => counts(v),
+          format: axisMoney,
           tipsFor: (r) =>
             `${date(r.day)}: input ${usd(r.input)}, output ${usd(r.output)}, cache read ${usd(r.cache_read)}, cache write ${usd(r.cache_write)}`,
           summary: `Cost per token kind per day, last ${d.windowDays} days` + (c.cacheWriteShare != null ? `; cache write ${c.cacheWriteShare} % of it.` : '.'),
+          empty: `No token cost logged in the last ${d.windowDays} days.`,
         }),
         [['s-input', 'Input'], ['s-output', 'Output'], ['s-cache-read', 'Cache read'], ['s-cache-write', 'Cache write']],
-        c.cacheWriteShare != null ? `Cache write is ${c.cacheWriteShare} % of the token cost.` : null,
-        adviceLine('Cache write over 30 % of the cost: the context is written again (see cache expiry and context below).', [
-          'cost.contextThresholdK',
-        ]),
+        {
+          help: 'stat.chart.tokens',
+          inline: c.cacheWriteShare != null ? `Cache write ${c.cacheWriteShare} %.` : null,
+          crossed: chartCrossed('cacheWrite', { share: c.cacheWriteShare }),
+        },
       ),
       graph(
         'How much does waiting cost?',
@@ -1047,13 +1095,16 @@ function costSectionOf(d) {
           format: (v) => counts(v, v % 1 ? 1 : 0),
           tipsFor: (r) => `${date(r.day)}: ${r.count} cache expiries` + (r.usd ? `, about ${usd(r.usd)}` : ''),
           summary: `Cache expiries per day, last ${d.windowDays} days: ${c.cacheExpiry.reduce((a, r) => a + r.count, 0)} in total.`,
+          empty: `No cache expiries in the last ${d.windowDays} days.`,
         }),
         [['s-expiry', 'Cache expiries']],
-        (() => {
-          const u = c.cacheExpiry.reduce((a, r) => a + r.usd, 0);
-          return u > 0 ? `About ${usd(u)} extra cost when the cache had expired.` : 'A pause longer than the cache lifetime writes the whole context again.';
-        })(),
-        adviceLine('Many expiries: agents wait, on a gate slot or on an answer from you.', ['gateQueue.slots']),
+        {
+          help: 'stat.chart.cacheExpiry',
+          inline: (() => {
+            const u = c.cacheExpiry.reduce((a, r) => a + (r.usd ?? 0), 0);
+            return u > 0 ? `About ${usd(u)} extra.` : null;
+          })(),
+        },
       ),
       graph(
         'Do the tracks come near the cap?',
@@ -1063,12 +1114,16 @@ function costSectionOf(d) {
               cap: c.context.cap,
               summary: `Context at end for ${c.context.points.length} track agents against the cap ${thousand(c.context.cap)}: ${c.context.near} over 80 %.`,
             })
-          : el('p', { class: 'empty', text: 'No track agents with context logged yet.' }),
+          : emptyChart('No track agents with context logged yet.'),
         [['s-context', 'One track'], ['s-near', 'Over 80 % of the cap'], ['line-cap', `Cap ${thousand(c.context.cap)}`, true]],
-        `${c.context.near} of ${c.context.points.length} over 80 % of the cap; ` +
-          (c.context.source === 'default' ? 'the cap is the 300k default' : `the cap is autoCompactWindow in ${c.context.source}`) +
-          (c.context.compactions ? `; ${c.context.compactions} track compaction(s).` : '.'),
-        adviceLine('More than 1 in 5 near the cap: make the tasks smaller.', ['fixRound.continueMaxContextK']),
+        {
+          help: 'stat.chart.context',
+          inline:
+            `${c.context.near} of ${c.context.points.length} near the cap` +
+            (c.context.source === 'default' ? ' (the 300k default)' : ` (autoCompactWindow in ${c.context.source})`) +
+            (c.context.compactions ? `, ${c.context.compactions} compacted.` : '.'),
+          crossed: chartCrossed('nearCap', { near: c.context.near, total: c.context.points.length }),
+        },
       ),
     );
   }
@@ -1172,16 +1227,16 @@ function dialogNightsGraph(dn) {
               `Minutes a dialog waited inside the night window ${dn.nightWindow}, per night, last ${nights} nights: ` +
               `${dn.minutes} min over ${dn.waits} wait(s), ${dn.alerted} with an alert.`,
           })
-        : el('p', { class: 'empty', text: `No dialog waited inside the night window ${dn.nightWindow} in the last ${nights} nights.` }),
+        : emptyChart(`No dialog waited inside the night window ${dn.nightWindow} in the last ${nights} nights.`),
       [['s-night', `Dialog minutes (night ${dn.nightWindow})`]],
-      `${counts(dn.minutes)} min over ${counts(dn.waits)} wait(s); ${counts(dn.alerted)} got an alert` +
-        (dn.capped ? `; ${counts(dn.capped)} stopped at the cap` : '') +
-        (dn.skipped ? `; ${counts(dn.skipped)} broken row(s) skipped` : '') +
-        '.',
-      adviceLine('Many minutes most nights: the night stops on a dialog; let more run without asking, or get alerted sooner.', [
-        'notify.afterMin',
-        'limits.nightWindow',
-      ]),
+      {
+        help: 'stat.chart.dialogNights',
+        inline:
+          `${counts(dn.minutes)} min over ${counts(dn.waits)} wait(s); ${counts(dn.alerted)} got an alert` +
+          (dn.capped ? `; ${counts(dn.capped)} stopped at the cap` : '') +
+          (dn.skipped ? `; ${counts(dn.skipped)} broken row(s) skipped` : '') +
+          '.',
+      },
   );
   figure.dataset.figure = 'dialog-nights';
   return figure;
@@ -1203,10 +1258,13 @@ function flowSectionOf(d) {
       format: (v) => counts(v, v % 1 ? 1 : 0),
       tipsFor: (r) => `${date(r.day)}: ${r.sum} finished (K ${r.K}, D ${r.D}, D+ ${r['D+']}, U ${r.U}), ${r.in} added`,
       summary: `Finished per day, stacked per class, against added, last ${d.windowDays} days: ${doneTotal} finished and ${inTotal} added.`,
+      empty: `Nothing finished or added in the last ${d.windowDays} days.`,
     }),
     [...['K', 'D', 'D+', 'U'].map((k) => [CLASS_CSS[k], k]), ['s-in', 'Added', 'line']],
-    null,
-    adviceLine('More added than finished for weeks: fewer new tasks, or more tracks if the machine has room.', ['limits.maxConcurrent']),
+    {
+      help: 'stat.chart.queue',
+      crossed: chartCrossed('queueGrows', { added: rows.map((r) => r.in), done: rows.map((r) => r.sum) }),
+    },
   );
   const classes = d.perClass.filter((k) => k.count > 0);
   const sum = (k) => (k.work.median ?? 0) + (k.review.median ?? 0);
@@ -1238,13 +1296,17 @@ function flowSectionOf(d) {
             'Median time from start to done per class: ' +
             classes.map((k) => `${k.class} ${duration(sum(k))}`).join(', ') +
             '. The line is the estimated average.',
+          empty: 'No finished tasks with all the times yet.',
         })
-      : el('p', { class: 'empty', text: 'No finished tasks with all the times yet.' }),
-    [['s-work', 'Work (start to delivered)'], ['s-review', 'Review and merge (delivered to done)'], ['line-estimate', 'Estimated average', true]],
-    `All classes: median ${duration(n.cycleMedian)} over ${n.cycleCount} tasks; actual over estimate ` +
-      (n.accuracy == null ? 'no data' : `${counts(n.accuracy, 2)} × (1.00 = as estimated)`) +
-      (d.excluded.class ? `. ${d.excluded.class} without all times are excluded.` : '.'),
-    adviceLine('Far from the estimate line: calibrate the class weights with ravenseat calibrate.'),
+      : emptyChart('No finished tasks with all the times yet.'),
+    [['s-work', 'Work'], ['s-review', 'Review and merge'], ['line-estimate', 'Estimated average', true]],
+    {
+      help: 'stat.chart.taskTime',
+      inline:
+        `Median ${duration(n.cycleMedian)} over ${n.cycleCount} tasks` +
+        (n.accuracy == null ? '' : `; actual over estimate ${counts(n.accuracy, 2)} ×`) +
+        (d.excluded.class ? `; ${d.excluded.class} without all times left out.` : '.'),
+    },
   );
   return statSection(
     'flow',
@@ -1332,14 +1394,15 @@ function machineSectionOf(d) {
               `${date(r.day)}: ${r.rows} fill/start, ${r.limited} limited, ${r.stopped} stopped` +
               (r.min_free != null ? `, lowest free memory ${r.min_free} %` : ''),
             summary: `Fills and starts the load guard limited or stopped per day, last ${d.windowDays} days: ${limited} in total.`,
+            empty: `No start was held back in the last ${d.windowDays} days.`,
           }),
           [['s-limited', 'Limited'], ['s-stopped', 'Stopped (machine full)']],
-          (minFree.length ? `Lowest free memory ${Math.min(...minFree)} %` : 'No free memory reading yet') +
-            (m.lowestGateFree != null ? `, during a gate ${m.lowestGateFree} %.` : '.'),
-          adviceLine('Often limited or stopped: fewer tracks at a time, or a lower free memory level for all slots.', [
-            'limits.maxConcurrent',
-            'loadGuard.allSlotsFreeMemoryPct',
-          ]),
+          {
+            help: 'stat.chart.machine',
+            inline:
+              (minFree.length ? `Lowest free memory ${Math.min(...minFree)} %` : 'No free memory reading yet') +
+              (m.lowestGateFree != null ? `, during a gate ${m.lowestGateFree} %.` : '.'),
+          },
         ),
         graph(
           'Do the tracks wait on a gate slot?',
@@ -1352,10 +1415,14 @@ function machineSectionOf(d) {
             format: (v) => `${counts(v)} s`,
             tipsFor: (r) => `${date(r.day)}: ${r.n} gate runs, wait p50 ${r.p50} s, p95 ${r.p95} s`,
             summary: `Gate queue wait per day: p50 ${m.waitAll.p50 ?? 0} s and p95 ${m.waitAll.p95 ?? 0} s over ${m.waitAll.n} runs.`,
+            empty: `No gate waited for a slot in the last ${d.windowDays} days.`,
           }),
           [['s-p50', 'p50', 'line'], ['s-p95', 'p95', 'line']],
-          `Over ${m.waitAll.n} runs: wait p95 ${m.waitAll.p95 ?? 0} s against a gate time p50 of ${m.gateAll.p50 ?? 0} s.`,
-          adviceLine('Wait p95 longer than the gate itself: more gate slots, if the machine has the memory.', ['gateQueue.slots']),
+          {
+            help: 'stat.chart.gateWait',
+            inline: `Over ${m.waitAll.n} runs: wait p95 ${m.waitAll.p95 ?? 0} s, gate time p50 ${m.gateAll.p50 ?? 0} s.`,
+            crossed: chartCrossed('gateWait', { waitP95: m.waitAll.p95, gateP50: m.gateAll.p50 }),
+          },
         ),
         graph(
           'Do more tracks pay off?',
@@ -1377,11 +1444,11 @@ function machineSectionOf(d) {
                   'Gate time p50 by tracks running at the same time: ' +
                   m.byConcurrency.map((b) => `${b.tracks}: ${b.n ? `${b.p50} s` : 'no runs'}`).join(', ') +
                   '.',
+                empty: 'No timed gate runs in the window yet.',
               })
-            : el('p', { class: 'empty', text: 'No timed gate runs in the window yet.' }),
+            : emptyChart('No timed gate runs in the window yet.'),
           [['s-gate', 'Gate time p50']],
-          'The tracks running when each gate started (from the queue: started to delivered).',
-          adviceLine('The gate time more than doubles from 2 to 4 tracks: lower the most at a time.', ['limits.maxConcurrent']),
+          { help: 'stat.chart.concurrency' },
         ),
       ),
       el('p', {

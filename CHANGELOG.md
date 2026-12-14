@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat doctor` row `permissions`: OK when Ravenseat's rules in .claude/settings.local.json match the Permission prompts switches, INFO before `setup --settings` wrote them, WARN per rule removed or changed by hand or still there while its switch is off
 - the gate layers that act without a gate run (receive's deferral, merge's reuse of receive's or the tip's green run) write a gateLayer row to the time log, and `ravenseat gates --health` counts them per layer as acts outside a run.
 - stall watch: `pulse-check --stale <min>` (read-only, exit 17 on a stale orchestrator pulse), `--tick` for an OS scheduled task (one alert per stale period, one `run --once` without auto-merge, nothing on a drained queue) and `--schedule` (prints the Task Scheduler and cron lines); `run --once` refuses with exit 18 while a live orchestrator pulsed within `--live-min` minutes and skips fill on a drained queue.
+- `add` refuses an owned path that is a likely typo of a base-branch file (did you mean), takes a `new_files` field for files a task creates, and warns on shared files without depends_on, temporary paths in a mission and efficiency tasks without a measurement; `task-checks` runs the same checks over the open tasks.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
@@ -37,6 +38,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - review-item list prints one row per open finding with its allowed kinds, the close syntax once, and a --map/--round/--defer-all-L hint when two or more items fit.
 - 14 plans, focus, links, add, shape, zones and compaction-focus settings are fixed at their defaults; a config that still sets one gets a doctor INFO line and `settings prune` removes it
 - a backgrounded `--wait <id> --until-done` waits until a gates, receive or merge run ends and exits once with its result; the RUNNING line names it when the prompt cache lasts 1 h, the foreground 280 s cadence stays for a 5 min cache.
+- Statistics chart cards have one "?" with the definition, advice and settings; the advice shows inline only when its threshold is crossed, empty charts show one line instead of axes, money axes say "$" and chart values use the board's tooltips.
+- fix-round missions are about 40 % shorter (short protocol forms, a gate log tail without passing lines, each owner answer once), gate and QA evidence rules reach only the tasks that need them, and big files in the read-first list carry their size.
+- pulse-check shows CONFLICTS, INSPECTION and STUCK lines in full once and on change, then one Unchanged line (--full shows all); --agent exits 0 on ACTION for a model's pulse prompt.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.
@@ -66,6 +70,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
 - the time-budget merge, queue lock and evidence-lock tests wait on conditions instead of wall-clock bounds, so a loaded machine no longer turns them red.
 - a guard test stops a process from recognising its own run by its parent pid, which an extra shell or guard process in between breaks.
+- with approvals.ask off and permissions.queueWork on, merge --force*/--allow-*, --by owner and --i-understand on a queue work command still ask, so the managed allow rules never pass an override without a question.
 
 ## 0.27.0 (2026-12-13)
 

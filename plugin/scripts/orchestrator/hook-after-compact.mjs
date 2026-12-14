@@ -227,6 +227,7 @@ async function main() {
   }
 
   try { require('./lib/ownerWait.js').forgetQuiet(QUEUE_FOLDER); } catch { /* error-ignored: OQ-QUIET, the next pulse then stays quiet on an unchanged set */ }
+  try { require('./lib/pulseSaid.js').forget(QUEUE_FOLDER); } catch { /* error-ignored: TOKEN-5, the shown lines then come back after 60 min */ }
   const queue = readJson(QUEUE_FILE);
   // A checkpoint whose stage is not done yet (PG-4) is not an open question for the owner yet.
   const question = queue ? L.questionOverview(queue).filter((r) => !r.resolved && !r.hidden) : [];

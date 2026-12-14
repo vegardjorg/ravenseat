@@ -312,8 +312,8 @@ describe('PS-4: ownerQuestions against the report', () => {
 
 describe('the settings', () => {
   it('every check is on by default and off by its own key', () => {
-    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, maxTaskMin: 180, criteriaClasses: ['D', 'D+'], ownershipProse: 'warn' });
-    const off = SC.setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, ownerQuestionCount: false } });
+    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, addChecks: true, maxTaskMin: 180, criteriaClasses: ['D', 'D+'], ownershipProse: 'warn' });
+    const off = SC.setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, ownerQuestionCount: false, addChecks: false } });
     const { maxTaskMin, criteriaClasses, ownershipProse, ...flags } = off;
     expect(maxTaskMin).toBe(180);
     expect(criteriaClasses).toEqual(['D', 'D+']);
@@ -332,5 +332,186 @@ describe('the settings', () => {
       ravenseat: 'ravenseat',
     });
     expect(off).toEqual([]);
+  });
+});
+
+// PLAN-1 (with AUDIT-1 and OWNED-PREFLIGHT-1): the zero-token checks at add. Red first: each block below failed before
+// lib/startChecks.js had the PLAN-1 section (the functions were missing).
+describe('PLAN-1: owned paths exist on the base branch or are marked new', () => {
+  const base = [
+    'plugin/scripts/orchestrator/lib/questions.js',
+    'plugin/scripts/orchestrator/lib/logic/base.js',
+    'eslint.config.js',
+    'src/index.js',
+    'lib/index.js',
+    'README.md',
+  ];
+
+  it('refuses a missing path with a likely meant one, and says which (did you mean)', () => {
+    const t = task({ owned_files: ['plugin/scripts/orchestrator/lib/logic/questions.js', 'eslint.config.mjs'] });
+    const f = SC.ownedPathFindings(t, base);
+    expect(f.missing.map((m: { path: string }) => m.path)).toEqual(['plugin/scripts/orchestrator/lib/logic/questions.js', 'eslint.config.mjs']);
+    const errors = SC.ownedPathErrors(t, f);
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toContain('did you mean plugin/scripts/orchestrator/lib/questions.js?');
+    expect(errors[1]).toContain('did you mean eslint.config.js?');
+    expect(errors[1]).toContain('new_files');
+  });
+
+  it('a case-only difference is the existing file', () => {
+    const f = SC.ownedPathFindings(task({ owned_files: ['readme.md'] }), base);
+    expect(f.missing).toEqual([{ path: 'readme.md', near: 'README.md', strong: true }]);
+  });
+
+  it('a missing path with no likely meant one is a warning, never a refusal (it may be new)', () => {
+    const t = task({ owned_files: ['plugin/scripts/orchestrator/lib/brandNew.js', 'src/a.js'] });
+    const f = SC.ownedPathFindings(t, base);
+    expect(SC.ownedPathErrors(t, f)).toEqual([]);
+    const lines = SC.ownedPathLines(t, f, { ravenseat: 'ravenseat' });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^WARNING: T1: owned path\(s\) not on the base branch and not in new_files: /);
+    expect(lines[0]).toContain('plugin/scripts/orchestrator/lib/brandNew.js');
+    expect(lines[0]).toContain('src/a.js');
+  });
+
+  it('a generic name (index.js) in a new folder is not taken for the one elsewhere', () => {
+    const f = SC.ownedPathFindings(task({ owned_files: ['packages/new/index.js'] }), base);
+    expect(f.missing).toHaveLength(1);
+    expect(f.missing[0].strong).toBe(false);
+  });
+
+  it('a path in new_files or marked "(new)" in the mission is not checked; folders and globs are skipped', () => {
+    const t = task({
+      owned_files: ['lib/fresh.js', 'lib/other.js', 'docs/', 'lib/*.ts', 'src/index.js'],
+      new_files: ['lib/fresh.js'],
+      mission: 'Add lib/other.js (new) next to it.',
+    });
+    const f = SC.ownedPathFindings(t, base);
+    expect(f).toEqual({ missing: [], newExists: [], newNotOwned: [] });
+  });
+
+  it('a new_files entry that already exists is a warning; one that is not owned is refused', () => {
+    const t = task({ owned_files: ['src/index.js'], new_files: ['src/index.js', 'src/b.js'] });
+    const f = SC.ownedPathFindings(t, base);
+    expect(f.newExists).toEqual(['src/index.js']);
+    expect(f.newNotOwned).toEqual(['src/b.js']);
+    expect(SC.ownedPathErrors(t, f).join('\n')).toContain('new_files "src/b.js" is not in owned_files');
+    expect(SC.ownedPathLines(t, f).join('\n')).toContain('new_files names src/index.js, which already exists on the base branch');
+  });
+
+  it('a folder written without its slash and a changelog fragment are no missing file', () => {
+    const f = SC.ownedPathFindings(task({ owned_files: ['plugin/scripts', 'changelog.d/T1.md'] }), base);
+    expect(f.missing).toEqual([]);
+  });
+
+  it('no base file list (git failed): no finding, no refusal on a guess', () => {
+    expect(SC.ownedPathFindings(task({ owned_files: ['x/y.js'] }), null)).toEqual({ missing: [], newExists: [], newNotOwned: [] });
+  });
+
+  it('new_files must be a list of file paths', () => {
+    expect(SC.newFilesErrors(task({ new_files: 'a.js' }))).toEqual(['new_files must be a list of repo-relative file paths']);
+    expect(SC.newFilesErrors(task({ new_files: ['docs/', 'lib/*.js', 3] }))).toHaveLength(3);
+    expect(SC.newFilesErrors(task({ new_files: ['lib/a.js'] }))).toEqual([]);
+    expect(SC.newFilesErrors(task())).toEqual([]);
+  });
+
+  it('nearestPath: the same specific name elsewhere is strong, a near name in the same folder is a hint', () => {
+    const files = ['lib/logic/questions.js', 'lib/taskChecks.js', 'src/index.js'];
+    expect(SC.nearestPath('lib/questions.js', files)).toEqual({ path: 'lib/logic/questions.js', strong: true });
+    expect(SC.nearestPath('lib/gone/questions.js', files)).toEqual({ path: 'lib/logic/questions.js', strong: true });
+    expect(SC.nearestPath('lib/index.js', files)).toEqual({ path: 'src/index.js', strong: false });
+    expect(SC.nearestPath('lib/taskCheck.js', files)).toEqual({ path: 'lib/taskChecks.js', strong: false });
+    expect(SC.nearestPath('zzz/qqq.py', files)).toBeNull();
+  });
+});
+
+describe('PLAN-1 / OWNED-PREFLIGHT-1: the test file of an owned source file', () => {
+  it('names the test file on the base branch that the task does not own', () => {
+    const base = ['lib/ranking.js', 'tests/lib/__tests__/ranking.test.ts', 'lib/other.js'];
+    const line = SC.testFileLine(task({ owned_files: ['lib/ranking.js', 'lib/other.js'] }), base, { ravenseat: 'rs' });
+    expect(line).toMatch(/^NOTE: T1: /);
+    expect(line).toContain('lib/ranking.js -> tests/lib/__tests__/ranking.test.ts');
+    expect(line).toContain('rs edit T1 --add-files tests/lib/__tests__/ranking.test.ts');
+  });
+  it('says nothing when the test is owned or there is none', () => {
+    const base = ['lib/ranking.js', 'tests/ranking.test.ts'];
+    expect(SC.testFileLine(task({ owned_files: ['lib/ranking.js', 'tests/ranking.test.ts'] }), base)).toBeNull();
+    expect(SC.testFileLine(task({ owned_files: ['lib/other.js'] }), base)).toBeNull();
+    expect(SC.testFileLine(task({ owned_files: ['lib/ranking.js'] }), null)).toBeNull();
+  });
+});
+
+describe('PLAN-1: owned files shared with another task and no depends_on path', () => {
+  const others = [
+    { id: 'R1', status: 'running', owned_files: ['lib/a.js'] },
+    { id: 'V1', status: 'review', owned_files: ['lib/'] },
+    { id: 'W1', status: 'waiting', value: 8, owned_files: ['lib/c.js'] },
+    { id: 'W2', status: 'waiting', value: 2, owned_files: ['lib/c.js'] },
+    { id: 'D1', status: 'done', owned_files: ['lib/a.js'] },
+  ];
+  const rank = (t: { value?: number }) => t.value ?? 5;
+
+  it('names the running, review and higher-ranked waiting tasks, with the --depends-on fix', () => {
+    const t = task({ owned_files: ['lib/a.js', 'lib/c.js'] });
+    const line = SC.sharedOwnerLine(t, [...others, t], { rank, ravenseat: 'rs' });
+    expect(line).toContain('R1 (running: lib/a.js)');
+    expect(line).toContain('V1 (review: lib/a.js, lib/c.js)');
+    expect(line).toContain('W1 (waiting: lib/c.js)');
+    expect(line).not.toContain('W2');
+    expect(line).not.toContain('D1');
+    expect(line).toContain(`rs edit T1 --json '{"depends_on":["R1","V1","W1"]}'`);
+  });
+
+  it('a depends_on path either way (also through another task) is no conflict', () => {
+    const mid = { id: 'M1', status: 'waiting', depends_on: ['R1'], owned_files: [] };
+    const t = task({ owned_files: ['lib/a.js'], depends_on: ['M1'] });
+    const v = { ...others[1], depends_on: ['T1'] };
+    expect(SC.sharedOwnerLine(t, [others[0], v, mid, t], { rank })).toBeNull();
+  });
+});
+
+describe('PLAN-1: a mission naming a temporary path', () => {
+  it('warns on %TEMP%, AppData\\Local\\Temp, a scratchpad folder and /tmp/', () => {
+    for (const m of [
+      'Spec in %TEMP%\\spec.md',
+      'Read C:\\Users\\x\\AppData\\Local\\Temp\\claude\\notes.md first',
+      'See C:/Users/x/AppData/Local/Temp/claude/s/1/scratchpad/plan.md',
+      'the draft is in /tmp/plan.md',
+    ]) {
+      const line = SC.tempPathLine(task({ mission: m }));
+      expect(line, m).toMatch(/^WARNING: T1: the mission names a temporary path/);
+    }
+  });
+  it('says nothing for a repo path or the plain word scratchpad', () => {
+    expect(SC.tempPathLine(task({ mission: 'Write it to plans/specs/x.md; note it in your scratchpad.' }))).toBeNull();
+  });
+});
+
+describe('PLAN-1: an efficiency task carries its measurement', () => {
+  it('flags an efficiency task without a before number, a script or a threshold', () => {
+    const line = SC.efficiencyLine(task({ title: 'Make the gate faster', mission: 'Speed it up.' }));
+    expect(line).toMatch(/^WARNING: T1: an efficiency task without its measurement/);
+    expect(line).toContain('a before number');
+    expect(line).toContain('the script');
+    expect(line).toContain('a threshold');
+  });
+  it('is quiet when the mission has all three, or when it is no efficiency task', () => {
+    const m = 'Before: 42 s for node scripts/test-phases.mjs. Build nothing if it is below 10 s. Report the after number.';
+    expect(SC.efficiencyLine(task({ title: 'Faster gate', mission: m }))).toBeNull();
+    expect(SC.efficiencyLine(task({ title: 'Fix the login bug', mission: 'It fails.' }))).toBeNull();
+    expect(SC.efficiencyLine(task({ title: 'Gate tweak', labels: ['efficiency'], mission: 'x' }))).not.toBeNull();
+  });
+});
+
+describe('PLAN-1: addCheckLines (add and the queue-wide task-checks)', () => {
+  it('collects errors and lines, and is quiet in lite mode or with planChecks.addChecks false', () => {
+    const t = task({ class: 'D', title: 'Faster gate', owned_files: ['lib/gone/questions.js'], mission: 'See %TEMP%\\x.md' });
+    const o = { baseFiles: ['lib/logic/questions.js'], tasks: [t], ravenseat: 'rs' };
+    const r = SC.addCheckLines(t, o);
+    expect(r.errors).toHaveLength(1);
+    expect(r.lines.some((l: string) => l.includes('temporary path'))).toBe(true);
+    expect(r.lines.some((l: string) => l.includes('efficiency task'))).toBe(true);
+    expect(SC.addCheckLines(t, { ...o, lite: true })).toEqual({ errors: [], lines: [] });
+    expect(SC.addCheckLines(t, { ...o, config: { planChecks: { addChecks: false } } })).toEqual({ errors: [], lines: [] });
   });
 });

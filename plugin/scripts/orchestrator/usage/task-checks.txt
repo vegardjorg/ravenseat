@@ -1,0 +1,1 @@
+node scripts/orchestrator/queue.mjs task-checks [<id>...] [--json]   (PLAN-1/AUDIT-1: add's checks over the proposed and waiting tasks, or the ids named; read-only, exit 0; lib/startChecks.js addCheckLines)
