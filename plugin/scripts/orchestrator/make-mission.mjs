@@ -68,6 +68,16 @@ function readDocument(file) {
   return null;
 }
 
+const lineCounts = new Map();
+/** The line count of a read-first file (readDocument's lookup), or null when it cannot be read. Cached per run. */
+function lineCount(file) {
+  if (!lineCounts.has(file)) {
+    const t = readDocument(file);
+    lineCounts.set(file, t == null ? null : t.split('\n').length - (t.endsWith('\n') ? 1 : 0));
+  }
+  return lineCounts.get(file);
+}
+
 // Is a repo-relative path an existing file in this tree or mainTree (missionText.js repoFileExists: no escapes).
 const existsInRepo = O.repoFileExists([ROOT, MAIN_TREE]);
 // Which of the two trees holds it (the first one), for the absolute path of a file the agent's worktree will not have.
@@ -179,6 +189,15 @@ function queueTask(id) {
   return O.checklistTask(queueTasks, id);
 }
 
+/** qa.evidenceLabels as receive reads it (lib/logic/evidence.js qaConfig); the default list when that cannot be read. */
+function evidenceLabels() {
+  try {
+    return require('./lib/logic/evidence.js').qaConfig(K.qa).evidenceLabels;
+  } catch {
+    return ['visual']; // error-ignored: the default of qa.evidenceLabels
+  }
+}
+
 // Swaps placeholders with split/join, never String.replace (a replacement containing "$'" duplicates text).
 const swap = (s, from, to) => s.split(from).join(to);
 
@@ -220,11 +239,17 @@ for (let i = 0; i < parts.length; i += 2) {
   // The files to read in one turn with parallel calls: the task's documents first, then the paths the track block
   // names (only existing paths inside the repo), placed for the agent's worktree, all under the one cap.
   const list = O.readFirstList(raw, existsInRepo, { links, privateLinks, place });
-  const readFirst = O.sectionPointers(O.readFirstBlock(list.read), readDocument);
+  // TOKEN-15: big files get their size, counted here (a range to widen, or a reference to grep first).
+  const readFirst = O.readFirstSizes(O.sectionPointers(O.readFirstBlock(list.read), readDocument), lineCount);
   // Private documents: a line each right under the list (never through sectionPointers: nothing is read from them here).
   const privateText = O.privateBlock(list.private);
   const cls = O.classFromBlock(parts[i + 1]);
-  let text = O.filterClass(common, cls);
+  // TOKEN-15: the task sections (<!-- when: … -->) follow the queue task: a fix round gets the short forms, and the
+  // gate, QA evidence and threat model rules only reach the tasks they apply to. No queue task: the full text.
+  const task = queueTask(id);
+  const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels() });
+  let text = O.filterClass(common, cls, flags);
+  const fullLength = O.filterClass(common, cls).length;
   text = swap(text, '__BRANCH__', branch);
   text = swap(text, '__HEAD__', head);
   text = swap(text, '__TRACK__', id);
@@ -235,7 +260,7 @@ for (let i = 0; i < parts.length; i += 2) {
   const readLine = readBlock ? `${readBlock}\n\n` : '';
   // U5: the checklist last (recency), from the queue task when there is one (missionText.js missionChecklist).
   // tests.runFiles null = no runner named (V3, P1-11); class U gets no test clause.
-  const checklist = O.missionChecklist(queueTask(id), { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls });
+  const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls });
   const prompt = `# ${title}\n\n${readLine}${blockLine}${text}\n\n${body}\n\n${checklist}\n`;
   fs.writeFileSync(file, prompt);
   // FEEDBACK #77: the prompt is copied byte for byte, so a hidden bidi or control character in the mission reaches the
@@ -246,6 +271,7 @@ for (let i = 0; i < parts.length; i += 2) {
   const excerpt = require('./lib/catalogExcerpt.js').tokensInMission(body);
   console.log(
     `wrote ${file} (class ${cls ?? 'unknown, whole protocol'}, shared ${text.length} chars` +
+      (text.length !== fullLength ? ` of ${fullLength} (${O.flagText(flags)})` : '') +
       `${excerpt ? `, catalog excerpt about ${excerpt.tokens} of ${excerpt.cap} tokens` : ''})`,
   );
 }

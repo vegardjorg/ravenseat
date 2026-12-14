@@ -1,0 +1,1 @@
+Changed: fix-round missions are about 40 % shorter (short protocol forms, a gate log tail without passing lines, each owner answer once), gate and QA evidence rules reach only the tasks that need them, and big files in the read-first list carry their size.

@@ -229,6 +229,69 @@ function deliveryLines(deliveries, nowMs = Date.now()) {
   return out;
 }
 
+// TOKEN-15: a check's last output lines in a brief keep what tells the failure, not what passed. ANSI colours, passing
+// test lines (✓) and npm's own notices are left out; a run of blank lines becomes one. FAIL lines, errors, the digest
+// and the summary stay as they were.
+const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g; // eslint-disable-line no-control-regex
+const PASSING_LINE = /^\s*(?:✓|√)\s/;
+const NPM_NOTICE = /^npm notice\b/;
+// A vitest summary line of a run with no failure ("Test Files  9 passed (9)", "Start at", "Duration").
+const PASSING_SUMMARY = /^\s*(?:(?:Test Files|Tests)\s+\d+ passed\b(?!.*\b(?:failed|error)))|^\s*(?:Start at|Duration)\s/;
+
+/** The tail lines without colour codes, passing test lines and npm notices (TOKEN-15). Never throws for odd input. */
+function briefTail(lines) {
+  const out = [];
+  for (const raw of Array.isArray(lines) ? lines : []) {
+    const l = String(raw ?? '').replace(ANSI, '');
+    if (PASSING_LINE.test(l) || NPM_NOTICE.test(l) || PASSING_SUMMARY.test(l)) continue;
+    if (!l.trim() && (!out.length || !out[out.length - 1].trim())) continue;
+    out.push(l);
+  }
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  return out;
+}
+
+const OWNER_ANSWER_BONUS = /^- (\S+?): OWNER_ANSWER (\S+)/;
+const OWNER_ANSWER_HEADING = /^\*\*Owner answer to what the task waited on\*\*/;
+
+/**
+ * TOKEN-15: each owner answer once in a resumed mission. In the "Bonus from the orchestrator" list, an `OWNER_ANSWER
+ * <question>` line is left out when the "Owner answer" block above already holds that question, or when its text is the
+ * answer the round starts with; of several lines for one question only the newest stays, the older ones become one
+ * short "superseded" line. Other lines are untouched. Pure.
+ * @param {string} original the task's track block
+ * @param {string|null} [answer] the answer the brief starts with
+ */
+function ownerAnswersOnce(original, answer = null) {
+  const lines = String(original ?? '').split('\n');
+  const inBlock = new Set();
+  let block = false;
+  for (const l of lines) {
+    if (OWNER_ANSWER_HEADING.test(l)) block = true;
+    else if (block && /^\*\*|^## /.test(l)) block = false;
+    else if (block) {
+      const m = /^- (\S+) \(/.exec(l);
+      if (m) inBlock.add(m[1]);
+    }
+  }
+  const said = typeof answer === 'string' && answer.trim() ? answer.trim() : null;
+  const last = new Map();
+  lines.forEach((l, i) => {
+    const m = OWNER_ANSWER_BONUS.exec(l);
+    if (m) last.set(m[2], i);
+  });
+  const out = [];
+  lines.forEach((l, i) => {
+    const m = OWNER_ANSWER_BONUS.exec(l);
+    if (!m) return out.push(l);
+    const q = m[2];
+    if (inBlock.has(q) || (said && l.includes(said))) return; // written once, above
+    if (last.get(q) !== i) return out.push(`- ${m[1]}: (superseded: an older owner answer to ${q}; the newer line below is binding)`);
+    out.push(l);
+  });
+  return out.join('\n');
+}
+
 /**
  * The fix list for a fix round: a merge conflict, a red done command and red quick gates with their last output lines,
  * then the review findings to fix (or, with no reviewer files and a red check, that check is the work). The same lines
@@ -245,7 +308,7 @@ function fixWorkLines({ o, reviewFiles = [], doneCheck = null, gateCheck = null,
           'Make it exit 0 in your worktree (run it yourself before you report). Its last output lines:',
           '',
           '~~~~',
-          ...(doneCheck.tail ?? []),
+          ...briefTail(doneCheck.tail),
           '~~~~',
           '',
         ]
@@ -262,7 +325,7 @@ function fixWorkLines({ o, reviewFiles = [], doneCheck = null, gateCheck = null,
           'to do that, say so under owner questions and deliver status=PARTIAL. Their last output lines:',
           '',
           '~~~~',
-          ...(gateCheck.tail ?? []),
+          ...briefTail(gateCheck.tail),
           '~~~~',
           '',
         ]
@@ -370,10 +433,9 @@ function resumeBlock({
     '',
     `## ${name} ${round} for ${o.id} (new agent on the same branch, adoption)`,
     '',
-    `The branch ${branch} already has the track's commits. The first call is prepare-track WITH \`--continue\` (it is in the setup`,
-    `above): the branch is taken over with \`git switch\` without reset, and its own commits are counted against ${base}. Never`,
-    `run it without \`--continue\`: \`checkout -B ${branch} ${base}\` would reset the branch. If it refuses because the branch is`,
-    'checked out in another worktree, stop and report the path (the orchestrator frees it).',
+    `The branch ${branch} already has the track's commits. The first call is prepare-track WITH \`--continue\` (the setup above:`,
+    `\`git switch\`, no reset); never without it, \`checkout -B ${branch} ${base}\` would reset the branch. If it refuses because`,
+    'another worktree has the branch, stop and report the path (the orchestrator frees it).',
     '',
     'Read first (excerpts, not whole files):',
     ...read,
@@ -381,9 +443,8 @@ function resumeBlock({
     ...(findingsRead.length ? [...findingsRead, ''] : []),
     ...work,
     '',
-    `Report: write track-result.md in your own folder (\`<folder>\`, that is ${trackId}) with the RESULT line as the FIRST line;`,
-    `it covers the whole track (branch=${branch}, commits = all on the branch ahead of ${base}). The orchestrator finds it there`,
-    `(${ravenseat} deliveries and ${ravenseat} receive ${o.id}), also without a notification. Your answer starts with the same RESULT line.`,
+    `Report: \`<folder>\` is ${trackId}; its track-result.md (RESULT line first, as in your answer) covers the whole track`,
+    `(branch=${branch}, commits = all on the branch ahead of ${base}); ${ravenseat} receive ${o.id} finds it there.`,
     '',
     ...(fix && missionPath
       ? [
@@ -393,7 +454,7 @@ function resumeBlock({
         ]
       : [`## The original mission for ${o.id} (reference; ownership, gates and "Do NOT touch" still apply)`]),
     '',
-    String(original ?? '').trim(),
+    ownerAnswersOnce(String(original ?? ''), answer).trim(),
     '',
   ].join('\n');
 }
@@ -470,6 +531,8 @@ module.exports = {
   assessActive,
   deliveryLines,
   fixWorkLines,
+  briefTail,
+  ownerAnswersOnce,
   resumeBlock,
   resumePromptAdjust,
 };
