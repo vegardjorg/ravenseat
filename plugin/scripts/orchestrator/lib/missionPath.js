@@ -5,7 +5,8 @@
 // (queue-board/data/state.mjs missionFor). Before this, the CLI read any path.resolve(root, mission) that existed, so a
 // mission such as an absolute path outside the project, `../../x` or `.env` was read and printed.
 //
-// The rule, for each root (the tree we run in, then the main tree):
+// The rule, for each root (the tree we run in, then the main tree, then the queue's data folder only when it lies
+// outside both, HOTFIX-142):
 //   1. names: only .md, .txt or .json; no hidden part (`.env`, `.claude`, `.git`) except under the queue's own mission
 //      folders (`scripts/.queue/mission`, `scripts/.queue/missions`, or the data folder's); no .env style file
 //      (secretScan.isEnvFile) and no credential, secret or key file name;
@@ -68,16 +69,36 @@ function nameError(rel, { hiddenDirs = DEFAULT_HIDDEN_DIRS } = {}) {
 }
 
 /**
+ * The roots to try: the given ones, then the data folder itself when it lies outside all of them (HOTFIX-142: a queue
+ * kept outside the project, such as QUEUE_DIR or a temp copy, writes its mission files there, for example batch pack's
+ * `<data>/mission/<id>.md`). Inside a root the data folder adds nothing: the root and hiddenDirsFor cover it.
+ */
+function rootsFor(roots, dataFolder) {
+  const list = [...new Set((roots ?? []).filter(Boolean))];
+  if (dataFolder) {
+    const data = path.resolve(dataFolder);
+    const inside = list.some((r) => {
+      const root = fold(path.resolve(r));
+      const d = fold(data);
+      return d === root || d.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+    });
+    if (!inside) list.push(data);
+  }
+  return list;
+}
+
+/**
  * The real path of the mission file `mission` points to, or why not.
  * @param {string} mission the task's mission (a one-line path, or text)
- * @param {{ roots: string[], dataFolder?: string }} opts the roots in order (tree we run in, main tree)
+ * @param {{ roots: string[], dataFolder?: string }} opts the roots in order (tree we run in, main tree; then the data
+ *   folder when it lies outside them)
  * @returns {{ file: string, root: string } | { refused: string } | null} null: not a one-line path or no such file
  */
 function resolveMissionPath(mission, { roots, dataFolder } = {}) {
   const s = String(mission ?? '').trim();
   if (!s || s.includes('\n')) return null;
   let refused = null;
-  for (const root of [...new Set((roots ?? []).filter(Boolean))]) {
+  for (const root of rootsFor(roots, dataFolder)) {
     const filePath = path.resolve(root, s);
     if (!filePath.startsWith(root + path.sep)) {
       refused ??= 'outside the project';
