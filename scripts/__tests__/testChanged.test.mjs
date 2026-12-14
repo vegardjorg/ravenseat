@@ -349,6 +349,31 @@ describe('the pick: FULL', () => {
     expect(pick([`${O}/lib/other.js`], files).mode).toBe('some');
   });
 
+  it('PICK-SEAM-1: a computed require() with a reasoned "computed load of" marker is not a computed load', () => {
+    const same = "const U = require('./util.js');\nconst TR = require(argv[2]); // test-pick: computed load of the tree-run path (the tee's caller passes it on argv)";
+    const above = "const U = require('./util.js');\n  // test-pick: computed load of a worker seam (a test hands the table module)\n  const t = d.x ? require(d.x).t : U;";
+    for (const text of [same, above]) {
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: text }), { maxShare: 1 });
+      expect(r.mode).toBe('some');
+    }
+  });
+
+  it('PICK-SEAM-1: an unreasoned marker, one without a what, or one two lines away still gives FULL', () => {
+    const cases = [
+      "const U = require('./util.js');\nconst TR = require(x); // test-pick: computed load of the tree-run path",
+      "const U = require('./util.js');\nconst TR = require(x); // test-pick: computed load of (a reason)",
+      "const U = require('./util.js');\n// test-pick: computed load of a path (from argv)\n\nconst TR = require(x);",
+      "const U = require('./util.js');\nconst A = require(a); // test-pick: computed load of a path (from argv)\nconst B = require(b);",
+    ];
+    for (const text of cases) {
+      const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: text }), { maxShare: 1 });
+      expect(r.mode).toBe('full');
+      expect(r.reason).toMatch(/loader\.js.*computed/);
+    }
+    const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: cases[0] }), { maxShare: 1 });
+    expect(r.reason).toMatch(/needs a what and a \(reason\)/);
+  });
+
   it('the env seam import(pathToFileURL(path.resolve(process.env.X)).href) is not a computed import', () => {
     const files = repo({ [`${O}/lib/util.js`]: 'const m = await import(pathToFileURL(path.resolve(process.env.QUEUE_X)).href);' });
     expect(pick([`${O}/lib/util.js`], files, { maxShare: 1 }).mode).toBe('some');
