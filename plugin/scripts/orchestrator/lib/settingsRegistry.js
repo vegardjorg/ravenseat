@@ -43,7 +43,8 @@
 //
 // CORE (SETTINGS-HIDE-1, owner 14.12) lists the public rows: only they are listed by the board, `ravenseat settings`,
 // `settings advise` and the main tables of the docs. Every other row is internal: read as before, never listed. A
-// ratchet test keeps the public count from growing.
+// ratchet test keeps the public count from growing. TUNABLE (SETTINGS-TUNE-1, owner 14.12) is the tier between: internal
+// rows that are real project or machine tuning, which prune and doctor keep and `settings --changed` and advise show.
 //
 // Owner decisions B1-B5 (plans/ROADMAP.md): B1 (agentPushBlock.enabled), B2 (gateEvidence.mode, .external: gates,
 // advanced, both modes, choices own/external/off, external and off weaken) and B3 (agentGuard.enabled, .except) have
@@ -228,4 +229,58 @@ function isPublic(key) {
 /** The public rows, in registry order. */
 const PUBLIC_SETTINGS = Object.freeze(SETTINGS.filter((r) => isPublic(r.key)));
 
-module.exports = { LABELS, CATEGORIES, INTERNAL, QUEUE_ONLY, SETTINGS, REQUIRES, rowFor, CORE, isPublic, PUBLIC_SETTINGS };
+/**
+ * The tunable tier (SETTINGS-TUNE-1, owner 14.12): internal rows that are real project or machine tuning, so a value in
+ * queue.config.json is meant to stay. A key qualifies only when doctor, machine, advise or the orchestrator would really
+ * set it differently for a concrete machine, repo or debugging case. They stay unlisted by plain `ravenseat settings`
+ * and the board (only CORE is), but:
+ *   - doctor's internal INFO line (lib/settingsView.js internalLine) never names them and `settings prune` never removes
+ *     them (internalSet leaves them out);
+ *   - `ravenseat settings --changed` lists one that differs from its default, marked [tunable];
+ *   - `settings advise` may propose them (ADVISED_SETTINGS); advise only prints a command, so a key with `weakens` is
+ *     still written only through `settings set`, which asks the owner for a weakening.
+ * Every other internal row stays a candidate for the later cuts (SETTINGS-CUT-B, B2, C). Never in CORE as well; the
+ * ratchet in lib/__tests__/settingsRegistry.test.ts caps the count like CORE's.
+ */
+const TUNABLE = Object.freeze([
+  // Scope notes: names this repo generates or vendors.
+  'scopeNotes.ignoreNames',
+  // Machine load: RAM, cores and disk of this machine.
+  'loadGuard.minFreeMemoryPct', 'loadGuard.allSlotsFreeMemoryPct', 'loadGuard.allSlotsCpuPct', 'loadGuard.minFreeDiskGb',
+  'gateQueue.enabled', 'gateQueue.heavyAfterSec', 'gateQueue.maxWaitMin',
+  'testChanged.workers', 'testChanged.adaptLoad', 'testChanged.testTimeoutSec',
+  'processGuard.autoKill', 'processGuard.lowerPriority',
+  // The shape of this repo.
+  'guards.agentPackages', 'hotspots', 'dependencyFiles', 'excludeBranches', 'identity.allow', 'documentFolders',
+  'receiveChecks.wideProbe', 'receiveChecks.wideShare',
+  'gates.clean.dependencies', 'gates.clean.copy', 'gates.clean.include', 'gates.clean.keepOnRed',
+  // Model, plan and account: context sizes and the quota week.
+  'fixRound.continueWithinMin', 'fixRound.continueMaxContextK', 'trackContext.partialK',
+  'capacity.resetDay', 'capacity.resetClock', 'capacity.timeZone', 'capacity.providerCommand',
+]);
+
+const TUNABLE_SET = new Set(TUNABLE);
+
+/** True for a tunable row (TUNABLE): internal, unlisted, but kept by prune and doctor and open to advise. */
+function isTunable(key) {
+  return TUNABLE_SET.has(key);
+}
+
+/** The rows `settings advise` may propose: the public rows and the tunable ones, in registry order. */
+const ADVISED_SETTINGS = Object.freeze(SETTINGS.filter((r) => isPublic(r.key) || isTunable(r.key)));
+
+module.exports = {
+  LABELS,
+  CATEGORIES,
+  INTERNAL,
+  QUEUE_ONLY,
+  SETTINGS,
+  REQUIRES,
+  rowFor,
+  CORE,
+  isPublic,
+  PUBLIC_SETTINGS,
+  TUNABLE,
+  isTunable,
+  ADVISED_SETTINGS,
+};

@@ -311,7 +311,7 @@ describe('ravenseat doctor: the settings row', () => {
   // The same row name also carries one INFO line of advice (lib/settingsAdvise.js doctorRow), computed from the live
   // machine (memory, cores) and the real queue limits. These tests are about the guard lines, so they leave that line
   // out and pass on any machine; the advice itself is tested on its own. SETTINGS-HIDE-1: so is the INFO line for the
-  // internal settings the file sets (the fixture's own loadGuard.minFreeMemoryPct), checked once below.
+  // internal settings the file sets (the fixture's own loadGuard.minFreeMemoryPct is tunable, so none), checked once below.
   const INTERNAL_LINE = /internal setting\(s\) in queue\.config\.json still apply/;
   const guards = (rows: Check[]) =>
     rows.filter((c) => !/differ from the advice for this machine and project/.test(c.message) && !INTERNAL_LINE.test(c.message));
@@ -346,11 +346,10 @@ describe('ravenseat doctor: the settings row', () => {
   it('nothing weakened: one OK line', () => {
     bare.reset();
     expect(guards(bare.lines('settings'))).toEqual([expect.objectContaining({ status: 'OK', message: 'no guard is weaker than its default' })]);
-    // SETTINGS-HIDE-1: the internal key the fixture sets is one INFO line, its value next to the default, prune as the fix.
+    // SETTINGS-TUNE-1: the key the fixture sets (loadGuard.minFreeMemoryPct) is tunable, machine tuning doctor keeps, so
+    // no internal INFO line names it for prune (lib/__tests__/settingsView.test.ts checks the line for a plain internal key).
     const internal = bare.lines('settings').filter((c) => INTERNAL_LINE.test(c.message));
-    expect(internal).toEqual([expect.objectContaining({ status: 'INFO' })]);
-    expect(internal[0].message).toContain('loadGuard.minFreeMemoryPct none (default');
-    expect(internal[0].fix).toContain('settings prune --yes');
+    expect(internal).toEqual([]);
   }, 60_000);
 
   it('protectedPaths { add, remove }: known to the config check, an INFO line per removed path; a bad shape FAILs', () => {

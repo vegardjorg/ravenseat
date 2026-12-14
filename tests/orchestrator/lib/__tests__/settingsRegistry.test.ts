@@ -862,3 +862,47 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
     }
   });
 });
+
+// SETTINGS-TUNE-1 (owner 14.12): the tunable tier, internal rows that are real project or machine tuning. The ratchet:
+// the tunable count may only go down, like CORE's. A key that becomes a real public setting moves to CORE (and leaves
+// TUNABLE); a key a later cut retires leaves TUNABLE and lowers TUNABLE_MAX in the same task.
+const TUNABLE_MAX = 32;
+
+describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)', () => {
+  it(`the ratchet: at most ${TUNABLE_MAX} tunable settings`, () => {
+    expect(R.TUNABLE.length).toBeLessThanOrEqual(TUNABLE_MAX);
+  });
+
+  it('every TUNABLE key is one registry row, listed once, never also in CORE; the list is frozen', () => {
+    expect(new Set(R.TUNABLE).size).toBe(R.TUNABLE.length);
+    for (const k of R.TUNABLE) {
+      expect(ROWS.some((r) => r.key === k), `${k} is a row`).toBe(true);
+      expect(R.CORE.includes(k), `${k} is not CORE`).toBe(false);
+    }
+    expect(Object.isFrozen(R.TUNABLE) && Object.isFrozen(R.ADVISED_SETTINGS)).toBe(true);
+  });
+
+  it('isTunable follows TUNABLE; a tunable row stays internal (not listed by plain settings or the board)', () => {
+    for (const r of ROWS) expect(R.isTunable(r.key), r.key).toBe(R.TUNABLE.includes(r.key));
+    expect(R.isTunable('scopeNotes.ignoreNames')).toBe(true);
+    expect(R.isPublic('scopeNotes.ignoreNames')).toBe(false);
+    expect(R.isTunable('gates.quarantine')).toBe(false);
+    expect(R.isTunable('no.such.key')).toBe(false);
+  });
+
+  it('a tunable key is written in queue.config.json, and no other row is an object over it (prune would remove it)', () => {
+    for (const k of R.TUNABLE) {
+      expect(R.rowFor(k).store, k).toBe('config');
+      const over = ROWS.filter((r) => r.key !== k && k.startsWith(`${r.key}.`));
+      expect(over.map((r) => r.key), k).toEqual([]);
+    }
+  });
+
+  it('ADVISED_SETTINGS (what settings advise may propose) is the public and the tunable rows, in registry order', () => {
+    const want = ROWS.filter((r) => R.CORE.includes(r.key) || R.TUNABLE.includes(r.key)).map((r) => r.key);
+    expect(R.ADVISED_SETTINGS.map((r: Row) => r.key)).toEqual(want);
+    // The tunable rows with advice are open to advise again.
+    for (const k of ['loadGuard.minFreeMemoryPct', 'gateQueue.enabled'])
+      expect(R.ADVISED_SETTINGS.some((r: Row & { advise?: unknown }) => r.key === k && typeof r.advise === 'function'), k).toBe(true);
+  });
+});

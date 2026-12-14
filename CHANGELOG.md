@@ -43,6 +43,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics chart cards have one "?" with the definition, advice and settings; the advice shows inline only when its threshold is crossed, empty charts show one line instead of axes, money axes say "$" and chart values use the board's tooltips.
 - fix-round missions are about 40 % shorter (short protocol forms, a gate log tail without passing lines, each owner answer once), gate and QA evidence rules reach only the tasks that need them, and big files in the read-first list carry their size.
 - pulse-check shows CONFLICTS, INSPECTION and STUCK lines in full once and on change, then one Unchanged line (--full shows all); --agent exits 0 on ACTION for a model's pulse prompt.
+- a tunable tier of 32 internal settings (machine load, repo shape, quota week) that settings prune and doctor keep, settings --changed lists and settings advise may propose
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

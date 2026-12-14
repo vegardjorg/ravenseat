@@ -389,6 +389,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       undoCommand: weakenTexts(r, value, value, { limits: queue?.limits }).undoCommand,
       weakened: !!r.weakens && !SWITCH_ONLY.includes(r.key) && r.weakens(value, standard) === true,
       canWeaken: !!r.weakens,
+      tunable: R.isTunable(r.key),
       protects: r.protects,
       whyNot: r.whyNot,
       changes: r.changes,
@@ -425,7 +426,29 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
     for (const c of R.CATEGORIES)
       for (const r of every.filter((x) => x.category === c.id && x.weakens && !R.isPublic(x.key)).map(view))
         if (r.weakened) weakened.push({ key: r.key, title: r.title, valueText: r.valueText, category: r.category, internal: true });
-  return { mode, labels: R.LABELS, weakened, categories };
+  // SETTINGS-TUNE-1: the tunable rows that differ from their default, for `settings --changed` only (cliLines); the
+  // categories above still hold only the public rows, so plain `settings` and the board list only CORE.
+  const tunableChanged = publicOnly
+    ? every.filter((r) => R.isTunable(r.key)).map(view).filter((r) => r.changed)
+    : [];
+  return { mode, labels: R.LABELS, weakened, categories, tunableChanged };
+}
+
+/**
+ * SETTINGS-TUNE-1: the categories cliLines walks. With `changed`, the tunable rows that differ from their default
+ * (view.tunableChanged) join their category after its own rows; a category with no public row gets one for them, in
+ * the registry's order. Without `changed`, or with none, the view's categories as they are.
+ */
+function categoriesFor(view, changed) {
+  const extra = changed ? (view.tunableChanged ?? []) : [];
+  if (!extra.length) return view.categories;
+  return R.CATEGORIES.map((c) => {
+    const base = view.categories.find((x) => x.id === c.id);
+    const more = extra.filter((r) => r.category === c.id);
+    if (!more.length) return base ?? null;
+    if (base) return { ...base, rows: [...base.rows, ...more] };
+    return { id: c.id, title: c.title, note: c.note ?? null, fullOnlyCategory: false, rows: more };
+  }).filter(Boolean);
 }
 
 /**
@@ -442,7 +465,7 @@ function cliLines(view, { cli = 'ravenseat', advanced = false, all = false, chan
     '',
   ];
   const wanted = category ? String(category).toLowerCase() : null;
-  const cats = view.categories.filter(
+  const cats = categoriesFor(view, changed).filter(
     (c) => !wanted || c.id === wanted || c.title.toLowerCase().startsWith(wanted),
   );
   if (wanted && !cats.length)
@@ -466,6 +489,7 @@ function cliLines(view, { cli = 'ravenseat', advanced = false, all = false, chan
         r.level !== 'basic' ? `[${view.labels.advanced.toLowerCase()}]` : null,
         lite && r.fullOnly ? `[${view.labels.fullOnly.toLowerCase()}: ${r.fullWhy}]` : null,
         r.weakened ? '[weakened]' : null,
+        r.tunable ? '[tunable]' : null,
         // M3: what the row needs, and that it does nothing now while that is off (lib/settingsRegistry.js REQUIRES).
         r.requires?.length ? `[needs ${r.requires.map((q) => (q.want === 'on' ? q.key : `${q.key}=${q.want}`)).join(', ')}]` : null,
         r.inactive ? `[no effect now: ${r.inactiveNow.join(', ')}]` : null,
@@ -609,7 +633,12 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
   } else out.push('  Weakens a guard: no.');
   out.push(`  ${STORE_TEXT[row.store]}.`);
   // SETTINGS-HIDE-1: an internal row is still shown in full when asked for by name, and says it is not listed.
-  if (!R.isPublic(row.key))
+  if (R.isTunable(row.key))
+    out.push(
+      `  Tunable: not listed by ${cli} settings or the board; ${cli} settings --changed lists it when it differs from the ` +
+        `default, ${cli} settings prune keeps it, and ${cli} settings advise may propose it.`,
+    );
+  else if (!R.isPublic(row.key))
     out.push(
       `  Internal: not listed by ${cli} settings, the board or settings advise; a value in queue.config.json still applies ` +
         `(${cli} settings prune removes it).`,
@@ -808,7 +837,7 @@ const readFromConfig = (row) =>
   row.store === 'config' || row.key.startsWith('board.') || row.key.startsWith('proposals.autoAccept.');
 
 /**
- * The internal rows (lib/settingsRegistry.js CORE) that queue.config.json as written (`own`) sets, in registry order:
+ * The internal rows (not in lib/settingsRegistry.js CORE or TUNABLE) that queue.config.json as written (`own`) sets, in registry order:
  * the key, its segments, the value in the file and the default that applies once the key is removed. `keep` is true
  * for a guard the file sets stronger than its default (the lite line asks for exactly that): removing it would weaken
  * the guard, so doctor does not name it and `settings prune` leaves it.
@@ -818,7 +847,8 @@ function internalSet({ config, own = {} } = {}) {
   const mode = config?.mode === 'lite' ? 'lite' : 'full';
   const out = [];
   for (const r of R.SETTINGS) {
-    if (R.isPublic(r.key) || !readFromConfig(r)) continue;
+    // SETTINGS-TUNE-1: a tunable key is real project or machine tuning, never named for removal and never removed.
+    if (R.isPublic(r.key) || R.isTunable(r.key) || !readFromConfig(r)) continue;
     const segs = pathOf(r.key);
     const value = getPath(own ?? {}, segs);
     if (value === undefined) continue;

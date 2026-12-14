@@ -179,6 +179,19 @@ default, and `ravenseat settings prune` lists them; `ravenseat settings prune --
 apply. The safety settings among them keep their safe defaults and stay separate keys, never merged into one switch.
 They are listed here for reference, in the same categories, until the later cuts decide which of them go.
 
+Tunable settings (owner 14.12): some internal settings are real tuning for one machine or one repo, so a value in your
+`queue.config.json` is meant to stay. They are the `TUNABLE` list in `lib/settingsRegistry.js`: `scopeNotes.ignoreNames`;
+`loadGuard.minFreeMemoryPct`, `.allSlotsFreeMemoryPct`, `.allSlotsCpuPct`, `.minFreeDiskGb`; `gateQueue.enabled`,
+`.heavyAfterSec`, `.maxWaitMin`; `testChanged.workers`, `.adaptLoad`, `.testTimeoutSec`; `processGuard.autoKill`,
+`.lowerPriority`; `guards.agentPackages`, `hotspots`, `dependencyFiles`, `excludeBranches`, `identity.allow`,
+`documentFolders`; `receiveChecks.wideProbe`, `.wideShare`; `gates.clean.dependencies`, `.copy`, `.include`,
+`.keepOnRed`; `fixRound.continueWithinMin`, `.continueMaxContextK`; `trackContext.partialK`; `capacity.resetDay`,
+`.resetClock`, `.timeZone` and `.providerCommand`. Plain `ravenseat settings` and the board's gear still leave them out,
+but `ravenseat doctor` never names them as keys to remove, `ravenseat settings prune` never removes them, `ravenseat
+settings --changed` lists one that differs from its default (marked `[tunable]`), and `ravenseat settings advise` may
+propose them. Advise only prints the command; a value that weakens a guard still needs your confirmation in `ravenseat
+settings set`. A test caps how many there are.
+
 Settings that are gone (the second step, owner 14.12): these board switches are no longer settings, and what is in
 brackets always applies. A `queue.config.json` that still sets one is never an error: the key is ignored, `ravenseat
 doctor` names it in one INFO line with your value, and `ravenseat settings prune --yes` removes it. `board.mascot`
