@@ -100,10 +100,11 @@ import { pulseSweep } from './cleanupSweep.mjs';
 import { cloudPulseItems } from './cloudParts.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, autoAcceptIn, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';
+import { a, autoAcceptIn, BASE, branchFor, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';
 import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
+import { roundQuestions } from './merge/receive.mjs';
 import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
@@ -278,6 +279,47 @@ function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = f
       `Next: ${CLI} explain ${x.id}; if it is stuck, ${CLI} resume ${x.id} --reason context`,
   );
   return [...none, ...gone, ...silent, ...spinning];
+}
+
+/**
+ * TRACK-ENDQ-1: running tasks whose attempts have all ended while their branch has no commits ahead of the base, so
+ * `receive` would refuse them ("nothing to receive") and the board would show them running for ever (PERM-12 and
+ * SETTINGS-CUT-C, 14.12). One ENDED line each with the command that moves it. A task whose track asked the owner only in
+ * free text already waits on the owner in decide (an open track-question block), so it gets no line. One git rev-list
+ * per candidate only; a branch git cannot read gets no line.
+ * @returns {{ id: string, line: string }[]}
+ */
+function endedItems(queue) {
+  const out = [];
+  for (const o of queue.tasks ?? []) {
+    if (o.status !== 'running' || L.isExternalRow(o)) continue;
+    const attempts = Array.isArray(o.attempts) ? o.attempts : [];
+    if (!attempts.length || AT.hasOpen(attempts)) continue;
+    const block = L.openBlockOf(o);
+    const asked = block?.code === 'track-question';
+    const all = asked && Array.isArray(block.registered) ? block.registered : [];
+    // Fix round 2 (M1): only this round's questions count (merge/receive.mjs roundQuestions, shared with receive). An
+    // earlier round's answered question beside a new free-text one is free text: decide already lists it, no line.
+    const { mine: registered, open } = roundQuestions(queue, o, all);
+    const total = all.length + (Number(block?.unfilled) || 0);
+    // Fix round 1 (M1): every registered question answered while the block stayed open (the 14.12 order) is a line too.
+    const answered = asked && registered.length > 0 && !open.length;
+    if (asked && (registered.length < total || !registered.length)) continue;
+    const branch = o.branch ?? branchFor(o.id);
+    const count = String(gitRead(['rev-list', '--count', `${BASE}..refs/heads/${branch}`]) ?? '').trim();
+    if (!/^\d+$/.test(count) || Number(count) > 0) continue;
+    const outcome = AT.current(o)?.outcome ?? 'ended';
+    out.push({
+      id: o.id,
+      line: `ENDED ${o.id}: running, but every attempt has ended (${outcome}) and ${branch} has no commits ahead of ${BASE}, so receive refuses it. ` +
+        (answered
+          ? `The owner has answered its question(s) (${registered.join(', ')}). Next: ${CLI} receive ${o.id} (closes the question and puts it back in the queue for fill)`
+          : open.length
+          ? `Its track asked the owner (${open.join(', ')}). Next: ${CLI} receive ${o.id} (moves it to waiting on you)`
+          : `Next: ${CLI} receive ${o.id} (a registered owner question moves it to waiting on you), else ${CLI} resume ${o.id} --reason context or ${CLI} set ${o.id} waiting`),
+    });
+  }
+  return out;
 }
 
 /** Free slots with tasks that can start, as at most one line. Nothing while a start guard stops new starts. */
@@ -1083,9 +1125,16 @@ export function cmdPulseCheck() {
   const entries = evidenceReader();
   const auto = autoBatchStep(seen, { found, entries });
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
+  // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
+  // line already names keeps that line only.
+  const hung = hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows });
+  const earlier = new Set([...hung, ...sweep.items].flatMap((l) => String(l).split(': ')[0].split(/[\s,]+/)));
+  const ended = endedItems(seen).filter((x) => !earlier.has(x.id));
+  const endedIds = new Set(ended.map((x) => x.id));
   const head = [
-    ...deliveryItems(seen, scratch, found),
-    ...hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows }),
+    ...deliveryItems(seen, scratch, found.filter((d) => !endedIds.has(d.id))),
+    ...hung,
+    ...ended.map((x) => x.line),
     ...sweep.items,
     ...hungLines,
     ...cloud.action,
