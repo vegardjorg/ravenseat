@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
@@ -318,7 +319,7 @@ describe('queue.mjs (a temporary queue)', () => {
     temporary.push(root);
     const data = path.join(root, 'data');
     fs.mkdirSync(data);
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks, projects: {}, resolved: [] }, null, 2));
+    seedQueue(data, { projects: {}, tasks });
     const configFile = path.join(root, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ protectedPaths: PROT, baseBranch: 'main' }));
     const env = cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') });

@@ -28,6 +28,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -45,7 +46,7 @@ function project(config: Record<string, unknown> = {}) {
   // ASK-OFF (owner 10.12): approvals.ask is off by default; away mode turns the main session's asks into queued
   // denies, so these projects switch the asks on.
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', approvals: { ask: true }, ...config }));
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+  seedQueue(folder);
   const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
   const push = (command: string) => {
     const r = spawnSync(process.execPath, [PUSH_HOOK], {
@@ -730,7 +731,7 @@ describe('red first AUTO-2d: a spent record outside the asks file, so a rolled-b
     counter(p);
     expect(AW.claim(p.folder, 'ask-1', 'owner').rec).not.toBeNull();
     fs.rmSync(asksFile(p));
-    fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+    seedQueue(p.folder);
     expect(AW.queueAsk({ folder: p.folder, command: LINE, tool: 'Bash', cwd: p.folder, register: () => true }).id).toBe('ask-2');
   });
 

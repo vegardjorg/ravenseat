@@ -17,6 +17,7 @@ import { cleanEnv } from '../../__tests__/helpers/runNode';
 import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, segments } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 import { forMode } from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const PG = { knownPackageIn, npxDir };
 
@@ -767,7 +768,7 @@ describe('known packages: package.json, node_modules/.bin, every folder up to th
     fs.writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ dependencies: { [UNKNOWN]: '*', eslint: '*' } }));
     const q = path.join(root, 'q');
     fs.mkdirSync(q);
-    fs.writeFileSync(path.join(q, 'queue.json'), JSON.stringify({ tasks: [] }));
+    seedQueue(q);
     return { root, repo, stub, scratch, wt, outside, q };
   };
   afterAll(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
