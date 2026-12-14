@@ -1234,7 +1234,7 @@ describe('OWNER-SAID: the owner\'s confirming chat line', () => {
     expect(said).toBe('owner 11.12 standing rule: keep it');
     expect(args).toEqual(['resolve', 'SETTINGS-CUT-B', '--choice', '1', '--by', 'owner']);
     // cicd-RV17: the real cmdResolve on this argv (not a copy of its id filter) runs in
-    // __tests__/resolveOwnerSaid-e2e.test.ts, so a change there or in cli/context.mjs is caught.
+    // lib/__tests__/queueAnswer.test.ts (cicd-RV17 case), so a change there or in cli/context.mjs is caught.
   });
   it('with approvals.ask off the flag adds no question; on, --by owner asks as before', () => {
     const line = `${R} approve T-1 --by owner --owner-said "yes, approve T-1"`;

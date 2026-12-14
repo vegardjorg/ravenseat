@@ -2,7 +2,7 @@
 // showArgs.test.ts: lib/showArgs.js, the flag check and the plain row filter of `ravenseat show` (TOKEN-14).
 //
 // Why: `show --full --grep x` ignored the made-up flag and printed the whole table (review 13.12 L06). Pure logic only;
-// the CLI smoke is in __tests__/showFilter-e2e.test.ts.
+// the CLI smoke is in lib/__tests__/queueAnswer.test.ts (TOKEN-14 case).
 // =============================================================
 import { describe, it, expect } from 'vitest';
 
