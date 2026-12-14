@@ -203,12 +203,20 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
   });
 
   it('a line that only reads may name AGENTS.md or .agents; a write dressed as a read is still denied', async () => {
-    for (const line of ['git diff AGENTS.md', 'cat AGENTS.md', 'grep -n x GEMINI.md', 'cat .agents/hooks.json', 'git log -- sub/AGENTS.md']) {
+    for (const line of ['git diff AGENTS.md', 'cat AGENTS.md', 'grep -n x GEMINI.md', 'cat .agents/hooks.json', 'git log -- sub/AGENTS.md', 'cat AGENTS.md 2>nul', 'cat AGENTS.md 2>/dev/null']) {
       expect(await shell(line), line).toEqual({});
     }
     for (const line of [
       'git diff --output=AGENTS.md',
       'git -c diff.external=./evil diff AGENTS.md',
+      // Fix round 1, security M1: an assignment before the command word (GIT_EXTERNAL_DIFF runs a program).
+      "GIT_EXTERNAL_DIFF='cp e .agents/hooks.json #' git diff",
+      'FOO=1 cat AGENTS.md',
+      // Fix round 1, security M2: a null target that does not end the token is a real redirect.
+      'cat x > nul/../AGENTS.md',
+      'cat x 2>nul/../.agents/hooks.json',
+      // Fix round 1, security L1: rg runs --hostname-bin as a program.
+      'rg --hostname-bin ./evil x AGENTS.md',
       "sed -n '1w AGENTS.md' x",
       'cat x > AGENTS.md',
       'rg --pre ./evil x AGENTS.md',
@@ -235,9 +243,26 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
     expect(await ask(track, 'write_to_file', { TargetFile: path.join(cwd, 'src', 'a.js'), CodeContent: 'x' })).toEqual({});
   });
 
+  it('a read-only role may write its own brain artifacts (fix round 1, reviewer L3), nothing else', async () => {
+    const reviewer = { client: 'antigravity', session: 'conv-rev', role: 'reviewer' };
+    const brain = path.join(home, '.gemini', 'antigravity', 'brain');
+    expect(await ask(reviewer, 'write_to_file', { TargetFile: path.join(brain, 'conv-rev', 'review.md'), CodeContent: 'x' })).toEqual({});
+    for (const p of [path.join(brain, 'conv-worker-1', 'task.md'), path.join(brain, 'conv-rev', '.agents', 'hooks.json'), path.join(cwd, 'review.md')]) {
+      expect((await ask(reviewer, 'write_to_file', { TargetFile: p, CodeContent: 'x' })).decision, p).toBe('deny');
+    }
+    const mixed = await ask(reviewer, 'multi_replace_file_content', { TargetFile: path.join(brain, 'conv-rev', 'a.md'), Paths: [path.join(cwd, 'b.js')] });
+    expect(mixed.decision).toBe('deny');
+  });
+
   it('every working-folder argument is checked, not only Cwd', async () => {
     for (const key of ['WorkingDirectory', 'cwd', 'Dir']) {
       expect((await shell('echo x', { [key]: path.join(cwd, '.agents') })).decision, key).toBe('deny');
+    }
+  });
+
+  it('a working-folder argument that is no string fails closed for every such key (fix round 1, security L2)', async () => {
+    for (const key of ['Cwd', 'WorkingDirectory', 'cwd', 'Dir', 'Folder']) {
+      for (const value of [5, true, ['/x'], { p: '/x' }]) await expect(shell('git status', { [key]: value }), `${key} ${JSON.stringify(value)}`).rejects.toThrow(/must be a string/);
     }
   });
 

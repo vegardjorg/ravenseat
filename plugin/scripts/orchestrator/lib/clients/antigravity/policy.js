@@ -69,12 +69,27 @@ const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md
 const ONLY_READ_WORDS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'git']);
 const NEUTRAL_WORDS = new Set(['cd', 'pwd', 'echo', 'true', 'cut', 'tr', 'nl']);
 const GIT_ONLY_READS = new Set(['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files']);
-const WRITING_FLAG = /^(?:--output|--pre(?:=|$)|--pre-glob|-O|--open-files-in-pager)/;
+const WRITING_FLAG = /^(?:--output|--pre(?:=|$)|--pre-glob|--hostname-bin|-O|--open-files-in-pager)/;
+
+/**
+ * Fix round 1 (security M2): an output redirection left after the harmless ones are taken out, read here and not only
+ * in turnTools: the null target must END the token (`> nul/../AGENTS.md` is a real redirect into AGENTS.md).
+ */
+function redirects(text) {
+  const plain = String(text)
+    .replace(/"[^"]*"|'[^']*'/g, '""')
+    .replace(/\d?>&\d(?=\s|$|[;&|)])/g, '')
+    .replace(/(?:\d|&)?>>?\s*(?:\/dev\/null|nul)(?=\s|$|[;&|)])/gi, '');
+  return />/.test(plain);
+}
 
 function onlyReads(text) {
   try {
-    if (!TT.readOnlyBash(text)) return false;
+    if (redirects(text) || !TT.readOnlyBash(text)) return false;
     return SC.commandList(text).commands.every((c) => {
+      // Fix round 1 (security M1): an assignment or any other word before the command word (GIT_EXTERNAL_DIFF=...,
+      // GIT_PAGER=..., env, command) can run a program, so the line is no read.
+      if (c.i0 > 0) return false;
       if (NEUTRAL_WORDS.has(c.word)) return true;
       if (!ONLY_READ_WORDS.has(c.word)) return false;
       const args = c.t.slice(c.i0 + 1);
@@ -119,6 +134,25 @@ function hookFileOf(filePath, { own = null, appData = true } = {}) {
   return PK.rels(filePath, __dirname).length > 0 ? 'the Antigravity bridge and policy folder' : null;
 }
 
+/**
+ * True when every form of filePath (lib/pathKey.js keys, real path included) lies below `.gemini/antigravity/brain/<own>`
+ * (own = the caller's conversationId): the read-only roles' artifact folder (fix round 1, reviewer L3).
+ */
+function inOwnBrain(filePath, own) {
+  if (typeof filePath !== 'string' || !filePath || typeof own !== 'string' || !own) return false;
+  const ownPart = asWindowsReads(own.toLowerCase());
+  const keys = PK.keys(filePath);
+  return (
+    keys.length > 0 &&
+    keys.every((k) => {
+      const parts = k.toLowerCase().split('/').map(asWindowsReads);
+      return parts.some(
+        (p, i) => p === '.gemini' && parts[i + 1] === 'antigravity' && parts[i + 2] === 'brain' && parts[i + 3] === ownPart && i + 4 < parts.length,
+      );
+    })
+  );
+}
+
 const hookGuard = (what, role) => {
   const reason = /^(AGENTS|GEMINI)\.md/.test(what)
     ? `Hook guard: ${what}.`
@@ -142,11 +176,10 @@ function shellDirs(input) {
   const args = input.tool.input && typeof input.tool.input === 'object' ? input.tool.input : {};
   for (const [key, value] of Object.entries(args)) {
     if (!DIR_ARG.test(key) || value === undefined || value === null) continue;
-    if (typeof value !== 'string') {
-      if (key === 'Cwd') throw new Error('run_command Cwd must be a string without NUL bytes or line breaks');
-      continue;
+    // Fix round 1 (security L2): a value that is no string fails closed for every working-folder key, not only Cwd.
+    if (typeof value !== 'string' || /[\0\r\n]/.test(value)) {
+      throw new Error(`run_command ${key} must be a string without NUL bytes or line breaks`);
     }
-    if (/[\0\r\n]/.test(value)) throw new Error(`run_command ${key} must be a string without NUL bytes or line breaks`);
     if (value.trim()) dirs.push(path.resolve(input.cwd, value));
   }
   return dirs;
@@ -219,7 +252,10 @@ function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, as
       if (WRITE_TOOLS.has(name)) {
         // AG-SEC-1: the read-only roles now pass the hook's role check (they threw before), so a write tool is denied
         // for them here, whatever the client gives them (index.js dispatches them without write tools; unverified, A2).
-        if (READ_ONLY_ROLES.has(context.role)) {
+        // Fix round 1 (reviewer L3): their own brain folder (Antigravity's artifacts for this conversation) stays open to
+        // them, as to the writing roles; every other path, and a call with no path, is denied.
+        const paths = input.tool.paths;
+        if (READ_ONLY_ROLES.has(context.role) && (paths.length === 0 || !paths.every((p) => inOwnBrain(p, input.conversationId)))) {
           return { kind: 'deny', reason: `Read-only guard: role "${context.role}" may not use ${name}; deliver the report as the final reply.` };
         }
         return strictest(
