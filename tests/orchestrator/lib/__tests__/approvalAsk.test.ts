@@ -6,10 +6,11 @@
 // the hooks end to end; this file holds the settings, the control file set for the main session, the doctor reading of
 // a PermissionRequest hook and the pushBatch question.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import path, { join } from 'node:path';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
@@ -1233,9 +1234,50 @@ describe('OWNER-SAID: the owner\'s confirming chat line', () => {
     const { args, said } = AA.ownerSaidSplit(argv);
     expect(said).toBe('owner 11.12 standing rule: keep it');
     expect(args).toEqual(['resolve', 'SETTINGS-CUT-B', '--choice', '1', '--by', 'owner']);
-    // cmdResolve's ids: the words after the command that are no flag and no value of --answer, --by or --choice.
-    const ids = args.slice(1).filter((x: string, i: number, l: string[]) => !x.startsWith('--') && !['--answer', '--by', '--choice'].includes(l[i - 1]));
-    expect(ids).toEqual(['SETTINGS-CUT-B']);
+  });
+  // cicd-RV17 (review rest from PERM-12C): run the real cmdResolve in this process (no child), so a later change to its
+  // id filter or to the split in cli/context.mjs is caught here, not only the split helper.
+  it('PERM-12C: cmdResolve itself resolves one id with --choice and --owner-said, and keeps the owner line out of the ids', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'perm12c-resolve-'));
+    const keys = ['QUEUE_FOLDER', 'QUEUE_GIT', 'QUEUE_ROOT', 'QUEUE_CONFIG', 'QUEUE_TIME_LOG', AA.OWNER_SAID_ENV];
+    const env = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    const argv = process.argv;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      seedQueue(folder, {
+        extra: {
+          question: {
+            'SETTINGS-CUT-B': { type: 'question', text: 'Cut the settings?', choices: ['Keep it', 'Cut it'], added_at: '2026-12-14T10:00:00.000Z' },
+          },
+        },
+      });
+      Object.assign(process.env, {
+        QUEUE_FOLDER: folder,
+        QUEUE_GIT: folder,
+        QUEUE_ROOT: folder,
+        QUEUE_CONFIG: join(folder, 'queue.config.json'),
+        QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
+      });
+      process.argv = [argv[0], 'queue.mjs', 'resolve', 'SETTINGS-CUT-B', '--choice', '1', '--by', 'owner', '--owner-said', 'owner 11.12 standing rule: keep it'];
+      vi.resetModules();
+      const { cmdResolve } = await import('../../../../plugin/scripts/orchestrator/cli/owner.mjs');
+      cmdResolve();
+      const printed = log.mock.calls.map((c) => c.join(' ')).join('\n');
+      expect(printed).toMatch(/^Resolved: SETTINGS-CUT-B \(choice: Keep it\)$/m);
+      expect(printed).not.toMatch(/standing rule/);
+      const queue = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+      expect(Object.keys(queue.resolutions ?? {})).toEqual(['SETTINGS-CUT-B']);
+      expect(queue.resolutions['SETTINGS-CUT-B'].answer).toBe('Keep it');
+    } finally {
+      log.mockRestore();
+      process.argv = argv;
+      for (const k of keys) {
+        if (env[k] === undefined) delete process.env[k];
+        else process.env[k] = env[k];
+      }
+      vi.resetModules();
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
   it('with approvals.ask off the flag adds no question; on, --by owner asks as before', () => {
     const line = `${R} approve T-1 --by owner --owner-said "yes, approve T-1"`;
