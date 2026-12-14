@@ -168,6 +168,8 @@ const LIST = [
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },
+  // ---- APPLY-UNDO-1 ---------------------------------------------------------------------------------------------------
+  { name: 'changelog-groups', dir: 'changelog-groups', kind: 'collection', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/changelogGroups.js', note: 'one file per ravenseat apply batch, <group>.jsonl: every changelog entry of the batch, so undo has the ones past the last 20 in queue.json; pruned when the group has left the changelog (lib/changelogGroups.js)' },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));
