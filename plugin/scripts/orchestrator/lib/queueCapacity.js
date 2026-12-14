@@ -281,6 +281,13 @@ function forecast({ queue, events, now = Date.now(), reset: n0 = reset(), observ
   const seen = observed ? RL.observedPercent(observed, { now, maxAgeMs: MEASURED_MAX_AGE_MS }) : null;
   const measured = seen && !seen.error ? seen : null;
   const pct = measured ? measured.percent : estimatePct;
+  // QUOTA-READ-1: the 5-hour window when the reading has a fresh one (the calibration age limit: it moves fast).
+  const five = observed ? RL.observedWindow(observed, 'five_hour', { now }) : null;
+  const fiveHour = five && !five.error ? five : null;
+  // QUOTA-READ-1: each fresh reading calibrates the constant for this forecast (the time log's USD this week per
+  // measured percent); the stored usd_per_100 stays for the estimate, and `--calibrate auto` saves a point.
+  const usdPer100Measured = measured && f.usd > 0 && pct > 0 ? Math.round((f.usd / pct) * 100) : null;
+  const usdPer100 = usdPer100Measured ?? k.usd_per_100;
   const hoursElapsed = Math.max((now - from) / HOUR_MS, 1 / 60);
   const hoursLeft = (to - now) / HOUR_MS;
   // Pace as the average since the reset (the way Claude computes its forecast) and the last 24 hours (today's speed).
@@ -321,8 +328,12 @@ function forecast({ queue, events, now = Date.now(), reset: n0 = reset(), observ
     agents: f.agents,
     pct,
     pctSource: measured ? 'measured' : 'estimated',
+    // The label every caller shows next to the percent (fill, capacity, pulse, the board).
+    pctLabel: measured ? `measured, ${measured.age_min} min old` : 'estimated',
     estimatePct,
     observedAgeMin: measured ? measured.age_min : null,
+    fiveHour,
+    usdPer100Measured,
     resetSource,
     usd_per_100: k.usd_per_100,
     stop_pct: k.stop_pct,
@@ -350,7 +361,7 @@ function forecast({ queue, events, now = Date.now(), reset: n0 = reset(), observ
             trackHours: st > 0 ? (st / pct) * 100 : null,
           }
         : null,
-    queue: { ...costOfQueue, pct: (costOfQueue.usd / k.usd_per_100) * 100 },
+    queue: { ...costOfQueue, pct: (costOfQueue.usd / usdPer100) * 100 },
     cloudCredit: k.cloudCredit ?? null,
     calibrations: k.calibrations ?? [],
   };
@@ -402,14 +413,16 @@ function quotaCap(p, activeOnes) {
   if (p.holds && activeOnes <= p.suggestionTrack) return { limit: null, message: null };
   const maxNew = Math.max(activeOnes === 0 ? 1 : 0, p.suggestionTrack - activeOnes);
   const tz = p.reset?.tz;
-  const source = p.pctSource === 'estimated' ? ' (estimated)' : p.pctSource === 'measured' ? ' (measured)' : '';
+  const label = p.pctLabel ?? p.pctSource;
+  const source = label ? ` (${label})` : '';
   const resets =
     p.resetSource === 'default'
       ? 'reset day unknown; ravenseat capacity'
       : `resets ${timeText(p.to, tz)}`;
+  const five = p.fiveHour ? ` 5-hour window ${p.fiveHour.percent.toFixed(0)} %.` : '';
   const text =
     `Quota: ${p.pct.toFixed(0)} % used${source}, empty ${timeText(p.emptyAverage, tz)} at this pace ` +
-    `(${resets}). ` +
+    `(${resets}).${five} ` +
     `At most ${p.suggestionTrack} concurrent tracks last until the reset; ${activeOnes} running now.`;
   if (p.mode === 'cap')
     return {
@@ -466,6 +479,17 @@ function lines(p) {
       : `Used: ${pctT(p.pct)} estimated (${estimate}). No fresh reading from Claude's status line: ` +
           'the estimate leaves out the orchestrator and other sessions.',
   );
+  if (p.fiveHour)
+    out.push(
+      `5-hour window: ${pctT(p.fiveHour.percent)} used (Claude's reading, ${p.fiveHour.age_min} min old` +
+        (p.fiveHour.resets_at != null ? `; resets ${tt(p.fiveHour.resets_at * 1000)})` : ')') +
+        '.',
+    );
+  if (p.usdPer100Measured != null)
+    out.push(
+      `Auto-calibrated from the reading: ${p.usdPer100Measured} USD per 100 % this week ` +
+        `(stored constant ${p.usd_per_100}); the queue's share below uses it.`,
+    );
   out.push(
     `  Tokens since the reset (subagents): cache-read ${mill(p.tokens.cache_read)}, cache-written ` +
       `${mill(p.tokens.cache_written)}, output ${mill(p.tokens.output)}, input ${mill(p.tokens.input)}.`,
@@ -537,6 +561,7 @@ module.exports = {
   calibrate,
   readObserved: RL.readObserved,
   observedPercent: RL.observedPercent,
+  observedWindow: RL.observedWindow,
   quotaCap,
   timeText,
   lines,

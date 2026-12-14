@@ -15,6 +15,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Changelog entries folded at merge no longer carry task ids, and an entry that looks like behind-the-scenes work stays in `changelog.d/` for the release step instead of landing in CHANGELOG.md.
 - a parked task no longer blocks other tasks on the files it owns; `continue` claims them again when they are free, or waits with the blocker named
 - the marketplace entry fetches only plugin/ (git-subdir source), so the marketplace can be installed by URL; the install line in the docs follows
+- The quota line in fill and capacity labels Claude's own reading as "measured, N min old", shows the 5-hour window when present, and sizes the queue's share with a constant calibrated from each fresh reading.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.
