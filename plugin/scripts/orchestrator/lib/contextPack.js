@@ -111,10 +111,29 @@ function missionCodeFiles(text, exists, max = 3) {
   const out = [];
   for (const m of String(text ?? '').matchAll(new RegExp(REF_FILE, 'g'))) {
     const p = posix(m[0]);
+    // Never a path outside the worktree: absolute (`/x`, `C:/x`) or climbing (`../x`).
+    if (p.startsWith('..') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..')) continue;
     if (!out.includes(p) && !isTestFile(p) && exists(p)) out.push(p);
     if (out.length >= max) break;
   }
   return out;
+}
+
+/** The owned files, or (none owned) the mission's code files as navigation candidates only (pure). */
+function ownedOrCandidates(owned, missionText, exists) {
+  if (owned.length) return { owned, navOnly: false };
+  const cand = missionCodeFiles(missionText, exists);
+  return cand.length ? { owned: cand, navOnly: true } : { owned, navOnly: false };
+}
+
+/** Known root files that exist only in the main tree (pure over the two existence checks). */
+function mainOnlyFiles(inMain, inWorktree, known = ['queue.config.json', '.env', 'plans']) {
+  return known.filter((p) => inMain(p) && !inWorktree(p)).map((p) => (p === 'plans' ? 'plans/' : p));
+}
+
+/** The READY answer: the first line unchanged (parsers match ^READY <ID>:), the start block on the lines below. */
+function readyOutput(readyLine, startLines) {
+  return [readyLine, ...(startLines ?? [])].join('\n');
 }
 
 /**
@@ -563,14 +582,21 @@ function readyStartBlock(o) {
   }
   if (o.packPath) out.push(`Map   ${o.packPath}`);
   if (out.join('\n').length > START_MAX_CHARS) {
-    const keep = out.filter((l) => l.startsWith('Map'));
-    const body = out.filter((l) => !l.startsWith('Map'));
+    // The first Test and Run lines and the Map line stay; later lines go from the end first.
+    const firstTest = out.findIndex((l) => l.startsWith('Test'));
+    const firstRun = out.findIndex((l) => l.startsWith('Run'));
+    const kept = out.map((l, i) => ({ l, i, pin: l.startsWith('Map') || i === firstTest || i === firstRun }));
     let dropped = 0;
-    while (body.length && [...body, `+${dropped} more lines not shown (cap)`, ...keep].join('\n').length > START_MAX_CHARS) {
-      body.pop();
+    const text = () => [...kept.map((k) => k.l), `+${dropped} more lines not shown (cap; the map has the rest)`].join('\n');
+    for (let j = kept.length - 1; j >= 0 && text().length > START_MAX_CHARS; j--) {
+      if (kept[j].pin) continue;
+      kept.splice(j, 1);
       dropped++;
     }
-    return [...body, `+${dropped} more lines not shown (cap; the map has the rest)`, ...keep];
+    const lines = kept.map((k) => k.l);
+    const mapAt = lines.findIndex((l) => l.startsWith('Map'));
+    lines.splice(mapAt < 0 ? lines.length : mapAt, 0, `+${dropped} more lines not shown (cap; the map has the rest)`);
+    return lines;
   }
   return out;
 }
@@ -747,6 +773,9 @@ module.exports = {
   resolveMoved,
   parseRefs,
   missionCodeFiles,
+  ownedOrCandidates,
+  mainOnlyFiles,
+  readyOutput,
   readyStartBlock,
   isTestFile,
   runCommand,

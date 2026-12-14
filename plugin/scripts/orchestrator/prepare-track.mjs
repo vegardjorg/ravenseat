@@ -264,27 +264,23 @@ let startLines = []; // CTX-START-1: the start block printed under the READY lin
     const ids = [TRACK, TRACK.replace(/-r\d+$/i, '')];
     const task = (queue.tasks ?? []).find((t) => ids.includes(t?.id));
     if (!task) note = 'context pack skipped (no task in the queue)';
-    const owned = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
+    const ownedFiles = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
     // CTX-START-1: without owned files the code paths the mission and the read-first list name are navigation candidates
     // only (never ownership); the map then says so.
     const CP0 = require('./lib/contextPack.js');
     const missionText = [task?.mission, ...(task?.reads ?? [])].filter((s) => typeof s === 'string').join('\n');
-    let navOnly = false;
-    if (task && !owned.length) {
-      const cand = CP0.missionCodeFiles(missionText, (p) => fs.existsSync(path.join(WT, p)));
-      if (cand.length) {
-        owned.push(...cand);
-        navOnly = true;
-      }
-    }
+    const { owned, navOnly } = task
+      ? CP0.ownedOrCandidates(ownedFiles, missionText, (p) => fs.existsSync(path.join(WT, p)))
+      : { owned: ownedFiles, navOnly: false };
     if (owned.length) {
       const CP = CP0;
       // The test pick's lexer, read-only, from the plugin's own repo copy (absent in an installed plugin: regex then).
       const here = path.dirname(fileURLToPath(import.meta.url));
       const scan = await CP.loadScanner(path.resolve(here, '..', '..', '..', 'scripts', 'test-changed.mjs'));
       // Known root files that only the main tree has (local config, plans/): not in a fresh worktree.
-      const mainOnly = ['queue.config.json', '.env', 'plans'].filter(
-        (p) => fs.existsSync(path.join(MAIN, p)) && !fs.existsSync(path.join(WT, p)),
+      const mainOnly = CP.mainOnlyFiles(
+        (p) => fs.existsSync(path.join(MAIN, p)),
+        (p) => fs.existsSync(path.join(WT, p)),
       );
       const r = await CP.writeContextPack({
         root: WT,
@@ -294,7 +290,7 @@ let startLines = []; // CTX-START-1: the start block printed under the READY lin
         scan,
         started: t0,
         mission: missionText,
-        mainOnly: mainOnly.map((p) => (p === 'plans' ? 'plans/' : p)),
+        mainOnly,
         mainTree: MAIN,
         runFiles: K.tests?.runFiles ?? null,
         navOnly,
@@ -309,5 +305,8 @@ let startLines = []; // CTX-START-1: the start block printed under the READY lin
 }
 // The first line stays as parsers match it (^READY <ID>:); the start block follows on the lines below.
 console.log(
-  [`READY ${TRACK}: branch ${BRANCH} @ ${sha}${branchText}, ${status.join(', ')}`, ...startLines].join('\n'),
+  require('./lib/contextPack.js').readyOutput(
+    `READY ${TRACK}: branch ${BRANCH} @ ${sha}${branchText}, ${status.join(', ')}`,
+    startLines,
+  ),
 );

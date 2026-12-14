@@ -41,6 +41,50 @@ describe('parseRefs and missionCodeFiles', () => {
   });
 });
 
+describe('prepare-track wiring helpers', () => {
+  it('rejects absolute and climbing mission paths', () => {
+    const got = CP.missionCodeFiles('../x.js /etc/y.js C:/z.js a/../b.js ok/f.js', () => true);
+    expect(got).toEqual(['ok/f.js']);
+  });
+
+  it('uses mission files as candidates only when nothing is owned', () => {
+    const exists = () => true;
+    expect(CP.ownedOrCandidates(['own.js'], 'a/b.js', exists)).toEqual({ owned: ['own.js'], navOnly: false });
+    expect(CP.ownedOrCandidates([], 'see a/b.js', exists)).toEqual({ owned: ['a/b.js'], navOnly: true });
+    expect(CP.ownedOrCandidates([], 'no files', exists)).toEqual({ owned: [], navOnly: false });
+  });
+
+  it('lists only root files that exist in the main tree and not in the worktree', () => {
+    const inMain = (p: string) => p !== '.env';
+    const inWt = (p: string) => p === 'queue.config.json';
+    expect(CP.mainOnlyFiles(inMain, inWt)).toEqual(['plans/']);
+    expect(CP.mainOnlyFiles(inMain, () => false)).toEqual(['queue.config.json', 'plans/']);
+  });
+
+  it('keeps READY as the first line and the start block below it', () => {
+    const out = CP.readyOutput('READY T: branch b', ['Root  a/', 'Map   m']);
+    expect(out.split('\n')).toEqual(['READY T: branch b', 'Root  a/', 'Map   m']);
+    expect(CP.readyOutput('READY T: x', [])).toBe('READY T: x');
+  });
+});
+
+describe('readyStartBlock cap', () => {
+  it('keeps the first Test and Run lines when later symbols are cut', () => {
+    const body = 'export function f1() {}\nexport function f2() {}\nexport function f3() {}\n';
+    const files: Record<string, string> = {
+      'src/a.js': body,
+      'tests/a.test.ts': "it('f1 works', () => {});\n",
+    };
+    const read = (p: string) => files[p] ?? null;
+    const p = CP.buildPack({ track: 'T', owned: ['src/a.js'], read, files: Object.keys(files), grep: () => Object.keys(files), log: () => '' });
+    const text = CP.readyStartBlock({ facts: p.facts, read, mission: 'f1 f2 f3', mainOnly: ['q'.repeat(900)], runFiles: 'run {files}', packPath: 'map' }).join('\n');
+    expect(text).toMatch(/^Test /m);
+    expect(text).toMatch(/^Run /m);
+    expect(text).toMatch(/more lines not shown/);
+    expect(text.endsWith('Map   map')).toBe(true);
+  });
+});
+
 describe('readyStartBlock', () => {
   const files: Record<string, string> = {
     'src/a.js': "import { h } from './h.js';\nexport function doIt(x) {\n  return x;\n}\n",
