@@ -20,8 +20,12 @@
 //   notes   the note goes into the mission as an addition (the bonus, "PLAN REVIEW notes"), then the task can start.
 //   ask     advisory (the default): the same as notes. block (planReview.mode, off by default since it stops work): an
 //           owner question planreview-<id> with choices (Keep and start anyway, Rewrite); the task waits on it.
-// A note that names no file (RETRIAGE-1: a file:line or a path, the line number optional) is dropped (recorded as ok
-// with a remark): a vague note costs the track more than it gives.
+// A notes answer that names no file (RETRIAGE-1: a file:line or a path, the line number optional) is dropped (recorded
+// as ok with a remark): a vague note costs the track more than it gives. An ASK that names no file is never ok
+// (TOKEN-18, plans/tokenoptimalisering-arkitektur-2026-12-13.md L12): a shortened answer can lose the file and still
+// carry a real owner point, so it goes back for clarification. It is recorded (plan_review.clarify, the note kept) but
+// does not count as a review: the task stays a triage candidate, does not start, and the next prompt asks the helper to
+// name the file (clarifyLines) or answer ok or notes.
 //
 // Pure logic (no file I/O). Used by lib/queueTriage.js and cli/triage.mjs. Tested in lib/__tests__/planReview.test.ts.
 // =============================================================
@@ -70,10 +74,19 @@ function riskReasons(o, setup, zones = []) {
   return out;
 }
 
-/** When the latest plan review counts from (ms): the review, or the owner's keep after it. NaN without one. */
+/** Is the latest plan review an ask that went back for clarification (it named no file)? */
+function needsClarification(o) {
+  const r = o?.plan_review;
+  return isObject(r) && r.clarify === true;
+}
+
+/**
+ * When the latest plan review counts from (ms): the review, or the owner's keep after it. NaN without one, and NaN for
+ * an ask that went back for clarification (TOKEN-18): it is no review yet.
+ */
 function reviewTime(o) {
   const r = o?.plan_review;
-  if (!isObject(r)) return NaN;
+  if (!isObject(r) || r.clarify === true) return NaN;
   return Math.max(...[ms(r.at), ms(r.kept_at)].filter(Number.isFinite), -Infinity);
 }
 
@@ -98,7 +111,26 @@ function needsPlanReview(o, queue, { setup, zones = [], missionMtimeMs = null } 
     const edited = T.lastEdit(o, queue, { missionMtimeMs });
     if (!(Number.isFinite(edited) && edited > reviewed)) return no;
   }
-  return { need: true, reason: `plan review: ${why.join(', ')}` };
+  const again = needsClarification(o) ? ' (the last ask named no file: clarify)' : '';
+  return { need: true, reason: `plan review: ${why.join(', ')}${again}` };
+}
+
+/**
+ * The clarification part of the next triage prompt (TOKEN-18): the ask that named no file, quoted, and what to answer
+ * now. [] when the last review is no clarification.
+ */
+function clarifyLines(o) {
+  if (!needsClarification(o)) return [];
+  const note = String(o.plan_review.note ?? '').slice(0, 600);
+  return [
+    '',
+    '### Clarify the last ask',
+    '',
+    'The last plan review answered `PLANREVIEW ask` but named no file, so it did not count and the task did not start.',
+    `Its note: "${note}"`,
+    'Answer the point again with the `file:line` (or the path) it is about. If you cannot point at a file, answer',
+    '`PLANREVIEW notes` with what you can show, or `PLANREVIEW ok`.',
+  ];
 }
 
 /** The plan review part of the triage prompt: the fixed checklist and the answer line. zones: the zone hits. */
@@ -131,7 +163,7 @@ function promptLines({ zones = [] } = {}) {
     '- `PLANREVIEW ok`: nothing on the five points.',
     '- `PLANREVIEW notes`: then the notes, each with `file:line`. They go into the mission for the track.',
     '- `PLANREVIEW ask`: a point the owner should decide before the start (a data model or boundary choice). Then why,',
-    '  with `file:line`.',
+    '  with `file:line`. An ask that names no file does not count: it comes back to you for clarification.',
   ];
 }
 
@@ -155,7 +187,8 @@ const CHOICES = Object.freeze(['Keep and start anyway', 'Rewrite']);
 /**
  * Records a plan review (`ravenseat triage <id> --plan ok|notes|ask --plan-note "..."`). Mutates the queue (the caller
  * writes it under the lock).
- * @returns {{ error: string|null, question?: string|null, dropped?: boolean, task?: object }}
+ * @returns {{ error: string|null, question?: string|null, dropped?: boolean, clarify?: boolean, task?: object }}
+ *   clarify: an ask that names no file went back for clarification (TOKEN-18); the task does not start on it.
  */
 function recordPlanReview(queue, id, { result, note = null, setup, by = null, now = new Date().toISOString() } = {}) {
   const L = require('./queueLogic.js');
@@ -169,6 +202,13 @@ function recordPlanReview(queue, id, { result, note = null, setup, by = null, no
   const day = String(now).slice(0, 10);
   // The review is in: the ask marker goes, as recordTriage clears it (audit 11.12).
   delete o.triage_asked;
+  // TOKEN-18: an ask that names no file goes back for clarification, never to ok. The note is kept (plan_review.note
+  // and a remark) and the review does not count (reviewTime), so the task waits on a new answer.
+  if (result === 'ask' && !NAMES_FILE.test(text)) {
+    o.plan_review = { result: 'ask', at: now, clarify: true, note: text, ...(by ? { by: String(by) } : {}) };
+    o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ask names no file, sent back for clarification: ${text.slice(0, 200)}`];
+    return { error: null, question: null, dropped: false, clarify: true, task: o };
+  }
   // A file named (RETRIAGE-1: file:line or a path) or no note: a vague note is dropped, the review counts as ok.
   if (result !== 'ok' && !NAMES_FILE.test(text)) {
     o.plan_review = { result: 'ok', at: now, dropped: result, ...(by ? { by: String(by) } : {}) };
@@ -221,7 +261,13 @@ function summary(o) {
   const r = o?.plan_review;
   if (!isObject(r) || !RESULTS.includes(r.result)) return null;
   const day = typeof r.at === 'string' ? r.at.slice(0, 10) : '?';
-  const extra = r.dropped ? `, a ${r.dropped} note dropped (it names no file)` : r.question ? `, owner question ${r.question}` : '';
+  const extra = r.clarify
+    ? ', sent back for clarification (it names no file)'
+    : r.dropped
+      ? `, a ${r.dropped} note dropped (it names no file)`
+      : r.question
+        ? `, owner question ${r.question}`
+        : '';
   return `${r.result} (${day}${extra})${r.note ? `: ${r.note}` : ''}`;
 }
 
@@ -234,6 +280,8 @@ module.exports = {
   setupOf,
   riskReasons,
   needsPlanReview,
+  needsClarification,
+  clarifyLines,
   promptLines,
   recordHint,
   questionIdFor,

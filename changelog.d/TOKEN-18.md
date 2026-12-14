@@ -1,0 +1,1 @@
+Fixed: a plan review ask that names no file goes back to the triage helper for clarification instead of counting as ok, and a triage with a PLANREVIEW part gets an answer budget sized to its rows (1,600 characters, 2,000 with a zone) instead of 800.

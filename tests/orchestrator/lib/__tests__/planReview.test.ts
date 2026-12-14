@@ -7,7 +7,8 @@
 // of one task are ONE step (one candidate, one prompt with both answers); (3) advisory: notes go into the mission (the
 // bonus) and the task can start; ask is also a note; (4) block: ask becomes an owner question and the task does not
 // start until the owner answers; (5) a note without file:line is dropped; (6) the prompt carries the fixed checklist,
-// and for a zone task the reversibility points; (7) the defaults: advisory for D+.
+// and for a zone task the reversibility points; (7) the defaults: advisory for D+; (8) TOKEN-18: an ask without a file
+// goes back for clarification (never ok), and the triage with a PLANREVIEW part gets the larger answer budget.
 // Pure.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -116,6 +117,22 @@ describe('one step with the triage', () => {
     // A plain triage prompt has no plan review part.
     expect(T.triagePrompt(risky(), { reason: 'x', base: 'main' })).not.toMatch(/PLANREVIEW/);
   });
+
+  it('TOKEN-18: triage with PLANREVIEW gets the larger answer limit, by the rows it asks for', () => {
+    expect(T.answerBudget()).toBe(800);
+    expect(T.answerBudget({ plan: true })).toBe(1600);
+    expect(T.answerBudget({ plan: true, zones: [zone] })).toBe(2000);
+    // Zones count only with the plan review part.
+    expect(T.answerBudget({ plan: false, zones: [zone] })).toBe(800);
+    expect(T.triageMessage('DB1', 'p.md')).toMatch(/at most approx\. 800 characters\.$/);
+    expect(T.triageMessage('DB1', 'p.md', { planReview: { zones: [] } })).toMatch(/at most approx\. 1,600 characters \(the TRIAGE and the PLANREVIEW part\)\./);
+    // The cost tie to the task (timeCost.js "track <id> in the work queue") stays.
+    expect(T.triageMessage('DB1', 'p.md', { planReview: { zones: [] } })).toMatch(/for track DB1 in the work queue/);
+    const plain = T.triagePrompt(risky(), { reason: 'x', base: 'main' });
+    const plan = T.triagePrompt(risky(), { reason: 'x', base: 'main', planReview: { zones: [] } });
+    expect(plain).toMatch(/At most about 800 characters\. Do not repeat the task, the mission or this prompt/);
+    expect(plan).toMatch(/At most about 1,600 characters\./);
+  });
 });
 
 describe('recording the answer (recordPlanReview)', () => {
@@ -179,6 +196,43 @@ describe('recording the answer (recordPlanReview)', () => {
       const q: any = { tasks: [risky()] };
       expect(PR.recordPlanReview(q, 'DB1', { result: 'notes', note, setup: planSetup(), now: ago(0) }).dropped, note).toBe(true);
     }
+  });
+
+  it('TOKEN-18: an ask that names no file is not recorded as ok; it goes back for clarification', () => {
+    const ASK = 'The owner should decide whether the column is nullable before the start.';
+    for (const mode of ['advisory', 'block']) {
+      const q: any = { tasks: [{ ...risky(), triage_asked: ago(0) }] };
+      const r = PR.recordPlanReview(q, 'DB1', { result: 'ask', note: ASK, setup: planSetup({ planReview: { mode } }), now: ago(0) });
+      expect(r).toMatchObject({ error: null, clarify: true, dropped: false, question: null });
+      const o = q.tasks[0];
+      expect(o.plan_review).toMatchObject({ result: 'ask', clarify: true, note: ASK });
+      expect(o.plan_review.result).not.toBe('ok');
+      expect(o.remarks.at(-1)).toMatch(/ask names no file, sent back for clarification: The owner should decide/);
+      // No owner question, no note in the mission, and the review does not count: the task still needs one.
+      expect(q.question ?? {}).toEqual({});
+      expect(o.bonus ?? []).toEqual([]);
+      expect(o.triage_asked).toBeUndefined();
+      expect(PR.needsClarification(o)).toBe(true);
+      const need = PR.needsPlanReview(o, q, { setup: planSetup({ planReview: { mode } }) });
+      expect(need).toEqual({ need: true, reason: 'plan review: class D+ (the last ask named no file: clarify)' });
+      expect(PR.summary(o)).toMatch(/^ask \(2026-11-01, sent back for clarification \(it names no file\)\): The owner/);
+    }
+  });
+
+  it('TOKEN-18: the clarification stays a triage candidate and the next prompt quotes the ask', () => {
+    const q: any = { tasks: [risky()] };
+    PR.recordPlanReview(q, 'DB1', { result: 'ask', note: 'Decide the retention rule first.', setup: planSetup(), now: ago(0) });
+    const list = T.triageCandidates(q, { now: NOW, setup: T.triageSetup(conf(), q), planSetup: planSetup() });
+    expect(list.map((x: any) => [x.id, x.plan])).toEqual([['DB1', true]]);
+    const p = T.triagePrompt(q.tasks[0], { reason: list[0].reason, base: 'main', planReview: { zones: [] } });
+    expect(p).toMatch(/### Clarify the last ask/);
+    expect(p).toMatch(/Its note: "Decide the retention rule first\."/);
+    // A clear answer after it counts as the review again.
+    const r = PR.recordPlanReview(q, 'DB1', { result: 'ask', note: 'src/api/users.ts:40 keeps rows forever; decide the retention rule.', setup: planSetup(), now: ago(0) });
+    expect(r.clarify).toBeUndefined();
+    expect(q.tasks[0].plan_review.clarify).toBeUndefined();
+    expect(PR.needsPlanReview(q.tasks[0], q, { setup: planSetup() }).need).toBe(false);
+    expect(PR.clarifyLines(q.tasks[0])).toEqual([]);
   });
 
   it('refuses an unknown result, a missing note, an unknown or started task', () => {
