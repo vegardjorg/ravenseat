@@ -1483,8 +1483,6 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
  *   agentNetwork?: 'deny'|'ask'|'off'  guards.agentNetwork: the network guard for guarded agents (default deny; the
  *                                  node_modules write stays denied),
- *   trackingGuard?: 'stop'|'warn'  share.trackingGuard: stop (default) denies on a trackingDeny reason; warn passes it
- *                                  to context.warn(text) and the push goes on,
  *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
  *                                  passes (off); a queue agent is denied either way,
  *   irreversible?: 'deny'|'ask'|'off'  push.irreversible: the main session's forced push, --all/--mirror, --tags and
@@ -1921,11 +1919,9 @@ function assess(command, context = {}) {
   if ((basePush || allowedPushes.length) && noDeny() && !agentRules && typeof context.trackingDeny === 'function') {
     const names = [...(basePush ? [baseBranch] : []), ...allowedPushes];
     const reasons = [...new Set(names.map((name) => context.trackingDeny(name)).filter(Boolean))];
-    // share.trackingGuard warn (off switch, owner request 02.12): the push goes on and the reason is a warning the hook
-    // hands back as context. stop (the default, and any other value) denies.
-    if (reasons.length && context.trackingGuard === 'warn') {
-      if (typeof context.warn === 'function') context.warn(`share.trackingGuard is warn, so this push is not stopped: ${reasons.join(' Also: ')}`);
-    } else if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
+    // share.trackingGuard is always on (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js): a tracking reason always denies; the old
+    // "warn" value (context.trackingGuard) is ignored.
+    if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
   }
   // PCV (FR-20, FEEDBACK #81): push-check's verdict for the tip (context.pushVerdict, the hook's reading through
   // push-check's own functions, push.verdictAsk). BLOCKED, or no verdict the guard could read, is an approval ask in the

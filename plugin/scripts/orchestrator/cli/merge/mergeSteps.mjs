@@ -245,6 +245,8 @@ export async function mergeSteps({
           '--timeout-sec',
           String(BASE_SETUP.timeoutSec),
           '--dynamic-budget',
+          // EVLOCK-FAIR-1: first in the evidence lock's line (this merge holds the merge lock while it waits).
+          '--merge',
         ],
       ];
     if (step === 'done')
@@ -510,6 +512,7 @@ export async function mergeSteps({
         path.join(HERE, 'gates.mjs'), '--quick', ...(gateClass ? ['--class', gateClass] : []), '--evidence', '--cwd', folder,
         '--track-base', trackBase, '--track-tip', merged, '--track', id, '--log', gatesLog,
         '--timeout-sec', String(BASE_SETUP.timeoutSec), '--dynamic-budget',
+        '--merge', // EVLOCK-FAIR-1: first in the evidence lock's line
       ];
       const since = Date.now();
       console.log(`GATES (merged tree) for ${id}: ${short(merged)} = ${short(before)} + ${short(trackTip)}, in a staging copy; ${BASE} moves only after green.`);

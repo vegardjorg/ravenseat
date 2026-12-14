@@ -873,10 +873,10 @@ describe('share.trackingGuard (a push that carries a private or data folder file
     expect(decision('git push origin main', { trackingDeny: deny })).toBe('deny');
     expect(decision('git push origin main', { trackingDeny: deny, trackingGuard: 'stop' })).toBe('deny');
   });
-  it('warn lets the push through and hands the reason to the warning', () => {
+  it('warn in the config is ignored (always on, SAFETY-ALWAYS-ON-1): the push is still denied and nothing is a warning', () => {
     const notes: string[] = [];
-    expect(decision('git push origin main', { trackingDeny: deny, trackingGuard: 'warn', warn: (t: string) => notes.push(t) })).toBeNull();
-    expect(notes.join(' ')).toMatch(/queue\.json/);
+    expect(decision('git push origin main', { trackingDeny: deny, trackingGuard: 'warn', warn: (t: string) => notes.push(t) })).toBe('deny');
+    expect(notes).toEqual([]);
   });
 });
 

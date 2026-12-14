@@ -439,6 +439,43 @@ function orderWaiters(tickets, { now = Date.now(), agingMs = DEFAULTS.agingMin *
   );
 }
 
+/**
+ * EVLOCK-FAIR-1 (owner 14.12): the order of a project's evidence-lock line (gates.mjs). Before it the lock went to
+ * whichever waiter polled first, so a receive that asked later took it ahead of a merge's gate, while that merge held
+ * the merge lock and every other merge waited behind it. Now a merge's gate goes first (merge-first, ahead of every
+ * rank), then every other waiter by arrival (fifo; aging keeps that order). A dead waiter's ticket is dropped as in the
+ * slot line (readLine). Pure.
+ * @param {{ merge?: boolean, agingMin?: number }} x
+ * @returns {{ cls: string, agingMs: number, prio: string }} acquireWait's `order`
+ */
+function evidenceLockOrder({ merge = false, agingMin = DEFAULTS.agingMin } = {}) {
+  const agingMs = (Number(agingMin) > 0 ? Number(agingMin) : DEFAULTS.agingMin) * 60_000;
+  return merge ? { cls: 'base', agingMs, prio: 'merge-first' } : { cls: 'receive', agingMs, prio: 'fifo' };
+}
+
+/**
+ * EVLOCK-FAIR-1: the output file of the wait-mode run this process runs under (lib/waitMode.js: `<id>.wait` is the
+ * credit file in WAIT_CREDIT_ENV, `<id>.out` beside it), or null. A gate run that merge started has its stdout captured
+ * until it ends, so its heartbeat goes to that file too, and `merge --wait` shows the wait while it lasts. Pure.
+ */
+function waitRunOutFile(env = process.env) {
+  const credit = String(env?.[WAIT_CREDIT_ENV] ?? '');
+  return /\.wait$/.test(credit) ? credit.replace(/\.wait$/, '.out') : null;
+}
+
+/**
+ * EVLOCK-FAIR-1: the heartbeat line of a run that waits for its project's evidence lock: how long, who holds the lock,
+ * and the place in line. Pure.
+ */
+function lockBeatLine({ waitedMs = 0, holders = [], merge = false, position = null, ahead = 0 } = {}) {
+  const min = Math.max(0, Math.round(waitedMs / 60_000));
+  const held = holders.length
+    ? `held by ${holders.map((h) => `${h.merge ? 'merge ' : ''}${h.kind ?? '?'} gates${h.track ? ` of ${h.track}` : ''}, pid ${h.pid ?? '?'}`).join('; ')}`
+    : 'free, next to be taken by a run ahead in line';
+  const place = position != null ? `; place ${position} in line${ahead ? ` (${ahead} ahead)` : ''}` : '';
+  return `EVIDENCE LOCK: still waiting after ${min} min, ${held}${place}${merge ? '; a merge gate goes first once the holder is done' : ''}.`;
+}
+
 /** Touches a ticket, so the others see that its waiter still polls. Never throws. */
 function heartbeat(file, { now = Date.now() } = {}) {
   try {
@@ -1360,8 +1397,8 @@ function gateTimeLine({ id = null, ranSec, slotWaitSec = 0, laneWaitSec = 0, fas
 /**
  * GATE-FASTLANE-1 item 3: every line of the machine queue a gate run can wait in: the gate slots (<root>), the receive
  * lane (<root>/receive, cli/merge/receiveChecks.mjs) and the fast lane (<root>/fast). The pulse's GATE QUEUE line read
- * only the first, so receives waiting in the receive lane (and runs waiting for the evidence lock, which has no line)
- * showed as "0 waiting". Pure.
+ * only the first, so receives waiting in the receive lane (and runs waiting for the evidence lock; EVLOCK-FAIR-1 gives
+ * that lock a line and machineSnapshot's `lock` part) showed as "0 waiting". Pure.
  * @param {ReturnType<typeof setupFrom>} setup a setup without a lane (setupFrom with no QUEUE_GATE_LANE)
  */
 function laneRoots(setup) {
@@ -1378,8 +1415,23 @@ function laneRoots(setup) {
  * The holders and waiters of every lane (laneRoots), merged for one view: `snapshot` is lib/gateQueueView.js snapshot
  * (passed in, as that module requires this one). A holder or waiter outside the gate slots is named with its lane.
  * Never throws. Reads the folders only.
+ * EVLOCK-FAIR-1: `evidenceLock` (the project's evidence-lock root, lib/gateEvidence.js lockRoot) adds `lock`: its holder
+ * and its line, so a run that waits for the lock (and gave its slot back) is no longer "0 waiting". The lock is a lock,
+ * not a slot, so it is a part of its own and never counted among the slot waiters.
  */
-function machineSnapshot(setup, snapshot, { now = Date.now() } = {}) {
+function machineSnapshot(setup, snapshot, { now = Date.now(), evidenceLock = null } = {}) {
+  const out = laneSnapshot(setup, snapshot, now);
+  if (!evidenceLock) return out;
+  try {
+    out.lock = snapshot({ root: evidenceLock, slots: 1, agingMin: setup.agingMin, now });
+  } catch {
+    // error-ignored: a lock folder that cannot be read shows no lock part
+  }
+  return out;
+}
+
+/** machineSnapshot's slot lanes. */
+function laneSnapshot(setup, snapshot, now) {
   const holders = [];
   const waiters = [];
   for (const lane of laneRoots(setup)) {
@@ -1485,6 +1537,9 @@ module.exports = {
   priorityClass,
   effectiveRank,
   orderWaiters,
+  evidenceLockOrder,
+  waitRunOutFile,
+  lockBeatLine,
   joinLine,
   leaveLine,
   readLine,

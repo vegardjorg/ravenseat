@@ -508,7 +508,7 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
   });
 });
 
-describe('share.trackingGuard: the merge side of the data folder and private file stop (off switch)', () => {
+describe('share.trackingGuard: the merge side of the data folder and private file stop (always on)', () => {
   const config = (p: { folder: string }, extra: Record<string, unknown>) =>
     fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes.md'], ...extra }));
 
@@ -522,14 +522,15 @@ describe('share.trackingGuard: the merge side of the data folder and private fil
     expect(p.contains(tip)).toBe(false);
   });
 
-  it('warn: the merge goes on and the same reason is one WARNING line', () => {
+  // SAFETY-ALWAYS-ON-1 (owner 14.12, lib/alwaysOn.js): "warn" in the config is ignored, the merge still stops.
+  it('warn in the config: the merge still stops (always on)', () => {
     const p = project();
     const tip = p.track('A', { 'notes.md': 'mine\n' });
     config(p, { share: { trackingGuard: 'warn' } });
     const m = p.run('merge', 'A', '--without-fill');
-    expect(m.error).toBe('');
-    expect(m.code).toBe(0);
-    expect(m.out).toMatch(/WARNING: share\.trackingGuard warn: .*notes\.md/);
-    expect(p.contains(tip)).toBe(true);
+    expect(m.code).not.toBe(0);
+    expect(m.error).toContain('notes.md');
+    expect(m.out).not.toMatch(/WARNING: share\.trackingGuard warn/);
+    expect(p.contains(tip)).toBe(false);
   });
 });

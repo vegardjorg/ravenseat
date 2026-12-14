@@ -155,12 +155,9 @@ describe('hook-write-guard.mjs', () => {
     }
   });
 
-  // guards.stateFiles (off switch, owner request 02.12): false lets a queue agent's Write on the state files through, and
-  // the control file guard (controlFiles.guard) still keeps queue.config.json closed, so no agent can flip it back.
-  it('guards.stateFiles false lets the state files through and still denies queue.config.json', () => {
-    const at = path.join(FOLDER, 'gate-evidence.json');
-    expect(WG.assessWrite({ agentType: 'track', filePath: at, folder: FOLDER, guardedTypes: types, enabled: false } as never)).toBeNull();
-    expect(WG.assessWrite({ agentType: 'track', filePath: at, folder: FOLDER, guardedTypes: types })).not.toBeNull();
+  // guards.stateFiles is always on (SAFETY-ALWAYS-ON-1, owner 14.12, lib/alwaysOn.js): false in the config is ignored,
+  // so a queue agent's Write on the state files is still denied.
+  it('guards.stateFiles false in the config: the state files are still denied (always on)', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-writeguard-sf-'));
     try {
       const folder = path.join(root, 'q');
@@ -171,12 +168,25 @@ describe('hook-write-guard.mjs', () => {
       const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: cfgFile };
       const store = path.join(folder, 'gate-evidence.json');
       const off = run(env, { agent_type: 'track', agent_id: 'a1', tool_name: 'Write', tool_input: { file_path: store, content: '{}' }, cwd: root });
-      expect(off.decision).toBeNull();
+      expect(off.decision).toBe('deny');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // controlFiles.guard is always on (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js): false in the config is ignored, so a queue
+  // agent's Edit of the main tree's queue.config.json (where it could switch a guard back off) is still denied.
+  it('controlFiles.guard false in the config: queue.config.json is still denied (always on)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-writeguard-cf-'));
+    try {
+      const folder = path.join(root, 'q');
+      fs.mkdirSync(folder);
+      seedQueue(folder);
+      const cfgFile = path.join(root, 'queue.config.json');
+      fs.writeFileSync(cfgFile, JSON.stringify({ controlFiles: { guard: false } }));
+      const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: cfgFile };
       const cfg = run(env, { agent_type: 'track', agent_id: 'a1', tool_name: 'Edit', tool_input: { file_path: cfgFile }, cwd: root });
       expect(cfg.decision).toBe('deny');
-      // The default (no key) still denies.
-      fs.writeFileSync(cfgFile, JSON.stringify({}));
-      expect(run(env, { agent_type: 'track', agent_id: 'a1', tool_name: 'Write', tool_input: { file_path: store }, cwd: root }).decision).toBe('deny');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

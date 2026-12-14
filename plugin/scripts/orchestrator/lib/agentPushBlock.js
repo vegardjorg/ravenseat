@@ -19,7 +19,8 @@
 // and reported (status 'unsupported'); the text guard still applies there.
 //
 // Idempotent and removable: install() does nothing when BLOCK is there; remove() takes out exactly BLOCK and deletes a
-// file it wrote itself. ensure() does one or the other from agentPushBlock.enabled; fill, start and resume run it for the
+// file it wrote itself. ensure() installs it (always on since SAFETY-ALWAYS-ON-1: agentPushBlock.enabled false is ignored,
+// lib/alwaysOn.js); fill, start and resume run it for the
 // hooks folder of the main checkout, and prepare-track for the worktree's own folder when it differs (a relative
 // core.hooksPath, as husky sets, points every worktree at its own folder).
 //
@@ -29,8 +30,8 @@
 // time), and anything else in the file is still seen: taking out a known, harmless text cannot hide anything.
 //
 // Limits (the same as for any hook): `git push --no-verify` skips it, and the agent runs as the same OS user, so it can
-// delete the marker or the block. It is a second layer under the text guard, not a sandbox. Doctor says when it is off
-// or not installed.
+// delete the marker or the block. It is a second layer under the text guard, not a sandbox. Doctor says when it is not
+// installed.
 //
 // Pure: hookHash, insertBlock, stripBlock, isShellScript. The rest is I/O and never throws. Tested in
 // __tests__/agentPushBlock.test.ts and __tests__/gitSurfaceBaseline.test.ts.
@@ -179,17 +180,21 @@ function remove(dir) {
   }
 }
 
-/** Is agentPushBlock on in this config (anything but false is on)? */
-const enabledIn = (k) => k?.agentPushBlock?.enabled !== false;
+/**
+ * Is agentPushBlock on in this config? Always (SAFETY-ALWAYS-ON-1, owner 14.12): a config that still sets
+ * agentPushBlock.enabled false keeps loading, the block is installed all the same and doctor names the key
+ * (lib/alwaysOn.js infoLine).
+ */
+const enabledIn = () => true;
 
 /**
- * install() or remove() for the hooks folder git uses in `cwd`, from the setting. Never throws.
+ * install() for the hooks folder git uses in `cwd` (always on, enabledIn; the config is not read). Never throws.
  * @returns {{ dir: string|null, result: string }}
  */
-function ensure(cwd, k) {
+function ensure(cwd) {
   const dir = hooksDirFor(cwd);
   if (!dir) return { dir: null, result: 'error' };
-  return { dir, result: enabledIn(k) ? install(dir) : remove(dir) };
+  return { dir, result: install(dir) };
 }
 
 /**
@@ -199,7 +204,7 @@ function ensure(cwd, k) {
  * .gitignore of "*", as husky does for its own. Never throws.
  * @returns {{ marker: boolean, dir: string|null, result: string }}  result also 'tracked' or 'not-ignored' (left alone)
  */
-function prepareWorktree(worktree, mainCheckout, k) {
+function prepareWorktree(worktree, mainCheckout) {
   let marker = false;
   const gitDir = gitOut(worktree, ['rev-parse', '--absolute-git-dir']);
   const common = gitOut(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -222,7 +227,6 @@ function prepareWorktree(worktree, mainCheckout, k) {
     }
   };
   if (!own || (shared && same(own, shared))) return { marker, dir: own, result: 'shared' };
-  if (!enabledIn(k)) return { marker, dir: own, result: remove(own) };
   const rel = path.relative(worktree, own);
   const inside = rel && !rel.startsWith('..') && !path.isAbsolute(rel);
   if (inside) {
@@ -249,20 +253,16 @@ function prepareWorktree(worktree, mainCheckout, k) {
  * The doctor row for the hook in the main checkout's hooks folder (the setting itself is in the settings row).
  * @returns {{ status: 'OK'|'INFO'|'WARN', message: string, fix: string|null }}
  */
-function doctorRow(mainCheckout, k, cli = 'ravenseat') {
+function doctorRow(mainCheckout, _k, cli = 'ravenseat') {
   const dir = hooksDirFor(mainCheckout);
   if (!dir) return { status: 'INFO', message: 'agent push block: git cannot say where the hooks folder is', fix: null };
   const s = status(dir);
-  if (!enabledIn(k))
-    return s === 'installed'
-      ? { status: 'INFO', message: `agent push block is off but still in ${path.join(dir, HOOK)}`, fix: `the next ${cli} fill, start or resume removes it` }
-      : { status: 'OK', message: 'agent push block is off and not installed', fix: null };
   if (s === 'installed') return { status: 'OK', message: `agent push block installed in ${path.join(dir, HOOK)}`, fix: null };
   if (s === 'unsupported')
     return {
       status: 'WARN',
       message: `agent push block cannot be installed: ${path.join(dir, HOOK)} is not a shell script, so agents can push from git itself when the text guard does not see the command`,
-      fix: `make it a shell script that starts the other program, then run ${cli} fill or start; or set agentPushBlock.enabled off to silence this`,
+      fix: `make it a shell script that starts the other program, then run ${cli} fill or start`,
     };
   return { status: 'INFO', message: 'agent push block not installed yet', fix: `the next ${cli} fill, start or resume installs it` };
 }

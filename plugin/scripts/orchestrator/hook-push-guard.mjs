@@ -771,7 +771,8 @@ export function decideShell(p, ctx = {}) {
   if (tamper) return out('deny', `push-guard: ${tamper}. ${require('./lib/controlFiles.js').SHELL_WAY_OUT}`, 'state-file');
   // The main tree's control files (lib/controlFiles.js, controlFiles.guard): a queue agent's shell line that writes
   // one, or writes the git config, is denied. The plugin's own scripts are the folder this hook lives in.
-  if (guarded && k.controlFiles?.guard !== false) {
+  // Always on (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js): controlFiles.guard false in the config is ignored.
+  if (guarded) {
     const control = require('./lib/controlFiles.js').controlShellReason(command, {
       cwd,
       mainTree: k.root,
@@ -846,9 +847,7 @@ export function decideShell(p, ctx = {}) {
     // Off switches (owner request 02.12): lib/pushGuard.js reads each value and falls back to the default when malformed.
     irreversible: k.push?.irreversible,
     unreadPush: k.push?.unreadAsk,
-    // share.trackingGuard warn: the tracking reason goes back as context (with the heavy run line, if any) and the
-    // push runs; stop (the default) denies it.
-    trackingGuard: k.share?.trackingGuard,
+    // share.trackingGuard is always on (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js): not passed, so a tracking reason denies.
     agentNetwork: k.guards?.agentNetwork,
     warn: (text) => {
       note = note ? `${note} ${text}` : text;
