@@ -11,7 +11,7 @@
 // (through queueLogic.js).
 // =============================================================
 
-const { cfg, estimate, hasMigr, isBatched, inBatchQueue } = require('./base.js');
+const { cfg, estimate, hasMigr, isBatched, inBatchQueue, holdOf } = require('./base.js');
 const { projectFor } = require('./projects.js');
 const { conflict, blockers } = require('./conflicts.js');
 const { blockersWithPause, parkedNow, rankingContext, ranking, compareRanking } = require('./ranking.js');
@@ -39,6 +39,11 @@ function clientWait(o) {
   return CL.clientIds().includes(id)
     ? `waiting for ${id}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`
     : `unknown client "${id}": never started (fix it with ravenseat edit ${o.id})`;
+}
+
+/** The blocker line of a held task (PULSE-HOLD-2): the owner's reason and the two ways to clear it. */
+function heldText(id, hold) {
+  return `HELD by the owner: ${hold.reason} (clear: ravenseat pulse-check --unhold ${id} or ravenseat edit ${id} --unhold)`;
 }
 
 /**
@@ -75,6 +80,8 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
       (o) =>
         o.status === 'waiting' &&
         !skip?.has?.(o.id) &&
+        // PULSE-HOLD-2: a task the owner holds (pulse-check --hold) never starts; the next task gets the slot.
+        !holdOf(o) &&
         // A task for another client never takes an agent slot (clientWait); the next task gets the slot.
         clientWait(o) == null &&
         blockers(o, tasks, queue.resolved).length === 0 &&
@@ -352,6 +359,9 @@ function state(
     .filter((o) => !canStartIds.has(o.id))
     .map((o) => {
       const h = blockersWithPause(o, queue, rk);
+      // PULSE-HOLD-2: the owner's hold comes first, since nothing else starts the task while it is held.
+      const hold = holdOf(o);
+      if (hold) h.unshift(heldText(o.id, hold));
       const u = h.length ? null : uncommittedCollision(o, uncommitted);
       if (u) h.push(`file ${u.path} is uncommitted in the main tree`);
       // A task for another client (CX-0a): its own reason, before a start guard's, since no guard would start it.

@@ -11,7 +11,7 @@
 // queueLogic.js).
 // =============================================================
 
-const { cfg, WEIGHT, costLabel, ageText, isExternalRow, isBatched } = require('./base.js');
+const { cfg, WEIGHT, costLabel, ageText, isExternalRow, isBatched, holdOf } = require('./base.js');
 const { stepText } = require('./ranking.js');
 const { budgetGuard, nightGuard, startGuard, loadSlotsFor, loadWaitText, spaceUse } = require('./guards.js');
 const { batchGroups } = require('./batch.js');
@@ -110,7 +110,7 @@ function summaryView(
     out.push(
       cut(
         `  ${o.id.padEnd(12)} ${o.status.padEnd(7)} ${String(o.class).padEnd(2)} ${age.padEnd(10)} ` +
-          `migr ${o.migr_block ?? '-'}${who}  ${o.title ?? ''}`,
+          `migr ${o.migr_block ?? '-'}${who}  ${holdOf(o) ? '[HELD] ' : ''}${o.title ?? ''}`,
       ),
     );
   }
@@ -142,6 +142,10 @@ function summaryView(
   const loadWait = loadWaitText(guard, ls, startable.length);
   const onLoad = loadWait ? t.blocked.filter((b) => b.blockers.length === 1 && b.blockers[0] === loadWait).map((b) => b.id) : [];
   if (onLoad.length) out.push(cut(`  ${loadWait}: ${onLoad.join(', ')}`));
+  // PULSE-HOLD-2: waiting tasks the owner holds are never started; named, so "STARTABLE NOW" is not a riddle.
+  const heldWaiting = tasks.filter((o) => o.status === 'waiting' && holdOf(o));
+  if (heldWaiting.length)
+    out.push(cut(`  HELD by the owner (not started): ${heldWaiting.map((o) => `${o.id} (${holdOf(o).reason})`).join(', ')}`));
   if (guard) for (const l of guard.message.split('\n')) out.push(cut(`  ${l}`));
   // The focus line and the warning (only when a focus is set).
   if (t.focus) {

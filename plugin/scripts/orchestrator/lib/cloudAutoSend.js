@@ -20,6 +20,7 @@
 'use strict';
 
 const CF = require('./cloudFire.js');
+const { holdOf } = require('./logic/base.js');
 
 const DEFAULT_CLASSES = Object.freeze(['K', 'U']);
 const ALLOWED_CLOUD_CLASSES = new Set(['K', 'U']);
@@ -48,6 +49,8 @@ function pickAutoCloudCandidates(queue, { cfg, L, assess, uncommitted = [], skip
   const candidates = [];
   for (const o of tasks) {
     if (o.status !== 'waiting') continue;
+    // PULSE-HOLD-2: a task the owner holds is not sent, as selectNext does not start it locally.
+    if (holdOf(o)) continue;
     if (k && L.ranking(o, queue, k).out) continue;
     if (typeof L.clientWait === 'function' && L.clientWait(o) != null) continue;
     if (L.isBatched(o)) continue;

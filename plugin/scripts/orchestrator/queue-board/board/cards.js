@@ -476,6 +476,15 @@ function summaryEl(k, col) {
               title: waitText(k.parked),
             })
           : null,
+        // PULSE-HOLD-2: the owner holds the task (pulse-check --hold): it does not start and pulse-check leaves it alone.
+        // `held` ({ reason, from }) comes from the board row (lib/queueBoard.js, lib/logic/base.js holdOf).
+        k.held
+          ? el('span', {
+              class: 'badge wait-badge',
+              text: 'HELD',
+              title: `Held by the owner: ${k.held.reason}. Clear it: ravenseat pulse-check --unhold ${k.id} or ravenseat edit ${k.id} --unhold`,
+            })
+          : null,
         // The arrow is decoration (aria-hidden); the text says it.
         lockState
           ? el(

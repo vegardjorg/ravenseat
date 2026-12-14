@@ -336,6 +336,13 @@ export function cmdStart() {
       !L.selectNext(queue, Date.now(), { uncommitted, load }).some((v) => v.id === id)
     ) {
       const register = queue.projects ?? {};
+      // PULSE-HOLD-2: the owner holds the task (pulse-check --hold); selectNext leaves it out, so say why.
+      const hold = require('./lib/logic/base.js').holdOf(o);
+      if (hold)
+        die(
+          `${id} cannot be started: the owner holds it (${hold.reason}). Clear it with ravenseat pulse-check --unhold ${id} ` +
+            `or ravenseat edit ${id} --unhold, or start --force on the owner's word.`,
+        );
       // Parked and outside focus (rest waiting) stop like a pause; --force (the owner's word) overrides.
       const space = L.focusSpace(o, L.rankingContext(queue));
       if (space.parked)

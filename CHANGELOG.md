@@ -48,6 +48,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - the stuck sweep counts a live receive claim (a receive in another session waiting for the receive lane) as received, so it starts no second receive.
 - merge stops a task delivered with `ravenseat deliver` until receive has recorded it ("receive first"); a received task with no reviewers chosen merges as before.
 - setup of a vendored install now removes the hook entries HOOK-MERGE-1 retired (prompt-shape, effort, approval-wait and the owner-first `*` group), so they no longer run twice; your own hooks stay.
+- a task the owner holds (pulse-check --hold) is no longer started by fill, start or cloud auto-send; show and the board mark it HELD, and edit --unhold or set clears the hold.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
