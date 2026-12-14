@@ -148,6 +148,8 @@ const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json
 // DP-5: or a green CI run on exactly the tip (push.ciProof, off by default): one gh call, never a wait.
 const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git, gh: await ciGh() });
 const fullGate = PROOF.verdict;
+// GATE-COUNT-2 (W1): count a push-check verdict that leaned on CI proof as a gateLayer row (layer ciProof).
+if (PROOF.proof === 'ci') require('./lib/timeLogRows.js').logLayer(require('./lib/queueConfig.js').timeLog(), { layer: 'ciProof', source: 'push-check', sha: toSha, reason: String(PROOF.text ?? '') });
 let mergeHolds = [];
 try {
   mergeHolds = PB.openMergeHolds(JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8')));
