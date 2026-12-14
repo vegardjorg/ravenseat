@@ -144,11 +144,14 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   const knownFile = path.join(dir, 'plugins', 'known_marketplaces.json');
   const kr = readJson(knownFile);
   note(knownFile, kr);
-  /** The plugin folder in a marketplace clone (its marketplace.json names the source; ./plugin when it does not). */
+  /** The plugin folder in a marketplace clone (its marketplace.json names the source: a relative path, or a git-subdir
+   *  object whose `path` is the folder in the same repo; ./plugin when it names neither). */
   const pluginDirOf = (loc) => {
     const mr = readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
     const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
-    return path.resolve(loc, typeof p?.source === 'string' ? p.source : 'plugin');
+    const src = p?.source;
+    const sub = src?.source === 'git-subdir' && typeof src.path === 'string' ? src.path : null;
+    return path.resolve(loc, typeof src === 'string' ? src : sub ?? 'plugin');
   };
 
   // The copy that runs: CLAUDE_PLUGIN_ROOT, or the folder this code runs from.
