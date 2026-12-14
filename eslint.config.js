@@ -101,20 +101,6 @@ const base = [
       'local/no-hardcoded-claude-dir': 'error',
     },
   },
-  // LINT-RULES-2: the remaining sites are in guard files a queue track may not change (owner grant asked); 'warn' for
-  // exactly those files until they are fixed, then this block goes.
-  {
-    files: ['plugin/scripts/orchestrator/merge-track.mjs'],
-    rules: { 'local/no-unchecked-run-out': 'warn' }, // 2 sites: tip.stdout (154) and r.stdout (464) with no status read
-  },
-  {
-    files: ['plugin/scripts/orchestrator/hook-push-guard.mjs'],
-    rules: { 'local/no-unquoted-git-paths': 'warn' }, // 1 site: git log --name-only (472) without core.quotepath=false
-  },
-  {
-    files: ['plugin/scripts/orchestrator/hook-dialog-alert.mjs', 'plugin/scripts/orchestrator/lib/processGuard.js'],
-    rules: { 'local/no-bare-pid-alive': 'warn' }, // 1 site each: a local alive(pid) beside lib/pidIdentity.js pidAlive
-  },
   // SHARD-BAL: a repo script with exports runs its command only behind an import.meta entry guard.
   {
     files: ['scripts/**/*.mjs'],

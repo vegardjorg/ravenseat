@@ -204,13 +204,7 @@ function readRegister(dir) {
 
 /** True while `pid` runs (EPERM: it runs, as another user). */
 function alive(pid) {
-  if (!(pid > 0)) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
+  return require('./pidIdentity.js').pidAlive(pid); // the one bare pid check (GL-2)
 }
 
 /** A register row's pid with its start (the boot rule); a pid without a row (the starter): the pid alone. */

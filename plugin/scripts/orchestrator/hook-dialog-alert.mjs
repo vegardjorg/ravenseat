@@ -61,13 +61,7 @@ const readInput = async () => require('./lib/clients/index.js').clientFor().hook
 
 /** True when a process with this pid runs (EPERM: it runs, as another user). */
 function alive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === 'EPERM';
-  }
+  return require('./lib/pidIdentity.js').pidAlive(pid); // the one bare pid check (GL-2)
 }
 
 const lockPid = (dir) => {
