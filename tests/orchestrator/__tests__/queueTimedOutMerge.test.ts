@@ -35,7 +35,8 @@ function gate() {
     [
       "const fs = require('fs'); const path = require('path');",
       "const where = /[\\\\/]worktrees[\\\\/]/.test(process.cwd()) ? 'track' : 'main';",
-      "const mode = fs.readFileSync(path.join(__dirname, 'mode-' + where), 'utf8').trim();",      "if (mode === 'green') { console.log('all green'); process.exit(0); }",
+      "const mode = fs.readFileSync(path.join(__dirname, 'mode-' + where), 'utf8').trim();",
+      "if (mode === 'green') { console.log('all green'); process.exit(0); }",
       "if (mode === 'fail-then-sleep') console.log(' FAIL  lib/sum.test.ts > adds two numbers');",
       "console.log('RUN  v3.2.4'); setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 20000);",
       '',
@@ -45,7 +46,8 @@ function gate() {
     fs.writeFileSync(path.join(dir, 'mode-track'), track);
     fs.writeFileSync(path.join(dir, 'mode-main'), main);
   };
-  set('green');  return { command: `node "${file}"`, set };
+  set('green');
+  return { command: `node "${file}"`, set };
 }
 
 /**
@@ -137,7 +139,8 @@ describe('JAM-1: a gate run stopped only by its time budget is unverified', () =
     g.set('fail-then-sleep', 'green');
     expect(gatesOnTrack(p, 'A').status).not.toBe(0);
 
-    const m = merge(p, 'A');    expect(m.code).not.toBe(0);
+    const m = merge(p, 'A');
+    expect(m.code).not.toBe(0);
     expect(m.out).toMatch(/a failed test showed before the budget stopped the run/);
     expect(m.out).toMatch(/STOP: A is not merged\. The quick gates were red on this exact commit/);
     expect(m.out).not.toMatch(/UNVERIFIED/);
