@@ -231,7 +231,11 @@ function budgetStop(id, gateCheck) {
     const entry = GE.readStore(GE.storeFile(FOLDER)).entries.find((e) => e.id === rec.evidence_id) ?? null;
     const t = entry ? BH.timeoutOnly({ entry, log }) : null;
     if (t?.only) why = `${t.reason}${t.budgetSec ? ` (the time budget of ${t.budgetSec} s)` : ''}`;
-  } else why = waitGaveUp(gateCheck);
+  } else {
+    why = waitGaveUp(gateCheck);
+    // GATE-WAIT-1: no evidence entry exists for a wait that gave up, so receive writes its own (batch merge reads it).
+    if (why) recordWaitGaveUp(id, gateCheck, why);
+  }
   if (!why) return null;
   console.log(
     `GATE TIMEOUT: ${id}'s quick gates stopped at the time budget with no failing test: ${why}. That is neither green ` +
@@ -411,6 +415,29 @@ function recordDeferral(o, record) {
   };
   if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) }))
     console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
+}
+
+/**
+ * GATE-WAIT-1: a receive gate whose wait for a gate queue slot or the evidence lock gave up (waitGaveUp) leaves no
+ * evidence entry, and batch merge reads waivers only from the store (lib/batchMerge.js receiveWaived, B2). So receive
+ * writes one, as recordDeferral does: kind "wait-gave-up" is in no gate kind list and the entry has no `setup_hash` and
+ * no `track`, so latest, verdict and the trusted readers never see it; lib/batchMerge.js standingWaitGaveUp reads it
+ * (this task, tip, gate setup and command list, while no newer trusted run on the tip decides). Not written (no tip, no
+ * commands, the store locked): the batch finds no waiver and the task merges solo, where the gate runs (safe side).
+ */
+function recordWaitGaveUp(id, gateCheck, why) {
+  const tip = gateCheck?.record?.tip;
+  const commands = Array.isArray(gateCheck?.commands) ? gateCheck.commands : [];
+  if (!tip || !commands.length) return;
+  const GE = require('./lib/gateEvidence.js');
+  const BM = require('./lib/batchMerge.js');
+  const e = {
+    id: `wgu-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`,
+    time: new Date().toISOString(), by: 'receive', writer: GE.WRITER, sha: tip, kind: BM.WAIT_GAVE_UP_KIND, state: 'timeout',
+    ok: null, ran: false, task: String(id), gate_setup: GE.setupHash(CONFIG.gates), commands: [...commands], reason: String(why),
+  };
+  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) }))
+    console.log(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
 }
 
 /** The receive lane: a folder of its own in the gate queue's root, so it never meets the slots gates.mjs takes. */
