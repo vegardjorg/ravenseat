@@ -133,8 +133,8 @@ names the file, so the owner can add it to the task.
   `track-result.md`: one line with what you assumed, why, and how to change it if it is wrong.
 
 **Git:** `prepare-track` runs `git checkout -B <BRANCH> <base>`; HEAD must be <HEAD> or newer.
-- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first), one command per call (no
-  `&&` or `;`: the guard reads each command on its own), after searching for conflict markers.
+- Commit only on your own branch with `git commit -- <files>` (new files: `git add` first) after searching for conflict
+  markers. One plain command per call: no `&&`, `;`, `cd`, `git -C` or pipe after git (other shapes are denied).
 - Changelog: write your entry as `changelog.d/<ID>.md` (one line `Added|Changed|Fixed|Hardened: <text>`); never edit
   CHANGELOG.md: merge folds it in. Write one only for a user-visible change: user effect first, no task id;
   internal work (own tests, CI, red team, refactors) writes none.
