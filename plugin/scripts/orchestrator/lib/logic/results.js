@@ -389,11 +389,20 @@ const median = (xs) => {
  * done date, a week that drained a backlog looked expensive, and a cost change from outside (a model or client change
  * on given days) was smeared over the weeks the tasks happened to finish in. A task without `started` (done outside
  * the queue) falls back to its done time.
- * @returns {{ rows: object[], perClass: object[], total: { n: number, usd: number }, by: 'started' }}
+ * @returns {{ rows: object[], perClass: object[], total: { n: number, usd: number }, cloudNotMeasured: number,
+ *   notMeasured: { id: string, class: string|null, done: string|null, client: string }[], by: 'started' }}
  */
 function costStatistics(queue, { since = null } = {}) {
   // A cloud track's use is not in the local transcripts, so its measurement is not one: it would pull the medians down.
-  const rows = (queue.tasks ?? [])
+  // The same for a task run in a client that reports no token use (CLW-4, lib/costMeasures.js usageNotMeasured): an
+  // older $0 stored for it is not a measurement either; such tasks are listed apart in `notMeasured`.
+  const CM = require('../costMeasures.js');
+  const { queue: measured, notMeasured: unmeasured } = CM.measuredQueue(queue);
+  const notMeasured = unmeasured
+    .filter((x) => x.status === 'done' && CM.startedSince(x, since))
+    .map((x) => ({ id: x.id, class: x.class, done: x.done, client: x.client }))
+    .sort((a, b) => String(b.done).localeCompare(String(a.done)));
+  const rows = (measured.tasks ?? [])
     .filter((o) => o.status === 'done' && !o.cloud && o.cost && Number.isFinite(Number(o.cost.usd)))
     .filter((o) => !since || Date.parse(o.started ?? o.done ?? o.cost.measured) >= Date.parse(since))
     .map((o) => ({
@@ -436,6 +445,7 @@ function costStatistics(queue, { since = null } = {}) {
     perClass,
     total: { n: rows.length, usd: round2(rows.reduce((s, x) => s + x.usd, 0)) },
     cloudNotMeasured: (queue.tasks ?? []).filter((o) => o.status === 'done' && o.cloud && (!since || Date.parse(o.started ?? o.done ?? '') >= Date.parse(since))).length,
+    notMeasured,
     by: 'started',
   };
 }

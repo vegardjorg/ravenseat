@@ -31,8 +31,10 @@
 //      data, and the measured median before and after it shipped, "not enough runs yet" under MIN_N on either side.
 //   7. BY MODEL (splitBy, splitLines; MODEL-AB-1): per model (or any time log row field) and class the tasks, USD per
 //      merged task, fix rounds per task by cause and findings H/M per task; fix rounds and reviewers by their own model.
+//   8. NOT MEASURED (usageNotMeasured, measuredQueue, notMeasuredLine; CLW-4): a task run in a client that reports no
+//      token use (adapter capabilities.usage false) has an unknown cost, shown as "not measured", never $0.
 //
-// Pure functions without I/O. Must not require queueLogic.js (logic/results.js requires this file). Tested in
+// Pure functions without I/O (8 asks the client registry for its static capabilities). Must not require queueLogic.js (logic/results.js requires this file). Tested in
 // lib/__tests__/costMeasures.test.ts.
 // =============================================================
 'use strict';
@@ -1148,7 +1150,109 @@ function splitLines(s, label) {
   return out;
 }
 
+// ---- 8. NOT MEASURED (CLW-4, build plan B7.3) ----------------------------------------------------------------------
+// A task run in a client whose adapter reads no token use (capabilities.usage false: a hand-run Codex or Antigravity
+// track) has no cost and no agent time here. Summed it came out as $0, and $0 pulled every median and the USD per
+// merged change down. Such a task's cost is UNKNOWN: never stored, shown as "not measured", and left out of the cost
+// figures, the way a cloud track is. Asked of the adapter's capabilities, never of the client name.
+
+/** The words every cost view uses for such a task. */
+const NOT_MEASURED = 'not measured';
+
+/** Does the client report token use (lib/clients/index.js capabilities.usage)? An unknown client id does not. */
+const clientUsageCache = new Map();
+function clientReportsUsage(id) {
+  const key = id ?? '';
+  if (!clientUsageCache.has(key)) {
+    let usage = false;
+    try {
+      usage = require('./clients/index.js').clientFor(id).capabilities?.usage === true;
+    } catch {
+      usage = false; // error-ignored: an unknown client id has no adapter to read its use, so it is not measured
+    }
+    clientUsageCache.set(key, usage);
+  }
+  return clientUsageCache.get(key);
+}
+
+/**
+ * The client a task ran in when that client reports no token use, else null. A task without a client field is the
+ * default client. `reportsUsage(id)` answers for one client id (default: the adapter's capabilities; tests pass their own).
+ * @param {object} task
+ * @param {(id: string|null) => boolean} [reportsUsage]
+ * @returns {string|null}
+ */
+function usageNotMeasured(task, reportsUsage = clientReportsUsage) {
+  if (!task || typeof task !== 'object') return null;
+  const id = require('./taskFields.js').clientOf(task);
+  if (reportsUsage(id)) return null;
+  return id ?? require('./clients/index.js').clientIds()[0];
+}
+
+/** "not measured (client codex reports no token use)": the text for one such task. */
+function notMeasuredText(client) {
+  return `${NOT_MEASURED} (client ${client} reports no token use)`;
+}
+
+/**
+ * The queue for the cost figures: the tasks whose client reports no token use are dropped (`drop`, the default: they
+ * neither add $0 nor count as a merged change), or kept without their stored cost (`drop: false`: a cost model or a
+ * calibration that also reads times). The queue itself is never changed.
+ * @returns {{ queue: object, notMeasured: { id: string, class: string|null, status: string|null, started: string|null,
+ *   done: string|null, client: string }[] }}
+ */
+function measuredQueue(queue, { drop = true, reportsUsage = clientReportsUsage } = {}) {
+  const tasks = [];
+  const notMeasured = [];
+  for (const o of queue?.tasks ?? []) {
+    const client = usageNotMeasured(o, reportsUsage);
+    if (!client) {
+      tasks.push(o);
+      continue;
+    }
+    notMeasured.push({ id: o.id, class: o.class ?? null, status: o.status ?? null, started: o.started ?? null, done: o.done ?? null, client });
+    if (drop) continue;
+    const { cost: _cost, ...rest } = o;
+    tasks.push(rest);
+  }
+  return { queue: { ...(queue ?? {}), tasks }, notMeasured };
+}
+
+/**
+ * Did the task start (or, without a start, finish) at or after `since` (ISO)? True without `since`, and true when either
+ * time cannot be read: an unmeasured task is listed rather than hidden.
+ */
+function startedSince(x, since) {
+  if (!since) return true;
+  const t = Date.parse(x?.started ?? x?.done ?? '');
+  const from = Date.parse(since);
+  if (!Number.isFinite(t) || !Number.isFinite(from)) return true;
+  return t >= from;
+}
+
+/**
+ * The note above the cost figures for the finished tasks among `notMeasured` (measuredQueue), per client; null when
+ * there are none. `since` (ISO) keeps those started (or done) since then, as the cost window does.
+ */
+function notMeasuredLine(notMeasured, { since = null } = {}) {
+  const done = (notMeasured ?? []).filter((x) => x.status === 'done' && startedSince(x, since));
+  if (!done.length) return null;
+  const per = new Map();
+  for (const x of done) per.set(x.client, (per.get(x.client) ?? 0) + 1);
+  const clients = [...per].map(([c, n]) => `${c} ${n}`).join(', ');
+  return (
+    `Not measured: ${done.length} task(s) ran in a client that reports no token use (${clients}). ` +
+    'Their cost and agent time are unknown, never $0, so they are left out of the figures below.'
+  );
+}
+
 module.exports = {
+  NOT_MEASURED,
+  usageNotMeasured,
+  notMeasuredText,
+  measuredQueue,
+  startedSince,
+  notMeasuredLine,
   UNRECORDED,
   agentSettings,
   splitBy,

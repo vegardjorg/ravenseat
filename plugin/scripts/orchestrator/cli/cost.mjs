@@ -251,10 +251,16 @@ export function cmdCost() {
   } else {
     // With the archived tasks (lib/queueArchive.js, read-only): the all-time and window figures never change when a task
     // moves to the archive.
-    const queue = require('./lib/queueArchive.js').withArchive(read(), FOLDER);
+    const fullQueue = require('./lib/queueArchive.js').withArchive(read(), FOLDER);
     const since = sinceTime(val('--since'));
-    const s = L.costStatistics(queue, { since });
+    const s = L.costStatistics(fullQueue, { since });
     if (s.cloudNotMeasured && !a.includes('--json')) console.log(`Not measured: ${s.cloudNotMeasured} task(s) ran in the cloud. Their use is not on this machine, so they are left out of the figures below.\n`);
+    // CLW-4: the tasks run in a client that reports no token use are left out of every figure below (lib/costMeasures.js
+    // measuredQueue): their cost is unknown, and as $0 or as a merged change without cost they would pull the
+    // medians and the USD per merged change down. Said once here, and listed by id under the per-task lines.
+    const { queue, notMeasured } = CM.measuredQueue(fullQueue);
+    const unmeasuredLine = CM.notMeasuredLine(notMeasured, { since });
+    if (unmeasuredLine && !a.includes('--json')) console.log(`${unmeasuredLine}\n`);
     // The headline: USD per merged change (lib/costEstimate.js), all measured cost in the window / merged tasks. The
     // window is --since, otherwise the last WINDOW_DAYS days (the per-class lines below keep their all-time default).
     const from = since ? Date.parse(since) : Date.now() - CE.WINDOW_DAYS * 86_400_000;
@@ -338,6 +344,7 @@ export function cmdCost() {
             perTask,
             perClass: s.perClass,
             total: s.total,
+            notMeasured: s.notMeasured,
             by: s.by,
             metrics,
           },
@@ -388,6 +395,12 @@ export function cmdCost() {
             (x.result ? `  ${x.result}` : ''),
         );
     }
+    // CLW-4: the finished tasks without a measured cost, by id, so they are seen and never read as $0.
+    if (s.notMeasured.length) {
+      console.log(`Not measured (${s.notMeasured.length}; the client reports no token use):`);
+      for (const x of s.notMeasured.slice(0, max))
+        console.log(`  ${x.id.padEnd(12)} ${String(x.class).padEnd(2)} ${CM.notMeasuredText(x.client)}`);
+    }
   }
 }
 
@@ -400,7 +413,8 @@ export function cmdCost() {
 function cmdCostByModel() {
   const key = a.includes('--split') ? val('--split') : 'model';
   if (!key || key.startsWith('--') || !/^[A-Za-z_][\w.]*$/.test(key)) die('--split <row field>, e.g. --split effort');
-  const queue = require('./lib/queueArchive.js').withArchive(read(), FOLDER);
+  // CLW-4: without the tasks run in a client that reports no token use (lib/costMeasures.js measuredQueue).
+  const { queue, notMeasured } = CM.measuredQueue(require('./lib/queueArchive.js').withArchive(read(), FOLDER));
   const since = sinceTime(val('--since'));
   // The post-merge defects per merged task, as the right-first-time figure counts them (lib/eventStatistics.js).
   let plans = null;
@@ -427,6 +441,8 @@ function cmdCostByModel() {
     return;
   }
   const label = since ? `since ${since.slice(0, 10)}` : 'all time';
+  const unmeasuredLine = CM.notMeasuredLine(notMeasured, { since });
+  if (unmeasuredLine) console.log(cut(unmeasuredLine, WIDTH));
   for (const l of CM.splitLines(split, label)) console.log(cut(l, WIDTH));
 }
 
@@ -684,7 +700,8 @@ export function cmdCalibrate() {
   if (!Number.isInteger(days) || days < 1 || days > 365) die('--days must be a whole number 1-365');
   const min = a.includes('--min') ? Number(val('--min')) : CE.MIN_SAMPLE;
   if (!Number.isInteger(min) || min < 1) die('--min must be a whole number >= 1');
-  const c = CE.calibration(read(), { windowDays: days, minSample: min });
+  // CLW-4: an older $0 stored for a task whose client reports no token use is no cost sample (its times still count).
+  const c = CE.calibration(CM.measuredQueue(read(), { drop: false }).queue, { windowDays: days, minSample: min });
   if (a.includes('--json')) console.log(JSON.stringify(c, null, 2));
   else for (const l of CE.calibrationLines(c)) console.log(l);
 }
