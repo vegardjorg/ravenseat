@@ -647,7 +647,7 @@ export function receivePackage({
   const fixKind = FT.fixKind(o0, { gateLine: !!(KBG.parseGate(reportText) ?? KBG.parseGate(trackReply)) });
   if (redBase && fixKind) redBase.fix = fixKind;
   // One line, not two: for a fix without a proven red test, the fix line says what the red on base line would, and more.
-  // The fix line is always on since SETTINGS-CUT-B (gates.fixWithoutTestWarning is retired).
+  // The fix line is always on.
   const fixLine =
     result?.status === 'PARTIAL' ? null : FT.receiveLine(id, { fix: fixKind, task: o0, record: redBase, strict: FT.strictOn(CONFIG), cli: CLI });
   const redBaseLine = fixLine ?? RB.summaryLine(id, redBase);

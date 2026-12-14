@@ -88,7 +88,7 @@ const ROWS = Object.freeze([
   // {base}, and makes that quick gate shorter (base1, OQ-dp3-1, owner 06.12). On by default for that reason. The tradeoff:
   // a targeted quick gate at receive and merge runs only the tests vitest relates to the change, while the full gate
   // before push still runs everything (never filled there). Off: such a command always runs the whole suite.
-  // In the load group (next to gates.progress and testChanged.adaptLoad): the gates group is at its 25-row cap.
+  // In the load group (next to testChanged.adaptLoad): the gates group is at its 25-row cap.
   row('gates.targeted', 'load', 'onoff', 'Targeted quick gates ({base})',
     'A gate command may hold `--changed {base}` (e.g. `npx vitest run --changed {base} --passWithNoTests`). In a quick ' +
     'or delta run with a base commit it gets that commit, so only the tests the change reaches run; a full run, or a run ' +

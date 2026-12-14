@@ -1,9 +1,9 @@
 // =============================================================
-// doorShow.js: the switch for door and blast radius (mergeDanger.show, friction review 22.11 Top 4).
+// doorShow.js: door and blast radius are always shown (friction review 22.11 Top 4); once a switch, now fixed.
 //
 // WHY: door and blast radius (MS-1, lib/mergeDanger.js) cost a few tokens per track report and per review. It is
-//   display only and never stops work: it is what makes a one-way door visible. Always on since SETTINGS-CUT-B (the
-//   mergeDanger.show switch is retired; doctor names a leftover value in one INFO line). The functions stay so the
+//   display only and never stops work: it is what makes a one-way door visible. Always on since SETTINGS-CUT-B (doctor
+//   names a leftover switch value in one INFO line). The functions stay so the
 //   callers (missions, reviewer prompt, receive, board, decide, PR body) need no change; a later clean-up can inline them.
 //
 //   on()                     always true
@@ -22,7 +22,7 @@ const OFF_REVIEWER = 'Door and blast radius are off in this project: write no `D
 // a project copy that was rewrapped still matches; a copy without it is left as it is.
 const SENTENCE = /[ \t]*\n?[ \t]*Also `Door: one-way` or `Door: two-way`[\s\S]{0,300}?never a guard\./;
 
-/** Always on since SETTINGS-CUT-B (mergeDanger.show is a retired setting); kept so its callers stay as they are. */
+/** Always on since SETTINGS-CUT-B; kept so its callers stay as they are. */
 function on() {
   return true;
 }

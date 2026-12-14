@@ -204,6 +204,12 @@ describe('the verdict', { concurrent: true, timeout: 240_000 }, () => {
     // warnTasks 0 = no LARGE.
     expect(PB.batchVerdict({ batch: fake(80), setup: { ...SETUP, warnTasks: 0 }, now }).verdict).toBe('READY');
   });
+  it('LARGE never comes below minTasks, so the push guard still asks (security review r2 M1)', async () => {
+    const high = PB.pushSetup({ push: { minTasks: 100 } });
+    expect(PB.batchVerdict({ batch: fake(60), setup: high, now }).verdict).toBe('NOT_YET');
+    expect(PB.guardQuestion({ batch: fake(60), setup: high, fullGateAsk: false, now })).toMatch(/^60 of 100/);
+    expect(PB.batchVerdict({ batch: fake(100), setup: high, now }).verdict).toBe('LARGE');
+  });
   it('minTasks 0: any batch with something on it is READY, also without merged tasks', async () => {
     expect(PB.batchVerdict({ batch: fake(0, { extra: 1 }), setup: { ...SETUP, minTasks: 0 }, now }).verdict).toBe('READY');
   });

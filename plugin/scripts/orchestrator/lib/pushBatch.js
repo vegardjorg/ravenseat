@@ -186,10 +186,13 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
     ...blocked,
   ];
   if (why.length) return { verdict: 'BLOCKED', reason: why.join('; ') };
-  if (setup.warnTasks > 0 && n >= setup.warnTasks)
+  // LARGE never comes below minTasks: a batch under the threshold stays NOT_YET, so the push guard still asks
+  // (batchQuestion asks only on NOT_YET) and threshold mode never pushes on its own below minTasks.
+  const large = setup.warnTasks > 0 ? Math.max(setup.warnTasks, setup.minTasks) : 0;
+  if (large > 0 && n >= large)
     return {
       verdict: 'LARGE',
-      reason: `${n} merged tasks unpushed (${setup.warnTasks} or more): push recommended, a large batch makes a red CI harder to bisect`,
+      reason: `${n} merged tasks unpushed (${large} or more): push recommended, a large batch makes a red CI harder to bisect`,
     };
   if (n >= setup.minTasks) return { verdict: 'READY', reason: `${n} of ${setup.minTasks} merged tasks` };
   return { verdict: 'NOT_YET', reason: `${n} of ${setup.minTasks} merged tasks` };
