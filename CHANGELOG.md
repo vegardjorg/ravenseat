@@ -57,6 +57,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - setup of a vendored install now removes the hook entries HOOK-MERGE-1 retired (prompt-shape, effort, approval-wait and the owner-first `*` group), so they no longer run twice; your own hooks stay.
 - a task the owner holds (pulse-check --hold) is no longer started by fill, start or cloud auto-send; show and the board mark it HELD, and edit --unhold or set clears the hold.
 - Claude Code agent worktree locks no longer keep merged worktrees for ever: the merged task's own agent-locked worktree goes after the merge, cleanup-worktree --all takes --unlock-agent-locked, and a detached sweep runs at most every 6 h (never a manual lock, an active task's agent or a transcript newer than 3 h)
+- an apply batch stays undoable as one group: its entries also go to a group file, so undo takes the whole batch while queue.json keeps a short changelog, undo works across other writers' entries or names the conflict before any change, and apply says per operation what undo covers (Applied / Failed / Not run, Undo available / Manual reversal).
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
