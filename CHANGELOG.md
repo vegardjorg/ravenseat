@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - `ravenseat cost` Turns and tools counts whole Reads of saved tool outputs, and the read guard logs each with its size (measurement only).
+- `ravenseat changelog flagged` lists the changelog lines merge held back for review, with the reason, and `changelog fold` or `changelog drop` settles each one before a release.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.

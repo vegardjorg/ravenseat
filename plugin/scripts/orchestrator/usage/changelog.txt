@@ -1,0 +1,8 @@
+node scripts/orchestrator/queue.mjs changelog flagged [--all] [--json]
+     (the release step, before tagging: the fragments merge left in changelog.d/ (CHANGELOG FLAGGED), each with its
+      lines and why it was flagged; --all lists every fragment)
+node scripts/orchestrator/queue.mjs changelog fold <name> [--as "<Added|Changed|Fixed|Hardened>: <text>"] [--dry]
+     (folds the fragment into CHANGELOG.md under ## Unreleased as a user point, as it is or as your own --as line, and
+      deletes it; task ids are stripped; working tree only, you commit it with the release. cli/changelog.mjs)
+node scripts/orchestrator/queue.mjs changelog drop <name> [--dry]
+     (deletes the fragment: internal work, no changelog line)

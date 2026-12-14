@@ -182,6 +182,7 @@ ravenseat issues import 12 14 [--as task] [--with-body] [--dry]  # proposes each
 ravenseat issues report [--post]                   # after a push: comment on or close the linked issues (issues.onPush)
 ravenseat pr [--post]                              # one draft pull request for the batch (push.pr)
 ravenseat release-notes [<from-tag>] [--save] [--github --tag <tag> [--post]]   # notes since a tag; a draft release
+ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name>  # before tagging: curate flagged fragments
 ```
 
 - **An import proposes, nothing starts.** By default each issue becomes a plan in the Inbox, sorted like any other
@@ -226,6 +227,12 @@ All three are off or local by default, because a post on GitHub runs on your log
   grouped Added, Changed, Fixed and Hardened by the task's labels and kind, with Changed when nothing says otherwise.
   Investigations and unfinished tasks are left out. `--save` writes it to `release-notes/` in the data folder. `--github --tag v2.0.0` previews a draft release, and `--post` creates it as a draft: never published, never
   marked latest. You publish it on GitHub.
+- **Curate the changelog first (`changelog`, no setting).** Before you tag, run `ravenseat changelog flagged`: it lists
+  the fragments merge left in `changelog.d/` because they look internal or are in the wrong form, each with its lines
+  and the reason. For each one, `ravenseat changelog fold <name>` makes it a user point under `## Unreleased` (add
+  `--as "Changed: <your line>"` to rewrite it first), or `ravenseat changelog drop <name>` deletes it when it is
+  internal work. The keyword test fails closed, so a real user change can be flagged: read the line, do not drop
+  blind. Both change the working tree only; commit CHANGELOG.md and `changelog.d/` with the release.
 
 **The outbound guard** (lib/ghOutbound.js) is the same for all three:
 

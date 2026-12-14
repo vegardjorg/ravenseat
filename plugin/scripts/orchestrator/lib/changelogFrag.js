@@ -17,8 +17,11 @@
 // CHANGELOG-FRAG-2: the fold strips task ids (stripIds) and leaves a fragment that looks internal for the release step
 // (curate, flaggedLine), see below.
 //
-// Used by: merge-track.mjs (foldChangelog), lib/batchMerge.js (foldFragment), cli/tasks.mjs (add: dropOwned, migrateQueue).
-// Tested in: tests/orchestrator/lib/__tests__/changelogFrag.test.ts.
+// CHANGELOG-CURATE-1: the release step lists the flagged fragments and folds or drops each one (`ravenseat changelog`).
+//
+// Used by: merge-track.mjs (foldChangelog), lib/batchMerge.js (foldFragment), cli/tasks.mjs (add: dropOwned, migrateQueue),
+// cli/changelog.mjs (the release step's curate).
+// Tested in: tests/orchestrator/lib/__tests__/changelogFrag.test.ts, changelogFragCurate.test.ts.
 // =============================================================
 'use strict';
 
@@ -106,7 +109,8 @@ function fold(changelog, entries) {
 const ID = /\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[a-z]?\b/g;
 /** Tokens of that shape that are words, not task ids. */
 const NOT_IDS = /^(UTF|SHA|ISO|ES|HTTP|TLS|RFC|CVE|IPV|ECMA|WCAG|AES|RSA|BASE)-/;
-const isId = (t) => !NOT_IDS.test(t);
+/** Is a token of the ID shape a task id (not a word such as UTF-8)? Not the other files' isId (an id's syntax). */
+const isTaskIdToken = (t) => !NOT_IDS.test(t);
 const ID_LIST = String.raw`[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[a-z]?(?:\s*[,/&]\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[a-z]?)*`;
 
 /**
@@ -116,10 +120,10 @@ const ID_LIST = String.raw`[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+[a-z]?(?:\s*[,/&]\s*
 function stripIds(text) {
   let s = String(text ?? '');
   s = s.replace(new RegExp(String.raw`\s*[([](${ID_LIST})[)\]]`, 'g'), (all, ids) =>
-    ids.split(/\s*[,/&]\s*/).every(isId) ? '' : all,
+    ids.split(/\s*[,/&]\s*/).every(isTaskIdToken) ? '' : all,
   );
   const lead = new RegExp(String.raw`^\s*(${ID_LIST})\s*(?::|-|–)\s+`).exec(s);
-  if (lead && lead[1].split(/\s*[,/&]\s*/).every(isId)) s = s.slice(lead[0].length);
+  if (lead && lead[1].split(/\s*[,/&]\s*/).every(isTaskIdToken)) s = s.slice(lead[0].length);
   s = s.replace(/\s{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
   return s ? s[0].toUpperCase() + s.slice(1) : s;
 }
@@ -137,7 +141,7 @@ const INTERNAL = [
 function looksInternal(text) {
   const s = String(text ?? '');
   for (const [re, why] of INTERNAL) if (re.test(s)) return why;
-  const left = (s.match(ID) ?? []).filter(isId);
+  const left = (s.match(ID) ?? []).filter(isTaskIdToken);
   return left.length ? `names task id ${left[0]}` : null;
 }
 
@@ -162,8 +166,76 @@ function curate(entries) {
 function flaggedLine(file, internal) {
   return (
     `CHANGELOG FLAGGED: ${file} looks internal (${internal.slice(0, 2).join('; ')}); not folded, left in ${FOLDER}/ ` +
-    'for the release step to curate before tagging.'
+    'for the release step to curate before tagging (ravenseat changelog flagged).'
   );
+}
+
+// CHANGELOG-CURATE-1 (review L2 of CHANGELOG-FRAG-2): the release step's curate, `ravenseat changelog` (cli/changelog.mjs).
+// Flagged fragments piled up in changelog.d/ with no command to clear them, and the keyword test fails closed, so a real
+// user line can be held back. Before tagging, the owner lists them with the reason, then folds each one (as it is, or
+// as their own rewritten line) or drops it. Folding a flagged fragment is the owner's call, so the flag does not stop it;
+// a line in the wrong form does.
+
+/** A fragment name the command takes: letters, digits, `.`, `_` and `-` (never a path). */
+const FRAG_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * The repo-relative fragment path for an argument (`X-1`, `X-1.md`, `changelog.d/X-1.md`), or null when it is not a
+ * plain fragment name (a path into another folder, `..`, a README).
+ */
+function fragmentPath(arg) {
+  let s = String(arg ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (s.toLowerCase().startsWith(`${FOLDER}/`)) s = s.slice(FOLDER.length + 1);
+  if (s.toLowerCase().endsWith('.md')) s = s.slice(0, -'.md'.length);
+  if (!FRAG_NAME.test(s) || s.includes('..')) return null;
+  const p = `${FOLDER}/${s}.md`;
+  return isFragment(p) ? p : null;
+}
+
+/**
+ * One fragment as the release step sees it: the entries as the fold would write them (task ids stripped), the lines in
+ * the wrong form, why it looks internal, and `flagged` (any reason: merge left it here).
+ * @returns {{ file: string, entries: { kind: string, text: string }[], errors: string[], internal: string[], flagged: boolean }}
+ */
+function reviewFragment(file, text) {
+  const p = parseFragment(text);
+  const c = curate(p.entries);
+  const errors = p.entries.length || p.errors.length ? p.errors : ['no entries'];
+  return { file, entries: c.entries, errors, internal: c.internal, flagged: errors.length > 0 || c.internal.length > 0 };
+}
+
+/** The lines `ravenseat changelog flagged` prints for the reviewed fragments (`all`: the unflagged ones too). */
+function curateReport(reviews, { all = false } = {}) {
+  const list = (reviews ?? []).filter((r) => all || r.flagged);
+  const total = (reviews ?? []).length;
+  const flagged = (reviews ?? []).filter((r) => r.flagged).length;
+  if (!list.length) return [`CHANGELOG: no flagged fragment in ${FOLDER}/ (${total} fragment(s) there).`];
+  const out = [`CHANGELOG FLAGGED: ${flagged} of ${total} fragment(s) in ${FOLDER}/ wait for the release step.`];
+  for (const r of list) {
+    out.push(`  ${r.file}${r.flagged ? '' : '  (not flagged)'}`);
+    for (const e of r.entries) out.push(`    ${e.kind}: ${e.text}`);
+    for (const e of r.errors) out.push(`    why: ${e}`);
+    for (const w of r.internal) out.push(`    why: ${w}`);
+  }
+  out.push(
+    'Next, per fragment: ravenseat changelog fold <name> [--as "<Added|Changed|Fixed|Hardened>: <text>"] (a user point), ' +
+      'or ravenseat changelog drop <name> (internal, no line).',
+  );
+  return out;
+}
+
+/**
+ * The release step's fold of one fragment: CHANGELOG.md's new text and the entries it took. `as` (optional) is the
+ * owner's own text in the fragment format, in place of the fragment's lines. Task ids are stripped from either. The
+ * internal flag does not stop it; a line in the wrong form, or nothing left to fold, does (nothing changes then).
+ * @returns {{ text: string, entries: { kind: string, text: string }[] } | { error: string }}
+ */
+function foldReviewed(changelog, fragmentText, as) {
+  const p = parseFragment(as == null ? fragmentText : as);
+  if (p.errors.length) return { error: p.errors[0] };
+  const entries = curate(p.entries).entries.filter((e) => e.text);
+  if (!entries.length) return { error: as == null ? 'the fragment has no entry to fold' : '--as has no entry to fold' };
+  return { text: fold(changelog, entries), entries };
 }
 
 /** Is an owned_files entry CHANGELOG.md (any case, a `./` prefix, or a " (new)" note after it)? */
@@ -227,4 +299,5 @@ function migrateQueue(queue, addBonus) {
 module.exports = {
   FOLDER, FILE, KINDS, OPEN, NOT_STARTED, AT_WORK,
   isFragment, parseFragment, fold, stripIds, looksInternal, curate, flaggedLine, isChangelogEntry, dropOwned, addWarning, bonusText, migrateQueue,
+  fragmentPath, reviewFragment, curateReport, foldReviewed,
 };
