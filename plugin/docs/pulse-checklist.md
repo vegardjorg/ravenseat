@@ -7,18 +7,16 @@ left for the orchestrator to check itself.
 
 ## How it runs
 
-- Offered, never started by itself. When the queue looks stalled, `pulse-check` and the text after a compaction carry
-  one line, once per stall: `The queue looks stalled (<reason>). A rescue pulse checks it every 5 min: ravenseat rescue
-  on`. The orchestrator asks the owner ONE question with a recommendation, and turns it on only on a yes. The stall
-  reasons: the stuck sweep met the same item a second time (or its fix failed), a gate slot holder alive with no
-  progress, or a delivered track not received for twice `stuck.receiveAfterMin`. `rescue.offer: false` turns the
-  offer off.
+- Never started by itself. A stalled queue shows in `pulse-check` as the stuck sweep's `STUCK` lines, once per stall:
+  the same item met a second time (or a fix that failed), a delivery its receive has not finished after twice
+  `stuck.receiveAfterMin`, a gate slot holder alive with no progress. When they keep coming, the orchestrator may ask
+  the owner ONE question with a recommendation to turn the pulse on, and turns it on only on a yes.
 - `ravenseat rescue on [--every 5m] [--hours <n>]` prints a `/loop` line and a CronCreate prompt (for a session
   without `/loop`). Their prompt points here and runs `ravenseat pulse-check --include-owner --until <end>`, so the
   loop ends itself at the end time (`LOOP END`). The schedule is Claude Code's own; Ravenseat has no timer.
 - `ravenseat rescue off` says how to stop it (CronDelete, or end the `/loop`) and makes the next tick print `LOOP END`.
   `ravenseat rescue status` says whether it runs. Unlike the away loop, the owner writing does not end it.
-- Settings: `rescue.offer` (on), `rescue.everyMin` (5), `rescue.maxHours` (10).
+- Settings: `rescue.everyMin` (5), `rescue.maxHours` (10).
 
 ## The rules for every item
 
@@ -32,8 +30,8 @@ left for the orchestrator to check itself.
 | # | Item | Covered by `pulse-check` | Covered by the stuck sweep | The orchestrator checks itself |
 |---|------|--------------------------|----------------------------|--------------------------------|
 | 1 | **Freeze**: a track or helper with no sign of life | `SILENT`, `GONE`, `NO AGENT` | `silent` (resumes once), `stuckRun` (a wait-mode run with no output), `lostWaiter` (the background wait died) | a helper agent with no new output for about 20 minutes; a background shell older than its expected time |
-| 2 | **Gate slot**: who holds it and for how long | the `GATE QUEUE:` line (with `--include-owner`, or with ACTION) | `unverified` (the base gate stopped only by its time budget: rerun once) | a holder that is finished, dead or silent far past its budget: free it the way the gate queue docs say; the rescue offer names a holder with no progress |
-| 3 | **Delivered, not received** | `RECEIVE <id>` | `delivered` (starts `receive` once), `partialGates` (PARTIAL only because the gates never ran) | receive one at a time, and not while a wide gate runs |
+| 2 | **Gate slot**: who holds it and for how long | the `GATE QUEUE:` line (with `--include-owner`, or with ACTION) | `unverified` (the base gate stopped only by its time budget: rerun once), `stuckRun` (a holder alive with no progress) | a holder that is finished, dead or silent far past its budget: free it the way the gate queue docs say |
+| 3 | **Delivered, not received** | `RECEIVE <id>` | `delivered` (starts `receive` once; a line when its receive has not finished after twice the limit), `partialGates` (PARTIAL only because the gates never ran) | receive one at a time, and not while a wide gate runs |
 | 4 | **Received, not reviewed** | | `staleReview` (in review past `stuck.reviewDays`) | a task in review with no reviewer started; a RED receive with no failing test (a slot wait or a timeout) is not a real red: no fix round, queue it for the next gate |
 | 5 | **Reviewed green, not merged** | | `staleReview` | merge it, or add it to the next batch when the project merges in batches |
 | 6 | **Merge beside a busy gate slot** | | | tasks whose only blocker is the gate slot: a small task can merge into an open side batch (its wiring applied); a reviewer needs no slot and can start on the branch diff. One full gate per batch when the slot frees |

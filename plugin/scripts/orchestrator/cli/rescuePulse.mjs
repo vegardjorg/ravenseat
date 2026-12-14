@@ -11,8 +11,8 @@
 // and writes the marker <dataFolder>/rescue-pulse.json, so the owner-back rule of the away loop leaves it running. The
 // orchestrator session starts the loop; this command starts nothing. `rescue off` prints how to stop it (CronDelete or
 // ending the /loop) and marks it ended, so its next tick says LOOP END. `rescue status` says whether it runs.
-// Defaults: --every rescue.everyMin (5), --hours rescue.maxHours (10). The offer line that names this command comes
-// from pulse-check and the after-compact text (lib/rescuePulse.js).
+// Defaults: --every rescue.everyMin (5), --hours rescue.maxHours (10). A stalled queue shows in pulse-check's STUCK
+// lines (the stuck sweep); the stall offer that named this command was folded into them (GUARD-FOLD-B2).
 // Exit codes: 0, 2 on a usage error (nothing is written then).
 //
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/rescuePulse.test.ts (the logic).
@@ -90,9 +90,7 @@ export function cmdRescue() {
       s.on
         ? `Rescue pulse: on, every ${s.loop.every_min} min until ${s.loop.until}, ${s.ticks} tick(s) so far.`
         : `Rescue pulse: off.${s.loop ? ` The last one ran until ${s.loop.until}.` : ''} Start: ${CLI} rescue on`,
-      `Offer when the queue stalls (rescue.offer): ${s.setup.offer ? 'on' : 'off'}.`,
     ];
-    if (s.stall?.reasons?.length) lines.push(`Last stall seen by pulse-check (${s.stall.at}): ${s.stall.reasons.map((r) => r.text).join('; ')}.`);
     console.log(lines.join('\n'));
     return;
   }

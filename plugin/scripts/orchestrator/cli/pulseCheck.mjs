@@ -1193,7 +1193,6 @@ export function cmdPulseCheck() {
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
   if (items.length || args.includeOwner) lines.push(...auto.quiet);
-  lines.push(...require('./lib/rescuePulse.js').pulseOffer({ folder: FOLDER, cfg: CONFIG, sweepItems: sweep.items, found, gate, cli: CLI })); // RESCUE-1: one offer line per stall (display, never the exit code)
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
