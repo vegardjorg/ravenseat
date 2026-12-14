@@ -14,8 +14,9 @@
 // =============================================================
 
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 
-import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, L, read, require, TK } from '../context.mjs';
+import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, HERE, L, read, require, TK } from '../context.mjs';
 
 /** The cloud branch delete talks to the remote: a remote that does not answer must not hold the merge's last step. */
 const DELETE_TIMEOUT_MS = 60_000;
@@ -284,18 +285,20 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
   // tidy.afterMerge (off by default: a delete cannot be undone): the branch's worktrees anywhere on disk, by the tidy
   // rules (lib/tidy.js: merged, clean, unlocked, links first, never git worktree remove). No minimum age: the merge just
   // proved the work is in the base. The branch itself goes below with git branch -d, as before.
-  if (CONFIG.tidy?.afterMerge === true) {
-    try {
-      for (const line of require('./lib/tidy.js').tidyBranch(branch, tidyOptions({ minAgeHours: 0, unlockAgentLocked: true }))) console.log(line);
-    } catch (e) {
-      console.log(`Tidy: the cleanup failed, the merge stands: ${e?.message ?? e}`);
-    }
-  }
+  // TIDY-LOCK-1: with the setting off, the merged task's OWN worktree held only by Claude Code's agent lock still goes
+  // (merge-track's cleanup refuses a locked one): unlocked when merged, clean and no active task uses it, removed by
+  // removeFolderSafely (links first), pruned; locked again with the original reason when the removal fails. The
+  // transcript age rule is 0 here: the task is merged, so its agent is done.
   try {
-    for (const line of require('./lib/tidy.js').sweepAfterMerge(tidyOptions({ unlockAgentLocked: true }))) console.log(line);
+    const own = tidyOptions({ minAgeHours: 0, agentMinAgeHours: 0, unlockAgentLocked: true, onlyAgentLocked: CONFIG.tidy?.afterMerge !== true });
+    for (const line of require('./lib/tidy.js').tidyBranch(branch, own)) console.log(line);
   } catch (e) {
-    console.log(`Tidy sweep: failed, the merge stands: ${e?.message ?? e}`);
+    console.log(`Tidy: the cleanup failed, the merge stands: ${e?.message ?? e}`);
   }
+  // TIDY-LOCK-1: the sweep over every stale merged worktree runs as a detached child at most every 6 h
+  // (<dataFolder>/tidy-auto.json), so the merge never waits for it. Fail-open: startAutoSweep never throws.
+  const sweep = require('./lib/tidy.js').startAutoSweep({ dataFolder: FOLDER, script: path.join(HERE, 'queue.mjs'), cwd: GIT_ROOT });
+  if (sweep.started) console.log(`Tidy sweep: started in the background (pid ${sweep.pid ?? '?'}); at most every 6 h.`);
   // Claude Code leaves a worktree-agent-* branch per agent; once merged with no worktree, nothing is on it that the base lacks.
   const gone = G.mergedAgentBranches(git, BASE).filter((b) => git(['branch', '-d', b]) != null);
   if (gone.length) console.log(`Agent branches: ${gone.length} merged one(s) deleted.`);

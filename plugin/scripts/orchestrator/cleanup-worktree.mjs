@@ -28,6 +28,10 @@
 //       are included too, but never one whose .git is a folder or points to an existing gitdir, and only when
 //       `git status --porcelain` there runs and shows nothing (unregisteredRefusal).
 //       --min-age-hours is the minimum age in hours.
+//       --unlock-agent-locked (TIDY-LOCK-1): a worktree locked only by Claude Code's own "claude agent agent-<id>" lock
+//       is unlocked right before its removal and locked again with the original reason if it is still registered
+//       after a failed removal. Never a manual lock, an active task's agent, or an agent whose transcript changed
+//       within 3 h (lib/tidy.js canUnlockAgentLock). Without the flag every locked worktree stays untouched.
 //   node scripts/orchestrator/cleanup-worktree.mjs <branch> [--execute] [--against <ref>]     (one branch, default against baseBranch)
 //       --abandon: also when the branch is not merged (a cancelled task). The branch and its commits stay.
 //   node scripts/orchestrator/cleanup-worktree.mjs --sweep [--dry | --execute]
@@ -138,10 +142,54 @@ export function worktreeList(main) {
     else if (l.startsWith('HEAD ')) cur.head = l.slice(5);
     else if (l.startsWith('branch ')) cur.branch = l.slice(7).replace(/^refs\/heads\//, '');
     else if (l === 'detached') cur.detached = true;
-    else if (l === 'locked' || l.startsWith('locked ')) cur.locked = true;
-    else if (l === 'prunable' || l.startsWith('prunable ')) cur.prunable = true;
+    else if (l === 'locked' || l.startsWith('locked ')) {
+      cur.locked = true;
+      cur.lockReason = l.slice(7);
+    } else if (l === 'prunable' || l.startsWith('prunable ')) cur.prunable = true;
   }
   return out;
+}
+
+/** The active tasks from <dataFolder>/queue.json for the agent-lock rule; a missing or broken file means none. */
+function activeTasks() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(require('./lib/queueConfig.js').dataFolder(), 'queue.json'), 'utf8')).tasks ?? [];
+  } catch {
+    return []; // error-ignored: no queue, no tasks (the transcript and age rules still hold)
+  }
+}
+
+/**
+ * TIDY-LOCK-1: whether --unlock-agent-locked may lift this worktree's lock (lib/tidy.js canUnlockAgentLock: only
+ * Claude Code's "claude agent agent-<id>" lock, never an active task's agent, never a transcript changed within 3 h).
+ * Returns null when the worktree is not locked, else { ok, reason }.
+ */
+export function agentUnlockFor(w, { main = null, tasks = activeTasks(), transcriptsDir, times = null, now = Date.now(), minAgeHours } = {}) {
+  if (!w.locked) return null;
+  const T = require('./lib/tidy.js');
+  const id = T.agentFromLockReason(w.lockReason);
+  if (id && !times) {
+    let dir = transcriptsDir;
+    if (dir === undefined) {
+      try {
+        dir = require('./lib/clients/claude/transcript.js').transcriptsDir(main ?? mainTree());
+      } catch {
+        dir = null; // error-ignored: no transcripts folder known, so only the other rules decide
+      }
+    }
+    times = T.agentTranscriptTimes(dir);
+  }
+  times = times ?? new Map();
+  return T.canUnlockAgentLock({
+    lockReason: w.lockReason,
+    branch: w.branch,
+    wtPath: w.path,
+    tasks,
+    prefix: config().branchPrefix ?? 'queue/',
+    transcriptMs: id ? (times.get(id) ?? null) : null,
+    now,
+    ...(minAgeHours === undefined ? {} : { minAgeHours }),
+  });
 }
 
 /**
@@ -325,10 +373,15 @@ function realLinkFolderIn(wt) {
 const label = (w) => `${path.basename(w.path)}${w.branch ? ` (${w.branch})` : ''}`;
 
 /** Computes the criteria for a registered worktree, cheapest first, and returns the shouldCleanUp answer. */
-export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = false }) {
+export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = false, unlockAgentLocked = false, unlock = null }) {
+  // TIDY-LOCK-1: with --unlock-agent-locked an agent lock canUnlockAgentLock lets go no longer keeps the worktree; any
+  // other lock (a manual one) does, and so does a refused agent lock (its reason is named).
+  const u = unlockAgentLocked && w.locked ? (unlock ?? agentUnlockFor(w, { main })) : null;
+  if (u && !u.ok && u.agentId && isUnder(w.path, path.join(main, '.claude', 'worktrees')))
+    return { cleanup: false, reason: `locked: ${u.reason}` };
   const input = {
     underWorktreesFolder: isUnder(w.path, path.join(main, '.claude', 'worktrees')),
-    locked: w.locked,
+    locked: w.locked && !u?.ok,
     isCurrentDirectory: isUnder(process.cwd(), w.path) || same(process.cwd(), w.path),
   };
   const course = shouldCleanUp({ ...input, merged: true, dirty: 0 });
@@ -414,10 +467,27 @@ function removeTrackLinks(filePath, main, before, name, unlinked = []) {
  * Cleans up one registered worktree when assess says so: links first, then `git worktree remove` without --force, then
  * the leftovers. The result carries `unlinked` (the links removed before the remove, CLEANUP-1's removal row).
  */
-export function cleanupRegistered(w, { against, minAgeHours, main, abandon = false }) {
+export function cleanupRegistered(w, { against, minAgeHours, main, abandon = false, unlockAgentLocked = false, unlock = null, removeImpl = removeUnlocked }) {
   const name = label(w);
-  const v = assess(w, { against, minAgeHours, main, abandon });
+  const u = unlockAgentLocked && w.locked ? (unlock ?? agentUnlockFor(w, { main })) : null;
+  const v = assess(w, { against, minAgeHours, main, abandon, unlockAgentLocked, unlock: u });
   if (!v.cleanup) return { status: 'skipped', message: `${name}: ${v.reason}` };
+  // TIDY-LOCK-1: an agent lock canUnlockAgentLock let go is lifted right before the removal, and put back with the
+  // original reason when the worktree is still registered afterwards (any refusal or stop below).
+  const lifted = !!(u?.ok && w.locked);
+  if (lifted) {
+    const un = git(['worktree', 'unlock', w.path], main);
+    if (!un.ok) return { status: 'skipped', message: `${name}: git worktree unlock failed: ${un.error.split('\n')[0]}` };
+  }
+  // removeImpl: the tests' seam for a removal that fails after the unlock (a file held open cannot be made portably).
+  const result = removeImpl(w, { main, name, reason: v.reason });
+  if (lifted && result.status !== 'removed' && worktreeList(main).some((x) => same(x.path, w.path)))
+    git(['worktree', 'lock', '--reason', w.lockReason, w.path], main);
+  return result;
+}
+
+/** cleanupRegistered's removal once assess said yes (and any agent lock is lifted). */
+function removeUnlocked(w, { main, name, reason }) {
   const before = fingerprint(main);
   const unlinked = [];
   const stop = removeTrackLinks(w.path, main, before, name, unlinked);
@@ -426,7 +496,7 @@ export function cleanupRegistered(w, { against, minAgeHours, main, abandon = fal
   if (!fs.existsSync(w.path)) {
     const after = fingerprint(main);
     if (!equalFingerprint(before, after)) return { ...alarm(name, before, after), unlinked };
-    return { status: 'removed', message: `${name}: removed`, reason: v.reason, unlinked };
+    return { status: 'removed', message: `${name}: removed`, reason, unlinked };
   }
   if (worktreeList(main).some((x) => same(x.path, w.path)))
     return {
@@ -538,13 +608,29 @@ function mainProgram() {
 
   if (args.includes('--all')) {
     const minAgeHours = Number(val('--min-age-hours', '3'));
+    // TIDY-LOCK-1: without the flag every locked worktree stays untouched, as before.
+    const unlockAgentLocked = args.includes('--unlock-agent-locked');
     const list = worktreeList(main);
+    const tasks = unlockAgentLocked ? activeTasks() : [];
+    let times = null;
+    const unlockOf = (w) => {
+      if (!unlockAgentLocked || !w.locked) return null;
+      return agentUnlockFor(w, { main, tasks, times });
+    };
+    if (unlockAgentLocked && list.some((w) => w.locked && isUnder(w.path, root))) {
+      try {
+        times = require('./lib/tidy.js').agentTranscriptTimes(require('./lib/clients/claude/transcript.js').transcriptsDir(main));
+      } catch {
+        times = new Map(); // error-ignored: no transcripts folder known
+      }
+    }
     for (const w of list) {
       if (!isUnder(w.path, root)) continue; // mainTree and everything outside .claude/worktrees/ is never touched
       let r;
-      if (execute) r = cleanupRegistered(w, { against: baseBranch, minAgeHours, main });
+      const unlock = unlockOf(w);
+      if (execute) r = cleanupRegistered(w, { against: baseBranch, minAgeHours, main, unlockAgentLocked, unlock });
       else {
-        const v = assess(w, { against: baseBranch, minAgeHours, main });
+        const v = assess(w, { against: baseBranch, minAgeHours, main, unlockAgentLocked, unlock });
         r = v.cleanup
           ? { status: 'would remove', message: `${label(w)}: ${v.reason}` }
           : { status: 'skipped', message: `${label(w)}: ${v.reason}` };
@@ -569,7 +655,7 @@ function mainProgram() {
     const branch = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--against');
     if (!branch) {
       console.error(
-        'use: cleanup-worktree.mjs --all [--execute] [--min-age-hours 3] | <branch> [--execute] [--against <ref>] [--abandon] | --sweep [--dry | --execute]',
+        'use: cleanup-worktree.mjs --all [--execute] [--min-age-hours 3] [--unlock-agent-locked] |<branch> [--execute] [--against <ref>] [--abandon] | --sweep [--dry | --execute]',
       );
       process.exit(2);
     }

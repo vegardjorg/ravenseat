@@ -1,0 +1,1 @@
+Fixed: Claude Code agent worktree locks no longer keep merged worktrees for ever: the merged task's own agent-locked worktree goes after the merge, cleanup-worktree --all takes --unlock-agent-locked, and a detached sweep runs at most every 6 h (never a manual lock, an active task's agent or a transcript newer than 3 h)
