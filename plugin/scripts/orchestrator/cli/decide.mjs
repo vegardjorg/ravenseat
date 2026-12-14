@@ -550,6 +550,9 @@ export function knownIds(queue) {
  * entry stops it all before anything is written. Then each runs in order as its own queue.mjs child (runChild, the
  * single command with --by owner) with one changelog group (RAVENSEAT_CHANGE_GROUP), so `ravenseat undo` rolls the
  * batch back as one unit. The first failure stops the rest; what ran stays, and the answer names the undo.
+ * APPLY-UNDO-1 (LOG-3, LOG-4): before the run it names every operation undo does not fully cover (set, resolve,
+ * review-item, ...: lib/opsBatch.js undoKind); after it, Applied / Failed / Not run, Undo available and Manual reversal,
+ * and a batch that stopped part-way is said not to be one unit.
  * Friction: none for the owner (one dialog instead of one per command); one write file for the orchestrator.
  */
 export function cmdApply() {
@@ -575,22 +578,28 @@ export function cmdApply() {
     process.exit(1);
   }
   const group = OB.newGroupId();
-  let done = 0;
+  // APPLY-UNDO-1: what undo covers, said before anything runs (the fields undo never rolls back: lib/logic/edit.js).
+  const undoOpts = { blocked: [...require('./lib/logic/edit.js').UNDO_BLOCKED] };
+  for (const l of OB.beforeRunLines(plan, entries, undoOpts)) console.log(l);
+  const results = [];
   for (const p of plan) {
-    if (!runChild({ id: `${p.at}. ${p.id}`, args: p.args }, { env: { RAVENSEAT_CHANGE_GROUP: group } })) {
-      const rest = plan.length - done - 1;
+    const ok = runChild({ id: `${p.at}. ${p.id}`, args: p.args }, { env: { RAVENSEAT_CHANGE_GROUP: group } });
+    results.push(ok);
+    if (!ok) {
+      const rest = plan.length - results.length;
       if (rest) console.error(`Stopped: ${rest} operation(s) after it not run.`);
       break;
     }
-    done += 1;
   }
+  for (const l of OB.afterRunLines(plan, entries, results, undoOpts)) console.log(l);
   const logged = (read().changelog ?? []).filter((p) => p?.group === group && !p.undone).map((p) => p.nr);
+  const stopped = results.length < plan.length || results.includes(false);
   console.log(
     logged.length
-      ? `Changelog group ${group}: no. ${logged.join(', ')}; undo: ${CLI} undo rolls the batch back as one unit (set's status changes are not in the changelog).`
+      ? `Changelog group ${group}: no. ${logged.join(', ')}; undo: ${CLI} undo rolls ${stopped ? 'what ran' : 'the batch'} back as one unit (only the operations under Undo available fully).`
       : `Nothing in the changelog for this batch (set's status changes have their own commands).`,
   );
-  if (done < plan.length) process.exit(1);
+  if (stopped) process.exit(1);
 }
 
 /**

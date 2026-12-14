@@ -14,7 +14,8 @@
 // turns each into the argument list of its single command, with --by owner. cli/decide.mjs cmdApply runs them in order
 // as queue.mjs children with one changelog group (RAVENSEAT_CHANGE_GROUP, lib/logic/edit.js logChange), so `ravenseat
 // undo` rolls the batch back as a unit. opsSummary is the dialog's reason: the ids and the operations (flag names, a
-// status, json keys), never a text (a remark, an answer, a note, a bonus).
+// status, json keys), never a text (a remark, an answer, a note, a bonus). undoKind, beforeRunLines and afterRunLines
+// (APPLY-UNDO-1) say what undo covers per operation, before the run and in the summary after it.
 //
 // Pure. Tested in tests/orchestrator/lib/__tests__/opsBatch.test.ts.
 // =============================================================
@@ -193,4 +194,96 @@ function newGroupId(now = Date.now(), rand = Math.random) {
   return `apply-${Number(now).toString(36)}-${Math.floor(rand() * 36 ** 4).toString(36).padStart(4, '0')}`;
 }
 
-module.exports = { OPS, STATUSES, MAX_OPS, opsPlan, opsSummary, newGroupId };
+// ---- What `ravenseat undo` covers (APPLY-UNDO-1, LOG-4) ----------------------------------------------------------------
+// undo rolls back the changelog (lib/logic/edit.js), which holds only task and project fields. Per operation:
+//   edit         undo (unless a json key is one undo never rolls back: lib/logic/edit.js UNDO_BLOCKED)
+//   cancel       undo (a logged cancel of a waiting or proposed task); with keep, the catalog entry stays: partly
+//   set          manual: a status change is not in the changelog
+//   resolve      manual: the answer, the mission bonus, the closed blocks and the checkpoint or triage choice are not in
+//                it (only an option's added files are, cli/owner.mjs applyChoiceAction)
+//   review-item  partly: the item's fields on the task are in it; a review-rest task it made is not
+
+/**
+ * How `ravenseat undo` covers one checked operation. `blocked` = the fields undo never rolls back (edit.js UNDO_BLOCKED).
+ * @returns {{ kind: 'undo'|'partly'|'manual', why: string }}
+ */
+function undoKind(e, { blocked = [] } = {}) {
+  const id = isObject(e) && typeof e.id === 'string' ? e.id.trim() : '?';
+  switch (e?.op) {
+    case 'edit': {
+      const keys = isObject(e.json) ? Object.keys(e.json).filter((k) => blocked.includes(k)) : [];
+      return keys.length
+        ? { kind: 'manual', why: `${keys.join(', ')} belong to their own commands; undo never rolls them back` }
+        : { kind: 'undo', why: 'the changed fields are in the changelog' };
+    }
+    case 'cancel':
+      return e.keep === true
+        ? { kind: 'partly', why: `undo puts the task back; the catalog's "Not building" entry (keep) stays` }
+        : { kind: 'undo', why: 'a logged cancel of a waiting or proposed task' };
+    case 'set':
+      return { kind: 'manual', why: `a status change is not in the changelog; set it back with ravenseat set ${id} <status>` };
+    case 'resolve':
+      return {
+        kind: 'manual',
+        why: 'the answer, the mission bonus, the closed blocks and a checkpoint or triage choice are not in the changelog',
+      };
+    case 'review-item':
+      return { kind: 'partly', why: 'undo reopens the item on the task; a review-rest task it made stays' };
+    default:
+      return { kind: 'manual', why: 'not a known operation' };
+  }
+}
+
+/** "3. A-1 edit" for a plan item. */
+const planName = (p) => `${p.at}. ${p.id} ${p.op}`;
+
+/** The plan items undo does not fully cover, each with its kind and why. */
+function manualOf(items, entries, opts) {
+  return items
+    .map((p) => ({ p, u: undoKind(entries[p.at - 1], opts) }))
+    .filter((x) => x.u.kind !== 'undo')
+    .map((x) => `${planName(x.p)} (${x.u.kind === 'partly' ? 'partly: ' : ''}${x.u.why})`);
+}
+
+/**
+ * The lines `ravenseat apply` prints before it runs anything: how many operations undo rolls back, and each one it does
+ * not fully cover, so the owner knows before the batch writes.
+ */
+function beforeRunLines(plan, entries, opts = {}) {
+  const manual = manualOf(plan, entries, opts);
+  const n = plan.length;
+  const word = n === 1 ? 'operation' : 'operations';
+  if (!manual.length) return [`Undo: all ${n} ${word} can be rolled back by undo as one unit.`];
+  return [
+    `Undo: ${n - manual.length} of ${n} ${word} can be rolled back by undo; the rest need manual reversal.`,
+    `Manual reversal (${manual.length}): ${manual.join('; ')}`,
+  ];
+}
+
+/**
+ * The summary `ravenseat apply` prints after the run (APPLY-UNDO-1): Applied / Failed / Not run, then Undo available and
+ * Manual reversal for the operations that ran. `results` = one boolean per operation that ran, in order (the run stops at
+ * the first false). A batch that stopped part-way is said not to be one unit.
+ */
+function afterRunLines(plan, entries, results, opts = {}) {
+  const ran = plan.slice(0, results.length);
+  const applied = ran.filter((_, i) => results[i]);
+  const failed = ran.filter((_, i) => !results[i]);
+  const notRun = plan.slice(results.length);
+  const out = [`Applied ${applied.length}, Failed ${failed.length}, Not run ${notRun.length}.`];
+  if (failed.length) out.push(`Failed: ${failed.map(planName).join(', ')}`);
+  if (notRun.length) out.push(`Not run: ${notRun.map(planName).join(', ')}`);
+  const manual = manualOf(applied, entries, opts);
+  const undo = applied.filter((p) => undoKind(entries[p.at - 1], opts).kind === 'undo');
+  out.push(`Undo available: ${undo.length}${undo.length ? ` (${undo.map(planName).join(', ')})` : ''}`);
+  if (manual.length) out.push(`Manual reversal: ${manual.length} (${manual.join('; ')})`);
+  if (failed.length || notRun.length) {
+    const at = failed[0]?.at ?? notRun[0]?.at;
+    out.push(
+      `The batch stopped at operation ${at}: it is not one unit. What ran before it stays; undo rolls back only what those operations logged.`,
+    );
+  }
+  return out;
+}
+
+module.exports = { OPS, STATUSES, MAX_OPS, opsPlan, opsSummary, newGroupId, undoKind, beforeRunLines, afterRunLines };

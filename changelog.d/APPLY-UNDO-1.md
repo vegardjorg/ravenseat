@@ -1,0 +1,1 @@
+Fixed: an apply batch stays undoable as one group: the changelog trim never cuts it, undo takes it whole across other writers' entries or names the conflict before any change, and apply says per operation what undo covers (Applied / Failed / Not run, Undo available / Manual reversal).
