@@ -22,7 +22,6 @@ import * as D from '../../../../plugin/scripts/orchestrator/cli/doctorRepo.mjs';
 import { findBroad } from '../../../../plugin/scripts/orchestrator/lib/broadPermissions';
 import { rulesFor } from '../../../../plugin/scripts/orchestrator/lib/permissionRules';
 import * as PS from '../../../../plugin/scripts/orchestrator/lib/permissionSync';
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Row = { status: 'OK' | 'INFO' | 'WARN' | 'FAIL'; name: string; message: string; fix: string | null };
 
@@ -34,13 +33,16 @@ afterAll(() => {
   for (const d of tmp) fs.rmSync(d, { recursive: true, force: true });
 });
 
-/** A project folder with its data folder inside (so the folders group lists none) and a queue.json with own switches. */
+/**
+ * A project folder with its data folder inside (so the folders group lists none). The queue's own switches (queue.json
+ * permissions) are handed to the check as the parsed queue, so no queue file is written.
+ */
 function project(own: Record<string, unknown> | null = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'perm8-'));
   tmp.push(root);
   const folder = path.join(root, 'data');
   fs.mkdirSync(folder, { recursive: true });
-  const { file: queueFile } = seedQueue(folder, own ? { extra: { permissions: own } } : {});
+  let queue: Record<string, unknown> = { tasks: [], ...(own ? { permissions: own } : {}) };
   const cfg = { permissions: { ...ON }, gates: GATES };
   const local = path.join(root, '.claude', 'settings.local.json');
   const recordPath = path.join(folder, 'permissions-managed.json');
@@ -51,14 +53,16 @@ function project(own: Record<string, unknown> | null = null) {
     const out = PS.sync({ target: root, dataFolder: folder, rules: want(sw) });
     expect(out.ok).toBe(true);
   };
-  const rows = (): Row[] => D.checkPermissionRules({ root, folder, cfg, queueFile }) as Row[];
+  const rows = (): Row[] => D.checkPermissionRules({ root, folder, cfg, queue }) as Row[];
   const readLocal = () => JSON.parse(fs.readFileSync(local, 'utf8'));
   const writeLocal = (v: unknown) => {
     fs.mkdirSync(path.dirname(local), { recursive: true });
     fs.writeFileSync(local, typeof v === 'string' ? v : `${JSON.stringify(v, null, 2)}\n`);
   };
-  const setSwitches = (sw: Record<string, unknown>) => seedQueue(folder, { extra: { permissions: { ...(own ?? {}), ...sw } } });
-  return { root, folder, cfg, queueFile, local, recordPath, want, setup, rows, readLocal, writeLocal, setSwitches };
+  const setSwitches = (sw: Record<string, unknown>) => {
+    queue = { tasks: [], permissions: { ...(own ?? {}), ...sw } };
+  };
+  return { root, folder, cfg, local, recordPath, want, setup, rows, readLocal, writeLocal, setSwitches };
 }
 
 const total = (r: { allow: string[]; ask: string[]; additionalDirectories: string[] }) => r.allow.length + r.ask.length + r.additionalDirectories.length;

@@ -195,7 +195,7 @@ const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string'
  *         gets its words, so the two checks agree.
  * Read only: nothing is written. Remove when: with the permission rules feature.
  */
-export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = CONFIG, queueFile = FILE } = {}) {
+export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = CONFIG, queueFile = FILE, queue } = {}) {
   const PS = require('./lib/permissionSync.js');
   const PRL = require('./lib/permissionRules.js');
   const BP = require('./lib/broadPermissions.js');
@@ -203,7 +203,7 @@ export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = C
   const file = PS.FILE_REL;
   const setup = `${CLI} setup --settings`;
   if (cfg?.configError) return [info(name, `the permission switches are unknown (queue.config.json does not parse); ${file} not checked`, null)];
-  const q = readJsonFile(queueFile);
+  const q = queue !== undefined ? { value: queue } : readJsonFile(queueFile); // `queue`: the parsed queue.json (tests)
   if (q.error) return [info(name, `the permission switches are unknown (queue.json: ${q.error}); ${file} not checked`, null)];
 
   const recordPath = PS.recordFile(folder);
