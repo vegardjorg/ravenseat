@@ -90,7 +90,9 @@ function logText(line) {
 
 /** The excerpt of a CI log: the first ##[error] line that is not the generic exit line, else the first error line. */
 function ciExcerpt(log) {
-  const lines = redact(String(log ?? '')).text.split(/\r?\n/).map(logText);
+  // Colors off first, in both forms: gh writes the escape as "^[", which firstErrorLine does not strip, so its pass-line
+  // filter missed `^[[32m✓^[[39m title` and a title word ("missing", "FAIL") made a passing test the excerpt (INSP-32).
+  const lines = redact(String(log ?? '')).text.split(/\r?\n/).map(logText).map((l) => l.replace(ANSI, ''));
   const marked = lines.find((l) => /##\[error\]/.test(l) && !/Process completed with exit code/i.test(l));
   // A test runner's ##[error] line is often only the assertion ("expected false to be true"), the same for many tests,
   // so the first FAIL line naming the test file goes in front of it when the log has one.
