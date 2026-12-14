@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from './helpers/runNode';
+import { seedQueue } from './helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CS = require('../../../plugin/scripts/orchestrator/lib/commitSign.js') as any;
@@ -96,8 +97,7 @@ describe('ravenseat doctor: the commit-signing row', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-commit-sign-home-'));
     temporary.push(home);
     const data = path.join(root, 'data');
-    fs.mkdirSync(data);
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+    seedQueue(data);
     const configFile = path.join(root, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }));
     const env = gitEnv({
