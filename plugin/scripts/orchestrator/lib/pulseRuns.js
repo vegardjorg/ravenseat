@@ -11,6 +11,9 @@
 //   runFacts       the running runs with how long each has been quiet (for lib/stuckSweep.js detect, stuckRun).
 //   gateSnapshot   the gate queue's holders and waiters ({} when it is off or cannot be read; onError hears why), with
 //                  `lock`: the project's evidence lock and its line (EVLOCK-FAIR-1, evidenceLockRoot).
+//   runList        TOKEN-6: every run (running, finished, lost) with its age and whether its output is unread, for
+//                  `ravenseat status --runs` (lib/statusView.js); reads output sizes only, never the text.
+//   gateLanes      TOKEN-6: every lane of the machine queue and the evidence lock, for `ravenseat status --gates`.
 // The said memory is kept out of the runs folder, whose housekeeping (waitMode.sweep) reads every `<word>-<id>.json`
 // there as a run.
 //
@@ -180,6 +183,100 @@ function gateSnapshot({ onError = null } = {}) {
 }
 
 /**
+ * TOKEN-6: every wait-mode run in the runs folder (running, finished or lost) for `ravenseat status --runs`: { id,
+ * command, what, track, state ('running'|'done'|'lost'), exit, timedOut, startedAt, ageSec, unread }. Reads the run's
+ * own meta, done and pid files and only the SIZE of its output files (never their text). [] when there is no folder.
+ */
+function runList(dataFolder, { now = Date.now() } = {}) {
+  const W = require('./waitMode.js');
+  const folder = W.runsFolder(dataFolder);
+  const names = runNames(folder);
+  if (!names) return [];
+  const size = (p) => {
+    try {
+      return fs.statSync(p).size;
+    } catch {
+      return 0;
+    }
+  };
+  const out = [];
+  for (const n of names.sort()) {
+    const m = RUN_FILE.exec(n);
+    if (!m) continue;
+    const id = m[1];
+    let s;
+    try {
+      s = W.runState(folder, id, { now });
+    } catch {
+      continue; // error-ignored: a run that cannot be read is left out
+    }
+    if (s.missing) continue;
+    let shown = null;
+    try {
+      shown = JSON.parse(fs.readFileSync(path.join(folder, `${id}.shown.json`), 'utf8'));
+    } catch {
+      shown = null; // error-ignored: never shown
+    }
+    const unread =
+      !shown || Number(shown.out) < size(path.join(folder, `${id}.out`)) || Number(shown.err) < size(path.join(folder, `${id}.err`));
+    const args = Array.isArray(s.meta?.args) ? s.meta.args.map(String) : [];
+    const started = Date.parse(s.meta?.startedAt ?? '');
+    out.push({
+      id,
+      command: s.meta?.command ?? id.split('-')[0],
+      what: s.meta?.what ?? null,
+      track: args.find((x) => /^[A-Z][A-Z0-9]*-[A-Za-z0-9-]+$/.test(x)) ?? null,
+      state: s.done ? 'done' : s.lost ? 'lost' : 'running',
+      exit: s.done ? s.exit : null,
+      timedOut: Boolean(s.timedOut),
+      startedAt: s.meta?.startedAt ?? null,
+      ageSec: Number.isFinite(started) ? Math.max(0, Math.round((now - started) / 1000)) : null,
+      unread,
+    });
+  }
+  return out;
+}
+
+/**
+ * TOKEN-6: every lane of the machine queue (lib/gateQueue.js laneRoots: gate slots, receive lane, fast lane) with its
+ * holders and waiters, and the project's evidence lock, for `ravenseat status --gates`: { enabled, lanes: [{ name,
+ * slots, holders, waiters }], lock }. { enabled: false } when the queue is off; onError hears a failed read.
+ */
+function gateLanes({ onError = null, now = Date.now() } = {}) {
+  try {
+    const { config } = require('./queueConfig.js');
+    const GQ = require('./gateQueue.js');
+    const setup = GQ.setupFrom(config());
+    if (!setup.enabled) return { enabled: false, lanes: [], lock: null };
+    const V = require('./gateQueueView.js');
+    const lanes = GQ.laneRoots(setup).map((lane) => {
+      let s = { holders: [], waiters: [] };
+      try {
+        s = V.snapshot({ root: lane.root, slots: lane.slots, agingMin: setup.agingMin, now });
+      } catch {
+        // error-ignored: a lane that cannot be read is an empty lane
+      }
+      return { name: lane.name, slots: lane.slots, holders: s.holders, waiters: s.waiters };
+    });
+    const lockRoot = evidenceLockRoot();
+    let lock = null;
+    try {
+      if (lockRoot) lock = V.snapshot({ root: lockRoot, slots: 1, agingMin: setup.agingMin, now });
+    } catch {
+      lock = null; // error-ignored: no lock part
+    }
+    return { enabled: true, lanes, lock };
+  } catch (e) {
+    try {
+      onError?.(e);
+    } catch {
+      // error-ignored: a reporter that throws changes nothing
+    }
+    return { enabled: false, lanes: [], lock: null, error: String(e?.message ?? e) };
+  }
+}
+
+/**
  * EVLOCK-FAIR-1: the project's evidence-lock root (lib/gateEvidence.js lockRoot of the store in the data folder), the
  * one gates.mjs waits for; null when the data folder cannot be found.
  */
@@ -192,4 +289,4 @@ function evidenceLockRoot() {
   }
 }
 
-module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot, evidenceLockRoot };
+module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot, evidenceLockRoot, runList, gateLanes };

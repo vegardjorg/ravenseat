@@ -23,6 +23,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - add warns when content_min is below a size floor from owned files and planned lines, and suggests a split at 7+ owned files; merge can record lines per content minute (SIZE-CAL-1).
 - `ravenseat wiring <task> --apply` makes exact-text WIRE lines on the base branch with the orchestrator trailer and closes them; `--commit` closes a list of items on one commit; the merge guard says to apply WIRE on the base after the merge when orchestrator commits sit on a track branch.
 - prepare-track prints a short start block under READY (roots, main-tree-only files, definition, one call, one test with the project's run command) and finds a moved `file:line name` reference again by name when unique.
+- `add` lints acceptance criteria (rules AC1-AC6: vague word, no check in brackets, too many parts, bug fix without a red-first case, security work without a denial, visual work without states) in one warning line, and asks visual, security-touching or over-60-minute K tasks for criteria.
+- `ravenseat status [--gates|--runs|--agents|--all] [--json]` shows running and queued gate runs (kind, test files, elapsed, slot or position, planned versus running test level), wait-mode runs with their next command, and where each active task waits, from the queue's own data.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
@@ -71,6 +73,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a track that ends with no commits and only registered owner questions now waits on the owner instead of standing as running, and pulse-check names running tasks whose attempts all ended with nothing to receive.
 - the evidence lock has a waiting line (a merge's gate first, then by arrival), pulse-check's GATE QUEUE line names its waiters and holder, and a merge's gate prints a heartbeat while it waits.
 - the test pick no longer takes a folder name in a path.join/resolve call (scripts/orchestrator/queue.mjs) as the orchestrator command, so a change under cli/ picks about 40 fewer tests.
+- a mission file in a queue data folder outside the project (QUEUE_DIR, a temp copy) is read again by batch pack, the prompt build, add and cloud-package; the mission path name, link and containment rules still apply there.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
@@ -80,6 +83,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - six safety guards (agent push block, control file and state file write guards, control file fingerprint, merge guard, private file stop at push and merge) stay on when queue.config.json sets them off; their settings rows are read only, `settings set` refuses them and doctor names such keys in one INFO line.
 - Antigravity adapter: the bridge trusts a policy only by real path, as a policy host outside fixtures and worktrees; all 14 roles pass the hook check; GEMINI.md and .gemini/ are protected at merge; shell-line gaps in the hook guard closed.
 - six recent bug classes are lint rules now (tmp renames, unbounded network children, import side effects, quoted git paths, bare pid checks, the hand-built Claude folder), the slow scan tests they replace are gone, and the remaining fail-open and archive-blind sites are fixed.
+- mission paths are read through one shared rule for the board, the CLI and the cost guard hook (inside the project, no links, no hidden, env or secret names, only .md, .txt, .json); a refused path stays plain text.
+- track, reviewer and triage agents get the allowed shell shapes at start, and a command-substitution deny names the allowed commit form.
 
 ## 0.27.0 (2026-12-13)
 

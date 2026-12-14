@@ -137,11 +137,13 @@ const ROWS = Object.freeze([
   // PS-7 (lib/startChecks.js, placed here for the same cap). Friction: one line at add and start for a task of a listed
   // class with no acceptance and no done_when, never a stop, 0 tokens, so it is on. D and D+: the changes hardest to
   // undo, where a track's own "DONE" is least enough; K is often a small fix whose diff says enough. A task that has no
-  // criteria on purpose says why once (--no-criteria-reason) and the line is quiet.
+  // criteria on purpose says why once (--no-criteria-reason) and the line is quiet. AC-1 (P4): a K task that is visual,
+  // touches security or is over 60 minutes is asked too, where 4 of 8 fix-round tasks in a user project had none. The
+  // criteria lint itself (lib/criteriaLint.js, AC1-AC6) has no row: it warns, fixed (owner scope freeze 14.12).
   row('planChecks.criteriaClasses', 'plans', 'list', 'Warn about tasks without success criteria',
     'At add and start, a task of these classes (default D and D+) with no acceptance and no done_when gets one ' +
-    'warning, unless it has a reason (add or edit --no-criteria-reason "<why>"). Never a stop. Add K to include it; ' +
-    'an empty list: no such line.'),
+    'warning, unless it has a reason (add or edit --no-criteria-reason "<why>"). A K task labelled visual, touching ' +
+    'security or over 60 minutes gets it too. Never a stop. Add K to include every K task; an empty list: no such line.'),
   // PS-5 (OWN-1, lib/startChecks.js, placed here for the same cap). Friction: warn is one line at add and start when the
   // mission's ownership statement names a path or a phrase ("their tests") the fields do not hold, 0 tokens; refuse
   // costs the author a few seconds to list the paths at add, and saves the owner question a track asks after its start
