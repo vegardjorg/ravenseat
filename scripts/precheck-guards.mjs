@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// =============================================================
+// scripts/precheck-guards.mjs: the cheap repo guards on the changed files only, for `ravenseat gates --precheck`.
+//
+// Usage (queue.config.json gates.precheck): node scripts/precheck-guards.mjs {changed}
+//
+// Runs hermeticEnv (HE-1), renameGuard and noRawQueueSeed (SEED-QUEUE-2) as plain text scans, with no vitest and no child
+// process, so a small diff takes well under a second. These guards used to be caught only at receive, each costing a fix
+// round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
+// repoGuardScans.mjs), so this check and the tests cannot disagree; the tests still run at receive and in the full gate.
+// waitBounds is not here: its test and allowlist were removed in TC-0 (owner 12.12).
+// Exit 0: green. Exit 1: a guard failed (the message names the file, line and the fix).
+// =============================================================
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { rawRenameLines, rawQueueSeedCount, readHermeticBaseline, readQueueSeedBaseline, readRenameAllowed, scanHermetic } from './lib/repoGuardScans.mjs';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
+
+/**
+ * The guard failures for the given repo-relative files (forward slashes). Files that do not exist are skipped.
+ * @param {string[]} files
+ * @param {string} [repo]
+ * @returns {string[]}
+ */
+export function checkFiles(files, repo = REPO) {
+  const problems = [];
+  // A missing or corrupt baseline is a guard message, never a raw stack trace (review M2 of round 1).
+  const baseline = (name, read) => {
+    try {
+      return read(repo) ?? {};
+    } catch (e) {
+      problems.push(`baseline unreadable: ${name}: ${e.message.split('\n')[0]}`);
+      return null;
+    }
+  };
+  const hermeticBase = baseline('hermeticEnv.baseline.json', readHermeticBaseline);
+  const seedBase = baseline('rawQueueSeed.baseline.json', readQueueSeedBaseline);
+  const renameAllowed = baseline('renameAllowed.baseline.json', readRenameAllowed);
+  if (!hermeticBase || !seedBase || !renameAllowed) return problems;
+  for (const raw of files) {
+    const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
+    // Containment: an argv path that leaves the repo (../x, an absolute path elsewhere) is skipped, never read.
+    const root = path.resolve(repo);
+    const full = path.resolve(root, rel);
+    if (!full.startsWith(root + path.sep)) continue;
+    if (!fs.existsSync(full)) continue;
+    const inTests = /(^|\/)__tests__\//.test(rel);
+
+    // hermeticEnv: a test under tests/orchestrator that spawns a child must hand it a scrubbed env.
+    if (inTests && rel.startsWith('tests/orchestrator/')) {
+      const key = rel.slice('tests/orchestrator/'.length);
+      const hits = scanHermetic(fs.readFileSync(full, 'utf8'));
+      const allowed = hermeticBase[key] ?? 0;
+      if (hits.length > allowed) {
+        problems.push(`hermeticEnv: ${rel}: ${hits.length} hit(s), baseline ${allowed}`);
+        for (const h of hits) problems.push(`  ${rel}:${h.line} ${h.name}: ${h.why}`);
+        problems.push(
+          '  Fix: give the child an explicit env without GIT_*, HOME and RAVENSEAT_* (see hermeticEnv in processGuard.test.ts), ' +
+            'or mark a deliberate pass-through with `// hermetic-env: <reason>`.',
+        );
+      }
+    }
+
+    // renameGuard: no raw rename in the plugin's or scripts' source outside lib/stateFile.js and the allow list.
+    if (!inTests && (rel.startsWith('plugin/') || rel.startsWith('scripts/')) && /\.(c|m)?js$/.test(rel)) {
+      const lines = rawRenameLines(fs.readFileSync(full, 'latin1'));
+      const allowed = renameAllowed[rel]?.count ?? 0;
+      if (lines.length > allowed) {
+        problems.push(`renameGuard: ${rel}:${lines.join(',')}: ${lines.length} raw rename(s), allowed ${allowed}`);
+        problems.push('  Fix: write through renameWithRetry (lib/stateFile.js) or lib/store/fileBackend.js writeJson/writeText; only a rename where one attempt is the meaning goes on the allow list in tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json, with a reason.');
+      } else if (rel in renameAllowed && lines.length < allowed) {
+        problems.push(`renameGuard: ${rel}: ${lines.length} raw rename(s) but the allow list says ${allowed}: lower the entry in tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json`);
+      }
+    }
+
+    // noRawQueueSeed: no new test hand-writes raw queue JSON.
+    if (inTests && /\.(ts|js|mjs|cjs)$/.test(rel) && path.basename(rel) !== 'noRawQueueSeed.test.ts') {
+      const n = rawQueueSeedCount(fs.readFileSync(full, 'utf8'));
+      const allowed = seedBase[rel] ?? 0;
+      if (n > allowed) {
+        problems.push(`noRawQueueSeed: ${rel}: ${n} raw queue write(s), baseline ${allowed}`);
+        problems.push('  Fix: seed the queue with seedQueue from __tests__/helpers/seedQueue.ts, not writeFileSync + JSON.stringify.');
+      }
+    }
+  }
+  return problems;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const problems = checkFiles(process.argv.slice(2));
+  if (problems.length) {
+    console.error('REPO GUARDS RED (the same checks the guard tests make, caught here before commit):');
+    for (const p of problems) console.error(p);
+    process.exit(1);
+  }
+  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed)');
+}

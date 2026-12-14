@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - suite-metric.mjs shows full-suite time per release with a budget check; merged, clean worktrees anywhere on disk are swept after a merge (at most every 30 minutes); a test keeps queue.json written compact.
 - ravenseat's own commits stop with one clear line when commit signing needs a prompt, doctor shows the commit.gpgsign setting, and an optional commits.trailers setting adds trailers such as Signed-off-by to merge commits
 - Clean up plans and Add to queue are documented (the verdicts, the buttons, proposed tasks); queue agents may run the read-only plan cleanup, and --owner-said keeps the owner's confirming chat line with an owner change.
+- `scripts/precheck-guards.mjs` runs the hermeticEnv, renameGuard and noRawQueueSeed guards on the changed files in about 0.1 s without vitest, so precheck catches them before commit; the guard tests share its scans.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
@@ -23,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - seven more test files seed their start queue with seedQueue instead of hand-written queue JSON; the ratchet baseline is lowered to match.
 - fewer hook processes per tool call: the push guard runs the dialog-shape and owner-first checks itself, owner-first starts only for agent calls, the context hook records the thinking level and the dialog alert records approval waits.
 - 24 more lib test files seed their start queue with seedQueue instead of hand-written queue JSON; the raw-write ratchet baseline drops accordingly.
+- 18 board.* display switches are no longer settings (their defaults always apply); `ravenseat board-setting` and the optional Blocked column are gone, and `ravenseat doctor` names a retired key still in queue.config.json in one INFO line (`settings prune --yes` removes it).
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

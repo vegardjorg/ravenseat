@@ -1,0 +1,41 @@
+{
+  "about": "SEED-QUEUE-2 ratchet: raw queue.json writes allowed per test file; see noRawQueueSeed.test.ts. Only shrinks.",
+  "files": {
+    "tests/orchestrator/__tests__/helpers/gateEvidenceFlowProject.ts": 1,
+    "tests/orchestrator/lib/__tests__/ownerMark.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/queueArchive.test.ts": 1,
+    "tests/orchestrator/__tests__/gitSurfaceBaseline.test.ts": 1,
+    "tests/orchestrator/__tests__/queueBaseGate.test.ts": 2,
+    "tests/orchestrator/__tests__/queueClient.test.ts": 1,
+    "tests/orchestrator/__tests__/queueDrainFlow.test.ts": 1,
+    "tests/orchestrator/__tests__/queueFaultInjection.test.ts": 1,
+    "tests/orchestrator/__tests__/queueUndoMerge.test.ts": 1,
+    "tests/orchestrator/__tests__/redteam/project.ts": 1,
+    "tests/orchestrator/__tests__/storeJournalFlow.test.ts": 1,
+    "tests/orchestrator/__tests__/waitModeFlow.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/addFilesQuestion.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/awayMode.test.ts": 2,
+    "tests/orchestrator/lib/__tests__/contextGuard.test.ts": 2,
+    "tests/orchestrator/lib/__tests__/controls.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/gateEvidenceAppendLock.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/ownerWait.test.ts": 4,
+    "tests/orchestrator/lib/__tests__/planCheckpointCli.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/projectsAreas.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/queueBatch.test.ts": 3,
+    "tests/orchestrator/lib/__tests__/queueFocus.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/queueTaskEdit.test.ts": 2,
+    "tests/orchestrator/lib/__tests__/runOnce.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/queueBoardServe.test.ts": 3,
+    "tests/orchestrator/lib/__tests__/queueBoardTimelineDrag.test.ts": 1,
+    "tests/orchestrator/lib/__tests__/queueDecide.test.ts": 7
+  },
+  "kept": {
+    "tests/orchestrator/lib/__tests__/queueBatch.test.ts": "SEED-QUEUE-5: mid-test rewrites of a queue the CLI already wrote (a field set by hand, then the command)",
+    "tests/orchestrator/lib/__tests__/queueFocus.test.ts": "SEED-QUEUE-5: mid-test rewrite of a queue the CLI already wrote",
+    "tests/orchestrator/lib/__tests__/queueTaskEdit.test.ts": "SEED-QUEUE-5: mid-test rewrites of a queue the CLI already wrote",
+    "tests/orchestrator/lib/__tests__/runOnce.test.ts": "SEED-QUEUE-5: the start task needs attempts[].launched, which add (and so seedQueue) never stores",
+    "tests/orchestrator/lib/__tests__/queueBoardServe.test.ts": "SEED-QUEUE-5: owned by SETTINGS-CUT-A at the time; convert in a later package",
+    "tests/orchestrator/lib/__tests__/queueBoardTimelineDrag.test.ts": "SEED-QUEUE-5: owned by SETTINGS-CUT-A at the time; convert in a later package",
+    "tests/orchestrator/lib/__tests__/queueDecide.test.ts": "SEED-QUEUE-5: owned by SETTINGS-CUT-A at the time; convert in a later package"
+  }
+}

@@ -138,7 +138,7 @@ describe('a task moved in its step (rank)', () => {
 
   it('the timeline settings reach the board: drag and preview on by default in full', async () => {
     const d = (await get('/api/state')).body.data;
-    expect(d.boardTimeline).toMatchObject({ on: true, drag: true, dragPreview: true });
+    expect(d.boardTimeline).toEqual({ on: true });
   });
 
   it('the dry run says what happens to the plan, in words, and writes nothing', async () => {

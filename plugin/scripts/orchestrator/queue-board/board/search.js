@@ -1,12 +1,12 @@
 // =============================================================
 // search.js: the suggestions and the hint for the structured search in the search box (roadmap 0ø J6,
-// board.structuredSearch). The rules (parse, match, suggest) are lib/boardSearch.js (window.QueueSearch); this file only
+// always on). The rules (parse, match, suggest) are lib/boardSearch.js (window.QueueSearch); this file only
 // draws. The search box becomes a combobox: the suggestions are a listbox under it, Arrow Down and Up move, Enter or Tab
 // takes the marked one, Esc closes the list (a second Esc is the search box's own clear). A field the search does not
 // know becomes a hint under the box (and in a live region for a screen reader); the board is never emptied by a typo.
-// With board.structuredSearch off, nothing here shows and the box searches plain words as before.
+// Until lib/boardSearch.js has loaded, nothing here shows and the box searches plain words.
 //
-// One of the board's classic scripts in queue-board/board/ (see docs/board.md): after route.js (displayOn), before
+// One of the board's classic scripts in queue-board/board/ (see docs/board.md): after route.js, before
 // start.js (whose input listener sets the search on the board).
 // =============================================================
 'use strict';
@@ -15,9 +15,9 @@
 let searchSuggest = { from: 0, to: 0, items: [] };
 let searchActive = -1;
 
-/** Is the structured search on and its rules loaded? */
+/** Are the structured search's rules loaded? */
 function structuredOn() {
-  return Boolean(window.QueueSearch) && displayOn('structuredSearch');
+  return Boolean(window.QueueSearch);
 }
 
 /** The values on the board now, for the value suggestions (class, project, label, plan). */

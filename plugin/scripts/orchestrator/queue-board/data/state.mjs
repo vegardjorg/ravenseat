@@ -422,15 +422,11 @@ export function stateData(ctx) {
     const baseKey = JSON.stringify([baseHealth, pushBatch, checks, checksPanel, checksMarker, limitHint, stuckPulse]);
     // Is a `ravenseat wait` listening (its heartbeat is fresh)? Read every time, so the line flips without a queue change.
     const listening = OW.heartbeatState(ctx.FOLDER).listening;
-    // How the side panel sits on a wide screen (board.panelMode, QA-1c Q5): read fresh and part of the cache key, so a
-    // change in the gear reaches the open board on its next poll without a restart.
-    const panelMode = KK.boardPanelMode(fresh);
-    // The display switches (roadmap 0ø J1, J3, J4: tab title count, shortcuts, quick filters), read fresh the same way.
-    const display = KK.boardDisplay(fresh);
-    // The Timeline tab's settings (T-A: board.timeline, .timelineHorizonDays, .timelineRows), read fresh the same way.
+    // The Timeline tab (T-A: board.timeline): read fresh and part of the cache key, so a change in the gear reaches the
+    // open board on its next poll without a restart.
     const timeline = KK.boardTimeline(fresh);
-    const displayKey = JSON.stringify([display, timeline]);
-    // catalog.captureAnswers (roadmap 0z Z-A): read fresh and part of the cache key like panelMode, so `settings set`
+    const displayKey = JSON.stringify(timeline);
+    // catalog.captureAnswers (roadmap 0z Z-A): read fresh and part of the cache key like the Timeline, so `settings set`
     // shows or hides "Keep as design choice" on the next poll.
     const captureAnswers = CATALOG.setupOf(fresh).captureAnswers;
     // The "Not building" list (roadmap 0f): the decisions folder's names and times and the owner's record are the key,
@@ -450,7 +446,6 @@ export function stateData(ctx) {
       quick.zonesDetect === zonesDetect &&
       quick.doorOn === doorOn &&
       quick.listening === listening &&
-      quick.panelMode === panelMode &&
       quick.displayKey === displayKey &&
       quick.captureAnswers === captureAnswers &&
       quick.mtime === mtime &&
@@ -488,8 +483,6 @@ export function stateData(ctx) {
       ...T.board(showQueue, {
         captureAnswers,
         zonesFor: zonesNow(fresh),
-        // The Blocked column (board.blockedColumn): the server moves the stuck tasks there, so no card is in two columns.
-        blockedColumn: KK.boardSwitches(CONFIG, queue).blockedColumn,
         uncommitted: g.uncommitted,
         branches,
         branchPrefix: ctx.BRANCH_PREFIX,
@@ -548,17 +541,11 @@ export function stateData(ctx) {
       cloudSettings: CS.cloudSettingsView(fresh.cloud)
         .filter((s) => s.inGear !== false)
         .map(({ key, label, kind, choices, value, help }) => ({ key, label, kind, choices, value, help })),
-      // The board's own switches (lib/queueConfig.js boardSwitches; queue.json board wins): showCloud = the Cloud tab.
-      boardSwitches: KK.boardSwitches(CONFIG, queue),
       // The forecast box in the Focus view (lib/queueForecast.js, a fixed seed so the version stays stable).
       forecast: ctx.boardForecast(showQueue),
       // `ravenseat wait` runs and will start an orchestrator turn when the owner acts (lib/ownerWait.js heartbeatState).
       listening,
-      // The side panel's mode on a wide screen: "float" (over the board, default) or "beside" (the board makes room).
-      panelMode,
-      // board.titleCount, .shortcuts, .quickFilters (lib/queueConfig.js boardDisplay).
-      boardDisplay: display,
-      // The Timeline tab: shown, its horizon in days and its default rows (lib/queueConfig.js boardTimeline).
+      // The Timeline tab: shown or not (lib/queueConfig.js boardTimeline).
       boardTimeline: timeline,
     };
     if (seenStamp) data.inbox = DSEEN.hideSeen(data.inbox, DSEEN.readSeen(ctx.FOLDER), require('../../lib/queueDecisions.js'));
@@ -601,7 +588,6 @@ export function stateData(ctx) {
       budget,
       stat: s?.version ?? null,
       listening,
-      panelMode,
       displayKey,
       captureAnswers,
       zonesDetect,

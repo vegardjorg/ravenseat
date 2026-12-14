@@ -15,46 +15,15 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { QUEUE_SEED_RAW, readQueueSeedBaseline } from '../../../scripts/lib/repoGuardScans.mjs';
+
 const ROOT = path.resolve(__dirname, '..', '..', '..');
-const RAW = /writeFileSync\(.*('queue\.json'|\bqueueFile\b|\bqf\b|\bqueuePath\b|\bqPath\b).*JSON\.stringify\(/;
 const SKIP = new Set(['node_modules', '.git', '.claude', 'dist', 'coverage']);
 
-// Raw queue writes per file left after SEED-QUEUE-2 package 1 (with the ones main added before it merged). Lower or remove an entry when a file is converted.
-const BASELINE: Record<string, number> = {
-  // Raw writes main added after the batch base (hotfix batch 12.12); convert them in a later package.
-  'tests/orchestrator/__tests__/helpers/gateEvidenceFlowProject.ts': 1,
-  'tests/orchestrator/lib/__tests__/ownerMark.test.ts': 1,
-  'tests/orchestrator/lib/__tests__/queueArchive.test.ts': 1,
-  'tests/orchestrator/__tests__/gitSurfaceBaseline.test.ts': 1,
-  'tests/orchestrator/__tests__/queueBaseGate.test.ts': 2,
-  'tests/orchestrator/__tests__/queueClient.test.ts': 1,
-  'tests/orchestrator/__tests__/queueDrainFlow.test.ts': 1,
-  'tests/orchestrator/__tests__/queueFaultInjection.test.ts': 1,
-  'tests/orchestrator/__tests__/queueUndoMerge.test.ts': 1,
-  'tests/orchestrator/__tests__/redteam/project.ts': 1,
-  'tests/orchestrator/__tests__/storeJournalFlow.test.ts': 1,
-  'tests/orchestrator/__tests__/waitModeFlow.test.ts': 1,
-  'tests/orchestrator/lib/__tests__/addFilesQuestion.test.ts': 1,
-  // Mid-test rewrites of a queue the test already holds (SEED-QUEUE-4 left them: tamper, added questions, field edits).
-  'tests/orchestrator/lib/__tests__/awayMode.test.ts': 2,
-  'tests/orchestrator/lib/__tests__/contextGuard.test.ts': 2,
-  // A unit file (a reader's own test): importing seedQueue would move it to the E2E pool.
-  'tests/orchestrator/lib/__tests__/controls.test.ts': 1,
-  'tests/orchestrator/lib/__tests__/gateEvidenceAppendLock.test.ts': 1,
-  'tests/orchestrator/lib/__tests__/ownerWait.test.ts': 4,
-  'tests/orchestrator/lib/__tests__/planCheckpointCli.test.ts': 1,
-  'tests/orchestrator/lib/__tests__/projectsAreas.test.ts': 1,
-  // Mid-test rewrites of a queue the CLI already wrote (SEED-QUEUE-5 left them: a field set by hand, then the command).
-  'tests/orchestrator/lib/__tests__/queueBatch.test.ts': 3,
-  'tests/orchestrator/lib/__tests__/queueFocus.test.ts': 1,
-  'tests/orchestrator/lib/__tests__/queueTaskEdit.test.ts': 2,
-  // A start task with attempts[].launched, which add (and so seedQueue) never stores.
-  'tests/orchestrator/lib/__tests__/runOnce.test.ts': 1,
-  // Owned by SETTINGS-CUT-A while SEED-QUEUE-5 ran; convert in a later package.
-  'tests/orchestrator/lib/__tests__/queueBoardServe.test.ts': 3,
-  'tests/orchestrator/lib/__tests__/queueBoardTimelineDrag.test.ts': 1,
-  'tests/orchestrator/lib/__tests__/queueDecide.test.ts': 7,
-};
+// The regex and the baseline (raw queue writes per file; lower or remove an entry when a file is converted) live in
+// scripts/lib, so `ravenseat gates --precheck` runs the same check on the changed files (PRECHECK-GUARDS-1).
+const RAW = QUEUE_SEED_RAW;
+const BASELINE: Record<string, number> = readQueueSeedBaseline(ROOT);
 
 function rawQueueWrites(root: string): Record<string, number> {
   const out: Record<string, number> = {};

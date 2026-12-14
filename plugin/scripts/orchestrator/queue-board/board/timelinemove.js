@@ -14,9 +14,8 @@
 //     and how they move (lib barHint).
 //   - The keyboard does the same: Space lifts, the arrows move, Enter (or Space) drops, Escape cancels, said in the
 //     #tl-live region. The table view has Move up and Move down per planned task.
-//   - Every drop runs the dry run first. With board.timelineDragPreview on (default) the preview dialog says what the
-//     move does to the plan in words (the server plays the schedule on a copy: plan_effect) with Save order and Cancel;
-//     off, the move is saved at once. Every save has Undo in the toast (the changelog number, POST /api/undo { nr }).
+//   - Every drop runs the dry run first, and the preview dialog says what the move does to the plan in words (the
+//     server plays the schedule on a copy: plan_effect) with Save order and Cancel. Every save has Undo in the toast (the changelog number, POST /api/undo { nr }).
 //     A save sends the preview's version (expect): when the queue changed in between, the preview comes back fresh.
 // The math is pure in lib/timelineDrag.js (window.QueueTimelineDrag). While something is lifted or the dialog is open
 // the board holds its redraws (tlHeld, read by board/api.js and board/timeline.js) and catches up afterwards.
@@ -46,10 +45,8 @@ let tlBusy = false;
 let tlNoClick = false;
 
 const tlDragLib = () => window.QueueTimelineDrag;
-/** Is the drag on (board.timelineDrag, and the Timeline tab)? */
-const tlDragOn = () => t.data?.boardTimeline?.on === true && t.data?.boardTimeline?.drag === true;
-/** Is the preview before a save on (board.timelineDragPreview)? */
-const tlPreviewOn = () => t.data?.boardTimeline?.dragPreview !== false;
+/** Is the drag on (the Timeline tab is shown; the drag and its preview are always on since SETTINGS-CUT-A)? */
+const tlDragOn = () => t.data?.boardTimeline?.on === true;
 /** Should the board hold off redrawing the Timeline (something lifted, dragged, previewed or saving)? */
 function tlHeld() {
   return !!tlLift || tlBusy || !!tlPointer?.started;
@@ -638,22 +635,15 @@ function tlTableMove(id, delta) {
 }
 
 async function tlPreview(job) {
-  const preview = tlPreviewOn();
   let dry;
   try {
-    dry = await api(job.path, { ...job.body, dry: true, ...(preview ? { plan_effect: true } : {}) });
+    dry = await api(job.path, { ...job.body, dry: true, plan_effect: true });
   } catch (e) {
     message(`Could not check the move: ${e.message}`, true);
     tlDone();
     return;
   }
-  if (preview) return tlOpenDialog(job, dry);
-  if (!dry.can) {
-    message(`Not moved: ${[...(dry.error ?? []), ...(dry.guard ?? []).filter((v) => v.level === 'stop').map((v) => v.text)].join(' ') || 'the move is refused.'}`, true);
-    tlDone();
-    return;
-  }
-  await tlSave(job, dry);
+  return tlOpenDialog(job, dry);
 }
 
 /** The preview is over (saved, cancelled or failed): the marks go and a held redraw catches up. */

@@ -145,8 +145,6 @@ function valueOf(row, { config, queue }) {
   if (row.key === 'guidance') return GU.modeOf(q);
   if (row.key === 'checksPanel.mode') return GU.checksPanelOn(q);
   if (row.key === 'checksPanel.marker') return q.checksPanel?.marker !== false;
-  if (row.key.startsWith('board.') && Object.hasOwn(KK.BOARD_SWITCHES, row.key.slice('board.'.length)))
-    return KK.boardSwitches(config, q)[row.key.slice('board.'.length)];
   if (row.key.startsWith('proposals.autoAccept.'))
     return PR.rulesFor(config?.proposals?.autoAccept, q)[row.key.slice('proposals.autoAccept.'.length)];
   if (row.key === 'helpers') return isObject(q.helpers) ? q.helpers : {};
@@ -560,9 +558,9 @@ function valuesText(row) {
 /** Where the value in force comes from: the file that sets it, or the default (of the mode, when it follows the mode). */
 function sourceOf(row, { own, queue, mode }) {
   const segs = pathOf(row.key);
-  // queue.json first: for the limits and switches it is the store, and for board switches and auto-accept it wins.
+  // queue.json first: for the limits and switches it is the store, and for auto-accept it wins.
   const inQueue =
-    row.store === 'queue' || row.key.startsWith('board.') || row.key.startsWith('proposals.autoAccept.') ? getPath(queue ?? {}, segs) : undefined;
+    row.store === 'queue' || row.key.startsWith('proposals.autoAccept.') ? getPath(queue ?? {}, segs) : undefined;
   if (inQueue !== undefined) return 'set in queue.json';
   if (getPath(own ?? {}, segs) !== undefined) return 'set in queue.config.json';
   return row.defaultByMode ? `the ${mode} default` : 'the default';
@@ -805,7 +803,7 @@ function historyLines(config, { cli = 'ravenseat', timeLog = null, queue = null,
 
 // ---- Internal keys the project's file still sets (SETTINGS-HIDE-1) -------------------------------------------
 
-/** Rows queue.config.json can set: the config store, and the board switches and auto-accept it is read for (sourceOf). */
+/** Rows queue.config.json can set: the config store, the board rows and auto-accept, which it is read for (sourceOf). */
 const readFromConfig = (row) =>
   row.store === 'config' || row.key.startsWith('board.') || row.key.startsWith('proposals.autoAccept.');
 
@@ -828,7 +826,26 @@ function internalSet({ config, own = {} } = {}) {
     const keep = !!r.weakens && r.weakens(standard, value) === true;
     out.push({ key: r.key, segs, valueText: valueText(r, value), standardText: valueText(r, standard), keep });
   }
+  // SETTINGS-CUT-A: a retired key the file still sets is pruned the same way; `retired` keeps it out of internalLine.
+  for (const s of KK.retiredSettings(own ?? {}))
+    out.push({ key: s.key, segs: s.segs, valueText: JSON.stringify(s.value), standardText: s.now, keep: false, retired: true });
   return out;
+}
+
+/**
+ * Doctor's one INFO line for the retired settings queue.config.json still sets (lib/queueConfig.js RETIRED_SETTINGS),
+ * null when it sets none: each with its value next to the behaviour that now applies. Never an error: the key is ignored.
+ */
+function retiredLine({ own = {}, cli = 'ravenseat' } = {}) {
+  const set = KK.retiredSettings(own ?? {});
+  if (!set.length) return null;
+  const parts = set.slice(0, SHOWN_INTERNAL).map((s) => `${s.key} ${JSON.stringify(s.value)} (now always: ${s.now})`);
+  const more = set.length > SHOWN_INTERNAL ? ` and ${set.length - SHOWN_INTERNAL} more` : '';
+  return {
+    status: 'INFO',
+    message: `${set.length} setting(s) in queue.config.json are no longer settings and are ignored: ${parts.join(', ')}${more}`,
+    fix: `${cli} settings prune --yes removes them`,
+  };
 }
 
 const SHOWN_INTERNAL = 8;
@@ -838,7 +855,7 @@ const SHOWN_INTERNAL = 8;
  * value next to the default, so a prune that changes behaviour is seen first. They keep working until removed.
  */
 function internalLine({ config, own = {}, cli = 'ravenseat' } = {}) {
-  const set = internalSet({ config, own }).filter((s) => !s.keep);
+  const set = internalSet({ config, own }).filter((s) => !s.keep && !s.retired);
   if (!set.length) return null;
   const parts = set.slice(0, SHOWN_INTERNAL).map((s) => `${s.key} ${s.valueText} (default ${s.standardText})`);
   const more = set.length > SHOWN_INTERNAL ? ` and ${set.length - SHOWN_INTERNAL} more` : '';
@@ -887,6 +904,8 @@ function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history =
   if (lite) out.push({ status: 'INFO', name, message: lite, fix: null });
   const internal = internalLine({ config, own, cli });
   if (internal) out.push({ ...internal, name });
+  const retired = retiredLine({ own, cli });
+  if (retired) out.push({ ...retired, name });
   if (history) out.push(...historyLines(config, { cli, ...history }));
   const pp = own?.protectedPaths;
   if (pp && typeof pp === 'object' && !Array.isArray(pp)) {
@@ -1119,6 +1138,7 @@ module.exports = {
   setJsonText,
   internalSet,
   internalLine,
+  retiredLine,
   removeJsonText,
   pruneLines,
 };

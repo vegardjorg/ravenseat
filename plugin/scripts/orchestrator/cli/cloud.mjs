@@ -101,11 +101,10 @@ function changeOwnConfig(change) {
 /** `cloud on|off`: the one switch for all of the cloud part. Off keeps the settings, so on again gives the same setup. */
 function cloudSwitch(on) {
   const file = changeOwnConfig((own) => ({ ...own, features: { ...(own.features ?? {}), cloud: on } }));
-  const tabHidden = KK.boardSwitches(CONFIG, read()).showCloud === false;
   console.log(
     `Cloud is ${on ? 'on' : 'off'} (features.cloud in ${file}).` +
       (on
-        ? ` What it needs: ${CLI} cloud setup. What you can set: ${CLI} cloud settings.${tabHidden ? ` The Cloud tab stays hidden, as you set it: ${CLI} board-setting cloud on.` : ''}`
+        ? ` What it needs: ${CLI} cloud setup. What you can set: ${CLI} cloud settings.`
         : ' The tab, the pulse lines and the offer are gone. Your settings are kept.'),
   );
   const out = read().tasks.filter(L.isCloud);
@@ -121,7 +120,7 @@ function cloudSettings() {
   if (a.includes('--json')) return console.log(JSON.stringify({ on, settings: rows.map(({ key, value }) => ({ key, value })) }));
   console.log(`Cloud is ${on ? 'on' : 'off'}. ${on ? `Hide all of it: ${CLI} cloud off.` : `Turn it on: ${CLI} cloud on.`}\n`);
   for (const r of rows) console.log(`${r.key.padEnd(13)} ${String(r.value).padEnd(9)} ${r.help}`);
-  console.log(`\nChange one: ${CLI} cloud set <setting> <value>, or the gear on the board. The Cloud tab alone: ${CLI} board-setting cloud on|off.`);
+  console.log(`\nChange one: ${CLI} cloud set <setting> <value>, or the gear on the board.`);
 }
 
 /** `cloud set <setting> <value>`. */

@@ -132,16 +132,16 @@ describe('the lite filter', () => {
 });
 
 describe('values, defaults and weakened guards', () => {
-  it('reads the value from its store: limits, guidance, board switches and queue.config.json', () => {
+  it('reads the value from its store: limits, guidance and queue.config.json', () => {
     const v = view({
       own: { push: { mode: 'threshold' } },
-      queue: { tasks: [], limits: { maxConcurrent: 2, nightRun: false }, guidance: 'quiet', board: { blockedColumn: true } },
+      queue: { tasks: [], limits: { maxConcurrent: 2, nightRun: false }, guidance: 'quiet' },
     });
     const r = (k: string) => v.categories.flatMap((c: any) => c.rows).find((x: any) => x.key === k);
     expect(r('limits.maxConcurrent')).toMatchObject({ value: 2, valueText: '2', standardText: '5', changed: true });
     expect(r('limits.nightRun')).toMatchObject({ value: false, valueText: 'off' });
     expect(r('guidance').value).toBe('quiet');
-    expect(r('board.blockedColumn').value).toBe(true);
+    expect(r('board.blockedColumn')).toBeUndefined();
     expect(r('push.mode')).toMatchObject({ value: 'threshold', weakened: true });
   });
 
@@ -191,7 +191,7 @@ describe('values, defaults and weakened guards', () => {
     expect(r('limits.nightRun').optionLabels).toEqual(['On: new tasks also start at night', 'Off: pause new tasks in the night window']);
     // Every label row names each of its choices, and a row without labels has none.
     for (const x of all) if (x.optionLabels) expect(x.optionLabels.length, x.key).toBe(x.options.length);
-    expect(r('board.panelMode').optionLabels).toBeNull();
+    expect(r('ownerQuestions.format').optionLabels).toBeNull();
     // SU-2: the guard choices say what each one does (the stored values stay stop, warn and off).
     expect(r('gitSurface').options).toEqual(['stop', 'warn', 'off']);
     expect(r('gitSurface').optionLabels).toEqual(['Stop until you decide', 'Warn only', 'Off: no check']);
@@ -684,6 +684,45 @@ describe('internal keys in the file: doctor INFO line and prune (SETTINGS-HIDE-1
     ]);
     expect(SV.pruneLines(set, { applied: true })[0]).toMatch(/^Removed 2 /);
     expect(SV.pruneLines([])).toEqual(['queue.config.json sets no internal setting to prune. Nothing to do.']);
+  });
+});
+
+// SETTINGS-CUT-A: a board.* toggle that is gone, still in someone's file, is never an error: doctor names it in one
+// INFO line with the old value next to what now always applies, and `settings prune` removes it.
+describe('retired settings in the file: doctor INFO line and prune (SETTINGS-CUT-A)', () => {
+  const own = { board: { mascot: 'off', blockedColumn: true, panelMode: 'beside' } };
+  const config = () => KK.resolveOwn(configFor(own), own);
+
+  it('retiredSettings finds each retired key the file sets, in table order; a kept key is not one', () => {
+    expect(KK.retiredSettings(own).map((s: any) => [s.key, s.value])).toEqual([
+      ['board.mascot', 'off'],
+      ['board.blockedColumn', true],
+      ['board.panelMode', 'beside'],
+    ]);
+    expect(KK.retiredSettings({})).toEqual([]);
+    expect(KK.retiredSettings(null)).toEqual([]);
+  });
+
+  it('doctor: one INFO line (never WARN or FAIL) with the old value and what now applies; the internal line leaves them out', () => {
+    const rows = SV.doctorRows({ config: config(), queue: { tasks: [] }, own, cli: 'ravenseat' });
+    const retired = rows.filter((r: any) => /no longer settings/.test(r.message));
+    expect(retired).toHaveLength(1);
+    expect(retired[0]).toMatchObject({ status: 'INFO', name: 'settings' });
+    expect(retired[0].message).toBe(
+      '3 setting(s) in queue.config.json are no longer settings and are ignored: board.mascot "off" (now always: chatty ' +
+        '(each viewer picks in the gear; queue-board.mjs --mascot still overrides)), board.blockedColumn true (now always: ' +
+        'no Blocked column), board.panelMode "beside" (now always: float)',
+    );
+    expect(retired[0].fix).toBe('ravenseat settings prune --yes removes them');
+    expect(rows.filter((r: any) => r.status !== 'INFO' && /board\.(mascot|blockedColumn|panelMode)/.test(r.message))).toEqual([]);
+    expect(SV.internalLine({ config: config(), own })).toBe(null);
+    expect(SV.retiredLine({ own: {} })).toBe(null);
+  });
+
+  it('prune removes them like internal keys', () => {
+    const set = SV.internalSet({ config: config(), own });
+    expect(set.filter((s: any) => s.retired).map((s: any) => s.key)).toEqual(['board.mascot', 'board.blockedColumn', 'board.panelMode']);
+    expect(SV.pruneLines(set)[0]).toBe('Would remove 3 internal setting(s) from queue.config.json (the default then applies):');
   });
 });
 

@@ -268,7 +268,7 @@ function openBlockOf(o) {
 }
 
 /**
- * The codes that mean the task is stuck and needs action (the board's Blocked column, board.blockedColumn). The others
+ * The codes that mean the task is stuck and needs action (Decisions, the since band and the monitor). The others
  * are normal waiting: track-question waits on the owner's answer in "Waiting on you", and dependency on another task.
  * A waiting task with one of them open does not start (conflicts.js blockerParts) until `ravenseat unblock`.
  */

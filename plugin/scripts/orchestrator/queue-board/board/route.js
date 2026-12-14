@@ -2,7 +2,7 @@
 // route.js: the count in the tab title and the deep links (roadmap 0ø J1 and J2, plans/jira-vurdering-2026-11-18.md).
 //
 // J1: the browser tab title starts with what waits on the owner, "(3) Queue board", the same number as "Waiting on you"
-// (owner answer 2: only what needs you, not running tracks). board.titleCount false keeps the plain title.
+// (owner answer 2: only what needs you, not running tracks). Always on since SETTINGS-CUT-A.
 // J2: the view and the open card stand in the address, #view=flat&task=EX-12, so the back button works and a link the
 // orchestrator writes in the chat opens the card. The board key is never part of it: api.js getKey takes the key out of
 // the hash at once (keeping the rest), and routeHash below has no field for it. The Plans room keeps its own address
@@ -14,17 +14,11 @@
 // =============================================================
 'use strict';
 
-/** A display switch from the state (lib/queueConfig.js boardDisplay). Without the field (an older server) it is on. */
-function displayOn(name) {
-  const d = t.data?.boardDisplay;
-  return !d || d[name] !== false;
-}
-
 // ---- J1: the count in the tab title ----
 const TITLE_COUNT = /^\(\d+\) /;
 /**
- * Puts "(n) " before the title when n decisions wait on the owner, and takes it away at 0 or with board.titleCount
- * off. The base is whatever the page has now (board.title, or Plans and Work queue from plans/plans.js), so the two
+ * Puts "(n) " before the title when n decisions wait on the owner, and takes it away at 0. The
+ * base is whatever the page has now (board.title, or Plans and Work queue from plans/plans.js), so the two
  * never fight over the title. Called with every new state (drawWaitingButton) and after Plans sets its title.
  */
 function drawTabTitle() {
@@ -33,7 +27,7 @@ function drawTabTitle() {
   const plain = document.title.replace(TITLE_COUNT, '');
   const bare = plain.startsWith(prefix) ? plain.slice(prefix.length) : plain;
   const base = typeof demoOn === 'function' && demoOn() ? prefix + bare : bare;
-  const n = t.data && displayOn('titleCount') ? (DV() ? decisionItems().length : (t.data.inbox?.count ?? 0)) : 0;
+  const n = t.data ? (DV() ? decisionItems().length : (t.data.inbox?.count ?? 0)) : 0;
   const want = n > 0 ? `(${n}) ${base}` : base;
   if (document.title !== want) document.title = want;
   // The same number on the Decisions menu item (CHK-UI, top.js): this runs after every change to the decide list

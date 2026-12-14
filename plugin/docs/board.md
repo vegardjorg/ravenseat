@@ -47,7 +47,7 @@ dark mode; the gear lets you pick one.
 wait to be packed into one track), **In progress** and **Review**. Each card shows the id, domain, class (the risk
 level K, D, D+ or U, see [task classes](full-mode.md#agents-skip-security-and-edge-cases)), estimate and how many tasks
 it unlocks. **Next up** shows what the orchestrator starts in the next free slot; a task with an open blocker that needs
-action (the Blocked column) is not in it until `ravenseat unblock`. While you search, Next up shows only the tasks the
+action is not in it until `ravenseat unblock`. While you search, Next up shows only the tasks the
 search keeps and says how many it hides ("1 hidden by the search"). Click a card for its mission, owned
 files, cost and the actions for its status (see [task detail](guide.md#task-detail)).
 
@@ -173,8 +173,7 @@ The Queue workspace has these tabs:
 - **Flat:** the columns **In queue** (ready now, blocked, proposed by agents and the batch queue), **In progress**,
   **Review** and **Built**. Each card shows class, estimate, value, blockers and owner questions. Click a card for
   its details and actions (to the top of the queue, pick, put on hold, add to the batch queue, edit, cancel task,
-  and decline for a proposal). Drag cards to reorder them. Under **Ready now**, **Blocked** (called **Waiting** when
-  the Blocked column is on), **Proposed** and **Batch queue** are folds: a button with an arrow before the name and
+  and decline for a proposal). Drag cards to reorder them. Under **Ready now**, **Blocked**, **Proposed** and **Batch queue** are folds: a button with an arrow before the name and
   the count ("Blocked (5)"), opened and closed with a click, Enter or Space. Blocked is open from the start when it
   has 20 cards or fewer and closed above that (its cards are then built only when you open it), Proposed is closed,
   and the batch queue is open; your own choice holds for the rest of the visit. Clicking a card with a chain
@@ -188,17 +187,7 @@ The Queue workspace has these tabs:
   and merge."). A search that matches nothing shows one message above the columns, "Nothing matches" with **Clear
   search**, and the columns show 0; a column the search empties while others still match says "No matches here." The
   chosen card keeps its shape: its ring shows it, and "selected" is read by a screen reader only.
-- **Blocked** (off by default): with **Blocked as its own column** on in the gear (Chat and board tab), a column right after
-  **In queue** holds every open task with an open blocker that needs action: the blocker codes `owner-question`,
-  `merge-conflict`, `merge-guard`, `merge-stopped`, `gate-red`, `silent`, `no-agent`, `context`, `quota` and `other`
-  (the same `blocks` entries `ravenseat blockers` counts). The task leaves its own column, so it is never shown twice.
-  The card shows the code and how long it has stood, with the same text as `ravenseat blockers`; the ones that hold back
-  the most (unlocks) come first, then the oldest blocker. What waits as normal (`depends_on`, an ownership conflict with
-  an active task, a task on hold) stays in In queue, muted with its reason, under **Waiting**. "Waiting on you" is not
-  changed: it still shows only what needs you. Saved in queue.json as `board.blockedColumn`
-  (`ravenseat board-setting blocked on|off`).
-- **Project lanes:** the same cards with one row per project; drag a lane to change the project's priority. With the
-  Blocked column on, each lane has a Blocked cell too. A card keeps its project short name and color dot here, and in
+- **Project lanes:** the same cards with one row per project; drag a lane to change the project's priority. A card keeps its project short name and color dot here, and in
   Flat grouped by area or feature, so a card looks the same in every view.
 
 <p align="center"><img src="../../assets/screenshots/light-02-project-lanes.jpg" alt="Project lanes: the same cards with one row per project" width="800"></p>
@@ -321,9 +310,9 @@ paragraph, skipping generated lines such as the `=====ID=====` marker, `TITLE:` 
 
 **Where the side panel sits.** The task panel, Settings and the help share one side panel. From about 1200 px wide it
 is not modal (no scrim, nothing on the board is made inert, Tab can leave it) and starts below the top bar, which
-keeps its full width. How it sits is `board.panelMode` in queue.config.json (Settings, Chat and board, **Side panel**):
+keeps its full width. It always floats:
 
-- `float` (the default): the panel floats over the right side of the board with a soft shadow. The board never
+- The panel floats over the right side of the board with a soft shadow. The board never
   changes size, so nothing reflows when it opens or closes: the focus line stays on one row and the Dependencies
   view's top row does not rewrap. A pointer click anywhere outside the panel closes it, with these exceptions: a click
   on another card or graph node shows that card instead; a click in a menu or dialog (one opened from the panel, such
@@ -331,12 +320,9 @@ keeps its full width. How it sits is `board.panelMode` in queue.config.json (Set
   graph, does not count; and while a new-task form or an edit form with unsaved changes (a changed field in Edit, a
   typed reason in Cancel or Decline) is open, the panel stays and a short message says why. A keyboard activation
   outside (Enter or Space on a board control) leaves the panel open; Esc closes it.
-- `beside`: the panel docked as before: the board makes room for it (and narrows and rewraps while it is open), and
-  a click outside leaves it open.
-
-In both, a click on another card shows that card in the panel, Esc and Close close it, and focus goes back to the
+A click on another card shows that card in the panel, Esc and Close close it, and focus goes back to the
 card (unless the closing click put focus somewhere else, which is kept). On a narrower screen it is a modal sheet over
-a scrim in both modes, as before; a click on the scrim closes it, except while a form in it has unsaved changes. A new
+a scrim; a click on the scrim closes it, except while a form in it has unsaved changes. A new
 value in the gear reaches an open board on its next refresh, also while the panel is open.
 
 **Cancel, decline and edit.** For a waiting task (also on hold or in the batch queue) the detail panel has **Edit**
@@ -571,9 +557,7 @@ the last one per browser (an old saved General opens Cost and speed, an old Help
 browser storage it opens on the first tab). **Auto-accept proposals** has the switch, the classes K and U, max
 estimate and max value, saved together through `ravenseat proposals auto` via `/api/proposals`, and the log of what
 was auto-accepted with an Undo button per row, `/api/proposals-undo` = `ravenseat proposals undo <id>`; see
-[queue.md](queue.md#auto-accept-of-proposals). **Columns** has the switch **Blocked as its own column** (off by
-default; `board.blockedColumn`, the same as `ravenseat board-setting blocked on|off`, see [What it shows](#what-it-shows)).
-**Helper agents**: one row per [helper agent](orchestration.md#helper-agents) with what it does, when it runs
+[queue.md](queue.md#auto-accept-of-proposals).**Helper agents**: one row per [helper agent](orchestration.md#helper-agents) with what it does, when it runs
 (classes, labels, paths in plain text), an on/off switch (a checkbox with role switch; Space toggles it) and what it
 has cost: runs, median and total minutes, tokens and USD, its share of the task cost, and H/M/L findings per run ("No
 runs yet" until it has run). The switch is saved through `ravenseat helpers on|off <agent>` (the board posts to
@@ -684,20 +668,17 @@ since the preview answers in words and asks for a new preview, and the toast off
 `?` opens an overview of every key on the board (also from the gear: Help, Keyboard shortcuts). `/` goes to the
 search, `g` and a letter opens a tab (`d` Decisions, `q` Queue, `c` Checks, `s` Statistics, `p` Plans), and `j`/`k`
 move between the cards in Flat and Project lanes; `Enter` opens one. Decisions keeps its own keys. No shortcut fires in a
-text field, a dialog or with Ctrl, Alt or Cmd held, so the browser's own keys are untouched. `board.shortcuts` (on by
-default) turns them off, as does the button in the overview; the keys on a focused card and in Decisions stay.
+text field, a dialog or with Ctrl, Alt or Cmd held, so the browser's own keys are untouched.
 
 ## Command palette
 
 `Ctrl+K` (`Cmd+K` on a Mac), or **Open the palette** in the `?` overview, opens one field that finds a view (the tabs),
 Settings, Since you left, a card by id or a word of its title, or a setting by its name or explanation. The arrows move,
 `Enter` goes there (a card opens through its deep link, a setting opens Settings on its row), `Shift+Enter` or **Copy
-command** copies the `ravenseat` command behind the item (`ravenseat info EX-12`, `ravenseat settings board.palette`), and
+command** copies the `ravenseat` command behind the item (`ravenseat info EX-12`, `ravenseat settings board.timeline`), and
 `Esc` closes. It never changes anything itself: a switch is changed in Settings, where a weakened guard asks first. It
 never fires in a text field or a dialog. In the Plans room `Ctrl+K` stays the Plans command line, so only one palette
-opens. `board.palette` (on) together with `board.shortcuts` turns it on; off leaves `Ctrl+K` to the Plans command line
-as before.
-
+opens.
 ## Structured search
 
 The search box takes fields next to plain words: `class:D status:blocked age>2d`. Fields: `class` (exact, so `D` is not
@@ -707,15 +688,13 @@ comma or a repeated field is "or" (`class:d,u`), different fields are "and", and
 (`-class:K`). Plain words search id, title, feature and project as before. Typing a field name or `field:` opens
 suggestions under the box (arrows, `Enter` or `Tab` takes one, `Esc` closes the list); an empty box lists the fields. An
 unknown field or a bad value shows a hint under the box and is ignored, so a typo never empties the board. The rules are
-`lib/boardSearch.js`. `board.structuredSearch` (on) off makes every word plain text again.
-
+`lib/boardSearch.js`.
 ## Deep links and the tab title
 
 The view and the open card stand in the address, for example `#view=flat&task=EX-12`, so the back button works and a
 link opens the card directly. The board key is never written there: a link with `#key=` is stored for the tab and the key
 taken out at once. `ravenseat board open --task <id>` opens the running board on that card the same way; with
-`--no-open`, or when no browser opens, it prints the link without the key, to paste into the board's tab. The tab title starts with the number of decisions waiting on you, `(3) Queue board`
-(`board.titleCount`, on by default); running tracks are not counted.
+`--no-open`, or when no browser opens, it prints the link without the key, to paste into the board's tab. The tab title starts with the number of decisions waiting on you, `(3) Queue board`; running tracks are not counted.
 
 ## Next step bar
 
@@ -728,9 +707,6 @@ applies:
 2. Otherwise the queue's next task (the same list as Next up): "Next: <id> <title>", or "When a slot frees up:
    <id> <title>" when no slot is free, with **Open task**. When the queue is stopped it shows the stop text and how to
    start it again.
-3. Otherwise, with `board.nextStepHints` on (off by default), a hint for the tab on screen: on Plans the first plan with
-   priority "now" that has a next step (**Open plan**), on Checks the most important open suggestion (**Show suggestion**). Other
-   tabs get no hint.
 
 When none applies the row is not shown. The bar only reads and links: it never answers or changes anything, and
 Decisions stays the place to answer. It is redrawn only when its words change, so a refresh never moves the keyboard
@@ -741,10 +717,10 @@ focus off its button, and it is not a live region.
 A band under the Decisions head: the window in words ("since 21:40 yesterday (9 h 20 min)"), five numbers (merged,
 recovered without you, blocked now, waiting on you, spend) and the latest ten events, newest first. A failure (a red
 gate, a red base, a conflict, red CI, a new blocker) says **Failed** in words; an event with a task links to its card.
-Hidden when nothing happened in the window; X hides it for the visit, and `board.sinceLast` (on) turns it off. The
+Hidden when nothing happened in the window; X hides it for the visit. The
 numbers come from `lib/awaySummary.js`, the same join `ravenseat since` prints.
 
-The window is a choice on the band (remembered per browser; `board.sinceLastWindow`, default `last-seen`): since last
+The window is a choice on the band (remembered per browser, default last seen): since last
 seen, the last 24 hours or the last 7 days. Last seen is the server-side mark `<dataFolder>/seen.json`, set when
 Decisions has shown the band for 5 seconds while the page is visible, by **Mark seen**, or by `ravenseat since --mark`;
 never by a hidden tab. Without a mark, or one older than 7 days, the band shows the last 24 hours and says so. The board
@@ -757,7 +733,7 @@ A row over the columns with **Changed 24 h** (added, edited by you, started, del
 the last day; your edits on the board (moving a card too) or with `ravenseat edit` or `edit-many --by owner` stamp `edited_at`, an agent's do not),
 **Older than usual** and **Red gate** (an open task whose gates or done command failed). One click turns a button on or
 off; several combine. They filter every column, and the empty state's Clear filters turns them off too. What is pressed is
-remembered per browser. `board.quickFilters`: on in full mode, off in lite.
+remembered per browser. On in lite and full mode.
 
 ## Timeline
 
@@ -765,7 +741,7 @@ A tab with the plan from `ravenseat schedule` (`GET /api/schedule`, cached a min
 and what runs come first, then one row per focus step (or per project). Bars give a rough band, never a promised time;
 a wait on you is hatched, a review is the thin end of a bar, and tasks that cannot start are listed with the reason.
 **Table** shows the same tasks with headers; the chart scrolls sideways inside its box. A click on a bar opens the card.
-`board.timeline` (on in full, off in lite), `board.timelineHorizonDays` (`3`) and `board.timelineRows` (`step`).
+`board.timeline` (on in full, off in lite), 3 days ahead, rows by focus step.
 
 Each focus step has a shaded band from P50 to P85: the plan is played many times with lengths drawn from the measured
 actual-to-estimate ratios (the last 28 days, at least 5 measured tasks), so the row says "done around X (likely by Y)".
@@ -773,9 +749,7 @@ Under the chart a backtest line says how often past steps were done by the end o
 their own, only their one rough bar; in a step with a band that bar drops its likely-range line, since the step's band
 shows the same doubt. The band can start after the step's last bar: the bars use typical lengths and some tasks take
 longer, so the chart says so in one line. The table view has a step table with the same numbers. With too little data
-the row says why there is no band, and the bars keep their likely-range line. `board.timelineUncertainty` (`true`),
-full only.
-
+the row says why there is no band, and the bars keep their likely-range line.
 Drag a planned bar up or down within its focus step to give it a new place (`ravenseat rank`), or a step row up or
 down to change the focus order. With the keyboard: Space lifts, the arrows move, Enter drops, Escape cancels; the
 table has **Move up** and **Move down**. Time is calculated, so a sideways drag, or a task dragged into another
@@ -784,8 +758,6 @@ it lands in is lit with a thick mark at its new place and a tag such as "Place 2
 the row in red. Escape, or leaving the window, cancels the drag. Hover a bar to see whether it moves: one that ran or
 is running says why it cannot. Marked tasks (Ctrl-click) in one step move as a block. A drop first shows the dry
 run and what it does to the plan in words, then **Save order** or **Cancel**; every save has **Undo**.
-`board.timelineDrag` (`true`) and `board.timelineDragPreview` (`true`; off saves at once with Undo), full only.
-
 ## Empty queue
 
 When the queue has no task that is not done or cancelled, Flat and Project lanes show a first-run card instead of
@@ -799,8 +771,7 @@ A made-up project, Pebble, with work in every column, questions to answer and a 
 user can see what a busy board looks like. An empty board that has never had a task offers it: **Show me a demo
 board**, **Not now** (back on the next visit) or **Don't show again** (stored for the project in
 `<dataFolder>/demo-offer.json`). The first real task ends the offer; after that **Show demo board** at the bottom of
-Settings opens it. `board.demoOffer` (on in lite and full) turns the offer off.
-
+Settings opens it.
 While it is on, a banner at the top of every view says **Demo data: nothing here is real**, with **Back to my board**
 and **Reset demo**, and the tab title starts with `Demo · `.
 
@@ -860,9 +831,7 @@ listed in the read-only **Modules** section of the Chat and board tab instead, n
 
 The cloud is the exception, because the board has its own section for it. The gear's **Cloud** section (Chat and board tab) has one switch for all
 of it (the same as `ravenseat cloud on|off`) and needs no restart. Off, nothing about the cloud shows. On, the section also
-has the Cloud tab's own switch (`board.showCloud`, on by default; `ravenseat board-setting cloud on|off`, which writes
-queue.json and wins over queue.config.json) and the settings from `ravenseat cloud settings`. A saved Cloud view still opens
-while the tab is hidden, with a note where to turn it on.
+has the Cloud tab and the settings from `ravenseat cloud settings`.
 
 ## Update banner
 
