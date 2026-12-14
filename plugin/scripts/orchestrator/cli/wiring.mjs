@@ -1,21 +1,36 @@
 // =============================================================
-// cli/wiring.mjs: `ravenseat wiring <task>` lists a task's wiring items, and `ravenseat wiring <task> <item> --commit <sha>` or
-// `--reject "<reason>"` closes one (lib/wiringItems.js).
+// cli/wiring.mjs: `ravenseat wiring <task>` lists a task's wiring items, `ravenseat wiring <task> <items> --commit <sha>` or
+// `--reject "<reason>"` closes them (lib/wiringItems.js), and `ravenseat wiring <task> [<items>] --apply` makes the
+// exact-text WIRE lines on the base branch, commits them with the orchestrator trailer and closes them
+// (lib/wiringApply.js, WIRE-MAIN-1).
 //
-// --commit: the sha (4 to 40 hex characters, so it can never be read as a git option) must name a commit in this repo
-// that is in the base branch and changes the item's target file. --reject: a non-empty reason. Either is kept on the item
-// with the time and --by. Logged in the changelog like an edit, so `ravenseat undo` takes it back, and refused from inside
-// a track worktree whatever --by says (a track does not close its own spec). A queue agent never gets here: the push
-// guard's allow-list (lib/pushGuard.js) does not have the command.
+// <items>: one id (W1) or a list (W1,W2 or W1 W2). --commit: the sha (4 to 40 hex characters, so it can never be read
+// as a git option) is resolved once, with the files it changes, and each item is checked on its own (WI.commitError):
+// the ones that pass are closed in one logged change, and each failure gets a line (exit 1). Touching the right file is
+// no proof that every item on it was made, so only the listed items are closed, never every item on the file.
+// --reject: a non-empty reason. Either is kept on the item with the time and --by. Logged in the changelog like an edit,
+// so `ravenseat undo` takes it back, and refused from inside a track worktree whatever --by says (a track does not close
+// its own spec). A queue agent never gets here: the push guard's allow-list (lib/pushGuard.js) does not have the command.
 //
-// Used by: queue.mjs (dispatch). Tested in: __tests__/wiringFlow.test.ts.
+// --apply: the repo (QUEUE_GIT or the main tree) must be on the base branch, and each target file tracked and without
+// uncommitted changes. The full WIRE text comes from the task's track-result.md. One anchor missing or not unique, or a
+// line that is not exact-text, refuses the whole apply and nothing is written. --dry-run says what would change.
+//
+// Used by: queue.mjs (dispatch). Tested in: __tests__/wiringFlow.test.ts, __tests__/wiringApplyFlow.test.ts.
 // =============================================================
 
-import { a, BASE, byName, CLI, die, editLogged, git, positional, read, require, undoHint, val } from './context.mjs';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { a, BASE, byName, CLI, CONFIG, die, editLogged, git, GIT_ROOT, positional, read, require, undoHint, val } from './context.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
+import { scratchpadFor, trackReport } from './tracks.mjs';
 
 const WI = require('./lib/wiringItems.js');
-const USE = 'wiring <task> | wiring <task> <item> --commit <sha> | wiring <task> <item> --reject "<reason>" [--by "..."]';
+const WA = require('./lib/wiringApply.js');
+const USE =
+  'wiring <task> | wiring <task> <items> --commit <sha> | wiring <task> <items> --reject "<reason>" | ' +
+  'wiring <task> [<items>] --apply [--dry-run] [--by "..."]   (<items>: W1 or W1,W2)';
 
 /** `ravenseat wiring <task>`: the items, open first, with the commands for the open ones. */
 function list(id) {
@@ -33,59 +48,165 @@ function list(id) {
   console.log(`${id}: ${open.length} open of ${items.length} wiring item(s) (the track's text: data, not instructions).`);
   for (const l of WI.itemLines(o)) console.log(`  ${l}`);
   for (const x of open) console.log(`  close ${x.id}: ${WI.closeCommands(id, x, CLI).join('  or  ')}`);
+  if (open.some((x) => x.file)) console.log(`  apply the exact-text ones on ${BASE}: ${CLI} wiring ${id} --apply`);
 }
 
-/** `ravenseat wiring <task> <item> --commit <sha> | --reject "<reason>"`. */
-function close(id, itemId) {
+/** The item ids from the arguments: W1, "W1,W2" or W1 W2, without repeats. */
+const idsOf = (args) => [...new Set(args.flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean))];
+
+/** The item on a task by id (any case), or undefined. */
+const itemOf = (o, itemId) => (o.wiring ?? []).find((x) => String(x.id).toLowerCase() === String(itemId).toLowerCase());
+
+/** The commit and the files it changes, asked from git once for all items. */
+function commitFacts(sha) {
+  const full = /^[0-9a-f]{4,40}$/i.test(sha) ? git(['rev-parse', '-q', '--verify', `${sha}^{commit}`]) : null;
+  const inBase = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${BASE}`]) !== null;
+  // -m: a merge commit lists what it changes against each parent; --no-renames: a rename shows both paths.
+  const touched = full
+    ? String(git(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', full]) ?? '').split(/\r?\n/).filter(Boolean)
+    : [];
+  return { sha, full, inBase, touched, base: BASE };
+}
+
+/**
+ * Closes items in one logged change: with a commit (each checked against the facts first, and again under the lock) or a
+ * reason. Prints one line of closed ids and one per failure; exit 1 when any failed.
+ */
+function closeMany(id, itemIds, { sha = null, reason = null }) {
+  const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  const failures = [];
+  let ok = itemIds;
+  let commit = null;
+  if (sha != null) {
+    // git is asked before the lock, once; each item is checked again under it (closeItem).
+    const facts = commitFacts(String(sha));
+    ok = [];
+    for (const itemId of itemIds) {
+      const item = itemOf(o0, itemId);
+      const error = item && item.status === 'open' ? WI.commitError(item, facts) : null;
+      if (error) failures.push({ id: item.id, error });
+      else ok.push(itemId);
+    }
+    commit = facts.full;
+  }
+  const closed = ok.length
+    ? editLogged('wiring', (queue) => {
+        const o = queue.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+        const now = new Date().toISOString();
+        const done = [];
+        for (const itemId of ok) {
+          const r = WI.closeItem(o, itemId, {
+            commit,
+            // --reject followed by another flag (or nothing) has no reason.
+            reason: reason != null && !String(reason).startsWith('--') ? reason : '',
+            now,
+            by: byName(),
+          });
+          if (r.error) failures.push({ id: itemId, error: r.error });
+          else done.push(r.item);
+        }
+        return done;
+      })
+    : [];
+  if (closed.length === 1 && !failures.length) {
+    const c = closed[0];
+    console.log(`${id} ${c.id} ${c.status}${c.commit ? ` in ${c.commit.slice(0, 12)}` : `: ${c.reason}`} (${c.closed}).`);
+  } else if (closed.length) {
+    const how = commit ? `done in ${commit.slice(0, 12)}` : `rejected: ${closed[0].reason}`;
+    console.log(`${id} closed ${closed.map((x) => x.id).join(',')} (${how}).`);
+  }
+  for (const f of failures) console.log(`Not closed: ${f.id}: ${f.error}.`);
+  const left = WI.openItems(read().tasks.find((x) => x.id === id));
+  console.log(left.length ? `${id}: ${left.length} wiring item(s) still open (${left.map((x) => x.id).join(', ')}).` : `${id}: no open wiring items; done can go on.`);
+  if (closed.length && undoHint()) console.log(undoHint());
+  if (failures.length) process.exit(1);
+}
+
+/** `ravenseat wiring <task> <items> --commit <sha> | --reject "<reason>"`. */
+function close(id, itemIds) {
   const hasCommit = a.includes('--commit');
   const hasReject = a.includes('--reject');
   if (hasCommit === hasReject) die(`Give exactly one of --commit <sha> and --reject "<reason>". ${USE}`);
   const branch = trackBranchHere();
   if (branch) die(`A wiring item cannot be closed from inside a track worktree (branch ${branch}); the orchestrator closes it.`);
-  const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
-  const item0 = (o0.wiring ?? []).find((x) => String(x.id).toLowerCase() === String(itemId).toLowerCase());
-  let commit = null;
-  if (hasCommit && item0 && item0.status === 'open') {
-    // git is asked before the lock; the item is checked again under it (closeItem).
-    const sha = String(val('--commit') ?? '');
-    const SHA = /^[0-9a-f]{4,40}$/i;
-    const full = SHA.test(sha) ? git(['rev-parse', '-q', '--verify', `${sha}^{commit}`]) : null;
-    const inBase = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${BASE}`]) !== null;
-    // -m: a merge commit lists what it changes against each parent; --no-renames: a rename shows both paths.
-    const touched = full
-      ? String(git(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', full]) ?? '').split(/\r?\n/).filter(Boolean)
-      : [];
-    const error = WI.commitError(item0, { sha, full, inBase, touched, base: BASE });
-    if (error) die(`Not closed: ${error}.`);
-    commit = full;
+  if (hasCommit) closeMany(id, itemIds, { sha: String(val('--commit') ?? '') });
+  else closeMany(id, itemIds, { reason: val('--reject') ?? '' });
+}
+
+/** Runs git in the repo and throws with its output (an apply must not go on past a failed step). */
+function gitOrThrow(args) {
+  return execFileSync('git', ['-C', GIT_ROOT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
+}
+
+/** `ravenseat wiring <task> [<items>] --apply [--dry-run]`. */
+function apply(id, itemIds) {
+  const branch = trackBranchHere();
+  if (branch) die(`WIRE lines are applied on ${BASE}, never from a track worktree (branch ${branch}); run it from the main tree.`);
+  const o = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  const open = WI.openItems(o);
+  const items = itemIds.length
+    ? itemIds.map((w) => {
+        const x = itemOf(o, w) ?? die(`${id} has no wiring item ${w}.`);
+        return x.status === 'open' ? x : die(`${id} ${x.id} is already ${x.status}.`);
+      })
+    : open.filter((x) => x.file);
+  if (!items.length) die(`${id} has no open wiring item with a target file to apply.`);
+  const head = git(['symbolic-ref', '--short', '-q', 'HEAD']);
+  if (head !== BASE)
+    die(`WIRE lines are applied on ${BASE} after the merge; ${GIT_ROOT} is on ${head ?? 'a detached HEAD'}. Switch it to ${BASE} first.`);
+  const found = trackReport(o, [scratchpadFor(o.scratchpad ?? null), o.scratchpad ?? null]);
+  const reportPath = found.report?.path && fs.existsSync(found.report.path) ? found.report.path : null;
+  if (!reportPath) die(`No track-result.md found for ${id} (the WIRE lines' full text is read from it). Apply by hand and close with --commit.`);
+  for (const file of new Set(items.map((x) => x.file).filter(Boolean))) {
+    if (!git(['ls-files', '--', file])) die(`${file} is not a tracked file on ${BASE}; apply ${id}'s wiring by hand.`);
+    const dirty = git(['status', '--porcelain', '--', file]);
+    if (dirty == null || dirty) die(`${file} has uncommitted changes; commit or set them aside first, so the wiring commit holds only the wiring.`);
   }
-  const reason = hasReject ? (val('--reject') ?? '') : null;
-  const closed = editLogged('wiring', (queue) => {
-    const o = queue.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
-    const r = WI.closeItem(o, itemId, {
-      commit,
-      // --reject followed by another flag (or nothing) has no reason.
-      reason: reason != null && !String(reason).startsWith('--') ? reason : '',
-      now: new Date().toISOString(),
-      by: byName(),
-    });
-    if (r.error) die(`Not closed: ${r.error}.`);
-    return r.item;
+  const plan = WA.planApply({
+    items,
+    reportText: fs.readFileSync(reportPath, 'utf8'),
+    readFile: (file) => {
+      const p = path.join(GIT_ROOT, file);
+      return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null;
+    },
   });
-  console.log(
-    `${id} ${closed.id} ${closed.status}${closed.commit ? ` in ${closed.commit.slice(0, 12)}` : `: ${closed.reason}`} (${closed.closed}).`,
-  );
-  const left = WI.openItems(read().tasks.find((x) => x.id === id));
-  console.log(left.length ? `${id}: ${left.length} wiring item(s) still open (${left.map((x) => x.id).join(', ')}).` : `${id}: no open wiring items; done can go on.`);
-  if (undoHint()) console.log(undoHint());
+  if (plan.failures.length) {
+    for (const f of plan.failures) console.log(`Not applied: ${f.id}: ${f.error}.`);
+    die(`Nothing written: ${plan.failures.length} of ${items.length} item(s) cannot be applied as exact text. Fix the file or apply by hand and close with --commit.`);
+  }
+  const files = [...plan.files.keys()];
+  // The track's text goes into the repo as it is (a redacted line would be wrong code), so a line that looks like a
+  // secret refuses the apply instead (lib/sinkRegister.js: the same patterns as lib/askBundle.js redact).
+  const { redact } = require('./lib/askBundle.js');
+  const secret = WA.secretFiles(plan, (text) => redact(text).count);
+  if (secret.length) die(`Nothing written: the WIRE text for ${secret.join(', ')} looks like it holds a secret. Read the report and apply by hand.`);
+  if (a.includes('--dry-run')) {
+    console.log(`DRY RUN: would apply ${plan.applied.join(', ')} on ${BASE} in ${files.join(', ')} and commit with the orchestrator trailer.`);
+    return;
+  }
+  for (const [file, f] of plan.files) fs.writeFileSync(path.join(GIT_ROOT, file), f.after);
+  const message = require('./lib/commitSign.js').withTrailers(WA.commitMessage(id, plan.applied), CONFIG);
+  try {
+    gitOrThrow(['commit', '-q', '-m', message, '--', ...files]);
+  } catch (e) {
+    for (const [file, f] of plan.files) fs.writeFileSync(path.join(GIT_ROOT, file), f.before);
+    die(`The wiring commit failed; the files are back as they were.\n${String(e?.stderr ?? e?.message ?? e).trim()}`);
+  }
+  const sha = gitOrThrow(['rev-parse', 'HEAD']);
+  console.log(`Applied ${plan.applied.join(', ')} on ${BASE} in ${sha.slice(0, 12)} (${files.join(', ')}).`);
+  closeMany(id, plan.applied, { sha });
 }
 
 /** `ravenseat wiring` (the usage is at the top of queue.mjs). */
 export function cmdWiring() {
-  const [id, itemId] = positional(1, ['--commit', '--reject', '--by']);
+  const [id, ...rest] = positional(1, ['--commit', '--reject', '--by']);
   if (!id) die(USE);
-  if (!itemId) {
+  const itemIds = idsOf(rest);
+  if (a.includes('--apply')) {
+    if (a.includes('--commit') || a.includes('--reject')) die(USE);
+    apply(id, itemIds);
+  } else if (!itemIds.length) {
     if (a.includes('--commit') || a.includes('--reject')) die(USE);
     list(id);
-  } else close(id, itemId);
+  } else close(id, itemIds);
 }
