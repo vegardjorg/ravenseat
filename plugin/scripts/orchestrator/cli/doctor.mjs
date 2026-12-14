@@ -40,7 +40,9 @@
 //   ci-cost     only with --all: .github/workflows/*.yml that run on push: INFO without concurrency cancel-in-progress or a
 //               paths/paths-ignore filter (a text scan, lib/pushBatch.js workflowCost)
 //   settings    one WARN line naming every guard weaker than its default (the registry's weakens, lib/settingsView.js
-//               doctorRows), INFO for what lite softens and for each protectedPaths.remove entry; quiet guidance keeps it
+//               doctorRows), INFO for what lite softens and for each protectedPaths.remove entry; quiet guidance keeps it.
+//               One INFO line names the internal settings queue.config.json still sets, old value next to the default
+//               (SETTINGS-HIDE-1, lib/settingsView.js internalLine; `settings prune` removes them)
 //   merge, hooks-off, permission-hook, in-base (cli/doctorRepo.mjs): a lingering MERGE_HEAD in the main checkout,
 //               disableAllHooks in a Claude Code settings file, done tasks whose merge commit or branch is not in
 //               baseBranch (all WARN); a PermissionRequest hook in the project settings that can answer the guards'
@@ -1276,7 +1278,9 @@ function checkSettings() {
       tl = ''; // error-ignored: no time log yet, so no gate times or usage to advise from
     }
     const facts = SA.readFacts({ root: MAIN_TREE, config: CONFIG, timeLogText: tl });
-    advised = SA.doctorRow(SA.differences({ facts, config: CONFIG, queue, cli: CLI }), { cli: CLI });
+    // SETTINGS-HIDE-1: advice only for the public rows, as `settings advise` gives it.
+    const rows = require('./lib/settingsRegistry.js').PUBLIC_SETTINGS;
+    advised = SA.doctorRow(SA.differences({ facts, config: CONFIG, queue, cli: CLI, rows }), { cli: CLI });
   } catch {
     advised = null; // error-ignored: the advice row is display only and never stops doctor
   }
