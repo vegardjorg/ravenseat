@@ -6,8 +6,9 @@
 // Locks: (1) a push from a track worktree stops in git itself, with no text guard involved; (2) the main checkout and a
 // worktree made by hand push as before; (3) an existing shell pre-push keeps running and keeps its bytes after a remove;
 // (4) install is idempotent and a non-shell pre-push is left alone; (5) a relative core.hooksPath (husky's .husky/_) gets
-// the block in the worktree's own folder, never in a tracked folder; (6) fill/start/resume install it, off removes it,
-// `settings set` applies it at once; (7) doctor says when it is off, missing or cannot be installed.
+// the block in the worktree's own folder, never in a tracked folder; (6) fill/start/resume install it, also with the key
+// off (always on, SAFETY-ALWAYS-ON-1), `settings set` refuses the read-only row; (7) doctor says when it is missing or cannot be
+// installed, and names a key set off in one INFO line.
 // The global and system git config are switched off (a temporary GIT_CONFIG_GLOBAL), never the developer's own.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -256,53 +257,57 @@ describe('a push from git itself', () => {
 });
 
 describe('where it is installed', () => {
-  it('fill installs it in the main checkout; off removes it at the next fill', () => {
-    const p = project();
+  // SAFETY-ALWAYS-ON-1 (owner 14.12, lib/alwaysOn.js): agentPushBlock.enabled false in the config is ignored.
+  it('fill installs it in the main checkout, also with agentPushBlock.enabled false in the config (always on)', () => {
+    const p = project({ agentPushBlock: { enabled: false } });
     p.run(['fill', '--scratchpad', p.scratch, '--max', '0']);
     expect(APB().status(p.hooksDir())).toBe('installed');
-    p.setConfig({ agentPushBlock: { enabled: false } });
     p.run(['fill', '--scratchpad', p.scratch, '--max', '0']);
-    expect(fs.existsSync(p.prePush())).toBe(false);
+    expect(APB().status(p.hooksDir())).toBe('installed');
   });
 
-  it('settings set agentPushBlock.enabled: off needs the confirm flow and removes it at once; on installs it at once', () => {
+  it('settings set agentPushBlock.enabled is refused, off also with the confirm flags, and on too (a read-only row)', () => {
     const p = project();
-    APB().ensure(p.repo, {});
-    const refused = p.run(['settings', 'set', 'agentPushBlock.enabled', 'off']);
+    const refused = p.run(['settings', 'set', 'agentPushBlock.enabled', 'off', '--i-understand', '--by', 'owner']);
     expect(refused.code).toBe(1);
-    expect(refused.all).toContain('agents can push from git itself when the text guard does not see the command');
-    expect(APB().status(p.hooksDir())).toBe('installed');
-    const off = p.run(['settings', 'set', 'agentPushBlock.enabled', 'off', '--i-understand', '--by', 'owner']);
-    expect(off.code, off.all).toBe(0);
-    expect(fs.existsSync(p.prePush())).toBe(false);
+    expect(refused.all).toContain('agentPushBlock.enabled is always on');
     const on = p.run(['settings', 'set', 'agentPushBlock.enabled', 'on']);
-    expect(on.code, on.all).toBe(0);
-    expect(APB().status(p.hooksDir())).toBe('installed');
+    expect(on.code).toBe(1);
+    expect(on.all).toContain('Nothing was changed');
+    const file = p.env.QUEUE_CONFIG as string;
+    expect(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '').not.toContain('agentPushBlock');
   });
 });
 
 describe('doctor', () => {
-  it('the row: missing is INFO, installed is OK, a non-shell pre-push is WARN, off and still there is INFO', () => {
+  it('the row: missing is INFO, installed is OK (also with the key off: always on), a non-shell pre-push is WARN', () => {
     const p = project();
     const { doctorRow, install } = APB();
     expect(doctorRow(p.repo, {}).status).toBe('INFO');
     install(p.hooksDir());
     expect(doctorRow(p.repo, {}).status).toBe('OK');
-    expect(doctorRow(p.repo, { agentPushBlock: { enabled: false } }).status).toBe('INFO');
+    expect(doctorRow(p.repo, { agentPushBlock: { enabled: false } }).status).toBe('OK');
     fs.writeFileSync(p.prePush(), '#!/usr/bin/env node\n');
     const warn = doctorRow(p.repo, {});
     expect(warn.status).toBe('WARN');
     expect(warn.message).toContain('agents can push from git itself when the text guard does not see the command');
   });
 
-  it('ravenseat doctor shows the hook row and the WARN when off, and writes nothing', () => {
+  // SAFETY-ALWAYS-ON-1 acceptance 2: a config that still sets one of the six off gives one INFO line, no WARN.
+  it('ravenseat doctor shows the hook row, one INFO line for keys set off (always on), no OFF warning, and writes nothing', () => {
     const p = project();
     const before = p.run(['doctor']);
     expect(before.all).toMatch(/agent push block not installed yet/);
+    expect(before.all).not.toContain('always on');
     expect(fs.existsSync(p.prePush())).toBe(false);
-    p.setConfig({ agentPushBlock: { enabled: false } });
+    p.setConfig({ agentPushBlock: { enabled: false }, controlFiles: { guard: false } });
     const off = p.run(['doctor']);
-    expect(off.all).toContain('AGENT PUSH BLOCK OFF');
-    expect(off.all).toContain('agents can push from git itself when the text guard does not see the command');
+    const lines = off.all.split('\n').filter((l) => l.includes('always on'));
+    expect(lines, off.all).toHaveLength(1);
+    expect(lines[0]).toContain('INFO');
+    expect(lines[0]).toContain('agentPushBlock.enabled, controlFiles.guard are set off in queue.config.json');
+    expect(off.all).not.toContain('AGENT PUSH BLOCK OFF');
+    expect(off.all).not.toMatch(/weaker than the default: .*controlFiles\.guard/);
+    expect(fs.existsSync(p.prePush())).toBe(false);
   });
 });

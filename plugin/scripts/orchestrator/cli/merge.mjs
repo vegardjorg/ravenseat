@@ -311,7 +311,8 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     migrations: CONFIG.migrations,
     protectedPaths: MG.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, shared.helperPaths),
     dependencyFiles: CONFIG.dependencyFiles,
-    mode: CONFIG.mergeGuard?.mode === 'warn' ? 'warn' : 'stop',
+    // Always stop (SAFETY-ALWAYS-ON-1, owner 14.12): mergeGuard.mode "warn" in the config is ignored (lib/alwaysOn.js).
+    mode: 'stop',
     ...(Array.isArray(CONFIG.mergeGuard?.warnOnly) ? { warnOnly: CONFIG.mergeGuard.warnOnly } : {}),
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
@@ -354,8 +355,8 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     f.catalogStop = Boolean(require('./lib/catalogChecks.js').mergeStop(catalogRulesFor(o.id, diff).result, { id: o.id, cli: CLI }));
   // What must stay out of git (H3 share, H4 privatePaths), as cli/merge/mergeChecks.mjs refuses it: lib/queueShare.js
   // denyReason on the files the task adds or changes (RV-BM1). A shared queue file merges solo as before, where the
-  // repo's visibility is asked (an async lookup this read does not make). With share.trackingGuard "warn" the solo merge
-  // merges it with a WARNING line, so the task still goes solo to print it.
+  // repo's visibility is asked (an async lookup this read does not make). The solo merge stops it (share.trackingGuard is
+  // always stop since SAFETY-ALWAYS-ON-1, lib/alwaysOn.js).
   const QS = require('./lib/queueShare.js');
   if (QS.shareOf(CONFIG).on && files.some((p) => QS.sharedFile(p, CONFIG)))
     f.shareStop = 'it changes a shared queue file (the tracking guard runs in a solo merge)';
@@ -366,8 +367,7 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
       nameStatus.code !== 0
         ? 'its diff could not be read for what must stay out of git'
         : QS.denyReason({ files: BM.addedFiles(changes), cfg: CONFIG, cache: null, cli: CLI });
-    if (refused)
-      f.shareStop = `${CONFIG.share?.trackingGuard === 'warn' ? 'share.trackingGuard warn (the solo merge merges it with a WARNING): ' : ''}${refused}`;
+    if (refused) f.shareStop = refused;
   }
   f.ownerRowsStop = ownerRowsStop(o.id, { write: register, queue: shared.queue });
   f.pick = receivePick(o);

@@ -43,7 +43,9 @@
 //               doctorRows), INFO for what lite softens and for each protectedPaths.remove entry; quiet guidance keeps it.
 //               One INFO line names the internal settings queue.config.json still sets, old value next to the default
 //               (SETTINGS-HIDE-1, lib/settingsView.js internalLine; `settings prune` removes them), and one INFO line the
-//               retired settings it still sets, which are ignored (SETTINGS-CUT-A, retiredLine)
+//               retired settings it still sets, which are ignored (SETTINGS-CUT-A, retiredLine). One INFO line names the
+//               always-on guards it still sets off, which are ignored and never counted as weakened (SAFETY-ALWAYS-ON-1,
+//               lib/alwaysOn.js infoLine)
 //   merge, hooks-off, permission-hook, in-base (cli/doctorRepo.mjs): a lingering MERGE_HEAD in the main checkout,
 //               disableAllHooks in a Claude Code settings file, done tasks whose merge commit or branch is not in
 //               baseBranch (all WARN); a PermissionRequest hook in the project settings that can answer the guards'
@@ -1080,7 +1082,8 @@ function checkGuardDecisions() {
     } catch {
       queue = { tasks: [] };
     }
-    const view = SV.settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder });
+    // The six always-on guards are never weakened, whatever the file says (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js).
+    const view = SV.settingsView({ config: require('./lib/alwaysOn.js').inForce(CONFIG), queue, migrations: !!CONFIG.migrations?.folder });
     const weakened = view.categories.flatMap((x) => x.rows).filter((r) => r.weakened).map((r) => ({ key: r.key, value: r.value }));
     const all = TC.readRows(require('./lib/timeLogArchive.js').readText(KK.timeLog()));
     const keys = [...new Set([...GL.outsideCli(weakened, all), ...GL.outsideCliCommands(CONFIG, all)])];
@@ -1301,8 +1304,13 @@ function checkSettings() {
   } catch {
     nextArchive = null; // error-ignored: the line is display only and never stops doctor
   }
+  // SAFETY-ALWAYS-ON-1 (lib/alwaysOn.js): six guards are always on in the code. A config that still sets one off is no
+  // weakened guard (the WARN lines read a copy without those values) but one INFO line that names the keys.
+  const AO = require('./lib/alwaysOn.js');
+  const alwaysOn = AO.infoLine(CONFIG, CLI);
   return [
-    ...SV.doctorRows({ config: CONFIG, queue, own: kind(own) === 'object' ? own : {}, cli: CLI, history }),
+    ...SV.doctorRows({ config: AO.inForce(CONFIG), queue, own: kind(own) === 'object' ? AO.withoutOff(own) : {}, cli: CLI, history }),
+    ...(alwaysOn ? [info('settings', alwaysOn.message, alwaysOn.fix)] : []),
     ...(nextArchive ? [nextArchive] : []),
     // The settings advice is advice, not a guard (U4): quiet guidance hides it, though it shares the settings name.
     ...(advised ? [{ ...advised, advice: true }] : []),
