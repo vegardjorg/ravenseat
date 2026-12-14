@@ -292,6 +292,11 @@ function setSetting() {
   const row = R().rowFor(key);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
   raw = choiceAlias(row, raw);
+  // SAFETY-ALWAYS-ON-1 (owner 14.12): six guards are always on in the code and their rows are read only, so any value
+  // would be a dead switch. Refused before the parse and the weakening confirm (also with --i-understand --by owner),
+  // with the reason, not the generic read-only line.
+  const alwaysOn = require('./lib/alwaysOn.js').refusal(row.key, CLI);
+  if (alwaysOn) die(alwaysOn);
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
   const via = viaOf();
 
@@ -317,10 +322,6 @@ function setSetting() {
 
   const p = SV().parseValue(row, raw);
   if ('error' in p) die(p.error);
-  // SAFETY-ALWAYS-ON-1 (owner 14.12): six guards are always on in the code, so their off value would be a dead switch.
-  // Refused before the weakening confirm (also with --i-understand --by owner); the on value is still written.
-  const alwaysOn = require('./lib/alwaysOn.js').refusal(row.key, p.value, CLI);
-  if (alwaysOn) die(alwaysOn);
   const now = SV().valueOf(row, { config: CONFIG, queue: {} });
   const weak = guardWeakening(row.key, p.value, { now, raw }).weak;
   const file = KK.configFile();
@@ -355,13 +356,6 @@ function setSetting() {
   if (via) logChanged(row, now, p.value, by, via);
   console.log(`${key} = ${SV().valueText(row, p.value)} (${configSavedLine(file)}).`);
   if (key === 'communication.mode') styleLines(p.value);
-  // The agent push block is installed at once, not only at the next fill, start or resume (owner decision B1); only the
-  // on value gets here (SAFETY-ALWAYS-ON-1 refuses off above).
-  if (key === 'agentPushBlock.enabled') {
-    const r = require('./lib/agentPushBlock.js').ensure(GIT_ROOT);
-    const said = { installed: 'installed', present: 'already installed', removed: 'removed', absent: 'not installed' }[r.result];
-    console.log(said ? `agent push block ${said}${r.dir ? ` (${r.dir})` : ''}.` : `agent push block: ${r.result}; see ${CLI} doctor.`);
-  }
 }
 
 /**

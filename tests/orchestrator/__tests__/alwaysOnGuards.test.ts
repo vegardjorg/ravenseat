@@ -2,7 +2,9 @@
 // alwaysOnGuards.test.ts (E2E): controlFiles.fingerprint is always on (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js). A child
 // process loads cli/tracks.mjs with a queue.config.json that still sets the key off: start and fill record the main
 // tree's control files on the task all the same (recordControlFp), so receive has a fingerprint to compare. A child,
-// since cli/context.mjs reads the config once when it loads. The other keys: lib/__tests__/alwaysOnGuards.test.ts.
+// since cli/context.mjs reads the config once when it loads. controlFiles.guard on the shell side: hook-push-guard.mjs
+// as a child with the key off still denies a track's shell write of the main tree's CLAUDE.md. The other keys:
+// lib/__tests__/alwaysOnGuards.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -44,5 +46,37 @@ describe('controlFiles.fingerprint (acceptance 1)', () => {
     expect(out.off).toBe(false);
     expect(out.recorded).toBe(true);
     expect(out.changes).toEqual([{ name: 'CLAUDE.md', change: 'changed' }]);
+  });
+});
+
+describe('controlFiles.guard in the push hook (acceptance 1, shell side)', () => {
+  it('set off in the config: a track\'s shell line that writes the main tree\'s CLAUDE.md is still denied', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-always-on-hook-'));
+    temps.push(root);
+    const wt = path.join(root, 'wt');
+    const q = path.join(root, 'q');
+    fs.mkdirSync(wt);
+    fs.mkdirSync(q);
+    const cfg = path.join(root, 'queue.config.json');
+    fs.writeFileSync(cfg, JSON.stringify({ controlFiles: { guard: false } }));
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      QUEUE_ROOT: root,
+      QUEUE_CONFIG: cfg,
+      QUEUE_FOLDER: q,
+      QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
+    };
+    // CLAUDE.md, not queue.config.json: the state file rule denies a write of the config on its own, before this one.
+    const command = `cp x.md ${path.join(root, 'CLAUDE.md').split(path.sep).join('/')}`;
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-push-guard.mjs')], {
+      input: JSON.stringify({ session_id: 'ao1', tool_name: 'Bash', agent_type: 'track', agent_id: 'a1', tool_input: { command }, cwd: wt }),
+      encoding: 'utf8',
+      env,
+      cwd: wt,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const out = JSON.parse(r.stdout).hookSpecificOutput;
+    expect(out?.permissionDecision).toBe('deny');
+    expect(out?.permissionDecisionReason).toMatch(/CLAUDE\.md/);
   });
 });

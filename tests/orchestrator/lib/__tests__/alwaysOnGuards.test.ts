@@ -73,14 +73,19 @@ describe('the copies doctor reads', () => {
 });
 
 describe('settings set', () => {
-  it('refuses the off value of each of the six and lets the on value and every other key through', () => {
+  it('refuses each of the six whatever the value (the rows are read only) and lets every other key through', () => {
     for (const x of AO.ALWAYS_ON) {
-      const r = AO.refusal(x.key, x.off, 'rs');
+      const r = AO.refusal(x.key, 'rs');
       expect(r).toContain(`${x.key} is always on`);
       expect(r).toContain('Nothing was changed');
-      expect(AO.refusal(x.key, x.on, 'rs')).toBeNull();
+      expect(r).toContain('rs doctor');
     }
-    expect(AO.refusal('guards.agentNetwork', 'allow')).toBeNull();
+    expect(AO.refusal('guards.agentNetwork')).toBeNull();
+  });
+
+  it('the six settings rows are read only, so the board and settings show no dead switch', () => {
+    const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+    for (const key of AO.KEYS) expect(R.rowFor(key)?.edit, key).toBe('read');
   });
 });
 

@@ -7,7 +7,7 @@
 // worktree made by hand push as before; (3) an existing shell pre-push keeps running and keeps its bytes after a remove;
 // (4) install is idempotent and a non-shell pre-push is left alone; (5) a relative core.hooksPath (husky's .husky/_) gets
 // the block in the worktree's own folder, never in a tracked folder; (6) fill/start/resume install it, also with the key
-// off (always on, SAFETY-ALWAYS-ON-1), `settings set` refuses off; (7) doctor says when it is missing or cannot be
+// off (always on, SAFETY-ALWAYS-ON-1), `settings set` refuses the read-only row; (7) doctor says when it is missing or cannot be
 // installed, and names a key set off in one INFO line.
 // The global and system git config are switched off (a temporary GIT_CONFIG_GLOBAL), never the developer's own.
 // =============================================================
@@ -266,15 +266,16 @@ describe('where it is installed', () => {
     expect(APB().status(p.hooksDir())).toBe('installed');
   });
 
-  it('settings set agentPushBlock.enabled off is refused, also with the confirm flags; on installs it at once', () => {
+  it('settings set agentPushBlock.enabled is refused, off also with the confirm flags, and on too (a read-only row)', () => {
     const p = project();
     const refused = p.run(['settings', 'set', 'agentPushBlock.enabled', 'off', '--i-understand', '--by', 'owner']);
     expect(refused.code).toBe(1);
     expect(refused.all).toContain('agentPushBlock.enabled is always on');
-    expect(fs.readFileSync(p.env.QUEUE_CONFIG as string, 'utf8')).not.toContain('agentPushBlock');
     const on = p.run(['settings', 'set', 'agentPushBlock.enabled', 'on']);
-    expect(on.code, on.all).toBe(0);
-    expect(APB().status(p.hooksDir())).toBe('installed');
+    expect(on.code).toBe(1);
+    expect(on.all).toContain('Nothing was changed');
+    const file = p.env.QUEUE_CONFIG as string;
+    expect(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '').not.toContain('agentPushBlock');
   });
 });
 

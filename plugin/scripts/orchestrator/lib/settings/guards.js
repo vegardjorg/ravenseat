@@ -15,6 +15,13 @@
 const { row, BASIC, offWeakens, rankWeakens, listLosesEntries } = require('./rowKit.js');
 const { safeTestPrefix } = require('../secretScan.js');
 
+// SAFETY-ALWAYS-ON-1 (owner 14.12): six guards are always on in the code (lib/alwaysOn.js). Their rows stay (doctor, the
+// settings view and the weakening rule still name an off value left in a config) but are read only, so the board shows
+// no dead switch, and `settings set` refuses them. ALWAYS_ON_TEXT ends the explanation, ALWAYS_ON_CHANGES is what an off
+// value does now: nothing.
+const ALWAYS_ON_TEXT = ' Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.';
+const ALWAYS_ON_CHANGES = 'Nothing: the guard is always on and the value is ignored. Doctor names the key in one INFO line.';
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 7. Agent guards: File and read guards ('files') and Command and secret guards ('guards'), mixed in this list ----
@@ -160,31 +167,35 @@ const ROWS = Object.freeze([
   // default by the owner's decision of 16.11.2026 (plans/ekstern-saas-vurdering-2026-11-15.md, bolk 1).
   row('controlFiles.guard', 'files', 'onoff', 'Control file write guard',
     'Queue agents may not write the main tree\'s queue.config.json, .claude/, CLAUDE*.md, .git/hooks/, .git/config or ' +
-    'the plugin\'s scripts, with the file tools or the shell. Their own worktree copies stay free; the main session is not affected.', {
+    'the plugin\'s scripts, with the file tools or the shell. Their own worktree copies stay free; the main session is not affected.' +
+    ALWAYS_ON_TEXT, {
       ...BASIC,
+      edit: 'read',
       weakens: offWeakens,
       protects: 'A track switching off a guard, adding a hook or rewriting the instructions by writing the main tree\'s control files directly.',
       whyNot: 'Every override flag is denied to the agents, but a direct write to these files gets around all of them.',
-      changes: 'Queue agents can write the main tree\'s control files again. Doctor will report it.',
+      changes: ALWAYS_ON_CHANGES,
     }),
   // Friction: the deny stops a direct Write or Edit of the queue's state files that the agent should make through the
   // CLI; it costs nothing when the agent follows the mission. On by default (today's behavior); off is a weakened guard.
   // It never opens queue.config.json or the other control files to the agents (controlFiles.guard stays separate).
   row('guards.stateFiles', 'files', 'onoff', 'State file write guard',
     'Queue agents may not write the queue\'s state files (queue.json, gate-evidence.json, base-health.json, the owner log ' +
-    'and the catalog records) with Write or Edit; they change them through the ravenseat commands.', {
+    'and the catalog records) with Write or Edit; they change them through the ravenseat commands.' + ALWAYS_ON_TEXT, {
+      edit: 'read',
       weakens: offWeakens,
       protects: 'A track forging gate evidence, a queue status or the owner log by writing the file directly.',
       whyNot: 'Push-check, receive and merge trust these files; a direct write would make a red gate look green.',
-      changes: 'Queue agents can write the state files with Write and Edit again. Doctor will report it.',
+      changes: ALWAYS_ON_CHANGES,
     }),
   row('controlFiles.fingerprint', 'files', 'onoff', 'Control file fingerprint',
     'Fill and start record a short hash of each main tree control file; receive warns (CONTROL FILES CHANGED) about a ' +
-    'change that no commit explains. Only hashes are stored.', {
+    'change that no commit explains. Only hashes are stored.' + ALWAYS_ON_TEXT, {
+      edit: 'read',
       weakens: offWeakens,
       protects: 'A change to the main tree\'s control files while a track ran that the write guard did not see (a script the agent ran).',
       whyNot: 'Ignored files such as .claude/settings.local.json and .git/config never show in git, so a change there goes unnoticed.',
-      changes: 'Receive no longer compares the main tree\'s control files before and after a track. Doctor will report it.',
+      changes: ALWAYS_ON_CHANGES,
     }),
   // Friction: none, it only appends a row when a guard has already decided. On by default by the owner's decision of
   // 16.11.2026 (bolk 6, measurement only): the overrides are measured for two weeks before approval with presence.
@@ -361,12 +372,12 @@ const ROWS = Object.freeze([
     }),
   row('agentPushBlock.enabled', 'guards', 'onoff', 'Git push block in track worktrees',
     'A git pre-push hook stops a push from a track\'s worktree, also one the text guard never saw (a script the agent ran). ' +
-    'It runs in front of any pre-push hook you have; your own pushes from the main checkout are not affected.', {
+    'It runs in front of any pre-push hook you have; your own pushes from the main checkout are not affected.' + ALWAYS_ON_TEXT, {
+      edit: 'read',
       weakens: offWeakens,
       protects: 'A track pushing through git itself, from a script or a command form the push guard cannot read.',
       whyNot: 'The push guard reads command text; a push started by a script or a tool runs past it unseen.',
-      changes: 'The hook is removed at the next fill, start or resume, and agents can push from git itself when the text ' +
-        'guard does not see the command. Doctor will report it.',
+      changes: ALWAYS_ON_CHANGES,
     }),
   row('ownership.sharedPatchCollides', 'files', 'onoff', 'Shared edits wait for files another task owns',
     'A path in a task\'s shared_patch collides with another active task\'s owned_files: the second task waits to start, ' +
@@ -386,17 +397,18 @@ const ROWS = Object.freeze([
     'and no read hint; private paths closed with "read": false stay closed.',
     { protects: 'One agent filling its context with a file it already has or a file read whole.' }),
   // Friction: a protected path the task does not own stops the merge (exit 4) until --allow-guard per merge. Stop by
-  // default (hooks, settings and test configs run code or switch checks off). Warn merges with a WARNING block; the floor
-  // (lib/mergeGuard.js CORE_PROTECTED: the queue config, .claude/, git hooks, CLAUDE*.md) and migrations still stop.
+  // default (hooks, settings and test configs run code or switch checks off). Always on since SAFETY-ALWAYS-ON-1: warn
+  // is ignored by merge-track.mjs and the batch plan; only mergeGuard.warnOnly (test folders) still warns.
   row('mergeGuard.mode', 'files', 'choice', 'Merge stops on protected paths',
-    'A merge that changes a protected path the task does not own: stop (exit 4; --allow-guard goes past it once, logged) ' +
-    'or warn (a WARNING block in the merge output, and the merge goes on). The floor and migrations stop in both.', {
+    'A merge that changes a protected path the task does not own stops (exit 4; --allow-guard goes past it once, logged).' +
+    ALWAYS_ON_TEXT, {
+      edit: 'read',
       choices: ['stop', 'warn'],
       choiceLabels: { stop: 'Stop until you decide', warn: 'Warn only' },
       weakens: rankWeakens(['stop', 'warn']),
       protects: 'A track changing hooks, settings, agents or test configs that its task does not own.',
       whyNot: 'These files run code with your rights or switch checks off, and a warning is easy to miss.',
-      changes: 'Such a change is merged with only a warning (the floor still stops). Doctor will report it.',
+      changes: ALWAYS_ON_CHANGES,
     }),
   // Friction: a merge that changes a file another active task owns stops (exit 4) until --allow-guard per merge
   // (merge-track.mjs; ownership.sharedPatchCollides only decides what shared_patch covers). Stop by default: that task

@@ -4,18 +4,17 @@
 //
 // Why: each of these was a switch a config could set off, and off was a weakened guard. Now the readers no longer look
 // at the key: a config that still sets one off keeps loading, the guard still acts, and doctor names the keys in one
-// INFO line (infoLine) so the owner can take them out. `settings set` refuses the off value (refusal).
+// INFO line (infoLine) so the owner can take them out. Their settings rows are read only, and `settings set` refuses
+// them (refusal).
 //
 // The readers (each on its own, each with its own test):
 //   agentPushBlock.enabled    lib/agentPushBlock.js enabledIn (fill, start, resume, prepare-track, doctor)
-//   controlFiles.guard        hook-write-guard.mjs controlAnswer (the file tools)
+//   controlFiles.guard        hook-write-guard.mjs controlAnswer (the file tools); hook-push-guard.mjs (a shell write)
 //   controlFiles.fingerprint  cli/tracks.mjs recordControlFp (start, fill); cli/merge/receive.mjs compares it
 //   guards.stateFiles         hook-write-guard.mjs (the state file rule and the gate budget log)
-//   mergeGuard.mode           cli/merge.mjs batch plan (the guard stop sends the task solo)
+//   mergeGuard.mode           merge-track.mjs (the merge guard) and the cli/merge.mjs batch plan
 //   share.trackingGuard       cli/merge/mergeChecks.mjs and the batch plan in cli/merge.mjs (a merge that carries a
-//                             private file stops)
-// Still read elsewhere (SAFETY-ALWAYS-ON-1 round 1 did not own them): hook-push-guard.mjs (controlFiles.guard for a
-// shell write, share.trackingGuard for a push, through lib/pushGuard.js) and merge-track.mjs (mergeGuard.mode).
+//                             private file stops); lib/pushGuard.js (a push that carries one is denied)
 //
 // Pure: no I/O. Tested in tests/orchestrator/lib/__tests__/alwaysOnGuards.test.ts.
 // =============================================================
@@ -80,15 +79,14 @@ const withoutOff = (own) => replaceOff(own, false);
 const inForce = (config) => replaceOff(config, true);
 
 /**
- * The `settings set` refusal for an off value of one of the six, or null when the value is allowed (any other key, or the
- * on value).
+ * The `settings set` refusal for one of the six, whatever the value, or null for any other key. The rows are read only
+ * (lib/settings/guards.js, plans.js): the code reads none of the six, so no value would change anything.
  */
-function refusal(key, value, cli = 'ravenseat') {
-  const x = ALWAYS_ON.find((r) => r.key === key);
-  if (!x || value !== x.off) return null;
+function refusal(key, cli = 'ravenseat') {
+  if (!isAlwaysOn(key)) return null;
   return (
-    `settings set: ${key} is always on (SAFETY-ALWAYS-ON-1): the code ignores ${JSON.stringify(x.off)}, so it cannot be ` +
-    `switched off. Nothing was changed. See ${cli} doctor.`
+    `settings set: ${key} is always on (SAFETY-ALWAYS-ON-1): the code ignores the value in queue.config.json, so there is ` +
+    `nothing to set. Nothing was changed. See ${cli} doctor.`
   );
 }
 
