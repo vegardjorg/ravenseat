@@ -1,0 +1,1 @@
+Changed: The quota line in fill and capacity labels Claude's own reading as "measured, N min old", shows the 5-hour window when present, and sizes the queue's share with a constant calibrated from each fresh reading.

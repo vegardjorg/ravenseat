@@ -348,6 +348,66 @@ describe('a reading from Claude beats the estimate (QUOTA-REAL-1)', () => {
   });
 });
 
+// QUOTA-READ-1 (owner 14.12): "Kvote er 75%. Regnestykket fungerer aldri." rate-limits.json had seven_day 74 %, 15 min
+// old, resets_at in the future, yet fill printed the estimate. The fresh reading is the percent everywhere, labelled with
+// its age; the five-hour window is shown when present; usd_per_100 is calibrated from each fresh reading.
+describe('the fresh reading is the percent, with its age, the 5-hour window and auto-calibration (QUOTA-READ-1)', () => {
+  const h = TK.usageEvents(rows);
+  const IN_TWO_DAYS = NOW + 2 * 86_400_000;
+  const reading = (minutesAgo: number, five: object | null = null) => ({
+    time: new Date(NOW - minutesAgo * 60_000).toISOString(),
+    five_hour: five,
+    seven_day: { used_percentage: 74, resets_at: IN_TWO_DAYS / 1000 },
+  });
+  type Full = ReturnType<typeof CH.forecast> & {
+    pctLabel: string;
+    fiveHour: { percent: number; age_min: number; resets_at: number | null } | null;
+    usdPer100Measured: number | null;
+    queue: { pct: number; usd: number };
+  };
+  const q56 = () => queue({ usd_per_100: 1075 }); // 600 / 1075 ≈ 55.8 % estimated, as the owner saw
+
+  it("the owner's case: 74 % 15 min old beats the 55.8 % estimate, and fill says (measured, 15 min old)", () => {
+    const p = CH.forecast({ queue: q56(), events: h, now: NOW, observed: reading(15) }) as Full;
+    expect(p.pct).toBe(74);
+    expect(p.pctSource).toBe('measured');
+    expect(p.estimatePct).toBeCloseTo((p.usd / 1075) * 100, 6);
+    expect(p.estimatePct).toBeLessThan(60);
+    expect(p.pctLabel).toBe('measured, 15 min old');
+    expect(CH.quotaCap(p, 5).message ?? '').toMatch(/Quota: 74 % used \(measured, 15 min old\)/);
+  });
+
+  it('without a fresh reading the label is estimated, in fill and in the lines', () => {
+    const p = CH.forecast({ queue: q56(), events: h, now: NOW, observed: reading(7 * 60) }) as Full;
+    expect(p.pctSource).toBe('estimated');
+    expect(p.pctLabel).toBe('estimated');
+    expect(CH.quotaCap(p, 5).message ?? '').toMatch(/% used \(estimated\)/);
+    expect(CH.lines(p).join('\n')).toMatch(/Used: [\d.]+ % estimated/);
+  });
+
+  it('the five-hour window is shown when the reading has a fresh one, and left out when it has reset', () => {
+    const five = { used_percentage: 31, resets_at: (NOW + 2 * 3_600_000) / 1000 };
+    const p = CH.forecast({ queue: q56(), events: h, now: NOW, observed: reading(15, five) }) as Full;
+    expect(p.fiveHour).toEqual({ percent: 31, age_min: 15, resets_at: five.resets_at });
+    expect(CH.lines(p).join('\n')).toMatch(/5-hour window: 31 % used/);
+    expect(CH.quotaCap(p, 5).message ?? '').toMatch(/5-hour window 31 %/);
+    const old = { used_percentage: 90, resets_at: (NOW - 3_600_000) / 1000 };
+    const q = CH.forecast({ queue: q56(), events: h, now: NOW, observed: reading(15, old) }) as Full;
+    expect(q.fiveHour).toBeNull();
+    expect(CH.lines(q).join('\n')).not.toMatch(/5-hour/);
+  });
+
+  it('usd_per_100 is calibrated from the fresh reading, and the queue share uses it', () => {
+    const p = CH.forecast({ queue: q56(), events: h, now: NOW, observed: reading(15) }) as Full;
+    expect(p.usdPer100Measured).toBe(Math.round((p.usd / 74) * 100));
+    expect(p.queue.pct).toBeCloseTo((p.queue.usd / (p.usdPer100Measured as number)) * 100, 6);
+    expect(CH.lines(p).join('\n')).toMatch(new RegExp(`Auto-calibrated from the reading: ${p.usdPer100Measured} USD per 100 %`));
+    const e = CH.forecast({ queue: q56(), events: h, now: NOW, observed: null }) as Full;
+    expect(e.usdPer100Measured).toBeNull();
+    expect(e.queue.pct).toBeCloseTo((e.queue.usd / 1075) * 100, 6);
+  });
+});
+
 describe('calibrated wall time and cost (queueLogic)', () => {
   it('estimate (the priority) is unchanged', () => {
     expect(L.estimate({ class: 'K', content_min: 30 })).toBe(30);

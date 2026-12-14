@@ -65,20 +65,38 @@ function readObserved(folder) {
   }
 }
 
+const WINDOW_NAME = { seven_day: ['7-day', 'quota week'], five_hour: ['5-hour', '5-hour window'] };
+
 /**
- * The 7-day percentage to calibrate with, or { error }. Refused when there is no reading, when it is older than
- * `maxAgeMs`, or when its week has already reset (resets_at in the past).
+ * One window's percentage from the saved reading (`key` is 'seven_day' or 'five_hour'), or { error }. Refused when the
+ * window is missing, when the reading is older than `maxAgeMs`, or when the window has already reset (resets_at in
+ * the past). QUOTA-READ-1: the 5-hour window follows the same rule as the 7-day one.
  * @returns {{ percent: number, age_min: number, resets_at: number|null } | { error: string }}
  */
-function observedPercent(observed, { now = Date.now(), maxAgeMs = MAX_AGE_MS } = {}) {
-  const w = observed?.seven_day;
-  if (!w || number(w.used_percentage) === null) return { error: 'the status line has saved no 7-day percentage yet' };
+function observedWindow(observed, key, { now = Date.now(), maxAgeMs = MAX_AGE_MS } = {}) {
+  const [name, span] = WINDOW_NAME[key] ?? [key, key];
+  const w = observed?.[key];
+  if (!w || number(w.used_percentage) === null) return { error: `the status line has saved no ${name} percentage yet` };
   const t = Date.parse(observed.time);
   if (!Number.isFinite(t)) return { error: 'the saved reading has no valid time' };
   if (now - t > maxAgeMs) return { error: `the saved reading is ${Math.round((now - t) / 60000)} min old` };
   if (number(w.resets_at) !== null && w.resets_at * 1000 <= now)
-    return { error: 'the saved reading is from a quota week that has already reset' };
+    return { error: `the saved reading is from a ${span} that has already reset` };
   return { percent: w.used_percentage, age_min: Math.round((now - t) / 60000), resets_at: number(w.resets_at) };
 }
 
-module.exports = { FILE, WRITE_INTERVAL_MS, MAX_AGE_MS, fromStatusInput, shouldWrite, readObserved, observedPercent };
+/** The 7-day percentage to calibrate with, or { error } (observedWindow on seven_day). */
+function observedPercent(observed, opts = {}) {
+  return observedWindow(observed, 'seven_day', opts);
+}
+
+module.exports = {
+  FILE,
+  WRITE_INTERVAL_MS,
+  MAX_AGE_MS,
+  fromStatusInput,
+  shouldWrite,
+  readObserved,
+  observedWindow,
+  observedPercent,
+};
