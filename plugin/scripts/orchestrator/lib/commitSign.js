@@ -147,7 +147,9 @@ function doctorRow(setup, cfg = {}) {
     return {
       status: bad.length ? 'WARN' : 'INFO',
       message: `commit.gpgsign is off: ravenseat's merge and save commits are not signed.${tr}${badText}`,
-      fix: bad.length ? 'write each trailer as one "Token: value" line, e.g. "Signed-off-by: Name <mail>"' : null,
+      fix: bad.length
+        ? 'write each trailer as one "Token: value" line, e.g. "Signed-off-by: Name <mail>"'
+        : 'nothing to do; git config commit.gpgsign true signs them',
     };
   }
   const sshNoKey = setup.format === 'ssh' && !setup.key;
