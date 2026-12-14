@@ -2,8 +2,8 @@
 // deliveryState.test.ts: DELIVERY-STATE-1 (LOG-5 of the logic review 13.12), the pure part.
 //
 // `deliver` puts a picked task in review before any receive: it writes delivery_state 'awaiting_receive', a receive that
-// records the delivery turns it into 'received' (markReceived), and merge (receiveFirstStop) and the batch's mergeReady
-// stop on a task that waits for receive. A task without the field (delivered before it, or received straight from
+// records the delivery turns it into 'received' (markReceived), and merge (receiveFirstStop), the batch's eligibility
+// (merge --batch and the pulse) and mergeReady stop on a task that waits for receive. A task without the field (delivered before it, or received straight from
 // running, with or without reviewers) is never held by it. Pure: no process, no git.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -65,5 +65,17 @@ describe('DELIVERY-STATE-1: delivered is not received', () => {
     });
     expect(BM.mergeReady({ ...o, delivery_state: 'received' }, { tip: TIP })).toEqual({ ok: true, reason: null });
     expect(BM.mergeReady(o, { tip: TIP })).toEqual({ ok: true, reason: null });
+  });
+
+  it('merge --batch (eligibility) refuses an unreceived delivery whatever its gate says (off, green or stale)', () => {
+    const o = { id: 'A', status: 'review', class: 'K' };
+    const facts = { tip: TIP, ahead: 1, done: 'off' };
+    for (const gate of ['off', 'green', 'stale'])
+      expect(BM.eligibility({ ...o, delivery_state: 'awaiting_receive' }, { ...facts, gate })).toEqual({
+        ok: false,
+        reason: 'delivered but not received yet (ravenseat receive A first)',
+      });
+    expect(BM.eligibility({ ...o, delivery_state: 'received' }, { ...facts, gate: 'green' })).toEqual({ ok: true, reason: null });
+    expect(BM.eligibility(o, { ...facts, gate: 'green' })).toEqual({ ok: true, reason: null });
   });
 });

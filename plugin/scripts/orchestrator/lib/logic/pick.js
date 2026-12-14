@@ -132,7 +132,8 @@ function pick(
 // `deliver` puts a picked task in review before anyone has received it: no review package, no reviewer choice, no gate
 // record yet. An empty reviewer list then looked the same as "receive chose no reviewers", and merge had no stop of its
 // own for it. The status model stays: deliver writes delivery_state 'awaiting_receive', every receive that records the
-// delivery writes 'received' (markReceived), and merge and the batch's mergeReady stop on awaitingReceive. A task with
+// delivery writes 'received' (markReceived), and merge, the batch's eligibility (merge --batch, the pulse) and mergeReady
+// stop on awaitingReceive. A task with
 // no delivery_state (delivered before this field, or received straight from running) is never held by it.
 
 const AWAITING_RECEIVE = 'awaiting_receive';
