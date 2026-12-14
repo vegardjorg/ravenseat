@@ -12,6 +12,9 @@
 //   fillClient(text, pieces, eol) fills the <CLIENT_*> placeholders from addendum.template
 //   filterClass(text, k, flags)  keeps only the <!-- class: … --> … <!-- /class --> sections that apply to class k, and
 //                                the <!-- when: … --> sections that hold for the task flags (TOKEN-15)
+//   splitProtocol(text, k, flags)  the same filter as { prefix, rest }: the paragraphs that are byte-identical for
+//                                every track of class k first (prompt cache), the per-track ones after (TOKEN-15B)
+//   readFirstSizes(block, linesOf)  the read-first list in tiers: must read, relevant range, other reference
 //   missionFlags({ task, body, cls })  those flags: fix round, gate task, QA evidence, security (unknown task = all on)
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
 //   sectionPointers(text, read)   appends "(line A–B)" after "file.md § N" and "file.md#heading"
@@ -149,7 +152,8 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
       `Full gate: ${gateText(k.gates?.full)}.`,
     // tc1 (mission.toolCatalog): the "Tools here" block (toolCatalog), when the caller read one. TOKEN-15: a fix round
     // keeps its gate, test and always lines; the package lists stay for first rounds.
-    ...(tools ? toolSections(tools.replace(/\n$/, '')) : []),
+    // TOKEN-15B: a blank line before it, so the lines above stay in the static prefix (splitProtocol).
+    ...(tools ? ['', ...toolSections(tools.replace(/\n$/, ''))] : []),
     ...(doorOn ? [] : [DS.OFF_TRACK]),
     '',
     '',
@@ -261,6 +265,75 @@ function filterClass(text, cls, flags = null) {
   }
   if (stack.length) throw new Error('<!-- class: … --> or <!-- when: … --> without its end marker');
   return out.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+// ---- TOKEN-15B (gap review M1): the shared protocol split into a static prefix and a per-track part ----
+// The prompt cache reuses a prompt's leading bytes. A protocol with the track id, branch and head in its first lines
+// and the fix-round cuts spread through it differs from the first line on, per track. splitProtocol keeps the class
+// filter and the task flags of filterClass, but sorts by paragraph: a paragraph with no per-track placeholder and no
+// <!-- when: … --> section is the same for every track of the class (the static prefix, written first); every other
+// paragraph (placeholders, flag sections, kept or not) goes to the per-track part, in its template order.
+
+/** The per-track placeholders make-mission.mjs swaps (one source for the split and its test). */
+const TRACK_PLACEHOLDER = /__(?:TRACK|BRANCH|HEAD|BLOCK)__/;
+
+/**
+ * The shared protocol as { prefix, rest }: prefix byte-identical for every track of one class (whatever its id,
+ * branch, head or flags), rest the per-track paragraphs (placeholders still in; the caller swaps them). Paragraphs
+ * are split on blank lines outside a when section; a paragraph that ends with ":" (a heading such as "**Ownership:**")
+ * stays with the next one. Joining prefix and rest gives filterClass's paragraphs, reordered. Throws like filterClass on
+ * unbalanced markers.
+ * @param {string} text the shared protocol with its class and when markers (make-queue-common.mjs output)
+ * @param {string|null} cls K, D, D+ or U (unknown: everything, as filterClass)
+ * @param {Partial<typeof DEFAULT_FLAGS>|null} [flags]
+ * @returns {{ prefix: string, rest: string }}
+ */
+function splitProtocol(text, cls, flags = null) {
+  const known = CLASSES.includes(cls);
+  const f = known && flags && typeof flags === 'object' ? { ...DEFAULT_FLAGS, ...flags } : DEFAULT_FLAGS;
+  const stack = []; // { kind, holds }
+  const paragraphs = []; // { lines, dynamic }
+  let cur = { lines: [], dynamic: false };
+  const flush = () => {
+    if (cur.lines.length || cur.dynamic) paragraphs.push(cur);
+    cur = { lines: [], dynamic: false };
+  };
+  const classOk = () => stack.every((s) => s.kind !== 'class' || s.holds);
+  for (const l of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    const m = l.match(START);
+    if (m) {
+      const words = m[2].split(/[\s,]+/).filter(Boolean);
+      if (m[1] === 'when' && classOk()) cur.dynamic = true;
+      stack.push({ kind: m[1], holds: m[1] === 'class' ? (known ? words.includes(cls) : true) : whenHolds(words, f) });
+      continue;
+    }
+    const e = l.match(END);
+    if (e) {
+      if (!stack.length) throw new Error(`<!-- /${e[1]} --> without a start`);
+      stack.pop();
+      continue;
+    }
+    if (!classOk()) continue;
+    const inWhen = stack.some((s) => s.kind === 'when');
+    if (!inWhen && !l.trim()) {
+      // A heading line ending in ":" belongs to the paragraph after it.
+      const last = cur.lines[cur.lines.length - 1];
+      if (last && /:(?:\*\*)?\s*$/.test(last) && !/^#/.test(last)) cur.lines.push('');
+      else flush();
+      continue;
+    }
+    if (inWhen) cur.dynamic = true;
+    if (TRACK_PLACEHOLDER.test(l)) cur.dynamic = true;
+    if (stack.every((s) => s.holds)) cur.lines.push(l);
+  }
+  if (stack.length) throw new Error('<!-- class: … --> or <!-- when: … --> without its end marker');
+  flush();
+  const join = (ps) =>
+    ps
+      .map((p) => p.lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, ''))
+      .filter((s) => s.trim())
+      .join('\n\n');
+  return { prefix: join(paragraphs.filter((p) => !p.dynamic)), rest: join(paragraphs.filter((p) => p.dynamic)) };
 }
 
 /**
@@ -615,8 +688,8 @@ function readFirstBlock(list) {
 // ---- TOKEN-15 (review L11): sizes in the read-first list ----
 // A first turn that opens every listed file whole made small tasks dear in all later turns (29 whole reads of over
 // 10,000 chars). The list keeps its one heading and its entries (lib/readFirstReminder.js reads them), but a big file is
-// named with its size: one with a range or section stays in place with "read this range, widen it when needed", one
-// without moves to the end as a reference to grep first. Small files are unchanged, so a small mission keeps its bytes.
+// named with its size: one with a range or section is read as that range, widened when needed, one without moves to the
+// end as a reference to grep first. TOKEN-15B names every entry of known size with its tier (below).
 const BIG_FILE_LINES = 300;
 
 /** The file of one read-first entry ("a.md:3-9", "a.md § 2 (line 3–9)", "`a b.md`"), without its range. */
@@ -628,32 +701,72 @@ function entryFile(entry) {
   return s.replace(/:\d+(?:[-–]\d+)?$/, '').trim();
 }
 
+// TOKEN-15B (gap review M2): the list is split into three tiers, in this order, each entry named with its tier in the
+// "(lines: …)" note (the note starts with "(line", so lib/readFirstReminder.js entryPath still cuts it off, and the list
+// stays one run of "- " lines under the one heading, as the reminder reads it):
+//   must read        a file with no range, small enough to read whole (or of unknown size, left as written), and the
+//                    task's own links (plan entry, sources) with their range
+//   relevant range   an entry with a line range or a section: read that range, widen it when needed
+//   other reference  a big file with no range: grep first, then read a range
+// A plain ":N" or ":N-M" range into a file that is already a must read is folded into that entry ("see lines 57, 71").
+const TIER_MUST = 'must read';
+const TIER_RANGE = 'relevant range';
+const TIER_REF = 'other reference';
+const RANGED = /:\d+(?:[-–]\d+)?$|\(line [^)]*\)$|§/;
+
 /**
- * The read-first block with sizes for big files (TOKEN-15). `linesOf(file)` gives the line count of an entry's file, or
- * null when unknown (the entry is then left as it is). Pure; a linesOf that throws counts as unknown.
+ * The read-first block in tiers with sizes (TOKEN-15, tiers TOKEN-15B). `linesOf(file)` gives the line count of an
+ * entry's file, or null when unknown (the entry then stays as written, in the tier its form gives). Pure; a linesOf that
+ * throws counts as unknown.
+ * The task's own links (`must`: the entries readFirstList took from `links`, the plan entry and the task's sources) are
+ * must reads with their range too; only a big one without a range becomes a reference.
  * @param {string} block the readFirstBlock text (after sectionPointers)
  * @param {(file: string) => number|null} linesOf
  * @param {number} [big] the line count above which a file counts as big
+ * @param {{ must?: string[] }} [o]
  */
-function readFirstSizes(block, linesOf, big = BIG_FILE_LINES) {
+function readFirstSizes(block, linesOf, big = BIG_FILE_LINES, { must = [] } = {}) {
+  const links = Array.isArray(must) ? must.filter((x) => typeof x === 'string' && x) : [];
+  const isLink = (e) => links.some((k) => e === k || e.startsWith(`${k} (line`));
   const lines = String(block ?? '').split('\n');
   if (lines[0] !== READ_FIRST_HEADING || typeof linesOf !== 'function') return String(block ?? '');
-  const keep = [];
-  const refs = [];
+  const items = [];
+  const other = [];
   for (const l of lines.slice(1)) {
     const m = /^- (.+)$/.exec(l);
+    if (!m) {
+      other.push(l);
+      continue;
+    }
+    const file = entryFile(m[1]);
     let n = null;
     try {
-      n = m ? linesOf(entryFile(m[1])) : null;
+      n = linesOf(file);
     } catch {
       n = null; // an unreadable file keeps its plain entry
     }
-    if (!m || !Number.isInteger(n) || n <= big) keep.push(l);
-    else if (/:\d+(?:[-–]\d+)?$|\(line [^)]*\)$|§/.test(m[1]))
-      keep.push(`${l} (lines: ${n} in all; read this range, widen it when callers or side effects need it)`);
-    else refs.push(`${l} (lines: ${n}; reference: ${CODE}grep -n${CODE} first, then Read a range)`);
+    const size = Number.isInteger(n) ? n : null;
+    const ranged = RANGED.test(m[1]);
+    const isBig = size !== null && size > big;
+    const tier = ranged ? (isLink(m[1]) ? TIER_MUST : TIER_RANGE) : isBig ? TIER_REF : TIER_MUST;
+    items.push({ line: l, entry: m[1], file, size, tier, ranged, see: [] });
   }
-  return [lines[0], ...keep, ...refs].join('\n');
+  // Fold a plain range into the must-read entry of the same file (it is read whole anyway).
+  const whole = new Map(items.filter((x) => x.tier === TIER_MUST && !x.ranged && x.size !== null).map((x) => [x.file, x]));
+  const kept = items.filter((x) => {
+    const r = x.tier === TIER_RANGE && whole.has(x.file) ? /^:(\d+(?:[-–]\d+)?)$/.exec(x.entry.slice(x.file.length)) : null;
+    if (r) whole.get(x.file).see.push(r[1]);
+    return !r;
+  });
+  const note = (x) => {
+    if (x.size === null) return x.line;
+    if (x.tier === TIER_MUST && x.ranged) return `${x.line} (lines: ${x.size} in all; ${TIER_MUST}: this range)`;
+    if (x.tier === TIER_MUST) return `${x.line} (lines: ${x.size}; ${TIER_MUST}${x.see.length ? `, see lines ${x.see.join(', ')}` : ''})`;
+    if (x.tier === TIER_RANGE) return `${x.line} (lines: ${x.size} in all; ${TIER_RANGE}, widen it when callers or side effects need it)`;
+    return `${x.line} (lines: ${x.size}; ${TIER_REF}: ${CODE}grep -n${CODE} first, then Read a range)`;
+  };
+  const tiers = [TIER_MUST, TIER_RANGE, TIER_REF].flatMap((t) => kept.filter((x) => x.tier === t).map(note));
+  return [lines[0], ...tiers, ...other].join('\n');
 }
 
 /** The start of the line for a private document: the agent asks for an excerpt instead of opening the file. */
@@ -858,6 +971,8 @@ module.exports = {
   makeQueueCommon,
   fillClient,
   filterClass,
+  splitProtocol,
+  TRACK_PLACEHOLDER,
   DEFAULT_FLAGS,
   missionFlags,
   flagText,

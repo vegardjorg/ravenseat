@@ -55,6 +55,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch` holds the merge lock only for the fast-forward and done steps, so other merges are no longer held up while its staging gates and culprit search run; the base tip is checked again under the lock.
 - the rescue pulse's stall offer (guard B-2) is folded into the stuck sweep (B-1), so a stall is reported once; the sweep now also names a delivery its receive has not finished and a gate slot holder with no progress, and `rescue.offer` is gone.
 - with approvals.ask off, an owner answer call (resolve, decide --seen, plan, catalog with --by owner) that lacks --owner-said is now refused at once with the fix, instead of opening a dialog that waits for you.
+- track prompts start with the static part of the shared protocol, the same bytes for every track of a class, and the read-first list is sorted into must read, relevant range and other reference.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

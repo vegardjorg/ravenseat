@@ -21,8 +21,13 @@
 //     track class is in the list. An unknown class gives the whole protocol.
 //   - Section pointers in the track content ("docs/x.md § 3", "docs/x.md#heading") get "(line A–B)" appended, computed
 //     now. Relative paths are looked up from this tree and then mainTree (gitignored documents exist only there).
-//   - The prompt starts with "Read these in your first turn, all in the same turn:" and the existing repo paths the
-//     track content names (a "Read also" section first, at most 12; missionText.js readFirstPaths). No paths, no block.
+//   - TOKEN-15B: the prompt starts with the static part of the shared protocol (missionText.js splitProtocol), the same
+//     bytes for every track of the class, so the prompt cache can reuse it. Then "# <title>", the read-first list, the
+//     migration block, the protocol's per-track paragraphs under "## SHARED PROTOCOL, THE PART FOR THIS TRACK", the
+//     track block and the checklist.
+//   - The read-first list: "Read these in your first turn, all in the same turn:" and the existing repo paths the
+//     track content names (a "Read also" section first, at most 12; missionText.js readFirstPaths), in three tiers
+//     (must read, relevant range, other reference: missionText.js readFirstSizes). No paths, no block.
 //   - The task's documents come first in that list (roadmap 0p2 B3): optional header lines before the "## " heading,
 //       READ: <entry>     a link to read ("docs/plan.md:6-7"), written by the queue from the plan entry and `sources`
 //       PRIVATE: <label>  a private document (privatePaths read: false): a line that says to ask for an excerpt
@@ -201,6 +206,10 @@ function evidenceLabels() {
 // Swaps placeholders with split/join, never String.replace (a replacement containing "$'" duplicates text).
 const swap = (s, from, to) => s.split(from).join(to);
 
+// The heading above the protocol's per-track paragraphs (TOKEN-15B). lib/sharedProtocol.js strips from the first
+// "## SHARED PROTOCOL" heading to "## TRACK", so the review copy loses both protocol parts, as before.
+const REST_HEADING = '## SHARED PROTOCOL, THE PART FOR THIS TRACK (binding)';
+
 // Ids may contain hyphens and dots (for example A-1a), not just \w.
 const parts = track.split(/^=====([A-Za-z0-9._-]+)=====\r?\n/m).slice(1);
 if (parts.length === 0) {
@@ -240,7 +249,10 @@ for (let i = 0; i < parts.length; i += 2) {
   // names (only existing paths inside the repo), placed for the agent's worktree, all under the one cap.
   const list = O.readFirstList(raw, existsInRepo, { links, privateLinks, place });
   // TOKEN-15: big files get their size, counted here (a range to widen, or a reference to grep first).
-  const readFirst = O.readFirstSizes(O.sectionPointers(O.readFirstBlock(list.read), readDocument), lineCount);
+  // TOKEN-15B: in tiers; the task's own links are must reads, with their range.
+  const readFirst = O.readFirstSizes(O.sectionPointers(O.readFirstBlock(list.read), readDocument), lineCount, undefined, {
+    must: links,
+  });
   // Private documents: a line each right under the list (never through sectionPointers: nothing is read from them here).
   const privateText = O.privateBlock(list.private);
   const cls = O.classFromBlock(parts[i + 1]);
@@ -248,12 +260,17 @@ for (let i = 0; i < parts.length; i += 2) {
   // gate, QA evidence and threat model rules only reach the tasks they apply to. No queue task: the full text.
   const task = queueTask(id);
   const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels() });
-  let text = O.filterClass(common, cls, flags);
+  // TOKEN-15B: the static protocol first, byte-identical for every track of the class (the prompt cache reuses it),
+  // then everything that is this track's own: title, read-first list, migration block, the protocol's per-track
+  // paragraphs (placeholders, fix-round and other flag sections), the track block and the checklist.
+  const { prefix, rest: restRaw } = O.splitProtocol(common, cls, flags);
   const fullLength = O.filterClass(common, cls).length;
-  text = swap(text, '__BRANCH__', branch);
-  text = swap(text, '__HEAD__', head);
-  text = swap(text, '__TRACK__', id);
-  text = swap(text, '__BLOCK__', block);
+  let rest = restRaw;
+  rest = swap(rest, '__BRANCH__', branch);
+  rest = swap(rest, '__HEAD__', head);
+  rest = swap(rest, '__TRACK__', id);
+  rest = swap(rest, '__BLOCK__', block);
+  const text = [prefix, rest].filter(Boolean).join('\n\n');
   const file = path.join(out, `prompt-${id}.md`);
   const blockLine = block === '(none)' ? '' : `Migration block: ${block}\n\n`;
   const readBlock = [readFirst, privateText].filter(Boolean).join('\n');
@@ -261,7 +278,8 @@ for (let i = 0; i < parts.length; i += 2) {
   // U5: the checklist last (recency), from the queue task when there is one (missionText.js missionChecklist).
   // tests.runFiles null = no runner named (V3, P1-11); class U gets no test clause.
   const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls });
-  const prompt = `# ${title}\n\n${readLine}${blockLine}${text}\n\n${body}\n\n${checklist}\n`;
+  const restBlock = rest ? `${REST_HEADING}\n\n${rest}\n\n` : '';
+  const prompt = `${prefix ? `${prefix}\n\n` : ''}# ${title}\n\n${readLine}${blockLine}${restBlock}${body}\n\n${checklist}\n`;
   fs.writeFileSync(file, prompt);
   // FEEDBACK #77: the prompt is copied byte for byte, so a hidden bidi or control character in the mission reaches the
   // agent unseen. One WARNING line naming the code points (lib/helperScan.js); fill and resume pass it on.
