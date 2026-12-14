@@ -457,6 +457,7 @@ module.exports = {
   triageMessage,
   answerBudget,
   ANSWER_ROWS,
+  ROW_CHARS,
   triageStep,
   triagePrompt,
   verdictStatistics,

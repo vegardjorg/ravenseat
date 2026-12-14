@@ -137,6 +137,15 @@ describe('one step with the triage', () => {
     expect(T.triagePrompt(risky(), { reason: 'x', base: 'main', planReview: { zones: [zone] } })).toMatch(/At most about 2,000 characters\./);
   });
 
+  it('TOKEN-18 r2 (gap L3): the budget is ANSWER_ROWS times ROW_CHARS, rounded to the nearest 100', () => {
+    expect(T.ANSWER_ROWS).toEqual({ triage: 6, plan: 6, zone: 3 });
+    expect(T.ROW_CHARS).toBe(130);
+    const round = (rows: number) => Math.round((rows * T.ROW_CHARS) / 100) * 100;
+    expect(T.answerBudget()).toBe(round(T.ANSWER_ROWS.triage));
+    expect(T.answerBudget({ plan: true })).toBe(round(T.ANSWER_ROWS.triage + T.ANSWER_ROWS.plan));
+    expect(T.answerBudget({ plan: true, zones: [zone] })).toBe(round(T.ANSWER_ROWS.triage + T.ANSWER_ROWS.plan + T.ANSWER_ROWS.zone));
+  });
+
   it('TOKEN-18 r1: the step writeTriageSteps starts (triageStep) carries the budget in its message', () => {
     const plan = T.triageStep({ id: 'DB1', plan: true, zones: [] }, 'C:\\s\\triage-DB1.md');
     expect(plan.planReview).toEqual({ zones: [] });
@@ -249,28 +258,82 @@ describe('recording the answer (recordPlanReview)', () => {
     expect(PR.clarifyLines(q.tasks[0])).toEqual([]);
   });
 
-  it('TOKEN-18 r1: a second ask without a file on the same task falls back to notes, no further triage', () => {
+  it('TOKEN-18 r2: after 2 vague asks the next one goes to the owner as one question, not to a new triage run', () => {
+    expect(PR.CLARIFY_MAX).toBe(2);
     const q: any = { tasks: [risky()] };
-    const first = PR.recordPlanReview(q, 'DB1', { result: 'ask', note: 'Decide the retention rule first.', setup: planSetup(), now: ago(0) });
-    expect(first.clarify).toBe(true);
+    const ask = (note: string) => PR.recordPlanReview(q, 'DB1', { result: 'ask', note, setup: planSetup(), now: ago(0) });
+    expect(ask('Decide the retention rule first.')).toMatchObject({ clarify: true, question: null });
     expect(q.tasks[0].plan_review.clarify_n).toBe(1);
-    expect(PR.clarifyLines(q.tasks[0]).join('\n')).toMatch(/This is the last round/);
-    const again = PR.recordPlanReview(q, 'DB1', { result: 'ask', note: 'Still: decide the retention rule.', setup: planSetup(), now: ago(0) });
-    expect(again).toMatchObject({ error: null, clarify: false, fallback: true, question: null });
+    expect(PR.clarifyLines(q.tasks[0]).join('\n')).toMatch(/round 1 of 2[\s\S]*comes back once more, then it goes to the owner/);
+    expect(ask('Still: decide the retention rule.')).toMatchObject({ clarify: true, question: null });
+    expect(q.tasks[0].plan_review.clarify_n).toBe(2);
+    expect(PR.clarifyLines(q.tasks[0]).join('\n')).toMatch(/round 2 of 2[\s\S]*This is the last round: another ask without a file goes to the owner/);
+    expect(q.question ?? {}).toEqual({});
+    // The third vague ask (advisory mode): one owner question, no new triage step.
+    const third = ask('Retention, again.');
+    expect(third).toMatchObject({ error: null, clarify: false, vague: true, question: 'planreview-DB1' });
     const o = q.tasks[0];
-    expect(o.plan_review).toMatchObject({ result: 'notes', fallback: 'ask', clarify_n: 1, note: 'Still: decide the retention rule.' });
+    expect(o.plan_review).toMatchObject({ result: 'ask', vague: true, clarify_n: 2, question: 'planreview-DB1', note: 'Retention, again.' });
     expect(o.plan_review.clarify).toBeUndefined();
-    // The ask is not lost: it is in the mission, and the task can start (no new triage step).
-    expect(o.bonus.at(-1).text).toMatch(/^PLAN REVIEW notes \(2026-11-01\): an ask that named no file after 1 clarification round\(s\): Still/);
+    expect(o.waiting_on).toEqual(['planreview-DB1']);
+    expect(q.question['planreview-DB1']).toMatchObject({ choices: ['Keep and start anyway', 'Rewrite'], recommendation: 'Keep and start anyway' });
+    expect(q.question['planreview-DB1'].text).toMatch(/named no file after 2 clarification round\(s\): Retention, again\./);
+    expect(q.question['planreview-DB1'].context).toMatch(/answered ask 3 times without naming a file/);
+    expect(o.bonus.at(-1).text).toMatch(/^PLAN REVIEW ask \(2026-11-01\): Retention, again\. \(it named no file after 2 clarification round\(s\); the owner decides in planreview-DB1/);
+    expect(L.blockers(o, q.tasks, []).length).toBeGreaterThan(0);
     expect(PR.needsPlanReview(o, q, { setup: planSetup() }).need).toBe(false);
     expect(T.triageCandidates(q, { now: NOW, setup: T.triageSetup(conf(), q), planSetup: planSetup() })).toEqual([]);
-    expect(PR.summary(o)).toMatch(/^notes \(2026-11-01, an ask without a file after 1 clarification round\(s\)\)/);
-    // Block mode falls back the same way: no owner question for a vague ask.
-    const b: any = { tasks: [risky()] };
-    const block = planSetup({ planReview: { mode: 'block' } });
-    PR.recordPlanReview(b, 'DB1', { result: 'ask', note: 'Vague.', setup: block, now: ago(0) });
-    expect(PR.recordPlanReview(b, 'DB1', { result: 'ask', note: 'Vague again.', setup: block, now: ago(0) }).fallback).toBe(true);
-    expect(b.question ?? {}).toEqual({});
+    expect(PR.summary(o)).toMatch(/^ask \(2026-11-01, no file after 2 clarification round\(s\): owner question planreview-DB1\)/);
+    // The owner keeps it: it can start.
+    q.resolved = ['planreview-DB1'];
+    delete q.question['planreview-DB1'];
+    expect(T.ownerChoice(q, 'planreview-DB1', 'Keep and start anyway', { now: ago(0) })).toMatchObject({ id: 'DB1', action: 'keep' });
+  });
+
+  it('TOKEN-18 r2: the FILES line is the structured file field; the regex on the note is only the fallback', () => {
+    const rec = (note: string, extra: Record<string, unknown> = {}, result = 'ask') => {
+      const q: any = { tasks: [risky()] };
+      const r = PR.recordPlanReview(q, 'DB1', { result, note, setup: planSetup(), now: ago(0), ...extra });
+      return { r, o: q.tasks[0] };
+    };
+    // A FILES line names the file the free text does not: the ask counts, the files are kept apart.
+    const a = rec('The owner should decide the retention rule. FILES: `src/api/users.ts:40`, db/schema.sql.');
+    expect(a.r).toMatchObject({ error: null, question: null });
+    expect(a.r.clarify).toBeUndefined();
+    expect(a.o.plan_review).toMatchObject({ result: 'ask', note: 'The owner should decide the retention rule.', files: ['src/api/users.ts:40', 'db/schema.sql'] });
+    expect(a.o.bonus.at(-1).text).toMatch(/retention rule\. \(files: src\/api\/users\.ts:40, db\/schema\.sql\)/);
+    // The --plan-files flag is the same field.
+    expect(rec('Decide the retention rule.', { files: 'src/api/users.ts:40' }).o.plan_review.files).toEqual(['src/api/users.ts:40']);
+    // A structured "none" wins over the regex: a file in the prose does not make it count.
+    expect(rec('The owner decides; see guards.js for the style. FILES: -').r.clarify).toBe(true);
+    expect(rec('guards.js needs a case.', { files: '-' }, 'notes').r.dropped).toBe(true);
+    // Without a structured field the regex on the note decides, as before.
+    expect(rec('src/api/users.ts:40 keeps rows forever.').r.clarify).toBeUndefined();
+    expect(rec('Decide the retention rule.').r.clarify).toBe(true);
+    expect(PR.fileRefs('x FILES: none, e.g. 3.5')).toEqual({ text: 'x', files: [], names: false });
+  });
+
+  it('TOKEN-18 r2: the echo (answer words, the task title, the prompt intro) is cut before the answer is measured', () => {
+    const title = 'Fix the flag parser in guards.js for quoted values';
+    const q: any = { tasks: [{ ...risky(), title }] };
+    // The note only repeats the title, which names a file: without the cut the regex would take it as the file.
+    const r = PR.recordPlanReview(q, 'DB1', { result: 'ask', note: `PLANREVIEW ask: ${title}. The owner should pick the default.`, setup: planSetup(), now: ago(0) });
+    expect(r.clarify).toBe(true);
+    expect(q.tasks[0].plan_review.note).toBe('The owner should pick the default.');
+    // NOTE_MAX is measured on the helper's own text: a long echo is not counted against it.
+    const long = `You are the triage helper for task DB1 in the work queue. ${`${title} `.repeat(40)}src/api/users.ts:40 keeps rows.`;
+    expect(long.length).toBeGreaterThan(1500);
+    const q2: any = { tasks: [{ ...risky(), title }] };
+    const r2 = PR.recordPlanReview(q2, 'DB1', { result: 'notes', note: long, setup: planSetup(), now: ago(0) });
+    expect(r2.error).toBe(null);
+    expect(q2.tasks[0].plan_review.note).toBe('src/api/users.ts:40 keeps rows.');
+    expect(PR.stripEcho('`TRIAGE ready` PLANREVIEW notes - x.ts:1 y', null)).toBe('x.ts:1 y');
+  });
+
+  it('TOKEN-18 r2: the prompt asks for the FILES line and the record hint carries --plan-files', () => {
+    const p = T.triagePrompt(risky(), { reason: 'x', base: 'main', planReview: { zones: [] } });
+    expect(p).toMatch(/Last line of the PLANREVIEW part, exactly: `FILES: <path or path:line>, \.\.\.`/);
+    expect(p).toMatch(/--plan-files "<its FILES line>"/);
   });
 
   it('refuses an unknown result, a missing note, an unknown or started task', () => {
