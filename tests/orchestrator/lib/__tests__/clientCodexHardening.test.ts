@@ -54,8 +54,9 @@ describe('L1: the bridge trusts a policy by its real path and its name', () => {
     const alias = path.join(temp, 'alias');
     link(root, alias);
     expect(bridge.trustedPolicyPath(path.join(alias, 'lib', 'policyHost.cjs'), alias)).toBe(real);
+    // CX-SEC-1 (audit 12.12): a test double in the fixtures folder is never a policy host (clientCodexSec.test.ts).
     const fixture = path.join(bridge.TRUSTED_ROOT, 'lib', 'clients', 'codex', 'fixtures', 'policyDeny.cjs');
-    expect(bridge.trustedPolicyPath(fixture)).toBe(fs.realpathSync(fixture));
+    expect(bridge.trustedPolicyPath(fixture)).toBeNull();
   });
 
   it('does not take a sibling folder whose name starts with the root name as inside', () => {
@@ -149,6 +150,9 @@ describe('L3: a shell call that runs apply_patch goes through the patch targets'
       `cd $HOME && apply_patch <<'EOF'\n${patch}\nEOF`,
       `apply_patch <<'EOF'\n*** Begin Patch\n*** End Patch\nEOF`,
       `true; /usr/local/bin/apply_patch <<'EOF'\n${patch}\nEOF`,
+      // CX-SEC-1 fix round 2: any other line that names it is denied too (the flipped rule).
+      'GIT_PAGER=apply_patch git log',
+      'git log --grep=applypatch',
     ]) {
       const result = await decide(command);
       expect(result.kind, command).toBe('deny');
@@ -158,10 +162,10 @@ describe('L3: a shell call that runs apply_patch goes through the patch targets'
     expect(calls.write).toEqual([]);
   });
 
-  it('leaves a command that only names apply_patch to the shell rule', async () => {
+  it('leaves a search pattern or a commit message that names apply_patch to the shell rule', async () => {
     const { calls, decide } = setup();
     expect(await decide('grep -rn apply_patch src')).toEqual({ kind: 'pass' });
-    expect(await decide('git log --grep=applypatch')).toEqual({ kind: 'pass' });
+    expect(await decide('git commit -m "fix the applypatch alias"')).toEqual({ kind: 'pass' });
     expect(calls.shell).toBe(2);
     expect(calls.write).toEqual([]);
   });

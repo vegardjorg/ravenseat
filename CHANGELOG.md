@@ -96,6 +96,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - the precheck locks the number of E2E test files (e2eFiles.baseline.json): a new one replaces an old one or raises max with a reason, a deletion lowers max.
 - the pure speed caps in the secret scan, review signal and gate temp tests count the test thread's CPU time instead of wall time, so a busy machine no longer turns them red.
 - with approvals.ask off, decide --apply, --apply-recommended and plan --set-by owner ask under the queueRead allow rules, and a resolve, decide --seen, plan or catalog owner call passes without a second dialog only when its --owner-said line is the owner's latest chat message word for word, once per message (never for decide's bulk calls or an away mode ask-<n> line); the session's writes to its transcript folder and the spent record ask, and so does a shell write whose target the guard cannot read.
+- the Codex adapter refuses any shell line that names apply_patch except the plain apply_patch heredoc (read by its paths), a grep, rg, git grep, findstr or Select-String pattern, and a lone git commit message; it checks the hook payload before the policy lookup, never trusts test fixtures as a policy, fails closed on EPIPE, refuses UNC hook paths, survives repeated error events and missing cached tokens, and gives read-only Codex tracks a checklist without commit or gates steps.
 
 ## 0.27.0 (2026-12-13)
 
