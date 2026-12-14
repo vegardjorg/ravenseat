@@ -33,8 +33,12 @@ function parse(line) {
 /** The token counts of turn.completed, or null when the event has none. */
 function usage(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const keys = ['input_tokens', 'output_tokens', 'cached_input_tokens'];
-  if (keys.some((key) => !Number.isSafeInteger(raw[key]) || raw[key] < 0)) throw new Error('Invalid token usage');
+  const count = (key) => Number.isSafeInteger(raw[key]) && raw[key] >= 0;
+  if (!count('input_tokens') || !count('output_tokens')) throw new Error('Invalid token usage');
+  // CX-SEC-1 (audit 12.12): a turn without cached input may leave cached_input_tokens out; that is not measured (null),
+  // not a broken event. A value that is there must still be a count within the input.
+  if (raw.cached_input_tokens == null) return { input: raw.input_tokens, output: raw.output_tokens, cached: null };
+  if (!count('cached_input_tokens')) throw new Error('Invalid token usage');
   if (raw.cached_input_tokens > raw.input_tokens) throw new Error('Cached input exceeds total input');
   return { input: raw.input_tokens, output: raw.output_tokens, cached: raw.cached_input_tokens };
 }
@@ -60,6 +64,9 @@ function reduce(state, event) {
   // one turn.failed closes the failure the error opened (the first message is kept); anything else still throws.
   if (state.state === 'failed' && state.failedBy === 'error' && event.type === 'turn.failed')
     return { ...state, failedBy: 'turn.failed' };
+  // CX-SEC-1 (audit 12.12): Codex can send several `error` events in a row (a reconnect reports each try). A further
+  // error keeps the failed state and its first message; it does not crash the reader.
+  if (state.state === 'failed' && state.failedBy === 'error' && event.type === 'error') return state;
   if (TERMINAL.has(state.state)) throw new Error('Event received after terminal state');
   switch (event.type) {
     case 'thread.started': {

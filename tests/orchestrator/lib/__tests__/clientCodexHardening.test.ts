@@ -54,8 +54,9 @@ describe('L1: the bridge trusts a policy by its real path and its name', () => {
     const alias = path.join(temp, 'alias');
     link(root, alias);
     expect(bridge.trustedPolicyPath(path.join(alias, 'lib', 'policyHost.cjs'), alias)).toBe(real);
+    // CX-SEC-1 (audit 12.12): a test double in the fixtures folder is never a policy host (clientCodexSec.test.ts).
     const fixture = path.join(bridge.TRUSTED_ROOT, 'lib', 'clients', 'codex', 'fixtures', 'policyDeny.cjs');
-    expect(bridge.trustedPolicyPath(fixture)).toBe(fs.realpathSync(fixture));
+    expect(bridge.trustedPolicyPath(fixture)).toBeNull();
   });
 
   it('does not take a sibling folder whose name starts with the root name as inside', () => {

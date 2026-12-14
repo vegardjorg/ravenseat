@@ -12,6 +12,7 @@
 // additionalContextLimit }`) and the event names come from the prototype's reading of the Codex hook docs (7 Dec 2026).
 // CX-INT-1b: a Windows path with $ or backtick is refused (PowerShell), and so is a bridge or policy path inside one
 // of the listed worktrees (./bridge.cjs judges its policy by real path, but cannot tell that it runs from a worktree).
+// CX-SEC-1: a Windows UNC or device path and a path with a trailing backslash are refused too.
 // Pure, no I/O. Tested in lib/__tests__/clientCodexBridge.test.ts and clientCodexHardening.test.ts.
 // =============================================================
 'use strict';
@@ -59,6 +60,10 @@ function quote(value, platform) {
   if (typeof value !== 'string' || !pathApi.isAbsolute(value) || /[\r\n\0]/.test(value))
     throw new Error('Absolute local path required');
   if (platform === 'win32') {
+    // CX-SEC-1 (audit 12.12): a UNC or device path (\\host\share, //host/share, \\?\) runs code from another machine or
+    // namespace, and a trailing backslash escapes the closing quote ("C:\a\" reads as C:\a" plus the rest).
+    if (/^[\\/]{2}/.test(value)) throw new Error('A network (UNC) or device path cannot be used in a hook command');
+    if (value.endsWith('\\')) throw new Error('Path cannot end with a backslash in a Windows hook command');
     if (WINDOWS_UNSAFE.test(value)) throw new Error('Path cannot be safely used in a Windows hook command');
     return `"${value}"`;
   }

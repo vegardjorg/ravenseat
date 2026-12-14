@@ -14,6 +14,7 @@
 // often larger than a command line. Codex reads the file itself (a read-only sandbox may read; it may not write).
 // Why the final message is the report: in a read-only sandbox the agent cannot write track-result.md, so codex writes
 // the final message to it (--output-last-message, ./facts.js).
+// The addendum's `checklist` replaces the end checklist lines a read-only track cannot follow (commit, gates; CX-SEC-1).
 // Nothing here names AGENTS.md: protecting and using it is TTM-3, later.
 // Pure, no I/O. Tested in lib/__tests__/clientCodex.test.ts.
 // =============================================================
@@ -70,6 +71,18 @@ function missionAddendum() {
     readExcerpts: ' (`sed -n`)',
     newWorkWrite: '',
     reportOutside: 'if you need to, say it in the report instead of editing it.',
+    // CX-SEC-1 (audit 12.12, P2): the end checklist (missionText.js missionChecklist) of a read-only track. The default
+    // lines tell a track to commit and to run the gates; the sandbox refuses both, so the commit line is dropped and
+    // the others say what to put in the report instead.
+    checklist: {
+      owned:
+        '- [ ] Changed nothing (the read-only sandbox writes no file); the report names each change you would make, file by file.',
+      verify:
+        '- [ ] Checked by reading only: the report says which checks the mission names you would run and what you expect from them.',
+      commit: null,
+      result:
+        '- [ ] The RESULT line first in your final message (codex saves it as the report); owner questions go in the report.',
+    },
   };
 }
 

@@ -19,7 +19,7 @@
 //   readFirstList(text, exists, o)  the same list with the task's links first, placed paths and private lines
 //                                (roadmap 0p2 B3), under the one cap; privateBlock(list) writes the private lines
 //   missionChecklist(task, o)    the 8-line checklist at the very end of every mission (U5): owned files, do-not list,
-//                                acceptance and the verify command
+//                                acceptance and the verify command; the task's client can replace lines (CX-SEC-1)
 // No I/O here (the read and exists functions and the config are injected; repoFileExists and repoFileRoot make the
 // real ones); tests: __tests__/missionText.test.ts, __tests__/missionReadFirst.test.ts and
 // lib/__tests__/missionLinks.test.ts.
@@ -762,12 +762,14 @@ const CHECKLIST_HEADING = '## Before you deliver (checklist)';
  * The closing checklist: owned files, the do-not list, the acceptance criteria and the verify command. 8 to 10 lines.
  * Pure. `task` may be null (a wave mission without a queue task): the lines then point to the mission.
  * @param {{ owned_files?: string[], reads?: string[], acceptance?: string[], done_when?: string }|null} task
- * @param {{ cli?: string, tests?: string|null, cls?: string|null }} [o] `tests` = the targeted test command
+ * @param {{ cli?: string, tests?: string|null, cls?: string|null, lines?: Record<string, string|null>|null }} [o] `tests` = the targeted test command
  *   (tests.runFiles), {files} allowed; null = not set, so no runner is named (never a guessed one: a project that is not
  *   Node has no vitest). `cls` = the track's class; U (investigation, no production code) gets no test clause (V3, P1-11).
+ *   `lines` = the client's own lines (owned, verify, commit, result; null drops the line), by default the `checklist` of
+ *   the task's client addendum (CX-SEC-1: a read-only Codex track is not told to commit or run the gates).
  * @returns {string}
  */
-function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null } = {}) {
+function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task) } = {}) {
   const list = (x, n) => {
     const l = Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : [];
     if (!l.length) return null;
@@ -788,16 +790,35 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null } 
   const acceptLine = accept.length
     ? `- [ ] Acceptance met, each with file:line or test in track-result.md: ${accept.slice(0, 3).map((c, i) => `${i + 1}. ${cutTo(c.trim().replace(/\s+/g, ' '), 90)}`).join(' ')}${accept.length > 3 ? ` (+${accept.length - 3} more above)` : ''}`
     : '- [ ] The mission\'s goal is met, and track-result.md says how (file:line or test).';
+  const own = (key, fallback) => (lines && Object.hasOwn(lines, key) ? lines[key] : fallback);
   return [
     CHECKLIST_HEADING,
-    `- [ ] Changed only your owned files: ${owned ?? 'what the mission names (list them in the report)'}.`,
+    own('owned', `- [ ] Changed only your owned files: ${owned ?? 'what the mission names (list them in the report)'}.`),
     `- [ ] Do not change${reads ? ` the reads (${reads}),` : ''} files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.`,
     '- [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.',
     acceptLine,
-    `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`,
-    '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.',
-    '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.',
-  ].join('\n');
+    own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
+    own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
+    own('result', '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.'),
+  ]
+    .filter((line) => typeof line === 'string')
+    .join('\n');
+}
+
+/**
+ * The checklist lines of the task's client (its missionAddendum().checklist), or null for a task without a client, a
+ * client without such lines or an unknown client (that task then gets the default lines, and fill refuses the client).
+ * CX-SEC-1 (audit 12.12, P2): the Codex addendum replaces the commit and gates lines, which its read-only sandbox refuses.
+ */
+function clientChecklist(task) {
+  const id = require('./lib/taskFields.js').clientOf(task);
+  if (!id) return null;
+  try {
+    const lines = require('./lib/clients/index.js').clientFor(id).missionAddendum?.({})?.checklist;
+    return lines && typeof lines === 'object' ? lines : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

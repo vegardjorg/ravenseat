@@ -20,11 +20,16 @@
 // outside the folder is refused) and must be named as a policy host (POLICY_HOST). A bridge that itself runs from a
 // worktree trusts files the worker can write; the bridge cannot see that, so ./setupPlan.js refuses to register a
 // bridge or policy path inside a worktree.
+// CX-SEC-1 (audit 12.12, P1): the payload is read and checked (./hooks.js read, ids without a path separator or `..`)
+// before the policy's resolveContext sees it; a file in a fixtures/ or __tests__/ folder is never a policy host, and a
+// policy path that is a folder is refused; EPIPE on stdout or stderr, an uncaught exception and an unhandled rejection
+// end the process with exit 2 (failClosedOn), not Node's exit 1. serve() is the process path after the policy is
+// loaded, so the test host in tests/fixtures/clients/codex/ can run it with a fixture policy that main() refuses.
 //
 // NOT VERIFIED (build plan A3, B6): what Codex does with exit code 2, a timeout or a crash (fail closed or open).
 // INERT: no hook registers this file and no setup writes it anywhere (./setupPlan.js only returns data).
-// Tested in lib/__tests__/clientCodexBridge.test.ts: run() with in-memory streams, and the file as a child process with
-// the policy fixtures in ./fixtures/ (the exit code cases above).
+// Tested in lib/__tests__/clientCodexBridge.test.ts and clientCodexSec.test.ts (run() with in-memory streams), and as a
+// child process in clientCodexBridge.e2e.test.ts (main() and, through the test host, serve() with ./fixtures/).
 // =============================================================
 'use strict';
 
@@ -36,8 +41,27 @@ const MAX_BYTES = 1024 * 1024;
 const DEADLINE_MS = 4000;
 /** The folder a trusted policy module must live in: plugin/scripts/orchestrator. */
 const TRUSTED_ROOT = path.resolve(__dirname, '..', '..', '..');
-/** The naming rule for a policy host: policy.js, policyHost.cjs, policyDeny.cjs (the fixtures). */
+/** The naming rule for a policy host: policy.js, policyHost.cjs. */
 const POLICY_HOST = /^policy[A-Za-z0-9]*\.c?js$/;
+/**
+ * Folders whose files are never a policy host, whatever their name (CX-SEC-1, audit 12.12, as antigravity/bridge.cjs):
+ * the test doubles in ./fixtures/ (policyDeny.cjs and the hanging policies) sit inside TRUSTED_ROOT.
+ */
+const NOT_HOST_DIRS = new Set(['fixtures', '__tests__', '__fixtures__']);
+
+/**
+ * Throws unless raw is a hook payload ./hooks.js reads, with a session and agent id that cannot name a path (no
+ * separator, no `..`). CX-SEC-1 (audit 12.12): run() checks this BEFORE resolveContext, so the trusted lookup never
+ * gets an unread payload.
+ */
+function checkPayload(raw) {
+  hooks.read(raw);
+  for (const id of [raw.session_id, raw.agent_id]) {
+    if (id == null) continue;
+    if (typeof id !== 'string' || /[\\/]/.test(id) || id.includes('..')) throw new Error('Invalid hook identity');
+  }
+  return raw;
+}
 
 /**
  * Settle with the promise, or reject after ms (calling onTimeout first). The timer is NOT unref'd: it keeps the process
@@ -78,7 +102,7 @@ async function run({ input, output, error, policyModule, timeoutMs = DEADLINE_MS
   try {
     const answer = await withDeadline(
       (async () => {
-        const raw = JSON.parse((await readBounded(input, maxBytes)).toString('utf8'));
+        const raw = checkPayload(JSON.parse((await readBounded(input, maxBytes)).toString('utf8')));
         // The resolver binds the Codex session and agent to a trusted Ravenseat attempt or orchestrator record.
         const runContext = await policyModule.resolveContext(raw);
         return hooks.evaluate(raw, { policy: policyModule.decide, runContext });
@@ -123,7 +147,17 @@ function trustedPolicyPath(file, root = TRUSTED_ROOT) {
   if (!real || !realRoot || !POLICY_HOST.test(path.basename(real))) return null;
   const rel = path.relative(realRoot, real);
   if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
-  return real;
+  // CX-SEC-1: no folder on the way is a test folder, and a path that exists is a file (require of a folder named
+  // policyX.js would load its index.js or package main, a module not named as a policy host). A missing file stays as
+  // it was: requiring it fails, so the bridge exits 2.
+  if (rel.split(/[\\/]+/).slice(0, -1).some((part) => NOT_HOST_DIRS.has(part.toLowerCase()))) return null;
+  let stat = null;
+  try {
+    stat = fs.statSync(real, { throwIfNoEntry: false }) ?? null;
+  } catch {
+    return null;
+  }
+  return stat && !stat.isFile() ? null : real;
 }
 
 /** How long the exit waits for stdout and stderr to flush before it exits anyway. */
@@ -141,18 +175,40 @@ function exitWith(code) {
   process.stderr.write('', done);
 }
 
-async function main() {
-  // Fail closed until an answer is written: any way out before that (a crash, an empty event loop) exits 2.
+/**
+ * Fail closed on a broken stream or a crash (CX-SEC-1, audit 12.12): an `error` on stdout or stderr (EPIPE when Codex
+ * closed the pipe), an uncaught exception or an unhandled rejection ends the process with exit 2, never Node's exit 1.
+ * Nothing is written on the way out: the stream that failed may be the one written to.
+ * @param {{ stdout: import('node:events').EventEmitter, stderr: import('node:events').EventEmitter,
+ *   proc?: import('node:events').EventEmitter, exit: (code: number) => void }} o
+ */
+function failClosedOn({ stdout, stderr, proc, exit }) {
+  const fail = () => exit(2);
+  stdout.on('error', fail);
+  stderr.on('error', fail);
+  proc?.on('uncaughtException', fail);
+  proc?.on('unhandledRejection', fail);
+}
+
+let guarded = false;
+/** failClosedOn for this process, once (main() and serve() both ask for it). */
+function guardProcess() {
+  if (guarded) return;
+  guarded = true;
+  failClosedOn({ stdout: process.stdout, stderr: process.stderr, proc: process, exit: (code) => process.exit(code) });
+}
+
+/**
+ * The process path for a loaded policy module: stdio, the fail-closed handlers, run() and exitWith. main() calls it
+ * after trustedPolicyPath; the test host (tests/fixtures/clients/codex/bridgeHost.cjs) calls it with a fixture policy,
+ * which main() refuses.
+ */
+async function serve(policyModule) {
   process.exitCode = 2;
-  const file = process.argv.length === 4 && process.argv[2] === '--policy' ? trustedPolicyPath(process.argv[3]) : null;
-  if (!file) {
-    process.stderr.write('Usage: node bridge.cjs --policy <absolute trusted policy module in the orchestrator folder>\n');
-    return exitWith(2);
-  }
+  guardProcess();
   let code = 2;
   try {
-    const policyModule = require(file);
-    if (typeof policyModule.resolveContext !== 'function' || typeof policyModule.decide !== 'function')
+    if (typeof policyModule?.resolveContext !== 'function' || typeof policyModule?.decide !== 'function')
       throw new Error('Invalid policy');
     code = await run({ input: process.stdin, output: process.stdout, error: process.stderr, policyModule });
   } catch {
@@ -162,5 +218,37 @@ async function main() {
   return exitWith(code);
 }
 
+async function main() {
+  // Fail closed until an answer is written: any way out before that (a crash, an empty event loop) exits 2.
+  process.exitCode = 2;
+  guardProcess();
+  const file = process.argv.length === 4 && process.argv[2] === '--policy' ? trustedPolicyPath(process.argv[3]) : null;
+  if (!file) {
+    process.stderr.write('Usage: node bridge.cjs --policy <absolute trusted policy module in the orchestrator folder>\n');
+    return exitWith(2);
+  }
+  let policyModule;
+  try {
+    policyModule = require(file);
+  } catch {
+    process.stderr.write('Ravenseat Codex bridge could not load its trusted policy.\n');
+    return exitWith(2);
+  }
+  return serve(policyModule);
+}
+
 if (require.main === module) main().catch(() => exitWith(2));
-module.exports = { run, readBounded, withDeadline, trustedPolicyPath, MAX_BYTES, DEADLINE_MS, TRUSTED_ROOT, POLICY_HOST };
+module.exports = {
+  run,
+  serve,
+  readBounded,
+  withDeadline,
+  trustedPolicyPath,
+  checkPayload,
+  failClosedOn,
+  MAX_BYTES,
+  DEADLINE_MS,
+  TRUSTED_ROOT,
+  POLICY_HOST,
+  NOT_HOST_DIRS,
+};
