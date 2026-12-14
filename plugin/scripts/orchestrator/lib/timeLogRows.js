@@ -16,6 +16,10 @@
 //                 `wait_sec` (seconds in the gate queue, lib/gateQueue.js; only for a run that needed a slot; `duration_s`
 //                 does not include it), `min_free_memory_pct` (the lowest free memory during the run, lib/gateLoad.js)
 //                 and `start_free_memory_pct` (the free memory when the run started, the sampler's first sample).
+//                 GATE-COUNT-1: `lock_wait_sec` (seconds waiting for the project's evidence lock, apart from `wait_sec`
+//                 and `duration_s`; only for a run that took the lock) and `layers` (the ids of LAYER_IDS that acted on
+//                 this run, in that order; an empty list is a run where none acted, a row without it predates the field),
+//                 so the gate layer retirement (GATE-LAYERS-1, R1-R8) has counts. Recording only: no decision reads them.
 //                 `durations` { <command>: seconds } per command, for the gate health view (lib/gateHealth.js).
 //                 `errors` { <command>: excerpt } for the red commands only: a short, redacted first error line
 //                 (lib/failureSignature.js), so the inspection queue (lib/inspection.js) can group repeated failures.
@@ -39,6 +43,12 @@
 
 /** Stable integer schema version on every row written to times.jsonl (SEAM-3, plugin/docs/events.md). */
 const EVENT_SCHEMA_VERSION = 1;
+
+/**
+ * GATE-COUNT-1: the gate layers a gate row can name in `layers`, in the order the row and the health view keep. An id
+ * outside this list is dropped, so a typo never becomes a layer of its own in the counts.
+ */
+const LAYER_IDS = Object.freeze(['fastLane', 'deferral', 'reuseTip', 'reuseReceive', 'flakyRerunFiles', 'quarantine', 'dynamicBudget', 'delta', 'ciProof']);
 
 /** The gate kinds gates.mjs runs. */
 const GATE_KINDS = new Set(['quick', 'full', 'precheck']);
@@ -79,7 +89,8 @@ function gateAttempt(text, { kind, track = null, branch = null }) {
  * @param {{ time?: string, track?: string|null, branch?: string|null, kind: string, gates?: string[],
  *   failed?: string[], durationSec: number, exit: number, timedOut?: boolean, attempt?: number, sha?: string,
  *   clean?: boolean, tree?: string|null, setupHash?: string|null, toolchain?: string|null, waitSec?: number|null,
- *   minFreeMemoryPct?: number|null, flaky?: string[], flakyFiles?: string[] }} r
+ *   minFreeMemoryPct?: number|null, flaky?: string[], flakyFiles?: string[], lockWaitSec?: number|null,
+ *   layers?: string[] }} r
  */
 function gateRow(r) {
   const row = {
@@ -141,6 +152,9 @@ function gateRow(r) {
   // (lib/receiveClaims.js) leaves it out, so receive's own gate run never stands behind the track's gates=OK.
   if (r.evidence === true) row.evidence = true;
   if (Number.isFinite(r.waitSec)) row.wait_sec = r.waitSec;
+  // GATE-COUNT-1: the evidence lock wait apart from the slot wait (receive's GATE TIME line reads wait_sec as the slot's).
+  if (Number.isFinite(r.lockWaitSec)) row.lock_wait_sec = r.lockWaitSec;
+  if (Array.isArray(r.layers)) row.layers = LAYER_IDS.filter((id) => r.layers.includes(id));
   if (Number.isFinite(r.minFreeMemoryPct)) row.min_free_memory_pct = r.minFreeMemoryPct;
   if (Number.isFinite(r.startFreeMemoryPct)) row.start_free_memory_pct = r.startFreeMemoryPct;
   return row;
@@ -249,6 +263,7 @@ function killedDoneRow({ start, stat, time }) {
 
 module.exports = {
   EVENT_SCHEMA_VERSION,
+  LAYER_IDS,
   GATE_KINDS,
   trackFromBranch,
   gateAttempt,

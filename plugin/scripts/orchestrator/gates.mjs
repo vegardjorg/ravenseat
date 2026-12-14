@@ -400,6 +400,15 @@ let cleanRun = null;
  * Appends this run's `gate` row to the time log (lib/timeLogRows.js). Fail open: every error is swallowed, so the log
  * can never change the gate's result or exit code.
  */
+/**
+ * GATE-COUNT-1: the gate layers (lib/timeLogRows.js LAYER_IDS) that acted on this run, for the row's `layers`. Only
+ * recorded: nothing reads it back in this run. The layers that act outside a gates.mjs run (receive's deferral and
+ * reuse, merge's tip reuse, the push check's ciProof) are not seen here.
+ */
+const LAYERS = new Set();
+/** The evidence lock wait in seconds (null: this run did not take the lock), apart from the slot wait `waitSec`. */
+let lockWaitSec = null;
+
 function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = false, waitSec = null, minFreeMemoryPct = null, startFreeMemoryPct = null, flaky = [], flakyFiles = [], durations = null, rerunDurations = null, errors = null, logFiles = null }) {
   try {
     const head = headNow();
@@ -417,7 +426,7 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
-    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, rerunDurations, errors, evidence });
+    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, lockWaitSec, layers: [...LAYERS], minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, rerunDurations, errors, evidence });
     // DEVTEST-LOG-1: the gate log files of the commands still red (their full output), so a red row with a short or
     // empty error excerpt still says where the output is. Only on a row that is not green.
     const logs = exit !== 0 ? (logFiles ?? gateLogsOf(row.failed ?? failed ?? [])) : [];
@@ -1449,6 +1458,8 @@ if (LANE_CAP_SEC && (!(budgetSec > 0) || budgetSec > LANE_CAP_SEC)) {
   laneCapBinds = true;
 }
 if (LANE_CAP_SEC) console.log(`FAST LANE: this quick gate runs in the fast lane; its budget is at most ${LANE_CAP_SEC} s (gateQueue.fastMaxMin).`);
+if (LANE_CAP_SEC) LAYERS.add('fastLane'); // GATE-COUNT-1
+if (mode === 'delta') LAYERS.add('delta'); // GATE-COUNT-1
 // The longest budget this run can get: what a holder's age ceiling must allow. Hotfix 13.12 (P1-7): after the lane cap,
 // so a fast-lane run's lease never reaches a full-suite budget it can never get (a pick raises it to the cap at most).
 const MAX_BUDGET_SEC = !DYNAMIC_BUDGET ? budgetSec : LANE_CAP_SEC ? LANE_CAP_SEC : GBUD.capSec(K, UNCAPPED_BUDGET_SEC);
@@ -1624,6 +1635,7 @@ if (evidenceWanted().wanted && evidenceFile()) {
     if (s && QUEUE_SETUP.staleMin > 0) evidenceBeat = GQ.startBeat(s, { onLost: (why) => lostHold('the evidence lock of this project', why) });
   };
   if (first?.ok) {
+    lockWaitSec = 0; // GATE-COUNT-1: the lock at once
     holdLock(first.slot);
     openEvidenceWindow();
   } else {
@@ -1651,6 +1663,8 @@ if (evidenceWanted().wanted && evidenceFile()) {
         ),
     });
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
+    // GATE-COUNT-1: recorded as lock_wait_sec; the slot wait after it goes into waitSec (takeSlot) as before.
+    if (Number.isFinite(got.waitSec)) lockWaitSec = got.waitSec;
     holdLock(got.slot);
     if (got.waitSec >= 1) START = startState();
     // EVIDENCE-LOCK-1: the window opens and the lock goes back before the wait for the slot again.
@@ -2096,6 +2110,7 @@ function dynamicBudgetFor(t0) {
     deadline = end;
     budgetSec = sec;
     budgetSource = 'gates.dynamicBudget';
+    LAYERS.add('dynamicBudget'); // GATE-COUNT-1: acted only when it moved the deadline
     raiseLease(budgetSec);
     return Math.max(1000, deadline - Date.now());
   };
@@ -2365,6 +2380,7 @@ if (mode === 'quick' && !FILE_PLAN && quickHeavy.length && failedGates.length &&
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
 if (FILE_PLAN?.runs.length) {
+  LAYERS.add('flakyRerunFiles'); // GATE-COUNT-1
   console.log(
     `FLAKY CHECK: running only the ${FILE_PLAN.files.length} red test file(s) once more on the same commit ` +
       `${String(START.sha).slice(0, 12)}: ${TF.filesText(FILE_PLAN.files)}`,
@@ -2580,7 +2596,7 @@ if (RERUN.commands.length) {
   }
 }
 
-const QUAR = require('./lib/quarantine.js').applyToRun({ config: K, folder: require('./lib/queueConfig.js').dataFolder(), failed: failedGates, filesOf: (c) => { const f = failingByCommand.get(c); if (!Array.isArray(f)) return null; const still = f.filter((x) => !fileRerunRed || fileRerunRed.includes(x)); return still.length ? still : null; }, outputOf: (c) => outputByCommand.get(c) ?? null, notEligible: (c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c) || Boolean(dbRefusal(c)), timedOut: timedOutAny }); for (const t of QUAR.lines) { console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); } if (QUAR.green) { failedGates.length = 0; failedCount = 0; fileRerunRed = null; }
+const QUAR = require('./lib/quarantine.js').applyToRun({ config: K, folder: require('./lib/queueConfig.js').dataFolder(), failed: failedGates, filesOf: (c) => { const f = failingByCommand.get(c); if (!Array.isArray(f)) return null; const still = f.filter((x) => !fileRerunRed || fileRerunRed.includes(x)); return still.length ? still : null; }, outputOf: (c) => outputByCommand.get(c) ?? null, notEligible: (c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c) || Boolean(dbRefusal(c)), timedOut: timedOutAny }); for (const t of QUAR.lines) { console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); } if (QUAR.green) { failedGates.length = 0; failedCount = 0; fileRerunRed = null; LAYERS.add('quarantine'); }
 // FAILFAST-RERUN-1 (A4), fail closed: a run never ends green while a command its fail-fast skipped never ran (a
 // quarantine that greened the red command, or any path that cleared the red without the skipped commands running).
 if (!failedGates.length && skippedAfterRed.length) {
