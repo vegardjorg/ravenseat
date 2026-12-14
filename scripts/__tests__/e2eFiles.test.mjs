@@ -92,6 +92,30 @@ describe('the baseline file', () => {
     baseline({ max: 3, reasons: [{ file: 'tests/orchestrator/__tests__/c.test.ts', reason: 'a new CLI command has no E2E file yet' }] });
     expect(checkE2eFiles(repo)).toEqual([]);
   });
+
+  it('cicd-RV4: a reason must name an existing E2E file, once', () => {
+    put('tests/orchestrator/__tests__/c.test.ts', PURE);
+    const c = 'tests/orchestrator/__tests__/c.test.ts';
+    baseline({ max: 3, reasons: [{ file: 'tests/orchestrator/__tests__/madeUp.test.ts', reason: 'x' }] });
+    expect(checkE2eFiles(repo)).toEqual([
+      `e2eFiles: reasons[0] names tests/orchestrator/__tests__/madeUp.test.ts, which is not an E2E test file: remove the entry from ${BASELINE_REL}, or fix its path`,
+    ]);
+    baseline({ max: 3, reasons: [{ file: 'tests/orchestrator/lib/__tests__/pure.test.ts', reason: 'a unit file is not counted' }] });
+    expect(checkE2eFiles(repo)[0]).toContain('reasons[0] names tests/orchestrator/lib/__tests__/pure.test.ts, which is not an E2E test file');
+    baseline({ max: 3, reasons: [{ file: c, reason: 'x' }, { file: `./${c}`, reason: 'y' }] });
+    expect(checkE2eFiles(repo)).toEqual([`e2eFiles: reasons[1] names ${c} a second time: one entry per file`]);
+  });
+});
+
+describe('an unreadable test file (cicd-RV4)', () => {
+  it('listE2eFiles throws an Error naming the file; checkE2eFiles turns it into a guard message', () => {
+    const read = (f, enc) => {
+      if (String(f).replace(/\\/g, '/').endsWith('lib/__tests__/b.test.ts')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return fs.readFileSync(f, enc);
+    };
+    expect(() => listE2eFiles(repo, { read })).toThrow('cannot read tests/orchestrator/lib/__tests__/b.test.ts: EACCES');
+    expect(checkE2eFiles(repo, [], { read })).toEqual(['e2eFiles: cannot read tests/orchestrator/lib/__tests__/b.test.ts: EACCES']);
+  });
 });
 
 describe('in precheck-guards checkFiles', () => {

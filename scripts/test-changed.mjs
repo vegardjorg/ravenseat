@@ -3007,6 +3007,14 @@ function scanCacheFile() {
 /** Scan cache files kept in the folder: the current script version's and the most recently used other one. */
 const SCAN_CACHE_KEEP = 2;
 const SCAN_CACHE_NAME = /^test-pick-scan(-[0-9a-z]{1,8})?\.json$/;
+/** A temp file a failed saveScanCache left behind (`<file>.<pid>.<ms>.tmp`). */
+const SCAN_CACHE_TMP = /^test-pick-scan(-[0-9a-z]{1,8})?\.json\.\d+\.\d+\.tmp$/;
+/**
+ * cicd-RV4 (SCAN-SALT-1 review): a cache file (or temp file) used within this many ms is never pruned, so three or
+ * more script versions in use at once (main plus two old worktrees) no longer evict each other's cache on every run,
+ * and a run never deletes a file another run is reading or writing right now.
+ */
+export const SCAN_CACHE_GRACE_MS = 10 * 60_000;
 
 /**
  * SCAN-SALT-1: the scan cache file for one script version (`salt`), in the git common dir `dir`. Each version has its
@@ -3021,14 +3029,18 @@ export function scanCacheFileIn(dir, salt) {
 /**
  * SCAN-SALT-1: keeps the newest SCAN_CACHE_KEEP scan cache files next to `file` (the current one always, touched so
  * that a run with only hits counts as recent use) and deletes the rest, the old unsalted test-pick-scan.json too.
+ * A file used within `graceMs` is kept even past `keep`, and leftover temp files older than that are deleted.
  * Never throws: the cache is an optimization.
  */
-export function pruneScanCaches(file, keep = SCAN_CACHE_KEEP) {
+export function pruneScanCaches(file, keep = SCAN_CACHE_KEEP, { graceMs = SCAN_CACHE_GRACE_MS, now = Date.now() } = {}) {
   const dir = path.dirname(file);
   const own = path.basename(file);
   let names;
+  let tmps;
   try {
-    names = fs.readdirSync(dir).filter((n) => SCAN_CACHE_NAME.test(n));
+    const all = fs.readdirSync(dir);
+    names = all.filter((n) => SCAN_CACHE_NAME.test(n));
+    tmps = all.filter((n) => SCAN_CACHE_TMP.test(n));
   } catch {
     return; // error-ignored: no cache folder yet: nothing to prune
   }
@@ -3052,7 +3064,12 @@ export function pruneScanCaches(file, keep = SCAN_CACHE_KEEP) {
     .map((n) => ({ n, t: mtime(n) }))
     .sort((a, b) => b.t - a.t)
     .map((x) => x.n);
-  const drop = [...others.slice(Math.max(0, keep - 1)), ...names.filter((n) => n === 'test-pick-scan.json')];
+  const stale = (n) => now - mtime(n) > graceMs; // a gone file (mtime 0) is stale; its removal is a no-op
+  const drop = [
+    ...others.slice(Math.max(0, keep - 1)).filter(stale),
+    ...names.filter((n) => n === 'test-pick-scan.json'),
+    ...tmps.filter(stale),
+  ];
   for (const n of drop) {
     try {
       fs.rmSync(path.join(dir, n), { force: true });
