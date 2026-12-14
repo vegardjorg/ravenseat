@@ -79,6 +79,12 @@ const SHAPES = [
     test: (c) => /\b(sed|awk)\b[^|;&]*\s-i\b/.test(c) && (/\r?\n/.test(c) || /\\\\n/.test(c)),
     fix: 'use the Edit tool for multi-line or escaped replacements',
   },
+  {
+    // 14.12: a hand `git worktree remove` asked for approval in auto mode and stopped the queue for 3 h 10 min.
+    kind: 'hand worktree removal',
+    test: (c, u) => /\bgit\b(\s+-C\s+\S+)?\s+worktree\s+remove\b/.test(u),
+    fix: 'do not remove worktrees by hand: the after-merge sweep and `ravenseat tidy` (or `ravenseat tidy --worktree <path> --execute`) remove them safely',
+  },
 ];
 
 /** The first dialog-prone shape in a shell command, or null. */

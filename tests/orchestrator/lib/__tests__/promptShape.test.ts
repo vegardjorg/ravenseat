@@ -22,6 +22,14 @@ describe('promptShape (DIALOG-1)', () => {
     expect(shapeOf("node -e \"fs.createWriteStream('f').write('x')\"")?.kind).toBe('inline script that writes files');
   });
 
+  it('denies a hand worktree removal (14.12: a dialog stopped the queue 3 h), not a list or a prune', () => {
+    expect(shapeOf('git worktree remove c:/p/.claude/worktrees/agent-1')?.kind).toBe('hand worktree removal');
+    expect(shapeOf('git -C c:/p worktree remove --force x')?.kind).toBe('hand worktree removal');
+    expect(shapeOf('git worktree list')).toBeNull();
+    expect(shapeOf('git worktree prune')).toBeNull();
+    expect(shapeOf("git commit -m 'git worktree remove' -- f")).toBeNull();
+  });
+
   it('lets plain commands through', () => {
     for (const ok of [
       'git status --short',
