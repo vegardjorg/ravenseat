@@ -32,9 +32,9 @@ const QUEUE_HOOKS = [
     events: ['PreCompact', 'SessionStart'],
     what: 'recovery after compaction',
   },
-  { file: 'hook-effort.mjs', events: ['UserPromptSubmit'], what: 'thinking level' },
   { file: 'hook-session-end.mjs', events: ['SessionEnd'], what: 'session cost at session end' },
-  { file: 'hook-context.mjs', events: ['UserPromptSubmit'], what: 'context warning' },
+  // HOOK-MERGE-1: the context hook also records the thinking level (its former own hook is folded in).
+  { file: 'hook-context.mjs', events: ['UserPromptSubmit'], what: 'context warning and thinking level' },
 ];
 
 /**

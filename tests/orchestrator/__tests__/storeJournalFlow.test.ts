@@ -199,9 +199,11 @@ describe('store transactions through the CLI', () => {
   it('receive checks the owner rows under the queue lock, after a stopped commit is finished (rest4)', () => {
     const p = project();
     // On disk: task X with an owner row the owner log does not hold yet. The stopped commit records it.
-    const q = JSON.parse(fs.readFileSync(path.join(p.data, 'queue.json'), 'utf8'));
-    q.tasks.push({ id: 'X', title: 'Task X', status: 'running', project: 'p', class: 'K', added_by: 'owner', added_at: '2026-11-30T10:00:00.000Z' });
-    fs.writeFileSync(path.join(p.data, 'queue.json'), JSON.stringify(q));
+    const { queue: q } = seedQueue(p.data, {
+      mode: 'lite',
+      projects: { p: { title: 'P' } },
+      tasks: [{ id: 'X', title: 'Task X', status: 'running', project: 'p', class: 'K', added_by: 'owner', added_at: '2026-11-30T10:00:00.000Z' }],
+    });
     fs.writeFileSync(path.join(p.data, 'owner-log.json'), JSON.stringify({ version: 1, since: '2026-11-01T00:00:00.000Z', entries: [] }));
     const rows = OL.rowsOf(q, 'X');
     expect(rows.length).toBe(1);
@@ -314,18 +316,21 @@ describe('store transactions through the CLI', () => {
 
 // ---- The real write, killed (fix round jrn-r1) ------------------------------------------------------------------------
 
-/** A data folder where the next queue write archives D-1 (done long ago) and records an owner row: three targets. */
-function archiving(config: object = {}) {
+/**
+ * A data folder where the next queue write archives D-1 (done long ago) and records an owner row: three targets.
+ * `more` are tasks added after D-1 in the start state.
+ */
+function archiving(config: object = {}, more: object[] = []) {
   const p = project({ history: { archiveDoneAfterDays: 1 }, ...config });
   const old = '2026-01-01T00:00:00.000Z';
-  const queue = {
-    limits: {},
-    resolved: [],
+  seedQueue(p.data, {
+    mode: 'lite',
     projects: { p: { title: 'P' } },
-    tasks: [{ id: 'D-1', title: 'Done long ago', status: 'done', project: 'p', class: 'K', done: old }],
-    terminal_since: { 'D-1': old },
-  };
-  fs.writeFileSync(path.join(p.data, 'queue.json'), JSON.stringify(queue));
+    tasks: [{ id: 'D-1', title: 'Done long ago', status: 'done', project: 'p', class: 'K', done: old }, ...more],
+    extra: { terminal_since: { 'D-1': old } },
+    // added_at is a time the archive reads: D-1 is added long ago too.
+    now: old,
+  });
   fs.writeFileSync(path.join(p.data, 'owner-log.json'), JSON.stringify({ version: 1, since: old, entries: [] }));
   return p;
 }
@@ -413,11 +418,10 @@ describe('the real queue write, killed at each point of its commit', () => {
     ['store.journalRecover report', { store: { journalRecover: 'report' } }, undefined],
     ['auto, and the recovery at the lock fails', {}, ARCHIVE_EPERM],
   ])('%s: owner-log accept refuses instead of writing past the kept journal; doctor --fix finishes it', (_name, config, acceptCrash) => {
-    const p = archiving(config);
     // X-1 has an owner row the log does not have yet: the owner accepts it below.
-    const q = readJson(p.data, 'queue.json');
-    q.tasks.push({ id: 'X-1', title: 'Added by the owner', status: 'waiting', project: 'p', class: 'K', added_by: 'owner', added_at: '2026-01-02T00:00:00.000Z' });
-    fs.writeFileSync(path.join(p.data, 'queue.json'), JSON.stringify(q));
+    const p = archiving(config, [
+      { id: 'X-1', title: 'Added by the owner', status: 'waiting', project: 'p', class: 'K', added_by: 'owner', added_at: '2026-01-02T00:00:00.000Z' },
+    ]);
     p.run(FIRST, 'journal');
     expect(p.journal().length).toBe(1);
     const acc = p.run(['owner-log', 'accept', 'X-1', '--by', 'owner'], acceptCrash);

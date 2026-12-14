@@ -1020,10 +1020,10 @@ describe('settings and setup', () => {
       V.hooksCoverage({
         hooks: {
           ...fullSettings().hooks,
-          UserPromptSubmit: [{ hooks: [{ command: 'node tool/hook-effort.mjs' }] }],
+          UserPromptSubmit: [{ hooks: [{ command: 'node tool/hook-context.mjs' }] }],
         },
       }).missing,
-    ).toEqual(['hook-effort.mjs (UserPromptSubmit)', 'hook-context.mjs (UserPromptSubmit)']);
+    ).toEqual(['hook-context.mjs (UserPromptSubmit)']);
   });
 
   it('skills: the queue system\'s skills, and which are missing', () => {

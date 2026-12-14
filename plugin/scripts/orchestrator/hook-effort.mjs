@@ -3,37 +3,59 @@
 // queue.mjs can warn when the orchestrator is not running on medium (medium is the default; high/xhigh only when the owner
 // has confirmed). The level comes from the hook input (`effort.level`) or the env var CLAUDE_EFFORT. Writes only when the
 // data folder has a queue.json (the queue is set up), and never fails: a hook must not stop a message.
+//
+// HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the work is recordEffort below, and hook-context.mjs runs it in its own process on
+// every message, so a message starts one node process for both. Run as a script, this file is still the whole hook (the
+// same file written), for an install whose settings still list it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-// Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
-if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 
-let input = '';
-try {
-  input = fs.readFileSync(0, 'utf8');
-} catch {
-  /* no stdin */
+/**
+ * Write <dataFolder>/effort.json from one raw UserPromptSubmit payload (the parsed stdin JSON). Never throws.
+ * @param {object} data the raw hook payload
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function recordEffort(data, env = process.env) {
+  try {
+    // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
+    const h = require('./lib/clients/index.js').clientFor().hooks.read(data ?? {});
+    const level = h?.effort?.level ?? env.CLAUDE_EFFORT ?? null;
+    if (!level) return;
+    // The data folder in mainTree (config().root is mainTree, also from a worktree; QUEUE_FOLDER overrides).
+    const folder = require('./lib/queueConfig.js').dataFolder();
+    if (fs.existsSync(path.join(folder, 'queue.json'))) {
+      const out = { level, time: new Date().toISOString(), session: h?.session ?? null };
+      require('./lib/store/fileBackend.js').writeText(path.join(folder, 'effort.json'), JSON.stringify(out, null, 2), { mkdir: false });
+    }
+  } catch {
+    /* never stop the message */
+  }
 }
-try {
+
+/** True when this file is the process's own script (not imported by hook-context.mjs or a test). */
+function runAsHook() {
+  try {
+    const self = fileURLToPath(import.meta.url);
+    const arg = process.argv[1] ? fs.realpathSync(path.resolve(process.argv[1])) : '';
+    return path.resolve(arg).toLowerCase() === fs.realpathSync(self).toLowerCase();
+  } catch {
+    return false; // error-ignored: not sure, so no stdin read and no exit (an import never runs the hook)
+  }
+}
+
+if (runAsHook()) {
+  // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
+  if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
   let data = {};
   try {
-    data = JSON.parse(input || '{}');
+    data = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
   } catch {
-    /* invalid JSON: use the env var */
+    /* no stdin or invalid JSON: use the env var */
   }
-  // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
-  const h = require('./lib/clients/index.js').clientFor().hooks.read(data);
-  const level = h?.effort?.level ?? process.env.CLAUDE_EFFORT ?? null;
-  // The data folder in mainTree (config().root is mainTree, also from a worktree; QUEUE_FOLDER overrides).
-  const folder = require('./lib/queueConfig.js').dataFolder();
-  if (level && fs.existsSync(path.join(folder, 'queue.json'))) {
-    const out = { level, time: new Date().toISOString(), session: h?.session ?? null };
-    require('./lib/store/fileBackend.js').writeText(path.join(folder, 'effort.json'), JSON.stringify(out, null, 2), { mkdir: false });
-  }
-} catch {
-  /* never stop the message */
+  recordEffort(data);
+  process.exit(0);
 }
-process.exit(0);

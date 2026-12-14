@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
 function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
@@ -44,7 +45,7 @@ function project(
   if (pkg && lock) fs.writeFileSync(path.join(root, 'package-lock.json'), '{}');
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', loadGuard: { minFreeMemoryPct: null }, ...extra }));
   const env = childEnv({

@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 const QUEUE = path.join(PLUGIN, 'scripts', 'orchestrator', 'queue.mjs');
@@ -41,7 +42,7 @@ function project(tasks: object[]) {
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
   const write = (t: object[]) =>
-    fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: t, projects: {} }));
+    seedQueue(data, { projects: {}, tasks: t.map((x) => ({ title: 'T', domain: 'd', class: 'K', mission: 'm', ...x })) });
   write(tasks);
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }));

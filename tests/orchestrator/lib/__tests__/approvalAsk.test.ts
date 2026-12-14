@@ -534,3 +534,60 @@ describe('PERM-10: one ask per batch call', () => {
     expect(f.reason.match(/from the main session/g)).toHaveLength(1);
   });
 });
+
+// OWNER-SAID (owner 10.12): with approvals.ask off the owner's yes in the chat is the owner's word; --owner-said keeps
+// the confirming chat line with the change, for troubleshooting. Optional: without it nothing changes.
+describe('OWNER-SAID: the owner\'s confirming chat line', () => {
+  const R = 'raven' + 'seat';
+  it('ownerSaidSplit takes the flag and its line out of the arguments, so the line is never a positional', () => {
+    expect(AA.ownerSaidSplit(['resolve', 'Q-1', '--by', 'owner', '--owner-said', 'yes, take option B'])).toEqual({
+      args: ['resolve', 'Q-1', '--by', 'owner'],
+      said: 'yes, take option B',
+    });
+    expect(AA.ownerSaidSplit(['approve', '--owner-said=ok go', 'T-1', '--by', 'owner'])).toEqual({
+      args: ['approve', 'T-1', '--by', 'owner'],
+      said: 'ok go',
+    });
+    // The last one wins; an empty one keeps the earlier line.
+    expect(AA.ownerSaidSplit(['x', '--owner-said', 'first', '--owner-said', 'second', '--owner-said='])).toEqual({ args: ['x'], said: 'second' });
+  });
+  it('a flag with no value is dropped and the next flag stays; no flag leaves the arguments as they are', () => {
+    expect(AA.ownerSaidSplit(['approve', 'T-1', '--owner-said', '--by', 'owner'])).toEqual({ args: ['approve', 'T-1', '--by', 'owner'], said: null });
+    expect(AA.ownerSaidSplit(['approve', 'T-1', '--owner-said'])).toEqual({ args: ['approve', 'T-1'], said: null });
+    expect(AA.ownerSaidSplit(['show', 'T-1', '--json'])).toEqual({ args: ['show', 'T-1', '--json'], said: null });
+    expect(AA.ownerSaidSplit(undefined)).toEqual({ args: [], said: null });
+  });
+  it('the stored line has no control characters, folded whitespace and a length cap', () => {
+    expect(AA.ownerSaidText('  ja,\n\tkjør\u0007 den  ')).toBe('ja, kjør den');
+    const long = AA.ownerSaidText('y'.repeat(AA.OWNER_SAID_MAX + 50));
+    expect(long).toHaveLength(AA.OWNER_SAID_MAX);
+    expect(long.endsWith('…')).toBe(true);
+    expect(AA.ownerSaidText(null)).toBe('');
+  });
+  it('ownerSaidEntry gives owner_said only to the owner\'s change with a line', () => {
+    expect(AA.ownerSaidEntry('owner', 'yes')).toEqual({ owner_said: 'yes' });
+    expect(AA.ownerSaidEntry(' theBoard ', 'yes')).toEqual({ owner_said: 'yes' });
+    expect(AA.ownerSaidEntry('ravenseat', 'yes')).toEqual({});
+    expect(AA.ownerSaidEntry(null, 'yes')).toEqual({});
+    expect(AA.ownerSaidEntry('owner', '   ')).toEqual({});
+    expect(AA.ownerSaidEntry('owner', undefined)).toEqual({});
+  });
+  it('the default reads the line from RAVENSEAT_OWNER_SAID (the CLI sets it from the flag)', () => {
+    const before = process.env[AA.OWNER_SAID_ENV];
+    try {
+      process.env[AA.OWNER_SAID_ENV] = 'ok, merge it';
+      expect(AA.ownerSaidEntry('owner')).toEqual({ owner_said: 'ok, merge it' });
+      delete process.env[AA.OWNER_SAID_ENV];
+      expect(AA.ownerSaidEntry('owner')).toEqual({});
+    } finally {
+      if (before === undefined) delete process.env[AA.OWNER_SAID_ENV];
+      else process.env[AA.OWNER_SAID_ENV] = before;
+    }
+  });
+  it('with approvals.ask off the flag adds no question; on, --by owner asks as before', () => {
+    const line = `${R} approve T-1 --by owner --owner-said "yes, approve T-1"`;
+    expect(AA.overrideFinding(line, { ask: false, boardPort: 2000 })).toBeNull();
+    expect(AA.overrideFinding(`${R} show T-1 --owner-said "fine"`, { ask: true, boardPort: 2000 })).toBeNull();
+    expect(AA.overrideFinding(line, { ask: true, boardPort: 2000 })).toMatchObject({ decision: 'ask', rule: 'override-by-owner' });
+  });
+});

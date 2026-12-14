@@ -1211,6 +1211,7 @@ function logChange(reg, { by = null, action, changes, now = new Date().toISOStri
     by: String(by ?? '').trim() || 'unknown',
     action: String(action ?? 'unknown'),
     changes: cloneJson(changes),
+    ...require('./approvalAsk.js').ownerSaidEntry(by),
   };
   log.push(entry);
   reg.changelog = log.slice(-CHANGELOG_MAX);

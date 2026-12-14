@@ -17,6 +17,7 @@ import { cleanEnv } from '../../__tests__/helpers/runNode';
 import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, segments } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 import { forMode } from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const PG = { knownPackageIn, npxDir };
 
@@ -767,7 +768,7 @@ describe('known packages: package.json, node_modules/.bin, every folder up to th
     fs.writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ dependencies: { [UNKNOWN]: '*', eslint: '*' } }));
     const q = path.join(root, 'q');
     fs.mkdirSync(q);
-    fs.writeFileSync(path.join(q, 'queue.json'), JSON.stringify({ tasks: [] }));
+    seedQueue(q);
     return { root, repo, stub, scratch, wt, outside, q };
   };
   afterAll(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
@@ -1668,6 +1669,16 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     // agentGuard.queueRules off still never lets an agent change a setting.
     for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
+  });
+  it('PC-1b: the read-only plan cleanup is free; the writing plan sub-words stay denied', () => {
+    for (const c of [`${R} plan cleanup`, `${R} plan cleanup --json`, `${R} plan show`, `${R} plan get P-1`])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }]) expect(answer(c, ctx), c).toBeNull();
+    for (const c of [`${R} plan new P-9 --title x`, `${R} plan edit P-1 --status done`, `${R} plan accept P-1`, `${R} plan undo`])
+      expect(answer(c), c).toBe('deny queue-command');
+  });
+  it('OWNER-SAID: a queue agent never records the owner\'s word, also on an allowed command or relaxed', () => {
+    for (const c of [`${R} question T-1 --text x --owner-said "yes"`, `${R} deliver T-1 --owner-said=ok`, `${R} show --owner-said yes`])
+      for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
   });
   it('FR-6: the unread-queue deny names the way out', () => {
     // The unread part in its own segment (a `$` in the queue call itself is denied first, fix round 2).

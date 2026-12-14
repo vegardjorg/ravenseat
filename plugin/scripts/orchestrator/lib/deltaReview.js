@@ -9,7 +9,10 @@
 //   - the base was not merged into the branch since (the same merge base): otherwise the delta would carry the base's
 //     changes too, so the whole package is made again;
 //   - the reviewed commit is an ancestor of the tip (no rewritten history);
-//   - a fix round (`resumed` reason fix) after that review: only then is there something to check against;
+//   - a fix round (`resumed` reason fix) after that review: only then is there something to check against; OR
+//     (REVIEW-SHA-1) no fix round, but commits after a review that is done (`reviewed`: every chosen reviewer reported
+//     for the reviewed commit and round, with no HIGH): merge says "review stale" then, and the new commits are all that
+//     is left to review;
 //   - every reviewer that runs now got the earlier package (`review_reviewers`): a new one sees the whole track.
 // The delta package: diff.patch and files/ hold only `git diff <review_sha>..<tip>`, previous-findings.md is the findings
 // file the fix round got, and diff-full.patch is the whole track diff for context. WHICH reviewers run, the DB objects,
@@ -24,11 +27,15 @@ const short = (sha) => String(sha ?? '').slice(0, 12);
 
 /**
  * The delta for this receive, or null with the reason the whole package is made.
+ * `reviewed`: is the review of `review_sha` done (a boolean, or a function asked only when it decides; the caller reads
+ * the reports, lib/reviewItems.js reviewComplete)? It lets commits after a done review without a fix round (a stale
+ * review) get a delta; without it they get the whole package, as before.
  * @param {{ o: object, tip: string, mergeBase: string|null, isAncestor: (a: string, b: string) => boolean,
- *   full?: boolean, partial?: boolean }} x
- * @returns {{ delta: null | { from: string, to: string, round: number|null, findings: string|null }, why: string|null }}
+ *   full?: boolean, partial?: boolean, reviewed?: boolean | (() => boolean) }} x
+ * @returns {{ delta: null | { from: string, to: string, round: number|null, findings: string|null, stale?: true },
+ *   why: string|null }}
  */
-function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, partial = false }) {
+function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, partial = false, reviewed = false }) {
   const whole = (why) => ({ delta: null, why });
   if (full) return whole('asked for the whole package (--full-review)');
   if (partial) return whole('a PARTIAL delivery gets the whole package');
@@ -49,7 +56,13 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
   const fixes = (Array.isArray(o.resumed) ? o.resumed : []).filter(
     (r) => r?.reason === 'fix' && (!Number.isFinite(since) || Date.parse(r.time ?? '') > since),
   );
-  if (!fixes.length) return whole('no fix round since the last review');
+  if (!fixes.length) {
+    // REVIEW-SHA-1: commits after the review with no fix round (merge stopped on "review stale"). Only a done review of
+    // review_sha leaves just the new commits to review; an unfinished one would leave the commits before it unreviewed.
+    if (!(typeof reviewed === 'function' ? reviewed() === true : reviewed === true))
+      return whole('no fix round since the last review, and the last review is not done (a reviewer missing or a HIGH)');
+    return { delta: { from: o.review_sha, to: tip, round: null, findings: null, stale: true }, why: null };
+  }
   const last = fixes[fixes.length - 1];
   return {
     delta: { from: o.review_sha, to: tip, round: last.round ?? null, findings: last.findings ?? null },
@@ -58,16 +71,46 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
 }
 
 /**
+ * The fix rounds (`resumed` reason fix) started at or after `time`; every one when `time` is missing or unreadable.
+ * At or after: lib/reviewItems.js roundOf counts the ones strictly before, so the two never disagree on a round.
+ */
+function fixesAfter(resumed, time) {
+  const t = Date.parse(time ?? '');
+  return (Array.isArray(resumed) ? resumed : []).filter(
+    (r) => r?.reason === 'fix' && (!Number.isFinite(t) || !(Date.parse(r.time ?? '') < t)),
+  ).length;
+}
+
+/**
  * What receive saves on the task after it made the package: the tip it covered, the merge base, when, and the reviewers
  * that got it. null when no reviewer runs: nothing was reviewed, so the next round must not be a delta from here.
+ * `prev` (the task before this receive): a receive again on the same tip with the same reviewers and no fix round since
+ * keeps its review_at, so the reports already written for that review still count (audit 11.12). A fix round since is
+ * a new review round (REVIEW-SHA-1): the time is new, so the round lib/reviewItems.js gateOf reads from review_at is the
+ * round the reviewer prompts were bound to.
  */
-function reviewRecord({ tip, mergeBase, now, reviewers }) {
+function reviewRecord({ tip, mergeBase, now, reviewers, prev = null }) {
   if (!Array.isArray(reviewers) || !reviewers.length) return null;
-  return { review_sha: tip, review_base: mergeBase, review_at: now, review_reviewers: [...reviewers] };
+  const sorted = (x) => JSON.stringify([...(Array.isArray(x) ? x : [])].sort());
+  const same =
+    prev?.review_sha === tip &&
+    sorted(prev?.review_reviewers) === sorted(reviewers) &&
+    Number.isFinite(Date.parse(prev?.review_at ?? '')) &&
+    fixesAfter(prev?.resumed, prev.review_at) === 0;
+  return { review_sha: tip, review_base: mergeBase, review_at: same ? prev.review_at : now, review_reviewers: [...reviewers] };
 }
 
 /** The "Delta review" section of 00-package.md, as lines. */
 function packageSection(delta, { previousFindings = false } = {}) {
+  if (delta.stale)
+    return [
+      '',
+      '## Delta review (commits after the last review)',
+      '',
+      `The last review is done; this package holds only the commits after it: \`git diff ${short(delta.from)}..${short(delta.to)}\` (diff.patch and files/).`,
+      '- No fix round came between: review the new commits.',
+      '- `diff-full.patch`: the whole track diff against the base, for context only. Read it only when a finding needs it.',
+    ];
   return [
     '',
     `## Delta review (after fix round ${delta.round ?? '?'})`,
@@ -82,6 +125,11 @@ function packageSection(delta, { previousFindings = false } = {}) {
 
 /** The reviewer prompt line for a delta review. */
 function reviewerLine(delta) {
+  if (delta.stale)
+    return (
+      'This is a delta review: the last review is done, and diff.patch holds only the commits after it. ' +
+      'Review the new commits; diff-full.patch is context only.'
+    );
   return (
     `This is a delta review after fix round ${delta.round ?? '?'}: diff.patch holds only the commits since the last review. ` +
     'Check that the findings in previous-findings.md are fixed and review the new commits; diff-full.patch is context only.'

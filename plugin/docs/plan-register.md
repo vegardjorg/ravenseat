@@ -71,6 +71,8 @@ undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.
 | `plan checkpoint [--plan <id>] [--smallest] [--stage a,b] [--success "…"] [--json]` | The staging offer and the checkpoint question (see Staged queueing; read-only) |
 | `plan postcheck [--json]` | Built plans against their estimates, and the record per size (see Follow-up after building; read-only) |
 | `plan challenge <id> [--answer <file>] [--json]` | The devil's advocate brief for a plan, or with `--answer` the checked objections appended under its decision section (see Devil's advocate) |
+| `plan cleanup [--json]` | One computed verdict per entry that is not dropped, each with one line of evidence (see Cleaning up the register; read-only, queue agents may run it) |
+| `add --file task.json --plan <id> --proposed` | A task linked to a plan entry, added as a proposal that waits for your approve (see Cleaning up the register) |
 
 ## Decide before you build
 
@@ -121,6 +123,33 @@ agent gets only the decision section and the code, not the investigation, and an
 objections and the cheapest test that would show the plan is wrong. `plan challenge <id>` prints the brief, and
 `plan challenge <id> --answer <file>` checks the shape and appends it under the section. It costs one agent run per
 use, so it is off; the "strongest case against" in the decision section comes first.
+
+## Cleaning up the register
+
+The register grows with findings and ideas that get built, fixed or forgotten. `plan cleanup` reads what is already
+known and gives each entry that is not dropped one verdict with one line of evidence. It writes nothing and starts no
+agent; dropped entries are counted, not listed. The first verdict that applies wins, in this order:
+
+| Verdict | When | What to do |
+|---|---|---|
+| in queue | A linked task is open (waiting, running, picked, review, blocked or proposed); the ids | Nothing yet |
+| built? close | Every linked task is done, or a commit on the base branch names the entry id (the sha) | Close |
+| maybe fixed | A file the finding names changed after the finding was last reported | Close, after a look |
+| dead source path | A source path that does not exist (as in `plan check`) | Edit the entry |
+| anchor without heading | A source anchor that finds no heading (as in `plan check`) | Edit the entry |
+| possible duplicate | Looks like another entry (as in `plan check`) | Combine |
+| add-as-task candidate | Maturity ready or planned, and no linked task | Add as task |
+| stale? | No change and no linked task for over 30 days | Keep, or close |
+| no action | Nothing to say | |
+
+"Does the code cover this plan?" is never computed. **Ask an agent** on the board adds a proposed read-only task
+(`ASK-…`) linked to the entry; its answer is recorded with `plan verify <id> --findings "COVERED|PARTLY|NOT COVERED: …"`,
+and the next cleanup shows it: COVERED gives "built? close", PARTLY or NOT COVERED gives "add-as-task candidate". An
+answer older than the entry's last finished task no longer counts.
+
+**Add to queue.** A plan entry becomes a task with `ravenseat add --file task.json --plan <id> --proposed`: the task
+is linked to the entry (so the entry shows "in queue") and is always a proposal, so it starts only after your approve.
+On the board this is the **Add to queue** form (see [the board](board.md#clean-up-plans-and-add-to-queue)).
 
 ## Findings
 

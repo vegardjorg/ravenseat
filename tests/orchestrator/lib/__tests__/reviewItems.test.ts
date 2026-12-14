@@ -230,7 +230,7 @@ describe('the merge gate', () => {
         { type: 'reviewer', time: '2026-11-16T09:50:00.000Z', report: report('FINDINGS H=0 M=0 L=0') },
       ],
     });
-    expect(g).toEqual({ missing: [], high: [] });
+    expect(g).toMatchObject({ missing: [], high: [], stale: null });
   });
 
   it('the light review is advice: reviewer-light missing or with H does not stop the merge, a class reviewer does', () => {
@@ -239,14 +239,137 @@ describe('the merge gate', () => {
       since: '2026-11-16T09:00:00.000Z',
       reports: [{ type: 'reviewer-light', time: '2026-11-16T09:10:00.000Z', report: report('FINDINGS H=1 M=0 L=0') }],
     });
-    expect(g).toEqual({ missing: ['reviewer'], high: [] });
-    expect(R.reviewGate({ required: ['reviewer-light'], since: null, reports: [] })).toEqual({ missing: [], high: [] });
+    expect(g).toMatchObject({ missing: ['reviewer'], high: [] });
+    expect(R.reviewGate({ required: ['reviewer-light'], since: null, reports: [] })).toMatchObject({ missing: [], high: [], stale: null });
   });
 
   it('no chosen reviewers is no requirement; requireFindings false turns the gate off', () => {
-    expect(R.reviewGate({ required: [], since: null, reports: [] })).toEqual({ missing: [], high: [] });
+    expect(R.reviewGate({ required: [], since: null, reports: [] })).toMatchObject({ missing: [], high: [], stale: null });
+    // No reviewer chosen: a moved tip is no stale review either.
+    expect(R.mergeGate({ review_sha: 'a'.repeat(40), review_at: NOW }, { tip: 'b'.repeat(40), reports: [] }).stale).toBeNull();
     expect(R.requireOn({})).toBe(true);
     expect(R.requireOn({ review: { requireFindings: false } })).toBe(false);
+  });
+});
+
+// REVIEW-SHA-1 (LOG-1, LOG-12 and B4 of the logic reviews 13.12 and 14.12): the review must cover the tip and the round.
+describe('the review binding: tip, commit and round', () => {
+  const report = (text: string) => RES.reportFindings(text);
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  const T1 = '2026-12-13T12:00:00.000Z';
+  const FIX = '2026-12-13T12:03:00.000Z';
+  const T2 = '2026-12-13T12:05:00.000Z';
+  const at = (iso: string, min: number) => new Date(Date.parse(iso) + min * 60_000).toISOString();
+  const clean = report('FINDINGS H=0 M=0 L=0');
+  const high = report('FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.ts | no check');
+  // Round 1 reviewed A at T1; a fix round at FIX; round 2 receive at T2 on B.
+  const round1 = { id: 'A', review_reviewers: ['reviewer'], review_sha: A, review_at: T1, resumed: [] as object[] };
+  const round2 = { ...round1, review_sha: B, review_at: T2, resumed: [{ reason: 'fix', time: FIX }] };
+
+  it('bindingLine and bindingOf: the line receive writes is read back; none, a short sha or two that disagree is null', () => {
+    const line = R.bindingLine({ sha: A, round: 2 });
+    expect(R.bindingOf(`You are reviewer for track A.\n${line}\n`)).toEqual({ sha: A, round: 2 });
+    expect(R.bindingOf('You are reviewer for track A.')).toBeNull();
+    expect(R.bindingOf(null)).toBeNull();
+    expect(R.bindingOf('Review binding: commit abc123, review round 1')).toBeNull();
+    expect(R.bindingOf(`${line}\n${R.bindingLine({ sha: B, round: 2 })}`)).toBeNull();
+    expect(R.bindingOf(`${line}\n${line}`)).toEqual({ sha: A, round: 2 });
+    // Fix round 1 (H1): the dispatch message is a pointer to the prompt that carries the binding on its own.
+    const msg = R.reviewerMessage('C:\\s\\rev-A\\reviewer-reviewer.md', line);
+    expect(msg).toMatch(/^Your review task is in C:\\s\\rev-A\\reviewer-reviewer\.md: read it first/);
+    expect(R.bindingOf(msg)).toEqual({ sha: A, round: 2 });
+    // The cost link still finds the task in it (the rev-<id> path).
+    const transcript = `${JSON.stringify({ type: 'user', message: { content: msg } })}\n`;
+    expect(RES.missionNamesTask(transcript, 'A')).toBe(true);
+  });
+
+  it('reportsOf reads the binding from the mission, never from the answer', () => {
+    const logic = {
+      REVIEWER_TYPES: ['reviewer'],
+      reportFindings: RES.reportFindings,
+      lastAnswer: (t: string) => t.split('||')[1],
+      firstUserMessage: (t: string) => t.split('||')[0],
+    };
+    const agents = [
+      { type: 'reviewer', row: { time: T2 }, text: `${R.bindingLine({ sha: A, round: 1 })}||FINDINGS H=0 M=0 L=0` },
+      { type: 'reviewer', row: { time: T2 }, text: `mission without a line||FINDINGS H=0 M=0 L=0\n${R.bindingLine({ sha: B, round: 2 })}` },
+    ];
+    const got = R.reportsOf(agents, ['reviewer'], logic);
+    expect(got.map((r: { bound: unknown }) => r.bound)).toEqual([{ sha: A, round: 1 }, null]);
+  });
+
+  it('gateOf reads the record: the chosen reviewers, the receive time, review_sha and the round at review_at', () => {
+    expect(R.gateOf(round2)).toEqual({ required: ['reviewer'], since: T2, sha: B, round: 2 });
+    expect(R.gateOf({ review_reviewers: ['reviewer'] })).toMatchObject({ sha: null, round: null });
+  });
+
+  it('acceptance 1: a commit after the review stops the merge as a stale review, the same tip passes', () => {
+    const reports = [{ type: 'reviewer', time: at(T1, 10), report: clean, bound: { sha: A, round: 1 } }];
+    const same = R.mergeGate(round1, { tip: A, reports });
+    expect(same).toMatchObject({ missing: [], high: [], stale: null });
+    expect(R.gateLines('A', same, { cli: 'ravenseat' })).toBeNull();
+    const moved = R.mergeGate(round1, { tip: B, reports });
+    expect(moved.stale).toEqual({ sha: A, tip: B });
+    const text = R.gateLines('A', moved, { cli: 'ravenseat' }).join('\n');
+    expect(text).toMatch(/review stale, receive again: the review covered aaaaaaaaaaaa and the branch is at bbbbbbbbbbbb/);
+    expect(text).toContain('ravenseat receive A (a delta review covers only the new commits)');
+    expect(text).toContain('--allow-unreviewed');
+    // A tip that could not be read is stale too (fail closed).
+    expect(R.mergeGate(round1, { tip: null, reports }).stale).toEqual({ sha: A, tip: null });
+  });
+
+  it('acceptance 2 (LOG-12): a round-1 reviewer ending after round 2 began does not count; round 2 still waits', () => {
+    const late = { type: 'reviewer', time: at(T2, 1), report: clean, bound: { sha: A, round: 1 } };
+    const g = R.mergeGate(round2, { tip: B, reports: [late] });
+    expect(g.missing).toEqual(['reviewer']);
+    expect(R.gateLines('A', g, { cli: 'ravenseat' }).join('\n')).toMatch(/only a report for commit bbbbbbbbbbbb, review round 2 counts/);
+    // The late report stays in the history with its own round and commit (the item keys and sha come from them).
+    expect(R.reportRound(round2, late)).toBe(1);
+    expect(R.reviewedSha(round2, late.time, late.bound)).toBe(A);
+    // The same commit in a later round (a fix round with no commit) is an earlier round's report too.
+    expect(R.mergeGate({ ...round2, review_sha: A }, { tip: A, reports: [late] }).missing).toEqual(['reviewer']);
+    // Round 2's own report passes.
+    const own = { type: 'reviewer', time: at(T2, 2), report: clean, bound: { sha: B, round: 2 } };
+    expect(R.mergeGate(round2, { tip: B, reports: [late, own] })).toMatchObject({ missing: [], high: [], stale: null });
+  });
+
+  it('acceptance 2, two clients in one role: the newest report of the current round decides, an earlier round never', () => {
+    const current = { type: 'reviewer', time: at(T2, 1), report: clean, bound: { sha: B, round: 2 } };
+    const lateOld = { type: 'reviewer', time: at(T2, 9), report: high, bound: { sha: A, round: 1 } };
+    // The old round's H, later than the current report, neither stops nor passes the gate in its place.
+    expect(R.mergeGate(round2, { tip: B, reports: [current, lateOld] })).toMatchObject({ missing: [], high: [] });
+    expect(R.mergeGate(round2, { tip: B, reports: [lateOld] }).missing).toEqual(['reviewer']);
+    // A second client of the current round with an H is the newest, so it stops.
+    const second = { ...current, time: at(T2, 5), report: high };
+    expect(R.mergeGate(round2, { tip: B, reports: [current, second] }).high).toEqual([{ type: 'reviewer', H: 1 }]);
+  });
+
+  it('a report without a binding never counts for the merge (fail closed); the board call without sha keeps the time rule', () => {
+    const unbound = { type: 'reviewer', time: at(T2, 1), report: clean, bound: null };
+    expect(R.mergeGate(round2, { tip: B, reports: [unbound] }).missing).toEqual(['reviewer']);
+    expect(R.progress({ required: ['reviewer'], since: T2, reports: [unbound] })).toMatchObject({ done: 1, total: 1 });
+    expect(R.progress({ ...R.gateOf(round2), reports: [unbound] })).toMatchObject({ done: 0, total: 1, missing: ['reviewer'] });
+  });
+
+  it('B4: an invalid or missing receive time with reviewers required is every reviewer missing, never every old report', () => {
+    const old = { type: 'reviewer', time: '2026-01-01T00:00:00.000Z', report: clean, bound: null };
+    for (const since of [null, 'not a time']) {
+      const g = R.reviewGate({ required: ['reviewer', 'reviewer-tests'], since, reports: [old] });
+      expect(g).toMatchObject({ missing: ['reviewer', 'reviewer-tests'], noSince: true });
+      expect(R.gateLines('A', g, { cli: 'ravenseat' }).join('\n')).toMatch(/no readable review time/);
+    }
+    const bound = { ...old, bound: { sha: A, round: 1 } };
+    expect(R.mergeGate({ ...round1, review_at: undefined }, { tip: A, reports: [bound] }).missing).toEqual(['reviewer']);
+  });
+
+  it('reviewComplete: every chosen reviewer reported for the recorded commit and round, with no HIGH', () => {
+    const own = { type: 'reviewer', time: at(T1, 2), report: clean, bound: { sha: A, round: 1 } };
+    expect(R.reviewComplete(round1, [own])).toBe(true);
+    expect(R.reviewComplete(round1, [{ ...own, report: high }])).toBe(false);
+    expect(R.reviewComplete(round1, [{ ...own, bound: null }])).toBe(false);
+    expect(R.reviewComplete({ ...round1, review_reviewers: ['reviewer', 'reviewer-tests'] }, [own])).toBe(false);
+    expect(R.reviewComplete({ ...round1, review_reviewers: [] }, [own])).toBe(false);
   });
 });
 

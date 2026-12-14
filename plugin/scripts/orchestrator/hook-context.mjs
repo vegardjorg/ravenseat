@@ -386,7 +386,15 @@ function merge(out, cost) {
 }
 
 async function main() {
-  const input = HK.read(await readIn());
+  const raw = await readIn();
+  // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the thinking level (hook-effort.mjs) is recorded here, in this process, on
+  // every message, instead of one node start of its own. First, so a message without a transcript still records it.
+  try {
+    (await import('./hook-effort.mjs')).recordEffort(raw);
+  } catch {
+    // error-ignored: the effort record never stops the message, as hook-effort.mjs did
+  }
+  const input = HK.read(raw);
   if (!input.transcript) return;
   const tail = readTail(input.transcript);
   const n = lastContext(tail);

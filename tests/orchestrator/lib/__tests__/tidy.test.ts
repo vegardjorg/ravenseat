@@ -487,3 +487,75 @@ describe('ravenseat tidy: Claude Code agent locks (TIDY-LOCK-1)', () => {
     expect(p.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
   });
 });
+
+describe('ravenseat tidy: the sweep after a merge (TIDY-AUTO)', () => {
+  const AGENT = 'claude agent agent-b3c7d591891494877 (pid 4343)';
+
+  it('removes every merged, clean worktree anywhere, with its branch; dirty, unmerged, locked, active and fresh ones stay', () => {
+    const p = project();
+    const gone = p.worktree('swept-1');
+    const agent = p.worktree('swept-agent-1');
+    p.g('worktree', 'lock', '--reason', AGENT, agent);
+    const dirty = p.worktree('dirty-s1');
+    fs.writeFileSync(path.join(dirty, 'wip.txt'), 'not committed\n');
+    const unmerged = p.worktree('unmerged-s1', { merged: false });
+    const locked = p.worktree('locked-s1');
+    p.g('worktree', 'lock', locked);
+    const active = p.worktree('queue-S-1');
+    const tasks = [{ id: 'S-1', status: 'review', branch: 'queue-S-1' }];
+
+    const lines = T.sweepAfterMerge(p.opts({ tasks }));
+    expect(lines.join('\n')).toMatch(/Tidy sweep: 2 merged, clean worktree\(s\)/);
+    for (const wt of [gone, agent]) expect(fs.existsSync(wt), wt).toBe(false);
+    for (const wt of [dirty, unmerged, locked, active]) expect(fs.existsSync(wt), wt).toBe(true);
+    expect(p.branches()).not.toContain('swept-1');
+    expect(p.branches()).toContain('unmerged-s1');
+    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
+    expect(JSON.parse(fs.readFileSync(path.join(p.data, T.SWEEP_MARKER), 'utf8'))).toMatchObject({ done: true, worktrees: 2 });
+  });
+
+  it('keeps the age rule: a merged worktree changed below tidy.minAgeHours stays', () => {
+    const p = project();
+    const fresh = p.worktree('fresh-s2');
+    expect(T.sweepAfterMerge(p.opts({ minAgeHours: 3 }))).toEqual([]);
+    expect(fs.existsSync(fresh)).toBe(true);
+  });
+
+  it('throttled by the marker to once per 30 minutes (a constant, no setting)', () => {
+    const p = project();
+    expect(T.SWEEP_EVERY_MINUTES).toBe(30);
+    const a = p.worktree('throttle-a');
+    const now = Date.parse('2026-12-14T12:00:00Z');
+    expect(T.sweepAfterMerge(p.opts({ now }))).toHaveLength(1);
+    expect(fs.existsSync(a)).toBe(false);
+    const b = p.worktree('throttle-b');
+    expect(T.sweepAfterMerge(p.opts({ now: now + 10 * 60e3 }))).toEqual([]);
+    expect(fs.existsSync(b)).toBe(true);
+    expect(T.sweepAfterMerge(p.opts({ now: now + 31 * 60e3 }))).toHaveLength(1);
+    expect(fs.existsSync(b)).toBe(false);
+  });
+
+  it('lazyStatus gives the same reasons as the full scan', () => {
+    const p = project();
+    p.worktree('same-1');
+    const d = p.worktree('same-dirty');
+    fs.writeFileSync(path.join(d, 'wip.txt'), 'x\n');
+    p.worktree('same-unmerged', { merged: false });
+    const reasons = (o: object) =>
+      T.scan(p.opts({ sizes: false, ...o })).worktrees.map((w: { path: string; reason: string }) => `${path.basename(w.path)}=${w.reason}`).sort();
+    expect(reasons({ lazyStatus: true })).toEqual(reasons({}));
+    expect(reasons({ lazyStatus: true, minAgeHours: 3 })).toEqual(reasons({ minAgeHours: 3 }));
+  });
+
+  it('sweepDue: no marker, a broken one or one from the future is due; a recent one is not', () => {
+    const p = project();
+    const now = Date.now();
+    expect(T.sweepDue(p.data, 30, now)).toBe(true);
+    fs.writeFileSync(path.join(p.data, T.SWEEP_MARKER), '{broken');
+    expect(T.sweepDue(p.data, 30, now)).toBe(true);
+    fs.writeFileSync(path.join(p.data, T.SWEEP_MARKER), JSON.stringify({ at: new Date(now - 60e3).toISOString() }));
+    expect(T.sweepDue(p.data, 30, now)).toBe(false);
+    fs.writeFileSync(path.join(p.data, T.SWEEP_MARKER), JSON.stringify({ at: new Date(now + 3600e3).toISOString() }));
+    expect(T.sweepDue(p.data, 30, now)).toBe(true);
+  });
+});

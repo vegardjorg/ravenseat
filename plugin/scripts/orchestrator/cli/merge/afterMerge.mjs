@@ -291,6 +291,11 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
       console.log(`Tidy: the cleanup failed, the merge stands: ${e?.message ?? e}`);
     }
   }
+  try {
+    for (const line of require('./lib/tidy.js').sweepAfterMerge(tidyOptions({ unlockAgentLocked: true }))) console.log(line);
+  } catch (e) {
+    console.log(`Tidy sweep: failed, the merge stands: ${e?.message ?? e}`);
+  }
   // Claude Code leaves a worktree-agent-* branch per agent; once merged with no worktree, nothing is on it that the base lacks.
   const gone = G.mergedAgentBranches(git, BASE).filter((b) => git(['branch', '-d', b]) != null);
   if (gone.length) console.log(`Agent branches: ${gone.length} merged one(s) deleted.`);

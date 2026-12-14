@@ -27,6 +27,8 @@
 //     there and never deletes it (cleanCopies). The removal belongs to GOS-1's own sweep (pid and age rules).
 //
 // tidyWorktree() is the one-worktree form (`tidy --worktree <path>`, FR-18): the same rules without the age rule.
+// sweepAfterMerge() (TIDY-AUTO) is execute() after a merge: every rule including the age rule, git status only of
+// candidates (lazyStatus), at most every 30 minutes (<dataFolder>/tidy-sweep.json).
 //
 // Pure where it can be: scan() and the removers take every input as a parameter (main, base, prefix, tasks, cwd), so
 // the tests run against temporary repos. Used by cli/tidy.mjs, cli/doctor.mjs (the INFO row), cli/merge.mjs
@@ -313,6 +315,17 @@ function scan(o) {
       bytes: 0,
       capped: false,
     };
+    // TIDY-AUTO: lazyStatus (the sweep after a merge) asks git status only of a worktree every other rule lets go, so a
+    // sweep over 150 worktrees pays one status per candidate, not one per worktree. The reason is the same either way.
+    // (recent is checked after dirty in keepReason, so a recent worktree still gets its status: same reason.)
+    if (!isMain && !missing && o.lazyStatus) {
+      const other = keepReason({ ...f, dirty: 0, recent: false });
+      if (other !== null) {
+        f.reason = other;
+        f.removable = false;
+        return f;
+      }
+    }
     if (!isMain && !missing) {
       const s = gitIn(w.path)(['status', '--porcelain']);
       // Only an untracked line (`?? <path>`) on the allowlist is left out, and only on a merged worktree; a tracked
@@ -574,6 +587,64 @@ function tidyBranch(branch, o) {
 }
 
 /**
+ * TIDY-AUTO: the sweep's marker in the data folder ({ at, done, worktrees, branches, stopped }) and its interval. A
+ * constant, not a setting (scope freeze 14.12: no new non-risk settings); o.everyMinutes exists for the tests only.
+ */
+const SWEEP_MARKER = 'tidy-sweep.json';
+const SWEEP_EVERY_MINUTES = 30;
+
+/** true when no sweep ran in the last `everyMinutes` (no marker, or one that does not parse, counts as due). */
+function sweepDue(dataFolder, everyMinutes, now = Date.now()) {
+  if (!dataFolder || everyMinutes <= 0) return true;
+  try {
+    const at = Date.parse(JSON.parse(fs.readFileSync(path.join(dataFolder, SWEEP_MARKER), 'utf8')).at);
+    return !Number.isFinite(at) || now - at >= everyMinutes * 60e3 || at > now;
+  } catch {
+    return true;
+  }
+}
+
+function writeSweepMarker(dataFolder, row) {
+  if (!dataFolder) return;
+  try {
+    // The store's atomic writer (unique tmp name, rename): a marker cut half way would only mean one sweep too many.
+    require('./store/fileBackend.js').writeText(path.join(dataFolder, SWEEP_MARKER), JSON.stringify(row) + '\n');
+  } catch {
+    // error-ignored: without the marker the next merge sweeps again, which is only slower
+  }
+}
+
+/**
+ * TIDY-AUTO: after a merge, every merged, clean worktree anywhere on disk and the merged queue branches with no worktree,
+ * by execute()'s rules WITH the age rule (o.minAgeHours, tidy.minAgeHours: a fresh worktree with no commits looks
+ * merged) and agent locks lifted (TIDY-LOCK-1). Why: load review 6.5, 152 worktrees and 4.5 GB with the disk at 94%; a
+ * merge cleaned only its own worktree and CLEANUP-1's pulse sweep only .claude/worktrees, so the rest waited for a hand
+ * run of tidy --execute. Throttled to once per 30 minutes (SWEEP_EVERY_MINUTES) by <dataFolder>/tidy-sweep.json,
+ * written before the sweep so a sweep that throws is not retried by every merge. o: the scan options (cli/tidy.mjs
+ * tidyOptions). Returns the lines to print: none when it is not due or removed nothing.
+ */
+function sweepAfterMerge(o) {
+  const now = o.now ?? Date.now();
+  const every = Number.isFinite(o.everyMinutes) && o.everyMinutes >= 0 ? o.everyMinutes : SWEEP_EVERY_MINUTES;
+  if (!sweepDue(o.dataFolder, every, now)) return [];
+  writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: false });
+  const r = execute({ ...o, demo: false, lazyStatus: true, unlockAgentLocked: o.unlockAgentLocked !== false });
+  const trees = r.removed.filter((x) => x.kind === 'worktree');
+  const branches = r.removed.filter((x) => x.kind === 'branch');
+  writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: true, worktrees: trees.length, branches: branches.length, stopped: r.stopped ?? null });
+  const out = [];
+  if (trees.length || branches.length) {
+    const names = trees.slice(0, 5).map((x) => x.name).join(', ');
+    out.push(
+      `Tidy sweep: ${trees.length} merged, clean worktree(s) and ${branches.length} merged branch(es) removed` +
+        `${names ? ` (${names}${trees.length > 5 ? ', ...' : ''})` : ''}.`,
+    );
+  }
+  if (r.stopped) out.push(`Tidy sweep: stopped: ${r.stopped}. The merge stands; run tidy by hand to look.`);
+  return out;
+}
+
+/**
  * `ravenseat tidy --worktree <path>`: ONE named worktree, now (FR-18). Friction: the orchestrator removed each
  * just-merged worktree by hand (rmdir the node_modules junction, check, `git worktree remove --force`, `git branch -d`),
  * and once a failed rmdir let the remove follow the junction and delete the main tree's node_modules/.bin. tidy already
@@ -632,5 +703,9 @@ module.exports = {
   execute,
   tidyBranch,
   tidyWorktree,
+  SWEEP_MARKER,
+  SWEEP_EVERY_MINUTES,
+  sweepDue,
+  sweepAfterMerge,
   doctorText,
 };

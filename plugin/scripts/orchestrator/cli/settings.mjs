@@ -25,6 +25,12 @@
 //   ravenseat settings advise [--json]
 //        Read only (ST-1). The rows whose value differs from their advice for this machine and project
 //        (lib/settingsAdvise.js), each with "Recommend: X, because Y" and the exact command. Writes no file.
+//   ravenseat settings prune [--yes]
+//        SETTINGS-HIDE-1. The internal keys (not in lib/settingsRegistry.js CORE) queue.config.json still sets, each with
+//        its value and the default that applies once it is gone; --yes removes them, keeping the rest of the file as
+//        written. Refused with --yes from inside a track worktree, like set.
+// Only the public rows (CORE) are listed by `settings`, a key prefix, the "did you mean" and `advise`; an internal row
+// is still shown in full by its exact key, and `set` still writes it.
 // Like the other owner commands (cli/surface.mjs, cli/unlock.mjs): `set` is refused from inside a track worktree whatever
 // the flags say, and the push guard denies queue agents its writing forms, set, reset and unset (lib/pushGuard.js
 // AGENT_QUEUE_COMMANDS; --by owner is denied by itself). Without that refusal an agent could write the main tree's
@@ -60,7 +66,7 @@ const R = () => require('./lib/settingsRegistry.js');
 const SV = () => require('./lib/settingsView.js');
 const PR = () => require('./lib/queueProposals.js');
 
-const USAGE = `${CLI} settings [<category>|<key>|<key prefix>] [--advanced] [--all] [--changed] [--json] | ${CLI} settings advise [--json] | ${CLI} settings set <key> <value> [--i-understand --by owner] [--via advise]`;
+const USAGE = `${CLI} settings [<category>|<key>|<key prefix>] [--advanced] [--all] [--changed] [--json] | ${CLI} settings advise [--json] | ${CLI} settings prune [--yes] | ${CLI} settings set <key> <value> [--i-understand --by owner] [--via advise]`;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** The track branch the cwd is on, or null (the same question cli/surface.mjs and cli/unlock.mjs ask; also cli/checks.mjs turn-on). */
@@ -99,7 +105,9 @@ function showSettings() {
     else console.log(lines.join('\n'));
     return;
   }
-  const view = SV().settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder });
+  // SETTINGS-HIDE-1: only the public rows are listed (lib/settingsRegistry.js CORE); an internal one is still shown in
+  // full by its exact key above, and a weakened one is still named on the first line.
+  const view = SV().settingsView({ config: CONFIG, queue, migrations: !!CONFIG.migrations?.folder, publicOnly: true });
   if (flags.has('--json')) {
     console.log(JSON.stringify(view, null, 2));
     return;
@@ -108,11 +116,11 @@ function showSettings() {
   const isCategory = !!wanted && view.categories.some((c) => c.id === wanted || c.title.toLowerCase().startsWith(wanted));
   if (category && !isCategory) {
     // The start of a key (`settings learning.`) lists those rows; anything else names the nearest keys and exits 1.
-    if (SV().matchKeys(category).length) {
+    if (SV().matchKeys(category, R().PUBLIC_SETTINGS).length) {
       console.log(SV().matchLines(view, category, { cli: CLI }).join('\n'));
       return;
     }
-    const near = SV().suggestKeys(category);
+    const near = SV().suggestKeys(category, { rows: R().PUBLIC_SETTINGS });
     die(
       `No setting or category "${category}".` +
         (near.length ? ` Did you mean ${near.join(', ')}?` : '') +
@@ -365,9 +373,50 @@ function showAdvice() {
     timeLogText = ''; // error-ignored: no time log yet, so no gate times or usage to advise from
   }
   const facts = SA.readFacts({ root: GIT_ROOT, config: CONFIG, timeLogText });
-  const diffs = SA.differences({ facts, config: CONFIG, queue: queueOrEmpty(), cli: CLI });
+  // SETTINGS-HIDE-1: advice only for the public rows.
+  const diffs = SA.differences({ facts, config: CONFIG, queue: queueOrEmpty(), cli: CLI, rows: R().PUBLIC_SETTINGS });
   if (a.includes('--json')) console.log(JSON.stringify({ facts, differences: diffs }, null, 2));
   else console.log(SA.adviseLines(diffs, { cli: CLI }).join('\n'));
+}
+
+/**
+ * SETTINGS-HIDE-1: `settings prune [--yes]`. Shows the internal keys queue.config.json still sets, each with its value
+ * and the default that applies once it is gone (the diff, always first); --yes removes them and keeps the rest of the
+ * file as written (lib/settingsView.js removeJsonText). Like `set`, the writing form is refused from a track worktree.
+ */
+function pruneSettings() {
+  const yes = a.includes('--yes');
+  if (yes) {
+    const track = trackBranchHere();
+    if (track)
+      die(`${CLI} settings prune --yes cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
+  }
+  const file = KK.configFile();
+  let text = null;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e?.code !== 'ENOENT') die(`settings prune: could not read ${file} (${e.message}). Nothing was changed.`);
+  }
+  const set = text == null ? [] : SV().internalSet({ config: CONFIG, own: ownConfig() });
+  // A guard the file sets stronger than its default is kept (removing it would weaken it).
+  const gone = set.filter((s) => !s.keep);
+  if (!yes || !gone.length) {
+    console.log(SV().pruneLines(set, { cli: CLI }).join('\n'));
+    return;
+  }
+  let next = text;
+  try {
+    for (const s of gone) next = SV().removeJsonText(next, s.segs);
+  } catch (e) {
+    die(`settings prune: ${file} is not a JSON object (${e.message}). Nothing was changed.`);
+  }
+  try {
+    fs.writeFileSync(file, next);
+  } catch (e) {
+    die(`settings prune: could not write ${file} (${e.message}). Nothing was changed.`);
+  }
+  console.log(SV().pruneLines(set, { cli: CLI, applied: true }).join('\n'));
 }
 
 /** `--via <word>` on settings set: where the change came from (advise for /ravenseat:tune), or null. */
@@ -394,6 +443,7 @@ export function cmdSettings() {
   const sub = a[1];
   if (sub === 'set') return setSetting();
   if (sub === 'advise') return showAdvice();
+  if (sub === 'prune') return pruneSettings();
   if (sub === 'help') {
     console.log(USAGE);
     return;

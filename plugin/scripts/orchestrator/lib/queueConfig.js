@@ -314,6 +314,9 @@ const STANDARD = Object.freeze({
   // Git identity: the addresses the identity guard accepts although they look like a test identity (user@example.com).
   // Exact, not case sensitive. A missing identity is always refused.
   identity: { allow: [] },
+  // GIT-SIGN-1 (lib/commitSign.js): trailers = "Token: value" lines (e.g. "Signed-off-by: Name <mail>") added to
+  // ravenseat's merge commits; signTimeoutSec = the time limit of a ravenseat commit when commit.gpgsign is on (5..600).
+  commits: { trailers: [], signTimeoutSec: 60 },
   // The fix-round cap per task (`resume --reason fix`, also the one receive starts after a red done command). At the cap
   // the task becomes an owner question instead of another round. The task field `max_fix_rounds` overrides it.
   // null (settings set maxFixRounds none) = no cap: the queue never asks (lib/doneCheck.js maxFixRoundsFor).

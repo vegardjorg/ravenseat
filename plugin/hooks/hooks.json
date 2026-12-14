@@ -15,18 +15,7 @@
         ]
       },
       {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-prompt-shape.mjs"],
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "*",
+        "matcher": "^(?!(?:Bash|PowerShell|Monitor)$).*",
         "hooks": [
           {
             "type": "command",
@@ -125,12 +114,6 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-effort.mjs"],
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-context.mjs"],
             "timeout": 10
           }
@@ -138,17 +121,6 @@
       }
     ],
     "Notification": [
-      {
-        "matcher": "permission_prompt",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-approval-wait.mjs"],
-            "timeout": 10
-          }
-        ]
-      },
       {
         "matcher": "permission_prompt",
         "hooks": [

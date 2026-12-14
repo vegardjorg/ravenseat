@@ -17,10 +17,14 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { seedQueue } from './helpers/seedQueue';
+
 const HERE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const GATES = path.join(HERE, 'gates.mjs');
 const QUEUE = path.join(HERE, 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+/** One running track, the state `machine` reads as "a track runs". */
+const RUNNING_A = { id: 'A', title: 'A', domain: 'd', class: 'K', mission: 'A track.', status: 'running' };
 const sleepGate = (ms: number) => `node -e "setTimeout(()=>{},${ms})"`;
 
 const temporary: string[] = [];
@@ -351,7 +355,7 @@ describe('ravenseat machine', () => {
 
   it('uses memory and cores, not the free memory, while a track runs', () => {
     const p = project({ full: ['node -e "0"'] });
-    fs.writeFileSync(path.join(p.data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A', title: 'A', domain: 'd', class: 'K', status: 'running' }] }));
+    seedQueue(p.data, { projects: {}, tasks: [RUNNING_A] });
     const r = spawnSync(process.execPath, [QUEUE, 'machine'], {
       env: { ...p.env, QUEUE_MACHINE: 'mem=16,cores=8', QUEUE_LOAD: 'free=90' } as NodeJS.ProcessEnv,
       encoding: 'utf8',
@@ -363,7 +367,7 @@ describe('ravenseat machine', () => {
 
   it('--measure refuses with an explanation while a track runs', () => {
     const p = project({ full: [`node -e "require('fs').writeFileSync('ran.txt','x')"`] });
-    fs.writeFileSync(path.join(p.data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A', title: 'A', domain: 'd', class: 'K', status: 'running' }] }));
+    seedQueue(p.data, { projects: {}, tasks: [RUNNING_A] });
     const r = machine(p, '--measure');
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('Not measured');

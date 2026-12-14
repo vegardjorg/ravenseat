@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const F = require('../../../../plugin/scripts/orchestrator/lib/logic/fold.js');
 
@@ -217,7 +218,7 @@ describe('fold --suggest (cli/fold.mjs against a copy of the queue)', () => {
         task('VA-3', { title: 'Three', owned_files: ['src/c.js'] }),
       ],
     };
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
+    seedQueue(folder, { tasks: queue.tasks.map((t) => ({ domain: 'd', mission: 'm', ...t })) });
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 

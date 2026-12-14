@@ -16,6 +16,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { seedQueue } from './helpers/seedQueue';
+
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const OL = require('../../../plugin/scripts/orchestrator/lib/ownerLog.js') as any;
 const TA = require('../../../plugin/scripts/orchestrator/lib/timeLogArchive.js') as any;
@@ -55,14 +57,11 @@ const done = (id: string, o: Record<string, unknown> = {}) => ({
 
 /** The queue after init, with these tasks; every finished one first seen finished 90 days ago. */
 function seed(tasks: object[], extra: Record<string, unknown> = {}) {
-  const q = queue();
-  q.tasks = tasks;
-  q.terminal_since = Object.fromEntries(
+  const terminal_since = Object.fromEntries(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     tasks.filter((t: any) => ['done', 'cancelled'].includes(t.status)).map((t: any) => [t.id, ago(90)]),
   );
-  Object.assign(q, extra);
-  fs.writeFileSync(queueFile(), JSON.stringify(q, null, 2));
+  seedQueue(folder(), { mode: 'lite', tasks, extra: { terminal_since, ...extra } });
 }
 
 beforeEach(async () => {

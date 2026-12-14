@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Estimate = { usd: number; source: 'measured' | 'model'; basis: string; n: number };
@@ -467,7 +468,7 @@ describe('queue.mjs calibrate, cost, next, show, info and state (against a tempo
     git('commit', '-q', '--allow-empty', '-m', 'start');
     const task = (id: string) => ({ id, title: id, domain: id, class: 'K', status: 'waiting', content_min: 120, value: 8, mission: 'm' });
     const queueFile = path.join(folder, 'queue.json');
-    fs.writeFileSync(queueFile, JSON.stringify({ limits: { dailyBudget: 5 }, resolved: [], projects: {}, tasks: [task('W-1'), task('W-2')] }));
+    seedQueue(folder, { limits: { dailyBudget: 5 }, projects: {}, tasks: [task('W-1'), task('W-2')] });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, '{}');
     // $8 spent today by a track ($20 per MTok output), over the $5 budget.

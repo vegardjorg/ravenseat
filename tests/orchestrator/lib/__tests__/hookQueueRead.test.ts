@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
 function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
@@ -40,7 +41,7 @@ function tmp(prefix: string) {
 describe('queueOf', () => {
   it('reads the queue, and a second read of the unchanged file is the cached value (no second parse)', () => {
     const d = tmp('hqr-good-');
-    fs.writeFileSync(path.join(d, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A-1' }] }));
+    seedQueue(d, { tasks: [{ id: 'A-1', title: 'A-1', domain: 'd', class: 'K', mission: 'm' }] });
     const a = HQ.queueOf(d);
     expect(a.tasks[0].id).toBe('A-1');
     expect(HQ.queueOf(d)).toBe(a);

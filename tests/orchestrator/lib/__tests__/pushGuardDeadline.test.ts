@@ -23,6 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -59,7 +60,7 @@ function project() {
   g(['remote', 'set-url', 'origin', 'https://github.com/acme/app.git']);
   const data = path.join(root, 'data');
   fs.mkdirSync(data);
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  seedQueue(data, { projects: {} });
   const configFile = path.join(dir, 'queue.config.json');
   fs.writeFileSync(
     configFile,

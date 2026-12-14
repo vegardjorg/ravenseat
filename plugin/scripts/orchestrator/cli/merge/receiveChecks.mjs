@@ -35,6 +35,7 @@ import {
 } from './evidence.mjs';
 
 const AT = require('./lib/logic/attempt.js');
+const DS = require('./lib/logic/pick.js'); // DELIVERY-STATE-1: markReceived
 const GB = require('./lib/gitSurfaceBaseline.js');
 
 /**
@@ -99,6 +100,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
       }
       if (result) o.result = result;
       o.review_package = folder;
+      DS.markReceived(o); // DELIVERY-STATE-1: a delivery from `deliver` is received now (red, but received)
       o.gate_check = gateCheck.record;
       if (trackFound.report) {
         o.report_received = trackFound.report.mtimeMs;
@@ -165,6 +167,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
       }
       if (result) o.result = result;
       o.review_package = folder;
+      DS.markReceived(o); // DELIVERY-STATE-1
       if (gateCheck.record) o.gate_check = gateCheck.record;
       o.done_check = doneCheck.record;
       // The report has been read: it is no longer a new delivery (the fix round's report is the next one).
@@ -813,6 +816,7 @@ function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result,
     }
     if (result) o.result = result;
     o.review_package = folder;
+    DS.markReceived(o); // DELIVERY-STATE-1
     if (gateCheck.record) o.gate_check = gateCheck.record;
     if (doneCheck) o.done_check = doneCheck.record;
     if (trackFound.report) {

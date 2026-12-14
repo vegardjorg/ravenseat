@@ -360,6 +360,7 @@ function logChange(queue, { by = null, action, changes, now = new Date().toISOSt
     by: String(by ?? '').trim() || 'unknown',
     action: String(action ?? 'unknown'),
     changes: cloneJson(changes),
+    ...require('../approvalAsk.js').ownerSaidEntry(by),
     // PERM-APPLY-1: the entries of one `ravenseat apply` batch share a group, and undo rolls them back as one unit.
     ...(group && GROUP_ID.test(group) ? { group } : {}),
   };

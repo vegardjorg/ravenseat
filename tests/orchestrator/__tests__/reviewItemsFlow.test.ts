@@ -136,12 +136,15 @@ function project(config: object = {}) {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
+  // The output of the last receive: its dispatch lines are what the orchestrator starts the reviewers with.
+  let lastReceive = '';
   const run = (args: string[], cwd = folder) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
       encoding: 'utf8',
       env,
       cwd,
     });
+    if (args[0] === 'receive') lastReceive = `${r.stdout ?? ''}${r.stderr ?? ''}`;
     return {
       code: r.status,
       out: r.stdout ?? '',
@@ -161,19 +164,36 @@ function project(config: object = {}) {
     const later = Date.now() / 1000 + 60;
     fs.utimesSync(f, later, later);
   };
-  /** A reviewer that answered: its done row in the time log and its transcript with the answer. */
-  const reviewer = (agent: string, type: string, answer: string, time: string) => {
+  /** The prompt receive wrote for a reviewer type in the task's review package ('' when there is none). */
+  const promptOf = (type: string) => {
+    const pkg = queue().tasks.find((x) => x.id === 'A')?.review_package;
+    const f = pkg ? path.join(String(pkg), `reviewer-${type}.md`) : '';
+    return f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+  };
+  /**
+   * The message the last receive's dispatch line gives a reviewer type ('' when none): a pointer to the prompt file, as
+   * the orchestrator starts reviewers in practice (REVIEW-SHA-1 fix round 1). The prompt's content is NOT in it.
+   */
+  const dispatchOf = (type: string) =>
+    lastReceive.match(new RegExp(`subagent_type=(?:ravenseat:)?${type} [^\\r\\n]*?· message: ([^\\r\\n]+)`))?.[1].trim() ?? '';
+  /**
+   * A reviewer that answered: its done row in the time log and its transcript with the mission and the answer. The
+   * mission is the dispatch message of the last receive (a pointer message with the review binding, REVIEW-SHA-1), so
+   * a report binds only the way a real dispatch does; the prompt file's content is never pasted by this double.
+   */
+  const reviewer = (agent: string, type: string, answer: string, time: string, mission: string = dispatchOf(type)) => {
     fs.appendFileSync(
       timeLog,
       `${JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: agent, agent_type: type, tokens: { input: 1, output: 1 }, model: 'claude-opus-5-5' })}\n`,
     );
     const dir = path.join(transcripts, 'sess-1', 'subagents');
     fs.mkdirSync(dir, { recursive: true });
+    const user = { type: 'user', message: { content: mission } };
     const row = {
       type: 'assistant',
       message: { content: [{ type: 'text', text: answer }] },
     };
-    fs.writeFileSync(path.join(dir, `agent-${agent}.jsonl`), `${JSON.stringify(row)}\n`);
+    fs.writeFileSync(path.join(dir, `agent-${agent}.jsonl`), `${JSON.stringify(user)}\n${JSON.stringify(row)}\n`);
   };
   const findingRows = () => {
     const f = path.join(folder, 'findings.jsonl');
@@ -195,6 +215,8 @@ function project(config: object = {}) {
     find,
     report,
     reviewer,
+    promptOf,
+    dispatchOf,
     findingRows,
     setConfig,
   };
@@ -356,6 +378,95 @@ describe('the merge gate and the review items', () => {
     p.report(`${RES}\n\n# Report A\n`);
     expect(p.run(['receive', 'A']).code).toBe(0);
     const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(p.find().status).toBe('done');
+  });
+
+  // REVIEW-SHA-1 (LOG-1, LOG-12): acceptance 1, 2 and 3 through the real commands.
+  it('a commit after the review stops solo and batch merge as stale; receive again reviews only the new commit; the old round never counts', () => {
+    // The test identity allowed, so the batch plan gets past its identity check to the review gate.
+    const p = project({ identity: { allow: ['queue-test@example.invalid'] } });
+    p.g(['config', 'user.name', 'queue-test']);
+    p.g(['config', 'user.email', 'queue-test@example.invalid']);
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const first = p.find();
+    const shaA = String(first.review_sha);
+    const binding = (sha: string, round: number) => `Review binding: commit ${sha}, review round ${round}`;
+    const pkgPrompt = () => fs.readFileSync(path.join(String(p.find().review_package), 'reviewer-reviewer.md'), 'utf8');
+    expect(pkgPrompt()).toContain(binding(shaA, 1));
+    // Fix round 1 (H1): the dispatch line is a pointer message that carries the binding itself; the reviewer double
+    // starts from that message alone, never from the pasted prompt.
+    expect(p.dispatchOf('reviewer')).toMatch(/^Your review task is in .*rev-A[\\/]reviewer-reviewer\.md: read it first/);
+    expect(p.dispatchOf('reviewer')).toContain(binding(shaA, 1));
+    // The old pointer message, without the binding, does not count: a report binds only through its first message.
+    p.reviewer('rev0', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(first.review_at, 1), `Your task is in ${path.join(String(first.review_package), 'reviewer-reviewer.md')}: read it first`);
+    expect(p.run(['merge', 'A', '--without-fill']).all).toMatch(/no FINDINGS report after the last receive from reviewer/);
+    // Round 1's reviewer answers for A (its done row a minute after the receive: later than the next receive below).
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(first.review_at, 1));
+    // A commit after the review.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 2;\n');
+    p.g(['commit', '-q', '-am', 'fix: after the review'], p.worktree);
+    const shaB = p.g(['rev-parse', 'queue/A']);
+    const base = p.g(['rev-parse', 'develop']);
+    // (1) Solo and batch merge both stop: the review covered A, the branch is at B.
+    const solo = p.run(['merge', 'A', '--without-fill']);
+    expect(solo.code).not.toBe(0);
+    expect(solo.all).toMatch(/review stale, receive again: the review covered [0-9a-f]{12} and the branch is at [0-9a-f]{12}/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(base);
+    const batch = p.run(['merge', '--batch', '--plan', 'A']);
+    expect(batch.all).toMatch(/SOLO A: review stale, receive again/);
+    // (3) Receive again: the review of A is done, so the package holds only the commit after it, bound to B.
+    const again = p.run(['receive', 'A']);
+    expect(again.code, again.all).toBe(0);
+    expect(again.all).toMatch(/Delta review of the commits after the last \(done\) review/);
+    const patch = fs.readFileSync(path.join(String(p.find().review_package), 'diff.patch'), 'utf8');
+    expect(patch).toContain('+export const a = 2;');
+    expect(patch).not.toContain('new file mode');
+    expect(p.find().review_sha).toBe(shaB);
+    expect(pkgPrompt()).toContain(binding(shaB, 1));
+    // (2) rev1 ended after this receive, and a second client of round 1 answers now: neither counts for B.
+    p.reviewer('rev1-late', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1), `Review the package.\n${binding(shaA, 1)}`);
+    const waiting = p.run(['merge', 'A', '--without-fill']);
+    expect(waiting.code).not.toBe(0);
+    expect(waiting.all).toMatch(/no FINDINGS report after the last receive from reviewer.*only a report for commit [0-9a-f]{12}, review round 1 counts/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(base);
+    // Round 2's own reviewer answers, started with the new dispatch message: the merge goes through.
+    expect(p.dispatchOf('reviewer')).toContain(binding(shaB, 1));
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 2));
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(p.find().status).toBe('done');
+  }, 180_000);
+
+  it('a pasted prompt binds as well: the prompt file content as the first message counts', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1), p.promptOf('reviewer'));
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(p.find().status).toBe('done');
+  });
+
+  // REVIEW-SHA-1 fix round 1 (M1): bonus 2 / B4b.
+  it('a receive that picks no reviewer clears the old chosen reviewers, keeps review_sha, and the merge is not stale', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const shaA = String(p.find().review_sha);
+    expect(p.find().review_reviewers).toEqual(['reviewer']);
+    // A commit after the review, then the class has no reviewer any more.
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 3;\n');
+    p.g(['commit', '-q', '-am', 'fix: after the review'], p.worktree);
+    p.setConfig({ reviewers: { K: [], U: [], D: [], 'D+': ['reviewer', 'reviewer-security'] } });
+    const again = p.run(['receive', 'A']);
+    expect(again.code, again.all).toBe(0);
+    expect(again.all).toMatch(/Class D: no review/);
+    expect(p.find().review_reviewers).toBeUndefined();
+    expect(p.find().review_sha).toBe(shaA);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.all).not.toMatch(/review stale/);
     expect(m.code, m.all).toBe(0);
     expect(p.find().status).toBe('done');
   });

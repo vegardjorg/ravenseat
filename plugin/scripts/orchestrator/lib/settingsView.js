@@ -350,10 +350,14 @@ function requiresOf(r, { config, queue }) {
  * Every row with its value and marks, grouped in the categories.
  * @param {{ config: object, queue?: object, migrations?: boolean, rows?: object[] }} o
  *   rows defaults to the whole registry (a test can pass fewer); migrations false leaves out limits.maxDb.
+ *   publicOnly (SETTINGS-HIDE-1: the board and `ravenseat settings`) lists only the public rows (lib/settingsRegistry.js
+ *   CORE); `weakened` still names every weakened guard, an internal one marked `internal: true`, so a hidden safety
+ *   key that is off is never out of sight.
  */
-function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS } = {}) {
+function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS, publicOnly = false } = {}) {
   const mode = config?.mode === 'lite' ? 'lite' : 'full';
-  const all = (rows ?? R.SETTINGS).filter((r) => r && (migrations || r.key !== 'limits.maxDb'));
+  const every = (rows ?? R.SETTINGS).filter((r) => r && (migrations || r.key !== 'limits.maxDb'));
+  const all = publicOnly ? every.filter((r) => R.isPublic(r.key)) : every;
   const view = (r) => {
     const value = valueOf(r, { config, queue });
     const standard = standardOf(r, { config, mode, queue });
@@ -418,6 +422,11 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
     .flatMap((c) => c.rows)
     .filter((r) => r.weakened)
     .map((r) => ({ key: r.key, title: r.title, valueText: r.valueText, category: r.category }));
+  if (publicOnly)
+    // The internal rows in category order, as the list above would have had them.
+    for (const c of R.CATEGORIES)
+      for (const r of every.filter((x) => x.category === c.id && x.weakens && !R.isPublic(x.key)).map(view))
+        if (r.weakened) weakened.push({ key: r.key, title: r.title, valueText: r.valueText, category: r.category, internal: true });
   return { mode, labels: R.LABELS, weakened, categories };
 }
 
@@ -601,6 +610,12 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
     out.push(`  Why not: ${row.whyNot}`, `  What changes: ${row.changes}`);
   } else out.push('  Weakens a guard: no.');
   out.push(`  ${STORE_TEXT[row.store]}.`);
+  // SETTINGS-HIDE-1: an internal row is still shown in full when asked for by name, and says it is not listed.
+  if (!R.isPublic(row.key))
+    out.push(
+      `  Internal: not listed by ${cli} settings, the board or settings advise; a value in queue.config.json still applies ` +
+        `(${cli} settings prune removes it).`,
+    );
   if (row.edit === 'set' && row.key !== 'helpers') {
     const options = optionsOf(row);
     out.push(`  Change it: ${cli} settings set ${row.key} ${options ? `<${options.join('|')}>` : '<value>'}`);
@@ -788,6 +803,53 @@ function historyLines(config, { cli = 'ravenseat', timeLog = null, queue = null,
   return out;
 }
 
+// ---- Internal keys the project's file still sets (SETTINGS-HIDE-1) -------------------------------------------
+
+/** Rows queue.config.json can set: the config store, and the board switches and auto-accept it is read for (sourceOf). */
+const readFromConfig = (row) =>
+  row.store === 'config' || row.key.startsWith('board.') || row.key.startsWith('proposals.autoAccept.');
+
+/**
+ * The internal rows (lib/settingsRegistry.js CORE) that queue.config.json as written (`own`) sets, in registry order:
+ * the key, its segments, the value in the file and the default that applies once the key is removed. `keep` is true
+ * for a guard the file sets stronger than its default (the lite line asks for exactly that): removing it would weaken
+ * the guard, so doctor does not name it and `settings prune` leaves it.
+ * @returns {{ key: string, segs: string[], valueText: string, standardText: string, keep: boolean }[]}
+ */
+function internalSet({ config, own = {} } = {}) {
+  const mode = config?.mode === 'lite' ? 'lite' : 'full';
+  const out = [];
+  for (const r of R.SETTINGS) {
+    if (R.isPublic(r.key) || !readFromConfig(r)) continue;
+    const segs = pathOf(r.key);
+    const value = getPath(own ?? {}, segs);
+    if (value === undefined) continue;
+    const standard = standardOf(r, { config, mode });
+    const keep = !!r.weakens && r.weakens(standard, value) === true;
+    out.push({ key: r.key, segs, valueText: valueText(r, value), standardText: valueText(r, standard), keep });
+  }
+  return out;
+}
+
+const SHOWN_INTERNAL = 8;
+
+/**
+ * Doctor's one INFO line for the internal keys queue.config.json still sets (null when it sets none): each with its
+ * value next to the default, so a prune that changes behaviour is seen first. They keep working until removed.
+ */
+function internalLine({ config, own = {}, cli = 'ravenseat' } = {}) {
+  const set = internalSet({ config, own }).filter((s) => !s.keep);
+  if (!set.length) return null;
+  const parts = set.slice(0, SHOWN_INTERNAL).map((s) => `${s.key} ${s.valueText} (default ${s.standardText})`);
+  const more = set.length > SHOWN_INTERNAL ? ` and ${set.length - SHOWN_INTERNAL} more` : '';
+  return {
+    status: 'INFO',
+    message:
+      `${set.length} internal setting(s) in queue.config.json still apply but are no longer listed: ${parts.join(', ')}${more}`,
+    fix: `${cli} settings prune shows what it would remove; ${cli} settings prune --yes removes them (the defaults then apply)`,
+  };
+}
+
 /** `history`: the facts for historyLines (doctor passes them; null leaves the lines out). */
 function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history = null }) {
   const name = 'settings';
@@ -823,6 +885,8 @@ function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history =
   out.push(...ownLines);
   const lite = liteLine(config, own);
   if (lite) out.push({ status: 'INFO', name, message: lite, fix: null });
+  const internal = internalLine({ config, own, cli });
+  if (internal) out.push({ ...internal, name });
   if (history) out.push(...historyLines(config, { cli, ...history }));
   const pp = own?.protectedPaths;
   if (pp && typeof pp === 'object' && !Array.isArray(pp)) {
@@ -932,6 +996,103 @@ function setJsonText(text, segs, value) {
   return `${bom}${JSON.stringify(wantedObj, null, 2)}\n`;
 }
 
+/** A deep copy without the key at the segments; an object left empty by it goes too (never the root). */
+function withoutPath(o, segs) {
+  const copy = { ...o };
+  if (segs.length === 1) delete copy[segs[0]];
+  else {
+    const inner = withoutPath(copy[segs[0]], segs.slice(1));
+    if (Object.keys(inner).length) copy[segs[0]] = inner;
+    else delete copy[segs[0]];
+  }
+  return copy;
+}
+
+/** The index just after the JSON value that starts at or after `at` (whitespace skipped); -1 when there is none. */
+function valueEnd(src, at) {
+  let i = at;
+  while (i < src.length && /\s/.test(src[i])) i++;
+  if (src[i] === '{' || src[i] === '[') {
+    const close = closeOf(src, i);
+    return close < 0 ? -1 : close + 1;
+  }
+  const m = new RegExp(`^(?:${SCALAR})`).exec(src.slice(i));
+  return m ? i + m[0].length : -1;
+}
+
+/**
+ * Removes one key from the text of a JSON object file and keeps the rest as written (SETTINGS-HIDE-1, `settings
+ * prune`): the key, its value and one comma go; a parent object it leaves empty goes with it. Anything unusual is
+ * written out again with JSON.stringify (the key order is kept). The same text when the file does not set the key.
+ * @param {string} text the file's text
+ * @param {string[]} segs the key's segments (pathOf)
+ * @returns {string}
+ */
+function removeJsonText(text, segs) {
+  const bom = /^\uFEFF/.test(String(text ?? '')) ? '\uFEFF' : '';
+  const src = String(text ?? '').replace(/^\uFEFF/, '');
+  if (!src.trim()) return String(text ?? '');
+  const obj = JSON.parse(src);
+  if (!isObject(obj)) throw new Error('the file must be a JSON object');
+  if (getPath(obj, segs) === undefined) return bom + src;
+  const wantedObj = withoutPath(obj, segs);
+  const wanted = JSON.stringify(wantedObj);
+  // The key that really goes: the highest parent that would be left empty, below the root.
+  let cut = segs.length;
+  while (cut > 1 && Object.keys(getPath(obj, segs.slice(0, cut - 1))).length === 1) cut--;
+  const leaf = segs[cut - 1];
+  const re = new RegExp(`${escapeRe(JSON.stringify(leaf))}\\s*:`, 'g');
+  for (const m of src.matchAll(re)) {
+    const end = valueEnd(src, m.index + m[0].length);
+    if (end < 0) continue;
+    let before = m.index - 1;
+    while (before >= 0 && /\s/.test(src[before])) before--;
+    let out;
+    if (src[before] === ',') out = src.slice(0, before) + src.slice(end);
+    else {
+      let after = end;
+      while (after < src.length && /\s/.test(src[after])) after++;
+      if (src[after] === ',') {
+        after++;
+        while (after < src.length && /[ \t]/.test(src[after])) after++;
+        if (src[after] === '\r') after++;
+        if (src[after] === '\n') after++;
+        // The next key keeps the indentation the removed one had.
+        let lineStart = m.index;
+        while (lineStart > 0 && /[ \t]/.test(src[lineStart - 1])) lineStart--;
+        out = src.slice(0, src[lineStart - 1] === '\n' ? lineStart : m.index) + src.slice(after);
+      } else out = src.slice(0, m.index) + src.slice(end);
+    }
+    try {
+      if (JSON.stringify(JSON.parse(out)) === wanted) return bom + out;
+    } catch {
+      // error-ignored: this match was not the key (a string value with the same text); the next one is tried
+    }
+  }
+  return `${bom}${JSON.stringify(wantedObj, null, 2)}\n`;
+}
+
+/**
+ * `ravenseat settings prune` as lines: what it removes from queue.config.json, each internal key with its value and the
+ * default that then applies (the diff, always shown first), and the next step. A guard set stronger than its default
+ * (`keep`) is named as kept, never removed.
+ * @param {{ key: string, valueText: string, standardText: string, keep?: boolean }[]} set internalSet
+ */
+function pruneLines(set, { cli = 'ravenseat', applied = false } = {}) {
+  const gone = set.filter((s) => !s.keep);
+  const kept = set.filter((s) => s.keep);
+  const keptLines = kept.length
+    ? [`Kept ${kept.length} internal guard(s) set stronger than the default (removing would weaken them): ${kept.map((s) => `${s.key} ${s.valueText}`).join(', ')}.`]
+    : [];
+  if (!gone.length) return ['queue.config.json sets no internal setting to prune. Nothing to do.', ...keptLines];
+  return [
+    `${applied ? 'Removed' : 'Would remove'} ${gone.length} internal setting(s) from queue.config.json (the default then applies):`,
+    ...gone.map((s) => `  - ${s.key}: ${s.valueText} -> default ${s.standardText}`),
+    ...keptLines,
+    applied ? 'Done. Commit queue.config.json with your other changes.' : `Nothing was changed. Remove them with: ${cli} settings prune --yes`,
+  ];
+}
+
 module.exports = {
   doctorRows,
   historyLines,
@@ -956,4 +1117,8 @@ module.exports = {
   suggestKeys,
   warningLines,
   setJsonText,
+  internalSet,
+  internalLine,
+  removeJsonText,
+  pruneLines,
 };

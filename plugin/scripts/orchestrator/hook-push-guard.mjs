@@ -143,6 +143,55 @@ try {
   loadError = e;
 }
 
+// HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the DIALOG-1 shape check (hook-prompt-shape.mjs) and OWNER-FIRST / OWNER-ACK
+// (hook-owner-first.mjs) run here, in this process, for every call this hook sees, instead of one node start each.
+// Loaded apart from the push rules: a fold that does not load is one stderr line and those two checks give no decision
+// (they failed open on their own too); the push rules and their fail-safe are not touched by it.
+let fold = null;
+try {
+  fold = { ...(await import('./hook-prompt-shape.mjs')), ...(await import('./hook-owner-first.mjs')) };
+} catch (e) {
+  if (!AS_LIBRARY) process.stderr.write(`push-guard: the prompt-shape and owner-first checks did not load (${e?.message ?? e}); no decision from them\n`);
+}
+
+/**
+ * HOOK-MERGE-1: the denials of the folded hooks for one payload (core names), in the order the old hooks were listed in
+ * hooks.json: prompt shape, then owner-first. Each check fails open on its own (an error is no decision), as each old
+ * hook did. The deny reason of each is the old hook's own text.
+ * @returns {{ decision: 'deny', reason: string, rule: string, guard: string }[]}
+ */
+export function foldedDenies(p, o = {}) {
+  const F = o.fold ?? fold;
+  if (!F || !p) return [];
+  const out = [];
+  try {
+    const d = F.promptShapeDeny(p, o.shape ?? {});
+    if (d) out.push({ decision: 'deny', reason: d.reason, rule: d.rule, guard: 'prompt-shape' });
+  } catch {
+    // error-ignored: the shape check fails open, as hook-prompt-shape.mjs did
+  }
+  try {
+    const d = F.ownerFirstDeny(p);
+    if (d) out.push({ decision: 'deny', reason: d.reason, rule: d.rule, guard: 'owner-first' });
+  } catch (e) {
+    process.stderr.write(`hook-owner-first: ${e && e.message} (no decision)\n`);
+  }
+  return out;
+}
+
+/**
+ * HOOK-MERGE-1: the push guard's answer (decideShell) together with the folded denials, as Claude Code combined the
+ * separate hooks: any deny wins over an ask, a context line or no answer. A push guard deny keeps its rule and puts the
+ * other reasons after its own; otherwise the first folded deny is the answer, its rule and guard on the row.
+ */
+export function withFolded(r, denies) {
+  if (!denies.length) return r;
+  const reasons = denies.map((d) => d.reason);
+  if (r.decision === 'deny') return { ...r, reason: [r.reason, ...reasons].join('\n') };
+  const [first] = denies;
+  return { ...r, decision: 'deny', reason: reasons.join('\n'), rule: first.rule, guard: first.guard, pkg: null, plain: false };
+}
+
 /**
  * The internal-error path: a line on stderr, a deny for an irreversible push (lib/pushGuardFallback.js), otherwise no
  * decision. Never throws: if even the fallback fails, the command goes on as before.
@@ -809,22 +858,31 @@ if (!AS_LIBRARY) {
     try {
       const p = HK.read(read(input));
       const command = p?.tool.input?.command;
-      if (!p || typeof command !== 'string') process.exit(0);
-      const k = config();
       // HOOK-TIMEOUT: a run that decides nothing (no row of its own, `logged`) but was slow writes one guard-slow row with
       // its run time (lib/guardLog.js recordSlow), on whichever exit it takes. Synchronous, as an exit listener must be.
+      // HOOK-MERGE-1 review L1: registered before the folded checks, so a slow fold shows too; the config is read here
+      // only when the run had not read it yet (a call without a command never reads it otherwise).
       let logged = false;
+      let k = null;
       process.on('exit', () => {
-        if (logged) return;
+        if (logged || !p) return;
         try {
           const GL = require('./lib/guardLog.js');
-          GL.recordSlow({ guard: 'push', ms: GL.elapsedMs(), input: p }, { cfg: k });
+          GL.recordSlow({ guard: 'push', ms: GL.elapsedMs(), input: p }, { cfg: k ?? config() });
         } catch {
           // error-ignored: the row is measurement only
         }
       });
+      // HOOK-MERGE-1: the folded checks first (they read no git and no config), so a call without a command (Monitor)
+      // still gets OWNER-ACK, as the old hook on matcher "*" gave it.
+      const denies = foldedDenies(p);
+      if (!p || typeof command !== 'string') {
+        if (!denies.length) process.exit(0);
+        return void writeThenExit(JSON.stringify(HK.deny('PreToolUse', denies.map((d) => d.reason).join('\n'))));
+      }
+      k = config();
       // The decision (GT-M1: decideShell above, the same function the tests call); the answer and its row below.
-      const r = decideShell(p, { k });
+      const r = withFolded(decideShell(p, { k }), denies);
       // The heavy-run line of context (lib/heavyCommand.js), sent with whatever is answered.
       const heavyNote = r.note ?? null;
       // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,

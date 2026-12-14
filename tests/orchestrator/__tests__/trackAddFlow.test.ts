@@ -256,7 +256,7 @@ describe('the mission', () => {
   // wrote Windows backslashes into paths that Linux and macOS tracks read too.
   it('agrees with the shell rules, names no test runner and uses forward slashes', () => {
     expect(template).not.toMatch(/strict `&&` chains/);
-    expect(template).toMatch(/one command per call/);
+    expect(template).toMatch(/one (plain )?command per call/i);
     expect(template).not.toContain('npx vitest run');
     expect(template).not.toMatch(/<folder>\\|<scratchpad>\\/);
   });

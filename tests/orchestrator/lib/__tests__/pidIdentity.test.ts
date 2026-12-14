@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const PI = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js');
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
@@ -181,7 +182,7 @@ describe('LH-5: the ravenseat wait lock is taken over when its holder stopped be
     const root = temp('lh-wait-');
     const folder = path.join(root, 'q');
     fs.mkdirSync(folder);
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [], changelog: [] }));
+    seedQueue(folder, { extra: { changelog: [] } });
     // Hermetic (HE-1): the child never sees this run's GIT_* or RAVENSEAT_* variables.
     const parent = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|RAVENSEAT_)/.test(k)));
     const env = {

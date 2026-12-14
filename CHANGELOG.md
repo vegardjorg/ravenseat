@@ -8,6 +8,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - `ravenseat cost` Turns and tools counts whole Reads of saved tool outputs, and the read guard logs each with its size (measurement only).
 - `ravenseat changelog flagged` lists the changelog lines merge held back for review, with the reason, and `changelog fold` or `changelog drop` settles each one before a release.
+- suite-metric.mjs shows full-suite time per release with a budget check; merged, clean worktrees anywhere on disk are swept after a merge (at most every 30 minutes); a test keeps queue.json written compact.
+- ravenseat's own commits stop with one clear line when commit signing needs a prompt, doctor shows the commit.gpgsign setting, and an optional commits.trailers setting adds trailers such as Signed-off-by to merge commits
+- Clean up plans and Add to queue are documented (the verdicts, the buttons, proposed tasks); queue agents may run the read-only plan cleanup, and --owner-said keeps the owner's confirming chat line with an owner change.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
@@ -16,6 +19,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a parked task no longer blocks other tasks on the files it owns; `continue` claims them again when they are free, or waits with the blocker named
 - the marketplace entry fetches only plugin/ (git-subdir source), so the marketplace can be installed by URL; the install line in the docs follows
 - The quota line in fill and capacity labels Claude's own reading as "measured, N min old", shows the 5-hour window when present, and sizes the queue's share with a constant calibrated from each fresh reading.
+- the board, `ravenseat settings`, `settings advise` and the configuration docs list only the 46 core settings; the rest are internal and still work, doctor names the ones your file sets, and `ravenseat settings prune` removes them (diff first, `--yes` to write).
+- seven more test files seed their start queue with seedQueue instead of hand-written queue JSON; the ratchet baseline is lowered to match.
+- fewer hook processes per tool call: the push guard runs the dialog-shape and owner-first checks itself, owner-first starts only for agent calls, the context hook records the thinking level and the dialog alert records approval waits.
+- 24 more lib test files seed their start queue with seedQueue instead of hand-written queue JSON; the raw-write ratchet baseline drops accordingly.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.
@@ -34,6 +41,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - the merge guard, receive and the write guard no longer count a parked task as a file owner.
 - a task whose receive gate gave up waiting for a gate slot joins a batch merge again, read from ravenseat's own evidence store.
 - the stuck sweep counts a live receive claim (a receive in another session waiting for the receive lane) as received, so it starts no second receive.
+- merge stops a task delivered with `ravenseat deliver` until receive has recorded it ("receive first"); a received task with no reviewers chosen merges as before.
+
+### Hardened
+- merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
+- the time-budget merge, queue lock and evidence-lock tests wait on conditions instead of wall-clock bounds, so a loaded machine no longer turns them red.
+- a guard test stops a process from recognising its own run by its parent pid, which an extra shell or guard process in between breaks.
 
 ## 0.27.0 (2026-12-13)
 

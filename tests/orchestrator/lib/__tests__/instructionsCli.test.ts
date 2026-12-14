@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const A = require('../../../../plugin/scripts/orchestrator/lib/instructionAdvice.js') as any;
@@ -96,7 +97,7 @@ function project(files: Record<string, string>, { queue = true } = {}) {
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
   const configFile = path.join(data, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode: 'lite' }));
-  if (queue) fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+  if (queue) seedQueue(data, { projects: {} });
   const env = {
     ...process.env,
     QUEUE_ROOT: repo,

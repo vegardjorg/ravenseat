@@ -1080,8 +1080,14 @@ function saveUncommitted(where, id) {
   const add = run(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], spec);
   if (add.status !== 0) return { files: 0, error: `git add failed: ${String(add.stderr).trim()}` };
   const message = `wip: ${id} (agent gone; uncommitted work saved by resume)`;
-  const commit = run(['commit', '-q', '-m', message, '--pathspec-from-file=-', '--pathspec-file-nul'], spec);
-  if (commit.status !== 0) return { files: 0, error: `git commit failed: ${String(commit.stderr || commit.stdout).trim()}` };
+  // GIT-SIGN-1: with commit.gpgsign on, a time limit and one line that names signing (lib/commitSign.js).
+  const commit = require('./lib/commitSign.js').commitRun(['commit', '-q', '-m', message, '--pathspec-from-file=-', '--pathspec-file-nul'], {
+    input: spec,
+    cfg: CONFIG,
+    prefix: ['--literal-pathspecs', '-C', where],
+    what: 'the save commit',
+  });
+  if (commit.status !== 0) return { files: 0, error: commit.signing ?? `git commit failed: ${String(commit.stderr || commit.stdout).trim()}` };
   return { files: list.length, sha: String(run(['rev-parse', 'HEAD']).stdout).trim() };
 }
 

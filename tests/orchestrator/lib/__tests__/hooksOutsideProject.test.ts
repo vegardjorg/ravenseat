@@ -83,7 +83,9 @@ describe('Q-U3: PreToolUse hooks outside a Ravenseat project', () => {
     const files = (hooks.hooks.PreToolUse as Array<{ hooks: Array<{ args?: string[]; command?: string }> }>)
       .flatMap((m) => m.hooks)
       .map((h) => path.basename(String(h.args?.[0] ?? h.command ?? '').replace(/"/g, '')));
-    expect(new Set(files)).toEqual(new Set(HOOKS.map(([f]) => f)));
+    // HOOK-MERGE-1: hook-prompt-shape.mjs runs inside the push guard now and is no longer listed, but it stays in HOOKS:
+    // an older install's settings still start it, and the push guard's copy imports it.
+    expect(new Set(files)).toEqual(new Set(HOOKS.map(([f]) => f).filter((f) => f !== 'hook-prompt-shape.mjs')));
   });
 });
 

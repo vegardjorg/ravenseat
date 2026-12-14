@@ -107,6 +107,8 @@ export function receiveRecord({
     if (wiringRead.items.length && result?.status !== 'PARTIAL')
       o.wiring = WI.mergeItems(o.wiring, wiringRead.items, { now: new Date().toISOString(), source: wiringRead.source }).items;
     o.review_package = folder;
+    // DELIVERY-STATE-1: a delivery from `ravenseat deliver` is received now; merge no longer stops on "receive first".
+    require('./lib/logic/pick.js').markReceived(o);
     applyRules(o, rules); // VER-1: plugin, mission and agent blob ids, model
     // Adoption: the report that has been read is no longer a new delivery (pulse and deliveries skip it).
     if (trackFound.report) {
@@ -117,18 +119,17 @@ export function receiveRecord({
     o.t_receive ??= new Date().toISOString();
     // What this package covered, so the review after the next fix round sees only what came after (lib/deltaReview.js).
     // A PARTIAL delivery is unfinished and is not a review. No reviewer: nothing was reviewed, so the old record stays.
+    // A receive again on the same tip with the same reviewers and no fix round since keeps review_at (DR.reviewRecord
+    // `prev`): a new time hid the reviews already written for this tip from the review gate (audit 11.12).
     const record =
       result?.status !== 'PARTIAL' && reviewTip
-        ? DR.reviewRecord({ tip: reviewTip, mergeBase: reviewBase, now: new Date().toISOString(), reviewers })
+        ? DR.reviewRecord({ tip: reviewTip, mergeBase: reviewBase, now: new Date().toISOString(), reviewers, prev: o })
         : null;
-    // A receive again on the same tip with the same reviewers keeps review_at: a new time hid the reviews already
-    // written for this tip from the review gate (it counts only reports after review_at; audit 11.12).
-    const sameReview =
-      record &&
-      record.review_sha === o.review_sha &&
-      JSON.stringify([...record.review_reviewers].sort()) === JSON.stringify([...(o.review_reviewers ?? [])].sort());
-    if (record && sameReview && o.review_at) record.review_at = o.review_at;
     if (record) Object.assign(o, record);
+    // REVIEW-SHA-1 (B4 of 14.12): a complete delivery no reviewer is chosen for. The old chosen reviewers would make the
+    // merge wait for a review of an older tip that no receive asks for again ("review stale" for good), so they go;
+    // review_sha and review_base stay as the base of the next delta and of the gate's HF-7 pick.
+    else if (result?.status !== 'PARTIAL' && reviewTip && Array.isArray(reviewers) && !reviewers.length) delete o.review_reviewers;
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
@@ -185,11 +186,11 @@ export function receiveRecord({
   }
   if (delta)
     console.log(
-      `Delta review after fix round ${delta.round ?? '?'}: the package holds only the commits since the last review ` +
+      `Delta review ${delta.stale ? 'of the commits after the last (done) review' : `after fix round ${delta.round ?? '?'}`}: the package holds only the commits since the last review ` +
         `(${DR.short(delta.from)}..${DR.short(delta.to)})${files.previousFindings ? ' and the previous findings' : ''}; the same reviewers. ` +
         `${CLI} receive ${id} --full-review gives the whole package.`,
     );
-  else if (o0.review_sha && picked.why && !/no fix round|no commits/.test(picked.why))
+  else if (o0.review_sha && picked.why && !/^no fix round since the last review$|no commits/.test(picked.why))
     console.log(`Whole review package: ${picked.why}.`);
   // PARTIAL: receive ran no gates on it (above), so the delivery says nothing about whether it works.
   // FL-9 #4 (IN-16 leftover): PARTIAL without track-result.md on a branch with commits (an agent that stopped before
@@ -279,7 +280,14 @@ export function receiveRecord({
     );
   if (prompts.length)
     for (const l of L.concurrentBlock(
-      prompts.map((p) => ({ subagent_type: p.type, prompt: p.file, bare: customReviewers.has(p.type) })),
+      // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
+      // reviewer's first message binds its report however the orchestrator starts it (the file's content holds it too).
+      prompts.map((p) => ({
+        subagent_type: p.type,
+        prompt: p.file,
+        bare: customReviewers.has(p.type),
+        ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
+      })),
     ))
       console.log(l);
   else

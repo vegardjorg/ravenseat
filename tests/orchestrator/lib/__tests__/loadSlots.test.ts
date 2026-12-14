@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Load = { freeMemoryPct?: number | null; cpuPct?: number | null } | null;
 type Slots = {
@@ -481,7 +482,7 @@ describe('queue.mjs: load-aware next and fill', () => {
     fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
     g(['add', '--', 'README.md']);
     g(['commit', '-q', '-m', 'start']);
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ ...four(), next_migr: 100 }));
+    seedQueue(folder, { tasks: four().tasks, limits: four().limits, extra: { next_migr: 100 } });
     // Fixed settings so the test is the same on every platform.
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ loadGuard: { minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 } }));

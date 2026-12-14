@@ -41,6 +41,10 @@
 // keys that have no counterpart in STANDARD. The coverage test (lib/__tests__/settingsRegistry.test.ts) fails when a key
 // in STANDARD, a limit, a cloud setting, a board switch or a module has no row.
 //
+// CORE (SETTINGS-HIDE-1, owner 14.12) lists the public rows: only they are listed by the board, `ravenseat settings`,
+// `settings advise` and the main tables of the docs. Every other row is internal: read as before, never listed. A
+// ratchet test keeps the public count from growing.
+//
 // Owner decisions B1-B5 (plans/ROADMAP.md): B1 (agentPushBlock.enabled), B2 (gateEvidence.mode, .external: gates,
 // advanced, both modes, choices own/external/off, external and off weaken) and B3 (agentGuard.enabled, .except) have
 // their rows, and so does B4 (ownership.sharedPatchCollides: files, advanced, full only because shared_patch is the full
@@ -181,4 +185,47 @@ function rowFor(key) {
   return SETTINGS.find((r) => r.key === key) ?? null;
 }
 
-module.exports = { LABELS, CATEGORIES, INTERNAL, QUEUE_ONLY, SETTINGS, REQUIRES, rowFor };
+/**
+ * The public settings (SETTINGS-HIDE-1, owner 14.12, phase 1 of the settings cut; the core list of SETTINGS-PRUNE-1
+ * section 2, approved as 46 keys). Only these are listed on the board, by `ravenseat settings`, by `settings advise` and
+ * in the main tables of docs/queue/configuration.md. Every other row is internal: it keeps its row, its default and its
+ * code path, a queue.config.json that sets it keeps working, and `ravenseat settings <key>` still shows it in full, but
+ * it is not listed. The safety rows among them stay hidden only, each its own key, never merged into one switch.
+ * Doctor names an internal key the project's file still sets in one INFO line (lib/settingsView.js internalLine), and
+ * `ravenseat settings prune` removes such keys (diff first, --yes to write).
+ * Kept as one list here, so the area files under settings/ need no edit; a row becomes public only by being added here,
+ * and the ratchet in lib/__tests__/settingsRegistry.test.ts fails when the public count goes above what this task left.
+ */
+const CORE = Object.freeze([
+  // Project and git: where merges and pushes go, what a worktree links, more than one repo.
+  'mode', 'baseBranch', 'remote', 'branchPrefix', 'productionBranch', 'sharedLinks', 'repos',
+  // Limits and cost: cost and unattended work.
+  'limits.maxConcurrent', 'limits.dailyBudget', 'limits.nightRun', 'limits.nightWindow', 'costGuard.mode',
+  'usageLimit.pause', 'models', 'tracks.autoMerge',
+  // Gates: how the project's tests run, machine load, weakened tests.
+  'gates.quick', 'gates.full', 'gates.byClass', 'gates.raisePaths', 'gates.precheck', 'gates.failFast',
+  'gates.timeoutSec', 'tests.runFiles', 'gateQueue.slots', 'baseGate.enabled', 'gates.redOnBaseStrict',
+  'testWeakening.enabled',
+  // Guards: secrets out, deploys, dialogs, protected paths.
+  'secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'protectedPaths',
+  // Push: what is checked before data leaves the machine, and the database.
+  'push.mode', 'push.pr', 'push.ciWatch', 'push.ciProof', 'push.ciProofWorkflows', 'migrations.folder',
+  // Review: who reviews, and which classes get the plan review.
+  'helpers', 'planReview.classes',
+  // Board and talk.
+  'ownerQuestions.mode', 'guidance', 'history.archiveDoneAfterDays',
+  // Data out: what leaves the machine.
+  'cloud.send', 'cloud.collect', 'share.queueData',
+]);
+
+const CORE_SET = new Set(CORE);
+
+/** True for a public row (in CORE); every other row is internal (read, never listed). */
+function isPublic(key) {
+  return CORE_SET.has(key);
+}
+
+/** The public rows, in registry order. */
+const PUBLIC_SETTINGS = Object.freeze(SETTINGS.filter((r) => isPublic(r.key)));
+
+module.exports = { LABELS, CATEGORIES, INTERNAL, QUEUE_ONLY, SETTINGS, REQUIRES, rowFor, CORE, isPublic, PUBLIC_SETTINGS };

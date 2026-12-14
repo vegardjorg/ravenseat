@@ -346,6 +346,13 @@ export async function mergeChecks() {
       `${id} has status ${o.status}; merge applies to review (after receive and an approved review). ` +
         '--force only for running/picked on the owner\'s word.',
     );
+  // DELIVERY-STATE-1 (LOG-5): `ravenseat deliver` put the task in review, and no receive has recorded the delivery yet
+  // (no package, reviewer choice or gate record), so an empty reviewer list here means "not chosen", not "none needed".
+  // No override: receive is the way through. A resume is past the merge already; a task without the field never stops.
+  if (!resume) {
+    const receiveFirst = require('./lib/logic/pick.js').receiveFirstStop(o, { cli: CLI });
+    if (receiveFirst) die(receiveFirst);
+  }
   // A merge of a running or picked task skips receive: logged like the other overrides (lib/guardLog.js counts it).
   if (force && ['running', 'picked'].includes(o.status)) logTime(id, 'force-merged', `status ${o.status}${resume ? ', resume' : ''}`);
   const gi = branchInfo(branch);
@@ -545,11 +552,16 @@ export async function mergeChecks() {
     // The reviewers' door and blast radius next to the track's (MS-1): display only, never part of the gate below.
     registerReviewerDanger(o);
     if (RI.requireOn(CONFIG)) {
-      const gate = RI.reviewGate({ required: o.review_reviewers, since: o.review_at ?? o.t_receive ?? null, reports });
+      // REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check batch merge makes).
+      const gate = RI.mergeGate(o, { tip: trackTip, reports });
       const lines = RI.gateLines(id, gate, { cli: CLI });
       if (lines && !a.includes('--allow-unreviewed')) die(lines.join('\n'));
       if (lines) {
-        const what = [...gate.missing.map((t) => `${t} missing`), ...gate.high.map((h) => `${h.type} H=${h.H}`)].join(', ');
+        const what = [
+          ...(gate.stale ? [`review stale ${String(gate.stale.sha ?? '-').slice(0, 12)}..${String(gate.stale.tip ?? '-').slice(0, 12)}`] : []),
+          ...gate.missing.map((t) => `${t} missing`),
+          ...gate.high.map((h) => `${h.type} H=${h.H}`),
+        ].join(', ');
         logTime(id, 'unreviewed-overridden', `tip ${String(trackTip).slice(0, 12)}: ${what}`);
         console.log(`WARNING: --allow-unreviewed: merging ${id} past the review gate (${what}); logged as "unreviewed-overridden".`);
       }

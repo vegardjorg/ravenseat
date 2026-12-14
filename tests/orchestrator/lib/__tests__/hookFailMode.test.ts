@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const HF = require('../../../../plugin/scripts/orchestrator/lib/hookFailure.js');
@@ -111,7 +112,7 @@ function slowWriteGuard(config: object | null, timeLog?: string, head?: string):
   temporary.push(root);
   const folder = path.join(root, 'q');
   fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+  seedQueue(folder);
   const configFile = path.join(root, 'queue.config.json');
   if (config) fs.writeFileSync(configFile, JSON.stringify(config));
   const env = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, WRITE_GUARD_BUDGET_MS: '300' } as Record<string, string | undefined>;
@@ -180,7 +181,7 @@ function writeGuard(payload: object, timeLog: string, more: Record<string, strin
   temporary.push(root);
   const folder = path.join(root, 'q');
   fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+  seedQueue(folder);
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({}));
   const env = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: timeLog } as Record<string, string | undefined>;

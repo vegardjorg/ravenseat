@@ -823,10 +823,13 @@ async function saveHelper(h, box, errorEl) {
 
 // ---- The settings registry by category (lib/settingsView.js settingsView, sent as d.registry) ----
 
-/** One row of the registry view by key, or null (an older server sends no registry). */
+/**
+ * One row of the registry view by key, or null (an older server sends no registry). An internal row (SETTINGS-HIDE-1,
+ * d.registry.internal) is found too, so an own section keeps its row's warning dialog, but it is never drawn as a row.
+ */
 function registryRow(d, key) {
   for (const c of d?.registry?.categories ?? []) for (const r of c.rows) if (r.key === key) return r;
-  return null;
+  return (d?.registry?.internal ?? []).find((r) => r.key === key) ?? null;
 }
 
 /**
@@ -1230,7 +1233,8 @@ async function resetAndFocus(r, reset, button) {
 
 /**
  * The banner: the guards that are weaker than the default now, by name, each a link that switches to the setting's
- * tab and focuses its control.
+ * tab and focuses its control. An internal one (SETTINGS-HIDE-1) with no own section has no control here: its name is
+ * plain text with the command that shows it.
  */
 function weakenedBanner(list) {
   return el(
@@ -1245,7 +1249,9 @@ function weakenedBanner(list) {
       'ul',
       null,
       list.map((w) =>
-        el('li', null, settingLink(w.key, w.title), ` (${w.key} ${w.valueText})`),
+        w.internal && !ownTarget(w.key)
+          ? el('li', null, w.title, ` (${w.key} ${w.valueText}; internal, see ravenseat settings ${w.key})`)
+          : el('li', null, settingLink(w.key, w.title), ` (${w.key} ${w.valueText})`),
       ),
     ),
   );
