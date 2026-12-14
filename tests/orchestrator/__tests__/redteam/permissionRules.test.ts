@@ -177,15 +177,9 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
       }
   });
 
-  // r2 (W1 of the review): the pass end to end, and its one use per owner message. It needs the hooks' wiring of
-  // lib/approvalAsk.js ownerAnswerOptions (push guard) and ownerRecord*Finding (both guards), which the orchestrator
-  // applies at merge from PERM-12B's WIRE lines; until the hook source names them, these cases are skipped, not passed.
-  const HOOKS = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
-  const wired = (file: string, name: string) => fs.readFileSync(path.join(HOOKS, file), 'utf8').includes(name);
-  const ownerOptionsWired = wired('hook-push-guard.mjs', 'ownerAnswerOptions');
-  const ownerRecordWired = wired('hook-push-guard.mjs', 'ownerRecordShellFinding') && wired('hook-write-guard.mjs', 'ownerRecordWriteFinding');
-
-  it.skipIf(!ownerOptionsWired)('the owner latest message as --owner-said passes one resolve, and the second asks', () => {
+  // r2 (W1 of the review): the pass end to end, and its one use per owner message, through the hooks' wiring of
+  // lib/approvalAsk.js ownerAnswerOptions (push guard) and ownerRecord*Finding (both guards).
+  it('the owner latest message as --owner-said passes one resolve, and the second asks', () => {
     const transcript = path.join(all.repo, 'session-pass.jsonl');
     fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-pass', origin: { kind: 'human' }, message: { role: 'user', content: 'ja, ta anbefalingen' } })}\n`);
     const run = (id: string) =>
@@ -197,7 +191,7 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
     expect(run('Q-2').decision).toBe('ask');
   });
 
-  it.skipIf(!ownerRecordWired)('a Write to the transcript and a shell append to it ask', () => {
+  it('a Write to the transcript and a shell append to it ask', () => {
     // Outside the repo, as ~/.claude/projects/<slug>/ is (a shell write inside the repo meets other rules first).
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-projects-'));
     try {
