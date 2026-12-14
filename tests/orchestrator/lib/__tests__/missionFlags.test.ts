@@ -6,7 +6,9 @@
 // class keeps the full text; (3) with the real template, a task without gate or evidence labels has no gate or QA
 // section, a fix-round mission is at least 40 % shorter and still has the trust, git, ownership and delivery rules;
 // (4) a project's own template without when markers keeps its text; (5) briefTail and ownerAnswersOnce trim a fix
-// round's track block; (6) readFirstSizes names big files with their size and leaves small ones as they were.
+// round's track block; (6) readFirstSizes sorts the read-first list into must read, relevant range and other reference
+// (TOKEN-15B), and lib/readFirstReminder.js still reads it; (7) splitProtocol gives every track of a class the same
+// protocol prefix (TOKEN-15B).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -226,23 +228,83 @@ describe('fix-round track block (TOKEN-15)', () => {
   });
 });
 
-describe('readFirstSizes (TOKEN-15)', () => {
-  const block = [MT.READ_FIRST_HEADING, '- big.js', '- small.js', '- plan.md:10-40', '- doc.md § 2 (line 3–9)'].join('\n');
+describe('readFirstSizes in tiers (TOKEN-15, TOKEN-15B)', () => {
+  const block = [MT.READ_FIRST_HEADING, '- big.js', '- small.js:12', '- plan.md:10-40', '- doc.md § 2 (line 3–9)', '- small.js', '- small.js:30-35'].join('\n');
   const sizes: Record<string, number> = { 'big.js': 900, 'small.js': 40, 'plan.md': 500, 'doc.md': 20 };
 
-  it('a big file without a range moves last as a reference; a big range stays with its size; small ones are unchanged', () => {
+  it('must read first, then relevant ranges, then other references; a plain range into a must read is folded into it', () => {
     expect(MT.readFirstSizes(block, (f) => sizes[f] ?? null).split('\n')).toEqual([
       MT.READ_FIRST_HEADING,
-      '- small.js',
-      '- plan.md:10-40 (lines: 500 in all; read this range, widen it when callers or side effects need it)',
-      '- doc.md § 2 (line 3–9)',
-      '- big.js (lines: 900; reference: `grep -n` first, then Read a range)',
+      '- small.js (lines: 40; must read, see lines 12, 30-35)',
+      '- plan.md:10-40 (lines: 500 in all; relevant range, widen it when callers or side effects need it)',
+      '- doc.md § 2 (line 3–9) (lines: 20 in all; relevant range, widen it when callers or side effects need it)',
+      '- big.js (lines: 900; other reference: `grep -n` first, then Read a range)',
     ]);
   });
 
-  it('only small or unknown files: the block is byte for byte the same', () => {
-    expect(MT.readFirstSizes(block, () => 10)).toBe(block);
-    expect(MT.readFirstSizes(block, () => { throw new Error('x'); })).toBe(block);
+  it('the tiers stay one run of list lines that lib/readFirstReminder.js reads as the plain paths', () => {
+    const RF = require('../../../../plugin/scripts/orchestrator/lib/readFirstReminder.js') as { readFirstEntries: (t: string) => string[] };
+    const tiered = MT.readFirstSizes(block, (f) => sizes[f] ?? null);
+    expect(RF.readFirstEntries(`# TRACK X\n\n${tiered}\n\nProtocol.`)).toEqual(['small.js', 'plan.md', 'doc.md', 'big.js']);
+  });
+
+  it("the task's own links are must reads with their range; a big link without one stays a reference", () => {
+    const b = [MT.READ_FIRST_HEADING, '- src.js:5', '- plan.md:10-40', '- big.js', '- small.js'].join('\n');
+    const s: Record<string, number> = { 'src.js': 50, 'plan.md': 500, 'big.js': 900, 'small.js': 40 };
+    const SZ = MT as unknown as { readFirstSizes: (b: string, l: (f: string) => number | null, big?: number, o?: { must?: string[] }) => string };
+    expect(SZ.readFirstSizes(b, (f) => s[f] ?? null, undefined, { must: ['plan.md:10-40', 'big.js'] }).split('\n')).toEqual([
+      MT.READ_FIRST_HEADING,
+      '- plan.md:10-40 (lines: 500 in all; must read: this range)',
+      '- small.js (lines: 40; must read)',
+      '- src.js:5 (lines: 50 in all; relevant range, widen it when callers or side effects need it)',
+      '- big.js (lines: 900; other reference: `grep -n` first, then Read a range)',
+    ]);
+  });
+
+  it('unknown sizes keep their entries as written, in the tier their form gives', () => {
+    expect(MT.readFirstSizes(block, () => { throw new Error('x'); }).split('\n')).toEqual([
+      MT.READ_FIRST_HEADING, '- big.js', '- small.js', '- small.js:12', '- plan.md:10-40', '- doc.md § 2 (line 3–9)', '- small.js:30-35',
+    ]);
     expect(MT.readFirstSizes('', () => 999)).toBe('');
+    expect(MT.readFirstSizes('no list', () => 999)).toBe('no list');
+  });
+});
+
+describe('splitProtocol (TOKEN-15B): a static prefix per class, the per-track part after', () => {
+  const TRACK_A: Flags = { fix: false, gate: true, evidence: true, security: false };
+  const TRACK_B: Flags = { fix: true, gate: false, evidence: false, security: true };
+
+  it('two tracks of the same class get a byte-identical prefix, whatever their flags; placeholders are only in the rest', () => {
+    const SP = MT as unknown as { splitProtocol: (t: string, c: string | null, f?: Flags | null) => { prefix: string; rest: string } };
+    for (const cls of ['K', 'D', 'D+', 'U']) {
+      const a = SP.splitProtocol(COMMON, cls, TRACK_A);
+      const b = SP.splitProtocol(COMMON, cls, TRACK_B);
+      expect(a.prefix, cls).toBe(b.prefix);
+      expect(a.prefix.length, cls).toBeGreaterThan(1000);
+      expect(a.prefix.startsWith('## SHARED PROTOCOL FOR TRACKS FROM THE WORK QUEUE (binding)'), cls).toBe(true);
+      expect(a.prefix).not.toMatch(/__(?:TRACK|BRANCH|HEAD|BLOCK)__|<!--/);
+      expect(a.rest).toContain('__TRACK__');
+      expect(a.rest).not.toBe(b.rest);
+      console.log(`TOKEN-15B measure: ${cls} static prefix ${a.prefix.length} chars; rest ${a.rest.length} (first round) / ${b.rest.length} (fix round)`);
+    }
+  });
+
+  it('prefix and rest hold the same paragraphs as filterClass, only reordered', () => {
+    const SP = MT as unknown as { splitProtocol: (t: string, c: string | null, f?: Flags | null) => { prefix: string; rest: string } };
+    const paras = (s: string) => s.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean).sort();
+    for (const flags of [PLAIN, FIX, TRACK_A]) {
+      const { prefix, rest } = SP.splitProtocol(COMMON, 'K', flags);
+      // A heading that ends in ":" is joined to its paragraph in the split; compare the words.
+      const words = (s: string) => paras(s).join(' ').split(/\s+/).sort().join(' ');
+      expect(words(`${prefix}\n\n${rest}`)).toBe(words(MT.filterClass(COMMON, 'K', flags)));
+    }
+  });
+
+  it('a heading ending in ":" stays with the paragraph after it; unbalanced markers throw', () => {
+    const SP = MT as unknown as { splitProtocol: (t: string, c: string | null, f?: Flags | null) => { prefix: string; rest: string } };
+    const t = ['## P', '', '**Static:** text.', '', '**Ownership:**', '', '<!-- when: fix -->', 'short', '<!-- /when -->', '<!-- when: !fix -->', 'long', '<!-- /when -->', '', 'Track __TRACK__.'].join('\n');
+    expect(SP.splitProtocol(t, 'K', { fix: true })).toEqual({ prefix: '## P\n\n**Static:** text.', rest: '**Ownership:**\n\nshort\n\nTrack __TRACK__.' });
+    expect(SP.splitProtocol(t, 'K', { fix: false }).rest).toBe('**Ownership:**\n\nlong\n\nTrack __TRACK__.');
+    expect(() => SP.splitProtocol('<!-- when: fix -->\nx', 'K')).toThrow();
   });
 });

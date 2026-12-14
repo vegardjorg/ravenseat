@@ -1,0 +1,1 @@
+Changed: track prompts start with the static part of the shared protocol, the same bytes for every track of a class, and the read-first list is sorted into must read, relevant range and other reference.
