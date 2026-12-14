@@ -11,6 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 type Item = { id: string; file: string | null; text: string; status: string; commit?: string };
 
@@ -52,7 +53,7 @@ function project(registry: string) {
   g(['commit', '-q', '-m', 'start']);
   const wiring = WI.mergeItems([], WI.parseWiring(REPORT).items, { now: '2026-01-01T00:00:00.000Z' }).items;
   const task = { id: 'A', title: 'Task A', domain: 'd', class: 'K', status: 'review', mission: 'm', depends_on: [], waiting_on: [], owned_files: [], started: '2026-01-01T00:00:00.000Z', branch: 'queue/A', scratchpad: scratch, wiring };
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ created: task.started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }));
+  seedQueue(folder, { tasks: [task], projects: {}, now: task.started });
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
   fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), REPORT);
   const run = (args: string[]) => {
