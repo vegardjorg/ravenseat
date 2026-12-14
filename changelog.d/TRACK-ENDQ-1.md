@@ -1,0 +1,1 @@
+Fixed: a track that ends with no commits and only registered owner questions now waits on the owner instead of standing as running, and pulse-check names running tasks whose attempts all ended with nothing to receive.
