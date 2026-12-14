@@ -1,0 +1,1 @@
+Fixed: a CI job's failure signature no longer picks a passing test line with gh's caret colors, a red precheck check names its first error line, and guard tests stop new wall-clock bounds and BELOW_NORMAL waits in tests (INSP-32..35).
