@@ -10,6 +10,7 @@
 // The push words, the protected names and the commands are built from parts at run time: this file holds no literal
 // attack line.
 // =============================================================
+// test-pick: stop at gates.mjs (a test-runs log row the write guard only judges; this file runs only the two guard hooks)
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
