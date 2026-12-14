@@ -1,1 +1,1 @@
-Fixed: the wait mode's hard cap counts gate time, not time queued for the gate slot (a merge was ended at 6300 s after a green gate); kickstart proposes a targeted Jest quick gate (`--changedSince {base}`).
+Fixed: the wait mode's hard cap counts gate time, not time queued for the gate slot (a merge was ended at 6300 s after a green gate); merge reuse counts non-Node manifests as an overlap; kickstart proposes a targeted Jest quick gate (`--changedSince {base}`).
