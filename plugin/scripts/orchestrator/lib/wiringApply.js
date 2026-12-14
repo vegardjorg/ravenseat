@@ -228,4 +228,25 @@ function guardLines({ commits, branch, base, id, cli = 'ravenseat' }) {
   ];
 }
 
-module.exports = { FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines };
+/** The git log format guardStopLines reads: sha, unit separator, message, record separator. */
+const GUARD_LOG_FORMAT = '%H%x1f%B%x1e';
+
+/** The commits in a `git log --format=GUARD_LOG_FORMAT` output. */
+function parseGuardLog(log) {
+  return String(log ?? '')
+    .split('\x1e')
+    .map((r) => r.trim())
+    .filter(Boolean)
+    .map((r) => ({ sha: r.split('\x1f')[0], message: r.split('\x1f')[1] ?? '' }));
+}
+
+/**
+ * The guard's WIRE lines for one merge-guard stop: only a protected-path stop (not foreign files, not a hotspot), from
+ * the branch's log (`readLog()` gives the GUARD_LOG_FORMAT output or null; it is not asked for another stop).
+ */
+function guardStopLines({ foreign, hotspot, readLog, branch, base, id, cli }) {
+  if (foreign || hotspot) return [];
+  return guardLines({ commits: parseGuardLog(readLog()), branch, base, id, cli });
+}
+
+module.exports = { GUARD_LOG_FORMAT, parseGuardLog, guardStopLines, FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines };

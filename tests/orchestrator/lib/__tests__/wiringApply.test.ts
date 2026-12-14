@@ -112,6 +112,23 @@ describe('guardLines', () => {
     expect(lines[0]).not.toContain('aaaa');
     expect(lines[1]).toContain('ravenseat wiring X --apply');
   });
+  it('guardStopLines (the afterMerge.mjs call): printed for a protected-path stop with an orchestrator commit, not for a foreign or hotspot stop', () => {
+    expect(WA.GUARD_LOG_FORMAT).toBe('%H%x1f%B%x1e');
+    // What `git log --format=%H%x1f%B%x1e` prints: sha, US, the whole message, RS, a newline between records.
+    const log = `${'a'.repeat(40)}\x1ffeat: track work\n\x1e\n${'b'.repeat(40)}\x1fchore(X): apply wiring W1\n\nQueue: orchestrator\n\x1e`;
+    let asked = 0;
+    const readLog = () => {
+      asked += 1;
+      return log;
+    };
+    const x = { readLog, branch: 'queue/X', base: 'main', id: 'X', cli: 'ravenseat' };
+    const lines = WA.guardStopLines({ ...x, foreign: false, hotspot: false });
+    expect(lines[0]).toContain('1 commit(s) on queue/X carry the orchestrator trailer (bbbbbbbbbbbb): apply WIRE on main after the merge');
+    expect(WA.guardStopLines({ ...x, foreign: true, hotspot: false })).toEqual([]);
+    expect(WA.guardStopLines({ ...x, foreign: false, hotspot: true })).toEqual([]);
+    expect(asked).toBe(1);
+    expect(WA.guardStopLines({ ...x, readLog: () => null, foreign: false, hotspot: false })).toEqual([]);
+  });
   it('says nothing without orchestrator commits', () => {
     expect(WA.guardLines({ commits: [{ sha: 'a', message: 'x' }], branch: 'b', base: 'main', id: 'X' })).toEqual([]);
   });
