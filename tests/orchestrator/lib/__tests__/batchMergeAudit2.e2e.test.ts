@@ -5,8 +5,10 @@
 // batchMergeAudit2.test.ts.
 //
 // Locks: (P1-1) one `pulse-check` with five tasks in review reads queue.json once and gate-evidence.json once (counted
-// by a --require preload that wraps fs.readFileSync in the child), apart from two modules outside this task
-// (OTHER_READERS); before, batchFacts read queue.json two to four times and the evidence store once or twice per task.
+// by a --require preload that wraps fs.readFileSync in the child), for the whole pulse; before, batchFacts read
+// queue.json two to four times and the evidence store once or twice per task, and cli/conflicts.mjs and
+// cli/inspection.mjs read queue.json three more times. (P1-4.1) the auto batch's count (pulseCheck autoReady) leaves
+// out a task with a red evidence entry on its tip, whatever receive's record says.
 // (P1-4.2) `merge --batch --plan --json` prints the plan as one JSON line, which the auto batch's run reads instead of
 // a regex on the text. (P1-6) `merge --batch` reads the time log for t_review while the queue lock is NOT held.
 // (P1-4.3) the auto batch's lock and memory are written whole: a write that dies part way leaves the old file, or none.
@@ -24,6 +26,10 @@ import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+/** The temp config's gates, and the setup hash a trusted entry under them carries. */
+const GATES = { quick: ['node check.js'] };
+const SETUP = GE.setupHash(GATES);
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
@@ -54,13 +60,6 @@ function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
 }
 
 /**
- * The modules outside BM-AUDIT-2's files that read queue.json once more each pulse on their own (cli/conflicts.mjs
- * predictionNow twice, cli/inspection.mjs allTasks once; reported as a finding, not this task's to change). Their reads
- * are counted apart, under "other", so the count below is the pulse's own read plus everything the batch merge reads.
- */
-const OTHER_READERS = ['conflicts.mjs', 'inspection.mjs'];
-
-/**
  * The preload: counts fs.readFileSync calls per file name (queue.json, gate-evidence.json), and the reads of the time
  * log (times.jsonl) made while the queue lock folder (.lockState) exists, and writes them at exit.
  */
@@ -69,18 +68,13 @@ const PRELOAD = [
   "const path = require('node:path');",
   'const out = process.env.BM_AUDIT2_COUNTS;',
   "const lock = path.join(process.env.QUEUE_FOLDER, '.lockState');",
-  `const other = ${JSON.stringify(OTHER_READERS)};`,
   'const counts = {};',
   'const orig = fs.readFileSync;',
   'const exists = fs.existsSync;',
   'fs.readFileSync = function (file, ...rest) {',
   "  if (typeof file === 'string' || file instanceof URL) {",
   '    const name = path.basename(String(file));',
-  "    if (name === 'queue.json' || name === 'gate-evidence.json') {",
-  "      const stack = String(new Error().stack ?? '');",
-  "      const key = other.some((m) => stack.includes(m)) ? `other ${name}` : name;",
-  '      counts[key] = (counts[key] ?? 0) + 1;',
-  '    }',
+  "    if (name === 'queue.json' || name === 'gate-evidence.json') counts[name] = (counts[name] ?? 0) + 1;",
   "    if (name === 'times.jsonl') {",
   "      const key = exists(lock) ? 'times.jsonl under lock' : 'times.jsonl';",
   '      counts[key] = (counts[key] ?? 0) + 1;',
@@ -104,8 +98,11 @@ const PRELOAD = [
  * A temporary project on develop with `ids` in review, each with its own file on queue/<id> and receive's green
  * gate_check on its tip, and (mode own) a green quick entry in gate-evidence.json. The injected runner
  * (QUEUE_MERGE_RUNNING) is green on every step. `run` starts queue.mjs under the counting preload.
+ * Options: `red` ids get a red quick entry on their tip instead, `missing` ids none; `deferred` ids have receive's
+ * record deferred on their tip (ok null) instead of green; `merge` is the config's merge block (merge.autoBatch).
  */
-function project(ids: string[], { mode = 'own', dplus = [] }: { mode?: 'own' | 'off'; dplus?: string[] } = {}) {
+type Options = { mode?: 'own' | 'off'; dplus?: string[]; red?: string[]; missing?: string[]; deferred?: string[]; merge?: Record<string, unknown> };
+function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge }: Options = {}) {
   const tips: Record<string, string> = {};
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-audit2-')));
   temporary.push(folder);
@@ -130,9 +127,14 @@ function project(ids: string[], { mode = 'own', dplus = [] }: { mode?: 'own' | '
     tasks.push({
       id, title: `Task ${id}`, domain: 'dom', class: dplus.includes(id) ? 'D+' : 'K', status: 'review', mission: `The mission for ${id}.`, value: 5,
       depends_on: [], waiting_on: [], owned_files: [`${id}.txt`], started: '2026-01-01T00:00:00.000Z',
-      delivered: `2026-01-01T00:0${n}:00.000Z`, branch: `queue/${id}`, gate_check: { ok: true, tip },
+      delivered: `2026-01-01T00:0${n}:00.000Z`, branch: `queue/${id}`,
+      gate_check: deferred.includes(id) ? { ok: null, state: 'deferred', tip } : { ok: true, tip },
     });
-    entries.push({ id: `ge-${id}`, sha: tip, kind: 'quick', ok: true, writer: 'orchestrator', commands: ['node check.js'], gates: ['node check.js'] });
+    if (!missing.includes(id))
+      entries.push({
+        id: `ge-${id}`, sha: tip, kind: 'quick', ok: !red.includes(id), clean: true, setup_hash: SETUP,
+        writer: 'orchestrator', commands: GATES.quick, gates: GATES.quick,
+      });
   }
   seedQueue(folder, { tasks, projects: {}, now: '2026-01-01T00:00:00.000Z', extra: { limits: {}, next_migr: 3600 } });
   fs.writeFileSync(path.join(folder, 'gate-evidence.json'), JSON.stringify({ version: 1, entries }));
@@ -140,8 +142,8 @@ function project(ids: string[], { mode = 'own', dplus = [] }: { mode?: 'own' | '
   fs.writeFileSync(times, `${JSON.stringify({ time: '2026-01-01T00:00:00.000Z', event: 'start', label: 'x' })}\n`);
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({
-    baseBranch: 'develop', gates: { quick: ['node check.js'] }, baseGate: { enabled: false }, gateEvidence: { mode },
-    identity: { allow: ['queue-test@example.invalid'] },
+    baseBranch: 'develop', gates: GATES, baseGate: { enabled: false }, gateEvidence: { mode },
+    identity: { allow: ['queue-test@example.invalid'] }, ...(merge ? { merge } : {}),
   }));
   const runner = path.join(folder, 'runner.mjs');
   fs.writeFileSync(runner, "export default () => ({ code: 0, out: 'ALL GREEN' });\n");
@@ -172,7 +174,7 @@ function project(ids: string[], { mode = 'own', dplus = [] }: { mode?: 'own' | '
     });
   const find = (id: string) =>
     (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Record<string, unknown>[] }).tasks.find((t) => t.id === id);
-  return { run, find, tips };
+  return { run, find, tips, folder };
 }
 
 describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
@@ -180,9 +182,39 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
     const p = project(['A', 'B', 'C', 'D', 'E']);
     const r = await p.run('pulse-check');
     expect(r.out).not.toMatch(/Error|does not parse/);
-    // Main's code read queue.json 12 times here outside the other readers, and the evidence store 5 times.
+    // Main's code read queue.json 15 times here (12 in the batch merge, 3 in conflicts.mjs and inspection.mjs), and the
+    // evidence store 5 times. Now the whole pulse reads each once.
     expect({ 'queue.json': r.counts['queue.json'], 'gate-evidence.json': r.counts['gate-evidence.json'] }).toEqual({ 'queue.json': 1, 'gate-evidence.json': 1 });
-    expect(r.counts['other gate-evidence.json']).toBeUndefined();
+  });
+
+  it('P1-1: a task out for a red or missing gate costs no full git diff (only the name-status read before the gate)', async () => {
+    const p = project(['A', 'B', 'C', 'D', 'E'], { red: ['D'], missing: ['E'] });
+    const r = await p.run('pulse-check');
+    const diffsOf = (id: string) => (r.counts.diffs ?? []).filter((d) => d.includes(p.tips[id]));
+    const full = (id: string) => diffsOf(id).filter((d) => / diff refs\/heads\/develop\.\.\./.test(d));
+    // Main's code ran the full diff (and the guard on it) for every task in review, D and E too.
+    expect(full('D')).toEqual([]);
+    expect(full('E')).toEqual([]);
+    expect(diffsOf('D').every((d) => d.includes('--name-status'))).toBe(true);
+    expect(diffsOf('E').every((d) => d.includes('--name-status'))).toBe(true);
+    // A green task still goes the whole way: the full diff is read for it.
+    expect(full('A').length).toBeGreaterThan(0);
+  });
+
+  it('P1-4.1: the auto batch count leaves out a red evidence entry on a tip, after a green or a deferred receive record', async () => {
+    // A: receive green, evidence red. B: receive deferred, evidence red. C, D: green. A live lock (this test's pid) keeps
+    // the pulse read-only, and its AUTO BATCH running line names the tasks ready to merge.
+    const own = project(['A', 'B', 'C', 'D'], { red: ['A', 'B'], deferred: ['B'], merge: { autoBatch: 1 } });
+    fs.writeFileSync(path.join(own.folder, 'auto-batch.lock'), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), key: 'x' }));
+    const o = (await own.run('pulse-check', '--include-owner')).out;
+    // Main's code counted receive's record only: 4 task(s) ready to merge (A B C D).
+    expect(o).toMatch(/AUTO BATCH running: .*; 2 task\(s\) ready to merge \(C D\)\./);
+    expect(own.find('A')?.status).toBe('review');
+
+    // Evidence off (evidenceGate null): receive's record decides, as before; the red entries are not read.
+    const off = project(['A', 'B', 'C', 'D'], { mode: 'off', red: ['A', 'B'], deferred: ['B'], merge: { autoBatch: 1 } });
+    fs.writeFileSync(path.join(off.folder, 'auto-batch.lock'), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), key: 'x' }));
+    expect((await off.run('pulse-check', '--include-owner')).out).toMatch(/AUTO BATCH running: .*; 4 task\(s\) ready to merge \(A B C D\)\./);
   });
 
   it('P1-1: a task already ruled out (D+) costs no git diff, and an eligible one no second diff of the same range', async () => {

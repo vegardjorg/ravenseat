@@ -22,14 +22,16 @@ export const CACHE_FILE = path.join(FOLDER, 'conflict-predict.json');
 /**
  * The prediction now, or null when there is nothing to check (no base sha). Never throws (a status line must not stop
  * the pulse); an error is a WARNING line in `error`. save: false leaves the cache alone (pulse-check is read-only).
+ * queue: the caller's already-read queue (BM-AUDIT-2: pulse-check reads queue.json once); without it, one read().
  */
-export function predictionNow({ budgetMs, maxChecks, save = true } = {}) {
+export function predictionNow({ budgetMs, maxChecks, save = true, queue = null } = {}) {
   try {
     const run = CP.makeRunner(GIT_ROOT);
     const refs = CP.readRefs(run);
     const baseSha = refs.get(BASE);
     if (!baseSha) return null;
-    const tips = CP.tipsFor(read().tasks ?? [], refs, { prefix: PREFIX });
+    const tasks = (queue ?? read()).tasks ?? [];
+    const tips = CP.tipsFor(tasks, refs, { prefix: PREFIX });
     const cache = CP.readCache(CACHE_FILE);
     const r = CP.predict({
       run,
@@ -41,7 +43,7 @@ export function predictionNow({ budgetMs, maxChecks, save = true } = {}) {
       ...(maxChecks != null ? { maxChecks } : {}),
     });
     if (save && !r.unchanged) CP.writeCache(CACHE_FILE, cache);
-    return RH.withHeldOrder(r, read().tasks ?? [], { cli: CLI });
+    return RH.withHeldOrder(r, tasks, { cli: CLI });
   } catch (e) {
     return { error: `WARNING: conflict prediction failed (${e?.message ?? e}).` };
   }
@@ -117,10 +119,10 @@ export function conflictLinesNow() {
 /**
  * For pulse-check (cli/pulseCheck.mjs): one line when a conflict is predicted that the pulse has not reported yet
  * (the tips or the base moved since its last run), else none. The cache is not written: the pulse writes it when it
- * reports, so the next tick is silent while nothing moves.
+ * reports, so the next tick is silent while nothing moves. queue: the pulse's already-read queue (no second read).
  */
-export function conflictPulseItems() {
-  const r = predictionNow({ save: false });
+export function conflictPulseItems({ queue = null } = {}) {
+  const r = predictionNow({ save: false, queue });
   if (!r || r.error || r.unchanged || !(r.pairs.length + r.baseConflicts.length)) return [];
   const found = CP.pulseLines(r, { ravenseat: CLI }).filter((l) => /^(PREDICTED CONFLICT|CONFLICTS WITH BASE)/.test(l));
   return [`CONFLICTS: ${found.join('; ')}. Next: ${CLI} orchestrator pulse`];

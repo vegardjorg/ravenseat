@@ -393,9 +393,9 @@ function batchItems(queue, { entries = null } = {}) {
   return b ? [b.line] : [];
 }
 
-/** Inspection proposals the pulse's next hourly scan would add. */
-function inspectionItems() {
-  const due = inspectionDue();
+/** Inspection proposals the pulse's next hourly scan would add (`queue`: the pulse's one read, BM-AUDIT-2). */
+function inspectionItems(queue) {
+  const due = inspectionDue({ queue });
   return due.length
     ? [`INSPECTION ${due.length} recurring failure(s) due for a proposal (${due.map((e) => e.id).join(', ')}). Next: ${CLI} orchestrator pulse`]
     : [];
@@ -1102,9 +1102,9 @@ export function cmdPulseCheck() {
       .reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI })
       .filter((l) => !named(l.split(' ')[1].replace(/:$/, ''))),
     ...(auto.active ? [] : batchItems(queue, { entries })),
-    ...conflictPulseItems(),
+    ...conflictPulseItems({ queue }),
     ...autoAcceptItems(queue),
-    ...inspectionItems(),
+    ...inspectionItems(queue),
     ...require('./lib/quarantine.js').pulseItems({ config: CONFIG, folder: FOLDER }),
     ...startItems(queue, scratch),
     ...drainedItems(queue),

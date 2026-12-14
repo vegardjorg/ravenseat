@@ -107,9 +107,9 @@ function timeRows(fromMs) {
   }
 }
 
-/** The tasks in the queue and in the archive. */
-function allTasks() {
-  const queue = fs.existsSync(FILE) ? read() : { tasks: [] };
+/** The tasks in the queue and in the archive. given: the caller's already-read queue (no second read of queue.json). */
+function allTasks(given = null) {
+  const queue = given ?? (fs.existsSync(FILE) ? read() : { tasks: [] });
   const archived = {};
   for (const o of QA().load(FOLDER).tasks) archived[o.id] = o;
   return { tasks: queue.tasks ?? [], archived };
@@ -255,8 +255,9 @@ export function inspectionPulseLines() {
 /**
  * For pulse-check (cli/pulseCheck.mjs): the entries the pulse's next scan would propose, read-only (the pure scan, no
  * state saved, no task added), and only when the pulse's hourly gate has passed, so the two never disagree.
+ * queue: the pulse's already-read queue (BM-AUDIT-2: one read of queue.json per pulse); without it, one read().
  */
-export function inspectionDue() {
+export function inspectionDue({ queue = null } = {}) {
   try {
     const s = setup();
     if (!s.enabled || !fs.existsSync(FILE)) return [];
@@ -264,7 +265,7 @@ export function inspectionDue() {
     const last = Date.parse(state?.scannedAt ?? '');
     const now = Date.now();
     if (Number.isFinite(last) && now - last < PULSE_EVERY_MS) return [];
-    const { tasks, archived } = allTasks();
+    const { tasks, archived } = allTasks(queue);
     const occurrences = FS().occurrences(timeRows(now - s.windowDays * DAY_MS));
     return I().scan(state, { occurrences, tasks, archived, now, setup: s }).due;
   } catch {
