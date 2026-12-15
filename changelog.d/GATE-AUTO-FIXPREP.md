@@ -1,0 +1,1 @@
+Added: with autonomy.transitions on, pulse-check sends the fix round 1 that receive prepared (a START FIX line) only when gate evidence shows the failing test files green on the current base; a red also red on base, unknown files or round 2 and later stay the orchestrator's.
