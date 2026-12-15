@@ -114,7 +114,7 @@
 //     run, about how long the last full --gate run took (the run log), and that receive runs the quick gate itself.
 //     It stops nothing and costs 0 tokens, so no setting.
 //
-// The run log (scripts/test-runs.mjs, setting testRuns.log, default on): every run, FULL and --list included, appends
+// The run log (scripts/test-runs.mjs, always on; RAVENSEAT_TEST_RUNS=off turns it off): every run, FULL and --list included, appends
 // one JSON row to <dataFolder>/test-runs.jsonl (gitignored, capped): time, ref, mode, reason, picked, total, changed,
 // pick_s, run_s, exit, tests, failed, task. The log is the MAIN tree's (the folder of the git common dir), also for a
 // run in a track worktree or a receive's gate run, and `task` is the queue task id (GATE-LOG-1: taskIdFor). The counts come from scripts/test-run-reporter.mjs through RAVENSEAT_TEST_RUN_OUT;
@@ -3860,7 +3860,7 @@ function stats(argv) {
   }
   const file = logPath(logRoot());
   for (const line of statsLines(runStats(readRuns(file), { days }), file)) console.log(line);
-  if (!enabled(logRoot())) console.log('  (logging is off: testRuns.log false in queue.config.json or RAVENSEAT_TEST_RUNS=off)');
+  if (!enabled(logRoot())) console.log('  (logging is off: RAVENSEAT_TEST_RUNS=off)');
   return 0;
 }
 
