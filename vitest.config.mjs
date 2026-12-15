@@ -15,7 +15,7 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_RUNS_LOG',
   'RAVENSEAT_REDTEAM_REPORT',
   'RAVENSEAT_REDTEAM', // 1: the heavy red-team files run too (npm run redteam, CI, test:changed)
-  'RAVENSEAT_FULL_E2E', // 1: the heavy E2E files run locally too (HEAVY-CI-1, scripts/test-sequencer.mjs)
+  'RAVENSEAT_FULL_E2E', // 1: the low-risk E2E files run locally too (HEAVY-CI-1, LOCAL-RISK-1, scripts/test-sequencer.mjs)
 ]);
 for (const name of Object.keys(process.env)) {
   const up = name.toUpperCase();
@@ -71,7 +71,7 @@ import { defineConfig } from 'vitest/config';
 // PHASE-RECURSE-1): consistency files first, then last run's
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
 import { BaseSequencer } from 'vitest/node';
-import { heavyE2eExcludes, heavyE2eLine, namedPaths, runExcludes, sequencerClass } from './scripts/test-sequencer.mjs';
+import { heavyE2eLine, namedPaths, riskExcludes, runExcludes, sequencerClass } from './scripts/test-sequencer.mjs';
 import { isUnitFile, LIB_TESTS, RULE_TESTS, SIGN_DIRS } from './scripts/test-pools.mjs';
 // Workers and e2e forks per run: one decision, in scripts/test-load.mjs poolFor (TEST-EFF-1). Locally half the cores as
 // workers (LOCAL_MAX_WORKERS): with one worker per core the tests that spawn git and node starve the machine. The e2e
@@ -172,10 +172,12 @@ const E2E_CONCURRENT = ['tests/orchestrator/__tests__', LIB_TESTS].flatMap((dir)
 const NAMED = process.argv.slice(2).filter((a) => !a.startsWith('-') && !/^(run|list|watch|related|bench)$/.test(a));
 const WITH_REDTEAM =
   process.env.RAVENSEAT_REDTEAM === '1' || (NAMED.length > 0 && NAMED.every((a) => /__tests__[\\/]redteam/.test(a)));
-// HEAVY-CI-1 (owner 13.12): the heavy E2E files (scripts/slow-e2e.json, median HEAVY_E2E_SEC or more) run in CI, not in
-// a local run, unless RAVENSEAT_FULL_E2E=1 or the command line names them (heavyE2eExcludes). One GATE PARTIAL line says
-// how many (informative). In CI every file runs.
-const HEAVY_E2E = heavyE2eExcludes({ env: process.env, argv: process.argv.slice(2), root: ROOT_DIR });
+// HEAVY-CI-1 (owner 13.12), by risk since LOCAL-RISK-1 (owner 14.12): the low-risk and the non-smoke flow E2E files
+// (scripts/e2e-risk.json; a file it does not name is core and runs) run in CI, not in a local run, unless
+// RAVENSEAT_FULL_E2E=1 (gates --full at the thorough level, test-changed) or the command line names them
+// (heavyE2eExcludes, riskExcludes). One GATE PARTIAL line says how many, per tier (informative). In CI every file runs.
+const RISK_OUT = riskExcludes({ env: process.env, argv: process.argv.slice(2), root: ROOT_DIR });
+const HEAVY_E2E = RISK_OUT.files;
 // Once per process (vitest loads the config for the root and each project), and only for a run that names no file.
 // Once per full run too (P1-5, review 13.12): test-phases's consistency phase child (`--phase consistency`) names its
 // files to startVitest, not on its command line, and printed the line a second time; the main phase prints it.
@@ -184,7 +186,7 @@ const ARGV = process.argv.slice(2);
 const CONSISTENCY_PHASE = ARGV.some((a, i) => a === '--phase' && ARGV[i + 1] === 'consistency');
 if (HEAVY_E2E.length && !globalThis[HEAVY_SHOWN] && !CONSISTENCY_PHASE && !namedPaths(ARGV, ROOT_DIR).length) {
   globalThis[HEAVY_SHOWN] = true;
-  process.stderr.write(`${heavyE2eLine(HEAVY_E2E.length)}\n`);
+  process.stderr.write(`${heavyE2eLine(HEAVY_E2E.length, RISK_OUT.byTier)}\n`);
 }
 // PHASE-EXCLUDE (review 13.12): vitest gives --exclude (cliExclude) to the root config only, never to these projects, so
 // every project adds the run's excludes itself: test-changed's --exclude pairs and test-phases's main phase list

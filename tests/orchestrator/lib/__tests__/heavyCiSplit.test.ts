@@ -1,4 +1,4 @@
-// HEAVY-CI-1 (owner 13.12): the heavy E2E files (scripts/slow-e2e.json, median HEAVY_E2E_SEC or more) run in CI, not in
+// HEAVY-CI-1 (owner 13.12): some E2E files (by risk since LOCAL-RISK-1, scripts/e2e-risk.json) run in CI, not in
 // the local full suite (RAVENSEAT_FULL_E2E=1 includes them), with one informative GATE PARTIAL line.
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -9,30 +9,26 @@ import { PROPOSE_THRESHOLD_SEC } from '../../../../scripts/test-runs.mjs';
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
-const SLOW = JSON.stringify({
-  thresholdSec: 45,
-  files: [
-    { file: 'tests/orchestrator/__tests__/bigFlow.test.ts', medianSec: 120 },
-    { file: 'tests/orchestrator/lib/__tests__/edge.test.ts', medianSec: 45 },
-    { file: 'tests/orchestrator/__tests__/mid.test.ts', medianSec: 30 },
-  ],
-});
+// LOCAL-RISK-1: the files are chosen by risk tier (scripts/e2e-risk.json), not by time; these fixtures stand in for it.
+const RISK = JSON.stringify({ low: ['tests/orchestrator/**/bigFlow.test.ts', 'tests/orchestrator/lib/__tests__/edge.test.ts'] });
+const FILES = ['tests/orchestrator/__tests__/bigFlow.test.ts', 'tests/orchestrator/lib/__tests__/edge.test.ts', 'tests/orchestrator/__tests__/mid.test.ts'];
+const SLOW = { riskText: RISK, files: FILES, isE2e: () => true };
 
-describe('HEAVY-CI-1 A1: a local run leaves the heavy files out, with one line', () => {
-  it('lists the slow files at or over the threshold, never the ones under it', () => {
-    expect(heavyE2eExcludes({ env: {}, argv: [], root: ROOT, slowText: SLOW })).toEqual([
+describe('HEAVY-CI-1 A1: a local run leaves the low-risk files out, with one line', () => {
+  it('lists the low-risk files, never the ones the list does not name', () => {
+    expect(heavyE2eExcludes({ env: {}, argv: [], root: ROOT, ...SLOW })).toEqual([
       'tests/orchestrator/__tests__/bigFlow.test.ts',
       'tests/orchestrator/lib/__tests__/edge.test.ts',
     ]);
     // test-phases's phase child: `--phase main` is no file filter.
-    expect(heavyE2eExcludes({ env: {}, argv: ['--phase', 'main'], root: ROOT, slowText: SLOW })).toHaveLength(2);
+    expect(heavyE2eExcludes({ env: {}, argv: ['--phase', 'main'], root: ROOT, ...SLOW })).toHaveLength(2);
   });
   it('names the count and the switch in one line', () => {
-    expect(heavyE2eLine(61)).toBe('GATE PARTIAL: 61 heavy E2E files run in CI; RAVENSEAT_FULL_E2E=1 includes them locally');
+    expect(heavyE2eLine(61)).toBe('GATE PARTIAL: 61 low-risk E2E files run in CI; RAVENSEAT_FULL_E2E=1 includes them locally');
   });
   it('vitest.config.mjs excludes them from both e2e projects and keeps the switch through the env clean-up', () => {
     const cfg = read('vitest.config.mjs');
-    expect(cfg).toMatch(/heavyE2eExcludes\(/);
+    expect(cfg).toMatch(/riskExcludes\(/);
     expect(cfg).toMatch(/exclude: \[[^\]]*\.\.\.HEAVY_E2E[^\]]*\]/);
     expect(cfg).toMatch(/include: E2E_CONCURRENT, exclude: \[\.\.\.HEAVY_E2E/);
     expect(cfg).toMatch(/'RAVENSEAT_FULL_E2E',/);
@@ -65,9 +61,9 @@ describe('PHASE-EXCLUDE: the run excludes reach every project', () => {
 
 describe('HEAVY-CI-1 A2: CI or RAVENSEAT_FULL_E2E=1 runs every file', () => {
   it('leaves nothing out', () => {
-    expect(heavyE2eExcludes({ env: { CI: 'true' }, argv: [], root: ROOT, slowText: SLOW })).toEqual([]);
-    expect(heavyE2eExcludes({ env: { [FULL_E2E_ENV]: '1' }, argv: [], root: ROOT, slowText: SLOW })).toEqual([]);
-    expect(heavyE2eExcludes({ env: { [FULL_E2E_ENV]: '0' }, argv: [], root: ROOT, slowText: SLOW })).toHaveLength(2);
+    expect(heavyE2eExcludes({ env: { CI: 'true' }, argv: [], root: ROOT, ...SLOW })).toEqual([]);
+    expect(heavyE2eExcludes({ env: { [FULL_E2E_ENV]: '1' }, argv: [], root: ROOT, ...SLOW })).toEqual([]);
+    expect(heavyE2eExcludes({ env: { [FULL_E2E_ENV]: '0' }, argv: [], root: ROOT, ...SLOW })).toHaveLength(2);
   });
   it('the CI workflow does not name the switch (it runs as before)', () => {
     const dir = path.join(ROOT, '.github', 'workflows');
@@ -79,10 +75,10 @@ describe('HEAVY-CI-1 A2: CI or RAVENSEAT_FULL_E2E=1 runs every file', () => {
 describe('HEAVY-CI-1 A3: a heavy file still runs when the change reaches it', () => {
   it('a file named on the command line is not left out (targeted run, test-changed pick, file rerun)', () => {
     const abs = path.join(ROOT, 'tests', 'orchestrator', '__tests__', 'bigFlow.test.ts');
-    expect(heavyE2eExcludes({ env: {}, argv: ['run', 'tests/orchestrator/__tests__/bigFlow.test.ts'], root: ROOT, slowText: SLOW })).toEqual([
+    expect(heavyE2eExcludes({ env: {}, argv: ['run', 'tests/orchestrator/__tests__/bigFlow.test.ts'], root: ROOT, ...SLOW })).toEqual([
       'tests/orchestrator/lib/__tests__/edge.test.ts',
     ]);
-    expect(heavyE2eExcludes({ env: {}, argv: ['run', abs], root: ROOT, slowText: SLOW })).toEqual(['tests/orchestrator/lib/__tests__/edge.test.ts']);
+    expect(heavyE2eExcludes({ env: {}, argv: ['run', abs], root: ROOT, ...SLOW })).toEqual(['tests/orchestrator/lib/__tests__/edge.test.ts']);
     expect(namedPaths(['--maxWorkers', '4', 'main', 'x/y.test.ts'], ROOT)).toEqual(['x/y.test.ts']);
   });
   it('test-changed runs vitest with RAVENSEAT_FULL_E2E=1 and keeps its own pick (slowSkips)', () => {

@@ -5,7 +5,9 @@
 // WHY: tracks and the orchestrator must check the work the same way whatever the project. Which commands are
 // gates (type check, lint, tests, custom checks) is the project's business and lives in queue.config.json, not here.
 //   --quick  what tracks run before delivery (quick checks).
-//   --full  what the orchestrator runs after merge and before a batch push (everything).
+//   --full  what the orchestrator runs after merge and before a batch push (everything). Its level (lib/fullLevel.js,
+//           LOCAL-RISK-1): standard, or thorough (RAVENSEAT_FULL_E2E=1 for the commands) on a LARGE push batch or with
+//           --thorough; one FULL LEVEL line says which and why.
 //   --delta  (DP-1, gates.deltaProof, default on) the push proof for a tip T where only tests and docs changed since the
 //            newest first-parent ancestor A with a full run, when that run is green (lib/gateEvidence.js deltaPlan; a red
 //            newer run is never stepped over, dp1 r1 #11): the classification of A..T
@@ -228,7 +230,7 @@ if (args.includes('--health')) {
 }
 if ([quick, full, precheck, delta].filter(Boolean).length !== 1) {
   console.error(
-    'use: gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder> | --in <task-id>] [--clean]\n' +
+    'use: gates.mjs --quick|--full [--thorough] [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder> | --in <task-id>] [--clean]\n' +
       '     gates.mjs --delta [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>]   (tests/docs only since a green full run)\n' +
       '     gates.mjs --precheck [--json] [--base <ref>] [--track-base <sha> --track-tip <sha>] [--track <id>] [--log <file>] [--in <task-id>]\n' +
       '     gates.mjs --health [--json]',
@@ -603,6 +605,14 @@ function gateCommandEnv() {
       ? DELTA?.base
       : require('./lib/trackDiff.js').gateBase({ git, trackBase: option('--track-base'), head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
     if (gb) gateEnvNow.QUEUE_GATE_BASE = gb;
+  }
+  // LOCAL-RISK-1 (owner 14.12): a --full run's level (lib/fullLevel.js): thorough on a LARGE push batch or with
+  // --thorough (RAVENSEAT_FULL_E2E=1 for the commands: every E2E file runs locally), otherwise standard. One line.
+  if (full) {
+    const FL = require('./lib/fullLevel.js');
+    const lvl = FL.fullLevelFor({ git: (list) => git(...list), cfg: K, thorough: args.includes('--thorough'), env: process.env });
+    if (lvl.level === 'thorough') gateEnvNow[FL.FULL_E2E_ENV] = '1';
+    console.log(FL.levelLine(lvl));
   }
   return gateEnvNow;
 }
