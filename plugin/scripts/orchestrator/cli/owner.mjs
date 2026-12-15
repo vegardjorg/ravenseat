@@ -71,6 +71,8 @@ export function cmdResolve() {
     const slip = questionIdSlip(queue, sp, a); if (slip) die(slip);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
+    // AUTO-UNBLOCK-1: a task the queue parked while it waited on this answer continues at once, not at the next pulse.
+    for (const l of require('./lib/autoUnblock.js').continueLines(require('./lib/autoUnblock.js').continuePlan(queue, { now }), { cli: CLI })) console.log(l);
     // The answer (with a choice: the choice's text and the note) is written into the mission of every task that waits
     // on the question (idempotent).
     const added = L.ownerAnswerBonus(queue, sp, s.answer, now);
