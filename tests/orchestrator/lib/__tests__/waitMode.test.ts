@@ -385,11 +385,9 @@ describe('RUN-STOP-1: stop a run by its id', () => {
       expect(W.liveRuns(folder, { alive: () => true })).toEqual([]);
       let err = '';
       const stderr = { write: (t: string, cb?: () => void) => ((err += t), cb?.(), true) };
-      const t0 = Date.now();
+      // No wall-clock bound (INSP-34): a wait that slept to its 60 s budget on a stopped run would hit the test timeout.
       const w = await W.waitFor({ folder, id: 'receive-aaaa', blockSec: 60, stdout: sink, stderr });
       expect(w).toEqual({ done: true, exit: 1, stopped: true });
-      // Wall time on purpose: a wait that sleeps to its 60 s budget on a stopped run. Calm under 50 ms; 5 s is far over.
-      expect(Date.now() - t0).toBeLessThan(5000);
       expect(err).toMatch(/^STOPPED: the run receive-aaaa was stopped \(botched\); it gave no result\. Not green\./);
       // Asked again: already stopped, nothing killed.
       expect(W.stopRun({ folder, id: 'receive-aaaa', alive, kill })).toMatchObject({ already: 'stopped' });
