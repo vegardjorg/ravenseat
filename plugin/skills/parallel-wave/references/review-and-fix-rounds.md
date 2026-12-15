@@ -12,7 +12,7 @@ track delivers PARTIAL.
   each helper was chosen.
 - The review package is made by `ravenseat receive` BEFORE merging (afterwards the diff is empty): `00-package.md`,
   `diff.patch`, `files/` (changed files in full), `trackReply.md`, `trackReport.md`, `handover.md`, `mission.md`.
-- Fixed lines: a track's last answer starts with `RESULT status=… branch=… commits=… gates=… ownerQuestions=…`, a
+- Fixed lines: a track's last answer starts with `RESULT status=… branch=… head=<sha> commits=… gates=… ownerQuestions=…`, a
   reviewer's with `FINDINGS H=… M=… L=… deferrable=…`. `receive` and `set done` read them.
 - Fix rounds by severity: HIGH always gives a fix round. MEDIUM you fix yourself at merge when small and mechanical,
   otherwise a fix round. LOW never triggers a round alone; "safe to defer" becomes one follow-up task.
