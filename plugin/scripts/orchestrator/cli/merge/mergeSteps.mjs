@@ -21,7 +21,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK, uncommittedPaths } from '../context.mjs';
-import { logTime, reviewerFindingsLines } from '../tracks.mjs';
+import { logTime, reviewerFindingsLines, scratchpadFor, trackReport } from '../tracks.mjs';
 import { logEvent } from '../events.mjs';
 import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
@@ -906,6 +906,7 @@ export async function mergeSteps({
           `NOT DONE: ${branch} at ${short(trackTip)} is not in ${BASE} (git merge-base --is-ancestor failed), so ${id} ` +
           'is not marked done and stays in review. Check git log on the base (was it reset or moved?) and merge again.'
         );
+      require('./lib/wiringApply.js').autoWireStep({ id, trackTip, root: GIT_ROOT, base: BASE, config: CONFIG, folder: FOLDER, copy: () => stagingCopy({ what: 'wiring' }), read, edit, report: (t) => { const x = t ?? o; const f = trackReport(x, [scratchpadFor(x.scratchpad ?? null), x.scratchpad ?? null]).report?.path; return f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null; }, log: (l) => { console.log(l); writeLog(l); } });
       // The wiring spec (lib/wiringItems.js): the merge is in, and the orchestrator applies the open items on the base
       // now. Read fresh: receive recorded them, and a `ravenseat wiring` call may have closed some since.
       const now = read().tasks.find((x) => x.id === id) ?? o;
