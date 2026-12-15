@@ -1961,9 +1961,11 @@ function noteFailing(command, output, cacheBefore = null) {
   if (mode !== 'full' && mode !== 'quick') return;
   // dp1 r2 #2 and #6: only a single plain vitest run (through package.json scripts too) whose config sets no bail;
   // anything else may fail in ways its FAIL lines do not show. Read from runCwd, where the command ran.
+  // FAILFAST-RERUN-2: last, a test-phases run's own verdict, KIND and FAIL lines (lib/outputTrim.js phaseFailFiles), so
+  // a red full run with N named files gets its file rerun when a line after vitest's summary hides them from the above.
   const DC = require('./lib/deltaClass.js');
   const bails = DC.CONFIG_NAMES.some((n) => DC.configBails(readRunFile(n)));
-  const files = (DC.bareVitest(command, runScripts()) || require('./lib/trackFlaky.js').declaredWrapper(command, readRunFile)) && !bails ? (DC.failingTestFiles(output) ?? DC.cacheFailingFiles({ before: cacheBefore, after: cacheBefore ? DC.readVitestResults(runCwd) : null, output })) : null;
+  const files = (DC.bareVitest(command, runScripts()) || require('./lib/trackFlaky.js').declaredWrapper(command, readRunFile)) && !bails ? (DC.failingTestFiles(output) ?? DC.cacheFailingFiles({ before: cacheBefore, after: cacheBefore ? DC.readVitestResults(runCwd) : null, output }) ?? require('./lib/outputTrim.js').phaseFailFiles(output)) : null;
   failingByCommand.set(command, files);
   if (mode !== 'quick') return;
   if (DC.vitestOutput(output)) shownByCommand.set(command, files ?? (bails ? null : DC.failingTestFiles(output)));

@@ -1,0 +1,8 @@
+node scripts/orchestrator/queue.mjs bisect --cmd "<command>" [--good <rev>] [--bad <rev>] [--timeout <sec>] [--no-link] [--json]
+     (finds which merge broke baseBranch: git bisect --first-parent between --good (default: 20 first-parent commits
+      back) and --bad (default: baseBranch), in a staging copy in the temp folder (git clone --shared), never in the
+      main checkout, whose files, index, HEAD and refs are only read. The command must be green (exit 0) on the good
+      end and red on the bad end, or nothing is bisected; exit 125 skips a commit, a time-out (--timeout, default 1800
+      s per run) stops. The main tree's node_modules is linked into the copy (--no-link: not). Names the first bad
+      commit, its task (merge subject or merge_commit: title, owned files) and prints the ready `undo <id>` line; a
+      commit by hand gets a git revert line. Exit 0 with a culprit, 1 without. cli/bisect.mjs, lib/bisect.js.)

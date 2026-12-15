@@ -10,6 +10,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - OwnerQuestions.ack has three modes, off, remind and strict; remind adds the receipt reminder to each owner message and never denies a tool call, and true in an old config still means strict.
+- `ravenseat bisect --cmd "<command>"` finds which merge broke the base branch (git bisect --first-parent in a staging copy, never the main checkout), names its task and prints the ready `ravenseat undo <id>` line; a red full run whose test-phases output names its red files now reruns only those files.
 
 ## 0.28.0 (2026-12-15)
 

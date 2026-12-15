@@ -121,3 +121,87 @@ describe('kindOf: other kinds', () => {
     expect(T.parseKind('no kind here')).toBeNull();
   });
 });
+
+// FAILFAST-RERUN-2: gate log 20261213T183158Z-38300-2.log. test-phases went red on one test (conflictPredict.test.ts,
+// a load flake, green alone), the digest printed 'Red test files: unknown' and 'No file rerun'. The excerpt below is
+// rebuilt from that run's shape (the log itself was pruned): a line on stderr after vitest's summary, so the summary is
+// not the last block and lib/deltaClass.js failingTestFiles gives null. The FAIL lines and the KIND line still name it.
+const CP = 'tests/orchestrator/lib/__tests__/conflictPredict.test.ts';
+const PHASES_1813 = [
+  'test-phases: guard tests green',
+  'test-phases: phase 1 of 2, the consistency tests (stops before the main suite when red)',
+  ` ${E}[32m✓${E}[39m |consistency-phase| tests/consistency/a.test.ts (4 tests) 30ms`,
+  'test-phases: consistency phase green (12 files, 80 tests, 14.2 s); the main suite starts next',
+  'test-phases: phase 2 of 2, the main suite (never bails: it reports every failure)',
+  ' ✓ tests/a.test.ts (7 tests) 20ms',
+  ` ❯ ${CP} (24 tests | 1 failed) 61012ms`,
+  '   × conflictPredict > predicts a conflict on a shared file 60004ms',
+  '',
+  '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯',
+  '',
+  ` ${E}[31mFAIL${E}[39m  ${CP} > conflictPredict > predicts a conflict on a shared file`,
+  'Error: Test timed out in 60000ms.',
+  '⎯⎯⎯[1/1]⎯',
+  '',
+  'test-phases: KIND tests-failed 1 | timeout 1 | unhandled 0 () | vitest-rpc 0 | infra no',
+  'test-phases: RED in the main suite (1 failed tests, 1712.4 s), after a green consistency phase',
+  ' Test Files  1 failed | 569 passed (570)',
+  '      Tests  1 failed | 9549 passed (9550)',
+  '   Start at  18:31:58',
+  '   Duration  1712.40s',
+  '(node:38300) Warning: a late line on stderr',
+].join('\n');
+
+describe('phaseFailFiles: the red files of a test-phases run (FAILFAST-RERUN-2)', () => {
+  it('the 13.12 18:31 excerpt: the old reader gives null, the FAIL and KIND lines name the one red file', () => {
+    const DC = require('../../../../plugin/scripts/orchestrator/lib/deltaClass.js');
+    expect(DC.failingTestFiles(PHASES_1813)).toBeNull();
+    expect(T.phaseFailFiles(PHASES_1813)).toEqual([CP]);
+  });
+
+  it('N named files give N files; a test-file-level failure and a named unhandled error count too', () => {
+    const text = [
+      'test-phases: phase 2 of 2, the main suite (never bails: it reports every failure)',
+      ' FAIL  tests/b.test.ts > b > one',
+      ' FAIL  tests/b.test.ts > b > two',
+      ' FAIL  tests/c.test.ts > c > three',
+      ' FAIL  tests/d.test.ts [ tests/d.test.ts ]',
+      'test-phases: KIND tests-failed 3 | timeout 0 | unhandled 1 (tests/e.test.ts) | vitest-rpc 0 | infra no',
+      'test-phases: RED in the main suite (3 failed tests, 1 unhandled error, 1 failed file (import, setup or hook error), 99 s), after a green consistency phase',
+      ' Test Files  3 failed | 10 passed (13)',
+    ].join('\n');
+    expect(T.phaseFailFiles(text)).toEqual(['tests/b.test.ts', 'tests/c.test.ts', 'tests/d.test.ts', 'tests/e.test.ts']);
+  });
+
+  it('a FAIL line inside a test console block is the test output, not the run', () => {
+    const text = PHASES_1813.replace('⎯⎯⎯[1/1]⎯', '⎯⎯⎯[1/1]⎯\nstdout | tests/a.test.ts > nested\n FAIL  tests/z.test.ts > z\n');
+    expect(T.phaseFailFiles(text)).toEqual([CP]);
+  });
+
+  it('when unsure it gives null, so the red stands', () => {
+    const swap = (a: string, b: string) => T.phaseFailFiles(PHASES_1813.replace(a, b));
+    // no test-phases run, or no KIND line
+    expect(T.phaseFailFiles(' FAIL  tests/b.test.ts > x')).toBeNull();
+    expect(swap('test-phases: KIND tests-failed 1 | timeout 1 | unhandled 0 () | vitest-rpc 0 | infra no\n', '')).toBeNull();
+    // the counts do not match the FAIL lines
+    expect(swap('KIND tests-failed 1 |', 'KIND tests-failed 2 |')).toBeNull();
+    expect(swap('(1 failed tests,', '(2 failed tests,')).toBeNull();
+    expect(swap('(1 failed tests,', '(? failed tests,')).toBeNull();
+    expect(swap('Test Files  1 failed', 'Test Files  2 failed')).toBeNull();
+    // an unhandled error without its file, an RPC timeout, infra
+    expect(swap('unhandled 0 ()', 'unhandled 1 ()')).toBeNull();
+    expect(swap('unhandled 0 () | vitest-rpc 0', 'unhandled 0 () | vitest-rpc 1')).toBeNull();
+    expect(swap('infra no', 'infra yes')).toBeNull();
+    // a red consistency phase never ran the main suite: rerunning its files can never make the run green
+    const consistency = [
+      ' FAIL  |consistency-phase| tests/consistency/a.test.ts > a',
+      'test-phases: KIND tests-failed 1 | timeout 0 | unhandled 0 () | vitest-rpc 0 | infra no',
+      'test-phases: RED in the consistency phase (1 failed tests, 9 s); the main suite was not started, so this is not a full-suite result',
+    ].join('\n');
+    expect(T.phaseFailFiles(consistency)).toBeNull();
+    // red guard tests (no main suite)
+    expect(T.phaseFailFiles('test-phases: RED in the guard tests (npm run test:guards); the consistency phase and the main suite were not started')).toBeNull();
+    // a red with no cause named
+    expect(T.phaseFailFiles('test-phases: KIND tests-failed 0 | timeout 0 | unhandled 0 () | vitest-rpc 0 | infra no\ntest-phases: RED in the main suite (0 failed tests, no failed test, unhandled error or failed file: vitest exit 1, see the output above, 9 s), after a green consistency phase')).toBeNull();
+  });
+});
