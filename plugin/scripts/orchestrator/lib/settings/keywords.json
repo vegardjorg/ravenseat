@@ -327,5 +327,6 @@
   "push.otherBranches": ["feature branch","pull request branch","push my branch","pr branch"],
   "push.ciProof": ["github actions","ci green","skip local full gate","faster push","pipeline"],
   "push.ciProofWorkflows": ["github actions","workflow names","ci","pipeline"],
+  "push.prepushRequired": ["pre-push","prepush","heavy tests","red team","before push","block push"],
   "mission.toolCatalog": ["tokens","tools here","npm scripts","agent prompt"]
 }

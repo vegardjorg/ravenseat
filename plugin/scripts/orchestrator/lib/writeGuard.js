@@ -10,6 +10,7 @@
 // Protected (PROTECTED):
 //   - gate-evidence.json and its temporary files (gate-evidence.json.<n>.tmp), and every file under a gate-evidence.d
 //     folder (the run files and their sealed list, EVIDENCE-LOCK-1), ANYWHERE: no track needs such a file.
+//   - prepush-evidence.json and its temporary files, ANYWHERE (PREPUSH-1: only `ravenseat prepush` writes the record).
 //   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
 //     catalog-index.json, claim-cache.json, permissions-managed.json and permissions-deny-managed.json in the data folder
 //     only (a project may have its own queue.json elsewhere).
@@ -39,6 +40,7 @@ const PROTECTED = Object.freeze([
     re: /^gate-evidence\.json(?:\..*)?$/i, dir: /^gate-evidence\.d$/i, anywhere: true, what: 'the gate evidence store', how: 'only gates.mjs writes it (ravenseat gates)',
     next: 'ravenseat gates --precheck (it records the run; ravenseat receive reruns the quick gate on your delivered tip)',
   },
+  { re: /^prepush-evidence\.json(?:\..*\.tmp)?$/i, anywhere: true, what: 'the pre-push record', how: 'only ravenseat prepush writes it', next: 'put a missing or red pre-push run in track-result.md; the orchestrator runs ravenseat prepush' },
   {
     re: /^queue\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the queue', how: 'change it with the ravenseat commands (ravenseat report, ravenseat status ...)',
     next: 'read a task with ravenseat show <id>; put what should change in track-result.md, or ask with ravenseat question',

@@ -94,6 +94,11 @@ function verdict({ cfg, evidence, sha }) {
   const command = commandOf(cfg);
   if (!command) return { state: 'not-set-up', blocked: false, text: 'pre-push: not set up (push.prepush in queue.config.json names the short local run CI proof does not replace)' };
   const tip = String(sha ?? '').slice(0, 8);
+  // push.prepushRequired false (owner 15.12, the on/off switch): the last result is shown, nothing blocks on it.
+  if (cfg?.push?.prepushRequired === false) {
+    const last = evidence ? `last run ${evidence.ok ? 'green' : 'red'} on ${String(evidence.sha).slice(0, 8)}` : 'no run recorded';
+    return { state: 'not-required', blocked: false, text: `pre-push: not required (push.prepushRequired off); ${last}` };
+  }
   const fix = `run ${RUN} on the tip (it runs ${command})`;
   if (!evidence) return { state: 'missing', blocked: true, text: `pre-push: no run recorded for ${tip}; ${fix}` };
   if (!sha || evidence.sha !== sha) return { state: 'stale', blocked: true, text: `pre-push: the last run was on ${String(evidence.sha).slice(0, 8)}, not on the tip ${tip}; ${fix}` };

@@ -61,6 +61,17 @@ describe('verdict: off and not set up', () => {
     expect(v).toMatchObject({ state: 'not-set-up', blocked: false });
     expect(v.text).toMatch(/^pre-push: not set up/);
   });
+
+  it('push.prepushRequired off (the owner switch) blocks nothing, missing or red, and shows the last result', () => {
+    const off = { push: { ...cfg.push, prepushRequired: false } };
+    expect(PE.verdict({ cfg: off, evidence: null, sha: TIP })).toMatchObject({ state: 'not-required', blocked: false });
+    const red = PE.verdict({ cfg: off, evidence: rec({ ok: false, exit: 1, sha: OTHER }), sha: TIP });
+    expect(red).toMatchObject({ state: 'not-required', blocked: false });
+    expect(red.text).toMatch(/last run red on bbbbbbbb/);
+    expect(PE.blockedTexts({ cfg: off, folder: os.tmpdir(), sha: TIP })).toEqual([]);
+    // true or unset keeps the block
+    expect(PE.verdict({ cfg: { push: { ...cfg.push, prepushRequired: true } }, evidence: null, sha: TIP }).blocked).toBe(true);
+  });
 });
 
 describe('the record in the data folder', () => {

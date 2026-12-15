@@ -210,7 +210,7 @@ const CORE = Object.freeze([
   // Guards: secrets out, deploys, dialogs, protected paths.
   'secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'protectedPaths',
   // Push: what is checked before data leaves the machine, and the database.
-  'push.mode', 'push.pr', 'push.ciWatch', 'push.ciProof', 'push.ciProofWorkflows', 'migrations.folder',
+  'push.mode', 'push.pr', 'push.ciWatch', 'push.ciProof', 'push.ciProofWorkflows', 'push.prepushRequired', 'migrations.folder',
   // Review: who reviews, and which classes get the plan review.
   'helpers', 'planReview.classes',
   // Board and talk.

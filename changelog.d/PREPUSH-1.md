@@ -1,1 +1,2 @@
 Added: `test-changed --prepush` runs the heavy end-to-end and heavy red-team tests the unpushed batch reaches through its imports, so a check before push catches what only CI ran before.
+Added: `ravenseat prepush` runs `push.prepush` on a clean tree and records the result for the tip; with CI proof on, a push of the base waits for a green run on exactly that tip. `push.prepushRequired` (on by default, shown with the push settings) turns the wait off.

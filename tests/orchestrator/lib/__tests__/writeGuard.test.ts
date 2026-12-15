@@ -84,7 +84,7 @@ describe('writeGuard (pure)', () => {
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';

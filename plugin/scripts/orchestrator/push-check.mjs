@@ -156,10 +156,12 @@ try {
 } catch {
   mergeHolds = []; // no queue: nothing held
 }
+const PREPUSH = require('./lib/prepushEvidence.js').check({ cfg: K, folder: dataFolder(), sha: toSha });
 const blocked = [
   ...PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
   // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green.
   ...(ciBlock ? [ciBlock.text] : []),
+  ...(PREPUSH.blocked ? [PREPUSH.text] : []),
 ];
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
@@ -255,10 +257,11 @@ if (AS_JSON) {
   console.log(textReport().join('\n'));
 }
 // exitCode (not process.exit), so the output in a pipe is always written in full.
-process.exitCode = plan.externalOnes.length && SETUP.mode !== 'owner' ? 2 : 0;
+process.exitCode = (plan.externalOnes.length && SETUP.mode !== 'owner') || PREPUSH.blocked ? 2 : 0;
 
 function textReport() {
   const out = [];
+  if (PREPUSH.text) out.push(PREPUSH.text);
   out.push(
     `Push-check ${FROM} (${summary(fromSha)})..${TO} (${summary(toSha)}): ${plan.total} commit(s) on the first-parent line ` +
       `(${total} in total): ${plan.queue} from the queue, ${plan.orchestrator} from the orchestrator, ${plan.externalOnes.length} outside the queue.`,

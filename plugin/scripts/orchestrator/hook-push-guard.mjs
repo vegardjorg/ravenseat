@@ -329,7 +329,7 @@ function tipState(cwd, k) {
         if (raw == null) return { error: `git could not read the commits of ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
         external = G.classify(run, raw, { from: fromRef }).filter((c) => c.source === 'external').length;
       }
-      const blocked = PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode });
+      const blocked = [...PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip })];
       // push.fullGateAsk false (the owner's off switch for the full gate question) leaves the gate out here too.
       const fullGate = PB.fullGateAskOn(k) ? proof.verdict : 'off';
       // rf1: a red full run's failing test files, as push-check names them.

@@ -268,6 +268,18 @@ const ROWS = Object.freeze([
       whyNot: 'A workflow that runs less than gates.full (lint only, docs) would make every tip READY without its tests.',
       changes: 'These workflows, and only these, decide whether CI proves a tip. Doctor will report it.',
     }),
+  // PREPUSH-1 (owner 15.12: "this one needs an on/off option"). Friction: one `ravenseat prepush` run (about 2 min) per
+  // new tip before a push of the base, only while push.ciProof is on and push.prepush names a command. Default on: CI
+  // proof skips the local full gate, and this short run is what catches the heavy tests before CI does.
+  row('push.prepushRequired', 'push', 'onoff', 'Require a green pre-push run on the tip',
+    'With CI proof on and push.prepush set, a plain push of the base is BLOCKED until `ravenseat prepush` ran green on ' +
+    'exactly the tip (unit, consistency, the red-team set and the heavy tests the batch reaches). Off: push-check only ' +
+    'shows the last pre-push result and nothing blocks on it.', {
+      weakens: offWeakens,
+      protects: 'A push whose heavy tests only CI would run, so a red CI is the first to show them.',
+      whyNot: 'With CI proof on no local full gate runs; without this run the slow and red-team tests the batch touches go out untested.',
+      changes: 'Pushes no longer wait for a green pre-push run. Doctor will report it.',
+    }),
   row('migrations.folder', 'push', 'text', 'Migrations folder',
     'The folder with numbered migrations. Empty turns the whole migration flow off.',
     { ...BASIC, advise: adviseMigrationsFolder }),

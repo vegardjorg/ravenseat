@@ -1907,6 +1907,7 @@ function tamperReason(command) {
   // The claim cache (lib/logic/conflicts.js, CLAIM-SSOT-1): a forged entry would make a task hold no files.
   if (names('claim-cache'))
     return 'the claim cache (claim-cache.json) is written by the queue (lib/logic/conflicts.js); a queue agent may not touch it';
+  if (names('prepush-evidence')) return 'the pre-push record (prepush-evidence.json) is written only by ravenseat prepush; a queue agent may not touch it';
   // The gate runner itself (gates.mjs, `ravenseat gates`, `queue.mjs gates`), not any command that mentions the word.
   const gateRun = /\bgates\.mjs\b/.test(c) || new RegExp(`\\b((?:${CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs)["']?\\s+gates\\b`).test(c);
   if (gateRun && /(^|\s)--(evidence|cwd|in)\b/.test(c))

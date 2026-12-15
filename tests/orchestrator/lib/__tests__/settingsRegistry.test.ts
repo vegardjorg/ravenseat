@@ -434,6 +434,7 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['push.ownerAsk', ['push.mode=owner']],
       ...one('push.ciWatch=github', 'push.ciWatchIntervalSec', 'push.ciWatchTimeoutMin'),
       ['push.ciProofWorkflows', ['push.ciProof']],
+      ['push.prepushRequired', ['push.ciProof']],
       ...one('migrations.folder', 'migrations.filePattern', 'migrations.blockSize', 'migrations.pushTimeoutSec'),
       ...one('proposals.autoAccept.enabled', 'proposals.autoAccept.classes', 'proposals.autoAccept.maxEstimateMin', 'proposals.autoAccept.maxValue'),
       ['scopeNotes.folderDepth', ['scopeNotes.newFolders']],
@@ -450,8 +451,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    expect(pinned).toHaveLength(71);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(71);
+    expect(pinned).toHaveLength(72);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(72);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
   });
 });
@@ -807,9 +808,9 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // SETTINGS-HIDE-1 (owner 14.12, phase 1 of the settings cut): only the CORE rows are public; every other row is internal
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
-const PUBLIC_MAX = 46;
+const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
-const ROWS_MAX = 415;
+const ROWS_MAX = 416; // +1 owner 15.12: push.prepushRequired
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
