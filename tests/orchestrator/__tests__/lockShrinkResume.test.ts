@@ -11,7 +11,7 @@
 // RESUME_OPEN to null here in the same commit; that turns the assert in (2) on. While the gap is open the case says so
 // on the console and returns, so it never fails.
 // =============================================================
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,9 +86,18 @@ const reviewTask = (owned: string[]) => ({
 describe('the default branch diff reader on a real repo (LOCK-SHRINK-1)', () => {
   const savedGit = process.env.QUEUE_GIT;
   const savedOff = process.env.RAVENSEAT_CLAIM_SHRINK;
+  const savedFolder = process.env.QUEUE_FOLDER;
+  // CLAIM-SSOT-1: the claim readers' disk cache (claim-cache.json) goes in the queue data folder: a temporary one here.
+  beforeEach(() => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-claimcache-'));
+    temporary.push(data);
+    process.env.QUEUE_FOLDER = data;
+  });
   afterEach(() => {
     if (savedGit === undefined) delete process.env.QUEUE_GIT;
     else process.env.QUEUE_GIT = savedGit;
+    if (savedFolder === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = savedFolder;
     if (savedOff === undefined) delete process.env.RAVENSEAT_CLAIM_SHRINK;
     else process.env.RAVENSEAT_CLAIM_SHRINK = savedOff;
     C.setClaimDiffReader(null);
@@ -150,6 +159,43 @@ describe('the default branch diff reader on a real repo (LOCK-SHRINK-1)', () => 
     expect(C.claimOf({ ...reviewTask(owned), merge_commit: 'f'.repeat(40) }, Date.now())).toEqual(owned);
   });
 
+  // CLAIM-SSOT-1 review L2: the write guard hook is a new process per Write or Edit; with the same heads it reads the
+  // claim from the disk cache and starts no git. setClaimDiffReader(null) empties every in-memory cache (a new process).
+  it('a new process with the same heads reads the claim from disk and starts no git (diff and merged-in-base)', () => {
+    const { repo, g } = repoWith('main', ['a.txt']);
+    process.env.QUEUE_GIT = repo;
+    delete process.env.RAVENSEAT_CLAIM_SHRINK;
+    const G = require('../../../plugin/scripts/orchestrator/lib/mergeGuard') as any;
+    const r = reviewTask(['a.txt', 'b.txt']);
+    const b = { ...reviewTask(['x.txt']), id: 'B', status: 'running', branch: 'queue/B', attempts: [] };
+    const hook = () => {
+      const t = performance.now();
+      const out = G.foreignOwners(['b.txt', 'a.txt'], b, [r, b]);
+      return { out, ms: performance.now() - t };
+    };
+    C.setClaimDiffReader(null);
+    const first = hook();
+    expect(first.out).toEqual([{ path: 'a.txt', owner: 'R' }]);
+    expect(C.claimDiffRuns()).toBe(1);
+    expect(fs.existsSync(path.join(process.env.QUEUE_FOLDER as string, 'claim-cache.json'))).toBe(true);
+    C.setClaimDiffReader(null); // a new hook process
+    const second = hook();
+    expect(second.out).toEqual(first.out);
+    expect(C.claimDiffRuns()).toBe(0);
+    console.info(`CLAIM-SSOT-1 hook foreignOwners: ${first.ms.toFixed(1)} ms with git, ${second.ms.toFixed(1)} ms from the disk cache`);
+    // Merged and gone: the merged-in-base answer is on disk too.
+    const tip = g('rev-parse', 'queue/R');
+    g('merge', '-q', '--no-ff', '--no-edit', tip);
+    g('branch', '-q', '-D', 'queue/R');
+    const merged = { ...r, merge_commit: g('rev-parse', 'HEAD') };
+    C.setClaimDiffReader(null);
+    expect(C.claimOf(merged, Date.now())).toEqual([]);
+    expect(C.claimDiffRuns()).toBe(1);
+    C.setClaimDiffReader(null);
+    expect(C.claimOf(merged, Date.now())).toEqual([]);
+    expect(C.claimDiffRuns()).toBe(0);
+  });
+
   it('RAVENSEAT_CLAIM_SHRINK=off keeps the old rule (full claim)', () => {
     const { repo } = repoWith('main', ['a.txt']);
     process.env.QUEUE_GIT = repo;
@@ -209,6 +255,51 @@ describe('ravenseat resume claims the full list again with a conflict check (LOC
     }
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
     expect(r.stderr).toMatch(/R: cannot resume: file b\.txt is owned by O/);
+    expect(fs.readFileSync(queueFile, 'utf8')).toBe(before);
+  });
+
+  // CLAIM-SSOT-1 review L3: two shrunk review tasks that both list c.txt (neither branch changes it). The first resume
+  // claims its full list (a reserved attempt, under the queue lock); the second is then refused on c.txt, the text says
+  // it was shrunk (not "an idle partial merge"), and the queue file is unchanged by the refusal.
+  it('two resumes: the first claims c.txt, the second is refused on it and changes nothing', () => {
+    const { folder, repo, g } = repoWith('develop', ['a.txt']);
+    g('switch', '-q', '-c', 'queue/S');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'b from S\n');
+    g('add', '--', 'b.txt');
+    g('commit', '-q', '-m', 'feat: S');
+    g('switch', '-q', 'develop');
+    const noProject = ({ project: _p, ...t }: Record<string, any>) => t;
+    const s = { ...reviewTask(['b.txt', 'c.txt']), id: 'S', title: 'Task S', domain: 'd-S', branch: 'queue/S' };
+    const { file: queueFile } = seedQueue(folder, { tasks: [noProject(reviewTask(['a.txt', 'c.txt'])), noProject(s)] });
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
+    const env = {
+      ...process.env,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+      QUEUE_LOAD: 'free=100,cpu=5',
+    } as NodeJS.ProcessEnv;
+    delete env.QUEUE_SCRATCHPAD;
+    delete env.QUEUE_SESSION;
+    delete env.RAVENSEAT_CLAIM_SHRINK;
+    const resume = (id: string) =>
+      spawnSync(process.execPath, [QUEUE, 'resume', id, '--reason', 'context', '--scratchpad', path.join(folder, 'scratch')], {
+        encoding: 'utf8',
+        env,
+        cwd: folder,
+        timeout: 60_000,
+      });
+    const first = resume('R');
+    expect(first.status, `${first.stdout}\n${first.stderr}`).toBe(0);
+    const before = fs.readFileSync(queueFile, 'utf8');
+    const second = resume('S');
+    expect(second.status, `${second.stdout}\n${second.stderr}`).toBe(1);
+    expect(second.stderr).toMatch(/S: cannot resume: file c\.txt is owned by R/);
+    expect(second.stderr).toMatch(/held only its branch diff/);
     expect(fs.readFileSync(queueFile, 'utf8')).toBe(before);
   });
 });

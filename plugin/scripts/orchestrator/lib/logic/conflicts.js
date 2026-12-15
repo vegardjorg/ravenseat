@@ -675,9 +675,14 @@ function gitMergedReader(sha, base) {
     return null;
   }
   const gitDir = root ? commonGitDir(root) : null;
-  const baseHead = gitDir ? headOf(gitDir, base) : null;
+  const baseHead = gitDir ? headOrFail(gitDir, base) : null;
   if (!baseHead) return null;
+  // Only a full sha names one fixed answer, so only that is cached on disk (CLAIM-SSOT-1 review L2).
+  const diskKey = /^[0-9a-f]{40,64}$/i.test(sha) ? `m ${sha.toLowerCase()} ${baseHead}` : null;
+  const disk = diskKey ? diskGet(diskKey) : undefined;
+  if (typeof disk === 'boolean') return disk;
   const { spawnSync } = require('node:child_process');
+  diffRuns++;
   const r = spawnSync('git', ['--no-optional-locks', 'merge-base', '--is-ancestor', sha, baseHead], {
     cwd: root,
     stdio: 'ignore',
@@ -686,7 +691,9 @@ function gitMergedReader(sha, base) {
     windowsHide: true,
   });
   if (r.error) return null;
-  return r.status === 0 ? true : r.status === 1 ? false : null;
+  const v = r.status === 0 ? true : r.status === 1 ? false : null;
+  if (v != null && diskKey) diskPut(diskKey, v);
+  return v;
 }
 
 /** Tests: set the merged-in-base reader (null = the default) and empty its cache. */
@@ -719,7 +726,22 @@ function commonGitDir(root) {
   }
 }
 
-/** The commit a branch name points to, read from the ref files (loose, then packed-refs); null when not found. */
+/** The read errors that mean "no such file" (the ref is not there), not a failed read. */
+const ABSENT_CODES = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
+
+/** A ref file that exists but could not be read (EBUSY, EPERM while git rewrites it on Windows): never "not found". */
+class RefReadError extends Error {
+  constructor(cause) {
+    super(`ref read failed: ${cause?.code ?? cause?.message ?? 'unknown'}`);
+    this.code = 'REF_READ';
+  }
+}
+
+/**
+ * The commit a branch name points to, read from the ref files (loose, then packed-refs); null when not found (no loose
+ * ref, and not in packed-refs or no packed-refs). CLAIM-SSOT-1 review L1: any other read error (EBUSY, EPERM, EACCES)
+ * throws RefReadError, so a busy ref is never read as a branch that is gone (the claim stays full).
+ */
 function headOf(gitDir, name) {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -728,12 +750,19 @@ function headOf(gitDir, name) {
   try {
     const loose = fs.readFileSync(path.join(gitDir, ...ref.split('/')), 'utf8').trim();
     if (/^[0-9a-f]{40,64}$/.test(loose)) return loose;
-  } catch {
-    // error-ignored: not a loose ref; packed-refs below
+  } catch (e) {
+    if (!ABSENT_CODES.has(e?.code)) throw new RefReadError(e);
+    // not a loose ref; packed-refs below
   }
   try {
     const file = path.join(gitDir, 'packed-refs');
-    const { mtimeMs } = fs.statSync(file);
+    let mtimeMs;
+    try {
+      ({ mtimeMs } = fs.statSync(file));
+    } catch (e) {
+      if (ABSENT_CODES.has(e?.code)) return null;
+      throw e;
+    }
     let p = packedCache.get(gitDir);
     if (!p || p.mtimeMs !== mtimeMs) {
       const refs = new Map();
@@ -745,8 +774,81 @@ function headOf(gitDir, name) {
       packedCache.set(gitDir, p);
     }
     return p.refs.get(ref) ?? null;
+  } catch (e) {
+    throw e instanceof RefReadError ? e : new RefReadError(e);
+  }
+}
+
+/** headOf for the readers: the sha, null when not found, or undefined when the read failed (fail closed). */
+function headOrFail(gitDir, name) {
+  try {
+    return headOf(gitDir, name);
   } catch {
-    return null;
+    return undefined; // error-ignored: the caller keeps the full claim
+  }
+}
+
+/**
+ * CLAIM-SSOT-1 review L2: the claim readers' answers on disk, so a new process (the write guard hook runs once per
+ * Write or Edit) does not start `git diff` again for the same pair of heads. One JSON file in the queue data folder
+ * (claim-cache.json): key -> { v, at }; keys are `d <base sha> <branch sha>` (the diff: a list of paths) and
+ * `m <commit> <base sha>` (merged in base: true or false). Full shas only, so a key names one fixed answer forever.
+ * Kept to the newest DISK_CACHE_MAX keys; written through a temp file and a rename. Every error is ignored: a miss
+ * just asks git. The file lives with the queue's own data, which tracks cannot write (the write guard and push guard).
+ */
+const DISK_CACHE_FILE = 'claim-cache.json';
+const DISK_CACHE_MAX = 300;
+/** file -> { mtimeMs, entries } so one process parses the file once per change. */
+const diskMemo = new Map();
+
+function diskCachePath() {
+  try {
+    const dir = require('../queueConfig.js').dataFolder();
+    return dir ? require('node:path').join(dir, DISK_CACHE_FILE) : null;
+  } catch {
+    return null; // error-ignored: no data folder, no disk cache
+  }
+}
+
+function diskEntries(file) {
+  const fs = require('node:fs');
+  try {
+    const { mtimeMs } = fs.statSync(file);
+    const memo = diskMemo.get(file);
+    if (memo && memo.mtimeMs === mtimeMs) return memo.entries;
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const entries = j && typeof j === 'object' && j.entries && typeof j.entries === 'object' ? j.entries : {};
+    diskMemo.set(file, { mtimeMs, entries });
+    return entries;
+  } catch {
+    return {}; // error-ignored: no file or unreadable, a miss
+  }
+}
+
+/** The cached value for a key, or undefined. A diff value must be a list of strings, a merged value a boolean. */
+function diskGet(key) {
+  const file = diskCachePath();
+  if (!file) return undefined;
+  const v = diskEntries(file)[key]?.v;
+  if (key.startsWith('d ')) return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined;
+  return typeof v === 'boolean' ? v : undefined;
+}
+
+function diskPut(key, v) {
+  const file = diskCachePath();
+  if (!file) return;
+  const fs = require('node:fs');
+  try {
+    const entries = { ...diskEntries(file), [key]: { v, at: Date.now() } };
+    const keep = Object.entries(entries)
+      .sort((a, b) => Number(b[1]?.at ?? 0) - Number(a[1]?.at ?? 0))
+      .slice(0, DISK_CACHE_MAX);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ entries: Object.fromEntries(keep) }));
+    fs.renameSync(tmp, file);
+    diskMemo.delete(file);
+  } catch {
+    // error-ignored: the cache is only a speed-up; the next call asks git again
   }
 }
 
@@ -764,13 +866,18 @@ function gitDiffReader(branch, base, last) {
   }
   const gitDir = root ? commonGitDir(root) : null;
   if (!gitDir) return null;
-  const baseHead = headOf(gitDir, base);
+  const baseHead = headOrFail(gitDir, base);
   if (!baseHead) return null;
-  const branchHead = headOf(gitDir, branch);
+  const branchHead = headOrFail(gitDir, branch);
+  // A ref that could not be read (EBUSY, EPERM): an error, the full claim.
+  if (branchHead === undefined) return null;
   // CLAIM-SSOT-1: the base is there and the branch is not (a valid name, no ref): gone, not an error.
   if (!branchHead) return SAFE_REF.test(String(branch)) ? { key: null, files: null, gone: true } : null;
   const key = `${baseHead} ${branchHead}`;
   if (last && last.key === key) return { key, files: last.files };
+  // CLAIM-SSOT-1 review L2: a new process (the write guard hook) reads the answer from disk before it starts git.
+  const disk = diskGet(`d ${key}`);
+  if (disk) return { key, files: disk };
   const { spawnSync } = require('node:child_process');
   diffRuns++;
   const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', 'diff', '--name-only', '-z', `${baseHead}...${branchHead}`], {
@@ -783,7 +890,9 @@ function gitDiffReader(branch, base, last) {
     windowsHide: true,
   });
   if (r.error || r.status !== 0) return { key, files: null };
-  return { key, files: String(r.stdout ?? '').split('\0').filter(Boolean) };
+  const files = String(r.stdout ?? '').split('\0').filter(Boolean);
+  diskPut(`d ${key}`, files);
+  return { key, files };
 }
 
 /** Tests: set the branch diff reader (null = the default), empty the caches and the diff count. */
@@ -792,10 +901,14 @@ function setClaimDiffReader(fn) {
   diffCache.clear();
   packedCache.clear();
   mergedCache.clear();
+  diskMemo.clear(); // the disk cache file stays: a test sees what a new process sees
   diffRuns = 0;
 }
 
-/** Tests: how many `git diff` processes the default reader started since the last setClaimDiffReader. */
+/**
+ * Tests: how many git processes the default readers started since the last setClaimDiffReader (`git diff` and, since
+ * CLAIM-SSOT-1, `git merge-base --is-ancestor`).
+ */
 function claimDiffRuns() {
   return diffRuns;
 }
