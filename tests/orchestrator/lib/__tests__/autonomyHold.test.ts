@@ -149,6 +149,25 @@ describe('rule 2: park a review task that waits on the owner', () => {
     expect(kinds(AH.decideHold(queueWith([asking('A1', 45), waiter()]), facts({ unmerged: () => ['lib/A1.ts'] })))).toEqual(['park:A1']);
   });
 
+  it('AUTO-UNBLOCK-2: rule 2 and auto-unblock share parkGuard; a card is timed by the added_at the registry stamps', () => {
+    const AUB = require('../../../../plugin/scripts/orchestrator/lib/autoUnblock') as any;
+    const q = (min: number) => queueWith([review('A1', { waiting_on: ['q2'] }), waiter()], { question: { q2: { type: 'question', text: 'x', added_at: ago(min) } } });
+    expect(AH.decideHold(q(10), facts())).toEqual([]);
+    expect(kinds(AH.decideHold(q(45), facts()))).toEqual(['park:A1']);
+    // The hold reason is the shared guard's own text, word for word.
+    const hit = q(45);
+    const g = AUB.parkGuard(byId(hit, 'A1'), [byId(hit, 'W1')], { now: NOW, resolved: [], question: hit.question, unmerged: () => ['lib/shared.ts'] });
+    expect(g.code).toBe('contested');
+    const acts = AH.decideHold(hit, facts({ unmerged: () => ['lib/shared.ts'] }));
+    expect(acts).toEqual([{ kind: 'hold', taskId: 'A1', reason: g.reason }]);
+    // A handled key is a NOOP before the diff is read (no git for a wait already parked once).
+    let reads = 0;
+    const key = AU.keyOf('A1', 'q2', 'park');
+    const noop = AH.decideHold(q(45), facts({ memory: [{ idempotency_key: key, status: 'done' }], unmerged: () => { reads++; return []; } }));
+    expect(kinds(noop)).toEqual(['noop:A1']);
+    expect(reads).toBe(0);
+  });
+
   it('gives no action on a short wait, an unrecorded start, or with nothing blocked', () => {
     expect(AH.decideHold(queueWith([asking('A1', 10), waiter()]), facts())).toEqual([]);
     const noStart = review('A1', { waiting_on: ['q2'] });

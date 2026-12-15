@@ -128,7 +128,8 @@ function parkable(o, { now, heldIds, busy }) {
  * @param {object} o the task
  * @param {object[]} blocked the waiting tasks its claim blocks (their owned_files are the contested files)
  * @param {{ now?: number, resolved?: Iterable<string>, question?: object, unmerged?: ((o: object) => string[]|null)|null,
- *   also?: string[] }} [facts] `also`: more open owner-card ids to time (the away stops, which ownerWaits does not read)
+ *   also?: string[] }} [facts] `also`: more open owner-card ids to time (the away stops, which ownerWaits does not read
+ *   by itself); a card is timed by the `added_at` the registry stamps (logic/questions.js setQuestion), as any card
  * @returns {{ ok: boolean, code: string, reason: string, first?: { id: string, since: number }, waits: { id: string,
  *   since: number }[] }}
  */

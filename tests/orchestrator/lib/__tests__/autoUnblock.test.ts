@@ -604,11 +604,24 @@ describe('AUTO-UNBLOCK-2: a park waits 30 min and never takes a file the branch 
     expect(reads).toBe(0);
   });
 
-  it('an away stop is timed by its card, like any owner card', () => {
+  it('an away stop is timed by the added_at the registry stamps (awayStops questionFile through setQuestion)', () => {
     readers();
-    const stop = (min: number) => queueWith([review('JAM-9'), waiter()], { question: { 'stop-JAM-9-gate-red': { type: 'question', text: 'x', time: ago(min) } } });
-    expect(planF(stop(5), { now: NOW })).toEqual([]);
-    expect(planF(stop(31), { now: NOW }).map((p: any) => p.id)).toEqual(['JAM-9']);
+    const AS = require('../../../../plugin/scripts/orchestrator/lib/awayStops') as any;
+    const stop = { task: 'JAM-9', kind: 'gate-red', override: 'ravenseat merge JAM-9 --x', stopLine: 'STOP: red.', tip: null, exitCode: 1 };
+    const registered = (min: number) => {
+      const q = queueWith([review('JAM-9'), waiter()], { timed: false });
+      const file = AS.questionFile([stop], q.question);
+      expect(Object.values(file).every((c: any) => !('time' in c) && !('added_at' in c))).toBe(true); // stopItem writes no time
+      const s = L.setQuestion(q, file, ago(min));
+      expect(s.error).toEqual([]);
+      expect(q.question['stop-JAM-9-gate-red'].added_at).toBe(ago(min));
+      return q;
+    };
+    expect(planF(registered(5), { now: NOW })).toEqual([]);
+    expect(planF(registered(31), { now: NOW }).map((p: any) => p.id)).toEqual(['JAM-9']);
+    // No stamp at all (a card written by hand): fail closed, with the line.
+    const bare = queueWith([review('JAM-9'), waiter()], { timed: false, question: { 'stop-JAM-9-gate-red': { type: 'question', text: 'x' } } });
+    expect(stepF(bare, { now: NOW }).lines).toEqual([expect.stringMatching(/^AUTO-PARK HELD JAM-9: .*is not recorded/)]);
   });
 
   it('parkGuard is the one rule: its codes for wait, start, diff and contested file', () => {
