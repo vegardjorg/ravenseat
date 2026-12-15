@@ -172,10 +172,17 @@ function mergeItems(existing, parsed, { now } = {}) {
     seen.add(k);
     // IN-10 #36: the same file:line and class from another reviewer in the same round is the same finding: it joins the
     // item already there (`also` names its key) instead of becoming a second item to close. Friction: none (fewer items,
-    // no stop, no tokens). A later round is never joined: a finding reported again after a fix round was not fixed.
-    const same = sameFinding(items, p);
+    // no stop, no tokens). GATE-ROUND-1 (FR-89): the same reviewer's finding repeated in a later round (same file:line,
+    // class and severity) joins its earlier item too, so the new round's key is in `also` and the merge gate
+    // (highsClosed) sees that round's H: still open, it stops. Closed as fixed, the repeat says the fix did not hold:
+    // the item opens again (the old close kept in `reopened`), so the merge stops. Closed by a judgement (rejected,
+    // placed in a task or batch), the decision stands.
+    const joined = sameFinding(items, p);
+    const repeat = joined ? null : repeatedFinding(items, p);
+    const same = joined ?? repeat;
     if (same) {
       same.also = [...(same.also ?? []), p.key];
+      if (repeat && repeat.status !== 'open' && repeat.disposition?.kind === 'fixed') reopen(repeat, p, now);
       continue;
     }
     const item = { ...p, added: now };
@@ -201,6 +208,39 @@ function sameFinding(items, p) {
         (x.class ?? 'other') === (p.class ?? 'other'),
     ) ?? null
   );
+}
+
+/**
+ * GATE-ROUND-1: the item of an earlier round that `p` repeats: the same reviewer, file, line, class and severity. Another
+ * reviewer's earlier-round item is never joined, and an item with no file or line never is (an unrelated item never
+ * stands in for the new round).
+ */
+function repeatedFinding(items, p) {
+  if (!p?.file || p.line == null || p.invalid || !Number.isInteger(p.round)) return null;
+  const file = String(p.file).replace(/\\/g, '/').toLowerCase();
+  return (
+    items.find(
+      (x) =>
+        x.reviewer === p.reviewer &&
+        Number.isInteger(x.round) &&
+        x.round < p.round &&
+        !x.invalid &&
+        x.severity === p.severity &&
+        x.file &&
+        String(x.file).replace(/\\/g, '/').toLowerCase() === file &&
+        x.line === p.line &&
+        (x.class ?? 'other') === (p.class ?? 'other'),
+    ) ?? null
+  );
+}
+
+/** GATE-ROUND-1: open a fixed item again that a later round repeats; the old close stays in `reopened`. */
+function reopen(x, p, now) {
+  x.reopened = [...(x.reopened ?? []), { key: p.key, round: p.round, at: now ?? null, was: x.disposition, closed: x.closed ?? null }];
+  x.status = 'open';
+  x.disposition = null;
+  delete x.closed;
+  delete x.by;
 }
 
 /** The open items of a task. */
