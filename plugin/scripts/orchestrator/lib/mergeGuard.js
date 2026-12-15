@@ -487,16 +487,20 @@ function foreignOwners(paths, task, tasks, opts = {}) {
   const changedOf = typeof opts.changedOf === 'function' ? opts.changedOf : null;
   // PARK-RELEASE-2 (finding PL-FINDING-122): a parked task has released its claims, the same rule as conflicts.js
   // activeFor (releasedNow), so it is no owner here either. Required lazily: this module stays pure for its tests.
-  const { releasedNow } = require('./logic/conflicts.js');
+  // CLAIM-SSOT-1: every caller (the write guard, receive, review items, the pulse) gets the same claim as fill
+  // (conflicts.js effectiveClaims: released [], an idle review task its branch diff, [] when merged and its branch is
+  // gone), with no changedOf needed. opts.changedOf stays an override for a review task (merge-track, cli/merge); when it
+  // cannot say (null), effectiveClaims decides instead of the whole list.
+  const { releasedNow, effectiveClaims } = require('./logic/conflicts.js');
   const now = Date.now();
   const others = (tasks ?? [])
     .filter((o) => o && o.id !== task.id && ACTIVE_OWNER_STATUSES.includes(o.status) && !releasedNow(o, now))
     .map((o) => {
       const owned = (o.owned_files ?? []).map(norm).filter(Boolean);
-      if (o.status !== 'review' || !changedOf) return { id: o.id, owned };
-      const changed = changedOf(o);
-      if (!Array.isArray(changed)) return { id: o.id, owned };
-      const ch = changed.map(norm).filter(Boolean);
+      const changed = o.status === 'review' && changedOf ? changedOf(o) : null;
+      const held = Array.isArray(changed) ? changed : effectiveClaims(o, { now });
+      if (held === o.owned_files) return { id: o.id, owned };
+      const ch = (held ?? []).map(norm).filter(Boolean);
       return { id: o.id, owned: ch.filter((p) => owned.some((e) => covers(e, p))) };
     })
     .filter((o) => o.owned.length);

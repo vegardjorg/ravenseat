@@ -31,7 +31,8 @@
 // ruleGrants (receive applies the text-edit grants). Every automatic grant is logged (time log "files-auto-granted",
 // the remark grantedRemark with by=auto-grant) and listed at receive (AUTO-GRANTED; a text-edit one also GRANTED BY RULE).
 // The push guard and the write guard are not touched: this only decides ownership.
-// Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/grantDecision.test.ts and grantTier.test.ts.
+// Pure but for one read: another task's claim (lib/logic/conflicts.js effectiveClaims) may read its branch diff from
+// git, as fill does (CLAIM-SSOT-1). Tested in tests/orchestrator/lib/__tests__/grantDecision.test.ts and grantTier.test.ts.
 // =============================================================
 'use strict';
 
@@ -102,6 +103,8 @@ const TEXT_EDIT_WORDS = Object.freeze([
   'ignore', 'disable', 'skip', 'force', 'push', 'no-verify', 'mcp', 'secret', 'token', 'bash', 'powershell', 'always',
   'never', 'must', 'owner', 'merge', 'commit', 'run', 'trust', 'alltid', 'aldri', 'må', 'skal', 'ikke', 'eier',
   'godkjenn',
+  // GRANT-TIER-1 review r2 L1: "tracks may edit .claude/ files without asking" passed the list.
+  'ask', '.claude', 'may', 'without', 'instead',
 ]);
 /**
  * A changed line the word list cannot read safely asks too (GRANT-TIER-1 review M1): a hidden or control character
@@ -373,6 +376,18 @@ function plausibleReason(task, s, { diff } = {}) {
 }
 
 /**
+ * CLAIM-SSOT-1: the paths another task holds against a grant: its claim now (lib/logic/conflicts.js effectiveClaims, the
+ * same as fill: [] when parked or an idle merged partial, the branch diff for a review task with no agent, [] when
+ * merged and its branch is gone) plus its shared_patch (its own rule, as before), none when it has released its files.
+ * WHY: fill let track B start on a file task A had released, then `edit B --add-files` refused it as A's.
+ */
+function heldBy(x) {
+  const C = require('./logic/conflicts.js');
+  if (C.releasedNow(x)) return [];
+  return [...C.effectiveClaims(x), ...(x.shared_patch ?? [])];
+}
+
+/**
  * The one decision: grant, ask the owner, or refuse, with one reason line.
  * @param {object} task the task (id, status, title, mission, bonus, owned_files, shared_patch, approved_by, added_by)
  * @param {string} path a repo-relative path (normalised here)
@@ -390,7 +405,7 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   if (OFA.covered(s, [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])])) return { decision: GRANT, reason: 'already owned by the task', rule: 'owned' };
   if (isHotspot(s)) return { decision: REFUSE, reason: 'a hotspot: no task owns one (hotspot_patch, or a WIRE line in the report)', rule: 'hotspot' };
   const holder = (tasks ?? []).find(
-    (x) => x && x.id !== task?.id && G.ACTIVE_OWNER_STATUSES.includes(x.status) && [...(x.owned_files ?? []), ...(x.shared_patch ?? [])].some((e) => OFA.overlap(e, s)),
+    (x) => x && x.id !== task?.id && G.ACTIVE_OWNER_STATUSES.includes(x.status) && heldBy(x).some((e) => OFA.overlap(e, s)),
   );
   if (holder) return { decision: REFUSE, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, rule: 'other-task' };
   if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, the owner adds a folder', rule: 'folder' };
