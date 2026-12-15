@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - A report without a RESULT line after a PARTIAL delivery keeps the PARTIAL merge stop; only one `merge --batch` runs at a time; the batch plan's SOLO line no longer suggests a merge after "receive first"; the review gate names a reviewer whose report is bound to another round.
+- Gate and inspection tasks each own one new test file under tests/guards/ instead of the whole folder, so they can run at the same time; a folder claim that blocks a file now says which folder and asks to narrow it.
 
 ## 0.29.0 (2026-12-15)
 

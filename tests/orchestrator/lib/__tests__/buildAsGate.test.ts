@@ -103,15 +103,16 @@ describe('every gate task can end with guards add (section 3.7 point 5)', () => 
     expect(t.mission).toContain('--kind none');
     expect(t.mission).toContain('WIRE .ravenseat/guards.json | ravenseat guards add --from-task GATE-1');
     // FB-1 #74 and #70: the test the mission asks for is owned (no drift), and the registry is not, so gates run in parallel.
-    expect(t.owned_files).toEqual(['tests/guards/']);
-    expect(t.mission).toContain('tests/guards/');
+    // GATE-OWN-1: one new file of its own, not the tests/guards/ folder.
+    expect(t.owned_files).toEqual(['tests/guards/gate-1.test.mjs']);
+    expect(t.mission).toContain('tests/guards/gate-1.test.mjs');
     expect(G.gateTask({ id: 'GATE-1', title: 'x', record: RECORD, testPath: 'lib/__tests__/x.test.ts' }).owned_files).toEqual(['lib/__tests__/x.test.ts']);
   });
 
   it('without record the mission names no registry, and the test path is still owned', () => {
     const t = G.gateTask({ id: 'GATE-1', title: 'A missing check', from: 'T-1', where: 'a.js:3' });
     expect(t.mission).not.toContain('guards add');
-    expect(t.owned_files).toEqual(['tests/guards/']);
+    expect(t.owned_files).toEqual(['tests/guards/gate-1.test.mjs']);
   });
 
   it('the finding log proposal passes record on', () => {

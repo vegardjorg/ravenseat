@@ -196,6 +196,20 @@ function overlapLock(a, b, c = cfg()) {
   return isHardPath(file, c) || (xFolder && isHardPath(x, c)) || (yFolder && isHardPath(y, c)) ? 'hard' : 'soft';
 }
 
+/**
+ * The refusal text of a hard file overlap (GATE-OWN-1). A folder claim that blocks a file says so, since the cure is to
+ * narrow a claim, not to wait: "tests/guards/ (folder) is owned by KS-S15; narrow one of them to files". Two exact paths
+ * keep the old "file X is owned by Y".
+ * @param {string} f the candidate's path  @param {string} g the active task's path  @param {string} owner
+ */
+function fileClaimText(f, g, owner) {
+  const x = norm(f);
+  const y = norm(g);
+  if (y.endsWith('/')) return `${y} (folder) is owned by ${owner}; narrow one of them to files`;
+  if (x.endsWith('/')) return `file ${y} is owned by ${owner}, inside the folder ${x} this task owns; narrow one of them to files`;
+  return `file ${x} is owned by ${owner}`;
+}
+
 /** The SOFT LOCK note text for a file another task also owns. */
 function softLockText(file, id) {
   return `SOFT LOCK: ${file} is also owned by ${id}; merge one at a time, the second may need a hand merge`;
@@ -275,7 +289,7 @@ function conflictPart(candidate, active, opts = {}) {
           type: 'file',
           name: norm(f),
           with: active.id,
-          text: `file ${norm(f)} is owned by ${ownerText()}`,
+          text: fileClaimText(f, g, ownerText()),
         };
     }
   }
