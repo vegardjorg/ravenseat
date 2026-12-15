@@ -1,0 +1,61 @@
+// =============================================================
+// skillSize.test.ts: the queue, setup and add-to-queue skill bodies stay a short core (CTX-TRIM-1).
+//
+// Why: Claude Code puts the full body of every skill used in a session back after each compaction, so a long skill
+// costs its size again after every compaction. Each of the three keeps a short core (at most 5,500 bytes) and points
+// to a detail doc in plugin/docs/queue/ for the long text; the doc must exist and keep the sections the core names.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+const read = (rel: string) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8').replace(/\r\n/g, '\n');
+
+const SKILLS: Array<[string, string, string[]]> = [
+  [
+    'queue',
+    'skill-queue-details.md',
+    ['## Lite mode first', '## Phase 1: Get the picture', '## Phase 2', '## Phase 3', '## Phase 4', '## Follow-up entries', '## Shell shape', '## Fewer turns per task'],
+  ],
+  [
+    'setup',
+    'skill-setup-details.md',
+    ['## 0. Check', '## 1. Write', '## 2. Configure', '### Safety basics', '### How much guidance', '## 3. Create the queue', '### Parallel tracks and spending', '### What the project has', '### Checks that are off', '## 4. Bring in', '## 5. Commit', '## 7. Tell the user how to start'],
+  ],
+  [
+    'add-to-queue',
+    'skill-add-details.md',
+    ['**Lite mode:**', '0. **Plan entry', '0b. **Shape first', '1. **Split', '2. **Write one', '3. **Map ownership', '4. **Project and feature', '4b. **Cloud or local', '5. **Make one JSON', '5b. **Acceptance', '8. **Investigations'],
+  ],
+];
+
+describe('the skills Claude Code re-injects after compaction keep a short core', () => {
+  it.each(SKILLS)('%s/SKILL.md is at most 5,500 bytes', (name) => {
+    expect(Buffer.byteLength(read(`skills/${name}/SKILL.md`))).toBeLessThanOrEqual(5500);
+  });
+
+  it.each(SKILLS)('%s/SKILL.md points to its detail doc, which exists', (name, doc) => {
+    expect(read(`skills/${name}/SKILL.md`)).toContain('${CLAUDE_PLUGIN_ROOT}/docs/queue/' + doc);
+    expect(fs.existsSync(path.join(PLUGIN, 'docs', 'queue', doc))).toBe(true);
+  });
+
+  it.each(SKILLS)('the %s detail doc keeps every section the core names', (_name, doc, headings) => {
+    const text = read(`docs/queue/${doc}`);
+    for (const h of headings) expect(text, h).toContain(h);
+  });
+
+  it('the queue core says the orchestrator does not invoke setup-type skills itself', () => {
+    const core = read('skills/queue/SKILL.md');
+    expect(core).toMatch(/does not invoke setup, kickstart, tune or add-helper/);
+    expect(core).toContain('## Shell shape');
+  });
+
+  it('every skill description is at most 400 characters', () => {
+    for (const d of fs.readdirSync(path.join(PLUGIN, 'skills'))) {
+      const f = path.join(PLUGIN, 'skills', d, 'SKILL.md');
+      if (!fs.existsSync(f)) continue;
+      const line = /^description:\s*(.*)$/m.exec(fs.readFileSync(f, 'utf8'))?.[1] ?? '';      expect(line.length, d).toBeLessThanOrEqual(400);
+    }
+  });
+});

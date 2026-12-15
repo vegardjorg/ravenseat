@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Changed
+- The queue, setup and add-to-queue skills keep a short core and read their long text from docs/queue only when a step needs it, so a long orchestrator session carries about 30k bytes less after each compaction; long skill descriptions are shorter.
+
 ## 0.29.0 (2026-12-15)
 
 **A short check before each push: `ravenseat prepush` runs the heavy tests your batch touches, and with CI proof on a push waits until it is green on exactly the commit you push. One switch turns the wait off.**

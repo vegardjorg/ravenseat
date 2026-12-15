@@ -1,6 +1,6 @@
 ---
 name: decide
-description: Walk the owner through everything that waits on them (owner questions, QA checks, proposed tasks, stuck work) one decision at a time, most impact first, with the recommendation first, and apply the round's answers in one ravenseat CLI call with --by owner (one owner dialog). Ends with a summary of what was decided and what it unlocked. Use when the user types "/decide", "/ravenseat:decide", "what is waiting on me", "what do you need from me", "go through my decisions", or wants to clear the owner inbox from Claude Code instead of the board.
+description: Walk the owner through what waits on them (owner questions, QA checks, proposed tasks, stuck work) one at a time, most impact and recommendation first; apply the answers in one ravenseat call with --by owner. Use on "/decide", "/ravenseat:decide", "what is waiting on me", "what do you need from me", "go through my decisions", or a wish to clear the owner inbox from Claude Code, not the board.
 ---
 
 # /ravenseat:decide: the decision loop
