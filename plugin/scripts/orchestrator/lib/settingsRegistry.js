@@ -162,6 +162,26 @@ const DIALOG_ALERT = (() => {
 })();
 
 /**
+ * The autonomy switch (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2; plans/deterministisk-mellomlag-arkitektur-2026-12-14.md):
+ * one coarse switch for the deterministic steps pulse-check takes by itself (lib/autonomy.js). Kept here like the dialog
+ * alert rows, since the task owns this file and not lib/settings/push.js; it can move there unchanged. Friction: none
+ * while off (the default in the trial period); safe or full only skip a turn the orchestrator spent on the same command,
+ * and every check of that command still runs, so it is no weakening.
+ */
+const AUTONOMY = (() => {
+  const { row } = require('./settings/rowKit.js');
+  return Object.freeze({
+    ROWS: Object.freeze([
+      row('autonomy.transitions', 'push', 'choice', 'Deterministic steps pulse-check takes by itself',
+        'off (the default): pulse-check only names the next command. safe or full: a DONE delivery whose RESULT line has ' +
+        'head= equal to its branch tip, gates TARGETED or OK and no owner questions is received by pulse-check itself ' +
+        '(the same receive, once per task and head); anything else keeps its RECEIVE line.',
+        { choices: ['off', 'safe', 'full'] }),
+    ]),
+  });
+})();
+
+/**
  * The area files, in the order their rows are shown (lib/settings/). Each holds the rows of one or a few categories,
  * in the sections the single list had (the numbers are the CATEGORIES order; Private and sharing, 9, sits in History).
  */
@@ -176,6 +196,7 @@ const AREAS = Object.freeze([
   require('./settings/board.js'), // sections 12, 13
   require('./settings/plans.js'), // sections 14, 15
   DIALOG_ALERT, // Board and advice: the dialog alert (AUTO-3, below)
+  AUTONOMY, // Merge and push: autonomy.transitions (GATE-AUTO-RECV, above)
 ]);
 
 /** Every row, the area files one after the other. */

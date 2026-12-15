@@ -76,6 +76,13 @@
 //   AUTO BATCH running: ...                         a run holds the lock (the MERGE BATCH item is left out meanwhile)
 //   AUTO BATCH <ids>: ... started once already       the same set on the same base: the plan command for what is left
 //
+// Auto-receive (GATE-AUTO-RECV, lib/autonomy.js; autonomy.transitions off by default): with safe or full, a DONE
+// delivery whose RESULT line has head= equal to its branch tip, gates TARGETED or OK and ownerQuestions=0 is received by
+// the pulse itself (a wait-mode run of the same receive; one per pulse; once per task, head and kind, kept in
+// <dataFolder>/auto-transitions.json). Its RECEIVE item is left out while that receive runs. Display only:
+//   AUTO RECEIVE <id>: receive started ...      NOOP AUTO RECEIVE <id>: already handled ... (the second wake-up)
+// Everything else (PARTIAL, RED, owner questions, a head mismatch, an old line without head=) keeps its RECEIVE line.
+//
 // The cleanup sweep (CLEANUP-1, cli/cleanupSweep.mjs pulseSweep): at most every 15 min (<dataFolder>/cleanup-sweep.json)
 // the one registry of cleanup rules runs: merged, clean worktrees (links unlinked first; never an active task's),
 // finished runs, stale run-key pointers, old gate logs and tmp files go, one cleanup-log.jsonl row each. Display only:
@@ -95,8 +102,8 @@
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
 // one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
 // memory pulse-check-said.json when a RUN line is said or a said run's files are gone (FR-57), and the time log's
-// offset sidecar <time log>.pulse.idx when an active task made the pulse read the log (PULSE-PARSE, pulseLog). Outside the sweep and the auto batch it
-// never starts, receives, merges, accepts, collects, deletes or marks anything (the cleanup sweep's removals aside), and writes no cache the pulse keeps.
+// offset sidecar <time log>.pulse.idx when an active task made the pulse read the log (PULSE-PARSE, pulseLog). Outside the sweep, the auto batch and
+// auto-receive (its auto-transitions.json) it never starts, receives, merges, accepts, collects, deletes or marks anything (the cleanup sweep's removals aside), and writes no cache the pulse keeps.
 // Runs in-process through ravenseat.mjs like every queue command.
 // Said once (TOKEN-5, lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line is shown in full the first time and on
 // change (a stable signature per conflict set, inspection set and stuck state with its level, not the raw text); after
@@ -969,6 +976,75 @@ function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidence
   }
 }
 
+// ---- Auto-receive (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2; lib/autonomy.js) --------------------------------------
+
+const AU = require('./lib/autonomy.js');
+
+/**
+ * The executor of lib/autonomy.js decide for transition #1: with autonomy.transitions safe or full, a DONE delivery
+ * whose RESULT head= is its branch tip is received by the pulse itself, as a wait-mode run of the same `receive` the
+ * RECEIVE line names (sweepDeps startRun: the orchestrator's own `receive <id>` attaches to it). The key is written to
+ * <dataFolder>/auto-transitions.json before the start, so a key gets one attempt; a failed start keeps its RECEIVE line.
+ * Returns { lines, hide }: `hide` is the ids whose RECEIVE item a started or still running auto receive replaces. With
+ * the switch off it reads and writes nothing. Never throws.
+ */
+function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Date.now(), deps = null } = {}) {
+  const none = { lines: [], hide: new Set() };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off' || !found.length) return none;
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return { ...none, lines: ['(auto receive: another pulse holds auto-transitions.lock; the RECEIVE lines stay)'] };
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return { ...none, lines: [`(auto receive: ${AU.STATE_FILE} in ${FOLDER} does not parse, so nothing is received by itself; the RECEIVE lines stay)`] };
+      const deliveries = found.map((d) => {
+        const t = (queue.tasks ?? []).find((o) => o.id === d.id);
+        const branch = t?.branch ?? `${PREFIX}${d.id}`;
+        const tip = String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) ?? '').trim() || null;
+        return { ...d, branch, tip };
+      });
+      const receiving = AU.receivingIds(PR.runFacts(FOLDER, now), SW.receiveClaimIds(FOLDER));
+      const actions = AU.decide(queue, { mode, deliveries, memory, receiving });
+      const lines = [];
+      const hide = new Set();
+      let entries = memory;
+      const withScratch = scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch];
+      for (const act of actions) {
+        const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'noop') {
+          // The second wake-up for one delivery: one short line. While its receive runs the RECEIVE item is left out; a
+          // receive that ended without receiving keeps it (the orchestrator's turn, as before).
+          if (act.live) hide.add(act.taskId);
+          lines.push(`NOOP AUTO RECEIVE ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}${act.entry?.run ? `, run ${act.entry.run}` : ''}${act.live ? ', still running' : ''}).`);
+          continue;
+        }
+        if (act.kind !== 'receive') continue; // skip: never automatic, the RECEIVE line stays as today
+        const entry = AU.entryFor(act, { now, base: baseHead() });
+        entries = AU.withEntry(entries, entry);
+        AU.writeState(FOLDER, entries); // before the start: the key's one attempt
+        try {
+          const run = (deps ?? sweepDeps()).startRun('receive', [act.taskId, ...withScratch]);
+          entries = AU.withEntry(entries, { ...entry, run: run?.id ?? null });
+          AU.writeState(FOLDER, entries);
+          hide.add(act.taskId);
+          lines.push(`AUTO RECEIVE ${act.taskId}: receive started at head ${short} (run ${run?.id ?? '?'}, autonomy.transitions ${mode}); its RUN line brings the result.`);
+          logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'started', kind: 'auto-receive', task: act.taskId, head: act.headSha, run: run?.id ?? null }]);
+        } catch (e) {
+          const why = String(e?.message ?? e).split('\n')[0];
+          entries = AU.withEntry(entries, { ...entry, status: 'failed', error: why });
+          AU.writeState(FOLDER, entries);
+          lines.push(`AUTO RECEIVE ${act.taskId}: the receive could not be started (${why}); not tried again on this head, its RECEIVE line stays.`);
+        }
+      }
+      return { lines, hide };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto receive: ${String(e?.message ?? e).split('\n')[0]}; the RECEIVE lines stay)`] };
+  }
+}
+
 // ---- The time log, parsed once per pulse (PULSE-PARSE; plans/token-and-load-review-2026-12-10.md section 6.1) ----
 // findSilent, findSpinning and findGone (through attemptRows) each read and parsed the time log on every pulse (2.1 MB,
 // about 1,100 rows a day), and attemptRows' label lookup read whole transcripts. pulseLog reads the log once, lazily,
@@ -1213,7 +1289,9 @@ export function cmdPulseCheck() {
   // FR-58: one gate queue read for the sweep and for GONE/SILENT; a track waiting there gets WAITING instead.
   const gate = gateSnapshot();
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
-  const sweep = stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
+  // GATE-AUTO-RECV: before the sweep, so the sweep sees the receive run it started (and starts no second one).
+  const autoRecv = autoReceiveStep(seen, { found, scratch });
+  const sweep =stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
   // BM-AUDIT-2 (P1-1): one reader of the evidence store for the auto batch's count and the MERGE BATCH item (read once,
   // and only when one of them needs it); both get this pulse's queue, so neither reads queue.json again.
   const entries = evidenceReader();
@@ -1226,7 +1304,7 @@ export function cmdPulseCheck() {
   const ended = endedItems(seen).filter((x) => !earlier.has(x.id));
   const endedIds = new Set(ended.map((x) => x.id));
   const head = [
-    ...deliveryItems(seen, scratch, found.filter((d) => !endedIds.has(d.id))),
+    ...deliveryItems(seen, scratch, found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id))),
     ...hung,
     ...ended.map((x) => x.line),
     ...sweep.items,
@@ -1285,7 +1363,7 @@ export function cmdPulseCheck() {
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  lines.push(...autoRecv.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...unblock.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.

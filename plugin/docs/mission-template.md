@@ -265,8 +265,8 @@ output to that file, so read the log file of a red gate instead of running it ag
 <!-- when: fix -->
 **Report:** write the long version<CLIENT_REPORT_WITH> to `<folder>/track-result.md`, NEVER in the answer. The answer and
 `track-result.md` both START with one line, no spaces inside the values (commits = all on the branch):
-`RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
-The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`. In
+`RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
+(`head` = the first 12 characters of `git rev-parse HEAD` after your last commit.) The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`. In
 `track-result.md`: each finding fixed (file:line) or why not, the gate summary line, **owner questions** and
 **Assumptions** in their own sections ("none" when there were none), the `WIRE` lines, and for each acceptance
 criterion in the track block how it is met. Also `Door: one-way` or `Door: two-way` (one-way:
@@ -276,18 +276,18 @@ refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answ
 <!-- /when -->
 <!-- when: !fix -->
 **Report:** after your last commit and a green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with the same RESULT line, no spaces inside the values:
-`RESULT status=DONE|PARTIAL branch=<branch> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
-for example `RESULT status=DONE branch=queue/X commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
+`RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`,
+for example `RESULT status=DONE branch=queue/X head=880cc399 commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`
 (`gates`: `TARGETED` = precheck, done command and targeted tests green; `RED` = red; `edge` = server functions to deploy).
 If the file is refused, do not try other names: put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
 **Report cap: the answer to the orchestrator is at most about 1,500 characters**: the RESULT line, then at most 5
-lines (owner questions with one sentence each, HIGH findings, what must be deployed, what the orchestrator must do
+lines (owner questions one sentence each, HIGH findings, what must be deployed, what the orchestrator must do
 while merging), then the path to `<folder>/track-result.md`. In `track-result.md` also: append-only files touched, deploy
 needs, **owner questions** and **Assumptions** in their own sections (one line each: what, why, how to change it; "none"
-when there were none), and the `WIRE` lines (each becomes an open item that `done` waits for). Also `Door: one-way` or `Door: two-way` (one-way:
-hard to undo) and `Blast radius: <one word>` (what breaks if it is wrong), each on its own line; never a guard.
+when there were none), and the `WIRE` lines (each an open item `done` waits for). Also `Door: one-way` or `Door: two-way` (one-way:
+hard to undo) and `Blast radius: <one word>` (what breaks if wrong), each on its own line; never a guard.
 **Known bugs:** when you fixed a bug that another change could easily repeat, add one line `GATE <failure class> @ <file:line>` to
-`track-result.md`, with the class in general words and the place of the bug you fixed (`GATE a fetch result used without checking the error @ src/api.js:42`).
+`track-result.md`, with the class in general words and where the bug was (`GATE a fetch result used without checking the error @ src/api.js:42`).
 Optionally use a class id and a sentence instead: `GATE <class> @ <file:line> | <one sentence>`, with a class from the
 reviewers' list (`unchecked-error`, `access-control`, `injection`, ... `other`). No bug fixed, or a one-off (a typo, one
 wrong value): no line. `ravenseat receive` makes the line a task for the owner.

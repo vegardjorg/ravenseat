@@ -50,23 +50,26 @@ const QUESTION_TEXT_MAX = 1500;
 const numberOrNull = (v) => (v != null && /^\d+$/.test(v) ? Number(v) : null);
 
 /**
- * The track's RESULT line, e.g. `RESULT status=DONE branch=queue/X commits=3 migr=3490-3492 gates=OK
- * probe=red→green(12/12) ownerQuestions=0 edge=-` (`probe`: the tests red before and green after; `edge`: deploy after
- * the merge, `-` = none). Missing line: null (the caller falls back to the current behavior).
- * @returns {null | { line: string, status: string|null, branch: string|null, commits: number|null, migr: string|null,
+ * The track's RESULT line, e.g. `RESULT status=DONE branch=queue/X head=880cc399c4d1 commits=3 migr=3490-3492 gates=OK
+ * probe=red→green(12/12) ownerQuestions=0 edge=-` (`head`: the branch tip it delivered, read by lib/autonomy.js; `probe`:
+ * the tests red before and green after; `edge`: deploy after the merge, `-` = none). Missing line: null (the caller falls
+ * back to the current behavior).
+ * @returns {null | { line: string, status: string|null, branch: string|null, head: string|null, commits: number|null, migr: string|null,
  *   gates: string|null, probe: string|null, ownerQuestions: number|null, edge: string|null, extra: object }}
  */
 function parseResult(text) {
   const f = fixedLine(text, 'RESULT');
   if (!f) return null;
   const kv = keyValues(f.rest);
-  const known = ['status', 'branch', 'commits', 'migr', 'gates', 'probe', 'ownerquestions', 'edge'];
+  const known = ['status', 'branch', 'head', 'commits', 'migr', 'gates', 'probe', 'ownerquestions', 'edge'];
   const extra = {};
   for (const [k, v] of Object.entries(kv)) if (!known.includes(k)) extra[k] = v;
   return {
     line: f.line,
     status: kv.status ? kv.status.toUpperCase() : null,
     branch: kv.branch ?? null,
+    // GATE-AUTO-RECV: the branch tip the track delivered (`head=<sha>`, lowercase); null on an old line without it.
+    head: kv.head ? kv.head.toLowerCase() : null,
     commits: numberOrNull(kv.commits),
     migr: kv.migr ?? null,
     gates: kv.gates ?? null,

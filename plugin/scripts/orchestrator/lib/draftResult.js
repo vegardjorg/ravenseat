@@ -135,6 +135,15 @@ function word(v) {
   return s || TODO;
 }
 
+/**
+ * The RESULT line's head= (GATE-AUTO-RECV): the first 12 characters of the branch tip the report was built on, or `-`
+ * when it is not a commit sha. lib/autonomy.js receives a DONE delivery by itself only when it still equals the branch.
+ */
+function headWord(tip) {
+  const s = String(tip ?? '').trim().toLowerCase();
+  return /^[0-9a-f]{40}$/.test(s) || /^[0-9a-f]{64}$/.test(s) ? s.slice(0, 12) : '-';
+}
+
 /** Text from git (subjects, paths): a `status=DONE` inside it must not read as a delivered status. */
 function defuse(v) {
   return String(v ?? '')
@@ -166,7 +175,7 @@ function buildDraft(d) {
   const gate = d.gate ?? { value: TODO, run: null };
   const id = word(d.id);
   const result =
-    `RESULT status=${TODO} branch=${word(d.branch)} commits=${commits.length} migr=${word(d.migr ?? '-')} ` +
+    `RESULT status=${TODO} branch=${word(d.branch)} head=${headWord(d.tip)} commits=${commits.length} migr=${word(d.migr ?? '-')} ` +
     `gates=${word(gate.value)} probe=${TODO} ownerQuestions=${TODO} edge=${TODO}`;
   const out = [result, ''];
   out.push(`# ${id}: track result (draft from git and the gate runs; fill every TODO, then set the RESULT line's status to DONE or PARTIAL yourself)`, '');
@@ -321,7 +330,7 @@ function buildReport(d, judgement) {
   // probe and edge keep their own characters (`red→green(12/12)`); only a space or `=` could break the fixed line.
   const opt = (v, dflt) => (v == null || String(v).trim() === '' ? dflt : String(v).trim().slice(0, 80).replace(/[\s=`*]/g, '_'));
   const result =
-    `RESULT status=${status} branch=${word(d.branch)} commits=${commits.length} migr=${word(d.migr ?? '-')} ` +
+    `RESULT status=${status} branch=${word(d.branch)} head=${headWord(d.tip)} commits=${commits.length} migr=${word(d.migr ?? '-')} ` +
     `gates=${gates} probe=${opt(j.probe, '-')} ownerQuestions=${questions.length} edge=${opt(j.edge, '-')}`;
 
   const out = [result, ''];

@@ -113,7 +113,12 @@ describe('buildDraft', () => {
   it('the first line is a RESULT line with the provable fields and TODO for the rest', () => {
     const text = DR.buildDraft(base);
     const first = text.split('\n')[0];
-    expect(first).toBe('RESULT status=TODO branch=queue/X-1 commits=2 migr=- gates=TARGETED probe=TODO ownerQuestions=TODO edge=TODO');
+    expect(first).toBe('RESULT status=TODO branch=queue/X-1 head=aaaaaaaaaaaa commits=2 migr=- gates=TARGETED probe=TODO ownerQuestions=TODO edge=TODO');
+  });
+
+  it('head= is the first 12 characters of the tip, or - when the tip is no commit sha (GATE-AUTO-RECV)', () => {
+    expect(DR.buildDraft({ ...base, tip: null }).split('\n')[0]).toMatch(/ head=- commits=/);
+    expect(DR.buildDraft({ ...base, tip: 'not a sha' }).split('\n')[0]).toMatch(/ head=- commits=/);
   });
 
   it('lists the commits, the changed files, the gate run and the test counts', () => {
@@ -184,7 +189,7 @@ describe('parseJudgement and buildReport', () => {
 
   it('builds the whole report: the facts from git and the gate runs, the judgement from the track', () => {
     const r = DR.buildReport(facts, judgement);
-    expect(r.result).toBe('RESULT status=DONE branch=queue/X-1 commits=1 migr=- gates=TARGETED probe=red→green ownerQuestions=1 edge=-');
+    expect(r.result).toBe('RESULT status=DONE branch=queue/X-1 head=aaaaaaaaaaaa commits=1 migr=- gates=TARGETED probe=red→green ownerQuestions=1 edge=-');
     expect(r.text.split('\n')[0]).toBe(r.result);
     expect(parse(r.text).status).toBe('DONE');
     expect(r.text).toContain('Added the thing.\nIt reads the file once.');

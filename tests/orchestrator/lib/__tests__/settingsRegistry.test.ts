@@ -810,7 +810,8 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // number here in the same commit; raising it needs the owner's yes.
 const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
-const ROWS_MAX = 416; // +1 owner 15.12: push.prepushRequired
+// GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
+const ROWS_MAX = 417; // +1 owner 15.12: push.prepushRequired
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
