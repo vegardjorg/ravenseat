@@ -6,14 +6,16 @@
 // every 13 minutes. Two tasks merged PARTIAL stayed in review with no agent and kept their owned_files, so nearly every
 // waiting task was blocked by "file X is owned by SETTINGS-CUT-B". Nothing in the pulse looked at that.
 //
-// Two kinds of line, only when slots are free (after the start guards) and nothing can start:
+// Two kinds of line, only when slots are free (after the start guards):
 //   JAMMED <id>: in review with no agent, holds <n> file(s) that block <m> waiting task(s) (<up to 5 ids>). Next: <cmd>
 //     one per holder: a task in review (or picked) with no open attempt, no running receive or merge, not held, whose
-//     claims block waiting, unparked tasks that have no other blocker. The blockers are the ones `show --full` prints
-//     (queueLogic blockerParts, conflict parts from conflicts.js conflictPart): never a second rule.
+//     claims (or that as a dependency, PULSE-JAMMED-2) block waiting, unparked tasks that have no other blocker. The
+//     blockers are the ones `show --full` prints (queueLogic blockerParts, conflict parts from conflicts.js
+//     conflictPart): never a second rule. Also a partial jam (PULSE-JAMMED-2): more free slots than startable tasks; the
+//     line then adds "<s> slot(s) free but only <k> task(s) can start."
 //   JAMMED: <m> waiting task(s) wait only on dependencies ... root <id> ... Next: <cmd>
-//     one line, when at least `minDepWaiting` (5) waiting tasks have only dependency blockers; names the root dependency
-//     (followed through waiting tasks) that the most of them wait on.
+//     one line, only when nothing can start and at least `minDepWaiting` (5) waiting tasks (not named under a holder)
+//     have only dependency blockers; names the root dependency (followed through waiting tasks) that most wait on.
 // Pure: the queue and the facts in, lines out. Used by: cli/pulseCheck.mjs. Tested in: lib/__tests__/pulseJammed.test.ts.
 // =============================================================
 
@@ -57,36 +59,57 @@ function waitingTasks(tasks, { heldIds, now }) {
   return tasks.filter((o) => o.status === 'waiting' && !L.parkedNow(o, now) && !B.holdOf(o) && !heldIds.has(o.id));
 }
 
-/** The holder lines: one per idle review/picked task whose files are all that blocks waiting tasks. */
-function holderItems(tasks, waiting, opts) {
+/**
+ * The idle holder a blocker part points at, or null: a conflict with it (its claimed file) or a depends_on on it
+ * (PULSE-JAMMED-2: a review task with no agent, such as a merged partial or one waiting on the owner, never gets done
+ * by itself, so the waiter is just as stuck as on its file). A cross-repo dependency (`<repo>:<id>`) never matches.
+ */
+function holderOfPart(p, byId, opts) {
+  const id = p?.type === 'conflict' ? p.conflict?.with : p?.type === 'depends_on' && !p.repo ? p.id : null;
+  if (id == null) return null;
+  return idleHolder(byId.get(id), opts) ? id : null;
+}
+
+/**
+ * The holder lines: one per idle review/picked task that alone blocks waiting tasks (every blocker part of the waiter
+ * is a file conflict with, or a dependency on, an idle holder). `partial` ({ slotsFree, startable }) when some task can
+ * start: the line then says how many free slots stay empty. Returns { items, counted }: `counted` the waiter ids named.
+ */
+function holderItems(tasks, waiting, opts, partial = null) {
   const { resolved } = opts;
   const byId = new Map(tasks.map((o) => [o.id, o]));
-  const held = new Map(); // holder id -> { files: Set, blocked: [] }
+  const held = new Map(); // holder id -> { files: Set, deps: number, blocked: [] }
+  const counted = new Set();
   for (const w of waiting) {
     const parts = L.blockerParts(w, tasks, [...resolved]);
     if (!parts.length) continue;
-    if (!parts.every((p) => p.type === 'conflict' && idleHolder(byId.get(p.conflict?.with), opts))) continue;
-    for (const p of parts) {
-      const id = p.conflict.with;
-      if (!held.has(id)) held.set(id, { files: new Set(), blocked: [] });
+    const ids = parts.map((p) => holderOfPart(p, byId, opts));
+    if (ids.some((id) => id == null)) continue;
+    counted.add(w.id);
+    parts.forEach((p, i) => {
+      const id = ids[i];
+      if (!held.has(id)) held.set(id, { files: new Set(), deps: 0, blocked: [] });
       const h = held.get(id);
-      h.files.add(p.conflict.name);
+      if (p.type === 'conflict') h.files.add(p.conflict.name);
+      else h.deps += 1;
       if (!h.blocked.includes(w.id)) h.blocked.push(w.id);
-    }
+    });
   }
   const out = [];
   for (const [id, h] of held) {
     const o = byId.get(id);
     const where = o.status === 'picked' ? `picked by ${o.picked_by ?? '?'}` : 'in review';
     const named = h.blocked.slice(0, MAX_NAMED).join(', ') + (h.blocked.length > MAX_NAMED ? ', ...' : '');
+    const what = h.deps ? ` and is a dependency of ${h.deps} task(s),` : '';
+    const slots = partial ? ` ${partial.slotsFree} slot(s) free but only ${partial.startable} task(s) can start.` : '';
     out.push({
       id,
       line:
-        `JAMMED ${id}: ${where} with no agent, holds ${h.files.size} file(s) that block ${h.blocked.length} waiting task(s) (${named}). ` +
+        `JAMMED ${id}: ${where} with no agent, holds ${h.files.size} file(s)${what} that block ${h.blocked.length} waiting task(s) (${named}).${slots} ` +
         `Next: ${nextFor(o, opts)}`,
     });
   }
-  return out;
+  return { items: out, counted };
 }
 
 /** The roots of a dependency: followed through waiting tasks that themselves wait on open dependencies. */
@@ -136,15 +159,20 @@ function dependencyItem(tasks, waiting, { resolved, heldIds, cli, minDepWaiting 
  */
 function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = new Set(), unreceived = new Set(), now = Date.now(), cli = 'ravenseat', minDepWaiting = 5 } = {}) {
   const none = { items: [], ids: new Set() };
-  if (!(Number(slotsFree) > 0) || Number(startable) > 0) return none;
+  const free = Number(slotsFree);
+  const canStart = Math.max(0, Number(startable) || 0);
+  // PULSE-JAMMED-2: a partial jam counts too, when some slots stay empty because the rest of the waiting work is
+  // blocked by an idle holder (15.12 night: one low-priority task startable, slots empty for hours).
+  if (!(free > 0) || !(free > canStart)) return none;
   const tasks = queue?.tasks ?? [];
   const resolved = new Set(queue?.resolved ?? []);
   const opts = { resolved, busy, heldIds, unreceived, now, cli, minDepWaiting };
   const waiting = waitingTasks(tasks, opts);
   if (!waiting.length) return none;
-  const holders = holderItems(tasks, waiting, opts);
-  const dep = dependencyItem(tasks, waiting, opts);
-  return { items: [...holders.map((h) => h.line), ...(dep ? [dep] : [])], ids: new Set(holders.map((h) => h.id)) };
+  const holders = holderItems(tasks, waiting, opts, canStart > 0 ? { slotsFree: free, startable: canStart } : null);
+  // The dependency line stays for a full jam only; a waiter already named under a holder is not counted twice.
+  const dep = canStart > 0 ? null : dependencyItem(tasks, waiting.filter((w) => !holders.counted.has(w.id)), opts);
+  return { items: [...holders.items.map((h) => h.line), ...(dep ? [dep] : [])], ids: new Set(holders.items.map((h) => h.id)) };
 }
 
 module.exports = { jammedItems, rootsOf };

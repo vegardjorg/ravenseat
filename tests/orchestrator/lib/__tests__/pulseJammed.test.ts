@@ -48,10 +48,47 @@ describe('jammedItems: a review task with no agent holding files', () => {
     expect(jammedItems({ tasks: [partial(), ...waiters()] }, { ...facts, heldIds: new Set(['CUT']) }).items).toEqual([]);
   });
 
-  it('nothing without free slots, or when something can start', () => {
+  it('nothing without free slots, or when the startable tasks fill every free slot', () => {
     const q = { tasks: [partial(), ...waiters()] };
     expect(jammedItems(q, { ...facts, slotsFree: 0 }).items).toEqual([]);
-    expect(jammedItems(q, { ...facts, startable: 1 }).items).toEqual([]);
+    expect(jammedItems(q, { ...facts, startable: 2 }).items).toEqual([]);
+    expect(jammedItems(q, { ...facts, startable: 3 }).items).toEqual([]);
+  });
+
+  // PULSE-JAMMED-2 (owner 15.12): slots stood empty for hours while one low-priority task could start.
+  it('a partial jam: 4 free slots, 1 startable, 5 waiters blocked by one idle holder give a JAMMED line', () => {
+    const blocked = ['W1', 'W2', 'W3', 'W4', 'W5'].map((id, i) => task(id, { owned_files: [i % 2 ? 'lib/gates.js' : 'lib/shared.js'] }));
+    const r = jammedItems({ tasks: [partial(), ...blocked, task('FREE')] }, { ...facts, slotsFree: 4, startable: 1 });
+    expect(r.items).toEqual([
+      expect.stringMatching(
+        /^JAMMED CUT: in review with no agent, holds 2 file\(s\) that block 5 waiting task\(s\) \(W1, W2, W3, W4, W5\)\. 4 slot\(s\) free but only 1 task\(s\) can start\. Next: ravenseat resume CUT --reason context/,
+      ),
+    ]);
+    expect([...r.ids]).toEqual(['CUT']);
+  });
+
+  it('a partial jam has no dependency line; a full jam does not count a holder-named waiter there', () => {
+    const deps = ['A', 'B', 'C', 'D', 'E'].map((id) => task(id, { depends_on: ['CUT'] }));
+    const full = jammedItems({ tasks: [partial(), ...deps] }, facts);
+    expect(full.items).toEqual([expect.stringMatching(/^JAMMED CUT: .* and is a dependency of 5 task\(s\), that block 5 waiting task\(s\)/)]);
+    const part = jammedItems({ tasks: [partial(), ...deps] }, { ...facts, startable: 1 });
+    expect(part.items).toEqual([expect.stringMatching(/^JAMMED CUT: .*2 slot\(s\) free but only 1 task\(s\) can start\./)]);
+  });
+
+  it('a waiter with a conflict and a depends_on on the same idle holder counts', () => {
+    const w = task('W1', { owned_files: ['lib/shared.js'], depends_on: ['CUT'] });
+    const r = jammedItems({ tasks: [partial(), w] }, facts);
+    expect(r.items).toEqual([
+      expect.stringMatching(/^JAMMED CUT: in review with no agent, holds 1 file\(s\) and is a dependency of 1 task\(s\), that block 1 waiting task\(s\) \(W1\)\. Next: /),
+    ]);
+  });
+
+  it('a depends_on on a holder that still has an agent, or on a plain waiting task, does not count', () => {
+    const w = task('W1', { owned_files: ['lib/shared.js'], depends_on: ['CUT'] });
+    const live = partial({ attempts: [{ id: 'a2', state: 'running', round: 2, reserved: OLD, started: OLD }] });
+    expect(jammedItems({ tasks: [live, w] }, facts).items).toEqual([]);
+    const w2 = task('W2', { owned_files: ['lib/shared.js'], depends_on: ['X'] });
+    expect(jammedItems({ tasks: [partial(), w2, task('X')] }, facts).items).toEqual([]);
   });
 
   it('a waiting task with another blocker beside the holder does not count; a parked or held waiter neither', () => {
