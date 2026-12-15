@@ -21,7 +21,7 @@
 //   `npm test` / `vitest run` (the reporter scripts/test-run-reporter.mjs); mode full without file filters, some with.
 //
 // Size: over MAX_BYTES the file is cut to its newest KEEP_LINES rows (a run appends about 250 bytes).
-// Off: testRuns.log false in queue.config.json, or RAVENSEAT_TEST_RUNS=off. A failure to log never fails a run: every
+// Off: RAVENSEAT_TEST_RUNS=off (the testRuns.log setting is retired since SETTINGS-CUT-B). A failure to log never fails a run: every
 // write is in a try/catch and gives false.
 //
 // Read: `node scripts/test-changed.mjs --stats [--days N]` (statsLines). Tested in scripts/__tests__/testRuns.test.mjs.
@@ -45,10 +45,12 @@ function rootConfig(root) {
   }
 }
 
-/** Is logging on? testRuns.log (default true) and RAVENSEAT_TEST_RUNS=off. */
-export function enabled(root, env = process.env) {
-  if (String(env.RAVENSEAT_TEST_RUNS ?? '').toLowerCase() === 'off') return false;
-  return rootConfig(root)?.testRuns?.log !== false;
+/**
+ * Is logging on? Always, except RAVENSEAT_TEST_RUNS=off. The testRuns.log setting is retired (SETTINGS-CUT-B): a
+ * leftover value in queue.config.json changes nothing. The first argument (the root) stays for the callers.
+ */
+export function enabled(_root, env = process.env) {
+  return String(env.RAVENSEAT_TEST_RUNS ?? '').toLowerCase() !== 'off';
 }
 
 /** The log file: RAVENSEAT_TEST_RUNS_LOG, else <root>/<dataFolder>/test-runs.jsonl. */

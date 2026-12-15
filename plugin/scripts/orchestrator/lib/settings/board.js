@@ -42,12 +42,6 @@ const ROWS = Object.freeze([
       choices: ['remind', 'dialog'],
       choiceLabels: { remind: 'A reminder line in the chat', dialog: 'A dialog as soon as a question appears' },
     }),
-  // Owner requirement 2026-12-02 (IN-17 #3b). Friction: none; it only shapes the text of ravenseat decide and adds a few
-  // lines per question. brief by default, since the owner answers the list in bulk and each number must map to an id.
-  row('ownerQuestions.format', 'board', 'choice', 'Owner question format',
-    'brief: ravenseat decide numbers each item as "<n>. [<id>] <context>" with Question: and Recommendation: lines, ' +
-    'and ends with how to answer in bulk ("as recommended", "all except 2; 2: ..."). plain: the list as before.',
-    { choices: ['brief', 'plain'] }),
   // IN-20 FL-1. Friction: none of the three stops work. ladder (default) shows a question in full once and then one
   // reminder line, so it saves tokens and owner reading every round; full repeats the whole question; off drops the line.
   row('ownerQuestions.reminder', 'board', 'choice', 'Owner question reminders',
@@ -116,11 +110,6 @@ const ROWS = Object.freeze([
   row('instructionSize.maxChars', 'board', 'integer', 'Instruction characters in all',
     'Advice when everything loaded at the start of a session has more characters than this. 40,000 is where Claude ' +
     'Code itself warns.'),
-  // The client format canary (lib/clientCanary.js, roadmap 0w W4) is always on since SETTINGS-CUT-B. The shape log is
-  // off by default: it writes a file in the data folder that is only of use when someone reports a form.
-  row('client.shapeLog', 'board', 'onoff', 'Log new API error forms',
-    '`ravenseat checks` writes the shape of each new API error form (keys and value types, short codes, no text) to ' +
-    'client-shapes.jsonl in the data folder, so the form can be confirmed and reported. Off by default.'),
   // Friction: none. One INFO row in doctor while Code Mode is on; it never stops anything and costs no tokens, so warn
   // is the default (C3, owner 23.11; not the 16.11 deny). No deny value: the stance is to support the official feature.
   // The REPL counts in `ravenseat cost` (lib/turnTools.js) get no row: pure measurement, like the other turn figures.

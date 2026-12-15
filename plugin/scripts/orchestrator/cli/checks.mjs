@@ -4,7 +4,7 @@
 //   ravenseat checks [--json]             reads the project's files (never runs anything), prints the overview and saves it as
 //                                  checks-report.json in the queue folder (ignored by git). Works before ravenseat init.
 //                                  It also reads the tail of the newest Claude Code transcript (the format canary,
-//                                  lib/clientCanary.js), and with client.shapeLog on writes client-shapes.jsonl there.
+//                                  lib/clientCanary.js).
 //   ravenseat checks show <key>           the suggestion's template: what the investigation and the plan cover
 //   ravenseat checks plan <key> [--approved]   adds the investigation and planning as a task. A proposal without --approved; the
 //                                  board's button passes it, because the click is the owner's yes.
@@ -213,22 +213,13 @@ function readGuardRegistry() {
 
 /**
  * The client format canary as facts for its card (lib/clientCanary.js): the tail of the newest transcript only, so the
- * board's refresh stays light. With client.shapeLog on (and a data folder), the shape of a new API error form is logged
- * too. Unreadable or no transcript: no signal, no card. An error never hides the rest of the report.
+ * board's refresh stays light. Unreadable or no transcript: no signal, no card. An error never hides the rest of the
+ * report. (The shape log and client.shapeLog are retired since SETTINGS-CUT-B.)
  */
 function canaryFacts() {
   try {
     const CC = require('./lib/clientCanary.js');
-    const setup = CC.setupOf(CONFIG);
-    const summary = CC.readLatest(MAIN_TREE);
-    if (setup.shapeLog && summary && fs.existsSync(FILE)) {
-      try {
-        CC.logShapes(KK.dataFolder(), summary);
-      } catch {
-        // error-ignored: the log is a help for a report, never a reason to lose the card
-      }
-    }
-    return CC.facts(summary);
+    return CC.facts(CC.readLatest(MAIN_TREE));
   } catch {
     return { signal: false }; // error-ignored: unknown, no card
   }

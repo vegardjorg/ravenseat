@@ -1,0 +1,1 @@
+Changed: 3 more one-line flags are no longer settings (ownerQuestions.format: `ravenseat decide` always uses the brief format; client.shapeLog: the API error shape log is gone; testRuns.log: the local test run log is always on, `RAVENSEAT_TEST_RUNS=off` still turns it off); `ravenseat doctor` names a leftover key in one INFO line.

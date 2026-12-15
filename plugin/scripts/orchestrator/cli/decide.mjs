@@ -110,7 +110,7 @@ export const BULK_ANSWER_LINE = 'Answer "as recommended", or for example "all ex
 export const NO_RECOMMENDATION = 'none, needs your call';
 
 /**
- * The three head lines of an item in the brief format (ownerQuestions.format "brief", IN-17), so the owner can answer
+ * The three head lines of an item in the brief format (IN-17; the only format since SETTINGS-CUT-B), so the owner can answer
  * in bulk and every answer maps to an id: "<n>. [<id>] <context>", "Question: …", "Recommendation: …". The context is
  * what it is and why it is asked (for a question: its kind, the tasks waiting on it and what the answer unlocks).
  */
@@ -135,10 +135,8 @@ function briefHead(x) {
 }
 
 /** One item of the list in full: its head, the card fields, each option with its command (also `explain <n>`, IN-20). */
-function itemLines(x, { width = WIDTH, brief = true } = {}) {
-  const out = [];
-  if (brief) out.push(...briefHead(x).map((l) => cut(l, width)));
-  else out.push(cut(`${x.nr}. ${x.heading ?? x.verb.toUpperCase()}  ${x.id}  ${x.title}`, width));
+function itemLines(x, { width = WIDTH } = {}) {
+  const out = [...briefHead(x).map((l) => cut(l, width))];
   // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md), in the board's order: the category, the
   // recommendation, what each answer leads to, then why it is asked. An old post has none of the new lines.
   if (x.verb === 'decide' && x.categoryTitle) out.push(`   Category: ${x.categoryTitle}`);
@@ -148,12 +146,9 @@ function itemLines(x, { width = WIDTH, brief = true } = {}) {
     out.push(cut(`   ${x.danger.badge ? `${x.danger.badge}. ` : ''}${x.danger.text}`, width));
     for (const d of x.danger.disagree) out.push(cut(`   ${d}`, width));
   }
-  if (!brief && x.verb === 'decide' && x.recommendation) out.push(cut(`   Recommendation: ${x.recommendation}`, width));
-  else if (!brief && x.noRecommendation) out.push(cut(`   ${DEC.NO_RECOMMENDATION_LABEL}: ${x.noRecommendation}`, width));
   if (x.ifYes) out.push(cut(`   ${DEC.IF_YES_LABEL}: ${x.ifYes}`, width));
   if (x.ifNo) out.push(cut(`   ${DEC.IF_NO_LABEL}: ${x.ifNo}`, width));
   if (x.background) out.push(cut(`   Why: ${x.background}`, width));
-  if (!brief) out.push(`   ${x.impact_line}`); // brief: already in the head line
   for (const c of x.context) out.push(`   ${c}`);
   x.options.forEach((o, i) => {
     // "As recommended" already says it; a recommended choice of a question reads "As recommended: <choice>".
@@ -175,12 +170,10 @@ function itemLines(x, { width = WIDTH, brief = true } = {}) {
 }
 
 /**
- * The list as text lines (what `ravenseat decide` prints). `format`: "brief" (default, ownerQuestions.format) heads
- * each item with briefHead and ends with BULK_ANSWER_LINE; "plain" is the output from before IN-17. Friction: brief
- * stops nothing and adds a few lines per question.
+ * The list as text lines (what `ravenseat decide` prints): each item headed with briefHead, and BULK_ANSWER_LINE at the
+ * end. The brief format is the only one since SETTINGS-CUT-B (ownerQuestions.format retired; "plain" is gone).
  */
-export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI, format = 'brief' } = {}) {
-  const brief = format !== 'plain';
+export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI } = {}) {
   const out = [];
   if (j.base_red) out.push(j.base_red, '');
   if (j.held_back) out.push(...L.heldBackLines(j.held_back), '');
@@ -192,9 +185,9 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
       `Waiting on you: ${j.count} ${j.count === 1 ? 'decision' : 'decisions'}, most impact first ` +
         `(${j.listening ? 'the orchestrator is listening' : 'answers are picked up the next time the orchestrator runs'}).`,
     );
-    for (const x of j.items.slice(0, max)) out.push('', ...itemLines(x, { width, brief }));
+    for (const x of j.items.slice(0, max)) out.push('', ...itemLines(x, { width }));
     if (j.items.length > max) out.push('', `... and ${j.items.length - max} more (${ravenseat} decide --json for all).`);
-    if (brief) out.push('', BULK_ANSWER_LINE);
+    out.push('', BULK_ANSWER_LINE);
   }
   if (j.decided.length) out.push('', `Decided today: ${j.decided.length} (${ravenseat} decide --today).`);
   if (j.decided_for_you?.length) {
@@ -420,10 +413,9 @@ function applyRecommended(j, queue) {
   }
   if (pick.explain) {
     // Explain: the item in full, the same lines decide prints for it; nothing is applied.
-    const format = CONFIG.ownerQuestions?.format === 'plain' ? 'plain' : 'brief';
     for (const id of pick.ids) {
       const x = j.items.find((it) => it.id === id);
-      console.log(x ? itemLines(x, { brief: format === 'brief' }).join('\n') : `${id}: not waiting on you (not in ${CLI} decide).`);
+      console.log(x ? itemLines(x).join('\n') : `${id}: not waiting on you (not in ${CLI} decide).`);
     }
     return;
   }
@@ -670,8 +662,7 @@ export function cmdDecide() {
     return;
   }
   const max = Number(val('--max'));
-  const format = CONFIG.ownerQuestions?.format === 'plain' ? 'plain' : 'brief';
-  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity, format }).join('\n'));
+  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity }).join('\n'));
   // AUTO-2 (lib/awayMode.js): the lines queued while the owner was away, and the one command that runs the approved ones.
   try {
     const s = require('./lib/awayMode.js').summary(CONFIG, FOLDER);

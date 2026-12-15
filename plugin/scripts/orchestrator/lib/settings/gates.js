@@ -273,13 +273,6 @@ const ROWS = Object.freeze([
   row('testWeakening.findingLog', 'tests', 'onoff', 'Log test weakening as a finding',
     'What the test weakening check finds also becomes a finding log row, classed as a weak test. Nothing is printed. ' +
     'Off: no such row; the warning and the focus stop stay, so no guard is weaker.'),
-  // Friction: none. It appends about 250 bytes to a local, gitignored file after a run that has already ended, the file
-  // is cut to its newest 1000 rows past 512 KB, and a failed write is ignored, so it can never slow or stop a run. On by
-  // default (TC-1, 2026-11-19): the pick of test:changed and the time a run takes can only be judged from rows that were
-  // there all along. A log row only, so off weakens no guard.
-  row('testRuns.log', 'tests', 'onoff', 'Log test runs',
-    'Each test:changed and plain npm test run in this repo is one row in a local file (time, mode, picked and total ' +
-    'files, run time, exit, test and failed counts), read with node scripts/test-changed.mjs --stats. Off: no rows.'),
   // Friction: a 0.5 s CPU sample before vitest starts; on a busy machine the run gets fewer workers, so it can take
   // longer, but it stops nothing. On by default (roadmap 0s V9): under load the 60 s timeouts and worker RPC timeouts
   // gave false reds, which cost a rerun each. Off: the vitest config's values always. In Machine load (GF-4, 2026-12-02):
