@@ -112,23 +112,26 @@ function project() {
 describe('the push guard hook keeps one time budget (HOLE-1)', () => {
   it('a gh that never answers is cut off at the budget, and the answer names the budget and the step', () => {
     const p = project();
-    // 2 s budget: before HOLE-1 the hook waited gh's own 4 s, whatever the budget. On a busy machine the budget may run
-    // out in a git call before gh is asked; the answer names that step instead.
-    const main = p.hook('git push origin main', 2000);
+    // 1 s budget: before HOLE-1 the hook waited gh's own 4 s, whatever the budget. On a busy machine the budget may run
+    // out in a git call before gh is asked; the answer names that step instead. TSTL-5B: 1 s, not 2 s, so the calm run
+    // (the budget plus about 90 ms) stays under half the 4 s limit below; at 2 s it was 2.09 s, under 2x.
+    const main = p.hook('git push origin main', 1000);
     const reason = String(main.out?.permissionDecisionReason);
-    expect(reason).toMatch(/ran out of its 2 s time budget in (gh \(the CI proof\)|git [a-z-]+)/);
+    expect(reason).toMatch(/ran out of its 1 s time budget in (gh \(the CI proof\)|git [a-z-]+)/);
     expect(reason).toContain('Nothing has run. Try again');
     // Cut off at gh: a question. Cut off earlier, the check of the files the commits carry may be the one that could
     // not run, and that check fails closed (ARK-1 T2), so a deny is right there too.
     if (reason.includes('in gh (the CI proof)')) expect(main.out.permissionDecision, reason).toBe('ask');
     else expect(['ask', 'deny'], reason).toContain(main.out.permissionDecision);
-    // The budget counts from node's start; the 4 s gh limit is never reached.
+    // The budget counts from node's start; the 4 s gh limit is never reached. Wall time on purpose: it catches a hook
+    // that waits gh's own 4 s past the budget (the HOLE-1 regression). Calm about 1.1 s, so 4 s is over 2x that.
     expect(main.ms).toBeLessThan(4000);
 
     const agent = p.hook('git push origin main', 2000, p.agent);
     expect(agent.out?.permissionDecision).toBe('deny');
     // Q-U2: a subagent pushing the base is denied by subagent-base-push before any slow step; either deny is right.
     expect(agent.out.permissionDecisionReason).toMatch(/time budget|A subagent does not push baseBranch/);
+    // Same regression for a subagent: its deny comes before any slow step, so it never waits on gh. Calm about 600 ms.
     expect(agent.ms).toBeLessThan(4000);
 
     // HOOK-TIMEOUT: each decision row carries the hook's own run time, whole ms, no more than the run took outside.
@@ -137,6 +140,7 @@ describe('the push guard hook keeps one time budget (HOLE-1)', () => {
     for (const r of logged) {
       expect(Number.isInteger(r.ms), JSON.stringify(r)).toBe(true);
       expect(r.ms).toBeGreaterThan(0);
+      // The hook's own run time, inside the run measured above: the same regression, the same margin.
       expect(r.ms).toBeLessThan(4000);
     }
   }, 60_000);

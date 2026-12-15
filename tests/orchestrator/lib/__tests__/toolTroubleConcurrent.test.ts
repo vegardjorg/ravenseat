@@ -99,6 +99,8 @@ describe('toolTrouble.update and the store lock (fix round 1, finding 2)', () =>
       const started = Date.now();
       TT.update(folder, FAIL, { lockWaitMs: 100 });
       // The fallback ran after the short wait, not after the holder let go.
+      // Wall time on purpose (the regression is waiting, not CPU): it catches an update that ignores lockWaitMs and
+      // blocks until the holder lets go at 5 s. Calm about 130 ms; 4 s is far over 2x that and still under the hold.
       expect(Date.now() - started).toBeLessThan(4000);
       const state = JSON.parse(fs.readFileSync(path.join(folder, 'tool-trouble.json'), 'utf8'));
       expect(state.agentC?.failed?.length).toBe(1);

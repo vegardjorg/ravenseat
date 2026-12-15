@@ -134,6 +134,8 @@ describe('mergeHooks real execution red-team cases (pass, hold, fail, timeout, m
     const t0 = Date.now();
     const r = MH.runPostPushAsync(basePayload('postPush'), cfg);
     expect(r.started).toBe(true);
+    // Wall time on purpose: it catches a postPush run in the caller's thread (spawnSync), which waits for the hook's
+    // 2 s timeout. Calm about 10 ms; 1.5 s is far over 2x that and still under the 2 s timeout.
     expect(Date.now() - t0).toBeLessThan(1500);
   });
 

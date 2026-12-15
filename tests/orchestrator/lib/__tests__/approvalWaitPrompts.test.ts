@@ -227,6 +227,8 @@ describe('the hook counts a main-session permission prompt', () => {
       child.on('exit', (c) => resolve(c));
     });
     expect(code).toBe(0);
+    // Wall time on purpose: it catches a hook that waits on the open stdin past its 3 s read cutoff (the 8 s guard or
+    // the 15 s test timeout ends it instead). Calm about 3.1 s (the cutoff itself), so 8 s is over 2x that.
     expect(Date.now() - started).toBeLessThan(8_000);
     expect(p.rows()).toEqual([]);
   }, 15_000);

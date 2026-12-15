@@ -381,6 +381,8 @@ describe('antigravity bridge', () => {
     const t0 = Date.now();
     const code = await bridge.run({ input, output: out, error: err, policyModule: { resolveContext: () => runContext, decide: pass }, limits: { stdinMs: 50 } });
     expect(code).toBe(2);
+    // Wall time on purpose: it catches a bridge that ignores limits.stdinMs and waits for the stream to end (it never
+    // does; the test timeout would end it). Calm about 60 ms (the 50 ms limit); 2 s is far over 2x that.
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(input.destroyed).toBe(true);
     expect(out.text).toBe('');
