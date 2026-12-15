@@ -423,7 +423,7 @@ function busyIds() {
 function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [] }) {
   try {
     const AU = require('./lib/autoUnblock.js');
-    const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting, unknown: heldIds };
+    const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
     const dry = AU.step(L.cloneJson(queue), facts);
     if (!dry.changed) return { lines: dry.lines, changed: false };
