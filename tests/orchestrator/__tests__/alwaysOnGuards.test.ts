@@ -79,4 +79,36 @@ describe('controlFiles.guard in the push hook (acceptance 1, shell side)', () =>
     expect(out?.permissionDecision).toBe('deny');
     expect(out?.permissionDecisionReason).toMatch(/CLAUDE\.md/);
   });
+
+  // CI-00fea25: the CI runner's temp folder is a ~N short name (C:\Users\RUNNER~1\...), which the owner record check
+  // reads as an unreadable target and answers first; the control-file deny and its reason must still win.
+  it('a main tree under a ~N short name folder keeps the control-file deny and its reason', () => {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-always-on-short-'));
+    temps.push(top);
+    const root = path.join(top, 'RUNNER~1');
+    const wt = path.join(root, 'wt');
+    const q = path.join(root, 'q');
+    fs.mkdirSync(wt, { recursive: true });
+    fs.mkdirSync(q);
+    const cfg = path.join(root, 'queue.config.json');
+    fs.writeFileSync(cfg, JSON.stringify({}));
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      QUEUE_ROOT: root,
+      QUEUE_CONFIG: cfg,
+      QUEUE_FOLDER: q,
+      QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
+    };
+    const command = `echo x > "${path.join(root, 'CLAUDE.md')}"`;
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-push-guard.mjs')], {
+      input: JSON.stringify({ session_id: 'ao2', tool_name: 'Bash', agent_type: 'track', agent_id: 'a2', tool_input: { command }, cwd: wt }),
+      encoding: 'utf8',
+      env,
+      cwd: wt,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const out = JSON.parse(r.stdout).hookSpecificOutput;
+    expect(out?.permissionDecision).toBe('deny');
+    expect(out?.permissionDecisionReason).toMatch(/CLAUDE\.md/);
+  });
 });

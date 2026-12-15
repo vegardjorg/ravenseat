@@ -687,7 +687,19 @@ export function decideShell(p, ctx = {}) {
   if (awayFile) return out('deny', `push-guard: ${require('./lib/awayMode.js').guardedReason(awayFile)}`, 'away-file');
   const orchShell = !agentGuard.subagent && !guarded ? require('./lib/orchShellRule.js').finding(command, { powershell: tool === 'PowerShell' }) : null;
   if (orchShell) return out('deny', `push-guard: ${orchShell.reason}`, orchShell.rule);
-  const ownerRecord = require('./lib/approvalAsk.js').ownerRecordShellFinding(command, { transcript: p.transcript, folderOf: () => c.dataFolder(), cwd }); if (ownerRecord) { const shown = guarded || agentGuard.subagent ? { ...ownerRecord, decision: 'deny' } : require('./lib/approvalAsk.js').forMode(ownerRecord, p.permissionMode); return out(shown.decision, `push-guard: ${shown.reason}`, ownerRecord.rule); }
+  const ownerRecord = require('./lib/approvalAsk.js').ownerRecordShellFinding(command, { transcript: p.transcript, folderOf: () => c.dataFolder(), cwd });
+  // CI-00fea25: a queue agent's line that writes a main tree control file keeps the control-file deny and reason, also
+  // when the owner record check fires first (a ~N short name in the path, as the CI runner's temp folder has, reads as unreadable).
+  if (ownerRecord && guarded) {
+    let control = null;
+    try {
+      control = require('./lib/controlFiles.js').controlShellReason(command, { cwd, mainTree: k.root, scriptsDir: c.scriptsDir, configFile: c.configFile(k.root), env: c.env });
+    } catch {
+      control = null; // error-ignored: the owner record deny below still holds for a queue agent
+    }
+    if (control) return out('deny', control.reason, control.rule);
+  }
+  if (ownerRecord) { const shown = guarded || agentGuard.subagent ? { ...ownerRecord, decision: 'deny' } : require('./lib/approvalAsk.js').forMode(ownerRecord, p.permissionMode); return out(shown.decision, `push-guard: ${shown.reason}`, ownerRecord.rule); }
   // queue.config.json exists but does not parse (lib/configGuard.js, review H3): the project's base branch,
   // migration guard and deploy commands are unknown, so a push, migration or deploy shaped command gets ask (main
   // session) or deny (queue agent). The main session stops here: the other rules would run on defaults that are not
