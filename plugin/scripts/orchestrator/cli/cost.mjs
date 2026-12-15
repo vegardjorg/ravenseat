@@ -235,6 +235,8 @@ export function cmdCost() {
   if (a.includes('--reads')) return cmdCostReads();
   // `cost --context`: only the context-carry view of one session transcript (lib/costContext.js, COST-CTX-1).
   if (a.includes('--context')) return cmdCostContext();
+  // `cost --polls`: only the view of agents that keep checking a running test's output (lib/pollGuard.js).
+  if (a.includes('--polls')) return cmdCostPolls();
   // `cost --by-model` (or `--split <row field>`, e.g. effort): only the by-model view (MODEL-AB-1).
   if (a.includes('--by-model') || a.includes('--split')) return cmdCostByModel();
   if (a[1] === 'measure') {
@@ -633,6 +635,73 @@ function cmdCostContext() {
   const label = `${path.basename(file, '.jsonl').slice(0, 8)}${given ? `, since ${given}` : ''}`;
   // Not cut to the terminal width: the lines are short already, and a cut would hide the avoidable counts.
   for (const l of CX.contextLines(r, { label })) console.log(l);
+}
+
+// ---- Polling of running tests (lib/pollGuard.js): `ravenseat cost --polls` ----
+/**
+ * `ravenseat cost --polls [--since 7d] [--json]` (TOKEN-POLL-MEASURE): the episodes where an agent kept checking a
+ * running test's output. The subagent transcripts of the window (windowTranscripts, newest first), each streamed once
+ * under TURN_MAX_FILE and TURN_READ_BUDGET, every agent type (a missing or new type is "unknown", never left out);
+ * then the main sessions with the budget that is left, only for the orchestrator's own pulse-check/status/state line.
+ * A transcript's track is the `track` of its agent's start row in the time log, else the track its mission names.
+ * Display only: it writes nothing.
+ */
+function cmdCostPolls() {
+  const PG = require('./lib/pollGuard.js');
+  const since = sinceTime(val('--since'));
+  const from = since ? Date.parse(since) : Date.now() - CE.WINDOW_DAYS * 86_400_000;
+  const typeOf = new Map();
+  const trackOf = new Map();
+  for (const r of readTimeLog({ from: from - 86_400_000 })) {
+    if (r?.agent_id && r.agent_type) typeOf.set(r.agent_id, r.agent_type);
+    if (r?.event === 'start' && r.agent_id && r.track) trackOf.set(r.agent_id, String(r.track));
+  }
+  const bare = require('./lib/projectRoot.js').bareAgentType;
+  const metaType = (f) => {
+    try {
+      return JSON.parse(fs.readFileSync(f.file.replace(/\.jsonl$/, '.meta.json'), 'utf8')).agentType ?? null;
+    } catch {
+      return null; // error-ignored: no meta file
+    }
+  };
+  const files = windowTranscripts(from);
+  const scan = { files: 0, bytes: 0, skipped: 0 };
+  const mainScan = { files: 0, bytes: 0, skipped: 0 };
+  const parts = [];
+  // Subagents first, so the read budget goes to agent polling; one transcript at a time.
+  for (const main of [false, true]) {
+    const s = main ? mainScan : scan;
+    for (const f of files) {
+      if (Boolean(f.main) !== main) continue;
+      if (f.size > TURN_MAX_FILE || scan.bytes + mainScan.bytes + f.size > TURN_READ_BUDGET) {
+        s.skipped++;
+        continue;
+      }
+      try {
+        parts.push(
+          PG.analyzePolls(TR.readLines(f.file, { strict: true }), {
+            session: f.session,
+            agent: f.agent ?? null,
+            main,
+            type: main ? 'orchestrator' : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown'),
+            track: main ? null : (trackOf.get(f.agent) ?? null),
+          }),
+        );
+      } catch {
+        s.skipped++;
+        continue; // error-ignored: an unreadable transcript is counted as skipped
+      }
+      s.files++;
+      s.bytes += f.size;
+    }
+  }
+  const rep = PG.sumPolls(parts, { scan, mainScan });
+  if (a.includes('--json')) {
+    console.log(JSON.stringify({ since: new Date(from).toISOString(), ...rep }, null, 2));
+    return;
+  }
+  const label = since ? `since ${since.slice(0, 10)}` : `last ${CE.WINDOW_DAYS} days`;
+  for (const l of PG.pollLines(rep, { label })) console.log(l);
 }
 
 // ---- Whole-file reads (lib/wholeReads.js): `ravenseat cost --reads` ----

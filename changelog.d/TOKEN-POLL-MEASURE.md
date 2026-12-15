@@ -1,0 +1,1 @@
+Added: `ravenseat cost --polls [--since 7d] [--json]` shows where agents kept checking a running test's output: episodes of 5 or more checks in 60 s, their checks, poll-only requests and cache read, series lengths, every agent type and top tracks, with the orchestrator's own pulse-check, status and state calls on a separate line and a warning when the read budget cut coverage.
