@@ -29,6 +29,9 @@
 //   SILENT <id>    a running track with no sign of life for limits.silentMin minutes (findSilent; 0 = off)
 //   START <n>      free slots and tasks that can start now (selectNext, after the start guards: budget, night pause,
 //                  wind-down, load, usage limit; tasks waiting on an intake triage verdict count when its step is due)
+//   JAMMED <id>    PULSE-IDLE-1 (lib/pulseJammed.js): free slots, nothing can start, and a review or picked task with no
+//                  agent holds the files waiting tasks need (the show --full blockers); its next command by state. A
+//                  plain `JAMMED:` line names the root dependency when 5 or more tasks wait only on dependencies
 //   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
 //                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
 // A track whose agent waits in the gate queue or holds a slot there gets `WAITING <id>` (display) instead of its GONE,
