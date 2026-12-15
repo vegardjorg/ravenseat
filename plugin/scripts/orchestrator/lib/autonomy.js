@@ -56,6 +56,10 @@
 // run on it that ran them). A red also red on base, unknown files, round 2 or later: a skip, the orchestrator decides.
 // One attempt per (task, tip, 'fix'); the second pulse is a NOOP.
 //
+// Step 7 (GATE-AUTO-HOLD): lib/autonomyHold.js decideHold, the same pattern for what waits: resume an idle merged
+// partial, park a review task that waits on the owner and blocks others by its files, continue it on the answer, and
+// extend a hold whose files are held elsewhere. Its entries use the kinds in ENTRY_KIND below.
+//
 // Used by cli/pulseCheck.mjs (autoReceiveStep, autoDeferStep and autoFixStep, the executors) and lib/wiringApply.js autoWireStep. Tested in
 // tests/orchestrator/lib/__tests__/autonomy.test.ts (transition #4: autonomyFix.test.ts) and (the pulse end to end) tests/orchestrator/__tests__/
 // reviewItemsFlow.test.ts ("GATE-AUTO-DEFER").
@@ -170,7 +174,17 @@ function decide(queue, facts = {}) {
 // ---- Transition #3: the deferrable LOWs into the batch task (GATE-AUTO-DEFER) -----------------------------------
 
 /** The state entry kind per action kind (the plan's transition format names). */
-const ENTRY_KIND = Object.freeze({ receive: 'auto-receive', defer: 'auto-defer-l', wire: 'auto-wire', fix: 'auto-fix-prep' });
+const ENTRY_KIND = Object.freeze({
+  receive: 'auto-receive',
+  defer: 'auto-defer-l',
+  wire: 'auto-wire',
+  fix: 'auto-fix-prep',
+  // Step 7 (GATE-AUTO-HOLD, lib/autonomyHold.js).
+  resume: 'auto-resume-partial',
+  park: 'auto-park',
+  continue: 'auto-continue',
+  expire: 'auto-hold-extend',
+});
 
 /**
  * The open items `review-item <id> --defer-all-L` sees once its own registration (registerQuietly) has run: the task's

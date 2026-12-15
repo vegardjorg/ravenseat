@@ -98,6 +98,13 @@
 // auto-parked / auto-continued time log row only when it acts. Display only:
 //   AUTO-PARK <id>: ...      AUTO-CONTINUE <id>: ...      AUTO-CONTINUE WAITS <id>: ...
 //
+// Auto hold (GATE-AUTO-HOLD, lib/autonomyHold.js; only with autonomy.transitions safe or full), just before
+// auto-unblock: an idle merged partial with a free slot and free files gets `resume --reason context` (an AUTO RESUME
+// item: start its agent), a review task waiting on the owner for over 30 min that blocks a waiting task by its files only
+// is parked (parked.by autonomy; never when its branch has unmerged changes to the contested file: an AUTO HOLD line),
+// it is continued on the answer, and a hold whose `to` passes while its file is held elsewhere is extended. Once per key
+// (auto-transitions.json); the queue edits are one changelog entry by autonomy (`ravenseat undo`).
+//
 // Writes, apart from the sweep's fixes and auto-unblock: the orchestrator marker (the same update `orchestrator pulse` makes, so the
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
 // one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
@@ -1237,6 +1244,149 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
   }
 }
 
+// ---- Auto hold (GATE-AUTO-HOLD, PL-AUTONOMY-1 step 7; lib/autonomyHold.js decideHold) ----------------------------
+
+const AH = require('./lib/autonomyHold.js');
+/** How long the one `resume <id> --reason context` call may take (it writes the round files under the queue lock). */
+const AUTO_RESUME_MS = 2 * 60 * 1000;
+/** The queue edits of step 7 (resume is a run of its own). */
+const HOLD_EDITS = new Set(['park', 'continue', 'lift', 'expire']);
+const SAFE_BRANCH = /^(?![-/])(?!.*\.\.)[A-Za-z0-9._/-]+$/;
+
+/**
+ * The files the task's branch changes since its merge base that still differ from the base tip (rule 2's "unmerged
+ * changes"): `git diff --name-only <base>...<branch>` less the files equal on both tips. null when git cannot tell.
+ */
+function unmergedFiles(o) {
+  const branch = String(o?.branch ?? `${PREFIX}${o?.id}`);
+  if (!SAFE_BRANCH.test(branch) || !SAFE_BRANCH.test(BASE)) return null;
+  const list = (args) => {
+    const out = gitRead(args);
+    return out == null ? null : String(out).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  };
+  const ours = list(['diff', '--name-only', `${BASE}...${branch}`, '--']);
+  if (ours == null) return null;
+  const differ = list(['diff', '--name-only', BASE, branch, '--']);
+  if (differ == null) return null;
+  const set = new Set(differ);
+  return ours.filter((f) => set.has(f));
+}
+
+/** The free run slots now, as startItems reads them (0 while a start guard stops starts or on any error). */
+function slotsNow(queue) {
+  try {
+    const load = measureLoad();
+    if (L.startGuard(queue, dailyUsageFor(queue), { cursor: readCursor(), load })) return 0;
+    const available = L.spaceUse(queue, { now: Date.now() }).available;
+    return Math.max(0, load ? Math.min(available, L.loadSlotsFor(queue, load).newSlots) : available);
+  } catch {
+    return 0; // error-ignored: no slot reading, no automatic resume
+  }
+}
+
+/**
+ * The executor of lib/autonomyHold.js decideHold: with autonomy.transitions safe or full, park, continue, lift and
+ * extend holds under the queue lock (decided again on the locked queue, one changelog entry by 'autonomy', so
+ * `ravenseat undo` takes it back), then run `ravenseat resume <id> --reason context` for an idle merged partial with
+ * a free slot and free files (resume checks the claim again itself and never steals). Every key is written to
+ * auto-transitions.json, so it acts once. `deps` ({ busy(), slots(q), unmerged(o), run(args) }) is for a test double.
+ * Returns { items, lines, quiet, changed }: `items` the prepared rounds the orchestrator starts. Never throws.
+ */
+function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', rows = null, now = Date.now(), deps = null } = {}) {
+  const none = { items: [], lines: [], quiet: [], changed: false };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  // The time log rows (for a reviewer that still runs, reviewHold.js reviewersRun), read only with the switch on.
+  let reviewRows = null;
+  try {
+    reviewRows = typeof rows === 'function' ? rows() : rows;
+  } catch {
+    reviewRows = null; // error-ignored: no reviewer known to run; a live attempt or round still keeps the task
+  }
+  const entry = path.join(HERE, 'ravenseat.mjs');
+  const d = {
+    busy: busyIds,
+    slots: slotsNow,
+    unmerged: unmergedFiles,
+    run: (args) => {
+      const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_RESUME_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+      return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };
+    },
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return none;
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return none; // a state file that does not parse: nothing automatic (fail closed)
+      const cache = new Map();
+      const unmerged = (o) => {
+        if (!cache.has(o.id)) cache.set(o.id, d.unmerged(o));
+        return cache.get(o.id);
+      };
+      const CF = require('./lib/logic/conflicts.js');
+      const anyPartial = (queue.tasks ?? []).some((o) => CF.idlePartial(o, now));
+      const facts = { mode, now, memory, heldIds, busy: d.busy(), slotsFree: anyPartial ? d.slots(queue) : 0, spinMin: queue.limits?.spinMin, reviewRows, unmerged };
+      const plan = AH.decideHold(queue, facts);
+      const items = [];
+      const lines = [];
+      const quiet = [];
+      let state = memory;
+      let changed = false;
+      const iso = new Date(now).toISOString();
+      if (plan.some((x) => HOLD_EDITS.has(x.kind))) {
+        const res = edit((q) => {
+          // Decided again on the locked queue with a fresh busy reading: a receive or merge that started meanwhile is never touched.
+          const fresh = AH.decideHold(q, { ...facts, busy: d.busy() }).filter((x) => HOLD_EDITS.has(x.kind));
+          const before = L.cloneJson({ tasks: q.tasks ?? [], projects: q.projects ?? {} });
+          const r = AH.applyHold(q, fresh, { now: iso });
+          if (r.done.length)
+            L.logChange(q, { by: AH.AUTONOMY_BY, action: `autonomy hold: ${r.done.map((x) => `${x.kind} ${x.taskId}`).join(', ')}`, changes: L.bulkDiff(before, q), now: iso });
+          return r;
+        });
+        for (const act of res?.done ?? []) {
+          changed = true;
+          if (act.key) state = AU.withEntry(state, { ...AU.entryFor(act, { now, base: baseHead() }), status: 'done' });
+          lines.push(AH.holdLine(act, { cli: CLI, waits: res.waits ?? [] }));
+          logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-hold-${act.kind}`, task: act.taskId, head: act.headSha ?? null }]);
+        }
+        if (changed) AU.writeState(FOLDER, state);
+      }
+      const withScratch = scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch];
+      for (const act of plan) {
+        if (HOLD_EDITS.has(act.kind)) continue;
+        if (act.kind !== 'resume') {
+          const l = AH.holdLine(act, { cli: CLI });
+          if (l) quiet.push(l);
+          continue;
+        }
+        const e0 = AU.entryFor(act, { now, base: baseHead() });
+        state = AU.withEntry(state, e0);
+        AU.writeState(FOLDER, state); // before the run: the key's one attempt
+        let r;
+        try {
+          r = d.run(['resume', act.taskId, '--reason', 'context', ...withScratch]);
+        } catch (e) {
+          r = { code: 1, out: String(e?.message ?? e) };
+        }
+        const ok = r.code === 0;
+        const said = String(r.out ?? '').split(/\r?\n/).filter(Boolean).at(-1) ?? '';
+        state = AU.withEntry(state, { ...e0, status: ok ? 'done' : 'failed', ...(ok ? {} : { error: said.slice(0, 300) }) });
+        AU.writeState(FOLDER, state);
+        changed = changed || ok;
+        if (ok) items.push(`${AH.holdLine(act, { cli: CLI })} ran (autonomy.transitions ${mode}): ${said}`);
+        else lines.push(`AUTO RESUME ${act.taskId}: ${CLI} resume ${act.taskId} --reason context failed (exit ${r.code}): ${said}; not tried again for this merge, its claims stay released.`);
+        logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: ok ? 'done' : 'failed', kind: 'auto-resume-partial', task: act.taskId, head: act.headSha }]);
+      }
+      return { items, lines, quiet, changed };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto hold: ${String(e?.message ?? e).split('\n')[0]}; nothing was parked or resumed)`] };
+  }
+}
+
 // ---- The time log, parsed once per pulse (PULSE-PARSE; plans/token-and-load-review-2026-12-10.md section 6.1) ----
 // findSilent, findSpinning and findGone (through attemptRows) each read and parsed the time log on every pulse (2.1 MB,
 // about 1,100 rows a day), and attemptRows' label lookup read whole transcripts. pulseLog reads the log once, lazily,
@@ -1517,13 +1667,18 @@ export function cmdPulseCheck() {
   // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
   // AUTO-UNBLOCK-1: a review task that waits on the owner and blocks waiting work is parked (its files released) and
   // continued once answered; START and JAMMED then read the queue as it is after that step.
-  const unblock = autoUnblockStep(queue, { heldIds, gone: goneFacts, gateWaiting: waiting.ids });
-  const live = unblock.changed ? read() : queue;
+  // GATE-AUTO-HOLD (autonomy.transitions safe or full): resume idle merged partials, park what waits on the owner over
+  // 30 min, continue it on the answer and extend a hold whose files are held elsewhere; before AUTO-UNBLOCK-1.
+  const hold = autoHoldStep(queue, { heldIds, scratch, rows: log.rows });
+  const afterHold = hold.changed ? read() : queue;
+  const unblock = autoUnblockStep(afterHold, { heldIds, gone: goneFacts, gateWaiting: waiting.ids });
+  const live = unblock.changed ? read() : afterHold;
   const startState = {};
   const starts = startItems(live, scratch, startState);
   const jammed = jammedFor(live, startState, { heldIds, found });
   const rawItems = [
     ...head,
+    ...hold.items,
     ...require('./lib/reviewIdle.js')
       .reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI })
       .filter((l) => !named(l.split(' ')[1].replace(/:$/, '')) && !jammed.ids.has(l.split(' ')[1].replace(/:$/, ''))),
@@ -1562,10 +1717,10 @@ export function cmdPulseCheck() {
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
-  lines.push(...unblock.lines);
+  lines.push(...hold.lines, ...unblock.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
-  if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...autoFix.quiet, ...auto.quiet);
+  if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...autoFix.quiet, ...hold.quiet, ...auto.quiet);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
