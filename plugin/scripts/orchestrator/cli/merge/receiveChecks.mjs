@@ -63,7 +63,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
   // here; the batch gate decides. Otherwise the gate runs in the receive lane: gateQueue.slots receive gates at a time.
-  const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip });
+  const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip: tip /* EX-S10: the pinned delivered tip */ });
   let gateCheck =
     result?.status === 'PARTIAL' && !partialGates.run
       ? { status: 'off' }
