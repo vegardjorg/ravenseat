@@ -174,10 +174,15 @@ function mergeItems(existing, parsed, { now } = {}) {
     // item already there (`also` names its key) instead of becoming a second item to close. Friction: none (fewer items,
     // no stop, no tokens). GATE-ROUND-1 (FR-89): the same reviewer's finding repeated in a later round (same file:line,
     // class and severity) joins its earlier item too, so the new round's key is in `also` and the merge gate
-    // (highsClosed) sees that round's H: still open, it stops; closed (fixed, placed or rejected), the decision stands.
-    const same = sameFinding(items, p) ?? repeatedFinding(items, p);
+    // (highsClosed) sees that round's H: still open, it stops. Closed as fixed, the repeat says the fix did not hold:
+    // the item opens again (the old close kept in `reopened`), so the merge stops. Closed by a judgement (rejected,
+    // placed in a task or batch), the decision stands.
+    const joined = sameFinding(items, p);
+    const repeat = joined ? null : repeatedFinding(items, p);
+    const same = joined ?? repeat;
     if (same) {
       same.also = [...(same.also ?? []), p.key];
+      if (repeat && repeat.status !== 'open' && repeat.disposition?.kind === 'fixed') reopen(repeat, p, now);
       continue;
     }
     const item = { ...p, added: now };
@@ -227,6 +232,15 @@ function repeatedFinding(items, p) {
         (x.class ?? 'other') === (p.class ?? 'other'),
     ) ?? null
   );
+}
+
+/** GATE-ROUND-1: open a fixed item again that a later round repeats; the old close stays in `reopened`. */
+function reopen(x, p, now) {
+  x.reopened = [...(x.reopened ?? []), { key: p.key, round: p.round, at: now ?? null, was: x.disposition, closed: x.closed ?? null }];
+  x.status = 'open';
+  x.disposition = null;
+  delete x.closed;
+  delete x.by;
 }
 
 /** The open items of a task. */
