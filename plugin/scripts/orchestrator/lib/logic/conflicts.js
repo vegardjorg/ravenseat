@@ -470,7 +470,10 @@ function gitDiffReader(branch, base, last) {
     });
     return r.error || r.status !== 0 ? null : String(r.stdout ?? '');
   };
-  const heads = git(['rev-parse', '--verify', '-q', `${base}^{commit}`, `${branch}^{commit}`]);
+  // Not --verify (it takes one name only) and not --end-of-options (rev-parse prints it back): a name that starts with
+  // "-" is refused here instead. A missing name makes rev-parse exit non-zero, so the read fails closed.
+  if (/^-/.test(String(base)) || /^-/.test(String(branch))) return null;
+  const heads = git(['rev-parse', `${base}^{commit}`, `${branch}^{commit}`]);
   if (heads == null) return null;
   const key = heads.trim().split(/\s+/).join(' ');
   if (key.split(' ').length !== 2) return null;
