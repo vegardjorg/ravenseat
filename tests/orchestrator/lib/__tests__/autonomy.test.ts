@@ -136,6 +136,102 @@ describe('results.js: head= on the RESULT line', () => {
   });
 });
 
+// ---- Transition #3, auto-defer (GATE-AUTO-DEFER): decideDefer and deferDoubt ------------------------------------
+
+const AT = '2026-12-15T10:00:00.000Z';
+const LATER = '2026-12-15T10:05:00.000Z';
+const TWO_L = ['FINDINGS H=0 M=0 L=2', 'FINDING L1 L defer other @ lib/a.ts:1 | the day boundary uses local time', 'FINDING L2 L defer other @ lib/a.ts:9 | a name could be clearer'].join('\n');
+const rtask = (o: Record<string, unknown> = {}) => ({
+  id: 'T-1', status: 'review', branch: 'queue/T-1', result: { status: 'DONE' }, review_reviewers: ['reviewer'],
+  review_at: AT, review_sha: TIP, review_items: [], resumed: [], ...o,
+});
+const rep = (text: string, o: Record<string, unknown> = {}) => ({ type: 'reviewer', time: LATER, report: RS.reportFindings(text), bound: { sha: TIP, round: 1 }, ...o });
+const review = (o: Record<string, unknown> = {}) => ({ id: 'T-1', tip: TIP, reports: [rep(TWO_L)], ...o });
+const dfacts = (o: Record<string, unknown> = {}) => ({ mode: 'safe', reviews: [review()], memory: [], cfg: {}, ...o });
+
+describe('decideDefer: transition #3, the deferrable LOWs into the batch task', () => {
+  it('only valid defer LOWs open, every reviewer answered, a DONE delivery: one defer action with the keys', () => {
+    for (const mode of ['safe', 'full']) {
+      expect(AU.decideDefer({ tasks: [rtask()] }, dfacts({ mode }))).toEqual([
+        { kind: 'defer', taskId: 'T-1', headSha: TIP, key: `defer:T-1:${TIP}`, keys: ['reviewer#1:L1', 'reviewer#1:L2'] },
+      ]);
+    }
+    // Items registered already count the same (the preview adds nothing twice).
+    const registered = AU.itemsAfterRegistration(rtask(), [rep(TWO_L)]);
+    expect(AU.decideDefer({ tasks: [rtask({ review_items: registered })] }, dfacts())[0].kind).toBe('defer');
+  });
+
+  it('off gives no action at all', () => {
+    expect(AU.decideDefer({ tasks: [rtask()] }, dfacts({ mode: 'off' }))).toEqual([]);
+    expect(AU.decideDefer({ tasks: [rtask()] }, { reviews: [review()] })).toEqual([]);
+  });
+
+  const M1 = 'FINDING M1 M mechanical unchecked-error @ lib/a.ts:3 | the value is used without a check';
+  const H1 = 'FINDING H1 H fix-round access-control @ lib/a.ts:4 | no check';
+  const BM = 'FINDING L3 L before-merge other @ - | the docs table misses the setting';
+  const skips: [string, Record<string, unknown>, Record<string, unknown>, RegExp][] = [
+    ['an open M', {}, { reports: [rep(`FINDINGS H=0 M=1 L=2\n${M1}\n${TWO_L.split('\n').slice(1).join('\n')}`)] }, /open H or M/],
+    ['an open H', {}, { reports: [rep(`FINDINGS H=1 M=0 L=0\n${H1}`)] }, /open H or M/],
+    ['an open H already registered', { review_items: [{ key: 'reviewer#1:H9', severity: 'H', mark: 'fix-round', status: 'open', reviewer: 'reviewer', round: 1 }] }, {}, /open H or M/],
+    ['a before-merge LOW', {}, { reports: [rep(`FINDINGS H=0 M=0 L=3\n${TWO_L.split('\n').slice(1).join('\n')}\n${BM}`)] }, /not marked defer.*before-merge/],
+    ['a summary item without FINDING lines', {}, { reports: [rep('FINDINGS H=0 M=0 L=2')] }, /not parsed/],
+    ['a FINDING line that does not parse', {}, { reports: [rep('FINDINGS H=0 M=0 L=1\nFINDING L1 L defer')] }, /not parse/],
+    ['counts that differ from the lines', {}, { reports: [rep(`FINDINGS H=0 M=0 L=5\n${TWO_L.split('\n').slice(1).join('\n')}`)] }, /does not parse cleanly/],
+    ['a reviewer not answered', { review_reviewers: ['reviewer', 'reviewer-security'] }, {}, /from reviewer-security/],
+    ['reviewer-light not answered', { review_reviewers: ['reviewer', 'reviewer-light'] }, {}, /from reviewer-light/],
+    ['a report before the receive', {}, { reports: [rep(TWO_L, { time: '2026-12-15T09:00:00.000Z' })] }, /no FINDINGS report/],
+    ['a report of another commit', {}, { reports: [rep(TWO_L, { bound: { sha: 'b'.repeat(40), round: 1 } })] }, /no FINDINGS report/],
+    ['a report of another round', {}, { reports: [rep(TWO_L, { bound: { sha: TIP, round: 2 } })] }, /no FINDINGS report/],
+    ['a PARTIAL delivery', { delivered_partial: true }, {}, /PARTIAL/],
+    ['a recorded PARTIAL result', { result: { status: 'PARTIAL' } }, {}, /PARTIAL, not DONE/],
+    ['no recorded result', { result: undefined }, {}, /not read, not DONE/],
+    ['a branch that moved after the review', {}, { tip: 'c'.repeat(40) }, /moved after the review/],
+    ['an unread tip', {}, { tip: null }, /tip could not be read/],
+    ['no review time', { review_at: undefined }, {}, /no readable review time/],
+    ['no reviewed commit', { review_sha: undefined }, {}, /not recorded/],
+    ['no chosen reviewer', { review_reviewers: [] }, {}, /chose no reviewer/],
+    ['a task not in review', { status: 'running' }, {}, /is running/],
+    ['nothing open', {}, { reports: [rep('FINDINGS H=0 M=0 L=0')] }, /no open review item/],
+  ];
+  for (const [what, t, rv, why] of skips) {
+    it(`fails closed: ${what}`, () => {
+      const [a] = AU.decideDefer({ tasks: [rtask(t)] }, dfacts({ reviews: [review(rv)] }));
+      expect(a.kind).toBe('skip');
+      expect(a.reason).toMatch(why);
+    });
+  }
+
+  it('foldWire.restAllowed still holds: an open fix-round item with fold.auto on is never deferred', () => {
+    // restAllowed stops on an open fix-round item; decideDefer stops on it earlier (not a defer LOW), and with fold.auto
+    // on or off alike, while the clean case passes restAllowed with fold.auto on.
+    const fix = { key: 'reviewer#1:X9', severity: 'L', mark: 'fix-round', status: 'open', reviewer: 'reviewer', round: 1 };
+    for (const cfg of [{}, { fold: { auto: true } }]) expect(AU.deferDoubt(rtask({ review_items: [fix] }), review(), cfg)).toMatch(/not marked defer/);
+    expect(AU.deferDoubt(rtask(), review(), { fold: { auto: true } })).toBeNull();
+  });
+
+  it('one attempt per (task, tip, defer): the same key is a NOOP before any check, a new tip is a new key', () => {
+    const [first] = AU.decideDefer({ tasks: [rtask()] }, dfacts());
+    const entry = { ...AU.entryFor(first, { now: Date.parse(LATER) }), status: 'done' };
+    expect(entry).toMatchObject({ kind: 'auto-defer-l', idempotency_key: `defer:T-1:${TIP}`, task_id: 'T-1' });
+    const memory = AU.withEntry([], entry);
+    // After the defer the items are closed: still a NOOP, not a skip.
+    expect(AU.decideDefer({ tasks: [rtask()] }, dfacts({ memory, reviews: [review({ reports: [] })] }))[0]).toMatchObject({ kind: 'noop', key: first.key });
+    const moved = 'd'.repeat(40);
+    expect(AU.decideDefer({ tasks: [rtask({ review_sha: moved })] }, dfacts({ memory, reviews: [review({ tip: moved, reports: [rep(TWO_L, { bound: { sha: moved, round: 1 } })] })] }))[0].kind).toBe('defer');
+  });
+
+  it('one defer per pulse: the second task waits for the next pulse', () => {
+    const t2 = rtask({ id: 'T-2', branch: 'queue/T-2' });
+    const out = AU.decideDefer({ tasks: [rtask(), t2] }, dfacts({ reviews: [review(), review({ id: 'T-2' })] }));
+    expect(out.map((x: { kind: string }) => x.kind)).toEqual(['defer', 'skip']);
+    expect(out[1].reason).toMatch(/one automatic defer per pulse/);
+  });
+
+  it('the receive entries keep their kind', () => {
+    expect(AU.entryFor({ kind: 'receive', key: 'k', taskId: 'T-1', headSha: TIP }).kind).toBe('auto-receive');
+  });
+});
+
 describe('the state file and its lock', () => {
   const dirs: string[] = [];
   const temp = () => {

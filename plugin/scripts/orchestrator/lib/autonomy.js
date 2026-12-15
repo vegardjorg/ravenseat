@@ -25,7 +25,21 @@
 // stays, the orchestrator's turn as before). A state file that exists but does not parse stops every automatic step
 // (readState gives null). With the switch off pulse-check calls nothing here and no file is written.
 //
-// Used by cli/pulseCheck.mjs (autoReceiveStep, the executor). Tested in tests/orchestrator/lib/__tests__/autonomy.test.ts.
+// Transition #3 (GATE-AUTO-DEFER, PL-AUTONOMY-1 step 3): decideDefer(queue, facts) -> actions[] is pure too. For each
+// review task the caller read (`reviews`: { id, tip, reports }, reports as lib/reviewItems.js reportsOf gives them):
+//   { kind: 'defer', taskId, headSha, key, keys }  run the same `review-item <id> --defer-all-L` the orchestrator runs
+//   { kind: 'noop', taskId, headSha, key, entry }  that key was handled already (one attempt per (task, tip, 'defer'))
+//   { kind: 'skip', taskId, reason }               never automatic (fail closed)
+// The deferrable LOWs go by themselves only when ALL hold (deferDoubt): the task is in review; the last receive recorded
+// a DONE delivery (never delivered_partial); every reviewer receive chose (reviewer-light too) has a FINDINGS report
+// after that receive, bound to its commit and round, whose counts line agrees with its FINDING lines (no note); the
+// branch tip is the reviewed commit; and after the registration `review-item` itself makes (previewed here, nothing
+// written), every open item is a valid LOW marked defer, at least one, and foldWire.restAllowed holds. Any H or M, a
+// before-merge or mechanical LOW, an unparsed item, a missing reviewer or a PARTIAL delivery is a skip.
+//
+// Used by cli/pulseCheck.mjs (autoReceiveStep and autoDeferStep, the executors). Tested in
+// tests/orchestrator/lib/__tests__/autonomy.test.ts and (the pulse end to end) tests/orchestrator/__tests__/
+// reviewItemsFlow.test.ts ("GATE-AUTO-DEFER").
 // =============================================================
 'use strict';
 
@@ -134,12 +148,123 @@ function decide(queue, facts = {}) {
   return actions;
 }
 
+// ---- Transition #3: the deferrable LOWs into the batch task (GATE-AUTO-DEFER) -----------------------------------
+
+/** The state entry kind per action kind (the plan's transition format names). */
+const ENTRY_KIND = Object.freeze({ receive: 'auto-receive', defer: 'auto-defer-l' });
+
+/**
+ * The open items `review-item <id> --defer-all-L` sees once its own registration (registerQuietly) has run: the task's
+ * items with every report's findings merged in, as registerReviewItems does. A preview: nothing is written. The green
+ * delta close registration also does is left out, so an H or M it would close still counts here (fail closed). Pure.
+ */
+function itemsAfterRegistration(o, reports, { now = null } = {}) {
+  const RI = require('./reviewItems.js');
+  const parsed = (Array.isArray(reports) ? reports : [])
+    .filter((r) => r?.report)
+    .flatMap((r) => RI.itemsFromReport(r.report, { reviewer: r.type, round: RI.reportRound(o, r), sha: RI.reviewedSha(o, r.time, r.bound) }));
+  return RI.mergeItems(o?.review_items, parsed, { now }).items;
+}
+
+/**
+ * Why the task's deferrable LOWs may not go to the batch task by themselves, or null when they may. `review` is
+ * { tip, reports } read by the caller (tip: the full sha of refs/heads/<branch>, or null). `cfg` is the resolved config
+ * (fold.auto for restAllowed). Pure.
+ */
+function deferDoubt(task, review, cfg = {}) {
+  if (!task) return 'the task is not in the queue';
+  if (task.status !== 'review') return `the task is ${task.status ?? 'without a status'}`;
+  if (task.delivered_partial === true) return 'the delivery was PARTIAL';
+  const status = String(task.result?.status ?? '').toUpperCase();
+  if (status !== 'DONE') return `the recorded delivery is ${status || 'not read'}, not DONE`;
+  const RI = require('./reviewItems.js');
+  const chosen = Array.isArray(task.review_reviewers) ? task.review_reviewers.map(String) : [];
+  if (!chosen.length) return 'receive chose no reviewer';
+  const g = RI.gateOf(task);
+  const since = Date.parse(g.since ?? '');
+  if (!Number.isFinite(since)) return 'the last receive has no readable review time';
+  if (!g.sha || !Number.isInteger(g.round)) return 'the reviewed commit or round is not recorded';
+  const tip = String(review?.tip ?? '').trim().toLowerCase();
+  if (!FULL_SHA.test(tip)) return 'the branch tip could not be read';
+  if (tip !== String(g.sha).toLowerCase()) return `the branch moved after the review (tip ${tip.slice(0, 12)}, reviewed ${String(g.sha).slice(0, 12)})`;
+  const reports = Array.isArray(review?.reports) ? review.reports : [];
+  const missing = [];
+  const doubts = [];
+  // A report counts after the receive only with a readable time (a broken one never counts: fail closed).
+  const afterReceive = (r) => {
+    const t = Date.parse(r?.time ?? '');
+    return Number.isFinite(t) && t > since;
+  };
+  for (const type of chosen) {
+    const last = reports
+      .filter((r) => r?.type === type && r.report && afterReceive(r) && r.bound?.sha === g.sha && r.bound.round === g.round)
+      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
+      .at(-1);
+    if (!last) missing.push(type);
+    else if (last.report.note) doubts.push(`${type}: ${last.report.note}`);
+  }
+  if (missing.length) return `no FINDINGS report for this commit and round yet from ${missing.join(', ')}`;
+  if (doubts.length) return `a FINDINGS report does not parse cleanly (${doubts.join('; ')})`;
+  const items = itemsAfterRegistration(task, reports);
+  const open = RI.openItems({ review_items: items });
+  const invalid = open.filter((x) => x.invalid);
+  if (invalid.length) return `${invalid.length} open item(s) not parsed (${invalid.slice(0, 3).map((x) => x.key).join(', ')})`;
+  const hm = open.filter((x) => x.severity !== 'L');
+  if (hm.length) return `${hm.length} open H or M item(s) (${hm.slice(0, 3).map((x) => x.key).join(', ')})`;
+  const other = open.filter((x) => x.mark !== 'defer');
+  if (other.length) return `${other.length} open LOW item(s) not marked defer (${other.slice(0, 3).map((x) => `${x.key} ${x.mark ?? 'unmarked'}`).join(', ')})`;
+  if (!open.length) return 'no open review item to defer';
+  const ride = require('./logic/foldWire.js').restAllowed({ ...task, review_items: items }, cfg);
+  if (!ride.ok) return ride.why;
+  return null;
+}
+
+/**
+ * The defer actions for this pulse (see the header). Pure. The key is looked up first: once deferred, the task's items
+ * are closed, so the next pulse on the same tip is a NOOP, not a skip.
+ * @param {{ tasks?: object[] }} queue
+ * @param {{ mode?: string, reviews?: { id: string, tip: string|null, reports: object[] }[], memory?: object[], cfg?: object, maxStarts?: number }} facts
+ */
+function decideDefer(queue, facts = {}) {
+  const mode = MODES.includes(facts.mode) ? facts.mode : 'off';
+  if (mode === 'off') return [];
+  const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
+  const done = new Map((Array.isArray(facts.memory) ? facts.memory : []).filter((e) => e?.idempotency_key).map((e) => [e.idempotency_key, e]));
+  const maxStarts = Number.isInteger(facts.maxStarts) && facts.maxStarts >= 0 ? facts.maxStarts : 1;
+  const actions = [];
+  let starts = 0;
+  for (const rv of Array.isArray(facts.reviews) ? facts.reviews : []) {
+    const taskId = String(rv?.id ?? '');
+    const tip = String(rv?.tip ?? '').trim().toLowerCase();
+    const key = FULL_SHA.test(tip) ? keyOf(taskId, tip, 'defer') : null;
+    const entry = key ? done.get(key) : null;
+    if (entry) {
+      actions.push({ kind: 'noop', taskId, headSha: tip, key, entry });
+      continue;
+    }
+    const task = tasks.find((o) => o.id === taskId);
+    const doubt = deferDoubt(task, rv, facts.cfg ?? {});
+    if (doubt) {
+      actions.push({ kind: 'skip', taskId, reason: doubt });
+      continue;
+    }
+    if (starts >= maxStarts) {
+      actions.push({ kind: 'skip', taskId, reason: 'one automatic defer per pulse; the next pulse takes it' });
+      continue;
+    }
+    starts += 1;
+    const keys = require('./reviewItems.js').openItems({ review_items: itemsAfterRegistration(task, rv.reports) }).map((x) => x.key);
+    actions.push({ kind: 'defer', taskId, headSha: tip, key, keys });
+  }
+  return actions;
+}
+
 /** A new state entry for an action that starts (status 'started'; the executor adds the run or the error). */
 function entryFor(action, { now = Date.now(), base = null } = {}) {
   return {
     schema: SCHEMA,
     idempotency_key: action.key,
-    kind: 'auto-receive',
+    kind: ENTRY_KIND[action.kind] ?? 'auto-receive',
     task_id: action.taskId,
     head_sha: action.headSha,
     base_sha: base,
@@ -229,6 +354,9 @@ module.exports = {
   receivingIds,
   receiveDoubt,
   decide,
+  itemsAfterRegistration,
+  deferDoubt,
+  decideDefer,
   entryFor,
   withEntry,
   readState,

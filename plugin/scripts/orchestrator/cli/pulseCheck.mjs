@@ -131,7 +131,7 @@ import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
 import { roundQuestions } from './merge/receive.mjs';
-import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, logTime, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
+import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, logTime, measureLoad, readTimeLog, taskAgents, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
 import { triageState } from './triage.mjs';
@@ -1045,6 +1045,92 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
   }
 }
 
+// ---- Auto-defer (GATE-AUTO-DEFER, PL-AUTONOMY-1 step 3; lib/autonomy.js decideDefer) ---------------------------
+
+/** How long the one `review-item <id> --defer-all-L` call may take (it edits the queue under its lock, no gate). */
+const AUTO_DEFER_MS = 2 * 60 * 1000;
+
+/**
+ * The executor of lib/autonomy.js decideDefer: with autonomy.transitions safe or full, a review task whose open review
+ * items (after the registration review-item makes) are only deferrable LOWs, with every chosen reviewer answered for the
+ * reviewed commit and a DONE delivery, gets the same `ravenseat review-item <id> --defer-all-L` the orchestrator ran by
+ * hand (the command keeps every check of its own: restAllowed, the changed-line skip, the batch task). The key
+ * (defer:<id>:<tip>) is written to auto-transitions.json before the call, so a key gets one attempt. A second pulse on
+ * the same tip is a NOOP (a `quiet` line, shown with items or --include-owner). With the switch off it reads and writes
+ * nothing. `deps` ({ tip(o), reports(o), run(args) }) is for a test double. Returns { lines, quiet, acted }. Never throws.
+ */
+function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
+  const none = { lines: [], quiet: [], acted: [] };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  const candidates = (queue.tasks ?? []).filter((o) => o.status === 'review' && Array.isArray(o.review_reviewers) && o.review_reviewers.length);
+  if (!candidates.length) return none;
+  const entry = path.join(HERE, 'ravenseat.mjs');
+  const d = {
+    tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
+    reports: (o) => require('./lib/reviewItems.js').reportsOf(taskAgents(o), o.review_reviewers, L),
+    run: (args) => {
+      const r = spawnSync(process.execPath, [entry, ...args], { cwd: MAIN_TREE, encoding: 'utf8', env: autoEnv(), timeout: AUTO_DEFER_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+      return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `\n(${r.error.message})` : ''}`.trimEnd() };
+    },
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return { ...none, lines: ['(auto defer: another pulse holds auto-transitions.lock; nothing was deferred)'] };
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return { ...none, lines: [`(auto defer: ${AU.STATE_FILE} in ${FOLDER} does not parse, so nothing is deferred by itself)`] };
+      const done = new Set(memory.map((e) => e?.idempotency_key));
+      // The tip first: a handled key needs no transcript read (the NOOP of every later pulse on that tip is cheap).
+      const reviews = candidates.map((o) => {
+        const tip = d.tip(o);
+        const handled = tip && done.has(AU.keyOf(o.id, String(tip).toLowerCase(), 'defer'));
+        return { id: o.id, tip, reports: handled ? [] : d.reports(o) };
+      });
+      const actions = AU.decideDefer(queue, { mode, reviews, memory, cfg: CONFIG });
+      const lines = [];
+      const quiet = [];
+      const acted = [];
+      let entries = memory;
+      for (const act of actions) {
+        const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'noop') {
+          quiet.push(`NOOP AUTO DEFER ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}).`);
+          continue;
+        }
+        if (act.kind !== 'defer') continue; // skip: never automatic; the review items stay for the orchestrator
+        const e0 = AU.entryFor(act, { now, base: baseHead() });
+        entries = AU.withEntry(entries, { ...e0, items: act.keys });
+        AU.writeState(FOLDER, entries); // before the call: the key's one attempt
+        let r;
+        try {
+          r = d.run(['review-item', act.taskId, '--defer-all-L']);
+        } catch (e) {
+          r = { code: 1, out: String(e?.message ?? e) };
+        }
+        const ok = r.code === 0;
+        const outLines = String(r.out ?? '').split(/\r?\n/).filter(Boolean);
+        const said = outLines.find((l) => l.includes('placed in')) ?? outLines.at(-1);
+        const first = said ? [said] : [];
+        entries = AU.withEntry(entries, { ...e0, items: act.keys, status: ok ? 'done' : 'failed', ...(ok ? {} : { error: (first.at(-1) ?? `exit ${r.code}`).slice(0, 300) }) });
+        AU.writeState(FOLDER, entries);
+        acted.push(act.taskId);
+        lines.push(
+          ok
+            ? `AUTO DEFER ${act.taskId}: ${CLI} review-item ${act.taskId} --defer-all-L at head ${short} (autonomy.transitions ${mode}): ${first.at(-1) ?? 'done'}`
+            : `AUTO DEFER ${act.taskId}: review-item --defer-all-L failed (exit ${r.code}): ${first.at(-1) ?? ''}; not tried again on this head, the items stay open.`,
+        );
+        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: ok ? 'done' : 'failed', kind: 'auto-defer-l', task: act.taskId, head: act.headSha, items: act.keys }]);
+      }
+      return { lines, quiet, acted };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch (e) {
+    return { ...none, lines: [`(auto defer: ${String(e?.message ?? e).split('\n')[0]}; nothing was deferred)`] };
+  }
+}
+
 // ---- The time log, parsed once per pulse (PULSE-PARSE; plans/token-and-load-review-2026-12-10.md section 6.1) ----
 // findSilent, findSpinning and findGone (through attemptRows) each read and parsed the time log on every pulse (2.1 MB,
 // about 1,100 rows a day), and attemptRows' label lookup read whole transcripts. pulseLog reads the log once, lazily,
@@ -1295,6 +1381,8 @@ export function cmdPulseCheck() {
   // BM-AUDIT-2 (P1-1): one reader of the evidence store for the auto batch's count and the MERGE BATCH item (read once,
   // and only when one of them needs it); both get this pulse's queue, so neither reads queue.json again.
   const entries = evidenceReader();
+  // GATE-AUTO-DEFER: the deferrable LOWs into the batch task before the auto batch counts what is ready to merge.
+  const autoDefer = autoDeferStep(seen);
   const auto = autoBatchStep(seen, { found, entries });
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
@@ -1363,12 +1451,12 @@ export function cmdPulseCheck() {
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...autoRecv.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  lines.push(...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...unblock.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
-  if (items.length || args.includeOwner) lines.push(...auto.quiet);
+  if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...auto.quiet);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);

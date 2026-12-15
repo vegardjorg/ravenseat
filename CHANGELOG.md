@@ -12,6 +12,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Ravenseat cost shows a Waste section with the orchestrator rounds that only repeat or fix a failed call (OWNER deny repeats, --wait restarts, pulse-check exit 13, guard denies, guessed commands), with rounds and cache read per category.
 - `ravenseat cost --context` shows what each tool result costs while it stays in context (size times the later model calls before the next compaction), per compaction period, with the top 8 sources, avoidable repeats and cost per call by context size; the rounds and rework lines also count corrected tool calls per task.
 - Autonomy.transitions (off by default): with safe or full, pulse-check receives a finished delivery by itself when its RESULT line's head= matches the branch tip, once per delivery; the track report's RESULT line now carries head=<sha>.
+- With autonomy.transitions at safe or full, pulse-check moves the deferrable LOW findings into the batch task by itself once every reviewer answered with only such LOWs on a DONE delivery (once per branch tip)
 
 ## 0.29.0 (2026-12-15)
 
