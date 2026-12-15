@@ -294,7 +294,7 @@ afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
 });
 
-function harness(tasks: Task[], config: Record<string, unknown> = {}) {
+function harness(tasks: Task[], config: Record<string, unknown> = {}, more: Record<string, string> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-triage-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -318,6 +318,7 @@ function harness(tasks: Task[], config: Record<string, unknown> = {}) {
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_LOAD_ADAPTIVE: 'off',
+    ...more,
   };
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env });
@@ -326,7 +327,7 @@ function harness(tasks: Task[], config: Record<string, unknown> = {}) {
   const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as Queue;
   const find = (id: string) => queue().tasks.find((x) => x.id === id)!;
   const fill = () => run('fill', '--scratchpad', scratch, '--over-load');
-  return { run, find, fill, scratch };
+  return { run, find, fill, scratch, g, folder };
 }
 
 // Real time here (queue.mjs uses Date.now()).
@@ -400,5 +401,43 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     h2.fill();
     expect(h2.find('OLD').status).toBe('running');
     expect(h2.run('triage').out).toMatch(/Intake triage is off/);
+  }, 60_000);
+
+  it('TOKEN-12: --compare reads the logged answer with the judged sha from fill\'s message, writes nothing, asks again after the base moved; --verdict still records', () => {
+    const transcripts = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-triage-tr-'));
+    temporary.push(transcripts);
+    const h = harness([task('OLD', { added_at: realAgo(10) })], {}, { QUEUE_TRANSCRIPTS: transcripts });
+    const head = h.g(['rev-parse', 'main']).trim();
+    // The message fill prints carries the request tag: the judged base sha and the mission version.
+    const message = /message: (You are the triage helper for track OLD[^\n]*\])/.exec(h.fill().out)?.[1] ?? '';
+    expect(message).toContain(`[triage-request task=OLD base=${head} mission=`);
+    const sub = path.join(transcripts, 'session-1', 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    const at = new Date().toISOString();
+    const rows = [
+      { type: 'user', agentId: 'ag1', timestamp: at, message: { content: message } },
+      { type: 'assistant', agentId: 'ag1', timestamp: at, message: { content: [{ type: 'tool_use', id: 't', name: 'SubagentHandback', input: { message: 'TRIAGE ready\nStill needed.' } }] } },
+    ];
+    fs.writeFileSync(path.join(sub, 'agent-ag1.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    fs.writeFileSync(path.join(sub, 'agent-ag1.meta.json'), JSON.stringify({ agentType: 'ravenseat:triage' }));
+    const queueFile = path.join(h.folder, 'queue.json');
+    const before = fs.readFileSync(queueFile, 'utf8');
+    const c = h.run('triage', 'OLD', '--compare', '--agent', 'ag1');
+    expect(c.error).toBe('');
+    expect(c.code).toBe(0);
+    expect(c.out).toContain(`TRIAGE-COMPARE OLD: import: would record ready (judged base ${head}`);
+    expect(c.out).toContain(`head=${head}`);
+    expect(fs.readFileSync(queueFile, 'utf8')).toBe(before);
+    // The base moves: the old reply never gets the new head.
+    fs.writeFileSync(path.join(h.folder, 'repo', 'README.md'), 'moved\n');
+    h.g(['commit', '-q', '-am', 'moved']);
+    const moved = h.run('triage', 'OLD', '--compare', '--agent', 'ag1');
+    expect(moved.out).toContain('TRIAGE-COMPARE OLD: retriage');
+    expect(moved.out).toContain(`judged base ${head}`);
+    expect(moved.out).toContain('triage OLD --prompt');
+    expect(fs.readFileSync(queueFile, 'utf8')).toBe(before);
+    // The manual record is the way to record, as before.
+    expect(h.run('triage', 'OLD', '--verdict', 'ready').out).toMatch(/OLD: triage ready/);
+    expect(h.find('OLD').triage).toMatchObject({ verdict: 'ready', head: h.g(['rev-parse', 'main']).trim() });
   }, 60_000);
 });

@@ -21,7 +21,8 @@
 //     owner question with choices; the task never starts or closes by itself.
 //   - ownerChoice(queue, questionId, answer): the owner's answer to that question (`ravenseat resolve <q> --choice <n>`):
 //     close (cancelled), keep (startable) or rewrite (parked until the mission is rewritten and `ravenseat continue`).
-//   - triagePrompt / triageMessage: the prompt file and the short message the orchestrator starts the agent with.
+//   - triagePrompt / triageMessage: the prompt file and the short message the orchestrator starts the agent with (with
+//     the request tag of lib/triageImport.js: the judged base sha and mission version, TOKEN-12).
 //   - verdictStatistics(queue): the verdict counts for the helper measurement (ravenseat helpers, the board).
 //
 // Pure logic (no file I/O), tested in lib/__tests__/queueTriage.test.ts.
@@ -351,24 +352,30 @@ function answerBudget({ plan = false, zones = [] } = {}) {
 /**
  * The short message the orchestrator starts the triage agent with. "track <id>" ties its cost to the task.
  * `planReview` ({ zones }) when the prompt has the plan review part: the larger budget (answerBudget).
+ * TOKEN-12: `judged` ({ head, mission }) adds the request tag (lib/triageImport.js requestTag): the base sha the agent
+ * judges against and the mission version, so `ravenseat triage <id> --compare` reads them back from the logged message,
+ * never from the current HEAD. Left out (or incomplete), the message is exactly as before.
  */
-function triageMessage(id, promptPath, { planReview = null } = {}) {
+function triageMessage(id, promptPath, { planReview = null, judged = null } = {}) {
   const budget = answerBudget({ plan: !!planReview, zones: planReview?.zones ?? [] });
+  const tag = judged ? require('./triageImport.js').requestTag(id, judged) : null;
   return (
     `You are the triage helper for track ${id} in the work queue (read only, a short check before the track starts). ` +
     `Your mission is in ${promptPath}: read it first. Answer with the TRIAGE line first, at most approx. ` +
-    `${budget.toLocaleString('en-US')} characters${planReview ? ' (the TRIAGE and the PLANREVIEW part)' : ''}.`
+    `${budget.toLocaleString('en-US')} characters${planReview ? ' (the TRIAGE and the PLANREVIEW part)' : ''}.` +
+    (tag ? ` ${tag}` : '')
   );
 }
 
 /**
  * One triage step's plan review part and agent (cli/triage.mjs writeTriageSteps): `step` is a triageCandidates entry
  * ({ id, plan, zones }). planReview is null without a plan part; the agent's message carries the matching budget.
+ * `judged` ({ head, mission }, TOKEN-12): the request tag in the message (triageMessage).
  * @returns {{ planReview: { zones: object[] }|null, agent: { id: string, subagent_type: string, prompt: string, message: string } }}
  */
-function triageStep(step, promptPath) {
+function triageStep(step, promptPath, { judged = null } = {}) {
   const planReview = step?.plan ? { zones: step.zones ?? [] } : null;
-  return { planReview, agent: { id: step.id, subagent_type: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview }) } };
+  return { planReview, agent: { id: step.id, subagent_type: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview, judged }) } };
 }
 
 /**

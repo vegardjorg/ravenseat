@@ -31,6 +31,8 @@
 //     version, cwd  the Claude Code version and the working directory, or null when not a non-empty string
 //     toolsUsed   a result row's toolUseResult.toolsUsed (the tools a REPL call's code used, C3), or null (assumed field,
 //                 see toolsUsedOf)
+//     agentId     the row's agentId (a subagent transcript's rows carry it), or null (TOKEN-12 checks it)
+// agentTypeOf(meta)  the bare agent type in a parsed agent-<id>.meta.json, or null (TOKEN-12)
 // usage(raw)  { input, output, cacheRead, cacheWritten, cache5m, cache1h, raw }, or null for a falsy value
 // resultText(content)  the text of a tool_result's content (a string, or text blocks; other blocks add nothing)
 // parse(line) JSON.parse, or undefined for a line that is not JSON (a half line at the cut, a line being written)
@@ -248,8 +250,20 @@ function entry(raw) {
     version: nonEmpty(r?.version),
     cwd: nonEmpty(r?.cwd),
     toolsUsed: toolsUsedOf(r),
+    agentId: nonEmpty(r?.agentId),
     raw,
   };
+}
+
+/**
+ * TOKEN-12: the bare agent type in a subagent's meta file (agent-<id>.meta.json next to its transcript, as cli/cost.mjs
+ * reads it): agentType without a plugin prefix ("ravenseat:triage" gives "triage"), lower case, or null when the parsed
+ * meta has none. The triage import checks the role with it and fails closed on null.
+ */
+function agentTypeOf(meta) {
+  const t = meta && typeof meta === 'object' ? meta.agentType : null;
+  const bare = typeof t === 'string' ? t.replace(/^.*:/, '').trim().toLowerCase() : '';
+  return bare || null;
 }
 
 /**
@@ -264,4 +278,4 @@ function toolsUsedOf(r) {
   return tu.toolsUsed.filter((x) => typeof x === 'string' && x);
 }
 
-module.exports = { SYNTHETIC_MODEL, HANDBACK_TOOL, MARK, parse, usage, resultText, entry, isSystemMessage, isLoopPrompt, scheduledPrompts };
+module.exports = { SYNTHETIC_MODEL, HANDBACK_TOOL, MARK, parse, usage, resultText, entry, isSystemMessage, isLoopPrompt, scheduledPrompts, agentTypeOf };

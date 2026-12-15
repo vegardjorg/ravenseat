@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With autonomy.transitions on, pulse-check sends the fix round 1 that receive prepared (a START FIX line) only when gate evidence shows the failing test files green on the current base; a red also red on base, unknown files or round 2 and later stay the orchestrator's.
 - `ravenseat cost --polls [--since 7d] [--json]` shows where agents kept checking a running test's output: episodes of 5 or more checks in 60 s, their checks, poll-only requests and cache read, series lengths, every agent type and top tracks, with the orchestrator's own pulse-check, status and state calls on a separate line and a warning when the read budget cut coverage.
 - Track agents that check the same running test log four times within a minute get one short hint to wait for the completion notice or continue other work, and the track instructions now say not to poll redirected test logs.
+- `ravenseat triage <id> --compare --agent <id>` reads the triage helper's logged answer and shows what would be recorded and the base commit it was judged on; an answer on a moved base asks for a new triage, and nothing is written.
 
 ### Hardened
 - Owner calls such as `focus add... --by owner`, park, pause, resume, rank, set, start, block, unblock, triage, qa, review-item, wiring, relay and add now get the --owner-said fix line at once instead of a permission dialog, and pass on the owner's quoted chat line; file grants of guard, config or protected files still keep their stop.
