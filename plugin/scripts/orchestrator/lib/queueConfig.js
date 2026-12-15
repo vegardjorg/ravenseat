@@ -396,6 +396,10 @@ const STANDARD = Object.freeze({
   // merge.hooks (SEAM-4, lib/mergeHooks.js): optional argv-only commands at named merge steps (preGate, postGate,
   // postPush) with bounded timeoutSec (1..300, default 60). Exit 0 pass, 2 hold (opens owner question), other fail.
   merge: { autoBatch: 0, maxTracks: 0, partialStop: true, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
+  // GATE-AUTO-RECV (lib/autonomy.js, PL-AUTONOMY-1 step 2): transitions "off" (default in the trial period) = pulse-check
+  // only names the next command; "safe" | "full" = it receives a DONE delivery whose RESULT head= equals its branch tip
+  // itself (once per task, head and kind; <dataFolder>/auto-transitions.json). Any other value reads as off. Not a guard.
+  autonomy: { transitions: 'off' },
   // The merge guard's protected path stop (lib/mergeGuard.js assessGuard): mode "stop" = exit 4 until --allow-guard;
   // "warn" = a WARNING block and the merge goes on. The floor (CORE_PROTECTED) and migrations stop in both. A weakened guard.
   mergeGuard: { mode: 'stop' },
