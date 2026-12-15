@@ -1,5 +1,5 @@
 {
-  "about": "LOCAL-RISK-1 (owner 14.12): the risk tier of each E2E file, for the local standard run (scripts/test-sequencer.mjs heavyE2eExcludes). Globs on repo paths (* = within one folder, ** = any folders). The first tier that matches wins, in this order: core, low, flow. core always runs locally (security, hooks, guards, push, permissions, merge, locks, store, worktrees, gate evidence, receive checks); low runs in CI only; flow runs in CI only except the flowSmoke files, which stay local. A file no pattern names counts as core, so a new file is never moved out silently. A file named on the command line or picked by test-changed always runs. CI and RAVENSEAT_FULL_E2E=1 (gates --full --thorough, or by itself on a LARGE push batch) run every file.",
+  "about": "LOCAL-RISK-1 (owner 14.12): the risk tier of each E2E file, for the local standard run (scripts/test-sequencer.mjs heavyE2eExcludes). Globs on repo paths (* = within one folder, ** = any folders). The first tier that matches wins, in this order: core, low, flow. core always runs locally (security, hooks, guards, push, permissions, merge, locks, store, worktrees, gate evidence, receive checks); low runs in CI only; flow runs in CI only except the flowSmoke files, which stay local. The flow list also holds the heavy E2E files (45 s or more) that test no security, merge, lock or evidence rule (controlsFlow, checksFlow and the like), so the standard run stays near its old time. A file no pattern names counts as core, so a new file is never moved out silently. A file named on the command line or picked by test-changed always runs. CI and RAVENSEAT_FULL_E2E=1 (gates --full --thorough, or by itself on a LARGE push batch) run every file.",
   "core": [
     "tests/orchestrator/**/redteam/**",
     "**/settingsPermissionSync.test.ts",
@@ -52,7 +52,28 @@
     "tests/orchestrator/lib/__tests__/queueTriage.test.ts",
     "tests/orchestrator/__tests__/queueAttempt*.test.ts",
     "tests/orchestrator/__tests__/trackAddFlow.test.ts",
-    "tests/orchestrator/__tests__/queueFixContinue.test.ts"
+    "tests/orchestrator/__tests__/queueFixContinue.test.ts",
+    "tests/orchestrator/__tests__/controlsFlow.test.ts",
+    "tests/orchestrator/__tests__/checksFlow.test.ts",
+    "tests/orchestrator/__tests__/trackFlakyGate.test.ts",
+    "tests/orchestrator/__tests__/fileRerunGate.test.ts",
+    "tests/orchestrator/__tests__/catalogFlow.test.ts",
+    "tests/orchestrator/__tests__/catalogChecksFlow.test.ts",
+    "tests/orchestrator/__tests__/queueGateBroken.test.ts",
+    "tests/orchestrator/__tests__/queueIssues.test.ts",
+    "tests/orchestrator/__tests__/quickFailGate.test.ts",
+    "tests/orchestrator/__tests__/gateCleanFlow.test.ts",
+    "tests/orchestrator/__tests__/queueGuidance.test.ts",
+    "tests/orchestrator/__tests__/wiringFlow.test.ts",
+    "tests/orchestrator/__tests__/ciParityFlow.test.ts",
+    "tests/orchestrator/__tests__/gateTempFlow.test.ts",
+    "tests/orchestrator/__tests__/queueDoneCheck.test.ts",
+    "tests/orchestrator/lib/__tests__/queueDecide.test.ts",
+    "tests/orchestrator/lib/__tests__/projectFiles.test.ts",
+    "tests/orchestrator/lib/__tests__/queueOrchestrator.test.ts",
+    "tests/orchestrator/lib/__tests__/missionInlineMax.test.ts",
+    "tests/orchestrator/lib/__tests__/queueUpdateNotice.test.ts",
+    "tests/orchestrator/lib/__tests__/gatesWatchdog.test.ts"
   ],
   "flowSmoke": [
     "tests/orchestrator/__tests__/pulseHungFlow.test.ts",
@@ -64,7 +85,7 @@
     "tests/orchestrator/lib/__tests__/reviewSignals.test.ts",
     "tests/orchestrator/lib/__tests__/queueTriage.test.ts",
     "tests/orchestrator/__tests__/queueAttempt.test.ts",
-    "tests/orchestrator/__tests__/queueAttemptReceive.test.ts",
+    "tests/orchestrator/__tests__/queueAttempt-records.test.ts",
     "tests/orchestrator/__tests__/trackAddFlow.test.ts",
     "tests/orchestrator/__tests__/queueFixContinue.test.ts"
   ]

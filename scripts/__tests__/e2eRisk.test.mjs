@@ -76,6 +76,13 @@ describe('LOCAL-RISK-1 A2: an E2E file the list does not name counts as core and
     for (const re of [...REAL.low, ...REAL.flow]) expect(all.some((f) => re.test(f)), String(re)).toBe(true);
     for (const f of REAL.flowSmoke) expect(all, f).toContain(f);
   });
+  it('owner 16.12: heavy files that test no security, merge, lock or evidence rule go to flow; the named ones stay core', () => {
+    for (const f of ['tests/orchestrator/__tests__/controlsFlow.test.ts', 'tests/orchestrator/__tests__/checksFlow.test.ts']) expect(riskTier(f, REAL), f).toBe('flow');
+    const slow = JSON.parse(read('scripts/slow-e2e.json')).files.map((r) => r.file);
+    const keep = slow.filter((f) => /uard|ecret|erge|ock|vidence|ush|ook/.test(f.split('/').pop()));
+    expect(keep.length).toBeGreaterThan(5);
+    for (const f of keep) expect(riskTier(f, REAL), f).toBe('core');
+  });
   it('globs: * stays in one folder, ** crosses folders', () => {
     expect(globRegExp('a/*.test.ts').test('a/b.test.ts')).toBe(true);
     expect(globRegExp('a/*.test.ts').test('a/x/b.test.ts')).toBe(false);
