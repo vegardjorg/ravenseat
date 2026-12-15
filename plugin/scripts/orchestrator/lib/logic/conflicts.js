@@ -480,12 +480,34 @@ function releasedNow(o, now = Date.now()) {
   return parkedRelease(o, now) || idlePartial(o, now);
 }
 
-/** The parked half of releasedNow (PARK-RELEASE-1): active, `parked` set and its `to` not passed. */
+/**
+ * The parked half of releasedNow (PARK-RELEASE-1): active, `parked` set and its `to` not passed. AUTO-UNBLOCK-1: a park
+ * the queue made itself (lib/autoUnblock.js, by auto-unblock) releases nothing once work on the task resumed
+ * (autoParkResumed): an agent on it holds its files even before the pulse lifts the park.
+ */
 function parkedRelease(o, now = Date.now()) {
   const p = o?.parked;
   if (!p || typeof p !== 'object' || !ACTIVE.has(o.status)) return false;
   const to = p.to ? Date.parse(p.to) : NaN;
-  return !(Number.isFinite(to) && to <= now);
+  if (Number.isFinite(to) && to <= now) return false;
+  return !autoParkResumed(o, now);
+}
+
+/** The `parked.by` of a park lib/autoUnblock.js made. */
+const AUTO_PARK_BY = 'auto-unblock';
+
+/**
+ * AUTO-UNBLOCK-1: was the task auto-parked and then taken up again (a resume or a continued round at or after the park,
+ * or a live agent on it)? Then the park no longer releases its files, and lib/autoUnblock.js lifts it.
+ */
+function autoParkResumed(o, now = Date.now()) {
+  const p = o?.parked;
+  if (!p || p.by !== AUTO_PARK_BY) return false;
+  const last = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
+  const at = msOf(p.at);
+  const resumedAt = msOf(last?.time);
+  if (Number.isFinite(at) && Number.isFinite(resumedAt) && resumedAt >= at) return true;
+  return liveAttempt(o, now);
 }
 
 /** A time field as ms: an ISO text or a number (report_received is an mtime in ms); NaN when missing or unreadable. */
@@ -494,31 +516,100 @@ function msOf(v) {
   return typeof v === 'string' ? Date.parse(v) : NaN;
 }
 
+/** The open block codes an idle merged partial may carry and still release (AUTO-UNBLOCK-1): it waits on the owner. */
+const PARTIAL_OWNER_BLOCKS = new Set(['owner-question', 'track-question']);
+/** And, when the merge stopped after its commit reached the base (no t_merge yet), the stop of that merge. */
+const PARTIAL_STOP_BLOCKS = new Set(['gate-red', 'merge-stopped', 'merge-hold']);
+
+/** A review item that does not hold the files: closed, or a deferred LOW (mark defer, severity L; a follow-up task's). */
+const holdsReviewItem = (x) => x?.status === 'open' && !(x.mark === 'defer' && x.severity === 'L' && !x.invalid);
+
 /**
- * PARTIAL-RELEASE-1: is this an idle merged partial? Status review, delivered_partial, merge_commit set, and t_merge
- * newer than its last delivery (delivered, report_received) and its last resumed[].time; the current attempt neither
- * running nor a live reservation; no open review item, no open wiring item and no open block.
+ * PARTIAL-RELEASE-1: is this an idle merged partial? Status review, delivered_partial, merge_commit set, and merged:
+ * t_merge newer than its last delivery (delivered, report_received) and its last resumed[].time, or (AUTO-UNBLOCK-1)
+ * no t_merge but the merge_commit is in the base branch (mergedInBase: the merge stopped in the gates or a post-gate
+ * step after its commit landed) and no resume newer than the last delivery; the current attempt has no live agent
+ * (liveAttempt: not running unless stale, not a live reservation); no open review item that holds the files, and no
+ * open block other than an owner or track question (plus the merge's own stop when it stopped after its commit).
  * WHY (owner 14.12): a PARTIAL that was merged waits for its continuation, often for hours, and nobody changes its files
  * meanwhile. Holding the claims blocked the queue: SETTINGS-CUT-B held 81 files and blocked SETTINGS-CUT-B2, TOKEN-2 and
  * LOCAL-RISK-1. The merged part is on the base, so another task changing the same files later is the normal case of any
- * merged work. Open review items, open wiring or an open block mean the orchestrator still works on those files, so it
- * holds. The continuation (`resume`) claims again: claimConflict first (it refuses on a conflict), and the new resumed
- * entry is newer than t_merge, so the rule turns false.
+ * merged work. AUTO-UNBLOCK-1 (owner 15.12, "waiting never holds a slot"): deferred LOW review items (they go to a
+ * follow-up task), open WIRE items (the orchestrator wires hotspots the task does not own) and an owner or track
+ * question no longer hold the files; an open H/M review item or another open block (a conflict, a guard stop) still
+ * does, as the orchestrator still works on those files. The continuation (`resume`) claims again: claimConflict first
+ * (it refuses on a conflict), and the new resumed entry is newer than the merge, so the rule turns false.
  */
 function idlePartial(o, now = Date.now()) {
   if (!o || o.status !== 'review' || o.delivered_partial !== true || !o.merge_commit) return false;
+  if (liveAttempt(o, now)) return false;
+  if ((Array.isArray(o.review_items) ? o.review_items : []).some(holdsReviewItem)) return false;
   const merged = msOf(o.t_merge);
-  if (!Number.isFinite(merged)) return false;
   const lastResumed = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
-  for (const t of [msOf(o.delivered), msOf(o.report_received), msOf(lastResumed?.time)])
-    if (Number.isFinite(t) && t >= merged) return false;
+  const block = openBlockOf(o);
+  if (Number.isFinite(merged)) {
+    for (const t of [msOf(o.delivered), msOf(o.report_received), msOf(lastResumed?.time)])
+      if (Number.isFinite(t) && t >= merged) return false;
+    return !block || PARTIAL_OWNER_BLOCKS.has(block.code);
+  }
+  // No t_merge: the merge stopped after merge_commit was written. A resume at or after the last delivery is a new
+  // round at work (the merged commit is older than it), so it holds.
+  const resumedAt = msOf(lastResumed?.time);
+  const delivered = Math.max(...[msOf(o.delivered), msOf(o.report_received)].filter(Number.isFinite), -Infinity);
+  if (Number.isFinite(resumedAt) && !(delivered > resumedAt)) return false;
+  if (block && !PARTIAL_OWNER_BLOCKS.has(block.code) && !PARTIAL_STOP_BLOCKS.has(block.code)) return false;
+  return mergedInBase(o.merge_commit, now) === true;
+}
+
+/** How long a running attempt with no heartbeat file may go before it counts as stale (h): stuck.pickedHours (24). */
+const STALE_RUNNING_HOURS = 24;
+/** How long a launched heartbeat may be quiet before the attempt counts as stale (min): the SILENT default. */
+const STALE_BEAT_MIN = 20;
+
+/**
+ * AUTO-UNBLOCK-1 item 4: is a running attempt stale (its agent gone after a crash, no stop row)? The stuck sweep's
+ * rule, kept pure apart from the heartbeat file read:
+ *   - launched with a heartbeat file (tracks.launch, lib/trackActivity.js heartbeatMs): the newest of the beat, the
+ *     launch and the start is older than limits.silentMin (default 20 min);
+ *   - no heartbeat: started (or launched or reserved) longer ago than stuck.pickedHours (default 24 h), the sweep's TTL
+ *     for a claim with no agent (pickedLong). No track runs that long: the context cap ends it far sooner.
+ * A time that cannot be read is not stale (fail closed: the attempt keeps the full claim).
+ * @param {object|null} x the attempt
+ * @param {{ now?: number, readBeat?: (file: string) => number|null }} [opts]
+ */
+function staleRunning(x, { now = Date.now(), readBeat = null } = {}) {
+  if (x?.state !== 'running') return false;
+  const c = cfg();
+  const file = typeof x.launched?.heartbeat_file === 'string' && x.launched.heartbeat_file ? x.launched.heartbeat_file : null;
+  const times = [msOf(x.started), msOf(x.launched?.at), msOf(x.reserved)];
+  if (file) {
+    let beat = null;
+    try {
+      beat = (readBeat ?? require('../trackActivity.js').heartbeatMs)(file);
+    } catch {
+      beat = null; // error-ignored: no beat read, the launch and start times decide
+    }
+    const last = Math.max(...[...times, Number(beat)].filter(Number.isFinite), -Infinity);
+    const quiet = Number(c.limits?.silentMin);
+    const min = Number.isFinite(quiet) && quiet > 0 ? quiet : STALE_BEAT_MIN;
+    return Number.isFinite(last) && now - last >= min * 60_000;
+  }
+  const first = Math.max(...times.filter(Number.isFinite), -Infinity);
+  const hours = Number(c.stuck?.pickedHours);
+  const ttl = Number.isFinite(hours) && hours > 0 ? hours : STALE_RUNNING_HOURS;
+  return Number.isFinite(first) && now - first >= ttl * 3_600_000;
+}
+
+/**
+ * Does the task's current attempt have a live agent? Running and not stale (staleRunning), or a reservation within its
+ * TTL. The one rule idlePartial and idleReview share (AUTO-UNBLOCK-1: before, `state === 'running'` alone held the full
+ * claim forever after a crash).
+ */
+function liveAttempt(o, now = Date.now()) {
   const AT = require('./attempt.js');
   const cur = AT.current(o);
-  if (cur?.state === 'running') return false;
-  if (cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) })) return false;
-  const open = (list) => (Array.isArray(list) ? list : []).some((x) => x?.status === 'open');
-  if (open(o.review_items) || open(o.wiring)) return false;
-  return !openBlockOf(o);
+  if (cur?.state === 'running') return !staleRunning(cur, { now });
+  return cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) });
 }
 
 /**
@@ -577,17 +668,15 @@ function effectiveClaims(o, { now = Date.now() } = {}) {
 }
 
 /**
- * Status review and no live agent: the current attempt is not running and not a live reservation, and no continued
+ * Status review and no live agent: the current attempt is not running (or a stale running one, liveAttempt) and not a
+ * live reservation, and no continued
  * round (resume, mode continue: the delivering agent goes on with no new attempt) is newer than the last delivery.
  * CLAIM-SSOT-1: before, a continued round kept the shrunk claim, so a second resume could claim a file the continued
  * agent was about to change.
  */
 function idleReview(o, now = Date.now()) {
   if (!o || o.status !== 'review') return false;
-  const AT = require('./attempt.js');
-  const cur = AT.current(o);
-  if (cur?.state === 'running') return false;
-  if (cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) })) return false;
+  if (liveAttempt(o, now)) return false;
   const last = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
   if (last?.mode === 'continue') {
     const t = msOf(last.time);
@@ -1163,6 +1252,11 @@ module.exports = {
   claimOf,
   claimShrunk,
   effectiveClaims,
+  idleReview,
+  liveAttempt,
+  staleRunning,
+  autoParkResumed,
+  AUTO_PARK_BY,
   shrunkLines,
   setClaimDiffReader,
   setMergedReader,

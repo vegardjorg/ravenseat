@@ -1,0 +1,1 @@
+Fixed: a review task that waits on the owner (a question, a merge hold, an away-mode stop) no longer keeps waiting tasks from starting: the pulse parks it and releases its files, and continues it once answered; an idle merged partial also releases with only deferred LOWs, open wiring or an owner question left, and a crashed running attempt no longer holds the full claim forever.

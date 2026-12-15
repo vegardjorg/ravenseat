@@ -1,0 +1,294 @@
+// =============================================================
+// autoUnblock.test.ts: a review task that waits on the owner never holds files others need (AUTO-UNBLOCK-1,
+// lib/autoUnblock.js; lib/logic/conflicts.js idlePartial, staleRunning, liveAttempt, autoParkResumed).
+// Owner 15.12: KS-S9 sat on a track question from 23:36 to 03:39 and kept its files; an away-mode merge stop (JAM-7)
+// kept its task's claim, so overlapping tracks waited all night. Red first: before the fix the waiting task stayed
+// blocked (no park, no continue), an idle merged partial with a deferred LOW, open wiring, an owner question or a stop
+// after its merge commit kept its files, and a running attempt left by a crash held the full claim forever.
+// Pure logic only: the branch diff and merged-in-base readers are replaced, so no git and no process starts.
+// =============================================================
+import { describe, it, expect, afterEach } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as any;
+const C = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts') as any;
+const AU = require('../../../../plugin/scripts/orchestrator/lib/autoUnblock') as any;
+
+// Real time: conflictPart reads the claim at Date.now(), so the fixtures are relative to it.
+const NOW = Date.now();
+const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
+
+const task = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  title: `Task ${id}`,
+  domain: `d-${id}`,
+  class: 'K',
+  status: 'waiting',
+  mission: `Mission for ${id}.`,
+  value: 5,
+  content_min: 30,
+  depends_on: [],
+  waiting_on: [],
+  owned_files: [`lib/${id}.ts`],
+  project: 'app',
+  ...extra,
+});
+
+// A delivered review task whose agent has ended (no live attempt), holding lib/shared.ts.
+const review = (id: string, extra: Record<string, unknown> = {}) =>
+  task(id, {
+    status: 'review',
+    branch: `queue/${id}`,
+    owned_files: ['lib/shared.ts', `lib/${id}.ts`],
+    delivered: ago(300),
+    attempts: [{ id: 'a1', state: 'ended', reserved: ago(400), outcome: 'delivered' }],
+    ...extra,
+  });
+
+const waiter = (id = 'W1') => task(id, { owned_files: ['lib/shared.ts'] });
+
+const queueWith = (tasks: any[], extra: Record<string, unknown> = {}) => ({
+  tasks,
+  resolved: [] as string[],
+  question: {} as Record<string, unknown>,
+  projects: {},
+  limits: { maxConcurrent: 20, maxPerDomain: 5 },
+  ...extra,
+});
+
+const byId = (q: any, id: string) => q.tasks.find((o: any) => o.id === id);
+
+afterEach(() => {
+  C.setClaimDiffReader(null);
+  C.setMergedReader(null);
+});
+
+/** The claim readers: the branch diff cannot be read (full claim, fail closed), and merged-in-base answers `merged`. */
+function readers(merged: boolean | null = null) {
+  C.setClaimDiffReader(() => null);
+  C.setMergedReader(() => merged);
+}
+
+describe('item 1: a review task waiting on the owner is parked when its claim blocks a waiting task', () => {
+  it('the case KS-S9: a merge hold question; the waiter is blocked before the step and free after it', () => {
+    readers();
+    const q = queueWith([review('KS-S9', { merge_waiting_on: ['hold-ks-s9'] }), waiter()], {
+      question: { 'hold-ks-s9': { type: 'question', text: 'Merge?' } },
+    });
+    expect(L.blockers(byId(q, 'W1'), q.tasks, q.resolved)).toEqual(['file lib/shared.ts is owned by KS-S9']);
+    const r = AU.step(q, { now: NOW });
+    expect(r.changed).toBe(true);
+    const o = byId(q, 'KS-S9');
+    expect(o.parked).toMatchObject({ by: 'auto-unblock', wait_on: ['hold-ks-s9'] });
+    expect(o.parked.reason).toMatch(/merge hold hold-ks-s9.*blocked W1/);
+    expect(o.status).toBe('review');
+    expect(o.owned_files).toEqual(['lib/shared.ts', 'lib/KS-S9.ts']);
+    // Acceptance 1: the waiting task is no longer kept from starting.
+    expect(L.blockers(byId(q, 'W1'), q.tasks, q.resolved)).toEqual([]);
+    // The decide card stays for the owner.
+    expect(q.question['hold-ks-s9']).toBeTruthy();
+    expect(q.resolved).toEqual([]);
+    expect(r.lines).toEqual([expect.stringMatching(/^AUTO-PARK KS-S9: waits on the owner .*the decide card stays\.$/)]);
+    expect(r.rows).toEqual([expect.objectContaining({ id: 'KS-S9', event: 'auto-parked' })]);
+  });
+
+  it('an away-mode merge stop (stop-<id>-<kind>, JAM-7) parks it', () => {
+    readers();
+    const q = queueWith([review('JAM-9'), waiter()], { question: { 'stop-JAM-9-gate-red': { type: 'question', text: 'x' } } });
+    AU.step(q, { now: NOW });
+    expect(byId(q, 'JAM-9').parked).toMatchObject({ by: 'auto-unblock', wait_on: ['stop-JAM-9-gate-red'] });
+    expect(byId(q, 'JAM-9').parked.reason).toMatch(/away-mode stop gate-red/);
+    expect(L.blockers(byId(q, 'W1'), q.tasks, [])).toEqual([]);
+  });
+
+  it('a track question block and an owner question in waiting_on park it too', () => {
+    readers();
+    const block = { code: 'track-question', from: ago(240), registered: ['tq-1'] };
+    const q1 = queueWith([review('T', { blocks: [block] }), waiter()]);
+    expect(AU.parkPlan(q1, { now: NOW }).map((p: any) => p.id)).toEqual(['T']);
+    const q2 = queueWith([review('T', { waiting_on: ['oq-1'] }), waiter()]);
+    expect(AU.parkPlan(q2, { now: NOW })[0]).toMatchObject({ id: 'T', ids: ['oq-1'], blocked: ['W1'], files: ['lib/shared.ts'] });
+  });
+
+  it('nothing is parked without an owner wait, a blocked waiter, or when the task is live, held, busy or parked', () => {
+    readers();
+    const hold = { merge_waiting_on: ['h1'] };
+    const plan = (tasks: any[], facts: Record<string, unknown> = {}) =>
+      AU.parkPlan(queueWith(tasks), { now: NOW, ...facts }).map((p: any) => p.id);
+    expect(plan([review('A', hold), waiter()])).toEqual(['A']);
+    expect(plan([review('A'), waiter()])).toEqual([]); // no owner wait
+    expect(plan([review('A', hold), task('W1', { owned_files: ['lib/other.ts'] })])).toEqual([]); // blocks nobody
+    expect(plan([review('A', hold), task('W1', { owned_files: ['lib/shared.ts'], parked: { by: 'owner', at: ago(5) } })])).toEqual([]);
+    expect(plan([review('A', { ...hold, attempts: [{ id: 'a2', state: 'running', reserved: ago(10), started: ago(10) }] }), waiter()])).toEqual([]);
+    expect(plan([review('A', { ...hold, hold: { reason: 'owner', from: ago(5) } }), waiter()])).toEqual([]);
+    expect(plan([review('A', { ...hold, parked: { by: 'owner', at: ago(5) } }), waiter()])).toEqual([]);
+    expect(plan([review('A', hold), waiter()], { busy: ['A'] })).toEqual([]);
+    expect(plan([review('A', hold), waiter()], { heldIds: ['A'] })).toEqual([]);
+    // An answered question is no wait.
+    expect(AU.parkPlan({ ...queueWith([review('A', hold), waiter()]), resolved: ['h1'] }, { now: NOW })).toEqual([]);
+  });
+});
+
+describe('item 2: when the owner answers, the task is continued, or stays parked with a clear line', () => {
+  const parkedQueue = () => {
+    readers();
+    const q = queueWith([review('KS-S9', { merge_waiting_on: ['hold-ks-s9'] }), waiter()], {
+      question: { 'hold-ks-s9': { type: 'question', text: 'Merge?' } },
+    });
+    AU.step(q, { now: NOW });
+    return q;
+  };
+
+  it('stays parked while the question is open; continued once it is answered, its claim back', () => {
+    const q = parkedQueue();
+    expect(AU.step(q, { now: NOW }).changed).toBe(false);
+    q.resolved.push('hold-ks-s9');
+    // The waiter started meanwhile and finished; nothing else holds the file.
+    byId(q, 'W1').status = 'done';
+    const r = AU.step(q, { now: NOW + 1000 });
+    expect(byId(q, 'KS-S9').parked).toBeUndefined();
+    expect(r.lines).toEqual([expect.stringMatching(/^AUTO-CONTINUE KS-S9: the owner's wait is over; it claims its files again\./)]);
+    expect(r.rows).toEqual([expect.objectContaining({ id: 'KS-S9', event: 'auto-continued' })]);
+    expect(C.effectiveClaims(byId(q, 'KS-S9'))).toEqual(['lib/shared.ts', 'lib/KS-S9.ts']);
+  });
+
+  it('a file another task holds now: it stays parked with reclaim and a WAITS line, never silently', () => {
+    const q = parkedQueue();
+    q.resolved.push('hold-ks-s9');
+    byId(q, 'W1').status = 'running'; // the waiter started on the released file
+    const r = AU.step(q, { now: NOW + 1000 });
+    const o = byId(q, 'KS-S9');
+    expect(o.parked).toMatchObject({ by: 'auto-unblock', reclaim: { with: 'W1' } });
+    expect(o.parked.reason).toMatch(/^answered; waits for W1/);
+    expect(r.lines).toEqual([
+      expect.stringMatching(/^AUTO-CONTINUE WAITS KS-S9: the owner's wait is over, but file lib\/shared\.ts is owned by W1; .*fill claims them again when W1 is done\.$/),
+    ]);
+    // Still released: it steals nothing from W1.
+    expect(L.releasedNow(o)).toBe(true);
+    // The next step does not repeat the line; fill (reclaimReady) claims it once W1 is done.
+    expect(AU.step(q, { now: NOW + 2000 }).lines).toEqual([]);
+    byId(q, 'W1').status = 'done';
+    expect(L.reclaimReady(q)).toEqual(['KS-S9']);
+    expect(o.parked).toBeUndefined();
+  });
+
+  it('an away stop answered by the owner continues the task', () => {
+    readers();
+    const q = queueWith([review('JAM-9'), waiter()], { question: { 'stop-JAM-9-red-base': { type: 'question', text: 'x' } } });
+    AU.step(q, { now: NOW });
+    q.resolved.push('stop-JAM-9-red-base');
+    byId(q, 'W1').status = 'done';
+    AU.step(q, { now: NOW + 1000 });
+    expect(byId(q, 'JAM-9').parked).toBeUndefined();
+  });
+
+  it('taken up again (resumed after the park): the park releases nothing and the step lifts it', () => {
+    const q = parkedQueue();
+    const o = byId(q, 'KS-S9');
+    o.resumed = [{ round: 2, reason: 'fix', time: new Date(NOW + 500).toISOString() }];
+    expect(C.autoParkResumed(o, NOW + 1000)).toBe(true);
+    expect(L.releasedNow(o, NOW + 1000)).toBe(false);
+    AU.step(q, { now: NOW + 1000 });
+    expect(o.parked).toBeUndefined();
+  });
+
+  it('an owner park is never lifted by the step', () => {
+    readers();
+    const q = queueWith([review('A', { parked: { by: 'owner', at: ago(5) } }), waiter()]);
+    expect(AU.step(q, { now: NOW }).changed).toBe(false);
+    expect(byId(q, 'A').parked.by).toBe('owner');
+  });
+});
+
+describe('item 3: an idle merged partial releases with only deferred LOWs, open wiring or an owner question left', () => {
+  const partial = (extra: Record<string, unknown> = {}) =>
+    review('CUT', {
+      delivered_partial: true,
+      merge_commit: '86fe400c',
+      delivered: ago(300),
+      report_received: NOW - 290 * 60_000,
+      t_merge: ago(200),
+      review_items: [{ key: 'k#1:L1', status: 'open', severity: 'L', mark: 'defer' }],
+      wiring: [{ id: 'w1', status: 'open' }],
+      ...extra,
+    });
+
+  it('deferred LOW items, open WIRE items and an owner or track question do not hold the files', () => {
+    readers();
+    expect(C.idlePartial(partial(), NOW)).toBe(true);
+    expect(C.idlePartial(partial({ blocks: [{ code: 'track-question', from: ago(100), registered: ['q1'] }] }), NOW)).toBe(true);
+    expect(C.idlePartial(partial({ merge_waiting_on: ['q2'], blocks: [{ code: 'owner-question', from: ago(100) }] }), NOW)).toBe(true);
+    // Still held: an open H/M item, a LOW the reviewer wants before the merge, another open block.
+    expect(C.idlePartial(partial({ review_items: [{ status: 'open', severity: 'M', mark: 'fix' }] }), NOW)).toBe(false);
+    expect(C.idlePartial(partial({ review_items: [{ status: 'open', severity: 'L', mark: 'before-merge' }] }), NOW)).toBe(false);
+    expect(C.idlePartial(partial({ blocks: [{ code: 'merge-conflict', from: ago(100) }] }), NOW)).toBe(false);
+  });
+
+  it('a merge that stopped after its merge commit (no t_merge): released when the commit is in the base', () => {
+    readers(true);
+    const stopped = (extra: Record<string, unknown> = {}) => partial({ t_merge: undefined, ...extra });
+    expect(C.idlePartial(stopped(), NOW)).toBe(true);
+    expect(C.idlePartial(stopped({ blocks: [{ code: 'gate-red', from: ago(100) }] }), NOW)).toBe(true);
+    expect(C.idlePartial(stopped({ blocks: [{ code: 'merge-stopped', from: ago(100) }] }), NOW)).toBe(true);
+    expect(C.idlePartial(stopped({ blocks: [{ code: 'merge-guard', from: ago(100) }] }), NOW)).toBe(false);
+    // Resumed after the last delivery: a new round works on the files.
+    expect(C.idlePartial(stopped({ resumed: [{ round: 2, reason: 'fix', time: ago(100) }] }), NOW)).toBe(false);
+    readers(false);
+    expect(C.idlePartial(stopped(), NOW)).toBe(false);
+    readers(null);
+    expect(C.idlePartial(stopped(), NOW)).toBe(false); // cannot tell: fail closed
+  });
+});
+
+describe('item 4: a running attempt whose agent is gone does not hold the full claim forever', () => {
+  const running = (startedMin: number, launched: Record<string, unknown> | null = null) => ({
+    id: 'a2',
+    state: 'running',
+    reserved: ago(startedMin),
+    started: ago(startedMin),
+    ...(launched ? { launched } : {}),
+  });
+
+  it('no heartbeat: stale after the stuck sweep TTL (stuck.pickedHours, 24 h), live before', () => {
+    expect(C.staleRunning(running(60), { now: NOW })).toBe(false);
+    expect(C.staleRunning(running(25 * 60), { now: NOW })).toBe(true);
+    expect(C.staleRunning({ id: 'a', state: 'running' }, { now: NOW })).toBe(false); // no time: fail closed
+    expect(C.staleRunning({ ...running(25 * 60), state: 'ended' }, { now: NOW })).toBe(false);
+  });
+
+  it('a launched heartbeat: stale once the beat is quiet past the silent limit (20 min)', () => {
+    const launched = { at: ago(120), heartbeat_file: 'fake-beat.json' };
+    expect(C.staleRunning(running(120, launched), { now: NOW, readBeat: () => NOW - 5 * 60_000 })).toBe(false);
+    expect(C.staleRunning(running(120, launched), { now: NOW, readBeat: () => NOW - 30 * 60_000 })).toBe(true);
+    expect(C.staleRunning(running(120, launched), { now: NOW, readBeat: () => null })).toBe(true); // no beat since launch
+  });
+
+  it('a review task with a stale running attempt holds only its branch diff', () => {
+    C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/shared.ts'] }));
+    const owned = ['lib/shared.ts', 'lib/a.ts', 'lib/b.ts'];
+    const fresh = review('R', { owned_files: owned, attempts: [running(30)] });
+    const crashed = review('R', { owned_files: owned, attempts: [running(26 * 60)] });
+    expect(C.liveAttempt(fresh, NOW)).toBe(true);
+    expect(C.claimOf(fresh, NOW)).toHaveLength(3);
+    expect(C.liveAttempt(crashed, NOW)).toBe(false);
+    expect(C.claimOf(crashed, NOW)).toEqual(['lib/shared.ts']);
+  });
+});
+
+describe('ownerWaitOf', () => {
+  it('names every open wait and is null when all are answered', () => {
+    const o = review('X', {
+      waiting_on: ['a'],
+      merge_waiting_on: ['b'],
+      blocks: [{ code: 'owner-question', from: ago(10), registered: ['c'] }],
+    });
+    const q = { 'stop-X-partial': {} };
+    expect(AU.ownerWaitOf(o, { resolved: [], question: q })).toEqual({
+      why: ['owner question c', 'owner question a', 'merge hold b', 'away-mode stop partial (stop-X-partial)'],
+      ids: ['c', 'a', 'b', 'stop-X-partial'],
+    });
+    expect(AU.ownerWaitOf(o, { resolved: ['a', 'b', 'c', 'stop-X-partial'], question: q })).toBeNull();
+    // A block with nothing registered waits until it is closed.
+    expect(AU.ownerWaitOf(review('Y', { blocks: [{ code: 'track-question', from: ago(10) }] }), {})).toEqual({ why: ['track question'], ids: [] });
+  });
+});
