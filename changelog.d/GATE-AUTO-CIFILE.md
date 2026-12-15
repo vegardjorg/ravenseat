@@ -1,1 +1,0 @@
-Added: a red CI watch (push-check --watch-ci) writes one short, redacted failure file ci-red-<sha7>.md with the failed job, test names, at most 20 error lines and the gh command for the full log, and names it on its last line.

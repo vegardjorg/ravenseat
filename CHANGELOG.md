@@ -5,10 +5,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.30.0 (2026-12-16)
+
+**Fewer stops that wait on you: `ravenseat run stop` ends a stale run without a dialog, the pulse parks and resumes held tasks by itself, and away mode files its stops as morning decide items. Local test runs are faster; the heavy end-to-end tests run in CI.**
+
 ### Changed
 - The queue, setup and add-to-queue skills keep a short core and read their long text from docs/queue only when a step needs it, so a long orchestrator session carries about 30k bytes less after each compaction; long skill descriptions are shorter.
 - Reviewers answer only the acceptance IDs a task lists (no done-command verdict without one), drop a suspicion only when disproved instead of lowering it, read the package in one order, and give door and blast radius only where asked.
-- `gates --full` runs a thorough level (every E2E test locally) by itself on a large push batch, and `--thorough` forces it; the standard level now picks the local E2E tests by risk, not by run time.
+- `gates --full` runs a thorough level (every E2E test locally) by itself on a large push batch, and `--thorough` forces it; the standard level now picks the local E2E tests by risk, not by run time, and the heavy ones run in CI (`heavyCoreToCi` in scripts/e2e-risk.json).
 
 ### Added
 - Ravenseat cost shows a Waste section with the orchestrator rounds that only repeat or fix a failed call (OWNER deny repeats, --wait restarts, pulse-check exit 13, guard denies, guessed commands), with rounds and cache read per category.
@@ -23,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With autonomy.transitions on, the pulse resumes an idle merged partial when a slot and its files are free, parks a review task that has waited on the owner for over 30 minutes while it blocks other work, continues it on the answer, and keeps a hold in place while its files are held elsewhere.
 - In away mode `ravenseat merge` files an owner-only stop (red base, red gate, partial, secret, focus, catalog, guard) as one morning decide item and prints FILED stop-<task>-<kind>; the same stop again files nothing.
 - `ravenseat run stop <run-id>` stops a background run and its whole process tree without a permission dialog, and a receive on a moved branch tip stops the stale run of the same task by itself.
+- A red CI watch (`push-check --watch-ci`) writes one short, redacted failure file ci-red-<sha7>.md with the failed job, test names, at most 20 error lines and the gh command for the full log, and names it on its last line.
 
 ### Hardened
 - Owner calls such as `focus add... --by owner`, park, pause, resume, rank, set, start, block, unblock, triage, qa, review-item, wiring, relay and add now get the --owner-said fix line at once instead of a permission dialog, and pass on the owner's quoted chat line; file grants of guard, config or protected files still keep their stop.
