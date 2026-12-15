@@ -1121,6 +1121,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-27",
+      "title": "Cache prune keeps files in grace time",
+      "explain": "A cache prune that keeps the newest N files must also keep every cache and temp file used within the grace time, or concurrent script versions evict each other's cache on every run.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "A cache prune that keeps only the newest N files must also keep files used within a grace time, or c"
+      },
+      "command": "node --test tests/guards/cachePruneGrace.test.mjs",
+      "task": "GATE-20",
+      "built": "2026-12-15",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
