@@ -1061,6 +1061,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-24",
+      "title": "Mission files in the queue data folder are read",
+      "explain": "A mission file the queue writes into its data folder (batch pack, cloud) must stay readable when that folder lies outside the project, and every mission reader must pass dataFolder.",
+      "kind": "gate",
+      "against": {
+        "signature": "cb08e46cf9f2",
+        "lesson": "node scripts/test-changed.mjs --gate: × queue.mjs batch (against a copy of the queue) > batch pack writes the mission file, cancels the parts and redirects depends_on <dur>"
+      },
+      "command": "node --test tests/guards/missionDataFolderRead.test.mjs",
+      "task": "INSP-39",
+      "built": "2026-12-15",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
