@@ -73,6 +73,15 @@ export function cmdRunStop(argv, { folder = folderOf(), out = (l) => console.log
   return 1;
 }
 
+/**
+ * The queue.mjs dispatch for `ravenseat run stop ...`: reads the words and the CLI name from cli/context.mjs (already
+ * loaded by queue.mjs) and exits with cmdRunStop's code.
+ */
+export async function cmdRunStopDispatch() {
+  const { a, CLI } = await import('./context.mjs');
+  process.exit(cmdRunStop(a.slice(1), { cli: CLI }));
+}
+
 const isMain = (() => {
   try {
     return path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url);
