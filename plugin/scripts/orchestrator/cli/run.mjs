@@ -161,6 +161,17 @@ function readsWarningLines(o, tasks) {
   return L.readsOverlaps(o, tasks).map((r) => `READS WARNING ${o.id}: ${r.text}. It started anyway (reads.mode warn); the agent reads it from the base branch and says what it assumed.`);
 }
 
+/** The SOFT LOCK lines for a task (LOCK-SOFT-1, locks.mode soft): its files another active task also owns. */
+function softLockLines(o, tasks) {
+  if (!o) return [];
+  return require('./lib/logic/conflicts.js').softLockLines(o, tasks);
+}
+
+/** The warning lines after a start or a fill: the read overlaps (reads.mode warn), then the soft locks. */
+function overlapLines(o, tasks) {
+  return [...readsWarningLines(o, tasks), ...softLockLines(o, tasks)];
+}
+
 /**
  * The worker adapter for a task's client (lib/clients/index.js worker, B1), or die with the registry's error (an unknown
  * client starts nothing).
@@ -248,6 +259,7 @@ export function cmdNext() {
         (v.project !== L.WITHOUT_PROJECT ? `  (${v.project})` : '') +
         ('step' in v ? `  ${L.stepText(v)}` : ''),
     );
+  for (const v of selected) for (const l of softLockLines(queue.tasks.find((x) => x.id === v.id), queue.tasks)) console.log(l);
   for (const l of clientWaitLines(queue, uncommitted)) console.log(l);
   // Warning when the focus period is over or the focus has nothing ready.
   const focusSt = L.focusStatus(queue, { canStart: selected.map((v) => v.id) });
@@ -391,7 +403,7 @@ export function cmdStart() {
   if (scratch && r.head_start) {
     const descriptors = writeMissionFiles(read(), [{ id, new: true }], { scratch, head: r.head_start });
     for (const l of startCheckLines(r)) console.log(l);
-    for (const l of readsWarningLines(r, read().tasks)) console.log(l);
+    for (const l of overlapLines(r, read().tasks)) console.log(l);
     const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'start', rollbackOnFail: true });
     for (const l of CL.sameTurnLines(unlaunched, [])) console.log(l);
     pulseCursor(`start ${id}`);
@@ -405,7 +417,7 @@ export function cmdStart() {
   console.log(CL.worker(d.client).startLine(d));
   if (a.includes('--force'))
     console.log(`Next: ravenseat fill --ids ${id} --scratchpad <dir> writes the mission prompt and the agent line.`);
-  for (const l of readsWarningLines(r, read().tasks)) console.log(l);
+  for (const l of overlapLines(r, read().tasks)) console.log(l);
   // Only the orchestrator starts tasks: the cursor says it is active.
   pulseCursor(`start ${id}`);
   writeExternalWarning(r);
@@ -726,7 +738,7 @@ export async function cmdFill() {
   }
   const queue = read();
   for (const v of selected.filter((x) => x.new)) logStart(queue.tasks.find((x) => x.id === v.id));
-  for (const v of selected) for (const l of readsWarningLines(queue.tasks.find((x) => x.id === v.id), queue.tasks)) console.log(l);
+  for (const v of selected) for (const l of overlapLines(queue.tasks.find((x) => x.id === v.id), queue.tasks)) console.log(l);
   pulseCursor(`fill ${selected.map((v) => v.id).join(' ')}`);
   const descriptors = writeMissionFiles(queue, selected, { scratch, head });
   // The checks before a task starts (PS-1..3, lib/startChecks.js) for the new starts: warnings only, as at add. After

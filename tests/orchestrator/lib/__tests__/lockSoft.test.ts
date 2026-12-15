@@ -1,0 +1,178 @@
+// =============================================================
+// lockSoft.test.ts: the soft lock (LOCK-SOFT-1, owner 15.12, logic/conflicts.js and logic/select.js).
+//
+// Why: tasks merge one at a time and the second merge syncs the base first, so two tasks that own the same ordinary
+// file can run at once. A hard claim made the whole second task wait for a conflict that happened in about 3 of 92
+// merges. With locks.mode "soft" such an overlap is a SOFT LOCK note; a hard lock (the old block) stays for migrations,
+// protected paths (with CLAUDE*.md and README.md), hotspots and the locks.hard list (ratchet, budget, dependency and
+// generated files). locks.mode "hard" (and, for now, a config without the key) blocks as before.
+// =============================================================
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const RC = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts.js');
+const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js');
+const B = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js');
+const C = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+
+const NOW = Date.parse('2026-12-15T12:00:00.000Z');
+const base = { domain: 'dom', class: 'K', value: 5, content_min: 30, depends_on: [], waiting_on: [], mission: 'x' };
+const task = (id: string, over: Record<string, unknown> = {}) => ({ ...base, id, title: id, status: 'waiting', owned_files: [`${id}.txt`], ...over });
+const running = (id: string, over: Record<string, unknown> = {}) =>
+  task(id, { status: 'running', started: '2026-12-15T11:00:00.000Z', branch: `queue/${id}`, ...over });
+const queueOf = (tasks: object[], limits: object = {}) => ({ created: '2026-01-01T00:00:00.000Z', limits, resolved: [], tasks });
+const ids = (rows: { id: string }[]) => rows.map((x) => x.id);
+
+const oldConfig = process.env.QUEUE_CONFIG;
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+function withConfig(cfg: object) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lock-soft-cfg-'));
+  made.push(dir);
+  const file = path.join(dir, 'queue.config.json');
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  process.env.QUEUE_CONFIG = file;
+  C.config({ fresh: true });
+  B.resetConfig();
+}
+afterEach(() => {
+  if (oldConfig == null) delete process.env.QUEUE_CONFIG;
+  else process.env.QUEUE_CONFIG = oldConfig;
+  C.config({ fresh: true });
+  B.resetConfig();
+});
+
+/** Two tasks on the same file: A running, B waiting. */
+const pair = (file: string, over: Record<string, unknown> = {}) => [running('A', { owned_files: [file] }), task('B', { owned_files: [file], ...over })];
+
+describe('locks.mode soft: an overlap on an ordinary file is a note, not a block', () => {
+  it('two tasks owning the same .js file both start, with one SOFT LOCK line', () => {
+    withConfig({ locks: { mode: 'soft' } });
+    const t = pair('src/lib/a.js');
+    expect(RC.blockers(t[1], t, [])).toEqual([]);
+    expect(RC.conflictPart(t[1], t[0])).toBeNull();
+    expect(RC.softLockLines(t[1], t)).toEqual([
+      'SOFT LOCK: src/lib/a.js is also owned by A; merge one at a time, the second may need a hand merge',
+    ]);
+    expect(ids(SEL.selectNext(queueOf(t), NOW))).toEqual(['B']);
+  });
+
+  it('the same for a docs file, and for a file under a folder claim', () => {
+    withConfig({ locks: { mode: 'soft' } });
+    const md = pair('docs/x.md');
+    expect(RC.blockers(md[1], md, [])).toEqual([]);
+    const folder = [running('A', { owned_files: ['docs/'] }), task('B', { owned_files: ['docs/x.md'] })];
+    expect(RC.blockers(folder[1], folder, [])).toEqual([]);
+    expect(RC.softLockLines(folder[1], folder)).toHaveLength(1);
+  });
+
+  it('two folder claims stay hard (a folder can hold anything)', () => {
+    withConfig({ locks: { mode: 'soft' } });
+    const t = [running('A', { owned_files: ['src/'] }), task('B', { owned_files: ['src/'] })];
+    expect(RC.blockers(t[1], t, [])).toHaveLength(1);
+  });
+
+  it('two waiting tasks on one .js file may start in the same round', () => {
+    withConfig({ locks: { mode: 'soft' } });
+    const q = queueOf([task('A', { owned_files: ['src/a.js'], value: 9 }), task('B', { owned_files: ['src/a.js'], value: 8 })]);
+    expect(ids(SEL.selectNext(q, NOW)).sort()).toEqual(['A', 'B']);
+  });
+
+  it('fill prefers a startable task without an overlap over one with a soft lock', () => {
+    withConfig({ locks: { mode: 'soft' } });
+    const q = queueOf(
+      [running('A', { owned_files: ['src/a.js'] }), task('B', { owned_files: ['src/a.js'], value: 9 }), task('C', { owned_files: ['src/c.js'], value: 1 })],
+      { maxConcurrent: 2 },
+    );
+    expect(ids(SEL.selectNext(q, NOW))).toEqual(['C']);
+    // With room for both, the overlapping one still starts after the free one.
+    const roomy = queueOf(q.tasks, { maxConcurrent: 3 });
+    expect(ids(SEL.selectNext(roomy, NOW))).toEqual(['C', 'B']);
+  });
+
+  it('softConflictFiles keeps only the soft files a merge stopped on', () => {
+    withConfig({ locks: { mode: 'soft' }, migrations: { folder: 'db/migrations' } });
+    expect(RC.softConflictFiles(['src/a.js', 'CLAUDE.md', 'db/migrations/3600_x.sql', 'package.json', 'docs/x.md'])).toEqual([
+      'src/a.js',
+      'docs/x.md',
+    ]);
+  });
+});
+
+describe('hard locks still block in soft mode', () => {
+  const blocked = (file: string, cfg: object = {}) => {
+    withConfig({ locks: { mode: 'soft' }, ...cfg });
+    const t = pair(file);
+    const h = RC.blockers(t[1], t, []);
+    expect(RC.softLockLines(t[1], t)).toEqual([]);
+    return h;
+  };
+
+  it('a migration file (the usual folders and migrations.folder)', () => {
+    expect(blocked('supabase/migrations/20261215_x.sql')).toEqual(['file supabase/migrations/20261215_x.sql is owned by A']);
+    expect(blocked('db/sql/0001.sql', { migrations: { folder: 'db/sql' } })).toHaveLength(1);
+  });
+
+  it('protected paths: CLAUDE.md, CLAUDE.queue.md, README.md and the merge guard list', () => {
+    expect(blocked('CLAUDE.md')).toHaveLength(1);
+    expect(blocked('CLAUDE.queue.md')).toHaveLength(1);
+    expect(blocked('README.md')).toHaveLength(1);
+    expect(blocked('plugin/README.md')).toHaveLength(1);
+    expect(blocked('queue.config.json')).toHaveLength(1);
+    expect(blocked('.claude/settings.json')).toHaveLength(1);
+  });
+
+  it('a hotspot', () => {
+    expect(blocked('src/nav/menu.ts', { hotspots: ['src/nav/menu.ts'] })).toHaveLength(1);
+  });
+
+  it('the default locks.hard list: ratchet, budget, dependency and generated files', () => {
+    expect(blocked('tests/guards/wallClockBound.test.mjs')).toHaveLength(1);
+    expect(blocked('tests/orchestrator/lib/__tests__/settingsRegistry.test.ts')).toHaveLength(1);
+    expect(blocked('tests/orchestrator/__tests__/redteam/e2eFiles.baseline.json')).toHaveLength(1);
+    expect(blocked('package.json')).toHaveLength(1);
+    expect(blocked('package-lock.json')).toHaveLength(1);
+    expect(blocked('tests/x/__snapshots__/a.test.ts.snap')).toHaveLength(1);
+    expect(blocked('src/api/types.generated.ts')).toHaveLength(1);
+  });
+
+  it('a locks.hard list from the config replaces the default', () => {
+    expect(blocked('src/budget.js', { locks: { mode: 'soft', hard: ['src/budget.js'] } })).toHaveLength(1);
+    withConfig({ locks: { mode: 'soft', hard: ['src/budget.js'] } });
+    const t = pair('src/api/types.generated.ts');
+    expect(RC.blockers(t[1], t, [])).toEqual([]);
+  });
+
+  it('owner_db objects and shared patches are never soft', () => {
+    withConfig({ locks: { mode: 'soft' } });
+    const db = [running('A', { owned_files: [], owner_db: ['public.users'] }), task('B', { owned_files: [], owner_db: ['users'] })];
+    expect(RC.blockers(db[1], db, [])).toHaveLength(1);
+    const sp = [running('A', { owned_files: ['src/a.js'] }), task('B', { owned_files: [], shared_patch: ['src/a.js'] })];
+    expect(RC.blockers(sp[1], sp, [])).toHaveLength(1);
+  });
+});
+
+describe('locks.mode hard: every overlap blocks as before', () => {
+  it('a .js and a .md overlap block, and no SOFT LOCK line', () => {
+    withConfig({ locks: { mode: 'hard' } });
+    for (const f of ['src/a.js', 'docs/x.md']) {
+      const t = pair(f);
+      expect(RC.blockers(t[1], t, [])).toEqual([`file ${f} is owned by A`]);
+      expect(RC.softLockLines(t[1], t)).toEqual([]);
+    }
+    expect(RC.softConflictFiles(['src/a.js'])).toEqual([]);
+  });
+
+  it('a config without locks keeps today\'s block (the code default until the owner flips it)', () => {
+    withConfig({});
+    expect(RC.locksMode()).toBe('hard');
+    const t = pair('src/a.js');
+    expect(RC.blockers(t[1], t, [])).toHaveLength(1);
+  });
+});

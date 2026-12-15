@@ -31,6 +31,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat gates --health` counts a red then green run on the same clean commit as rerun green, apart from flaky, and names the files of partly green file reruns.
 - `ravenseat heavy --now -- npx vitest run <files>` runs a targeted test run (1 to 10 files) at once without a machine slot and prints the short result format with the real exit code; a flaky conflict-prediction test no longer depends on machine load.
 - away mode files a merge stop that needs the owner as one morning decide item (lib/awayStops.js), and the loop moves on to work that needs no owner
+- soft lock (locks.mode soft): two tasks owning the same ordinary file run at once with a SOFT LOCK note, while migrations, protected paths, hotspots and the locks.hard list still block; fill starts a task without an overlap first.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
