@@ -658,12 +658,14 @@ describe('EVIDENCE-LOCK-1 (A1, A4): two gate runs of one project run their comma
     const f = p.span('full');
     const q = p.span('quick');
     expect(q.start, all).toBeLessThan(f.end);
-    expect(q.end, all).toBeLessThan(f.end);
+    // CI-0edd9e7: <= on the end times: the full command ends only after release(), which runs after the quick run ended,
+    // so the order is causal; on a fast machine both can fall in the same millisecond.
+    expect(q.end, all).toBeLessThanOrEqual(f.end);
     // A4: the quick run (3 s command + the runner's own start-up and bookkeeping) ended, all of it, while the full run's
     // command still ran; before EVIDENCE-LOCK-1 it waited for the whole full run. Judged by order, not by a wall-clock
     // bound (a loaded gate broke the 20 s one), so it holds however slow the machine is.
     console.log(`A4 measure: quick run ${quick.ms} ms, full run ${fullDone.ms} ms, quick ended ${fullDone.ended - quick.ended} ms before the full run`);
-    expect(quick.ended, all).toBeLessThan(f.end);
+    expect(quick.ended, all).toBeLessThanOrEqual(f.end);
     expect(quick.ended, all).toBeLessThan(fullDone.ended);
     expect(all).not.toMatch(/EVIDENCE: another gate run of this project is recording evidence/);
     expect(all).not.toMatch(/TAMPERED|tampered/);
