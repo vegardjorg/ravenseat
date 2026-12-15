@@ -35,7 +35,7 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
 - Never change files.
 - **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`); inspect with Read and Grep. Never
   `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
-- Answer with at most about 1,500 characters. First line exactly: `FINDINGS H=<n> M=<n> L=<n>`. Then one line per finding, LOW too:
+- Answer within the budget in your prompt (about 1,500 characters when it names none). First line exactly: `FINDINGS H=<n> M=<n> L=<n>`. Then one line per finding, LOW too:
   `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
   (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
   Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, other (or -).)

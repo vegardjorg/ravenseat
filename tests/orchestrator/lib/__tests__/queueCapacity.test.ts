@@ -245,6 +245,22 @@ describe('the quota cap in fill is soft', () => {
     expect(CH.quotaCap(p, 1)).toEqual({ limit: null, message: null });
     expect(CH.quotaCap(p, 3).message ?? '').not.toMatch(/At most 0 /);
   });
+  // FILL-MSG-1 (owner 12.12): "empty friday 18.12 at this pace (resets tuesday 15.12)" next to "at most 2 concurrent
+  // tracks last until the reset; 7 running now" said two opposite things. Both sides of the empty-vs-reset line.
+  it('empty after the reset: no cap and no "at most N ... last until the reset", in cap mode too; empty before it: the cap', () => {
+    const base = CH.forecast({ queue: queue({ mode: 'cap' }), events: h, now: NOW });
+    const after = { ...base, holds: true, emptyAverage: base.to + 3 * 86_400_000, suggestionTrack: 2 };
+    const a = CH.quotaCap(after as Forecast, 7);
+    expect(a.limit).toBeNull();
+    expect(a.message).toMatch(/lasts past the reset/);
+    expect(a.message).not.toMatch(/last until the reset/);
+    expect(a.message).not.toMatch(/Quota cap/);
+    expect(CH.quotaCap(after as Forecast, 2)).toEqual({ limit: null, message: null });
+    const before = { ...base, holds: false, emptyAverage: base.to - 86_400_000, suggestionTrack: 2 };
+    const b = CH.quotaCap(before as Forecast, 7);
+    expect(b.limit).toBe(0);
+    expect(b.message).toMatch(/At most 2 concurrent tracks last until the reset; 7 running now/);
+  });
   it('off: nothing', () => {
     const p = CH.forecast({ queue: queue({ mode: 'off' }), events: h, now: NOW });
     expect(CH.quotaCap(p, 5)).toEqual({ limit: null, message: null });

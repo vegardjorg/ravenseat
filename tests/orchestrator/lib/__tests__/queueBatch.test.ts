@@ -346,6 +346,19 @@ describe('batchSuggestion (--auto)', () => {
     ]);
   });
 
+  // FILL-MSG-1 (owner 12.12): --auto --execute proposed BATCH-S3/S4/S5 whose mission files existed and stopped on
+  // "mission file already exists". An id the caller reports taken (its mission file) is skipped like a task's id.
+  it('skips an id whose mission file already exists (taken), as it skips a task id', () => {
+    const queue: Queue = {
+      projects: REGISTER,
+      tasks: [...['a', 'b', 'c', 'd', 'e'].map((x) => up(`VA-${x}`, { batched: true, content_min: 40 })), up('VA-f', { batched: true, content_min: 20 })],
+    };
+    const taken = new Set(['VA-S1', 'VA-S3']);
+    const f = (L.batchSuggestion as (q: Queue, o?: { taken?: (id: string) => boolean }) => Proposed[])(queue, { taken: (id) => taken.has(id) });
+    expect(f.map((x) => x.id)).toEqual(['VA-S2', 'VA-S4']);
+    expect(L.batchSuggestion(queue).map((x) => x.id)).toEqual(['VA-S1', 'VA-S2']);
+  });
+
   it('a task that has reached the target alone is proposed to leave the batch queue', () => {
     const f = L.batchSuggestion({
       tasks: [up('A', { class: 'D', batched: true }), up('B', { class: 'D', batched: true })],

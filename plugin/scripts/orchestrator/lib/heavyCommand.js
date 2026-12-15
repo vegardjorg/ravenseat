@@ -180,4 +180,38 @@ function shellRejected(stderrStart) {
   return /^(The syntax of the command is incorrect\.|The command line is too long\.)$/.test(first.trim());
 }
 
-module.exports = { MODES, TARGETED_MAX, modeOf, heavyMatch, answer, SHELL_LIMIT, PROCESS_LIMIT, lineCheck, runPlan, shellRejected };
+// ---- TOKEN-16: a targeted run at once, with the short output -------------------------------------------------------
+// A targeted vitest run (at most TARGETED_MAX test files) is not heavy (TSP-4), so a track ran it bare and got vitest's
+// whole output (plans/tokenoptimalisering-arkitektur-2026-12-13.md L09: 29 direct results over 3,000 characters).
+// `ravenseat heavy --now -- npx vitest run <files>` separates where it runs from how it is shown: it starts at once,
+// with no slot of the machine queue (neither the normal nor the fast lane) and no place in line, and its output goes
+// through outputTrim's short form like any heavy run. --now on any other line is refused before anything starts, so it
+// never lets a heavy run past the queue.
+
+/** Does `ravenseat heavy` get --now before its `--`? Words after `--` belong to the command. */
+function nowFlag(args) {
+  const list = Array.isArray(args) ? args.map(String) : [];
+  const at = list.indexOf('--');
+  return (at >= 0 ? list.slice(0, at) : list).includes('--now');
+}
+
+/**
+ * Where heavy starts a run: { now: false } in the queue (no --now), { now: true, line } at once for a targeted run, or
+ * { refused: { code: 2, line } } for --now on a line that is not one (nothing ran, no slot was taken).
+ * @param {{ now: boolean, targeted: boolean, max?: number }} x targeted: the words after `--` are one targeted vitest
+ *   run (lib/gateQueue.js isTargetedRun with TARGETED_MAX: vitest run, 1 to max test files, no chain, pipe or redirect)
+ */
+function nowPlan({ now, targeted, max = TARGETED_MAX }) {
+  if (!now) return { now: false };
+  if (targeted) return { now: true, line: `NO SLOT: a targeted run of at most ${max} test files starts at once (--now), with the short output.` };
+  return {
+    refused: {
+      code: 2,
+      line:
+        `ravenseat heavy --now: only a targeted vitest run (vitest run with 1 to ${max} test files, no pipe, chain or ` +
+        'redirect) starts without a slot; this line is not one, so nothing ran. Drop --now to run it in the machine queue.',
+    },
+  };
+}
+
+module.exports = { MODES, TARGETED_MAX, modeOf, heavyMatch, answer, SHELL_LIMIT, PROCESS_LIMIT, lineCheck, runPlan, shellRejected, nowFlag, nowPlan };

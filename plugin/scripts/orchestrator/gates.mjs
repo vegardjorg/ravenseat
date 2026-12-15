@@ -1238,6 +1238,7 @@ async function precheckMode() {
     exit,
     timedOut: r.status === 'TIMEOUT',
     durations: Object.fromEntries(ran.map((x) => [x.name, x.sec])),
+    errors: P.rowErrors(r.results),
     logFiles: precheckRedLogs,
   });
   if (json)

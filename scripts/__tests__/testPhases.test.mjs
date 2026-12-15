@@ -68,7 +68,9 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
   it('the files are the keys of CONSISTENCY_TESTS that exist, no second list', () => {
     expect(consistencyFiles(ROOT)).toEqual(Object.keys(CONSISTENCY_TESTS).filter((f) => fs.existsSync(path.join(ROOT, f))));
     expect(consistencyFiles(ROOT, { 'no/such.test.mjs': 'x', 'scripts/__tests__/testPhases.test.mjs': 'y' })).toEqual(['scripts/__tests__/testPhases.test.mjs']);
-    expect(SRC).toMatch(/import \{ CONSISTENCY_TESTS \} from '\.\/test-changed\.mjs'/);
+    // One import line from test-changed.mjs (cicd-RV3), with CONSISTENCY_TESTS among its names.
+    expect(SRC).toMatch(/import \{[^}]*\bCONSISTENCY_TESTS\b[^}]*\} from '\.\/test-changed\.mjs'/);
+    expect(SRC).not.toMatch(/const CONSISTENCY_TESTS\b/);
   });
 
   it('vitest.config.mjs imports the sequencer from a module without an entry block, never from this script (PHASE-RECURSE-1)', () => {

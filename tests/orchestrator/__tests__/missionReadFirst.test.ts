@@ -167,9 +167,9 @@ describe('repoFileExists', () => {
   });
 });
 
-describe('make-mission.mjs writes the read-first block at the top', () => {
+describe('make-mission.mjs writes the static protocol first, then the read-first block', () => {
   const SCRIPT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'make-mission.mjs');
-  it('before the shared protocol and the track block, and not at all when nothing exists', () => {
+  it('after the static protocol and before the per-track protocol and the track block, and not at all when nothing exists', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-readfirst-mm-'));
     try {
       fs.mkdirSync(path.join(root, 'src'));
@@ -206,21 +206,28 @@ describe('make-mission.mjs writes the read-first block at the top', () => {
       });
       expect(r.status, r.stderr).toBe(0);
       const t1 = fs.readFileSync(path.join(root, 'prompt-T1.md'), 'utf8');
+      // TOKEN-15B: the static protocol first (the same bytes for every track of the class), then the title, the
+      // read-first list in tiers and the protocol's per-track part.
       const lines = t1.split('\n');
-      expect(lines[0]).toBe('# TRACK T1 (one)');
+      expect(lines[0]).toBe('## SHARED PROTOCOL FOR TRACKS (binding)');
       expect(lines[1]).toBe('');
-      expect(lines[2]).toBe('Read these in your first turn, all in the same turn:');
-      expect(lines[3]).toBe('- src/a.ts:3');
-      expect(lines[4]).toMatch(/^- docs\/spec\.md § 2 \(line 3.5\)$/);
-      expect(lines[5]).toBe('');
+      expect(lines[2]).toBe('# TRACK T1 (one)');
+      expect(lines[3]).toBe('');
+      expect(lines[4]).toBe('Read these in your first turn, all in the same turn:');
+      expect(lines[5]).toMatch(/^- src\/a\.ts:3 \(lines: \d+ in all; relevant range, /);
+      expect(lines[6]).toMatch(/^- docs\/spec\.md § 2 \(line 3.5\) \(lines: \d+ in all; relevant range, /);
+      expect(lines[7]).toBe('');
       const at = (s: string) => t1.indexOf(s);
-      expect(at('Read these in your first turn')).toBeLessThan(at('## SHARED PROTOCOL'));
-      expect(at('## SHARED PROTOCOL')).toBeLessThan(at('## TRACK T1'));
+      expect(at('## SHARED PROTOCOL FOR TRACKS')).toBeLessThan(at('Read these in your first turn'));
+      expect(at('Read these in your first turn')).toBeLessThan(at('Track T1 on queue/T1 from abc1234.'));
+      expect(at('Track T1 on queue/T1 from abc1234.')).toBeLessThan(at('## TRACK T1'));
       expect(t1).not.toMatch(/^- src\/missing\.ts/m);
 
       const t2 = fs.readFileSync(path.join(root, 'prompt-T2.md'), 'utf8');
       expect(t2).not.toContain('Read these in your first turn');
-      expect(t2.startsWith('# TRACK T2 (two)\n\n## SHARED PROTOCOL')).toBe(true);
+      expect(t2.startsWith('## SHARED PROTOCOL FOR TRACKS (binding)\n\n# TRACK T2 (two)\n\n## SHARED PROTOCOL, THE PART FOR THIS TRACK')).toBe(true);
+      // Two tracks of one class: the same bytes up to the title.
+      expect(t1.slice(0, t1.indexOf('# TRACK T1'))).toBe(t2.slice(0, t2.indexOf('# TRACK T2')));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

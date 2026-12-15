@@ -36,6 +36,8 @@ const heldTag = (o) => (require('./lib/logic/base.js').holdOf(o) ? '[HELD] ' : '
 const hist = () => require('./lib/taskHistory.js');
 const ta = () => require('./lib/timeLogArchive.js');
 const flog = () => require('./lib/findingLog.js');
+// TOKEN-14: show's plain row filter (--filter <text>, --ids <a,b>); the flags are checked in queue.mjs before this runs.
+const SA = () => require('./lib/showArgs.js');
 
 /** The history of one task from the queue, the time log (with its archives) and the finding log. Read-only. */
 function historyOf(o, queue) {
@@ -157,6 +159,32 @@ export function cmdShow() {
   const register = queue.projects ?? {};
   const pid = val('--project');
   const inProject = (o) => !pid || L.projectFor(o, register) === pid;
+  // TOKEN-14 (lib/showArgs.js): --filter <text> / --ids <a,b> narrow every section (table, proposals, batch groups,
+  // outside-queue rows). Zero hits print the count and the filter and stop: never the full table.
+  const filt = SA().rowFilter(a.slice(1));
+  const keep = (o) => !filt || filt.test(o);
+  const tableBase = queue.tasks
+    .filter((o) => o.status !== 'proposed' && !L.isExternalRow(o) && !L.inBatchQueue(o))
+    .filter((o) => all || !['done', 'cancelled'].includes(o.status))
+    .filter(inProject);
+  const proposedBase = queue.tasks.filter((o) => o.status === 'proposed' && !L.inBatchQueue(o)).filter(inProject);
+  const batchBase = L.batchGroups(queue).filter((g) => !pid || g.pid === pid);
+  const registeredBase = queue.tasks.filter((o) => L.isExternalRow(o) && o.status === 'external');
+  const externalRow = (o) => ({ id: o.id, title: `${o.title ?? ''} ${o.external_name ?? ''}` });
+  if (filt) {
+    const looked =
+      tableBase.length + proposedBase.length + batchBase.reduce((s, g) => s + g.tasks.length, 0) + registeredBase.length;
+    const hits =
+      tableBase.filter(keep).length +
+      proposedBase.filter(keep).length +
+      batchBase.reduce((s, g) => s + g.tasks.filter(keep).length, 0) +
+      registeredBase.filter((o) => keep(externalRow(o))).length;
+    if (!hits) {
+      console.log(SA().zeroLine(filt, looked));
+      return;
+    }
+    console.log(`show ${filt.label}: ${hits} of ${looked} row(s) match.`);
+  }
   const uncommitted = uncommittedPaths();
   // Shared ranking (focusStep, then score); parked and the blockers "outside focus"/"parked" from the same source.
   const rk = L.rankingContext(queue);
@@ -176,10 +204,8 @@ export function cmdShow() {
   // The calibrated cost estimate (~$x) next to the minute estimate (lib/costEstimate.js); the order is unchanged.
   const costModel = CE.costModel(qa().withArchive(queue, FOLDER));
   const costCol = (o) => CE.costText(CE.calibratedCost(o, costModel));
-  const rows = queue.tasks
-    .filter((o) => o.status !== 'proposed' && !L.isExternalRow(o) && !L.inBatchQueue(o))
-    .filter((o) => all || !['done', 'cancelled'].includes(o.status))
-    .filter(inProject)
+  const rowsAll = tableBase
+    .filter(keep)
     .map((o) => {
       const r = o.status === 'waiting' ? L.ranking(o, queue, rk) : null;
       return { o, r, s: r ? r.score : null, h: o.status === 'waiting' ? blockersFor(o) : [] };
@@ -190,21 +216,25 @@ export function cmdShow() {
       (x, y) =>
         (withStep ? (x.r?.stage ?? 3e6) - (y.r?.stage ?? 3e6) : 0) || (y.s ?? -1) - (x.s ?? -1),
     );
+  // A filtered table is cut at FILTER_MAX rows and says so; the unfiltered one is the explicit full view.
+  const rows = filt ? rowsAll.slice(0, SA().FILTER_MAX) : rowsAll;
   const under = (text, indent) => {
     console.log(`${' '.repeat(indent)}↳ ${cut(text, WIDTH - indent - 2)}`);
   };
-  // First, so it survives when the after-compact hook trims the show output.
-  const withoutAgent = L.withoutAgentLines(findWithoutAgent(queue));
-  if (withoutAgent.length) console.log(`${withoutAgent.join('\n')}\n`);
-  const silentList = findSilent(queue);
-  const silent = L.silentLines(silentList);
-  if (silent.length) console.log(`${silent.join('\n')}\n`);
-  // SPINNING (lib/trackSpin.js): busy, but no real work. Shown only; nothing is stopped.
-  const spinning = require('./lib/trackSpin.js').spinLines(findSpinning(queue, { silent: silentList }), { cli: CLI });
-  if (spinning.length) console.log(`${spinning.join('\n')}\n`);
-  // PARK-RELEASE-1: one line when parked tasks released their file claims.
-  const released = L.releasedLines(queue.tasks, { cli: CLI });
-  if (released.length) console.log(`${released.join('\n')}\n`);
+  // First, so it survives when the after-compact hook trims the show output. A filtered show prints only its rows.
+  if (!filt) {
+    const withoutAgent = L.withoutAgentLines(findWithoutAgent(queue));
+    if (withoutAgent.length) console.log(`${withoutAgent.join('\n')}\n`);
+    const silentList = findSilent(queue);
+    const silent = L.silentLines(silentList);
+    if (silent.length) console.log(`${silent.join('\n')}\n`);
+    // SPINNING (lib/trackSpin.js): busy, but no real work. Shown only; nothing is stopped.
+    const spinning = require('./lib/trackSpin.js').spinLines(findSpinning(queue, { silent: silentList }), { cli: CLI });
+    if (spinning.length) console.log(`${spinning.join('\n')}\n`);
+    // PARK-RELEASE-1: one line when parked tasks released their file claims.
+    const released = L.releasedLines(queue.tasks, { cli: CLI });
+    if (released.length) console.log(`${released.join('\n')}\n`);
+  }
   if (a.includes('--grouped')) {
     // Tree: project -> feature -> tasks, narrow enough for a narrow terminal window.
     for (const p of L.groups(
@@ -247,15 +277,16 @@ export function cmdShow() {
       if (r?.dragged_by) console.log(`${' '.repeat(13)}↳ dragged along by ${r.dragged_by} (in focus)`);
     }
   }
+  const tableCut = SA().cutLine(rows.length, rowsAll.length);
+  if (tableCut) console.log(tableCut);
   // Proposals separately: they do not start until they are approved.
-  const proposed = queue.tasks
-    .filter((o) => o.status === 'proposed' && !L.inBatchQueue(o))
-    .filter(inProject);
+  const proposedAll = proposedBase.filter(keep).sort((x, y) => Number(y.value ?? 5) - Number(x.value ?? 5));
+  const proposed = filt ? proposedAll.slice(0, SA().FILTER_MAX) : proposedAll;
   if (proposed.length) {
     console.log(
-      `\nSUGGESTION (${proposed.length}, not started until they are approved: ravenseat approve <id...>):`,
+      `\nSUGGESTION (${proposedAll.length}, not started until they are approved: ravenseat approve <id...>):`,
     );
-    for (const o of proposed.sort((x, y) => Number(y.value ?? 5) - Number(x.value ?? 5))) {
+    for (const o of proposed) {
       console.log(
         [
           o.id.padEnd(12),
@@ -270,9 +301,12 @@ export function cmdShow() {
         ].join(' '),
       );
     }
+    const proposedCut = SA().cutLine(proposed.length, proposedAll.length);
+    if (proposedCut) console.log(proposedCut);
   }
-  // The batch queue separately (not started alone; packed with queue.mjs batch pack).
-  const batchGr = L.batchGroups(queue).filter((g) => !pid || g.pid === pid);
+  // The batch queue separately (not started alone; packed with queue.mjs batch pack). Filtered: the groups that hold a
+  // matching task.
+  const batchGr = batchBase.filter((g) => !filt || g.tasks.some(keep));
   if (batchGr.length) {
     const n = batchGr.reduce((s, g) => s + g.count, 0);
     const readyOnes = batchGr.filter((g) => g.ready).length;
@@ -282,11 +316,11 @@ export function cmdShow() {
     );
     for (const g of batchGr) console.log(cut(`  ${batchGroupLine(g)}`, WIDTH));
     // IN-10b #46: when nothing but the batch queue is left, the next step in one line (lib/logic/batch.js).
-    const next = require('./lib/logic/batch.js').batchOnlyLine(queue, { pid, cli: CLI });
+    const next = filt ? null : require('./lib/logic/batch.js').batchOnlyLine(queue, { pid, cli: CLI });
     if (next) console.log(next);
   }
   // Work registered outside the queue (external add) separately; it owns files, but is not work in the queue.
-  const registered = queue.tasks.filter((o) => L.isExternalRow(o) && o.status === 'external');
+  const registered = registeredBase.filter((o) => keep(externalRow(o)));
   if (registered.length) {
     console.log(
       `\nOUTSIDE QUEUE (${registered.length}, registered with external add; owns the files until ravenseat external done "<name>"):`,
@@ -302,6 +336,8 @@ export function cmdShow() {
       );
     }
   }
+  // A filtered show ends with its rows: the status, focus, budget and waits lines below are the unfiltered view's.
+  if (filt) return;
   const usage = dailyUsageFor(queue);
   const t = L.state(queue, usage, { uncommitted, cursor: readCursor(), load: measureLoad() });
   console.log(`\n${L.stateLine(t)}`);

@@ -158,13 +158,21 @@ function byFileCandidate(o) {
   );
 }
 
+/**
+ * FILL-MSG-1: an id whose mission file already exists is taken, also when no task carries it (a cancelled or undone
+ * pack left the file): batchPackExecute refuses to write over it, so the auto ids skip it.
+ */
+function missionTaken(id) {
+  return fs.existsSync(path.join(FOLDER, 'mission', `${id}.md`));
+}
+
 /** A free id for a by-file package: the project's first prefix + "F<n>" (VA-F1), otherwise BYFILE-<n>. */
-function byFileId(pid, register, used) {
+function byFileId(pid, register, used, taken = missionTaken) {
   const pre = register?.[pid]?.prefixes?.[0];
   const base = pre ? (/[-._]$/.test(pre) ? pre : `${pre}-`) : 'BYFILE-';
   for (let n = 1; ; n++) {
     const id = `${base}F${n}`;
-    if (!used.has(id)) return id;
+    if (!used.has(id) && !taken(id)) return id;
   }
 }
 
@@ -342,7 +350,7 @@ export function cmdBatch() {
     cmdBatchByFile(a.includes('--execute'));
   } else if (a.includes('--auto')) {
     const execute = a.includes('--execute');
-    const proposed = L.batchSuggestion(read());
+    const proposed = L.batchSuggestion(read(), { taken: missionTaken });
     if (!proposed.length) {
       console.log('No groups in the batch queue are ready for packing.');
     } else if (!execute) {
@@ -356,7 +364,7 @@ export function cmdBatch() {
         );
     } else {
       // All the proposals in one write under the lock: all or nothing (the proposals are recomputed inside the lock).
-      const r = batchPackExecute((queue) => L.batchSuggestion(queue).map((f) => ({ ...f, title: null })));
+      const r = batchPackExecute((queue) => L.batchSuggestion(queue, { taken: missionTaken }).map((f) => ({ ...f, title: null })));
       for (const p of r) printExecuted(p);
     }
   } else {

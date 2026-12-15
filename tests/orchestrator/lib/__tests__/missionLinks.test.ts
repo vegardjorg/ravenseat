@@ -300,13 +300,16 @@ const readFirstOf = (text: string) => {
   for (let k = i + 1; k < lines.length && lines[k].trim(); k++) out.push(lines[k]);
   return out;
 };
+/** The same list without the TOKEN-15B size and tier notes, for the placing tests. */
+const plainFirstOf = (text: string) => readFirstOf(text).map((l) => l.replace(/ \(lines: [^)]*\)$/, ''));
 
-// The missions made by the code before this step (main 8876550) for the two tasks without links, with the head sha
-// replaced by <HEAD>. The new code must make the very same bytes.
+// The missions for the two tasks without links, with the head sha replaced by <HEAD>: first made by main 8876550, then
+// changed once on purpose by TOKEN-15B (read-first tiers in the "(lines: …)" notes; the protocol's per-track part under
+// its own heading after the list). A task without links still reads nothing extra.
 const GOLDEN_NONE =
-  '# TRACK T-NONE (Task T-NONE)\n\nRead these in your first turn, all in the same turn:\n- src/a.js\n- docs/plan.md § 1 (line 3–4)\n- docs/spec.md\n\nMigration block: none (the project has no migration flow)\n\nProtocol: branch queue/T-NONE from <HEAD>, track T-NONE, block none (the project has no migration flow).\n\n\n## TRACK T-NONE (Task T-NONE; source: review of X, finding M1; class D, estimate 39 min)\n\n**Ownership in the queue:** files src/a.js; DB none; shared patch none. Do not touch anything other tasks in the queue own; if you need to, report it (SendMessage) instead of editing it.\n\n**WARNING from the queue (work outside the queue): your owned files have changed outside the queue since the task was added (unknown time).** The mission may be outdated. Read the diff before you build on, and write in the report what no longer holds:\n- `src/a.js` in <SHA> "start": `git show <SHA> -- src/a.js`\n\n## Mission\n\nChange src/a.js. Read docs/plan.md § 1 (line 3–4) and docs/spec.md first.\n';
+  '# TRACK T-NONE (Task T-NONE)\n\nRead these in your first turn, all in the same turn:\n- src/a.js (lines: 1; must read)\n- docs/spec.md (lines: 7; must read)\n- docs/plan.md § 1 (line 3–4) (lines: 7 in all; relevant range, widen it when callers or side effects need it)\n\nMigration block: none (the project has no migration flow)\n\n## SHARED PROTOCOL, THE PART FOR THIS TRACK (binding)\n\nProtocol: branch queue/T-NONE from <HEAD>, track T-NONE, block none (the project has no migration flow).\n\n## TRACK T-NONE (Task T-NONE; source: review of X, finding M1; class D, estimate 39 min)\n\n**Ownership in the queue:** files src/a.js; DB none; shared patch none. Do not touch anything other tasks in the queue own; if you need to, report it (SendMessage) instead of editing it.\n\n**WARNING from the queue (work outside the queue): your owned files have changed outside the queue since the task was added (unknown time).** The mission may be outdated. Read the diff before you build on, and write in the report what no longer holds:\n- `src/a.js` in <SHA> "start": `git show <SHA> -- src/a.js`\n\n## Mission\n\nChange src/a.js. Read docs/plan.md § 1 (line 3–4) and docs/spec.md first.\n';
 const GOLDEN_ORIGIN =
-  '# TRACK T-ORIGIN (Task T-ORIGIN)\n\nRead these in your first turn, all in the same turn:\n- src/a.js\n- docs/plan.md § 1 (line 3–4)\n- docs/spec.md\n- docs/plan.md § 2 (line 6–7)\n\nMigration block: none (the project has no migration flow)\n\nProtocol: branch queue/T-ORIGIN from <HEAD>, track T-ORIGIN, block none (the project has no migration flow).\n\n\n## TRACK T-ORIGIN (Task T-ORIGIN; source: docs/plan.md § 2 (line 6–7); class D, estimate 39 min)\n\n**Ownership in the queue:** files src/a.js; DB none; shared patch none. Do not touch anything other tasks in the queue own; if you need to, report it (SendMessage) instead of editing it.\n\n**WARNING from the queue (work outside the queue): your owned files have changed outside the queue since the task was added (unknown time).** The mission may be outdated. Read the diff before you build on, and write in the report what no longer holds:\n- `src/a.js` in <SHA> "start": `git show <SHA> -- src/a.js`\n\n## Mission\n\nChange src/a.js. Read docs/plan.md § 1 (line 3–4) and docs/spec.md first.\n';
+  '# TRACK T-ORIGIN (Task T-ORIGIN)\n\nRead these in your first turn, all in the same turn:\n- src/a.js (lines: 1; must read)\n- docs/spec.md (lines: 7; must read)\n- docs/plan.md § 1 (line 3–4) (lines: 7 in all; relevant range, widen it when callers or side effects need it)\n- docs/plan.md § 2 (line 6–7) (lines: 7 in all; relevant range, widen it when callers or side effects need it)\n\nMigration block: none (the project has no migration flow)\n\n## SHARED PROTOCOL, THE PART FOR THIS TRACK (binding)\n\nProtocol: branch queue/T-ORIGIN from <HEAD>, track T-ORIGIN, block none (the project has no migration flow).\n\n## TRACK T-ORIGIN (Task T-ORIGIN; source: docs/plan.md § 2 (line 6–7); class D, estimate 39 min)\n\n**Ownership in the queue:** files src/a.js; DB none; shared patch none. Do not touch anything other tasks in the queue own; if you need to, report it (SendMessage) instead of editing it.\n\n**WARNING from the queue (work outside the queue): your owned files have changed outside the queue since the task was added (unknown time).** The mission may be outdated. Read the diff before you build on, and write in the report what no longer holds:\n- `src/a.js` in <SHA> "start": `git show <SHA> -- src/a.js`\n\n## Mission\n\nChange src/a.js. Read docs/plan.md § 1 (line 3–4) and docs/spec.md first.\n';
 
 /**
  * U5: every mission now ends with the checklist (missionText.js missionChecklist), added after the golden bytes; the
@@ -337,7 +340,7 @@ describe('make-mission: the task links in the read-first list (queue -> trackFil
 
   it('plan sources come first with line ranges; history is left out; ignored and main-only files are absolute; private is a line', () => {
     const m = p.missionFor('T-PLAN');
-    expect(readFirstOf(m.text)).toEqual([
+    expect(plainFirstOf(m.text)).toEqual([
       '- docs/plan.md:6-7',
       `- ${abs('docs/internal/notes.md')}:3-4`,
       `- ${abs('docs/fresh.md')}`,
@@ -350,18 +353,22 @@ describe('make-mission: the task links in the read-first list (queue -> trackFil
 
   it('the task own sources narrow the plan', () => {
     const m = p.missionFor('T-NARROW');
-    expect(readFirstOf(m.text)).toEqual([
+    expect(plainFirstOf(m.text)).toEqual([
       '- docs/spec.md:6-7',
-      // The mission's own paths follow in their own order (the whole spec.md stays: the link reads only § 2).
+      // The mission's own paths follow (the whole spec.md stays: the link reads only § 2), in tiers (TOKEN-15B): the
+      // whole small files are must reads, the section a relevant range after them.
       '- src/a.js',
-      '- docs/plan.md § 1 (line 3–4)',
       '- docs/spec.md',
+      '- docs/plan.md § 1 (line 3–4)',
     ]);
+    // The task's own link is a must read with its range.
+    expect(readFirstOf(m.text)[0]).toMatch(/^- docs\/spec\.md:6-7 \(lines: \d+ in all; must read: this range\)$/);
+    expect(readFirstOf(m.text)[3]).toMatch(/; relevant range, widen it when callers or side effects need it\)$/);
   });
 
   it('a mission path the worktree will not have gets a path that works; a private one gets the private line', () => {
     const m = p.missionFor('T-MAIN');
-    expect(readFirstOf(m.text)).toEqual([
+    expect(plainFirstOf(m.text)).toEqual([
       '- src/a.js',
       `- ${abs('docs/fresh.md')}`,
       `- ${abs('docs/internal/notes.md')} § 2 (line 6–7)`,
@@ -373,7 +380,7 @@ describe('make-mission: the task links in the read-first list (queue -> trackFil
 
   it('the cap of 12 is shared between the plan links and the mission paths', () => {
     const m = p.missionFor('T-CAP');
-    const list = readFirstOf(m.text);
+    const list = plainFirstOf(m.text);
     expect(list).toHaveLength(O.READ_FIRST_MAX);
     expect(list.slice(0, 11)).toEqual(Array.from({ length: 11 }, (_, i) => `- docs/d${i}.md:3-4`));
     expect(list[11]).toBe('- src/a.js');
@@ -388,12 +395,12 @@ describe('make-mission: a CLAUDE.queue.md the worktree lacks is named by its mai
 
   it('a gitignored CLAUDE.queue.md comes first with its absolute path', () => {
     const p = project('ignored');
-    expect(readFirstOf(p.missionFor('T-NONE').text)[0]).toBe(`- ${absIn(p.root)}`);
+    expect(plainFirstOf(p.missionFor('T-NONE').text)[0]).toBe(`- ${absIn(p.root)}`);
   });
 
   it('an untracked (never committed) one gets the same line', () => {
     const p = project('untracked');
-    expect(readFirstOf(p.missionFor('T-NONE').text)[0]).toBe(`- ${absIn(p.root)}`);
+    expect(plainFirstOf(p.missionFor('T-NONE').text)[0]).toBe(`- ${absIn(p.root)}`);
   });
 
   it('a tracked one changes nothing: the mission is byte-identical to the golden one', () => {

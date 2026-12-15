@@ -291,4 +291,40 @@ describe('queue.mjs: add/edit reject, state/show give notices, resolve writes th
     expect(t[0].text).toMatch(/^OWNER_ANSWER SP-M8d \(\d{4}-\d\d-\d\d\): \(a\) tear down$/);
     expect(readQueue().resolved).toEqual(['SP-M8d']);
   });
+
+  // cicd-RV17 (review rest from PERM-12C): the real cmdResolve after the --owner-said split, not a copy of its id
+  // filter (lib/__tests__/approvalAsk.test.ts holds only the split helper).
+  it('resolve --choice --by owner --owner-said resolves the one id and keeps the owner line out of the ids', () => {
+    seedQueue(folder, {
+      extra: {
+        question: { 'SETTINGS-CUT-B': { type: 'question', text: 'Cut the settings?', choices: ['Keep it', 'Cut it'], added_at: T1 } },
+      },
+    });
+    const r = run(['resolve', 'SETTINGS-CUT-B', '--choice', '1', '--by', 'owner', '--owner-said', 'owner 11.12 standing rule: keep it']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/^Resolved: SETTINGS-CUT-B \(choice: Keep it\)$/m);
+    expect(`${r.out}${r.error}`).not.toMatch(/standing rule/);
+    const q = readQueue() as Queue & { resolutions?: Record<string, { answer?: string }> };
+    expect(Object.keys(q.resolutions ?? {})).toEqual(['SETTINGS-CUT-B']);
+    expect(q.resolutions?.['SETTINGS-CUT-B']?.answer).toBe('Keep it');
+  });
+
+  // TOKEN-14 (lib/showArgs.js; the rules in lib/__tests__/showArgs.test.ts): the CLI smoke for show's flag check and filter.
+  it('show --full --grep x exits 2 with one line; show --filter TOKEN prints only the matching rows', () => {
+    seedQueue(folder, { tasks: [up('TOKEN-14'), up('TOKEN-8'), up('OTHER-1')] });
+    const bad = run(['show', '--full', '--grep', 'x']);
+    expect(bad.code).toBe(2);
+    expect(bad.out).toBe('');
+    expect(bad.error.trim().split('\n')).toHaveLength(1);
+    expect(bad.error).toMatch(/^show: unknown flag --grep .*Example: ravenseat show --filter TOKEN/);
+    const hit = run(['show', '--filter', 'TOKEN']);
+    expect(hit.code, hit.error).toBe(0);
+    expect(hit.out).toMatch(/^TOKEN-14\s/m);
+    expect(hit.out).toMatch(/^TOKEN-8\s/m);
+    expect(hit.out).not.toContain('OTHER-1');
+    expect(hit.out).toContain('show --filter "TOKEN": 2 of 3 row(s) match.');
+    const none = run(['show', '--full', '--filter', 'zzzqq']);
+    expect(none.code).toBe(0);
+    expect(none.out.trim()).toBe('show: 0 of 3 row(s) match --filter "zzzqq".');
+  });
 });

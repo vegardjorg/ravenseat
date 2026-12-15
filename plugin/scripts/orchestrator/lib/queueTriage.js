@@ -312,12 +312,41 @@ function ownerChoice(queue, questionId, answer, { by = null, now = new Date().to
   return { id: o.id, action: 'none', error: null };
 }
 
-/** The short message the orchestrator starts the triage agent with. "track <id>" ties its cost to the task. */
-function triageMessage(id, promptPath) {
+/**
+ * TOKEN-18 (plans/tokenoptimalisering-arkitektur-2026-12-13.md L12): the answer budget follows the rows the prompt asks
+ * for, not one fixed cap. The triage is its line and at most 5 short lines; the plan review adds its own line and at
+ * most 5 notes, each with a file:line; a zone task adds the 3 reversibility answers. About 130 characters a row, rounded
+ * to the nearest 100: 800 for a triage alone (as before), 1,600 with a PLANREVIEW part, 2,000 with a zone too. Measured
+ * 13.12: 18 of 23 answers with a PLANREVIEW part went over 800.
+ */
+const ROW_CHARS = 130;
+const ANSWER_ROWS = Object.freeze({ triage: 6, plan: 6, zone: 3 });
+function answerBudget({ plan = false, zones = [] } = {}) {
+  const rows = ANSWER_ROWS.triage + (plan ? ANSWER_ROWS.plan + (Array.isArray(zones) && zones.length ? ANSWER_ROWS.zone : 0) : 0);
+  return Math.round((rows * ROW_CHARS) / 100) * 100;
+}
+
+/**
+ * The short message the orchestrator starts the triage agent with. "track <id>" ties its cost to the task.
+ * `planReview` ({ zones }) when the prompt has the plan review part: the larger budget (answerBudget).
+ */
+function triageMessage(id, promptPath, { planReview = null } = {}) {
+  const budget = answerBudget({ plan: !!planReview, zones: planReview?.zones ?? [] });
   return (
     `You are the triage helper for track ${id} in the work queue (read only, a short check before the track starts). ` +
-    `Your mission is in ${promptPath}: read it first. Answer with the TRIAGE line first, at most approx. 800 characters.`
+    `Your mission is in ${promptPath}: read it first. Answer with the TRIAGE line first, at most approx. ` +
+    `${budget.toLocaleString('en-US')} characters${planReview ? ' (the TRIAGE and the PLANREVIEW part)' : ''}.`
   );
+}
+
+/**
+ * One triage step's plan review part and agent (cli/triage.mjs writeTriageSteps): `step` is a triageCandidates entry
+ * ({ id, plan, zones }). planReview is null without a plan part; the agent's message carries the matching budget.
+ * @returns {{ planReview: { zones: object[] }|null, agent: { id: string, subagent_type: string, prompt: string, message: string } }}
+ */
+function triageStep(step, promptPath) {
+  const planReview = step?.plan ? { zones: step.zones ?? [] } : null;
+  return { planReview, agent: { id: step.id, subagent_type: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview }) } };
 }
 
 /**
@@ -330,6 +359,7 @@ function triagePrompt(o, { reason, base, head = null, missionText = null, missio
   const PR = require('./planReview.js');
   const list = (x) => (Array.isArray(x) && x.length ? x.map((f) => `- \`${f}\``).join('\n') : '- (none listed)');
   const bonus = (Array.isArray(o.bonus) ? o.bonus : []).map((b) => `- ${b.time}: ${b.text}`);
+  const budget = answerBudget({ plan: !!planReview, zones: planReview?.zones ?? [] }).toLocaleString('en-US');
   return [
     `# Intake triage: ${o.id}`,
     '',
@@ -354,6 +384,10 @@ function triagePrompt(o, { reason, base, head = null, missionText = null, missio
     '',
     '## Answer',
     '',
+    // TOKEN-18: the budget by the rows asked for; the repeated intro and task text go before any evidence is cut.
+    `At most about ${budget} characters. Do not repeat the task, the mission or this prompt, and no closing prose:`,
+    'shorten that before you shorten the evidence (`file:line`).',
+    '',
     'First line exactly one of:',
     '',
     '- `TRIAGE ready`: still needed, and the mission fits the code as it is now.',
@@ -368,6 +402,8 @@ function triagePrompt(o, { reason, base, head = null, missionText = null, missio
           `in one command: ${PR.recordHint(ravenseat, o.id).replace('--verdict <...>', '--verdict <ready|done|stale|adjust> --note "<your note>"')}.`,
           '',
           ...PR.promptLines({ zones: planReview.zones ?? [] }),
+          // TOKEN-18: an earlier ask that named no file comes back here, quoted.
+          ...PR.clarifyLines(o),
         ]
       : [
           'Then at most 5 short lines. The orchestrator records it:',
@@ -419,6 +455,10 @@ module.exports = {
   recordVerdict,
   ownerChoice,
   triageMessage,
+  answerBudget,
+  ANSWER_ROWS,
+  ROW_CHARS,
+  triageStep,
   triagePrompt,
   verdictStatistics,
   whenText,

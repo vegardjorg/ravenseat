@@ -87,6 +87,16 @@ const ROWS: Row[] = [
   ['a protected file the mission names only to forbid it', T({ mission: 'Fix the board. Do not touch apps/x.js.' }), 'apps/x.js', { protectedPaths: ['apps/'] }, 'ask', /does not name/],
   ['M2: a proposal gets no protected file before the owner approves it', T({ status: 'proposed' }), 'plugin/scripts/orchestrator/cli/doctorRepo.mjs', {}, 'ask', /proposal/],
   ['M2: a proposal still gets a free file', T({ status: 'proposed' }), 'src/app.js', {}, 'grant', /not protected/],
+  // without-project-RV1 (GRANT-FILTER-1 review L1/L2): the code that runs or reads the gates and reviews is hard
+  ['the quick gate', T(), 'plugin/scripts/orchestrator/lib/quickGate.js', {}, 'ask', /gates and reviews/],
+  ['the test-weakening check', T(), 'plugin/scripts/orchestrator/lib/testWeakening.js', {}, 'ask', /gates and reviews/],
+  ['the review signals', T(), 'plugin/scripts/orchestrator/lib/reviewSignals.js', {}, 'ask', /gates and reviews/],
+  ['gates.mjs', T(), 'plugin/scripts/orchestrator/gates.mjs', {}, 'ask', /gates and reviews/],
+  ['the merge checks', T(), 'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs', {}, 'ask', /gates and reviews/],
+  ['scripts/test-changed.mjs when scripts/ is protected', T(), 'scripts/test-changed.mjs', { protectedPaths: WIDE }, 'ask', /gates and reviews/],
+  ['the shipped CI template', T(), 'plugin/templates/ci-github.yml', { protectedPaths: WIDE }, 'ask', /gates and reviews/],
+  ['L2 parser differential: apps/x.json named, apps/x.js only forbidden', T({ mission: 'Edit apps/x.json. Do not touch apps/x.js.' }), 'apps/x.js', { protectedPaths: ['apps/'] }, 'ask', /does not name/],
+  ['apps/x.js named, apps/x.json only forbidden: x.js is still named', T({ mission: 'Edit apps/x.js. Do not touch apps/x.json.' }), 'apps/x.js', { protectedPaths: ['apps/'] }, 'grant', /named in the mission/],
   // refuse: never granted, never asked
   ['a hotspot', T(), 'src/routes.js', { isHotspot: (p: string) => p === 'src/routes.js' }, 'refuse', /hotspot/],
   ['another active task\'s file', T(), 'plugin/scripts/orchestrator/cli/doctorRepo.mjs', { tasks: [{ id: 'B-1', status: 'running', owned_files: ['plugin/scripts/orchestrator/cli/'] }] }, 'refuse', /active task B-1/],
@@ -174,6 +184,22 @@ describe('call site: receive (receiveLines)', () => {
     expect(OFA.receiveLines(t, [], { protectedPaths: STANDARD }).find((l: string) => l.startsWith('OWNED FILES:'))).toContain('cli/y.mjs');
   });
 
+  it('an owner answer\'s add ("owner (answer to Q)") is the owner too; "owner bot" is not (review L1/L3)', () => {
+    const t = T({
+      status: 'review',
+      owned_files: ['plugin/scripts/orchestrator/lib/inspectionRows.js', 'plugin/scripts/orchestrator/cli/y.mjs', 'plugin/scripts/orchestrator/cli/w.mjs'],
+      remarks: [
+        `2026-12-13T02:00:00.000Z ${OFA.addedRemark(['plugin/scripts/orchestrator/cli/y.mjs'], { by: 'owner (answer to Q-GF-1-FILES)' })}`,
+        `2026-12-13T03:00:00.000Z ${OFA.addedRemark(['plugin/scripts/orchestrator/cli/w.mjs'], { by: 'owner bot' })}`,
+      ],
+    });
+    expect(OFA.addedDuringTrack(t)).toEqual(['plugin/scripts/orchestrator/cli/y.mjs', 'plugin/scripts/orchestrator/cli/w.mjs']);
+    const granted = OFA.autoGranted(t, { protectedPaths: STANDARD, autoGrant: AA.grantFor(t, { config: {}, protectedPaths: STANDARD }) });
+    expect(granted.map((g: { path: string }) => g.path)).toEqual(['plugin/scripts/orchestrator/cli/w.mjs']);
+    expect(OFA.isOwnerBy('owner')).toBe(true);
+    expect(OFA.isOwnerBy('owner-ish')).toBe(false);
+  });
+
   it('the grant remark reads back with reasons that hold parentheses and commas', () => {
     const r = OFA.grantedRemark([{ path: 'a/b.js', reason: 'named in the mission of an owner-approved task (x, y)' }, { path: 'c.js', reason: 'r]; s' }]);
     expect(r).toMatch(/^files auto-granted \(during the track, by auto-grant\): /);
@@ -191,6 +217,11 @@ describe('call site: the start and fill question (startChecks)', () => {
     expect(SC.protectedNamedPaths(t, WIDE)).toEqual([]);
     const lines: string[] = SC.warningLines(t, { config: { protectedPaths: WIDE } });
     expect(lines.some((l) => l.startsWith('OWNER QUESTION'))).toBe(false);
+  });
+
+  it('an extensionless file inside a protected folder (.husky/pre-commit, .github/CODEOWNERS) is still a question (review L2)', () => {
+    const t = { id: 'GF-4', class: 'K', owned_files: ['src/a.js'], mission: 'Change .husky/pre-commit and .github/CODEOWNERS.' };
+    expect(SC.protectedNamedPaths(t, STANDARD)).toEqual(['.husky/pre-commit', '.github/CODEOWNERS']);
   });
 
   it('a plausible named file is no question; a hard-list file still is', () => {

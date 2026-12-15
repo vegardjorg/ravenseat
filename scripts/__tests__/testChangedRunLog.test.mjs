@@ -16,8 +16,10 @@ function fakeGit({ branch = null, pointing = '' } = {}) {
 describe('mainTreeRoot', () => {
   it('is the folder of the .git common dir, for the main checkout and a linked worktree alike', () => {
     const main = path.resolve('/repo/main');
-    expect(mainTreeRoot(path.join(main, '.git'))).toBe(main);
-    expect(mainTreeRoot(`${path.join(main, '.git')}\n`)).toBe(main);
+    // The drive letter's case follows the cwd (a staging copy may run from c:\ where the main tree runs from C:\).
+    const same = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : p);
+    expect(same(mainTreeRoot(path.join(main, '.git')))).toBe(same(main));
+    expect(same(mainTreeRoot(`${path.join(main, '.git')}\n`))).toBe(same(main));
   });
 
   it('is null when git gave nothing or the common dir is not a .git folder (a bare repo)', () => {

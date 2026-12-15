@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   loadScanCache,
   pruneScanCaches,
+  SCAN_CACHE_GRACE_MS,
   saveScanCache,
   scanCacheFileIn,
 } from '../../../../scripts/test-changed.mjs';
@@ -84,6 +85,35 @@ describe('scan cache per script version (SCAN-SALT-1)', () => {
     expect(run(dir, SALT_B)).toEqual({ hits: 3, misses: 0 });
     run(dir, SALT_A);
     expect(cacheFiles(dir).sort()).toEqual(['test-pick-scan-aaaaaaaa.json', 'test-pick-scan-bbbbbbbb.json']);
+  });
+
+  it('cicd-RV4: three versions in use at once keep all three caches within the grace time, and hit on every run', () => {
+    const dir = tmpDir();
+    for (const s of [SALT_A, SALT_B, SALT_C]) run(dir, s);
+    expect(cacheFiles(dir)).toHaveLength(3);
+    for (const s of [SALT_A, SALT_B, SALT_C]) expect(run(dir, s)).toEqual({ hits: 3, misses: 0 });
+    // once a version has not been used for longer than the grace time, the prune drops it
+    const old = new Date(Date.now() - SCAN_CACHE_GRACE_MS - 60_000);
+    fs.utimesSync(scanCacheFileIn(dir, SALT_A), old, old);
+    run(dir, SALT_C);
+    expect(cacheFiles(dir).sort()).toEqual(['test-pick-scan-bbbbbbbb.json', 'test-pick-scan-cccccccc.json']);
+  });
+
+  it('cicd-RV4: an old leftover temp file of a failed save is removed; a fresh one (a save in flight) is not', () => {
+    const dir = tmpDir();
+    run(dir, SALT_A);
+    const folder = path.join(dir, 'ravenseat');
+    const oldTmp = path.join(folder, 'test-pick-scan-aaaaaaaa.json.123.1700000000000.tmp');
+    const freshTmp = path.join(folder, 'test-pick-scan-bbbbbbbb.json.456.1700000000001.tmp');
+    const unrelated = path.join(folder, 'other.json.1.2.tmp');
+    for (const f of [oldTmp, freshTmp, unrelated]) fs.writeFileSync(f, '{}');
+    const old = new Date(Date.now() - SCAN_CACHE_GRACE_MS - 60_000);
+    fs.utimesSync(oldTmp, old, old);
+    fs.utimesSync(unrelated, old, old);
+    pruneScanCaches(scanCacheFileIn(dir, SALT_A));
+    expect(fs.existsSync(oldTmp)).toBe(false);
+    expect(fs.existsSync(freshTmp)).toBe(true);
+    expect(fs.existsSync(unrelated)).toBe(true);
   });
 
   it('pruning a missing folder or file never throws', () => {

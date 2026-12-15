@@ -691,6 +691,8 @@ function resolveOne(file, stages, current) {
     const text = current();
     return text == null ? { ok: false, reason: 'could not read the conflicted file' } : mergeIn18n(base, ours, theirs, text);
   }
+  const ratchet = require('./lib/ratchetMerge.js');
+  if (ratchet.isRatchetBaseline(file)) return ratchet.mergeRatchet(base, ours, theirs);
   if (file.endsWith('.json')) return { ok: false, reason: 'JSON outside locales/ is resolved by hand' };
   return mergeText(file, base, ours, theirs);
 }

@@ -27,6 +27,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat status [--gates|--runs|--agents|--all] [--json]` shows running and queued gate runs (kind, test files, elapsed, slot or position, planned versus running test level), wait-mode runs with their next command, and where each active task waits, from the queue's own data.
 - ravenseat add --rules prints the queue rules (mode, projects, required fields, size and value limits, batch rule) from the live config, and an add refusal carries the same block and says a batch was checked together with none written.
 - docs/start-here.md, a short start page with Ravenseat in one minute, a setup checklist, the top 10 stuck points as symptom and fix, and bug reporting by link, with an opt-in gh submit only when the user asks.
+- `ravenseat draft-result <id> --judgement <json file>` builds the whole track-result.md in one call from git, the gate runs and the track's judgement; a missing gate run stays TODO and a red one keeps status from DONE.
+- `ravenseat gates --health` counts a red then green run on the same clean commit as rerun green, apart from flaky, and names the files of partly green file reruns.
+- `ravenseat heavy --now -- npx vitest run <files>` runs a targeted test run (1 to 10 files) at once without a machine slot and prints the short result format with the real exit code; a flaky conflict-prediction test no longer depends on machine load.
 
 ### Changed
 - The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
@@ -54,6 +57,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch` holds the merge lock only for the fast-forward and done steps, so other merges are no longer held up while its staging gates and culprit search run; the base tip is checked again under the lock.
 - the rescue pulse's stall offer (guard B-2) is folded into the stuck sweep (B-1), so a stall is reported once; the sweep now also names a delivery its receive has not finished and a gate slot holder with no progress, and `rescue.offer` is gone.
 - with approvals.ask off, an owner answer call (resolve, decide --seen, plan, catalog with --by owner) that lacks --owner-said is now refused at once with the fix, instead of opening a dialog that waits for you.
+- track prompts start with the static part of the shared protocol, the same bytes for every track of a class, and the read-first list is sorted into must read, relevant range and other reference.
+- show refuses an unknown flag in one line (exit 2) and takes --filter <text> or --ids <a,b> to print only matching rows; every add refusal now carries the queue rules
+- the reviewer answer budget follows the review's acceptance criteria and checklist points (1,500 to 3,000 characters), and a delta review prompt names the functions the fix round changed.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.
@@ -83,6 +89,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a mission file in a queue data folder outside the project (QUEUE_DIR, a temp copy) is read again by batch pack, the prompt build, add and cloud-package; the mission path name, link and containment rules still apply there.
 - after a compaction the stop or drain state, active tasks, next decision and owner messages always fit; rules, questions, handover and queue view have their own caps, and other sessions keep their reminder state.
 - an away loop started with `pulse-check --until HH:MM` now ends once that time has passed, and `ravenseat undo` says plainly when the merge lock has no holder and how to clear it.
+- a plan review ask that names no file goes back to the triage helper for clarification instead of counting as ok (after 2 rounds it becomes one owner question), the file reference is read from a FILES line first, and a triage with a PLANREVIEW part gets an answer budget sized to its rows (1,600 characters, 2,000 with a zone) instead of 800.
+- fill's quota notice no longer caps or says "at most N tracks last until the reset" when the pace lasts past the reset; batch pack --auto skips ids whose mission file exists; gate and review code joins the owned-files hard list, a "do not touch" path is read as a whole token, an owner answer's file add no longer shows as AUTO-GRANTED, and edit --json no longer writes an approval record.
+- a GATE line that only reports a GREEN gate or a gate timeout no longer becomes a gate proposal at receive; a conflict in a ratchet baseline file (*.baseline.json) is merged by value, keeping both tightenings and never loosening.
+- the F-216 todo guard test no longer throws while the gap is open, so CI no longer names its "removals: []" line as the cause of a red npm test; a new guard test keeps every todo case in tests/guards quiet in TAP.
+- a CI job's failure signature no longer picks a passing test line with gh's caret colors, a red precheck check names its first error line, and guard tests stop new wall-clock bounds and BELOW_NORMAL waits in tests (INSP-32..35).
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.

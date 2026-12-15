@@ -11,6 +11,7 @@
 //     from helpers/, fixtures/ or redteam, a fake timer, ...) is an error unless the file says it is an E2E file with a
 //     /* e2e-ok: <reason> */ comment. The signs are read from scripts/test-pools.mjs, never copied, so the rule and the
 //     pool split agree. Files that were in the E2E pool when the rule came are listed in BASELINE (no mass edits).
+//     A BASELINE file with no sign left is reported as a stale entry (cicd-RV4), so the list only shrinks.
 //   - unit-test-size (warn): a test file past 600 lines or with more than 5 process starts (in code: a start in a
 //     string or a comment is not counted, codeOnly).
 // The .ts tests have no TypeScript parser in this repo, so textParser hands ESLint an empty program and the rules read
@@ -159,14 +160,21 @@ const noSpawn = {
     schema: [{ type: 'object', properties: { baseline: { type: 'array', items: { type: 'string' } } }, additionalProperties: false }],
     messages: {
       sign: '{{sign}} moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /* e2e-ok: <reason> */',
+      stale: '{{file}} has no UNIT_SIGNS sign any more, so it is in the unit pool: remove it from BASELINE in eslint-rules/no-spawn-in-unit-tests.mjs, so the list only shrinks',
     },
   },
   create(context) {
     const p = repoPath(context);
     if (!inLibTests(p)) return {};
     const baseline = new Set(context.options[0]?.baseline ?? []);
-    if (baseline.has(p.slice(LIB_TESTS.length + 1))) return {};
     const text = context.sourceCode.text;
+    const name = p.slice(LIB_TESTS.length + 1);
+    // cicd-RV4 (TEST-LEVEL-1 review): a baseline file that lost its last sign is a stale entry; left in, it would
+    // exempt the file again the day a sign comes back. Reported once, at the top of the file.
+    if (baseline.has(name)) {
+      if (UNIT_SIGNS.test(text)) return {};
+      return { Program() { context.report({ loc: { line: 1, column: 0 }, messageId: 'stale', data: { file: name } }); } };
+    }
     if (E2E_OK.test(text)) return {};
     return {
       Program() {
@@ -237,7 +245,6 @@ export const BASELINE = [
   'addFilesQuestion.test.ts',
   'agentGuard.test.ts',
   'allowlistSecrets.test.ts',
-  'antigravityHooks.test.ts',
   'approvalWaitPrompts.test.ts',
   'askBundle.test.ts',
   'atomicWriteCleanup.test.ts',
@@ -256,7 +263,6 @@ export const BASELINE = [
   'claudeFolder.test.ts',
   'claudeOwnerPending.test.ts',
   'claudeTranscriptPaths.test.ts',
-  'clientCodexBridge.test.ts',
   'commsStats.test.ts',
   'compactCount.test.ts',
   'configDuplicateKeys.test.ts',

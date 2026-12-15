@@ -1233,9 +1233,8 @@ describe('OWNER-SAID: the owner\'s confirming chat line', () => {
     const { args, said } = AA.ownerSaidSplit(argv);
     expect(said).toBe('owner 11.12 standing rule: keep it');
     expect(args).toEqual(['resolve', 'SETTINGS-CUT-B', '--choice', '1', '--by', 'owner']);
-    // cmdResolve's ids: the words after the command that are no flag and no value of --answer, --by or --choice.
-    const ids = args.slice(1).filter((x: string, i: number, l: string[]) => !x.startsWith('--') && !['--answer', '--by', '--choice'].includes(l[i - 1]));
-    expect(ids).toEqual(['SETTINGS-CUT-B']);
+    // cicd-RV17: the real cmdResolve on this argv (not a copy of its id filter) runs in
+    // lib/__tests__/queueAnswer.test.ts (cicd-RV17 case), so a change there or in cli/context.mjs is caught.
   });
   it('with approvals.ask off the flag adds no question; on, --by owner asks as before', () => {
     const line = `${R} approve T-1 --by owner --owner-said "yes, approve T-1"`;

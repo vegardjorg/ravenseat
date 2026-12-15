@@ -20,8 +20,18 @@
 //   notes   the note goes into the mission as an addition (the bonus, "PLAN REVIEW notes"), then the task can start.
 //   ask     advisory (the default): the same as notes. block (planReview.mode, off by default since it stops work): an
 //           owner question planreview-<id> with choices (Keep and start anyway, Rewrite); the task waits on it.
-// A note that names no file (RETRIAGE-1: a file:line or a path, the line number optional) is dropped (recorded as ok
-// with a remark): a vague note costs the track more than it gives.
+// A notes answer that names no file (RETRIAGE-1: a file:line or a path, the line number optional) is dropped (recorded
+// as ok with a remark): a vague note costs the track more than it gives. An ASK that names no file is never ok
+// (TOKEN-18, plans/tokenoptimalisering-arkitektur-2026-12-13.md L12): a shortened answer can lose the file and still
+// carry a real owner point, so it goes back for clarification. It is recorded (plan_review.clarify, the note kept) but
+// does not count as a review: the task stays a triage candidate, does not start, and the next prompt asks the helper to
+// name the file (clarifyLines) or answer ok or notes. At most CLARIFY_MAX (2) such rounds: the next ask without a file
+// goes to the owner as one question (planreview-<id>, in every mode) instead of a new triage run, so a vague ask never
+// loops and its point is not lost.
+// Which files an answer names (review round 2): the structured field first, a `FILES: <path[:line]>, ...` line in the
+// note or the --plan-files flag (fileRefs); the NAMES_FILE regex on the free note only when neither is there. The
+// answer is measured (NOTE_MAX, the file test) after its echo is cut: the PLANREVIEW and TRIAGE words, the task title and
+// the prompt's intro quoted back (stripEcho), so a repeated task text that names a file never makes a vague ask count.
 //
 // Pure logic (no file I/O). Used by lib/queueTriage.js and cli/triage.mjs. Tested in lib/__tests__/planReview.test.ts.
 // =============================================================
@@ -46,9 +56,55 @@ const NAMES_FILE = new RegExp(
   ].join('|'),
 );
 const NOTE_MAX = 1500;
+/** TOKEN-18: the clarification rounds for an ask that names no file; the next such ask goes to the owner. */
+const CLARIFY_MAX = 2;
+/** One whole file reference (a FILES entry): the NAMES_FILE forms, anchored. */
+const ONE_FILE = new RegExp(`^(?:${NAMES_FILE.source})$`);
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const ms = (s) => (s ? Date.parse(s) : NaN);
+const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+/** The entries of a FILES field ("a.js:12, docs/b.md" or "-"): the ones that name one file, without quotes or marks. */
+function fileList(s) {
+  return oneLine(s)
+    .split(/[\s,;]+/)
+    .map((x) => x.replace(/^[`'"([]+|[`'")\].]+$/g, ''))
+    .filter((x) => ONE_FILE.test(x));
+}
+
+/**
+ * Review round 2: the answer's echo cut before it is measured. The PLANREVIEW and TRIAGE words at the start (the
+ * record command already carries them), the task's title and the prompt's intro quoted back. What is left is the
+ * helper's own point.
+ */
+function stripEcho(text, o = null) {
+  let t = oneLine(text);
+  t = t.replace(/^(?:[`*]*(?:TRIAGE\s+(?:ready|done|stale|adjust)|PLANREVIEW\s+(?:ok|notes|ask))\b[`*]*[\s:.,;-]*)+/i, '');
+  const title = oneLine(o?.title);
+  if (title.length >= 12) t = t.split(title).join(' ');
+  t = t.replace(/You are the `?triage`? helper for (?:task|track) \S+[^.]*\.\s*/gi, ' ');
+  return t.replace(/\s+/g, ' ').replace(/^[\s:;,.-]+/, '').trim();
+}
+
+/**
+ * Which files the answer names (review round 2): the structured field first, then the regex as the fallback.
+ * `files` (--plan-files) and a `FILES: ...` tail in the note are the structured field; with one of them, only its
+ * entries count (`FILES: -` = none). Without either, the NAMES_FILE regex on the note (after stripEcho) decides.
+ * @returns {{ text: string, files: string[]|null, names: boolean }} text: the note without the FILES tail and the echo;
+ *   files: the structured entries (null = no structured field); names: does the answer name a file
+ */
+function fileRefs(note, { files = null, task = null } = {}) {
+  const raw = oneLine(note);
+  // Case-sensitive on purpose: prose such as "two files: a.js and b.js" is no structured field.
+  const m = raw.match(/(?:^|\s)`?FILES:`?\s*(.*)$/);
+  const text = stripEcho(m ? raw.slice(0, m.index) : raw, task);
+  const given = Array.isArray(files) ? files.join(', ') : files;
+  const structured = m != null || (given != null && oneLine(given) !== '');
+  if (!structured) return { text, files: null, names: NAMES_FILE.test(text) };
+  const list = [...new Set([...fileList(given), ...(m ? fileList(m[1]) : [])])];
+  return { text, files: list, names: list.length > 0 };
+}
 
 /**
  * The setup: planReview in queue.config.json over DEFAULTS. A broken value reads as its default.
@@ -70,10 +126,19 @@ function riskReasons(o, setup, zones = []) {
   return out;
 }
 
-/** When the latest plan review counts from (ms): the review, or the owner's keep after it. NaN without one. */
+/** Is the latest plan review an ask that went back for clarification (it named no file)? */
+function needsClarification(o) {
+  const r = o?.plan_review;
+  return isObject(r) && r.clarify === true;
+}
+
+/**
+ * When the latest plan review counts from (ms): the review, or the owner's keep after it. NaN without one, and NaN for
+ * an ask that went back for clarification (TOKEN-18): it is no review yet.
+ */
 function reviewTime(o) {
   const r = o?.plan_review;
-  if (!isObject(r)) return NaN;
+  if (!isObject(r) || r.clarify === true) return NaN;
   return Math.max(...[ms(r.at), ms(r.kept_at)].filter(Number.isFinite), -Infinity);
 }
 
@@ -98,7 +163,30 @@ function needsPlanReview(o, queue, { setup, zones = [], missionMtimeMs = null } 
     const edited = T.lastEdit(o, queue, { missionMtimeMs });
     if (!(Number.isFinite(edited) && edited > reviewed)) return no;
   }
-  return { need: true, reason: `plan review: ${why.join(', ')}` };
+  const again = needsClarification(o) ? ' (the last ask named no file: clarify)' : '';
+  return { need: true, reason: `plan review: ${why.join(', ')}${again}` };
+}
+
+/**
+ * The clarification part of the next triage prompt (TOKEN-18): the ask that named no file, quoted, and what to answer
+ * now. [] when the last review is no clarification.
+ */
+function clarifyLines(o) {
+  if (!needsClarification(o)) return [];
+  const note = String(o.plan_review.note ?? '').slice(0, 600);
+  const round = Number(o.plan_review.clarify_n) || 1;
+  return [
+    '',
+    `### Clarify the last ask (round ${round} of ${CLARIFY_MAX})`,
+    '',
+    'The last plan review answered `PLANREVIEW ask` but named no file, so it did not count and the task did not start.',
+    `Its note: "${note}"`,
+    'Answer the point again with the `file:line` (or the path) it is about, in the `FILES:` line. If you cannot point at',
+    'a file, answer `PLANREVIEW notes` with what you can show, or `PLANREVIEW ok`.',
+    round >= CLARIFY_MAX
+      ? 'This is the last round: another ask without a file goes to the owner as a question, and the task waits on it.'
+      : 'Another ask without a file comes back once more, then it goes to the owner as a question.',
+  ];
 }
 
 /** The plan review part of the triage prompt: the fixed checklist and the answer line. zones: the zone hits. */
@@ -131,13 +219,16 @@ function promptLines({ zones = [] } = {}) {
     '- `PLANREVIEW ok`: nothing on the five points.',
     '- `PLANREVIEW notes`: then the notes, each with `file:line`. They go into the mission for the track.',
     '- `PLANREVIEW ask`: a point the owner should decide before the start (a data model or boundary choice). Then why,',
-    '  with `file:line`.',
+    '  with `file:line`. An ask that names no file does not count: it comes back to you for clarification.',
+    '',
+    'Last line of the PLANREVIEW part, exactly: `FILES: <path or path:line>, ...` with the files the notes or the ask are',
+    'about (`FILES: -` when none). That line decides whether the answer names a file.',
   ];
 }
 
 /** The record line for the orchestrator: the flags of `ravenseat triage` for the plan review. */
 function recordHint(cli, id) {
-  return `\`${cli} triage ${id} --verdict <...> --plan <ok|notes|ask> --plan-note "<its notes>"\``;
+  return `\`${cli} triage ${id} --verdict <...> --plan <ok|notes|ask> --plan-note "<its notes>" --plan-files "<its FILES line>"\``;
 }
 
 /** The owner question id for an ask in block mode: planreview-<id>, then planreview-<id>-2 ... */
@@ -153,67 +244,115 @@ function questionIdFor(queue, id) {
 const CHOICES = Object.freeze(['Keep and start anyway', 'Rewrite']);
 
 /**
- * Records a plan review (`ravenseat triage <id> --plan ok|notes|ask --plan-note "..."`). Mutates the queue (the caller
- * writes it under the lock).
- * @returns {{ error: string|null, question?: string|null, dropped?: boolean, task?: object }}
+ * Records a plan review (`ravenseat triage <id> --plan ok|notes|ask --plan-note "..." [--plan-files "..."]`). Mutates
+ * the queue (the caller writes it under the lock). `files`: the structured file field (--plan-files; fileRefs).
+ * @returns {{ error: string|null, question?: string|null, dropped?: boolean, clarify?: boolean, vague?: boolean, task?: object }}
+ *   clarify: an ask that names no file went back for clarification (TOKEN-18); the task does not start on it.
+ *   vague: the same after CLARIFY_MAX rounds: an owner question instead (question); the task waits on it.
  */
-function recordPlanReview(queue, id, { result, note = null, setup, by = null, now = new Date().toISOString() } = {}) {
+function recordPlanReview(queue, id, { result, note = null, files = null, setup, by = null, now = new Date().toISOString() } = {}) {
   const L = require('./queueLogic.js');
   const o = (queue?.tasks ?? []).find((x) => x.id === id);
   if (!o) return { error: `unknown task ${id}` };
   if (!RESULTS.includes(result)) return { error: `--plan must be ${RESULTS.join(', ')}` };
   if (o.status !== 'waiting') return { error: `${id} has status ${o.status}; a plan review is for a waiting task` };
-  const text = note == null ? '' : String(note).replace(/\s+/g, ' ').trim();
+  // Review round 2: measured after the echo is cut, and the file reference read from the structured field first.
+  const ref = fileRefs(note, { files, task: o });
+  const text = ref.text;
   if (result !== 'ok' && !text) return { error: `--plan ${result} needs --plan-note "..." (each point with file:line)` };
   if (text.length > NOTE_MAX) return { error: `the plan note is longer than ${NOTE_MAX.toLocaleString('en-US')} characters; keep it short` };
   const day = String(now).slice(0, 10);
+  const byPart = by ? { by: String(by) } : {};
+  const filesPart = ref.files?.length ? ` (files: ${ref.files.join(', ')})` : '';
   // The review is in: the ask marker goes, as recordTriage clears it (audit 11.12).
   delete o.triage_asked;
+  // TOKEN-18: an ask that names no file goes back for clarification, never to ok. The note is kept (plan_review.note
+  // and a remark) and the review does not count (reviewTime), so the task waits on a new answer.
+  if (result === 'ask' && !ref.names) {
+    const rounds = needsClarification(o) ? Number(o.plan_review.clarify_n) || 1 : 0;
+    // Review round 2 (M1): at most CLARIFY_MAX rounds, so a vague ask cannot start a new triage agent on every fill.
+    // The next one goes to the owner as one question (in every mode); the ask is in the mission, so it is not lost.
+    if (rounds >= CLARIFY_MAX) {
+      const q = openQuestion(queue, o, text, now, { vague: rounds });
+      if (q.error) return { error: q.error };
+      const f = L.addToBonus(
+        o,
+        `PLAN REVIEW ask (${day}): ${text} (it named no file after ${rounds} clarification round(s); the owner decides in ${q.question}. A read-only review before the start: check the point against the code)`,
+        now,
+      );
+      if (f) return { error: f };
+      o.plan_review = { result: 'ask', at: now, note: text, vague: true, clarify_n: rounds, question: q.question, ...byPart };
+      o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ask names no file again, to the owner (${q.question}): ${text.slice(0, 200)}`];
+      return { error: null, question: q.question, dropped: false, clarify: false, vague: true, task: o };
+    }
+    o.plan_review = { result: 'ask', at: now, clarify: true, clarify_n: rounds + 1, note: text, ...byPart };
+    o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ask names no file, sent back for clarification: ${text.slice(0, 200)}`];
+    return { error: null, question: null, dropped: false, clarify: true, task: o };
+  }
   // A file named (RETRIAGE-1: file:line or a path) or no note: a vague note is dropped, the review counts as ok.
-  if (result !== 'ok' && !NAMES_FILE.test(text)) {
-    o.plan_review = { result: 'ok', at: now, dropped: result, ...(by ? { by: String(by) } : {}) };
+  if (result !== 'ok' && !ref.names) {
+    o.plan_review = { result: 'ok', at: now, dropped: result, ...byPart };
     o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ${result} dropped: the note names no file`];
     return { error: null, question: null, dropped: true, task: o };
   }
   let question = null;
   if (result === 'ask' && setup?.mode === 'block') {
-    question = questionIdFor(queue, id);
-    if (!question) return { error: `no free question id for ${id}` };
-    const s = L.setQuestion(
-      queue,
-      {
-        [question]: {
-          type: 'question',
-          text:
-            `The plan review of ${id} ("${String(o.title ?? id).slice(0, 120)}") asks before the start: ${text.slice(0, 1200)}` +
-            `${/[.!?]$/.test(text.slice(0, 1200)) ? '' : '.'} Start it as planned (with the note in the mission), or rewrite the mission?`,
-          recommendation: CHOICES[0],
-          source: 'plan review (triage helper)',
-          choices: [...CHOICES],
-          // The card (audit gap 3): the board's "Why" block and the two consequence lines.
-          category: 'technical',
-          context:
-            `A read-only plan review of ${id} before the start (planReview.mode block) found a point it wants you to ` +
-            `see first. ${id} waits on this answer; the note is already in its mission.`,
-          if_yes: `${id} starts as planned, with the review note in its mission for the agent to check against the code.`,
-          if_no: `${id} is parked until its mission is rewritten (ravenseat edit, then ravenseat continue ${id}).`,
-        },
-      },
-      now,
-    );
-    if (s.error.length) return { error: s.error.join('; ') };
-    o.waiting_on = [...new Set([...(o.waiting_on ?? []), question])];
-    const ob = L.openBlock(o, 'owner-question', { now: Date.parse(now), note: `plan review ask (${question})` });
-    // registered: closeAnsweredBlocks closes the block when this question is answered, also in free text (audit 11.12).
-    if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), question])];
+    const q = openQuestion(queue, o, text, now);
+    if (q.error) return { error: q.error };
+    question = q.question;
   }
   if (result !== 'ok') {
-    const f = L.addToBonus(o, `PLAN REVIEW ${result} (${day}): ${text} (a read-only review before the start: check each point against the code)`, now);
+    const f = L.addToBonus(o, `PLAN REVIEW ${result} (${day}): ${text}${filesPart} (a read-only review before the start: check each point against the code)`, now);
     if (f) return { error: f };
   }
-  o.plan_review = { result, at: now, ...(text ? { note: text } : {}), ...(by ? { by: String(by) } : {}), ...(question ? { question } : {}) };
+  o.plan_review = { result, at: now, ...(text ? { note: text } : {}), ...(ref.files?.length ? { files: ref.files } : {}), ...byPart, ...(question ? { question } : {}) };
   o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} plan review: ${result}${text ? `: ${text.slice(0, 200)}` : ''}`];
   return { error: null, question, dropped: false, task: o };
+}
+
+/**
+ * The owner question for an ask: in block mode, or (TOKEN-18 review round 2) an ask that still named no file after
+ * CLARIFY_MAX clarification rounds (`vague` = those rounds), in every mode. Registered with its card; the task waits on
+ * it (waiting_on and an owner-question block). The triage's ownerChoice answers it (keep and start, or rewrite).
+ * @returns {{ error: string|null, question?: string }}
+ */
+function openQuestion(queue, o, text, now, { vague = 0 } = {}) {
+  const L = require('./queueLogic.js');
+  const id = o.id;
+  const question = questionIdFor(queue, id);
+  if (!question) return { error: `no free question id for ${id}` };
+  const point = text.slice(0, 1200);
+  const s = L.setQuestion(
+    queue,
+    {
+      [question]: {
+        type: 'question',
+        text:
+          `The plan review of ${id} ("${String(o.title ?? id).slice(0, 120)}") asks before the start` +
+          `${vague ? `, but named no file after ${vague} clarification round(s)` : ''}: ${point}` +
+          `${/[.!?]$/.test(point) ? '' : '.'} Start it as planned (with the note in the mission), or rewrite the mission?`,
+        recommendation: CHOICES[0],
+        source: 'plan review (triage helper)',
+        choices: [...CHOICES],
+        // The card (audit gap 3): the board's "Why" block and the two consequence lines.
+        category: 'technical',
+        context: vague
+          ? `A read-only plan review of ${id} answered ask ${vague + 1} times without naming a file, so the point comes ` +
+            `to you instead of another triage run. ${id} waits on this answer; the note is already in its mission.`
+          : `A read-only plan review of ${id} before the start (planReview.mode block) found a point it wants you to ` +
+            `see first. ${id} waits on this answer; the note is already in its mission.`,
+        if_yes: `${id} starts as planned, with the review note in its mission for the agent to check against the code.`,
+        if_no: `${id} is parked until its mission is rewritten (ravenseat edit, then ravenseat continue ${id}).`,
+      },
+    },
+    now,
+  );
+  if (s.error.length) return { error: s.error.join('; ') };
+  o.waiting_on = [...new Set([...(o.waiting_on ?? []), question])];
+  const ob = L.openBlock(o, 'owner-question', { now: Date.parse(now), note: `plan review ask (${question})` });
+  // registered: closeAnsweredBlocks closes the block when this question is answered, also in free text (audit 11.12).
+  if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), question])];
+  return { error: null, question };
 }
 
 /** The plan review in a few words for the board and `info` ("notes (2026-11-21)", "ask, waiting on planreview-X"). */
@@ -221,7 +360,15 @@ function summary(o) {
   const r = o?.plan_review;
   if (!isObject(r) || !RESULTS.includes(r.result)) return null;
   const day = typeof r.at === 'string' ? r.at.slice(0, 10) : '?';
-  const extra = r.dropped ? `, a ${r.dropped} note dropped (it names no file)` : r.question ? `, owner question ${r.question}` : '';
+  const extra = r.clarify
+    ? ', sent back for clarification (it names no file)'
+    : r.vague
+      ? `, no file after ${r.clarify_n ?? CLARIFY_MAX} clarification round(s): owner question ${r.question ?? '?'}`
+      : r.dropped
+      ? `, a ${r.dropped} note dropped (it names no file)`
+      : r.question
+        ? `, owner question ${r.question}`
+        : '';
   return `${r.result} (${day}${extra})${r.note ? `: ${r.note}` : ''}`;
 }
 
@@ -230,10 +377,15 @@ module.exports = {
   RESULTS,
   DEFAULTS,
   CHOICES,
+  CLARIFY_MAX,
   FILE_LINE,
+  fileRefs,
+  stripEcho,
   setupOf,
   riskReasons,
   needsPlanReview,
+  needsClarification,
+  clarifyLines,
   promptLines,
   recordHint,
   questionIdFor,

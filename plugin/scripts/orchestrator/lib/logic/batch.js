@@ -252,12 +252,12 @@ function batchOnlyLine(queue, { pid = null, cli = 'ravenseat' } = {}) {
 }
 
 /** A new, free id for a package: the project's first prefix + "S<n>" (A-S1), otherwise BATCH-<n>. */
-function batchId(pid, register, used) {
+function batchId(pid, register, used, taken = () => false) {
   const pre = register?.[pid]?.prefixes?.[0];
   const base = pre ? (/[-._]$/.test(pre) ? pre : `${pre}-`) : 'BATCH-';
   for (let n = 1; ; n++) {
     const id = `${base}S${n}`;
-    if (!used.has(id)) return id;
+    if (!used.has(id) && !taken(id)) return id;
   }
 }
 
@@ -267,9 +267,13 @@ function batchId(pid, register, used) {
  * the package has reached the lower target. A rest below the lower target stays in the batch queue. Tasks with different open owner questions
  * are never packed together. A "package" with one task that alone has reached the target is proposed to be taken out of the batch queue (`out: true`).
  * Deterministic; changes nothing.
+ * FILL-MSG-1: `taken(id)` says an id is taken outside the queue file (the caller: a mission file <dataFolder>/mission/<id>.md
+ * already exists), so --auto --execute never proposes an id it would then refuse as "mission file already exists".
+ * @param {object} queue
+ * @param {{ taken?: (id: string) => boolean }} [o]
  * @returns {{ id: string|null, pid: string, class: string, parts: string[], sum: number, out: boolean }[]}
  */
-function batchSuggestion(queue) {
+function batchSuggestion(queue, { taken = () => false } = {}) {
   const register = queue.projects ?? {};
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // An archived task's id is taken too (add refuses it; audit 11.12).
@@ -298,7 +302,7 @@ function batchSuggestion(queue) {
       if (cur.parts.length && cur.sum >= g.measure.min) packages.push(cur);
       for (const p of packages) {
         const alone = p.parts.length === 1;
-        const id = alone ? null : batchId(g.pid, register, used);
+        const id = alone ? null : batchId(g.pid, register, used, taken);
         if (id) used.add(id);
         out.push({ id, pid: g.pid, class: g.class, parts: p.parts, sum: p.sum, out: alone });
       }
