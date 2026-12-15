@@ -1129,15 +1129,18 @@ export function cmdResume() {
   // The same template as fill (make-queue-common + make-mission), with the track block from queueLogic.resumeBlock and
   // --continue in the setup. The track id is <id>-r<N>, so the agent's report lands in <scratchpad>/<id>-r<N>/ (receive
   // finds it).
-  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by', '--cause'])[0];
+  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by', '--cause', '--test-level'])[0];
   const reason = val('--reason') ?? 'fix';
   const RC = require('./lib/roundCause.js');
   const use =
-    'resume <id> [--reason fix|context] [--cause <cause>] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--scratchpad <folder>]';
+    'resume <id> [--reason fix|context] [--cause <cause>] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--test-level default|lint] [--scratchpad <folder>]';
   if (!id || !L.RESUME_REASONS.includes(reason)) die(use);
   // RES-CAUSE-1: --cause names why this round is needed (lib/roundCause.js); without it the cause is read from the round.
   const causeFlag = a.includes('--cause') ? String(val('--cause') ?? '').trim() : null;
   if (causeFlag != null && !RC.CAUSES.includes(causeFlag)) die(`${use}\n--cause takes one of: ${RC.CAUSES.join(', ')}.`);
+  // HOTFIX-LEVEL-1: --test-level lint makes the round's mission lint plus the track's own new tests only.
+  const testLevel = a.includes('--test-level') ? String(val('--test-level') ?? '').trim() : 'default';
+  if (!['default', 'lint'].includes(testLevel)) die(`${use}\n--test-level takes default or lint.`);
   // --answer: the owner's answer to what the track asked. First in the brief, and saved as an addition to the mission.
   const answer = a.includes('--answer') ? String(val('--answer') ?? '').trim() : null;
   if (answer === '') die(`${use}\n--answer is empty.`);
@@ -1400,7 +1403,7 @@ export function cmdResume() {
     canContinue: typeof adapter.continueLine === 'function',
     cloud: !!o.cloud,
     // A gone agent cannot be continued.
-    newAgent: a.includes('--new-agent') || !!dead,
+    newAgent: a.includes('--new-agent') || !!dead || testLevel === 'lint',
     setup: FR.fixRoundSetup(CONFIG),
     now: Date.now(),
   });
@@ -1511,6 +1514,7 @@ export function cmdResume() {
       answer: briefAnswer,
       missionPath,
       gates: reason === 'fix' ? gates : null,
+      testLevel,
     }), reason === 'fix' ? require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG) : []),
   );
   for (const [name, args] of [
