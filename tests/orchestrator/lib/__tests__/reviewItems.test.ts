@@ -345,6 +345,31 @@ describe('the review binding: tip, commit and round', () => {
     expect(R.mergeGate(round2, { tip: B, reports: [current, second] }).high).toEqual([{ type: 'reviewer', H: 1 }]);
   });
 
+  it('FILL-MSG-1B: an H=1 report whose H item of the gate round is closed merges; an open item or no items stops', () => {
+    const own = { type: 'reviewer', time: at(T1, 2), report: high, bound: { sha: A, round: 1 } };
+    const item = R.itemsFromReport(high, { reviewer: 'reviewer', round: 1, sha: A })[0];
+    expect(item).toMatchObject({ key: 'reviewer#1:H1', severity: 'H', status: 'open' });
+    const closed = { ...item, status: 'closed', disposition: { kind: 'fixed', ref: 'c'.repeat(40) } };
+    // No items at all: the stop holds (fail closed).
+    expect(R.mergeGate(round1, { tip: A, reports: [own] }).high).toEqual([{ type: 'reviewer', H: 1 }]);
+    // Its H item still open: the stop holds.
+    expect(R.mergeGate({ ...round1, review_items: [item] }, { tip: A, reports: [own] }).high).toEqual([{ type: 'reviewer', H: 1 }]);
+    // Closed: it merges, and gateLines has nothing to say.
+    const g = R.mergeGate({ ...round1, review_items: [closed] }, { tip: A, reports: [own] });
+    expect(g).toMatchObject({ missing: [], high: [], stale: null });
+    expect(R.gateLines('A', g, { cli: 'ravenseat' })).toBeNull();
+    // One closed and one open H item of the same reviewer and round: still a stop.
+    const open2 = { ...item, key: 'reviewer#1:H2', code: 'H2' };
+    expect(R.mergeGate({ ...round1, review_items: [closed, open2] }, { tip: A, reports: [own] }).high).toHaveLength(1);
+    // A closed H item of an earlier round, or of another reviewer, does not stand in for this round's.
+    const r2own = { ...own, time: at(T2, 2), bound: { sha: B, round: 2 } };
+    expect(R.mergeGate({ ...round2, review_items: [closed] }, { tip: B, reports: [r2own] }).high).toHaveLength(1);
+    const other = { ...closed, reviewer: 'reviewer-tests', key: 'reviewer-tests#1:H1' };
+    expect(R.mergeGate({ ...round1, review_items: [other] }, { tip: A, reports: [own] }).high).toHaveLength(1);
+    // The finding joined another reviewer's closed H item (also): it counts as closed.
+    expect(R.mergeGate({ ...round1, review_items: [{ ...other, also: ['reviewer#1:H1'] }] }, { tip: A, reports: [own] }).high).toEqual([]);
+  });
+
   it('a report without a binding never counts for the merge (fail closed); the board call without sha keeps the time rule', () => {
     const unbound = { type: 'reviewer', time: at(T2, 1), report: clean, bound: null };
     expect(R.mergeGate(round2, { tip: B, reports: [unbound] }).missing).toEqual(['reviewer']);

@@ -50,8 +50,16 @@ const DEFAULTS = Object.freeze({
  * The task fields whose change counts as an edit of what the track would do (the changelog). RETRIAGE-1 (13.12): not
  * `bonus`: an addition to the mission (`ravenseat edit <id> --bonus`, often the triage notes right after a verdict)
  * changes neither the mission nor the owned files, so it never voids a triage verdict or a plan review.
+ * FILL-MSG-1B: nor the files (`owned_files`, `shared_patch`, `owner_db`): `ravenseat edit <id> --files/--add-files`
+ * after a verdict (a grant) changes where the track may write, not what it should do, so the verdict holds. The plan
+ * review (lib/planReview.js) still counts them (FILE_FIELDS, lastEdit's `files`): a new file can meet a risk zone.
  */
-const CONTENT_FIELDS = new Set(['title', 'mission', 'owned_files', 'owner_db', 'shared_patch', 'done_when', 'acceptance']);
+const CONTENT_FIELDS = new Set(['title', 'mission', 'done_when', 'acceptance']);
+/** The ownership fields: an edit for the plan review, not for triage (FILL-MSG-1B). */
+const FILE_FIELDS = new Set(['owned_files', 'owner_db', 'shared_patch']);
+
+/** A changelog entry this close to edited_at is the same edit (as lib/taskHistory.js EDIT_MATCH_MS). */
+const EDIT_MATCH_MS = 5000;
 
 const DAY_MS = 86_400_000;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -98,13 +106,27 @@ function ruleSetup(config) {
  * proposal), the owner's own edit (edited_at), the changelog entries that change a content field (CONTENT_FIELDS) of
  * this task, and `missionMtimeMs` (the mission file, when the caller read it). RETRIAGE-1: an addition to the mission
  * (bonus) is no edit, whoever added it (before, only the triage's own and the owner's triage answers were left out).
+ * `files` (default true, the plan review): the ownership fields (FILE_FIELDS) count too; triage passes false.
  */
-function lastEdit(o, queue, { missionMtimeMs = null } = {}) {
+function lastEdit(o, queue, { missionMtimeMs = null, files = true } = {}) {
+  const log = Array.isArray(queue?.changelog) ? queue.changelog : [];
+  const counts = (field) => CONTENT_FIELDS.has(field) || (files && FILE_FIELDS.has(field));
   // edited_at too: the changelog keeps only its last entries now (QUEUE-SIZE), so an older edit fell out (audit 11.12).
-  const times = [ms(o?.added_at), ms(o?.approved), ms(o?.edited_at)];
-  for (const e of Array.isArray(queue?.changelog) ? queue.changelog : []) {
+  // FILL-MSG-1B: but not when the changelog still holds that edit and it changed no field that counts (with files
+  // false, a files-only edit, `--add-files` or `--files`, stamps edited_at too). An edit the changelog no longer holds
+  // still counts (fail safe).
+  const editedAt = ms(o?.edited_at);
+  const noEdit =
+    Number.isFinite(editedAt) &&
+    log.some((e) => {
+      if (e?.undone || !(Math.abs(ms(e?.at) - editedAt) <= EDIT_MATCH_MS)) return false;
+      const mine = (e?.changes ?? []).filter((c) => c?.id === o?.id);
+      return mine.length > 0 && !mine.some((c) => counts(c.field) || c.field === '*');
+    });
+  const times = [ms(o?.added_at), ms(o?.approved), noEdit ? NaN : editedAt];
+  for (const e of log) {
     if (e?.undone) continue;
-    if ((e?.changes ?? []).some((c) => c?.id === o?.id && CONTENT_FIELDS.has(c.field))) times.push(ms(e.at));
+    if ((e?.changes ?? []).some((c) => c?.id === o?.id && counts(c.field))) times.push(ms(e.at));
   }
   if (Number.isFinite(missionMtimeMs)) times.push(missionMtimeMs);
   const ok = times.filter(Number.isFinite);
@@ -138,7 +160,7 @@ function verdictTime(o) {
 function needsTriage(o, queue, { now = Date.now(), setup, missionMtimeMs = null } = {}) {
   const no = { need: false, reason: null };
   if (!setup?.on || o?.status !== 'waiting' || continuation(o)) return no;
-  const edited = lastEdit(o, queue, { missionMtimeMs });
+  const edited = lastEdit(o, queue, { missionMtimeMs, files: false });
   const verdict = verdictTime(o);
   const days = setup.minAgeDays;
   if (Number.isFinite(verdict) && !(Number.isFinite(edited) && edited > verdict)) {

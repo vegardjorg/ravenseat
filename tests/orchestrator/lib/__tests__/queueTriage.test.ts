@@ -121,9 +121,32 @@ describe('when a task needs a triage verdict (needsTriage)', () => {
     expect(need(o, bonusEdit).need).toBe(false);
     for (const field of ['mission', 'owned_files']) {
       const edit: Queue = { tasks: [o], changelog: [{ nr: 1, at: ago(0.2), by: 'x', action: 'edit', changes: [{ id: 'A', field }] }] };
+      // The plan review (files true, the default) counts both.
       expect(T.lastEdit(o, edit)).toBe(Date.parse(ago(0.2)));
-      expect(need(o, edit, { triage: { minAgeDays: 0.1 } }).need).toBe(true);
+      // FILL-MSG-1B: triage only the mission (owned_files leaves the verdict standing; with minAgeDays 0.1 it is old).
+      expect(need(o, edit, { triage: { minAgeDays: 0.1 } }).reason).toMatch(field === 'mission' ? /last edited/ : /last verdict/);
     }
+  });
+
+  it('FILL-MSG-1B: a files edit after the verdict (--add-files, edited_at stamped) keeps it; a mission edit voids it', () => {
+    const o = task('A', { added_at: ago(10), triage: { verdict: 'ready', at: ago(0.3) }, edited_at: ago(0.2) });
+    const grant = (field: string): Queue => ({
+      tasks: [o],
+      changelog: [{ nr: 1, at: ago(0.2), by: 'owner', action: 'edit', changes: [{ id: 'A', field }, { id: 'A', field: 'remarks' }, { id: 'A', field: 'edited_at' }] }],
+    });
+    // A standing verdict (0.3 days, default minAgeDays) holds. With minAgeDays 0.1 the reason tells a standing verdict
+    // that is old ("last verdict") from a voided one ("last edited").
+    for (const field of ['owned_files', 'shared_patch', 'owner_db']) {
+      expect(T.lastEdit(o, grant(field), { files: false })).toBe(Date.parse(ago(10)));
+      expect(need(o, grant(field)).need).toBe(false);
+      expect(need(o, grant(field), { triage: { minAgeDays: 0.1 } }).reason).toMatch(/last verdict/);
+      // The plan review still counts a files edit.
+      expect(T.lastEdit(o, grant(field))).toBe(Date.parse(ago(0.2)));
+    }
+    expect(T.lastEdit(o, grant('mission'), { files: false })).toBe(Date.parse(ago(0.2)));
+    expect(need(o, grant('mission'), { triage: { minAgeDays: 0.1 } }).reason).toMatch(/last edited/);
+    // An edited_at the changelog no longer holds still counts (fail safe).
+    expect(T.lastEdit(o, { tasks: [o] }, { files: false })).toBe(Date.parse(ago(0.2)));
   });
 
   it('config off: the helper switch (queue.json or config), minAgeDays null with agentAdded false', () => {
