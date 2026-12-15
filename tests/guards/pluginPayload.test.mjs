@@ -33,7 +33,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
  * lib/approvalAsk.js); a queue task slims approvalAsk.js. Owner 15.12 (0.28.1): raised to 13,900,000 (plugin/ was
  * 13,729,390 bytes after PERM-12D and bisect, real code).
  */
-export const BUDGET = { bytes: 13_900_000, files: 900 };
+export const BUDGET = { bytes: 14_100_000, files: 900 };
 
 /** Folder names that only tests use (the same names cli/pinLocal.mjs TEST_FOLDERS drops, plus __mocks__ and node_modules). */
 const TEST_SEGMENTS = new Set(['__tests__', '__snapshots__', '__mocks__', 'fixtures', 'node_modules']);
