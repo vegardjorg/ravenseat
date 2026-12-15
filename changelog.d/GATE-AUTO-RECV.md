@@ -1,0 +1,1 @@
+Added: autonomy.transitions (off by default): with safe or full, pulse-check receives a finished delivery by itself when its RESULT line's head= matches the branch tip, once per delivery; the track report's RESULT line now carries head=<sha>.
