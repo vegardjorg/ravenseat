@@ -384,7 +384,11 @@ function resumeBlock({
   // missionPath the file with the whole original mission, read only when a finding needs it. gates: what to rerun.
   missionPath = null,
   gates = null,
+  // HOTFIX-LEVEL-1: 'lint' (resume --test-level lint) writes a `TEST-LEVEL: lint` header line, which make-mission.mjs
+  // reads (missionText.js testLevelOf): the test and gate steps become the lint rules. Anything else: the default level.
+  testLevel = 'default',
 }) {
+  const lint = testLevel === 'lint';
   const base = baseBranch();
   const trackId = `${o.id}-r${round}`;
   const branch = o.branch ?? `${branchPrefix()}${o.id}`;
@@ -422,7 +426,8 @@ function resumeBlock({
       : ['Continue where the previous agent stopped: its report and commits show what is left. What is already committed is not redone.'];
   // What to run before the report (lib/fixRound.js gateLines; never the quick gate, receive runs it): only for a fix
   // round, when the caller passes the gates.
-  if (fix && gates) work.push('', require('../fixRound.js').gateLines(gates));
+  // At test level lint the lint rules in the protocol part replace this line (make-mission.mjs lintLevelBlock).
+  if (fix && gates && !lint) work.push('', require('../fixRound.js').gateLines(gates));
   { const ruled = require('../queueHandover.js').ruledOutFromFile(handoverPath); if (ruled.length) work.push('', ...ruled); }
   // What the owner answered goes first: it is why this round exists. Later rounds find it among the additions to the mission.
   if (answer) work.unshift(`**The owner answers the track's question:** ${answer}`, '');
@@ -432,6 +437,7 @@ function resumeBlock({
     `CLASS: ${o.class}`,
     `BLOCK: ${block}`,
     `BRANCH: ${branch}`,
+    ...(lint ? ['TEST-LEVEL: lint'] : []),
     '',
     `## ${name} ${round} for ${o.id} (new agent on the same branch, adoption)`,
     '',
