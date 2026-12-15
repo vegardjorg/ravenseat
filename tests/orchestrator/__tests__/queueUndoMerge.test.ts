@@ -6,7 +6,9 @@
 // sets the task back to waiting with a note, and runs the base gate on the new tip as after a merge; (3) without
 // merge_commit the merge log (the "Merge branch '<prefix><id>'" subject) finds it; (4) the refusals, each with nothing
 // changed: a dirty tree, the main checkout on another branch, a held merge lock, a merge in progress, a commit not in
-// base, a second undo of the same merge, a track worktree, no terminal without --yes; (5) a revert that conflicts is
+// base, a second undo of the same merge, a track worktree, no terminal without --yes; (8) GIT-BISECT-1, at the end:
+// lib/bisect.js runBisect finds the merge to undo (the 3rd of 5 breaks the command) and leaves the main checkout as it
+// was (pure parts in lib/__tests__/bisect.test.ts); (5) a revert that conflicts is
 // aborted (clean tree, same tip, task still done) with what to do by hand; (6) a revert that turns the base red exits 9
 // with a base fix task, as a red merge does; (6b) a base gate that stops only at baseGate.timeoutSec leaves the
 // base unverified at the revert (exit 0, BASE UNVERIFIED, no base fix task; JAM-1b); (7) a queue agent's `ravenseat undo <id>` is denied by the push guard.
@@ -18,6 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
@@ -363,5 +366,106 @@ describe('a queue agent cannot undo', () => {
     const track = { baseBranch: 'develop', agentType: 'track', branch: 'queue/A-1', knownPackage: () => false };
     for (const c of ['ravenseat undo A-1 --yes', 'ravenseat undo A-1 --dry', 'bash -c "ravenseat undo A-1 --yes"'])
       expect(PG.assess(c, track)?.decision, c).toBe('deny');
+  });
+});
+
+// ---- GIT-BISECT-1 (acceptance 1 and 2): which merge to undo -------------------------------------------------------
+const BI = require('../../../plugin/scripts/orchestrator/lib/bisect.js');
+const BISECT_ID = [...ID, '-c', 'commit.gpgsign=false'];
+// git for the seeded repo: no pointer to another repository or index (lib/bisect.js cleanEnv), a fixed author.
+const BISECT_ENV = { ...BI.cleanEnv(process.env), GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid', GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid' } as NodeJS.ProcessEnv;
+for (const k of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE']) delete BISECT_ENV[k];
+// Red when a file named `broken` is in the tree.
+const BISECT_CHECK = "process.exit(require('fs').existsSync('broken') ? 1 : 0);\n";
+
+/** main with five queue merges (queue/T-1 .. T-5, --no-ff); T-3 adds `broken`. Uncommitted and staged work on top. */
+function bisectRepo() {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'bisect-e2e-'));
+  temporary.push(folder);
+  const repo = path.join(folder, 'repo');
+  fs.mkdirSync(repo);
+  const g = (args: string[]) => execFileSync('git', ['-C', repo, ...BISECT_ID, ...args], { encoding: 'utf8', env: BISECT_ENV, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  g(['init', '-q', '-b', 'main']);
+  g(['config', 'core.autocrlf', 'false']);
+  fs.writeFileSync(path.join(repo, 'check.js'), BISECT_CHECK);
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n');
+  g(['add', '--', 'check.js', '.gitignore']);
+  g(['commit', '-q', '-m', 'start']);
+  for (let n = 1; n <= 5; n++) {
+    g(['switch', '-q', '-c', `queue/T-${n}`]);
+    const file = n === 3 ? 'broken' : `f${n}.txt`;
+    fs.writeFileSync(path.join(repo, file), `task ${n}\n`);
+    g(['add', '--', file]);
+    g(['commit', '-q', '-m', `feat(T-${n}): work ${n}`]);
+    g(['switch', '-q', 'main']);
+    g(['merge', '-q', '--no-ff', '-m', `Merge branch 'queue/T-${n}'`, `queue/T-${n}`]);
+  }
+  fs.writeFileSync(path.join(repo, 'check.js'), `${BISECT_CHECK}// edited, not staged\n`);
+  fs.writeFileSync(path.join(repo, 'staged.txt'), 'staged\n');
+  g(['add', '--', 'staged.txt']);
+  // A dependency folder the staging copy links (and must never empty when the copy goes).
+  fs.mkdirSync(path.join(repo, 'node_modules', 'dep'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;\n');
+  const tmpRoot = path.join(folder, 'tmp');
+  fs.mkdirSync(tmpRoot);
+  return { repo, g, tmpRoot };
+}
+
+const hashOf = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+/** Everything of the main checkout a bisect could change. */
+function checkoutState(repo: string, g: (args: string[]) => string) {
+  const gitDir = path.join(repo, '.git');
+  return {
+    head: g(['rev-parse', 'HEAD']),
+    branch: g(['symbolic-ref', 'HEAD']),
+    // --no-optional-locks: the status itself never refreshes (writes) the index it compares.
+    status: g(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--ignored']),
+    index: hashOf(path.join(gitDir, 'index')),
+    refs: g(['for-each-ref', '--format=%(refname) %(objectname)']),
+    gitDirEntries: fs.readdirSync(gitDir).sort(),
+    check: fs.readFileSync(path.join(repo, 'check.js'), 'utf8'),
+    dep: fs.readFileSync(path.join(repo, 'node_modules', 'dep', 'index.js'), 'utf8'),
+  };
+}
+
+describe('ravenseat bisect on a seeded main (GIT-BISECT-1)', () => {
+  it('the 3rd of 5 merges breaks the command: bisect names T-3 and prints its undo line; the main checkout is untouched', () => {
+    const { repo, g, tmpRoot } = bisectRepo();
+    const before = checkoutState(repo, g);
+    const steps: string[] = [];
+    const r = BI.runBisect({
+      gitRoot: repo,
+      cmd: 'node check.js',
+      base: 'main',
+      tasks: [{ id: 'T-3', title: 'third task', owned_files: ['broken'] }],
+      tmpRoot,
+      onStep: (l: string) => steps.push(l),
+    });
+    expect(r.ok, `${r.reason} ${steps.join(' | ')}`).toBe(true);
+    expect(r.subject).toBe("Merge branch 'queue/T-3'");
+    expect(r.culprit).toEqual({ id: 'T-3', title: 'third task', files: ['broken'], known: true });
+    const lines = BI.resultLines(r, { cli: 'ravenseat' });
+    expect(lines).toContain('Task: T-3 "third task"');
+    expect(lines).toContain('Undo it: ravenseat undo T-3');
+    // Acceptance 2: the main checkout and index are as before, and the staging copy is gone.
+    expect(checkoutState(repo, g)).toEqual(before);
+    expect(fs.existsSync(path.join(repo, '.git', 'BISECT_LOG'))).toBe(false);
+    expect(fs.readdirSync(tmpRoot)).toEqual([]);
+  });
+
+  it('a good end that is red too, or a bad end that is green: no culprit, nothing touched', () => {
+    const { repo, g, tmpRoot } = bisectRepo();
+    const before = checkoutState(repo, g);
+    const merges = g(['rev-list', '--first-parent', 'main']).split(/\r?\n/);
+    // merges[0] is T-5's merge, merges[2] T-3's, merges[3] T-2's.
+    const redGood = BI.runBisect({ gitRoot: repo, cmd: 'node check.js', base: 'main', good: merges[2], tmpRoot });
+    expect(redGood.ok).toBe(false);
+    expect(redGood.reason).toContain('red on the good end');
+    const greenBad = BI.runBisect({ gitRoot: repo, cmd: 'node check.js', base: 'main', bad: merges[3], tmpRoot });
+    expect(greenBad.ok).toBe(false);
+    expect(greenBad.reason).toContain('not red on the bad end');
+    expect(checkoutState(repo, g)).toEqual(before);
+    expect(fs.readdirSync(tmpRoot)).toEqual([]);
   });
 });

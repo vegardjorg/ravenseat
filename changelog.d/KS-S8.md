@@ -1,0 +1,1 @@
+Added: `ravenseat bisect --cmd "<command>"` finds which merge broke the base branch (git bisect --first-parent in a staging copy, never the main checkout), names its task and prints the ready `ravenseat undo <id>` line; a red full run whose test-phases output names its red files now reruns only those files.
