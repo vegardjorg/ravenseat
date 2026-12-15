@@ -811,7 +811,8 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
 // GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
-const ROWS_MAX = 417; // +1 owner 15.12: push.prepushRequired
+// SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
+const ROWS_MAX = 414; // +1 owner 15.12: push.prepushRequired
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -828,7 +829,7 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(61);
+    expect(retired.length).toBe(64);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>
@@ -838,6 +839,24 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const KW = require('../../../../plugin/scripts/orchestrator/lib/settings/keywords.json');
     expect(retired.filter((k) => Object.hasOwn(KW, k))).toEqual([]);
+  });
+
+  // SETTINGS-CUT-B1R: a leftover key is named (doctor's INFO line), and the reader keeps the old default.
+  it('the B1 rest is retired: a leftover idleGapMin, missionInlineMax or awayLoop.maxHours is named, not read', () => {
+    const own = { metrics: { idleGapMin: 30 }, queue: { missionInlineMax: 0 }, awayLoop: { maxHours: 2 } };
+    expect(QC.retiredSettings(own).map((s: { key: string }) => s.key)).toEqual([
+      'metrics.idleGapMin',
+      'queue.missionInlineMax',
+      'awayLoop.maxHours',
+    ]);
+    const merged = QC.merge(QC.STANDARD, {});
+    expect(merged.metrics).toEqual({ machineSampleMin: 0 });
+    expect(merged.queue).toBeUndefined();
+    expect(merged.awayLoop).toEqual({ offer: false });
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const OW = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js');
+    const line = OW.awayOfferLine({ cfg: { awayLoop: { offer: true, maxHours: 2 } }, orchestrator: true, isPause: true, state: null });
+    expect(line).toContain('(10 h,');
   });
 
   it('every CORE key is one registry row, listed once, and PUBLIC_SETTINGS is exactly those rows in registry order', () => {

@@ -2,8 +2,8 @@
 // missionInlineMax.test.ts: a long inline mission moves to <dataFolder>/mission/<id>.md (roadmap 2c3 MISSION-INLINE-MAX).
 //
 // Why: a task without documents keeps its whole text in queue.json, and queue.json is read and written by every CLI
-// command and every board refresh. A mission longer than queue.missionInlineMax characters (default 16000, 0 = off)
-// is written to the mission folder by add and edit, in the same form the board and batch pack use, and the
+// command and every board refresh. A mission longer than 16000 characters (fixed since SETTINGS-CUT-B1R; the
+// queue.missionInlineMax setting is retired) is written to the mission folder by add and edit, in the same form the board and batch pack use, and the
 // task stores the path. The agent's mission build reads the file as it always read a mission file.
 //
 // Proven where it is enforced: the pure rules in lib/missionInline.js, and queue.mjs (add, edit, trackFile)
@@ -51,12 +51,11 @@ const longText = (n: number, seed = 'x') => {
 // ---- Pure ----------------------------------------------------------------------------------------------------------
 
 describe('missionInline (pure)', () => {
-  it('the limit: 16000 by default, 0 turns it off, a broken value reads as the default', () => {
+  it('the limit is fixed at 16000: a leftover queue.missionInlineMax (retired, SETTINGS-CUT-B1R) changes nothing', () => {
     expect(MI.DEFAULT_MAX).toBe(16000);
     expect(MI.inlineMax({})).toBe(16000);
-    expect(MI.inlineMax({ queue: { missionInlineMax: 0 } })).toBe(0);
-    expect(MI.inlineMax({ queue: { missionInlineMax: 500 } })).toBe(500);
-    for (const bad of [-1, 1.5, '200', null, true]) expect(MI.inlineMax({ queue: { missionInlineMax: bad } })).toBe(16000);
+    for (const left of [0, 500, -1, 1.5, '200', null, true])
+      expect(MI.inlineMax({ queue: { missionInlineMax: left } })).toBe(16000);
   });
 
   it('only a string longer than the limit moves, and never with the limit at 0', () => {
@@ -165,6 +164,10 @@ function project(config: object = {}) {
   return { folder, env, run, tasks, get, task, add, missionDir: path.join(folder, 'mission') };
 }
 
+/** A mission length just over the fixed limit, and its size in KB for the NOTE line. */
+const OVER = 17000;
+const KB = MI.sizeKb(longText(OVER));
+
 const NOTE = (id: string, p: string, kb: number) =>
   `NOTE: ${id}: the mission (${kb} KB) was moved to ${p} to keep queue.json small; the agent reads it as before.`;
 
@@ -194,10 +197,10 @@ describe('queue.mjs add and edit move a long inline mission', () => {
   }, 60_000);
 
   it('an existing file with other text is never overwritten: the mission goes to <id>+2.md and the line says so', () => {
-    const p = project({ queue: { missionInlineMax: 100 } });
+    const p = project();
     fs.mkdirSync(p.missionDir);
     fs.writeFileSync(path.join(p.missionDir, 'C1.md'), 'the board wrote this');
-    const text = longText(300);
+    const text = longText(OVER);
     const r = p.add('C1', text);
     expect(r.err).toBe('');
     expect(r.code).toBe(0);
@@ -205,13 +208,13 @@ describe('queue.mjs add and edit move a long inline mission', () => {
     expect(fs.readFileSync(path.join(p.missionDir, 'C1+2.md'), 'utf8')).toBe(text);
     expect(p.get('C1').mission).toBe('mission/C1+2.md');
     expect(r.out).toContain(
-      `${NOTE('C1', 'mission/C1+2.md', 1)} mission/C1.md already holds other text, so it was left as it is.`,
+      `${NOTE('C1', 'mission/C1+2.md', KB)} mission/C1.md already holds other text, so it was left as it is.`,
     );
   }, 60_000);
 
   it('an existing file with the same text is reused, not written again', () => {
-    const p = project({ queue: { missionInlineMax: 100 } });
-    const text = longText(300);
+    const p = project();
+    const text = longText(OVER);
     fs.mkdirSync(p.missionDir);
     fs.writeFileSync(path.join(p.missionDir, 'S1.md'), text);
     const r = p.add('S1', text);
@@ -222,15 +225,15 @@ describe('queue.mjs add and edit move a long inline mission', () => {
   }, 60_000);
 
   it('edit moves a long mission as well, and the changelog holds the path, not the text', () => {
-    const p = project({ queue: { missionInlineMax: 100 } });
+    const p = project();
     expect(p.add('E1', 'Short.').code).toBe(0);
-    const text = longText(400);
+    const text = longText(OVER);
     const r = p.run('edit', 'E1', '--json', JSON.stringify({ mission: text }));
     expect(r.err).toBe('');
     expect(r.code).toBe(0);
     expect(p.get('E1').mission).toBe('mission/E1.md');
     expect(fs.readFileSync(path.join(p.missionDir, 'E1.md'), 'utf8')).toBe(text);
-    expect(r.out).toContain(NOTE('E1', 'mission/E1.md', 1));
+    expect(r.out).toContain(NOTE('E1', 'mission/E1.md', KB));
     const queue = JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
     expect(JSON.stringify(queue.changelog)).not.toContain(text.slice(0, 200));
     // An edit of another field leaves an inline mission alone.
@@ -240,37 +243,37 @@ describe('queue.mjs add and edit move a long inline mission', () => {
   }, 60_000);
 
   it('--answer-json (add, edit, also with --json input) carries the moved path and prints no NOTE line', () => {
-    const p = project({ queue: { missionInlineMax: 100 } });
-    const text = longText(300);
+    const p = project();
+    const text = longText(OVER);
     const a = p.add('J1', text, '--answer-json');
     expect(a.code).toBe(0);
     expect(a.out.trim().split('\n')).toHaveLength(1);
     const aj = JSON.parse(a.out);
     expect(aj.ok).toBe(true);
-    expect(aj.missionMoved).toEqual([{ id: 'J1', path: 'mission/J1.md', kb: 1, chars: 300, renamed: false, reused: false }]);
+    expect(aj.missionMoved).toEqual([{ id: 'J1', path: 'mission/J1.md', kb: KB, chars: OVER, renamed: false, reused: false }]);
 
     expect(p.add('J2', 'Short.').code).toBe(0);
-    const e = p.run('edit', 'J2', '--json', JSON.stringify({ mission: longText(300, 'y') }), '--answer-json');
+    const e = p.run('edit', 'J2', '--json', JSON.stringify({ mission: longText(OVER, 'y') }), '--answer-json');
     expect(e.code).toBe(0);
     expect(e.out.trim().split('\n')).toHaveLength(1);
     expect(JSON.parse(e.out).missionMoved).toEqual([
-      { id: 'J2', path: 'mission/J2.md', kb: 1, chars: 300, renamed: false, reused: false },
+      { id: 'J2', path: 'mission/J2.md', kb: KB, chars: OVER, renamed: false, reused: false },
     ]);
 
     // add --json '{...}' (the task as JSON input) with --answer-json: the same one JSON line.
-    const text3 = longText(300, 'z');
+    const text3 = longText(OVER, 'z');
     const j = p.run('add', '--json', JSON.stringify(p.task('J3', text3)), '--answer-json');
     expect(j.err).toBe('');
     expect(j.code).toBe(0);
     expect(j.out.trim().split('\n')).toHaveLength(1);
     expect(JSON.parse(j.out).missionMoved).toEqual([
-      { id: 'J3', path: 'mission/J3.md', kb: 1, chars: 300, renamed: false, reused: false },
+      { id: 'J3', path: 'mission/J3.md', kb: KB, chars: OVER, renamed: false, reused: false },
     ]);
     expect(p.get('J3').mission).toBe('mission/J3.md');
     expect(fs.readFileSync(path.join(p.missionDir, 'J3.md'), 'utf8')).toBe(text3);
     // The same --json input without --answer-json prints the NOTE line with the text answer.
-    const k = p.run('add', '--json', JSON.stringify(p.task('J5', longText(300, 'w'))));
-    expect(k.out).toContain(NOTE('J5', 'mission/J5.md', 1));
+    const k = p.run('add', '--json', JSON.stringify(p.task('J5', longText(OVER, 'w'))));
+    expect(k.out).toContain(NOTE('J5', 'mission/J5.md', KB));
 
     // Without a move the answers are as before (no missionMoved field).
     expect(JSON.parse(p.add('J4', 'Short.', '--answer-json').out)).not.toHaveProperty('missionMoved');
@@ -279,27 +282,34 @@ describe('queue.mjs add and edit move a long inline mission', () => {
     );
   }, 60_000);
 
-  it('queue.missionInlineMax 0 turns it off: a long mission stays inline', () => {
+  it('a leftover queue.missionInlineMax (retired) changes nothing: 0 no longer keeps a long mission inline, 100 moves no short one', () => {
     const p = project({ queue: { missionInlineMax: 0 } });
-    const text = longText(30000);
+    const text = longText(OVER);
     const r = p.add('Z1', text);
     expect(r.code).toBe(0);
-    expect(p.get('Z1').mission).toBe(text);
-    expect(fs.existsSync(p.missionDir)).toBe(false);
-    expect(r.out).not.toContain('NOTE:');
+    expect(p.get('Z1').mission).toBe('mission/Z1.md');
+    expect(r.out).toContain(NOTE('Z1', 'mission/Z1.md', KB));
+    const q = project({ queue: { missionInlineMax: 100 } });
+    const short = longText(300);
+    expect(q.add('Z2', short).code).toBe(0);
+    expect(q.get('Z2').mission).toBe(short);
+    expect(fs.existsSync(q.missionDir)).toBe(false);
   }, 60_000);
 });
 
 // ---- The agent's mission build reads the moved file exactly as before ---------------------------------------------
 
 describe('the agent reads a moved mission exactly as an inline one', () => {
-  /** Adds T with `text`, marks it picked (as pick would) and returns the track file trackFile writes for it. */
-  const trackFor = (config: object, text: string) => {
-    const p = project(config);
+  /**
+   * Adds T with `text`, marks it picked (as pick would) and returns the track file trackFile writes for it. With
+   * `inline` the text is put back into queue.json by hand (the limit is fixed, so no setting keeps it inline).
+   */
+  const trackFor = (text: string, inline = false) => {
+    const p = project();
     expect(p.add('T', text).code).toBe(0);
     const file = path.join(p.folder, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
-    Object.assign(q.tasks[0], { status: 'picked', picked_by: 'tester', branch: 'queue/T' });
+    Object.assign(q.tasks[0], { status: 'picked', picked_by: 'tester', branch: 'queue/T' }, inline ? { mission: text } : {});
     fs.writeFileSync(file, JSON.stringify(q));
     const out = path.join(p.folder, 'track.md');
     const r = p.run('trackFile', 'T', '--out', out);
@@ -308,9 +318,9 @@ describe('the agent reads a moved mission exactly as an inline one', () => {
   };
 
   it('trackFile gives the same track block for the moved mission as for the same text inline', () => {
-    const text = longText(500);
-    const moved = trackFor({ queue: { missionInlineMax: 100 } }, text);
-    const inline = trackFor({ queue: { missionInlineMax: 0 } }, text);
+    const text = longText(OVER);
+    const moved = trackFor(text);
+    const inline = trackFor(text, true);
     expect(moved.p.get('T').mission).toBe('mission/T.md');
     expect(inline.p.get('T').mission).toBe(text);
     expect(moved.track).toContain(text);
@@ -318,8 +328,8 @@ describe('the agent reads a moved mission exactly as an inline one', () => {
   }, 60_000);
 
   it('readMission (cli/context.mjs) returns the moved text and its path', () => {
-    const p = project({ queue: { missionInlineMax: 100 } });
-    const text = longText(500);
+    const p = project();
+    const text = longText(OVER);
     expect(p.add('R1', text).code).toBe(0);
     // A small script in the temporary folder imports context.mjs with the same environment as the CLI.
     const script = path.join(p.folder, 'read-mission.mjs');

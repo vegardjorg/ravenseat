@@ -173,8 +173,6 @@ const ROWS = Object.freeze([
     'it or puts the state before it back, the next time a command takes the same lock; report only says so, a command on ' +
     'those files stops until then, and ' +
     '`ravenseat doctor --fix` finishes it. Doctor names every journal left behind either way; one that cannot be finished is marked failed, never tried again, and `ravenseat store journal drop <id>` sets it aside.', { choices: ['auto', 'report'] }),
-  row('metrics.idleGapMin', 'history', 'integer', 'Idle gap (minutes)',
-    'A gap longer than this between two transcript entries is idle and not counted as active time.'),
   // Friction: low, a CPU reading twice per sample and one time log row; only while the board runs. Off by default: the
   // load rows at fill and start and the gate rows' memory samples already answer how many tracks and gate slots fit.
   row('metrics.machineSampleMin', 'history', 'integer', 'Machine sample (minutes)',
@@ -239,11 +237,7 @@ const ROWS = Object.freeze([
     'folder, where info, explain, plans and statistics still find them. None keeps them all in queue.json.', {
       nullable: true,
     }),
-  // Roadmap 2c3 (lib/missionInline.js): performance, not a guard. It stops nothing (the text moves to a file the agent
-  // reads as before), so it is on by default, and 0 (off) weakens no guard.
-  row('queue.missionInlineMax', 'history', 'integer', 'Longest inline mission (characters)',
-    'add and edit move an inline mission longer than this to mission/<id>.md in the data folder and store the path, ' +
-    'so queue.json stays small. The agent reads the file as before. It stops nothing. 0 keeps every mission inline.'),
+  // metrics.idleGapMin (5) and queue.missionInlineMax (16000) are fixed since SETTINGS-CUT-B1R (RETIRED_SETTINGS).
 ]);
 
 module.exports = { ROWS };

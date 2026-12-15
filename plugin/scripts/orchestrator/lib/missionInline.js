@@ -3,7 +3,7 @@
 //
 // Why: a task without documents keeps its whole text in queue.json (`mission`, owner decision 2026-11-19), and
 // queue.json is read and written by every CLI command and every board refresh. A mission longer than
-// queue.missionInlineMax characters (default 16000; 0 turns it off) is written to <dataFolder>/mission/<id>.md by add
+// 16000 characters (fixed since SETTINGS-CUT-B1R; queue.missionInlineMax is retired) is written to <dataFolder>/mission/<id>.md by add
 // and edit (edit-many does not take a mission), the same place and form the board and batch pack use, and the task
 // stores the path. The agent's
 // mission build (cli/context.mjs missionFile/readMission, cli/tracks.mjs trackFile) reads that file as it always read
@@ -12,7 +12,7 @@
 // The rules here are pure (the file system is passed in for the tests); the write itself is cli/context.mjs
 // moveLongMission, under the queue lock.
 //
-//   inlineMax(config)            the limit in characters: a whole number >= 0, otherwise the default
+//   inlineMax()                  the limit in characters: always DEFAULT_MAX (a config passed in is ignored)
 //   needsMove(mission, max)      true when the mission is a string longer than max (and max is not 0)
 //   sizeKb(text)                 the UTF-8 size in KB, rounded, at least 1 (for the NOTE line)
 //   chooseFile(dir, id, text)    the file to use: <id>.md when free or already holding this text; otherwise the first
@@ -27,7 +27,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** The default limit in characters (queue.missionInlineMax in lib/queueConfig.js STANDARD says the same). */
+/** The limit in characters (lib/queueConfig.js RETIRED_SETTINGS queue.missionInlineMax says the same). */
 const DEFAULT_MAX = 16000;
 
 // How many names chooseFile tries before it refuses (<id>.md, then <id>+2.md up to <id>+999.md). Each edit that sends
@@ -35,14 +35,13 @@ const DEFAULT_MAX = 16000;
 const MAX_TRIES = 999;
 
 /**
- * The limit from the merged config. A value that is not a whole number >= 0 reads as the default (it stops nothing,
- * so a typo must not turn it off; doctor names the broken value).
- * @param {object} config the merged queue.config.json (lib/queueConfig.js config())
- * @returns {number} characters; 0 = off
+ * The limit: fixed at DEFAULT_MAX since SETTINGS-CUT-B1R (queue.missionInlineMax is a retired setting; a leftover key
+ * in queue.config.json changes nothing, and doctor names it in one INFO line). The config is taken and ignored, so the
+ * callers stay as they are.
+ * @returns {number} characters
  */
-function inlineMax(config) {
-  const v = config?.queue?.missionInlineMax;
-  return Number.isInteger(v) && v >= 0 ? v : DEFAULT_MAX;
+function inlineMax() {
+  return DEFAULT_MAX;
 }
 
 /**

@@ -260,8 +260,8 @@ export function taskAgents(o, to = new Date().toISOString()) {
   return out;
 }
 // ---- Killed agents (transcript metrics): kept apart to keep merges simple ----
-/** The idle threshold for active time (config metrics.idleGapMin, default 5 min), as in hook-time.mjs. */
-const idleGapMin = () => CONFIG?.metrics?.idleGapMin ?? TK.IDLE_GAP_MIN;
+/** The idle threshold for active time: fixed at 5 minutes (TK.IDLE_GAP_MIN; metrics.idleGapMin is retired), as in hook-time.mjs. */
+const idleGapMin = () => TK.IDLE_GAP_MIN;
 /**
  * A transcript written this recently may belong to an agent that is still alive (its SubagentStop has not come yet);
  * it is left for the next measurement.

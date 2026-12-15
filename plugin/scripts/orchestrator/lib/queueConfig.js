@@ -482,11 +482,11 @@ const STANDARD = Object.freeze({
   // override: { "<model id or part of it>": { input, output, cache_read, cache_5m?, cache_1h? } } in USD per MTok; the
   // cache write prices default to 1.25x and 2x the input price. Example: { "opus-4-1": { input: 15, output: 75, cache_read: 1.5 } }.
   prices: null,
-  // The transcript metrics in the time log (hook-time.mjs): idleGapMin = a gap longer than this many minutes between
-  // two transcript entries is idle and not counted in active_s. machineSampleMin (S9, lib/machineSample.js) = while the
-  // board runs, a load row with free memory and CPU every this many minutes; 0 = off (the default: the fill/start load
-  // rows and the gate rows' memory readings answer how many tracks fit, and a sample only while the board runs has gaps).
-  metrics: { idleGapMin: 5, machineSampleMin: 0 },
+  // The transcript metrics in the time log. machineSampleMin (S9, lib/machineSample.js) = while the board runs, a load
+  // row with free memory and CPU every this many minutes; 0 = off (the default: the fill/start load rows and the gate
+  // rows' memory readings answer how many tracks fit, and a sample only while the board runs has gaps). The idle gap for
+  // active_s is fixed at 5 minutes (lib/timeCost.js IDLE_GAP_MIN) since SETTINGS-CUT-B1R (RETIRED_SETTINGS).
+  metrics: { machineSampleMin: 0 },
   // The "Turns and tools" block in `ravenseat cost` (lib/turnTools.js): contextThresholdK = the context (thousands of
   // tokens) a turn's cost is counted above or below. A measurement only.
   cost: { contextThresholdK: 200 },
@@ -941,11 +941,8 @@ const STANDARD = Object.freeze({
   // untouched for that many days move from queue.json to <dataFolder>/queue-archive.json (lib/queueArchive.js), where
   // info, explain, undo, plans, statistics and the board still find them read-only. null = never.
   history: { rotateTimeLog: 'monthly', archiveDoneAfterDays: 30 },
-  // The queue file itself (roadmap 2c3). missionInlineMax: add and edit move an inline mission longer than this many
-  // characters to <dataFolder>/mission/<id>.md and store the path (lib/missionInline.js, cli/context.mjs
-  // moveLongMission), so queue.json, which every command and board refresh reads and writes whole, stays small. The
-  // agent reads the file as before. It stops nothing, so it is on; 0 turns it off.
-  queue: { missionInlineMax: 16000 },
+  // The queue file itself (roadmap 2c3): add and edit move an inline mission longer than 16000 characters to
+  // <dataFolder>/mission/<id>.md (lib/missionInline.js INLINE_MAX); fixed since SETTINGS-CUT-B1R (RETIRED_SETTINGS).
   // Auto-accept of agent proposals (lib/queueProposals.js): a proposal that fits the rules is approved by the queue
   // itself (in `queue.mjs add` and `orchestrator pulse`), logged and can be undone. Default off. `queue.mjs proposals
   // auto` and the board's gear write the queue's own rules (queue.json proposals.autoAccept), which win field by field.
@@ -1035,8 +1032,9 @@ const STANDARD = Object.freeze({
   communication: { mode: 'coworker' },
   // The away loop offer (FL-5, hook-context.mjs, lib/ownerWait.js awayOfferLine): offer = when the owner says they are
   // leaving, the orchestrator gets one line to ask ONE question: a recurring check with `pulse-check --until <now +
-  // maxHours>`. Off by default, since a loop costs tokens every tick. maxHours (10, one night) is where it ends itself.
-  awayLoop: { offer: false, maxHours: 10 },
+  // 10 hours>`. Off by default, since a loop costs tokens every tick. The 10 hours (one night) are fixed since
+  // SETTINGS-CUT-B1R (awayLoop.maxHours is a retired setting).
+  awayLoop: { offer: false },
   rescue: { everyMin: 5, maxHours: 10 }, // RESCUE-1, lib/rescuePulse.js: the loop's minutes and hours (the stall offer is folded into the stuck sweep, GUARD-FOLD-B2)
   // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
@@ -1425,6 +1423,10 @@ const RETIRED_SETTINGS = Object.freeze({
   'ownerQuestions.format': 'brief',
   'client.shapeLog': 'off (the shape log is gone)',
   'testRuns.log': 'on (RAVENSEAT_TEST_RUNS=off still turns it off)',
+  // SETTINGS-CUT-B1R (bundle B1, the rest).
+  'metrics.idleGapMin': '5',
+  'queue.missionInlineMax': '16000',
+  'awayLoop.maxHours': '10',
 });
 
 /**
