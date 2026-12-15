@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Added
+- Test picks log a second time estimate from measured per-file test times beside the current one, and each gate run logs its five most costly end-to-end files with the reason they were picked; a pick too long for the command line now plans and prices the set it really runs
+
 ## 0.28.1 (2026-12-15)
 
 **Fewer pop-up questions: one chat line from you now carries a whole as-recommended round, so the queue keeps moving while you are away. Pushes, deploys, permission grants and merge overrides still ask you.**
