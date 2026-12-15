@@ -79,6 +79,18 @@
 // closed to the session's writes: a file tool write or a shell write that names them asks (ownerRecordWriteFinding,
 // ownerRecordShellFinding), so the session cannot forge an owner message or free a spent one.
 //
+// PERM-12D (owner 15.12: "En forespørsel i chat må være nok, så lenge det ikke er helt kritisk."): one owner chat line
+// is enough for a whole as-recommended round; only the CRITICAL list below keeps a dialog. (1) approve, continue, edit
+// and limit join the owner-answer calls (approve, continue, wiring and set also join the queueWork group). limit has no
+// allow rule (lib/permissionRules.js), so when it passes on the owner line the guard answers allow itself (LINE_ONLY),
+// only when every call on a fully read line passed. An edit that grants a guard, config or protected file
+// (editGrantsProtected) never passes. (2) r2 (a) is narrowed: `decide --apply-recommended --ids <one readable list>`
+// passes; without --ids, and `--apply <file>`, it still asks (bulkDecideBlocked). (3) r2 (b) is narrowed: the spend key is
+// (owner message, call): callKey, the command and its sorted non-flag words. Distinct calls pass once each per message,
+// the same call twice asks, and a newer owner message ends the old line. (4) A line the guard cannot read is denied with
+// the readable form instead of a dialog (unreadDeny), and a cut-off time budget asks only for a line shaped like a push,
+// a deploy, a gh call or an override (timeBudgetAnswer); any other line is denied with "run the same command again".
+//
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
 // every prompt into a denial, and bypassPermissions is not documented for a hook's ask, so in those two the guard
@@ -412,6 +424,16 @@ function coveringGroup(name, groups) {
   return null;
 }
 
+/**
+ * PERM-12D: the group an owner-answer call is judged under: the one whose allow rules cover it, or for a LINE_ONLY
+ * command (limit, no allow rule) any group in force. Null when none.
+ */
+function answerGroup(name, groups) {
+  const g = coveringGroup(name, groups);
+  if (g || !groups || !LINE_ONLY.has(String(name ?? ''))) return g;
+  return groups.queueWork ? 'queueWork' : 'queueRead';
+}
+
 /** PERM-12B: decide's own owner command (--apply-recommended records owner answers in bulk), kept like --by owner. */
 const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'override-owner-command' && call.name === 'decide');
 
@@ -420,13 +442,105 @@ const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'overr
  * (decide), the plan register (plan --set-by owner) and the project catalog (catalog accept --by owner). r1 (review
  * point 2): plan and catalog too, both under the queueRead allow rules.
  */
-const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide', 'plan', 'catalog']);
+// PERM-12D (owner 15.12: "a request in the chat must be enough, as long as it is not critical"): approve, continue, edit
+// and limit too. limit has no allow rule (lib/permissionRules.js), so its pass is an explicit allow (LINE_ONLY).
+const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide', 'plan', 'catalog', 'approve', 'continue', 'edit', 'limit']);
+
+/**
+ * PERM-12D: owner-answer commands no allow rule covers (limit changes spend and concurrency). With a group in force they
+ * pass only on the owner's latest chat line, and then the guard answers "allow" for a line made of nothing else.
+ */
+const LINE_ONLY = new Set(['limit']);
+
+/**
+ * PERM-12D: the critical items, which keep their dialog (or deny in dontAsk and bypassPermissions) whatever the owner's
+ * chat line says. One list, so a reader sees what an owner line never passes:
+ *   - push of the base and its verdict, questions and branch rules (lib/pushGuard.js, lib/pushBatch.js)
+ *   - deploy, migration and prod commands (lib/pushGuard.js deployCommands, migrations)
+ *   - gh writes and a GitHub --post (pushGuard ghWriteFinding, rule outbound-github)
+ *   - permission grants (`settings set permissions.*`, rule permission-grant)
+ *   - --i-understand (rule override-weaken) and merge --force* / --allow-* (rule override-flag)
+ *   - writes to the owner record or the transcript folder (ownerRecordWriteFinding, ownerRecordShellFinding)
+ *   - a broken config (lib/configGuard.js, rule config-error)
+ *   - a grant of a guard, config or protected file (edit --add-files / --files / --json owned_files, editGrantsProtected)
+ *   - an away mode line ask-<n> (ASK_ID) and decide --apply <file> (BULK_DECIDE)
+ * Exported for the tests; the code above and below holds each one.
+ */
+const CRITICAL = Object.freeze([
+  'push', 'push-verdict', 'push-questions', 'push-branch', 'deploy', 'migration', 'prod', 'gh-write', 'outbound-github',
+  'permission-grant', 'override-weaken', 'override-flag', 'owner-record', 'config-error', 'protected-file-grant',
+  'away-line', 'decide-apply-file',
+]);
 
 /** PERM-12B r1 (review point 4): an away mode line queued as owner question ask-<n> (lib/awayMode.js ID_RE), anywhere in a word. */
 const ASK_ID = /(?:^|[^\w-])ask-\d+(?![\w-])/i;
 
-/** r2 (review point 1): decide's bulk calls, whose answers a model wrote (a file, or "the recommended ones"): never a pass. */
-const BULK_DECIDE = new Set(['--apply', '--apply-recommended']);
+/**
+ * r2 (review point 1): decide's bulk call from a file, whose answers a model wrote: never a pass. PERM-12D (owner 15.12):
+ * `--apply-recommended` passes only with a readable `--ids <list>` (bulkDecideBlocked), so the owner's line names what it
+ * applies; without --ids it keeps the dialog.
+ */
+const BULK_DECIDE = new Set(['--apply']);
+
+/** PERM-12D: true when a decide call is a bulk call the owner line never passes (--apply, or --apply-recommended without readable --ids). */
+function bulkDecideBlocked(args) {
+  if (args.some((x) => BULK_DECIDE.has(flagName(x)))) return true;
+  if (!args.some((x) => flagName(x) === '--apply-recommended')) return false;
+  const ids = valuesOf(args, '--ids');
+  return ids.length !== 1 || !ids[0].trim() || SC.isBuiltWord(ids[0]);
+}
+
+/** PERM-12D: the edit flags that name files (a grant), and the --json fields that hold files. */
+const EDIT_FILE_FLAGS = ['--add-files', '--files'];
+const EDIT_FILE_FIELDS = ['owned_files', 'shared_patch', 'hotspot_patch'];
+
+/**
+ * PERM-12D: true when an edit call grants a guard, config or protected file (lib/mergeGuard.js isProtected on the default
+ * list plus the project's protectedPaths), or names files the guard cannot read (a value built at run time, --json that
+ * does not parse): that grant stays critical, so the owner line does not pass it. Fails closed on any error.
+ * @param {string[]} args
+ * @param {string[]} [extra] the project's protectedPaths
+ */
+function editGrantsProtected(args, extra = []) {
+  try {
+    const MG = require('./mergeGuard.js');
+    const list = [...MG.resolveProtectedPaths(undefined).list, ...(Array.isArray(extra) ? extra : [])];
+    const files = [];
+    for (const f of EDIT_FILE_FLAGS)
+      for (const v of valuesOf(args, f)) {
+        if (SC.isBuiltWord(v)) return true;
+        files.push(...v.split(','));
+      }
+    for (const v of valuesOf(args, '--json')) {
+      if (SC.isBuiltWord(v)) return true;
+      const j = JSON.parse(v);
+      if (!j || typeof j !== 'object') continue;
+      for (const field of EDIT_FILE_FIELDS) {
+        const x = j[field];
+        if (x == null) continue;
+        if (!Array.isArray(x)) return true;
+        files.push(...x.map((p) => (typeof p === 'string' ? p : '\0')));
+      }
+    }
+    return files.some((p) => {
+      const n = String(p).trim().replace(/\\/g, '/');
+      return n.includes('\0') || (n !== '' && (MG.isProtected(n, list) || /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n)));
+    });
+  } catch {
+    return true; // error-ignored: unknown files, so the grant keeps its dialog
+  }
+}
+
+/**
+ * PERM-12D (owner 15.12): the name of one owner call for its pass, so the same owner message passes each distinct call
+ * once: the command and the set of its words that are not flags (its ids and values; --owner-said and its line left
+ * out), sorted. Two calls with the same name and words are the same call, and the second asks.
+ */
+function callKey(call) {
+  const { args } = splitSaid((call.args ?? []).map(String));
+  const words = [...new Set(args.map(String).filter((x) => !x.startsWith('-')).map((x) => x.trim()))].sort();
+  return `${String(call.name ?? '')}\u0000${words.join('\u0000')}`;
+}
 
 /**
  * The owner's latest chat message the caller passes (overrideFinding's ownerLine: a string, `{ text, key }`, or a
@@ -485,14 +599,15 @@ function spendOnce(ownerSpend, key, spent) {
  * @param {{ rule: string }} o overrideOf
  * @param {string|null} ownerSaid the owner's latest chat message (ownerLineFrom's text), or null
  */
-function recordedOwnerAnswer(call, o, ownerSaid) {
+function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
   const name = String(call.name ?? '');
   if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
-  if (name === 'decide' && args.some((x) => BULK_DECIDE.has(flagName(x)))) return false;
+  if (name === 'decide' && bulkDecideBlocked(args)) return false;
+  if (name === 'edit' && editGrantsProtected(splitSaid(args).args.map(String), protectedPaths)) return false;
   const by = byValues(args);
-  const byOwner =o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
+  const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
   if (!byOwner) return false;
   if (args.some((x) => ASK_ID.test(x))) return false;
   for (let i = 0; i < args.length; i += 1) {
@@ -530,9 +645,11 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       const call = callAt(c.t, c.i0);
       const o = call ? overrideOf(call) : null;
       if (!o || o.rule !== 'override-by-owner' || !OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''))) continue;
-      if (!coveringGroup(call.name, groups)) continue;
+      const group = answerGroup(call.name, groups);
+      if (!group) continue;
       const args = (call.args ?? []).map(String);
-      if (call.name === 'decide' && args.some((x) => BULK_DECIDE.has(flagName(x)))) continue;
+      if (call.name === 'decide' && bulkDecideBlocked(args)) continue;
+      if (call.name === 'edit' && editGrantsProtected(splitSaid(args).args.map(String))) continue;
       const by = byValues(args);
       if (!by.includes('owner') || !by.every((v) => v === 'owner')) continue;
       if (args.some((x) => ASK_ID.test(x))) continue;
@@ -543,7 +660,7 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       const shown = [NAMES.CLI_NAME, call.name, ...idsOf(args.filter((_, i) => !String(args[i - 1] ?? '').startsWith('-')))].join(' ');
       return (
         `OWNER-SAID GUARD: \`${shown}\` with ${flag} and no readable --owner-said would ask the owner in a dialog ` +
-        `(approvals.ask off, permissions.${coveringGroup(call.name, groups)} on), which stops the work until they answer. ` +
+        `(approvals.ask off, permissions.${group} on), which stops the work until they answer. ` +
         `Instead: add --owner-said "<the owner's latest chat message, word for word>" to the same call, or leave the step ` +
         'for the owner when they have not said it in the chat.'
       );
@@ -1073,14 +1190,50 @@ function overrideFinding(command, o = {}) {
   // or the token inside the body), is the guarded call. The reading does not expand aliases or functions, so the line
   // is judged as one unread queue call.
   if ((!o.outboundOnly || (o.queueWork && QUEUE_WORK_TOKEN.test(command))) && aliasWrapsQueue(command)) {
-    return {
-      decision: 'ask',
-      rule: 'override-unread',
-      approval: true,
-      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${queueWorkNote(o.queueWork.queueWork ? 'queueWork' : 'queueRead')}` : ''} ${TAIL}`,
-    };
+    return unreadDeny('A queue command with an override flag behind an alias or a shell function that the guard cannot read', []);
   }
   return findingOf(command, o, false);
+}
+
+/**
+ * PERM-12D (owner 15.12, override-unread asked 14 times in a week): the deny for a queue line with an override token
+ * that the guard cannot read, with the readable form to write instead. A deny, never a dialog, in every mode (deny is
+ * stronger than ask, so nothing an ask held passes); the readable line then meets its own rule.
+ */
+function unreadDeny(what, unread) {
+  const why = unread.length ? ` (${[...new Set(unread)].join('; ')})` : '';
+  return {
+    decision: 'deny',
+    rule: 'override-unread',
+    reason:
+      `${what}${why}, from the main session. Rewrite it readable: the queue command typed out, one command per call, ` +
+      'every flag and value as plain words (no variable, $( ), eval, alias, function or bash -c); a long text goes in a ' +
+      'file through Write and is passed by name. The readable line then gets its own rule: most pass, a critical one ' +
+      `(merge --force* / --allow-*, --i-understand, a permission grant, a GitHub --post) asks.\nNext: the same ${NAMES.CLI_NAME} call written out as plain words.`,
+  };
+}
+
+/** PERM-12D: the line text that looks like a push, a deploy or a migration (the critical shapes the time budget keeps asking for). */
+const CRITICAL_SHAPED = [
+  (t) => /git/i.test(t) && /\bpush\b(?!-)|send-pack/i.test(t), // lib/pushGuard.js pushShaped
+  (t) => /\bdb\s+push\b|\bdeploy\b|\bmigrat\w*|\bprod(?:uction)?\b/i.test(t),
+  (t) => /(^|[\s;&|("'`\\/{])gh(\.exe)?(?=$|[\s;&|)"'`}])/i.test(t), // a gh call (hook-push-guard.mjs GH_SHAPED)
+  (t) => OVERRIDE_TOKEN.test(t) || QUEUE_WORK_TOKEN.test(t) || /\bsettings\s+set\b/i.test(t),
+];
+
+/**
+ * PERM-12D (owner 15.12, 16 time-budget asks in a week): the main session's answer when the push guard ran out of its
+ * time budget before it found anything. A line that looks like a push, a deploy, a gh call or an override (the shapes the
+ * guard already tests) still asks, as before; any other line is denied with one line to run it again (fail closed, no
+ * dialog). Pure.
+ * @param {string} command
+ * @param {string} budgetText the hook's text about the budget and the step it ran out in
+ * @returns {{ decision: 'ask'|'deny', reason: string }}
+ */
+function timeBudgetAnswer(command, budgetText) {
+  const t = String(command ?? '');
+  if (CRITICAL_SHAPED.some((f) => f(t))) return { decision: 'ask', reason: budgetText };
+  return { decision: 'deny', reason: `Guard timed out, run the same command again. ${budgetText}` };
 }
 
 /**
@@ -1119,6 +1272,7 @@ function findingOf(
     ownerLine = null,
     ownerSpend = null,
     spent = new Map(),
+    protectedPaths = [],
   } = {},
   cleanOnly = false,
 ) {
@@ -1133,19 +1287,29 @@ function findingOf(
   const via = new Set();
   const memo = { done: false, value: null };
   const used = new Set();
+  // PERM-12D: the owner calls that passed on the owner line, and whether one of them has no allow rule (LINE_ONLY).
+  let passed = 0;
+  let lineOnlyPassed = false;
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
     if (!o) continue;
     if (outboundOnly && !ALWAYS_RULES.has(o.rule)) {
-      const group = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
+      const covering = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
+      const group = covering ?? (o.rule === 'override-by-owner' ? answerGroup(call.name, groups) : null);
       if (!group) continue;
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
       const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
-      if (line && !used.has(line.key) && recordedOwnerAnswer(call, o, line.text) && spendOnce(ownerSpend, line.key, spent)) {
-        used.add(line.key);
+      // PERM-12D: one pass per (owner message, call): the same message passes each distinct owner call once.
+      const key = line ? `${line.key}\u0000${callKey(call)}` : null;
+      if (line && !used.has(key) && recordedOwnerAnswer(call, o, line.text, protectedPaths) && spendOnce(ownerSpend, key, spent)) {
+        used.add(key);
+        passed += 1;
+        if (!covering) lineOnlyPassed = true;
         continue;
       }
+      // A LINE_ONLY call (limit) that did not pass: no guard question; Claude Code's own prompt stands (no allow rule).
+      if (!covering) continue;
       via.add(group);
     }
     rule = rule ?? o.rule;
@@ -1180,10 +1344,19 @@ function findingOf(
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
   if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
-    rule = 'override-unread';
-    if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
-    texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
+    // PERM-12D (owner 15.12): no dialog for a line the guard cannot read: a deny with the readable form instead (fail
+    // closed; the readable line then gets its own rule, a question only where that rule is critical).
+    return unreadDeny('A queue command with an override flag that the guard cannot read', unread);
   }
+  // PERM-12D: a line made only of owner calls that passed on the owner's latest chat line, one of them a LINE_ONLY
+  // command (limit, which no allow rule covers): the guard's explicit allow, so Claude Code's own prompt does not ask
+  // again. Only when the reading saw every part of the line and nothing else is on it.
+  if (!texts.length && lineOnlyPassed && !cleanOnly && !unread.length && passed === read.commands.length && SC.fullyRead(text, read))
+    return {
+      decision: 'allow',
+      rule: 'owner-line',
+      reason: "The owner's latest chat message, quoted word for word in --owner-said, is the owner's answer for this call (approvals.ask off).",
+    };
   if (!texts.length) return null;
   for (const group of via) texts.push(queueWorkNote(group));
   return { decision: 'ask', rule, approval: true, reason: `Approval: ${[...new Set(texts)].join(' ')} ${TAIL}` };
@@ -2007,6 +2180,10 @@ function ownerSaidEntry(by, said = typeof process !== 'undefined' ? process.env?
 }
 
 module.exports = {
+  CRITICAL,
+  LINE_ONLY,
+  timeBudgetAnswer,
+  editGrantsProtected,
   OWNER_SAID_FLAG,
   OWNER_SAID_ENV,
   OWNER_SAID_MAX,

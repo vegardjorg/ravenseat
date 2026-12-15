@@ -95,9 +95,13 @@ describe('the main session passes an override', () => {
       expect(find(c), c).toBeNull();
   });
 
-  it('a line the guard cannot read, with the queue CLI and an override token, asks', () => {
+  // PERM-12D (owner 15.12): never let through, and no dialog either: a deny with the readable form to run instead.
+  it('a line the guard cannot read, with the queue CLI and an override token, is denied with the readable form', () => {
     expect(find('eval "$(echo ravenseat merge Q-1 --allow-guard)"')?.rule).toMatch(/override-(flag|unread)/);
-    expect(find('ravenseat merge Q-1 {--allow-guard,}')?.decision).toBe('ask');
+    const f = find('ravenseat merge Q-1 {--allow-guard,}');
+    expect(f?.decision).toBe('deny');
+    expect(f?.rule).toBe('override-unread');
+    expect(f?.reason).toMatch(/Rewrite it readable/);
   });
 });
 

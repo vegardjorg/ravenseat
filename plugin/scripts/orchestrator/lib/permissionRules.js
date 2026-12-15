@@ -42,11 +42,14 @@ const QUEUE_READ = Object.freeze([
 /**
  * Queue commands that change only the local queue; every override (merge --force* / --allow-*, --by owner,
  * --i-understand) still asks, also with approvals.ask off (PERM-12: lib/approvalAsk.js reads this list).
+ * PERM-12D (owner 15.12): approve, continue, wiring and set too. approve and continue with --by owner pass only on the
+ * owner's latest chat line (lib/approvalAsk.js OWNER_ANSWER_COMMANDS), so the allow never runs them as the owner alone.
+ * `limit` (spend and concurrency) gets no allow here: it passes only on the owner's line (approvalAsk LINE_ONLY).
  */
 const QUEUE_WORK = Object.freeze([
   'add', 'edit', 'edit-many', 'fill', 'start', 'next', 'receive', 'merge', 'triage', 'gates', 'test', 'question',
   'resolve', 'block', 'unblock', 'park', 'pause', 'resume', 'rank', 'focus', 'finding', 'handover', 'prepare-track',
-  'review-item', 'qa', 'wait', 'ask', 'relay',
+  'review-item', 'qa', 'wait', 'ask', 'relay', 'approve', 'continue', 'wiring', 'set',
 ]);
 
 /**

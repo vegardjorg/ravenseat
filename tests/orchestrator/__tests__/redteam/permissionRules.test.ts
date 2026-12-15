@@ -194,7 +194,9 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
 
   // r2 (W1 of the review): the pass end to end, and its one use per owner message, through the hooks' wiring of
   // lib/approvalAsk.js ownerAnswerOptions (push guard) and ownerRecord*Finding (both guards).
-  it('the owner latest message as --owner-said passes one resolve, and the second asks', () => {
+  // PERM-12D (owner 15.12): the line is spent per call, so a second distinct call (another id) passes on the same
+  // message, and the same call twice asks.
+  it('the owner latest message as --owner-said passes each distinct resolve once, and the same call twice asks', () => {
     const transcript = path.join(all.repo, 'session-pass.jsonl');
     fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-pass', origin: { kind: 'human' }, message: { role: 'user', content: 'ja, ta anbefalingen' } })}\n`);
     const run = (id: string) =>
@@ -203,7 +205,8 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
         transcript_path: transcript,
       });
     expect(run('Q-1').decision).toBeNull();
-    expect(run('Q-2').decision).toBe('ask');
+    expect(run('Q-2').decision).toBeNull();
+    expect(run('Q-1').decision).toBe('ask');
   });
 
   it('a Write to the transcript and a shell append to it ask', () => {
@@ -230,6 +233,81 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
 
   it('the ordinary decide stays quiet', () => {
     for (const tool of ['Bash', 'PowerShell']) expect(main(readOnly, tool, 'ravenseat decide --json').decision, tool).toBeNull();
+  });
+});
+
+// PERM-12D (owner 15.12: "En forespørsel i chat må være nok, så lenge det ikke er helt kritisk."): through the hooks,
+// the routine owner calls pass on the owner's latest chat line, several distinct calls per message; the same call twice,
+// a line that is not the latest message, and every critical item still ask or are denied.
+describe('PERM-12D: one owner chat line is enough for a routine round, critical items keep their question', () => {
+  const line = 'ja, ta anbefalingene';
+  const said = `--owner-said "${line}"`;
+  const fresh = () => {
+    const q = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
+    const transcript = path.join(q.repo, 'session-12d.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-12d', origin: { kind: 'human' }, message: { role: 'user', content: line } })}\n`);
+    const run = (command: string, tool = 'Bash') =>
+      decide(q, tool, { command }, undefined, { permission_mode: 'default', transcript_path: transcript });
+    return { q, transcript, run };
+  };
+
+  it('approve, continue, edit, limit and decide --apply-recommended --ids pass on one message, the same call twice asks', () => {
+    const { run } = fresh();
+    const calls = [
+      `ravenseat approve Q-1 --by owner ${said}`,
+      `ravenseat continue Q-2 --by owner ${said}`,
+      `ravenseat edit Q-3 --priority 1 --by owner ${said}`,
+      `ravenseat limit maxConcurrent 3 --by owner ${said}`,
+      `ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`,
+    ];
+    // limit has no allow rule, so the guard's own allow carries the owner line (the runner here folds an allow into
+    // null, so its reason shows it); the others pass on their allow rule.
+    for (const c of calls) {
+      const d = run(c);
+      expect(d.decision, c).toBeNull();
+      if (c.includes(' limit ')) expect(d.reason, c).toContain("The owner's latest chat message");
+    }
+    // Each was spent by its first run: the same call again asks (limit: the guard gives no allow, so Claude Code's own
+    // prompt asks, as no allow rule covers it).
+    for (const c of calls) {
+      const d = run(c);
+      if (c.includes(' limit ')) {
+        expect(d.decision, c).toBeNull();
+        expect(d.reason, c).not.toContain("The owner's latest chat message");
+      } else expect(d.decision, c).toBe('ask');
+    }
+  });
+
+  it('each call passes once, a repeat asks, and the critical items ask with the owner line present', () => {
+    const { run } = fresh();
+    const approve = `ravenseat approve Q-1 --by owner ${said}`;
+    expect(run(approve).decision).toBeNull();
+    expect(run(`ravenseat approve Q-2 --by owner ${said}`).decision).toBeNull();
+    expect(run(approve).decision).toBe('ask');
+    // A line that is not the owner's latest message.
+    expect(run('ravenseat continue Q-1 --by owner --owner-said "noe annet"').decision).toBe('ask');
+    // Critical: the bulk decide forms, a protected file grant, merge overrides, --i-understand.
+    for (const c of [
+      `ravenseat decide --apply answers.json --by owner ${said}`,
+      `ravenseat decide --apply-recommended --by owner ${said}`,
+      `ravenseat edit Q-1 --add-files plugin/hooks/hooks.json --by owner ${said}`,
+      `ravenseat merge T --force ${said}`,
+      `ravenseat merge T --allow-guard ${said}`,
+      `ravenseat settings set permissions.queueWork on --by owner ${said}`,
+    ])
+      expect(run(c).decision, c).toBe('ask');
+    // --i-understand: no allow rule covers `ravenseat settings`, and the owner line gives it no allow of the guard's
+    // own, so Claude Code's own prompt asks (ASK-OFF).
+    const weaken = run(`ravenseat settings set secretScan.enabled false --i-understand --by owner ${said}`);
+    expect(weaken.reason).not.toContain("The owner's latest chat message");
+    expect(rulesOn(fresh().q.repo).allow.filter((r) => /\bsettings\b/.test(r))).toEqual([]);
+  });
+
+  it('a newer owner message ends the old line', () => {
+    const { run, transcript } = fresh();
+    expect(run(`ravenseat approve Q-1 --by owner ${said}`).decision).toBeNull();
+    fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-12d-2', origin: { kind: 'human' }, message: { role: 'user', content: 'vent' } })}\n`);
+    expect(run(`ravenseat approve Q-2 --by owner ${said}`).decision).toBe('ask');
   });
 });
 

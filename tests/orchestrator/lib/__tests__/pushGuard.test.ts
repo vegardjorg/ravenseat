@@ -588,11 +588,17 @@ describe('push.unreadAsk (main session: a push the guard cannot read)', () => {
   // A push word behind a program built at run time, and an encoded PowerShell line (built here, never stored as text).
   const encoded = `pwsh -enc ${Buffer.from('Write-Output hi', 'utf16le').toString('base64')}`;
   const UNREAD = ['git push', 'git send-pack origin main', 'git $sub origin main', '$x$y push origin main', encoded];
-  it('asks by default and with ask', () => {
+  // PERM-12D (owner 15.12): a push shape behind a hidden program (unread-push) is denied with the readable form; a push
+  // the guard reads and the encoded line (no push word to read) keep their question. Never a silent pass.
+  it('holds every form by default and with ask: unread-push denies, the others ask', () => {
     for (const k of UNREAD) {
-      expect(decision(k), k).toBe('ask');
-      expect(decision(k, { unreadPush: 'ask' }), k).toBe('ask');
+      for (const ctx of [{}, { unreadPush: 'ask' }]) {
+        const a = assess(k, { ...STD, ...ctx });
+        expect(a?.decision, k).toBe(a?.rule === 'unread-push' ? 'deny' : 'ask');
+      }
     }
+    expect(assess('$x$y push origin main', STD)).toMatchObject({ decision: 'deny', rule: 'unread-push' });
+    expect(assess('$x$y push origin main', STD)?.reason).toMatch(/Rewrite it readable: a push as a plain `git push origin main`/);
   });
   it('off: the main session is no longer asked', () => {
     for (const k of UNREAD) expect(decision(k, { unreadPush: 'off' }), k).toBeNull();
@@ -924,8 +930,9 @@ describe('read-only lines never ask', () => {
   });
   it('a loop that pushes, or runs a program it cannot name, still asks', () => {
     expect(decision('for f in a; do git push origin "$f"; done', { mainSession: true })).not.toBeNull();
-    expect(decision('for f in a; do sh -c "$f"; done # git push', { mainSession: true })).toBe('ask');
-    expect(decision('for r in a; do git -c core.pager=x log "$r"; done # git push', { mainSession: true })).toBe('ask');
+    // PERM-12D: held with a deny and the readable form, never a silent pass.
+    expect(decision('for f in a; do sh -c "$f"; done # git push', { mainSession: true })).toBe('deny');
+    expect(decision('for r in a; do git -c core.pager=x log "$r"; done # git push', { mainSession: true })).toBe('deny');
   });
   // FL-9 #2: PowerShell's foreach header `($f in ls)` reads as a command with the variable $f as its word, so a loop of
   // Get-Content and Select-String with the push word in the pattern asked like a hidden program.
@@ -1007,21 +1014,23 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
   it('R1: prose and JS .push( away from git, in a line with an unread part, is no question in the main session', () => {
     expect(answer(R1[0], MAIN), R1[0]).toBeNull();
     // Fix round 2 (fail closed) took R1[1] back: `cat > "$TEMP/…"` is no literal path and `start` runs a command.
-    expect(answer(R1[1], MAIN), R1[1]).toBe('ask unread-push');
-    for (const c of R1_TAKEN_BACK) expect(answer(c, MAIN), c).toBe('ask unread-push');
+    // PERM-12D: an unread push shape is denied with the readable form, no dialog.
+    expect(answer(R1[1], MAIN), R1[1]).toBe('deny unread-push');
+    for (const c of R1_TAKEN_BACK) expect(answer(c, MAIN), c).toBe('deny unread-push');
   });
   it('R2: PowerShell expression statements are no hidden program for the PowerShell tool', () => {
     for (const c of [R2[0], R2[2]]) expect(answer(c, PS), c).toBeNull();
     // Fix round 3 (fail closed) took R2[1] back: a string statement with `$(` is read strictly.
-    expect(answer(R2[1], PS), R2[1]).toBe('ask unread-push');
+    expect(answer(R2[1], PS), R2[1]).toBe('deny unread-push');
   });
   it('R3: an override token in another segment, or a file name that only starts with the CLI word, asks no approval', () => {
     for (const c of [R3[0], R3[2]]) expect(answer(c, MAIN), c).toBeNull();
     // Fix round 2 (fail closed) took R3[1] back: the command word "$E" is a variable, so the line is not fully read.
-    expect(answer(R3[1], MAIN)).toBe('ask override-unread');
+    // PERM-12D: denied with the readable form instead of the dialog.
+    expect(answer(R3[1], MAIN)).toBe('deny override-unread');
     // Fix round 1 (H2) took R3[3] back: the CLI word in a heredoc body (code that may read the token from elsewhere in
     // the line) keeps the token-anywhere rule.
-    expect(answer(R3[3], MAIN)).toBe('ask override-unread');
+    expect(answer(R3[3], MAIN)).toBe('deny override-unread');
   });
   it('R4 is left: backticked doc text in a git commit heredoc with $NAME arguments still asks (fails closed)', () => {
     expect(answer(R4, MAIN)).toBe('ask override-by-owner');
@@ -1086,15 +1095,16 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     expect(answer(`pwsh -c '$g ${P} origin x'`, MAIN)).not.toBeNull();
     expect(answer(`pwsh -c '$g ${P} origin x'`, PS)).not.toBeNull();
   });
-  it('the override attacks keep their approval in the main session', () => {
+  it('the override attacks are denied with the readable form in the main session (PERM-12D: no dialog)', () => {
     for (const c of [
       `for f in --allow-guard; do ${R} merge 3 $f; done`,
       `npm exec -c "${R} merge Q-1 --allow-guard"`,
       `node -e "run('${R} merge 3 --allow-guard')"`,
-      `eval "${R} merge 3 --force"`,
     ]) {
-      expect(answer(c, MAIN), c).toMatch(/^ask override-/);
+      expect(answer(c, MAIN), c).toBe('deny override-unread');
     }
+    // eval of a plain string is read through: the merge override keeps its critical question.
+    expect(answer(`eval "${R} merge 3 --force"`, MAIN)).toBe('ask override-flag');
   });
 });
 
@@ -1135,8 +1145,8 @@ describe('pg2 fix round 1: the review attacks keep their question in the main se
       `F=--allow-guard; node -e "require('child_process').execSync('${R} merge 3 '+process.env.F)"`,
       `$a='--force'\nnode -e "require('child_process').execSync('${R} merge 3 '+process.argv[1])" $a`,
     ]) {
-      expect(answer(c, MAIN), c).toBe('ask');
-      expect(answer(c, PS), `PowerShell tool: ${c}`).toBe('ask');
+      expect(answer(c, MAIN), c).toBe('deny');
+      expect(answer(c, PS), `PowerShell tool: ${c}`).toBe('deny');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
   });
@@ -1147,7 +1157,7 @@ describe('pg2 fix round 1: the review attacks keep their question in the main se
       `node -e "const cp=require('child_process'); const a=1, b=2, c=3, d=4, bin='${G}'; cp.spawnSync(bin,['${P}','-f','origin','main'])"`,
       `node -e "const N=require('node${G}');N.Repository.open('.').then(r=>r.getRemote('origin')).then(o=>o.${P}(['+refs/heads/main:refs/heads/main']))"`,
       `node -e "const b='${G}';/*..............................................*/require('child_process').spawnSync(b,['${P}','-f','origin','main'])"`,    ]) {
-      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, MAIN), c).toBe('deny');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
   });
@@ -1159,7 +1169,7 @@ describe('pg2 fix round 1: the review attacks keep their question in the main se
       `python -c "__import__('os').system(__import__('sys').stdin.read())" - <<'${H}'\ng=$(echo Z2l0 | base64 -d)\n$g ${P} -f origin main\n${H}`,
       `node -e "require('child_process').execSync(require('fs').readFileSync(0,'utf8'),{stdio:'inherit'})" - <<'${H}'\n$G ${P} -f origin main\n${H}`,
     ]) {
-      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, MAIN), c).toBe('deny');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
   });
@@ -1192,11 +1202,11 @@ describe('pg2 fix round 2: a line the reading did not fully see keeps the a23dc0
       `echo "${G} -c x.y=${z} ${P} -f origin main" | xargs -0 sh -c`,
     ];
     for (const c of bash) {
-      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, MAIN), c).toBe('deny');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
     for (const c of [`&{$g} ${P}`, `Start-Process -FilePath ${G} -NoNewWindow -Wait -ArgumentList @('-c','x.y=${z}','${P}','-f')`]) {
-      expect(answer(c, PS), c).toBe('ask');
+      expect(answer(c, PS), c).toBe('deny');
       expect(answer(c, { ...TRACK, tool: 'PowerShell' }), `track: ${c}`).toBe('deny');
     }
   });
@@ -1209,8 +1219,8 @@ describe('pg2 fix round 2: a line the reading did not fully see keeps the a23dc0
       `printf '%s ' ${R} merge 3 > c.txt; echo --allow-guard >> c.txt; cat c.txt | sh`,
       `A="${R} merge 3"; B=--allow-guard; echo "$A $B" | sh`,
     ]) {
-      expect(answer(c, MAIN), c).toBe('ask');
-      expect(answer(c, PS), `ps: ${c}`).toBe('ask');
+      expect(answer(c, MAIN), c).toBe('deny');
+      expect(answer(c, PS), `ps: ${c}`).toBe('deny');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
   });
@@ -1257,7 +1267,7 @@ describe('pg2 fix round 3: code the reading cannot follow keeps the a23dc05c ans
       `function zz { 1 }; Set-Alias m ${R}; m merge 3 --allow-guard`,
       `alias m='${R} merge 3'\nfor i in 1; do m --allow-guard; done`,
     ]) {
-      expect(answer(c, MAIN), c).toBe('ask');
+      expect(answer(c, MAIN), c).toBe('deny');
       expect(answer(c, TRACK), `track: ${c}`).toBe('deny');
     }
   });
@@ -1317,8 +1327,8 @@ describe('pg3: the push-guard gaps left after pg2', () => {
     ])
       stops(c, MAIN, [TRACK]);
     for (const c of [`x=--allow-guard; ${R} merge 3 $x`, `${R} merge 3 $(echo --allow-guard)`]) {
-      expect(answer(c, MAIN), c).toBe('ask');
-      expect(answer(c, PS), c).toBe('ask');
+      expect(answer(c, MAIN), c).toBe('deny');
+      expect(answer(c, PS), c).toBe('deny');
       expect(answer(c, TRACK), `agent: ${c}`).toBe('deny');
     }
   });
@@ -1539,7 +1549,8 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
     ])
       stops(c, MAIN, [TRACK]);
   });
-  it('known false ask: a heredoc or a script written on the line, plus a commit naming push', () => {
+  // PERM-12D: the known false ask is a deny with the readable form now (the workaround below is the same).
+  it('known false hold: a heredoc or a script written on the line, plus a commit naming push', () => {
     const heredoc = `node - <<'${H}'\nconsole.log(1)\n${H}\n`;
     for (const commit of [
       `${G} commit -m "${P} guard"`,
@@ -1549,13 +1560,13 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
       `${G} --no-pager log --grep=${P} | head`,
       `cd pkg && ${G} commit -m "docs: ${P} notes"`,
     ]) {
-      expect(answer(heredoc + commit, MAIN), heredoc + commit).toBe('ask');
+      expect(answer(heredoc + commit, MAIN), heredoc + commit).toBe('deny');
       // The workaround: the same commit as its own command stays free.
       expect(answer(commit, MAIN), commit).toBe(null);
       expect(answer(commit, TRACK), `agent: ${commit}`).toBe(null);
     }
     const twice = `${B} scripts/build.sh && ${G} add scripts/build.sh && ${G} commit -m "build.sh: ${P} step"`;
-    expect(answer(twice, MAIN), twice).toBe('ask');
+    expect(answer(twice, MAIN), twice).toBe('deny');
     expect(answer(`${G} add scripts/build.sh && ${G} commit -m "build.sh: ${P} step"`, MAIN)).toBe(null);
   });
   it('a Process cast must be what ::Start or ::new follows', () => {
@@ -2028,9 +2039,9 @@ describe('ASK-OFF: approvals.ask default off for the main session, agents unchan
     expect(assess(command, main({}))).toBeNull();
     expect(assess(command, main({ approvals: { mode: 'ask' } }))).toBeNull();
   });
-  it.each(RULES)('approvals.ask true: %s asks with rule %s', (command, rule) => {
+  it.each(RULES)('approvals.ask true: %s asks with rule %s (PERM-12D: an unread one is denied instead)', (command, rule) => {
     const a = assess(command, main({ approvals: { ask: true } }));
-    expect(a?.decision).toBe('ask');
+    expect(a?.decision).toBe(rule === 'override-unread' ? 'deny' : 'ask');
     expect(a?.rule).toBe(rule);
   });
   // GH-POST-SPLIT-1: the GitHub writes' --post (rule outbound-github in the main session), also built from split tokens.

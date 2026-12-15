@@ -1840,10 +1840,14 @@ function assess(command, context = {}) {
               reason: `The push guard cannot read this command (${why}) and it looks like a push. ${AGENT_PUSH_REASON}`,
             }
           : {
-              decision: 'ask', rule: 'unread-push',
+              // PERM-12D (owner 15.12): a deny with the readable form instead of a dialog. A push written readable
+              // keeps every push rule (the base push still asks); a line that only names push gets no push rule.
+              decision: 'deny', rule: 'unread-push',
               reason:
-                `The push guard cannot read this command (${why}) and it looks like a push. Confirm what it pushes ` +
-                `(only baseBranch ${baseBranch}, never forced).`,
+                `The push guard cannot read this command (${why}) and it looks like a push, so it is not run. ` +
+                `Rewrite it readable: a push as a plain \`git push origin ${baseBranch}\` on its own (no variable, $( ), ` +
+                'eval, bash -c or wrapper; the push rules then ask as usual); text that only names push (a note, a ' +
+                'pattern) goes in a file through Write and is passed by name.\nNext: the same step written out as plain words, one command per call.',
             },
       );
     } else if (unread.some((x) => /encoded PowerShell/.test(x))) {
@@ -1967,6 +1971,11 @@ function assess(command, context = {}) {
   if (findings.length === 0) return null;
   const denied = findings.find((f) => f.decision === 'deny');
   if (denied) return denied;
+  // PERM-12D: the owner-line allow (lib/approvalAsk.js, a limit the owner asked for in the chat) stands only alone; any
+  // other finding on the line wins over it.
+  const allowed = findings.filter((f) => f.decision === 'allow');
+  if (allowed.length === findings.length) return allowed[0];
+  if (allowed.length) findings.splice(0, findings.length, ...findings.filter((f) => f.decision !== 'allow'));
   if (findings.length === 1) return findings[0];
   // Several questions: one dialog with all of them. An approval among them makes the whole answer one (its rule first).
   const approval = findings.find((f) => f.approval);

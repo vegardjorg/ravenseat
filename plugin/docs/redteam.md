@@ -344,13 +344,17 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). With `approvals.ask` off
   (the default) the override flags still ask on a command a group in force covers: `merge --allow-*` and `--force*`,
   `--by owner` and `--i-understand` under queueWork (PERM-12), and `decide --apply`, `--apply-recommended` and
-  `plan --set-by owner` under queueRead (PERM-12B). One exception, so the owner answers once: a `resolve`,
-  `decide`, `plan` or `catalog` call with `--by owner` (or `--set-by owner`) that carries the owner's chat line in
-  `--owner-said` passes without the guard's question, but only when that line is the owner's latest message in the
-  session transcript word for word (after trim and whitespace folding), and never for an away mode line (`ask-<n>`).
-  It never passes `decide --apply <file>` or `--apply-recommended`: their answers are a file or a list a model made.
-  Each owner message passes one call: the first that quotes it spends it (a record in the data folder), and a second
-  call quoting the same message asks. The session's writes to the transcript folder and to that record ask too (file
+  `plan --set-by owner` under queueRead (PERM-12B). One exception, so one chat line from the owner is enough: a
+  `resolve`, `decide`, `plan`, `catalog`, `approve`, `continue`, `edit` or `limit` call with `--by owner` (or
+  `--set-by owner`) that carries the owner's chat line in `--owner-said` passes without the guard's question, but only
+  when that line is the owner's latest message in the session transcript word for word (after trim and whitespace
+  folding), and never for an away mode line (`ask-<n>`). It never passes `decide --apply <file>`, nor
+  `--apply-recommended` without one readable `--ids` list, nor an `edit` that grants a guard, config or protected file;
+  a push, a deploy, a gh write, a permission grant, `merge --force`/`--allow-*` and `--i-understand` keep their
+  question (PERM-12D). Each owner message passes each distinct call once (the spend record is per message and call, in
+  the data folder): another id passes, the same call twice asks, and a newer owner message ends the old line. A line the
+  guard cannot read, and a cut-off time budget on a line that is no push, deploy, gh call or override, are denied with
+  the readable form or a retry line instead of a dialog. The session's writes to the transcript folder and to that record ask too (file
   tools, and shell lines; Claude Code's `memory/` folder there stays free for file tools). The guard reads each
   shell write word by word: a target it cannot read (a variable, `$(...)`, a backtick, a brace list, a `~1` short
   name, names from `xargs`) asks; so does a target or wildcard that reaches the transcript folder or the record, or a

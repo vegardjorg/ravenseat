@@ -1,0 +1,1 @@
+Changed: one chat line from you is now enough for a routine round: approve, continue, edit, limit and decide --apply-recommended --ids pass on your latest message, once per distinct call, and a line the guard cannot read or that ran out of time is refused with a fix instead of a dialog; push, deploy, permission grants and merge overrides still ask.
