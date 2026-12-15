@@ -23,7 +23,7 @@ import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, positional, read, require } from '../context.mjs';
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
-import { BASE_SETUP, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
+import { BASE_SETUP, fileAwayStop, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
@@ -148,9 +148,19 @@ function timeOutFlow(o, branch) {
   return null;
 }
 
+/**
+ * An owner-only stop (its text names the override flag): in away mode it is filed as the morning decide item first
+ * (JAM-7B, cli/baseHealth.mjs fileAwayStop prints FILED <id>), then the merge stops as always.
+ */
+function ownerStop(id, message) {
+  fileAwayStop({ id, text: message });
+  die(message);
+}
+
 /** The stop for a red quick gate before the merge (nothing was done). */
 function dieGateRed(id, stop, tip) {
-  die(
+  ownerStop(
+    id,
     `STOP: ${id} is not merged. ${stop === 'same-tip'
       ? `The quick gates were red on this exact commit (${String(tip).slice(0, 12)}). Fix it in a fix round: ${CLI} resume ${id}.`
       : `The quick gates were red at the last receive, and the commits since then have not been checked. Run ${CLI} receive ${id}.`} ` +
@@ -429,7 +439,8 @@ export async function mergeChecks() {
     const AA = require('./lib/autoAgreed.js');
     const partialMode = o.delivered_partial ? AA.partialMode(CONFIG, o, { flag: a.includes('--allow-partial') }) : null;
     if (partialMode === 'stop')
-      die(
+      ownerStop(
+        id,
         `STOP: ${id} is not merged. Its last receive was a PARTIAL delivery: unfinished, and no gates ran on it. Next: ${CLI} resume ${id} --reason context${L.openBlockOf(o)?.code === 'track-question' ? ' --answer "<text>"' : ''}, then ${CLI} receive ${id}. ` +
           `On the owner's word only: ${CLI} merge ${id} --allow-partial (logged as "partial-overridden"). Nothing was done.`,
       );
@@ -443,7 +454,8 @@ export async function mergeChecks() {
     if (o.secret_found || secretOpen) {
       const where = (o.secret_found?.hits ?? []).slice(0, 5).map(secretWhere).join(', ') || L.openBlockOf(o)?.note || 'see ravenseat blockers';
       if (!a.includes('--allow-secret'))
-        die(
+        ownerStop(
+          id,
           `STOP: ${id} is not merged. Receive found possible secret(s) in its commits: ${where}. Every commit is merged with ` +
             `its history, so a fix round takes the key out of the branch (rewrite the commits that added it, ${CLI} resume ${id} --reason fix), ` +
             `then ${CLI} receive ${id}; a real key must be changed. A false alarm, on the owner's word only: ${CLI} merge ${id} --allow-secret ` +
@@ -504,7 +516,8 @@ export async function mergeChecks() {
       const TW = require('./lib/testWeakening.js');
       const focus = TW.focusHits(TW.assess(gitLarge(['diff', `${BASE}...${trackTip}`]) ?? '', CONFIG.testWeakening));
       if (focus.length && !a.includes('--allow-focus'))
-        die(
+        ownerStop(
+          id,
           `STOP: ${id} is not merged. It adds ${focus.length} focus marker(s), which make the runner skip the other tests: ` +
             `${focus.slice(0, 5).map((f) => `${f.path} (${f.line.trim().slice(0, 60)})`).join(', ')}. ` +
             `Remove them in a fix round: ${CLI} resume ${id} --reason fix. On the owner's word only: ${CLI} merge ${id} --allow-focus ` +
@@ -522,7 +535,7 @@ export async function mergeChecks() {
       const rules = catalogRulesFor(id, gitLarge(['diff', `${BASE}...${trackTip}`]) ?? '');
       for (const l of rules.lines) console.log(l);
       const catalogStop = require('./lib/catalogChecks.js').mergeStop(rules.result, { id, cli: CLI });
-      if (catalogStop && !a.includes('--allow-catalog')) die(catalogStop);
+      if (catalogStop && !a.includes('--allow-catalog')) ownerStop(id, catalogStop);
       if (catalogStop) {
         const ids = rules.result.rules.filter((x) => x.level === 'stop').map((x) => x.id);
         logTime(id, 'catalog-overridden', `${ids.join(', ')}, tip ${String(trackTip).slice(0, 12)}`);
