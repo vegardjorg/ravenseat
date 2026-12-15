@@ -1131,6 +1131,112 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
   }
 }
 
+// ---- Auto fix round 1 (GATE-AUTO-FIXPREP, PL-AUTONOMY-1 step 6; lib/autonomy.js decideFix) -----------------------
+
+/** How far the receive log's time may lie from the red record's (the record is written right after the run). */
+const FIX_LOG_SLACK_MS = 2 * 60 * 1000;
+
+/**
+ * The red command's own output from the red receive's gates.mjs log (gates-receive-<id>.log beside gates-<id>.md, the
+ * file receive wrote), or null: no log, a log from another run (its time outside the red run's window), or no section
+ * for the command. The brief's 40-line tail is never used: it rarely holds vitest's whole failure list.
+ */
+function redOutput(o, command) {
+  const g = o.gate_check ?? {};
+  if (!g.file || !command) return null;
+  try {
+    const file = path.join(path.dirname(g.file), `gates-receive-${o.id}.log`);
+    const at = Date.parse(g.at ?? '');
+    const took = Number.isFinite(g.duration_s) ? g.duration_s * 1000 : 0;
+    const mtime = fs.statSync(file).mtimeMs;
+    if (!Number.isFinite(at) || mtime > at + FIX_LOG_SLACK_MS || mtime < at - took - FIX_LOG_SLACK_MS) return null;
+    return AU.commandSection(fs.readFileSync(file, 'utf8'), command);
+  } catch {
+    return null; // error-ignored: no output, so the failing files are not known (no automatic round)
+  }
+}
+
+/**
+ * The executor of lib/autonomy.js decideFix: with autonomy.transitions safe or full, a review task whose quick gate was
+ * red at receive, and whose fix round 1 receive prepared (the same prompt-<id>-r1.md or fix-<id>-r1.md resume writes),
+ * gets a START FIX item naming that file, so the orchestrator only starts (or continues) the agent. Only when gate
+ * evidence shows the failing test files green on the current base tip; otherwise nothing here (the orchestrator decides,
+ * as before). The key (fix:<id>:<tip>) is written to auto-transitions.json, so a key is sent once; the next pulse on the
+ * same tip is a NOOP (a quiet line). Round 2 and later are never touched. `deps` ({ tip(o), base(), output(o, command), exists(file),
+ * baseHealth() }) is for a test double. Returns { items, quiet }. Never throws.
+ */
+function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null } = {}) {
+  const none = { items: [], quiet: [] };
+  const mode = AU.modeOf(CONFIG);
+  if (mode === 'off') return none;
+  const candidates = (queue.tasks ?? []).filter((o) => {
+    const last = (o.resumed ?? []).at(-1);
+    return o.status === 'review' && L.openBlockOf(o)?.code === 'gate-red' && last?.reason === 'fix' && last.round === 1;
+  });
+  if (!candidates.length) return none;
+  const d = {
+    tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
+    base: baseHead,
+    output: redOutput,
+    exists: (f) => fs.existsSync(f),
+    baseHealth: baseFact,
+    ...(deps ?? {}),
+  };
+  try {
+    if (!AU.takeLock(FOLDER, { now })) return none;
+    try {
+      const memory = AU.readState(FOLDER);
+      if (memory == null) return none; // a state file that does not parse: nothing automatic (fail closed)
+      const all = entries() ?? [];
+      const base = d.base();
+      const DCL = require('./lib/deltaClass.js');
+      const reds = candidates.map((o) => {
+        const g = o.gate_check ?? {};
+        const entry = g.evidence_id ? (all.find((e) => e?.id === g.evidence_id) ?? null) : null;
+        // Only one red command is ever acted on (decideFix); its own section of the log, never the other commands'.
+        const failed = Array.isArray(entry?.failed) && entry.failed.length === 1 ? entry.failed[0] : null;
+        const text = failed ? d.output(o, failed) : null;
+        const scratch = o.scratchpad ? path.resolve(o.scratchpad) : null;
+        const name = (o.resumed ?? []).at(-1)?.mode === 'continue' ? `fix-${o.id}-r1.md` : `prompt-${o.id}-r1.md`;
+        const file = scratch ? path.join(scratch, name) : null;
+        return {
+          id: o.id,
+          tip: d.tip(o),
+          base,
+          failing: text ? DCL.failingTestFiles(text) : null,
+          entry,
+          prepared: file && d.exists(file) ? file : null,
+        };
+      });
+      const actions = AU.decideFix(queue, { mode, reds, memory, entries: all, cfg: CONFIG, baseHealth: d.baseHealth() });
+      const items = [];
+      const quiet = [];
+      let state = memory;
+      for (const act of actions) {
+        const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'noop') {
+          quiet.push(`NOOP AUTO FIX ${act.taskId}: round 1 already sent at head ${short}.`);
+          continue;
+        }
+        if (act.kind !== 'fix') continue; // skip: the orchestrator decides, as before
+        state = AU.withEntry(state, { ...AU.entryFor(act, { now, base: act.base }), status: 'done', files: act.files, prepared: act.prepared });
+        AU.writeState(FOLDER, state);
+        const how = (queue.tasks ?? []).find((o) => o.id === act.taskId)?.resumed?.at(-1)?.mode === 'continue' ? 'continue the agent with the brief' : 'start its agent with the prompt';
+        items.push(
+          `START FIX ${act.taskId}: the red quick gate at ${short} is the track's own (${act.files.join(', ')} green on ${BASE}: ${act.proof}); ` +
+            `fix round 1 is prepared, ${how} ${act.prepared} (autonomy.transitions ${mode}).`,
+        );
+        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'done', kind: 'auto-fix-prep', task: act.taskId, head: act.headSha, files: act.files }]);
+      }
+      return { items, quiet };
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+  } catch {
+    return none; // error-ignored: nothing automatic, the orchestrator decides as before
+  }
+}
+
 // ---- The time log, parsed once per pulse (PULSE-PARSE; plans/token-and-load-review-2026-12-10.md section 6.1) ----
 // findSilent, findSpinning and findGone (through attemptRows) each read and parsed the time log on every pulse (2.1 MB,
 // about 1,100 rows a day), and attemptRows' label lookup read whole transcripts. pulseLog reads the log once, lazily,
@@ -1383,6 +1489,8 @@ export function cmdPulseCheck() {
   const entries = evidenceReader();
   // GATE-AUTO-DEFER: the deferrable LOWs into the batch task before the auto batch counts what is ready to merge.
   const autoDefer = autoDeferStep(seen);
+  // GATE-AUTO-FIXPREP: fix round 1 that receive prepared, sent by itself only on a red proven the track's own.
+  const autoFix = autoFixStep(seen, { entries });
   const auto = autoBatchStep(seen, { found, entries });
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
@@ -1401,6 +1509,7 @@ export function cmdPulseCheck() {
     ...runItems(),
     ...processItems(),
     ...wiringItems(queue),
+    ...autoFix.items,
   ];
   // REVIEW-PILE: a review task with no other line gets RESUME/STUCK/IDLE (lib/reviewIdle.js); one already named above
   // (open wiring, a delivery) is not listed twice.
@@ -1456,7 +1565,7 @@ export function cmdPulseCheck() {
   lines.push(...unblock.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
-  if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...auto.quiet);
+  if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...autoFix.quiet, ...auto.quiet);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);

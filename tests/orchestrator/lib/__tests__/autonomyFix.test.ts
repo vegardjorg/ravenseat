@@ -118,6 +118,46 @@ describe('a proven track-only red: one prepared round 1, then a NOOP', () => {
   });
 });
 
+describe('commandSection: the red command\'s own output in the receive log', () => {
+  const DCL = require('../../../../plugin/scripts/orchestrator/lib/deltaClass.js');
+  const vitestRed = [
+    ` ❯ ${FILE} (2 tests | 1 failed) 3ms`,
+    ` FAIL  ${FILE} > x`,
+    ' Test Files  1 failed | 2 passed (3)',
+    '      Tests  1 failed | 9 passed (10)',
+  ].join('\n');
+  const log = [
+    'gates --quick --evidence',
+    'in C:/w',
+    '',
+    '===== npm run lint (exit 0, 5 s) =====',
+    'lint ok',
+    '',
+    `===== ${TEST_CMD} (exit 1, 20 s) =====`,
+    'first run output',
+    '',
+    `===== ${TEST_CMD} (rerun, exit 1, 9 s) =====`,
+    vitestRed,
+    '',
+    `===== red gate digest: ${TEST_CMD} (lib/outputTrim.js; the full output is above in this log) =====`,
+    ' FAIL  tests/other.test.ts > y',
+  ].join('\n');
+  it('takes the last section of the command, up to the next header (never the digest or another command)', () => {
+    const s = AU.commandSection(log, TEST_CMD);
+    expect(s).toContain(`FAIL  ${FILE}`);
+    expect(s).not.toContain('first run output');
+    expect(s).not.toContain('tests/other.test.ts');
+    expect(AU.commandSection(log, 'npm run lint')).toBe('lint ok\n');
+    expect(AU.commandSection(log, 'npm test')).toBeNull();
+    expect(AU.commandSection(null, TEST_CMD)).toBeNull();
+  });
+  it('the section read by failingTestFiles gives the files decideFix acts on', () => {
+    const failing = DCL.failingTestFiles(AU.commandSection(log, TEST_CMD));
+    expect(failing).toEqual([FILE]);
+    expect(one(task(), facts({ reds: [red({ failing })] })).kind).toBe('fix');
+  });
+});
+
 describe('round 1 only, and only the red as it is now', () => {
   it('round 2 or later is always the orchestrator\'s', () => {
     const t = task({ resumed: [{ round: 1, reason: 'fix', from: ['done_when'] }, { round: 2, reason: 'fix', from: ['done_when'] }] });

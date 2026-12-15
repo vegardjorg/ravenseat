@@ -325,6 +325,25 @@ function decideWire(task, facts = {}) {
 /** At most this many failing test files for an automatic round (plan section 5, transition #4, rule 3). */
 const MAX_FIX_FILES = 3;
 
+/**
+ * The output of `command` in a gates.mjs --log file: the text after its LAST `===== <command> (` header (a rerun's
+ * section comes after the first run's) up to the next `\n===== ` header, or null when the command has no section. The
+ * caller reads the failing test files from it (lib/deltaClass.js failingTestFiles). Pure.
+ */
+function commandSection(logText, command) {
+  const text = String(logText ?? '');
+  const cmd = String(command ?? '');
+  if (!cmd) return null;
+  const head = `===== ${cmd} (`;
+  let at = -1;
+  for (let i = text.indexOf(head); i >= 0; i = text.indexOf(head, i + 1)) if (i === 0 || text[i - 1] === '\n') at = i;
+  if (at < 0) return null;
+  const start = text.indexOf('\n', at);
+  if (start < 0) return '';
+  const next = text.indexOf('\n===== ', start);
+  return text.slice(start + 1, next < 0 ? text.length : next);
+}
+
 /** The open block of a task (lib/logic/base.js openBlockOf, read here without the queue logic). */
 const openBlock = (o) => (Array.isArray(o?.blocks) ? o.blocks : []).find((b) => b && !b.to) ?? null;
 
@@ -541,6 +560,7 @@ module.exports = {
   wireDoubt,
   decideWire,
   MAX_FIX_FILES,
+  commandSection,
   baseProof,
   fixDoubt,
   decideFix,
