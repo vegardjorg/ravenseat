@@ -235,8 +235,10 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     `${R} merge Q-1 --force-red-gate ${SAID}`,
     `${R} add --file x.json --by owner ${SAID}`,
     `${R} receive Q-1 --i-understand ${SAID}`,
-    `${R} qa Q-1 ok --by owner ${SAID}`,
-    `${R} set Q-1 status done --by owner ${SAID}`,
+    // OWNER-SAID-ALL-1: qa and set are owner-answer calls now; merge, receive and edit-many --by owner keep the question.
+    `${R} merge Q-1 --by owner ${SAID}`,
+    `${R} receive Q-1 --by owner ${SAID}`,
+    `${R} edit-many --file x.json --by owner ${SAID}`,
     // PERM-12D: an edit that grants a guard, config or protected file keeps its dialog.
     `${R} edit Q-1 --add-files plugin/hooks/hooks.json --by owner ${SAID}`,
     `${R} edit Q-1 --files src/a.ts,queue.config.json --by owner ${SAID}`,
@@ -494,7 +496,7 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
     ['an away mode line', `${R} resolve ask-3 --choice 1 --by owner`, off()],
     ['decide --apply (bulk: --owner-said never passes it)', `${R} decide --apply answers.json --by owner`, off()],
     ['decide --apply-recommended (bulk)', `${R} decide --apply-recommended --by owner`, off()],
-    ['another command', `${R} set T-1 status done --by owner`, off()],
+    ['another command', `${R} merge T-1 --by owner`, off()],
     ['an edit that grants a protected file', `${R} edit T-1 --add-files queue.config.json --by owner`, off()],
     ['an edit that grants a guard file (A2: no --owner-said loop against a critical stop)', `${R} edit T-1 --add-files plugin/hooks/hooks.json --by owner`, off()],
     ['a merge override', `${R} merge T-1 --allow-guard`, off()],
@@ -508,6 +510,79 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
   });
   it('the second call of a line is read too', () => {
     expect(AA.ownerSaidMissing(`${R} show Q-1; ${R} resolve Q-1 --by owner`, off())).toContain(`\`${R} resolve Q-1\``);
+  });
+});
+
+describe('OWNER-SAID-ALL-1: every covered owner call gets the fix line, never a dialog for a missing --owner-said', () => {
+  const R = 'raven' + 'seat';
+  const LINE = 'ja, legg dem først';
+  const off = { ask: false, queueWork: true };
+  const owner = { ...off, ownerLine: () => LINE, ownerSpend: () => true };
+  // One row per added command: the call with --by owner (the incident first).
+  const ADDED: [string, string][] = [
+    ['focus (the incident)', `${R} focus add TOKEN-POLL-MEASURE TOKEN-POLL-HINT --at 1 --by owner`],
+    ['focus remove', `${R} focus remove T-1 --by owner`],
+    ['park', `${R} park T-1 --reason later --by owner`],
+    ['pause', `${R} pause --by owner`],
+    ['resume', `${R} resume T-1 --reason context --answer "go on" --by owner`],
+    ['rank', `${R} rank T-1 --over T-2 --by owner`],
+    ['set', `${R} set T-1 waiting --by owner`],
+    ['start --force', `${R} start T-1 --force --by owner`],
+    ['block', `${R} block T-1 --by owner`],
+    ['unblock', `${R} unblock T-1 --by owner`],
+    ['triage', `${R} triage T-1 --verdict build --by owner`],
+    ['qa', `${R} qa ok T-1 --by owner`],
+    ['review-item', `${R} review-item T-1 R-1 --commit abc1234 --by owner`],
+    ['wiring', `${R} wiring T-1 1 --commit abc1234 --by owner`],
+    ['relay', `${R} relay T-1 "use plan B" --by owner`],
+    ['add (no file grant)', `${R} add --json '{"id":"N-1","title":"x","owned_files":["src/a.ts"]}' --by owner`],
+  ];
+  it.each(ADDED)('%s: (a) no --owner-said is the OWNER-SAID GUARD deny with the fix line', (_n, command) => {
+    const fix = AA.ownerSaidMissing(command, off);
+    expect(fix).toMatch(/^OWNER-SAID GUARD: /);
+    expect(fix).toContain('add --owner-said "<the owner');
+    expect(fix).toContain('permissions.queueWork on');
+    // Without the fix line the push guard would ask (the dialog this replaces).
+    expect(AA.overrideFinding(command, owner)?.decision).toBe('ask');
+  });
+  it.each(ADDED)('%s: (b) a matching --owner-said passes without a dialog', (_n, command) => {
+    const said = `${command} --owner-said "${LINE}"`;
+    expect(AA.ownerSaidMissing(said, off)).toBeNull();
+    expect(AA.overrideFinding(said, owner)).toBeNull();
+    // Another line than the owner's latest message still asks.
+    expect(AA.overrideFinding(`${command} --owner-said "something else"`, owner)?.decision).toBe('ask');
+  });
+  it.each(ADDED)('%s: (c) --by orchestrator is unaffected (no fix line, no question)', (_n, command) => {
+    const orch = command.replace('--by owner', '--by orchestrator');
+    expect(AA.ownerSaidMissing(orch, off)).toBeNull();
+    expect(AA.overrideFinding(orch, owner)).toBeNull();
+  });
+  it('the incident through the hook: denied at once with the fix line, and passes with the owner line', async () => {
+    const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+    const o = { env: {}, hasQueue: () => true, approvals: () => off };
+    const command = `${R} focus add TOKEN-POLL-MEASURE TOKEN-POLL-HINT --at 1 --by owner`;
+    const d = promptShapeDeny({ tool: { name: 'Bash', input: { command } } }, o);
+    expect(d?.rule).toBe('owner-said-missing');
+    expect(d?.reason).toContain(`\`${R} focus add TOKEN-POLL-MEASURE TOKEN-POLL-HINT\``);
+    expect(promptShapeDeny({ tool: { name: 'Bash', input: { command: `${command} --owner-said "${LINE}"` } } }, o)).toBeNull();
+  });
+  it.each([
+    ['theBoard', `${R} focus add X Y --at 1 --by theBoard`],
+    ['owner and theBoard', `${R} set T-1 waiting --by owner --by theBoard`],
+    ['add --file (a task file the guard does not read)', `${R} add --file task.json --by owner`],
+    ['add --json that grants a protected file', `${R} add --json '{"id":"N-1","owned_files":["queue.config.json"]}' --by owner`],
+    ['add --json list with a guard file', `${R} add --json '[{"id":"N-1"},{"id":"N-2","owned_files":["plugin/hooks/hooks.json"]}]' --by owner`],
+    ['add --json tasks with a protected file', `${R} add --json '{"tasks":[{"id":"N-1","shared_patch":["package.json"]}]}' --by owner`],
+    ['add --json that does not parse', `${R} add --json 'not json' --by owner`],
+    ['add --files with a protected file', `${R} add "x" --files src/a.ts,.claude/settings.json --by owner`],
+    ['edit that grants a guard file', `${R} edit T-1 --add-files plugin/hooks/hooks.json --by owner`],
+    ['an away mode line', `${R} relay ask-3 "go" --by owner`],
+    ['left out: merge', `${R} merge T-1 --by owner`],
+    ['left out: edit-many', `${R} edit-many --file x.json --by owner`],
+    ['left out: question', `${R} question T-1 --text x --by owner`],
+  ])('no fix line, and the owner line never passes it: %s', (_n, command) => {
+    expect(AA.ownerSaidMissing(command, off)).toBeNull();
+    expect(AA.overrideFinding(`${command} --owner-said "${LINE}"`, owner)?.decision).toBe('ask');
   });
 });
 

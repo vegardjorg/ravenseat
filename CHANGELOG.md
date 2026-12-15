@@ -15,6 +15,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With autonomy.transitions at safe or full, pulse-check moves the deferrable LOW findings into the batch task by itself once every reviewer answered with only such LOWs on a DONE delivery (once per branch tip)
 - With autonomy.transitions full, merge applies a track's exact-text WIRE lines outside the protected paths by itself, in the merge staging copy after a green quick gate there, and closes them with that commit; a red gate leaves the base untouched and the items open
 
+### Hardened
+- Owner calls such as `focus add... --by owner`, park, pause, resume, rank, set, start, block, unblock, triage, qa, review-item, wiring, relay and add now get the --owner-said fix line at once instead of a permission dialog, and pass on the owner's quoted chat line; file grants of guard, config or protected files still keep their stop.
+
 ## 0.29.0 (2026-12-15)
 
 **A short check before each push: `ravenseat prepush` runs the heavy tests your batch touches, and with CI proof on a push waits until it is green on exactly the commit you push. One switch turns the wait off.**
