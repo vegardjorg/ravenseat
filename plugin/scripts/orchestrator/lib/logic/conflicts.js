@@ -403,14 +403,14 @@ function idlePartial(o, now = Date.now()) {
 function claimOf(o, now = Date.now()) {
   const full = o?.owned_files ?? [];
   if (!idleReview(o, now)) return full;
-  const diff = branchDiff(o.branch ?? queueBranch(o.id));
+  const diff = branchDiff(o.branch ?? queueBranch(o.id), now);
   return diff ?? full;
 }
 
 /** Is the claim smaller than owned_files now (a review task with no agent, its branch diff read)? */
 function claimShrunk(o, now = Date.now()) {
   if (!(o?.owned_files ?? []).length || !idleReview(o, now)) return false;
-  return branchDiff(o.branch ?? queueBranch(o.id)) != null;
+  return branchDiff(o.branch ?? queueBranch(o.id), now) != null;
 }
 
 /** Status review and no live agent: the current attempt is not running and not a live reservation. */
@@ -424,22 +424,26 @@ function idleReview(o, now = Date.now()) {
 }
 
 /**
- * The branch diff reader: (branch, base) -> { key, files } | null. `key` names the two heads (the cache holds while
- * they stay); files is null when the diff cannot be read. Under the test runner (VITEST set) the default reads nothing,
- * so unit tests start no git and never see this repo's real queue branches (every review task keeps its full claim, the
- * old behaviour); tests that need a diff set their own reader (setClaimDiffReader).
+ * The branch diff reader: (branch, base, last) -> { key, files } | null. `key` names the two heads (base and branch
+ * commit); files is null when the diff cannot be read. `last` is the cached entry for the branch, so a reader can reuse
+ * its files while the key is the same. The opt-out RAVENSEAT_CLAIM_SHRINK=off reads nothing (every review task keeps
+ * its full claim, the old rule): for a test that needs that rule, or an owner who wants it back. Tests that need a
+ * given diff set their own reader (setClaimDiffReader).
  */
-const defaultReader = (...args) => (process.env.VITEST ? null : gitDiffReader(...args));
+const defaultReader = (...args) =>
+  String(process.env.RAVENSEAT_CLAIM_SHRINK ?? '').toLowerCase() === 'off' ? null : gitDiffReader(...args);
 let diffReader = defaultReader;
-/** branch -> { key, files, at }: one diff per review task while its base and branch heads stay the same. */
+/** branch -> { base, key, files, at }: one diff per (base head, branch head) pair. */
 const diffCache = new Map();
-/** How long a read pair of heads is trusted before git is asked again (ms); the board polls far more often. */
-const HEADS_TTL_MS = 10_000;
+/** How long a read pair of heads is trusted before the refs are read again (ms). Reading them starts no process. */
+const HEADS_TTL_MS = 2_000;
+/** How many `git diff` processes the default reader has started (tests: one per head pair). */
+let diffRuns = 0;
 
 function branchDiff(branch, now = Date.now()) {
   const base = baseBranch();
   const hit = diffCache.get(branch);
-  if (hit && hit.base === base && now - hit.at < HEADS_TTL_MS) return hit.files;
+  if (hit && hit.base === base && now - hit.at >= 0 && now - hit.at < HEADS_TTL_MS) return hit.files;
   let r = null;
   try {
     r = diffReader(branch, base, hit && hit.base === base ? hit : null);
@@ -451,42 +455,104 @@ function branchDiff(branch, now = Date.now()) {
   return files;
 }
 
-/** The real reader: one rev-parse for both heads, and the diff only when they moved since the last read. */
-function gitDiffReader(branch, base, last) {
-  const { spawnSync } = require('node:child_process');
-  let cwd;
+/** A ref name we read: letters, digits, `._/-`, no `..`, not starting with `-` or `/`. */
+const SAFE_REF = /^(?![-/])(?!.*\.\.)[A-Za-z0-9._/-]+$/;
+/** packed-refs per common git folder: { mtimeMs, refs: Map<ref, sha> }. */
+const packedCache = new Map();
+
+/** The common git folder of a work tree (`.git`, or the folder a worktree's `.git` file points to), or null. */
+function commonGitDir(root) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  let dir = path.join(root, '.git');
   try {
-    cwd = process.env.QUEUE_GIT ?? require('../projectRoot.js').roots().main;
+    if (fs.statSync(dir).isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dir, 'utf8'));
+      if (!m) return null;
+      dir = path.resolve(root, m[1].trim());
+    }
+    const common = path.join(dir, 'commondir');
+    if (fs.existsSync(common)) dir = path.resolve(dir, fs.readFileSync(common, 'utf8').trim());
+    return dir;
   } catch {
     return null;
   }
-  const git = (args) => {
-    const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', ...args], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: 16 * 1024 * 1024,
-      windowsHide: true,
-    });
-    return r.error || r.status !== 0 ? null : String(r.stdout ?? '');
-  };
-  // Not --verify (it takes one name only) and not --end-of-options (rev-parse prints it back): a name that starts with
-  // "-" is refused here instead. A missing name makes rev-parse exit non-zero, so the read fails closed.
-  if (/^-/.test(String(base)) || /^-/.test(String(branch))) return null;
-  const heads = git(['rev-parse', `${base}^{commit}`, `${branch}^{commit}`]);
-  if (heads == null) return null;
-  const key = heads.trim().split(/\s+/).join(' ');
-  if (key.split(' ').length !== 2) return null;
-  if (last && last.key === key && Array.isArray(last.files)) return { key, files: last.files };
-  const out = git(['diff', '--name-only', '-z', `${base}...${branch}`]);
-  if (out == null) return { key, files: null };
-  return { key, files: out.split('\0').filter(Boolean) };
 }
 
-/** Tests: set the branch diff reader (null = the default) and empty the cache. */
+/** The commit a branch name points to, read from the ref files (loose, then packed-refs); null when not found. */
+function headOf(gitDir, name) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  if (!SAFE_REF.test(String(name))) return null;
+  const ref = String(name).startsWith('refs/') ? String(name) : `refs/heads/${name}`;
+  try {
+    const loose = fs.readFileSync(path.join(gitDir, ...ref.split('/')), 'utf8').trim();
+    if (/^[0-9a-f]{40,64}$/.test(loose)) return loose;
+  } catch {
+    // error-ignored: not a loose ref; packed-refs below
+  }
+  try {
+    const file = path.join(gitDir, 'packed-refs');
+    const { mtimeMs } = fs.statSync(file);
+    let p = packedCache.get(gitDir);
+    if (!p || p.mtimeMs !== mtimeMs) {
+      const refs = new Map();
+      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        const m = /^([0-9a-f]{40,64}) (\S+)$/.exec(line.trim());
+        if (m) refs.set(m[2], m[1]);
+      }
+      p = { mtimeMs, refs };
+      packedCache.set(gitDir, p);
+    }
+    return p.refs.get(ref) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The real reader. The two heads are read from the ref files (no process), and `git diff --name-only <base>...<branch>`
+ * runs only when the pair differs from the cached one: one git process per (base head, branch head) pair, however often
+ * the board or fill asks. A missing branch or base gives null (fail closed) without starting git.
+ */
+function gitDiffReader(branch, base, last) {
+  let root;
+  try {
+    root = process.env.QUEUE_GIT ?? require('../projectRoot.js').roots().main;
+  } catch {
+    return null;
+  }
+  const gitDir = root ? commonGitDir(root) : null;
+  if (!gitDir) return null;
+  const baseHead = headOf(gitDir, base);
+  const branchHead = baseHead ? headOf(gitDir, branch) : null;
+  if (!baseHead || !branchHead) return null;
+  const key = `${baseHead} ${branchHead}`;
+  if (last && last.key === key) return { key, files: last.files };
+  const { spawnSync } = require('node:child_process');
+  diffRuns++;
+  const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', 'diff', '--name-only', '-z', `${baseHead}...${branchHead}`], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (r.error || r.status !== 0) return { key, files: null };
+  return { key, files: String(r.stdout ?? '').split('\0').filter(Boolean) };
+}
+
+/** Tests: set the branch diff reader (null = the default), empty the caches and the diff count. */
 function setClaimDiffReader(fn) {
   diffReader = typeof fn === 'function' ? fn : defaultReader;
   diffCache.clear();
+  packedCache.clear();
+  diffRuns = 0;
+}
+
+/** Tests: how many `git diff` processes the default reader started since the last setClaimDiffReader. */
+function claimDiffRuns() {
+  return diffRuns;
 }
 
 /** The SHRUNK lines for show and fill: "SHRUNK: <id> holds N of M files" for each review task that holds fewer. */
@@ -691,6 +757,7 @@ module.exports = {
   claimShrunk,
   shrunkLines,
   setClaimDiffReader,
+  claimDiffRuns,
   childrenMap,
   successors,
   lockUpCount,
