@@ -1,0 +1,106 @@
+// =============================================================
+// prepushEvidence.test.ts: the pre-push record and the push verdict on it (lib/prepushEvidence.js, PREPUSH-1).
+//
+// Locks: with push.ciProof on and push.prepush set, a push is BLOCKED unless a green record of exactly the tip exists
+// (missing, red, timed out and another tip all block, each with the fix line); ciProof off adds nothing; push.prepush
+// unset says "not set up" and blocks nothing. The record round-trips through the data folder; a broken file is no
+// record. A dirty tree is read from git's porcelain output (tracked changes, untracked files, renames).
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { afterAll, describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.js');
+
+const TIP = 'a'.repeat(40);
+const OTHER = 'b'.repeat(40);
+const cfg = { push: { ciProof: true, prepush: 'npm run prepush' } };
+const rec = (o: object = {}) => ({ v: 1, sha: TIP, ok: true, exit: 0, timedOut: false, sec: 90, ...o });
+
+describe('verdict: ciProof on and push.prepush set', () => {
+  it('a missing record blocks, with the fix line', () => {
+    const v = PE.verdict({ cfg, evidence: null, sha: TIP });
+    expect(v).toMatchObject({ state: 'missing', blocked: true });
+    expect(v.text).toMatch(/run ravenseat prepush/);
+  });
+
+  it('a red record of the tip blocks', () => {
+    const v = PE.verdict({ cfg, evidence: rec({ ok: false, exit: 1 }), sha: TIP });
+    expect(v).toMatchObject({ state: 'red', blocked: true });
+    expect(v.text).toMatch(/exit 1/);
+  });
+
+  it('a timed-out record blocks and says so', () => {
+    const v = PE.verdict({ cfg, evidence: rec({ ok: false, exit: null, timedOut: true }), sha: TIP });
+    expect(v).toMatchObject({ state: 'red', blocked: true });
+    expect(v.text).toMatch(/timed out/);
+  });
+
+  it('a green record of another tip blocks', () => {
+    const v = PE.verdict({ cfg, evidence: rec({ sha: OTHER }), sha: TIP });
+    expect(v).toMatchObject({ state: 'stale', blocked: true });
+    expect(v.text).toMatch(/run ravenseat prepush/);
+  });
+
+  it('a green record of exactly the tip passes', () => {
+    expect(PE.verdict({ cfg, evidence: rec(), sha: TIP })).toMatchObject({ state: 'green', blocked: false });
+  });
+});
+
+describe('verdict: off and not set up', () => {
+  it('ciProof off adds nothing (the local full gate is the proof)', () => {
+    expect(PE.verdict({ cfg: { push: { prepush: 'x' } }, evidence: null, sha: TIP })).toEqual({ state: 'off', blocked: false, text: null });
+  });
+
+  it('push.prepush unset says not set up and blocks nothing', () => {
+    const v = PE.verdict({ cfg: { push: { ciProof: true } }, evidence: null, sha: TIP });
+    expect(v).toMatchObject({ state: 'not-set-up', blocked: false });
+    expect(v.text).toMatch(/^pre-push: not set up/);
+  });
+});
+
+describe('the record in the data folder', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-prepush-ev-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('write then check: green at the tip passes, blockedTexts is empty; at another tip it blocks', () => {
+    PE.write(dir, { sha: TIP, ok: true, exit: 0, command: 'npm run prepush', sec: 12 });
+    expect(PE.read(dir)).toMatchObject({ v: 1, sha: TIP, ok: true });
+    expect(PE.blockedTexts({ cfg, folder: dir, sha: TIP })).toEqual([]);
+    expect(PE.blockedTexts({ cfg, folder: dir, sha: OTHER })).toHaveLength(1);
+  });
+
+  it('a broken or foreign file is no record', () => {
+    fs.writeFileSync(PE.fileIn(dir), '{ not json');
+    expect(PE.read(dir)).toBeNull();
+    fs.writeFileSync(PE.fileIn(dir), JSON.stringify({ sha: TIP, ok: true }));
+    expect(PE.read(dir)).toBeNull();
+    expect(PE.check({ cfg, folder: dir, sha: TIP }).state).toBe('missing');
+  });
+});
+
+describe('config values', () => {
+  it('the time limit defaults to 600 s and takes a positive push.prepushTimeoutSec', () => {
+    expect(PE.timeoutSecOf({})).toBe(600);
+    expect(PE.timeoutSecOf({ push: { prepushTimeoutSec: 120 } })).toBe(120);
+    expect(PE.timeoutSecOf({ push: { prepushTimeoutSec: -1 } })).toBe(600);
+    expect(PE.commandOf({ push: { prepush: '  ' } })).toBeNull();
+  });
+});
+
+describe('dirty tree (git status --porcelain --untracked-files=all)', () => {
+  it('names tracked changes, untracked files and the new side of a rename; a clean tree is empty', () => {
+    expect(PE.dirtyPaths('')).toEqual([]);
+    expect(PE.dirtyPaths(' M scripts/a.mjs\n?? tests/new.test.ts\nR  old.js -> new.js\n')).toEqual(['scripts/a.mjs', 'tests/new.test.ts', 'new.js']);
+  });
+
+  it('the line names at most five files and the way out', () => {
+    const line = PE.dirtyLine(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+    expect(line).toMatch(/7 uncommitted or untracked/);
+    expect(line).toMatch(/and 2 more/);
+    expect(line).toMatch(/commit or remove them first/);
+  });
+});

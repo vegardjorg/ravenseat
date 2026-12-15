@@ -3802,6 +3802,15 @@ function prepush({ ref, list }) {
     console.error(`test:changed: --prepush: git cannot give the change against ${ref}; give a base with --base <ref>`);
     return 2;
   }
+  // The pick and the run read the work tree: on a dirty tree they would test something other than the committed tip.
+  // A --list runs nothing, so it may look at a dirty tree.
+  const PE = require('../plugin/scripts/orchestrator/lib/prepushEvidence.js');
+  const status = git(['status', '--porcelain', '--untracked-files=all']);
+  const dirty = status === null ? null : PE.dirtyPaths(status);
+  if (!list && (!dirty || dirty.length)) {
+    console.error(dirty ? PE.dirtyLine(dirty, 'test:changed: --prepush') : 'test:changed: --prepush: git cannot read the status of the work tree');
+    return 2;
+  }
   // The graph pick over the whole batch, as --gate makes it (transitive, no share cliff), before any slow or red-team skip.
   const cacheFile = scanCacheFile();
   const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
