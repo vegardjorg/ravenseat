@@ -5,124 +5,51 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.28.0 (2026-12-15)
+
+**The queue no longer gets stuck: a task that waits on you steps aside so other work can start, a task only holds the files it really changed, and a half-finished task can be merged while the rest goes back in the queue. Fewer settings, fewer pop-up questions, and sturdier safety guards.**
+
 ### Added
-- `ravenseat cost` Turns and tools counts whole Reads of saved tool outputs, and the read guard logs each with its size (measurement only).
-- `ravenseat changelog flagged` lists the changelog lines merge held back for review, with the reason, and `changelog fold` or `changelog drop` settles each one before a release.
-- suite-metric.mjs shows full-suite time per release with a budget check; merged, clean worktrees anywhere on disk are swept after a merge (at most every 30 minutes); a test keeps queue.json written compact.
-- ravenseat's own commits stop with one clear line when commit signing needs a prompt, doctor shows the commit.gpgsign setting, and an optional commits.trailers setting adds trailers such as Signed-off-by to merge commits
-- Clean up plans and Add to queue are documented (the verdicts, the buttons, proposed tasks); queue agents may run the read-only plan cleanup, and --owner-said keeps the owner's confirming chat line with an owner change.
-- `scripts/precheck-guards.mjs` runs the hermeticEnv, renameGuard and noRawQueueSeed guards on the changed files in about 0.1 s without vitest, so precheck catches them before commit; the guard tests share its scans.
-- the dialog-shape check, OWNER-FIRST/OWNER-ACK and the track-end gate now write a guard row to the time log (guard name and a rule word, never the command), so doctor and the board count them.
-- the guard registry lists the 14 hooks (H-1..H-14) and 14 background checks (B-1..B-14) from the guard inventory, each with what it catches, when it can go, and the time-log rows it counts from.
-- gate rows in the time log record the evidence lock wait (`lock_wait_sec`) and the gate layers that acted on the run (`layers`), and `ravenseat gates --health` prints a count per layer.
-- `ravenseat sync` brings the base branch up to date when the remote moved, under the merge lock: a fast-forward, a merge after a clean trial merge, or a stop with the conflicting paths; never a rebase or force.
-- `ravenseat doctor` row `permissions`: OK when Ravenseat's rules in .claude/settings.local.json match the Permission prompts switches, INFO before `setup --settings` wrote them, WARN per rule removed or changed by hand or still there while its switch is off
-- the gate layers that act without a gate run (receive's deferral, merge's reuse of receive's or the tip's green run) write a gateLayer row to the time log, and `ravenseat gates --health` counts them per layer as acts outside a run.
-- stall watch: `pulse-check --stale <min>` (read-only, exit 17 on a stale orchestrator pulse), `--tick` for an OS scheduled task (one alert per stale period, one `run --once` without auto-merge, nothing on a drained queue) and `--schedule` (prints the Task Scheduler and cron lines); `run --once` refuses with exit 18 while a live orchestrator pulsed within `--live-min` minutes and skips fill on a drained queue.
-- `add` refuses an owned path that is a likely typo of a base-branch file (did you mean), takes a `new_files` field for files a task creates, and warns on shared files without depends_on, temporary paths in a mission and efficiency tasks without a measurement; `task-checks` runs the same checks over the open tasks.
-- add warns when content_min is below a size floor from owned files and planned lines, and suggests a split at 7+ owned files; merge can record lines per content minute (SIZE-CAL-1).
-- `ravenseat wiring <task> --apply` makes exact-text WIRE lines on the base branch with the orchestrator trailer and closes them; `--commit` closes a list of items on one commit; the merge guard says to apply WIRE on the base after the merge when orchestrator commits sit on a track branch.
-- prepare-track prints a short start block under READY (roots, main-tree-only files, definition, one call, one test with the project's run command) and finds a moved `file:line name` reference again by name when unique.
-- `add` lints acceptance criteria (rules AC1-AC6: vague word, no check in brackets, too many parts, bug fix without a red-first case, security work without a denial, visual work without states) in one warning line, and asks visual, security-touching or over-60-minute K tasks for criteria.
-- `ravenseat status [--gates|--runs|--agents|--all] [--json]` shows running and queued gate runs (kind, test files, elapsed, slot or position, planned versus running test level), wait-mode runs with their next command, and where each active task waits, from the queue's own data.
-- ravenseat add --rules prints the queue rules (mode, projects, required fields, size and value limits, batch rule) from the live config, and an add refusal carries the same block and says a batch was checked together with none written.
-- docs/start-here.md, a short start page with Ravenseat in one minute, a setup checklist, the top 10 stuck points as symptom and fix, and bug reporting by link, with an opt-in gh submit only when the user asks.
-- `ravenseat draft-result <id> --judgement <json file>` builds the whole track-result.md in one call from git, the gate runs and the track's judgement; a missing gate run stays TODO and a red one keeps status from DONE.
-- `ravenseat gates --health` counts a red then green run on the same clean commit as rerun green, apart from flaky, and names the files of partly green file reruns.
-- `ravenseat heavy --now -- npx vitest run <files>` runs a targeted test run (1 to 10 files) at once without a machine slot and prints the short result format with the real exit code; a flaky conflict-prediction test no longer depends on machine load.
-- away mode files a merge stop that needs the owner as one morning decide item (lib/awayStops.js), and the loop moves on to work that needs no owner
-- soft lock (locks.mode soft): two tasks owning the same ordinary file run at once with a SOFT LOCK note, while migrations, protected paths, hotspots and the locks.hard list still block; fill starts a task without an overlap first.
+- Soft locks: two tasks may now work on the same ordinary file at once (`locks.mode soft`). Migrations, protected files and your own hard list still keep tasks apart.
+- `ravenseat status` shows what is running right now: test runs, agents, and what each active task waits for.
+- `ravenseat sync` brings your main branch up to date when someone else pushed, safely (never a rebase or force).
+- A stall watch: `pulse-check --stale` and a scheduled check tell you when the orchestrator has gone quiet.
+- When you are away, a merge that needs your yes becomes one item in your morning decisions, and the queue moves on to other work.
+- `ravenseat heavy --now` runs a few named test files at once, without waiting for a free slot.
+- A short start page (docs/start-here.md): Ravenseat in one minute, a setup checklist, and fixes for the 10 most common stuck points.
+- `add` warns about likely typos in file names, tasks that look too small for their files, and vague acceptance criteria.
 
 ### Changed
-- The gate evidence lock is held only while a run opens its window and records, so a short receive gate no longer waits for a long full run. A sealed write from another install means "no evidence, run again", never red.
-- A fix round's read-first list starts with the files its findings name and leaves out the gate commands and files named only in the gate log tail; first-round lists are unchanged.
-- Changelog entries folded at merge no longer carry task ids, and an entry that looks like behind-the-scenes work stays in `changelog.d/` for the release step instead of landing in CHANGELOG.md.
-- a parked task no longer blocks other tasks on the files it owns; `continue` claims them again when they are free, or waits with the blocker named
-- the marketplace entry fetches only plugin/ (git-subdir source), so the marketplace can be installed by URL; the install line in the docs follows
-- The quota line in fill and capacity labels Claude's own reading as "measured, N min old", shows the 5-hour window when present, and sizes the queue's share with a constant calibrated from each fresh reading.
-- the board, `ravenseat settings`, `settings advise` and the configuration docs list only the 46 core settings; the rest are internal and still work, doctor names the ones your file sets, and `ravenseat settings prune` removes them (diff first, `--yes` to write).
-- seven more test files seed their start queue with seedQueue instead of hand-written queue JSON; the ratchet baseline is lowered to match.
-- fewer hook processes per tool call: the push guard runs the dialog-shape and owner-first checks itself, owner-first starts only for agent calls, the context hook records the thinking level and the dialog alert records approval waits.
-- 24 more lib test files seed their start queue with seedQueue instead of hand-written queue JSON; the raw-write ratchet baseline drops accordingly.
-- 18 board.* display switches are no longer settings (their defaults always apply); `ravenseat board-setting` and the optional Blocked column are gone, and `ravenseat doctor` names a retired key still in queue.config.json in one INFO line (`settings prune --yes` removes it).
-- 29 more lib tests (questionActions through writeWarn) seed their start queue with seedQueue; the raw-seed ratchet baseline is lowered to match.
-- Batch merge reads queue.json and the gate evidence once per pulse, skips git diffs for tasks already ruled out, narrows the culprit search, reads the plan as JSON, and writes the auto batch lock and memory whole.
-- review-item list prints one row per open finding with its allowed kinds, the close syntax once, and a --map/--round/--defer-all-L hint when two or more items fit.
-- 14 plans, focus, links, add, shape, zones and compaction-focus settings are fixed at their defaults; a config that still sets one gets a doctor INFO line and `settings prune` removes it
-- a backgrounded `--wait <id> --until-done` waits until a gates, receive or merge run ends and exits once with its result; the RUNNING line names it when the prompt cache lasts 1 h, the foreground 280 s cadence stays for a 5 min cache.
-- Statistics chart cards have one "?" with the definition, advice and settings; the advice shows inline only when its threshold is crossed, empty charts show one line instead of axes, money axes say "$" and chart values use the board's tooltips.
-- fix-round missions are about 40 % shorter (short protocol forms, a gate log tail without passing lines, each owner answer once), gate and QA evidence rules reach only the tasks that need them, and big files in the read-first list carry their size.
-- pulse-check shows CONFLICTS, INSPECTION and STUCK lines in full once and on change, then one Unchanged line (--full shows all); --agent exits 0 on ACTION for a model's pulse prompt.
-- a tunable tier of 32 internal settings (machine load, repo shape, quota week) that settings prune and doctor keep, settings --changed lists and settings advise may propose
-- 25 CLI output lines and one-line flags are no longer settings (report.groupQuestions, client.canary, client.waitingLine, gates.brokenVerdict, gates.testCovers, gates.progress, gates.fixWithoutTestWarning, tidy.doctor, doctor.installCheck, issues.refsTrailer, doneCheck.tailLines, baseGate.tailLines, receiveChecks.fixRoundMaxLines, wait.blockSec, windows.hideConsoles, push.heldLine, push.nextStep, push.warnTasks, push.maxAgeHours, reviewItems.deltaClose, reviewItems.ownFiles, mergeDanger.show, loopHint.enabled, loopHint.repeats, loadGuard.labelOutside); their defaults always apply (a doneCheck.tailLines or baseGate.tailLines value below 40 is now ignored and 40 lines are kept; the batch age no longer makes a push batch ready, a push batch is LARGE from the larger of 50 and push.minTasks tasks, and receive's fix-round size check is fixed at 200 lines), a leftover key is ignored with one doctor INFO line, and the QUEUE_WAIT and RAVENSEAT_HIDE_WINDOWS env switches stay.
-- the quick gate picks tests through the graph for queue.mjs, lib/queueLogic.js and cli/context.mjs instead of running the whole suite; npm run test:changed keeps them FULL.
-- `merge --batch` holds the merge lock only for the fast-forward and done steps, so other merges are no longer held up while its staging gates and culprit search run; the base tip is checked again under the lock.
-- the rescue pulse's stall offer (guard B-2) is folded into the stuck sweep (B-1), so a stall is reported once; the sweep now also names a delivery its receive has not finished and a gate slot holder with no progress, and `rescue.offer` is gone.
-- with approvals.ask off, an owner answer call (resolve, decide --seen, plan, catalog with --by owner) that lacks --owner-said is now refused at once with the fix, instead of opening a dialog that waits for you.
-- track prompts start with the static part of the shared protocol, the same bytes for every track of a class, and the read-first list is sorted into must read, relevant range and other reference.
-- show refuses an unknown flag in one line (exit 2) and takes --filter <text> or --ids <a,b> to print only matching rows; every add refusal now carries the queue rules
-- the reviewer answer budget follows the review's acceptance criteria and checklist points (1,500 to 3,000 characters), and a delta review prompt names the functions the fix round changed.
-- 3 more one-line flags are no longer settings (ownerQuestions.format: `ravenseat decide` always uses the brief format; client.shapeLog: the API error shape log is gone; testRuns.log: the local test run log is always on, `RAVENSEAT_TEST_RUNS=off` still turns it off); `ravenseat doctor` names a leftover key in one INFO line.
-- CLAUDE.queue.md points a session asked to submit a bug report to the opt-in gh procedure in start-here.md section 4.
-- A test file a track adds directly under `__tests__/` (`*.test.ts`, `.js`, `.mjs`, fixed patterns, no setting) counts as owned at merge when the task owns a non-test file, so it gives no drift warning; never on the floor, protected paths and migrations still stop first, and a changed test file still drifts (OWN-2).
-- file access questions move from add to receive and come only when the branch changes a protected file; a mission word that is no file gets a NOTE, and a small named text edit to CLAUDE.md, CLAUDE.queue.md or a docs/ Markdown file is granted by a fixed rule (GRANTED BY RULE).
-- a green partial merge now sets the task done and adds <id>-REST in waiting with the unfinished rest, so dependents are released; merge.partialSplit off keeps the task in review as before.
+- A finished part of a task can be merged on its own: the task is closed and the rest goes back in the queue as a new task, so tasks that depend on it can start.
+- Far fewer settings: the board and `ravenseat settings` show the 46 that matter. Old keys still work, `doctor` names them, and `settings prune` removes them.
+- Fewer pop-up questions: file access is asked at receive and only when a protected file really changed, and small text edits to CLAUDE.md or docs are allowed by a fixed rule.
+- Shorter, faster track and fix-round prompts, and a clearer read-first list.
+- Quicker merges: a batch merge holds the lock only for its last step, and the quick check picks fewer, more relevant tests.
+- The quota line shows Claude's own measured usage and when it was read, and no longer assumes everyone resets on the same day.
+- Statistics charts are easier to read: one "?" per chart, advice only when it matters, and empty charts as one line.
+- `pulse-check` is quieter: repeated warnings show once, then as one "Unchanged" line.
 
 ### Fixed
-- The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.
-- The merge's user-work check ignores letter case only on Windows and macOS, so on Linux two paths that differ only in case no longer block a batch merge.
-- A refused second receive no longer deletes the running receive's review package, and `receive --rerun-gates` always runs the gates anew and says when no new result came.
-- `merge --batch` stops on staged or uncommitted work before any gate and before its fast-forward.
-- A receive gate with an unknown test count or with e2e files no longer takes the fast lane, and cost reports skip a transcript that was only partly read.
-- `ravenseat capacity` and fill show Claude's own 7-day percent and reset from the status line, fall back to a clearly marked estimate, and no longer assume every user resets on Tuesday.
-- A delivered track frees its run slot while its receive gate runs; only a merge keeps one.
-- A bonus edit no longer asks for a new triage or plan review, and a plan note that names a file path is kept.
-- The board no longer lists files the grant decision allows as owner-needed, and shows each automatic file grant under "Decided for you" with its reason and an undo command.
-- A task run in Codex or Antigravity (a client that reports no token use) shows its cost as "not measured" in set done, cost, cost --by-model, calibrate and info, is never stored as $0, and no longer pulls the class medians or the USD per merged change down.
-- Merge reads gate history in order, so an older receive deferral no longer cancels the gate run after a newer time-out; batch merge reads deferrals only from the evidence store, and a deferred or timed-out receive keeps an open gate-red block open.
-- The wait mode's hard cap counts gate time, not time queued for the gate slot, so a merge is no longer ended after a green gate; merge reuse counts non-Node manifests as an overlap; kickstart proposes a targeted Jest quick gate (`--changedSince {base}`).
-- doctor, wait, the run supervisor and the lock-held message name the live lock holder even when a newer lock token cannot be read.
-- the merge guard, receive and the write guard no longer count a parked task as a file owner.
-- a task whose receive gate gave up waiting for a gate slot joins a batch merge again, read from ravenseat's own evidence store.
-- the stuck sweep counts a live receive claim (a receive in another session waiting for the receive lane) as received, so it starts no second receive.
-- merge stops a task delivered with `ravenseat deliver` until receive has recorded it ("receive first"); a received task with no reviewers chosen merges as before.
-- setup of a vendored install now removes the hook entries HOOK-MERGE-1 retired (prompt-shape, effort, approval-wait and the owner-first `*` group), so they no longer run twice; your own hooks stay.
-- a task the owner holds (pulse-check --hold) is no longer started by fill, start or cloud auto-send; show and the board mark it HELD, and edit --unhold or set clears the hold.
-- Claude Code agent worktree locks no longer keep merged worktrees for ever: the merged task's own agent-locked worktree goes after the merge, cleanup-worktree --all takes --unlock-agent-locked, and a detached sweep runs at most every 6 h (never a manual lock, an active task's agent or a transcript newer than 3 h)
-- an apply batch stays undoable as one group: its entries also go to a group file, so undo takes the whole batch while queue.json keeps a short changelog, undo works across other writers' entries or names the conflict before any change, and apply says per operation what undo covers (Applied / Failed / Not run, Undo available / Manual reversal).
-- a track that ends with no commits and only registered owner questions now waits on the owner instead of standing as running, and pulse-check names running tasks whose attempts all ended with nothing to receive.
-- the evidence lock has a waiting line (a merge's gate first, then by arrival), pulse-check's GATE QUEUE line names its waiters and holder, and a merge's gate prints a heartbeat while it waits.
-- the test pick no longer takes a folder name in a path.join/resolve call (scripts/orchestrator/queue.mjs) as the orchestrator command, so a change under cli/ picks about 40 fewer tests.
-- a mission file in a queue data folder outside the project (QUEUE_DIR, a temp copy) is read again by batch pack, the prompt build, add and cloud-package; the mission path name, link and containment rules still apply there.
-- after a compaction the stop or drain state, active tasks, next decision and owner messages always fit; rules, questions, handover and queue view have their own caps, and other sessions keep their reminder state.
-- an away loop started with `pulse-check --until HH:MM` now ends once that time has passed, and `ravenseat undo` says plainly when the merge lock has no holder and how to clear it.
-- a plan review ask that names no file goes back to the triage helper for clarification instead of counting as ok (after 2 rounds it becomes one owner question), the file reference is read from a FILES line first, and a triage with a PLANREVIEW part gets an answer budget sized to its rows (1,600 characters, 2,000 with a zone) instead of 800.
-- fill's quota notice no longer caps or says "at most N tracks last until the reset" when the pace lasts past the reset; batch pack --auto skips ids whose mission file exists; gate and review code joins the owned-files hard list, a "do not touch" path is read as a whole token, an owner answer's file add no longer shows as AUTO-GRANTED, and edit --json no longer writes an approval record.
-- a GATE line that only reports a GREEN gate or a gate timeout no longer becomes a gate proposal at receive; a conflict in a ratchet baseline file (*.baseline.json) is merged by value, keeping both tightenings and never loosening.
-- the F-216 todo guard test no longer throws while the gap is open, so CI no longer names its "removals: []" line as the cause of a red npm test; a new guard test keeps every todo case in tests/guards quiet in TAP.
-- a CI job's failure signature no longer picks a passing test line with gh's caret colors, a red precheck check names its first error line, and guard tests stop new wall-clock bounds and BELOW_NORMAL waits in tests (INSP-32..35).
-- pulse-check no longer says SILENT while a review task with no agent holds the files every waiting task needs: a JAMMED item names the holder and its next command (and the root dependency when many tasks wait only on dependencies).
-- a files grant (edit --files/--add-files) no longer voids a triage verdict, and merge no longer stops on a HIGH whose review items of that round are all closed (no items still stops).
-- a task in review with no agent holds only the files its branch changes vs the base (a merged partial with nothing left holds none), so a wide owned_files no longer blocks other tasks; show and fill name it with a SHRUNK line.
-- pulse-check also reports a partial jam: free slots that stay empty because an idle review task blocks the waiting work through its files or as a dependency.
-- one source for which files a task holds (effectiveClaims): add-files, auto-grant, the write guard and receive now treat a parked, idle partial or shrunk task like fill does; a merged task whose branch is gone holds none; resume checks claims under the queue lock.
-- a review task that waits on the owner (a question, a merge hold, an away-mode stop) no longer keeps waiting tasks from starting: the pulse parks it and releases its files, and continues it once answered; an idle merged partial also releases with only deferred LOWs, open wiring or an owner question left, and a crashed running attempt no longer holds the full claim forever.
+- A task that waits on your answer no longer keeps other tasks from starting: the queue parks it and continues it as soon as you answer.
+- A task in review holds only the files its branch changed, not every file it was allowed to touch, so other work can start sooner.
+- Everything that decides who holds a file now uses the same rule, so the board, start, merge and the write guard always agree.
+- `pulse-check` no longer says all is quiet while one idle task blocks all the others; it names the blocker and the next step.
+- Test runs no longer wait behind each other for no reason, and a short check is not held up by a long one.
+- A merge no longer fails after a green test run just because it waited a long time for a free slot.
+- Finished worktrees are cleaned up after merge instead of piling up on disk.
+- An away run started with `--until` now really stops at that time.
+- Tasks run in Codex or Antigravity show their cost as "not measured" instead of $0.
+- A few tests that failed on a busy machine, or only on GitHub's Windows runners, are steady now.
 
 ### Hardened
-- merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
-- the time-budget merge, queue lock and evidence-lock tests wait on conditions instead of wall-clock bounds, so a loaded machine no longer turns them red.
-- a guard test stops a process from recognising its own run by its parent pid, which an extra shell or guard process in between breaks.
-- with approvals.ask off and permissions.queueWork on, merge --force*/--allow-*, --by owner and --i-understand on a queue work command still ask, so the managed allow rules never pass an override without a question.
-- six safety guards (agent push block, control file and state file write guards, control file fingerprint, merge guard, private file stop at push and merge) stay on when queue.config.json sets them off; their settings rows are read only, `settings set` refuses them and doctor names such keys in one INFO line.
-- Antigravity adapter: the bridge trusts a policy only by real path, as a policy host outside fixtures and worktrees; all 14 roles pass the hook check; GEMINI.md and .gemini/ are protected at merge; shell-line gaps in the hook guard closed.
-- six recent bug classes are lint rules now (tmp renames, unbounded network children, import side effects, quoted git paths, bare pid checks, the hand-built Claude folder), the slow scan tests they replace are gone, and the remaining fail-open and archive-blind sites are fixed.
-- mission paths are read through one shared rule for the board, the CLI and the cost guard hook (inside the project, no links, no hidden, env or secret names, only .md, .txt, .json); a refused path stays plain text.
-- track, reviewer and triage agents get the allowed shell shapes at start, and a command-substitution deny names the allowed commit form.
-- the precheck locks the number of E2E test files (e2eFiles.baseline.json): a new one replaces an old one or raises max with a reason, a deletion lowers max.
-- the pure speed caps in the secret scan, review signal and gate temp tests count the test thread's CPU time instead of wall time, so a busy machine no longer turns them red.
-- with approvals.ask off, decide --apply, --apply-recommended and plan --set-by owner ask under the queueRead allow rules, and a resolve, decide --seen, plan or catalog owner call passes without a second dialog only when its --owner-said line is the owner's latest chat message word for word, once per message (never for decide's bulk calls or an away mode ask-<n> line); the session's writes to its transcript folder and the spent record ask, and so does a shell write whose target the guard cannot read.
-- the Codex adapter refuses any shell line that names apply_patch except the plain apply_patch heredoc (read by its paths), a grep, rg, git grep, findstr or Select-String pattern, and a lone git commit message; it checks the hook payload before the policy lookup, never trusts test fixtures as a policy, fails closed on EPIPE, refuses UNC hook paths, survives repeated error events and missing cached tokens, and gives read-only Codex tracks a checklist without commit or gates steps.
-- a repeated --by with owner in any place now asks; the after-compact text keeps the drain resume hint and the away rule whole, caps the queue view, and forgets unbound quiet records.
+- Merge requires the review to cover the latest commit; work added after a review is reviewed before it can merge.
+- Six safety guards stay on even if the config turns them off (agent push block, control and state file guards, merge guard, private file stop).
+- An owner override (`--by owner`, `--force`, `--allow-*`) always needs your own word in the chat; a line in a report or document never counts.
+- Queue agents are denied writes to the main checkout's control files, also when the path uses a Windows short name; a shell write whose target the guard cannot read asks first.
+- The Codex and Antigravity adapters check shell lines more strictly and fail closed.
+
+### After you update
+- Run `/reload-plugins`. Then `ravenseat doctor` lists any settings you no longer need, and `ravenseat settings prune` removes them (it shows a diff first).
 
 ## 0.27.0 (2026-12-13)
 
