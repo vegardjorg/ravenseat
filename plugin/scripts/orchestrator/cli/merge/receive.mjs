@@ -16,8 +16,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, val } from '../context.mjs';
-import { attemptRows, gitLarge, gitShowAt, lastTrackReply, missionMark, readTimeLog, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
+import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
+import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
 import {
@@ -385,6 +385,75 @@ function claimLines({ id, o0, branch, result }) {
  * The review package of `ravenseat receive`, after the gate and done command step: the checks' lines, the package files
  * and the reviewer prompts. Returns what the record and the closing lines read.
  */
+/**
+ * GRANT-TIER-1: adds the protected files the `text-edit` rule grants from the branch diff (lib/grantDecision.js
+ * ruleGrants: a small text edit to CLAUDE.md, CLAUDE.queue.md or a docs/ Markdown file the mission names) to the
+ * task's owned_files, without the owner. Logged as every automatic grant (the remark by auto-grant, a
+ * "files-auto-granted" time row) and as a changelog entry, so `ravenseat undo` takes it back. Decided again under the
+ * lock. A file an earlier receive granted by the rule that the branch now changes beyond it (a fix round added lines
+ * or a rule word) is taken back (ruleGrantsBroken), so the OWNER question below asks for it. Updates o0 too, so the
+ * ownership lines after it read the task as the queue now has it. Returns the lines.
+ */
+function grantByRule(o0, changedNames, { diff, protectedPaths }) {
+  const GD = require('./lib/grantDecision.js');
+  const OFA = require('./lib/ownedFilesAdd.js');
+  // Review M1/L1: no task owns a hotspot, so the rule never grants one (as taskEdit.mjs addFilesPlan); review L1: a
+  // mission moved to a file is read as its text.
+  const ctx = (tasks) => ({ diff, tasks, protectedPaths, config: CONFIG, ...grantContext() });
+  const pending = (o, tasks) => ({ grants: GD.ruleGrants(o, changedNames, ctx(tasks)), broken: GD.ruleGrantsBroken(o, changedNames, ctx(tasks)) });
+  // Review L2: the protected files the mission named at add, next to GRANTED BY RULE (one line).
+  const named = GD.namedProtectedLine(o0);
+  const first = pending(o0, read().tasks ?? []);
+  if (!first.grants.length && !first.broken.length) return named ? [named] : [];
+  let applied = { grants: [], broken: [] };
+  try {
+    editLogged('grant-by-rule', (queue) => {
+      const o = (queue.tasks ?? []).find((x) => x.id === o0.id);
+      if (!o) return;
+      const now = pending(o, queue.tasks);
+      if (!now.grants.length && !now.broken.length) return;
+      const at = new Date().toISOString();
+      const gone = new Set(now.broken.map((b) => b.path.toLowerCase()));
+      o.owned_files = [...(o.owned_files ?? []).filter((e) => !gone.has(OFA.norm(e).toLowerCase())), ...now.grants.map((g) => g.path)];
+      o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : [])];
+      if (now.grants.length) o.remarks.push(`${at} ${OFA.grantedRemark(now.grants, { when: 'at receive', by: GD.GRANT_BY })}`);
+      if (now.broken.length) o.remarks.push(`${at} rule grant taken back at receive: ${now.broken.map((b) => `${b.path} [${b.reason}]`).join('; ')}`);
+      o0.owned_files = [...o.owned_files];
+      o0.remarks = [...o.remarks];
+      applied = now;
+    });
+  } catch (e) {
+    return [`WARNING: ${o0.id}: the text-edit grant was not written (${String(e?.message ?? e)}); receive again.`];
+  }
+  const lines = [];
+  if (applied.grants.length) {
+    logTime(o0.id, require('./lib/autoAgreed.js').FILES_GRANTED_EVENT, `rule text-edit at receive: ${applied.grants.map((g) => `${g.path} (${g.lines} lines)`).join(', ')}`);
+    lines.push(GD.ruleGrantLine(o0.id, applied.grants, { cli: CLI }));
+  }
+  if (applied.broken.length)
+    lines.push(
+      `TAKEN BACK: ${o0.id} ${applied.broken.map((b) => `${b.path} (${b.reason})`).join(', ')}: granted by rule at an earlier receive, ` +
+        'but the branch now changes it beyond the text-edit rule, so the owner decides it (the OWNER line below).',
+    );
+  if (named) lines.push(named);
+  return lines;
+}
+
+/**
+ * GRANT-TIER-1: the receive context of the grant decision beside the diff: the hotspot test (no task owns a hotspot,
+ * the same test as cli/taskEdit.mjs `edit --add-files`) and the mission text reader (lib/missionPath.js readMissionText,
+ * the rule hook-context.mjs classFor reads it by; a refused path is never read).
+ */
+function grantContext() {
+  const H = require('./lib/hotspots.js');
+  const hotspots = H.hotspotsOf(CONFIG);
+  const MP = require('./lib/missionPath.js');
+  return {
+    isHotspot: (p) => H.isHotspot(p, hotspots),
+    readMission: (m) => MP.readMissionText(m, { roots: [ROOT, MAIN_TREE], dataFolder: FOLDER }),
+  };
+}
+
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
   assumptions, gateCheck, doneCheck, claims = [],
@@ -675,11 +744,14 @@ export function receivePackage({
   // OF-1: the files added during the track, and one ready owner command for protected paths the task does not own.
   // AUTO-MERGE-1: merge.autoAgreed takes the track's own tests and mission files out of the owner question.
   const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
+  // GRANT-TIER-1: a small text edit to an instruction or doc file the mission names (rule text-edit, from the diff) is
+  // granted here, logged as an automatic grant; only what the rule leaves becomes the OWNER question below.
+  for (const l of grantByRule(o0, changedNames, { diff, protectedPaths: ownedProtected })) console.log(l);
   for (const l of require('./lib/ownedFilesAdd.js').receiveLines(o0, changedNames, {
     tasks: read().tasks ?? [],
     protectedPaths: ownedProtected,
     cli: CLI,
-    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor(o0, { config: CONFIG, protectedPaths: ownedProtected }) : null,
+    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor(o0, { config: CONFIG, protectedPaths: ownedProtected, diff, ...grantContext() }) : null,
   }))
     console.log(l);
   // The reuse and scope facts (lib/scopeNotes.js, bolk B1 of the scope drift plan): a name the base already defines, a

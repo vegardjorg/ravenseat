@@ -3,8 +3,8 @@
 //
 // The pure part (lib/startChecks.js protectedNamedPaths, filesQuestion, filesQuestionLine and the start/fill line in
 // warningLines) and queue.mjs against a copy of the queue in a temporary folder (QUEUE_FOLDER, cwd outside any git
-// tree): add of a task whose mission names a protected path registers the question with the action on option 1 and
-// puts it on waiting_on; resolve --choice 1 --by owner adds the files and the task waits on nothing open.
+// tree). GRANT-TIER-1 (owner 14.12) moved the question to receive: add records a named protected file as
+// named_protected with a NOTE, a word that is no file gets a NOTE, and nothing waits (resolve's action: questionActions.test.ts).
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -75,18 +75,17 @@ describe('startChecks: the ownership question for named protected paths', () => 
     expect(SC.filesQuestionLine(t, ['.github/workflows/ci.yml'])).toMatch(/--recommendation "Leave them out"/);
   });
 
-  it('start and fill print the ready question command, unless the task already waits on it', () => {
+  it('GRANT-TIER-1: start and fill print no ownership question for a named file (receive asks from the diff)', () => {
     const t: Task = { id: 'T-1', class: 'K', mission: 'Edit .github/workflows/ci.yml.', owned_files: ['src/a.js'] };
-    const lines = SC.warningLines(t, { config: { protectedPaths: PROT }, ravenseat: 'ravenseat' });
-    const line = lines.find((l) => l.startsWith('OWNER QUESTION'));
-    expect(line).toMatch(/ravenseat question Q-T-1-FILES .*--action "1=T-1:\.github\/workflows\/ci\.yml"/);
-    expect(SC.filesQuestionLine({ ...t, waiting_on: ['Q-T-1-FILES'] }, ['.github/workflows/ci.yml'])).toBeNull();
-    // Without a protected list in the config (a bare test config) the line is off.
+    expect(SC.warningLines(t, { config: { protectedPaths: PROT }, ravenseat: 'ravenseat' }).some((l) => l.startsWith('OWNER QUESTION'))).toBe(false);
     expect(SC.warningLines(t, { config: {} }).some((l) => l.startsWith('OWNER QUESTION'))).toBe(false);
+    // The ready command itself is still built (receive's OWNER QUESTION uses the same card), unless the task waits on it.
+    expect(SC.filesQuestionLine(t, ['.github/workflows/ci.yml'])).toMatch(/question Q-T-1-FILES .*--action "1=T-1:\.github\/workflows\/ci\.yml"/);
+    expect(SC.filesQuestionLine({ ...t, waiting_on: ['Q-T-1-FILES'] }, ['.github/workflows/ci.yml'])).toBeNull();
   });
 });
 
-describe('queue.mjs: add registers Q-<id>-FILES and resolve applies it', () => {
+describe('queue.mjs: add records the named protected files, no Q-<id>-FILES (GRANT-TIER-1)', () => {
   const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
   let folder: string;
 
@@ -119,55 +118,33 @@ describe('queue.mjs: add registers Q-<id>-FILES and resolve applies it', () => {
   const add = (o: Record<string, unknown>) =>
     run(['add', '--approved', '--json', JSON.stringify({ title: 'Fix the CI job', class: 'K', domain: 'ci', project: 'p', feature: 'f', ...o })]);
 
-  it('a mission naming a protected path: the question with the action, the task waits, resolve 1 adds the file', () => {
+  it('GRANT-TIER-1: a mission naming a protected file: no question, recorded as named_protected, nothing to wait on', () => {
     const r = add({ id: 'CI-1', mission: 'Change .github/workflows/ci.yml so the job runs on Node 22.', owned_files: ['src/a.js'] });
     expect(r.error).toBe('');
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/OWNER QUESTION Q-CI-1-FILES: CI-1 names protected path\(s\) it does not own \(\.github\/workflows\/ci\.yml\)/);
-    const q = readQueue().question?.['Q-CI-1-FILES'];
-    expect(q?.choices).toEqual(['Add the files', 'Leave them out']);
-    expect(q?.actions).toEqual({ 'Add the files': { task: 'CI-1', addFiles: ['.github/workflows/ci.yml'] } });
-    expect(task('CI-1').waiting_on).toEqual(['Q-CI-1-FILES']);
-
-    const res = run(['resolve', 'Q-CI-1-FILES', '--choice', '1', '--by', 'owner']);
-    expect(res.code).toBe(0);
-    expect(res.out).toMatch(/ACTION Q-CI-1-FILES: added \.github\/workflows\/ci\.yml to CI-1 owned_files/);
-    expect(task('CI-1').owned_files).toEqual(['src/a.js', '.github/workflows/ci.yml']);
-    expect(readQueue().resolved).toContain('Q-CI-1-FILES');
+    expect(r.out).not.toMatch(/OWNER QUESTION/);
+    expect(r.out).toMatch(/NOTE: CI-1 names protected file\(s\) it does not own: \.github\/workflows\/ci\.yml \(recorded as named_protected\)/);
+    expect(readQueue().question?.['Q-CI-1-FILES']).toBeUndefined();
+    expect(task('CI-1').waiting_on).toEqual([]);
+    expect(task('CI-1').named_protected).toEqual(['.github/workflows/ci.yml']);
+    expect(task('CI-1').owned_files).toEqual(['src/a.js']);
   });
 
-  it('M1 at add: "do not edit .github/workflows/ci.yml" registers the question with "Leave them out" recommended', () => {
+  it('GRANT-TIER-1: "do not edit .github/workflows/ci.yml" is no question either', () => {
     const r = add({ id: 'CI-4', mission: 'Make src/build.js faster. Do not edit .github/workflows/ci.yml.', owned_files: ['src/build.js'] });
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/recommended: Leave them out/);
-    const q = readQueue().question?.['Q-CI-4-FILES'];
-    expect(q?.recommendation).toBe('Leave them out');
-    expect(q?.actions).toEqual({ 'Add the files': { task: 'CI-4', addFiles: ['.github/workflows/ci.yml'] } });
+    expect(r.out).not.toMatch(/OWNER QUESTION/);
+    expect(readQueue().question?.['Q-CI-4-FILES']).toBeUndefined();
+    expect(task('CI-4').waiting_on).toEqual([]);
   });
 
-  it('L2: resolve without --by owner leaves owned_files unchanged', () => {
-    add({ id: 'CI-5', mission: 'Change .github/workflows/ci.yml.', owned_files: ['src/a.js'] });
-    const res = run(['resolve', 'Q-CI-5-FILES', '--choice', '1', '--by', 'orchestrator']);
-    expect(res.code).toBe(0);
-    expect(res.out).not.toMatch(/ACTION Q-CI-5-FILES: added/);
-    expect(task('CI-5').owned_files).toEqual(['src/a.js']);
-  });
-
-  it('L1: an existing Q-<id>-FILES whose action names other files is left alone and named in the warning', () => {
-    const q0 = readQueue();
-    q0.question = {
-      'Q-CI-6-FILES': {
-        type: 'question', text: 'Old question?', category: 'technical', context: 'c', if_yes: 'y', if_no: 'n',
-        recommendation: 'Add', choices: ['Add', 'No'], actions: { Add: { task: 'OLD-1', addFiles: ['package.json'] } },
-        added_at: '2026-12-01T00:00:00.000Z',
-      },
-    };
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q0));
-    const r = add({ id: 'CI-6', mission: 'Change .github/workflows/ci.yml.', owned_files: ['src/a.js'] });
+  it('GRANT-TIER-1: a protected name that is no file here (Gemfile, Makefile) is a NOTE, not a question', () => {
+    const r = add({ id: 'CI-7', mission: 'Tidy the Gemfile story and src/a.js.', owned_files: ['src/a.js'] });
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/Q-CI-6-FILES already exists \(open; its action adds package\.json to OLD-1; it does not cover \.github\/workflows\/ci\.yml\)/);
-    expect(readQueue().question['Q-CI-6-FILES'].actions).toEqual({ Add: { task: 'OLD-1', addFiles: ['package.json'] } });
-    expect(task('CI-6').waiting_on).toEqual([]);
+    expect(r.out).toMatch(/NOTE: CI-7 mentions Gemfile; not a file, no question\./);
+    expect(r.out).not.toMatch(/OWNER QUESTION/);
+    expect(readQueue().question?.['Q-CI-7-FILES']).toBeUndefined();
+    expect(task('CI-7').named_protected).toBeUndefined();
   });
 
   it('nothing protected named, or the path owned: no question, nothing to wait on', () => {

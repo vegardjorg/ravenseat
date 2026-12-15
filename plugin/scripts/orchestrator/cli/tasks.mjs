@@ -369,7 +369,8 @@ export function cmdAdd() {
   const liteNotes = [];
   // The missions moved out of queue.json in this add (moveLongMission), for the NOTE lines and --answer-json.
   const missionMoved = [];
-  // OWN-ADDQ: the ownership questions registered in this add ({ id, question, files } or { id, error }).
+  // The named protected paths of this add (registerFilesQuestions: granted, refused, named_protected, words; no
+  // question since GRANT-TIER-1; the --answer-json key keeps its name).
   let filesQuestions = [];
   // The tasks as they would be stored, for the dry answer.
   const storedOnes = [];
@@ -516,7 +517,8 @@ export function cmdAdd() {
     }
     // TOL-1 (lib/planTolerance.js): a task added to a plan past its tolerance registers or waits on TOL-<plan>.
     if (newOnes.some((n) => n?.plan)) for (const l of require('./lib/planTolerance.js').applyForTasks(queue, newOnes.map((n) => n.id), { cfg: CONFIG, entries: readPlans().entries ?? [] }).lines) liteNotes.push(l);
-    // OWN-ADDQ: the protected paths a new task names without owning them become Q-<id>-FILES before the track starts.
+    // The protected paths a new task names without owning them: granted, refused, or (GRANT-TIER-1) recorded as
+    // named_protected for receive to decide from the diff; never a question at add.
     if (!track) filesQuestions = registerFilesQuestions(queue, newOnes);
     // New tasks must have a project and a feature. If they lack them, that is reported now, not when a later fill stops
     // on them.
@@ -620,6 +622,8 @@ export function cmdAdd() {
                 ...(x.error ? { error: x.error } : {}),
                 ...(x.granted?.length ? { granted: x.granted } : {}),
                 ...(x.refused?.length ? { refused: x.refused } : {}),
+                ...(x.namedProtected?.length ? { namedProtected: x.namedProtected } : {}),
+                ...(x.words?.length ? { notFiles: x.words } : {}),
               })),
             }
           : {}),
@@ -682,11 +686,11 @@ export function cmdAdd() {
       console.log(
         `WARNING: ${n.id} owns the protected path ${owned}, so the merge guard will not stop its changes there. Remove it from the task's files unless that is what you want.`,
       );
-    // OWN-ADDQ: a registered ownership question replaces the protected-path WARNING (and PS-1 skips its files).
+    // The grant, refusal and NOTE lines for the named protected paths replace the protected-path WARNING (and PS-1
+    // skips the named_protected files and the words that are no file).
     const fq = filesQuestions.find((x) => x.id === n.id);
     if (fq) for (const l of filesGrantLines(fq)) console.log(l);
-    if (fq && (fq.question || fq.error)) console.log(filesQuestionAddLine(fq));
-    const named = fq?.question || fq?.granted?.length || fq?.refused?.length ? null : PR.missionNamesProtected(n, protectedPaths);
+    const named = fq ? null : PR.missionNamesProtected(n, protectedPaths);
     if (named)
       console.log(
         `WARNING: ${n.id} names the protected path ${named} without owning it. If the task is to change it, add it with --files (ravenseat edit ${n.id} --files <files>): the agent will otherwise refuse, or the merge guard stops the change.`,
@@ -701,7 +705,7 @@ export function cmdAdd() {
     const noFiles = track ? null : noOwnedFilesLine(n, protectedPaths);
     if (noFiles) console.log(noFiles);
     if (!track)
-      for (const l of startCheckLines({ ...n, waiting_on: fq?.question ? [...(n.waiting_on ?? []), fq.question] : n.waiting_on }, { skip: [...(named ? [named] : []), ...(fq?.question ? fq.files : [])] }))
+      for (const l of startCheckLines(n, { skip: [...(named ? [named] : []), ...(fq?.namedProtected ?? []), ...(fq?.words ?? [])] }))
         if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
@@ -780,20 +784,20 @@ function dryAddAnswer(added, stored, newOnes, { track, json }) {
 }
 
 /**
- * OWN-ADDQ: registers Q-<id>-FILES for each new task whose title, mission or done_when names protected paths it does
- * not own (lib/startChecks.js protectedNamedPaths and filesQuestion), with the action on option 1 (lib/questionActions.js,
- * as cli/owner.mjs writeActions), and puts the question on the task's waiting_on, so the task waits for one owner
- * answer and `resolve Q-<id>-FILES --choice 1 --by owner` adds the files. Inside the add's edit (the caller holds the
- * lock; the tasks are already in queue.tasks). Off with planChecks.missionPaths false and in lite mode. A question id
- * that is taken is left alone. A failure costs the question (the error is returned for the line), never the add.
- * @returns {{ id: string, question?: string, files: string[], error?: string }[]}
+ * The protected paths each new task's title, mission or done_when names without owning them (lib/startChecks.js
+ * protectedNamedPaths). OWN-ADDQ registered Q-<id>-FILES for them; GRANT-TIER-1 (owner 14.12) moved the question to
+ * receive, where the branch diff says what really changed: here a plausible file is granted (GRANT-FILTER-1, logged), a
+ * hotspot or another task's file is refused (a line), a hard-list file is recorded as `named_protected` on the task (a
+ * NOTE, no question, nothing to wait on), and a word that is no file gets a NOTE. Inside the add's edit (the caller
+ * holds the lock; the tasks are already in queue.tasks). Off with planChecks.missionPaths false and in lite mode. A
+ * failure costs the lines (the error is returned), never the add.
+ * @returns {{ id: string, files: string[], granted?: object[], refused?: object[], namedProtected?: string[], words?: string[], error?: string }[]}
  */
 function registerFilesQuestions(queue, newOnes) {
   const out = [];
   try {
     const SC = sc();
     if (!SC.setup(CONFIG).missionPaths || LM.isLite(CONFIG)) return out;
-    const QACT = require('./lib/questionActions.js');
     const GD = require('./lib/grantDecision.js');
     const OFA = require('./lib/ownedFilesAdd.js');
     const H = require('./lib/hotspots.js');
@@ -804,11 +808,14 @@ function registerFilesQuestions(queue, newOnes) {
       if (!o || o.class === 'U') continue;
       const text = n?.mission == null ? '' : (readMission(n).text ?? '');
       // The same exists / ignored probes as the start check: without them a gitignored path made a false question.
-      const named = SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths, pathProbes());
+      const probes = pathProbes();
+      // GRANT-TIER-1: a named word that is no file (not there and no plausible new file: a bare word, a folder name
+      // that is not a folder, a capitalised word) gets one NOTE line, never a question (lib/startChecks.js notFiles).
+      const { files: named, words } = SC.splitNotFiles(SC.protectedNamedPaths({ ...o, mission: text }, protectedPaths, probes), probes.exists);
       // GRANT-FILTER-1: one decision per named file (lib/grantDecision.js). A plausible file is granted now (logged as
       // a remark by auto-grant and a "files-auto-granted" time row after the write, listed at receive); a refused one
-      // (a hotspot, another active task's file) is a line; only the hard list becomes Q-<id>-FILES. A plausible file
-      // the mission names only in a sentence that forbids a change is neither granted nor asked.
+      // (a hotspot, another active task's file) is a line. A plausible file the mission names only in a sentence that
+      // forbids a change is neither granted nor asked.
       const split = GD.splitNamed({ ...o, mission: text }, named, {
         tasks: queue.tasks,
         protectedPaths,
@@ -821,46 +828,16 @@ function registerFilesQuestions(queue, newOnes) {
         o.owned_files = [...(o.owned_files ?? []), ...granted.map((g) => g.path)];
         o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${new Date().toISOString()} ${OFA.grantedRemark(granted, { when: 'at add', by: GD.GRANT_BY })}`];
       }
-      const files = split.ask;
-      const fq = SC.filesQuestion({ ...o, mission: text }, files);
-      if (!fq) {
-        if (granted.length || split.refuse.length) out.push({ id: o.id, files: [], granted, refused: split.refuse });
-        continue;
-      }
-      const command = SC.filesQuestionCommandFor(fq, { ravenseat: CLI });
-      const old = queue.question?.[fq.id];
-      if (old) {
-        // L1 (fix round 1): an existing Q-<id>-FILES is left alone, but the warning names what its action adds and
-        // which of the named files it does not cover, so a stale action is never taken for this task's answer.
-        const answered = queue.resolutions?.[fq.id]?.answer != null || (queue.resolved ?? []).includes(fq.id);
-        const acts = Object.values(old.actions ?? {}).filter((x) => x && typeof x === 'object');
-        const theirs = acts.flatMap((x) => (Array.isArray(x.addFiles) ? x.addFiles.map(String) : []));
-        const other = [...new Set(acts.map((x) => x.task).filter((t) => t && t !== o.id))];
-        const missing = files.filter((f) => !theirs.some((x) => x.toLowerCase() === f.toLowerCase()));
-        const what = theirs.length ? `its action adds ${theirs.join(', ')}${other.length ? ` to ${other.join(', ')}` : ''}` : 'it has no action';
-        out.push({
-          granted,
-          refused: split.refuse,
-          id: o.id,
-          files,
-          error: `${fq.id} already exists (${answered ? 'answered' : 'open'}; ${what}${missing.length ? `; it does not cover ${missing.join(', ')}` : ''})`,
-          command: answered ? null : command,
-        });
-        continue;
-      }
-      const s = L.setQuestion(queue, { [fq.id]: fq.question }, undefined, { strict: true });
-      const bad = s.error.length ? s.error : QACT.actionsError(fq.actions, fq.question.choices, { taskIds: queue.tasks.map((x) => x?.id) });
-      if (bad.length) {
-        if (!s.error.length) delete queue.question[fq.id];
-        out.push({ id: o.id, files, error: bad.join('; '), command, granted, refused: split.refuse });
-        continue;
-      }
-      queue.question[fq.id].actions = fq.actions;
-      o.waiting_on = [...new Set([...(o.waiting_on ?? []), fq.id])];
-      out.push({ id: o.id, question: fq.id, files, recommendation: fq.question.recommendation, granted, refused: split.refuse });
+      // GRANT-TIER-1: no Q-<id>-FILES at add any more. A file the decision asks for is only recorded on the task as
+      // named_protected; receive asks the owner only when the branch really changes it (lib/ownedFilesAdd.js
+      // receiveLines, after the text-edit rule, cli/merge/receive.mjs grantByRule).
+      const namedProtected = split.ask;
+      if (namedProtected.length) o.named_protected = [...new Set([...(Array.isArray(o.named_protected) ? o.named_protected : []), ...namedProtected])];
+      if (granted.length || split.refuse.length || namedProtected.length || words.length)
+        out.push({ id: o.id, files: [], granted, refused: split.refuse, namedProtected, words });
     }
   } catch (e) {
-    out.push({ id: '(add)', files: [], error: String(e?.message ?? e) }); // error-ignored: the question only, never the add
+    out.push({ id: '(add)', files: [], error: String(e?.message ?? e) }); // error-ignored: the lines only, never the add
   }
   return out;
 }
@@ -877,21 +854,14 @@ function filesGrantLines(fq) {
         `(by auto-grant, lib/grantDecision.js; logged as "${AA_FILES_GRANTED_EVENT}" and listed at receive). To take one back: ${CLI} edit ${fq.id} --files <the list without it>.`,
     );
   for (const r of fq.refused ?? []) out.push(`NOT GRANTED: ${fq.id} names ${r.path} (${r.reason}).`);
-  return out;
-}
-
-/** OWN-ADDQ: the line after the add for one registered (or failed) ownership question. */
-function filesQuestionAddLine(fq) {
-  if (fq.error)
-    return (
-      `WARNING: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}), and the owner question was not registered: ${fq.error}.` +
-      (fq.command ? ` Ask with: ${fq.command}` : ' Ask under a new id, or add the files with edit --files.')
+  // GRANT-TIER-1: no question at add. A word that is no file, and a protected file the mission only names.
+  for (const w of fq.words ?? []) out.push(`NOTE: ${fq.id} mentions ${w}; not a file, no question.`);
+  if (fq.namedProtected?.length)
+    out.push(
+      `NOTE: ${fq.id} names protected file(s) it does not own: ${fq.namedProtected.join(', ')} (recorded as named_protected). ` +
+        'No question now: receive asks the owner only if the branch changes one (a small text edit to an instruction file the mission names is granted by rule).',
     );
-  return (
-    `OWNER QUESTION ${fq.question}: ${fq.id} names protected path(s) it does not own (${fq.files.join(', ')}); it waits for the answer ` +
-    `(recommended: ${fq.recommendation}). ` +
-    `${CLI} resolve ${fq.question} --choice 1 --by owner adds them, --choice 2 leaves them out.`
-  );
+  return out;
 }
 
 /**

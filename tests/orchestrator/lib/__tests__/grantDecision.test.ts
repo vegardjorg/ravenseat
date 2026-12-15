@@ -224,20 +224,21 @@ describe('call site: the start and fill question (startChecks)', () => {
     expect(SC.protectedNamedPaths(t, STANDARD)).toEqual(['.husky/pre-commit', '.github/CODEOWNERS']);
   });
 
-  it('a plausible named file is no question; a hard-list file still is', () => {
+  it('GRANT-TIER-1: start and fill ask nothing for a named file, plausible or hard-list; the decision itself is unchanged', () => {
     const plain = { id: 'GF-3', class: 'K', owned_files: ['src/a.js'], mission: 'Change plugin/scripts/orchestrator/cli/inspection.mjs.' };
     expect(SC.warningLines(plain, { config: { protectedPaths: STANDARD } }).some((l: string) => l.startsWith('OWNER QUESTION'))).toBe(false);
     const hard = { ...plain, mission: 'Change plugin/scripts/orchestrator/cli/inspection.mjs and .github/workflows/ci.yml.' };
-    const q = SC.warningLines(hard, { config: { protectedPaths: STANDARD } }).find((l: string) => l.startsWith('OWNER QUESTION'));
-    expect(q).toMatch(/--action "1=GF-3:\.github\/workflows\/ci\.yml"/);
+    expect(SC.warningLines(hard, { config: { protectedPaths: STANDARD } }).some((l: string) => l.startsWith('OWNER QUESTION'))).toBe(false);
+    // Receive asks from the diff; the decision for the named files is the same as before.
+    expect(SC.filesNeedingOwner(hard, SC.protectedNamedPaths(hard, STANDARD), { config: { protectedPaths: STANDARD } })).toEqual(['.github/workflows/ci.yml']);
   });
 
-  it('a named file another active task owns, or a hotspot, is refused at start and fill, not asked (review L1, round 2)', () => {
-    const hard = { id: 'GF-3', class: 'K', owned_files: ['src/a.js'], mission: 'Change .github/workflows/ci.yml.' };
-    const ask = (o: Record<string, unknown>) => SC.warningLines(hard, o).some((l: string) => l.startsWith('OWNER QUESTION'));
-    expect(ask({ config: { protectedPaths: STANDARD } })).toBe(true);
-    expect(ask({ config: { protectedPaths: STANDARD }, tasks: [{ id: 'B-1', status: 'running', owned_files: ['.github/workflows/ci.yml'] }] })).toBe(false);
-    expect(ask({ config: { protectedPaths: STANDARD, hotspots: ['.github/workflows/ci.yml'] } })).toBe(false);
-    expect(ask({ config: { protectedPaths: STANDARD }, isHotspot: (p: string) => p === '.github/workflows/ci.yml' })).toBe(false);
+  it('a named file another active task owns, or a hotspot, is refused, not asked (review L1, round 2)', () => {
+    const hard = { id: 'GF-3', class: 'K', status: 'running', owned_files: ['src/a.js'], mission: 'Change .github/workflows/ci.yml.' };
+    const files = ['.github/workflows/ci.yml'];
+    const config = { protectedPaths: STANDARD };
+    expect(SC.filesNeedingOwner(hard, files, { config })).toEqual(files);
+    expect(SC.filesNeedingOwner(hard, files, { config, tasks: [{ id: 'B-1', status: 'running', owned_files: files }] })).toEqual([]);
+    expect(SC.filesNeedingOwner(hard, files, { config, isHotspot: (p: string) => p === '.github/workflows/ci.yml' })).toEqual([]);
   });
 });
