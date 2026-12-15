@@ -737,11 +737,8 @@ const STANDARD = Object.freeze({
   // no tokens, never a stop. false = none of it.
   decisionSignals: { enabled: true, deleteMin: 3, bigDiffLines: 300 },
   // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs) is always on at 3 repeats since SETTINGS-CUT-B.
-  // The local test run log (scripts/test-runs.mjs, TC-1): one row per `npm run test:changed` and plain `npm test` run in
-  // <dataFolder>/test-runs.jsonl (time, mode, picked and total files, run time, exit, test and failed counts), read with
-  // `node scripts/test-changed.mjs --stats`. It never leaves the machine and is capped in size; a failure to log never
-  // fails a run. false = no rows.
-  testRuns: { log: true },
+  // The local test run log (scripts/test-runs.mjs, TC-1) is always on since SETTINGS-CUT-B (testRuns.log retired;
+  // RAVENSEAT_TEST_RUNS=off still turns it off).
   // Load-adaptive test:changed (scripts/test-load.mjs, roadmap 0s V9): with CPU at least 70 % or free memory under 20 %
   // vitest gets a quarter of the cores and 120 s timeouts. Off by default (TSP-4: no throttling the owner did not turn
   // on). workers and testTimeoutSec: fixed vitest --maxWorkers and test/hook timeouts for every test:changed run
@@ -920,10 +917,7 @@ const STANDARD = Object.freeze({
   // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
   usageLimit: { pause: true, scope: 'queue' },
   // The client format canary (lib/clientCanary.js, roadmap 0w W4) is always on since SETTINGS-CUT-B, as is the
-  // WAITING FOR CLIENT line (CX-0a). shapeLog: `ravenseat checks` writes the shape (keys, types, short codes, no values) of each new API error form in
-  // the newer system form to <dataFolder>/client-shapes.jsonl, so the form can be confirmed for the fixtures. Off by
-  // default: it writes a file nobody reads unless they report a form.
-  client: { shapeLog: false },
+  // WAITING FOR CLIENT line (CX-0a); the shape log is gone (client.shapeLog retired), so there is no client block.
   // Code Mode (lib/codeMode.js, C3): "warn" = one doctor INFO row while CLAUDE_CODE_EXPERIMENTAL_CODE_MODE is on (read
   // from the environment and ~/.claude/settings.json, never set), "off" = no row. No deny: Ravenseat supports the
   // official feature. The REPL counts in `ravenseat cost` are measurement and have no setting.
@@ -1018,14 +1012,13 @@ const STANDARD = Object.freeze({
   costGuard: { mode: 'notify', factor: 3 },
   // Owner questions (IN-17, CLAUDE.queue.md "Orchestrator rules", contextGuard.afterCompactText). mode: remind = one
   // chat line each and the "N waiting on you" line, never a blocking dialog while anything can run; dialog = ask with
-  // the dialog as soon as a question appears. remind stops nothing, so it is the default. format: brief = `ravenseat
-  // decide` prints "<n>. [<id>] <context>", Question:, Recommendation: and one bulk-answer line (cli/decide.mjs);
-  // plain = the output from before. brief stops nothing and adds a few lines per question, so it is on.
+  // the dialog as soon as a question appears. remind stops nothing, so it is the default. The brief format
+  // of `ravenseat decide` is the only one since SETTINGS-CUT-B (ownerQuestions.format retired).
   // reminder (IN-20 FL-1): ladder = a question in full once, then the one line "N waiting on you: <ids>, I recommend
   // ..."; full = in full every round; off = no reminder line. ladder stops nothing and saves tokens, so it is on.
   // ack (OWNER-ACK, hook-owner-first.mjs; Q-U1 owner 12.12): true = the first tool call after an owner message is denied
   // once until a receipt line is written. Off by default: it costs one model round per owner message.
-  ownerQuestions: { mode: 'remind', format: 'brief', reminder: 'ladder', ack: false },
+  ownerQuestions: { mode: 'remind', reminder: 'ladder', ack: false },
   // How the orchestrator writes to the owner (EM-2, lib/projectFiles.js forMode): which style lines the project's
   // CLAUDE.queue.md carries in "Orchestrator rules". default = none (Claude's own writing, 0 tokens); engineer = the
   // engineer rules (answer first, length by kind, measured vs assumed); coworker = those plus one voice line. coworker
@@ -1420,6 +1413,10 @@ const RETIRED_SETTINGS = Object.freeze({
   'gates.fixWithoutTestWarning': 'on',
   'loadGuard.labelOutside': 'on',
   'rescue.offer': 'none (folded into the stuck sweep: its STUCK lines say each stall once, GUARD-FOLD-B2)',
+  // SETTINGS-CUT-B (bundle B1, round 3).
+  'ownerQuestions.format': 'brief',
+  'client.shapeLog': 'off (the shape log is gone)',
+  'testRuns.log': 'on (RAVENSEAT_TEST_RUNS=off still turns it off)',
 });
 
 /**

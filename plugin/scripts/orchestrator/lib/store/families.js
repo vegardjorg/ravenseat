@@ -118,7 +118,6 @@ const LIST = [
   { name: 'log-index', kind: 'cache', writers: ['main', 'track', 'hook'], onCorrupt: 'skip', share: 'never', match: [/\.jsonl\.[a-z]+\.idx$/], note: 'sidecar indexes of the logs (lib/store/logBackend.js): rebuilt from the log when missing or stale' },
   { name: 'changelog-archive', file: 'changelog-archive.jsonl', kind: 'log', writers: ['main'], onCorrupt: 'skip', share: 'never', note: 'queue changelog entries past the last 20 (lib/logic/edit.js), kept for later measurement' },
   { name: 'test-runs', file: 'test-runs.jsonl', kind: 'log', writers: ['main', 'track'], onCorrupt: 'skip', note: 'test run rows (cut at 512 KB)' },
-  { name: 'client-shapes', file: 'client-shapes.jsonl', kind: 'log', writers: ['hook'], onCorrupt: 'skip', note: 'client payload shapes (lib/clientCanary.js)' },
   { name: 'cost-guard-log', file: 'cost-guard-log.jsonl', kind: 'log', writers: ['hook'], onCorrupt: 'skip', note: 'cost guard rows' },
   // ---- GitHub writes (cli/ghWrite.mjs, lib/ghOutbound.js) ------------------------------------------------------------
   { name: 'gh-write-ledger', file: 'issue-reports.json', writers: ['main'], share: 'never', owner: 'cli/ghWrite.mjs', note: 'the GitHub write log: which issue reports were posted, so none is posted twice (cli/ghWrite.mjs)' },

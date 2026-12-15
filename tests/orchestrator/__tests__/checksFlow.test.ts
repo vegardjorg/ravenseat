@@ -119,6 +119,7 @@ describe('ravenseat checks: read-only views', () => {
     expect(off.all).toContain('ravenseat init');
 
     // One project for every read-only view after init.
+    // A leftover client.shapeLog (retired, SETTINGS-CUT-B) changes nothing: no shape log is written.
     const p = project({
       config: { client: { shapeLog: true } },
       files: {
@@ -163,14 +164,13 @@ describe('ravenseat checks: read-only views', () => {
     expect(card('stack-review-signals')?.detail).toMatch(/Next\.js/);
     expect(seen.packs).toMatchObject({ detected: ['nextjs'], missing: ['core', 'nextjs'], unpacked: ['fastify'] });
     expect(card('stack-pack-research')?.detail).toMatch(/fastify/);
-    // The client format canary: one medium card naming the version and the type, never content; the shape log (on)
-    // holds the API error form without values.
+    // The client format canary: one medium card naming the version and the type, never content; no shape log file,
+    // even with the leftover client.shapeLog true.
     expect(card('client-format')).toMatchObject({ priority: 'medium' });
     expect(card('client-format')?.detail).toContain('Claude Code 2.1.400');
     expect(card('client-format')?.detail).toContain('brand-new-row (1)');
-    const shapes = fs.readFileSync(path.join(p.folder, 'client-shapes.jsonl'), 'utf8');
-    expect(JSON.parse(shapes.trim().split('\n')[0]).shape.error).toEqual({ message: 'string', status: 'number' });
-    expect(shapes).not.toContain(SECRET);
+    expect(card('client-format')?.detail).not.toContain(SECRET);
+    expect(fs.existsSync(path.join(p.folder, 'client-shapes.jsonl'))).toBe(false);
 
     // show and the plan refusals change nothing.
     expect(p.run('checks', 'show', 'first-test').all).toContain('Plan and build');

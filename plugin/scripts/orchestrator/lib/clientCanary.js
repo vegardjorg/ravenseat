@@ -1,16 +1,14 @@
 // =============================================================
-// lib/clientCanary.js: the client format canary in the core (roadmap 0w W4): one doctor row, the facts for one card on
-// the Checks tab, and the optional shape log. The reading itself is the adapter's (clientFor().canary and
+// lib/clientCanary.js: the client format canary in the core (roadmap 0w W4): one doctor row and the facts for one card
+// on the Checks tab. The reading itself is the adapter's (clientFor().canary and
 // clientFor().transcripts); this file only words it and decides where it shows.
 //
-//   setupOf(config)            { on: true (client.canary retired), shapeLog: client.shapeLog (default false) }
+//   setupOf()                  { on: true } (client.canary and client.shapeLog retired, SETTINGS-CUT-B)
 //   readLatest(mainTree, o)    the canary summary of the newest transcript of the project (a tail only), or null
 //   doctorRow(summary, o)      OK (nothing new), INFO (only a newer version), WARN (rows read differently); never FAIL,
 //                              and null without a summary
 //   facts(summary)             { signal, version, newer, covered, lines } for the Checks card (lib/checksCatalog.js
 //                              condition client-format-changed and its detail line)
-//   logShapes(folder, summary, o)  appends the shape of each new system API error form to <folder>/client-shapes.jsonl
-//                              (keys, types and short codes only), deduplicated and capped; returns how many it wrote
 //
 // Why it never stops anything: a format change is the client's, not the project's, and the queue keeps working on what
 // it can read. A stop would block every track for a row type nobody uses; a quiet miscount would hide it. So it is one
@@ -25,12 +23,6 @@
 // =============================================================
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-
-/** The shape log beside the queue data, and its cap: a new form is rare, so a full file means something loops. */
-const SHAPE_FILE = 'client-shapes.jsonl';
-const SHAPE_MAX = 100;
 /** How a user updates the plugin (plugin/docs/board.md, Update banner) and where the owner reports a form. */
 const UPDATE = 'claude plugin update ravenseat@ravenseat, then /reload-plugins';
 // The owner opens it themselves; Claude does not post there for them (GitHub #4).
@@ -38,10 +30,9 @@ const REPORT = 'https://github.com/vegardjorg/ravenseat/issues';
 
 const adapter = () => require('./clients/index.js').clientFor();
 
-/** The canary settings (lib/queueConfig.js STANDARD.client). */
-function setupOf(config) {
-  // SETTINGS-CUT-B: client.canary is retired, the canary is always on.
-  return { on: true, shapeLog: config?.client?.shapeLog === true };
+/** The canary settings. SETTINGS-CUT-B: client.canary and client.shapeLog are retired; the canary is always on. */
+function setupOf() {
+  return { on: true };
 }
 
 /** The summary of the newest transcript's tail, or null (no folder, no file, unreadable). Never throws. */
@@ -107,41 +98,4 @@ function facts(s) {
   return { signal: C.hasSignal(s) && !C.costFreeOnly(s), version: s.newest, newer: s.newer, covered: s.covered, lines: C.news(s) };
 }
 
-/** The lines already in the shape log, or an empty list. */
-function readShapeLines(file) {
-  try {
-    return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
-  } catch {
-    return []; // error-ignored: no log yet
-  }
-}
-
-/** Appends each system API error shape the log does not have yet. Returns how many lines it wrote. */
-function logShapes(folder, s, { now = new Date().toISOString() } = {}) {
-  const shapes = s?.systemErrorShapes ?? [];
-  if (!folder || !shapes.length) return 0;
-  const file = path.join(folder, SHAPE_FILE);
-  const lines = readShapeLines(file);
-  const known = new Set(
-    lines.map((l) => {
-      try {
-        return JSON.stringify(JSON.parse(l).shape);
-      } catch {
-        return null; // error-ignored: a broken line counts as no shape
-      }
-    }),
-  );
-  let room = SHAPE_MAX - lines.length;
-  const out = [];
-  for (const x of shapes) {
-    const key = JSON.stringify(x.shape);
-    if (room <= 0 || known.has(key)) continue;
-    known.add(key);
-    room--;
-    out.push(JSON.stringify({ seen: now, version: s.newest ?? null, form: 'system api_error', shape: x.shape }));
-  }
-  if (out.length) fs.appendFileSync(file, `${out.join('\n')}\n`);
-  return out.length;
-}
-
-module.exports = { SHAPE_FILE, SHAPE_MAX, setupOf, readLatest, doctorRow, facts, logShapes };
+module.exports = { setupOf, readLatest, doctorRow, facts };

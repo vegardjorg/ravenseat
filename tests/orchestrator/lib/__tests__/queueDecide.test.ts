@@ -224,27 +224,24 @@ describe('ravenseat decide: the brief question format (IN-17)', () => {
     const head = out.findIndex((l) => l.startsWith('1. [Q-1] '));
     // "No recommendation: <reason>" (audit gap 5); a question without a reason gets the default one.
     expect(out[head + 2]).toBe('   No recommendation: none was given, so this needs your call');
-    // The full format says it too.
-    const cfg = join(folder, 'queue.config.json');
-    writeFileSync(cfg, JSON.stringify({ ownerQuestions: { format: 'plain' } }));
-    const plain = execFileSync(process.execPath, [QUEUE, 'decide'], { env: { ...env(), QUEUE_CONFIG: cfg }, encoding: 'utf8' });
-    expect(plain).toContain('   No recommendation: none was given, so this needs your call');
   });
 
-  it('ownerQuestions.format plain: the output as before, no closing line', () => {
+  // SETTINGS-CUT-B: ownerQuestions.format is retired; brief is the only format, and a leftover "plain" changes nothing.
+  it('a leftover ownerQuestions.format plain changes nothing: still the brief head and the closing line', () => {
     const cfg = join(folder, 'queue.config.json');
     writeFileSync(cfg, JSON.stringify({ ownerQuestions: { format: 'plain' } }));
     const out = execFileSync(process.execPath, [QUEUE, 'decide'], { env: { ...env(), QUEUE_CONFIG: cfg }, encoding: 'utf8' });
-    expect(out).toContain('1. DECIDE  Q-1  Which vendor?');
-    expect(out).not.toContain('Answer "as recommended"');
-    expect(out).not.toContain('[Q-1]');
+    expect(out).toContain('1. [Q-1] ');
+    expect(out).toContain('Answer "as recommended"');
+    expect(out).not.toContain('1. DECIDE  Q-1');
   });
 
-  it('the setting: STANDARD brief, a choice row brief|plain', () => {
+  it('the setting is retired: no default, no row', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
-    expect(KK.STANDARD.ownerQuestions.format).toBe('brief');
-    expect(R.rowFor('ownerQuestions.format')?.choices).toEqual(['brief', 'plain']);
+    expect(KK.STANDARD.ownerQuestions.format).toBeUndefined();
+    expect(R.rowFor('ownerQuestions.format')).toBeFalsy();
+    expect(Object.hasOwn(KK.RETIRED_SETTINGS, 'ownerQuestions.format')).toBe(true);
   });
 });
 

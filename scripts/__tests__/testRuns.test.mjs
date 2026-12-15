@@ -43,15 +43,16 @@ describe('where and whether', () => {
     expect(logPath(root, { RAVENSEAT_TEST_RUNS_LOG: '/x/y.jsonl' })).toBe('/x/y.jsonl');
   });
 
-  it('on by default; testRuns.log false and RAVENSEAT_TEST_RUNS=off turn it off; a broken config keeps it on', () => {
+  // SETTINGS-CUT-B: testRuns.log is retired; only RAVENSEAT_TEST_RUNS=off turns the log off.
+  it('on by default; RAVENSEAT_TEST_RUNS=off turns it off; a broken config or a leftover testRuns.log false keeps it on', () => {
     expect(enabled(root, NO_ENV)).toBe(true);
     expect(enabled(root, { RAVENSEAT_TEST_RUNS: 'OFF' })).toBe(false);
+    expect(appendRun({ time: 'x' }, { root, env: { RAVENSEAT_TEST_RUNS: 'off' } })).toBe(false);
+    expect(fs.existsSync(logPath(root, NO_ENV))).toBe(false);
     fs.writeFileSync(path.join(root, 'queue.config.json'), '{ not json');
     expect(enabled(root, NO_ENV)).toBe(true);
     fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ testRuns: { log: false } }));
-    expect(enabled(root, NO_ENV)).toBe(false);
-    expect(appendRun({ time: 'x' }, { root, env: NO_ENV })).toBe(false);
-    expect(fs.existsSync(logPath(root, NO_ENV))).toBe(false);
+    expect(enabled(root, NO_ENV)).toBe(true);
   });
 });
 

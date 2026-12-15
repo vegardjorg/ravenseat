@@ -191,7 +191,7 @@ describe('values, defaults and weakened guards', () => {
     expect(r('limits.nightRun').optionLabels).toEqual(['On: new tasks also start at night', 'Off: pause new tasks in the night window']);
     // Every label row names each of its choices, and a row without labels has none.
     for (const x of all) if (x.optionLabels) expect(x.optionLabels.length, x.key).toBe(x.options.length);
-    expect(r('ownerQuestions.format').optionLabels).toBeNull();
+    expect(r('ownerQuestions.reminder').optionLabels).toBeNull();
     // SU-2: the guard choices say what each one does (the stored values stay stop, warn and off).
     expect(r('gitSurface').options).toEqual(['stop', 'warn', 'off']);
     expect(r('gitSurface').optionLabels).toEqual(['Stop until you decide', 'Warn only', 'Off: no check']);

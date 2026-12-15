@@ -1,10 +1,10 @@
 // =============================================================
 // clientCanary.test.ts: the format canary in the core (lib/clientCanary.js, roadmap 0w W4): the doctor row, the facts
-// and the card on the Checks tab, the settings and the shape log.
+// and the card on the Checks tab, and the settings.
 //
 // Locks: the doctor row is OK, INFO or WARN and never FAIL; the card is medium and never lights the red marker; the
-// card's line names the version and the row types, never content; the shape log writes only new shapes, under a cap,
-// with no values; client.canary and client.shapeLog default to on and off. Temp folders and synthetic rows only.
+// card's line names the version and the row types, never content; the canary is always on (its settings and the shape
+// log are retired, SETTINGS-CUT-B). Temp folders and synthetic rows only.
 // =============================================================
 import { describe, expect, it, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -36,11 +36,12 @@ const changed = [...newer, { type: 'brand-new-row', version: '2.1.400', text: SE
 const IMPERATIVE_REPORT = /\breport\b[^.\n]{0,120}\bat\s+(https?:\/\/|\$\{)/i;
 
 describe('the settings', () => {
-  it('the canary is always on (client.canary retired) and client.shapeLog off by default', () => {
-    // SETTINGS-CUT-B: client.canary and client.waitingLine are retired; only shapeLog is left in the client block.
-    expect(QC.STANDARD.client).toEqual({ shapeLog: false });
-    expect(CC.setupOf({})).toEqual({ on: true, shapeLog: false });
-    expect(CC.setupOf({ client: { canary: false, shapeLog: true } })).toEqual({ on: true, shapeLog: true });
+  it('the canary is always on and the client block is gone (client.canary, waitingLine and shapeLog retired)', () => {
+    // SETTINGS-CUT-B: a leftover value changes nothing, and there is no shape log to write.
+    expect(QC.STANDARD.client).toBeUndefined();
+    expect(CC.setupOf()).toEqual({ on: true });
+    expect(CC.setupOf({ client: { canary: false, shapeLog: true } })).toEqual({ on: true });
+    expect(CC.logShapes).toBeUndefined();
   });
 });
 
@@ -152,36 +153,6 @@ describe('the card on the Checks tab', () => {
     expect(card(report(CC.facts(K.summarize(ok))))).toBeUndefined();
     expect(card(report(CC.facts(null)))).toBeUndefined();
     expect(card(report(undefined))).toBeUndefined();
-  });
-});
-
-describe('the shape log', () => {
-  const errorRow = (error: unknown) => ({ type: 'system', subtype: 'api_error', version: '2.1.400', uuid: 'u', timestamp: 't', error });
-
-  it('writes each new shape once, keys and types only, and nothing without a system API error', () => {
-    const dir = tempDir();
-    const file = path.join(dir, CC.SHAPE_FILE);
-    expect(CC.logShapes(dir, K.summarize(ok))).toBe(0);
-    expect(fs.existsSync(file)).toBe(false);
-    const s = K.summarize([errorRow({ status: 500, message: SECRET }), errorRow('rate_limit'), errorRow({ status: 502, message: SECRET })]);
-    expect(CC.logShapes(dir, s, { now: '2026-11-17T00:00:00.000Z' })).toBe(2);
-    expect(CC.logShapes(dir, s)).toBe(0);
-    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(lines[0]).toEqual({
-      seen: '2026-11-17T00:00:00.000Z',
-      version: '2.1.400',
-      form: 'system api_error',
-      shape: { error: { message: 'string', status: 'number' }, subtype: 'string:api_error', type: 'string:system', version: 'string' },
-    });
-    expect(lines[1].shape.error).toBe('string:rate_limit');
-    expect(fs.readFileSync(file, 'utf8')).not.toContain(SECRET);
-  });
-
-  it('stops at the cap', () => {
-    const dir = tempDir();
-    const file = path.join(dir, CC.SHAPE_FILE);
-    fs.writeFileSync(file, `${Array.from({ length: CC.SHAPE_MAX }, (_, i) => JSON.stringify({ shape: { n: i } })).join('\n')}\n`);
-    expect(CC.logShapes(dir, K.summarize([errorRow('rate_limit')]))).toBe(0);
   });
 });
 
