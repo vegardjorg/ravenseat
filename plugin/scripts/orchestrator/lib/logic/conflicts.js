@@ -535,23 +535,65 @@ function idlePartial(o, now = Date.now()) {
 function claimOf(o, now = Date.now()) {
   const full = o?.owned_files ?? [];
   if (!idleReview(o, now)) return full;
-  const diff = branchDiff(o.branch ?? queueBranch(o.id), now);
-  return diff ?? full;
+  return reviewClaim(o, now) ?? full;
 }
 
-/** Is the claim smaller than owned_files now (a review task with no agent, its branch diff read)? */
+/**
+ * CLAIM-SSOT-1: the claim of an idle review task read from its branch, or null when it cannot be read (fail closed: the
+ * caller keeps the full list). The branch diff when the branch is there; [] when the branch is gone (deleted after the
+ * merge) and the task's merge_commit is in the base branch (git merge-base --is-ancestor); null on any other case (no
+ * merge_commit, not in the base, a git error).
+ * WHY: SETTINGS-CUT-B's branch was deleted after its merge, the diff read null, and it held all 89 files again.
+ */
+function reviewClaim(o, now = Date.now()) {
+  const st = branchState(o.branch ?? queueBranch(o.id), now);
+  if (st.files) return st.files;
+  if (st.gone && o.merge_commit && mergedInBase(o.merge_commit, now) === true) return [];
+  return null;
+}
+
+/** Is the claim smaller than owned_files now (a review task with no agent, its branch diff read, or merged and gone)? */
 function claimShrunk(o, now = Date.now()) {
   if (!(o?.owned_files ?? []).length || !idleReview(o, now)) return false;
-  return branchDiff(o.branch ?? queueBranch(o.id), now) != null;
+  return reviewClaim(o, now) != null;
 }
 
-/** Status review and no live agent: the current attempt is not running and not a live reservation. */
+/**
+ * CLAIM-SSOT-1: the ONE answer to "which files does this task hold against other tasks right now". Every place that
+ * asks who owns a file uses it: start, fill, the blockers (conflictPart), add-files and auto-grant (grantDecision,
+ * ownedFilesAdd), the merge guard, the write guard and receive (mergeGuard.foreignOwners).
+ *   - not active (waiting, done, cancelled ...): []
+ *   - released (releasedNow: parked, or an idle merged partial): []
+ *   - review with no live agent: claimOf (the branch diff; [] when merged and the branch is gone; full on a git error)
+ *   - running, picked, external, a review task with a live agent: the full owned_files
+ * shared_patch is not part of it (shared by design; each caller keeps its own shared_patch rule).
+ * @param {object} o the task
+ * @param {{ now?: number }} [opts]
+ * @returns {string[]}
+ */
+function effectiveClaims(o, { now = Date.now() } = {}) {
+  if (!o || !ACTIVE.has(o.status) || releasedNow(o, now)) return [];
+  return claimOf(o, now);
+}
+
+/**
+ * Status review and no live agent: the current attempt is not running and not a live reservation, and no continued
+ * round (resume, mode continue: the delivering agent goes on with no new attempt) is newer than the last delivery.
+ * CLAIM-SSOT-1: before, a continued round kept the shrunk claim, so a second resume could claim a file the continued
+ * agent was about to change.
+ */
 function idleReview(o, now = Date.now()) {
   if (!o || o.status !== 'review') return false;
   const AT = require('./attempt.js');
   const cur = AT.current(o);
   if (cur?.state === 'running') return false;
   if (cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) })) return false;
+  const last = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
+  if (last?.mode === 'continue') {
+    const t = msOf(last.time);
+    const delivered = Math.max(...[msOf(o.delivered), msOf(o.report_received)].filter(Number.isFinite), -Infinity);
+    if (Number.isFinite(t) && !(delivered > t)) return false;
+  }
   return true;
 }
 
@@ -572,10 +614,15 @@ const HEADS_TTL_MS = 2_000;
 /** How many `git diff` processes the default reader has started (tests: one per head pair). */
 let diffRuns = 0;
 
-function branchDiff(branch, now = Date.now()) {
+/**
+ * The branch's state vs the base: { files, gone }. files: the changed paths, or null when they cannot be read. gone
+ * (CLAIM-SSOT-1): the reader saw the base but no branch ref (deleted after a merge); only a reader that says so sets it,
+ * so an error is never read as gone.
+ */
+function branchState(branch, now = Date.now()) {
   const base = baseBranch();
   const hit = diffCache.get(branch);
-  if (hit && hit.base === base && now - hit.at >= 0 && now - hit.at < HEADS_TTL_MS) return hit.files;
+  if (hit && hit.base === base && now - hit.at >= 0 && now - hit.at < HEADS_TTL_MS) return { files: hit.files, gone: hit.gone };
   let r = null;
   try {
     r = diffReader(branch, base, hit && hit.base === base ? hit : null);
@@ -583,8 +630,76 @@ function branchDiff(branch, now = Date.now()) {
     r = null; // error-ignored: fail closed, the task keeps its full claim
   }
   const files = Array.isArray(r?.files) ? r.files.map(norm) : null;
-  diffCache.set(branch, { base, key: r?.key ?? null, files, at: now });
-  return files;
+  const gone = !files && r?.gone === true;
+  diffCache.set(branch, { base, key: r?.key ?? null, files, gone, at: now });
+  return { files, gone };
+}
+
+/**
+ * The merged-in-base reader: (sha, base) -> true | false | null (null: cannot tell, fail closed). Tests set their own
+ * (setMergedReader). The opt-out RAVENSEAT_CLAIM_SHRINK=off reads nothing, as for the diff reader.
+ */
+const defaultMergedReader = (...args) =>
+  String(process.env.RAVENSEAT_CLAIM_SHRINK ?? '').toLowerCase() === 'off' ? null : gitMergedReader(...args);
+let mergedReader = defaultMergedReader;
+/** `${sha} ${base}` -> { value, at }: a true or false answer is kept for HEADS_TTL_MS (a null is asked again). */
+const mergedCache = new Map();
+
+/** Is the commit in the base branch? true, false, or null when it cannot be told (CLAIM-SSOT-1). */
+function mergedInBase(sha, now = Date.now()) {
+  const base = baseBranch();
+  const key = `${sha} ${base}`;
+  const hit = mergedCache.get(key);
+  if (hit && now - hit.at >= 0 && now - hit.at < HEADS_TTL_MS) return hit.value;
+  let v = null;
+  try {
+    v = mergedReader(String(sha), base);
+  } catch {
+    v = null; // error-ignored: cannot tell, the task keeps its full claim
+  }
+  const value = v === true || v === false ? v : null;
+  if (value != null) mergedCache.set(key, { value, at: now });
+  return value;
+}
+
+/** How long one git process of the claim readers may run (ms); a slow git is a failure, and the claim stays full. */
+const GIT_TIMEOUT_MS = 10_000;
+
+/** The real merged reader: `git merge-base --is-ancestor <sha> <base head>`, exit 0 yes, 1 no, anything else null. */
+function gitMergedReader(sha, base) {
+  if (!/^[0-9a-f]{7,64}$/i.test(sha)) return null;
+  let root;
+  try {
+    root = process.env.QUEUE_GIT ?? require('../projectRoot.js').roots().main;
+  } catch {
+    return null;
+  }
+  const gitDir = root ? commonGitDir(root) : null;
+  const baseHead = gitDir ? headOrFail(gitDir, base) : null;
+  if (!baseHead) return null;
+  // Only a full sha names one fixed answer, so only that is cached on disk (CLAIM-SSOT-1 review L2).
+  const full = /^[0-9a-f]{40,64}$/i.test(sha) ? sha.toLowerCase() : null;
+  const disk = full ? diskGet(DISK_MERGED, full, baseHead) : undefined;
+  if (typeof disk === 'boolean') return disk;
+  const { spawnSync } = require('node:child_process');
+  diffRuns++;
+  const r = spawnSync('git', ['--no-optional-locks', 'merge-base', '--is-ancestor', sha, baseHead], {
+    cwd: root,
+    stdio: 'ignore',
+    timeout: GIT_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    windowsHide: true,
+  });
+  if (r.error) return null;
+  const v = r.status === 0 ? true : r.status === 1 ? false : null;
+  if (v != null && full) diskPut(DISK_MERGED, full, baseHead, v);
+  return v;
+}
+
+/** Tests: set the merged-in-base reader (null = the default) and empty its cache. */
+function setMergedReader(fn) {
+  mergedReader = typeof fn === 'function' ? fn : defaultMergedReader;
+  mergedCache.clear();
 }
 
 /** A ref name we read: letters, digits, `._/-`, no `..`, not starting with `-` or `/`. */
@@ -611,7 +726,22 @@ function commonGitDir(root) {
   }
 }
 
-/** The commit a branch name points to, read from the ref files (loose, then packed-refs); null when not found. */
+/** The read errors that mean "no such file" (the ref is not there), not a failed read. */
+const ABSENT_CODES = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
+
+/** A ref file that exists but could not be read (EBUSY, EPERM while git rewrites it on Windows): never "not found". */
+class RefReadError extends Error {
+  constructor(cause) {
+    super(`ref read failed: ${cause?.code ?? cause?.message ?? 'unknown'}`);
+    this.code = 'REF_READ';
+  }
+}
+
+/**
+ * The commit a branch name points to, read from the ref files (loose, then packed-refs); null when not found (no loose
+ * ref, and not in packed-refs or no packed-refs). CLAIM-SSOT-1 review L1: any other read error (EBUSY, EPERM, EACCES)
+ * throws RefReadError, so a busy ref is never read as a branch that is gone (the claim stays full).
+ */
 function headOf(gitDir, name) {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -620,12 +750,23 @@ function headOf(gitDir, name) {
   try {
     const loose = fs.readFileSync(path.join(gitDir, ...ref.split('/')), 'utf8').trim();
     if (/^[0-9a-f]{40,64}$/.test(loose)) return loose;
-  } catch {
-    // error-ignored: not a loose ref; packed-refs below
+    // Review r2 L1: a loose ref that is there but holds no sha (empty while git writes it, or a symbolic
+    // "ref: ..." line) is a read we cannot trust, never a missing ref: the claim stays full.
+    throw new RefReadError({ code: loose ? 'NOT_A_SHA' : 'EMPTY' });
+  } catch (e) {
+    if (e instanceof RefReadError) throw e;
+    if (!ABSENT_CODES.has(e?.code)) throw new RefReadError(e);
+    // not a loose ref; packed-refs below
   }
   try {
     const file = path.join(gitDir, 'packed-refs');
-    const { mtimeMs } = fs.statSync(file);
+    let mtimeMs;
+    try {
+      ({ mtimeMs } = fs.statSync(file));
+    } catch (e) {
+      if (ABSENT_CODES.has(e?.code)) return null;
+      throw e;
+    }
     let p = packedCache.get(gitDir);
     if (!p || p.mtimeMs !== mtimeMs) {
       const refs = new Map();
@@ -637,8 +778,97 @@ function headOf(gitDir, name) {
       packedCache.set(gitDir, p);
     }
     return p.refs.get(ref) ?? null;
+  } catch (e) {
+    throw e instanceof RefReadError ? e : new RefReadError(e);
+  }
+}
+
+/** headOf for the readers: the sha, null when not found, or undefined when the read failed (fail closed). */
+function headOrFail(gitDir, name) {
+  try {
+    return headOf(gitDir, name);
   } catch {
-    return null;
+    return undefined; // error-ignored: the caller keeps the full claim
+  }
+}
+
+/**
+ * CLAIM-SSOT-1 review L2: the claim readers' answers on disk, so a new process (the write guard hook runs once per
+ * Write or Edit) does not start `git diff` again for the same pair of heads. One JSON file in the queue data folder
+ * (claim-cache.json): key -> { v, a, b, at }; keys are `d2 <base sha> <branch sha>` (the diff, read with
+ * --no-renames: a list of paths) and `m2 <commit> <base sha>` (merged in base: true or false). Full shas only, so a key
+ * names one fixed answer forever; an entry is read only when its a and b match the key and its `at` has passed
+ * (diskGet). Kept to the newest DISK_CACHE_MAX keys; written through a temp file and a rename. Every error is ignored:
+ * a miss just asks git. The file lives with the queue's own data, which tracks must not write: lib/writeGuard.js
+ * PROTECTED (Write and Edit) and gateEvidence.js tamperReason (shell lines) deny it to queue agents (review r2 H1).
+ */
+const DISK_CACHE_FILE = 'claim-cache.json';
+const DISK_CACHE_MAX = 300;
+/** file -> { mtimeMs, entries } so one process parses the file once per change. */
+const diskMemo = new Map();
+
+function diskCachePath() {
+  try {
+    const dir = require('../queueConfig.js').dataFolder();
+    return dir ? require('node:path').join(dir, DISK_CACHE_FILE) : null;
+  } catch {
+    return null; // error-ignored: no data folder, no disk cache
+  }
+}
+
+function diskEntries(file) {
+  const fs = require('node:fs');
+  try {
+    const { mtimeMs } = fs.statSync(file);
+    const memo = diskMemo.get(file);
+    if (memo && memo.mtimeMs === mtimeMs) return memo.entries;
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const entries = j && typeof j === 'object' && j.entries && typeof j.entries === 'object' ? j.entries : {};
+    diskMemo.set(file, { mtimeMs, entries });
+    return entries;
+  } catch {
+    return {}; // error-ignored: no file or unreadable, a miss
+  }
+}
+
+/**
+ * The disk key kinds, versioned (CLAIM-SSOT-1 review r2 M1): `d2` a diff read with --no-renames, `m2` merged in base.
+ * Entries under any older kind (`d`, `m`: diffs read with rename detection) are never read.
+ */
+const DISK_DIFF = 'd2';
+const DISK_MERGED = 'm2';
+
+/**
+ * The cached value for (kind, a, b), or undefined. Trusted only when the entry names the same two shas it was computed
+ * from (a, b) and its `at` is a time that has passed. These checks stop corrupt or stale entries (a half-written file,
+ * an entry under the wrong key, a clock that ran ahead); they do not stop forgery: a forger can write matching shas
+ * and a past `at`. Forgery is stopped by the guard lines (lib/writeGuard.js PROTECTED, gateEvidence.js tamperReason).
+ * A diff value must be a list of strings, a merged value a boolean.
+ */
+function diskGet(kind, a, b, now = Date.now()) {
+  const file = diskCachePath();
+  if (!file) return undefined;
+  const e = diskEntries(file)[`${kind} ${a} ${b}`];
+  if (!e || typeof e !== 'object' || e.a !== a || e.b !== b) return undefined;
+  if (typeof e.at !== 'number' || !Number.isFinite(e.at) || e.at > now) return undefined;
+  const v = e.v;
+  if (kind === DISK_DIFF) return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined;
+  return typeof v === 'boolean' ? v : undefined;
+}
+
+function diskPut(kind, a, b, v) {
+  const file = diskCachePath();
+  if (!file) return;
+  try {
+    const entries = { ...diskEntries(file), [`${kind} ${a} ${b}`]: { v, a, b, at: Date.now() } };
+    const keep = Object.entries(entries)
+      .sort((a, b) => Number(b[1]?.at ?? 0) - Number(a[1]?.at ?? 0))
+      .slice(0, DISK_CACHE_MAX);
+    // The store's atomic write (temp file and rename, the temp removed on a failure); no folder is made for it.
+    require('../store/fileBackend.js').writeText(file, JSON.stringify({ entries: Object.fromEntries(keep) }), { mkdir: false });
+    diskMemo.delete(file);
+  } catch {
+    // error-ignored: the cache is only a speed-up; the next call asks git again
   }
 }
 
@@ -656,22 +886,34 @@ function gitDiffReader(branch, base, last) {
   }
   const gitDir = root ? commonGitDir(root) : null;
   if (!gitDir) return null;
-  const baseHead = headOf(gitDir, base);
-  const branchHead = baseHead ? headOf(gitDir, branch) : null;
-  if (!baseHead || !branchHead) return null;
+  const baseHead = headOrFail(gitDir, base);
+  if (!baseHead) return null;
+  const branchHead = headOrFail(gitDir, branch);
+  // A ref that could not be read (EBUSY, EPERM): an error, the full claim.
+  if (branchHead === undefined) return null;
+  // CLAIM-SSOT-1: the base is there and the branch is not (a valid name, no ref): gone, not an error.
+  if (!branchHead) return SAFE_REF.test(String(branch)) ? { key: null, files: null, gone: true } : null;
   const key = `${baseHead} ${branchHead}`;
   if (last && last.key === key) return { key, files: last.files };
+  // CLAIM-SSOT-1 review L2: a new process (the write guard hook) reads the answer from disk before it starts git.
+  const disk = diskGet(DISK_DIFF, baseHead, branchHead);
+  if (disk) return { key, files: disk };
   const { spawnSync } = require('node:child_process');
   diffRuns++;
-  const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', 'diff', '--name-only', '-z', `${baseHead}...${branchHead}`], {
+  // --no-renames (review r2 M1): a rename a.js -> b.js claims both names, not only the new one.
+  const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', '-z', `${baseHead}...${branchHead}`], {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
     maxBuffer: 16 * 1024 * 1024,
+    timeout: GIT_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
     windowsHide: true,
   });
   if (r.error || r.status !== 0) return { key, files: null };
-  return { key, files: String(r.stdout ?? '').split('\0').filter(Boolean) };
+  const files = String(r.stdout ?? '').split('\0').filter(Boolean);
+  diskPut(DISK_DIFF, baseHead, branchHead, files);
+  return { key, files };
 }
 
 /** Tests: set the branch diff reader (null = the default), empty the caches and the diff count. */
@@ -679,10 +921,15 @@ function setClaimDiffReader(fn) {
   diffReader = typeof fn === 'function' ? fn : defaultReader;
   diffCache.clear();
   packedCache.clear();
+  mergedCache.clear();
+  diskMemo.clear(); // the disk cache file stays: a test sees what a new process sees
   diffRuns = 0;
 }
 
-/** Tests: how many `git diff` processes the default reader started since the last setClaimDiffReader. */
+/**
+ * Tests: how many git processes the default readers started since the last setClaimDiffReader (`git diff` and, since
+ * CLAIM-SSOT-1, `git merge-base --is-ancestor`).
+ */
 function claimDiffRuns() {
   return diffRuns;
 }
@@ -761,6 +1008,24 @@ function claimConflict(o, tasks) {
     if (k) return k;
   }
   return null;
+}
+
+/**
+ * PARTIAL-RELEASE-1, LOCK-SHRINK-1, CLAIM-SSOT-1: the refusal text when `resume` would claim a file another task holds
+ * now, or null. A task that released its files (an idle merged partial) or held less than its list (a review task with
+ * no agent: its branch diff, or none when merged and its branch is gone) claims its full owned_files again; it never
+ * steals one another active task holds. cli/run.mjs calls it before the round files and again inside the locked edit, so
+ * two resumes cannot both pass. The text says which of the two releases it was.
+ * @returns {string|null}
+ */
+function resumeClaimRefusal(o, tasks, now = Date.now()) {
+  if (!o) return null;
+  const partial = idlePartial(o, now);
+  if (!partial && !claimShrunk(o, now)) return null;
+  const k = claimConflict(o, tasks ?? []);
+  if (!k) return null;
+  const why = partial ? 'was an idle partial merge' : 'held only its branch diff (shrunk: in review with no agent)';
+  return `${o.id}: cannot resume: ${k.text} (it took the file while ${o.id} ${why}); resume ${o.id} once ${k.with} is done.`;
 }
 
 /** The successors per task: id → the ids that have it in `depends_on` (for successors; build it once for many calls). */
@@ -894,10 +1159,13 @@ module.exports = {
   releasedList,
   releasedLines,
   claimConflict,
+  resumeClaimRefusal,
   claimOf,
   claimShrunk,
+  effectiveClaims,
   shrunkLines,
   setClaimDiffReader,
+  setMergedReader,
   claimDiffRuns,
   childrenMap,
   successors,

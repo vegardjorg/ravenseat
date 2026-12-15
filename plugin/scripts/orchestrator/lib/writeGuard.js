@@ -11,8 +11,8 @@
 //   - gate-evidence.json and its temporary files (gate-evidence.json.<n>.tmp), and every file under a gate-evidence.d
 //     folder (the run files and their sealed list, EVIDENCE-LOCK-1), ANYWHERE: no track needs such a file.
 //   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
-//     catalog-index.json, permissions-managed.json and permissions-deny-managed.json in the data folder only (a project
-//     may have its own queue.json elsewhere).
+//     catalog-index.json, claim-cache.json, permissions-managed.json and permissions-deny-managed.json in the data folder
+//     only (a project may have its own queue.json elsewhere).
 // Guarded agents: every subagent (owner decision B3, lib/agentGuard.js): track and track-d and the given types
 // (trackGuard.queueAgentTypes(): the reviewers and helpers) always, any other agent type unless agentGuard.except names it
 // or agentGuard.enabled is false. The orchestrator (no agent_type) is never stopped.
@@ -67,6 +67,11 @@ const PROTECTED = Object.freeze([
   {
     re: /^catalog-index\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the code index of the catalog', how: 'the queue builds it (ravenseat catalog find or index)',
     next: 'ravenseat catalog find <word> (it builds the index itself)',
+  },
+  // The claim readers' disk cache (lib/logic/conflicts.js, CLAIM-SSOT-1): a forged entry would make a task hold no files.
+  {
+    re: /^claim-cache\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the claim cache', how: 'only the queue\'s claim readers write it (lib/logic/conflicts.js)',
+    next: 'nothing to write: the queue reads the claims itself; put a wrong claim in track-result.md',
   },
   // The record of the permission rules Ravenseat wrote (lib/permissionSync.js RECORD_NAME, PERM-5; PLF-28): setup --settings
   // removes only recorded rules, so an edited record would make it remove the owner's own allow rules.

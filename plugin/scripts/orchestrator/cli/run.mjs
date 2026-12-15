@@ -1118,6 +1118,11 @@ function causeLine(cause, why, reason) {
   return `Round cause: ${cause} (${why}).${note}`;
 }
 
+/** CLAIM-SSOT-1: the resume claim check (lib/logic/conflicts.js resumeClaimRefusal); run under the queue lock too. */
+function claimRefusal(o, tasks) {
+  return require('./lib/logic/conflicts.js').resumeClaimRefusal(o, tasks);
+}
+
 /** `ravenseat resume` (the usage is at the top of queue.mjs). */
 export function cmdResume() {
   // ---- Adoption: the mission for a NEW agent that continues a track on the same branch (fix round or continuation) ----
@@ -1154,10 +1159,10 @@ export function cmdResume() {
     die(`${id} has status ${o.status}; resume applies to running and review (a new start is fill or start).`);
   // PARTIAL-RELEASE-1: an idle merged partial released its file claims (conflicts.js idlePartial), so another task may own
   // one of them now. The new round claims them again only when they are free: never steals, changes nothing on a refusal.
-  if (L.idlePartial(o) || require('./lib/logic/conflicts.js').claimShrunk(o)) {
-    const k = L.claimConflict(o, queue.tasks);
-    if (k) die(`${id}: cannot resume: ${k.text} (it took the file while ${id} was an idle partial merge); resume ${id} once ${k.with} is done.`);
-  }
+  // CLAIM-SSOT-1: a cheap early refusal here; the check that counts runs again inside the locked edit below (claimRefusal),
+  // so two resumes at the same time cannot both claim the same file.
+  const early = claimRefusal(o, queue.tasks);
+  if (early) die(early);
   // The reviewers' findings become items on the task now, before the fix round (lib/reviewItems.js): what the
   // orchestrator leaves out of the findings file is then still on the task, and done waits for it. Never a stop.
   if (reason === 'fix') registerQuietly(o);
@@ -1422,6 +1427,9 @@ export function cmdResume() {
     );
     edit((q) => {
       const x = q.tasks.find((y) => y.id === id);
+      // CLAIM-SSOT-1: the claim check under the queue lock (nothing is written on a refusal).
+      const refused = claimRefusal(x, q.tasks);
+      if (refused) die(refused);
       // The report that exists now has been dealt with; the continued agent's next report is the new delivery.
       if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
       if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
@@ -1538,6 +1546,9 @@ export function cmdResume() {
   const attemptLog = attemptRows([read().tasks.find((y) => y.id === id)]);
   const attempt = edit((q) => {
     const x = q.tasks.find((y) => y.id === id);
+    // CLAIM-SSOT-1: the claim check under the queue lock (nothing is written on a refusal).
+    const refused = claimRefusal(x, q.tasks);
+    if (refused) die(refused);
     if (dead) {
       // The gone agent wrote no stop row: end its attempt here, as `attempt close --outcome interrupted` would.
       syncAttempts(x, attemptLog);

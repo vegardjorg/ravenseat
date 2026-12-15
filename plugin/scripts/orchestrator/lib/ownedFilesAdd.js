@@ -203,7 +203,10 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
   if (['done', 'cancelled'].includes(task.status)) return { ...out, error: `${task.id} is ${task.status}: nothing to add files to` };
   if (!files.length) return { ...out, error: '--add-files needs a,b (repo-relative files, or folders ending in "/")' };
   const mine = [...(task.owned_files ?? [])];
-  const others = (tasks ?? []).filter((x) => x && x.id !== task.id && G.ACTIVE_OWNER_STATUSES.includes(x.status));
+  // CLAIM-SSOT-1: a released task (parked, an idle merged partial) holds nothing; grantDecision reads the others' claims
+  // (effectiveClaims), so a shrunk review task refuses only the files its branch changes.
+  const { releasedNow } = require('./logic/conflicts.js');
+  const others = (tasks ?? []).filter((x) => x && x.id !== task.id && G.ACTIVE_OWNER_STATUSES.includes(x.status) && !releasedNow(x));
   for (const p of files) {
     const bad = pathError(p);
     if (bad) {
@@ -334,12 +337,17 @@ function autoGranted(task, { protectedPaths = [], autoGrant = null } = {}) {
 function missingProtected(task, changed, { tasks = [], protectedPaths = [], autoGrant = null } = {}) {
   if (!task) return [];
   const mine = [...(task.owned_files ?? []), ...(task.shared_patch ?? [])];
-  const others = (tasks ?? []).filter((x) => x && x.id !== task.id && G.ACTIVE_OWNER_STATUSES.includes(x.status));
+  // CLAIM-SSOT-1: another task holds its claim now (lib/logic/conflicts.js effectiveClaims, the same as fill), not its
+  // raw owned_files: a released or shrunk task's file is this task's to add.
+  const C = require('./logic/conflicts.js');
+  const others = (tasks ?? [])
+    .filter((x) => x && x.id !== task.id && G.ACTIVE_OWNER_STATUSES.includes(x.status))
+    .map((x) => C.effectiveClaims(x));
   const out = [];
   for (const raw of changed ?? []) {
     const p = norm(raw);
     if (!p || out.includes(p) || !isProtected(p, protectedPaths) || covered(p, mine)) continue;
-    if (others.some((x) => (x.owned_files ?? []).some((e) => overlap(e, p)))) continue;
+    if (others.some((held) => held.some((e) => overlap(e, p)))) continue;
     // merge.autoAgreed (autoGrant): a path the track may add itself is not the owner's to add.
     if (typeof autoGrant === 'function' && autoGrant(p)) continue;
     out.push(p);
