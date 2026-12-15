@@ -483,6 +483,53 @@ describe('fix round 3: a kept gone mark keeps the files a task still needs, and 
   });
 });
 
+describe('fix round 4: a kept mark is a live agent; the cleared line only while the park releases', () => {
+  const marked = () => ({ id: 'a2', state: 'running', reserved: ago(90), started: ago(90), gone: { at: ago(5), sign: 'launched-dead' } });
+
+  it('item 1: a revived task waiting on the owner with one file held elsewhere is never parked or released', () => {
+    C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/R.ts'] }));
+    C.setMergedReader(() => null);
+    const q = queueWith(
+      [
+        review('R', { owned_files: ['lib/shared.ts', 'lib/R.ts', 'lib/other.ts'], merge_waiting_on: ['h'], attempts: [marked()] }),
+        waiter(),
+        task('W2', { owned_files: ['lib/other.ts'] }),
+      ],
+      { question: { h: { type: 'question' } } },
+    );
+    byId(q, 'W1').status = 'running';
+    const r = AU.step(q, { now: NOW, gone: [] }); // the agent revives
+    const o = byId(q, 'R');
+    expect(o.attempts[0].gone).toMatchObject({ kept: ['lib/shared.ts'] });
+    expect(o.parked).toBeUndefined();
+    expect(r.lines.some((l: string) => l.startsWith('AUTO-PARK'))).toBe(false);
+    expect(C.liveAttempt(o, NOW)).toBe(true);
+    expect(C.idleReview(o, NOW)).toBe(false);
+    expect(C.effectiveClaims(o)).toEqual(['lib/R.ts', 'lib/other.ts']);
+    expect(C.conflictPart(byId(q, 'W2'), o)).toMatchObject({ name: 'lib/other.ts', with: 'R' });
+    // An idle merged partial with a kept mark is not idle either: it releases nothing.
+    const p = review('P', {
+      delivered_partial: true,
+      merge_commit: 'abc',
+      t_merge: ago(10),
+      attempts: [{ ...marked(), gone: { at: ago(5), kept: ['lib/shared.ts'] } }],
+    });
+    expect(C.idlePartial(p, NOW)).toBe(false);
+  });
+
+  it('item 2: GONE MARK CLEARED says "stays parked" only while the park releases (an owner park past its `to` says nothing)', () => {
+    readers();
+    const q = queueWith([review('R', { parked: { by: 'owner', at: ago(10), to: ago(1) }, attempts: [marked()] })]);
+    const r = AU.step(q, { now: NOW, gone: [] });
+    expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
+    expect(r.lines).toEqual([]);
+    const live = queueWith([review('S', { parked: { by: 'owner', at: ago(10) }, attempts: [{ ...marked() }] })]);
+    expect(AU.step(live, { now: NOW, gone: [] }).lines).toEqual([
+      'GONE MARK CLEARED S: its agent is alive again; it stays parked (its files released) until ravenseat continue S.',
+    ]);
+  });
+});
+
 describe('ownerWaitOf', () => {
   it('names every open wait and is null when all are answered', () => {
     const o = review('X', {

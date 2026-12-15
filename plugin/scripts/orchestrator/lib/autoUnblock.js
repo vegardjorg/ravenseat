@@ -297,7 +297,8 @@ function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaitin
           if (k.changed) changed++;
         } else {
           changed++;
-          if (x === cur && o.parked) cleared.push({ id: o.id, parked: o.parked });
+          // Round 4: "stays parked" only while the park releases (not an owner park past its `to`).
+          if (x === cur && C.parkedRelease(o, nowMs)) cleared.push({ id: o.id, parked: o.parked });
         }
       }
     }

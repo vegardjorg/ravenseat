@@ -582,12 +582,14 @@ function staleRunning(x) {
 /**
  * Does the task's current attempt have a live agent? Running or a reservation within its TTL, and not marked gone by
  * the pulse (staleRunning). The one rule idlePartial and idleReview share (AUTO-UNBLOCK-1: before, `state === 'running'`
- * alone held the full claim forever after a crash).
+ * alone held the full claim forever after a crash). Round 4: a kept mark (keptFiles: the agent is alive again, but a
+ * file it owns is held elsewhere) is a live agent: such a task is never idle, so never parked or released (idleReview,
+ * idlePartial, lib/autoUnblock.js parkable); claimOf gives it every owned file but the kept ones.
  */
 function liveAttempt(o, now = Date.now()) {
   const AT = require('./attempt.js');
   const cur = AT.current(o);
-  if (staleRunning(cur)) return false;
+  if (staleRunning(cur)) return !!keptFiles(cur);
   if (cur?.state === 'running') return true;
   return cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) });
 }
@@ -605,11 +607,12 @@ function liveAttempt(o, now = Date.now()) {
  */
 function claimOf(o, now = Date.now()) {
   const full = o?.owned_files ?? [];
-  if (!idleReview(o, now)) return full;
   // AUTO-UNBLOCK-1 round 3: a gone mark kept because another task holds some of its files (lib/autoUnblock.js keptMark,
-  // the agent is alive again): every owned file but those, so its other files are never handed away.
-  const kept = keptFiles(require('./attempt.js').current(o));
+  // the agent is alive again): every owned file but those, so its other files are never handed away. Round 4: checked
+  // first, as such a task is live (liveAttempt), never idle.
+  const kept = o?.status === 'review' ? keptFiles(require('./attempt.js').current(o)) : null;
   if (kept) return full.filter((f) => !kept.some((k) => fileOverlap(f, k)));
+  if (!idleReview(o, now)) return full;
   return reviewClaim(o, now) ?? full;
 }
 
@@ -1258,6 +1261,7 @@ module.exports = {
   liveAttempt,
   staleRunning,
   autoParkResumed,
+  parkedRelease,
   AUTO_PARK_BY,
   shrunkLines,
   setClaimDiffReader,
