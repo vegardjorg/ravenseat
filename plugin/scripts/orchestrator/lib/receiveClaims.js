@@ -160,6 +160,7 @@ function fixRoundWarnings({ task, gates, changes = [], lines = 0, noDelta = null
   });
   const list = (xs) => `${xs.slice(0, 10).join(', ')}${xs.length > 10 ? ` and ${xs.length - 10} more` : ''}`;
   if (g.drift.length) out.push(`WARN fix round (${id}): ${g.drift.length} file(s) outside the task's owned files: ${list(g.drift)}.`);
+  if (g.autoOwned?.length) out.push(`NOTE fix round (${id}): ${g.autoOwned.length} new test file(s) counted as owned: ${list(g.autoOwned)}.`);
   if (g.violations.length)
     out.push(`WARN fix round (${id}): a contract change, ${g.violations.length} protected path(s) the task does not own: ${list(g.violations.map((v) => v.path))}.`);
   if (Number(lines) > set.fixRoundMaxLines)

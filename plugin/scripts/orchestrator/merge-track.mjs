@@ -288,6 +288,11 @@ function writeWithNewAttempt(file, text) {
     for (const f of guard.drift.slice(0, 30)) console.log(`  ${f}`);
     if (guard.drift.length > 30) console.log(`  … and ${guard.drift.length - 30} more`);
   }
+  if (guard.autoOwned?.length) {
+    console.log(
+      `NOTE ${taskName ?? branch}: ${guard.autoOwned.length} new test file(s) counted as owned (merge.newTestFiles): ${guard.autoOwned.slice(0, 10).join(', ')}${guard.autoOwned.length > 10 ? ', …' : ''}`,
+    );
+  }
   // A queue task without owned_files merges freely, so the owner at least sees what it changed. A wave track has no task.
   if (task && guard.unlisted.length > 0) {
     console.log(`NOTE ${taskName}: no owned_files, and this merge changes ${guard.unlisted.length} file(s). Check that they fit the mission:`);
