@@ -13,6 +13,8 @@
 // RCV-DEDUP-1 (FR-87): one receive per track at a time (claimReceive, before anything runs; a second one stops with
 // ALREADY RECEIVING and the live run's --wait line), and ravenseat's own red quick run on an unchanged tip is reused,
 // not run again (redGateReused; `--rerun-gates` runs it anew).
+// RUN-STOP-1: the claim records the tip it gates; a receive on a moved tip stops the live claim's wait-mode run
+// (lib/waitMode.js stopRun, the STOPPED stale run line) and takes the claim over; on the same tip it still refuses.
 //
 // Used by: cli/merge.mjs (cmdReceive), cli/merge/receive.mjs, cli/merge/receiveRecord.mjs, cli/merge/mergeChecks.mjs.
 // Tested in: __tests__/redteam/redOnBase-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,

@@ -12,7 +12,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv } from './helpers/runNode';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -92,6 +92,7 @@ function project(taskExtra: Record<string, unknown> = {}) {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
+  delete env.RAVENSEAT_WAIT_RUN; // the receive is never a run of the calling gate's own wait mode (RUN-STOP-1 tests)
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
       encoding: 'utf8',
@@ -162,6 +163,77 @@ describe('receive: a delivered branch held by no worktree (FR-29)', () => {
     expect(r.code).toBe(1);
     expect(r.error.trim()).toBe('Branch queue/A does not exist.');
     expect(fs.existsSync(path.join(p.repo, '.claude', 'worktrees'))).toBe(false);
+    expect(p.find().status).toBe('running');
+  });
+});
+
+// RUN-STOP-1 (acceptance 3): a receive whose task branch moved since a live receive of the same task claimed it stops
+// that receive's wait-mode run (its process tree) with one STOPPED line and receives; on the same tip it still refuses
+// with ALREADY RECEIVING and stops nothing. The old receive is a planted run whose runner is a sleeping process this
+// test started (killed by its pid only).
+describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
+  const started: number[] = [];
+  afterAll(() => {
+    for (const pid of started) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* gone */
+      }
+    }
+  });
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== 'ESRCH';
+    }
+  };
+  /** The old receive: a live run (runs/receive-old1.*) and its claim on `claimTip`, held by a sleeping process. */
+  const plantOldReceive = (p: ReturnType<typeof project>, claimTip: string) => {
+    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true });
+    holder.unref();
+    const pid = holder.pid as number;
+    started.push(pid);
+    const now = new Date().toISOString();
+    const runs = path.join(p.folder, 'runs');
+    fs.mkdirSync(runs, { recursive: true });
+    fs.writeFileSync(path.join(runs, 'receive-old1.json'), JSON.stringify({ id: 'receive-old1', command: 'receive', args: ['A'], what: 'ravenseat receive A', startedAt: now, hardSec: 3600, tips: [claimTip] }));
+    fs.writeFileSync(path.join(runs, 'receive-old1.out'), '');
+    fs.writeFileSync(path.join(runs, 'receive-old1.pid'), String(pid));
+    const claims = path.join(p.folder, 'receive-claims');
+    fs.mkdirSync(claims, { recursive: true });
+    // The test project sets no projectName, so the config's default names the claim (as receiveDedup.test.ts).
+    fs.writeFileSync(path.join(claims, 'theProject--A.json'), JSON.stringify({ pid, id: 'A', started: now, at: now, tip: claimTip }));
+    return pid;
+  };
+
+  it('a moved tip: the old run is stopped with the STOPPED line, and this receive goes on', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    const tip = p.g(['rev-parse', 'queue/A']);
+    const oldTip = p.g(['rev-parse', 'develop']);
+    const pid = plantOldReceive(p, oldTip);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toContain(`STOPPED stale run receive-old1 (gated ${oldTip.slice(0, 12)}, tip is now ${tip.slice(0, 12)})`);
+    expect(r.error).not.toMatch(/ALREADY RECEIVING/);
+    expect(alive(pid)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'runs', 'receive-old1.done.json'), 'utf8'))).toMatchObject({ exit: 'stopped' });
+    expect(p.find().status).toBe('review');
+  });
+
+  it('the same tip: still ALREADY RECEIVING, and nothing is stopped', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    const pid = plantOldReceive(p, p.g(['rev-parse', 'queue/A']));
+    const r = p.run('receive', 'A');
+    expect(r.code).toBe(1);
+    expect(r.error).toMatch(/^ALREADY RECEIVING: A is being received by pid \d+/);
+    expect(r.out).not.toMatch(/STOPPED/);
+    expect(alive(pid)).toBe(true);
+    expect(fs.existsSync(path.join(p.folder, 'runs', 'receive-old1.done.json'))).toBe(false);
     expect(p.find().status).toBe('running');
   });
 });
