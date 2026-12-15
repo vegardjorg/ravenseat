@@ -19,7 +19,7 @@ import path from 'node:path';
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
 import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
-import { stopOnDrift, stopOnOwnerRows } from './evidence.mjs';
+import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
 import {
   catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, reviewNewNames, scopeNotesFor,
   logSecretTestFakes, secretScanLines,
@@ -132,7 +132,13 @@ export function receiveIntake() {
         `or ${CLI} set ${id} cancelled --remark "<why>". --force makes an empty package anyway.`,
     );
   }
-  const scope = `${BASE}...${branch}`;
+  // RECEIVE-SNAPSHOT-1 (lib/receivePin.js, LOG-2): the branch tip, the base and the merge base are pinned once, here, as
+  // commit ids; the diff, the files, the gates, the package and the record all read these, never the branch name again.
+  const pinTip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (!pinTip) die(`${id}: git could not read the tip of ${branch}. Nothing changed; run ${CLI} receive ${id} again.`);
+  const pinBase = git(['rev-parse', '--verify', `${BASE}^{commit}`]);
+  const pinMergeBase = pinBase ? git(['merge-base', pinBase, pinTip]) : null;
+  const scope = `${pinBase ?? BASE}...${pinTip}`;
   const folder = path.join(scratch, `rev-${id}`);
   // The track's answer (from the transcript), track-result.md and handover.md from the track folder in the scratchpad.
   const agents = taskAgents(o0);
@@ -144,6 +150,18 @@ export function receiveIntake() {
   const trackFound = trackReport(o0, [scratch, o0.scratchpad ?? null]);
   const reportPath = trackFound.report?.path && fs.existsSync(trackFound.report.path) ? trackFound.report.path : null;
   const reportText = reportPath ? fs.readFileSync(reportPath, 'utf8') : null;
+  // The rest of the pin: the task's active attempt as the queue has it now and the report just read (its time).
+  let reportMtime = null;
+  try {
+    reportMtime = reportPath ? fs.statSync(reportPath).mtimeMs : null;
+  } catch {
+    reportMtime = null; // error-ignored: gone since the read, so the pin has no report and the check skips it
+  }
+  const pin = require('./lib/receivePin.js').pinOf({
+    branch, tip: pinTip, base: pinBase, mergeBase: pinMergeBase,
+    attempt: AT.current((read().tasks ?? []).find((x) => x.id === id) ?? o0),
+    report: reportMtime != null ? { path: reportPath, mtimeMs: reportMtime } : null,
+  });
   const result =
     L.parseResult(val('--result')) ??
     L.parseResult(trackReply) ??
@@ -210,14 +228,14 @@ export function receiveIntake() {
   }
   // A weakened setting no setting-weakened row explains: queue.config.json was edited outside the CLI (lib/guardLog.js).
   for (const l of outsideCliLines(`receive ${id}`)) console.log(l);
-  const claims = claimLines({ id, o0, branch, result });
+  const claims = claimLines({ id, o0, branch, result, pin });
   for (const l of claims) console.log(l);
   // IN-16: a missing report is not an unfinished track; uncommitted files in the worktree are named (lines only).
   for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!files.report, status: result?.status ?? null }))
     console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
-    trackFound, reportText, result, asked, suspicious, assumptions, claims,
+    trackFound, reportText, result, asked, suspicious, assumptions, claims, pin,
   };
 }
 
@@ -354,17 +372,17 @@ function fixRoundLines({ o0, picked, gateCheck }) {
  * against the track's gate rows in the time log. Read here, before receive runs any gate itself. WARN lines, never a
  * stop; a read that fails gives none (receiveChecks.claims false: none either).
  */
-function claimLines({ id, o0, branch, result }) {
+function claimLines({ id, o0, branch, result, pin }) {
   const RC = require('./lib/receiveClaims.js');
   if (!RC.setupOf(CONFIG).claims) return [];
   try {
     // The round: from the newest fix round's start, else the task's start.
     const fix = (o0.resumed ?? []).filter((r) => r?.reason === 'fix' && r.time).at(-1);
     const from = fix?.time ?? o0.started ?? o0.picked_at ?? null;
-    const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+    const tip = pin.tip;
     // The track's commits, newest first, with their committer time and files (a NUL byte starts each commit). Two dots:
     // for git log, BASE...branch is the symmetric difference and would bring in base commits made after the fork.
-    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', `${BASE}..${branch}`]) ?? '')
+    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', `${pin.base ?? BASE}..${tip}`]) ?? '')
       .split('\0')
       .map((c) => c.trim().split(/\r?\n/))
       .filter((c) => c[0])
@@ -456,9 +474,13 @@ function grantContext() {
 
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
-  assumptions, gateCheck, doneCheck, claims = [],
+  assumptions, gateCheck, doneCheck, claims = [], pin,
 }) {
   const OM = require('./lib/ownerMark.js');
+  // RECEIVE-SNAPSHOT-1: still the pinned delivery before the first write of this step (helpers, signals, grants); every
+  // read below is by the pinned commits, so a commit after this point cannot mix into the package (the record checks again).
+  stopOnMovedPin(id, pin);
+  const tipRev = pin?.tip ?? branch;
   // Nothing automatic looked at this delivery (lib/controls.js). A warning, never a stop; a PARTIAL track runs nothing anyway.
   if (result?.status !== 'PARTIAL' && !CONTROLS.commandsOf(CONFIG.gates?.quick).length && !doneCheck)
     console.log(CONTROLS.noChecksLine(id, { quiet: GUIDANCE.isQuiet(read()) }));
@@ -470,7 +492,7 @@ export function receivePackage({
   if (zeroLine) console.log(zeroLine);
   // The secret scan of the track's own commits (H5): a hit is recorded in the edit below (block secret-found), and the
   // merge stops on it. Said here, where the receive output is read.
-  const secretScan = receiveSecretScan(branch);
+  const secretScan = receiveSecretScan(branch, pin);
   for (const l of secretScanLines(id, secretScan)) console.log(l);
   logSecretTestFakes(id, secretScan);
   // QA evidence: the EVIDENCE line (track-result.md first, otherwise the answer) and the warning when a task that needs it
@@ -512,14 +534,14 @@ export function receivePackage({
   let packageJson = null;
   let packageJsonUnreadable = false;
   try {
-    packageJson = gitShowAt(gateCheck.record?.tip ?? branch, 'package.json');
+    packageJson = gitShowAt(gateCheck.record?.tip ?? tipRev, 'package.json');
   } catch (e) {
     if (e?.name !== 'GitReadError') throw e;
     packageJsonUnreadable = true;
   }
   // lr2 #1: the same file at the fork point, so a delivery that changed what the quick gate runs (package.json scripts,
   // a file a gate command names) keeps the review on. No fork point or a git error: unknown, so it counts as changed.
-  const forkPoint = (git(['merge-base', BASE, branch]) ?? '').trim();
+  const forkPoint = (pin?.mergeBase ?? git(['merge-base', BASE, tipRev]) ?? '').trim();
   let packageJsonBase = null;
   let packageJsonBaseUnreadable = !forkPoint;
   if (forkPoint) {
@@ -561,8 +583,9 @@ export function receivePackage({
   // with the findings the fix round got and the whole diff as a context file. Otherwise the whole diff, as before.
   const DR = require('./lib/deltaReview.js');
   const RI = require('./lib/reviewItems.js');
-  const reviewTip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
-  const reviewBase = git(['merge-base', BASE, branch]) || null;
+  // RECEIVE-SNAPSHOT-1: the review binding is the pinned tip, the one the diff above was read at (LOG-2).
+  const reviewTip = pin?.tip ?? git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  const reviewBase = (pin ? pin.mergeBase : git(['merge-base', BASE, branch])) || null;
   const picked = DR.deltaScope({
     o: o0,
     tip: reviewTip,
@@ -616,7 +639,7 @@ export function receivePackage({
   for (const filePath of shown.copy) {
     let content = null;
     try {
-      content = gitShowAt(branch, filePath, { buffer: true });
+      content = gitShowAt(tipRev, filePath, { buffer: true });
     } catch (e) {
       noteReadError(e);
       shown.skipped.push({ path: filePath, reason: `git could not read it from the branch (${e.reason}), not a missing file` });
@@ -636,7 +659,7 @@ export function receivePackage({
   // Test weakening (lib/testWeakening.js): deleted test files and added skip/focus markers. A warning, never a stop.
   const TW = require('./lib/testWeakening.js');
   // The file text at both ends, for a test file emptied of assertions (red team RT-08).
-  const weakBase = (git(['merge-base', BASE, branch]) ?? '').trim();
+  const weakBase = (pin?.mergeBase ?? git(['merge-base', BASE, tipRev]) ?? '').trim();
   const weak =
     CONFIG.testWeakening?.enabled === false
       ? null
@@ -645,7 +668,7 @@ export function receivePackage({
           read: (side, p) => {
             if (side === 'base' && !weakBase) return null;
             try {
-              return gitShowAt(side === 'base' ? weakBase : branch, p);
+              return gitShowAt(side === 'base' ? weakBase : tipRev, p);
             } catch (e) {
               noteReadError(e);
               throw e;
@@ -671,7 +694,7 @@ export function receivePackage({
             read: (side, p) => {
               if (side === 'base' && !weakBase) return null;
               try {
-                return gitShowAt(side === 'base' ? weakBase : branch, p);
+                return gitShowAt(side === 'base' ? weakBase : tipRev, p);
               } catch (e) {
                 noteReadError(e);
                 return null;
@@ -684,7 +707,7 @@ export function receivePackage({
               ownerQuestions: result?.ownerQuestions ?? null,
             },
           }),
-          { tip: git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]), at: new Date().toISOString() },
+          { tip: pin?.tip ?? git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]), at: new Date().toISOString() },
         );
   const signalLine = DSIG.receiveLine(id, signalRecord);
   if (signalLine) console.log(signalLine);
@@ -708,7 +731,7 @@ export function receivePackage({
   // Red on base (lib/redOnBase.js): do the new tests fail without the change? Off unless gates.redOnBase is set; a
   // PARTIAL track is unfinished, so not for it. A warning, never a stop.
   const RB = require('./lib/redOnBase.js');
-  const redBase = result?.status === 'PARTIAL' ? null : redOnBaseCheck(o0, { branch });
+  const redBase = result?.status === 'PARTIAL' ? null : redOnBaseCheck(o0, { branch, pin });
   // A fix needs a red test first (lib/fixTests.js): is this task a fix (its fields, or a GATE line in the report)? The
   // kind goes on the red on base record, so merge's strict mode knows a GATE-line fix without reading the report again.
   const FT = require('./lib/fixTests.js');
@@ -759,7 +782,7 @@ export function receivePackage({
   // M4 of the friction review: each kind of fact is ONE summary line here (the details are in 00-package.md); --all
   // prints the line of each fact. A CATALOG line (an accepted choice broken) asks for something, so it comes first.
   const allNotes = a.includes('--all');
-  const scopeFacts = scopeNotesFor(o0, { branch, base: weakBase, diff, changedNames, all: allNotes });
+  const scopeFacts = scopeNotesFor(o0, { branch, tip: pin?.tip ?? null, base: weakBase, diff, changedNames, all: allNotes });
   // The check rules of the design choices (lib/catalogChecks.js, bolk B6): a CATALOG line for an accepted choice an added
   // line breaks, a NOTE for a proposed one, and the rules in the package after the scope facts. Never a stop here.
   const CC = require('./lib/catalogChecks.js');

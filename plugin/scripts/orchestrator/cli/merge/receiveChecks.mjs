@@ -31,7 +31,8 @@ import {
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
 import {
-  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, trackCwd, trackGates, trackPlan, trackWordGates,
+  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, stopOnMovedPin, tipFor, trackCwd, trackGates,
+  trackPlan, trackWordGates,
 } from './evidence.mjs';
 
 const AT = require('./lib/logic/attempt.js');
@@ -43,7 +44,9 @@ const GB = require('./lib/gitSurfaceBaseline.js');
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
  */
-export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null }) {
+export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null, pin = null }) {
+  // RECEIVE-SNAPSHOT-1 (lib/receivePin.js): every check reads the tip receive pinned at its start, never the branch again.
+  const tip = tipFor(branch, pin?.tip);
   // The quick gates bound to the delivered tip (receiveGates), BEFORE the done command and any reviewer: the track's own
   // claim is informational only. A PARTIAL track is known to be unfinished, so no gate runs for it.
   // gateEvidence.mode off (owner decision B2): a track that says gates=OK is taken at its word, nothing runs; without
@@ -54,23 +57,25 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // second receive of the same id stops at once and names the live run to wait for.
   claimReceive(id);
   // FR-29: a branch no worktree holds gets one (git worktree add, prepare-track --continue) before anything runs on it.
-  if (result?.status !== 'PARTIAL' && (quickCommands(o0, branch).length ||String(o0.done_when ?? '').trim()))
+  if (result?.status !== 'PARTIAL' && (quickCommands(o0, branch, tip).length || String(o0.done_when ?? '').trim()))
     ensureTrackWorktree(o0, { branch, scratch });
   if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
   // here; the batch gate decides. Otherwise the gate runs in the receive lane: gateQueue.slots receive gates at a time.
-  const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip: git(['rev-parse', '--verify', `refs/heads/${branch}`]) });
+  const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip });
   let gateCheck =
     result?.status === 'PARTIAL' && !partialGates.run
       ? { status: 'off' }
       : trackSaidGreen
-        ? trackWordGates(branch)
-        : (redGateReused(o0, { branch, scratch }) ?? wideGateDeferred(o0, { branch }) ?? receiveGatesInLane(o0, { branch, scratch }));
+        ? trackWordGates(branch, tip)
+        : (redGateReused(o0, { branch, scratch, tip }) ?? wideGateDeferred(o0, { branch, tip }) ?? receiveGatesInLane(o0, { branch, scratch, pin }));
   // A run that changed what runs at the next git command (or the evidence store) is the owner's decision: no red path,
   // no blocker, no fix round, no attempt closed. The rerun hits the drift stop while the hook is there, else runs again.
   if (gateCheck.tampered)
     die(GB.tamperedMessage({ what: 'the check run at receive', reason: gateCheck.tampered, ravenseat: CLI, again: `${CLI} receive ${id}` }));
+  // RECEIVE-SNAPSHOT-1: a commit (or a new attempt or report) during the gate: nothing below is recorded for it.
+  stopOnMovedPin(id, pin);
   // RCV-1 (R2): stopped only by its time budget (or its wait for a slot ran out) with no failing test: not red. The
   // package and the reviewers go on, no fix round is written, and the batch gate decides (receiveRecord says so).
   if (gateCheck.status === 'red') gateCheck = budgetStop(id, gateCheck) ?? gateCheck;
@@ -80,7 +85,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     if (!o.attempts?.length) return;
     syncAttempts(o, attemptLog);
     o.attempts = AT.recordReceive(o.attempts, {
-      sha: gateCheck.record?.tip ?? git(['rev-parse', '--verify', `refs/heads/${branch}`]),
+      sha: gateCheck.record?.tip ?? tip,
       outcome: AT.receiveOutcome({ status: result?.status ?? null, gateRed, doneRed }),
       evidenceId: gateCheck.record?.evidence_id ?? null,
       now: new Date().toISOString(),
@@ -94,6 +99,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     const { resolved: brokenResolved = false, ...brokenVerdict } = broken ?? {};
     edit((queue) => {
       const o = queue.tasks.find((x) => x.id === id);
+      stopOnMovedPin(id, pin, { task: o }); // RECEIVE-SNAPSHOT-1: again under the lock, before the first field is set
       if (o.status !== 'review') {
         const s = L.setStatus(o, 'review', new Date().toISOString());
         if (s.error) die(s.error);
@@ -155,12 +161,15 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   }
   // The done command (lib/doneCheck.js), BEFORE any reviewer is started: a red one is not a delivery but a fix round.
   // A PARTIAL track is known to be unfinished (a context continuation), so the command is not run for it.
-  const doneCheck = result?.status === 'PARTIAL' ? null : runDoneCommand(o0, { branch, scratch, step: 'receive' });
+  const doneCheck = result?.status === 'PARTIAL' ? null : runDoneCommand(o0, { branch, scratch, step: 'receive', tip });
   if (doneCheck?.record.tampered)
     die(GB.tamperedMessage({ what: 'the done command', reason: doneCheck.record.tamper_reason, ravenseat: CLI, again: `${CLI} receive ${id}` }));
+  // RECEIVE-SNAPSHOT-1: the done command ran on the pinned tip; a commit during it is a superseded receive.
+  if (doneCheck) stopOnMovedPin(id, pin);
   if (doneCheck && !doneCheck.ok) {
     edit((queue) => {
       const o = queue.tasks.find((x) => x.id === id);
+      stopOnMovedPin(id, pin, { task: o }); // RECEIVE-SNAPSHOT-1: again under the lock
       if (o.status !== 'review') {
         const s = L.setStatus(o, 'review', new Date().toISOString());
         if (s.error) die(s.error);
@@ -193,8 +202,8 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
 // red: no review package, no reviewers, and a fix round at once (which never ran, and the plateau then counted).
 
 /** The quick gate commands for this track, as receiveGates reads them (GL-6: evidence.mjs trackGates). */
-function quickCommands(o, branch) {
-  return trackGates(o, { tip: git(['rev-parse', '--verify', `refs/heads/${branch}`]) }).commands;
+function quickCommands(o, branch, tip = null) {
+  return trackGates(o, { tip: tipFor(branch, tip) }).commands;
 }
 
 /**
@@ -206,10 +215,10 @@ function quickCommands(o, branch) {
 const rerunGates = () => a.includes('--rerun-gates');
 
 /** Does ravenseat's own green run on this tip and gate setup exist? Then receiveGates reuses it and runs nothing. */
-function greenKnown(branch, commands) {
+function greenKnown(branch, commands, pinned = null) {
   if (rerunGates()) return false;
   const GE = require('./lib/gateEvidence.js');
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  const tip = tipFor(branch, pinned);
   if (!tip) return false;
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
   return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
@@ -312,14 +321,14 @@ function wideLine(lines, share) {
  * (receiveChecks.planBudgetSec, lib/gateClass.js planBudget) is deferred too: to the batch/pre-push gate, marked
  * `unverified: true`. Without gates.byClass the fixed wideProbe runs as before (the fallback).
  */
-function wideGateDeferred(o, { branch }) {
+function wideGateDeferred(o, { branch, tip: pinned = null }) {
   const wide = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
   // LOG-10: --rerun-gates asks for a run now, so nothing is deferred.
   if (!wide || GE_MODE === 'off' || rerunGates()) return null;
-  const commands = quickCommands(o, branch);
-  if (!commands.length || greenKnown(branch, commands)) return null;
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  const tip = tipFor(branch, pinned);
+  const commands = quickCommands(o, branch, tip);
+  if (!commands.length || greenKnown(branch, commands, tip)) return null;
   const cwd = trackCwd(branch, tip);
   // No worktree with the branch: receiveGates says so and stops.
   if (!tip || !cwd || !fs.existsSync(cwd)) return null;
@@ -587,11 +596,11 @@ const RED_LOG_AFTER_MS = 2 * 60_000;
  * still there (gates-receive-<id>.log in the scratchpad, written within the run's window), since the fix brief and the
  * broken-gate verdict read it. Returns the gate check, or null (the gates run as before).
  */
-function redGateReused(o, { branch, scratch }) {
+function redGateReused(o, { branch, scratch, tip: pinned = null }) {
   if (rerunGates()) return null;
-  const commands = quickCommands(o, branch);
+  const tip = tipFor(branch, pinned);
+  const commands = quickCommands(o, branch, tip);
   if (!commands.length) return null;
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   if (!tip) return null;
   const GE = require('./lib/gateEvidence.js');
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
@@ -731,11 +740,12 @@ function takeReceiveLane(id) {
  * The fast lane skips gate slots, not the project's evidence lock: a same-project run that records evidence (a merge's
  * full run holds the lock for its whole run) still holds a fast-lane receive up, and GATE TIME names that wait.
  */
-function receiveGatesInLane(o, { branch, scratch }) {
+function receiveGatesInLane(o, { branch, scratch, pin = null }) {
   const GQ = require('./lib/gateQueue.js');
-  const commands = quickCommands(o, branch);
-  const runs = commands.length && !greenKnown(branch, commands);
-  const fast = runs ? fastLaneFor(o, { branch, commands }) : null;
+  const tip = tipFor(branch, pin?.tip);
+  const commands = quickCommands(o, branch, tip);
+  const runs = commands.length && !greenKnown(branch, commands, tip);
+  const fast = runs ? fastLaneFor(o, { branch, commands, tip }) : null;
   if (fast?.line) console.log(fast.line);
   const lane = runs && !fast?.fast ? takeReceiveLane(o.id) : null;
   const laneWaitSec = lane?.waitSec ?? 0;
@@ -746,7 +756,7 @@ function receiveGatesInLane(o, { branch, scratch }) {
   if (rerun && commands.length)
     console.log(`--rerun-gates: ${o.id}'s quick gates run anew on this tip; no earlier result is reused and nothing is deferred.`);
   try {
-    return receiveGates(o, { branch, scratch, reuse: !rerun });
+    return receiveGates(o, { branch, scratch, reuse: !rerun, pin });
   } finally {
     if (fast?.fast) {
       if (before === undefined) delete process.env[GQ.LANE_ENV];
@@ -758,10 +768,10 @@ function receiveGatesInLane(o, { branch, scratch }) {
 }
 
 /** The fast-lane decision for a track's receive gate (lib/gateQueue.js receiveLane), from its plan. Never throws. */
-function fastLaneFor(o, { branch, commands }) {
+function fastLaneFor(o, { branch, commands, tip: pinned = null }) {
   try {
     const GQ = require('./lib/gateQueue.js');
-    const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+    const tip = tipFor(branch, pinned);
     const cwd = trackCwd(branch, tip);
     const plan = tip ? trackPlan(o, { tip, cwd }) : null;
     const unitOnly = [plan?.probe?.command, ...commands].some((c) => /(^|\s)--unit-only(\s|$)/.test(String(c ?? '')));
@@ -841,22 +851,23 @@ function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result,
  * least one must fail with the track's code change taken away. Runs in the track's worktree and puts it back. Returns
  * null when the setting is off, else the record for the task (red_on_base). Never stops receive.
  */
-export function redOnBaseCheck(o, { branch }) {
+export function redOnBaseCheck(o, { branch, pin = null }) {
   const RB = require('./lib/redOnBase.js');
   const DC = require('./lib/doneCheck.js');
   const set = RB.setup(CONFIG.gates);
   if (!set) return null;
   const at = new Date().toISOString();
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  // RECEIVE-SNAPSHOT-1: the pinned tip and merge base, never the branch read again.
+  const tip = tipFor(branch, pin?.tip);
   const fail = (reason) => ({ verdict: 'error', reason, command: set.command, tip, at, files: [], skipped: [] });
   const cwd = trackCwd(branch, tip);
   if (!cwd || !fs.existsSync(cwd)) return fail(`no worktree has ${branch} checked out`);
   const g = (args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
   if ((g(['rev-parse', 'HEAD']).stdout ?? '').trim() !== tip) return fail(`${cwd} is not at the tip of ${branch}`);
   if ((g(['status', '--porcelain', '--untracked-files=no']).stdout ?? '').trim()) return fail(`${cwd} has uncommitted changes`);
-  const mb = (git(['merge-base', BASE, branch]) ?? '').trim();
+  const mb = (pin?.mergeBase ?? git(['merge-base', BASE, tip]) ?? '').trim();
   if (!mb) return fail(`no merge base between ${BASE} and ${branch}`);
-  const { tests, code, unsafe } = RB.split(gitLarge(['diff', '--name-status', '--no-renames', `${mb}..${branch}`]), CONFIG.testWeakening?.testPaths ?? []);
+  const { tests, code, unsafe } = RB.split(gitLarge(['diff', '--name-status', '--no-renames', `${mb}..${tip}`]), CONFIG.testWeakening?.testPaths ?? []);
   // The track's own test code runs here, as in the done command (evidence.mjs runDoneCommand): with the scrubbed
   // environment and the git-surface watch. Before, it got the full process.env and nothing watched (audit 11.12).
   const spawn = require('./lib/gateEnv.js').trackCodeSpawn(process.env, {
@@ -925,12 +936,15 @@ export function redOnBaseCheck(o, { branch }) {
  * branch's history; caught now, the track can take it out of its own branch and the base stays clean.
  * Returns null unless secretScan.atReceive is true (off by default, lib/optInChecks.js), else { hits, scanner, incomplete? } (never the matched text).
  */
-export function receiveSecretScan(branch) {
+export function receiveSecretScan(branch, pin = null) {
   if (CONFIG.secretScan?.atReceive !== true) return null;
   const SS = require('./lib/secretScan.js');
   // testPrefix (IN-11, default "fake-", "" = off): the test fakes come back apart (testFakes) and stop nothing.
   const testPrefix = typeof CONFIG.secretScan?.testPrefix === 'string' ? CONFIG.secretScan.testPrefix : '';
-  return SS.scanRange({ cwd: GIT_ROOT, from: `refs/heads/${BASE}`, to: `refs/heads/${branch}`, setup: CONFIG.secretScan, testPrefix });
+  // RECEIVE-SNAPSHOT-1: the pinned base and tip (commit ids), so the scan covers exactly the packaged commits.
+  const from = pin?.base ?? `refs/heads/${BASE}`;
+  const to = pin?.tip ?? `refs/heads/${branch}`;
+  return SS.scanRange({ cwd: GIT_ROOT, from, to, setup: CONFIG.secretScan, testPrefix });
 }
 
 /**
@@ -982,7 +996,7 @@ const SCOPE_CODE = ['*.js', '*.cjs', '*.mjs', '*.jsx', '*.ts', '*.cts', '*.mts',
  * manifest. Everything is read, nothing runs from the track. A failure gives one NOTE line and no section; receive
  * goes on.
  */
-export function scopeNotesFor(o, { branch, base, diff, changedNames, all = false }) {
+export function scopeNotesFor(o, { branch, tip = null, base, diff, changedNames, all = false }) {
   const SN = require('./lib/scopeNotes.js');
   const setup = SN.setupOf(CONFIG);
   try {
@@ -1005,7 +1019,8 @@ export function scopeNotesFor(o, { branch, base, diff, changedNames, all = false
         return dirs.has(d);
       },
       readFile: (side, p) => {
-        const rev = side === 'base' ? base : branch;
+        // RECEIVE-SNAPSHOT-1: the pinned tip when receive passes it.
+        const rev = side === 'base' ? base : (tip ?? branch);
         if (!rev) return null;
         // null only when the path is not in the commit; a git failure throws (lib/gitShow.js), and scopeNotes skips
         // that part with a line in its errors instead of reading the file as missing.

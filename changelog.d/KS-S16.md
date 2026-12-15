@@ -1,0 +1,1 @@
+Fixed: `receive` reads the diff, files, gates and review binding at the branch tip it started with; a commit, a new attempt or a new report during receive now stops it with SUPERSEDED and records nothing, so run receive again.

@@ -25,6 +25,38 @@ const CONTROLS = require('./lib/controls.js');
 // What receive and merge catch, as rows in the finding log (passive: at most a warning when a write fails).
 const FSRC = require('./lib/findingSources.js');
 
+// ---- RECEIVE-SNAPSHOT-1: the delivery receive pinned at its start (lib/receivePin.js) ----------------------------------
+
+/**
+ * The branch tip a check reads: the pinned one when receive passes it, else the branch's tip now (merge's callers).
+ */
+export const tipFor = (branch, tip = null) => tip ?? git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+
+/**
+ * Stops receive (exit 1) before it records anything when the delivery is no longer the one it pinned: the branch moved,
+ * the task's active attempt changed, or the report it read was replaced. `task` is the task as the queue has it now
+ * (inside an edit, the locked copy); without it the queue is read. No pin (merge's callers): nothing to compare.
+ */
+export function stopOnMovedPin(id, pin, { task } = {}) {
+  if (!pin) return;
+  const RP = require('./lib/receivePin.js');
+  const o = task ?? (read().tasks ?? []).find((x) => x.id === id) ?? null;
+  let report;
+  if (pin.report) {
+    try {
+      report = { path: pin.report.path, mtimeMs: fs.statSync(pin.report.path).mtimeMs };
+    } catch {
+      report = null; // the report is gone: a difference
+    }
+  }
+  const problem = RP.pinProblem(pin, {
+    tip: git(['rev-parse', '-q', '--verify', `refs/heads/${pin.branch}`]),
+    attempt: require('./lib/logic/attempt.js').current(o),
+    ...(pin.report ? { report } : {}),
+  });
+  if (problem) die(RP.supersededMessage(id, problem, { cli: CLI }));
+}
+
 // ---- The track's worktree (IN-16) ----------------------------------------------------------------------------------
 
 /** Branches whose detached-HEAD worktree was named already in this run (the line comes once, not per check). */
@@ -175,9 +207,9 @@ export function stopOnOwnerRows(id, again) {
  * gateEvidence.mode off: the track's gates=OK taken at its word on the delivered tip. Nothing runs; the record says
  * where it came from (`source: "track"`, `ran: false`). `{ status: 'off' }` when there are no quick gates, as in own.
  */
-export function trackWordGates(branch) {
+export function trackWordGates(branch, pinned = null) {
   if (!CONTROLS.commandsOf(CONFIG.gates?.quick).length) return { status: 'off' };
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  const tip = tipFor(branch, pinned);
   console.log(
     `Gates not run at ${String(tip).slice(0, 12)}: gateEvidence.mode off, so the track's RESULT gates=OK is taken as given ` +
       '(nothing checked it; the merge step still runs the quick gates on the merge commit).',
@@ -211,7 +243,7 @@ export function gatesTamperReason({ id, since }) {
  * with `record.tampered` (lib/gitSurfaceBaseline.js): the callers stop for the owner, no fix round.
  * @returns {null | { ok: boolean, run: object, record: object, file: string, cwd: string }}
  */
-export function runDoneCommand(o, { branch, scratch, step }) {
+export function runDoneCommand(o, { branch, scratch, step, tip: pinned = null }) {
   const DC = require('./lib/doneCheck.js');
   const GV = require('./lib/gateEnv.js');
   const GX = require('./lib/gitExecSurface.js');
@@ -223,7 +255,7 @@ export function runDoneCommand(o, { branch, scratch, step }) {
     console.log(`Done command of ${o.id} not run at ${step}: doneCheck.enabled is off.`);
     return null;
   }
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  const tip = tipFor(branch, pinned);
   const cwd = trackCwd(branch, tip);
   if (!cwd || !fs.existsSync(cwd))
     die(
@@ -232,8 +264,15 @@ export function runDoneCommand(o, { branch, scratch, step }) {
         `then prepare-track for the shared links) and run ${step} again with --done-cwd <folder>. Nothing changed.`,
     );
   // Uncommitted changes in the worktree are not on the branch: a green run would then prove more than the branch has.
+  // RECEIVE-SNAPSHOT-1 (B6 of 14.12): a git status that failed (non-zero exit, or no spawn at all) is not a clean
+  // worktree: its own line, and the evidence entry below records clean false, so the merge never skips on this run.
   const dirty = spawnSync('git', ['-C', cwd, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' });
-  if ((dirty.stdout ?? '').trim())
+  if (dirty.error || dirty.status !== 0)
+    console.log(
+      `WARNING: git status failed in ${cwd} (${dirty.error?.code ?? `exit ${dirty.status ?? '?'}`}), so it is not known to be clean; ` +
+        'the done command runs, but its result is not recorded as clean evidence.',
+    );
+  else if ((dirty.stdout ?? '').trim())
     console.log(`WARNING: ${cwd} has uncommitted changes; the done command also sees them (they are not on ${branch}).`);
   const setup = DC.doneCheckSetup(CONFIG);
   console.log(`DONE COMMAND (${step}) for ${o.id} in ${cwd}: ${command}  (time budget ${setup.timeoutSec} s)`);
@@ -283,7 +322,7 @@ export function runDoneCommand(o, { branch, scratch, step }) {
       command,
       ok: run.ok,
       exit: run.exit,
-      clean: dirty.status === 0 && !(dirty.stdout ?? '').trim(),
+      clean: !dirty.error && dirty.status === 0 && !(dirty.stdout ?? '').trim(),
       step,
       task: o.id,
       timedOut: run.timedOut,
@@ -449,10 +488,11 @@ export function planPhrase(plan) {
  * record gets `flaky` and `flaky_times` (withFlaky), the FLAKY lines are printed, and a fresh run files the finding.
  * @returns {{ status: 'off' } | { status: 'green'|'red', record: object, tampered?: string, check?: { run: object, file: string } }}
  */
-export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive' }) {
+export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive', pin = null }) {
   const GE = require('./lib/gateEvidence.js');
   const DC = require('./lib/doneCheck.js');
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  // RECEIVE-SNAPSHOT-1: receive's pinned tip; merge reads the branch now.
+  const tip = tipFor(branch, pin?.tip);
   // GL-6: the track's own list (gates.byClass by its class, raised to D+ on a protected path; else gates.quick).
   const pick = trackGates(o, { tip });
   const commands = pick.commands;
@@ -486,6 +526,8 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
         `in a worktree (git worktree add <folder> ${branch}, then prepare-track for the shared links) and run receive ` +
         'again with --done-cwd <folder>. Nothing changed.',
     );
+  // RECEIVE-SNAPSHOT-1: a branch that moved since receive pinned it is a superseded receive, not a worktree problem.
+  stopOnMovedPin(o.id, pin);
   const at = spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
   const head = at.status === 0 ? (at.stdout ?? '').trim() : '';
   if (head !== tip)
@@ -553,7 +595,9 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     die(`${o.id}: ${cappedLine(`the quick gates (${step})`, capMs)} No status changed; run ${CLI} ${step} ${o.id} again.`);
   // Mode "warn": the gates' own output is only shown when they are red, so what the run left behind is said here.
   if (GB.mode() === 'warn') GB.stopDetail(FOLDER, GIT_ROOT, { ravenseat: CLI });
-  const found = GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
+  // RECEIVE-SNAPSHOT-1: a commit during the run: the result is about a tip that is no longer the delivery.
+  stopOnMovedPin(o.id, pin);
+  const found =GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
   // Written by THIS run (not before it started; a second of slack for the clock's resolution), or none.
   const entry = found && Date.parse(found.time) >= t0 - 1000 ? found : null;
   // What the run covered, in a short phrase (lib/gateEvidence.js coverageLine): a sha does not name everything it saw.

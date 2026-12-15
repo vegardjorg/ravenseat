@@ -20,6 +20,7 @@ import { logEvent } from '../events.mjs';
 import { coveredLine, proposeGate } from '../gate.mjs';
 import { proposeRuleGates } from '../catalog.mjs';
 import { secretWhere } from './receiveChecks.mjs';
+import { stopOnMovedPin } from './evidence.mjs';
 import { batchSlotLine } from './batchSlotLine.mjs';
 
 const GUIDANCE = require('./lib/guidance.js');
@@ -59,7 +60,7 @@ export function receiveRecord({
   id, o0, gi, folder, scratch, branch, result, asked, openQuestion, trackFound, trackReply, files, reportText,
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
-  fixKind, catalogCheck, wiringRead, prompts, diff,
+  fixKind, catalogCheck, wiringRead, prompts, diff, pin,
 }) {
   const DSIG = require('./lib/decisionSignals.js');
   const MDG = require('./lib/mergeDanger.js');
@@ -70,6 +71,10 @@ export function receiveRecord({
   let partLines = [];
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
+    // RECEIVE-SNAPSHOT-1 (lib/receivePin.js): under the queue lock, before the first field is set: the branch still at the
+    // pinned tip, the same active attempt, the same report. Otherwise the receive is superseded and nothing is written
+    // (die exits before edit writes the queue).
+    stopOnMovedPin(id, pin, { task: o });
     if (o.status !== 'review') {
       const s = L.setStatus(o, 'review', new Date().toISOString());
       if (s.error) die(s.error);
@@ -139,7 +144,7 @@ export function receiveRecord({
     // closes both; an incomplete one (or atReceive off) changes nothing.
     if (secretScan?.hits?.length) {
       const hits = secretScan.hits.slice(0, 20).map((h) => ({ file: h.file, line: h.line, rule: h.rule, ...(h.commit ? { commit: h.commit } : {}) }));
-      o.secret_found = { at: new Date().toISOString(), tip: git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]), scanner: secretScan.scanner, count: secretScan.hits.length, hits };
+      o.secret_found = { at: new Date().toISOString(), tip: pin?.tip ?? git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]), scanner: secretScan.scanner, count: secretScan.hits.length, hits };
       L.openBlock(o, 'secret-found', { note: secretScan.hits.slice(0, 5).map(secretWhere).join(', ') });
     } else if (secretScan && !secretScan.incomplete) {
       delete o.secret_found;
