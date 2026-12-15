@@ -147,20 +147,26 @@ function missionNames(task, p) {
  * @param {{ config?: object, protectedPaths?: string[], diff?: string }} o diff (GRANT-TIER-1, receive): the branch's
  *   diff, so the `text-edit` rule of grantDecision decides an instruction or doc file; without it, as before.
  */
-function grantReason(task, p, { config, protectedPaths = [], diff } = {}) {
+function grantReason(task, p, { config, protectedPaths = [], diff, isHotspot, readMission } = {}) {
   if (!on(config) || !agreed(task)) return null;
   const GD = require('./grantDecision.js');
   // Why the path is granted, whether or not the task owns it already (receive asks for the files added during the
   // track, which are owned by then).
   const key = String(p ?? '').toLowerCase();
   const owned = (task?.owned_files ?? []).filter((e) => String(e ?? '').toLowerCase() !== key);
-  const d = GD.grantDecision({ ...task, owned_files: owned }, p, { config, protectedPaths, ...(typeof diff === 'string' ? { diff } : {}) });
+  // GRANT-TIER-1 (receive): the hotspot test and the mission text reader go on to the decision when the caller has them.
+  const extra = {
+    ...(typeof diff === 'string' ? { diff } : {}),
+    ...(typeof isHotspot === 'function' ? { isHotspot } : {}),
+    ...(typeof readMission === 'function' ? { readMission } : {}),
+  };
+  const d = GD.grantDecision({ ...task, owned_files: owned }, p, { config, protectedPaths, ...extra });
   return GD.isAutoGrant(d) ? d.reason : null;
 }
 
 /** The function addFilesPlan and receiveLines take as `autoGrant`: (p) => reason or null. */
-function grantFor(task, { config, protectedPaths = [], diff } = {}) {
-  return (p) => grantReason(task, p, { config, protectedPaths, diff });
+function grantFor(task, { config, protectedPaths = [], diff, isHotspot, readMission } = {}) {
+  return (p) => grantReason(task, p, { config, protectedPaths, diff, isHotspot, readMission });
 }
 
 /**

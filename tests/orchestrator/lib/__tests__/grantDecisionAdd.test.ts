@@ -104,8 +104,8 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
 });
 
 /** A project whose main has a CLAUDE.md, and a track branch that adds `lines` to it (GRANT-TIER-1, receive). */
-function withClaudeEdit(id: string, lines: string[]) {
-  const p = project([task(id, { mission: 'Add one pointer line to CLAUDE.md for the inspection guide.' })]);
+function withClaudeEdit(id: string, lines: string[], over: Record<string, unknown> = {}, config: Record<string, unknown> = {}) {
+  const p = project([task(id, { mission: 'Add one pointer line to CLAUDE.md for the inspection guide.', ...over })], config);
   fs.writeFileSync(path.join(p.repo, 'CLAUDE.md'), '# Project\n');
   p.g(['add', '--', 'CLAUDE.md']);
   p.g(['commit', '-q', '-m', 'claude']);
@@ -140,5 +140,15 @@ describe('call site: receive, the text-edit rule (GRANT-TIER-1, cli/merge/receiv
     expect(r.out).not.toMatch(/GRANTED BY RULE/);
     expect(r.out).toMatch(/OWNER QUESTION \(one answer applies it\): .*Q-INSP-2-FILES/);
     expect((p.find('INSP-2') as { owned_files: string[] }).owned_files).not.toContain('CLAUDE.md');
+  });
+
+  it('fix round 1: a hotspot CLAUDE.md is never granted by rule; named_protected is one line next to it', () => {
+    const p = withClaudeEdit('INSP-3', ['- Inspection guide: docs/queue/inspection.md'], { named_protected: ['CLAUDE.md'] }, { hotspots: ['CLAUDE.md'] });
+    const r = p.run(['receive', 'INSP-3']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).not.toMatch(/GRANTED BY RULE/);
+    expect(r.out).not.toMatch(/AUTO-GRANTED:.*CLAUDE\.md/);
+    expect(r.out).toMatch(/^named protected: CLAUDE\.md$/m);
+    expect((p.find('INSP-3') as { owned_files: string[] }).owned_files).not.toContain('CLAUDE.md');
   });
 });

@@ -92,15 +92,27 @@ const README = /(^|\/)readme(\.[^/]*)?$/i;
 const TEXT_EDIT_MAX_LINES = 10;
 /**
  * A changed line with one of these asks the owner: an `@` import (Claude Code loads the file it names), or a word of a
- * hook, permission, allow/deny, settings or command rule. Fixed on purpose (no setting): a rule, not a judge, cannot be
- * talked into a grant. Matched without case as a part of a word ("allowed" has "allow"); a false hit only asks.
+ * hook, permission, allow/deny, settings or command rule, or an instruction word (English and Norwegian: owner, merge,
+ * run, always, must, alltid, må ...). Fixed on purpose (no setting): a rule, not a judge, cannot be talked into a grant.
+ * Matched without case, after NFKC, as a part of a word ("allowed" has "allow"); a false hit only asks.
  */
 const TEXT_EDIT_AT_IMPORT = /(^|[\s([`'"])@[~\w./\\-]/;
 const TEXT_EDIT_WORDS = Object.freeze([
   'hook', 'permission', 'allow', 'deny', 'settings', 'sandbox', 'bypass', 'dangerous', 'guard', 'approv', 'override',
   'ignore', 'disable', 'skip', 'force', 'push', 'no-verify', 'mcp', 'secret', 'token', 'bash', 'powershell', 'always',
-  'never', 'must',
+  'never', 'must', 'owner', 'merge', 'commit', 'run', 'trust', 'alltid', 'aldri', 'må', 'skal', 'ikke', 'eier',
+  'godkjenn',
 ]);
+/**
+ * A changed line the word list cannot read safely asks too (GRANT-TIER-1 review M1): a hidden or control character
+ * (lib/helperScan.js, the INVISIBLE set of hiddenCharWarning, plus every format, private-use or control character but
+ * tab) can split a rule word ("al<U+200B>low"), and a letter or mark outside ASCII after NFKC can stand in for one
+ * (a Cyrillic er, U+0440, for the "p" of "permission"). The labels textEditWord returns for them.
+ */
+const TEXT_EDIT_HIDDEN = 'a hidden or control character';
+const TEXT_EDIT_NON_ASCII = 'a letter outside ASCII';
+const HIDDEN_CHAR = /[\p{Cf}\p{Co}]|(?!\t)\p{Cc}/u;
+const NON_ASCII_LETTER = /(?![\x00-\x7F])[\p{L}\p{M}]/u;
 
 /** Is the path an instruction or doc file the `text-edit` rule covers (never README.md)? */
 function isTextEditFile(p) {
@@ -112,18 +124,30 @@ function isTextEditFile(p) {
 /**
  * One file's part of a unified diff (`git diff`), or null when the diff does not change it: the added lines, the number
  * of removed lines, and whether the file is new, deleted, renamed or copied, binary, or has a mode change (each asks).
+ * The path is matched with its exact case first; without case only when exactly one part matches that way (review L2:
+ * a branch with both docs/Guide.md and docs/guide.md must never read one file's lines for the other).
  * @param {string} diff the whole diff
- * @param {string} p the path (compared without case, "/" separators)
+ * @param {string} p the path ("/" separators)
  * @returns {{ added: string[], removed: string[], changed: number, special: string|null } | null}
  */
 function fileDiff(diff, p) {
-  const want = OFA.norm(p).toLowerCase();
+  const want = OFA.norm(p);
   if (typeof diff !== 'string' || !want) return null;
+  const parts = diffParts(diff);
+  const exact = parts.find((x) => x.names.has(want));
+  if (exact) return exact.file;
+  const loose = parts.filter((x) => [...x.names].some((n) => n.toLowerCase() === want.toLowerCase()));
+  return loose.length === 1 ? loose[0].file : null;
+}
+
+/** Every file part of a unified diff: its names (exact case, "/" separators) and fileDiff's reading of it. */
+function diffParts(diff) {
   const strip = (x) => {
     const t = String(x ?? '').trim().replace(/^"|"$/g, '');
     if (t === '/dev/null') return null;
-    return OFA.norm(t.replace(/^[ab]\//, '')).toLowerCase();
+    return OFA.norm(t.replace(/^[ab]\//, ''));
   };
+  const out = [];
   for (const part of diff.split(/^diff --git /m).slice(1)) {
     const lines = part.split(/\r?\n/);
     const head = lines[0] ?? '';
@@ -152,7 +176,6 @@ function fileDiff(diff, p) {
       const m = head.match(/^a\/(.+) b\/(.+)$/);
       if (m) for (const n of [m[1], m[2]]) names.add(strip(n));
     }
-    if (!names.has(want)) continue;
     const added = [];
     const removed = [];
     if (body >= 0)
@@ -161,17 +184,27 @@ function fileDiff(diff, p) {
         if (l.startsWith('+')) added.push(l.slice(1));
         else if (l.startsWith('-')) removed.push(l.slice(1));
       }
-    return { added, removed, changed: added.length + removed.length, special };
+    names.delete(null);
+    out.push({ names, file: { added, removed, changed: added.length + removed.length, special } });
   }
-  return null;
+  return out;
 }
 
-/** The rule word or `@` import in a changed line, or null (TEXT_EDIT_AT_IMPORT, TEXT_EDIT_WORDS). */
+/**
+ * The rule word or `@` import in a changed line, or the reason the line cannot be read safely (TEXT_EDIT_HIDDEN,
+ * TEXT_EDIT_NON_ASCII), or null. The hidden characters are read on the raw line; the words and letters after NFKC
+ * (the full-width letters U+FF41 U+FF4C U+FF4C U+FF4F U+FF57 read as "allow").
+ */
 function textEditWord(line) {
-  const s = String(line ?? '');
+  const raw = String(line ?? '');
+  if (HIDDEN_CHAR.test(raw) || require('./helperScan.js').hiddenCharWarning('line', raw, 'line')) return TEXT_EDIT_HIDDEN;
+  const s = raw.normalize('NFKC');
+  if (HIDDEN_CHAR.test(s)) return TEXT_EDIT_HIDDEN;
   if (TEXT_EDIT_AT_IMPORT.test(s)) return '@ import';
   const low = s.toLowerCase();
-  return TEXT_EDIT_WORDS.find((w) => low.includes(w)) ?? null;
+  const w = TEXT_EDIT_WORDS.find((x) => low.includes(x));
+  if (w) return w;
+  return NON_ASCII_LETTER.test(s) ? TEXT_EDIT_NON_ASCII : null;
 }
 
 /**
@@ -187,15 +220,35 @@ function namesExactly(task, s) {
 }
 
 /**
+ * The task with its mission TEXT (review L1): a mission moved to a file holds the file's path in task.mission, and the
+ * path names no file the mission text names. `readMission` (the caller's lib/missionPath.js readMissionText; this module
+ * reads no file) gives the text, or null for a refused or missing file: then the task is read as it is (the path names
+ * nothing, so the rule asks).
+ * @param {object} task
+ * @param {((mission: string) => string|null)|undefined} readMission
+ */
+function withMissionText(task, readMission) {
+  if (typeof readMission !== 'function' || typeof task?.mission !== 'string' || !task.mission.trim()) return task;
+  let text = null;
+  try {
+    text = readMission(task.mission);
+  } catch {
+    text = null; // error-ignored: an unreadable mission file names nothing; the rule asks
+  }
+  return typeof text === 'string' && text !== task.mission ? { ...task, mission: text } : task;
+}
+
+/**
  * The `text-edit` rule (GRANT-TIER-1): a small text edit to an instruction or doc file the task names is granted from
  * the branch diff, by a fixed rule (no model). Null when the rule does not apply (no diff, another file, the file not in
  * the diff); otherwise { grant, reason, lines }. Never for README.md or a file the hard list holds for another reason
  * than being a protected instruction file (hardCode 'protected-name', or 'queue-config' for CLAUDE.queue.md only).
  * @param {object} task
  * @param {string} s a normalised path
- * @param {{ diff?: string, protectedPaths?: string[], config?: object }} ctx
+ * @param {{ diff?: string, protectedPaths?: string[], config?: object, readMission?: (mission: string) => string|null }} ctx
+ *   readMission: the mission text of a mission moved to a file (withMissionText); without it task.mission is read as is.
  */
-function textEditCheck(task, s, { diff, protectedPaths, config } = {}) {
+function textEditCheck(task, s, { diff, protectedPaths, config, readMission } = {}) {
   if (typeof diff !== 'string' || !isTextEditFile(s)) return null;
   const fd = fileDiff(diff, s);
   if (!fd) return null;
@@ -206,13 +259,13 @@ function textEditCheck(task, s, { diff, protectedPaths, config } = {}) {
     return no(`${hard.reason}, not only an instruction file`);
   if (!AA.on(config)) return no('merge.autoAgreed off');
   if (!AA.agreed(task)) return no('a proposal, not agreed work yet');
-  if (!namesExactly(task, s)) return no('the mission does not name the file (or only in a sentence that forbids a change)');
+  if (!namesExactly(withMissionText(task, readMission), s)) return no('the mission does not name the file (or only in a sentence that forbids a change)');
   if (fd.special) return no(`${fd.special}, not a text edit`);
   if (fd.changed > TEXT_EDIT_MAX_LINES) return no(`${fd.changed} changed lines, over ${TEXT_EDIT_MAX_LINES}`);
   // Removed lines too: taking a rule out of an instruction file changes it as much as adding one.
   for (const l of [...fd.added, ...fd.removed]) {
     const w = textEditWord(l);
-    if (w) return no(`a changed line has "${w}"`);
+    if (w) return no(w === TEXT_EDIT_HIDDEN || w === TEXT_EDIT_NON_ASCII ? `a changed line has ${w}` : `a changed line has "${w}"`);
   }
   return { grant: true, reason: `text-edit: a small text edit (${fd.changed} line${fd.changed === 1 ? '' : 's'}) to an instruction or doc file the mission names`, lines: fd.changed };
 }
@@ -330,7 +383,7 @@ function plausibleReason(task, s, { diff } = {}) {
  *   instruction or doc file before the hard ask (textEditCheck); without it every caller decides as before.
  * @returns {{ decision: 'grant'|'ask'|'refuse', reason: string, rule: string, lines?: number }}
  */
-function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true, diff } = {}) {
+function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true, diff, readMission } = {}) {
   const s = OFA.norm(path);
   const bad = OFA.pathError(s);
   if (bad) return { decision: REFUSE, reason: bad, rule: 'path' };
@@ -343,7 +396,7 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, the owner adds a folder', rule: 'folder' };
   // GRANT-TIER-1: before the hard ask (CLAUDE.md is a protected bare name on the hard list), a small text edit to an
   // instruction or doc file the mission names is granted from the diff. Its "no" falls through to the rules below.
-  const te = textEditCheck(task, s, { diff, protectedPaths, config });
+  const te = textEditCheck(task, s, { diff, protectedPaths, config, readMission });
   if (te?.grant) return { decision: GRANT, reason: te.reason, rule: TEXT_EDIT_RULE, lines: te.lines };
   const hard = hardReason(s, protectedPaths);
   if (hard) {
@@ -392,7 +445,7 @@ function splitNamed(task, files, ctx = {}) {
  * number of changed lines. Receive adds them to owned_files, logged as an automatic grant (cli/merge/receive.mjs).
  * @param {object} task
  * @param {string[]} changed the branch's changed paths
- * @param {{ diff: string, tasks?: object[], protectedPaths?: string[], config?: object, isHotspot?: (p: string) => boolean }} ctx
+ * @param {{ diff: string, tasks?: object[], protectedPaths?: string[], config?: object, isHotspot?: (p: string) => boolean, readMission?: (mission: string) => string|null }} ctx
  * @returns {{ path: string, reason: string, lines: number }[]}
  */
 function ruleGrants(task, changed, ctx = {}) {
@@ -439,6 +492,15 @@ function ruleGrantLine(id, grants, { cli = 'ravenseat' } = {}) {
   );
 }
 
+/**
+ * The one line for the protected files the mission named at add (`named_protected`, cli/tasks.mjs; review L2): shown by
+ * `ravenseat info <id>` (lib/logic/monitor.js infoView) and at receive next to GRANTED BY RULE. Null when there are none.
+ */
+function namedProtectedLine(task) {
+  const files = (Array.isArray(task?.named_protected) ? task.named_protected : []).filter((x) => typeof x === 'string' && x.trim());
+  return files.length ? `named protected: ${files.join(', ')}` : null;
+}
+
 module.exports = {
   GRANT,
   ASK,
@@ -455,6 +517,8 @@ module.exports = {
   ruleGrants,
   ruleGrantsBroken,
   ruleGrantLine,
+  namedProtectedLine,
+  withMissionText,
   hardCode,
   hardReason,
   ownerApproved,
