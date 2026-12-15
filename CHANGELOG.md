@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - show refuses an unknown flag in one line (exit 2) and takes --filter <text> or --ids <a,b> to print only matching rows; every add refusal now carries the queue rules
 - the reviewer answer budget follows the review's acceptance criteria and checklist points (1,500 to 3,000 characters), and a delta review prompt names the functions the fix round changed.
 - 3 more one-line flags are no longer settings (ownerQuestions.format: `ravenseat decide` always uses the brief format; client.shapeLog: the API error shape log is gone; testRuns.log: the local test run log is always on, `RAVENSEAT_TEST_RUNS=off` still turns it off); `ravenseat doctor` names a leftover key in one INFO line.
+- CLAUDE.queue.md points a session asked to submit a bug report to the opt-in gh procedure in start-here.md section 4.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

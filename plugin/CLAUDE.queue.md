@@ -65,8 +65,8 @@ Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave
 - Commit locally for every step; push as in "Orchestrator rules" (never when push-check says BLOCKED).
 - Always commit with a pathspec: `git commit -- <files>` (new files: `git add` first); others may have staged files.
 - Never force push; the orchestrator pushes only the base branch.
-- **No GitHub posts:** never create, edit, close or comment on an issue, PR, gist or release, nor write with `gh api`,
-  on any GitHub repo unless the owner asked for that post in this session.
+- **No GitHub posts** (issue, PR, gist, release, comment, `gh api` write) unless the owner asked for it this session;
+  a bug report: `${CLAUDE_PLUGIN_ROOT}/docs/start-here.md#4-reporting-a-bug`, never via hook, track, night run, doctor.
 
 ## Worktrees and tracks
 - Never `npm install` in a worktree (shared folders are links). Clean up worktrees only with
