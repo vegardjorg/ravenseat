@@ -234,6 +234,14 @@ function staleCap(gate, taken, max = DEFAULTS.maxStale) {
 }
 
 /**
+ * DELIVERY-STATE-1: the reason a task delivered with `ravenseat deliver` and never received stays out of a batch, or
+ * null. One text for eligibility and mergeReady (the same stop as the solo merge's receiveFirstStop). Pure.
+ */
+function awaitingReceiveReason(o) {
+  return require('./logic/pick.js').awaitingReceive(o) ? `delivered but not received yet (ravenseat receive ${o.id} first)` : null;
+}
+
+/**
  * Whether a task may go in a batch, from the facts the CLI gathered. The first reason that holds wins; each one names
  * why the task merges solo instead. Pure.
  * @param {object} o the task
@@ -252,9 +260,9 @@ function eligibility(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
   if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
-  // DELIVERY-STATE-1: delivered with `ravenseat deliver` and never received (merge's receiveFirstStop, mergeReady): a gate
-  // that is off, green or stale on the tip does not stand in for the receive.
-  if (require('./logic/pick.js').awaitingReceive(o)) return no(`delivered but not received yet (ravenseat receive ${o.id} first)`);
+  // DELIVERY-STATE-1: a gate that is off, green or stale on the tip does not stand in for the receive.
+  const unreceived = awaitingReceiveReason(o);
+  if (unreceived) return no(unreceived);
   if (o.class === 'D+') return no('class D+ always merges solo');
   if (f.identityStop) return no(f.identityStop);
   if (!f.tip) return no('its branch does not exist');
@@ -1131,6 +1139,18 @@ const AUTO_STALE_MS = AUTO_GATE_MS * 6 + 60 * 60 * 1000;
 const AUTO_FRESH_MS = 60 * 1000;
 const AUTO_LOCK = 'auto-batch.lock';
 const AUTO_MEMORY = 'auto-batch.json';
+/**
+ * cicd-RV9 (BM-LOCK-SHORT-1 review): one `merge --batch` at a time packs, gates and lands. The merge lock is held only
+ * at the fast-forward now, so without this two batch runs could overlap and overwrite each other's
+ * merge-batch-gates-N.log, which the gate verdict reads. A solo merge never takes it.
+ */
+const BATCH_RUN_LOCK = 'batch-run.lock';
+
+/** The stop text for a `merge --batch` while another batch run holds BATCH_RUN_LOCK (`held` from takeAutoLock). Pure. */
+function batchRunHeldText(held, { cli = 'ravenseat' } = {}) {
+  const who = held?.pid ? `pid ${held.pid}${held.at ? `, since ${held.at}` : ''}` : 'a run that is just starting';
+  return `Another merge --batch is running (${who}): one batch at a time packs, gates and lands. Wait for it, then run ${cli} merge --batch again. Nothing was done.`;
+}
 
 /** The threshold: merge.autoBatch as a whole number from 0 (off) to AUTO_MAX, else the default 0 (off). Pure. */
 function autoBatchOf(cfg = {}) {
@@ -1173,8 +1193,8 @@ function mergeReady(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
   if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
-  // DELIVERY-STATE-1: delivered with `ravenseat deliver` and never received (the same stop as merge's receiveFirstStop).
-  if (require('./logic/pick.js').awaitingReceive(o)) return no(`delivered but not received yet (ravenseat receive ${o.id} first)`);
+  const unreceived = awaitingReceiveReason(o);
+  if (unreceived) return no(unreceived);
   if (!f.tip) return no('its branch does not exist');
   if (f.unreceived) return no(`a delivery (${f.unreceived}) is not received yet`);
   const partial = partialReason(o, f);
@@ -1251,7 +1271,11 @@ function autoInline(env) {
  */
 const pidAlive = (pid) => require('./pidIdentity.js').pidAlive(pid);
 
-const autoLockFile = (folder) => path.join(folder, AUTO_LOCK);
+/**
+ * The lock file: the auto batch's (AUTO_LOCK) by default; `name` BATCH_RUN_LOCK is the one-batch-at-a-time lock of
+ * `merge --batch` itself (cicd-RV9), with the same create, stale and release rules.
+ */
+const autoLockFile = (folder, name = AUTO_LOCK) => path.join(folder, name);
 
 /** The holder a lock file's text names, or null when it is stale (see readAutoLock). Pure apart from alive(). */
 function lockHolder(text, mtime, { now, alive }) {
@@ -1272,8 +1296,8 @@ function lockHolder(text, mtime, { now, alive }) {
  * yet counts as held while it is under AUTO_FRESH_MS old (a run that has just created it).
  * @returns {{ pid: number|null, at: string|null, key?: string|null }|null}
  */
-function readAutoLock(folder, { now = Date.now(), alive = pidAlive } = {}) {
-  const file = autoLockFile(folder);
+function readAutoLock(folder, { now = Date.now(), alive = pidAlive, name = AUTO_LOCK } = {}) {
+  const file = autoLockFile(folder, name);
   try {
     return lockHolder(fs.readFileSync(file, 'utf8'), fs.statSync(file).mtimeMs, { now, alive });
   } catch {
@@ -1353,8 +1377,8 @@ function createWhole(file, text) {
  * (refreshAutoLock), so a takeover race costs at most the step under way.
  * @returns {{ ok: true }|{ ok: false, held: object|null, error?: string }}
  */
-function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null, alive = pidAlive } = {}) {
-  const file = autoLockFile(folder);
+function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null, alive = pidAlive, name = AUTO_LOCK } = {}) {
+  const file = autoLockFile(folder, name);
   const body = JSON.stringify({ pid, at: new Date(now).toISOString(), key });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -1364,17 +1388,17 @@ function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null,
     } catch (e) {
       if (e?.code !== 'EEXIST') return { ok: false, held: null, error: String(e?.message ?? e) };
     }
-    const held = readAutoLock(folder, { now, alive });
+    const held = readAutoLock(folder, { now, alive, name });
     if (held) return { ok: false, held };
     const back = moveStaleLock(file, { pid, now, alive });
     if (back) return { ok: false, held: back };
   }
-  return { ok: false, held: readAutoLock(folder, { now, alive }) };
+  return { ok: false, held: readAutoLock(folder, { now, alive, name }) };
 }
 
 /** Removes the lock, only when this pid holds it (a stale lock another run took over is left alone). */
-function releaseAutoLock(folder, { pid = process.pid } = {}) {
-  const file = autoLockFile(folder);
+function releaseAutoLock(folder, { pid = process.pid, name = AUTO_LOCK } = {}) {
+  const file = autoLockFile(folder, name);
   try {
     const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (lock?.pid !== pid) return false;
@@ -1386,8 +1410,8 @@ function releaseAutoLock(folder, { pid = process.pid } = {}) {
 }
 
 /** Moves the lock's time to now, only when this pid holds it (a long run stays under AUTO_STALE_MS per step). */
-function refreshAutoLock(folder, { pid = process.pid, now = Date.now() } = {}) {
-  const file = autoLockFile(folder);
+function refreshAutoLock(folder, { pid = process.pid, now = Date.now(), name = AUTO_LOCK } = {}) {
+  const file = autoLockFile(folder, name);
   try {
     const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (lock?.pid !== pid) return false;
@@ -1417,6 +1441,16 @@ function writeAutoMemory(folder, memory) {
   } catch {
     return false;
   }
+}
+
+/**
+ * cicd-RV9 (DELIVERY-STATE-1 review): the plan's line for a task that merges solo. The `(<cli> merge <id>)` hint only
+ * when the reason names no step to take first: after "(ravenseat receive A first)" a merge hint contradicts it, and the
+ * merge would refuse anyway. parsePlan reads both forms. Pure.
+ */
+function soloLine({ id, reason }, cli = 'ravenseat') {
+  const text = String(reason ?? '');
+  return /\bfirst\)$/.test(text) ? `SOLO ${id}: ${text}` : `SOLO ${id}: ${text} (${cli} merge ${id})`;
 }
 
 /**
@@ -1619,6 +1653,10 @@ module.exports = {
   readAutoMemory,
   writeAutoMemory,
   parsePlan,
+  soloLine,
+  awaitingReceiveReason,
+  BATCH_RUN_LOCK,
+  batchRunHeldText,
   costSolo,
   autoSteps,
   autoRunIds,

@@ -624,6 +624,25 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
     expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
   });
+
+  it('cicd-RV9: a second merge --batch while one runs (its run lock held by a live pid) does nothing; the lock is left to its holder', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const lock = path.join(p.folder, BM.BATCH_RUN_LOCK);
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), key: 'X Y' }));
+    const r = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(new RegExp(`Another merge --batch is running \\(pid ${process.pid}, since `));
+    expect(p.firstParent()).toEqual([]);
+    for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
+    expect(JSON.parse(fs.readFileSync(lock, 'utf8')).pid).toBe(process.pid);
+    // Its holder gone (the file removed): the batch runs and leaves no lock behind.
+    fs.rmSync(lock);
+    const ok = await p.run('merge', '--batch', 'A', 'B', '--without-fill');
+    expect(ok.code, ok.out).toBe(0);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
 });
 
 describe("RV-BM1: merge --batch runs the solo merge's guards (red first: each task landed in a batch before)", { concurrent: true, timeout: 240_000 }, () => {
@@ -1414,6 +1433,44 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     // The memory of a start.
     expect(BM.writeAutoMemory(folder, { key: 'A,B@x' })).toBe(true);
     expect(BM.readAutoMemory(folder)).toEqual({ key: 'A,B@x' });
+  });
+
+  it('cicd-RV9: the batch run lock is a file of its own with the same rules; the auto lock does not stand in for it', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batchrun-'));
+    temporary.push(folder);
+    const alive = (pid: number) => pid === 101 || pid === 202;
+    const now = Date.parse('2026-12-15T12:00:00.000Z');
+    const name = BM.BATCH_RUN_LOCK;
+    expect(BM.takeAutoLock(folder, { pid: 101, now, key: 'A B', alive, name })).toEqual({ ok: true });
+    expect(fs.existsSync(path.join(folder, name))).toBe(true);
+    // The auto batch's lock is another file: free while a manual batch runs, and the other way round.
+    expect(BM.readAutoLock(folder, { now, alive })).toBeNull();
+    expect(BM.takeAutoLock(folder, { pid: 202, now, alive })).toEqual({ ok: true });
+    // A second batch run is refused while the first is alive, and the text names it.
+    const second = BM.takeAutoLock(folder, { pid: 202, now, alive, name });
+    expect(second).toMatchObject({ ok: false, held: { pid: 101, key: 'A B' } });
+    expect(BM.batchRunHeldText(second.held, { cli: 'rs' })).toMatch(/^Another merge --batch is running \(pid 101, since 2026-12-15T12:00:00\.000Z\).*rs merge --batch again\. Nothing was done\.$/);
+    expect(BM.batchRunHeldText({ pid: null, at: null })).toMatch(/a run that is just starting/);
+    // Refreshed and released by its holder only.
+    expect(BM.refreshAutoLock(folder, { pid: 202, now, name })).toBe(false);
+    expect(BM.releaseAutoLock(folder, { pid: 202, name })).toBe(false);
+    expect(BM.releaseAutoLock(folder, { pid: 101, name })).toBe(true);
+    expect(fs.existsSync(path.join(folder, name))).toBe(false);
+    expect(BM.readAutoLock(folder, { now, alive })).toMatchObject({ pid: 202 });
+  });
+
+  it('cicd-RV9: one reason for a delivery not received; the SOLO line drops the merge hint after a step to take first', () => {
+    const o = { id: 'A', status: 'review', delivery_state: 'awaiting_receive' };
+    const reason = BM.awaitingReceiveReason(o);
+    expect(reason).toBe('delivered but not received yet (ravenseat receive A first)');
+    expect(BM.awaitingReceiveReason({ ...o, delivery_state: 'received' })).toBeNull();
+    expect(BM.eligibility(o, {}).reason).toBe(reason);
+    expect(BM.mergeReady(o, {}).reason).toBe(reason);
+    expect(BM.soloLine({ id: 'A', reason }, 'rs')).toBe(`SOLO A: ${reason}`);
+    expect(BM.soloLine({ id: 'F', reason: 'a migration (3600-3609) merges solo' }, 'rs')).toBe('SOLO F: a migration (3600-3609) merges solo (rs merge F)');
+    // parsePlan reads both forms.
+    const plan = BM.parsePlan([BM.soloLine({ id: 'A', reason }, 'rs'), BM.soloLine({ id: 'F', reason: 'class D+ always merges solo' }, 'rs')].join('\n'));
+    expect(plan.solo).toEqual([{ id: 'A', reason }, { id: 'F', reason: 'class D+ always merges solo' }]);
   });
 
   it('r1: a stale lock is moved aside atomically; one that turned live meanwhile is put back and stays held', async () => {

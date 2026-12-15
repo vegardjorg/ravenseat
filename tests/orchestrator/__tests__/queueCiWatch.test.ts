@@ -155,6 +155,11 @@ describe('push-check --watch-ci', () => {
     expect(text).toContain('AssertionError: expected 1 to be 2');
     expect(text).not.toContain(secret);
     expect(String(ci[0].mission)).toContain(report);
+    // GATE-AUTO-CIFILE (KS-S15): red writes the compact failure file and names it (the control for the green test).
+    const redFile = path.join(p.folder, `ci-red-${sha.slice(0, 7)}.md`);
+    expect(fs.existsSync(redFile)).toBe(true);
+    expect(w.out).toContain(`Failure file: ${redFile}`);
+    expect(fs.readFileSync(redFile, 'utf8')).not.toContain(secret);
     expect(p.health().current).toMatchObject({ tip: sha, status: 'red', fix_task: id });
     // Only the failed run's log was fetched (one --log-failed call for the one red run).
     expect(p.ghCalls().filter((c) => c.includes('--log-failed'))).toHaveLength(1);
@@ -210,6 +215,9 @@ describe('push-check --watch-ci', () => {
     expect(w.out).toContain('CI GREEN');
     expect(p.ghCalls().filter((c) => c.startsWith('run list')).length).toBeGreaterThanOrEqual(3);
     expect(p.queue().tasks).toHaveLength(0);
+    // GATE-AUTO-CIFILE (KS-S15): a green run writes no failure file and no report, and names none.
+    expect(fs.readdirSync(p.folder).filter((f) => /^ci-.*\.md$/.test(f))).toEqual([]);
+    expect(w.out).not.toContain('Failure file');
   });
 
   it('off by default: nothing is polled', () => {

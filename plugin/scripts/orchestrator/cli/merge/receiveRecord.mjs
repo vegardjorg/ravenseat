@@ -80,9 +80,11 @@ export function receiveRecord({
       if (s.error) die(s.error);
     }
     if (result) o.result = result;
-    // ravenseat merge stops on this. Every receive sets it anew, so the next round's delivery clears it.
+    // ravenseat merge stops on this. PARTIAL sets it and DONE clears it, so the next round's finished delivery clears it.
+    // PARTIAL-KEEP-1: a report without a RESULT line (result null) leaves it as it was, as it leaves o.result: a missing
+    // verdict proves nothing, and an earlier PARTIAL must keep its merge stop (receive prints "no RESULT line").
     if (result?.status === 'PARTIAL') o.delivered_partial = true;
-    else delete o.delivered_partial;
+    else if (result) delete o.delivered_partial;
     // The PART lines in track-result.md are the track's own word; a part not done (or not reported) unfolds here.
     partLines = partOutput(require('./lib/logic/foldParts.js').receiveParts(queue, o, reportText, { status: result?.status, now: new Date().toISOString() }), id);
     if (gateCheck.record) o.gate_check = gateCheck.record;

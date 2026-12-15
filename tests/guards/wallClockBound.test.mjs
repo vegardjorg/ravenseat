@@ -18,10 +18,21 @@ const REPO = path.resolve(HERE, '..', '..');
 const BASELINE = path.join(HERE, 'wallClockBound.baseline.json');
 const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
 
-/** The wall-clock upper bounds in one file's text: `expect(Date.now() - x).toBeLessThan(` (or performance.now, OrEqual). */
+/**
+ * The wall-clock upper bounds in one file's text: `expect(Date.now() - x).toBeLessThan(` (or performance.now, OrEqual),
+ * and (KS-S15, the KS-S14 review) the same bound through a name: `const ms = Date.now() - x;` then
+ * `expect(ms).toBeLessThan(`. Still out of reach: a name passed through a helper or an object; the reviewers check those.
+ */
 function wallClockBounds(text) {
-  const re = /expect\(\s*(?:Date\.now|performance\.now)\(\)\s*-\s*[\w$.]+\s*\)\s*\.toBeLessThan(?:OrEqual)?\(/g;
-  return String(text).match(re)?.length ?? 0;
+  const s = String(text);
+  const direct = /expect\(\s*(?:Date\.now|performance\.now)\(\)\s*-\s*[\w$.]+\s*\)\s*\.toBeLessThan(?:OrEqual)?\(/g;
+  let n = s.match(direct)?.length ?? 0;
+  const names = new Set([...s.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:Date\.now|performance\.now)\(\)\s*-\s*[\w$.]+/g)].map((m) => m[1]));
+  for (const name of names) {
+    const esc = name.replace(/\$/g, '\\$');
+    n += s.match(new RegExp(`expect\\(\\s*${esc}\\s*(?:,[^)]*)?\\)\\s*\\.toBeLessThan(?:OrEqual)?\\(`, 'g'))?.length ?? 0;
+  }
+  return n;
 }
 
 /** Every test-side code file under tests/ (repo-relative, forward slashes), tests/guards left out. */
@@ -41,6 +52,12 @@ test('the scan finds the bound FLAKE-LOAD-2 removed, and not the outcome-based f
   const after = 'const o = GE.openWindow(file, { waitMs });\nexpect(o.opened, JSON.stringify({ gaveUp: o.gaveUp })).toBe(true);\nexpect(o.gaveUp).toBeUndefined();\n';
   assert.equal(wallClockBounds(before), 1);
   assert.equal(wallClockBounds(after), 0);
+});
+
+test('a bound through a name is found too (the KS-S14 review); a name that is not an elapsed time is not', () => {
+  assert.equal(wallClockBounds('const t0 = Date.now();\nrun();\nconst ms = Date.now() - t0;\nexpect(ms).toBeLessThan(5_000);\n'), 1);
+  assert.equal(wallClockBounds('let took = performance.now() - start;\nexpect(took, "slow").toBeLessThanOrEqual(100);\n'), 1);
+  assert.equal(wallClockBounds('const ms = Date.now() - t0;\nexpect(ms).toBeGreaterThan(0);\nexpect(count).toBeLessThan(5);\n'), 0);
 });
 
 test('no test file has more wall-clock upper bounds than its baseline, and none fewer than its entry', () => {

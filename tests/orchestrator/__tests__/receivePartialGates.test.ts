@@ -113,11 +113,14 @@ const intake = (o: object = {}) => ({
 });
 const GREEN_TIP = { status: 'green', record: { ok: true, kind: 'quick', tip: TIP, ran: true, evidence_id: 'e1' } };
 
-/** The delivered_partial rule of cli/merge/receiveRecord.mjs (every receive sets it anew from the result). */
-const afterReceive = (o: Record<string, unknown>, result: { status: string }) => {
-  const t = { ...o, result };
+/**
+ * The delivered_partial rule of cli/merge/receiveRecord.mjs: PARTIAL sets it, DONE clears it, and a report without a
+ * RESULT line (result null) leaves it and the earlier result as they were (PARTIAL-KEEP-1).
+ */
+const afterReceive = (o: Record<string, unknown>, result: { status: string } | null) => {
+  const t = { ...o, ...(result ? { result } : {}) };
   if (result?.status === 'PARTIAL') t.delivered_partial = true;
-  else delete t.delivered_partial;
+  else if (result) delete t.delivered_partial;
   return t;
 };
 
@@ -181,9 +184,22 @@ describe('merge after an upgraded receive', () => {
     expect(plan(o).step).not.toContain('done');
   });
 
+  it('PARTIAL-KEEP-1: a report without a RESULT after a PARTIAL keeps delivered_partial and the PARTIAL result; merge still stops', () => {
+    const first = afterReceive({ id: 'A' }, { status: 'PARTIAL' });
+    expect(first.delivered_partial).toBe(true);
+    const noResult = afterReceive(first, null);
+    expect(noResult.delivered_partial).toBe(true);
+    expect(noResult.result).toEqual({ status: 'PARTIAL' });
+    expect(plan(noResult).step).not.toContain('done');
+    // A DONE delivery clears it; a missing RESULT on a task that was never PARTIAL adds nothing.
+    expect(afterReceive(noResult, { status: 'DONE' }).delivered_partial).toBeUndefined();
+    expect(afterReceive({ id: 'B' }, null).delivered_partial).toBeUndefined();
+  });
+
   it('the mirrored rules match the source (receiveRecord.mjs delivered_partial, mergeChecks.mjs keepReview)', () => {
     const rec = fs.readFileSync(path.join(ORCH, 'cli/merge/receiveRecord.mjs'), 'utf8');
-    expect(rec).toMatch(/if \(result\?\.status === 'PARTIAL'\) o\.delivered_partial = true;\s*else delete o\.delivered_partial;/);
+    expect(rec).toMatch(/if \(result\) o\.result = result;/);
+    expect(rec).toMatch(/if \(result\?\.status === 'PARTIAL'\) o\.delivered_partial = true;\s*else if \(result\) delete o\.delivered_partial;/);
     const mc = fs.readFileSync(path.join(ORCH, 'cli/merge/mergeChecks.mjs'), 'utf8');
     expect(mc).toMatch(/const keepReview = !!o\.delivered_partial;/);
   });

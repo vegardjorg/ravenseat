@@ -22,6 +22,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - Owner calls such as `focus add... --by owner`, park, pause, resume, rank, set, start, block, unblock, triage, qa, review-item, wiring, relay and add now get the --owner-said fix line at once instead of a permission dialog, and pass on the owner's quoted chat line; file grants of guard, config or protected files still keep their stop.
 
+### Fixed
+- A report without a RESULT line after a PARTIAL delivery keeps the PARTIAL merge stop; only one `merge --batch` runs at a time; the batch plan's SOLO line no longer suggests a merge after "receive first"; the review gate names a reviewer whose report is bound to another round.
+
 ## 0.29.0 (2026-12-15)
 
 **A short check before each push: `ravenseat prepush` runs the heavy tests your batch touches, and with CI proof on a push waits until it is green on exactly the commit you push. One switch turns the wait off.**

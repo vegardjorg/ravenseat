@@ -382,6 +382,25 @@ describe('the merge gate and the review items', () => {
     expect(p.find().status).toBe('done');
   });
 
+  it('PARTIAL-KEEP-1: a report without a RESULT after a PARTIAL keeps the PARTIAL and its merge stop', () => {
+    const p = project({ review: { requireFindings: false } });
+    p.report(`${RES.replace('status=DONE', 'status=PARTIAL')}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    expect(p.find()).toMatchObject({ delivered_partial: true, result: { status: 'PARTIAL' } });
+    // The next report has no RESULT line: receive says so and leaves the earlier state as it was.
+    p.report('# Report A\n\nNo result line here.\n');
+    const again = p.run(['receive', 'A']);
+    expect(again.code, again.all).toBe(0);
+    expect(again.all).toMatch(/no RESULT line/);
+    expect(p.find()).toMatchObject({ delivered_partial: true, result: { status: 'PARTIAL' } });
+    // So merge still treats it as PARTIAL (here partial-auto, merge.autoAgreed on by default): only the finished part
+    // merges, and the rest becomes its own task. Without the fix it merged as a whole delivery.
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toMatch(/A was delivered PARTIAL: merged, but it stays in review/);
+    expect(m.all).toMatch(/SPLIT A: merged part done; rest is A-REST/);
+  });
+
   // REVIEW-SHA-1 (LOG-1, LOG-12): acceptance 1, 2 and 3 through the real commands.
   it('a commit after the review stops solo and batch merge as stale; receive again reviews only the new commit; the old round never counts', () => {
     // The test identity allowed, so the batch plan gets past its identity check to the review gate.
@@ -557,6 +576,46 @@ describe('items before the merge, closed without a commit (IN-10 #44, FB-1 #72, 
     expect(mission).toContain('reviewer#1:L1 lib/B.ts:3');
     expect(mission).toContain('reviewer#1:L2 src/c.ts:1');
     expect(p.find(restId).bonus).toBeUndefined();
+  });
+});
+
+// TOKEN-13 (review rest cicd-RV10): the open-item list prints one row per item and the close syntax once; the --map
+// hint only when two or more items fit.
+describe('the open-item list: one row per item, the close syntax once, --map at two or more (TOKEN-13)', () => {
+  const FIVE = [
+    'FINDINGS H=0 M=1 L=4',
+    'FINDING M1 M mechanical unchecked-error @ lib/A.ts:1 | the value is exported without a check',
+    'FINDING L1 L defer time-zone @ lib/A.ts:1 | the day boundary uses local time',
+    'FINDING L2 L before-merge - @ - | the new setting is missing from the docs table',
+    'FINDING L3 L defer naming @ lib/A.ts:2 | the helper name says less than it does',
+    'FINDING L4 L defer docs @ lib/A.ts:3 | the comment names the old flag',
+  ].join('\n');
+  const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+
+  it('5 open items print the syntax once with the --map hint; 1 open item prints it without', () => {
+    const p = reviewed({}, FIVE);
+    const l = p.run(['review-item', 'A']);
+    expect(l.code, l.all).toBe(0);
+    expect(l.out).toMatch(/A: 5 open of 5 review item/);
+    // One row per open item under the allowed kinds.
+    const rows = l.out.split('Allowed per open item:')[1]?.split('Close one item')[0] ?? '';
+    for (const k of ['M1', 'L1', 'L2', 'L3', 'L4']) expect(count(rows, new RegExp(`^  reviewer#1:${k}: `, 'gm'))).toBe(1);
+    // The close syntax once, not once per item.
+    expect(count(l.out, /^Close one item/gm)).toBe(1);
+    for (const kind of ['fixed', 'task', 'batch', 'rejected']) expect(count(l.out, new RegExp(`^  ${kind}: `, 'gm'))).toBe(1);
+    expect(count(l.out, /^ {2}close reviewer#1:/gm)).toBe(0);
+    expect(count(l.out, /--map "<item>=/g)).toBe(1);
+    expect(l.out).toMatch(/all or nothing; 5 items fit/);
+    // Four closed: one item left, so the bulk forms are not offered.
+    for (const k of ['L1', 'L2', 'L3', 'L4']) {
+      const c = p.run(['review-item', 'A', k, '--reject', 'false-positive', '--note', 'covered elsewhere']);
+      expect(c.code, c.all).toBe(0);
+    }
+    const one = p.run(['review-item', 'A']);
+    expect(one.code, one.all).toBe(0);
+    expect(one.out).toMatch(/A: 1 open of 5 review item/);
+    expect(count(one.out, /^Close one item/gm)).toBe(1);
+    expect(one.out).not.toMatch(/--map|Several at once/);
   });
 });
 
