@@ -284,6 +284,9 @@ if (command === 'init') {
   (await import('./cli/projects.mjs')).cmdContinue();
 } else if (command === 'rank') {
   (await import('./cli/projects.mjs')).cmdRank();
+} else if (command === 'bisect') {
+  // ravenseat bisect --cmd "<command>": which merge broke the base, in a staging copy (GIT-BISECT-1, cli/bisect.mjs)
+  (await import('./cli/bisect.mjs')).cmdBisect();
 } else if (command === 'undo' && a[1] && !a[1].startsWith('-')) {
   // ravenseat undo <id>: revert the task's merge (GS-3); bare `undo` is the changelog undo below
   await (await import('./cli/undo.mjs')).cmdUndoMerge();

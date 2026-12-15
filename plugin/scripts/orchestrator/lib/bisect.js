@@ -9,7 +9,7 @@
 // The steps (runBisect):
 //   1. resolve the bad end (default the base branch) and the good end (default the 20th first-parent commit back), and
 //      check good is an ancestor of bad;
-//   2. clone --shared --no-checkout into <tmp>/ravenseat-bisect-*/copy (objects are borrowed, nothing is written to the
+//   2. clone --shared --no-checkout into <tmp>/bisect-copy-*/copy (objects are borrowed, nothing is written to the
 //      main repo), with an empty hooks folder, and link the main tree's untracked dependency folders (node_modules) so
 //      the command can run;
 //   3. the command on the bad end (must be red) and on the good end (must be green): otherwise nothing is bisected;
@@ -155,7 +155,8 @@ function runBisect({ gitRoot, cmd, base = 'main', good = null, bad = null, tasks
   if (main(['merge-base', '--is-ancestor', goodSha, badSha.out]).code !== 0)
     return { ok: false, reason: `The good end ${short(goodSha)} is not an ancestor of the bad end ${short(badSha.out)}.` };
 
-  const top = fs.mkdtempSync(path.join(tmpRoot, 'ravenseat-bisect-'));
+  // Not a ravenseat-/rs-/queue- name: the test run's temp sweep (TSTL-7) takes those; this copy removes itself.
+  const top = fs.mkdtempSync(path.join(tmpRoot, 'bisect-copy-'));
   const copy = path.join(top, 'copy');
   const hooks = path.join(top, 'no-hooks');
   fs.mkdirSync(hooks);
