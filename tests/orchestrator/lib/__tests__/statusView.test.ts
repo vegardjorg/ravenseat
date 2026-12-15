@@ -81,12 +81,35 @@ describe('gatesView and gatesText', () => {
     const t = SV.gatesText(SV.gatesView(lanes)).join('\n');
     expect(t).toMatch(/^GATES 2 running, 2 waiting/);
     expect(t).toMatch(/CTX-1\s+quick\s+3 files {2}03:41 {2}slot 1 {2}planned quick, running targeted/);
-    expect(t).toMatch(/MRG-1\s+merge full\s+\? files {2}1:01:40/);
+    // cicd-RV14: a full run runs the whole suite, so its column says so even before a progress note.
+    expect(t).toMatch(/MRG-1\s+merge full\s+all files {2}1:01:40/);
     expect(t).toMatch(/FF-1\s+QUEUED\s+\? files {2}01:12 {2}position 1 {2}planned quick/);
     expect(t).toMatch(/position 1 \[fast lane\]/);
     expect(t).toMatch(/Full suite: MRG-1 \(full, 1:01:40\)/);
     expect(t).toMatch(/Machine slots: gate 2\/2, fast lane 0\/2/);
     expect(t).toMatch(/Evidence lock: held by merge full of MRG-1 .*1 waiting \(1\. CTX-1 quick 00:30\)/);
+  });
+
+  it('cicd-RV14: the file column says all files for a full run (queued too), no tests for a lint step, ? only when unknown', () => {
+    const t = SV.gatesText(
+      SV.gatesView({
+        enabled: true,
+        lanes: [
+          {
+            name: 'gate',
+            slots: 2,
+            holders: [{ slot: 1, kind: 'quick', track: 'L-1', ageSec: 5, running: 'npm run lint' }],
+            waiters: [
+              { position: 1, kind: 'full', track: 'F-1', waitSec: 3 },
+              { position: 2, kind: 'quick', track: 'Q-1', waitSec: 2 },
+            ],
+          },
+        ],
+      }),
+    ).join('\n');
+    expect(t).toMatch(/L-1\s+quick\s+no tests {2}00:05/);
+    expect(t).toMatch(/F-1\s+QUEUED\s+all files {2}00:03/);
+    expect(t).toMatch(/Q-1\s+QUEUED\s+\? files {2}00:02/);
   });
 
   it('a queue that is off says so in one line', () => {

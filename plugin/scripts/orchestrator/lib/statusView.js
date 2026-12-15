@@ -145,6 +145,19 @@ function gatesView(gl) {
 
 const who = (r) => r.track ?? `${r.project ?? '?'} pid ${r.pid ?? '?'}`;
 
+/**
+ * The file column of a gate row (cicd-RV14, review of TOKEN-6, L2): the count the command names; `all files` for a full
+ * run (kind full, or a command that runs the full suite), whose count is the whole suite; `no tests` for a step that
+ * runs none (lint, a build); `? files` only when nothing says it yet: a quick gate picks its files (test-changed) once
+ * it runs, and a run with no progress note has not said what it runs. Pure.
+ */
+function filesText(r) {
+  if (r.files != null) return `${r.files} file${r.files === 1 ? '' : 's'}`;
+  if (r.planned === 'full' || r.planned === 'full suite' || r.actual === 'full suite') return 'all files';
+  if (r.actual === 'other') return 'no tests';
+  return '? files';
+}
+
 /** The gate part as lines (the GATES header, one line per run, the full suite, the slots, the evidence lock). Pure. */
 function gatesText(v) {
   if (!v.enabled) return ['GATES the machine gate queue is off (gateQueue.enabled), so there is no slot or line to show.'];
@@ -152,7 +165,7 @@ function gatesText(v) {
   const width = Math.max(12, ...v.rows.map((r) => who(r).length + 2));
   for (const r of v.rows) {
     const lane = r.lane === 'gate' ? '' : ` [${r.lane} lane]`;
-    const files = r.files == null ? '? files' : `${r.files} file${r.files === 1 ? '' : 's'}`;
+    const files = filesText(r);
     if (r.state === 'running') {
       const level = `planned ${r.planned}, running ${r.actual}`;
       out.push(

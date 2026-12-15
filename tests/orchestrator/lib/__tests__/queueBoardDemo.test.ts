@@ -162,7 +162,7 @@ describe('demo mode on the board', () => {
       await post('/api/action', { type: 'release', id: 'UI-7' }),
       await post('/api/action', { type: 'requeue', id: 'BILL-2' }),
       await post('/api/action', { type: 'track-answer', id: 'BILL-2', text: 'go on' }),
-      await post('/api/action', { type: 'board-switch', name: 'showCloud', on: true }),
+      await post('/api/action', { type: 'cloud-switch', on: true }),
       await post('/api/action', { type: 'resolve', sp: 'Q-VAT', answer: 'EU only', keep: true }),
       await post('/api/limit', { name: 'maxConcurrent', val: 9 }),
       await post('/api/setting', { key: 'board.titleCount', value: false }),

@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - A review finding repeated in a later round joins its earlier item, so closing that item clears the merge stop for the new round too.
+- `receive` reads the diff, files, gates and review binding at the branch tip it started with; a commit, a new attempt or a new report during receive now stops it with SUPERSEDED and records nothing, so run receive again.
 
 ### Added
 - OwnerQuestions.ack has three modes, off, remind and strict; remind adds the receipt reminder to each owner message and never denies a tool call, and true in an old config still means strict.

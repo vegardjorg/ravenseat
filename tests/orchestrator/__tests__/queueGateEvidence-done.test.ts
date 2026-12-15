@@ -10,15 +10,16 @@ import { Queue, RES, ROOT, project, registerTempCleanup } from './helpers/queueG
 
 registerTempCleanup();
 
+const REPORT = `${RES}\n\n# Report A\n`;
+/** Sets fields on the task directly: the done lock refuses ravenseat edit once a task has started. */
+const setTask = (p: ReturnType<typeof project>, fields: Record<string, unknown>) => {
+  const file = path.join(p.folder, 'queue.json');
+  const q = JSON.parse(fs.readFileSync(file, 'utf8')) as Queue;
+  Object.assign(q.tasks[0], fields);
+  fs.writeFileSync(file, JSON.stringify(q));
+};
+
 describe('what receive says about the run, and the done command', () => {
-  const REPORT = `${RES}\n\n# Report A\n`;
-  /** Sets fields on the task directly: the done lock refuses ravenseat edit once a task has started. */
-  const setTask = (p: ReturnType<typeof project>, fields: Record<string, unknown>) => {
-    const file = path.join(p.folder, 'queue.json');
-    const q = JSON.parse(fs.readFileSync(file, 'utf8')) as Queue;
-    Object.assign(q.tasks[0], fields);
-    fs.writeFileSync(file, JSON.stringify(q));
-  };
 
   // TEST-TRIM-1: one project for what was four (the track's own run, the receive lines, an entry from before the
   // coverage fields, and the done command's environment): each step is the next receive on the same tip.
@@ -130,5 +131,118 @@ describe('the report can be refused by the client', () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain('A: review · RESULT status=DONE');
     expect(r.out).not.toContain('has no track-result.md');
+  });
+});
+
+describe('RECEIVE-SNAPSHOT-1: receive binds the package to the tip it started with', () => {
+  // RECEIVE-SNAPSHOT-1 (logic review 13.12, LOG-2): receive pins the branch tip, the base and the merge base when it
+  // starts, reads the diff and the files by those commits, and records nothing when the branch moved while it ran: a
+  // commit during the receive gate (or the done command) gives a superseded receive, never a package with the diff of one
+  // commit and the review binding of another. A base that moves during the gate leaves the package at the pinned base.
+  // The pure pin check is in lib/__tests__/receivePin.test.ts.
+  /**
+   * A command that makes one commit (on the branch in its worktree, or on the base in the main repo) the first time and
+   * exits with `exit` then; once the file is there it makes none and exits 0.
+   */
+  const committing = (p: ReturnType<typeof project>, where: 'branch' | 'base', exit = 0): string => {
+    const script = path.join(p.folder, `commit-${where}-${exit}.js`);
+    const repo = where === 'base' ? p.repo.split(path.sep).join('/') : null;
+    fs.writeFileSync(
+      script,
+      [
+        "const fs = require('fs');",
+        "const path = require('path');",
+        "const { execFileSync } = require('child_process');",
+        `const dir = ${repo ? JSON.stringify(repo) : 'process.cwd()'};`,
+        `const file = ${JSON.stringify(where === 'base' ? 'lib/BASE.ts' : 'lib/C.ts')};`,
+        'if (!fs.existsSync(path.join(dir, file))) {',
+        "  fs.mkdirSync(path.join(dir, 'lib'), { recursive: true });",
+        "  fs.writeFileSync(path.join(dir, file), 'export const c = 1;\\n');",
+        "  const id = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];",
+        "  execFileSync('git', ['-C', dir, ...id, 'add', '--', file]);",
+        "  execFileSync('git', ['-C', dir, ...id, 'commit', '-q', '-m', 'during the gate']);",
+        `  process.exit(${exit});`,
+        '}',
+        'process.exit(0);',
+      ].join('\n'),
+    );
+    return `node "${script.split(path.sep).join('/')}"`;
+  };
+  const config = (p: ReturnType<typeof project>, quick: string[]) =>
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, gates: { quick } }));
+
+  it.each([
+    ['a green gate', 0, false],
+    ['a red gate', 1, false],
+    ['the done command', 0, true],
+  ] as const)('RECEIVE-SNAPSHOT-1: a commit during %s gives a superseded receive; receive again packages the new tip', (_what, exit, done) => {
+    const p = project({});
+    const command = committing(p, 'branch', exit);
+    config(p, done ? ['node -e "process.exit(0)"'] : [command]);
+    if (done) setTask(p, { done_when: command });
+    const tipA = p.tip();
+    p.report('A', REPORT);
+    const r = p.run('receive', 'A');
+    expect(p.tip()).not.toBe(tipA);
+    expect(r.out + r.error).toContain('branch moved during receive, receive again');
+    expect(r.code).not.toBe(0);
+    // Nothing recorded on the task: still running, no review binding, no gate or done check, no package, no blocker.
+    const t = p.find();
+    expect(t.status).toBe('running');
+    for (const field of ['review_sha', 'gate_check', 'done_check', 'review_package']) expect(t).not.toHaveProperty(field);
+    expect(t.blocks ?? []).toEqual([]);
+
+    // Receive again: the new tip is pinned, the command makes no commit now, and the package is that tip's.
+    const r2 = p.run('receive', 'A');
+    expect(r2.code).toBe(0);
+    const t2 = p.find();
+    expect(t2.status).toBe('review');
+    expect(t2.review_sha).toBe(p.tip());
+    expect((t2.gate_check as { tip: string }).tip).toBe(p.tip());
+    expect(fs.readFileSync(path.join(p.scratch, 'rev-A', 'diff.patch'), 'utf8')).toContain('lib/C.ts');
+  });
+
+  it('RECEIVE-SNAPSHOT-1: a base that moves during the gate leaves the package at the pinned base', () => {
+    const p = project({});
+    config(p, [committing(p, 'base')]);
+    const forkPoint = p.g(['merge-base', 'develop', 'queue/A']);
+    p.report('A', REPORT);
+    const r = p.run('receive', 'A');
+    expect(p.g(['rev-parse', 'develop'])).not.toBe(forkPoint);
+    expect(r.code).toBe(0);
+    const t = p.find();
+    expect(t.review_sha).toBe(p.tip());
+    expect(t.review_base).toBe(forkPoint);
+    const diff = fs.readFileSync(path.join(p.scratch, 'rev-A', 'diff.patch'), 'utf8');
+    expect(diff).toContain('lib/A.ts');
+    expect(diff).not.toContain('lib/BASE.ts');
+  });
+
+  it('RECEIVE-SNAPSHOT-1 (review M1): a tag named like the base never becomes the pinned base; the secret scan still finds the key', () => {
+    const p = project({ gates: { quick: ['node -e "process.exit(0)"'] }, secretScan: { atReceive: true } });
+    // The built-in patterns, whatever is on PATH (the wiring is under test, not gitleaks' rules).
+    (p.env as Record<string, string | undefined>).QUEUE_SECRET_SCANNER = 'builtin';
+    const key = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'OK.ts'), `export const token = '${key}';\n`);
+    p.g(['add', '--', 'lib/OK.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'key'], p.worktree);
+    const keyCommit = p.tip();
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 2;\n');
+    p.g(['add', '--', 'lib/A.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'after the key'], p.worktree);
+    const forkPoint = p.g(['merge-base', 'refs/heads/develop', 'queue/A']);
+    // A tag named develop at the track's key commit: the bare name resolves to it before refs/heads/develop, so a base
+    // pinned by the bare name would scan only the last commit and miss the key.
+    p.g(['tag', 'develop', keyCommit]);
+    p.report('A', REPORT);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out + r.error).toBe(0);
+    const t = p.find();
+    expect(t.review_sha).toBe(p.tip());
+    expect(t.review_base).toBe(forkPoint);
+    expect(fs.readFileSync(path.join(p.scratch, 'rev-A', 'diff.patch'), 'utf8')).toContain('lib/OK.ts');
+    expect(r.out).toMatch(/SECRET: .*lib\/OK\.ts:1 \(github-token\)/);
+    expect(r.out).not.toContain(key);
+    expect(((t.blocks ?? []) as { code: string; to?: string }[]).find((b) => !b.to)?.code).toBe('secret-found');
   });
 });
