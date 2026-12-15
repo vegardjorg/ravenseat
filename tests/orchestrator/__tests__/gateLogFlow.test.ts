@@ -40,8 +40,9 @@ const SAY = `
 for (let i = 0; i < 300; i++) console.log('line ' + i + ' of the output');
 console.error('Error: Unhandled rejection in a worker');
 console.log('Authorization: Bearer ${FAKE_TOKEN}');
-process.exit(Number(process.argv[2]));
+process.exitCode = Number(process.argv[2]);
 `;
+// exitCode, not process.exit(): on Linux a piped stdout is async, and process.exit() cut the 300 lines short in CI.
 
 function project(quick: string[], extra: Record<string, unknown> = {}, more: Record<string, string> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-log-flow-'));
