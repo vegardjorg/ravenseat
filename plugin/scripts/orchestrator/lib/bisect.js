@@ -235,6 +235,12 @@ function runBisect({ gitRoot, cmd, base = 'main', good = null, bad = null, tasks
       const mark = inCopy(['bisect', v, head]);
       if (mark.code !== 0 && !parseFirstBad(mark.out)) return result({ ok: false, reason: `git bisect ${v} failed: ${mark.err || mark.out}`, steps });
       text = `${mark.out}\n${mark.err}`;
+      // A git whose done line parseFirstBad does not read (CI git 2.56) leaves HEAD where it was: when the mark is
+      // taken and HEAD did not move, bisect is over and refs/bisect/bad is the first bad commit, whatever the wording.
+      if (!parseFirstBad(text) && inCopy(['rev-parse', 'HEAD']).out === head) {
+        const bad = inCopy(['rev-parse', '--verify', '--quiet', 'refs/bisect/bad']).out;
+        if (/^[0-9a-f]{40}$/.test(bad)) text = `${bad} is the first bad commit\n${text}`;
+      }
     }
     return result({ ok: false, reason: 'git bisect gave no result within 64 steps.', steps });
   } finally {
