@@ -100,6 +100,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a CI job's failure signature no longer picks a passing test line with gh's caret colors, a red precheck check names its first error line, and guard tests stop new wall-clock bounds and BELOW_NORMAL waits in tests (INSP-32..35).
 - pulse-check no longer says SILENT while a review task with no agent holds the files every waiting task needs: a JAMMED item names the holder and its next command (and the root dependency when many tasks wait only on dependencies).
 - a files grant (edit --files/--add-files) no longer voids a triage verdict, and merge no longer stops on a HIGH whose review items of that round are all closed (no items still stops).
+- a task in review with no agent holds only the files its branch changes vs the base (a merged partial with nothing left holds none), so a wide owned_files no longer blocks other tasks; show and fill name it with a SHRUNK line.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.
