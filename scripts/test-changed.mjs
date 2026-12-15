@@ -94,11 +94,13 @@
 //           no ref beside it). The file rerun of a red quick gate (lib/trackFlaky.js fileRerunCommand) runs
 //           `node scripts/test-changed.mjs --gate --files <red files>`, so a red quick gate reruns only its red files,
 //           never the whole pick. The line below declares that form to gates.mjs (lib/trackFlaky.js declaredWrapper):
-//           this script runs at most one vitest run, with only worker and timeout flags added, and prints nothing after it.
+//           this script runs one vitest run, with only worker and timeout flags added, and prints nothing after it; a
+//           named heavy red-team file runs in a second vitest run of its own (FIX-RERUN-1, owner rule 11.12).
 // gate-file-rerun: --files
 //   --stats the local test run log over the last N days (default 14): runs, full/some/none, median picked share, times
-// Exit code: vitest's; 0 when no test is affected; 2 for a usage error; 78 (lib/trackDiff.js NOT_RUN_EXIT) for a
-// track's own gate run that ran nothing (below).
+// Exit code: vitest's (the worse of the main run and the heavy red-team run, heavySplit); 0 when no test is affected;
+// 1 when a pick named test files and none of them ran (nothingRan, FIX-RERUN-1); 2 for a usage error; 78
+// (lib/trackDiff.js NOT_RUN_EXIT) for a track's own gate run that ran nothing (below).
 //
 // A FULL pick in a track (GT-1, incident 04.12: a FULL quick gate took 52 min against a 900 s budget, timed out twice,
 // and the agent then ran it by hand for 54 more minutes):
@@ -311,8 +313,8 @@ export const REDTEAM_DIR = 'tests/orchestrator/__tests__/redteam/';
  * H10 (owner 13.12: slower tests are hotfixes): a --gate pick without the red-team files. A change to a red-team helper
  * (redteam/project.ts) reached about 40 of them, which made the EX-S7 quick gate 151 files and 262 s. They run in the
  * full gate (scripts/test-phases.mjs runs the light ones, `npm run redteam` its list) and in CI (redteam:all). A
- * red-team test the change itself touched stays (the track's own test; a heavy one still leaves at run time,
- * withoutHeavy), and the consistency tests come back after this (withConsistency). A 'full' pick is returned as it is.
+ * red-team test the change itself touched stays (the track's own test; a heavy one runs in its own vitest run,
+ * heavySplit), and the consistency tests come back after this (withConsistency). A 'full' pick is returned as it is.
  * Gives { pick, left }: left names the files taken out. Pure.
  */
 export function withoutRedteam(pick) {
@@ -327,7 +329,8 @@ export function withoutRedteam(pick) {
  * GL-6 `--unit-only` (the K class's quick gate, gates.byClass.K): no graph walk and no e2e fan-out. The pick is
  *   - every changed test file that still exists, in any pool (an e2e test the track changed runs too);
  *   - its direct unit-pool neighbors: the unit-pool test files (scripts/test-pools.mjs isUnitFile, the set
- *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further);
+ *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further; a deleted
+ *     file by its old path);
  *   - the repo-wide consistency tests (CONSISTENCY_TESTS, about 5 s).
  * Never FULL: what the change reaches beyond that is the full suite's before push. Pure.
  * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string> }} o
@@ -337,7 +340,10 @@ export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS }) {
   const live = changed.filter((c) => c.status !== 'D' && files.has(c.path));
   const changedSet = new Set(changed.map((c) => c.path));
   for (const c of live) if (/\.test\.[cm]?[jt]sx?$/.test(c.path)) why.set(c.path, 'changed');
-  const exists = (p) => files.has(p);
+  // A deleted file is matched by its old path (FIX-RERUN-1): the import lookup needs the target to exist, and a test that
+  // still imports a deleted source is exactly the one to run. A deleted path is never a runnable test file (live above).
+  const gone = new Set(changed.filter((c) => c.status === 'D').map((c) => c.path));
+  const exists = (p) => files.has(p) || gone.has(p);
   for (const [p, text] of files) {
     if (why.has(p) || text == null || !isUnitFile(p, text)) continue;
     const hit = scanCode(text).specs.flatMap((sp) => resolve(p, sp, exists)).find((d) => changedSet.has(d));
@@ -3468,7 +3474,9 @@ function main(argv) {
   }
   if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: 0, tests: 0, failed: 0 }, 0);
   console.log(`npx vitest run ${pick.tests.join(' ')}`);
-  return vitest(pick.tests, row);
+  // FIX-RERUN-1: a heavy red-team file the change itself touched runs in its own vitest run; a pick that runs nothing is refused.
+  const own = pick.tests.filter((t) => pick.why.get(t) === 'changed');
+  return vitest(pick.tests, row, { own, explicit: true });
 }
 
 /**
@@ -3483,7 +3491,8 @@ function runFiles(files, { list, gate }) {
     for (const f of files) console.log(f);
     return logged(row, 0);
   }
-  return vitest(files, row);
+  // The named files are the pick itself: a heavy red-team one runs in its own vitest run (FIX-RERUN-1).
+  return vitest(files, row, { own: files, explicit: true });
 }
 
 /** The vitest arguments that leave out the given files. */
@@ -3559,25 +3568,23 @@ export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT,
  * The counting reporter (scripts/test-run-reporter.mjs) writes the test and failed counts to a temp file named in
  * RAVENSEAT_TEST_RUN_OUT, and the row of this run gets them with the run time and exit code.
  */
-function vitest(testFiles, row) {
+function vitest(testFiles, row, { own = [], explicit = false } = {}) {
   // Owner 11.12: the heavy red-team files never run with other tests. The fast set runs before push (gates.full: npm run
-  // redteam), the rest in CI only (npm run redteam:all; TC-1d, owner 12.12).
-  const { args: kept, heavy } = withoutHeavy(testFiles);
-  if (heavy.length) {
-    console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run in npm run redteam (before push) or redteam:all (CI): ${heavy.join(', ')}`);
-    testFiles = kept;
-    if (!testFiles.length) return 0;
+  // redteam), the rest in CI only (npm run redteam:all; TC-1d, owner 12.12). FIX-RERUN-1: one the change itself touched
+  // (own) runs in its own vitest run after the main one, so it is never dropped; one reached only through the graph stays out.
+  const split = heavySplit(testFiles, own);
+  if (split.left.length) {
+    console.log(`test-changed: ${split.left.length} heavy red-team file(s) left out; they run in npm run redteam (before push) or redteam:all (CI): ${split.left.join(', ')}`);
   }
-  const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
-  let out = null;
-  try {
-    out = path.join(os.tmpdir(), `ravenseat-test-run-${process.pid}-${Date.now()}.json`);
-  } catch {
-    // error-ignored: no counts then
+  const refused = nothingRan({ explicit, ...split });
+  if (refused) {
+    console.log(refused.line);
+    return logged({ ...row, run_s: 0, exit: refused.exit, tests: 0, failed: 0 }, refused.exit);
   }
+  if (!split.main && !split.alone.length) return 0;
   // HEAVY-CI-1: test-changed picks the heavy E2E files itself (a --gate run skips the slow list unless the change touches
   // a file or a file it imports directly, slowSkips), so vitest.config.mjs must not leave them out a second time.
-  const env = { ...process.env, RAVENSEAT_FULL_E2E: '1', ...(out ? { RAVENSEAT_TEST_RUN_OUT: out } : {}) };
+  const env = { ...process.env, RAVENSEAT_FULL_E2E: '1' };
   // Load-adaptive (scripts/test-load.mjs, testChanged.adaptLoad): fewer workers and longer timeouts on a busy machine.
   const { plan, load } = measurePlan(ROOT);
   if (plan) {
@@ -3595,8 +3602,37 @@ function vitest(testFiles, row) {
   const pool = poolFor({ argv: poolArgs, env: process.env });
   row = { ...row, workers: pool.workers ?? undefined, forks: pool.forks ?? undefined };
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [bin, 'run', ...poolArgs, ...testFiles], { cwd: ROOT, stdio: 'inherit', env });
-  const code = r.status ?? 1;
+  let code = 0;
+  const counts = { tests: undefined, failed: undefined };
+  const add = (c) => {
+    for (const k of ['tests', 'failed']) if (typeof c[k] === 'number') counts[k] = (counts[k] ?? 0) + c[k];
+  };
+  if (split.main) {
+    const r = vitestOnce(split.main, poolArgs, env);
+    code = r.code;
+    add(r.counts);
+  }
+  if (split.alone.length) {
+    // The red-team flag lets vitest.config.mjs keep the heavy files (WITH_REDTEAM); this run names only them.
+    console.log(`test-changed: ${split.alone.length} heavy red-team file(s) the change touched run in their own vitest run: ${split.alone.join(' ')}`);
+    const r = vitestOnce(split.alone, poolArgs, { ...env, RAVENSEAT_REDTEAM: '1' });
+    code = worseExit(code, r.code);
+    add(r.counts);
+    row = { ...row, heavy_alone: split.alone.length };
+  }
+  return logged({ ...row, run_s: Math.round((Date.now() - t0) / 100) / 10, exit: code, tests: counts.tests, failed: counts.failed }, code);
+}
+
+/** One vitest run of `files` from node_modules with node itself: { code, counts } (counts from the counting reporter). */
+function vitestOnce(files, poolArgs, env) {
+  const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
+  let out = null;
+  try {
+    out = path.join(os.tmpdir(), `ravenseat-test-run-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
+  } catch {
+    // error-ignored: no counts then
+  }
+  const r = spawnSync(process.execPath, [bin, 'run', ...poolArgs, ...files], { cwd: ROOT, stdio: 'inherit', env: out ? { ...env, RAVENSEAT_TEST_RUN_OUT: out } : env });
   let counts = {};
   try {
     if (out && fs.existsSync(out)) {
@@ -3606,7 +3642,40 @@ function vitest(testFiles, row) {
   } catch {
     // error-ignored: the counts are optional
   }
-  return logged({ ...row, run_s: Math.round((Date.now() - t0) / 100) / 10, exit: code, tests: counts.tests, failed: counts.failed }, code);
+  return { code: r.status ?? 1, counts };
+}
+
+/**
+ * FIX-RERUN-1: the vitest args split by the owner's heavy red-team rule (11.12: never in one run with other tests).
+ * main: the args of the ordinary run, null when a heavy file was dropped and nothing is left (a FULL run of only
+ * `--exclude` pairs, or no args, keeps its main run); alone: the heavy files the change itself touched (own: changed, or
+ * named by --files), which run in their own vitest run after the main one; left: the heavy files reached only through
+ * the graph, which stay out (npm run redteam before push, redteam:all in CI). Pure apart from heavyRedteam's read.
+ */
+export function heavySplit(args, own = [], isHeavy = (f) => heavyRedteam(f)) {
+  const { args: kept, heavy } = withoutHeavy(args, isHeavy);
+  const mine = new Set(own);
+  const alone = heavy.filter((f) => mine.has(f));
+  const left = heavy.filter((f) => !mine.has(f));
+  return { main: heavy.length && !kept.length ? null : kept, alone, left };
+}
+
+/** The exit code of two vitest runs: the worse one (the first that is not 0). */
+export function worseExit(a, b) {
+  return a !== 0 ? a : b;
+}
+
+/**
+ * FIX-RERUN-1: an explicit pick (--files, or a --gate pick that was not empty) that runs no test file at all is refused:
+ * { exit, line } with a non-zero exit, never a green 0. null when something runs or the run was no explicit pick (an empty
+ * pick never gets here: it is the "no tests" green before vitest). Pure.
+ */
+export function nothingRan({ explicit, main, alone = [], left = [] }) {
+  if (!explicit || main || alone.length) return null;
+  return {
+    exit: 1,
+    line: `test:changed: REFUSED: the pick named ${left.length} test file(s) and none of them ran (heavy red-team files reached only through the graph: ${left.join(', ')}); not green. Run them with npm run redteam, or name them with --files.`,
+  };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

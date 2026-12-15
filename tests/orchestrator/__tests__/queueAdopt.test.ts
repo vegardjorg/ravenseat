@@ -247,7 +247,9 @@ describe('resumeBlock and resumePromptAdjust', () => {
     });
     expect(b).toContain('## The original mission for A (short: ownership, gates and "Do NOT touch" still apply)');
     expect(b).toContain('The full mission text: s/mission-A.md (read it only when a finding needs its context).');
-    expect(b).toContain('Rerun before you report: the quick gates (`npm test`).');
+    expect(b).toContain('Run before you report: the test files that failed or that your fix touches');
+    expect(b).toContain('`ravenseat receive` runs it once on your delivered tip');
+    expect(b).not.toContain('Rerun before you report');
     expect(b).toContain('**Ownership in the queue:** files src/a.ts');
     // A continuation (context) keeps the whole original mission, as before.
     const k = L.resumeBlock({ o, round: 1, reason: 'context', original: 'The mission for A.', missionPath: 'x' });

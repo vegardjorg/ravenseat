@@ -30,6 +30,7 @@ import {
   fullLine,
   gateContext,
   globToRegex,
+  heavySplit,
   HUB_SHARE,
   hubLine,
   isDoc,
@@ -38,6 +39,7 @@ import {
   listsOnlyRuntime,
   lex,
   NOT_RUN_EXIT,
+  nothingRan,
   parseNameStatus,
   pathValue,
   provenBase,
@@ -56,6 +58,7 @@ import {
   unreasonedSeam,
   withConsistency,
   withoutHeavy,
+  worseExit,
 } from '../test-changed.mjs';
 
 const O = 'plugin/scripts/orchestrator';
@@ -76,6 +79,43 @@ describe('withoutHeavy: heavy red-team files leave the vitest args without break
   it('a named heavy test file is left out and reported', () => {
     expect(withoutHeavy(['a.test.ts', HEAVY], isHeavy)).toEqual({ args: ['a.test.ts'], heavy: [HEAVY] });
     expect(withoutHeavy([HEAVY], isHeavy)).toEqual({ args: [], heavy: [HEAVY] });
+  });
+});
+
+describe('heavySplit: a heavy red-team file the change touched runs alone, never vanishes (FIX-RERUN-1)', () => {
+  const HEAVY = 'tests/orchestrator/__tests__/redteam/permissionRules.test.ts';
+  const GRAPH = 'tests/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts';
+  const isHeavy = (f) => f === HEAVY || f === GRAPH;
+  it('a changed heavy file runs in its own run after the main one; a graph-only heavy file stays out', () => {
+    expect(heavySplit(['a.test.ts', HEAVY, GRAPH], [HEAVY], isHeavy)).toEqual({ main: ['a.test.ts'], alone: [HEAVY], left: [GRAPH] });
+  });
+  it('a pick of only a changed heavy file has no main run, and the heavy run alone', () => {
+    expect(heavySplit([HEAVY], [HEAVY], isHeavy)).toEqual({ main: null, alone: [HEAVY], left: [] });
+  });
+  it('a FULL run (only --exclude pairs, or no args) keeps its main run', () => {
+    expect(heavySplit([], [], isHeavy)).toEqual({ main: [], alone: [], left: [] });
+    expect(heavySplit(['--exclude', HEAVY], [], isHeavy)).toEqual({ main: ['--exclude', HEAVY], alone: [], left: [] });
+  });
+  it('the exit code of the two runs is the worse one', () => {
+    expect(worseExit(0, 0)).toBe(0);
+    expect(worseExit(0, 1)).toBe(1);
+    expect(worseExit(1, 0)).toBe(1);
+    expect(worseExit(2, 1)).toBe(2);
+  });
+});
+
+describe('nothingRan: an explicit pick that runs no file is refused, never green (FIX-RERUN-1)', () => {
+  const GRAPH = 'tests/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts';
+  it('an all-heavy pick reached only through the graph is refused with a non-zero exit and a line', () => {
+    const r = nothingRan({ explicit: true, main: null, alone: [], left: [GRAPH] });
+    expect(r.exit).not.toBe(0);
+    expect(r.line).toMatch(/REFUSED/);
+    expect(r.line).toContain(GRAPH);
+  });
+  it('a run that runs something, or a run that was not an explicit pick, is not refused', () => {
+    expect(nothingRan({ explicit: true, main: ['a.test.ts'], alone: [], left: [GRAPH] })).toBe(null);
+    expect(nothingRan({ explicit: true, main: null, alone: [GRAPH], left: [] })).toBe(null);
+    expect(nothingRan({ explicit: false, main: null, alone: [], left: [GRAPH] })).toBe(null);
   });
 });
 

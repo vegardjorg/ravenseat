@@ -52,6 +52,16 @@ describe('a fix round read-first list', () => {
     expect(read).toEqual(['plugin/x/gates.mjs', 'plugin/x/lib/gateEvidence.js', 'tests/a/__tests__/owned.test.ts']);
   });
 
+  it('the new gates line (FIX-RERUN-1: no quick gate rerun) is gate noise too, beside the old one', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const FR = require('../../../../plugin/scripts/orchestrator/lib/fixRound.js') as { gateLines: (g: object) => string };
+    const line = FR.gateLines({ quick: ['npm run lint'], done: 'node scripts/test-changed.mjs --gate' });
+    expect(line).toMatch(/^Run before you report: /);
+    expect(line).not.toMatch(/Rerun/);
+    const text = ['## Fix round 3 for T-1 (new agent on the same branch, adoption)', '', ...GATE_TAIL, '', line, '', OWNERSHIP].join('\n');
+    expect(M.readFirstList(text, exists).read).toEqual(['plugin/x/gates.mjs', 'plugin/x/lib/gateEvidence.js', 'tests/a/__tests__/owned.test.ts']);
+  });
+
   it('puts the files the findings name first, a bare name resolved against the owned files', () => {
     const findings = [
       'H1 (evidenceWitness.js:270, :237): the writer check is too wide.',

@@ -51,6 +51,15 @@ describe('unitOnlyPick', () => {
     expect(pick.tests).toEqual([`${E2E}/cli.test.ts`, `${UNIT}/settingsRegistry.test.ts`]);
     expect(pick.why.get(`${E2E}/cli.test.ts`)).toBe('changed');
   });
+
+  it('a deleted source file still picks the unit tests that import it (FIX-RERUN-1)', () => {
+    const files = repo();
+    files.delete(`${LIB}/util.js`);
+    const pick = unitOnlyPick({ changed: [{ path: `${LIB}/util.js`, status: 'D' }], files, list: CONSIST });
+    expect(pick.tests).toEqual([`${UNIT}/settingsRegistry.test.ts`, `${UNIT}/util.test.ts`]);
+    expect(pick.why.get(`${UNIT}/util.test.ts`)).toBe(`unit neighbor: imports ${LIB}/util.js`);
+    expect(pick.tests).not.toContain(`${LIB}/util.js`);
+  });
 });
 
 // cicd-RV4 (TEST-LEVEL-3 review): ENV_WRITE. The texts are built from ENV so that this file's own text has no

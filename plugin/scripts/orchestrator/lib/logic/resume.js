@@ -321,7 +321,8 @@ function fixWorkLines({ o, reviewFiles = [], doneCheck = null, gateCheck = null,
     gateCheck
       ? [
           `The quick gates are RED on the delivered commit (exit ${gateCheck.exit ?? '?'})${gateCheck.commands ? `: ${gateCheck.commands}` : ''}. ravenseat receive runs them again on your commit.`,
-          'Make them green in your worktree (run them yourself before you report). If the mission rules out the only way',
+          'Make them green in your worktree: run the red test files and the precheck yourself, not the whole quick gate',
+          '(receive runs it). If the mission rules out the only way',
           'to do that, say so under owner questions and deliver status=PARTIAL. Their last output lines:',
           '',
           '~~~~',
@@ -419,7 +420,8 @@ function resumeBlock({
           'first. What is already committed is not redone.',
         ]
       : ['Continue where the previous agent stopped: its report and commits show what is left. What is already committed is not redone.'];
-  // The gates to rerun (lib/fixRound.js gateLines): only for a fix round, when the caller passes them.
+  // What to run before the report (lib/fixRound.js gateLines; never the quick gate, receive runs it): only for a fix
+  // round, when the caller passes the gates.
   if (fix && gates) work.push('', require('../fixRound.js').gateLines(gates));
   { const ruled = require('../queueHandover.js').ruledOutFromFile(handoverPath); if (ruled.length) work.push('', ...ruled); }
   // What the owner answered goes first: it is why this round exists. Later rounds find it among the additions to the mission.
