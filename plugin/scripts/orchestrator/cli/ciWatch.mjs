@@ -261,12 +261,27 @@ async function watch() {
         failures = []; // error-ignored: measurement only
       }
     }
-    return { run, kind: c.kind, reason: c.reason, tail: CW.logTail(text), failures };
+    let digest = null;
+    try {
+      digest = CW.logDigest(text, jobs);
+    } catch {
+      digest = null; // error-ignored: the failure file then says the job is unknown
+    }
+    return { run, kind: c.kind, reason: c.reason, tail: CW.logTail(text), failures, digest };
   });
   const verdict = CW.verdictOf(items);
   fs.mkdirSync(FOLDER, { recursive: true });
   const reportFile = path.join(FOLDER, `ci-${sha7}.md`);
   fs.writeFileSync(reportFile, CW.report({ sha, branch: BASE, verdict, items, total: summary.total }));
+  // GATE-AUTO-CIFILE: the compact failure file (job, test names, at most 20 error lines, the gh command), redacted.
+  // The watch's last line names it; a failed write is a note, never a stop.
+  const redFile = path.join(FOLDER, CW.redFileName(sha));
+  let redSaid = `Failure file: ${redFile}`;
+  try {
+    fs.writeFileSync(redFile, CW.redFile({ sha, branch: BASE, verdict, items }));
+  } catch (e) {
+    redSaid = `Failure file not written (${e?.message ?? e}); read ${reportFile}`;
+  }
 
   if (verdict === 'infra') {
     const q = CW.infraQuestion({ sha, branch: BASE, items, reportFile });
@@ -280,6 +295,7 @@ async function watch() {
     else console.log(`Owner question ${q.id} set.`);
     console.log(`CI INFRA: ${items.map((x) => `${x.run.workflowName ?? x.run.name} #${x.run.databaseId}: ${x.reason}`).join('; ')}. Nothing was frozen. Report: ${reportFile}`);
     logRow({ verdict: 'infra', runs: summary.total, red: items.length, question: q.id });
+    console.log(redSaid);
     process.exit(0);
   }
 
@@ -347,6 +363,7 @@ async function watch() {
     : `the next push of ${BASE} stops until it is merged or CI is green again; ravenseat merge goes on`;
   console.log(`CI RED: a check failed on ${BASE} at ${sha7} (${checks.length} run(s)). Fix task ${added.id}; ${stops}. Report: ${reportFile}`);
   logRow({ verdict: 'check', runs: summary.total, red: items.length, task: added.id, failures: items.flatMap((x) => x.failures ?? []) });
+  console.log(redSaid);
   process.exit(EXIT_RED);
 }
 

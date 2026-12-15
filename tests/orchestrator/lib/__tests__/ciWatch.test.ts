@@ -22,6 +22,10 @@ const CW = require('../../../../plugin/scripts/orchestrator/lib/ciWatch.js') as 
   fixTask: (x: object) => Record<string, unknown>;
   infraQuestion: (x: object) => { id: string; question: Record<string, unknown> };
   logTail: (text: string, o?: { bytes?: number; lines?: number }) => string[];
+  RED_FILE_ERRORS: number;
+  redFileName: (sha: string) => string;
+  logDigest: (log: string, jobs?: object[] | null) => { jobs: string[]; tests: string[]; errors: { line: string; count: number }[] };
+  redFile: (x: object) => string;
 };
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as { validate: (t: object, tasks: object[]) => string[] };
 
@@ -102,5 +106,47 @@ describe('ciWatch (pure)', () => {
     expect(tail.at(-1)).toBe('the end');
     expect(tail.join('\n')).toContain('[REDACTED');
     expect(tail.join('\n')).not.toContain('ghp_aaaa');
+  });
+
+  // GATE-AUTO-CIFILE: the compact failure file of a red watch.
+  const STAMP = '2026-12-15T10:00:00.1234567Z';
+  const failedLog = [
+    `test\tRun tests\t${STAMP}  FAIL  tests/a.test.ts > suite > adds numbers`,
+    `test\tRun tests\t${STAMP} AssertionError: expected 1 to be 2`,
+    `test\tRun tests\t${STAMP}  FAIL  tests/b.test.ts > reads the file`,
+    `test\tRun tests\t${STAMP} Error: ENOENT: no such file x.json`,
+    `test\tRun tests\t${STAMP} TypeError: token ghp_${'b'.repeat(40)} is not a function`,
+    ...Array.from({ length: 40 }, (_, i) => `test\tRun tests\t${STAMP} Error: distinct failure ${i}`),
+  ].join('\n');
+
+  it('a failed log gives the job, the failed test names and the unique error lines', () => {
+    const d = CW.logDigest(failedLog);
+    expect(d.jobs).toEqual(['test']);
+    expect(d.tests).toEqual(['tests/a.test.ts > suite > adds numbers', 'tests/b.test.ts > reads the file']);
+    expect(d.errors.map((e) => e.line)).toContain('AssertionError: expected 1 to be 2');
+    expect(d.errors.every((e) => !e.line.includes(STAMP))).toBe(true);
+    // No log prefix: the failed jobs from gh run view --json jobs name the job.
+    expect(CW.logDigest('Error: boom', [{ name: 'lint', conclusion: 'failure' }, { name: 'ok', conclusion: 'success' }]).jobs).toEqual(['lint']);
+  });
+
+  it('the failure file: ci-red-<sha7>.md with the job, the tests, at most 20 error lines, the gh command, redacted', () => {
+    expect(CW.redFileName(SHA)).toBe('ci-red-abcdef1.md');
+    const text = CW.redFile({ sha: SHA, branch: 'main', verdict: 'check', items: [{ run: run(), kind: 'check', reason: 'a check failed', digest: CW.logDigest(failedLog) }] });
+    expect(text).toContain(SHA);
+    expect(text).toContain('- Job: test');
+    expect(text).toContain('tests/a.test.ts > suite > adds numbers');
+    expect(text).toContain('gh run view 11 --log-failed');
+    expect(text).toContain('AssertionError: expected 1 to be 2');
+    const errorLines = text.split('\n').filter((l) => /^ {2}\S/.test(l) && /Error/.test(l));
+    expect(errorLines.length).toBe(CW.RED_FILE_ERRORS);
+    expect(text).not.toContain('ghp_bbbb');
+    expect(text).toContain('[REDACTED');
+    expect(text).not.toContain('distinct failure 39');
+    expect(text.length).toBeLessThan(4000);
+  });
+
+  it('a green run has no red items, so the watch writes no failure file (the CLI writes it only after summary.red)', () => {
+    const green = CW.summarize([run({ conclusion: 'success' })]);
+    expect(green.red).toEqual([]);
   });
 });
