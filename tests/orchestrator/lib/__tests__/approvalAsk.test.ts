@@ -248,6 +248,23 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     `${R} edit Q-1 --files scripts/ --by owner ${SAID}`,
     `${R} edit Q-1 --json '{"owned_files":["plugin/"]}' --by owner ${SAID}`,
     `${R} edit Q-1 --add-files "plugin/scripts/**" --by owner ${SAID}`,
+    // Fix round 5 (H1, M2): spellings the CLI folds (lib/ownedFilesAdd.js norm), every folder, a bare protected name.
+    ...[
+      'plugin/.',
+      'plugin/./',
+      'plugin/./scripts/',
+      'plugin//scripts/',
+      'plugin/scripts/./orchestrator/hook-push-guard.mjs',
+      'plugin//scripts/orchestrator/hook-push-guard.mjs',
+      './src/a.js',
+      '../x',
+      'docs/guides/',
+      'src/',
+      'docs/guides/CLAUDE.md',
+      '.',
+    ].map((v) => `${R} edit Q-1 --add-files ${v} --by owner ${SAID}`),
+    `${R} edit Q-1 --json '{"owned_files":["docs/guides/"]}' --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":["plugin//scripts/orchestrator/hook-push-guard.mjs"]}' --by owner ${SAID}`,
   ])('the line does not pass another override: %s', (command) => {
     expect(AA.overrideFinding(command, WORK_SAID)?.decision).toBe('ask');
   });
@@ -257,7 +274,8 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
       `${R} continue P-1 --by owner ${SAID}`,
       `${R} edit Q-1 --priority 1 --by owner ${SAID}`,
       `${R} edit Q-1 --add-files src/a.ts,docs/b.md --by owner ${SAID}`,
-      `${R} edit Q-1 --add-files docs/guides/ --by owner ${SAID}`,
+      `${R} edit Q-1 --add-files docs/guides/a.md --by owner ${SAID}`,
+      `${R} edit Q-1 --add-files src/a.js --by owner ${SAID}`,
       `${R} edit Q-1 --json '{"owned_files":["src/x.ts"],"priority":2}' --by owner ${SAID}`,
       `${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`,
       `${R} decide --apply-recommended --ids=Q-1,Q-2 --by owner ${SAID}`,
@@ -1480,10 +1498,12 @@ describe('PERM-12D: timeBudgetAnswer', () => {
       expect(AA.editGrantsProtected(args), args.join(' ')).toBe(true);
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'lib/special.ts'], ['lib/special.ts'])).toBe(true);
     // A folder with no protected entry under it is a plain grant.
-    // docs/ holds docs/queue/catalog/ (protected by default), so it asks; a folder with nothing protected below passes.
+    // Fix round 5 (M2): every folder value keeps the dialog; plain files in their canonical form pass.
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/'])).toBe(true);
-    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/'])).toBe(false);
-    expect(AA.editGrantsProtected(['Q-1', '--json', '{"owned_files":["src/"]}'])).toBe(false);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/'])).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--json', '{"owned_files":["src/"]}'])).toBe(true);
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'lib/'], ['lib/special.ts'])).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/a.md'])).toBe(false);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/a.js,,docs/b.md'])).toBe(false);
   });
 });

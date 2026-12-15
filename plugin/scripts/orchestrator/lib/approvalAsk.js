@@ -507,12 +507,16 @@ const EDIT_FILE_FIELDS = ['owned_files', 'shared_patch', 'hotspot_patch'];
 function editGrantsProtected(args, extra = []) {
   try {
     const MG = require('./mergeGuard.js');
+    // Fix round 5 (H1): the edit CLI's own parser (lib/ownedFilesAdd.js splitFiles and norm), so the guard checks the
+    // values the CLI stores, not another spelling of them.
+    const OFA = require('./ownedFilesAdd.js');
     const list = [...MG.resolveProtectedPaths(undefined).list, ...(Array.isArray(extra) ? extra : [])];
     const files = [];
     for (const f of EDIT_FILE_FLAGS)
       for (const v of valuesOf(args, f)) {
         if (SC.isBuiltWord(v)) return true;
-        files.push(...v.split(','));
+        // The raw pieces (a spelling the CLI folds asks, below) and the CLI's own normalised list.
+        files.push(...v.split(','), ...OFA.splitFiles(v));
       }
     for (const v of valuesOf(args, '--json')) {
       if (SC.isBuiltWord(v)) return true;
@@ -526,15 +530,23 @@ function editGrantsProtected(args, extra = []) {
       }
     }
     return files.some((p) => {
-      const n = String(p).trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
-      // Fix round 4 (M1): a folder value ("plugin/") grants every file under it (taskEdit addFilesPlan, covers()), and
-      // the literal check never sees a protected file below it: a folder that is a prefix of any protected entry or
-      // pattern (the floor plus the list, as lib/ownedFilesAdd.js isProtected reads folders) counts as protected. A
-      // value without its trailing "/" is read as that folder too (fail closed).
-      if (n !== '' && folderHoldsProtected(n, [...MG.CORE_PROTECTED, ...list])) return true;
+      const raw = String(p).trim();
+      if (raw === '') return false; // an empty piece (`a,,b`): the CLI drops it
+      if (raw.includes('\0')) return true;
+      const n = OFA.norm(raw);
+      // Fix round 5 (H1): a spelling the CLI folds (`./x`, `a//b`, `a/./b`, `plugin/.`, a backslash) or that folds to
+      // nothing (`.`, `/`): fail closed, so only a value already in its canonical form can pass.
+      if (n === '' || n !== raw) return true;
+      // Fix round 5 (M2): every folder value keeps the dialog. A prefix check cannot see the entries that match in any
+      // folder (CLAUDE.md, package.json, **\/.claude/ ...), and only the owner adds a folder (ownedFilesAdd.js).
+      if (n.endsWith('/')) return true;
+      // Fix round 4 (M1): a value without its trailing "/" that names a folder above a protected entry (fail closed).
+      if (folderHoldsProtected(n, [...MG.CORE_PROTECTED, ...list])) return true;
       // Fix round 3 (M1): the edit CLI expands a glob into owned_files (taskEdit.mjs OWN-3), so a glob value could match a
       // protected file this literal check never sees: any glob character counts as a protected grant (fail closed).
-      return n.includes('\0') || /[*?[\]{}]/.test(n) || (n !== '' && (MG.isProtected(n, list) || /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n)));
+      if (/[*?[\]{}]/.test(n)) return true;
+      // A path that climbs out or is absolute, then the protected list on the CLI's normalised value.
+      return /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n) || MG.isProtected(n, list) || OFA.isProtected(n, list);
     });
   } catch {
     return true; // error-ignored: unknown files, so the grant keeps its dialog
@@ -548,7 +560,7 @@ function editGrantsProtected(args, extra = []) {
  */
 function folderHoldsProtected(n, list) {
   const dir = `${n.toLowerCase().replace(/\/+$/, '')}/`;
-  if (dir === '/' || dir === './') return true; // the root ("/" or ".") holds everything
+  if (dir === '/') return true; // the root holds everything
   return list.some((b) => String(b ?? '').trim().replace(/\\/g, '/').toLowerCase().startsWith(dir));
 }
 
