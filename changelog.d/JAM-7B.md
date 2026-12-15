@@ -1,0 +1,1 @@
+Added: in away mode `ravenseat merge` files an owner-only stop (red base, red gate, partial, secret, focus, catalog, guard) as one morning decide item and prints FILED stop-<task>-<kind>; the same stop again files nothing.
