@@ -90,6 +90,7 @@ const LIST = [
   // ---- Catalog, ids and guards ---------------------------------------------------------------------------------------
   { name: 'ledger', file: 'catalog-accepted.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, decisions: {} }, commitFirst: true, note: "the owner's record of accepted design choices (cli/catalog.mjs)" },
   { name: 'catalog-index', file: 'catalog-index.json', kind: 'cache', writers: ['main', 'track'], note: 'the code index (lib/catalogIndex.js)' },
+  { name: 'claim-cache', file: 'claim-cache.json', kind: 'cache', writers: ['main', 'track', 'hook'], share: 'never', owner: 'lib/logic/conflicts.js', note: "the claim readers' disk cache of git answers (lib/logic/conflicts.js, CLAIM-SSOT-1)" },
   { name: 'id-reservations', file: 'id-reservations.json', writers: ['main', 'track'], backup: 'prev', onCorrupt: 'restorePrev', empty: { version: 1, ids: {} }, note: 'the highest id each scheme handed out (store.nextId), so a deleted record never frees its id' },
   { name: 'decisions', root: 'tree', dir: 'docs/queue/catalog/decisions', kind: 'collection', backend: 'file-only', idScheme: 'D', onCorrupt: 'skip', note: 'design choices D-NNNN-<slug>.md, git-tracked' },
   // The default place; inspection.registryFile moves it (treeFileOf). lib/guardRegistry.js and lib/queueConfig.js read it.

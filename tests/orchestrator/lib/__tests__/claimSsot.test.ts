@@ -216,3 +216,24 @@ describe('text-edit words (GRANT-TIER-1 review r2 L1)', () => {
     expect(GD.textEditWord(line)).toBe(word);
   });
 });
+
+describe('the claim cache is the queue\'s own file (CLAIM-SSOT-1 review r2 H1)', () => {
+  const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard') as any;
+  const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence') as any;
+  const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families') as any;
+  const path = require('node:path') as typeof import('node:path');
+  const FOLDER = path.resolve('/tmp/claim-ssot-guard/.queue');
+
+  it('a track may not Write or shell-write claim-cache.json or its temp file', () => {
+    expect(WG.PROTECTED.some((p: any) => p.re.test('claim-cache.json'))).toBe(true);
+    expect(WG.PROTECTED.some((p: any) => p.re.test('claim-cache.json.1234.tmp'))).toBe(true);
+    expect(GE.tamperReason('echo {} > .queue/claim-cache.json')).toMatch(/claim cache/);
+    const deny = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, 'claim-cache.json'), folder: FOLDER });
+    expect(deny?.reason).toMatch(/claim cache/);
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, 'claim-cache.json.77.tmp'), folder: FOLDER })).not.toBeNull();
+  });
+
+  it('the store register knows the claim cache as a cache family', () => {
+    expect(FAM.family('claim-cache')).toMatchObject({ file: 'claim-cache.json', kind: 'cache' });
+  });
+});

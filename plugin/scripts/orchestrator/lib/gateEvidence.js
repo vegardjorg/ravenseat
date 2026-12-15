@@ -1904,6 +1904,9 @@ function tamperReason(command) {
   // The code index cache (lib/catalogIndex.js): a forged entry would put rows in other missions and review packages.
   if (names('catalog-index'))
     return 'the code index (catalog-index.json) is built by the queue (ravenseat catalog find); a queue agent may not touch it';
+  // The claim cache (lib/logic/conflicts.js, CLAIM-SSOT-1): a forged entry would make a task hold no files.
+  if (names('claim-cache'))
+    return 'the claim cache (claim-cache.json) is written by the queue (lib/logic/conflicts.js); a queue agent may not touch it';
   // The gate runner itself (gates.mjs, `ravenseat gates`, `queue.mjs gates`), not any command that mentions the word.
   const gateRun = /\bgates\.mjs\b/.test(c) || new RegExp(`\\b((?:${CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs)["']?\\s+gates\\b`).test(c);
   if (gateRun && /(^|\s)--(evidence|cwd|in)\b/.test(c))

@@ -799,8 +799,8 @@ function headOrFail(gitDir, name) {
  * --no-renames: a list of paths) and `m2 <commit> <base sha>` (merged in base: true or false). Full shas only, so a key
  * names one fixed answer forever; an entry is read only when its a and b match the key and its `at` has passed
  * (diskGet). Kept to the newest DISK_CACHE_MAX keys; written through a temp file and a rename. Every error is ignored:
- * a miss just asks git. The file lives with the queue's own data, which tracks must not write (the write guard's
- * protected names: claim-cache.json is to be added there, review r2 H1).
+ * a miss just asks git. The file lives with the queue's own data, which tracks must not write: lib/writeGuard.js
+ * PROTECTED (Write and Edit) and gateEvidence.js tamperReason (shell lines) deny it to queue agents (review r2 H1).
  */
 const DISK_CACHE_FILE = 'claim-cache.json';
 const DISK_CACHE_MAX = 300;
@@ -840,8 +840,10 @@ const DISK_MERGED = 'm2';
 
 /**
  * The cached value for (kind, a, b), or undefined. Trusted only when the entry names the same two shas it was computed
- * from (a, b) and its `at` is a time that has passed (review r2 H1, defence in depth: a hand-made entry with a future
- * `at` that would never age out is ignored). A diff value must be a list of strings, a merged value a boolean.
+ * from (a, b) and its `at` is a time that has passed. These checks stop corrupt or stale entries (a half-written file,
+ * an entry under the wrong key, a clock that ran ahead); they do not stop forgery: a forger can write matching shas
+ * and a past `at`. Forgery is stopped by the guard lines (lib/writeGuard.js PROTECTED, gateEvidence.js tamperReason).
+ * A diff value must be a list of strings, a merged value a boolean.
  */
 function diskGet(kind, a, b, now = Date.now()) {
   const file = diskCachePath();
