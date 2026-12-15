@@ -5,8 +5,17 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.29.0 (2026-12-15)
+
+**A short check before each push: `ravenseat prepush` runs the heavy tests your batch touches, and with CI proof on a push waits until it is green on exactly the commit you push. One switch turns the wait off.**
+
 ### Added
+- `ravenseat prepush` runs `push.prepush` on a clean tree and records the result for the tip; with CI proof on, a push of the base waits for a green run on exactly that tip. `push.prepushRequired` (on by default, with the push settings) turns the wait off.
+- `test-changed --prepush` runs the heavy end-to-end and heavy red-team tests the unpushed batch reaches through its imports, so a check before push catches what only CI ran before.
 - Test picks log a second time estimate from measured per-file test times beside the current one, and each gate run logs its five most costly end-to-end files with the reason they were picked; a pick too long for the command line now plans and prices the set it really runs
+
+### Fixed
+- A fix round no longer asks the agent to run the quick gate that receive runs anyway, and a changed heavy red-team test now runs in its own test run instead of being left out with a green result.
 
 ## 0.28.1 (2026-12-15)
 
