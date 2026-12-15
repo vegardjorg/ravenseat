@@ -740,3 +740,64 @@ describe('a fix round, then set done and the stop switch', () => {
     expect(s.all).toMatch(/REVIEW ITEM STOP OFF/);
   });
 });
+
+// GATE-AUTO-DEFER (PL-AUTONOMY-1 step 3): the pulse's own --defer-all-L (cli/pulseCheck.mjs autoDeferStep, the
+// executor of lib/autonomy.js decideDefer; the pure rules and each fail-closed reason are in lib/__tests__/
+// autonomy.test.ts). Locks: autonomy.transitions off defers nothing and writes no auto-transitions.json; safe puts two
+// deferrable LOWs in ONE review-rest task; a second pulse is a NOOP. Also the GATE-AUTO-RECV review gap: autoReceiveStep
+// through the pulse, off writes no state for a qualifying delivery and a handled key is a NOOP.
+describe('GATE-AUTO-DEFER: the pulse defers the LOWs by itself', () => {
+  const TWO_L = [
+    'FINDINGS H=0 M=0 L=2',
+    'FINDING L1 L defer other @ lib/A.ts:1 | the day boundary uses local time',
+    'FINDING L2 L defer other @ lib/A.ts:1 | the name could be clearer',
+  ].join('\n');
+
+  it('off defers nothing and writes no state; safe puts both LOWs in one batch task; the second pulse is a NOOP', () => {
+    const p = reviewed({ autonomy: { transitions: 'off' } }, TWO_L);
+    const state = path.join(p.folder, 'auto-transitions.json');
+    const off = p.run(['pulse-check', '--include-owner']);
+    expect(off.all).not.toMatch(/AUTO DEFER/);
+    expect(fs.existsSync(state)).toBe(false);
+    expect(p.find('A-RV1')).toBeUndefined();
+
+    p.setConfig({ autonomy: { transitions: 'safe' } });
+    const first = p.run(['pulse-check', '--include-owner']);
+    expect(first.all).toMatch(/AUTO DEFER A: .*review-item A --defer-all-L/);
+    const rest = p.find('A-RV1');
+    expect(rest, first.all).toMatchObject({ labels: ['review-rest'] });
+    expect(String(rest.mission)).toContain('reviewer#1:L1');
+    expect(String(rest.mission)).toContain('reviewer#1:L2');
+    const items = p.find().review_items ?? [];
+    expect(items.map((x) => x.key).sort()).toEqual(['reviewer#1:L1', 'reviewer#1:L2']);
+    expect(items.every((x) => x.status !== 'open')).toBe(true);
+    const entries = JSON.parse(fs.readFileSync(state, 'utf8')).entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'auto-defer-l', task_id: 'A', status: 'done' });
+
+    const second = p.run(['pulse-check', '--include-owner']);
+    expect(second.all).toMatch(/NOOP AUTO DEFER A: already handled/);
+    expect(second.all).not.toMatch(/AUTO DEFER A: .*--defer-all-L/);
+    expect(p.find('A-RV2')).toBeUndefined();
+    expect(JSON.parse(fs.readFileSync(state, 'utf8')).entries).toHaveLength(1);
+  });
+
+  it('auto receive: off writes no state for a qualifying delivery; with the key handled, safe gives NOOP and starts nothing', () => {
+    const p = project({ autonomy: { transitions: 'off' } });
+    const tip = p.g(['rev-parse', 'refs/heads/queue/A']);
+    expect(tip).toMatch(/^[0-9a-f]{40}$/);
+    p.report(`RESULT status=DONE branch=queue/A head=${tip.slice(0, 12)} commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n`);
+    const state = path.join(p.folder, 'auto-transitions.json');
+    const off = p.run(['pulse-check', '--include-owner']);
+    expect(off.all).toMatch(/receive A/);
+    expect(off.all).not.toMatch(/AUTO RECEIVE/);
+    expect(fs.existsSync(state)).toBe(false);
+    const entry = { schema: 'ravenseat.transition.v1', idempotency_key: `receive:A:${tip}`, kind: 'auto-receive', task_id: 'A', head_sha: tip, status: 'started', run: 'r-1' };
+    fs.writeFileSync(state, JSON.stringify({ schema: 'ravenseat.transition.v1', entries: [entry] }));
+    p.setConfig({ autonomy: { transitions: 'safe' } });
+    const on = p.run(['pulse-check', '--include-owner']);
+    expect(on.all).toMatch(/NOOP AUTO RECEIVE A: already handled/);
+    expect(on.all).not.toMatch(/AUTO RECEIVE A: receive started/);
+    expect(JSON.parse(fs.readFileSync(state, 'utf8')).entries).toEqual([entry]);
+  });
+});
