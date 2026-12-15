@@ -164,12 +164,20 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
 // The "Tools here" lines that only list package names (toolCatalog): a fix round leaves them out.
 const TOOL_LIST_LINE = /^- (?:npm run|devDependencies|node_modules\/\.bin): /;
 
-/** The tools block as when sections: whole for a first round, without the name lists for a fix round. */
+// The "Tools here" lines that name a gate or the targeted test command: test level lint leaves them out (HOTFIX-LEVEL-1).
+const TOOL_TEST_LINE = /^- (?:gates|targeted tests): /;
+
+/**
+ * The tools block as when sections: whole for a first round, without the name lists for a fix round. Inside each form
+ * the gate and targeted-test lines sit in a nested `tests` section, so test level lint drops them; with the flag on
+ * (every default mission) the filtered text is the same as before. A block with no name lists stays one static piece.
+ */
 function toolSections(tools) {
   const lines = String(tools).split('\n');
   const short = lines.filter((l) => !TOOL_LIST_LINE.test(l));
   if (short.length === lines.length) return [tools];
-  return ['<!-- when: fix -->', ...short, '<!-- /when -->', '<!-- when: !fix -->', tools, '<!-- /when -->'];
+  const gated = (list) => list.flatMap((l) => (TOOL_TEST_LINE.test(l) ? ['<!-- when: tests -->', l, '<!-- /when -->'] : [l]));
+  return ['<!-- when: fix -->', ...gated(short), '<!-- /when -->', '<!-- when: !fix -->', ...gated(lines), '<!-- /when -->'];
 }
 
 /**
@@ -197,15 +205,39 @@ const END = /^\s*<!--\s*\/(class|when)\s*-->\s*$/;
  *   security  class D+ or a `security` label: the three-line threat model
  */
 const DEFAULT_FLAGS = Object.freeze({ fix: false, gate: true, evidence: true, security: true });
+// HOTFIX-LEVEL-1: one more flag, `tests`, is on unless the mission's test level is lint. It is never in DEFAULT_FLAGS
+// and missionFlags only sets it (false) at test level lint, so every default mission keeps its flags and its text: an
+// absent name counts as on in whenHolds, so `<!-- when: tests -->` holds and `<!-- when: !tests -->` drops.
+
+/** The test levels a mission can have: `default` (the gates and targeted tests) and `lint` (the hotfix rules). */
+const TEST_LEVELS = Object.freeze(['default', 'lint']);
+// The header line a track block carries above its "## " heading (resume.js resumeBlock writes it at level lint).
+const TEST_LEVEL_LINE = /^TEST-LEVEL:\s*(\S+)\s*$/;
+
+/**
+ * The test level a track block's header asks for ('lint'), or 'default' when the header has none or an unknown one.
+ * Only header lines count (above the "## " heading): the mission text below cannot lower the test level. Pure.
+ * @param {string[]|string} header the lines above the "## " heading
+ */
+function testLevelOf(header) {
+  const lines = Array.isArray(header) ? header : String(header ?? '').split(/\r?\n/);
+  for (const l of lines) {
+    const m = TEST_LEVEL_LINE.exec(String(l ?? ''));
+    if (m && TEST_LEVELS.includes(m[1])) return m[1];
+  }
+  return 'default';
+}
 
 /**
  * The flags for one mission from its task and track block. Pure. With no task the metadata is unknown, so gate,
  * evidence and security stay on (the whole text); fix follows the block alone (resume.js writes the heading).
- * @param {{ task?: object|null, body?: string, cls?: string|null, evidenceLabels?: string[] }} o
+ * `testLevel` 'lint' adds `tests: false` (the gate and targeted-test sections drop, the lint rules come in).
+ * @param {{ task?: object|null, body?: string, cls?: string|null, evidenceLabels?: string[], testLevel?: string }} o
  */
-function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['visual'] } = {}) {
+function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['visual'], testLevel = 'default' } = {}) {
   const fix = FIX_ROUND_HEADING.test(String(body ?? ''));
-  if (!task || typeof task !== 'object') return { ...DEFAULT_FLAGS, fix };
+  const level = testLevel === 'lint' ? { tests: false } : {};
+  if (!task || typeof task !== 'object') return { ...DEFAULT_FLAGS, fix, ...level };
   const labels = Array.isArray(task.labels) ? task.labels.filter((x) => typeof x === 'string') : [];
   const wanted = Array.isArray(evidenceLabels) ? evidenceLabels : ['visual'];
   return {
@@ -213,6 +245,7 @@ function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['v
     gate: labels.includes('gate') || /^\s*Gate:/i.test(String(task.title ?? '')),
     evidence: wanted.some((l) => labels.includes(l)),
     security: cls === 'D+' || !CLASSES.includes(cls) || labels.includes('security'),
+    ...level,
   };
 }
 
@@ -220,7 +253,31 @@ function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['v
 function flagText(flags) {
   const f = { ...DEFAULT_FLAGS, ...(flags ?? {}) };
   const off = ['gate', 'evidence', 'security'].filter((k) => !f[k]);
-  return [f.fix ? 'fix round' : 'first round', off.length ? `no ${off.join(', ')}` : ''].filter(Boolean).join('; ');
+  return [f.fix ? 'fix round' : 'first round', off.length ? `no ${off.join(', ')}` : '', f.tests === false ? 'test level lint' : '']
+    .filter(Boolean)
+    .join('; ');
+}
+
+/**
+ * HOTFIX-LEVEL-1: the hotfix rules a mission at test level lint gets in place of its test steps (make-mission.mjs puts
+ * them in the per-track part, so a project's own template without the `tests` sections still gets them). Pure.
+ * @param {{ lint?: string[] }} [o] lint: the project's lint commands (from gates.quick); none named = "the project's lint"
+ * @returns {string}
+ */
+function lintLevelBlock({ lint = [] } = {}) {
+  const cmds = (Array.isArray(lint) ? lint : []).filter((x) => typeof x === 'string' && x.trim());
+  const run = cmds.length ? cmds.map((x) => CODE + x + CODE).join(', ') : "the project's lint command";
+  return [
+    '**Test level lint (hotfix rules, binding; they replace every test and gate step in this mission):**',
+    `- Run lint (${run}) and only the test files you add or change yourself, once, at the end, before the report.`,
+    '- No other tests, no full suite, no gates (no precheck, `--quick` or `--full`) and no repeated runs: the tests run',
+    '  once before push. A red lint or a red test file of your own: fix it, then run that one check again.',
+    '- On the RESULT line `gates=TARGETED` means: lint and your own test files green. A step elsewhere that asks for a',
+    '  green precheck or the targeted tests means the same at this level. Name what you ran in `track-result.md`; a check',
+    '  you could not run is `Not run: <check> (<reason>)`, never passed.',
+    '- Commit everything before you report; a check run of your own is never gate evidence. Never write the gate evidence',
+    '  or the queue files yourself.',
+  ].join('\n');
 }
 
 /** Does a `when:` condition list hold? Every word must: `x` is flags.x, `!x` its opposite; an unknown name counts as on. */
@@ -882,7 +939,7 @@ const CHECKLIST_HEADING = '## Before you deliver (checklist)';
  *   the task's client addendum (CX-SEC-1: a read-only Codex track is not told to commit or run the gates).
  * @returns {string}
  */
-function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task) } = {}) {
+function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task), testLevel = 'default' } = {}) {
   const list = (x, n) => {
     const l = Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : [];
     if (!l.length) return null;
@@ -910,7 +967,9 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
     `- [ ] Do not change${reads ? ` the reads (${reads}),` : ''} files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.`,
     '- [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.',
     acceptLine,
-    own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
+    testLevel === 'lint'
+      ? '- [ ] Verify (test level lint): lint green and only the test files you added or changed green, run once at the end; no gates, no other tests.'
+      : own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
     own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
     own('result', '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.'),
   ]
@@ -974,6 +1033,9 @@ module.exports = {
   splitProtocol,
   TRACK_PLACEHOLDER,
   DEFAULT_FLAGS,
+  TEST_LEVELS,
+  testLevelOf,
+  lintLevelBlock,
   missionFlags,
   flagText,
   classFromBlock,
