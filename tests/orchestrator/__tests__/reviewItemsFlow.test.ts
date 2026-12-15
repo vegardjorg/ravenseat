@@ -560,6 +560,46 @@ describe('items before the merge, closed without a commit (IN-10 #44, FB-1 #72, 
   });
 });
 
+// TOKEN-13 (review rest cicd-RV10): the open-item list prints one row per item and the close syntax once; the --map
+// hint only when two or more items fit.
+describe('the open-item list: one row per item, the close syntax once, --map at two or more (TOKEN-13)', () => {
+  const FIVE = [
+    'FINDINGS H=0 M=1 L=4',
+    'FINDING M1 M mechanical unchecked-error @ lib/A.ts:1 | the value is exported without a check',
+    'FINDING L1 L defer time-zone @ lib/A.ts:1 | the day boundary uses local time',
+    'FINDING L2 L before-merge - @ - | the new setting is missing from the docs table',
+    'FINDING L3 L defer naming @ lib/A.ts:2 | the helper name says less than it does',
+    'FINDING L4 L defer docs @ lib/A.ts:3 | the comment names the old flag',
+  ].join('\n');
+  const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+
+  it('5 open items print the syntax once with the --map hint; 1 open item prints it without', () => {
+    const p = reviewed({}, FIVE);
+    const l = p.run(['review-item', 'A']);
+    expect(l.code, l.all).toBe(0);
+    expect(l.out).toMatch(/A: 5 open of 5 review item/);
+    // One row per open item under the allowed kinds.
+    const rows = l.out.split('Allowed per open item:')[1]?.split('Close one item')[0] ?? '';
+    for (const k of ['M1', 'L1', 'L2', 'L3', 'L4']) expect(count(rows, new RegExp(`^  reviewer#1:${k}: `, 'gm'))).toBe(1);
+    // The close syntax once, not once per item.
+    expect(count(l.out, /^Close one item/gm)).toBe(1);
+    for (const kind of ['fixed', 'task', 'batch', 'rejected']) expect(count(l.out, new RegExp(`^  ${kind}: `, 'gm'))).toBe(1);
+    expect(count(l.out, /^ {2}close reviewer#1:/gm)).toBe(0);
+    expect(count(l.out, /--map "<item>=/g)).toBe(1);
+    expect(l.out).toMatch(/all or nothing; 5 items fit/);
+    // Four closed: one item left, so the bulk forms are not offered.
+    for (const k of ['L1', 'L2', 'L3', 'L4']) {
+      const c = p.run(['review-item', 'A', k, '--reject', 'false-positive', '--note', 'covered elsewhere']);
+      expect(c.code, c.all).toBe(0);
+    }
+    const one = p.run(['review-item', 'A']);
+    expect(one.code, one.all).toBe(0);
+    expect(one.out).toMatch(/A: 1 open of 5 review item/);
+    expect(count(one.out, /^Close one item/gm)).toBe(1);
+    expect(one.out).not.toMatch(/--map|Several at once/);
+  });
+});
+
 // TEST-CONSOL-1 scenario 2: one review (M1, L1, L2) closed with commits: a whole round (#1), then copies open again for a
 // fix in another file (#2: M2, L3) and for one map call (#3: M3, L4, L5, L6).
 describe('items closed with commits: a round, a fix in another file, a map (IN-10c #1, #2, #3)', () => {
