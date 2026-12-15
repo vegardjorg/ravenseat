@@ -4,6 +4,7 @@
 // (1) The default branch diff reader (lib/logic/conflicts.js gitDiffReader) on a real repo: a review task owning 3
 //     files whose branch changed 2 holds those 2; after the branch is merged into main it holds none; the heads are read
 //     from the ref files (also packed-refs), and `git diff` runs once per (base head, branch head) pair.
+//     CLAIM-SSOT-1: with its branch deleted after the merge (merge_commit in main) it holds none, else its whole list.
 // (2) `ravenseat resume <id>` of a shrunk review task refuses with exit 1 when another active task owns one of its full
 //     owned_files (it claims the full list again with a conflict check).
 // REMINDER: the change that wires the claim check into cli/run.mjs cmdResume (the LOCK-SHRINK-1 WIRE line) sets
@@ -125,6 +126,28 @@ describe('the default branch diff reader on a real repo (LOCK-SHRINK-1)', () => 
     const r = { ...reviewTask(['a.txt', 'b.txt']), branch: 'queue/NOT-THERE' };
     expect(C.claimOf(r, Date.now())).toEqual(['a.txt', 'b.txt']);
     expect(C.claimDiffRuns()).toBe(0);
+  });
+
+  // CLAIM-SSOT-1 (gitMergedReader): SETTINGS-CUT-B's branch was deleted after its merge and it held all 89 files again.
+  it('a merged task whose branch is gone holds none; not merged, no merge_commit or an unknown commit: the full list', () => {
+    const { repo, g } = repoWith('main', ['a.txt']);
+    process.env.QUEUE_GIT = repo;
+    delete process.env.RAVENSEAT_CLAIM_SHRINK;
+    const owned = ['a.txt', 'b.txt'];
+    const tip = g('rev-parse', 'queue/R');
+    // Deleted before any merge: the commit is not in main, so the task holds its whole list.
+    g('branch', '-q', '-D', 'queue/R');
+    C.setClaimDiffReader(null);
+    expect(C.claimOf({ ...reviewTask(owned), merge_commit: tip }, Date.now())).toEqual(owned);
+    // Merged into main, the branch gone: it holds none.
+    g('merge', '-q', '--no-ff', '--no-edit', tip);
+    const mergeCommit = g('rev-parse', 'HEAD');
+    C.setClaimDiffReader(null);
+    expect(C.claimOf({ ...reviewTask(owned), merge_commit: mergeCommit }, Date.now())).toEqual([]);
+    expect(C.effectiveClaims({ ...reviewTask(owned), merge_commit: mergeCommit })).toEqual([]);
+    // No merge_commit: nothing says it was merged. A commit git does not know: a git error. Both fail closed.
+    expect(C.claimOf(reviewTask(owned), Date.now())).toEqual(owned);
+    expect(C.claimOf({ ...reviewTask(owned), merge_commit: 'f'.repeat(40) }, Date.now())).toEqual(owned);
   });
 
   it('RAVENSEAT_CLAIM_SHRINK=off keeps the old rule (full claim)', () => {
