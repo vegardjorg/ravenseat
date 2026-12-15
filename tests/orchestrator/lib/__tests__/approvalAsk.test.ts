@@ -279,6 +279,30 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     expect(AA.overrideFinding(`${limit} && ${R} show Q-1`, WORK_SAID)).toBeNull();
     expect(AA.overrideFinding(`${limit} && ${R} merge Q-1 --allow-guard`, WORK_SAID)?.decision).toBe('ask');
   });
+  // Fix round 3 (H1): the allow skips Claude Code's own prompt for the whole line, so it is given only for a bare line.
+  it.each([
+    `NODE_OPTIONS="--import=data:text/javascript,1" ${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `FOO=1 ${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `./${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `tools/${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} > .claude/settings.json`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} 2>&1`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} <<EOF\nx\nEOF`,
+    `${R} limit maxConcurrent $N --by owner ${SAID}`,
+    `${R} limit maxConcurrent "$(echo 3)" --by owner ${SAID}`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} &`,
+  ])('H1: no owner-line allow for a line that is not bare argv: %s', (command) => {
+    expect(AA.overrideFinding(command, WORK_SAID)?.decision).not.toBe('allow');
+  });
+  it('H1: the plain limit call keeps its allow; bareOwnerLine reads quotes as literal', () => {
+    expect(AA.overrideFinding(`${R} limit maxConcurrent 3 --by owner ${SAID}`, WORK_SAID)).toMatchObject({ decision: 'allow' });
+    expect(AA.bareOwnerLine(`${R} limit x 3 --owner-said 'a > b; $c'`, 1)).toBe(true);
+    expect(AA.bareOwnerLine(`${R} limit x 3 --owner-said "a > b"`, 1)).toBe(true);
+    expect(AA.bareOwnerLine(`${R} limit x 3 --owner-said "a $b"`, 1)).toBe(false);
+    expect(AA.bareOwnerLine(`${R} limit x 3; ${R} limit y 4`, 2)).toBe(true);
+    expect(AA.bareOwnerLine(`${R} limit x 3; ${R} limit y 4`, 1)).toBe(false);
+    expect(AA.bareOwnerLine(`(${R} limit x 3)`, 1)).toBe(false);
+  });
   it('the line passes only its own call: a second override in the same line still asks', () => {
     const f = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK_SAID);
     expect(f?.rule).toBe('override-flag');
@@ -1404,6 +1428,13 @@ describe('PERM-12D: timeBudgetAnswer', () => {
   ])('a push, deploy, gh or override line asks as before: %s', (command) => {
     expect(AA.timeBudgetAnswer(command, TEXT)).toEqual({ decision: 'ask', reason: TEXT });
   });
+  it('L1: once the budget ran out an allow is not kept (the time-budget answer); deny and ask stand', () => {
+    expect(AA.keepsDecisionAfterBudget('allow', 'git rev-parse')).toBe(false);
+    expect(AA.keepsDecisionAfterBudget('allow', null)).toBe(true);
+    expect(AA.keepsDecisionAfterBudget('deny', 'git rev-parse')).toBe(true);
+    expect(AA.keepsDecisionAfterBudget('ask', 'git rev-parse')).toBe(true);
+    expect(AA.keepsDecisionAfterBudget(undefined, 'git rev-parse')).toBe(false);
+  });
   it('the critical list names every item an owner line never passes', () => {
     for (const item of ['push', 'deploy', 'migration', 'prod', 'gh-write', 'outbound-github', 'permission-grant', 'override-weaken',
       'override-flag', 'owner-record', 'config-error', 'protected-file-grant', 'away-line'])
@@ -1423,6 +1454,14 @@ describe('PERM-12D: timeBudgetAnswer', () => {
       ['Q-1', '--json', '{oops'],
       ['Q-1', '--add-files', '$(cat list)'],
       ['Q-1', '--add-files', 'C:/elsewhere/x.ts'],
+      // Fix round 3 (M1): the edit CLI expands globs, so a glob value is a protected grant (fail closed).
+      ['Q-1', '--files', '**'],
+      ['Q-1', '--add-files', 'plugin/scripts/**'],
+      ['Q-1', '--add-files', '**/hook-push-guard.mjs'],
+      ['Q-1', '--add-files', 'src/a?.ts'],
+      ['Q-1', '--add-files', 'src/[ab].ts'],
+      ['Q-1', '--add-files', 'src/{a,b}.ts'],
+      ['Q-1', '--json', '{"owned_files":["**/*.mjs"]}'],
     ])
       expect(AA.editGrantsProtected(args), args.join(' ')).toBe(true);
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'lib/special.ts'], ['lib/special.ts'])).toBe(true);

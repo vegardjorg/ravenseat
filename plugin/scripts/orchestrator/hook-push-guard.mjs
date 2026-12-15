@@ -966,7 +966,9 @@ if (!AS_LIBRARY) {
         }
         writeThenExit(JSON.stringify(out));
       };
-      if (r.decision) return void answerWith(r.decision, r.reason, r.rule, r.guard, r.pkg);
+      // PERM-12D fix round 3 (L1): an allow found after the budget ran out is not kept; the time-budget answer below.
+      if (require('./lib/approvalAsk.js').keepsDecisionAfterBudget(r.decision, budgetOut))
+        return void answerWith(r.decision, r.reason, r.rule, r.guard, r.pkg);
       // A broken config and the main session: the plain exit, no other rule ran.
       if (r.plain) process.exit(0);
       // Cut off with no finding: never a silent pass. A queue agent is denied. PERM-12D (owner 15.12): the main session is

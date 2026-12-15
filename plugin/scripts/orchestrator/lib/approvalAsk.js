@@ -527,11 +527,48 @@ function editGrantsProtected(args, extra = []) {
     }
     return files.some((p) => {
       const n = String(p).trim().replace(/\\/g, '/');
-      return n.includes('\0') || (n !== '' && (MG.isProtected(n, list) || /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n)));
+      // Fix round 3 (M1): the edit CLI expands a glob into owned_files (taskEdit.mjs OWN-3), so a glob value could match a
+      // protected file this literal check never sees: any glob character counts as a protected grant (fail closed).
+      return n.includes('\0') || /[*?[\]{}]/.test(n) || (n !== '' && (MG.isProtected(n, list) || /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n)));
     });
   } catch {
     return true; // error-ignored: unknown files, so the grant keeps its dialog
   }
+}
+
+/**
+ * PERM-12D fix round 3 (H1): true only when every segment of the line is the bare CLI word followed by plain argv: no
+ * env assignment before it, no path in the command word (`./ravenseat`), no redirection or here-doc (`> file`, `<<EOF`),
+ * no substitution (`$x`, `$(…)`, backticks, also inside double quotes), no escape, pipe or background `&`. The owner
+ * line's explicit allow skips Claude Code's own prompt for the whole line, so any other shape falls through to the
+ * normal rules (fail closed). Single-quoted text is literal; double-quoted text may hold anything but `$` and backticks.
+ * @param {string} text the whole line
+ * @param {number} count how many commands the reading found (each segment must be one of them)
+ */
+function bareOwnerLine(text, count) {
+  const segs = SC.segments(String(text ?? ''), true);
+  if (!segs.length || segs.length !== count) return false;
+  for (const s of segs) {
+    if (s.afterPipe || s.afterAmp || s.openParen) return false;
+    const t = s.text;
+    // The command word exactly as the CLI's name: no env prefix, no path, no quotes, no extension.
+    if (!NAMES.isCliName(t.split(/\s/)[0])) return false;
+    let quote = null;
+    for (const c of t) {
+      if (quote === "'") {
+        if (c === "'") quote = null;
+      } else if (quote === '"') {
+        if (c === '"') quote = null;
+        else if (c === '$' || c === '`' || c === '\\') return false;
+      } else if (c === "'" || c === '"') quote = c;
+      else if ('<>$`\\|&*?[]{}~'.includes(c)) return false;
+    }
+    if (quote) return false;
+  }
+  // The separators too: only `;`, `&&`, `||` and newlines between the segments (no `(`, `{`, `$(`, backtick, a single
+  // `&` or `|`, also a trailing one, which leaves no segment after it).
+  const bare = String(text).replace(/'[^']*'|"[^"$`\\]*"/g, '');
+  return !/[(){}`]|(^|[^&])&(?!&)|(^|[^|])\|(?!\|)/.test(bare);
 }
 
 /**
@@ -1232,6 +1269,16 @@ const CRITICAL_SHAPED = [
 ];
 
 /**
+ * PERM-12D fix round 3 (L1): whether the hook keeps a decision it found once the time budget ran out. A deny or an ask
+ * stands (each is at least as strict as the time-budget answer); an allow does not, since the checks after the cut-off
+ * step never ran, so the hook gives the time-budget answer instead. Pure.
+ * @param {string|null|undefined} decision @param {string|null|undefined} budgetOut the step the budget ran out in
+ */
+function keepsDecisionAfterBudget(decision, budgetOut) {
+  return Boolean(decision) && !(budgetOut && decision === 'allow');
+}
+
+/**
  * PERM-12D (owner 15.12, 16 time-budget asks in a week): the main session's answer when the push guard ran out of its
  * time budget before it found anything. A line that looks like a push, a deploy, a gh call or an override (the shapes the
  * guard already tests) still asks, as before; any other line is denied with one line to run it again (fail closed, no
@@ -1362,7 +1409,16 @@ function findingOf(
   // PERM-12D: a line made only of owner calls that passed on the owner's latest chat line, one of them a LINE_ONLY
   // command (limit, which no allow rule covers): the guard's explicit allow, so Claude Code's own prompt does not ask
   // again. Only when the reading saw every part of the line and nothing else is on it.
-  if (!texts.length && lineOnlyPassed && !cleanOnly && !unread.length && passed === read.commands.length && SC.fullyRead(text, read))
+  // Fix round 3 (H1): only for a bare line (bareOwnerLine): an allow skips Claude Code's own prompt for the whole line.
+  if (
+    !texts.length &&
+    lineOnlyPassed &&
+    !cleanOnly &&
+    !unread.length &&
+    passed === read.commands.length &&
+    SC.fullyRead(text, read) &&
+    bareOwnerLine(text, passed)
+  )
     return {
       decision: 'allow',
       rule: 'owner-line',
@@ -2194,6 +2250,8 @@ module.exports = {
   CRITICAL,
   LINE_ONLY,
   timeBudgetAnswer,
+  keepsDecisionAfterBudget,
+  bareOwnerLine,
   callKey,
   editGrantsProtected,
   OWNER_SAID_FLAG,
