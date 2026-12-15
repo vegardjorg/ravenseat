@@ -217,4 +217,32 @@ describe('RECEIVE-SNAPSHOT-1: receive binds the package to the tip it started wi
     expect(diff).toContain('lib/A.ts');
     expect(diff).not.toContain('lib/BASE.ts');
   });
+
+  it('RECEIVE-SNAPSHOT-1 (review M1): a tag named like the base never becomes the pinned base; the secret scan still finds the key', () => {
+    const p = project({ gates: { quick: ['node -e "process.exit(0)"'] }, secretScan: { atReceive: true } });
+    // The built-in patterns, whatever is on PATH (the wiring is under test, not gitleaks' rules).
+    (p.env as Record<string, string | undefined>).QUEUE_SECRET_SCANNER = 'builtin';
+    const key = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'OK.ts'), `export const token = '${key}';\n`);
+    p.g(['add', '--', 'lib/OK.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'key'], p.worktree);
+    const keyCommit = p.tip();
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 2;\n');
+    p.g(['add', '--', 'lib/A.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'after the key'], p.worktree);
+    const forkPoint = p.g(['merge-base', 'refs/heads/develop', 'queue/A']);
+    // A tag named develop at the track's key commit: the bare name resolves to it before refs/heads/develop, so a base
+    // pinned by the bare name would scan only the last commit and miss the key.
+    p.g(['tag', 'develop', keyCommit]);
+    p.report('A', REPORT);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out + r.error).toBe(0);
+    const t = p.find();
+    expect(t.review_sha).toBe(p.tip());
+    expect(t.review_base).toBe(forkPoint);
+    expect(fs.readFileSync(path.join(p.scratch, 'rev-A', 'diff.patch'), 'utf8')).toContain('lib/OK.ts');
+    expect(r.out).toMatch(/SECRET: .*lib\/OK\.ts:1 \(github-token\)/);
+    expect(r.out).not.toContain(key);
+    expect(((t.blocks ?? []) as { code: string; to?: string }[]).find((b) => !b.to)?.code).toBe('secret-found');
+  });
 });

@@ -136,7 +136,9 @@ export function receiveIntake() {
   // commit ids; the diff, the files, the gates, the package and the record all read these, never the branch name again.
   const pinTip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   if (!pinTip) die(`${id}: git could not read the tip of ${branch}. Nothing changed; run ${CLI} receive ${id} again.`);
-  const pinBase = git(['rev-parse', '--verify', `${BASE}^{commit}`]);
+  // The full ref, never the bare name: git resolves refs/tags/<name> before refs/heads/<name>, so a tag named like the
+  // base (refs are shared across worktrees) would pin the track's own tip and empty the diff and the secret scan.
+  const pinBase = git(['rev-parse', '--verify', `refs/heads/${BASE}^{commit}`]);
   const pinMergeBase = pinBase ? git(['merge-base', pinBase, pinTip]) : null;
   const scope = `${pinBase ?? BASE}...${pinTip}`;
   const folder = path.join(scratch, `rev-${id}`);

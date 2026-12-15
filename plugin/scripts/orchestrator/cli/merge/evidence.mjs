@@ -597,7 +597,7 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
   if (GB.mode() === 'warn') GB.stopDetail(FOLDER, GIT_ROOT, { ravenseat: CLI });
   // RECEIVE-SNAPSHOT-1: a commit during the run: the result is about a tip that is no longer the delivery.
   stopOnMovedPin(o.id, pin);
-  const found =GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
+  const found = GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
   // Written by THIS run (not before it started; a second of slack for the clock's resolution), or none.
   const entry = found && Date.parse(found.time) >= t0 - 1000 ? found : null;
   // What the run covered, in a short phrase (lib/gateEvidence.js coverageLine): a sha does not name everything it saw.
