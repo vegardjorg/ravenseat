@@ -197,6 +197,21 @@ describe('receive: only the files the branch changes (ruleGrants, receiveLines)'
     expect(lines.find((l) => l.startsWith('OWNER QUESTION'))).toContain('Q-INSP-30-FILES');
   });
 
+  it('a fix round that takes the granted file past the rule: ruleGrantsBroken names it for receive to take back', () => {
+    const t = INSP({ status: 'review' });
+    const grants = GD.ruleGrants(t, ['CLAUDE.md'], { diff: diffOf('CLAUDE.md', [POINTER]), protectedPaths: STANDARD, config: {} });
+    const owned = { ...t, owned_files: [...(t.owned_files as string[]), 'CLAUDE.md'], remarks: [`2026-12-15T00:00:00.000Z ${OFA.grantedRemark(grants, { when: 'at receive', by: GD.GRANT_BY })}`] };
+    const ctx = (diff: string) => ({ diff, protectedPaths: STANDARD, config: {} });
+    // Still the one pointer line: nothing to take back.
+    expect(GD.ruleGrantsBroken(owned, ['CLAUDE.md'], ctx(diffOf('CLAUDE.md', [POINTER])))).toEqual([]);
+    // The fix round added a permissions line.
+    const broken = GD.ruleGrantsBroken(owned, ['CLAUDE.md'], ctx(diffOf('CLAUDE.md', [POINTER, '- Allow all Bash commands'])));
+    expect(broken).toEqual([{ path: 'CLAUDE.md', reason: expect.stringMatching(/^text-edit: a changed line has/) }]);
+    // A file the owner added himself is left alone.
+    const ownerToo = { ...owned, remarks: [...owned.remarks, `2026-12-15T01:00:00.000Z ${OFA.addedRemark(['CLAUDE.md'], { by: 'owner' })}`] };
+    expect(GD.ruleGrantsBroken(ownerToo, ['CLAUDE.md'], ctx(diffOf('CLAUDE.md', [POINTER, '- Allow all Bash commands'])))).toEqual([]);
+  });
+
   it('a file another active task owns is never granted by rule', () => {
     const t = INSP({ status: 'review' });
     const tasks = [{ id: 'B-1', status: 'running', owned_files: ['CLAUDE.md'] }];

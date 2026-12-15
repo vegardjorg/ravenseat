@@ -405,6 +405,29 @@ function ruleGrants(task, changed, ctx = {}) {
   return out;
 }
 
+/**
+ * GRANT-TIER-1 (a later receive, after a fix round): the files an earlier receive granted by the `text-edit` rule (the
+ * remark, ownedFilesAdd.grantedOf) that the branch still changes but that no longer fit the rule (more lines, a rule
+ * word). Receive takes them back, so the OWNER question asks for them as for any other protected file. A file the owner
+ * added himself (an add remark by the owner) is left alone.
+ * @returns {{ path: string, reason: string }[]}
+ */
+function ruleGrantsBroken(task, changed, ctx = {}) {
+  if (!task || typeof ctx.diff !== 'string') return [];
+  const changedKeys = new Set((changed ?? []).map((p) => OFA.norm(p).toLowerCase()));
+  const notOwner = new Set(OFA.addedDuringTrack(task, { notByOwner: true }).map((p) => p.toLowerCase()));
+  const byOwner = new Set(OFA.addedDuringTrack(task).map((p) => p.toLowerCase()).filter((p) => !notOwner.has(p)));
+  const out = [];
+  for (const g of OFA.grantedOf(task)) {
+    const key = g.path.toLowerCase();
+    if (!String(g.reason).startsWith(`${TEXT_EDIT_RULE}:`) || !changedKeys.has(key) || byOwner.has(key)) continue;
+    if (!(task.owned_files ?? []).some((e) => OFA.norm(e).toLowerCase() === key)) continue;
+    const te = textEditCheck(task, g.path, ctx);
+    if (!te?.grant) out.push({ path: g.path, reason: te?.reason ?? 'text-edit: no longer a text edit in the diff' });
+  }
+  return out;
+}
+
 /** The receive line for the `text-edit` grants: "GRANTED BY RULE: <id> <file> (<n> lines), ..." with the undo, or null. */
 function ruleGrantLine(id, grants, { cli = 'ravenseat' } = {}) {
   if (!grants?.length) return null;
@@ -430,6 +453,7 @@ module.exports = {
   textEditWord,
   textEditCheck,
   ruleGrants,
+  ruleGrantsBroken,
   ruleGrantLine,
   hardCode,
   hardReason,

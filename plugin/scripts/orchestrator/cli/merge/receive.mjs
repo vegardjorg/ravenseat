@@ -390,31 +390,48 @@ function claimLines({ id, o0, branch, result }) {
  * ruleGrants: a small text edit to CLAUDE.md, CLAUDE.queue.md or a docs/ Markdown file the mission names) to the
  * task's owned_files, without the owner. Logged as every automatic grant (the remark by auto-grant, a
  * "files-auto-granted" time row) and as a changelog entry, so `ravenseat undo` takes it back. Decided again under the
- * lock. Updates o0 too, so the ownership lines after it read the task as the queue now has it. Returns the lines.
+ * lock. A file an earlier receive granted by the rule that the branch now changes beyond it (a fix round added lines
+ * or a rule word) is taken back (ruleGrantsBroken), so the OWNER question below asks for it. Updates o0 too, so the
+ * ownership lines after it read the task as the queue now has it. Returns the lines.
  */
 function grantByRule(o0, changedNames, { diff, protectedPaths }) {
   const GD = require('./lib/grantDecision.js');
   const OFA = require('./lib/ownedFilesAdd.js');
   const ctx = (tasks) => ({ diff, tasks, protectedPaths, config: CONFIG });
-  if (!GD.ruleGrants(o0, changedNames, ctx(read().tasks ?? [])).length) return [];
-  let applied = [];
+  const pending = (o, tasks) => ({ grants: GD.ruleGrants(o, changedNames, ctx(tasks)), broken: GD.ruleGrantsBroken(o, changedNames, ctx(tasks)) });
+  const first = pending(o0, read().tasks ?? []);
+  if (!first.grants.length && !first.broken.length) return [];
+  let applied = { grants: [], broken: [] };
   try {
     editLogged('grant-by-rule', (queue) => {
       const o = (queue.tasks ?? []).find((x) => x.id === o0.id);
-      const again = o ? GD.ruleGrants(o, changedNames, ctx(queue.tasks)) : [];
-      if (!again.length) return;
-      o.owned_files = [...(o.owned_files ?? []), ...again.map((g) => g.path)];
-      o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${new Date().toISOString()} ${OFA.grantedRemark(again, { when: 'at receive', by: GD.GRANT_BY })}`];
+      if (!o) return;
+      const now = pending(o, queue.tasks);
+      if (!now.grants.length && !now.broken.length) return;
+      const at = new Date().toISOString();
+      const gone = new Set(now.broken.map((b) => b.path.toLowerCase()));
+      o.owned_files = [...(o.owned_files ?? []).filter((e) => !gone.has(OFA.norm(e).toLowerCase())), ...now.grants.map((g) => g.path)];
+      o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : [])];
+      if (now.grants.length) o.remarks.push(`${at} ${OFA.grantedRemark(now.grants, { when: 'at receive', by: GD.GRANT_BY })}`);
+      if (now.broken.length) o.remarks.push(`${at} rule grant taken back at receive: ${now.broken.map((b) => `${b.path} [${b.reason}]`).join('; ')}`);
       o0.owned_files = [...o.owned_files];
       o0.remarks = [...o.remarks];
-      applied = again;
+      applied = now;
     });
   } catch (e) {
     return [`WARNING: ${o0.id}: the text-edit grant was not written (${String(e?.message ?? e)}); receive again.`];
   }
-  if (!applied.length) return [];
-  logTime(o0.id, require('./lib/autoAgreed.js').FILES_GRANTED_EVENT, `rule text-edit at receive: ${applied.map((g) => `${g.path} (${g.lines} lines)`).join(', ')}`);
-  return [GD.ruleGrantLine(o0.id, applied, { cli: CLI })];
+  const lines = [];
+  if (applied.grants.length) {
+    logTime(o0.id, require('./lib/autoAgreed.js').FILES_GRANTED_EVENT, `rule text-edit at receive: ${applied.grants.map((g) => `${g.path} (${g.lines} lines)`).join(', ')}`);
+    lines.push(GD.ruleGrantLine(o0.id, applied.grants, { cli: CLI }));
+  }
+  if (applied.broken.length)
+    lines.push(
+      `TAKEN BACK: ${o0.id} ${applied.broken.map((b) => `${b.path} (${b.reason})`).join(', ')}: granted by rule at an earlier receive, ` +
+        'but the branch now changes it beyond the text-edit rule, so the owner decides it (the OWNER line below).',
+    );
+  return lines;
 }
 
 export function receivePackage({
