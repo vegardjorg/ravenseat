@@ -23,9 +23,9 @@ describe('LOCAL-RISK-1 A1: a low-risk E2E file is left out locally, but runs whe
   it('the standard run leaves out the low and the non-smoke flow files, and counts them per tier', () => {
     const r = riskExcludes({ env: {}, argv: [], root: ROOT, ...fake });
     expect(r.files).toEqual([LOW, FLOW]);
-    expect(r.byTier).toEqual({ low: 1, flow: 1 });
+    expect(r.byTier).toEqual({ low: 1, flow: 1, heavy: 0 });
     expect(heavyE2eLine(r.files.length, r.byTier)).toBe(
-      'GATE PARTIAL: 2 low-risk E2E files run in CI (low 1, flow 1; every core file runs here); RAVENSEAT_FULL_E2E=1 includes them locally',
+      'GATE PARTIAL: 2 low-risk E2E files run in CI (low 1, flow 1, heavy core 0); RAVENSEAT_FULL_E2E=1 includes them locally',
     );
   });
   it('a file named on the command line runs (targeted run, red-file rerun), also as an absolute path', () => {
@@ -49,7 +49,7 @@ describe('LOCAL-RISK-1 A2: an E2E file the list does not name counts as core and
     expect(riskExcludes({ env: {}, argv: [], root: ROOT, ...fake, riskText: '{ broken' }).files).toEqual([]);
     expect(riskTier(LOW, parseRisk('{ broken'))).toBe('core');
   });
-  it('core wins over low and flow: security, guard, merge, lock, evidence, push, hook and store files stay local', () => {
+  it('core wins over low and flow: security, guard, merge, lock, evidence, push, hook and store files are core', () => {
     for (const f of [
       'tests/orchestrator/lib/__tests__/settingsPermissionSync.test.ts',
       'tests/orchestrator/lib/__tests__/costGuard.test.ts',
@@ -82,6 +82,18 @@ describe('LOCAL-RISK-1 A2: an E2E file the list does not name counts as core and
     const keep = slow.filter((f) => /uard|ecret|erge|ock|vidence|ush|ook/.test(f.split('/').pop()));
     expect(keep.length).toBeGreaterThan(5);
     for (const f of keep) expect(riskTier(f, REAL), f).toBe('core');
+  });
+  it('owner 16.12 (round 2): a heavy core file (slow list 45 s or more) runs in CI only; light core, smoke and named files stay', () => {
+    const BASE = 'tests/orchestrator/__tests__/queueBaseGate.test.ts';
+    const WAIT = 'tests/orchestrator/__tests__/waitModeFlow.test.ts';
+    const slowText = JSON.stringify({ files: [{ file: BASE, medianSec: 299 }, { file: WAIT, medianSec: 110 }, { file: NEW, medianSec: 44 }] });
+    const opts = { env: {}, argv: [], root: ROOT, ...fake, slowText, files: [BASE, WAIT, NEW] };
+    expect(REAL.heavyCoreToCi).toBe(true);
+    expect(riskExcludes(opts)).toEqual({ files: [BASE], byTier: { low: 0, flow: 0, heavy: 1 } });
+    expect(riskExcludes({ ...opts, argv: ['run', BASE] }).files).toEqual([]);
+    expect(riskExcludes({ ...opts, env: { RAVENSEAT_FULL_E2E: '1' } }).files).toEqual([]);
+    const off = JSON.stringify({ ...JSON.parse(fake.riskText), heavyCoreToCi: false });
+    expect(riskExcludes({ ...opts, riskText: off }).files).toEqual([]);
   });
   it('globs: * stays in one folder, ** crosses folders', () => {
     expect(globRegExp('a/*.test.ts').test('a/b.test.ts')).toBe(true);

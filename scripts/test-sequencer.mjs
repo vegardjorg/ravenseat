@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONSISTENCY_TESTS, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
+import { CONSISTENCY_TESTS, HEAVY_E2E_SEC, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
 import { isUnitFile } from './test-pools.mjs';
 
 // TEST-EFF-2: the time table (slowTimes, shardEstimate) lives in test-changed.mjs, so its --list estimate and the shard
@@ -114,7 +114,7 @@ export function parseRisk(text) {
   }
   const globs = (k) => (Array.isArray(raw[k]) ? raw[k].filter((g) => typeof g === 'string' && g).map(globRegExp) : []);
   const smoke = Array.isArray(raw.flowSmoke) ? raw.flowSmoke.filter((g) => typeof g === 'string') : [];
-  return { core: globs('core'), low: globs('low'), flow: globs('flow'), flowSmoke: new Set(smoke) };
+  return { core: globs('core'), low: globs('low'), flow: globs('flow'), flowSmoke: new Set(smoke), heavyCoreToCi: raw.heavyCoreToCi === true };
 }
 
 /**
@@ -160,15 +160,26 @@ function isE2eFile(file, root) {
   }
 }
 
+/** The slow list's medians (file -> seconds); a missing or broken list gives an empty map. */
+function slowMap(slowText, root) {
+  try {
+    return slowTimes(slowText ?? fs.readFileSync(path.join(root, SLOW_LIST), 'utf8'));
+  } catch {
+    return new Map(); // error-ignored: no slow list, no core file counts as heavy
+  }
+}
+
 /**
- * The E2E files a local standard run leaves out, with the count per tier: { files, byTier: { low, flow } }. A `low` or a
- * non-smoke `flow` file is left out, except one a path on the command line names (a targeted `vitest run <file>`, a red
- * file's rerun; test-changed runs with RAVENSEAT_FULL_E2E=1, so its pick always runs). None in CI (CI set) or with
- * RAVENSEAT_FULL_E2E=1: there every file runs. `riskText` (read when null), `files` (walked when null) and `isE2e` (reads
- * the file when null) are for the tests. Pure apart from those reads.
+ * The E2E files a local standard run leaves out, with the count per tier: { files, byTier: { low, flow, heavy } }. A
+ * `low` or a non-smoke `flow` file is left out; with the list's heavyCoreToCi (owner 16.12) also a `core` file whose
+ * slow-e2e.json median is HEAVY_E2E_SEC or more (`heavy`; a flow smoke file always stays). Never one a path on the
+ * command line names (a targeted `vitest run <file>`, a red file's rerun; test-changed runs with RAVENSEAT_FULL_E2E=1, so
+ * its pick always runs). None in CI (CI set) or with RAVENSEAT_FULL_E2E=1: there every file runs. `riskText`, `slowText`
+ * (read when null), `files` (walked when null) and `isE2e` (reads the file when null) are for the tests. Pure apart from
+ * those reads.
  */
-export function riskExcludes({ env = process.env, argv = process.argv.slice(2), root = ROOT, riskText = null, files = null, isE2e = null } = {}) {
-  const none = { files: [], byTier: { low: 0, flow: 0 } };
+export function riskExcludes({ env = process.env, argv = process.argv.slice(2), root = ROOT, riskText = null, slowText = null, files = null, isE2e = null } = {}) {
+  const none = { files: [], byTier: { low: 0, flow: 0, heavy: 0 } };
   if (env.CI || env[FULL_E2E_ENV] === '1') return none;
   let text = riskText;
   if (text == null) {
@@ -181,11 +192,13 @@ export function riskExcludes({ env = process.env, argv = process.argv.slice(2), 
   const risk = parseRisk(text);
   const named = namedPaths(argv, root);
   const e2e = isE2e ?? ((f) => isE2eFile(f, root));
-  const byTier = { low: 0, flow: 0 };
+  const slow = risk.heavyCoreToCi ? slowMap(slowText, root) : new Map();
+  const byTier = { low: 0, flow: 0, heavy: 0 };
   const out = [];
   for (const file of files ?? e2eCandidates(root)) {
-    const tier = riskTier(file, risk);
-    if (tier !== 'low' && tier !== 'flow') continue;
+    let tier = riskTier(file, risk);
+    if (tier === 'core' && Number(slow.get(file)) >= HEAVY_E2E_SEC) tier = 'heavy';
+    if (tier !== 'low' && tier !== 'flow' && tier !== 'heavy') continue;
     if (named.some((n) => file.includes(n) || n.endsWith(file))) continue;
     if (!e2e(file)) continue;
     byTier[tier]++;
@@ -229,7 +242,7 @@ export function runExcludes({ argv = process.argv.slice(2), phase = globalThis[P
 
 /** The one line a run that leaves E2E files out prints (informative only), with the count per tier. */
 export function heavyE2eLine(count, byTier = null) {
-  const tiers = byTier ? ` (low ${byTier.low ?? 0}, flow ${byTier.flow ?? 0}; every core file runs here)` : '';
+  const tiers = byTier ? ` (low ${byTier.low ?? 0}, flow ${byTier.flow ?? 0}, heavy core ${byTier.heavy ?? 0})` : '';
   return `GATE PARTIAL: ${count} low-risk E2E files run in CI${tiers}; ${FULL_E2E_ENV}=1 includes them locally`;
 }
 
