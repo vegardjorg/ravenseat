@@ -370,6 +370,40 @@ describe('the review binding: tip, commit and round', () => {
     expect(R.mergeGate({ ...round1, review_items: [{ ...other, also: ['reviewer#1:H1'] }] }, { tip: A, reports: [own] }).high).toEqual([]);
   });
 
+  it('GATE-ROUND-1 (FR-89): round 2 repeating round 1 closed H1 merges; a new open H in round 2 stops', () => {
+    const h1 = 'FINDING H1 H fix-round access-control @ src/a.ts:7 | no check';
+    const r1 = report(`FINDINGS H=1 M=0 L=0\n${h1}`);
+    const first = R.mergeItems([], R.itemsFromReport(r1, { reviewer: 'reviewer', round: 1, sha: A }), { now: NOW }).items;
+    const closed = first.map((x: object) => ({ ...x, status: 'closed', disposition: { kind: 'fixed', ref: B } }));
+    // Round 2 repeats H1 at the same place: it joins the round-1 item as `also`, no new item.
+    const repeat = report(`FINDINGS H=1 M=0 L=0\n${h1}`);
+    const r2own = { type: 'reviewer', time: at(T2, 2), report: repeat, bound: { sha: B, round: 2 } };
+    const joined = R.mergeItems(closed, R.itemsFromReport(repeat, { reviewer: 'reviewer', round: 2, sha: B }), { now: NOW });
+    expect(joined.added).toHaveLength(0);
+    expect(joined.items).toHaveLength(1);
+    expect(joined.items[0]).toMatchObject({ key: 'reviewer#1:H1', also: ['reviewer#2:H1'], status: 'closed' });
+    expect(R.mergeGate({ ...round2, review_items: joined.items }, { tip: B, reports: [r2own] })).toMatchObject({ missing: [], high: [] });
+    // Still open in round 1: the repeat joins it and the stop holds.
+    const open = R.mergeItems(first, R.itemsFromReport(repeat, { reviewer: 'reviewer', round: 2, sha: B }), { now: NOW }).items;
+    expect(R.mergeGate({ ...round2, review_items: open }, { tip: B, reports: [r2own] }).high).toEqual([{ type: 'reviewer', H: 1 }]);
+    // Round 2 repeats H1 and adds a new H2 elsewhere: H2 is a new open item, so the stop holds.
+    const more = report(`FINDINGS H=2 M=0 L=0\n${h1}\nFINDING H2 H fix-round injection @ src/b.ts:3 | raw query`);
+    const r2more = { ...r2own, report: more };
+    const both = R.mergeItems(closed, R.itemsFromReport(more, { reviewer: 'reviewer', round: 2, sha: B }), { now: NOW });
+    expect(both.added.map((x: { key: string }) => x.key)).toEqual(['reviewer#2:H2']);
+    expect(R.mergeGate({ ...round2, review_items: both.items }, { tip: B, reports: [r2more] }).high).toEqual([{ type: 'reviewer', H: 2 }]);
+    // Another reviewer, another place or another severity in round 2 never joins the round-1 item.
+    for (const [text, who] of [
+      [h1, 'reviewer-security'],
+      [h1.replace(':7', ':8'), 'reviewer'],
+      ['FINDING M1 M fix-round access-control @ src/a.ts:7 | no check', 'reviewer'],
+    ]) {
+      const got = R.mergeItems(closed, R.itemsFromReport(report(`FINDINGS H=0 M=0 L=0\n${text}`), { reviewer: who, round: 2 }), { now: NOW });
+      expect(got.added).toHaveLength(1);
+      expect(got.items[0].also).toBeUndefined();
+    }
+  });
+
   it('a report without a binding never counts for the merge (fail closed); the board call without sha keeps the time rule', () => {
     const unbound = { type: 'reviewer', time: at(T2, 1), report: clean, bound: null };
     expect(R.mergeGate(round2, { tip: B, reports: [unbound] }).missing).toEqual(['reviewer']);
