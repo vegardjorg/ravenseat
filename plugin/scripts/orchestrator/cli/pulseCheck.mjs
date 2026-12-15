@@ -82,7 +82,16 @@
 //   CLEANUP: removed <kind> <n>, ...    what it removed (nothing said when it removed nothing)
 // Off with QUEUE_CLEANUP_SWEEP=off, and under the test runner unless QUEUE_CLEANUP_SWEEP=on.
 //
-// Writes, apart from the sweep's fixes: the orchestrator marker (the same update `orchestrator pulse` makes, so the
+// Auto-unblock (AUTO-UNBLOCK-1, lib/autoUnblock.js; owner 15.12 "waiting never holds a slot"): before START and JAMMED,
+// a review task with no agent that waits on the owner (a question, a merge hold, an away stop) and whose claim blocks a
+// waiting task is parked by the queue (parked.by auto-unblock, its files released; the decide card stays), and one it
+// parked whose wait is over is continued (the `continue` logic; on a file another task now holds it stays parked with a
+// WAITS line). It also marks a review task's attempt gone (`gone`, from the GONE facts of this pulse, never for a track
+// waiting in or running its gate) so a crashed agent no longer holds the full claim. A queue write and an
+// auto-parked / auto-continued time log row only when it acts. Display only:
+//   AUTO-PARK <id>: ...      AUTO-CONTINUE <id>: ...      AUTO-CONTINUE WAITS <id>: ...
+//
+// Writes, apart from the sweep's fixes and auto-unblock: the orchestrator marker (the same update `orchestrator pulse` makes, so the
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
 // one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
 // memory pulse-check-said.json when a RUN line is said or a said run's files are gone (FR-57), and the time log's
@@ -115,7 +124,7 @@ import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
 import { roundQuestions } from './merge/receive.mjs';
-import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
+import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, logTime, measureLoad, readTimeLog, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
 import { triageState } from './triage.mjs';
@@ -377,11 +386,44 @@ function startItems(queue, scratch, state = {}) {
  * receive or merge run works on now (a running wait-mode run, a live receive claim), which are never named.
  * Returns { items, ids }. Never throws: an error gives no JAMMED line.
  */
+/** The tasks a receive or merge run works on now (a running wait-mode run, a live receive claim). May throw. */
+function busyIds() {
+  const busy = new Set(SW.receiveClaimIds(FOLDER).map(String));
+  for (const r of runFacts(Date.now()))
+    if (r?.running && (r.command === 'receive' || r.command === 'merge')) for (const x of [r.track, ...(r.args ?? [])]) if (x) busy.add(String(x));
+  return busy;
+}
+
+/**
+ * AUTO-UNBLOCK-1 (lib/autoUnblock.js): under the queue lock, continue the review tasks the queue parked whose owner
+ * wait is over, then park the review tasks with no agent that wait on the owner (a question, a merge hold, an away
+ * stop) while their claim blocks a waiting task, so their files are released. Each park and continue is a time log row
+ * and an AUTO-PARK / AUTO-CONTINUE display line. First the gone marks (item 4): the GONE facts of this pulse (`gone`,
+ * findGone: goneAttempts with limits.silentMin) less the tracks waiting for or running their gate (`gateWaiting`).
+ * The busy runs are read again under the lock (fix round 1), so a receive or merge that started after the dry run is
+ * never parked. Fix round 2: `gone` null (the facts could not be read) changes no mark, and the held tasks (left out of
+ * the facts) keep theirs; a mark kept on a conflict gives a GONE MARK KEPT line, unread facts a GONE FACTS UNREADABLE
+ * line, and a parked task whose agent came back a GONE MARK CLEARED line (from the dry run when nothing changed).
+ * Returns { lines, changed }; never throws (an error changes nothing).
+ */
+function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [] }) {
+  try {
+    const AU = require('./lib/autoUnblock.js');
+    const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting, unknown: heldIds };
+    // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
+    const dry = AU.step(L.cloneJson(queue), facts);
+    if (!dry.changed) return { lines: dry.lines, changed: false };
+    const r = edit((q) => AU.step(q, { ...facts, busy: busyIds }));
+    for (const row of r?.rows ?? []) logTime(row.id, row.event, row.remark);
+    return { lines: r?.lines ?? [], changed: !!r?.changed };
+  } catch {
+    return { lines: [], changed: false }; // error-ignored: the rest of the pulse; the next pulse tries again
+  }
+}
+
 function jammedFor(queue, state, { heldIds, found }) {
   try {
-    const busy = new Set(SW.receiveClaimIds(FOLDER).map(String));
-    for (const r of runFacts(Date.now()))
-      if (r?.running && (r.command === 'receive' || r.command === 'merge')) for (const x of [r.track, ...(r.args ?? [])]) if (x) busy.add(String(x));
+    const busy = busyIds();
     return require('./lib/pulseJammed.js').jammedItems(queue, {
       slotsFree: state.slotsFree,
       startable: state.startable,
@@ -1165,7 +1207,9 @@ export function cmdPulseCheck() {
   // PULSE-PARSE: the time log is read once (from its saved offset) and handed to the silence, spin and gone checks.
   const log = pulseLog(queue);
   const silentAll = findSilent(seen, { rows: log.rows });
-  const goneList = findGone(seen, seen.tasks ?? [], log.goneRows());
+  // AUTO-UNBLOCK-1 fix round 2: null when the facts could not be read, so the gone marks stay (goneList is [] then).
+  const goneFacts = findGone(seen, seen.tasks ?? [], log.goneRows(), { failed: null });
+  const goneList = goneFacts ?? [];
   // FR-58: one gate queue read for the sweep and for GONE/SILENT; a track waiting there gets WAITING instead.
   const gate = gateSnapshot();
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
@@ -1196,9 +1240,13 @@ export function cmdPulseCheck() {
   // (open wiring, a delivery) is not listed twice.
   const named = (id) => head.some((l) => new RegExp(`(^|\\s)${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:\\s]`).test(l));
   // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
+  // AUTO-UNBLOCK-1: a review task that waits on the owner and blocks waiting work is parked (its files released) and
+  // continued once answered; START and JAMMED then read the queue as it is after that step.
+  const unblock = autoUnblockStep(queue, { heldIds, gone: goneFacts, gateWaiting: waiting.ids });
+  const live = unblock.changed ? read() : queue;
   const startState = {};
-  const starts = startItems(queue, scratch, startState);
-  const jammed = jammedFor(queue, startState, { heldIds, found });
+  const starts = startItems(live, scratch, startState);
+  const jammed = jammedFor(live, startState, { heldIds, found });
   const rawItems = [
     ...head,
     ...require('./lib/reviewIdle.js')
@@ -1238,6 +1286,8 @@ export function cmdPulseCheck() {
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
+  lines.push(...unblock.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
   if (items.length || args.includeOwner) lines.push(...auto.quiet);

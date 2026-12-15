@@ -205,4 +205,23 @@ function stopsFirst(items) {
   return [...list.filter(isStop), ...list.filter((x) => !isStop(x))];
 }
 
-module.exports = { EXIT_RED_BASE, KINDS, PREFIX, stopId, parseStop, stopItem, dedupeStops, questionFile, stopsFirst };
+/**
+ * AUTO-UNBLOCK-1: the away stops still open on a task: [{ id, kind }] for each `stop-<task>-<kind>` registered in
+ * queue.question and not in queue.resolved. The task waits on the owner while one is open (lib/autoUnblock.js parks it
+ * when its claim blocks others); once each is answered it is continued.
+ * @param {string} task the task id
+ * @param {Record<string, object>|null|undefined} questions queue.question
+ * @param {Iterable<string>} [resolved] queue.resolved
+ */
+function openStops(task, questions, resolved = []) {
+  const done = resolved instanceof Set ? resolved : new Set(resolved ?? []);
+  const q = questions && typeof questions === 'object' ? questions : {};
+  const out = [];
+  for (const kind of Object.keys(KINDS)) {
+    const id = stopId(task, kind);
+    if (Object.hasOwn(q, id) && !done.has(id)) out.push({ id, kind });
+  }
+  return out;
+}
+
+module.exports = { EXIT_RED_BASE, KINDS, PREFIX, stopId, parseStop, stopItem, dedupeStops, questionFile, stopsFirst, openStops };

@@ -106,6 +106,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - a task in review with no agent holds only the files its branch changes vs the base (a merged partial with nothing left holds none), so a wide owned_files no longer blocks other tasks; show and fill name it with a SHRUNK line.
 - pulse-check also reports a partial jam: free slots that stay empty because an idle review task blocks the waiting work through its files or as a dependency.
 - one source for which files a task holds (effectiveClaims): add-files, auto-grant, the write guard and receive now treat a parked, idle partial or shrunk task like fill does; a merged task whose branch is gone holds none; resume checks claims under the queue lock.
+- a review task that waits on the owner (a question, a merge hold, an away-mode stop) no longer keeps waiting tasks from starting: the pulse parks it and releases its files, and continues it once answered; an idle merged partial also releases with only deferred LOWs, open wiring or an owner question left, and a crashed running attempt no longer holds the full claim forever.
 
 ### Hardened
 - merge requires the review to cover the current tip and review round; a commit after the review stops solo and batch merge as "review stale", a late reviewer of an earlier round no longer counts, and the receive after a stale review reviews only the new commits.

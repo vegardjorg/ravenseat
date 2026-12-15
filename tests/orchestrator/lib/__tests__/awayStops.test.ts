@@ -111,3 +111,17 @@ describe('stopsFirst', () => {
     expect(AS.stopsFirst(items).map((x: { id: string }) => x.id)).toEqual(['stop-A-1-red-base', 'stop-B-gate-red', 'Q-1', 'Q-2', 'stop-light']);
   });
 });
+
+// AUTO-UNBLOCK-1: the open stops on a task, so lib/autoUnblock.js parks it while one is open and continues it after.
+describe('openStops', () => {
+  it('lists the registered stops of the task that are not resolved, by kind', () => {
+    const questions = { 'stop-JAM-9-gate-red': {}, 'stop-JAM-9-red-base': {}, 'stop-OTHER-gate-red': {}, 'Q-1': {} };
+    expect(AS.openStops('JAM-9', questions, [])).toEqual([
+      { id: 'stop-JAM-9-red-base', kind: 'red-base' },
+      { id: 'stop-JAM-9-gate-red', kind: 'gate-red' },
+    ]);
+    expect(AS.openStops('JAM-9', questions, ['stop-JAM-9-red-base'])).toEqual([{ id: 'stop-JAM-9-gate-red', kind: 'gate-red' }]);
+    expect(AS.openStops('JAM-9', questions, new Set(['stop-JAM-9-red-base', 'stop-JAM-9-gate-red']))).toEqual([]);
+    expect(AS.openStops('JAM-9', null)).toEqual([]);
+  });
+});

@@ -87,9 +87,10 @@ describe('red first: an idle merged partial releases its file claims (PARTIAL-RE
     expect(holds({ attempts: [{ id: 'a2', state: 'reserved', reserved: '2026-12-14T17:55:00.000Z' }] })).toBe(false);
     // An expired reservation never ran: idle.
     expect(holds({ attempts: [{ id: 'a2', state: 'reserved', reserved: '2026-12-14T10:00:00.000Z' }] })).toBe(true);
-    // Open review items or open wiring: the orchestrator still edits those files.
+    // An open review item that is not a deferred LOW: the orchestrator still edits those files.
     expect(holds({ review_items: [{ id: 'r2', status: 'open' }] })).toBe(false);
-    expect(holds({ wiring: [{ id: 'w2', status: 'open' }] })).toBe(false);
+    // AUTO-UNBLOCK-1: open wiring does not hold them (the orchestrator wires hotspots the task does not own).
+    expect(holds({ wiring: [{ id: 'w2', status: 'open' }] })).toBe(true);
     // An open block.
     expect(holds({ blocks: [{ code: 'merge-conflict', from: '2026-12-14T17:50:00.000Z' }] })).toBe(false);
     expect(holds({ blocks: [{ code: 'merge-conflict', from: '2026-12-14T17:00:00.000Z', to: '2026-12-14T17:10:00.000Z' }] })).toBe(true);
