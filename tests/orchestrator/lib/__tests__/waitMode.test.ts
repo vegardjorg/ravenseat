@@ -212,6 +212,8 @@ describe('a wait ends as soon as the run is done (rest4 item 8)', () => {
       const t0 = Date.now();
       const r = await W.waitFor({ folder, id: 'gates-aaaa', blockSec: 60, stdout: out, stderr: sink });
       expect(r).toEqual({ done: true, exit: 3 });
+      // Wall time on purpose: it catches a wait that sleeps a poll (or the 60 s budget) before it reads a done file
+      // that is already there. Calm under 50 ms; 5 s is far over 2x that.
       expect(Date.now() - t0).toBeLessThan(5000);
       expect(printed).toContain('out\n');
     } finally {
@@ -225,6 +227,8 @@ describe('a wait ends as soon as the run is done (rest4 item 8)', () => {
     const t0 = Date.now();
     const r = await W.waitFor({ folder, id: 'gates-bbbb', blockSec: 60, stdout: sink, stderr: sink });
     expect(r).toEqual({ done: true, exit: 0 });
+    // Wall time on purpose: it catches a wait that only sees the done file at the 60 s block budget instead of the
+    // next poll. Calm about 430 ms (the 300 ms timer plus a poll); 10 s is far over 2x that.
     expect(Date.now() - t0).toBeLessThan(10_000);
     fs.rmSync(folder, { recursive: true, force: true });
   }, 20_000);
@@ -301,6 +305,8 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
       const t0 = Date.now();
       const { code, printed } = await call(['--wait', 'gates-dddd'], data);
       expect(code).toBe(75);
+      // Wall time on purpose: it catches a foreground wait that ignores the 1 s block budget and keeps waiting on a run
+      // that never ends. Calm about 1.05 s; 10 s is far over 2x that.
       expect(Date.now() - t0).toBeLessThan(10_000);
       expect(printed).toMatch(/RUNNING: .*In the background: ravenseat gates --wait gates-dddd --until-done .*Next: ravenseat gates --wait gates-dddd \(Bash timeout \d+\)/);
       // With a 5 min cache the 280 s cadence stays: the line names only the foreground form.

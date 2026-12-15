@@ -50,6 +50,8 @@ describe('lib/eventStream.js (SEAM-5)', () => {
       { root: dir, envFrom: { ...process.env, RAVENSEAT_CLOUD_TOKEN: 'secret' } },
     );
     expect(res).toEqual({ dispatched: true, count: 1 });
+    // Wall time on purpose: it catches a dispatch that waits for the sink child (a node start, often near 1 s on a
+    // busy machine, up to the 5 s timeoutSec) before it returns. Calm well under 200 ms; 1.5 s is far over 2x that.
     expect(Date.now() - t0).toBeLessThan(1500);
 
     // Wait briefly for the async child to flush sink.txt.
