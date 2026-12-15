@@ -15,6 +15,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from './helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const C = require('../../../plugin/scripts/orchestrator/lib/logic/conflicts') as any;
@@ -148,9 +149,8 @@ describe('ravenseat resume claims the full list again with a conflict check (LOC
       branch: 'queue/O',
       attempts: [],
     };
-    const tasks = [reviewTask(['a.txt', 'b.txt']), other];
-    const queueFile = path.join(folder, 'queue.json');
-    fs.writeFileSync(queueFile, JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks }));
+    const noProject = ({ project: _p, ...t }: Record<string, any>) => t;
+    const { file: queueFile } = seedQueue(folder, { tasks: [noProject(reviewTask(['a.txt', 'b.txt'])), noProject(other)] });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
     const env = {
