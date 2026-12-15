@@ -1,7 +1,7 @@
 // =============================================================
 // pollGuard.js: agents that keep checking a running test's output (TOKEN-POLL-MEASURE, owner 15.12; plan
-// plans/polling-og-vente-gjennomgang-2026-12-15.md A1). Behind `ravenseat cost --polls`; the hook in TOKEN-POLL-HINT
-// is meant to share pollTarget and the window.
+// plans/polling-og-vente-gjennomgang-2026-12-15.md A1). Behind `ravenseat cost --polls`; hook-track-context.mjs
+// (TOKEN-POLL-HINT, A2) shares pollTarget and the window through pollStep.
 //
 // Why: on 13.12 a track-d agent started vitest in the background with its output redirected to a file and then read
 // that file 87 times in 3 min 43 s (86 grep, 1 tail): 87 model requests and about 16.7M cache read tokens, although the
@@ -271,6 +271,86 @@ function noticeOf(raw, e) {
     if (task || tool) return { task, tool };
   }
   return null;
+}
+
+// ---- The hook's hint (TOKEN-POLL-HINT, hook-track-context.mjs) ----
+// One call at a time, no transcript: the hook keeps `poll` in the agent's state file and passes it back here.
+//   start    a background Bash/PowerShell call of a known test command with a redirect (or tee) to a file: the file
+//            joins `jobs` (the last HINT_JOBS only) and becomes the target with no window yet.
+//   check    pollTarget against those jobs (or the client's own task output). The first check starts a fixed
+//            HINT_WINDOW_MS window; the HINT_AT-th check inside it gives the one hint of the episode. A check less than
+//            PARALLEL_GAP_MS after the previous counted one is a parallel call of the same request and is not counted.
+//   anything else: null, so the hook writes nothing for it.
+
+/** The hook's episode window, fixed from the first check. */
+const HINT_WINDOW_MS = REPORT_WINDOW_MS;
+/** The check inside the window that gives the hint. */
+const HINT_AT = 4;
+/** A check this soon after the previous counted one belongs to the same request (parallel calls). */
+const PARALLEL_GAP_MS = 2000;
+/** Background test jobs remembered for their redirected logs. */
+const HINT_JOBS = 2;
+const HINT_AGENTS = new Set(['track', 'track-d']);
+const HINT_TOOLS = new Set(['Read', 'Grep', 'Bash', 'PowerShell', 'TaskOutput', 'BashOutput']);
+/** Words that make a line a test run (bare command or argument, lower case). */
+const TEST_WORDS = new Set(['vitest', 'jest', 'mocha', 'pytest', 'playwright', 'test', 'redteam', 'gates']);
+
+/** Does this line run tests? (a test runner word, `test:*`, or a test script or test file name) */
+function isTestCommand(command) {
+  for (const words of tokenize(command).segments)
+    for (const w of words) {
+      const b = bareCommand(w);
+      if (TEST_WORDS.has(b) || /^test[-_.:]/.test(b) || /[-_.]test\.[cm]?[jt]sx?$/.test(b)) return true;
+    }
+  return false;
+}
+
+const hintText = (ms) =>
+  `Four checks of the same test log in ${Math.max(1, Math.round(ms / 1000))} seconds. Wait for the completion notice or continue independent work.`;
+
+/** The stored poll state, checked field by field; anything broken reads as empty. */
+function cleanPoll(p) {
+  const empty = { target: null, startedAt: null, lastAt: null, count: 0, hinted: false, jobs: [] };
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return empty;
+  const num = (x) => (Number.isFinite(x) ? x : null);
+  return {
+    target: typeof p.target === 'string' && p.target ? p.target : null,
+    startedAt: num(p.startedAt),
+    lastAt: num(p.lastAt),
+    count: Number.isInteger(p.count) && p.count >= 0 ? p.count : 0,
+    hinted: p.hinted === true,
+    jobs: Array.isArray(p.jobs) ? p.jobs.filter((j) => typeof j === 'string' && j).slice(-HINT_JOBS) : [],
+  };
+}
+
+/**
+ * One PostToolUse call of a track. Pure; the hook passes its stored `poll` and the clock.
+ * @param {{ agentType: string, name: string, input: object, cwd?: string|null, poll?: unknown, now: number }} a
+ * @returns {{ poll: object, hint: string|null } | null} null: nothing to store (every ordinary call).
+ */
+function pollStep({ agentType, name, input, cwd = null, poll = null, now } = {}) {
+  if (!HINT_TOOLS.has(name) || !HINT_AGENTS.has(agentType) || !input || typeof input !== 'object') return null;
+  if (!Number.isFinite(now)) return null;
+  const p = cleanPoll(poll);
+  if ((name === 'Bash' || name === 'PowerShell') && input.run_in_background === true) {
+    const command = typeof input.command === 'string' ? input.command : '';
+    if (!isTestCommand(command)) return null;
+    const files = startFiles(command, cwd);
+    if (!files.length) return null;
+    const jobs = [...p.jobs.filter((j) => !files.includes(j)), ...files].slice(-HINT_JOBS);
+    const target = `file:${jobs[jobs.length - 1]}`;
+    return { poll: { target, startedAt: null, lastAt: null, count: 0, hinted: false, jobs }, hint: null };
+  }
+  const hit = pollTarget(name, input, { cwd, known: (f) => p.jobs.includes(f) });
+  if (!hit) return null;
+  const target = hit.task ? `task:${hit.task}` : `file:${hit.file}`;
+  const open = p.target === target && p.startedAt != null && now >= p.startedAt && now - p.startedAt <= HINT_WINDOW_MS;
+  if (!open) return { poll: { ...p, target, startedAt: now, lastAt: now, count: 1, hinted: false }, hint: null };
+  if (p.hinted) return null; // said once: later checks in the episode cost nothing
+  if (p.lastAt != null && now >= p.lastAt && now - p.lastAt < PARALLEL_GAP_MS) return null;
+  const count = p.count + 1;
+  const hint = count >= HINT_AT ? hintText(now - p.startedAt) : null;
+  return { poll: { ...p, lastAt: now, count, hinted: Boolean(hint) }, hint };
 }
 
 const bucketOf = (n) => (n <= 2 ? '1-2' : n === 3 ? '3' : n === 4 ? '4' : n < 10 ? '5-9' : '10+');
@@ -615,6 +695,12 @@ module.exports = {
   pollTarget,
   isOrchestratorCheck,
   startResult,
+  HINT_WINDOW_MS,
+  HINT_AT,
+  PARALLEL_GAP_MS,
+  isTestCommand,
+  cleanPoll,
+  pollStep,
   analyzePolls,
   sumPolls,
   pollLines,

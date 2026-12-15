@@ -43,6 +43,11 @@
 //     adds the marker "bash" to the state file. Does not need the transcript. The effect is measured with context-measure.mjs.
 //   - A successful Write/Edit/MultiEdit/NotebookEdit bumps the agent's edit count for the loop line (lib/loopHint.js;
 //     hook-tool-trouble.mjs gives the line). Nothing is printed for it; loopHint.enabled false turns the count off.
+//   - Polling hint (TOKEN-POLL-HINT): a background test start with a redirect to a file records that file, and the 4th
+//     check of the same test log or job output inside 60 s from the first gives ONE line (lib/pollGuard.js pollStep):
+//     wait for the completion notice or continue independent work. Never a deny or a delay; any other message wins.
+//     Stored as `poll` in the same state file and the same single write; other calls write nothing for it.
+//     TRACK_POLL_NOW (milliseconds) replaces the clock in tests.
 //   - A cost threshold per class is NOT included: the class (K/U, D/D+) cannot be read from the agent type without guessing
 //     (track = K or U, track-d = D or D+).
 // Fails OPEN: any internal error gives no output and exit 0.
@@ -112,6 +117,8 @@ const REPORT_THRESHOLD = Number(process.env.TRACK_REPORT_WARNING) || H.REPORT_TH
 const REPORT_KEY = 'report'; // marker in the triggered list for the report reminder
 const BASH_THRESHOLD = Number(process.env.TRACK_BASH_WARNING) || H.BASH_THRESHOLD;
 const BASH_KEY = 'bash'; // one marker per output hint given
+// The tools the polling hint looks at (lib/pollGuard.js HINT_TOOLS); the cheap test before pollGuard is loaded.
+const POLL_TOOLS = /^(?:Read|Grep|Bash|PowerShell|TaskOutput|BashOutput)$/;
 const STATE =
   process.env.TRACK_CONTEXT_STATE || path.join(os.tmpdir(), 'queue-track-context-guard');
 
@@ -129,6 +136,8 @@ function readState(id) {
     const c = o.compact;
     return {
       triggered: Array.isArray(o.triggered) ? o.triggered : [],
+      // The polling hint's state, kept as stored (lib/pollGuard.js cleanPoll checks it); never read by the checks above.
+      poll: o.poll && typeof o.poll === 'object' ? o.poll : null,
       // State files from before the soft checkpoint have no turns/last: the turns then count from that position on.
       compact:
         c && Number.isFinite(c.pos) && Number.isFinite(c.n)
@@ -141,7 +150,7 @@ function readState(id) {
           : empty,
     };
   } catch {
-    return { triggered: [], compact: empty };
+    return { triggered: [], compact: empty, poll: null };
   }
 }
 
@@ -242,6 +251,24 @@ async function main() {
     given: triggered.filter((x) => x === BASH_KEY).length,
     threshold: BASH_THRESHOLD,
   });
+  // Polling hint (lib/pollGuard.js pollStep): only a recognized check of a test log or job output, or a background
+  // test start with a redirected log, changes `poll`. The tool name is tested first; every other call loads nothing
+  // and writes nothing for it. A broken poll state or an error here leaves the other checks as they were.
+  let pollNext = null;
+  if (POLL_TOOLS.test(String(input.tool.name ?? ''))) {
+    try {
+      pollNext = require('./lib/pollGuard.js').pollStep({
+        agentType,
+        name: input.tool.name,
+        input: input.tool.input,
+        cwd: input.cwd ?? null,
+        poll: state.poll,
+        now: Number(process.env.TRACK_POLL_NOW) || Date.now(),
+      });
+    } catch {
+      pollNext = null; // error-ignored: no hint is the safe side
+    }
+  }
   let answer = null;
   let softHint = null;
   let reportHint = null;
@@ -281,7 +308,13 @@ async function main() {
     }
   }
   const compactChanged = compact.pos !== state.compact.pos || compact.n !== state.compact.n;
-  if (!answer && !softHint && !reportHint && !bashHint && !compactChanged) return;
+  // Any other message matters more: the hint waits for the next check (hinted stays false).
+  let pollHint = pollNext?.hint ?? null;
+  if (pollHint && (answer || softHint || reportHint || bashHint)) {
+    pollNext.poll = { ...pollNext.poll, hinted: false };
+    pollHint = null;
+  }
+  if (!answer && !softHint && !reportHint && !bashHint && !compactChanged && !pollNext) return;
 
   // Remember the trigger BEFORE the message is written, so an error in the logging never gives repeated messages.
   const newTriggered = [...triggered];
@@ -292,9 +325,11 @@ async function main() {
   // Old state files of earlier agents go (older than 7 days, at most once a day; lib/stateSweep.js, never throws).
   require('./lib/stateSweep.js').sweepState(STATE);
   fs.mkdirSync(STATE, { recursive: true });
+  // One write: `poll` survives a triggered/compact update, and the other way round.
+  const poll = pollNext ? pollNext.poll : state.poll;
   fs.writeFileSync(
     stateFile(input.agent.id),
-    JSON.stringify({ agent_id: input.agent.id, triggered: newTriggered, compact }),
+    JSON.stringify({ agent_id: input.agent.id, triggered: newTriggered, compact, ...(poll ? { poll } : {}) }),
   );
   // One time log row per new compaction (the state above is written first, so a row is never repeated).
   if (compact.n > state.compact.n) {
@@ -314,7 +349,11 @@ async function main() {
       // error-ignored: the log is for measurement only; the guard goes on
     }
   }
-  if (!answer && !softHint && !reportHint && !bashHint) return; // only a new count position
+  if (!answer && !softHint && !reportHint && !bashHint) {
+    // Only a new count position or poll state, or the one polling hint of the episode.
+    if (pollHint) process.stdout.write(JSON.stringify(HK.context('PostToolUse', pollHint)));
+    return;
+  }
   const hint = [bashHint, reportHint, softHint?.message].filter(Boolean).join('\n');
   // The soft checkpoint is logged as one "softCheckpoint" row, so its effect can be measured before it is switched on
   // by default (the state above is written first, so the row is never repeated). It never comes with PARTIAL.

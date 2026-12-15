@@ -293,3 +293,133 @@ describe('TOKEN-POLL-MEASURE report', () => {
     expect(PG.pollLines(full).join('\n')).not.toContain('COVERAGE INCOMPLETE');
   });
 });
+
+describe('TOKEN-POLL-HINT pollStep (the hook, one call at a time, injected clock)', () => {
+  const CWD = 'C:/Users/u/wt';
+  type Call = { name: string; input: Record<string, unknown> };
+  /**
+   * Calls through pollStep the way hook-track-context.mjs makes them: the stored poll goes through JSON between
+   * calls, and each non-null result is one state write.
+   */
+  function hook(calls: [number, Call][], agentType: string | null = 'track', first: unknown = null) {
+    let stored: unknown = first;
+    let writes = 0;
+    const hints: { i: number; text: string }[] = [];
+    calls.forEach(([ms, c], i) => {
+      const r = PG.pollStep({ agentType, name: c.name, input: c.input, cwd: CWD, poll: stored, now: T0 + ms });
+      if (!r) return;
+      stored = JSON.parse(JSON.stringify(r.poll));
+      writes++;
+      if (r.hint) hints.push({ i, text: r.hint });
+    });
+    return { hints, writes, stored: stored as Record<string, unknown> };
+  }
+  const startCall = (file = LOG): Call => ({
+    name: 'Bash',
+    input: { command: `npx vitest run a.test.ts > "${file}" 2>&1`, run_in_background: true },
+  });
+  const g = (p: string, file = LOG): Call => ({ name: 'Bash', input: { command: `grep -a -E "${p}" "${file}"` } });
+  const edit: Call = { name: 'Edit', input: { file_path: `${CWD}/a.js`, old_string: 'a', new_string: 'b' } };
+  /** The incident: a background test with its own redirected log, then checks with a new grep pattern each time. */
+  const series = (n: number, step = 5000): [number, Call][] => [
+    [0, startCall()],
+    ...Array.from({ length: n }, (_, i): [number, Call] => [(i + 1) * step, g(`pattern${i}|FAIL`)]),
+  ];
+
+  it('the incident: 4 separate checks with different grep patterns of the redirected log give exactly one hint, at the 4th', () => {
+    const r = hook(series(4));
+    expect(r.hints).toEqual([
+      { i: 4, text: 'Four checks of the same test log in 15 seconds. Wait for the completion notice or continue independent work.' },
+    ]);
+    expect(r.stored).toMatchObject({ target: `file:${LOG.toLowerCase()}`, count: 4, hinted: true });
+  });
+
+  it('a series of 3 gives none; a series of 6 gives one at the 4th, never repeated', () => {
+    expect(hook(series(3)).hints).toEqual([]);
+    const six = hook(series(6));
+    expect(six.hints.map((h) => h.i)).toEqual([4]);
+    // Later checks of the episode cost nothing: no write, no text.
+    expect(six.writes).toBe(1 + 4);
+  });
+
+  it('the window is fixed at 60 s from the first check: a 4th check after it starts a new episode', () => {
+    const r = hook([[0, startCall()], [1000, g('a')], [30_000, g('b')], [59_000, g('c')], [62_000, g('d')], [70_000, g('e')]]);
+    expect(r.hints).toEqual([]);
+    expect(r.stored).toMatchObject({ count: 2, startedAt: T0 + 62_000 });
+  });
+
+  it('an unrelated Edit keeps the episode and writes nothing', () => {
+    const r = hook([[0, startCall()], [5000, g('a')], [10_000, g('b')], [12_000, edit], [15_000, g('c')], [20_000, g('d')]]);
+    expect(r.hints.map((h) => h.i)).toEqual([5]);
+    expect(r.writes).toBe(5);
+  });
+
+  it('ordinary calls make zero extra writes: the write count is the same with and without them', () => {
+    const ordinary: Call[] = [
+      edit,
+      { name: 'Read', input: { file_path: `${CWD}/src/a.js` } },
+      { name: 'Grep', input: { pattern: 'x', path: `${CWD}/src` } },
+      { name: 'Glob', input: { pattern: '**/*.ts' } },
+      { name: 'Bash', input: { command: 'git status' } },
+      { name: 'Bash', input: { command: 'grep -n x src/a.js' } },
+      { name: 'Bash', input: { command: 'npm run dev > dev.log 2>&1', run_in_background: true } },
+      { name: 'Write', input: { file_path: LOG, content: 'x' } },
+    ];
+    expect(hook(ordinary.map((c, i): [number, Call] => [i * 3000, c])).writes).toBe(0);
+    const plain = series(4);
+    const mixed: [number, Call][] = plain.flatMap(([ms, c]) => [[ms, c], ...ordinary.map((o): [number, Call] => [ms + 1, o])]);
+    const a = hook(plain);
+    const b = hook(mixed);
+    expect(b.writes).toBe(a.writes);
+    expect(b.hints.length).toBe(1);
+  });
+
+  it('parallel calls in one request do not by themselves trigger it', () => {
+    const r = hook([[0, startCall()], [5000, g('a')], [5010, g('b')], [5020, g('c')], [5030, g('d')], [5040, g('e')]]);
+    expect(r.hints).toEqual([]);
+    expect(r.stored).toMatchObject({ count: 1 });
+  });
+
+  it('Read, Grep, tail and the client task output count on their target; only the last 2 jobs are remembered', () => {
+    const r = hook([
+      [0, startCall()],
+      [4000, { name: 'Read', input: { file_path: LOG } }],
+      [8000, { name: 'Grep', input: { pattern: 'FAIL', path: LOG } }],
+      [12_000, { name: 'PowerShell', input: { command: `Get-Content "${LOG}" -Tail 20` } }],
+      [16_000, { name: 'Bash', input: { command: `tail -n 5 "${LOG}"` } }],
+    ]);
+    expect(r.hints.map((h) => h.i)).toEqual([4]);
+    const task = hook(
+      [1, 2, 3, 4].map((n): [number, Call] => [n * 5000, { name: 'TaskOutput', input: { task_id: 'b1x' } }]),
+    );
+    expect(task.hints.length).toBe(1);
+    const jobs = hook([[0, startCall('C:/t/a.log')], [1, startCall('C:/t/b.log')], [2, startCall('C:/t/c.log')], [5000, g('x', 'C:/t/a.log')]]);
+    expect(jobs.stored.jobs).toEqual(['c:/t/b.log', 'c:/t/c.log']);
+    expect(jobs.writes).toBe(3); // the forgotten job's log is no check
+  });
+
+  it('a broken poll state reads as empty and never throws', () => {
+    for (const bad of ['x', 42, [], { count: 'x', jobs: 5, startedAt: 'y', target: 7 }, { jobs: [null, 3, LOG.toLowerCase()] }]) {
+      expect(() => hook(series(4), 'track', bad)).not.toThrow();
+      expect(PG.pollStep({ agentType: 'track', name: 'Edit', input: {}, poll: bad, now: T0 })).toBeNull();
+      expect(hook(series(4), 'track', bad).hints.length).toBe(1);
+    }
+    expect(PG.cleanPoll(null)).toMatchObject({ target: null, count: 0, hinted: false, jobs: [] });
+  });
+
+  it('a reviewer, the orchestrator and other agents never get the hint and never write', () => {
+    for (const type of ['reviewer', 'reviewer-security', 'ask', 'researcher', null, '']) {
+      const r = hook(series(6), type);
+      expect(r.hints).toEqual([]);
+      expect(r.writes).toBe(0);
+    }
+    expect(hook(series(4), 'track-d').hints.length).toBe(1);
+  });
+
+  it('isTestCommand knows test runners, test scripts and test files, not other commands', () => {
+    for (const c of ['npx vitest run a.test.ts', 'npm test', 'npm run test:unit', 'node scripts/test-changed.mjs --gate', 'ravenseat gates --precheck', 'npm run redteam', 'pytest -q'])
+      expect(PG.isTestCommand(c)).toBe(true);
+    for (const c of ['npm run dev', 'git log', 'node server.js', 'npm run build'])
+      expect(PG.isTestCommand(c)).toBe(false);
+  });
+});

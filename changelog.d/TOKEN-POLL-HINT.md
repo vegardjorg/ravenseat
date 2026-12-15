@@ -1,0 +1,1 @@
+Added: track agents that check the same running test log four times within a minute get one short hint to wait for the completion notice or continue other work, and the track instructions now say not to poll redirected test logs.
