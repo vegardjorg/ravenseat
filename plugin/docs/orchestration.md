@@ -693,6 +693,11 @@ prompt cache: API key, Bedrock, Vertex, or `wait.cacheTtlSec: 300`), the 280 s f
 stays. The same command on the same commit is never started twice while one runs. Details, the hard cap and how
 to turn it off: [queue.md, "Long calls: the wait mode"](queue.md#long-calls-the-wait-mode).
 
+**Stopping a run.** `ravenseat run stop <run-id> [--reason "..."]` ends a wait-mode run's whole process tree (never a
+pid another process now has), writes its done file with exit "stopped" and frees its key, gate slot and evidence lock;
+a `--wait` on it returns at once. A receive (or gates in a track worktree) on a moved tip stops the stale run of the
+same call first. Never Stop-Process, taskkill or TaskStop on a runner.
+
 **Gate rows in the time log.** Every `--quick`, `--full` and `--precheck` run appends one row to the time log:
 `{ time, event: "gate", track, branch, kind, gates, failed, duration_s, ok, exit, attempt, timed_out?, sha?, clean? }`
 (`sha` = HEAD when the run started, `clean` = no uncommitted tracked changes then; the base gate's skip rule reads them). `track` is
