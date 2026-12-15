@@ -60,7 +60,7 @@ function read(folder, o = {}) {
 }
 
 /**
- * Writes the record of one run (the newest replaces the last): temp file and rename, so a reader never sees half a file.
+ * Writes the record of one run (the newest replaces the last), through store/fileBackend.js writeText (temp file and rename, the temp removed on a failure).
  * @param {string} folder the data folder
  * @param {{ sha: string, ok: boolean, exit?: number|null, timedOut?: boolean, command?: string, startedAt?: string, sec?: number }} r
  */
@@ -76,10 +76,7 @@ function write(folder, r, o = {}) {
     startedAt: r.startedAt ?? new Date().toISOString(),
     sec: Number.isFinite(r.sec) ? r.sec : null,
   };
-  const file = fileIn(folder);
-  const tmp = `${file}.${process.pid}.tmp`;
-  f.writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`);
-  f.renameSync(tmp, file);
+  require('./store/fileBackend.js').writeText(fileIn(folder), `${JSON.stringify(rec, null, 2)}\n`, { fs: f, json: true });
   return rec;
 }
 
