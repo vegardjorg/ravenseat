@@ -60,7 +60,7 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
     expect(q.queue().tasks.find((t: Task) => t.id === 'GF-4').waiting_on).toEqual([]);
   });
 
-  it('a plausible named file is granted and logged with its reason; only the hard-list file becomes the question', () => {
+  it('a plausible named file is granted and logged with its reason; the hard-list file is named_protected, no question (GRANT-TIER-1)', () => {
     const q = setup();
     const out = q.add({ id: 'GF-5', owned_files: ['src/a.js'], mission: 'Change plugin/scripts/orchestrator/cli/inspection.mjs and .github/workflows/ci.yml.' });
     expect(out).toMatch(/AUTO-GRANT: GF-5 owns plugin\/scripts\/orchestrator\/cli\/inspection\.mjs \(named in the mission\)/);
@@ -68,8 +68,10 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
     expect(t.owned_files).toEqual(['src/a.js', 'plugin/scripts/orchestrator/cli/inspection.mjs']);
     expect(String(t.remarks.at(-1))).toContain('files auto-granted (at add, by auto-grant): plugin/scripts/orchestrator/cli/inspection.mjs [named in the mission]');
     expect(q.times()).toContain('files-auto-granted');
-    expect(q.queue().question['Q-GF-5-FILES'].actions).toEqual({ 'Add the files': { task: 'GF-5', addFiles: ['.github/workflows/ci.yml'] } });
-    expect(t.waiting_on).toEqual(['Q-GF-5-FILES']);
+    expect(q.queue().question?.['Q-GF-5-FILES']).toBeUndefined();
+    expect(t.named_protected).toEqual(['.github/workflows/ci.yml']);
+    expect(t.waiting_on).toEqual([]);
+    expect(out).not.toMatch(/OWNER QUESTION/);
     // receive lists the grant from the remark.
     expect(OFA.receiveLines(t, []).find((l: string) => l.startsWith('AUTO-GRANTED:'))).toContain('inspection.mjs (named in the mission)');
   });
@@ -81,6 +83,19 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
     const t = q.queue().tasks.find((x: Task) => x.id === 'SNEAK-2');
     expect(t.approved_by).toBeUndefined();
     expect(t.owned_files).toEqual(['src/a.js']);
-    expect(q.queue().question['Q-SNEAK-2-FILES'].actions).toEqual({ 'Add the files': { task: 'SNEAK-2', addFiles: ['plugin/hooks/hooks.json'] } });
+    // GRANT-TIER-1: recorded for receive, never granted; receive asks only if the branch changes it.
+    expect(t.named_protected).toEqual(['plugin/hooks/hooks.json']);
+    expect(q.queue().question?.['Q-SNEAK-2-FILES']).toBeUndefined();
+  });
+
+  it('GRANT-TIER-1: a mission word that is no file (docs, Plugin, Gemfile) never becomes an owner question', () => {
+    const q = setup();
+    const out = q.add({ id: 'GF-6', owned_files: ['src/a.js'], mission: 'Update docs and the Plugin notes, and mention the Gemfile.' });
+    expect(out).toMatch(/NOTE: GF-6 mentions Gemfile; not a file, no question\./);
+    expect(out).not.toMatch(/OWNER QUESTION/);
+    expect(q.queue().question?.['Q-GF-6-FILES']).toBeUndefined();
+    const t = q.queue().tasks.find((x: Task) => x.id === 'GF-6');
+    expect(t.waiting_on).toEqual([]);
+    expect(t.named_protected).toBeUndefined();
   });
 });

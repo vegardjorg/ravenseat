@@ -1,0 +1,1 @@
+Changed: file access questions move from add to receive and come only when the branch changes a protected file; a mission word that is no file gets a NOTE, and a small named text edit to CLAUDE.md, CLAUDE.queue.md or a docs/ Markdown file is granted by a fixed rule (GRANTED BY RULE).

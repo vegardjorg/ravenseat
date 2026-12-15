@@ -42,6 +42,8 @@ const WRITTEN = [
   'claude_fp', 'triage_asked', 'triage_log', 'now_category', 'wind', 'drop_reason', 'undone', 'closed', 'track',
   'focus', 't_receive', 't_merge', 'diff_lines', 'changed_files', 'archived_at', 'recipe', 'plan_review', 'rules',
   'folded_into', 'fold', 'base_fix_follows', 'delivery_state',
+  // GRANT-TIER-1: the protected files the mission names that add recorded instead of an owner question.
+  'named_protected',
 ];
 
 const KNOWN = Object.freeze([...new Set([...AUTHOR, ...WRITTEN])]);

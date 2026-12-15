@@ -20,12 +20,18 @@
 //           code folder, a file the title or mission names, a test file, a doc, a usage or help text, the CHANGELOG, a
 //           file next to an owned file, or any non-guard file under plugin/ or scripts/. merge.autoAgreed off:
 //           protected paths are asked.
+//   text-edit (GRANT-TIER-1, owner 14.12 "som anbefalt": a deterministic rule, no model judge): only with the branch
+//           diff (ctx.diff, receive) and BEFORE the hard ask. CLAUDE.md, CLAUDE.queue.md and *.md under docs/ or
+//           plugin/docs/ (never README.md, never a file the hard list holds for another reason) are granted when the
+//           mission names the file outside a "do not touch" sentence, its diff is at most TEXT_EDIT_MAX_LINES changed
+//           lines, and no changed line has an `@` import or a word of TEXT_EDIT_WORDS. Otherwise ask, as before.
 // Callers: lib/autoAgreed.js grantReason (the autoGrant of addFilesPlan, missingProtected and receiveLines, used by
-// `edit --add-files` and receive), lib/startChecks.js warningLines (the start and fill question) and cli/tasks.mjs
-// registerFilesQuestions (add). Every automatic grant is logged (time log "files-auto-granted", the remark
-// grantedRemark with by=auto-grant) and listed at receive (ownedFilesAdd.receiveLines AUTO-GRANTED).
+// `edit --add-files` and receive, which passes the diff), lib/startChecks.js filesNeedingOwner and cli/tasks.mjs
+// registerFilesQuestions (add: grants, and the asked files go on the task as named_protected, no question), and
+// ruleGrants (receive applies the text-edit grants). Every automatic grant is logged (time log "files-auto-granted",
+// the remark grantedRemark with by=auto-grant) and listed at receive (AUTO-GRANTED; a text-edit one also GRANTED BY RULE).
 // The push guard and the write guard are not touched: this only decides ownership.
-// Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/grantDecision.test.ts.
+// Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/grantDecision.test.ts and grantTier.test.ts.
 // =============================================================
 'use strict';
 
@@ -38,6 +44,8 @@ const ASK = 'ask';
 const REFUSE = 'refuse';
 /** Who an automatic grant is logged as. */
 const GRANT_BY = 'auto-grant';
+/** The rule name of a grant from the branch diff (GRANT-TIER-1); its reason starts with "text-edit:". */
+const TEXT_EDIT_RULE = 'text-edit';
 
 /**
  * Secrets and env files: asked even when the path is not protected (a free .env is still a secret). Exact names only:
@@ -72,6 +80,143 @@ const QUEUE_CONFIG = /(^|\/)(queue\.config\.json|settings\.queue\.json|claude\.q
 const GATE_MODULE =
   /(^|\/)(lib\/(quickGate|gateRun|gatePrecheck|gateEvidence|knownBugGate|testWeakening|reviewSignals|reviewItems)\.js$|(gates|receive|test-changed|test-phases|precheck-guards)\.mjs$|merge\/mergeChecks\.mjs$|templates\/ci-[^/]*$)/i;
 
+/**
+ * GRANT-TIER-1: the instruction and doc files the `text-edit` rule may grant (owner 14.12, "som anbefalt"): CLAUDE.md
+ * and CLAUDE.queue.md (any folder), and the Markdown files under docs/ or plugin/docs/. A narrowed form of
+ * plausibleReason's doc test (isDocFile), never README.md (the owner holds it).
+ */
+const TEXT_EDIT_NAME = /(^|\/)(claude\.md|claude\.queue\.md)$/i;
+const TEXT_EDIT_DOCS = /^(plugin\/)?docs\/.+\.md$/i;
+const README = /(^|\/)readme(\.[^/]*)?$/i;
+/** At most this many changed lines (added plus removed) in the file's diff for a `text-edit` grant. */
+const TEXT_EDIT_MAX_LINES = 10;
+/**
+ * A changed line with one of these asks the owner: an `@` import (Claude Code loads the file it names), or a word of a
+ * hook, permission, allow/deny, settings or command rule. Fixed on purpose (no setting): a rule, not a judge, cannot be
+ * talked into a grant. Matched without case as a part of a word ("allowed" has "allow"); a false hit only asks.
+ */
+const TEXT_EDIT_AT_IMPORT = /(^|[\s(\[`'"])@[~\w./\\-]/;
+const TEXT_EDIT_WORDS = Object.freeze([
+  'hook', 'permission', 'allow', 'deny', 'settings', 'sandbox', 'bypass', 'dangerous', 'guard', 'approv', 'override',
+  'ignore', 'disable', 'skip', 'force', 'push', 'no-verify', 'mcp', 'secret', 'token', 'bash', 'powershell', 'always',
+  'never', 'must',
+]);
+
+/** Is the path an instruction or doc file the `text-edit` rule covers (never README.md)? */
+function isTextEditFile(p) {
+  const s = OFA.norm(p);
+  if (!s || s.endsWith('/') || README.test(s)) return false;
+  return isDocFile(s) && (TEXT_EDIT_NAME.test(s) || TEXT_EDIT_DOCS.test(s));
+}
+
+/**
+ * One file's part of a unified diff (`git diff`), or null when the diff does not change it: the added lines, the number
+ * of removed lines, and whether the file is new, deleted, renamed or copied, binary, or has a mode change (each asks).
+ * @param {string} diff the whole diff
+ * @param {string} p the path (compared without case, "/" separators)
+ * @returns {{ added: string[], removed: string[], changed: number, special: string|null } | null}
+ */
+function fileDiff(diff, p) {
+  const want = OFA.norm(p).toLowerCase();
+  if (typeof diff !== 'string' || !want) return null;
+  const strip = (x) => {
+    const t = String(x ?? '').trim().replace(/^"|"$/g, '');
+    if (t === '/dev/null') return null;
+    return OFA.norm(t.replace(/^[ab]\//, '')).toLowerCase();
+  };
+  for (const part of diff.split(/^diff --git /m).slice(1)) {
+    const lines = part.split(/\r?\n/);
+    const head = lines[0] ?? '';
+    const names = new Set();
+    let special = null;
+    let body = -1;
+    for (let i = 1; i < lines.length; i++) {
+      const l = lines[i];
+      if (l.startsWith('@@')) {
+        body = i;
+        break;
+      }
+      if (l.startsWith('--- ') || l.startsWith('+++ ')) {
+        const n = strip(l.slice(4));
+        if (n) names.add(n);
+      } else if (/^new file mode/.test(l)) special = 'a new file';
+      else if (/^deleted file mode/.test(l)) special = 'a deleted file';
+      else if (/^(rename|copy) (from|to) /.test(l)) {
+        special = 'a renamed or copied file';
+        names.add(strip(l.replace(/^(rename|copy) (from|to) /, '')));
+      } else if (/^(old|new) mode /.test(l)) special = special ?? 'a mode change';
+      else if (/^Binary files /.test(l) || /^GIT binary patch/.test(l)) special = 'a binary file';
+    }
+    // No ---/+++ lines (a mode change, a pure rename, a binary file): the names come from the header "a/x b/y".
+    if (!names.size) {
+      const m = head.match(/^a\/(.+) b\/(.+)$/);
+      if (m) for (const n of [m[1], m[2]]) names.add(strip(n));
+    }
+    if (!names.has(want)) continue;
+    const added = [];
+    const removed = [];
+    if (body >= 0)
+      for (const l of lines.slice(body)) {
+        if (l.startsWith('@@') || l.startsWith('\\')) continue;
+        if (l.startsWith('+')) added.push(l.slice(1));
+        else if (l.startsWith('-')) removed.push(l.slice(1));
+      }
+    return { added, removed, changed: added.length + removed.length, special };
+  }
+  return null;
+}
+
+/** The rule word or `@` import in a changed line, or null (TEXT_EDIT_AT_IMPORT, TEXT_EDIT_WORDS). */
+function textEditWord(line) {
+  const s = String(line ?? '');
+  if (TEXT_EDIT_AT_IMPORT.test(s)) return '@ import';
+  const low = s.toLowerCase();
+  return TEXT_EDIT_WORDS.find((w) => low.includes(w)) ?? null;
+}
+
+/**
+ * Does the task's title, mission or bonus name exactly this path, outside a "do not touch" sentence? A root file is
+ * named by its bare name ("CLAUDE.md" is the root CLAUDE.md, never a nested one); a nested file needs its folder, as
+ * lib/autoAgreed.js missionNames reads it.
+ */
+function namesExactly(task, s) {
+  const low = OFA.norm(s).toLowerCase();
+  let named = false;
+  for (const n of AA.namedFiles(task)) if (low === n || (n.includes('/') && low.endsWith(`/${n}`))) named = true;
+  return named && !forbidsChange(task, s);
+}
+
+/**
+ * The `text-edit` rule (GRANT-TIER-1): a small text edit to an instruction or doc file the task names is granted from
+ * the branch diff, by a fixed rule (no model). Null when the rule does not apply (no diff, another file, the file not in
+ * the diff); otherwise { grant, reason, lines }. Never for README.md or a file the hard list holds for another reason
+ * than being a protected instruction file (hardCode 'protected-name', or 'queue-config' for CLAUDE.queue.md only).
+ * @param {object} task
+ * @param {string} s a normalised path
+ * @param {{ diff?: string, protectedPaths?: string[], config?: object }} ctx
+ */
+function textEditCheck(task, s, { diff, protectedPaths, config } = {}) {
+  if (typeof diff !== 'string' || !isTextEditFile(s)) return null;
+  const fd = fileDiff(diff, s);
+  if (!fd) return null;
+  const no = (why) => ({ grant: false, reason: `text-edit: ${why}`, lines: fd.changed });
+  const hard = hardCode(s, protectedPaths);
+  const name = s.toLowerCase().split('/').pop();
+  if (hard && hard.code !== 'protected-name' && !(hard.code === 'queue-config' && name === 'claude.queue.md'))
+    return no(`${hard.reason}, not only an instruction file`);
+  if (!AA.on(config)) return no('merge.autoAgreed off');
+  if (!AA.agreed(task)) return no('a proposal, not agreed work yet');
+  if (!namesExactly(task, s)) return no('the mission does not name the file (or only in a sentence that forbids a change)');
+  if (fd.special) return no(`${fd.special}, not a text edit`);
+  if (fd.changed > TEXT_EDIT_MAX_LINES) return no(`${fd.changed} changed lines, over ${TEXT_EDIT_MAX_LINES}`);
+  // Removed lines too: taking a rule out of an instruction file changes it as much as adding one.
+  for (const l of [...fd.added, ...fd.removed]) {
+    const w = textEditWord(l);
+    if (w) return no(`a changed line has "${w}"`);
+  }
+  return { grant: true, reason: `text-edit: a small text edit (${fd.changed} line${fd.changed === 1 ? '' : 's'}) to an instruction or doc file the mission names`, lines: fd.changed };
+}
+
 /** The protected bare name or glob (not a folder entry) that matches the path, or null. */
 function protectedName(s, protectedPaths) {
   for (const e of [...G.CORE_PROTECTED, ...OFA.protectedList(protectedPaths)]) {
@@ -89,23 +234,33 @@ function protectedName(s, protectedPaths) {
  * @param {string[]|undefined} protectedPaths
  */
 function hardReason(p, protectedPaths) {
+  return hardCode(p, protectedPaths)?.reason ?? null;
+}
+
+/**
+ * hardReason with the kind of entry it is (GRANT-TIER-1: the `text-edit` rule may pass only a protected instruction
+ * file, never a file the list holds for another reason). Every entry of the hard list is kept, in the same order.
+ * @returns {{ code: string, reason: string } | null}
+ */
+function hardCode(p, protectedPaths) {
   const s = OFA.norm(p);
   const low = s.toLowerCase();
   const name = low.split('/').pop();
-  if (SECRET_FILE.test(low)) return 'a secrets, env or package-manager credentials file';
-  if (G.isMigrationPath(s)) return 'a migration';
-  if (SETTINGS_FILE.test(low)) return 'a settings or permission file';
+  const hit = (code, reason) => ({ code, reason });
+  if (SECRET_FILE.test(low)) return hit('secret', 'a secrets, env or package-manager credentials file');
+  if (G.isMigrationPath(s)) return hit('migration', 'a migration');
+  if (SETTINGS_FILE.test(low)) return hit('settings', 'a settings or permission file');
   if (!OFA.isProtected(s, protectedPaths)) return null;
-  if (QUEUE_CONFIG.test(low)) return 'the queue config';
-  if (CI_PATH.test(low)) return 'a CI workflow or repo automation';
-  if (RED_TEAM.test(low)) return 'a red team test (it checks the guards)';
-  if (RULE_MODULE.test(low)) return 'a module that carries the grant, guard, merge or config rules';
-  if (GATE_MODULE.test(low)) return 'code that runs or reads the gates and reviews';
-  if (GUARD_NAME.test(name)) return 'the guard, hook, permission or settings core';
-  if (SETUP_FOLDER.test(low)) return 'hook, agent, skill or editor setup';
-  if (CATALOG.test(low)) return 'the project catalog (the rules a track works under)';
+  if (QUEUE_CONFIG.test(low)) return hit('queue-config', 'the queue config');
+  if (CI_PATH.test(low)) return hit('ci', 'a CI workflow or repo automation');
+  if (RED_TEAM.test(low)) return hit('red-team', 'a red team test (it checks the guards)');
+  if (RULE_MODULE.test(low)) return hit('rule-module', 'a module that carries the grant, guard, merge or config rules');
+  if (GATE_MODULE.test(low)) return hit('gate-module', 'code that runs or reads the gates and reviews');
+  if (GUARD_NAME.test(name)) return hit('guard-name', 'the guard, hook, permission or settings core');
+  if (SETUP_FOLDER.test(low)) return hit('setup', 'hook, agent, skill or editor setup');
+  if (CATALOG.test(low)) return hit('catalog', 'the project catalog (the rules a track works under)');
   const bare = protectedName(s, protectedPaths);
-  if (bare) return `a protected config, manifest or instruction file (${bare})`;
+  if (bare) return hit('protected-name', `a protected config, manifest or instruction file (${bare})`);
   return null;
 }
 
@@ -134,19 +289,29 @@ function forbidsChange(task, s) {
   return require('./startChecks.js').forbiddenPaths(text, [key]).length > 0;
 }
 
+/** A doc by its folder (docs/, doc/) or its extension: plausibleReason's doc test. */
+function isDocFile(s) {
+  const low = OFA.norm(s).toLowerCase();
+  return /(^|\/)docs?\//.test(low) || /\.(md|mdx|markdown|txt|rst|adoc)$/.test(low.split('/').pop());
+}
+
 /**
  * Why a protected, non-hard path is plausible for the task, or null.
  * @param {object} task
  * @param {string} s a normalised path
  */
-function plausibleReason(task, s) {
+function plausibleReason(task, s, { diff } = {}) {
   const low = s.toLowerCase();
   const name = low.split('/').pop();
+  // GRANT-TIER-1 (narrowed, not duplicated): with the branch diff at hand, an instruction or doc file is the `text-edit`
+  // rule's alone (grantDecision runs it first). Its "no" is the answer, so the doc, plugin/ and next-to rules below never
+  // grant a long or rule-changing edit to a protected docs/ or plugin/docs/ file. Without a diff (add, edit), as before.
+  if (typeof diff === 'string' && isTextEditFile(s) && fileDiff(diff, s)) return null;
   // A name only in a "do not touch X" sentence is no reason (the other reasons below still are).
   if (AA.missionNames(task, s) && !forbidsChange(task, s)) return 'named in the mission';
   if (AA.isTrackTest(s)) return 'a test file of the track';
   if (/^changelog(\.[a-z]+)?$/.test(name)) return 'the CHANGELOG';
-  if (/(^|\/)docs?\//.test(low) || /\.(md|mdx|markdown|txt|rst|adoc)$/.test(name)) return 'a doc';
+  if (isDocFile(s)) return 'a doc';
   if (/(usage|help)/.test(name)) return 'a usage or help text';
   const near = (task?.owned_files ?? []).map((e) => OFA.norm(e)).find((e) => e && !e.endsWith('/') && OFA.dirOf(e) === OFA.dirOf(s));
   if (near) return `next to the owned file ${near}`;
@@ -158,12 +323,14 @@ function plausibleReason(task, s) {
  * The one decision: grant, ask the owner, or refuse, with one reason line.
  * @param {object} task the task (id, status, title, mission, bonus, owned_files, shared_patch, approved_by, added_by)
  * @param {string} path a repo-relative path (normalised here)
- * @param {{ tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean, config?: object, existsAtBase?: (p: string) => boolean }} ctx
+ * @param {{ tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean, config?: object, existsAtBase?: (p: string) => boolean, diff?: string }} ctx
  *   tasks: the queue's tasks (another active task's files are refused); existsAtBase: as ownedFilesAdd.mustConfirm
  *   (default: every file exists, so a new file in the code folder is decided by the rules below, never as free).
- * @returns {{ decision: 'grant'|'ask'|'refuse', reason: string, rule: string }}
+ *   diff (GRANT-TIER-1, optional): the branch's unified diff (receive). With it, the `text-edit` rule decides an
+ *   instruction or doc file before the hard ask (textEditCheck); without it every caller decides as before.
+ * @returns {{ decision: 'grant'|'ask'|'refuse', reason: string, rule: string, lines?: number }}
  */
-function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true } = {}) {
+function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true, diff } = {}) {
   const s = OFA.norm(path);
   const bad = OFA.pathError(s);
   if (bad) return { decision: REFUSE, reason: bad, rule: 'path' };
@@ -174,6 +341,10 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   );
   if (holder) return { decision: REFUSE, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, rule: 'other-task' };
   if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, the owner adds a folder', rule: 'folder' };
+  // GRANT-TIER-1: before the hard ask (CLAUDE.md is a protected bare name on the hard list), a small text edit to an
+  // instruction or doc file the mission names is granted from the diff. Its "no" falls through to the rules below.
+  const te = textEditCheck(task, s, { diff, protectedPaths, config });
+  if (te?.grant) return { decision: GRANT, reason: te.reason, rule: TEXT_EDIT_RULE, lines: te.lines };
   const hard = hardReason(s, protectedPaths);
   if (hard) {
     // The exception needs an owner approval on record and a mission that names the file in a sentence that does not
@@ -188,7 +359,7 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   // A proposal (or a cancelled task) is not agreed work: its protected files wait for the owner (review M2, round 2), so
   // a track's own proposal gets no plugin/ file before the owner approves it.
   if (!AA.agreed(task)) return { decision: ASK, reason: 'a proposal, not agreed work yet: the owner adds a protected path', rule: 'not-agreed' };
-  const why = plausibleReason(task, s);
+  const why = plausibleReason(task, s, { diff });
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
   return { decision: ASK, reason: 'a protected path the task does not name, test or sit next to: the owner adds it', rule: 'not-plausible' };
 }
@@ -215,11 +386,52 @@ function splitNamed(task, files, ctx = {}) {
   return out;
 }
 
+/**
+ * GRANT-TIER-1 (receive): the protected files the branch changes that the task does not own (and no other active task
+ * owns; ownedFilesAdd.missingProtected) that the `text-edit` rule grants from the diff, each with its reason and its
+ * number of changed lines. Receive adds them to owned_files, logged as an automatic grant (cli/merge/receive.mjs).
+ * @param {object} task
+ * @param {string[]} changed the branch's changed paths
+ * @param {{ diff: string, tasks?: object[], protectedPaths?: string[], config?: object, isHotspot?: (p: string) => boolean }} ctx
+ * @returns {{ path: string, reason: string, lines: number }[]}
+ */
+function ruleGrants(task, changed, ctx = {}) {
+  if (!task || typeof ctx.diff !== 'string') return [];
+  const out = [];
+  for (const p of OFA.missingProtected(task, changed, { tasks: ctx.tasks ?? [], protectedPaths: ctx.protectedPaths ?? [] })) {
+    const d = grantDecision(task, p, ctx);
+    if (d.decision === GRANT && d.rule === TEXT_EDIT_RULE) out.push({ path: p, reason: d.reason, lines: d.lines ?? 0 });
+  }
+  return out;
+}
+
+/** The receive line for the `text-edit` grants: "GRANTED BY RULE: <id> <file> (<n> lines), ..." with the undo, or null. */
+function ruleGrantLine(id, grants, { cli = 'ravenseat' } = {}) {
+  if (!grants?.length) return null;
+  const list = grants.map((g) => `${g.path} (${g.lines} line${g.lines === 1 ? '' : 's'})`).join(', ');
+  return (
+    `GRANTED BY RULE: ${id} ${list}: a small text edit to an instruction or doc file the mission names, granted from the ` +
+    `diff without the owner (rule text-edit, lib/grantDecision.js; logged as an automatic grant). Read the lines in the ` +
+    `diff; to take it back: ${cli} undo (right after this receive), or ${cli} edit ${id} --files <the list without it>.`
+  );
+}
+
 module.exports = {
   GRANT,
   ASK,
   REFUSE,
   GRANT_BY,
+  TEXT_EDIT_RULE,
+  TEXT_EDIT_MAX_LINES,
+  TEXT_EDIT_WORDS,
+  isTextEditFile,
+  isDocFile,
+  fileDiff,
+  textEditWord,
+  textEditCheck,
+  ruleGrants,
+  ruleGrantLine,
+  hardCode,
   hardReason,
   ownerApproved,
   forbidsChange,

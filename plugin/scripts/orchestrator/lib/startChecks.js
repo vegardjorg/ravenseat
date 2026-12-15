@@ -490,6 +490,35 @@ function protectedNamedPaths(task, protectedPaths, { exists = () => false, ignor
 }
 
 /**
+ * GRANT-TIER-1: is a named path a word, not a file? Not there (`exists` false) and no plausible new file: its last part
+ * has no file extension and is no dotfile ("Gemfile" in a repo without one, "scripts/foo" that is not a folder, a
+ * capitalised word). Such a word gets a NOTE at add, never a question.
+ */
+function notAFile(p, exists = () => false) {
+  const s = norm(p).replace(/\/$/, '');
+  if (!s) return true;
+  let there = false;
+  try {
+    there = exists(s) === true;
+  } catch {
+    there = false; // error-ignored: an unanswered probe reads as "not there"; the path still needs a file extension
+  }
+  if (there) return false;
+  const last = s.split('/').pop();
+  return !(/^[^.].*\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(last) || /^\.[A-Za-z]/.test(last));
+}
+
+/**
+ * GRANT-TIER-1: protectedNamedPaths split into the files and the words that are no file (notAFile). Pure.
+ * @returns {{ files: string[], words: string[] }}
+ */
+function splitNotFiles(paths, exists = () => false) {
+  const out = { files: [], words: [] };
+  for (const p of paths ?? []) (notAFile(p, exists) ? out.words : out.files).push(p);
+  return out;
+}
+
+/**
  * GRANT-FILTER-1: the named protected files that still need the owner (lib/grantDecision.js decides `ask`), for the
  * start and fill question. A file the decision grants is the track's to add (edit --add-files grants it, logged); a
  * refused one (a hotspot, another active task's file) never becomes a question. Pure.
@@ -674,18 +703,10 @@ function estimateText(task, minutes) {
  * @param {{ config?: object, exists?: (p: string) => boolean, ignored?: (p: string) => boolean, skip?: string[], ravenseat?: string, lite?: boolean }} o
  *   lite: lite mode has no ownership, so PS-1, PS-2 and PS-5 say nothing there. PS-5 is a WARNING in refuse mode too:
  *   at start and fill the task is already in the queue (add refuses through ownershipProseErrors).
- *   tasks / isHotspot (GRANT-FILTER-1): the queue's tasks and the hotspot test for the owned-files question; a named
- *   file another active task owns, or a hotspot, is refused and never asked (isHotspot defaults to config.hotspots).
+ *   tasks / isHotspot (GRANT-FILTER-1) were read for the owned-files question at start and fill, which GRANT-TIER-1
+ *   removed (receive asks from the diff); callers may still pass them.
  */
-function warningLines(
-  task,
-  { config = {}, exists = () => false, ignored = () => false, skip = [], ravenseat = 'ravenseat', lite = false, tasks = [], isHotspot } = {},
-) {
-  // GRANT-FILTER-1 review L1 (round 2): the named files a hotspot or another active task holds are refused, not asked.
-  // The hotspots come from the config when the caller gives no test; the queue's tasks from the caller.
-  const H = require('./hotspots.js');
-  const hotspots = H.hotspotsOf(config);
-  const hot = typeof isHotspot === 'function' ? isHotspot : (p) => H.isHotspot(p, hotspots);
+function warningLines(task, { config = {}, exists = () => false, ignored = () => false, skip = [], ravenseat = 'ravenseat', lite = false } = {}) {
   const on = setup(config);
   const prose = on.ownershipProse !== 'off' && !lite;
   const lines = [];
@@ -694,16 +715,9 @@ function warningLines(
     lines.push(
       missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }), { ravenseat }),
     );
-  // OWN-ADDQ: at start and fill, the ready ownership question for named protected paths (add registers it itself).
-  // Only with a protected list in the config (the loaded config always has one).
-  if (on.missionPaths && !lite && Array.isArray(config?.protectedPaths))
-    lines.push(
-      filesQuestionLine(
-        task,
-        filesNeedingOwner(task, protectedNamedPaths(task, config.protectedPaths, { exists, ignored, skip }), { config, tasks, isHotspot: hot }),
-        { ravenseat },
-      ),
-    );
+  // OWN-ADDQ printed the ready ownership question here at start and fill. GRANT-TIER-1 (owner 14.12): a protected file
+  // the mission only names is no question any more; receive asks only for one the branch changes (after the text-edit
+  // rule). The callers' `tasks` and `isHotspot` are no longer read here.
   if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
   if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
   if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
@@ -1119,6 +1133,8 @@ module.exports = {
   filesQuestionId,
   FILES_CHOICES,
   protectedNamedPaths,
+  notAFile,
+  splitNotFiles,
   filesNeedingOwner,
   forbiddenPaths,
   filesQuestion,
