@@ -1,0 +1,1 @@
+Added: with autonomy.transitions full, merge applies a track's exact-text WIRE lines outside the protected paths by itself, in the merge staging copy after a green quick gate there, and closes them with that commit; a red gate leaves the base untouched and the items open
