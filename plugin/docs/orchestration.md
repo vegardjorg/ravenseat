@@ -599,6 +599,25 @@ When the queue itself is broken (a guard, gate or merge step that the fix must c
   build output inside the worktree; and git-ignored fixtures are missing in a fresh worktree, so a test that skips on a
   missing fixture passes quietly: make it fail, or say how the fixture is made.
 
+### Away mode: a stop that needs the owner becomes one morning item (JAM-7)
+
+When `ravenseat merge` stops on something only the owner can pass (a red base, exit 9; red quick gates on the track; a
+PARTIAL delivery; a possible secret; focus markers; a catalog stop rule; the merge guard) and the owner is away, the
+loop does not wait and does not use the override flag:
+
+1. **File the stop once.** `lib/awayStops.js` reads the merge output (`parseStop`) and builds one owner question per
+   task and stop kind, id `stop-<task>-<kind>`, with the facts, the override command and "Recommend: X, because Y"
+   (`stopItem`). `questionFile(stops, queue.question)` gives the content for `ravenseat question --file <json>`, and
+   leaves out an id that is already registered, open or answered, so the same stop twice is one item.
+2. **Move on to work that needs no owner:** receive other deliveries, merge the tasks that are not stopped (the base fix
+   task merges past a red base by itself), start tasks that unblock others, and run evidence gates.
+3. **Never retry the same stop in a loop.** A stopped task is merged again only when its cause changed: the fix task is
+   merged, a fix round delivered, or the owner answered the item (the answer is the owner's word for the override).
+
+A gate run cut off only by the time budget is no stop since JAM-1 (merge runs the gates once itself), so it gives no
+item. In the morning `ravenseat since` and `decide` list the items with the other owner questions; `stopsFirst` puts
+them first.
+
 ### Rule inventory: what enforces each track rule
 
 Each rule the mission template (`docs/mission-template.md`, common protocol) and the track agents (`agents/track.md`,
