@@ -9,4 +9,5 @@ node scripts/orchestrator/queue.mjs run stop <run-id> [--reason "<why>"]
       a pid another process now has, and writes its done file with exit "stopped", so its key, gate slot and evidence
       lock are free and a --wait on it returns at once. The way to stop a run: never Stop-Process, taskkill or TaskStop
       on a runner. A receive on a moved tip stops the stale run of the same task by itself (STOPPED stale run ...).
-      Exit 0 stopped, or already finished or lost; 1 an unknown id (the live runs are listed). cli/runStop.mjs)
+      From a track worktree only that track's own runs (a receive of it, a gates run from its worktree; never a merge).
+      Exit 0 stopped, or already finished or lost; 1 an unknown id (the live runs are listed) or another's run. cli/runStop.mjs)

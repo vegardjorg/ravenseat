@@ -16,6 +16,7 @@
 // (`node cli/runStop.mjs stop <id>`, the end-to-end test). Tested in tests/orchestrator/__tests__/receiveChecks.test.ts
 // (end to end, a real runner tree) and (stopRun itself) tests/orchestrator/lib/__tests__/waitMode.test.ts.
 // =============================================================
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -37,11 +38,53 @@ function folderOf() {
 }
 
 /**
- * The command. `argv`: the words after `run` (`stop <id> [--reason <text>]`). Returns the exit code.
- * @param {string[]} argv
- * @param {{ folder?: string, out?: (line: string) => void, err?: (line: string) => void, cli?: string }} [o]
+ * The track this call comes from: { id, tree } when cwd is a linked worktree on a queue branch (<branchPrefix><id>), as
+ * cli/context.mjs queueBranchId decides it, otherwise null (the main tree, another branch, no git). Computed here, not
+ * read from context.mjs, so the stand-alone call (`node cli/runStop.mjs`) is held to the same rule as `ravenseat run stop`.
  */
-export function cmdRunStop(argv, { folder = folderOf(), out = (l) => console.log(l), err = (l) => console.error(l), cli = 'ravenseat' } = {}) {
+function trackHere() {
+  try {
+    const PR = require('../lib/projectRoot.js');
+    const r = PR.roots();
+    if (PR.samePath(r.tree, r.main)) return null;
+    const prefix = require('../lib/queueConfig.js').config().branchPrefix ?? 'queue/';
+    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: r.tree, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
+    return branch.startsWith(prefix) && branch !== prefix ? { id: branch.slice(prefix.length), tree: r.tree } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a run belongs to `track` (RUN-STOP-1 r2, security review M1): its arguments name the track (a receive of it),
+ * or it gates the track's own worktree (a gates run started there). A merge run is never a track's: it works in the main
+ * tree, and only the orchestrator merges. Pure (samePath reads the real path of an existing folder).
+ * @param {object|null|undefined} meta the run's meta file
+ * @param {{ id: string, tree?: string|null }} track
+ */
+export function runOfTrack(meta, track) {
+  if (!meta || !track?.id) return false;
+  if (meta.command === 'merge') return false;
+  if (Array.isArray(meta.args) && meta.args.some((a) => String(a) === track.id)) return true;
+  const where = meta.keyCwd ?? meta.cwd;
+  if (!where || !track.tree) return false;
+  try {
+    return require('../lib/projectRoot.js').samePath(String(where), track.tree);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The command. `argv`: the words after `run` (`stop <id> [--reason <text>]`). Returns the exit code.
+ * `track`: the calling track ({ id, tree }, trackHere) or null for the main tree. From a track only that track's own runs
+ * (runOfTrack) can be stopped, and a refusal lists only its own live runs, never another track's or the orchestrator's.
+ * `stop` is lib/waitMode.js stopRun (a unit test passes a spy).
+ * @param {string[]} argv
+ * @param {{ folder?: string, out?: (line: string) => void, err?: (line: string) => void, cli?: string,
+ *   track?: { id: string, tree?: string|null } | null, stop?: typeof W.stopRun }} [o]
+ */
+export function cmdRunStop(argv, { folder = folderOf(), out = (l) => console.log(l), err = (l) => console.error(l), cli = 'ravenseat', track = trackHere(), stop = W.stopRun } = {}) {
   const words = argv[0] === 'stop' ? argv.slice(1) : argv;
   const ri = words.indexOf('--reason');
   const reason = ri >= 0 && words[ri + 1] != null ? String(words[ri + 1]) : null;
@@ -50,7 +93,20 @@ export function cmdRunStop(argv, { folder = folderOf(), out = (l) => console.log
     err(USAGE);
     return 2;
   }
-  const r = W.stopRun({ folder, id, reason: reason ?? 'stopped by ravenseat run stop' });
+  if (track) {
+    const s = /^[a-z]+-[a-z0-9]+$/.test(String(id)) ? W.runState(folder, id) : { missing: true };
+    if (!s.missing && !runOfTrack(s.meta, track)) {
+      err(`ravenseat: run ${id} is not a run of track ${track.id}; a track stops only its own runs (the orchestrator stops the others). Nothing was killed.`);
+      return 1;
+    }
+    if (s.missing) {
+      const own = W.liveRuns(folder).filter((x) => runOfTrack(x.meta, track));
+      err(`ravenseat: no run ${id} of track ${track.id}.`);
+      err(own.length ? `Live runs of track ${track.id}:\n${own.map((x) => `  ${x.id}  ${x.what}`).join('\n')}` : `No run of track ${track.id} is live.`);
+      return 1;
+    }
+  }
+  const r = stop({ folder, id, reason: reason ?? 'stopped by ravenseat run stop' });
   if (r.stopped) {
     out(`STOPPED run ${id} (${r.meta?.what ?? id}): its process tree (runner pid ${r.pid}) was ended; the key is free.`);
     return 0;
