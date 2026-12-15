@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
 const G = require('../../../../plugin/scripts/orchestrator/lib/knownBugGate.js');
+/* eslint-disable-next-line @typescript-eslint/no-require-imports */
+const RC = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts.js');
 
 const gate = (id: string, title: string, status: string) => ({ id, title, status, labels: ['gate'] });
 
@@ -99,10 +101,52 @@ describe('the task', () => {
     expect(t.mission).toContain('task T-1: a.js:3');
     expect(t.mission).toContain('Never push');
   });
+  it('owns one new file of its own under tests/guards/, never the folder, and names it in new_files and the mission (GATE-OWN-1)', () => {
+    const t = G.gateTask({ id: 'GATE-21', title: 'x', from: 'T-1', where: 'a.js:3' });
+    expect(t.owned_files).toEqual(['tests/guards/gate-21.test.mjs']);
+    expect(t.new_files).toEqual(['tests/guards/gate-21.test.mjs']);
+    expect(t.mission).toContain('put the test in tests/guards/gate-21.test.mjs (this task owns it)');
+    expect(t.owned_files.some((f: string) => f.endsWith('/'))).toBe(false);
+    // A path the caller names is kept as it is, and is not marked new (it may exist already).
+    const named = G.gateTask({ id: 'GATE-22', title: 'x', testPath: 'lib/__tests__/x.test.ts' });
+    expect(named.owned_files).toEqual(['lib/__tests__/x.test.ts']);
+    expect(named).not.toHaveProperty('new_files');
+    expect(G.gateTestFile('GATE 7/x')).toBe('tests/guards/gate-7-x.test.mjs');
+  });
   it('a new place extends the mission once', () => {
     const mission = G.extendedMission({ mission: 'M' }, { from: 'T-2' });
     expect(mission).toContain('Also seen in: task T-2');
     expect(G.extendedMission({ mission }, { from: 'T-2' })).toBeNull();
     expect(G.extendedMission({ mission: 'M' }, {})).toBeNull();
+  });
+});
+
+describe('gate tasks no longer block each other on tests/guards/ (GATE-OWN-1)', () => {
+  const extra = { depends_on: [], waiting_on: [] };
+  const running = (t: Record<string, unknown>) => ({ ...t, ...extra, status: 'running', started: '2026-12-15T11:00:00.000Z', branch: `queue/${t.id}` });
+  const waiting = (t: Record<string, unknown>) => ({ ...t, ...extra, status: 'waiting' });
+
+  it('two gate tasks made one after the other can both start', () => {
+    const first = G.gateTask({ id: G.nextId([]), title: 'a missing check', from: 'T-1', where: 'a.js:3' });
+    const second = G.gateTask({ id: G.nextId([first]), title: 'another missing check', from: 'T-2', where: 'b.js:4' });
+    expect(second.id).toBe('GATE-2');
+    const tasks = [running(first), waiting(second)];
+    expect(RC.conflictPart(tasks[1], tasks[0])).toBeNull();
+    expect(RC.blockers(tasks[1], tasks, [])).toEqual([]);
+  });
+
+  it('a folder claim still blocks a file under it, and the refusal names the folder', () => {
+    const folder = running({ id: 'KS-S15', title: 'KS-S15', owned_files: ['tests/guards/'] });
+    const gate = waiting(G.gateTask({ id: 'GATE-21', title: 'x' }));
+    expect(RC.blockers(gate, [folder, gate], [])).toEqual(['tests/guards/ (folder) is owned by KS-S15; narrow one of them to files']);
+    // The other way round: the candidate's folder covers a file the active task owns.
+    const wide = waiting({ id: 'W', title: 'W', owned_files: ['tests/guards/'] });
+    const one = running(G.gateTask({ id: 'GATE-3', title: 'y' }));
+    expect(RC.blockers(wide, [one, wide], [])[0]).toBe(
+      'file tests/guards/gate-3.test.mjs is owned by GATE-3, inside the folder tests/guards/ this task owns; narrow one of them to files',
+    );
+    // Two exact paths keep the old text.
+    const same = waiting({ ...G.gateTask({ id: 'GATE-4', title: 'z' }), owned_files: ['tests/guards/gate-3.test.mjs'] });
+    expect(RC.blockers(same, [one, same], [])).toEqual(['file tests/guards/gate-3.test.mjs is owned by GATE-3']);
   });
 });

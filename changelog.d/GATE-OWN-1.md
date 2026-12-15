@@ -1,0 +1,1 @@
+Fixed: gate and inspection tasks each own one new test file under tests/guards/ instead of the whole folder, so they can run at the same time; a folder claim that blocks a file now says which folder and asks to narrow it.

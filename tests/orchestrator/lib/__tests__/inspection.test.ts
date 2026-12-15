@@ -175,7 +175,11 @@ describe('the proposal task', () => {
     expect(t.title).toContain('npm run scan');
     expect(t.title).toContain('9');
     // FB-1 #74/#70: the test path, never the registry (registered at merge from a WIRE line, so gates run in parallel).
-    expect(t.owned_files).toEqual(['tests/guards/']);
+    // GATE-OWN-1: one new file of its own under tests/guards/, never the folder, so two inspection tasks can run at once.
+    expect(t.owned_files).toEqual(['tests/guards/insp-1.test.mjs']);
+    expect(t.new_files).toEqual(['tests/guards/insp-1.test.mjs']);
+    expect(t.mission).toContain('a test in tests/guards/insp-1.test.mjs (this task owns it');
+    expect(I.proposalTask({ id: 'INSP-2', entry, cli: 'ravenseat', lite: false, registryFile: 'g.json' }).owned_files).toEqual(['tests/guards/insp-2.test.mjs']);
     expect(t.mission).toContain('WIRE .ravenseat/guards.json | ravenseat guards add --from-task INSP-1');
     for (const s of ['Error: leaks found: <n>', 'gate', 'instruction', 'nothing', 'ravenseat guards add --from-task INSP-1', 'A-1'])
       expect(t.mission, s).toContain(s);
