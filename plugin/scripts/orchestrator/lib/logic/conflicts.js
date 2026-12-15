@@ -115,9 +115,141 @@ function sharedPatchCollides(opts = {}) {
   return cfg()?.ownership?.sharedPatchCollides !== false;
 }
 
+// ---- Soft lock (LOCK-SOFT-1, owner 15.12) ---------------------------------------------------------------------
+// Tasks merge one at a time, and the second merge syncs the base in a staging copy, so two tasks that own the same
+// ordinary file can run at once: the overlap is a NOTE (SOFT LOCK), not a block. A HARD lock (the old block) stays for
+// the files where a hand merge is costly or unsafe: migrations, protected paths (the merge guard's list plus CLAUDE*.md
+// and README.md), hotspots, and the config list `locks.hard` (ratchet and budget files, dependency and lock files,
+// generated files). `locks.mode: "hard"` is the off switch (every overlap blocks, as before; also the value when the
+// config has no `locks` key yet, see locksMode). DB objects (owner_db),
+// shared patches and hotspot_patch are always hard: they are handled below the file loop and never soft.
+
+/** The default `locks.hard` list (inList rules of lib/mergeGuard.js: "folder/", "dir/file", a bare name, a glob). */
+const DEFAULT_HARD_LOCKS = Object.freeze([
+  // Ratchet and budget files: two tasks that both raise a count or a budget give a wrong sum after a text merge.
+  'tests/guards/*.test.mjs',
+  'tests/guards/*.baseline.json',
+  '**/settingsRegistry.test.ts',
+  '**/e2eFiles.baseline.json',
+  // Dependency and lock files.
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  // Generated files: a hand merge of generated output is never right; the generator runs again instead.
+  '**/__snapshots__/',
+  '**/*.snap',
+  '**/generated/',
+  '**/*.generated.*',
+  '**/*.min.js',
+]);
+
+/** Always hard on top of the protected paths (owner 15.12): the instruction files and the README in any folder. */
+const HARD_FLOOR = Object.freeze(['CLAUDE*.md', 'README.md']);
+
+/**
+ * The lock mode (config `locks.mode`): "soft" or "hard" (every file overlap blocks, as before). A config without the key
+ * stays "hard" for now: the queue's own config and the setup template turn soft on (see the LOCK-SOFT-1 report: the
+ * code default flips to soft once the tests that pin today's block set locks.mode hard themselves).
+ */
+function locksMode(c = cfg()) {
+  return c?.locks?.mode === 'soft' ? 'soft' : 'hard';
+}
+
+/** The `locks.hard` list: the config's list when it is one (it replaces the default), else DEFAULT_HARD_LOCKS. */
+function hardLocks(c = cfg()) {
+  const v = c?.locks?.hard;
+  return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()) : [...DEFAULT_HARD_LOCKS];
+}
+
+/**
+ * Is a path hard-locked: a migration, a protected path, a hotspot, CLAUDE*.md/README.md or a `locks.hard` entry? A
+ * folder entry ("docs/") is judged on its own name, so a folder that is itself covered (a migrations folder, a protected
+ * folder) is hard; the caller treats a folder-to-folder overlap as hard anyway.
+ * @param {string} p
+ * @param {object} [c] the config (default cfg())
+ */
+function isHardPath(p, c = cfg()) {
+  const G = require('../mergeGuard.js');
+  const H = require('../hotspots.js');
+  const path = norm(p);
+  if (G.isMigrationPath(path, c?.migrations ?? null)) return true;
+  if (G.isProtected(path, Array.isArray(c?.protectedPaths) ? c.protectedPaths : undefined)) return true;
+  if (G.inList(path, HARD_FLOOR)) return true;
+  if (H.isHotspot(path, H.hotspotsOf(c))) return true;
+  return G.inList(path, hardLocks(c));
+}
+
+/**
+ * The lock of one file overlap (fileOverlap(a, b) is true): "hard" or "soft". In mode hard always hard. The path judged
+ * is the concrete file (the side that is not a folder); two folder claims are hard (a folder can hold anything).
+ */
+function overlapLock(a, b, c = cfg()) {
+  if (locksMode(c) === 'hard') return 'hard';
+  const x = norm(a);
+  const y = norm(b);
+  const xFolder = x.endsWith('/');
+  const yFolder = y.endsWith('/');
+  if (xFolder && yFolder) return 'hard';
+  const file = xFolder ? y : x;
+  return isHardPath(file, c) || (xFolder && isHardPath(x, c)) || (yFolder && isHardPath(y, c)) ? 'hard' : 'soft';
+}
+
+/** The SOFT LOCK note text for a file another task also owns. */
+function softLockText(file, id) {
+  return `SOFT LOCK: ${file} is also owned by ${id}; merge one at a time, the second may need a hand merge`;
+}
+
+/**
+ * The soft overlaps between a candidate and an active task: [{ type: 'soft', name, with, text }], one per file of the
+ * candidate (the first overlapping claim). Empty in mode hard (there an overlap is a conflict).
+ */
+function softLockParts(candidate, active, c = cfg()) {
+  if (locksMode(c) === 'hard' || !candidate.owned_files?.length) return [];
+  const held = claimOf(active);
+  const out = [];
+  for (const f of candidate.owned_files) {
+    for (const g of held) {
+      if (fileOverlap(f, g) && overlapLock(f, g, c) === 'soft') {
+        out.push({ type: 'soft', name: norm(f), with: active.id, text: softLockText(norm(f), active.id) });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** The soft overlaps of a task with each active task (activeFor, itself left out), in the order of the active ones. */
+function softLockOverlaps(o, tasks) {
+  if (!o || locksMode() === 'hard') return [];
+  const out = [];
+  for (const a of activeFor(tasks)) {
+    if (a === o || a.id === o.id) continue;
+    out.push(...softLockParts(o, a));
+  }
+  return out;
+}
+
+/** The SOFT LOCK lines start, fill and next print for a task (empty when it overlaps no active task). */
+function softLockLines(o, tasks) {
+  return softLockOverlaps(o, tasks).map((s) => s.text);
+}
+
+/**
+ * The files among `paths` (for example the files a merge stopped on) that are soft-locked: not hard (isHardPath) and in
+ * mode soft. Merge counts a stop on one in the follow entry F-LOCK-SOFT-1, so the owner sees what the soft lock costs.
+ */
+function softConflictFiles(paths, c = cfg()) {
+  if (locksMode(c) === 'hard') return [];
+  return (paths ?? []).map(norm).filter((p) => p && !p.endsWith('/') && !isHardPath(p, c));
+}
+
 /**
  * First conflict between a candidate and an active task, with the details (the guard rules on the board need
  * who and what, not just the text), or null.
+ *
+ * LOCK-SOFT-1: a file overlap that is soft (overlapLock) is not a conflict; softLockParts names it instead.
  *
  * B4 (review G3): owned_files used to be compared only with owned_files and shared_patch only with shared_patch, so
  * one task could own a file while another listed the same path in shared_patch, and both ran at once. With
@@ -138,7 +270,7 @@ function conflictPart(candidate, active, opts = {}) {
   const held = candidate.owned_files?.length ? claimOf(active) : [];
   for (const f of candidate.owned_files ?? []) {
     for (const g of held) {
-      if (fileOverlap(f, g))
+      if (fileOverlap(f, g) && overlapLock(f, g) === 'hard')
         return {
           type: 'file',
           name: norm(f),
@@ -739,6 +871,15 @@ module.exports = {
   readsMode,
   readsPart,
   readsOverlaps,
+  DEFAULT_HARD_LOCKS,
+  locksMode,
+  hardLocks,
+  isHardPath,
+  overlapLock,
+  softLockParts,
+  softLockOverlaps,
+  softLockLines,
+  softConflictFiles,
   dbKey,
   contenders,
   fileOverlap,

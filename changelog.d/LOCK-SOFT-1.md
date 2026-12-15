@@ -1,0 +1,1 @@
+Added: soft lock (locks.mode soft): two tasks owning the same ordinary file run at once with a SOFT LOCK note, while migrations, protected paths, hotspots and the locks.hard list still block; fill starts a task without an overlap first.

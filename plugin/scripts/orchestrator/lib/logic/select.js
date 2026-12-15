@@ -13,7 +13,7 @@
 
 const { cfg, estimate, hasMigr, isBatched, inBatchQueue, holdOf } = require('./base.js');
 const { projectFor } = require('./projects.js');
-const { conflict, blockers } = require('./conflicts.js');
+const { conflict, blockers, softLockOverlaps, softLockParts } = require('./conflicts.js');
 const { blockersWithPause, parkedNow, rankingContext, ranking, compareRanking } = require('./ranking.js');
 const RH = require('./reviewHold.js');
 const { migrBlockText, questionHidden } = require('./questions.js');
@@ -93,23 +93,33 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
     .map(({ o, r }) => ({ o, s: r.score, r }));
 
   const selected = [];
-  for (const { o, s, r } of candidates) {
+  // LOCK-SOFT-1: a task with a soft-locked file (also owned by an active or an already selected task) may start, but a
+  // startable task without one goes first: the soft ones are tried after the rest, in their ranking order.
+  const deferred = [];
+  const take = (c, softOk) => {
+    const { o, s, r } = c;
     // The review column is full (maxReview, JAM-3): nothing new starts but fix and unblock tasks, which empty it.
-    if (use.reviewFull && !unblocks(o) && !isFixTask(o)) continue;
+    if (use.reviewFull && !unblocks(o) && !isFixTask(o)) return;
     // A fix task empties review, which now holds its slots (reviewTakesSlot): it may not wait on those slots itself.
-    if (available <= 0 && !unblocks(o) && !isFixTask(o)) continue;
-    if (o.class === 'D+' && dPlus >= g.maxDPlus) continue;
-    if (hasMigr(o) && db >= g.maxDb) continue;
-    if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) continue;
+    if (available <= 0 && !unblocks(o) && !isFixTask(o)) return;
+    if (o.class === 'D+' && dPlus >= g.maxDPlus) return;
+    if (hasMigr(o) && db >= g.maxDb) return;
+    if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) return;
     // conflict is symmetric (conflicts.js conflictPart: file, shared_patch, db, patch, hotspot and reads both ways), so
     // one call per pair (audit 11.12).
-    if (selected.some((v) => conflict(o, v.o))) continue;
+    if (selected.some((v) => conflict(o, v.o))) return;
+    if (!softOk && (softLockOverlaps(o, tasks).length || selected.some((v) => softLockParts(o, v.o).length))) {
+      deferred.push(c);
+      return;
+    }
     selected.push({ o, s, r });
     available -= 1;
     if (o.class === 'D+') dPlus += 1;
     if (hasMigr(o)) db += 1;
     perDomain.set(o.domain, (perDomain.get(o.domain) ?? 0) + 1);
-  }
+  };
+  for (const c of candidates) take(c, false);
+  for (const c of deferred) take(c, true);
   return selected.map(({ o, s, r }) => ({
     id: o.id,
     score: s,
