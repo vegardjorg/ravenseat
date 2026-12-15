@@ -4,7 +4,11 @@ node scripts/orchestrator/queue.mjs cost [--since 7d|24h|2026-10-01] [--max 10] 
                                                                the task it fixes); then cost per task with all its runs
                                                                (track, fix rounds, continuations, reviewers and fix tasks
                                                                via fixes/qa_original: USD, tokens, runs), by cost; then
-                                                               per class: n, median and sum USD, findings H/M/L; the last tasks)
+                                                               per class: n, median and sum USD, findings H/M/L; the last tasks;
+                                                               a Waste section: orchestrator rounds that repeat or fix a failed
+                                                               call (OWNER deny repeat, --wait restart after exit 75, pulse-check
+                                                               exit 13, guard denies, guessed commands) with rounds and cache
+                                                               read per category, from the orchestrator transcripts; also in --json)
 node scripts/orchestrator/queue.mjs cost --reads [--since 7d] [--limit 15] [--json]   (only the files tracks most often read
                                                                WHOLE (a Read with no offset/limit/pages), across tracks,
                                                                from the subagent transcripts of the window: tracks, whole

@@ -1,0 +1,1 @@
+Added: ravenseat cost shows a Waste section with the orchestrator rounds that only repeat or fix a failed call (OWNER deny repeats, --wait restarts, pulse-check exit 13, guard denies, guessed commands), with rounds and cache read per category.

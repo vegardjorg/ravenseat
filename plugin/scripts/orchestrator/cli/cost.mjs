@@ -327,6 +327,7 @@ export function cmdCost() {
     const perTask = CE.taskTotals({ queue, events, since: since ? Date.parse(since) : null });
     const max = Number(val('--max') ?? 10);
     const metrics = transcriptMetricsSince(from);
+    const waste = wasteFor({ rows: rowsHere, from });
     if (a.includes('--json')) {
       console.log(
         JSON.stringify(
@@ -348,6 +349,7 @@ export function cmdCost() {
             notMeasured: s.notMeasured,
             by: s.by,
             metrics,
+            waste,
           },
           null,
           2,
@@ -367,6 +369,7 @@ export function cmdCost() {
     for (const l of TT.turnsToolsLines(turnsTools, label)) console.log(cut(l, WIDTH));
     for (const l of ES.flowLines(flow, label)) console.log(cut(l, WIDTH));
     for (const l of SX.efficiencyLines(efficiency, label)) console.log(cut(l, WIDTH));
+    for (const l of CM.wasteLines(waste, label)) console.log(cut(l, WIDTH));
     for (const l of TM().metricsLines(metrics)) console.log(cut(l, WIDTH));
     for (const l of CE.taskTotalLines(perTask, max)) console.log(cut(l, WIDTH));
     if (!s.rows.length)
@@ -556,6 +559,29 @@ function turnsAndToolsFor({ rows, from, to }) {
     sessionUsd,
     scan,
   });
+}
+
+/**
+ * TOKEN-11: the Waste section's data, the orchestrator's main session transcripts of the window (the status line rows
+ * name them), each streamed once under the same read budget as "Turns and tools". Counts only; an unreadable file is
+ * left out.
+ */
+function wasteFor({ rows, from }) {
+  const orchestrators = new Set();
+  for (const r of rows ?? []) if (r?.event === 'session' && r.orchestrator === true && r.session_id) orchestrators.add(r.session_id);
+  const parts = [];
+  let bytes = 0;
+  for (const f of windowTranscripts(from)) {
+    if (!f.main || !orchestrators.has(f.session)) continue;
+    if (f.size > TURN_MAX_FILE || bytes + f.size > TURN_READ_BUDGET) continue;
+    try {
+      parts.push(CM.analyzeWaste(TR.readLines(f.file, { strict: true })));
+      bytes += f.size;
+    } catch {
+      // error-ignored: an unreadable transcript is left out of the waste count
+    }
+  }
+  return CM.sumWaste(parts);
 }
 
 // ---- Whole-file reads (lib/wholeReads.js): `ravenseat cost --reads` ----

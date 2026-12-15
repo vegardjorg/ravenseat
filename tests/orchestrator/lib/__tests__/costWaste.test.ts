@@ -1,0 +1,128 @@
+// =============================================================
+// costWaste.test.ts: TOKEN-11, the Waste section of ravenseat cost (lib/costMeasures.js analyzeWaste, sumWaste,
+// wasteLines): a fixture orchestrator transcript with known repeats gives exact counts.
+// =============================================================
+import { describe, it, expect } from 'vitest';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const C = require('../../../../plugin/scripts/orchestrator/lib/costMeasures');
+
+const T0 = Date.parse('2026-12-13T10:00:00Z');
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
+
+const asst = (id: string, s: number, cacheRead: number, content: object[]) =>
+  JSON.stringify({
+    type: 'assistant',
+    timestamp: at(s),
+    message: { id, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: cacheRead }, content },
+  });
+const bash = (id: string, command: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command } });
+const say = (t: string) => ({ type: 'text', text: t });
+const res = (s: number, id: string, content: string, isError = true) =>
+  JSON.stringify({
+    type: 'user',
+    timestamp: at(s),
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
+  });
+const human = (s: number, t: string) => JSON.stringify({ type: 'user', timestamp: at(s), message: { role: 'user', content: t } });
+const note = (s: number, toolId: string, status: string) =>
+  JSON.stringify({
+    type: 'user',
+    timestamp: at(s),
+    message: { role: 'user', content: `<task-notification><tool-use-id>${toolId}</tool-use-id>${status}</task-notification>` },
+  });
+
+const FIXTURE = [
+  // r1: denied by OWNER FIRST; r2 repeats it with no text (ownerRepeat, 100). r3 repeats once more (ownerRepeat, 110).
+  asst('m1', 0, 90, [bash('a1', 'ravenseat gates --precheck')]),
+  res(1, 'a1', 'PreToolUse hook: OWNER FIRST: answer the owner'),
+  asst('m2', 2, 100, [bash('a2', 'ravenseat gates --precheck')]),
+  res(3, 'a2', 'ok', false),
+  // r3 has text, so it is no repeat.
+  asst('m3', 4, 105, [say('Done.'), bash('a3', 'git status')]),
+  res(5, 'a3', 'clean', false),
+  // wait: exit 75, then the same command again 20 s later with no text (waitRestart, 120).
+  asst('m4', 10, 110, [bash('w1', 'ravenseat wait --pulse run-1 --wait')]),
+  res(11, 'w1', 'Exit code 75\nRUNNING'),
+  asst('m5', 30, 120, [bash('w2', 'ravenseat wait --pulse run-1 --wait')]),
+  res(31, 'w2', 'ok', false),
+  // a human message, then the same command is no restart; a pulse-check exit 13 (pulseExit13, 130).
+  human(100, 'go on'),
+  asst('m6', 101, 130, [bash('p1', 'ravenseat pulse-check')]),
+  res(102, 'p1', 'Exit code 13\nACTION: review TOKEN-3'),
+  // a push guard deny (guardDeny, 140) and a guessed command (guessed, 150).
+  asst('m7', 110, 140, [bash('g1', 'git push origin main')]),
+  res(111, 'g1', 'PreToolUse:Bash hook error: the push guard blocked this push'),
+  asst('m8', 120, 150, [bash('u1', 'ravenseat runs')]),
+  res(121, 'u1', 'Exit code 1\nUnknown command: runs'),
+  // a streamed copy of m8 (same message id) is one round, and a subagent row is no orchestrator round.
+  asst('m8', 120, 150, [bash('u1', 'ravenseat runs')]),
+  JSON.stringify({ type: 'assistant', isSidechain: true, timestamp: at(130), message: { id: 'sx', model: 'x', usage: {}, content: [bash('s1', 'ls')] } }),
+];
+
+describe('TOKEN-11 analyzeWaste', () => {
+  const w = C.analyzeWaste(FIXTURE);
+
+  it('counts every round once and the cache read of the whole transcript', () => {
+    expect(w.rounds).toBe(8);
+    expect(w.cacheRead).toBe(90 + 100 + 105 + 110 + 120 + 130 + 140 + 150);
+  });
+
+  it('gives the exact rounds and cache read per category', () => {
+    expect(w.waste.ownerRepeat).toEqual({ rounds: 1, cacheRead: 100 });
+    expect(w.waste.waitRestart).toEqual({ rounds: 1, cacheRead: 120 });
+    expect(w.waste.pulseExit13).toEqual({ rounds: 1, cacheRead: 130 });
+    // m1 (the OWNER FIRST deny itself) and m7 (the push guard) are denied rounds.
+    expect(w.waste.guardDeny).toEqual({ rounds: 2, cacheRead: 230 });
+    expect(w.waste.guessed).toEqual({ rounds: 1, cacheRead: 150 });
+    expect(w.total).toEqual({ rounds: 6, cacheRead: 730 });
+    expect(w.guards).toEqual({ 'OWNER FIRST': 1, 'push guard': 1 });
+  });
+
+  it('does not count a repeat that has text or follows a human message', () => {
+    const lines = [
+      asst('a', 0, 10, [bash('x1', 'cmd')]),
+      res(1, 'x1', 'OWNER FIRST'),
+      asst('b', 2, 20, [say('thinking'), bash('x2', 'cmd')]),
+      res(3, 'x2', 'OWNER FIRST'),
+      human(4, 'yes'),
+      asst('c', 5, 30, [bash('x3', 'cmd')]),
+    ];
+    expect(C.analyzeWaste(lines).waste.ownerRepeat.rounds).toBe(0);
+  });
+
+  it('reads the exit 75 from a background notification and ignores a restart after 60 s', () => {
+    const lines = [
+      asst('a', 0, 10, [bash('b1', 'ravenseat wait --wait')]),
+      note(5, 'b1', 'completed (exit code 75)'),
+      asst('b', 20, 20, [bash('b2', 'ravenseat wait --wait')]),
+      asst('c', 200, 30, [bash('b3', 'ravenseat wait --wait')]),
+    ];
+    const r = C.analyzeWaste(lines);
+    expect(r.waste.waitRestart).toEqual({ rounds: 1, cacheRead: 20 });
+  });
+
+  it('is safe on bad lines and sums sessions', () => {
+    expect(C.analyzeWaste(['not json', '', '{}']).rounds).toBe(0);
+    const s = C.sumWaste([w, w]);
+    expect(s.rounds).toBe(16);
+    expect(s.total).toEqual({ rounds: 12, cacheRead: 1460 });
+    expect(s.guards).toEqual({ 'OWNER FIRST': 2, 'push guard': 2 });
+  });
+});
+
+describe('TOKEN-11 wasteLines', () => {
+  it('prints each category with rounds and cache read, the share and the baseline', () => {
+    const lines = C.wasteLines(C.analyzeWaste(FIXTURE), 'last 28 days');
+    const text = lines.join('\n');
+    expect(lines[0]).toMatch(/^Waste \(last 28 days\)/);
+    expect(text).toContain('6 of 8 rounds (75 %), cache read 730 of 945');
+    for (const k of C.WASTE_CATEGORIES) expect(text).toContain(k);
+    expect(text).toContain('guard denies: OWNER FIRST 1, push guard 1');
+    expect(text).toContain('baseline 2026-12-13: 114 rounds, 20,501,134 cache read');
+  });
+
+  it('prints nothing without rounds', () => {
+    expect(C.wasteLines(C.analyzeWaste([]))).toEqual([]);
+  });
+});

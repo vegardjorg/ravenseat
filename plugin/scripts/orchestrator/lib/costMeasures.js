@@ -1246,7 +1246,185 @@ function notMeasuredLine(notMeasured, { since = null } = {}) {
   );
 }
 
+// ---- Waste: orchestrator rounds that only repeat or fix a failed call (TOKEN-11) ----------------------------------
+//
+// A round is one model request (the assistant rows that share message.id); a tool result pairs with its call by tool id.
+// Categories (each round counts in the first that fits, so the total never counts a round twice):
+//   ownerRepeat  the round before had every call denied by OWNER FIRST / OWNER ACK; this round, with no text and no
+//                human message between, repeats those calls (same tool and command, else same input). The repeat is the waste.
+//   waitRestart  a `--wait` call ended with exit 75 (or its notification said so); within WASTE_RESTART_MS the round
+//                starts the same command again, with no text. The restart is the waste.
+//   pulseExit13  every call of the round is a pulse-check that exited 13 (ACTION shown as a failed call).
+//   guardDeny    every call of the round was denied by a guard (PreToolUse hook); `guards` counts the denied calls per guard.
+//   guessed      every call of the round failed as an unknown command or a usage error.
+// Only counts, ids and lengths are kept, never the text of a message.
+
+const WASTE_RESTART_MS = 60_000;
+const WASTE_CATEGORIES = ['ownerRepeat', 'waitRestart', 'pulseExit13', 'guardDeny', 'guessed'];
+const WASTE_TEXT = {
+  ownerRepeat: 'repeat after an OWNER FIRST/ACK deny',
+  waitRestart: 'background --wait restarted after exit 75',
+  pulseExit13: 'pulse-check exit 13 (ACTION as a failed call)',
+  guardDeny: 'guard denied every call',
+  guessed: 'unknown command or usage error',
+};
+/** The numbers before the first change (plans/token-gjennomgang-2026-12-13.md): the measuring point for TOKEN-2..10. */
+const WASTE_BASELINE = Object.freeze({ rounds: 114, cacheRead: 20_501_134, sharePct: 3.4, from: '2026-12-13' });
+
+const OWNER_DENY = /OWNER (?:FIRST|ACK)/;
+const GUARD_DENY = /PreToolUse|hook (?:denied|blocked|error)|denied by|blocked by|OWNER (?:FIRST|ACK)|push guard/i;
+const GUESSED = /unknown command|unknown subcommand|no such command|\busage:|^use: |unknown option/im;
+
+/** Which guard a deny text names (a short label), else 'other'. */
+function guardOf(text) {
+  const m = /OWNER (FIRST|ACK)/.exec(text);
+  if (m) return `OWNER ${m[1]}`;
+  if (/push guard|git push/i.test(text)) return 'push guard';
+  if (/command substitution|heredoc|\$\(/i.test(text)) return 'shell shape';
+  if (/gate evidence/i.test(text)) return 'gate evidence';
+  return 'other';
+}
+
+const callKey = (c) => `${c.name}\u0000${typeof c.input?.command === 'string' ? c.input.command : JSON.stringify(c.input ?? null)}`;
+const commandOf = (c) => (typeof c.input?.command === 'string' ? c.input.command : '');
+
+/**
+ * Reads one session transcript (an iterable of JSONL lines) and counts the waste rounds. Streams: only the rounds'
+ * small records are kept. Pure; never throws on a bad line.
+ * @returns {{ rounds, cacheRead, waste: Record<string, { rounds, cacheRead }>, guards: Record<string, number>, total: { rounds, cacheRead } }}
+ */
+function analyzeWaste(lines) {
+  const E = require('./clients/claude/entries.js');
+  const rounds = new Map(); // message id -> round, in order of first appearance
+  const results = new Map(); // tool id -> { isError, text, at }
+  const exit75 = new Map(); // tool id -> time of the exit 75 report
+  const ids = new Map(); // tool id -> call
+  let human = 0;
+  let n = 0;
+  for (const line of lines ?? []) {
+    const raw = typeof line === 'string' ? E.parse(line) : line;
+    if (!raw || typeof raw !== 'object') continue;
+    const e = E.entry(raw);
+    if (e.sidechain) continue;
+    if (e.kind === 'assistant' && e.hasMessage && !e.synthetic && e.messageId) {
+      let r = rounds.get(e.messageId);
+      if (!r) {
+        r = { order: n++, at: e.at, human, text: false, calls: [], cacheRead: 0 };
+        rounds.set(e.messageId, r);
+      }
+      if (e.usage && Number.isFinite(Number(e.usage.cacheRead))) r.cacheRead = Number(e.usage.cacheRead);
+      for (const p of e.parts ?? []) {
+        if (p.kind === 'text' && typeof p.text === 'string' && p.text.trim()) r.text = true;
+        if (p.kind === 'tool' && !r.calls.some((c) => c.id === p.id)) {
+          const call = { id: p.id, name: p.name, input: p.input };
+          r.calls.push(call);
+          ids.set(p.id, call);
+        }
+      }
+    } else if (e.kind === 'user') {
+      const res = (e.parts ?? []).filter((p) => p.kind === 'result');
+      for (const p of res) results.set(p.id, { isError: p.isError === true, text: E.resultText(p.content), at: e.at });
+      if (e.notification) {
+        const t = e.text;
+        const id = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(t)?.[1];
+        if (id && /exit code 75\b|\(exit 75\)/i.test(t)) exit75.set(id, e.at);
+      }
+      if (!res.length && !e.meta && !e.notification && !e.compactSummary && !E.isSystemMessage(e.text) && e.text.trim()) human++;
+    }
+  }
+  for (const [id, r] of results)
+    if (r.isError && /exit code 75\b/i.test(r.text) && ids.has(id)) exit75.set(id, r.at);
+
+  const list = [...rounds.values()].sort((a, b) => a.order - b.order);
+  const waste = Object.fromEntries(WASTE_CATEGORIES.map((k) => [k, { rounds: 0, cacheRead: 0 }]));
+  const guards = {};
+  const total = { rounds: 0, cacheRead: 0 };
+  const failed = (c) => results.get(c.id)?.isError === true;
+  const textOf = (c) => results.get(c.id)?.text ?? '';
+  const restarts = []; // { key, at } of each exit 75 call
+  for (const [id, at] of exit75) {
+    const c = ids.get(id);
+    if (c && /--wait\b/.test(commandOf(c))) restarts.push({ key: callKey(c), at });
+  }
+  list.forEach((r, i) => {
+    if (!r.calls.length) return;
+    const prev = i ? list[i - 1] : null;
+    let kind = null;
+    if (
+      prev && !r.text && r.human === prev.human && prev.calls.length &&
+      prev.calls.every((c) => failed(c) && OWNER_DENY.test(textOf(c))) &&
+      r.calls.every((c) => prev.calls.some((p) => callKey(p) === callKey(c)))
+    ) {
+      kind = 'ownerRepeat';
+    } else if (
+      !r.text && r.calls.length === 1 && Number.isFinite(r.at) &&
+      restarts.some((x) => x.key === callKey(r.calls[0]) && Number.isFinite(x.at) && r.at >= x.at && r.at - x.at <= WASTE_RESTART_MS)
+    ) {
+      kind = 'waitRestart';
+    } else if (r.calls.every((c) => /pulse-check/.test(commandOf(c)) && failed(c) && /exit code 13\b/i.test(textOf(c)))) {
+      kind = 'pulseExit13';
+    } else if (r.calls.every((c) => failed(c) && GUARD_DENY.test(textOf(c)))) {
+      kind = 'guardDeny';
+      for (const c of r.calls) {
+        const g = guardOf(textOf(c));
+        guards[g] = (guards[g] ?? 0) + 1;
+      }
+    } else if (r.calls.every((c) => failed(c) && GUESSED.test(textOf(c)))) {
+      kind = 'guessed';
+    }
+    if (!kind) return;
+    waste[kind].rounds++;
+    waste[kind].cacheRead += r.cacheRead;
+    total.rounds++;
+    total.cacheRead += r.cacheRead;
+  });
+  return { rounds: list.length, cacheRead: list.reduce((s, r) => s + r.cacheRead, 0), waste, guards, total };
+}
+
+/** Adds the analyses of several sessions into one (the shape of analyzeWaste's result). */
+function sumWaste(parts) {
+  const out = analyzeWaste([]);
+  for (const p of parts ?? []) {
+    if (!p) continue;
+    out.rounds += p.rounds;
+    out.cacheRead += p.cacheRead;
+    out.total.rounds += p.total.rounds;
+    out.total.cacheRead += p.total.cacheRead;
+    for (const k of WASTE_CATEGORIES) {
+      out.waste[k].rounds += p.waste[k].rounds;
+      out.waste[k].cacheRead += p.waste[k].cacheRead;
+    }
+    for (const [g, c] of Object.entries(p.guards)) out.guards[g] = (out.guards[g] ?? 0) + c;
+  }
+  return out;
+}
+
+/** The "Waste" section of ravenseat cost: each category with its rounds and cache read, the share, the baseline. */
+function wasteLines(w, label = '') {
+  if (!w || !w.rounds) return [];
+  const share = (w.total.rounds / w.rounds) * 100;
+  const out = [
+    `Waste${label ? ` (${label})` : ''}: orchestrator rounds that repeat or fix a failed call (counts only, no message text):`,
+    `  total       ${fmt(w.total.rounds)} of ${fmt(w.rounds)} rounds (${round1(share)} %), cache read ${fmt(w.total.cacheRead)} of ${fmt(w.cacheRead)}`,
+  ];
+  for (const k of WASTE_CATEGORIES) {
+    const x = w.waste[k];
+    out.push(`  ${k.padEnd(11)} ${String(x.rounds).padStart(4)} rounds, cache read ${fmt(x.cacheRead)}  (${WASTE_TEXT[k]})`);
+  }
+  const g = Object.entries(w.guards).sort((a, b) => b[1] - a[1]);
+  if (g.length) out.push(`  guard denies: ${g.map(([k, c]) => `${k} ${c}`).join(', ')}`);
+  out.push(
+    `  baseline ${WASTE_BASELINE.from}: ${WASTE_BASELINE.rounds} rounds, ${fmt(WASTE_BASELINE.cacheRead)} cache read, ${WASTE_BASELINE.sharePct} % of rounds (ownerRepeat and waitRestart only); the first change was H9 (OWNER FIRST classes), 2026-12-13 ~22:30`,
+  );
+  return out;
+}
+
 module.exports = {
+  WASTE_CATEGORIES,
+  WASTE_BASELINE,
+  analyzeWaste,
+  sumWaste,
+  wasteLines,
   NOT_MEASURED,
   usageNotMeasured,
   notMeasuredText,
