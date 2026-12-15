@@ -1237,6 +1237,30 @@ function heredocCode(command) {
   }
   return code;
 }
+/**
+ * PERM-12D fix round 2, the main session's unread push line: does the push (or another critical shape) sit in a part
+ * the reading could not see into? True for a command word built at run time, any unread text the reading could not
+ * place (read.unsure), a pipe into a shell or a runner of built text, an unread command whose own words name push, and
+ * a heredoc body sent to a program that names push. False only when every unread part is script or inline code whose
+ * words and body name no push: then the push word is in text the reading saw (a commit message beside a script).
+ * Fails closed (true) on anything it does not recognise.
+ */
+function pushInHiddenPart(command, read, every) {
+  if (read.commands.some((c) => c.built) || read.unsure.length) return true;
+  // git anywhere with push anywhere in the hidden part (nodegit's remote.push(...), an exec string) counts as a push.
+  const critical = (s) =>
+    PUSH_WORD.test(s) || (/git/i.test(s) && /push|send-pack/i.test(s)) || /\b(?:deploy|gh|eval|iex|invoke-expression)\b|--allow-|--force|--i-understand/i.test(s);
+  if (heredocCode(command).some(critical)) return true;
+  const opaque = every.filter((c) => c.opaque);
+  if (!opaque.length) return true;
+  return opaque.some((c) => {
+    const words = (c.t ?? []).slice(c.i0 ?? 0).map(String);
+    // A program that reads its code from a heredoc on its own words (`node - <<'EOF'`): the body was checked above.
+    const fromHeredoc = /pipe into a shell/.test(c.opaque) && words.some((w) => /^\d*<<(?!<)/.test(w));
+    if (!fromHeredoc && /pipe into a shell|built at run time|only known at run time|script file|without a command|without a word|encoded PowerShell|find -exec|reads the pipe/.test(c.opaque)) return true;
+    return critical(words.join(' '));
+  });
+}
 /** Does the command line mention the queue CLI? Used when it cannot be read (queue agents only). */
 const QUEUE_SHAPED = new RegExp(
   `(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|merge-track\\.mjs)\\b`,
@@ -1839,9 +1863,19 @@ function assess(command, context = {}) {
               decision: 'deny', rule: 'unread-push',
               reason: `The push guard cannot read this command (${why}) and it looks like a push. ${AGENT_PUSH_REASON}`,
             }
+          : pushInHiddenPart(command, read, every)
+          ? {
+              // PERM-12D fix round 2: the push sits in the part the reading cannot see into (a built command word, an
+              // exec string, a pipe into a shell, unpaired text): a push line, so it keeps its question.
+              decision: 'ask', rule: 'unread-push',
+              reason:
+                `The push guard cannot read this command (${why}) and it looks like a push. Confirm what it pushes ` +
+                `(only baseBranch ${baseBranch}, never forced).`,
+            }
           : {
-              // PERM-12D (owner 15.12): a deny with the readable form instead of a dialog. A push written readable
-              // keeps every push rule (the base push still asks); a line that only names push gets no push rule.
+              // PERM-12D (owner 15.12): the unread part (a script or inline code) names no push; the push word is only in
+              // text the reading saw. A deny with the readable form instead of a dialog: the same step split in two
+              // calls gets its own rules.
               decision: 'deny', rule: 'unread-push',
               reason:
                 `The push guard cannot read this command (${why}) and it looks like a push, so it is not run. ` +

@@ -48,16 +48,12 @@ describe('ASK-OFF: overrideFinding with approvals.ask off keeps only a GitHub wr
     expect(AA.overrideFinding(command, { ...OFF, ask: true })?.decision).toBe('ask');
     expect(AA.overrideFinding(command, { boardPort: 2000 })?.decision).toBe('ask');
   });
-  it('PERM-12D: an unread override is no ask with ask off, and a deny with the readable form (no dialog) otherwise', () => {
+  // PERM-12D fix round 2: an override is critical, so an unread one keeps its question (no deny-with-rewrite).
+  it('an unread override is no ask with ask off, and asks otherwise', () => {
     const command = `x=--allow-guard; ${R} merge Q-1 $x`;
     expect(AA.overrideFinding(command, OFF)).toBeNull();
-    for (const o of [{ ...OFF, ask: true }, { boardPort: 2000 }]) {
-      const f = AA.overrideFinding(command, o);
-      expect(f).toMatchObject({ decision: 'deny', rule: 'override-unread' });
-      expect(f?.approval).toBeUndefined();
-      expect(f?.reason).toMatch(/Rewrite it readable/);
-      expect(f?.reason).toMatch(/\nNext: /);
-    }
+    for (const o of [{ ...OFF, ask: true }, { boardPort: 2000 }])
+      expect(AA.overrideFinding(command, o)).toMatchObject({ decision: 'ask', rule: 'override-unread', approval: true });
   });
   it.each([
     [`${R} issues report --post`, 'outbound-github'],
@@ -69,8 +65,8 @@ describe('ASK-OFF: overrideFinding with approvals.ask off keeps only a GitHub wr
     expect(f?.rule).toBe(rule);
     expect(f?.approval).toBe(true);
   });
-  it('off: an unread GitHub --post is denied with the readable form (PERM-12D), never passed', () => {
-    expect(AA.overrideFinding(`x=--post; ${R} pr $x`, OFF)).toMatchObject({ decision: 'deny', rule: 'override-unread' });
+  it('off: an unread GitHub --post still asks, never passed', () => {
+    expect(AA.overrideFinding(`x=--post; ${R} pr $x`, OFF)).toMatchObject({ decision: 'ask', rule: 'override-unread', approval: true });
   });
   it('off: the reason of a mixed line names only the GitHub write', () => {
     const f = AA.overrideFinding(`${R} merge Q-1 --allow-guard; ${R} pr --post`, OFF);
@@ -103,9 +99,11 @@ describe('PERM-12: override flags ask with approvals.ask off while queueWork is 
     expect(AA.overrideFinding(command, { ask: false, boardPort: 2000 })).toBeNull();
     expect(AA.overrideFinding(command, { ...WORK, queueWork: 'yes' })).toBeNull();
   });
-  it('an alias around a guarded merge, or an unread one, is denied with the readable form (PERM-12D)', () => {
-    expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", WORK)).toMatchObject({ decision: 'deny', rule: 'override-unread' });
-    expect(AA.overrideFinding(`x=--allow-guard; ${R} merge Q-1 $x`, WORK)).toMatchObject({ decision: 'deny', rule: 'override-unread' });
+  it('an alias around a guarded merge, or an unread one, asks too (an override is critical)', () => {
+    expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", WORK)).toMatchObject({ decision: 'ask', rule: 'override-unread' });
+    const f = AA.overrideFinding(`x=--allow-guard; ${R} merge Q-1 $x`, WORK);
+    expect(f).toMatchObject({ decision: 'ask', rule: 'override-unread' });
+    expect(f?.reason).toContain('permissions.queueWork');
     expect(AA.overrideFinding(`x=--allow-guard; ${R} merge Q-1 $x`, { ask: false, boardPort: 2000 })).toBeNull();
   });
   it.each([
@@ -419,6 +417,18 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
     expect(AA.ownerSaidMissing(command, off())).toBeNull();
     expect(AA.overrideFinding(command, { ...off(), ownerLine: () => LINE, ownerSpend: () => true })).toBeNull();
   });
+  // Fix round 2 (A2): the as-recommended round with --ids and no --by at all gets the fix line too, naming both flags;
+  // without --ids it stays a critical stop with no fix line (below).
+  it('decide --apply-recommended --ids with no --by: the fix line names --by owner --owner-said', () => {
+    const command = `${R} decide --apply-recommended --ids 1-3`;
+    const fix = AA.ownerSaidMissing(command, off());
+    expect(fix).toMatch(/^OWNER-SAID GUARD: /);
+    expect(fix).toContain('add --by owner --owner-said "<the owner');
+    expect(AA.overrideFinding(command, { ...off(), ownerLine: () => LINE, ownerSpend: () => true })?.decision).toBe('ask');
+    expect(AA.ownerSaidMissing(`${R} decide --apply-recommended --ids all --by owner --owner-said "${LINE}"`, off())).toBeNull();
+    expect(AA.ownerSaidMissing(`${R} decide --apply-recommended`, off())).toBeNull();
+    expect(AA.ownerSaidMissing(`${R} decide --apply-recommended --ids 1-3 --by theBoard`, off())).toBeNull();
+  });
   it('plan --set-by owner: without the flag the fix line, with it the pass, in either group form', () => {
     for (const groups of [true, { queueWork: false, queueRead: true }]) {
       expect(AA.ownerSaidMissing(`${R} plan accept PL-3 --set-by owner`, off(groups))).toMatch(/--set-by owner and no readable --owner-said/);
@@ -438,6 +448,7 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
     ['decide --apply-recommended (bulk)', `${R} decide --apply-recommended --by owner`, off()],
     ['another command', `${R} set T-1 status done --by owner`, off()],
     ['an edit that grants a protected file', `${R} edit T-1 --add-files queue.config.json --by owner`, off()],
+    ['an edit that grants a guard file (A2: no --owner-said loop against a critical stop)', `${R} edit T-1 --add-files plugin/hooks/hooks.json --by owner`, off()],
     ['a merge override', `${R} merge T-1 --allow-guard`, off()],
     ['no owner call', `${R} show T-1`, off()],
     ['a part the reading cannot see', `${R} resolve Q-1 --by owner | sh`, off()],
@@ -588,7 +599,41 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
       const one = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "ja"`;
       expect(AA.overrideFinding(`${one('Q-1')}; ${one('Q-2')}`, wiredFor(dir))).toBeNull();
       expect(AA.overrideFinding(`${one('Q-3')}; ${one('Q-3')}`, wiredFor(dir))?.decision).toBe('ask');
+      // Fix round 2 (A3): two different owner commands on one line both pass.
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "ja"; ${R} continue T-1 --by owner --owner-said "ja"`, wiredFor(dir))).toBeNull();
     });
+  });
+
+  // Fix round 2 (A3): the id set is normalised, so a bulk call cannot run twice on one message by reordering its ids.
+  it('point 2 (PERM-12D A3): --ids A,B and --ids B,A are one call; the second asks', () => {
+    withDir((dir) => {
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
+      const bulk = (ids: string) => `${R} decide --apply-recommended ${ids} --by owner --owner-said "ja"`;
+      expect(AA.overrideFinding(bulk('--ids Q-1,Q-2'), wiredFor(dir))).toBeNull();
+      for (const ids of ['--ids Q-2,Q-1', '--ids=q-2,Q-1', '--ids " Q-1,Q-2,Q-1"']) expect(AA.overrideFinding(bulk(ids), wiredFor(dir))?.decision, ids).toBe('ask');
+      // Another id set is another call.
+      expect(AA.overrideFinding(bulk('--ids Q-3'), wiredFor(dir))).toBeNull();
+    });
+  });
+
+  it('point 2 (PERM-12D A3): two different limit calls pass on one message, the identical one twice does not', () => {
+    withDir((dir) => {
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
+      const limit = (args: string) => AA.overrideFinding(`${R} limit ${args} --by owner --owner-said "ja"`, wiredFor(dir));
+      expect(limit('maxConcurrent 3')?.decision).toBe('allow');
+      expect(limit('maxParallel 2')?.decision).toBe('allow');
+      // The identical call again: no pass, so no guard allow (Claude Code's own prompt asks; no allow rule covers limit).
+      expect(limit('maxConcurrent 3')).toBeNull();
+    });
+  });
+
+  it('callKey: normalised flags, values and id lists', () => {
+    const key = (args: string[]) => AA.callKey({ name: 'decide', args });
+    expect(key(['--ids', 'A,B'])).toBe(key(['--ids', 'B,A']));
+    expect(key(['--ids', 'A,B'])).toBe(key(['--ids=b, a']));
+    expect(key(['--ids', 'A,B', '--owner-said', 'x'])).toBe(key(['--ids', 'A,B', '--owner-said', 'y']));
+    expect(key(['--ids', 'A'])).not.toBe(key(['--ids', 'A,B']));
+    expect(AA.callKey({ name: 'limit', args: ['maxConcurrent', '3'] })).not.toBe(AA.callKey({ name: 'limit', args: ['maxConcurrent', '4'] }));
   });
 
   it.each([
@@ -954,8 +999,8 @@ describe('overrideFinding behind a package runner', () => {
 describe('GUARD-ARGV: only a real argument of a queue call counts, never text in a heredoc note', () => {
   const find = (c: string) => AA.overrideFinding(c, { boardPort: 2000, tipOf: () => 'abc1234def' });
   const note = (text: string) => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;
-  // PERM-12D: a line the guard cannot read is denied with the readable form (override-unread) instead of asking; a line it
-  // reads keeps its question. Either way it is held: never a silent pass.
+  // Held: an ask, or a deny of the unread form (either way never a silent pass; override-unread asks since PERM-12D fix
+  // round 2, as an override is critical).
   const held = (f: { decision?: string; rule?: string } | null) =>
     f?.decision === 'ask' ? 'ask' : f?.decision === 'deny' && f?.rule === 'override-unread' ? 'ask' : String(f?.decision ?? null);
 
@@ -1117,7 +1162,7 @@ describe('pushBatch ownerQuestion (push.ownerAsk)', () => {
 describe('an alias around a guarded queue call (PLF-29)', () => {
   it('asks for an alias that names the queue CLI in a line with an override token; leaves other aliases alone', () => {
     for (const c of ["alias m='ravenseat merge'; m A-1 --allow-guard", "alias m='ravenseat merge --allow-guard'; m A-1", 'Set-Alias m ravenseat; m merge A-1 --force'])
-      expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'deny', rule: 'override-unread' });
+      expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'ask', rule: 'override-unread' });
     for (const c of ["alias ll='ls -la'; ll", "alias m='ravenseat show'; m", 'ravenseat merge A-1']) expect(AA.overrideFinding(c, {}), c).toBe(null);
     // approvals.ask off: only GitHub posts and grants still ask, so an alias line does not.
     expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", { ask: false })).toBe(null);
@@ -1142,9 +1187,8 @@ describe('an alias around a guarded queue call (PLF-29)', () => {
     ['PowerShell Set-Item function:m', 'Set-Item function:m { ravenseat @args }; m merge A-1 --force'],
     ['PowerShell filter with merge at the call', 'filter m { ravenseat @args }; m merge A-1 --force'],
   ];
-  // PERM-12D: denied with the readable form instead of a dialog.
-  it.each(wrappers)('denies a shell function around a queue call with an override token: %s', (_name, c) => {
-    expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'deny', rule: 'override-unread' });
+  it.each(wrappers)('asks for a shell function around a queue call with an override token: %s', (_name, c) => {
+    expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'ask', rule: 'override-unread' });
   });
   it('leaves functions without the queue CLI or without an override token alone, and asks nothing with approvals.ask off', () => {
     for (const c of ['ll(){ ls -la "$@"; }; ll --force', 'function ll { Get-ChildItem -Force }; ll', 'm(){ ravenseat show "$@"; }; m A-1'])

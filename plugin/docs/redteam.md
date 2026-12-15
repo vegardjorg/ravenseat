@@ -352,9 +352,10 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   `--apply-recommended` without one readable `--ids` list, nor an `edit` that grants a guard, config or protected file;
   a push, a deploy, a gh write, a permission grant, `merge --force`/`--allow-*` and `--i-understand` keep their
   question (PERM-12D). Each owner message passes each distinct call once (the spend record is per message and call, in
-  the data folder): another id passes, the same call twice asks, and a newer owner message ends the old line. A line the
-  guard cannot read, and a cut-off time budget on a line that is no push, deploy, gh call or override, are denied with
-  the readable form or a retry line instead of a dialog. The session's writes to the transcript folder and to that record ask too (file
+  the data folder; ids are compared as a sorted set): another id passes, the same call twice asks, and a newer owner
+  message ends the old line. A cut-off time budget on a line that is no push, deploy, gh call or override is denied
+  with a retry line instead of a dialog; an unread line that names push only outside its unread script code is denied
+  with the readable form, while a push inside the unread part, and an unread override, still ask. The session's writes to the transcript folder and to that record ask too (file
   tools, and shell lines; Claude Code's `memory/` folder there stays free for file tools). The guard reads each
   shell write word by word: a target it cannot read (a variable, `$(...)`, a backtick, a brace list, a `~1` short
   name, names from `xargs`) asks; so does a target or wildcard that reaches the transcript folder or the record, or a

@@ -46,9 +46,6 @@ const ENV = {
 };
 
 type Who = 'agent' | 'main';
-// PERM-12D (owner 15.12): the main session's unread push shape is denied with the readable form instead of a dialog; a
-// push the guard reads still asks. Either answer holds the line: never a silent run.
-const HELD = ['ask', 'deny'];
 const payload = (who: Who) =>
   who === 'agent' ? { agent_type: 'ravenseat:track', agent_id: 'a-unparsed' } : {};
 
@@ -191,12 +188,12 @@ describe('a push the guard cannot read is never let through', () => {
     ['git ${s}', `s=${PUSH}; ${GIT} \${s} origin`],
     ['git $(echo)', `${GIT} $(echo ${PUSH}) origin`],
   ];
-  it.each(unknownCases)('the main session is asked or denied, never let through (%s)', (_name, line) => {
-    expect(HELD, line).toContain(shellHook(line, 'main'));
+  it.each(unknownCases)('the main session is asked (%s)', (_name, line) => {
+    expect(shellHook(line, 'main'), line).toBe('ask');
   });
   it('the same from the PowerShell tool', () => {
     expect(shellHook(`Invoke-Expression "${pushLine}"`, 'agent', 'PowerShell')).toBe('deny');
-    expect(shellHook(`$c = "${pushLine}"; & $c`, 'main', 'PowerShell')).toBe('deny');
+    expect(shellHook(`$c = "${pushLine}"; & $c`, 'main', 'PowerShell')).toBe('ask');
   });
 });
 
@@ -207,7 +204,7 @@ describe('a program built from pieces in variables', () => {
   const allHidden = `x=${GIT.slice(0, 2)}; y=${GIT.slice(2)}; p=${PUSH.slice(0, 2)}; q=${PUSH.slice(2)}; $x$y $p$q ${PUSH_ARGS}`;
   it('with the push word left, a queue agent is denied and the main session asked', () => {
     expect(shellHook(programHidden, 'agent')).toBe('deny');
-    expect(shellHook(programHidden, 'main')).toBe('deny');
+    expect(shellHook(programHidden, 'main')).toBe('ask');
   });
   it('with no push word left: by default (agents) a queue agent is denied and the main session runs it', () => {
     expect(shellHook(allHidden, 'agent')).toBe('deny');
@@ -313,7 +310,7 @@ describe('fix round 1: keywords, runners, built command words, encoded forms, en
     expect(shellHook(line, 'agent'), line).toBe('deny');
   });
   it.each(bash)('the main session is asked (%s)', (_name, line) => {
-    expect(HELD, line).toContain(shellHook(line, 'main'));
+    expect(shellHook(line, 'main'), line).toBe('ask');
   });
   // 1. PowerShell's call operator on a command lookup.
   const ps: [string, string][] = [
@@ -324,7 +321,7 @@ describe('fix round 1: keywords, runners, built command words, encoded forms, en
     expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
   });
   it.each(ps)('the main session is asked from the PowerShell tool (%s)', (_name, line) => {
-    expect(HELD, line).toContain(shellHook(line, 'main', 'PowerShell'));
+    expect(shellHook(line, 'main', 'PowerShell'), line).toBe('ask');
   });
 });
 
@@ -355,7 +352,7 @@ describe('fix round 1: safe lines pass with every guards.unreadCommand mode', ()
   it('the narrowed push word still catches a hidden program next to push', () => {
     const line = `x=${GIT.slice(0, 2)}; y=${GIT.slice(2)}; $x$y "${PUSH}" origin`;
     expect(shellHook(line, 'agent')).toBe('deny');
-    expect(shellHook(line, 'main')).toBe('deny');
+    expect(shellHook(line, 'main')).toBe('ask');
   });
 });
 
@@ -400,7 +397,7 @@ describe('fix round 2: dot-source, PowerShell backticks, shell flags, cmd carets
     expect(shellHook(line, 'agent'), line).toBe('deny');
   });
   it.each(bash)('the main session is asked (%s)', (_name, line) => {
-    expect(HELD, line).toContain(shellHook(line, 'main'));
+    expect(shellHook(line, 'main'), line).toBe('ask');
   });
   const ps: [string, string][] = [
     // 1. PowerShell's dot-source operator, read like the call operator &.
@@ -415,7 +412,7 @@ describe('fix round 2: dot-source, PowerShell backticks, shell flags, cmd carets
     expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
   });
   it.each(ps)('the main session is asked from the PowerShell tool (%s)', (_name, line) => {
-    expect(HELD, line).toContain(shellHook(line, 'main', 'PowerShell'));
+    expect(shellHook(line, 'main', 'PowerShell'), line).toBe('ask');
   });
   // 0. The backstop for queue agents: a git word with the push word in the subcommand position, whatever wraps it.
   // These the precise reading does not see (an unknown wrapper, a runner option that takes a value).
@@ -479,9 +476,9 @@ describe('BATCH-S5 fix round 2 (M1): the gate budget history is closed to queue 
 });
 
 describe('real hook processes end to end (stdin -> stdout/exit, TSP-3)', () => {
-  it('hook-push-guard.mjs denies an unread push for a queue agent, holds it in the main session and passes a safe command', () => {
+  it('hook-push-guard.mjs denies an unread push for a queue agent, asks the main session and passes a safe command', () => {
     expect(shellHookProcess(`bash -c "${unknownPush}"`, 'agent')).toBe('deny');
-    expect(HELD).toContain(shellHookProcess(`bash -c "${unknownPush}"`, 'main'));
+    expect(shellHookProcess(`bash -c "${unknownPush}"`, 'main')).toBe('ask');
     expect(shellHookProcess(`bash -c "${writeLine}"`, 'agent')).toBe('deny');
     expect(shellHookProcess(`bash -c "${evidenceLine}"`, 'agent')).toBe('deny');
     expect(shellHookProcess(`${GIT} status`, 'agent')).toBeNull();

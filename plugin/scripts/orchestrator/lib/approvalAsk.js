@@ -86,10 +86,13 @@
 // only when every call on a fully read line passed. An edit that grants a guard, config or protected file
 // (editGrantsProtected) never passes. (2) r2 (a) is narrowed: `decide --apply-recommended --ids <one readable list>`
 // passes; without --ids, and `--apply <file>`, it still asks (bulkDecideBlocked). (3) r2 (b) is narrowed: the spend key is
-// (owner message, call): callKey, the command and its sorted non-flag words. Distinct calls pass once each per message,
-// the same call twice asks, and a newer owner message ends the old line. (4) A line the guard cannot read is denied with
-// the readable form instead of a dialog (unreadDeny), and a cut-off time budget asks only for a line shaped like a push,
-// a deploy, a gh call or an override (timeBudgetAnswer); any other line is denied with "run the same command again".
+// (owner message, call): callKey, the command and its normalised words (flags, values and id lists split on commas,
+// trimmed, lower-cased, deduped, sorted). Distinct calls pass once each per message,
+// the same call twice asks, and a newer owner message ends the old line. (4) A cut-off time budget asks only for a line
+// shaped like a push, a deploy, a gh call or an override (timeBudgetAnswer); any other line is denied with "run the same
+// command again". An unread override line keeps its question (override-unread: an override is critical); an unread
+// push line asks when the push sits in the unread part and is denied with the readable form when the unread part is
+// script code that names no push (lib/pushGuard.js pushInHiddenPart, fix round 2).
 //
 // The permission mode (the hook payload's permission_mode; plans/ask-spike-2026-11-17.md): "ask" reaches a person in
 // default, acceptEdits, plan and auto (in auto a hook's ask goes to the dialog, not the classifier). dontAsk turns
@@ -533,13 +536,24 @@ function editGrantsProtected(args, extra = []) {
 
 /**
  * PERM-12D (owner 15.12): the name of one owner call for its pass, so the same owner message passes each distinct call
- * once: the command and the set of its words that are not flags (its ids and values; --owner-said and its line left
- * out), sorted. Two calls with the same name and words are the same call, and the second asks.
+ * once: the command and a normalised signature of its words (--owner-said and its line left out). Fix round 2 (A3): a
+ * `--flag=value` is split into the flag and its value, every value and id list is split on commas, and each piece is
+ * trimmed and lower-cased; the set is deduped and sorted. So `--ids A,B`, `--ids B,A` and `--ids=b,a` are one call (the
+ * second asks), while two calls with no ids (limit, plan) still differ by their arguments. Folding case and order only
+ * ever makes two calls the same, never two the same call different (fail closed: the second asks).
  */
 function callKey(call) {
   const { args } = splitSaid((call.args ?? []).map(String));
-  const words = [...new Set(args.map(String).filter((x) => !x.startsWith('-')).map((x) => x.trim()))].sort();
-  return `${String(call.name ?? '')}\u0000${words.join('\u0000')}`;
+  const pieces = [];
+  for (const raw of args.map(String)) {
+    const eq = raw.startsWith('-') ? raw.indexOf('=') : -1;
+    const parts = eq > 0 ? [raw.slice(0, eq), ...raw.slice(eq + 1).split(',')] : raw.startsWith('-') ? [raw] : raw.split(',');
+    for (const p of parts) {
+      const v = p.trim().toLowerCase();
+      if (v) pieces.push(v);
+    }
+  }
+  return `${String(call.name ?? '').toLowerCase()}\u0000${[...new Set(pieces)].sort().join('\u0000')}`;
 }
 
 /**
@@ -644,24 +658,32 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
     for (const c of read.commands) {
       const call = callAt(c.t, c.i0);
       const o = call ? overrideOf(call) : null;
-      if (!o || o.rule !== 'override-by-owner' || !OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''))) continue;
+      if (!o || !OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''))) continue;
+      const args = (call.args ?? []).map(String);
+      // PERM-12D fix round 2 (A2): `decide --apply-recommended --ids <list>` with no --by at all is the owner's
+      // as-recommended round too: the fix line names both flags it needs to pass.
+      const recommended =
+        call.name === 'decide' && o.rule !== 'override-by-owner' && args.includes('--apply-recommended') && !bulkDecideBlocked(args) && byValues(args).length === 0;
+      if (o.rule !== 'override-by-owner' && !recommended) continue;
       const group = answerGroup(call.name, groups);
       if (!group) continue;
-      const args = (call.args ?? []).map(String);
       if (call.name === 'decide' && bulkDecideBlocked(args)) continue;
+      // A critical stop (an edit that grants a guard, config or protected file) gets no fix line: the --owner-said it
+      // would name never passes it, so the model would only loop against the question.
       if (call.name === 'edit' && editGrantsProtected(splitSaid(args).args.map(String))) continue;
-      const by = byValues(args);
+      const by = recommended ? ['owner'] : byValues(args);
       if (!by.includes('owner') || !by.every((v) => v === 'owner')) continue;
       if (args.some((x) => ASK_ID.test(x))) continue;
       const built = args.some((x, i) => (x === OWNER_SAID_FLAG ? SC.isBuiltWord(args[i + 1] ?? '') : x.startsWith(`${OWNER_SAID_FLAG}=`) && SC.isBuiltWord(x.slice(OWNER_SAID_FLAG.length + 1))));
       if (splitSaid(args).raw != null && !built) continue;
-      const flag = valueOf(args, '--set-by') != null ? '--set-by owner' : '--by owner';
+      const flag = recommended ? 'no --by' : valueOf(args, '--set-by') != null ? '--set-by owner' : '--by owner';
+      const add = recommended ? '--by owner --owner-said' : '--owner-said';
       // The ids only (never a flag's value, such as the owner word or a note).
       const shown = [NAMES.CLI_NAME, call.name, ...idsOf(args.filter((_, i) => !String(args[i - 1] ?? '').startsWith('-')))].join(' ');
       return (
         `OWNER-SAID GUARD: \`${shown}\` with ${flag} and no readable --owner-said would ask the owner in a dialog ` +
         `(approvals.ask off, permissions.${group} on), which stops the work until they answer. ` +
-        `Instead: add --owner-said "<the owner's latest chat message, word for word>" to the same call, or leave the step ` +
+        `Instead: add ${add} "<the owner's latest chat message, word for word>" to the same call, or leave the step ` +
         'for the owner when they have not said it in the chat.'
       );
     }
@@ -1190,27 +1212,15 @@ function overrideFinding(command, o = {}) {
   // or the token inside the body), is the guarded call. The reading does not expand aliases or functions, so the line
   // is judged as one unread queue call.
   if ((!o.outboundOnly || (o.queueWork && QUEUE_WORK_TOKEN.test(command))) && aliasWrapsQueue(command)) {
-    return unreadDeny('A queue command with an override flag behind an alias or a shell function that the guard cannot read', []);
+    // PERM-12D fix round 2: an override line is critical, so an unread one keeps its question (as before).
+    return {
+      decision: 'ask',
+      rule: 'override-unread',
+      approval: true,
+      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${queueWorkNote(o.queueWork.queueWork ? 'queueWork' : 'queueRead')}` : ''} ${TAIL}`,
+    };
   }
   return findingOf(command, o, false);
-}
-
-/**
- * PERM-12D (owner 15.12, override-unread asked 14 times in a week): the deny for a queue line with an override token
- * that the guard cannot read, with the readable form to write instead. A deny, never a dialog, in every mode (deny is
- * stronger than ask, so nothing an ask held passes); the readable line then meets its own rule.
- */
-function unreadDeny(what, unread) {
-  const why = unread.length ? ` (${[...new Set(unread)].join('; ')})` : '';
-  return {
-    decision: 'deny',
-    rule: 'override-unread',
-    reason:
-      `${what}${why}, from the main session. Rewrite it readable: the queue command typed out, one command per call, ` +
-      'every flag and value as plain words (no variable, $( ), eval, alias, function or bash -c); a long text goes in a ' +
-      'file through Write and is passed by name. The readable line then gets its own rule: most pass, a critical one ' +
-      `(merge --force* / --allow-*, --i-understand, a permission grant, a GitHub --post) asks.\nNext: the same ${NAMES.CLI_NAME} call written out as plain words.`,
-  };
 }
 
 /** PERM-12D: the line text that looks like a push, a deploy or a migration (the critical shapes the time budget keeps asking for). */
@@ -1344,9 +1354,10 @@ function findingOf(
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
   if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
-    // PERM-12D (owner 15.12): no dialog for a line the guard cannot read: a deny with the readable form instead (fail
-    // closed; the readable line then gets its own rule, a question only where that rule is critical).
-    return unreadDeny('A queue command with an override flag that the guard cannot read', unread);
+    // PERM-12D fix round 2: an override line is critical, so an unread one keeps its question (as before).
+    rule = 'override-unread';
+    if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
+    texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
   }
   // PERM-12D: a line made only of owner calls that passed on the owner's latest chat line, one of them a LINE_ONLY
   // command (limit, which no allow rule covers): the guard's explicit allow, so Claude Code's own prompt does not ask
@@ -2183,6 +2194,7 @@ module.exports = {
   CRITICAL,
   LINE_ONLY,
   timeBudgetAnswer,
+  callKey,
   editGrantsProtected,
   OWNER_SAID_FLAG,
   OWNER_SAID_ENV,
