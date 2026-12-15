@@ -119,6 +119,26 @@ function missionCodeFiles(text, exists, max = 3) {
   return out;
 }
 
+/**
+ * CTX-START-1 (review M2): the extra reference text of a fix round or continuation, so the `file:line name` references
+ * in its prompt and in the findings file it names ("The findings to fix: <path>") are resolved by name like the
+ * mission's own. Pure over `read` (a path -> text or null); a missing prompt gives ''. Never throws.
+ * @param {string | null} promptText the round's prompt-<TRACK>.md
+ * @param {(p: string) => string | null} read
+ */
+function roundRefText(promptText, read) {
+  const prompt = String(promptText ?? '');
+  if (!prompt) return '';
+  const m = /The findings to fix: (\S+)/.exec(prompt);
+  let findings = null;
+  try {
+    findings = m ? read(m[1].replace(/[.,;:]+$/, '')) : null;
+  } catch {
+    findings = null; // error-ignored: an unreadable findings file only loses its references
+  }
+  return [prompt, findings].filter((s) => typeof s === 'string' && s).join('\n');
+}
+
 /** The owned files, or (none owned) the mission's code files as navigation candidates only (pure). */
 function ownedOrCandidates(owned, missionText, exists) {
   if (owned.length) return { owned, navOnly: false };
@@ -476,6 +496,8 @@ function buildPack(o) {
 }
 
 const START_MAX_CHARS = 1100;
+// The mission's "about 12-15 lines": the whole block, the cut note included, never more than this many lines.
+const START_MAX_LINES = 15;
 const lineClip = (s, n) => clip(String(s).trim().replace(/\s+/g, ' '), n);
 
 /** The `describe/it/test` title line (1-based line, title) of a test text that best fits `name`, or null (pure). */
@@ -581,14 +603,17 @@ function readyStartBlock(o) {
     if (out.length > 14) break;
   }
   if (o.packPath) out.push(`Map   ${o.packPath}`);
-  if (out.join('\n').length > START_MAX_CHARS) {
-    // The first Test and Run lines and the Map line stay; later lines go from the end first.
+  if (out.join('\n').length > START_MAX_CHARS || out.length > START_MAX_LINES) {
+    // The first Test and Run lines, the first two Moved lines (a moved reference is what a stale line number needs)
+    // and the Map line stay; later lines go from the end first, until both the character and the line cap hold.
     const firstTest = out.findIndex((l) => l.startsWith('Test'));
     const firstRun = out.findIndex((l) => l.startsWith('Run'));
-    const kept = out.map((l, i) => ({ l, i, pin: l.startsWith('Map') || i === firstTest || i === firstRun }));
+    const moved = out.map((l, i) => (l.startsWith('Moved') ? i : -1)).filter((i) => i >= 0).slice(0, 2);
+    const kept = out.map((l, i) => ({ l, i, pin: l.startsWith('Map') || i === firstTest || i === firstRun || moved.includes(i) }));
     let dropped = 0;
     const text = () => [...kept.map((k) => k.l), `+${dropped} more lines not shown (cap; the map has the rest)`].join('\n');
-    for (let j = kept.length - 1; j >= 0 && text().length > START_MAX_CHARS; j--) {
+    const over = () => text().length > START_MAX_CHARS || kept.length + 1 > START_MAX_LINES;
+    for (let j = kept.length - 1; j >= 0 && over(); j--) {
       if (kept[j].pin) continue;
       kept.splice(j, 1);
       dropped++;
@@ -773,6 +798,7 @@ module.exports = {
   resolveMoved,
   parseRefs,
   missionCodeFiles,
+  roundRefText,
   ownedOrCandidates,
   mainOnlyFiles,
   readyOutput,

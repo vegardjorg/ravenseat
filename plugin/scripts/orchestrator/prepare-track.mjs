@@ -254,6 +254,18 @@ const branchText = CONTINUE
 // with the run command, the last 5 commits. Best effort on the branch just set: it never denies, and a track works
 // the same without it. The task is read from the queue file (a fix round X-r1 is task X).
 let startLines = []; // CTX-START-1: the start block printed under the READY line
+/** The round's prompt (<scratchpad root>/prompt-<TRACK>.md) and the findings file it names, as reference text, or ''. */
+function roundRefText(track) {
+  const readOrNull = (p) => {
+    try {
+      return fs.readFileSync(p, 'utf8');
+    } catch {
+      return null; // error-ignored: no prompt or findings file, so no extra references
+    }
+  };
+  const prompt = readOrNull(path.join(path.dirname(SCRATCH), `prompt-${track}.md`));
+  return require('./lib/contextPack.js').roundRefText(prompt, readOrNull);
+}
 {
   const t0 = Date.now();
   let note = 'context pack skipped (no owned files)';
@@ -289,7 +301,8 @@ let startLines = []; // CTX-START-1: the start block printed under the READY lin
         folder: SCRATCH,
         scan,
         started: t0,
-        mission: missionText,
+        // A fix round's prompt and findings file hold the review references (file:line name): resolved like the mission's.
+        mission: /-r\d+$/i.test(TRACK) ? [missionText, roundRefText(TRACK)].filter(Boolean).join('\n') : missionText,
         mainOnly,
         mainTree: MAIN,
         runFiles: K.tests?.runFiles ?? null,
