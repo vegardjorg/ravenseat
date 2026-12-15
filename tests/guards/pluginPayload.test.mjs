@@ -30,9 +30,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
  * of 07.12 proposed 11,000,000 bytes and 620 files, from an estimate of 567 files after the move; plugin/ had grown past
  * both by 12.12, so the budget is the measured size plus about 8% (TST-1 owner question). Shrinking plugin/ is the
  * other way to make room. Owner 15.12: raised to 13,700,000 (plugin/ was 13.54 MB, growth was real code, mostly
- * lib/approvalAsk.js); a queue task slims approvalAsk.js.
+ * lib/approvalAsk.js); a queue task slims approvalAsk.js. Owner 15.12 (0.28.1): raised to 13,900,000 (plugin/ was
+ * 13,729,390 bytes after PERM-12D and bisect, real code).
  */
-export const BUDGET = { bytes: 13_700_000, files: 900 };
+export const BUDGET = { bytes: 13_900_000, files: 900 };
 
 /** Folder names that only tests use (the same names cli/pinLocal.mjs TEST_FOLDERS drops, plus __mocks__ and node_modules). */
 const TEST_SEGMENTS = new Set(['__tests__', '__snapshots__', '__mocks__', 'fixtures', 'node_modules']);
