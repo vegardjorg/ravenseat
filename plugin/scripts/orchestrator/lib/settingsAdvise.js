@@ -65,7 +65,7 @@ const GUARD_KEYS = [
   'agentGuard.queueRules', 'guards.agentNetwork', 'guards.agentPackages', 'agentPushBlock.enabled',
   'ownership.sharedPatchCollides', 'mergeGuard.mode', 'ownership.foreignStop', 'push.ownerAsk', 'push.irreversible',
   'push.unreadAsk', 'push.fullGateAsk', 'push.verdictAsk', 'push.tagAsk', 'wiring.stop', 'reviewItems.stop',
-  'review.requireFindings', 'merge.partialStop', 'push.ciProof', 'push.ciProofWorkflows', 'reviewers', 'review.signals',
+  'review.requireFindings', 'merge.partialStop', 'push.ciProof', 'push.ciProofWorkflows', 'push.prepushRequired', 'reviewers', 'review.signals',
   'proposals.autoAccept.enabled', 'catalog.checks', 'board.hideKey', 'cloud.collect', 'plans.inboxAutoApply',
   'share.trackingGuard', 'tracks.autoMerge',
 ];
