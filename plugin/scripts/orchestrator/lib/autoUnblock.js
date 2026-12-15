@@ -215,18 +215,37 @@ function continueLines({ continued = [], waits = [] } = {}, { cli = 'ravenseat' 
 }
 
 /**
- * Fix round 2: may the gone mark on the task's current attempt come off? Taken off on a trial: when the task would then
- * hold more (not released, its attempt live again) and another active task holds one of its files now (conflicts.js
- * claimConflict, the same check as resume and continue), the mark goes back and the conflict is returned; else null.
- * Never two tasks on one file: the other task took it while this one held only its diff.
+ * The owned files of the task that another active task holds now: [{ file, with, text }] (conflicts.js claimConflict per
+ * file, the same check as resume and continue).
+ */
+function heldElsewhere(o, tasks) {
+  const out = [];
+  for (const f of o.owned_files ?? []) {
+    const k = C.claimConflict({ ...o, owned_files: [f], shared_patch: [] }, tasks);
+    if (k) out.push({ file: k.name, with: k.with, text: k.text });
+  }
+  return out;
+}
+
+/**
+ * Fix rounds 2 and 3: may the gone mark on the task's current attempt come off? Taken off on a trial: when its attempt
+ * is live again and another active task holds one of its owned files now (heldElsewhere), the mark goes back with
+ * `kept: [files]` and the conflicts are returned; else null (the mark is off). Also while the task is released (parked):
+ * a park can end (an owner park's `to`, a continue), and then the live attempt would claim the full list again.
+ * With `kept`, conflicts.js claimOf gives the task every owned file but the kept ones (round 3, owner 15.12 "never lose
+ * files a task still needs"), so fill and start cannot hand its other files away. Never two tasks on one file.
+ * @returns {{ files: string[], with: string[], text: string }|null}
  */
 function keptMark(o, x, tasks, nowMs) {
   const saved = x.gone;
   delete x.gone;
-  if (!B.ACTIVE.has(o.status) || C.releasedNow(o, nowMs) || !C.liveAttempt(o, nowMs)) return null;
-  const k = C.claimConflict(o, tasks);
-  if (k) x.gone = saved;
-  return k;
+  if (!B.ACTIVE.has(o.status) || !C.liveAttempt(o, nowMs)) return null;
+  const held = heldElsewhere(o, tasks);
+  if (!held.length) return null;
+  const files = held.map((h) => h.file);
+  x.gone = { ...saved, kept: files };
+  const same = Array.isArray(saved.kept) && saved.kept.length === files.length && saved.kept.every((f, i) => f === files[i]);
+  return { files, with: [...new Set(held.map((h) => h.with))], text: held.map((h) => h.text).join('; '), changed: !same };
 }
 
 /**
@@ -234,17 +253,23 @@ function keptMark(o, x, tasks, nowMs) {
  * (tracks.mjs findGone: lib/trackActivity.js goneAttempts, quiet for limits.silentMin, 0 = off, cloud tasks skipped):
  * [{ id, attempt, sign }]. The current, not ended attempt of a review task named there gets `gone: { at, sign }`; a mark
  * on an attempt the list no longer names (the agent showed life, the limit is off) is taken off, so the full claim is
- * back, but only through the claim check (keptMark): while another task holds one of its files the mark stays and
- * `kept` names the conflict. Fix round 2: `gone` null (the facts could not be read) changes no mark, and a task in
- * `unknown` (left out of the facts, such as one the owner holds) keeps its marks. A task in `gateWaiting` (waiting for
- * or running its gate) and a cloud task are never marked. Mutates the queue; returns how many marks changed, or with
- * `detail` { changed, kept: [{ id, text, with }] }.
+ * back, but only through the claim check (keptMark): while another task holds one of its files the mark stays with
+ * `kept` (those files) and the result names the conflict. Fix round 2: `gone` null (the facts could not be read)
+ * changes no mark, and a task in `unknown` (left out of the facts, such as one the owner holds) keeps its marks. A task
+ * in `gateWaiting` (waiting for or running its gate) and a cloud task are never marked. Mutates the queue; returns how
+ * many marks changed, or with `detail` { changed, kept: [{ id, files, with, text }], cleared: [{ id, parked }],
+ * unread: string[] } (round 3: the display lines; `unread` the marked tasks when the facts could not be read).
  */
 function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaiting = [], unknown = [], detail = false } = {}) {
   const AT = require('./logic/attempt.js');
   const kept = [];
-  const out = (changed) => (detail ? { changed, kept } : changed);
-  if (gone == null) return out(0);
+  const cleared = [];
+  const out = (changed, unread = []) => (detail ? { changed, kept, cleared, unread } : changed);
+  if (gone == null)
+    return out(
+      0,
+      (queue?.tasks ?? []).filter((o) => C.staleRunning(AT.current(o))).map((o) => o.id),
+    );
   const skip = asSet([...gateWaiting]);
   const keep = asSet([...unknown]);
   const want = new Map();
@@ -261,10 +286,19 @@ function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaitin
       if (mark && !x.gone) {
         x.gone = { at: now, sign: String(g.sign ?? 'gone') };
         changed++;
+      } else if (mark && x.gone?.kept) {
+        // Gone again: back to its branch diff alone.
+        delete x.gone.kept;
+        changed++;
       } else if (!mark && x.gone) {
         const k = x === cur ? keptMark(o, x, tasks, nowMs) : (delete x.gone, null);
-        if (k) kept.push({ id: o.id, text: k.text, with: k.with });
-        else changed++;
+        if (k) {
+          kept.push({ id: o.id, files: k.files, with: k.with, text: k.text });
+          if (k.changed) changed++;
+        } else {
+          changed++;
+          if (x === cur && o.parked) cleared.push({ id: o.id, parked: o.parked });
+        }
       }
     }
   }
@@ -273,10 +307,22 @@ function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaitin
 
 /** The pulse line for a gone mark kept on a conflict (display). */
 function keptLine(k) {
+  const files = k.files.join(', ');
   return (
-    `GONE MARK KEPT ${k.id}: its agent shows life again, but ${k.text}; it keeps holding only its branch diff until ` +
-    `${k.with} is done (never two tasks on one file).`
+    `GONE MARK KEPT ${k.id}: its agent shows life again, but ${k.text}; it holds its other owned files, and ${files} ` +
+    `stay released until ${k.with.join(', ')} is done (never two tasks on one file).`
   );
+}
+
+/** Round 3: the pulse line for a parked task whose agent came back (display). */
+function clearedLine(c, { cli = 'ravenseat' } = {}) {
+  const until = c.parked?.by === AUTO_BY ? "the owner's answer" : `${cli} continue ${c.id}`;
+  return `GONE MARK CLEARED ${c.id}: its agent is alive again; it stays parked (its files released) until ${until}.`;
+}
+
+/** Round 3: the pulse line when the GONE facts could not be read and marks stay frozen (display). */
+function unreadLine(ids) {
+  return `GONE FACTS UNREADABLE: the GONE check could not be read this pulse; the gone marks stay as they are: ${named(ids)}.`;
 }
 
 /**
@@ -307,7 +353,13 @@ function step(
   ];
   return {
     changed: rows.length > 0 || marks > 0,
-    lines: [...gm.kept.map(keptLine), ...continueLines(cont, { cli }), ...parked.map(parkLine)],
+    lines: [
+      ...(gm.unread.length ? [unreadLine(gm.unread)] : []),
+      ...gm.kept.map(keptLine),
+      ...gm.cleared.map((c) => clearedLine(c, { cli })),
+      ...continueLines(cont, { cli }),
+      ...parked.map(parkLine),
+    ],
     rows,
   };
 }
@@ -324,5 +376,7 @@ module.exports = {
   parkLine,
   markGone,
   keptLine,
+  clearedLine,
+  unreadLine,
   step,
 };

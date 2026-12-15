@@ -606,7 +606,16 @@ function liveAttempt(o, now = Date.now()) {
 function claimOf(o, now = Date.now()) {
   const full = o?.owned_files ?? [];
   if (!idleReview(o, now)) return full;
+  // AUTO-UNBLOCK-1 round 3: a gone mark kept because another task holds some of its files (lib/autoUnblock.js keptMark,
+  // the agent is alive again): every owned file but those, so its other files are never handed away.
+  const kept = keptFiles(require('./attempt.js').current(o));
+  if (kept) return full.filter((f) => !kept.some((k) => fileOverlap(f, k)));
   return reviewClaim(o, now) ?? full;
+}
+
+/** The files a kept gone mark leaves released (`gone.kept`, lib/autoUnblock.js keptMark), or null. */
+function keptFiles(x) {
+  return staleRunning(x) && Array.isArray(x.gone.kept) && x.gone.kept.length ? x.gone.kept : null;
 }
 
 /**

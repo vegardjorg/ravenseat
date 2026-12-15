@@ -402,7 +402,8 @@ function busyIds() {
  * findGone: goneAttempts with limits.silentMin) less the tracks waiting for or running their gate (`gateWaiting`).
  * The busy runs are read again under the lock (fix round 1), so a receive or merge that started after the dry run is
  * never parked. Fix round 2: `gone` null (the facts could not be read) changes no mark, and the held tasks (left out of
- * the facts) keep theirs; a mark kept on a conflict gives a GONE MARK KEPT line (from the dry run when nothing changed).
+ * the facts) keep theirs; a mark kept on a conflict gives a GONE MARK KEPT line, unread facts a GONE FACTS UNREADABLE
+ * line, and a parked task whose agent came back a GONE MARK CLEARED line (from the dry run when nothing changed).
  * Returns { lines, changed }; never throws (an error changes nothing).
  */
 function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [] }) {
