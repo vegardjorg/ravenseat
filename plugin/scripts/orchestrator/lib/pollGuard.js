@@ -52,7 +52,12 @@ const OUTPUT_TOOLS = { TaskOutput: 'task_id', BashOutput: 'bash_id' };
 const PATH_PARAMS = new Set(['-path', '-literalpath', '-filepath']);
 /** Redirect targets that write nothing. */
 const NULL_SINKS = new Set(['/dev/null', '$null', 'nul', 'null']);
-const ORCHESTRATOR_CHECK = /(?:^|[\s;&|(])(?:ravenseat|\S*queue\.mjs)\s+(?:--?\S+\s+)*(pulse-check|status|state)\b/i;
+// One way to match each option word (`-\S*\s+`), so a long run of `--a` words cannot backtrack exponentially; the
+// text tested is also cut to MATCH_MAX characters (here, in startResult and in noticeOf).
+const ORCHESTRATOR_CHECK = /(?:^|[\s;&|(])(?:ravenseat|\S*queue\.mjs)\s+(?:-\S*\s+)*(pulse-check|status|state)\b/i;
+const MATCH_MAX = 2000;
+const head = (s) => String(s ?? '').slice(0, MATCH_MAX);
+const isOrchestratorCommand = (command) => ORCHESTRATOR_CHECK.test(head(command));
 const TASK_FILE = /[\\/]tasks[\\/]([A-Za-z0-9_-]+)\.output$/;
 
 /**
@@ -195,7 +200,7 @@ function startFiles(command, cwd = null) {
 
 /** Is this call the orchestrator's own pulse-check, status or state? */
 const isOrchestratorCheck = (name, input) =>
-  (name === 'Bash' || name === 'PowerShell') && ORCHESTRATOR_CHECK.test(typeof input?.command === 'string' ? input.command : '');
+  (name === 'Bash' || name === 'PowerShell') && isOrchestratorCommand(typeof input?.command === 'string' ? input.command : '');
 
 /** A word that names a file (a slash, a backslash or a drive), as opposed to a pattern or a number. */
 const pathLike = (w) => /[\\/]/.test(w) || /^[a-zA-Z]:/.test(w);
@@ -223,7 +228,7 @@ function pollTarget(name, input, { cwd = null, known = () => false } = {}) {
   if (name !== 'Bash' && name !== 'PowerShell') return null;
   if (input.run_in_background === true) return null;
   const command = typeof input.command === 'string' ? input.command : '';
-  if (!command || ORCHESTRATOR_CHECK.test(command)) return null;
+  if (!command || isOrchestratorCommand(command)) return null;
   const t = tokenize(command);
   if (t.unsafe || !t.segments.length) return null;
   if (t.redirects.some((r) => r.target && !NULL_SINKS.has(r.target.toLowerCase()))) return null;
@@ -248,7 +253,7 @@ function pollTarget(name, input, { cwd = null, known = () => false } = {}) {
 
 /** The task id and output file a background start's result names, or null. */
 function startResult(text) {
-  const t = String(text ?? '');
+  const t = head(text);
   const id = /running in background with ID:\s*([A-Za-z0-9_-]+)/i.exec(t)?.[1] ?? null;
   const file = /Output is being written to:\s*(.+?\.output)\b/i.exec(t)?.[1] ?? null;
   return id || file ? { id, file } : null;
@@ -257,8 +262,10 @@ function startResult(text) {
 /** The task id and tool use id of a completion notice in a row, or null. */
 function noticeOf(raw, e) {
   const texts = [e?.text, raw?.attachment?.prompt, typeof raw?.content === 'string' ? raw.content : null];
-  for (const t of texts) {
-    if (typeof t !== 'string' || !t.includes('<task-notification>')) continue;
+  for (const full of texts) {
+    const at = typeof full === 'string' ? full.indexOf('<task-notification>') : -1;
+    if (at < 0) continue;
+    const t = head(full.slice(at));
     const task = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(t)?.[1] ?? null;
     const tool = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(t)?.[1] ?? null;
     if (task || tool) return { task, tool };

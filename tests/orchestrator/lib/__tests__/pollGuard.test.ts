@@ -252,6 +252,8 @@ describe('TOKEN-POLL-MEASURE report', () => {
     const rows: object[] = [...start(0, 'p1')];
     for (let i = 0; i < 8; i++) rows.push(req(5000 + i * 2000, [bash(i % 3 === 0 ? 'ravenseat pulse-check' : i % 3 === 1 ? 'ravenseat status' : 'node scripts/orchestrator/queue.mjs state --json')]));
     expect(PG.isOrchestratorCheck('Bash', { command: 'ravenseat pulse-check --until 5m' })).toBe(true);
+    expect(PG.isOrchestratorCheck('Bash', { command: 'ravenseat --json status' })).toBe(true);
+    expect(PG.isOrchestratorCheck('PowerShell', { command: 'node C:/q/scripts/orchestrator/queue.mjs -q state' })).toBe(true);
     expect(PG.pollTarget('Bash', { command: 'ravenseat pulse-check' }, { known: () => true })).toBeNull();
     const main = PG.analyzePolls(rows, { main: true });
     expect(main.episodes).toEqual([]);
@@ -263,6 +265,15 @@ describe('TOKEN-POLL-MEASURE report', () => {
     expect(s.orchestrator).toMatchObject({ calls: 8, requests: 8, agentCalls: 0 });
     expect(s.types.map((x: { type: string }) => x.type)).toEqual(['track']);
     expect(PG.pollLines(s).find((l: string) => l.startsWith('Orchestrator'))).toContain('8 calls in 8 requests');
+  });
+
+  it('a ravenseat line with 40 option words and no pulse-check is no orchestrator check, and returns fast', () => {
+    const command = `ravenseat ${'--a '.repeat(40)}x`;
+    const t = performance.now();
+    expect(PG.isOrchestratorCheck('Bash', { command })).toBe(false);
+    expect(PG.pollTarget('Bash', { command }, { known: () => true })).toBeNull();
+    expect(PG.isOrchestratorCheck('Bash', { command: `ravenseat ${'--a '.repeat(5000)}status` })).toBe(false); // past the cap
+    expect(performance.now() - t).toBeLessThan(50);
   });
 
   it('lists every agent type, an unknown one as unknown, and says when the budget cut coverage', () => {
