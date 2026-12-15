@@ -66,6 +66,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - CLAUDE.queue.md points a session asked to submit a bug report to the opt-in gh procedure in start-here.md section 4.
 - A test file a track adds directly under `__tests__/` (`*.test.ts`, `.js`, `.mjs`, fixed patterns, no setting) counts as owned at merge when the task owns a non-test file, so it gives no drift warning; never on the floor, protected paths and migrations still stop first, and a changed test file still drifts (OWN-2).
 - file access questions move from add to receive and come only when the branch changes a protected file; a mission word that is no file gets a NOTE, and a small named text edit to CLAUDE.md, CLAUDE.queue.md or a docs/ Markdown file is granted by a fixed rule (GRANTED BY RULE).
+- a green partial merge now sets the task done and adds <id>-REST in waiting with the unfinished rest, so dependents are released; merge.partialSplit off keeps the task in review as before.
 
 ### Fixed
 - The owner-first hook no longer holds queue steps for queued task notifications, agent hand-backs, scheduled prompts or loop prompts (`pulse-check --until`), and a system message can no longer take a waiting owner message.

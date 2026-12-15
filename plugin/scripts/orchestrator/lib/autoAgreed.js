@@ -7,7 +7,8 @@
 // Each became an owner question that held a slot. With merge.autoAgreed on (the default):
 //   1. partialMode: a PARTIAL delivery of an agreed task (any task past the proposal: the owner added it, approved it,
 //      or the orchestrator added it approved) merges its finished part as "partial-auto" (a time log row, not an
-//      override); the task stays in review for the rest, the same as --allow-partial. merge.partialStop then holds only
+//      override); the task stays in review for the rest, the same as --allow-partial (PARTIAL-SPLIT-1: with
+//      merge.partialSplit on, lib/partialSplit.js closes it and splits the rest into <id>-REST). merge.partialStop then holds only
 //      a task that is not agreed or that waits on the owner's answer (an open track or owner question). Off: today's
 //      stop until --allow-partial.
 //   2. grantReason: `edit <id> --add-files` and receive grant a protected file the add would refuse when
@@ -72,7 +73,7 @@ function partialLine(id, mode) {
   if (mode === 'auto')
     return (
       `PARTIAL-AUTO: merging the finished part of ${id} (merge.autoAgreed on, agreed work; logged as "${PARTIAL_AUTO_EVENT}"). ` +
-      `${id} stays in review for the rest.`
+      `With merge.partialSplit on (the default) the rest becomes its own task after the merge; off, ${id} stays in review for the rest.`
     );
   const why = mode === 'flag' ? '--allow-partial' : 'merge.partialStop off';
   return `WARNING: ${why}: merging ${id}, which the track itself called unfinished; logged as "partial-overridden".`;

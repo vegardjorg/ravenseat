@@ -391,9 +391,11 @@ const STANDARD = Object.freeze({
   // delivery merges as partial-auto (partialStop then holds only tasks that are not agreed), a track's own test files
   // and the files its mission names are granted at --add-files, and a track's technical question is refused (decide
   // it). false = today's stop, owner grants and questions. Push is never affected. Not a weakened guard either way.
+  // partialSplit (PARTIAL-SPLIT-1, lib/partialSplit.js; owner 15.12): true = a green partial merge sets the task done
+  // (the done gate as always) and adds <id>-REST waiting with the unfinished rest; false = the task stays in review.
   // merge.hooks (SEAM-4, lib/mergeHooks.js): optional argv-only commands at named merge steps (preGate, postGate,
   // postPush) with bounded timeoutSec (1..300, default 60). Exit 0 pass, 2 hold (opens owner question), other fail.
-  merge: { autoBatch: 0, maxTracks: 0, partialStop: true, autoAgreed: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
+  merge: { autoBatch: 0, maxTracks: 0, partialStop: true, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
   // The merge guard's protected path stop (lib/mergeGuard.js assessGuard): mode "stop" = exit 4 until --allow-guard;
   // "warn" = a WARNING block and the merge goes on. The floor (CORE_PROTECTED) and migrations stop in both. A weakened guard.
   mergeGuard: { mode: 'stop' },
