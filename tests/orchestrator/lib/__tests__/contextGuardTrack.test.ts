@@ -11,7 +11,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, appendFileSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, appendFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -449,6 +449,79 @@ describe('the track hooks as processes (echoed payload)', () => {
       [1, 'T-9', 'track-d'],
       [2, 'T-9', 'track-d'],
     ]);
+  });
+
+  // TOKEN-POLL-HINT: the incident as separate hook processes (the logic itself: pollGuard.test.ts).
+  const T0 = Date.parse('2026-12-15T12:00:00Z');
+  const LOG = 'C:/Users/u/scratch/vitest-run.txt';
+  const pollCall = (id: string, type: string | undefined, tool: string, input: object, tp?: string) => ({
+    ...(type ? { agent_type: type } : {}),
+    agent_id: id,
+    ...(tp ? { agent_transcript_path: tp } : {}),
+    cwd: 'C:/Users/u/wt',
+    tool_name: tool,
+    tool_input: input,
+    tool_response: { stdout: 'ok' },
+  });
+  const pollStart = { command: `npx vitest run a.test.ts > "${LOG}" 2>&1`, run_in_background: true };
+  const pollGrep = (i: number) => ({ command: `grep -a -E "case${i}|FAIL" "${LOG}"` });
+  const at = (s: number) => ({ TRACK_POLL_NOW: String(T0 + s * 1000) });
+  const hintOf = (out: string) => (out ? JSON.parse(out).hookSpecificOutput.additionalContext : '');
+  const stateOf = (id: string) => JSON.parse(readFileSync(join(folder, 'cg', `${id}.json`), 'utf8'));
+
+  it('hook-track-context: a background test with its own log, then 4 grep calls with new patterns give one hint at the 4th', () => {
+    expect(run('hook-track-context.mjs', pollCall('p1', 'track', 'Bash', pollStart), at(0))).toBe('');
+    const outs = [1, 2, 3, 4, 5].map((i) => hintOf(run('hook-track-context.mjs', pollCall('p1', 'track', 'Bash', pollGrep(i)), at(i * 5))));
+    expect(outs.slice(0, 3)).toEqual(['', '', '']);
+    expect(outs[3]).toBe('Four checks of the same test log in 15 seconds. Wait for the completion notice or continue independent work.');
+    expect(outs[4]).toBe('');
+    // An ordinary call of a track with nothing else to say writes no state at all.
+    run('hook-track-context.mjs', pollCall('p0', 'track', 'Edit', { file_path: 'a.js' }), at(30));
+    expect(existsSync(join(folder, 'cg', 'p0.json'))).toBe(false);
+  });
+
+  it('hook-track-context: a reviewer and the orchestrator never get the hint and write nothing', () => {
+    for (const type of ['reviewer', 'ravenseat:reviewer', undefined]) {
+      run('hook-track-context.mjs', pollCall('r1', type, 'Bash', pollStart), at(0));
+      for (const i of [1, 2, 3, 4, 5]) expect(run('hook-track-context.mjs', pollCall('r1', type, 'Bash', pollGrep(i)), at(i * 5))).toBe('');
+      expect(existsSync(join(folder, 'cg', 'r1.json'))).toBe(false);
+    }
+  });
+
+  it('hook-track-context: poll and compact/triggered survive each other; the compaction reminder wins over the hint', () => {
+    const tp = join(folder, 'agent-p2.jsonl');
+    writeFileSync(tp, usage(50_000) + '\n');
+    const call = (input: object, s: number) => hintOf(run('hook-track-context.mjs', pollCall('p2', 'track', 'Bash', input, tp), at(s)));
+    expect(call(pollStart, 0)).toBe('');
+    expect([call(pollGrep(1), 5), call(pollGrep(2), 10), call(pollGrep(3), 15)]).toEqual(['', '', '']);
+    expect(stateOf('p2').poll).toMatchObject({ count: 3, hinted: false });
+    writeFileSync(tp, [usage(50_000), usage(260_000), boundary, usage(40_000)].join('\n') + '\n');
+    const fourth = call(pollGrep(4), 20);
+    expect(fourth).toContain('You have been compacted once');
+    expect(fourth).not.toContain('Four checks');
+    const s = stateOf('p2');
+    expect(s.poll).toMatchObject({ count: 4, hinted: false });
+    expect(s.compact.n).toBe(1);
+    expect(s.triggered.length).toBe(1);
+    expect(call(pollGrep(5), 25)).toMatch(/^Four checks of the same test log in 20 seconds\./);
+    const after = stateOf('p2');
+    expect(after.compact.n).toBe(1);
+    expect(after.triggered).toEqual(s.triggered);
+    expect(after.poll).toMatchObject({ hinted: true });
+  });
+
+  it('hook-track-context: a broken poll state leaves the context checks unchanged', () => {
+    const outcome = (id: string, poll: unknown) => {
+      const tp = join(folder, `agent-${id}.jsonl`);
+      writeFileSync(tp, [usage(260_000), boundary, usage(40_000)].join('\n') + '\n');
+      mkdirSync(join(folder, 'cg'), { recursive: true });
+      if (poll !== undefined) writeFileSync(join(folder, 'cg', `${id}.json`), JSON.stringify({ agent_id: id, triggered: [], poll }));
+      return [hintOf(run('hook-track-context.mjs', pollCall(id, 'track', 'Bash', pollGrep(1), tp), at(5))), stateOf(id).triggered];
+    };
+    const clean = outcome('b0', undefined);
+    expect(clean[0]).toContain('You have been compacted once');
+    for (const [i, bad] of ['x', 7, { count: 'x', jobs: 'y', startedAt: {} }, { jobs: [LOG] }].entries())
+      expect(outcome(`b${i + 1}`, bad)).toEqual(clean);
   });
 
   it('hook-after-compact: one session row per compaction, orchestrator only for the bound session', () => {

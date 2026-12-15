@@ -23,8 +23,8 @@ branch, merging and pushing; you only do your track.
   "<scratchpad root>"` (the values are in the mission; in a fix round the mission says `--continue`). The answer is one
   line: `READY …` or `DENIES …`. On DENIES: stop and report the reason.
 - Token saving: `CLAUDE.md` and memory are already loaded; never Read them. Large files are read in excerpts (`grep -n`,
-  Read with `offset`/`limit`). Independent calls go in the same turn. No sleep or wait loops. At about 300k context:
-  handover and PARTIAL, as the mission describes.
+  Read with `offset`/`limit`). Independent calls go in the same turn. No sleep or wait loops. Never repeatedly check a running test's output,
+  including redirected logs. Prefer foreground runs or completion notifications. At about 300k context: handover and PARTIAL, as the mission describes.
 - Shared folders (e.g. `node_modules`) are linked into the worktree by `prepare-track`: NEVER `npm install` or
   `npm ci` in the worktree.
 - **Shell:** use Bash for every shell command. Use PowerShell only when Bash is missing on the machine (no Bash tool,
