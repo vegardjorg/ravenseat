@@ -546,7 +546,7 @@ async function cmdMergeBatch() {
       });
     else solo.push({ id: o.id, reason: e.reason });
   }
-  for (const s of solo) say(`SOLO ${s.id}: ${s.reason} (${CLI} merge ${s.id})`);
+  for (const s of solo) say(BM.soloLine(s, CLI));
   if (candidates.length < setup.minSize) {
     say(
       `No batch: ${candidates.length} task(s) may go in one, and a batch needs ${setup.minSize}. ` +
@@ -581,11 +581,19 @@ async function cmdMergeBatch() {
   // merge's own check and texts, lib/mergeUserWork.js, over every task tip of the batch).
   const own = batchUserWork(candidates.map((c) => c.tip).filter(Boolean), `the batch (${candidates.map((c) => c.id).join(', ')})`);
   if (own) die(own);
-  // BATCH-QUICK-1: the batch's gate set (quick or full), the same for the batch tip and the culprit search.
-  const gateSet = batchGateSet(candidates);
-  console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
-  const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet });
-  landBatch({ result, mainHead, gateSet });
+  // cicd-RV9: one batch run at a time (lib/batchMerge.js BATCH_RUN_LOCK): the merge lock is no longer held while the
+  // batch gates, so two runs would share the gate log names. A run that dies leaves a dead pid, taken over as stale.
+  const runLock = BM.takeAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK, key: candidates.map((c) => c.id).join(' ') });
+  if (!runLock.ok) die(runLock.error ? `merge --batch could not take its run lock: ${runLock.error}. Nothing was done.` : BM.batchRunHeldText(runLock.held, { cli: CLI }));
+  try {
+    // BATCH-QUICK-1: the batch's gate set (quick or full), the same for the batch tip and the culprit search.
+    const gateSet = batchGateSet(candidates);
+    console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
+    const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet });
+    landBatch({ result, mainHead, gateSet });
+  } finally {
+    BM.releaseAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK });
+  }
 }
 
 /**
@@ -677,6 +685,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   // must not leave the last batch's log to be read as this one's.
   const gate = (sha) => {
     gateNo++;
+    BM.refreshAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK }); // a long culprit search stays under the stale time per step
     const logFile = path.join(folder, `merge-batch-gates-${gateNo}.log`);
     const outFile = path.join(folder, `merge-batch-gates-${gateNo}.stdout.log`);
     for (const f of [logFile, outFile]) fs.rmSync(f, { force: true });

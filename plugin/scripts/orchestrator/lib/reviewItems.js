@@ -534,8 +534,9 @@ const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?
  * `sha` (the board badge until it passes gateOf), the time rule alone, as before.
  * reviewer-light is never required (ADVISORY_REVIEWERS): its findings still become items, but it stands in for the
  * checks a K project lacks, so a stop on it would block every K task in a project without gates.
+ * A missing type whose latest report after `since` is bound elsewhere (or not at all) is in `unbound` too (only then).
  * @returns {{ missing: string[], high: { type: string, H: number }[], stale: null | { sha: string|null, tip: string|null },
- *   noSince: boolean, sha: string|null, round: number|null }}
+ *   noSince: boolean, sha: string|null, round: number|null, unbound?: { type: string, bound: { sha: string, round: number }|null }[] }}
  */
 function reviewGate({ required, since, reports, sha, round, tip }) {
   const bind = sha !== undefined;
@@ -550,12 +551,18 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
     return out;
   }
   for (const type of types) {
-    const mine = (reports ?? [])
-      .filter((r) => r?.type === type && r.report && Date.parse(r.time ?? '') > from && (!bind || boundTo(r, sha, round)))
+    const after = (reports ?? [])
+      .filter((r) => r?.type === type && r.report && Date.parse(r.time ?? '') > from)
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
+    const mine = after.filter((r) => !bind || boundTo(r, sha, round));
     const last = mine.at(-1);
-    if (!last) out.missing.push(type);
-    else if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
+    if (!last) {
+      out.missing.push(type);
+      // cicd-RV9 (REVIEW-SHA-1 review L3): a report after the receive that the binding left out says why, so the stop is
+      // not a silent "missing" (a reviewer continued with SendMessage keeps its first message, the earlier round's).
+      const other = bind ? after.at(-1) : null;
+      if (other) (out.unbound ??= []).push({ type, bound: other.bound ?? null });
+    } else if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
   }
   return out;
 }
@@ -634,6 +641,23 @@ function reportsOf(agents, chosen, logic) {
     }));
 }
 
+/**
+ * cicd-RV9 (REVIEW-SHA-1 review L3): why a reviewer that did answer after the receive still counts as missing. Its
+ * binding is read from its first user message only (bindingOf), so a reviewer continued with SendMessage for a later
+ * round, or started with a message that left the binding out, carries the earlier binding or none. '' when none.
+ */
+function unboundHint(gate, { short, id, cli }) {
+  const list = Array.isArray(gate?.unbound) ? gate.unbound : [];
+  if (!list.length) return '';
+  const each = list.map(({ type, bound }) =>
+    bound ? `${type} answered for commit ${short(bound.sha)}, review round ${bound.round}` : `${type} answered with no review binding in its first message`,
+  );
+  return (
+    ` (${each.join('; ')}: the binding is read from the reviewer's first message only, so a reviewer continued with ` +
+    `SendMessage keeps its first round's; start a new reviewer with the message ${cli} receive ${id} printed)`
+  );
+}
+
 /** The stop lines for the merge gate (null when it passes). */
 function gateLines(id, gate, { cli = 'ravenseat' } = {}) {
   if (!gate.missing.length && !gate.high.length && !gate.stale) return null;
@@ -652,7 +676,8 @@ function gateLines(id, gate, { cli = 'ravenseat' } = {}) {
       `no FINDINGS report after the last receive from ${gate.missing.join(', ')} (receive chose them; run each and let it answer` +
         (gate.sha
           ? `; only a report for commit ${short(gate.sha)}, review round ${gate.round ?? '?'} counts: one of an earlier round or commit stays in the history)`
-          : ')'),
+          : ')') +
+        unboundHint(gate, { short, id, cli }),
     );
   if (gate.high.length)
     parts.push(`HIGH finding(s) in the newest review: ${gate.high.map((h) => `${h.type} H=${h.H}`).join(', ')} (a fix round: ${cli} resume ${id} --reason fix, then ${cli} receive ${id})`);

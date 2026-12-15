@@ -334,6 +334,27 @@ describe('the review binding: tip, commit and round', () => {
     expect(R.mergeGate(round2, { tip: B, reports: [late, own] })).toMatchObject({ missing: [], high: [], stale: null });
   });
 
+  it('cicd-RV9 (REVIEW-SHA-1 L3): a reviewer that answered after the receive but is bound elsewhere or not at all is named, with why', () => {
+    // Continued with SendMessage for round 2: its first message still carries round 1's binding.
+    const continued = { type: 'reviewer', time: at(T2, 3), report: clean, bound: { sha: A, round: 1 } };
+    const g = R.mergeGate(round2, { tip: B, reports: [continued] });
+    expect(g.missing).toEqual(['reviewer']);
+    expect(g.unbound).toEqual([{ type: 'reviewer', bound: { sha: A, round: 1 } }]);
+    const text = R.gateLines('A', g, { cli: 'rs' }).join('\n');
+    expect(text).toMatch(/reviewer answered for commit aaaaaaaaaaaa, review round 1: the binding is read from the reviewer's first message only/);
+    expect(text).toContain('start a new reviewer with the message rs receive A printed');
+    // Started with a message that left the binding out.
+    const none = R.mergeGate(round2, { tip: B, reports: [{ ...continued, bound: null }] });
+    expect(R.gateLines('A', none, { cli: 'rs' }).join('\n')).toMatch(/reviewer answered with no review binding in its first message/);
+    // No report after the receive at all: missing, with no hint.
+    const silent = R.mergeGate(round2, { tip: B, reports: [{ ...continued, time: at(T1, 1) }] });
+    expect(silent.unbound).toBeUndefined();
+    expect(R.gateLines('A', silent, { cli: 'rs' }).join('\n')).not.toMatch(/first message only/);
+    // A bound report present: no unbound entry, the gate passes.
+    const own = { ...continued, bound: { sha: B, round: 2 } };
+    expect(R.mergeGate(round2, { tip: B, reports: [continued, own] }).unbound).toBeUndefined();
+  });
+
   it('acceptance 2, two clients in one role: the newest report of the current round decides, an earlier round never', () => {
     const current = { type: 'reviewer', time: at(T2, 1), report: clean, bound: { sha: B, round: 2 } };
     const lateOld = { type: 'reviewer', time: at(T2, 9), report: high, bound: { sha: A, round: 1 } };
