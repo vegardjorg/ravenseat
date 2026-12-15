@@ -79,9 +79,7 @@ const ROWS = Object.freeze([
   row('awayLoop.offer', 'limits', 'onoff', 'Offer an away loop',
     'When you say you are leaving, the orchestrator asks once whether to keep the queue moving with a recurring check ' +
     '(ravenseat pulse-check --until <now + hours>). It ends itself then, or when you write again. Off: no offer.'),
-  // FL-5. Friction: none; it only sets the end time the offer names. 10 hours covers a night away.
-  row('awayLoop.maxHours', 'limits', 'integer', 'Away loop hours',
-    'How long an offered away loop runs before it ends itself (10 by default, one night).'),
+  // awayLoop.maxHours is fixed at 10 hours (one night) since SETTINGS-CUT-B1R (RETIRED_SETTINGS).
   row('rescue.everyMin', 'limits', 'integer', 'Rescue pulse minutes', 'How often the rescue pulse from ravenseat rescue on runs (5 by default; 1 to 59 minutes, or whole hours).'),
   row('rescue.maxHours', 'limits', 'integer', 'Rescue pulse hours', 'How long the rescue pulse runs before pulse-check --until ends it (10 by default).'),
   row('board.port', 'board', 'integer', 'Board port',

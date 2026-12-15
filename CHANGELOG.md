@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Changed
+- Three more settings are fixed and retired (metrics.idleGapMin 5, queue.missionInlineMax 16000, awayLoop.maxHours 10); a leftover key changes nothing and doctor names it in one INFO line.
+
 ## 0.30.0 (2026-12-16)
 
 **Fewer stops that wait on you: `ravenseat run stop` ends a stale run without a dialog, the pulse parks and resumes held tasks by itself, and away mode files its stops as morning decide items. Local test runs are faster; the heavy end-to-end tests run in CI.**

@@ -537,17 +537,20 @@ function ownerBack({ state, prompt, orchestrator, isSystem = false }) {
   return !isLoopPrompt(prompt);
 }
 
+/** How long an offered away loop runs (one night); fixed since SETTINGS-CUT-B1R (awayLoop.maxHours is retired). */
+const AWAY_LOOP_HOURS = 10;
+
 /**
  * The away loop offer (FL-5 item 3, setting awayLoop.offer, off by default): when the owner's message is a leaving
  * phrase (`isPause`: contextGuard.isPauseMessage) in the orchestrator session and no loop runs, one line telling the
- * model to ask ONE question: a recurring check with `pulse-check --until <now + maxHours>`. Null otherwise.
+ * model to ask ONE question: a recurring check with `pulse-check --until <now + 10 h>`. Null otherwise.
  * Friction: one line and one question; a yes costs a turn per tick until the loop ends itself.
  * @param {{ cfg: object, orchestrator: boolean, isPause: boolean, state: object|null, now?: number, cli?: string }} o
  */
 function awayOfferLine({ cfg, orchestrator, isPause, state, now = Date.now(), cli = 'ravenseat' }) {
   const a = cfg?.awayLoop ?? {};
   if (a.offer !== true || !orchestrator || !isPause || awayLoopRunning(state)) return null;
-  const hours = Number.isFinite(Number(a.maxHours)) && Number(a.maxHours) > 0 ? Number(a.maxHours) : 10;
+  const hours = AWAY_LOOP_HOURS;
   const end = now + hours * 3600_000;
   const until = hours < 24 ? clockText(end) : new Date(end).toISOString();
   return (

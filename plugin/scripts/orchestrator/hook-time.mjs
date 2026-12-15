@@ -48,7 +48,7 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const T = require('./lib/timeCost.js');
 // The time log's monthly rotation and the reading across its archives (owner decision B5).
 const TA = require('./lib/timeLogArchive.js');
-const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
+const { dataFolder, timeLog } = require('./lib/queueConfig.js');
 
 const guard = setTimeout(() => process.exit(0), 20000);
 guard.unref();
@@ -71,14 +71,8 @@ function readStdin() {
   });
 }
 
-/** The idle threshold for active time (config metrics.idleGapMin, default 5 min). Never throws. */
-function idleGapMin() {
-  try {
-    return config().metrics?.idleGapMin ?? T.IDLE_GAP_MIN;
-  } catch {
-    return T.IDLE_GAP_MIN; // error-ignored: the default threshold
-  }
-}
+/** The idle threshold for active time: fixed at 5 minutes (lib/timeCost.js IDLE_GAP_MIN; metrics.idleGapMin is retired). */
+const idleGapMin = () => T.IDLE_GAP_MIN;
 
 /**
  * Computes usage from a transcript (JSONL text or an iterable of its lines). The logic lives in lib/timeCost.js (tested).

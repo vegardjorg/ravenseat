@@ -213,10 +213,11 @@ describe('hook-context.mjs: the owner is back (FL-5 item 2) and the offer (item 
     expect(ctx(hook('good night'))).not.toMatch(OFFER);
   });
 
-  it('the offer on: a leaving phrase gives one question with pulse-check --until now + maxHours; other words nothing', () => {
+  it('the offer on: a leaving phrase gives one question with pulse-check --until now + 10 h; other words nothing', () => {
+    // A leftover awayLoop.maxHours (retired, SETTINGS-CUT-B1R) changes nothing: the loop ends after the fixed 10 hours.
     config = { awayLoop: { offer: true, maxHours: 2 } };
     const hhmm = (ms: number) => {
-      const d = new Date(ms + 2 * 3600_000);
+      const d = new Date(ms + 10 * 3600_000);
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     };
     const before = hhmm(Date.now());
@@ -225,6 +226,7 @@ describe('hook-context.mjs: the owner is back (FL-5 item 2) and the offer (item 
     expect(text).toMatch(OFFER);
     expect(text).toMatch(/ONE question/);
     expect([before, after]).toContain(/--until (\d{2}:\d{2})/.exec(text)?.[1]);
+    expect(text).toContain('(10 h,');
     expect(ctx(hook('what is next?'))).not.toMatch(OFFER);
     // A loop already running: no new offer.
     startLoop();
@@ -237,13 +239,14 @@ describe('the away loop settings (FL-5 item 3)', () => {
   const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
   const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
   /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
-  it('offer is off (it costs tokens) and maxHours is 10, each with a registry row and a queue.md row', () => {
-    expect(KK.STANDARD.awayLoop).toEqual({ offer: false, maxHours: 10 });
+  it('offer is off (it costs tokens) with a registry row and a queue.md row; maxHours is retired (fixed at 10)', () => {
+    expect(KK.STANDARD.awayLoop).toEqual({ offer: false });
     expect(R.rowFor('awayLoop.offer')?.type).toBe('onoff');
-    expect(R.rowFor('awayLoop.maxHours')?.type).toBe('integer');
+    expect(R.rowFor('awayLoop.maxHours')).toBeFalsy();
+    expect(KK.RETIRED_SETTINGS['awayLoop.maxHours']).toBe('10');
     const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'configuration.md'), 'utf8');
     expect(md).toContain('| `awayLoop.offer` | `false` |');
-    expect(md).toContain('| `awayLoop.maxHours` | `10` |');
+    expect(md).not.toContain('| `awayLoop.maxHours` |');
   });
 });
 

@@ -150,8 +150,8 @@ hidden without a run, so it has no setting ([Reviews you run by hand](checks-and
 
 **Where the history lives.** These settings are about speed, not safety: every command parses queue.json, and the budget
 guard, start, fill and the board read the time log, so both used to grow without end. Turning either `history` setting
-off is an INFO line in `ravenseat doctor` (with the size once it is large), never a weakened guard. `queue.missionInlineMax`
-keeps long mission texts out of queue.json in the same spirit.
+off is an INFO line in `ravenseat doctor` (with the size once it is large), never a weakened guard. In the same spirit `add` and `edit` move a
+mission text longer than 16000 characters out of queue.json (fixed; see the `mission` field).
 
 - The time log (`timeLog`, default `scripts/.queue/times.jsonl`) is the current month. On the first write of a new UTC
   month the old file is renamed to `times-YYYY-MM.jsonl` (the month of its last write) in the same folder; a second
@@ -219,7 +219,9 @@ is LARGE from 50), `push.maxAgeHours` (the batch age no longer makes a batch rea
 `reviewItems.ownFiles`, `mergeDanger.show`, `loopHint.enabled` (all on), `loopHint.repeats` (3), `gates.progress`,
 `gates.fixWithoutTestWarning` and `loadGuard.labelOutside` (all on). Then `ownerQuestions.format` (brief: `ravenseat
 decide` always numbers each item and ends with the bulk-answer line), `client.shapeLog` (off; the shape log is gone)
-and `testRuns.log` (on; `RAVENSEAT_TEST_RUNS=off` still turns it off).
+and `testRuns.log` (on; `RAVENSEAT_TEST_RUNS=off` still turns it off). Last, `metrics.idleGapMin` (a transcript gap over
+5 minutes is idle), `queue.missionInlineMax` (a mission over 16000 characters moves to `mission/<id>.md`; it can no
+longer be turned off) and `awayLoop.maxHours` (an offered away loop runs 10 hours).
 
 ### Project and git
 
@@ -258,8 +260,7 @@ and `testRuns.log` (on; `RAVENSEAT_TEST_RUNS=off` still turns it off).
 | `contextGuard.stopOrchestratorK` | `550` | The orchestrator's messages are blocked from this many thousand tokens of context until the session is compacted (`continue:` sends one anyway). `0` = off. The `CONTEXT_STOP_ORCHESTRATOR` variable (tokens) wins over the setting | Advanced |
 | `contextGuard.windDownK` | `350` | From this many thousand tokens the orchestrator is in wind-down: `start`, `fill` and `next` refuse new tasks (exit 6) until the session is compacted. `0` = off, and a wind-down set earlier no longer refuses. The `CONTEXT_WIND_DOWN` variable (tokens) wins over the setting | Advanced |
 | `costGuard.factor` | `3` | How many times its baseline a running track may cost before the cost guard notifies; a value not above 0 keeps 3 | Advanced |
-| `awayLoop.offer` | `false` | When the owner says they are leaving (`I'm leaving`, `good night`, ...), the orchestrator gets one line to ask ONE question: keep the queue moving with a recurring check (CronCreate or `/loop`) whose prompt runs `ravenseat pulse-check --until <now + awayLoop.maxHours>`. Off by default, since the loop costs a turn per tick. Any loop with `--until` ends itself: at the time, after `--max-ticks`, or on the owner's next message (the context hook says "The owner is back: stop the away loop now") | Advanced |
-| `awayLoop.maxHours` | `10` | How many hours an offered away loop runs before `pulse-check --until` prints `LOOP END` | Advanced |
+| `awayLoop.offer` | `false` | When the owner says they are leaving (`I'm leaving`, `good night`, ...), the orchestrator gets one line to ask ONE question: keep the queue moving with a recurring check (CronCreate or `/loop`) whose prompt runs `ravenseat pulse-check --until <now + 10 hours>` (fixed, one night). Off by default, since the loop costs a turn per tick. Any loop with `--until` ends itself: at the time, after `--max-ticks`, or on the owner's next message (the context hook says "The owner is back: stop the away loop now") | Advanced |
 | `rescue.everyMin`, `rescue.maxHours` | `5`, `10` | How often the rescue pulse runs and how many hours until `pulse-check --until` ends it. `ravenseat rescue on [--every 5m] [--hours <n>]` prints the `/loop` line and the CronCreate prompt; the checklist is docs/pulse-checklist.md | Advanced |
 | `proposals.autoAccept.enabled`, `proposals.autoAccept.classes`, `proposals.autoAccept.maxEstimateMin`, `proposals.autoAccept.maxValue` | `false`, `["K"]`, `60`, `null` | Auto-accept of agent proposals by the owner's rules (`ravenseat proposals`); the queue's own rules win; never D/D+, `waiting_on`, legal/owner labels, open legal points or protected paths. Switching it on weakens a guard: `ravenseat proposals auto on --i-understand --by owner` | Advanced, queue.json |
 
@@ -587,7 +588,5 @@ the rows only so far: nothing reads them yet, and no rule is written (the rule g
 |---|---|---|---|
 | `stateSnapshots.enabled`, `stateSnapshots.tiers` | `true`, `["1h","5h","1d","2d","7d"]` | Rolling copies of queue.json at a few ages, kept in the data folder | Advanced |
 | `store.journalRecover` | `"auto"` | A store commit that stopped part way: `auto` finishes it (or puts the state before it back) when a command next takes the same lock; `report` leaves it for `doctor --fix`, and a command on those files stops until then. A write never goes past a journal that can still be finished. One that cannot be finished is marked failed and not tried again; doctor names it, and `ravenseat store journal drop <id>` sets it aside | Advanced |
-| `metrics.idleGapMin` | `5` | A gap longer than this between two transcript entries is idle and not counted as active time | Advanced |
 | `metrics.machineSampleMin` | `0` | While the board runs, a `load` row with command `sample` (free memory, CPU, running tracks) every this many minutes, for the Machine section of Statistics. `0` = off: the load rows at fill and start already answer how many tracks fit, and a sample only while the board runs has gaps. A measurement only, it never limits or stops work | Advanced |
 | `history.rotateTimeLog` | `"monthly"` | `monthly` moves the time log to one archive per UTC month next to it on the first write of a new month; `off` keeps one file | Advanced |
-| `queue.missionInlineMax` | `16000` | `add` and `edit` move an inline mission longer than this many characters to `mission/<id>.md` in the data folder and store the path (see the `mission` field), so queue.json stays small; the agent reads the file as before. It stops nothing, so `0` (every mission stays inline) weakens no guard | Advanced |

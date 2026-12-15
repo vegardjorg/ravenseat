@@ -420,8 +420,8 @@ context size. The system keeps both small:
 - **Transcript metrics.** In the same single pass over the transcript, each `done` row also gets `byModel`
   (`{<model>: {turns, tokens, cost_usd}}`; `cost_usd` of the row is the sum, `model` is kept for old readers), `tools`
   (`{<name>: {calls, errors}}`, errors are tool results with `is_error`), `api_errors` (`{rate_limit, overloaded,
-  other}`), and `active_s` with `idle_gaps`: the wall time minus gaps longer than `metrics.idleGapMin` minutes (default
-  5). Time spent (calibration minutes) uses `active_s` when the row has it; `duration_s` stays. Prices are per model
+  other}`), and `active_s` with `idle_gaps`: the wall time minus gaps longer than 5 minutes (fixed;
+  `metrics.idleGapMin` is a retired setting). Time spent (calibration minutes) uses `active_s` when the row has it; `duration_s` stays. Prices are per model
   family in `lib/timeCost.js` (`PRICE_TABLE`, with its source and date); the config key `prices` overrides them per
   model id or family (`{"opus": {"input": 5, "output": 25, "cache_read": 0.5}}`), and a model with no price is priced
   as Opus 5.5 and marked as assumed. An agent with a `start` row and no `done` row (killed, so no SubagentStop) is
