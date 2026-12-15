@@ -536,7 +536,7 @@ function readFirstPaths(text, exists, max = READ_FIRST_MAX) {
 // A fix round's text (lib/logic/resume.js resumeBlock heading). Only a fix round gets the gate noise removed below.
 const FIX_ROUND_HEADING = /^## Fix round \d+ for /m;
 // The lines of a fix round that name the gate commands to rerun (lib/fixRound.js gateLines, resume.js fixWorkLines).
-const GATE_NOISE_LINE = /^(?:The quick gates are RED\b|The done command is RED\b|Rerun before you report\b)/;
+const GATE_NOISE_LINE = /^(?:The quick gates are RED\b|The done command is RED\b|Rerun before you report\b|Run before you report\b)/;
 
 /**
  * A fix round's text without the gate noise: the ~~~~ blocks (the gate or done-command log tail, whose test file names
