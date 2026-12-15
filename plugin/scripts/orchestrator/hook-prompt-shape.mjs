@@ -49,7 +49,7 @@ export function promptShapeDeny(p, o = {}) {
 }
 
 /** A line that may hold an owner call: the only lines ownerSaidDeny reads on (a plain line costs no config read). */
-const OWNER_CALL_SHAPED = /--(?:set-)?by[\s=]+["']?owner\b/i;
+const OWNER_CALL_SHAPED = /--(?:set-)?by[\s=]+["']?owner\b|--apply-recommended\b/i;
 
 /**
  * PERM-12C (owner 14.12: a dialog at night stops the queue until morning, and that time does not come back): a

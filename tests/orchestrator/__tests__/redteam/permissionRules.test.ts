@@ -125,9 +125,20 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
   });
   const all = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T')] });
 
+  // PERM-12D: decide --apply-recommended --ids with no owner line is denied at once with the fix line (no dialog),
+  // so only --apply <file> (critical) keeps the ask here.
+  it('decide --apply-recommended --ids without the owner line: denied with the --owner-said fix line, never a dialog', () => {
+    const command = 'ravenseat decide --apply-recommended --ids all';
+    for (const q of [readOnly, all])
+      for (const tool of ['Bash', 'PowerShell']) {
+        const d = main(q, tool, command);
+        expect(d.decision, `${tool}: ${command}`).toBe('deny');
+        expect(d.reason, `${tool}: ${command}`).toContain('--owner-said');
+      }
+  });
+
   it.each([
     ['decide --apply --by owner', 'ravenseat decide --apply answers.json --by owner'],
-    ['decide --apply-recommended', 'ravenseat decide --apply-recommended --ids all'],
   ])('%s: an allow rule covers it, and the guard asks for both shells', (_n, command) => {
     expect(rulesOn(readOnly.repo).allow).toContain(command.startsWith('ravenseat plan') ? 'Bash(ravenseat plan *)' : 'Bash(ravenseat decide *)');
     for (const q of [readOnly, all])
