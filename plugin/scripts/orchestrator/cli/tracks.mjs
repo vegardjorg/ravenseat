@@ -656,9 +656,10 @@ export function runningAttempt(o, rows) {
 }
 /**
  * The running attempts whose agent is gone (IN-16, lib/trackActivity.js goneAttempts): quiet for limits.silentMin and
- * its session over. `rows` from attemptRows (read here when not given). Read only; an error gives an empty list.
+ * its session over. `rows` from attemptRows (read here when not given). Read only; an error gives an empty list, or
+ * `failed` when given (AUTO-UNBLOCK-1: the pulse passes null, so a gone mark is never taken off on facts it could not read).
  */
-export function findGone(queue, tasks = queue?.tasks ?? [], rows = null) {
+export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { failed = [] } = {}) {
   try {
     const quietMin = L.silentMinFor(queue);
     if (!(quietMin > 0)) return [];
@@ -675,7 +676,7 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null) {
       quietMin,
     });
   } catch {
-    return []; // error-ignored: a warning that cannot be read is no warning
+    return failed; // error-ignored: a warning that cannot be read is no warning ([] by default)
   }
 }
 /**

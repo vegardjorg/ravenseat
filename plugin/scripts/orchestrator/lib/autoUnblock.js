@@ -21,7 +21,8 @@
 //
 // THE GONE MARK (markGone, item 4): a review task's running attempt whose agent the GONE rule (lib/trackActivity.js
 // goneAttempts, limits.silentMin) calls gone gets `gone: { at, sign }`, so conflicts.js liveAttempt stops counting it
-// and the task holds only its branch diff; the mark goes once the agent shows life. No clock of its own.
+// and the task holds only its branch diff; the mark goes once the agent shows life, through the claim check (it stays
+// with a GONE MARK KEPT line while another task holds one of its files). No clock of its own.
 //
 // Only a park this module made is lifted here: an owner's park (`ravenseat park`) stays until `ravenseat continue`.
 // Mutates the queue it is given (call it inside the queue lock); no file, git or process of its own. Used by:
@@ -171,8 +172,9 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
   const parts = { resolved: new Set(queue?.resolved ?? []), question: queue?.question ?? {} };
   const nowMs = Date.parse(now);
   const mine = (queue?.tasks ?? []).filter((o) => o?.parked?.by === AUTO_BY);
-  // Not in review any more (merged, cancelled, back to waiting) or taken up again (a resume or a live agent since the
-  // park; conflicts.js autoParkResumed already counts its full claim): the park is lifted, with nothing to claim here.
+  // Not in review any more (merged, cancelled, back to waiting) or taken up again (a resume, or a live attempt reserved
+  // since the park: both checked the claim; conflicts.js autoParkResumed already counts its full claim): the park is
+  // lifted, with nothing to claim here. An older attempt that turns live again never lifts it (fix round 2).
   const lifted = [];
   for (const o of mine)
     if (o.status !== 'review' || C.autoParkResumed(o, nowMs)) {
@@ -213,20 +215,45 @@ function continueLines({ continued = [], waits = [] } = {}, { cli = 'ravenseat' 
 }
 
 /**
+ * Fix round 2: may the gone mark on the task's current attempt come off? Taken off on a trial: when the task would then
+ * hold more (not released, its attempt live again) and another active task holds one of its files now (conflicts.js
+ * claimConflict, the same check as resume and continue), the mark goes back and the conflict is returned; else null.
+ * Never two tasks on one file: the other task took it while this one held only its diff.
+ */
+function keptMark(o, x, tasks, nowMs) {
+  const saved = x.gone;
+  delete x.gone;
+  if (!B.ACTIVE.has(o.status) || C.releasedNow(o, nowMs) || !C.liveAttempt(o, nowMs)) return null;
+  const k = C.claimConflict(o, tasks);
+  if (k) x.gone = saved;
+  return k;
+}
+
+/**
  * AUTO-UNBLOCK-1 item 4: the gone marks (conflicts.js staleRunning). `gone` is the GONE rule's answer for this pulse
  * (tracks.mjs findGone: lib/trackActivity.js goneAttempts, quiet for limits.silentMin, 0 = off, cloud tasks skipped):
  * [{ id, attempt, sign }]. The current, not ended attempt of a review task named there gets `gone: { at, sign }`; a mark
- * on any attempt the list no longer names (the agent showed life, the limit is off, the facts could not be read) is
- * taken off, so a doubt keeps the full claim. A task in `gateWaiting` (waiting for or running its gate) and a cloud
- * task are never marked. Mutates the queue; returns how many marks changed.
+ * on an attempt the list no longer names (the agent showed life, the limit is off) is taken off, so the full claim is
+ * back, but only through the claim check (keptMark): while another task holds one of its files the mark stays and
+ * `kept` names the conflict. Fix round 2: `gone` null (the facts could not be read) changes no mark, and a task in
+ * `unknown` (left out of the facts, such as one the owner holds) keeps its marks. A task in `gateWaiting` (waiting for
+ * or running its gate) and a cloud task are never marked. Mutates the queue; returns how many marks changed, or with
+ * `detail` { changed, kept: [{ id, text, with }] }.
  */
-function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaiting = [] } = {}) {
+function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaiting = [], unknown = [], detail = false } = {}) {
   const AT = require('./logic/attempt.js');
+  const kept = [];
+  const out = (changed) => (detail ? { changed, kept } : changed);
+  if (gone == null) return out(0);
   const skip = asSet([...gateWaiting]);
+  const keep = asSet([...unknown]);
   const want = new Map();
-  for (const g of gone ?? []) if (g?.id && g.attempt && !skip.has(g.id)) want.set(g.id, g);
+  for (const g of gone) if (g?.id && g.attempt && !skip.has(g.id)) want.set(g.id, g);
+  const tasks = queue?.tasks ?? [];
+  const nowMs = Date.parse(now);
   let changed = 0;
-  for (const o of queue?.tasks ?? []) {
+  for (const o of tasks) {
+    if (keep.has(o?.id)) continue;
     const cur = AT.current(o);
     for (const x of Array.isArray(o?.attempts) ? o.attempts : []) {
       const g = want.get(o.id);
@@ -235,12 +262,21 @@ function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaitin
         x.gone = { at: now, sign: String(g.sign ?? 'gone') };
         changed++;
       } else if (!mark && x.gone) {
-        delete x.gone;
-        changed++;
+        const k = x === cur ? keptMark(o, x, tasks, nowMs) : (delete x.gone, null);
+        if (k) kept.push({ id: o.id, text: k.text, with: k.with });
+        else changed++;
       }
     }
   }
-  return changed;
+  return out(changed);
+}
+
+/** The pulse line for a gone mark kept on a conflict (display). */
+function keptLine(k) {
+  return (
+    `GONE MARK KEPT ${k.id}: its agent shows life again, but ${k.text}; it keeps holding only its branch diff until ` +
+    `${k.with} is done (never two tasks on one file).`
+  );
 }
 
 /**
@@ -250,12 +286,18 @@ function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaitin
  * time log rows for the caller to write after the lock: [{ id, event, remark }].
  * @param {object} queue
  * @param {{ now?: number, heldIds?: Iterable<string>, busy?: Iterable<string>|(() => Iterable<string>), cli?: string,
- *   gone?: { id: string, attempt: string, sign?: string }[]|null, gateWaiting?: Iterable<string> }} [facts]
+ *   gone?: { id: string, attempt: string, sign?: string }[]|null, gateWaiting?: Iterable<string>,
+ *   unknown?: Iterable<string> }} [facts] `gone` null: the GONE facts could not be read (no mark changes); `unknown`:
+ *   the tasks the facts left out (the owner holds them), whose marks stay.
  */
-function step(queue, { now = Date.now(), heldIds = [], busy = [], cli = 'ravenseat', gone = null, gateWaiting = [] } = {}) {
+function step(
+  queue,
+  { now = Date.now(), heldIds = [], busy = [], cli = 'ravenseat', gone = null, gateWaiting = [], unknown = [] } = {},
+) {
   const iso = new Date(now).toISOString();
   if (typeof busy === 'function') busy = busy();
-  const marks = gone ? markGone(queue, gone, { now: iso, gateWaiting }) : 0;
+  const gm = markGone(queue, gone, { now: iso, gateWaiting, unknown, detail: true });
+  const marks = gm.changed;
   const cont = continuePlan(queue, { now: iso });
   const parked = applyPark(queue, parkPlan(queue, { now, heldIds, busy }), { now: iso });
   const rows = [
@@ -265,7 +307,7 @@ function step(queue, { now = Date.now(), heldIds = [], busy = [], cli = 'ravense
   ];
   return {
     changed: rows.length > 0 || marks > 0,
-    lines: [...continueLines(cont, { cli }), ...parked.map(parkLine)],
+    lines: [...gm.kept.map(keptLine), ...continueLines(cont, { cli }), ...parked.map(parkLine)],
     rows,
   };
 }
@@ -281,5 +323,6 @@ module.exports = {
   continueLines,
   parkLine,
   markGone,
+  keptLine,
   step,
 };

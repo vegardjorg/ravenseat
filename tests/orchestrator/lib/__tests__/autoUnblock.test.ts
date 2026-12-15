@@ -320,6 +320,97 @@ describe('fix round 1: a parked task never claims files another task took', () =
   });
 });
 
+describe('fix round 2: a gone mark that goes never lets two tasks hold one file', () => {
+  const running = () => ({ id: 'a2', state: 'running', reserved: ago(90), started: ago(90) });
+  const gone = [{ id: 'R', attempt: 'a2', sign: 'launched-dead' }];
+  // R in review with a running attempt whose agent the GONE rule calls gone, waiting on a merge hold; W1 waits on
+  // lib/shared.ts. The step marks R gone and parks it; then W1 starts on the released file.
+  const parkedGone = () => {
+    readers();
+    const q = queueWith([review('R', { merge_waiting_on: ['h'], attempts: [running()] }), waiter()], {
+      question: { h: { type: 'question' } },
+    });
+    AU.step(q, { now: NOW, gone });
+    expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
+    expect(byId(q, 'R').parked?.by).toBe('auto-unblock');
+    byId(q, 'W1').status = 'running';
+    return q;
+  };
+  const both = (q: any) => C.effectiveClaims(byId(q, 'R')).includes('lib/shared.ts');
+
+  it('(a) the gone facts could not be read (null) or the owner holds the task: the marks stay', () => {
+    const q = parkedGone();
+    expect(AU.markGone(q, null, { now: ago(0) })).toBe(0);
+    expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
+    AU.step(q, { now: NOW + 1000, gone: null });
+    expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
+    // Held by the owner: the pulse leaves it out of the facts (`seen`), so it is unknown, not alive.
+    AU.step(q, { now: NOW + 2000, gone: [], unknown: ['R'] });
+    expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
+    expect(byId(q, 'R').parked?.by).toBe('auto-unblock');
+    expect(both(q)).toBe(false);
+  });
+
+  it('(b) the agent shows life (silentMin 0, a touched transcript) while another task holds its file: the mark stays', () => {
+    C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/R.ts'] }));
+    // Not parked (no owner wait): R holds only its diff while marked; W1 started on lib/shared.ts meanwhile.
+    const q = queueWith([review('R', { attempts: [running()] }), waiter()]);
+    AU.step(q, { now: NOW, gone });
+    byId(q, 'W1').status = 'running';
+    const r = AU.step(q, { now: NOW + 1000, gone: [] });
+    expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
+    expect(r.lines).toEqual([expect.stringMatching(/^GONE MARK KEPT R: .*file lib\/shared\.ts is owned by W1/)]);
+    expect(C.effectiveClaims(byId(q, 'R'))).not.toContain('lib/shared.ts');
+    // W1 is done: the mark goes, R holds its full claim again.
+    byId(q, 'W1').status = 'done';
+    AU.step(q, { now: NOW + 2000, gone: [] });
+    expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
+    expect(C.effectiveClaims(byId(q, 'R'))).toContain('lib/shared.ts');
+  });
+
+  it('(c) a restored live attempt never lifts an auto-park by itself; the answer continues it through the claim check', () => {
+    const q = parkedGone();
+    const o = byId(q, 'R');
+    delete o.attempts[0].gone; // the mark went some other way: the attempt is live again
+    expect(C.autoParkResumed(o, NOW + 1000)).toBe(false);
+    expect(C.releasedNow(o, NOW + 1000)).toBe(true);
+    AU.step(q, { now: NOW + 1000, gone: [] });
+    expect(o.parked?.by).toBe('auto-unblock');
+    expect(both(q)).toBe(false);
+    // The owner answers: continuePlan claims through claimConflict and waits for W1.
+    q.resolved.push('h');
+    const r = AU.step(q, { now: NOW + 2000, gone: [] });
+    expect(o.parked).toMatchObject({ reclaim: { with: 'W1' } });
+    expect(r.lines.some((l: string) => /^AUTO-CONTINUE WAITS R:/.test(l))).toBe(true);
+    expect(both(q)).toBe(false);
+    // A new attempt reserved after the park (a resume or a pick) does lift it.
+    const p = queueWith([review('T', { parked: { by: 'auto-unblock', at: ago(10) }, attempts: [{ ...running(), reserved: ago(1) }] })]);
+    expect(C.autoParkResumed(byId(p, 'T'), NOW)).toBe(true);
+  });
+
+  it('the pulse path: findGone facts -> step -> markGone; a parked task loses the mark but keeps the park', () => {
+    const q = parkedGone();
+    // A pulse after the agent showed life, W1 running: the park still releases R's files, so the mark may go (it
+    // claims nothing more), and the park stays until the owner answers.
+    const r = AU.step(q, { now: NOW + 1000, gone: [] });
+    expect(r.changed).toBe(true);
+    expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
+    expect(byId(q, 'R').parked?.by).toBe('auto-unblock');
+    expect(r.rows).toEqual([]);
+    expect(both(q)).toBe(false);
+  });
+
+  it('resume --reason context of a gone-marked task whose diff cannot be read is refused while another holds its file', () => {
+    readers();
+    const q = queueWith([review('R', { attempts: [running()] }), waiter()]);
+    AU.step(q, { now: NOW, gone });
+    byId(q, 'W1').status = 'running';
+    expect(C.resumeClaimRefusal(byId(q, 'R'), q.tasks, NOW)).toMatch(/^R: cannot resume: file lib\/shared\.ts is owned by W1/);
+    byId(q, 'W1').status = 'done';
+    expect(C.resumeClaimRefusal(byId(q, 'R'), q.tasks, NOW)).toBeNull();
+  });
+});
+
 describe('ownerWaitOf', () => {
   it('names every open wait and is null when all are answered', () => {
     const o = review('X', {

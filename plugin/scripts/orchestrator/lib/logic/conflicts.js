@@ -498,7 +498,10 @@ const AUTO_PARK_BY = 'auto-unblock';
 
 /**
  * AUTO-UNBLOCK-1: was the task auto-parked and then taken up again (a resume or a continued round at or after the park,
- * or a live agent on it)? Then the park no longer releases its files, and lib/autoUnblock.js lifts it.
+ * or a live agent on an attempt reserved at or after the park)? Then the park no longer releases its files, and
+ * lib/autoUnblock.js lifts it. Fix round 2: an attempt older than the park that turns live again (its gone mark went)
+ * never counts: it would lift the park with no claim check while another task took a released file. Only a resume or a
+ * pick (both check the claim first) or continuePlan after the owner's answer (claimConflict) takes the files back.
  */
 function autoParkResumed(o, now = Date.now()) {
   const p = o?.parked;
@@ -507,7 +510,9 @@ function autoParkResumed(o, now = Date.now()) {
   const at = msOf(p.at);
   const resumedAt = msOf(last?.time);
   if (Number.isFinite(at) && Number.isFinite(resumedAt) && resumedAt >= at) return true;
-  return liveAttempt(o, now);
+  if (!Number.isFinite(at) || !liveAttempt(o, now)) return false;
+  const reservedAt = msOf(require('./attempt.js').current(o)?.reserved);
+  return Number.isFinite(reservedAt) && reservedAt >= at;
 }
 
 /** A time field as ms: an ISO text or a number (report_received is an mtime in ms); NaN when missing or unreadable. */
@@ -1089,14 +1094,19 @@ function resumeClaimRefusal(o, tasks, now = Date.now()) {
   // before the pulse lifts the park must not take one back from the task that claimed it meanwhile, also when the
   // branch diff cannot be read (claimShrunk false).
   const parked = !!o.parked && (parkedRelease(o, now) || o.parked.by === AUTO_PARK_BY);
-  if (!partial && !parked && !claimShrunk(o, now)) return null;
+  // Fix round 2: a task whose running attempt is marked gone held only its diff, or nothing when merged; its resume
+  // claims the full list again, also when the diff cannot be read (claimShrunk false).
+  const gone = staleRunning(require('./attempt.js').current(o));
+  if (!partial && !parked && !gone && !claimShrunk(o, now)) return null;
   const k = claimConflict(o, tasks ?? []);
   if (!k) return null;
   const why = partial
     ? 'was an idle partial merge'
     : parked
       ? 'was parked (its files released)'
-      : 'held only its branch diff (shrunk: in review with no agent)';
+      : gone
+        ? 'was marked gone (its agent stopped, so it held only its branch diff)'
+        : 'held only its branch diff (shrunk: in review with no agent)';
   return `${o.id}: cannot resume: ${k.text} (it took the file while ${o.id} ${why}); resume ${o.id} once ${k.with} is done.`;
 }
 

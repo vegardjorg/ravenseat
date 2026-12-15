@@ -401,14 +401,17 @@ function busyIds() {
  * and an AUTO-PARK / AUTO-CONTINUE display line. First the gone marks (item 4): the GONE facts of this pulse (`gone`,
  * findGone: goneAttempts with limits.silentMin) less the tracks waiting for or running their gate (`gateWaiting`).
  * The busy runs are read again under the lock (fix round 1), so a receive or merge that started after the dry run is
- * never parked. Returns { lines, changed }; never throws (an error changes nothing).
+ * never parked. Fix round 2: `gone` null (the facts could not be read) changes no mark, and the held tasks (left out of
+ * the facts) keep theirs; a mark kept on a conflict gives a GONE MARK KEPT line (from the dry run when nothing changed).
+ * Returns { lines, changed }; never throws (an error changes nothing).
  */
-function autoUnblockStep(queue, { heldIds, gone = [], gateWaiting = [] }) {
+function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [] }) {
   try {
     const AU = require('./lib/autoUnblock.js');
-    const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting };
+    const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting, unknown: heldIds };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
-    if (!AU.step(L.cloneJson(queue), facts).changed) return { lines: [], changed: false };
+    const dry = AU.step(L.cloneJson(queue), facts);
+    if (!dry.changed) return { lines: dry.lines, changed: false };
     const r = edit((q) => AU.step(q, { ...facts, busy: busyIds }));
     for (const row of r?.rows ?? []) logTime(row.id, row.event, row.remark);
     return { lines: r?.lines ?? [], changed: !!r?.changed };
@@ -1203,7 +1206,9 @@ export function cmdPulseCheck() {
   // PULSE-PARSE: the time log is read once (from its saved offset) and handed to the silence, spin and gone checks.
   const log = pulseLog(queue);
   const silentAll = findSilent(seen, { rows: log.rows });
-  const goneList = findGone(seen, seen.tasks ?? [], log.goneRows());
+  // AUTO-UNBLOCK-1 fix round 2: null when the facts could not be read, so the gone marks stay (goneList is [] then).
+  const goneFacts = findGone(seen, seen.tasks ?? [], log.goneRows(), { failed: null });
+  const goneList = goneFacts ?? [];
   // FR-58: one gate queue read for the sweep and for GONE/SILENT; a track waiting there gets WAITING instead.
   const gate = gateSnapshot();
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
@@ -1236,7 +1241,7 @@ export function cmdPulseCheck() {
   // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
   // AUTO-UNBLOCK-1: a review task that waits on the owner and blocks waiting work is parked (its files released) and
   // continued once answered; START and JAMMED then read the queue as it is after that step.
-  const unblock = autoUnblockStep(queue, { heldIds, gone: goneList, gateWaiting: waiting.ids });
+  const unblock = autoUnblockStep(queue, { heldIds, gone: goneFacts, gateWaiting: waiting.ids });
   const live = unblock.changed ? read() : queue;
   const startState = {};
   const starts = startItems(live, scratch, startState);
