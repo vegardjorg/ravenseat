@@ -278,6 +278,21 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     }
   });
 
+  // Fix round 4 (gap L1): the hook marks the budget spent only inside a budgeted step (git, gh, the secret scan), and a
+  // line made only of owner calls runs none, so a 1 ms budget leaves the owner-line allow as it is: the hook answer is
+  // the allow with no budget text. The downgrade of an allow once a step did run out is the exact call the hook makes
+  // (hook-push-guard.mjs keepsDecisionAfterBudget), locked in lib/__tests__/approvalAsk.test.ts 'L1: ...'.
+  it('a 1 ms budget: the owner-line allow carries no budget text (no budgeted step ran)', () => {
+    const { q, transcript } = fresh();
+    const command = `ravenseat limit maxConcurrent 3 --by owner ${said}`;
+    const spent = { ...q, env: { ...q.env, QUEUE_PUSH_GUARD_BUDGET_MS: '1' } };
+    const d = decide(spent, 'Bash', { command }, undefined, { permission_mode: 'default', transcript_path: transcript });
+    // The runner folds an allow into null; its reason shows it was the owner-line allow, never with the budget text.
+    expect(d.decision, d.reason).toBeNull();
+    expect(d.reason).toContain("The owner's latest chat message");
+    expect(d.reason).not.toContain('time budget');
+  });
+
   it('each call passes once, a repeat asks, and the critical items ask with the owner line present', () => {
     const { run } = fresh();
     const approve = `ravenseat approve Q-1 --by owner ${said}`;

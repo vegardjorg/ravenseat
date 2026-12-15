@@ -526,7 +526,12 @@ function editGrantsProtected(args, extra = []) {
       }
     }
     return files.some((p) => {
-      const n = String(p).trim().replace(/\\/g, '/');
+      const n = String(p).trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+      // Fix round 4 (M1): a folder value ("plugin/") grants every file under it (taskEdit addFilesPlan, covers()), and
+      // the literal check never sees a protected file below it: a folder that is a prefix of any protected entry or
+      // pattern (the floor plus the list, as lib/ownedFilesAdd.js isProtected reads folders) counts as protected. A
+      // value without its trailing "/" is read as that folder too (fail closed).
+      if (n !== '' && folderHoldsProtected(n, [...MG.CORE_PROTECTED, ...list])) return true;
       // Fix round 3 (M1): the edit CLI expands a glob into owned_files (taskEdit.mjs OWN-3), so a glob value could match a
       // protected file this literal check never sees: any glob character counts as a protected grant (fail closed).
       return n.includes('\0') || /[*?[\]{}]/.test(n) || (n !== '' && (MG.isProtected(n, list) || /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n)));
@@ -534,6 +539,17 @@ function editGrantsProtected(args, extra = []) {
   } catch {
     return true; // error-ignored: unknown files, so the grant keeps its dialog
   }
+}
+
+/**
+ * PERM-12D fix round 4 (M1): true when the value, read as a folder ("plugin" or "plugin/"), lies above a protected
+ * entry or pattern of the list: the folder grant would cover it. Compared lower case, as lib/mergeGuard.js does.
+ * @param {string} n a normalised value (forward slashes) @param {string[]} list
+ */
+function folderHoldsProtected(n, list) {
+  const dir = `${n.toLowerCase().replace(/\/+$/, '')}/`;
+  if (dir === '/' || dir === './') return true; // the root ("/" or ".") holds everything
+  return list.some((b) => String(b ?? '').trim().replace(/\\/g, '/').toLowerCase().startsWith(dir));
 }
 
 /**
