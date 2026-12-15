@@ -169,6 +169,80 @@ function parseKind(line) {
   return { testsFailed: Number(m[1]), timeout: Number(m[2]), unhandled: Number(m[3]), unhandledFiles: files, rpc: Number(m[5]), infra: m[6] === 'yes' };
 }
 
+// FAILFAST-RERUN-2: the red test files of a scripts/test-phases.mjs run, read from its own lines when lib/deltaClass.js
+// failingTestFiles cannot (a line after vitest's summary, as in gate log 20261213T183158Z-38300-2.log, gave 'Red test
+// files: unknown' and no file rerun for one load flake). The red verdict of the main suite, the KIND line before it and
+// vitest's FAIL lines must agree; anything else gives null and the red stands.
+/** test-phases' red verdict line (scripts/test-phases.mjs verdictLine), from its first word on. */
+const PHASE_RED = /^\s*test-phases: RED in the (main suite|consistency phase|guard tests)\b(.*)$/;
+/** The main suite's red counts: `(<n> failed tests<cause>, <sec> s), after a green consistency phase`. */
+const MAIN_RED_COUNTS = /^ \((\d+) failed tests(.*), \d+(?:\.\d+)? s\), after a green consistency phase/;
+/** A FAIL line's name: a project label (`|consistency-phase|`) and a suite form's ` [ file ]` tail left out. */
+const FAIL_NAME = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(.+?)(?:\s+\[\s*\S+\s*\])?\s*$/;
+
+/**
+ * The test files of a red test-phases run, or null when its lines do not account for every failure: the last red
+ * verdict is the main suite's (a red consistency phase or guard phase never ran the main suite, so a green rerun of its
+ * files could never stand for a full run), the KIND line before it has no RPC timeout, is not infra and names the file
+ * of each unhandled error, the distinct FAIL test names (outside a test's console block) are the verdict's and the KIND
+ * line's failed tests, the FAIL lines without a test name are its failed files, and a "Test Files" line after it counts
+ * as many failed files as the FAIL lines name. In the order first named, unhandled error files last. Pure.
+ * @param {string} text the whole output of the command
+ * @returns {string[] | null}
+ */
+function phaseFailFiles(text) {
+  const lines = stripAnsi(text).split('\n');
+  let at = -1;
+  let verdict = null;
+  for (let i = 0; i < lines.length; i++) {
+    const m = PHASE_RED.exec(lines[i]);
+    if (m) {
+      at = i;
+      verdict = m;
+    }
+  }
+  if (!verdict || verdict[1] !== 'main suite') return null;
+  const counts = MAIN_RED_COUNTS.exec(verdict[2]);
+  if (!counts || /no failed test, unhandled error or failed file/.test(counts[2])) return null;
+  const failedTests = Number(counts[1]);
+  const failedFiles = Number(/(\d+) failed files? \(/.exec(counts[2])?.[1] ?? 0);
+  let kind = null;
+  for (let i = at - 1; i >= 0 && !kind; i--) kind = parseKind(lines[i]);
+  if (!kind || kind.infra || kind.rpc !== 0 || kind.testsFailed !== failedTests || kind.unhandled !== kind.unhandledFiles.length) return null;
+  const tests = new Set();
+  const files = [];
+  const suiteFiles = new Set();
+  const add = (f) => {
+    const p = String(f).replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!files.includes(p)) files.push(p);
+    return p;
+  };
+  let inConsole = false;
+  for (const l of lines.slice(0, at)) {
+    if (inConsole) {
+      if (l.trim() === '') inConsole = false;
+      continue;
+    }
+    if (CONSOLE_HEAD.test(l)) {
+      inConsole = true;
+      continue;
+    }
+    const m = FAIL_HEAD.test(l) ? FAIL_NAME.exec(l) : null;
+    if (!m) continue;
+    const key = nameKey(m[1]);
+    const [file, ...rest] = key.split(' > ');
+    if (rest.length) tests.add(key);
+    else suiteFiles.add(add(file));
+    add(file);
+  }
+  if (tests.size !== failedTests || suiteFiles.size !== failedFiles) return null;
+  const failNamed = files.length;
+  const summary = lines.slice(at + 1).find((l) => /^\s*Test Files\s/.test(l));
+  if (summary && Number(/^\s*Test Files\s+(\d+) failed/.exec(summary)?.[1] ?? -1) !== failNamed) return null;
+  for (const f of kind.unhandledFiles) add(f);
+  return files.length ? files : null;
+}
+
 /** The text without ANSI codes; a line with carriage returns keeps what was written last. */
 function stripAnsi(text) {
   return String(text ?? '')
@@ -433,4 +507,4 @@ function sink({ verbose = false, stdout = process.stdout, stderr = process.stder
   };
 }
 
-module.exports = { BLOCK_MAX, VITEST_RPC_TIMEOUT, stripAnsi, trim, verboseFlag, logFile, prune, sink, kindOf, kindLine, parseKind, isRpcTimeout };
+module.exports = { BLOCK_MAX, VITEST_RPC_TIMEOUT, stripAnsi, trim, verboseFlag, logFile, prune, sink, kindOf, kindLine, parseKind, isRpcTimeout, phaseFailFiles };
