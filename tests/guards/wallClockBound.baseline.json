@@ -1,4 +1,5 @@
 {
+  "tests/orchestrator/__tests__/commitSignGit.test.ts": 1,
   "tests/orchestrator/__tests__/heavyFlow.test.ts": 1,
   "tests/orchestrator/__tests__/queueAttempt-hook.test.ts": 1,
   "tests/orchestrator/__tests__/queueBaseGate.test.ts": 1,
@@ -7,8 +8,9 @@
   "tests/orchestrator/lib/__tests__/approvalWaitPrompts.test.ts": 1,
   "tests/orchestrator/lib/__tests__/eventStream.test.ts": 1,
   "tests/orchestrator/lib/__tests__/guardProve.test.ts": 1,
-  "tests/orchestrator/lib/__tests__/mergeHooks.test.ts": 1,
+  "tests/orchestrator/lib/__tests__/mergeHooks.test.ts": 2,
   "tests/orchestrator/lib/__tests__/networkTimeLimits.test.ts": 1,
+  "tests/orchestrator/lib/__tests__/pollGuard.test.ts": 1,
   "tests/orchestrator/lib/__tests__/pushBatch.test.ts": 1,
   "tests/orchestrator/lib/__tests__/queueQaEvidence.test.ts": 1,
   "tests/orchestrator/lib/__tests__/secretScan.test.ts": 1,
