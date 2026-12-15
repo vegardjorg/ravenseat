@@ -520,9 +520,32 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
   return out;
 }
 
-/** The merge gate on a task's recorded review and the tip about to merge: the one check solo and batch merge share. */
+/**
+ * Are reviewer `type`'s HIGH findings of review round `round` all closed on the task? True only when the task holds at
+ * least one severity H item of that reviewer and round (its own, or another reviewer's item its finding joined through
+ * `also`, IN-10 #36) and none of them is open. No items at all, or a round that is not a number, is false (fail closed).
+ */
+function highsClosed(o, type, round) {
+  if (!Number.isInteger(round)) return false;
+  const prefix = `${type}#${round}:`.toLowerCase();
+  const mine = (Array.isArray(o?.review_items) ? o.review_items : []).filter(
+    (x) =>
+      x?.severity === 'H' &&
+      ((x.reviewer === type && Number(x.round) === round) || (x.also ?? []).some((k) => String(k).toLowerCase().startsWith(prefix))),
+  );
+  return mine.length > 0 && mine.every((x) => x.status !== 'open');
+}
+
+/**
+ * The merge gate on a task's recorded review and the tip about to merge: the one check solo and batch merge share.
+ * FILL-MSG-1B: a HIGH of reviewer T no longer stops the merge once each of T's H items of the gate's round is closed
+ * (fixed in a commit, placed or rejected with `ravenseat review-item`): the stop asked for exactly that. No items
+ * keeps the stop (fail closed).
+ */
 function mergeGate(o, { tip, reports }) {
-  return reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
+  const g = reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
+  if (g.high.length) g.high = g.high.filter((h) => !highsClosed(o, h.type, g.round));
+  return g;
 }
 
 /**
