@@ -8,10 +8,7 @@
 // and the continued-round resume passed.
 // Pure logic only: the branch diff and merged-in-base readers are replaced, so no git and no process starts.
 // =============================================================
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { describe, it, expect, afterEach } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const C = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts') as any;
@@ -152,54 +149,6 @@ describe('a merged task whose branch is gone holds no files (CLAIM-SSOT-1, accep
     C.setClaimDiffReader(diffReader({ 'queue/M': { key: null, files: null, gone: true } }));
     C.setMergedReader(() => true);
     expect(C.claimOf(review('M', A_OWNS), NOW)).toEqual(A_OWNS);
-  });
-});
-
-describe('a ref read error is never "branch gone" (CLAIM-SSOT-1 review L1)', () => {
-  // A fake git folder of plain files (no git process): refs/heads/main exists, queue/M has no ref.
-  const savedGit = process.env.QUEUE_GIT;
-  const savedFolder = process.env.QUEUE_FOLDER;
-  let root = '';
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-claimref-'));
-    fs.mkdirSync(path.join(root, '.git', 'refs', 'heads', 'queue'), { recursive: true });
-    fs.writeFileSync(path.join(root, '.git', 'refs', 'heads', 'main'), `${'a'.repeat(40)}\n`);
-    process.env.QUEUE_GIT = root;
-    process.env.QUEUE_FOLDER = root;
-    C.setClaimDiffReader(null);
-    C.setMergedReader(() => true);
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    if (savedGit === undefined) delete process.env.QUEUE_GIT;
-    else process.env.QUEUE_GIT = savedGit;
-    if (savedFolder === undefined) delete process.env.QUEUE_FOLDER;
-    else process.env.QUEUE_FOLDER = savedFolder;
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-  const merged = () => review('M', A_OWNS, { merge_commit: 'b'.repeat(40) });
-
-  it('no loose ref and no packed-refs: gone, so a merged task holds []', () => {
-    expect(C.claimOf(merged(), NOW)).toEqual([]);
-  });
-
-  it.each(['EBUSY', 'EPERM', 'EACCES'])('%s on the branch ref keeps the full list', (code) => {
-    const real = fs.readFileSync;
-    vi.spyOn(fs, 'readFileSync').mockImplementation(((p: any, ...rest: any[]) => {
-      if (String(p).replace(/\\/g, '/').endsWith('refs/heads/queue/M')) throw Object.assign(new Error(code), { code });
-      return (real as any)(p, ...rest);
-    }) as any);
-    expect(C.claimOf(merged(), NOW)).toEqual(A_OWNS);
-  });
-
-  it('EBUSY on packed-refs keeps the full list', () => {
-    fs.writeFileSync(path.join(root, '.git', 'packed-refs'), '# pack-refs\n');
-    const real = fs.readFileSync;
-    vi.spyOn(fs, 'readFileSync').mockImplementation(((p: any, ...rest: any[]) => {
-      if (String(p).endsWith('packed-refs')) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
-      return (real as any)(p, ...rest);
-    }) as any);
-    expect(C.claimOf(merged(), NOW)).toEqual(A_OWNS);
   });
 });
 

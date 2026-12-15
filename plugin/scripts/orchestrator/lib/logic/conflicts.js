@@ -837,15 +837,13 @@ function diskGet(key) {
 function diskPut(key, v) {
   const file = diskCachePath();
   if (!file) return;
-  const fs = require('node:fs');
   try {
     const entries = { ...diskEntries(file), [key]: { v, at: Date.now() } };
     const keep = Object.entries(entries)
       .sort((a, b) => Number(b[1]?.at ?? 0) - Number(a[1]?.at ?? 0))
       .slice(0, DISK_CACHE_MAX);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ entries: Object.fromEntries(keep) }));
-    fs.renameSync(tmp, file);
+    // The store's atomic write (temp file and rename, the temp removed on a failure); no folder is made for it.
+    require('../store/fileBackend.js').writeText(file, JSON.stringify({ entries: Object.fromEntries(keep) }), { mkdir: false });
     diskMemo.delete(file);
   } catch {
     // error-ignored: the cache is only a speed-up; the next call asks git again

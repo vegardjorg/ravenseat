@@ -11,7 +11,7 @@
 // RESUME_OPEN to null here in the same commit; that turns the assert in (2) on. While the gap is open the case says so
 // on the console and returns, so it never fails.
 // =============================================================
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -203,6 +203,59 @@ describe('the default branch diff reader on a real repo (LOCK-SHRINK-1)', () => 
     C.setClaimDiffReader(null);
     expect(C.claimOf(reviewTask(['a.txt', 'b.txt']), Date.now())).toEqual(['a.txt', 'b.txt']);
     expect(C.claimDiffRuns()).toBe(0);
+  });
+});
+
+// CLAIM-SSOT-1 review L1: a ref read error (EBUSY, EPERM while git rewrites a ref on Windows) must never read as a
+// branch that is gone; only "no loose ref and not in packed-refs" is gone. A fake git folder of plain files (no git
+// process): refs/heads/main exists, queue/R has no ref; the merged reader says yes, so only the ref read decides.
+describe('a ref read error is never "branch gone" (CLAIM-SSOT-1)', () => {
+  const savedGit = process.env.QUEUE_GIT;
+  const savedFolder = process.env.QUEUE_FOLDER;
+  let root = '';
+  const owned = ['a.txt', 'b.txt'];
+  const merged = () => ({ ...reviewTask(owned), merge_commit: 'b'.repeat(40) });
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-claimref-'));
+    temporary.push(root);
+    fs.mkdirSync(path.join(root, '.git', 'refs', 'heads', 'queue'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.git', 'refs', 'heads', 'main'), `${'a'.repeat(40)}\n`);
+    process.env.QUEUE_GIT = root;
+    process.env.QUEUE_FOLDER = root;
+    C.setClaimDiffReader(null);
+    C.setMergedReader(() => true);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (savedGit === undefined) delete process.env.QUEUE_GIT;
+    else process.env.QUEUE_GIT = savedGit;
+    if (savedFolder === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = savedFolder;
+    C.setClaimDiffReader(null);
+    C.setMergedReader(null);
+  });
+  /** fs.readFileSync throws `code` for paths that end with `tail`. */
+  const failRead = (tail: string, code: string) => {
+    const real = fs.readFileSync;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((p: any, ...rest: any[]) => {
+      if (String(p).replace(/\\/g, '/').endsWith(tail)) throw Object.assign(new Error(code), { code });
+      return (real as any)(p, ...rest);
+    }) as any);
+  };
+
+  it('no loose ref and no packed-refs: gone, so a merged task holds []', () => {
+    expect(C.claimOf(merged(), Date.now())).toEqual([]);
+  });
+
+  it.each(['EBUSY', 'EPERM', 'EACCES'])('%s on the branch ref keeps the full list', (code) => {
+    failRead('refs/heads/queue/R', code);
+    expect(C.claimOf(merged(), Date.now())).toEqual(owned);
+  });
+
+  it('EBUSY on packed-refs keeps the full list', () => {
+    fs.writeFileSync(path.join(root, '.git', 'packed-refs'), '# pack-refs\n');
+    failRead('packed-refs', 'EBUSY');
+    expect(C.claimOf(merged(), Date.now())).toEqual(owned);
   });
 });
 
