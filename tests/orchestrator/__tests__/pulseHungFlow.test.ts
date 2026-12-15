@@ -157,3 +157,38 @@ describe('SLOT-FREE-2 A4 on the pulse path', () => {
     expect(blocksOf(p.queue(), 'R-2')).toHaveLength(1);
   });
 });
+
+// PULSE-IDLE-1 (owner 15.12): the queue stood idle for hours with free slots and 0 startable, because a task merged
+// PARTIAL sat in review with no agent and kept the file every waiting task needed; pulse-check said SILENT every tick.
+// The pure rule is lib/pulseJammed.js (unit file lib/__tests__/pulseJammed.test.ts); this is its one smoke on the CLI.
+describe('PULSE-IDLE-1: pulse-check names a review task with no agent that jams the queue', () => {
+  const merged = new Date(Date.now() - 2 * 3600_000).toISOString();
+  // Merged in part, nothing runs, one review item still open (so PARTIAL-RELEASE-1 does not release its claim).
+  const holder = (extra: Partial<Task> = {}) =>
+    task('CUT-B', {
+      owned_files: ['lib/shared.ts'],
+      delivered: OLD_ISO,
+      delivered_partial: true,
+      merge_commit: 'abc1234',
+      t_merge: merged,
+      attempts: [{ id: 'a1', state: 'ended', round: 1, reserved: OLD_ISO, started: OLD_ISO, ended: OLD_ISO }],
+      review_items: [{ id: 'r1', status: 'open', text: 'the rest of the cut' }],
+      ...extra,
+    });
+  const waiter = (id: string, files: string[]) => task(id, { status: 'waiting', owned_files: files, branch: undefined, started: undefined });
+  const waiters = () => [waiter('W-1', ['lib/shared.ts']), waiter('W-2', ['lib/shared.ts', 'lib/w2.ts'])];
+
+  it('JAMMED with the resume command and exit 13; parked, no JAMMED', () => {
+    const r = project([holder(), ...waiters()]).run('pulse-check');
+    expect(r.err).not.toMatch(/TypeError|ReferenceError/);
+    expect(r.out).toMatch(/^ACTION: \d+\n/);
+    expect(r.out).toMatch(
+      /^JAMMED CUT-B: in review with no agent, holds 1 file\(s\) that block 2 waiting task\(s\) \(W-1, W-2\)\. Next: ravenseat resume CUT-B --reason context/m,
+    );
+    expect(r.out).not.toMatch(/^IDLE CUT-B/m);
+    expect(r.code).toBe(13);
+
+    const parked = project([holder({ parked: { by: 'owner', at: OLD_ISO, reason: 'owner later' } }), ...waiters()]);
+    expect(parked.run('pulse-check').out).not.toMatch(/JAMMED/);
+  });
+});
