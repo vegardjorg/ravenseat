@@ -1,0 +1,1 @@
+Added: `ravenseat triage <id> --compare --agent <id>` reads the triage helper's logged answer and shows what would be recorded and the base commit it was judged on; an answer on a moved base asks for a new triage, and nothing is written.
