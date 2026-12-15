@@ -6,6 +6,7 @@
 // nothing, asks for re-triage after the base moved, and leaves the manual --verdict record working.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -19,6 +20,11 @@ const TI = require('../../../../plugin/scripts/orchestrator/lib/triageImport.js'
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
+function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
+}
+
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
@@ -30,7 +36,8 @@ describe('ravenseat triage <id> --compare (TOKEN-12)', () => {
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
     fs.mkdirSync(repo);
-    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const gitEnv = childEnv();
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     g(['init', '-q', '-b', 'main']);
     fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
     g(['add', 'README.md']);
@@ -57,8 +64,7 @@ describe('ravenseat triage <id> --compare (TOKEN-12)', () => {
     ];
     fs.writeFileSync(path.join(sub, 'agent-ag1.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
     fs.writeFileSync(path.join(sub, 'agent-ag1.meta.json'), JSON.stringify({ agentType: 'ravenseat:triage' }));
-    const env = {
-      ...process.env,
+    const env = childEnv({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: configFile,
       QUEUE_ROOT: folder,
@@ -66,7 +72,7 @@ describe('ravenseat triage <id> --compare (TOKEN-12)', () => {
       QUEUE_TRANSCRIPTS: transcripts,
       QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
       QUEUE_LOAD_ADAPTIVE: 'off',
-    };
+    });
     const run = (...args: string[]) => spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env });
     const before = fs.readFileSync(queueFile, 'utf8');
 
