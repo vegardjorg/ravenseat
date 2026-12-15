@@ -31,7 +31,7 @@ describe('/ravenseat:setup: parallel tracks and the daily budget', () => {
   });
 
   it('comes after ravenseat init, since the limits live in queue.json', () => {
-    expect(SKILL.indexOf('### Parallel tracks and spending')).toBeGreaterThan(SKILL.indexOf('ravenseat init --lite\n'));
+    expect(SKILL.indexOf('### Parallel tracks and spending')).toBeGreaterThan(SKILL.indexOf('ravenseat init --lite'));
     expect(SKILL.indexOf('### Parallel tracks and spending')).toBeLessThan(SKILL.indexOf('## 4. Bring in the user'));
   });
 

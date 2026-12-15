@@ -1,6 +1,6 @@
 ---
 name: ask
-description: Answer a question about an earlier queue track's work without resuming the track agent. Builds a compact, secret-redacted bundle with `ravenseat ask <id> --bundle` (mission, report, handover, queue notes and owner answers, commits and diffstat, transcript tail) and has the read-only ask agent answer in one paragraph with file:line or commit references. Use when the user types "/ask <id> <question>", "/ravenseat:ask …", or asks why or how a finished or delivered track did something ("why did A-4 change the lock?", "what did T-012 leave out?").
+description: Answer a question about an earlier track's work without resuming it: a secret-redacted bundle (`ravenseat ask <id> --bundle`) goes to the read-only ask agent: one paragraph with file:line or commit refs. Use when the user types "/ask <id> <question>", "/ravenseat:ask …", or asks why or how a finished or delivered track did something ("why did A-4 change the lock?", "what did T-012 leave out?").
 ---
 
 # /ravenseat:ask: a question about an earlier track

@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review an area of the project (a path, feature or project) through a lens (security, logic, ux, architecture or free text) with read-only Opus review agents, then turn the findings into work - one-off bugs into fix tasks, repeatable mistakes into gate proposals (a new check in the project's own CI, red first), and design questions into owner questions or plan entries - after ONE question to the owner. Records the review in the plan register. With "audit <area|all>": a periodic, resumable audit that records a verdict for every checklist item per unit and diffs runs (ravenseat audit). Use when the user types "/review …", "/ravenseat:review …", "review <area> for <lens>", "audit <area>", or wants a full review whose findings grow the project's gates.
+description: Review an area through a lens (security, logic, ux, architecture or free text) with read-only review agents; after ONE owner question, findings become fix tasks, gate proposals, owner questions or plan entries. "audit <area|all>": resumable audit. Use on "/review …", "/ravenseat:review …", "review <area> for <lens>", "audit <area>", or a wish for a full review whose findings grow the gates.
 ---
 
 # /ravenseat:review: review an area and grow the gates

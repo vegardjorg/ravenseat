@@ -1,0 +1,1 @@
+Changed: the queue, setup and add-to-queue skills keep a short core and read their long text from docs/queue only when a step needs it, so a long orchestrator session carries about 30k bytes less after each compaction; long skill descriptions are shorter.
