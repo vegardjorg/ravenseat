@@ -1,0 +1,1 @@
+Hardened: owner calls such as `focus add ... --by owner`, park, pause, resume, rank, set, start, block, unblock, triage, qa, review-item, wiring, relay and add now get the --owner-said fix line at once instead of a permission dialog, and pass on the owner's quoted chat line; file grants of guard, config or protected files still keep their stop.

@@ -447,7 +447,19 @@ const keptRule = (o, call) => QUEUE_WORK_RULES.has(o.rule) || (o.rule === 'overr
  */
 // PERM-12D (owner 15.12: "a request in the chat must be enough, as long as it is not critical"): approve, continue, edit
 // and limit too. limit has no allow rule (lib/permissionRules.js), so its pass is an explicit allow (LINE_ONLY).
-const OWNER_ANSWER_COMMANDS = new Set(['resolve', 'decide', 'plan', 'catalog', 'approve', 'continue', 'edit', 'limit']);
+// OWNER-SAID-ALL-1 (owner 15.12 19:21: "Det må inn i kode, helst. Så det ikke lager unødig dialog."): every other command
+// a group's allow rules cover whose --by owner the override-by-owner rule sends to the dialog, so a missing --owner-said
+// gets the fix line and a matching one passes: focus (the incident: `focus add X Y --at 1 --by owner`), park, pause,
+// resume, rank, set, start, block, unblock, triage, qa, review-item, wiring, relay and add (add: never with a file grant
+// the guard cannot read, grantsProtected). Left out on purpose: merge and receive (the merge path; their CLI never reads
+// --by), edit-many (its tasks come from a --file the guard does not read), question (--action carries file grants),
+// ask (away mode), and the commands no allow rule covers (cancel, project, helpers, settings ...): the guard does not ask
+// about them with approvals.ask off.
+const OWNER_ANSWER_COMMANDS = new Set([
+  'resolve', 'decide', 'plan', 'catalog', 'approve', 'continue', 'edit', 'limit',
+  'focus', 'park', 'pause', 'resume', 'rank', 'set', 'start', 'block', 'unblock', 'triage', 'qa', 'review-item', 'wiring',
+  'relay', 'add',
+]);
 
 /**
  * PERM-12D: owner-answer commands no allow rule covers (limit changes spend and concurrency). With a group in force they
@@ -465,7 +477,8 @@ const LINE_ONLY = new Set(['limit']);
  *   - --i-understand (rule override-weaken) and merge --force* / --allow-* (rule override-flag)
  *   - writes to the owner record or the transcript folder (ownerRecordWriteFinding, ownerRecordShellFinding)
  *   - a broken config (lib/configGuard.js, rule config-error)
- *   - a grant of a guard, config or protected file (edit --add-files / --files / --json owned_files, editGrantsProtected)
+ *   - a grant of a guard, config or protected file (edit --add-files / --files / --json owned_files, editGrantsProtected;
+ *     OWNER-SAID-ALL-1: add --file, and add --json / --files with such a file, grantsProtected)
  *   - an away mode line ask-<n> (ASK_ID) and decide --apply <file> (BULK_DECIDE)
  * Exported for the tests; the code above and below holds each one.
  */
@@ -548,6 +561,43 @@ function editGrantsProtected(args, extra = []) {
       // A path that climbs out or is absolute, then the protected list on the CLI's normalised value.
       return /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n) || MG.isProtected(n, list) || OFA.isProtected(n, list);
     });
+  } catch {
+    return true; // error-ignored: unknown files, so the grant keeps its dialog
+  }
+}
+
+/**
+ * OWNER-SAID-ALL-1: true when an owner-answer call may grant a guard, config or protected file, so the owner line never
+ * passes it and it gets no fix line (the critical stop protected-file-grant). edit: editGrantsProtected. add: a --file
+ * (a task file the guard does not read) always counts; each task of a --json (one object, a list, or { tasks: [...] })
+ * and the --files of the lite form go through editGrantsProtected. Any other command grants nothing. Fails closed.
+ * @param {string} name @param {string[]} args @param {string[]} [extra] the project's protectedPaths
+ */
+function grantsProtected(name, args, extra = []) {
+  if (name === 'edit') return editGrantsProtected(args, extra);
+  if (name !== 'add') return false;
+  try {
+    if (args.some((x) => flagName(x) === '--file')) return true;
+    const rest = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const x = String(args[i]);
+      if (x === '--json') {
+        i += 1;
+        continue;
+      }
+      if (!x.startsWith('--json=')) rest.push(x);
+    }
+    if (editGrantsProtected(rest, extra)) return true;
+    for (const v of valuesOf(args, '--json')) {
+      if (SC.isBuiltWord(v)) return true;
+      const j = JSON.parse(v);
+      const tasks = Array.isArray(j) ? j : j && typeof j === 'object' && Array.isArray(j.tasks) ? [j, ...j.tasks] : [j];
+      for (const t of tasks) {
+        if (t == null || typeof t !== 'object') continue;
+        if (editGrantsProtected(['--json', JSON.stringify(t)], extra)) return true;
+      }
+    }
+    return false;
   } catch {
     return true; // error-ignored: unknown files, so the grant keeps its dialog
   }
@@ -684,7 +734,7 @@ function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
   if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
   if (name === 'decide' && bulkDecideBlocked(args)) return false;
-  if (name === 'edit' && editGrantsProtected(splitSaid(args).args.map(String), protectedPaths)) return false;
+  if (grantsProtected(name, splitSaid(args).args.map(String), protectedPaths)) return false;
   const by = byValues(args);
   const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
   if (!byOwner) return false;
@@ -735,7 +785,7 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       if (call.name === 'decide' && bulkDecideBlocked(args)) continue;
       // A critical stop (an edit that grants a guard, config or protected file) gets no fix line: the --owner-said it
       // would name never passes it, so the model would only loop against the question.
-      if (call.name === 'edit' && editGrantsProtected(splitSaid(args).args.map(String))) continue;
+      if (grantsProtected(String(call.name ?? ''), splitSaid(args).args.map(String))) continue;
       const by = recommended ? ['owner'] : byValues(args);
       if (!by.includes('owner') || !by.every((v) => v === 'owner')) continue;
       if (args.some((x) => ASK_ID.test(x))) continue;
