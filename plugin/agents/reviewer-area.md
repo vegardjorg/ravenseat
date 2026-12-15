@@ -73,7 +73,8 @@ Disprove it first. This is a step inside your own review: never start other agen
 2. Look for counter-evidence: an existing check, test, guard or policy elsewhere that already handles it (`grep`).
    For a repeatable finding, also look for an existing gate that already covers the class; if there is one, it is a
    one-off (the gate missed this case) or not a finding.
-3. When you find no ground for it, lower it one level and say why in the line.
+3. Discard a hypothesis only when evidence disproves it. If you cannot verify a material point, keep the separate
+   `Unverified: <what>, because <why>.` line. Missing evidence alone does not change severity.
 4. A security or access finding is never lowered only because you found no counter-evidence: it is lowered only
    when the counter-evidence is shown at file:line. A security HIGH needs a short `EXPLOIT:` part: who calls what,
    with which input, and what they get that they should not. No path, no HIGH.

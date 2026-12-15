@@ -155,7 +155,7 @@ describe('writeReviewIndex', () => {
 });
 
 // (7) The wiring: receive writes the index from the same diff it writes to diff.patch (after a fix round that is the
-// delta, so index and diff.patch never disagree), and every reviewer agent reads diff-index.md first.
+// delta, so index and diff.patch never disagree), and every reviewer agent reads diff-index.md right after 00-package.md.
 describe('reviewIndex wiring (receive and the reviewer agents)', () => {
   const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
   const AGENTS = path.resolve(ORCH, '..', '..', 'agents');
@@ -175,10 +175,13 @@ describe('reviewIndex wiring (receive and the reviewer agents)', () => {
     'reviewer-gap.md',
     'reviewer-challenger.md',
     'reviewer-light.md',
-  ])('%s tells the reviewer to read diff-index.md first', (name) => {
-    const text = fs.readFileSync(path.join(AGENTS, name), 'utf8');
-    expect(text).toMatch(/Read `(00-package\.md` and `)?diff-index\.md` first/);
+  ])('%s tells the reviewer to read diff-index.md (after 00-package.md, one order)', (name) => {
+    // REVIEW-TEXT-1: one reading order, the generated prompt's: the assignment, 00-package.md, (gap: the mission), then
+    // diff-index.md and only the diffs/ files needed.
+    const text = fs.readFileSync(path.join(AGENTS, name), 'utf8').replace(/\r?\n\s*/g, ' ');
+    expect(text).toMatch(/Reading order[^.]*`00-package\.md`, then (the mission[^.]*?, then )?`diff-index\.md`/);
     expect(text).not.toMatch(/Read `00-package\.md` and `diff\.patch` first/);
+    expect(text).not.toMatch(/Read `diff-index\.md` first/);
   });
 });
 

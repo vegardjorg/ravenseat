@@ -78,6 +78,52 @@ describe('the agent files', () => {
     expect(s).toMatch(/never start other agents/i);
   });
 
+  // REVIEW-TEXT-1: a suspicion with no ground is dropped only when disproved, never lowered one level; missing evidence
+  // keeps the Unverified line and the severity. reviewer-light keeps its own pre-existing rule.
+  it.each(reviewers)('%s keeps no "lower it one level" rule for an unfounded finding', (f) => {
+    expect(read(f)).not.toMatch(/no ground for it, lower it one level/);
+    expect(read(f)).not.toMatch(/lower it one level and say why/);
+  });
+
+  it.each(['reviewer.md', 'reviewer-area.md', 'reviewer-design.md', 'reviewer-docs.md', 'reviewer-gap.md', 'reviewer-security.md', 'reviewer-tests.md'])(
+    '%s has the validity rule: discard only when disproved, Unverified otherwise',
+    (f) => {
+      const flat = read(f).replace(/\r?\n\s*/g, ' ');
+      expect(flat).toContain('Discard a hypothesis only when evidence disproves it.');
+      expect(flat).toContain('keep the separate `Unverified: <what>, because <why>.` line.');
+      expect(flat).toContain('Missing evidence alone does not change severity.');
+    },
+  );
+
+  // REVIEW-TEXT-1: one reading order, the one the generated prompt gives (00-package.md before diff-index.md).
+  it.each(reviewers)('%s has at most one "read ... first" instruction', (f) => {
+    // A "first" bullet is one that starts with "- Read" and says "first" on its line.
+    expect(read(f).match(/^- Read\b[^\n]*\bfirst\b/gm)?.length ?? 0).toBeLessThanOrEqual(1);
+    const s = read(f).replace(/\r?\n\s*/g, ' ');
+    expect(s).not.toContain('Read `diff-index.md` first');
+    expect(s).not.toContain('Read the package first');
+    if (f !== 'reviewer-area.md') expect(s.indexOf('`00-package.md`, then `diff-index.md`') >= 0 || s.indexOf('`00-package.md`, then the mission') >= 0, f).toBe(true);
+  });
+
+  it.each(reviewers.filter((f) => f !== 'reviewer-area.md'))('%s reads the package before the diff (one shared order)', (f) => {
+    const s = read(f).replace(/\r?\n\s*/g, ' ');
+    const order = s.split('Reading order')[1] ?? '';
+    expect(order, f).not.toBe('');
+    expect(order.indexOf('the review assignment')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('the review assignment')).toBeLessThan(order.indexOf('`00-package.md`'));
+    expect(order.indexOf('`00-package.md`')).toBeLessThan(order.indexOf('`diff-index.md`'));
+    if (f === 'reviewer-gap.md') {
+      expect(order.indexOf('the mission and its criteria before you judge the diff')).toBeGreaterThan(order.indexOf('`00-package.md`'));
+      expect(order.indexOf('the mission and its criteria')).toBeLessThan(order.indexOf('`diff-index.md`'));
+    }
+  });
+
+  it('reviewer-light gives both door lines also with zero findings and does not claim to be the only reader', () => {
+    const s = read('reviewer-light.md').replace(/\r?\n\s*/g, ' ');
+    expect(s).toContain('also with zero findings');
+    expect(s).not.toContain('nothing else would look at the code');
+  });
+
   it('reviewer-security asks for an EXPLOIT part and never lowers a security finding without counter-evidence', () => {
     const s = read('reviewer-security.md');
     expect(s).toContain('`EXPLOIT:`');

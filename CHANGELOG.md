@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - The queue, setup and add-to-queue skills keep a short core and read their long text from docs/queue only when a step needs it, so a long orchestrator session carries about 30k bytes less after each compaction; long skill descriptions are shorter.
+- Reviewers answer only the acceptance IDs a task lists (no done-command verdict without one), drop a suspicion only when disproved instead of lowering it, read the package in one order, and give door and blast radius only where asked.
 
 ### Added
 - Ravenseat cost shows a Waste section with the orchestrator rounds that only repeat or fix a failed call (OWNER deny repeats, --wait restarts, pulse-check exit 13, guard denies, guessed commands), with rounds and cache read per category.

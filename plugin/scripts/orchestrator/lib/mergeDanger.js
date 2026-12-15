@@ -101,9 +101,10 @@ function packageSection(values) {
     '',
     '## Door and blast radius',
     '',
-    "The track's own call, read from its report. It is never a guard: nothing is blocked or approved by it. Check it and " +
-      'write your own two lines after the FINDING lines, `Door: one-way|two-way` and `Blast radius: <one word>`; the owner ' +
-      'sees a difference next to the track\'s call.',
+    "The track's own call, read from its report. It is never a guard: nothing is blocked or approved by it. If your " +
+      'assignment requests both lines (`Door: one-way|two-way` and `Blast radius: <one word>`, after the FINDING lines), ' +
+      'give your own assessment even with no findings. Otherwise report only a disagreement or a material missing ' +
+      'assessment using the same labels.',
     '',
     `- Door: ${shown(values?.door)}`,
     `- Blast radius: ${shown(values?.blast)}`,
