@@ -1142,7 +1142,7 @@ export function cmdResume() {
     die(`${id} has status ${o.status}; resume applies to running and review (a new start is fill or start).`);
   // PARTIAL-RELEASE-1: an idle merged partial released its file claims (conflicts.js idlePartial), so another task may own
   // one of them now. The new round claims them again only when they are free: never steals, changes nothing on a refusal.
-  if (L.idlePartial(o)) {
+  if (L.idlePartial(o) || require('./lib/logic/conflicts.js').claimShrunk(o)) {
     const k = L.claimConflict(o, queue.tasks);
     if (k) die(`${id}: cannot resume: ${k.text} (it took the file while ${id} was an idle partial merge); resume ${id} once ${k.with} is done.`);
   }

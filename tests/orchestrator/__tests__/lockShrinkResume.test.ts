@@ -20,7 +20,7 @@ import { seedQueue } from './helpers/seedQueue';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const C = require('../../../plugin/scripts/orchestrator/lib/logic/conflicts') as any;
 
-const RESUME_OPEN: string | null = 'WIRE LOCK-SHRINK-1: cli/run.mjs cmdResume does not run claimConflict for a shrunk task yet';
+const RESUME_OPEN: string | null = null;
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
