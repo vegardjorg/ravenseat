@@ -683,6 +683,7 @@ function cmdCostPolls() {
             session: f.session,
             agent: f.agent ?? null,
             main,
+            since: from,
             type: main ? 'orchestrator' : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown'),
             track: main ? null : (trackOf.get(f.agent) ?? null),
           }),

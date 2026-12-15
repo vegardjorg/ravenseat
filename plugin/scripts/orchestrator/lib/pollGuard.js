@@ -38,6 +38,8 @@ const REPORT_WINDOW_MS = 60_000;
 const REPORT_MIN = 5;
 /** The series length buckets (every episode). */
 const LENGTH_BUCKETS = ['1-2', '3', '4', '5-9', '10+'];
+/** The request and cache read totals of a transcript, each message id counted once. */
+const TOTAL_FIELDS = ['requests', 'pollOnlyRequests', 'mixedRequests', 'unknownRequests', 'cacheRead', 'pollOnlyCacheRead'];
 
 /** Commands that only read or filter (the first word of every segment of a check, lower case, no .exe). */
 const READERS = new Set([
@@ -297,6 +299,7 @@ function analyzePolls(lines, meta = {}) {
     orchestrator: { calls: 0, requests: 0 },
     episodes: [],
     lengths: Object.fromEntries(LENGTH_BUCKETS.map((b) => [b, 0])),
+    totals: Object.fromEntries(TOTAL_FIELDS.map((f) => [f, 0])),
   };
   const runs = new Map(); // run key -> { key, task, done }
   const fileRun = new Map(); // normalized file -> run key
@@ -331,7 +334,9 @@ function analyzePolls(lines, meta = {}) {
     const raw = typeof line === 'string' ? E.parse(line) : line;
     if (!raw || typeof raw !== 'object') continue;
     const e = E.entry(raw);
-    if (since != null && e.at != null && e.at < since) continue;
+    // Before the window: still read for the jobs (starts, their results, completion notices), so a test started
+    // earlier and checked inside the window is known; checks, requests and cache read count only from `since`.
+    const before = since != null && e.at != null && e.at < since;
     const agent = (typeof raw.agentId === 'string' && raw.agentId) || out.agent || '-';
     const notice = noticeOf(raw, e);
     if (notice) {
@@ -367,6 +372,18 @@ function analyzePolls(lines, meta = {}) {
       continue;
     }
     if (e.kind !== 'assistant' || !e.hasMessage || e.synthetic) continue;
+    if (before) {
+      if (main) continue;
+      for (const t of e.tools ?? []) {
+        if (!t.id || seenTools.has(t.id)) continue;
+        if ((t.name === 'Bash' || t.name === 'PowerShell') && t.input?.run_in_background === true) {
+          seenTools.add(t.id);
+          startTool.set(t.id, `start:${t.id}`);
+          newRun(`start:${t.id}`, startFiles(t.input.command, e.cwd), agent);
+        }
+      }
+      continue;
+    }
     const mid = e.messageId || null;
     let m = mid ? messages.get(mid) : null;
     if (mid && !m) {
@@ -431,6 +448,8 @@ function analyzePolls(lines, meta = {}) {
   }
   for (const k of [...open.keys()]) close(k);
   out.orchestrator.requests = orchestratorRequests.size;
+  const pollOnlyMsg = (m) => m.tools.size > 0 && [...m.tools].every((x) => m.checks.has(x));
+  const reportedMsgs = new Set();
   for (const ep of closed) {
     out.lengths[bucketOf(ep.ats.length)]++;
     if (!passes(ep.ats)) continue;
@@ -439,13 +458,15 @@ function analyzePolls(lines, meta = {}) {
     let cacheRead = 0;
     let pollOnlyCacheRead = 0;
     for (const id of ep.msgs) {
+      reportedMsgs.add(id);
       const m = messages.get(id);
       cacheRead += m.cacheRead;
-      if (m.tools.size && [...m.tools].every((x) => m.checks.has(x))) {
+      if (pollOnlyMsg(m)) {
         pollOnly++;
         pollOnlyCacheRead += m.cacheRead;
       } else mixed++;
     }
+    out.totals.unknownRequests += ep.unknownRequests;
     out.episodes.push({
       agent: ep.agent,
       task: ep.task,
@@ -459,6 +480,17 @@ function analyzePolls(lines, meta = {}) {
       seconds: ep.first != null && ep.last != null ? Math.round((ep.last - ep.first) / 1000) : null,
     });
   }
+  // The transcript's totals: each message id once, however many episodes it is in.
+  const tt = out.totals;
+  for (const id of reportedMsgs) {
+    const m = messages.get(id);
+    tt.cacheRead += m.cacheRead;
+    if (pollOnlyMsg(m)) {
+      tt.pollOnlyRequests++;
+      tt.pollOnlyCacheRead += m.cacheRead;
+    } else tt.mixedRequests++;
+  }
+  tt.requests = reportedMsgs.size + tt.unknownRequests;
   return out;
 }
 
@@ -500,18 +532,25 @@ function sumPolls(parts, { scan = null, mainScan = null } = {}) {
     const ty = types.get(type) ?? { type, transcripts: 0, episodes: 0, checks: 0, pollOnlyCacheRead: 0 };
     ty.transcripts++;
     types.set(type, ty);
+    // Requests and cache read once per message id of the transcript (p.totals), even when one request checked two
+    // jobs and so sits in two episodes; the per-episode figures may show it twice.
+    const pt = p.totals ?? {};
+    for (const f of TOTAL_FIELDS) t[f] += pt[f] ?? 0;
+    ty.pollOnlyCacheRead += pt.pollOnlyCacheRead ?? 0;
+    const label = p.track ?? `agent:${p.agent ?? '-'}`;
+    if (p.episodes.length) {
+      const tr = tracks.get(label) ?? { track: label, episodes: 0, checks: 0, pollOnlyCacheRead: 0 };
+      tr.pollOnlyCacheRead += pt.pollOnlyCacheRead ?? 0;
+      tracks.set(label, tr);
+    }
     for (const ep of p.episodes) {
       t.episodes++;
-      for (const f of ['checks', 'requests', 'pollOnlyRequests', 'mixedRequests', 'unknownRequests', 'cacheRead', 'pollOnlyCacheRead']) t[f] += ep[f];
+      t.checks += ep.checks;
       ty.episodes++;
       ty.checks += ep.checks;
-      ty.pollOnlyCacheRead += ep.pollOnlyCacheRead;
-      const label = p.track ?? `agent:${p.agent ?? '-'}`;
-      const tr = tracks.get(label) ?? { track: label, episodes: 0, checks: 0, pollOnlyCacheRead: 0 };
+      const tr = tracks.get(label);
       tr.episodes++;
       tr.checks += ep.checks;
-      tr.pollOnlyCacheRead += ep.pollOnlyCacheRead;
-      tracks.set(label, tr);
       if (!longest || ep.checks > longest.checks)
         longest = { checks: ep.checks, seconds: ep.seconds, requests: ep.requests, type, track: label, session: p.session, agent: ep.agent };
     }

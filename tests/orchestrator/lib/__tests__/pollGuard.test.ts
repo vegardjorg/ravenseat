@@ -208,6 +208,39 @@ describe('TOKEN-POLL-MEASURE episodes', () => {
   });
 });
 
+describe('TOKEN-POLL-MEASURE window and totals (fix round 2)', () => {
+  it('since: a transcript with an old and a new episode gives only the new one', () => {
+    const rows: object[] = [...start(0, 'w1')];
+    for (let i = 0; i < 6; i++) rows.push(req(5000 + i * 2000, [grep('x')]));
+    rows.push(notice(20000, 'w1'));
+    rows.push(...start(600_000, 'w2'));
+    for (let i = 0; i < 5; i++) rows.push(req(605_000 + i * 2000, [grep('x')]));
+    const r = PG.analyzePolls(rows, { since: T0 + 300_000 });
+    expect(r.episodes.map((e: { task: string; checks: number }) => [e.task, e.checks])).toEqual([['w2', 5]]);
+    expect(r.totals.requests).toBe(5);
+  });
+
+  it('a job started before since and checked 5 times after it is one episode', () => {
+    const rows: object[] = [...start(0, 'w3')];
+    for (let i = 0; i < 5; i++) rows.push(req(120_000 + i * 2000, [grep('x')]));
+    const r = PG.analyzePolls(rows, { since: T0 + 60_000 });
+    expect(r.episodes).toHaveLength(1);
+    expect(r.episodes[0]).toMatchObject({ task: 'w3', checks: 5, requests: 5 });
+  });
+
+  it('one request that greps two job logs is in 2 episodes but once in the totals', () => {
+    const LOG2 = 'C:/Users/u/scratch/ci-green-redteam.txt';
+    const rows: object[] = [...start(0, 'w4'), ...start(500, 'w5', { file: LOG2 })];
+    for (let i = 0; i < 5; i++) rows.push(req(5000 + i * 2000, [grep('x'), grep('y', LOG2)], { cacheRead: 1000 }));
+    const r = PG.analyzePolls(rows, {});
+    expect(r.episodes).toHaveLength(2);
+    expect(r.totals).toMatchObject({ requests: 5, pollOnlyRequests: 5, mixedRequests: 0, cacheRead: 5000, pollOnlyCacheRead: 5000 });
+    const s = PG.sumPolls([r]);
+    expect(s.totals).toMatchObject({ episodes: 2, checks: 10, requests: 5, pollOnlyRequests: 5, cacheRead: 5000, pollOnlyCacheRead: 5000 });
+    expect(s.tracks[0].pollOnlyCacheRead).toBe(5000);
+  });
+});
+
 describe('TOKEN-POLL-MEASURE report', () => {
   const polling = (type: string | null, track: string | null, agent: string) => {
     const rows: object[] = [...start(0, `t${agent}`)];
