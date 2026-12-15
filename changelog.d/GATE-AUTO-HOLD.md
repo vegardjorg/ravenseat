@@ -1,0 +1,1 @@
+Added: with autonomy.transitions on, the pulse resumes an idle merged partial when a slot and its files are free, parks a review task that has waited on the owner for over 30 minutes while it blocks other work, continues it on the answer, and keeps a hold in place while its files are held elsewhere.
