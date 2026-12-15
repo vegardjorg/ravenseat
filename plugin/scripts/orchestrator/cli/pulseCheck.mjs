@@ -331,8 +331,14 @@ function endedItems(queue) {
   return out;
 }
 
-/** Free slots with tasks that can start, as at most one line. Nothing while a start guard stops new starts. */
-function startItems(queue, scratch) {
+/**
+ * Free slots with tasks that can start, as at most one line. Nothing while a start guard stops new starts.
+ * PULSE-IDLE-1: `state` (when given) gets { slotsFree, startable }: the free agent slots after the start guards (0 while
+ * a guard stops starts) and how many can start, for the JAMMED items (lib/pulseJammed.js).
+ */
+function startItems(queue, scratch, state = {}) {
+  state.slotsFree = 0;
+  state.startable = 0;
   const load = measureLoad();
   const usage = dailyUsageFor(queue);
   const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
@@ -348,11 +354,42 @@ function startItems(queue, scratch) {
   // A task waiting on a triage verdict: fill prints its step, unless the step was given recently (an agent may run).
   const slotted = new Set(L.selectNext(queue, now, { uncommitted, load }).map((v) => v.id));
   const triageDue = triage.list.filter((x) => !x.asked && slotted.has(x.id)).map((x) => x.id);
+  state.startable = startable.length + triageDue.length;
+  try {
+    const available = L.spaceUse(queue, { now }).available;
+    state.slotsFree = Math.max(0, load ? Math.min(available, L.loadSlotsFor(queue, load).newSlots) : available);
+  } catch {
+    state.slotsFree = 0; // error-ignored: no slot reading, no JAMMED item
+  }
   if (!startable.length && !triageDue.length) return [];
   const parts = [];
   if (startable.length) parts.push(`${startable.length} task(s) can start (${startable.join(', ')})`);
   if (triageDue.length) parts.push(`${triageDue.length} need an intake triage first (${triageDue.join(', ')})`);
   return [`START ${parts.join(', ')}. Next: ${CLI} fill --scratchpad ${scratch}`];
+}
+
+/**
+ * PULSE-IDLE-1 (lib/pulseJammed.js): with free slots and nothing to start, a JAMMED line per review or picked task with
+ * no agent whose files block the waiting tasks (and one when many wait only on dependencies). `busy`: the tasks a
+ * receive or merge run works on now (a running wait-mode run, a live receive claim), which are never named.
+ * Returns { items, ids }. Never throws: an error gives no JAMMED line.
+ */
+function jammedFor(queue, state, { heldIds, found }) {
+  try {
+    const busy = new Set(SW.receiveClaimIds(FOLDER).map(String));
+    for (const r of runFacts(Date.now()))
+      if (r?.running && (r.command === 'receive' || r.command === 'merge')) for (const x of [r.track, ...(r.args ?? [])]) if (x) busy.add(String(x));
+    return require('./lib/pulseJammed.js').jammedItems(queue, {
+      slotsFree: state.slotsFree,
+      startable: state.startable,
+      heldIds,
+      busy,
+      unreceived: new Set((found ?? []).map((d) => d.id)),
+      cli: CLI,
+    });
+  } catch {
+    return { items: [], ids: new Set() }; // error-ignored: the rest of the pulse
+  }
 }
 
 /**
@@ -1155,17 +1192,25 @@ export function cmdPulseCheck() {
   // REVIEW-PILE: a review task with no other line gets RESUME/STUCK/IDLE (lib/reviewIdle.js); one already named above
   // (open wiring, a delivery) is not listed twice.
   const named = (id) => head.some((l) => new RegExp(`(^|\\s)${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:\\s]`).test(l));
+  // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
+  const startState = {};
+  const starts = startItems(queue, scratch, startState);
+  const jammed = jammedFor(queue, startState, { heldIds, found });
   const rawItems = [
     ...head,
     ...require('./lib/reviewIdle.js')
       .reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI })
-      .filter((l) => !named(l.split(' ')[1].replace(/:$/, ''))),
+      .filter((l) => !named(l.split(' ')[1].replace(/:$/, '')) && !jammed.ids.has(l.split(' ')[1].replace(/:$/, ''))),
+    ...jammed.items.filter((l) => {
+      const id = String(l).split(': ')[0].split(' ')[1];
+      return !id || !named(id); // a holder another line names already (RECEIVE, WIRING ...) keeps that line only
+    }),
     ...(auto.active ? [] : batchItems(queue, { entries })),
     ...conflictPulseItems({ queue }),
     ...autoAcceptItems(queue),
     ...inspectionItems(queue),
     ...require('./lib/quarantine.js').pulseItems({ config: CONFIG, folder: FOLDER }),
-    ...startItems(queue, scratch),
+    ...starts,
     ...drainedItems(queue),
   ];
   // Any other item that names a held task (a conflict, a wiring item ...) is left out too.

@@ -1,0 +1,104 @@
+// PULSE-IDLE-1 (owner 15.12): pulse-check said SILENT for hours while two review tasks with no agent held the files
+// every waiting task needed. jammedItems names such a holder (JAMMED <id>) with the next command, and a pile of tasks
+// that wait only on dependencies (JAMMED: ... root <id>). Pure: no process, no files.
+import { describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { jammedItems, rootsOf } = require('../../../../plugin/scripts/orchestrator/lib/pulseJammed.js');
+
+const NOW = Date.parse('2026-12-15T04:00:00Z');
+const OLD = '2026-12-14T20:00:00Z';
+const ended = [{ id: 'a1', state: 'ended', round: 1, reserved: OLD, started: OLD, ended: OLD }];
+const task = (id: string, extra: object = {}) => ({ id, status: 'waiting', class: 'K', domain: `d-${id}`, owned_files: [`lib/${id}.js`], depends_on: [], ...extra });
+// A partial whose merge ran, with an open review item: idlePartial (PARTIAL-RELEASE-1) does not release its claims.
+const partial = (extra: object = {}) =>
+  task('CUT', {
+    status: 'review',
+    owned_files: ['lib/shared.js', 'lib/gates.js'],
+    attempts: ended,
+    delivered_partial: true,
+    merge_commit: 'abc123',
+    t_merge: OLD,
+    delivered: '2026-12-14T19:00:00Z',
+    review_items: [{ id: 'r1', status: 'open' }],
+    ...extra,
+  });
+const waiters = () => [task('W1', { owned_files: ['lib/shared.js'] }), task('W2', { owned_files: ['lib/gates.js', 'lib/w2.js'] })];
+const facts = { slotsFree: 2, startable: 0, now: NOW };
+
+describe('jammedItems: a review task with no agent holding files', () => {
+  it('names the holder, the files, the blocked tasks and the resume command for a merged partial', () => {
+    const r = jammedItems({ tasks: [partial(), ...waiters()] }, facts);
+    expect(r.items).toEqual([
+      expect.stringMatching(/^JAMMED CUT: in review with no agent, holds 2 file\(s\) that block 2 waiting task\(s\) \(W1, W2\)\. Next: ravenseat resume CUT --reason context/),
+    ]);
+    expect([...r.ids]).toEqual(['CUT']);
+  });
+
+  it('nothing when the holder is parked, done, held or busy, or still has an agent', () => {
+    const cases = [
+      partial({ parked: { from: OLD } }),
+      partial({ status: 'done' }),
+      partial({ hold: { reason: 'owner said', from: OLD } }),
+      partial({ attempts: [{ id: 'a2', state: 'running', round: 2, reserved: OLD, started: OLD }] }),
+    ];
+    for (const c of cases) expect(jammedItems({ tasks: [c, ...waiters()] }, facts).items).toEqual([]);
+    expect(jammedItems({ tasks: [partial(), ...waiters()] }, { ...facts, busy: new Set(['CUT']) }).items).toEqual([]);
+    expect(jammedItems({ tasks: [partial(), ...waiters()] }, { ...facts, heldIds: new Set(['CUT']) }).items).toEqual([]);
+  });
+
+  it('nothing without free slots, or when something can start', () => {
+    const q = { tasks: [partial(), ...waiters()] };
+    expect(jammedItems(q, { ...facts, slotsFree: 0 }).items).toEqual([]);
+    expect(jammedItems(q, { ...facts, startable: 1 }).items).toEqual([]);
+  });
+
+  it('a waiting task with another blocker beside the holder does not count; a parked or held waiter neither', () => {
+    const w1 = task('W1', { owned_files: ['lib/shared.js'], depends_on: ['X'] });
+    const w2 = task('W2', { owned_files: ['lib/gates.js'], parked: { from: OLD } });
+    const w3 = task('W3', { owned_files: ['lib/gates.js'], hold: { reason: 'r', from: OLD } });
+    const q = { tasks: [partial(), w1, w2, w3, task('X')] };
+    expect(jammedItems(q, facts).items).toEqual([]);
+  });
+
+  it('the next command follows the state: receive, merge, park for the owner, park for a picked task', () => {
+    const plain = { delivered_partial: false, merge_commit: null, t_merge: null };
+    const next = (extra: object, more: object = {}) => jammedItems({ tasks: [partial({ ...plain, ...extra }), ...waiters()] }, { ...facts, ...more }).items[0];
+    expect(next({}, { unreceived: new Set(['CUT']) })).toMatch(/Next: ravenseat receive CUT$/);
+    expect(next({})).toMatch(/Next: ravenseat merge CUT /);
+    expect(next({ waiting_on: ['CUT-1'] })).toMatch(/Next: ravenseat park CUT /);
+    expect(next({ blocks: [{ code: 'track-question', from: OLD, registered: ['CUT-2'] }] })).toMatch(/Next: ravenseat park CUT /);
+    expect(next({ status: 'picked', picked_by: 'someone' })).toMatch(/^JAMMED CUT: picked by someone .*ravenseat park CUT/);
+  });
+});
+
+describe('jammedItems: many tasks that wait only on dependencies', () => {
+  const chain = () => [
+    task('ROOT', { status: 'proposed' }),
+    task('MID', { depends_on: ['ROOT'] }),
+    ...['A', 'B', 'C', 'D'].map((id) => task(id, { depends_on: ['MID'] })),
+  ];
+
+  it('one JAMMED line naming the root dependency, from 5 waiting tasks', () => {
+    const r = jammedItems({ tasks: chain() }, facts);
+    expect(r.items).toEqual([expect.stringMatching(/^JAMMED: 5 waiting task\(s\) wait only on dependencies.*root dependency is ROOT \(proposed\), under 5 of them\. Next: ravenseat explain ROOT$/)]);
+    expect(r.ids.size).toBe(0);
+  });
+
+  it('nothing under 5, or with the root held', () => {
+    expect(jammedItems({ tasks: chain().slice(0, 5) }, facts).items).toEqual([]);
+    const held = chain().map((o) => (o.id === 'ROOT' ? { ...o, hold: { reason: 'later', from: OLD } } : o));
+    expect(jammedItems({ tasks: held }, facts).items).toEqual([]);
+  });
+
+  it('rootsOf follows waiting tasks and stops on a cycle', () => {
+    const byId = new Map(chain().map((o) => [o.id, o]));
+    expect(rootsOf('MID', byId)).toEqual(['ROOT']);
+    const cyc = new Map([
+      ['P', task('P', { depends_on: ['Q'] })],
+      ['Q', task('Q', { depends_on: ['P'] })],
+    ]);
+    expect(rootsOf('P', cyc)).toEqual(['Q']);
+  });
+});

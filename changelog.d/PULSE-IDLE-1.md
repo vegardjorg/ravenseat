@@ -1,0 +1,1 @@
+Fixed: pulse-check no longer says SILENT while a review task with no agent holds the files every waiting task needs: a JAMMED item names the holder and its next command (and the root dependency when many tasks wait only on dependencies).
