@@ -64,7 +64,7 @@ const diffReader = (diffs: Record<string, any>) => (branch: string) => diffs[bra
 
 afterEach(() => {
   C.setClaimDiffReader(null);
-  C.setMergedReader(null);
+  C.setMergedReader?.(null);
 });
 
 describe('a released or shrunk task is no owner anywhere (CLAIM-SSOT-1, acceptance 1)', () => {

@@ -1,0 +1,1 @@
+Fixed: one source for which files a task holds (effectiveClaims): add-files, auto-grant, the write guard and receive now treat a parked, idle partial or shrunk task like fill does; a merged task whose branch is gone holds none; resume checks claims under the queue lock.
