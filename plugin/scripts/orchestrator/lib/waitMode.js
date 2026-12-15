@@ -26,6 +26,9 @@
 //     interrupt; the same command resumes the same run by id (the shown offsets are saved as it goes). The RUNNING line
 //     names this form when the client's prompt cache lasts longer than 5 min (wait.cacheTtlSec; default 1 h, 5 min with
 //     an API key, Bedrock or Vertex, where the 280 s cadence stays cheaper than one cold cache write).
+//   - RUN-STOP-1: `ravenseat run stop <run-id>` (cli/runStop.mjs, stopRun) ends a run's whole tree (a reused pid never)
+//     and writes its done file with exit "stopped", which frees its key. A new `receive <id>` (or `gates` in a track
+//     worktree) whose tip moved since a live run of the same call stops that run first (staleRuns, the STOPPED line).
 // The run files are a relay for what the command printed, not evidence: the queue state and the gate evidence store
 // (lib/gateEvidence.js) stay what receive, merge and the push check rely on.
 // =============================================================
@@ -78,6 +81,10 @@ const DEFAULT_STALL_SEC = 1800;
 /** TOKEN-3: the prompt cache TTL of a subscription session (1 h) and of an API key, Bedrock or Vertex session (5 min). */
 const LONG_CACHE_TTL_SEC = 3600;
 const SHORT_CACHE_TTL_SEC = 300;
+/** RUN-STOP-1: the exit a stopped run's done file holds (stopRun), shown as such by `status --runs` and the RUN line. */
+const STOPPED = 'stopped';
+/** RUN-STOP-1: how long stopRun waits for the stopped runner's pid to be gone. */
+const STOP_GONE_MS = 5000;
 
 /** A whole number >= 0 from a config or env value, or null. */
 function wholeOrNull(v) {
@@ -294,7 +301,7 @@ function writeJson(file, value) {
  * A run's state: { missing } | { done, exit } | { running } | { lost } (the runner is gone without a result: its pid is
  * gone or reused, lib/pidIdentity.js holderAlive, or the run is past its hard cap plus LOST_MARGIN_MS).
  */
-function runState(folder, id, { now = Date.now() } = {}) {
+function runState(folder, id, { now = Date.now(), alive = PI.holderAlive } = {}) {
   const f = files(folder, id);
   const planted = readJson(f.meta);
   if (!planted) return { missing: true };
@@ -303,6 +310,8 @@ function runState(folder, id, { now = Date.now() } = {}) {
   const hard = Number(planted.hardSec);
   const meta = hard > 0 && fs.existsSync(f.wait) ? { ...planted, hardSec: capSec(hard, require('./gateQueue.js').creditSec(f.wait)) } : planted;
   const done = readJson(f.done);
+  // RUN-STOP-1: a run stopped by `ravenseat run stop` (or by a receive on a moved tip) has exit "stopped" and a reason.
+  if (done && done.exit === STOPPED) return { meta, done: true, exit: STOPPED, stopped: true, reason: done.reason ?? null, timedOut: false };
   if (done) return { meta, done: true, exit: Number.isInteger(done.exit) ? done.exit : 1, timedOut: done.timedOut === true };
   const pid = Number(readText(f.pid));
   if (pid) {
@@ -311,7 +320,7 @@ function runState(folder, id, { now = Date.now() } = {}) {
     const started = Date.parse(meta.startedAt);
     const hardSec = Number(meta.hardSec);
     if (Number.isFinite(started) && hardSec > 0 && now - started > hardSec * 1000 + LOST_MARGIN_MS) return { meta, lost: true };
-    return PI.holderAlive({ pid, started: meta.startedAt }) ? { meta, running: true } : { meta, lost: true };
+    return alive({ pid, started: meta.startedAt }) ? { meta, running: true } : { meta, lost: true };
   }
   return now - Date.parse(meta.startedAt) < STARTING_MS ? { meta, running: true } : { meta, lost: true };
 }
@@ -322,6 +331,150 @@ function readText(file) {
   } catch {
     return '';
   }
+}
+
+// ---- RUN-STOP-1: stop a run by its id (`ravenseat run stop <run-id>`, cli/runStop.mjs) --------------------------------
+
+/** The run ids in a runs folder (from their meta files), sorted. [] when there is no folder. */
+function runIds(folder) {
+  try {
+    return fs
+      .readdirSync(folder)
+      .map((n) => /^([a-z]+-[a-z0-9]+)\.json$/.exec(n)?.[1])
+      .filter(Boolean)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/** The running runs of a folder: [{ id, what, meta }], oldest first. `alive` as in runState (tests pass their own). */
+function liveRuns(folder, { now = Date.now(), alive = PI.holderAlive } = {}) {
+  const out = [];
+  for (const id of runIds(folder)) {
+    const s = runState(folder, id, { now, alive });
+    if (s.running) out.push({ id, what: s.meta?.what ?? id, meta: s.meta });
+  }
+  return out.sort((x, y) => String(x.meta?.startedAt ?? '').localeCompare(String(y.meta?.startedAt ?? '')));
+}
+
+/** The pids below `rootPid` in a process list [{ pid, ppid }] (children, their children, ...). Pure. */
+function descendantsOf(rootPid, list) {
+  const kids = new Map();
+  for (const p of list ?? []) {
+    if (!kids.has(p.ppid)) kids.set(p.ppid, []);
+    kids.get(p.ppid).push(p.pid);
+  }
+  const out = [];
+  const seen = new Set([rootPid]);
+  const todo = [rootPid];
+  while (todo.length) {
+    for (const c of kids.get(todo.shift()) ?? []) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      out.push(c);
+      todo.push(c);
+    }
+  }
+  return out;
+}
+
+/** POSIX: every process as { pid, ppid } (ps, read only). [] when ps cannot run. */
+function psList() {
+  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+  if (r.status !== 0) return [];
+  return String(r.stdout ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim().split(/\s+/).map(Number))
+    .filter(([pid, ppid]) => pid > 0 && Number.isInteger(ppid))
+    .map(([pid, ppid]) => ({ pid, ppid }));
+}
+
+/**
+ * Ends a runner and its whole process tree. Windows: taskkill /T /F /PID (lib/treeRun.js killTree, with its time limit).
+ * POSIX: the runner and the guard below it each lead their own process group (both are started detached), so the tree
+ * is read first (ps) and every pid in it, and its group, gets SIGKILL. Only this tree, never a process by name.
+ */
+function killRunTree(pid, { platform = process.platform, killTree = require('./treeRun.js').killTree, list = psList, signal = (p, s) => process.kill(p, s) } = {}) {
+  if (platform === 'win32') return killTree(pid, 'win32');
+  const tree = [pid, ...descendantsOf(pid, list())];
+  for (const p of tree) {
+    for (const target of [-p, p]) {
+      try {
+        signal(target, 'SIGKILL');
+      } catch {
+        // already gone, or not a group leader
+      }
+    }
+  }
+}
+
+const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
+
+/**
+ * Stops a run: ends the runner's whole tree (killRunTree) when lib/pidIdentity.js says the recorded pid is still that
+ * runner, then writes its done file { exit: "stopped", reason }, which frees the run's key (a new call with the same key
+ * starts at once) and lets every `--wait` on it return with the STOPPED line. The gate slot and the evidence lock the
+ * run's processes held are freed by their own pid rule (lib/gateQueue.js staleReason: "the process is gone") once the
+ * tree is gone. A reused pid is never killed: the run is lost, and only its done file is written.
+ * @returns {{ unknown: true } | { already: 'finished'|'stopped'|'lost', exit?: unknown } | { starting: true }
+ *   | { stopped: true, pid: number, meta: object }}
+ */
+function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holderAlive, kill = killRunTree, goneMs = STOP_GONE_MS }) {
+  if (!/^[a-z]+-[a-z0-9]+$/.test(String(id ?? ''))) return { unknown: true };
+  const s = runState(folder, id, { now, alive });
+  if (s.missing) return { unknown: true };
+  if (s.done) return { already: s.stopped ? 'stopped' : 'finished', exit: s.exit, meta: s.meta };
+  if (s.lost) return { already: 'lost', meta: s.meta };
+  const f = files(folder, id);
+  const pid = Number(readText(f.pid));
+  if (!pid) return { starting: true, meta: s.meta };
+  const holder = { pid, started: s.meta.startedAt };
+  // Asked once more right before the kill: a pid handed to another process is never killed.
+  if (!alive(holder)) return { already: 'lost', meta: s.meta };
+  kill(pid);
+  const until = Date.now() + Math.max(0, goneMs);
+  while (alive(holder) && Date.now() < until) pauseSync(50);
+  // The runner wrote its own result just before the kill: that result stays.
+  if (readJson(f.done)) return { already: 'finished', exit: runState(folder, id, { now, alive }).exit, meta: s.meta };
+  writeJson(f.done, { exit: STOPPED, reason: reason ? String(reason) : null, stoppedPid: pid, endedAt: new Date().toISOString() });
+  return { stopped: true, pid, meta: s.meta };
+}
+
+/**
+ * RUN-STOP-1: the live runs a new `receive` or `gates` call supersedes: the same command, the same arguments (keyArgs)
+ * from the same folder, whose recorded tip (receive: the track tips; gates in a track worktree: the HEAD it gates)
+ * differs from the one this call gates. A run from before RUN-STOP-1 (no recorded tip) is never superseded. A tip the
+ * call could not read (null) supersedes nothing. [{ id, meta, old, now }] (old and now as text, for the line).
+ */
+function staleRuns({ folder, command, args, keyCwd, tips = [], sha = null, linked = false, now = Date.now(), alive = PI.holderAlive }) {
+  if (command !== 'receive' && command !== 'gates') return [];
+  const want = JSON.stringify(keyArgs(command, args));
+  const sameFolder = (a, b) => {
+    if (!a || !b) return false;
+    const n = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+    return n(a) === n(b);
+  };
+  const tipText = (list) => (list ?? []).map((t) => (t ? String(t).slice(0, 12) : '?')).join(',');
+  const out = [];
+  for (const r of liveRuns(folder, { now, alive })) {
+    const m = r.meta ?? {};
+    if (m.command !== command || JSON.stringify(keyArgs(command, m.args)) !== want || !sameFolder(m.keyCwd, keyCwd)) continue;
+    if (command === 'receive') {
+      if (!Array.isArray(m.tips) || !m.tips.length || !tips.length || tips.some((t) => !t)) continue;
+      if (JSON.stringify(m.tips) === JSON.stringify(tips)) continue;
+      out.push({ id: r.id, meta: m, old: tipText(m.tips), now: tipText(tips) });
+    } else {
+      if (!linked || !m.linked || !m.sha || !sha || m.sha === sha) continue;
+      out.push({ id: r.id, meta: m, old: tipText([m.sha]), now: tipText([sha]) });
+    }
+  }
+  return out;
+}
+
+/** The STOPPED line of a superseded run (staleRuns, then stopRun). */
+function staleLine(x) {
+  return `STOPPED stale run ${x.id} (gated ${x.old}, tip is now ${x.now})`;
 }
 
 /**
@@ -366,7 +519,7 @@ function sweep(folder, { now = Date.now() } = {}) {
  * Starts the command in a detached runner, or finds the run already going for the same key.
  * @returns {{ id: string, attached: boolean, meta: object }}
  */
-function startOrAttach({ folder, command, args, key, what, childArgv, cwd, hardSec, env = process.env, now = Date.now }) {
+function startOrAttach({ folder, command, args, key, what, childArgv, cwd, hardSec, env = process.env, now = Date.now, extra = {} }) {
   fs.mkdirSync(folder, { recursive: true });
   // THE KEY (LAGRING step 6: one lock implementation): the pointer file key-<key>.run holds the id of the key's last
   // run, and is read and written only under a short lib/queueLock.js lock (key-<key>.lockState). A pointer to a run
@@ -388,17 +541,19 @@ function startOrAttach({ folder, command, args, key, what, childArgv, cwd, hardS
     fs.rmSync(legacy, { force: true }); // over, or never there: the pointer takes its place
     const id = `${command}-${now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
     fs.writeFileSync(pointer, id);
-    return startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, env, now, id });
+    return startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, env, now, id, extra });
   } finally {
     QL.release(lockDir, got.me);
   }
 }
 
 /** Starts the detached runner for a new run (startOrAttach holds the key's lock while this runs). */
-function startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, env, now, id }) {
+function startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, env, now, id, extra = {} }) {
   sweep(folder);
   const f = files(folder, id);
-  const meta = { id, command, args, what, cwd, key, startedAt: new Date(now()).toISOString(), hardSec };
+  // RUN-STOP-1: `extra` records what the run gates (keyCwd, sha, tips, linked), so a later call on a moved tip can find
+  // it as superseded (staleRuns).
+  const meta = { ...extra, id, command, args, what, cwd, key, startedAt: new Date(now()).toISOString(), hardSec };
   writeJson(f.meta, meta);
   const out = fs.openSync(f.out, 'a');
   const err = fs.openSync(f.err, 'a');
@@ -490,6 +645,12 @@ async function waitFor({ folder, id, blockSec, fromStart = false, stdout = proce
       at.out = await pump(f.out, at.out, stdout);
       at.err = await pump(f.err, at.err, stderr);
       save();
+      if (s.stopped) {
+        // RUN-STOP-1: never green, and the reason in one line (the waiter returns at once, not at the cap).
+        const line = `STOPPED: the run ${id} was stopped${s.reason ? ` (${s.reason})` : ''}; it gave no result. Not green.\n`;
+        await new Promise((resolve) => stderr.write(line, () => resolve()));
+        return { done: true, exit: 1, stopped: true };
+      }
       return { done: true, exit: s.exit };
     }
     if (s.lost) {
@@ -518,6 +679,14 @@ async function waitFor({ folder, id, blockSec, fromStart = false, stdout = proce
 function headOf(dir) {
   const r = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
   return r.status === 0 ? r.stdout.trim() || null : null;
+}
+
+/** True when `dir` is a linked git worktree (a track's), not the main tree: its git dir is not the common one. */
+function linkedWorktree(dir) {
+  const r = spawnSync('git', ['-C', dir, 'rev-parse', '--git-dir', '--git-common-dir'], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+  if (r.status !== 0) return false;
+  const [gitDir, common] = String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim());
+  return Boolean(gitDir && common) && path.resolve(dir, gitDir) !== path.resolve(dir, common);
 }
 
 /** The value after a flag, or null. */
@@ -610,8 +779,18 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
     return notDone(r, s.meta, id);
   }
   const runCwd = o.command === 'gates' && option(o.args, '--cwd') ? path.resolve(o.cwd, option(o.args, '--cwd')) : o.cwd;
-  const key = runKey({ command: o.command, args: o.args, cwd: runCwd, sha: headOf(runCwd) });
-  const run = startOrAttach({ folder, command: o.command, args: o.args, key, what, childArgv: o.childArgv, cwd: o.cwd, hardSec: o.setup.hardSec, env: guardEnv(o) });
+  const sha = headOf(runCwd);
+  // The track tips read once: for the key (as runKey would read them) and for the run's meta (RUN-STOP-1).
+  const tips = TRACK_COMMANDS.has(o.command) ? trackTipsOf({ command: o.command, args: keyArgs(o.command, o.args), cwd: runCwd }) : [];
+  const key = runKey({ command: o.command, args: o.args, cwd: runCwd, sha, trackTips: tips });
+  const linked = o.command === 'gates' ? linkedWorktree(runCwd) : false;
+  const extra = { keyCwd: runCwd, sha, tips, linked };
+  // RUN-STOP-1: a live receive (or a gates run in a track worktree) on a tip that has moved since is stopped first.
+  for (const x of staleRuns({ folder, command: o.command, args: o.args, keyCwd: runCwd, tips, sha, linked })) {
+    const r = stopRun({ folder, id: x.id, reason: `superseded: tip is now ${x.now}` });
+    if (r.stopped) await say(staleLine(x));
+  }
+  const run = startOrAttach({ folder, command: o.command, args: o.args, key, what, childArgv: o.childArgv, cwd: o.cwd, hardSec: o.setup.hardSec, env: guardEnv(o), extra });
   if (run.attached)
     await say(
       `ALREADY RUNNING: the same ${run.meta.what} is already running on this commit (run ${run.id}, started ` +
@@ -646,6 +825,14 @@ module.exports = {
   keyArgs,
   runKey,
   runState,
+  STOPPED,
+  runIds,
+  liveRuns,
+  descendantsOf,
+  killRunTree,
+  stopRun,
+  staleRuns,
+  staleLine,
   sweep,
   startOrAttach,
   waitFor,

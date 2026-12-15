@@ -343,3 +343,134 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
     }
   }, 20_000);
 });
+
+// RUN-STOP-1: stopRun ends a live run's tree (the kill is injected here: no process starts) and writes exit "stopped";
+// a reused pid (the identity check says it is not the runner) is never killed; staleRuns finds the run a call on a moved
+// tip supersedes. The real tree kill is in __tests__/receiveChecks.test.ts.
+describe('RUN-STOP-1: stop a run by its id', () => {
+  const os = require('node:os');
+  const sink = { write: (_s: string, cb?: () => void) => (cb?.(), true) };
+  const made: string[] = [];
+  const plant = (id: string, meta: object = {}) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-run-stop-'));
+    made.push(folder);
+    fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify({ id, command: 'receive', args: ['A'], what: 'ravenseat receive A', startedAt: new Date().toISOString(), hardSec: 3600, ...meta }));
+    fs.writeFileSync(path.join(folder, `${id}.out`), '');
+    fs.writeFileSync(path.join(folder, `${id}.pid`), '424242');
+    return folder;
+  };
+  const cleanup = () => {
+    for (const f of made.splice(0)) fs.rmSync(f, { recursive: true, force: true });
+  };
+
+  it('acceptance 1: a live run is killed by its pid, gets exit "stopped" with the reason, its key is free and a wait returns at once', async () => {
+    try {
+      const folder = plant('receive-aaaa');
+      let live = true;
+      const killed: number[] = [];
+      const alive = () => live;
+      const kill = (pid: number) => {
+        killed.push(pid);
+        live = false;
+      };
+      expect(W.runState(folder, 'receive-aaaa', { alive }).running).toBe(true);
+      const r = W.stopRun({ folder, id: 'receive-aaaa', reason: 'botched', alive, kill });
+      expect(r.stopped).toBe(true);
+      expect(killed).toEqual([424242]);
+      const done = JSON.parse(fs.readFileSync(path.join(folder, 'receive-aaaa.done.json'), 'utf8'));
+      expect(done).toMatchObject({ exit: 'stopped', reason: 'botched' });
+      // The done file frees the key: the run is over for every reader (startOrAttach attaches only to a running run).
+      const s = W.runState(folder, 'receive-aaaa', { alive: () => true });
+      expect(s).toMatchObject({ done: true, stopped: true, exit: 'stopped', reason: 'botched' });
+      expect(W.liveRuns(folder, { alive: () => true })).toEqual([]);
+      let err = '';
+      const stderr = { write: (t: string, cb?: () => void) => ((err += t), cb?.(), true) };
+      const t0 = Date.now();
+      const w = await W.waitFor({ folder, id: 'receive-aaaa', blockSec: 60, stdout: sink, stderr });
+      expect(w).toEqual({ done: true, exit: 1, stopped: true });
+      // Wall time on purpose: a wait that sleeps to its 60 s budget on a stopped run. Calm under 50 ms; 5 s is far over.
+      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(err).toMatch(/^STOPPED: the run receive-aaaa was stopped \(botched\); it gave no result\. Not green\./);
+      // Asked again: already stopped, nothing killed.
+      expect(W.stopRun({ folder, id: 'receive-aaaa', alive, kill })).toMatchObject({ already: 'stopped' });
+      expect(killed).toHaveLength(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('acceptance 2: a reused pid (pidIdentity says it is not the runner) is never killed', () => {
+    try {
+      const folder = plant('receive-bbbb');
+      const killed: number[] = [];
+      const r = W.stopRun({ folder, id: 'receive-bbbb', alive: () => false, kill: (pid: number) => killed.push(pid) });
+      expect(r).toMatchObject({ already: 'lost' });
+      expect(killed).toEqual([]);
+      expect(fs.existsSync(path.join(folder, 'receive-bbbb.done.json'))).toBe(false);
+      // The identity is asked once more right before the kill: alive for the state read, not the runner at the kill.
+      let calls = 0;
+      const flips = () => ++calls === 1;
+      expect(W.stopRun({ folder, id: 'receive-bbbb', alive: flips, kill: (pid: number) => killed.push(pid) })).toMatchObject({ already: 'lost' });
+      expect(killed).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('a finished run and an unknown id kill nothing', () => {
+    try {
+      const folder = plant('receive-cccc');
+      fs.writeFileSync(path.join(folder, 'receive-cccc.done.json'), JSON.stringify({ exit: 0 }));
+      const kill = () => {
+        throw new Error('must not kill');
+      };
+      expect(W.stopRun({ folder, id: 'receive-cccc', alive: () => true, kill })).toMatchObject({ already: 'finished', exit: 0 });
+      expect(W.stopRun({ folder, id: 'receive-zzzz', alive: () => true, kill })).toEqual({ unknown: true });
+      expect(W.stopRun({ folder, id: '../x', alive: () => true, kill })).toEqual({ unknown: true });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('acceptance 3 (unit): staleRuns names a live receive of the same task on another tip, never the same tip or a run without one', () => {
+    try {
+      const folder = plant('receive-dddd', { keyCwd: '/repo', tips: ['a'.repeat(40)] });
+      const live = { alive: () => true };
+      const call = (tips: (string | null)[], more: object = {}) =>
+        W.staleRuns({ folder, command: 'receive', args: ['A', '--scratchpad', 'C:\\s'], keyCwd: '/repo', tips, ...live, ...more });
+      const moved = call(['b'.repeat(40)]);
+      expect(moved.map((x: { id: string }) => x.id)).toEqual(['receive-dddd']);
+      expect(W.staleLine(moved[0])).toBe(`STOPPED stale run receive-dddd (gated ${'a'.repeat(12)}, tip is now ${'b'.repeat(12)})`);
+      expect(call(['a'.repeat(40)])).toEqual([]);
+      expect(call([null])).toEqual([]);
+      expect(W.staleRuns({ folder, command: 'receive', args: ['B'], keyCwd: '/repo', tips: ['b'.repeat(40)], ...live })).toEqual([]);
+      expect(W.staleRuns({ folder, command: 'merge', args: ['A'], keyCwd: '/repo', tips: ['b'.repeat(40)], ...live })).toEqual([]);
+      const old = plant('receive-eeee', { keyCwd: '/repo' });
+      expect(W.staleRuns({ folder: old, command: 'receive', args: ['A'], keyCwd: '/repo', tips: ['b'.repeat(40)], ...live })).toEqual([]);
+      // gates: only in a track worktree (linked), on a moved HEAD
+      const g = plant('gates-ffff', { command: 'gates', args: ['--quick'], keyCwd: '/wt', sha: 'c'.repeat(40), linked: true });
+      const gcall = (sha: string, linked: boolean) => W.staleRuns({ folder: g, command: 'gates', args: ['--quick'], keyCwd: '/wt', sha, linked, ...live });
+      expect(gcall('d'.repeat(40), true).map((x: { id: string }) => x.id)).toEqual(['gates-ffff']);
+      expect(gcall('c'.repeat(40), true)).toEqual([]);
+      expect(gcall('d'.repeat(40), false)).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('the POSIX tree kill signals the runner, every process below it and their groups, and nothing else', () => {
+    const list = [
+      { pid: 10, ppid: 1 },
+      { pid: 11, ppid: 10 },
+      { pid: 12, ppid: 11 },
+      { pid: 20, ppid: 1 },
+    ];
+    expect(W.descendantsOf(10, list)).toEqual([11, 12]);
+    const sent: number[] = [];
+    W.killRunTree(10, { platform: 'linux', list: () => list, signal: (p: number) => sent.push(p) });
+    expect(sent.sort((x, y) => x - y)).toEqual([-12, -11, -10, 10, 11, 12]);
+    const win: number[] = [];
+    W.killRunTree(10, { platform: 'win32', killTree: (p: number) => win.push(p) });
+    expect(win).toEqual([10]);
+  });
+});

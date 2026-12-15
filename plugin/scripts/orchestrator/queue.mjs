@@ -331,6 +331,9 @@ if (command === 'init') {
 } else if (command === 'audit') {
   // ---- AU-2: the periodic audit (cli/audit.mjs; the format rules in lib/auditLedger.js) ----
   await (await import('./cli/audit.mjs')).cmdAudit();
+} else if (command === 'run' && a[1] === 'stop') {
+  // ---- RUN-STOP-1: ravenseat run stop <run-id> [--reason "..."] (cli/runStop.mjs) ----
+  await (await import('./cli/runStop.mjs')).cmdRunStopDispatch();
 } else if (command === 'run') {
   // ---- SEAM-5: stateless headless tick (ravenseat run --once [--auto-merge] [--json]) ----
   (await import('./cli/runOnce.mjs')).cmdRunOnce();
