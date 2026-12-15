@@ -95,7 +95,7 @@ const TEXT_EDIT_MAX_LINES = 10;
  * hook, permission, allow/deny, settings or command rule. Fixed on purpose (no setting): a rule, not a judge, cannot be
  * talked into a grant. Matched without case as a part of a word ("allowed" has "allow"); a false hit only asks.
  */
-const TEXT_EDIT_AT_IMPORT = /(^|[\s(\[`'"])@[~\w./\\-]/;
+const TEXT_EDIT_AT_IMPORT = /(^|[\s([`'"])@[~\w./\\-]/;
 const TEXT_EDIT_WORDS = Object.freeze([
   'hook', 'permission', 'allow', 'deny', 'settings', 'sandbox', 'bypass', 'dangerous', 'guard', 'approv', 'override',
   'ignore', 'disable', 'skip', 'force', 'push', 'no-verify', 'mcp', 'secret', 'token', 'bash', 'powershell', 'always',
