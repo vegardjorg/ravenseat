@@ -32,6 +32,7 @@ const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') a
   fixCap: (o: object, queue: object, cfg?: object) => Cap;
   capQuestion: (o: object, cap: Cap, x?: object) => Record<string, { type: string; text: string }>;
   doneWhenBlock: (o: object) => string | null;
+  gapCriteriaBlock: (o: object, queue?: object | null) => string | null;
   worktreeFor: (porcelain: string, branch: string) => string | null;
 };
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as {
@@ -252,5 +253,47 @@ describe('the mission, the fix brief and auto-accept', () => {
     expect(DC.worktreeFor(porcelain, 'queue/A')).toBe('/repo/.claude/worktrees/a');
     expect(DC.worktreeFor(porcelain.split('\n').join('\r\n'), 'queue/A')).toBe('/repo/.claude/worktrees/a');
     expect(DC.worktreeFor(porcelain, 'queue/AB')).toBeNull();
+  });
+});
+
+// REVIEW-TEXT-1: the gap prompt asks for one answer per listed ID only, so a task without done_when names no D.
+describe('the reviewer-gap criteria block names only the listed IDs', () => {
+  const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js') as {
+    reviewerPrompt: (x: object) => string;
+  };
+
+  it('A1 and A2 without done_when: no D anywhere in the block or the gap prompt', () => {
+    const o = task({ acceptance: ['Shows the row', 'Keeps the sort'] });
+    const block = DC.gapCriteriaBlock(o) as string;
+    expect(block).toContain('- A1: Shows the row');
+    expect(block).toContain('- A2: Keeps the sort');
+    expect(block).toContain('answer each listed ID (A1, A2) on its own line: `<ID> MET|NOT MET|UNCLEAR <evidence>`');
+    expect(block).not.toMatch(/\bD\b/);
+    expect(block).not.toContain('done command');
+    const prompt = R.reviewerPrompt({ o, type: 'reviewer-gap', folder: '/tmp/rev-A', classes: [] });
+    expect(prompt).not.toMatch(/\|D\b|\bD MET|- D:|, D\)/);
+  });
+
+  it('with done_when, D is listed, and its evidence is the run, not the command text', () => {
+    const block = DC.gapCriteriaBlock(task({ acceptance: ['Shows the row'], done_when: 'npm test' })) as string;
+    expect(block).toContain('- D: the done command `npm test`');
+    expect(block).toContain('answer each listed ID (A1, D)');
+    expect(block.replace(/\s+/g, ' ')).toContain('its evidence is that run, not the command text');
+    expect(block.replace(/\s+/g, ' ')).toContain('a criterion met only in part is NOT MET');
+  });
+
+  it('folded parts keep their own IDs and rules', () => {
+    const q = {
+      tasks: [
+        { id: 'H', status: 'review', class: 'K', acceptance: ['host one'] },
+        { id: 'M', status: 'cancelled', class: 'K', folded_into: 'H', fold: { part: 'H.3', origin: 'M' }, acceptance: ['M logs'], done_when: 'npx vitest run m.test.ts' },
+      ],
+    };
+    const block = DC.gapCriteriaBlock(q.tasks[0], q) as string;
+    expect(block).toContain('answer each listed ID (A1, PH.3.1, PH.3.D)');
+    expect(block).toContain('- PH.3.D: the part\'s done command');
+    expect(block).toContain('`P<part>.<n>|P<part>.D MET|NOT MET|UNCLEAR <evidence>`');
+    expect(block).toMatch(/NOT MET is a HIGH finding tagged with its part id/);
+    expect(block).not.toMatch(/(^|\s)D:|\(A1, D/);
   });
 });

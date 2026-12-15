@@ -199,19 +199,26 @@ function gapCriteriaBlock(o, queue = null) {
     ...p.list.map((c, i) => `- P${p.part}.${i + 1}: ${c}`),
     ...(p.doneWhen ? [`- P${p.part}.D: the part's done command \`${p.doneWhen}\` (judge whether the delivery meets it).`] : []),
   ]);
+  // REVIEW-TEXT-1: the answer template names only the IDs listed here, so a task without done_when gets no D line.
+  const ids = [
+    ...list.map((_, i) => `A${i + 1}`),
+    ...(d ? ['D'] : []),
+    ...parts.flatMap((p) => [...p.list.map((_, i) => `P${p.part}.${i + 1}`), ...(p.doneWhen ? [`P${p.part}.D`] : [])]),
+  ];
   return [
     'Fixed acceptance criteria (set by the owner before the start; the track could not change them):',
     ...list.map((c, i) => `- A${i + 1}: ${c}`),
     ...(d
       ? [
-          `- D: the done command \`${d}\` (the orchestrator ran it green before this review; judge whether it really`,
-          '  exercises what the mission asks, not only that it passes).',
+          `- D: the done command \`${d}\` (the orchestrator ran it green before this review, so its evidence is that run,`,
+          '  not the command text; judge whether it really exercises what the mission asks, not only that it passes).',
         ]
       : []),
     ...partLines,
-    'After the FINDINGS line, answer each one on its own line: `A<n>|D MET|NOT MET|UNCLEAR <evidence>`, where the',
-    'evidence is a file:line or command output you read. Every NOT MET is a HIGH finding and counts in H=. UNCLEAR is',
-    'not a finding by itself; say what would settle it.',
+    `After the FINDINGS line, answer each listed ID (${ids.join(', ')}) on its own line: \`<ID> MET|NOT MET|UNCLEAR <evidence>\`,`,
+    'where the evidence is a file:line or command output you read. Answer no ID that is not listed.',
+    'Every NOT MET is a HIGH finding and counts in H=; a criterion met only in part is NOT MET. UNCLEAR is not a',
+    'finding by itself; say what would settle it.',
     ...(parts.length
       ? [
           'The folded parts are answered the same way (`P<part>.<n>|P<part>.D MET|NOT MET|UNCLEAR <evidence>`); a part\'s',

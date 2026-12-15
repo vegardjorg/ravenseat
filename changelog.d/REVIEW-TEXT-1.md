@@ -1,0 +1,1 @@
+Changed: reviewers answer only the acceptance IDs a task lists (no done-command verdict without one), drop a suspicion only when disproved instead of lowering it, read the package in one order, and give door and blast radius only where asked.

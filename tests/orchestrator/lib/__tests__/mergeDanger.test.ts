@@ -99,6 +99,12 @@ describe('what receive writes', () => {
     expect(lines).toMatch(/^- Blast radius: not stated$/m);
     expect(lines).toMatch(/never a guard/);
     expect(lines).toMatch(/Door: one-way\|two-way/);
+    // REVIEW-TEXT-1: only the roles whose assignment asks for both lines give them; others report a disagreement only.
+    const flat = lines.replace(/\s+/g, ' ');
+    expect(flat).toContain('If your assignment requests both lines');
+    expect(flat).toContain('give your own assessment even with no findings');
+    expect(flat).toContain('Otherwise report only a disagreement or a material missing assessment using the same labels.');
+    expect(flat).not.toMatch(/Check it and write your own two lines/);
   });
 
   it('the receive line names both, not stated where missing', () => {
