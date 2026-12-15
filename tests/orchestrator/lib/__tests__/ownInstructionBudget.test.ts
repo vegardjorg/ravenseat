@@ -33,8 +33,9 @@ const skills = fs
 describe("Ravenseat's own instructions stay within a budget", () => {
   // Raised from 6,000 by EM-2 (the writing-style lines, 598 bytes; approved plan cap +600): the other lines of
   // "Orchestrator rules" are pinned word for word (skillPaths.test.ts), so tightening freed only a few chars.
-  it('CLAUDE.queue.md (loads in every session, track and subagent) is under 6,550 chars', () => {
-    expect(letters(path.join(PLUGIN, 'CLAUDE.queue.md'))).toBeLessThan(6550);
+  // 15.12: 6,550 -> 6,700 for LRN-5's bug report submit pointer (about 110 chars, owner 15.12).
+  it('CLAUDE.queue.md (loads in every session, track and subagent) is under 6,700 chars', () => {
+    expect(letters(path.join(PLUGIN, 'CLAUDE.queue.md'))).toBeLessThan(6700);
   });
 
   // EM-2: the style lines communication.mode adds (coworker, the default, is the largest) stay at most 600 bytes;
