@@ -280,8 +280,76 @@ function report({ sha, branch, verdict, items, total }) {
   return out.join('\n');
 }
 
+/**
+ * GATE-AUTO-CIFILE (PL-AUTONOMY-1 step 4, #8): the compact failure file a red watch writes beside the report, so a fix
+ * starts from one short file instead of several turns of log reading. The name holds the short sha (as ci-<sha7>.md).
+ */
+const RED_FILE_ERRORS = 20;
+const RED_FILE_TESTS = 30;
+const redFileName = (sha) => `ci-red-${short(sha)}.md`;
+/** `gh run view --log-failed` prefixes every line with "<job>\t<step>\t<timestamp> ". */
+const GH_LOG_LINE = /^([^\t]*)\t[^\t]*\t(.*)$/;
+const GH_STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
+
+/**
+ * The digest of one failed log: the failed job names (from the log prefix, else the failed jobs in `jobs`), the failed
+ * test names and the unique error lines, both from lib/outputTrim.js trim (the same digest the heavy runner prints).
+ * Not redacted here: redFile redacts the whole file. Pure.
+ * @returns {{ jobs: string[], tests: string[], errors: { line: string, count: number }[] }}
+ */
+function logDigest(log, jobs = null) {
+  const names = [];
+  const body = [];
+  for (const raw of String(log ?? '').split(/\r?\n/)) {
+    const m = GH_LOG_LINE.exec(raw);
+    if (m) {
+      if (m[1].trim() && !names.includes(m[1].trim())) names.push(m[1].trim());
+      body.push(m[2].replace(GH_STAMP, ''));
+    } else body.push(raw);
+  }
+  if (!names.length)
+    for (const j of jobs ?? [])
+      if (isObject(j) && j.conclusion && !GREEN.has(String(j.conclusion)) && j.name && !names.includes(String(j.name))) names.push(String(j.name));
+  // Lazy: outputTrim is only needed on a red watch.
+  const { trim } = require('./outputTrim.js');
+  const t = trim(body.join('\n'));
+  return { jobs: names, tests: [...new Set(t.failNames)], errors: t.errors };
+}
+
+/**
+ * The compact failure file: per red run the job(s), the failed test names, at most RED_FILE_ERRORS unique error lines in
+ * all, and the gh command for the full log; the whole text redacted (lib/askBundle.js redact). `items`: the watch's
+ * classified red runs, each { run, kind, reason, digest } (digest from logDigest). Pure.
+ */
+function redFile({ sha, branch, verdict, items }) {
+  const head = { check: 'a check failed', infra: 'infrastructure' }[verdict] ?? String(verdict);
+  const out = [`# CI red on ${branch} at ${short(sha)} (${head})`, '', `- Commit: ${sha}`, ''];
+  let budget = RED_FILE_ERRORS;
+  for (const x of items ?? []) {
+    const d = x.digest ?? { jobs: [], tests: [], errors: [] };
+    const id = x.run?.databaseId;
+    out.push(`## ${runName(x.run)}: ${x.kind} (${x.reason})`, '');
+    out.push(`- Job: ${d.jobs.length ? d.jobs.join(', ') : '(unknown)'}`);
+    out.push(`- Full log: ${id ? `gh run view ${id} --log-failed` : '(no run id)'}`);
+    const tests = d.tests.slice(0, RED_FILE_TESTS);
+    out.push(`- Failed tests (${d.tests.length}):${tests.length ? '' : ' none named in the log'}`);
+    for (const t of tests) out.push(`  - ${t}`);
+    if (d.tests.length > tests.length) out.push(`  - ... ${d.tests.length - tests.length} more in the full log`);
+    const errors = d.errors.slice(0, Math.max(0, budget));
+    budget -= errors.length;
+    out.push(`- Error lines (${errors.length} of ${d.errors.length} unique):`);
+    for (const e of errors) out.push(`  ${e.count > 1 ? `${e.count}x ` : ''}${e.line}`);
+    out.push('');
+  }
+  return redact(out.join('\n')).text;
+}
+
 module.exports = {
   DEFAULTS,
+  RED_FILE_ERRORS,
+  redFileName,
+  logDigest,
+  redFile,
   NO_RUNS_MIN,
   RUN_LIMIT,
   RUN_FIELDS,
