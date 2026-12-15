@@ -13,6 +13,11 @@
 // claimOf / effectiveClaims of CLAIM-SSOT-1) blocks at least one waiting task, is parked by the queue itself:
 // `parked: { by: 'auto-unblock', at, reason, wait_on }`. PARK-RELEASE-1 then releases its claims (conflicts.js
 // releasedNow). The decide card stays for the owner: nothing about the question changes.
+// AUTO-UNBLOCK-2 (owner 15.12 on GATE-AUTO-HOLD): only through parkGuard, the one guard both park paths share (this
+// module and lib/autonomyHold.js rule 2): an owner wait over OWNER_WAIT_MIN (autonomyHold.js ownerWaits reads its start),
+// and no unmerged change on the task's branch to a file a blocked task owns (`facts.unmerged(o)`, the branch diff against
+// the base tip). A start that is not recorded or a diff that cannot be read parks nothing (fail closed) and gives one
+// AUTO-PARK HELD line naming why; a short wait is quiet.
 //
 // THE CONTINUE (continuePlan): a task parked by auto-unblock whose owner wait is over (every question answered, every
 // stop resolved, the block closed) is continued with the `continue` logic (logic/focus.js proceed): it claims its files
@@ -33,6 +38,7 @@
 const C = require('./logic/conflicts.js');
 const B = require('./logic/base.js');
 const AS = require('./awayStops.js');
+const AH = require('./autonomyHold.js');
 
 /** The `parked.by` of a park this module made (only these are continued here). */
 const AUTO_BY = C.AUTO_PARK_BY;
@@ -111,17 +117,90 @@ function parkable(o, { now, heldIds, busy }) {
 }
 
 /**
- * The tasks to park now: [{ id, why, ids, blocked, files, reason }], in queue order. `blocked` the waiting tasks its
- * claim blocks (conflictPart of the waiter against it), `files` the files named in those conflicts.
- * @param {object} queue
- * @param {{ now?: number, heldIds?: Iterable<string>, busy?: Iterable<string> }} [facts]
+ * AUTO-UNBLOCK-2: may a review task that waits on the owner be parked so the tasks it blocks get its files? The one
+ * guard of both park paths (this module and lib/autonomyHold.js rule 2), so they cannot drift apart:
+ *   1. an owner wait older than OWNER_WAIT_MIN, read by autonomyHold.js ownerWaits (the same wait start; a wait whose
+ *      start is not recorded never counts, and when no start is recorded at all it fails closed);
+ *   2. no unmerged change on the task's branch to a file a blocked task owns: `unmerged(o)` gives the files the branch
+ *      changes that still differ from the base tip; not a function, not a list or a throw: fails closed.
+ * `code` says which: 'ok', 'none' (no open owner wait), 'short', 'start-unknown', 'diff-unread', 'contested'.
+ * Pure apart from `unmerged`.
+ * @param {object} o the task
+ * @param {object[]} blocked the waiting tasks its claim blocks (their owned_files are the contested files)
+ * @param {{ now?: number, resolved?: Iterable<string>, question?: object, unmerged?: ((o: object) => string[]|null)|null,
+ *   also?: string[] }} [facts] `also`: more open owner-card ids to time (the away stops, which ownerWaits does not read
+ *   by itself); a card is timed by the `added_at` the registry stamps (logic/questions.js setQuestion), as any card
+ * @returns {{ ok: boolean, code: string, reason: string, first?: { id: string, since: number }, waits: { id: string,
+ *   since: number }[] }}
  */
-function parkPlan(queue, { now = Date.now(), heldIds = [], busy = [] } = {}) {
+function parkGuard(o, blocked, { now = Date.now(), resolved = [], question = {}, unmerged = null, also = [] } = {}) {
+  const listed = new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? [])]);
+  const extra = (also ?? []).filter((id) => !listed.has(id));
+  const timed = extra.length ? { ...o, waiting_on: [...(o?.waiting_on ?? []), ...extra] } : o;
+  const waits = AH.ownerWaits(timed, { resolved: new Set(resolved ?? []), question: question ?? {} });
+  if (!waits.length) return { ok: false, code: 'none', reason: 'it does not wait on the owner', waits };
+  const known = waits.filter((w) => Number.isFinite(w.since));
+  if (!known.length)
+    return {
+      ok: false,
+      code: 'start-unknown',
+      reason: `the start of its owner wait (${named(waits.map((w) => w.id))}) is not recorded, so it is not parked (fail closed)`,
+      waits,
+    };
+  const old = known.filter((w) => now - w.since > AH.OWNER_WAIT_MIN * 60_000);
+  if (!old.length) return { ok: false, code: 'short', reason: `it has waited on the owner under ${AH.OWNER_WAIT_MIN} min`, waits };
+  const first = [...old].sort((p, q) => p.since - q.since)[0];
+  let changed = null;
+  try {
+    changed = typeof unmerged === 'function' ? unmerged(o) : null;
+  } catch {
+    changed = null; // error-ignored: an unreadable diff fails closed below
+  }
+  if (!Array.isArray(changed))
+    return {
+      ok: false,
+      code: 'diff-unread',
+      reason: 'its branch diff against the base could not be read, so it is not parked (fail closed)',
+      first,
+      waits,
+    };
+  const hit = [];
+  for (const w of blocked ?? [])
+    for (const f of changed)
+      if ((w?.owned_files ?? []).some((g) => C.fileOverlap(f, g)) && !hit.some((h) => h.file === f)) hit.push({ file: f, by: w.id });
+  if (hit.length)
+    return {
+      ok: false,
+      code: 'contested',
+      reason: `its branch has unmerged changes to ${named(hit.map((h) => h.file))}, which ${named([...new Set(hit.map((h) => h.by))])} would own, so it keeps them while it waits on ${first.id}`,
+      first,
+      waits,
+    };
+  return { ok: true, code: 'ok', reason: `waits on ${first.id}`, first, waits };
+}
+
+/** The guard codes that give an AUTO-PARK HELD line (a short wait or no wait is quiet). */
+const HELD_CODES = new Set(['start-unknown', 'diff-unread', 'contested']);
+
+/**
+ * The parks and the held parks now: { park: [{ id, why, ids, blocked, files, reason }], held: [{ id, code, reason }] },
+ * in queue order. `blocked` the waiting tasks its claim blocks (conflictPart of the waiter against it), `files` the
+ * files named in those conflicts; `held` the tasks parkGuard stopped with a line to give.
+ */
+function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged = null } = {}) {
   const tasks = queue?.tasks ?? [];
   const opts = { now, heldIds: asSet([...heldIds]), busy: asSet([...busy]) };
   const waiting = waitingTasks(tasks, opts);
-  if (!waiting.length) return [];
+  const held = [];
+  if (!waiting.length) return { park: [], held };
   const parts = { resolved: new Set(queue?.resolved ?? []), question: queue?.question ?? {} };
+  const cache = new Map();
+  const diff = typeof unmerged === 'function'
+    ? (o) => {
+        if (!cache.has(o.id)) cache.set(o.id, unmerged(o));
+        return cache.get(o.id);
+      }
+    : null;
   const out = [];
   for (const o of tasks) {
     if (!parkable(o, opts)) continue;
@@ -137,10 +216,32 @@ function parkPlan(queue, { now = Date.now(), heldIds = [], busy = [] } = {}) {
       if (!files.includes(k.name)) files.push(k.name);
     }
     if (!blocked.length) continue;
+    const blockedTasks = waiting.filter((w) => blocked.includes(w.id));
+    const also = wait.ids.filter((id) => id.startsWith(AS.PREFIX));
+    const g = parkGuard(o, blockedTasks, { now, ...parts, unmerged: diff, also });
+    if (!g.ok) {
+      if (HELD_CODES.has(g.code)) held.push({ id: o.id, code: g.code, reason: g.reason });
+      continue;
+    }
     const reason = cut(`waits on the owner (${wait.why.join('; ')}); its claim blocked ${named(blocked)}`, REASON_MAX);
     out.push({ id: o.id, why: wait.why, ids: wait.ids, blocked, files, reason });
   }
-  return out;
+  return { park: out, held };
+}
+
+/**
+ * The tasks to park now: [{ id, why, ids, blocked, files, reason }], in queue order (planParks without the held list).
+ * @param {object} queue
+ * @param {{ now?: number, heldIds?: Iterable<string>, busy?: Iterable<string>,
+ *   unmerged?: ((o: object) => string[]|null)|null }} [facts] `unmerged` missing: nothing is parked (fail closed)
+ */
+function parkPlan(queue, facts = {}) {
+  return planParks(queue, facts).park;
+}
+
+/** AUTO-UNBLOCK-2: the pulse line for a park the guard stopped (display). */
+function heldLine(h) {
+  return `AUTO-PARK HELD ${h.id}: not parked: ${h.reason}.`;
 }
 
 /**
@@ -334,19 +435,21 @@ function unreadLine(ids) {
  * @param {object} queue
  * @param {{ now?: number, heldIds?: Iterable<string>, busy?: Iterable<string>|(() => Iterable<string>), cli?: string,
  *   gone?: { id: string, attempt: string, sign?: string }[]|null, gateWaiting?: Iterable<string>,
- *   unknown?: Iterable<string> }} [facts] `gone` null: the GONE facts could not be read (no mark changes); `unknown`:
- *   the tasks the facts left out (the owner holds them), whose marks stay.
+ *   unknown?: Iterable<string>, unmerged?: ((o: object) => string[]|null)|null }} [facts] `gone` null: the GONE facts
+ *   could not be read (no mark changes); `unknown`: the tasks the facts left out (the owner holds them), whose marks
+ *   stay; `unmerged`: the branch diff reader of parkGuard (missing: nothing is parked, an AUTO-PARK HELD line says why).
  */
 function step(
   queue,
-  { now = Date.now(), heldIds = [], busy = [], cli = 'ravenseat', gone = null, gateWaiting = [], unknown = [] } = {},
+  { now = Date.now(), heldIds = [], busy = [], cli = 'ravenseat', gone = null, gateWaiting = [], unknown = [], unmerged = null } = {},
 ) {
   const iso = new Date(now).toISOString();
   if (typeof busy === 'function') busy = busy();
   const gm = markGone(queue, gone, { now: iso, gateWaiting, unknown, detail: true });
   const marks = gm.changed;
   const cont = continuePlan(queue, { now: iso });
-  const parked = applyPark(queue, parkPlan(queue, { now, heldIds, busy }), { now: iso });
+  const plan = planParks(queue, { now, heldIds, busy, unmerged });
+  const parked = applyPark(queue, plan.park, { now: iso });
   const rows = [
     ...cont.continued.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'owner wait over; claims its files again' })),
     ...cont.waits.map((w) => ({ id: w.id, event: CONTINUE_EVENT, remark: `owner wait over; stays parked: ${w.text}` })),
@@ -360,6 +463,7 @@ function step(
       ...gm.cleared.map((c) => clearedLine(c, { cli })),
       ...continueLines(cont, { cli }),
       ...parked.map(parkLine),
+      ...plan.held.map(heldLine),
     ],
     rows,
   };
@@ -370,7 +474,9 @@ module.exports = {
   PARK_EVENT,
   CONTINUE_EVENT,
   ownerWaitOf,
+  parkGuard,
   parkPlan,
+  heldLine,
   applyPark,
   continuePlan,
   continueLines,

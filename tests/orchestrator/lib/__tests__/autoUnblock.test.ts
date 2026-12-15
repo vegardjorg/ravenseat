@@ -47,14 +47,32 @@ const review = (id: string, extra: Record<string, unknown> = {}) =>
 
 const waiter = (id = 'W1') => task(id, { owned_files: ['lib/shared.ts'] });
 
-const queueWith = (tasks: any[], extra: Record<string, unknown> = {}) => ({
-  tasks,
-  resolved: [] as string[],
-  question: {} as Record<string, unknown>,
-  projects: {},
-  limits: { maxConcurrent: 20, maxPerDomain: 5 },
-  ...extra,
-});
+// AUTO-UNBLOCK-2: a park needs an owner wait over 30 min with a recorded start, so every owner card in these fixtures
+// (waiting_on, merge_waiting_on and the given question cards) gets `time` an hour ago unless it names its own. Pass
+// `{ timed: false }` for a queue whose cards record no start.
+const WAIT_START = ago(60);
+const queueWith = (tasks: any[], { timed = true, ...extra }: Record<string, any> = {}) => {
+  const question: Record<string, any> = { ...(extra.question ?? {}) };
+  if (timed) {
+    for (const o of tasks)
+      for (const id of [...(o.waiting_on ?? []), ...(o.merge_waiting_on ?? [])])
+        if (!question[id]) question[id] = { type: 'question', text: 'x' };
+    for (const [id, card] of Object.entries(question)) if (card && !card.time) question[id] = { ...card, time: WAIT_START };
+  }
+  return {
+    tasks,
+    resolved: [] as string[],
+    projects: {},
+    limits: { maxConcurrent: 20, maxPerDomain: 5 },
+    ...extra,
+    question,
+  };
+};
+
+// AUTO-UNBLOCK-2: the branch diff reader is a fact; by default the branch changes no contested file.
+const noDiff = () => [];
+const stepF = (q: any, facts: Record<string, unknown> = {}) => AU.step(q, { unmerged: noDiff, ...facts });
+const planF = (q: any, facts: Record<string, unknown> = {}) => AU.parkPlan(q, { unmerged: noDiff, ...facts });
 
 const byId = (q: any, id: string) => q.tasks.find((o: any) => o.id === id);
 
@@ -76,7 +94,7 @@ describe('item 1: a review task waiting on the owner is parked when its claim bl
       question: { 'hold-ks-s9': { type: 'question', text: 'Merge?' } },
     });
     expect(L.blockers(byId(q, 'W1'), q.tasks, q.resolved)).toEqual(['file lib/shared.ts is owned by KS-S9']);
-    const r = AU.step(q, { now: NOW });
+    const r = stepF(q, { now: NOW });
     expect(r.changed).toBe(true);
     const o = byId(q, 'KS-S9');
     expect(o.parked).toMatchObject({ by: 'auto-unblock', wait_on: ['hold-ks-s9'] });
@@ -95,7 +113,7 @@ describe('item 1: a review task waiting on the owner is parked when its claim bl
   it('an away-mode merge stop (stop-<id>-<kind>, JAM-7) parks it', () => {
     readers();
     const q = queueWith([review('JAM-9'), waiter()], { question: { 'stop-JAM-9-gate-red': { type: 'question', text: 'x' } } });
-    AU.step(q, { now: NOW });
+    stepF(q, { now: NOW });
     expect(byId(q, 'JAM-9').parked).toMatchObject({ by: 'auto-unblock', wait_on: ['stop-JAM-9-gate-red'] });
     expect(byId(q, 'JAM-9').parked.reason).toMatch(/away-mode stop gate-red/);
     expect(L.blockers(byId(q, 'W1'), q.tasks, [])).toEqual([]);
@@ -105,16 +123,16 @@ describe('item 1: a review task waiting on the owner is parked when its claim bl
     readers();
     const block = { code: 'track-question', from: ago(240), registered: ['tq-1'] };
     const q1 = queueWith([review('T', { blocks: [block] }), waiter()]);
-    expect(AU.parkPlan(q1, { now: NOW }).map((p: any) => p.id)).toEqual(['T']);
+    expect(planF(q1, { now: NOW }).map((p: any) => p.id)).toEqual(['T']);
     const q2 = queueWith([review('T', { waiting_on: ['oq-1'] }), waiter()]);
-    expect(AU.parkPlan(q2, { now: NOW })[0]).toMatchObject({ id: 'T', ids: ['oq-1'], blocked: ['W1'], files: ['lib/shared.ts'] });
+    expect(planF(q2, { now: NOW })[0]).toMatchObject({ id: 'T', ids: ['oq-1'], blocked: ['W1'], files: ['lib/shared.ts'] });
   });
 
   it('nothing is parked without an owner wait, a blocked waiter, or when the task is live, held, busy or parked', () => {
     readers();
     const hold = { merge_waiting_on: ['h1'] };
     const plan = (tasks: any[], facts: Record<string, unknown> = {}) =>
-      AU.parkPlan(queueWith(tasks), { now: NOW, ...facts }).map((p: any) => p.id);
+      planF(queueWith(tasks), { now: NOW, ...facts }).map((p: any) => p.id);
     expect(plan([review('A', hold), waiter()])).toEqual(['A']);
     expect(plan([review('A'), waiter()])).toEqual([]); // no owner wait
     expect(plan([review('A', hold), task('W1', { owned_files: ['lib/other.ts'] })])).toEqual([]); // blocks nobody
@@ -125,7 +143,7 @@ describe('item 1: a review task waiting on the owner is parked when its claim bl
     expect(plan([review('A', hold), waiter()], { busy: ['A'] })).toEqual([]);
     expect(plan([review('A', hold), waiter()], { heldIds: ['A'] })).toEqual([]);
     // An answered question is no wait.
-    expect(AU.parkPlan({ ...queueWith([review('A', hold), waiter()]), resolved: ['h1'] }, { now: NOW })).toEqual([]);
+    expect(planF({ ...queueWith([review('A', hold), waiter()]), resolved: ['h1'] }, { now: NOW })).toEqual([]);
   });
 });
 
@@ -135,17 +153,17 @@ describe('item 2: when the owner answers, the task is continued, or stays parked
     const q = queueWith([review('KS-S9', { merge_waiting_on: ['hold-ks-s9'] }), waiter()], {
       question: { 'hold-ks-s9': { type: 'question', text: 'Merge?' } },
     });
-    AU.step(q, { now: NOW });
+    stepF(q, { now: NOW });
     return q;
   };
 
   it('stays parked while the question is open; continued once it is answered, its claim back', () => {
     const q = parkedQueue();
-    expect(AU.step(q, { now: NOW }).changed).toBe(false);
+    expect(stepF(q, { now: NOW }).changed).toBe(false);
     q.resolved.push('hold-ks-s9');
     // The waiter started meanwhile and finished; nothing else holds the file.
     byId(q, 'W1').status = 'done';
-    const r = AU.step(q, { now: NOW + 1000 });
+    const r = stepF(q, { now: NOW + 1000 });
     expect(byId(q, 'KS-S9').parked).toBeUndefined();
     expect(r.lines).toEqual([expect.stringMatching(/^AUTO-CONTINUE KS-S9: the owner's wait is over; it claims its files again\./)]);
     expect(r.rows).toEqual([expect.objectContaining({ id: 'KS-S9', event: 'auto-continued' })]);
@@ -156,7 +174,7 @@ describe('item 2: when the owner answers, the task is continued, or stays parked
     const q = parkedQueue();
     q.resolved.push('hold-ks-s9');
     byId(q, 'W1').status = 'running'; // the waiter started on the released file
-    const r = AU.step(q, { now: NOW + 1000 });
+    const r = stepF(q, { now: NOW + 1000 });
     const o = byId(q, 'KS-S9');
     expect(o.parked).toMatchObject({ by: 'auto-unblock', reclaim: { with: 'W1' } });
     expect(o.parked.reason).toMatch(/^answered; waits for W1/);
@@ -166,7 +184,7 @@ describe('item 2: when the owner answers, the task is continued, or stays parked
     // Still released: it steals nothing from W1.
     expect(L.releasedNow(o)).toBe(true);
     // The next step does not repeat the line; fill (reclaimReady) claims it once W1 is done.
-    expect(AU.step(q, { now: NOW + 2000 }).lines).toEqual([]);
+    expect(stepF(q, { now: NOW + 2000 }).lines).toEqual([]);
     byId(q, 'W1').status = 'done';
     expect(L.reclaimReady(q)).toEqual(['KS-S9']);
     expect(o.parked).toBeUndefined();
@@ -175,10 +193,10 @@ describe('item 2: when the owner answers, the task is continued, or stays parked
   it('an away stop answered by the owner continues the task', () => {
     readers();
     const q = queueWith([review('JAM-9'), waiter()], { question: { 'stop-JAM-9-red-base': { type: 'question', text: 'x' } } });
-    AU.step(q, { now: NOW });
+    stepF(q, { now: NOW });
     q.resolved.push('stop-JAM-9-red-base');
     byId(q, 'W1').status = 'done';
-    AU.step(q, { now: NOW + 1000 });
+    stepF(q, { now: NOW + 1000 });
     expect(byId(q, 'JAM-9').parked).toBeUndefined();
   });
 
@@ -188,14 +206,14 @@ describe('item 2: when the owner answers, the task is continued, or stays parked
     o.resumed = [{ round: 2, reason: 'fix', time: new Date(NOW + 500).toISOString() }];
     expect(C.autoParkResumed(o, NOW + 1000)).toBe(true);
     expect(L.releasedNow(o, NOW + 1000)).toBe(false);
-    AU.step(q, { now: NOW + 1000 });
+    stepF(q, { now: NOW + 1000 });
     expect(o.parked).toBeUndefined();
   });
 
   it('an owner park is never lifted by the step', () => {
     readers();
     const q = queueWith([review('A', { parked: { by: 'owner', at: ago(5) } }), waiter()]);
-    expect(AU.step(q, { now: NOW }).changed).toBe(false);
+    expect(stepF(q, { now: NOW }).changed).toBe(false);
     expect(byId(q, 'A').parked.by).toBe('owner');
   });
 });
@@ -263,12 +281,12 @@ describe('item 4: a running attempt whose agent is gone (the GONE rule) does not
     C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/shared.ts'] }));
     const q = queueWith([review('R', { owned_files: owned, attempts: [running(90)] })]);
     expect(C.claimOf(byId(q, 'R'), NOW)).toHaveLength(3);
-    expect(AU.step(q, { now: NOW, gone }).changed).toBe(true);
+    expect(stepF(q, { now: NOW, gone }).changed).toBe(true);
     expect(byId(q, 'R').attempts[0].gone).toMatchObject({ sign: 'launched-dead' });
     expect(C.liveAttempt(byId(q, 'R'), NOW)).toBe(false);
     expect(C.claimOf(byId(q, 'R'), NOW)).toEqual(['lib/shared.ts']);
     // The agent shows life again (no longer in the gone list): the mark goes, the full claim is back.
-    AU.step(q, { now: NOW + 1000, gone: [] });
+    stepF(q, { now: NOW + 1000, gone: [] });
     expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
     expect(C.claimOf(byId(q, 'R'), NOW)).toHaveLength(3);
   });
@@ -276,14 +294,14 @@ describe('item 4: a running attempt whose agent is gone (the GONE rule) does not
   it('a live track waiting for or running a long gate keeps its claim; a cloud task too; another attempt is not marked', () => {
     C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/shared.ts'] }));
     const q = queueWith([review('R', { owned_files: owned, attempts: [running(90)] })]);
-    AU.step(q, { now: NOW, gone, gateWaiting: ['R'] });
+    stepF(q, { now: NOW, gone, gateWaiting: ['R'] });
     expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
     expect(C.claimOf(byId(q, 'R'), NOW)).toHaveLength(3);
     const cloud = queueWith([review('R', { owned_files: owned, cloud: { id: 'c1' }, attempts: [running(90)] })]);
-    AU.step(cloud, { now: NOW, gone });
+    stepF(cloud, { now: NOW, gone });
     expect(byId(cloud, 'R').attempts[0].gone).toBeUndefined();
     const other = queueWith([review('R', { owned_files: owned, attempts: [running(90, { id: 'a3' })] })]);
-    AU.step(other, { now: NOW, gone });
+    stepF(other, { now: NOW, gone });
     expect(byId(other, 'R').attempts[0].gone).toBeUndefined();
   });
 
@@ -304,7 +322,7 @@ describe('fix round 1: a parked task never claims files another task took', () =
   it('resume of an auto-parked task refuses while another task holds its file, even when its diff cannot be read', () => {
     readers(); // the branch diff cannot be read: claimShrunk is false
     const q = queueWith([review('KS-S9', { merge_waiting_on: ['h'] }), waiter()], { question: { h: { type: 'question' } } });
-    AU.step(q, { now: NOW });
+    stepF(q, { now: NOW });
     expect(byId(q, 'KS-S9').parked?.by).toBe('auto-unblock');
     byId(q, 'W1').status = 'running'; // the waiter took lib/shared.ts
     expect(C.resumeClaimRefusal(byId(q, 'KS-S9'), q.tasks, NOW)).toMatch(/^KS-S9: cannot resume: file lib\/shared\.ts is owned by W1 .*parked/);
@@ -315,7 +333,7 @@ describe('fix round 1: a parked task never claims files another task took', () =
   it('a task busy in a receive or merge run under the lock is never parked (busy read inside the step)', () => {
     readers();
     const q = queueWith([review('A', { merge_waiting_on: ['h1'] }), waiter()]);
-    expect(AU.step(q, { now: NOW, busy: () => ['A'] }).changed).toBe(false);
+    expect(stepF(q, { now: NOW, busy: () => ['A'] }).changed).toBe(false);
     expect(byId(q, 'A').parked).toBeUndefined();
   });
 });
@@ -330,7 +348,7 @@ describe('fix round 2: a gone mark that goes never lets two tasks hold one file'
     const q = queueWith([review('R', { merge_waiting_on: ['h'], attempts: [running()] }), waiter()], {
       question: { h: { type: 'question' } },
     });
-    AU.step(q, { now: NOW, gone });
+    stepF(q, { now: NOW, gone });
     expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
     expect(byId(q, 'R').parked?.by).toBe('auto-unblock');
     byId(q, 'W1').status = 'running';
@@ -342,10 +360,10 @@ describe('fix round 2: a gone mark that goes never lets two tasks hold one file'
     const q = parkedGone();
     expect(AU.markGone(q, null, { now: ago(0) })).toBe(0);
     expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
-    AU.step(q, { now: NOW + 1000, gone: null });
+    stepF(q, { now: NOW + 1000, gone: null });
     expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
     // Held by the owner: the pulse leaves it out of the facts (`seen`), so it is unknown, not alive.
-    AU.step(q, { now: NOW + 2000, gone: [], unknown: ['R'] });
+    stepF(q, { now: NOW + 2000, gone: [], unknown: ['R'] });
     expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
     expect(byId(q, 'R').parked?.by).toBe('auto-unblock');
     expect(both(q)).toBe(false);
@@ -355,15 +373,15 @@ describe('fix round 2: a gone mark that goes never lets two tasks hold one file'
     C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/R.ts'] }));
     // Not parked (no owner wait): R holds only its diff while marked; W1 started on lib/shared.ts meanwhile.
     const q = queueWith([review('R', { attempts: [running()] }), waiter()]);
-    AU.step(q, { now: NOW, gone });
+    stepF(q, { now: NOW, gone });
     byId(q, 'W1').status = 'running';
-    const r = AU.step(q, { now: NOW + 1000, gone: [] });
+    const r = stepF(q, { now: NOW + 1000, gone: [] });
     expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
     expect(r.lines).toEqual([expect.stringMatching(/^GONE MARK KEPT R: .*file lib\/shared\.ts is owned by W1/)]);
     expect(C.effectiveClaims(byId(q, 'R'))).not.toContain('lib/shared.ts');
     // W1 is done: the mark goes, R holds its full claim again.
     byId(q, 'W1').status = 'done';
-    AU.step(q, { now: NOW + 2000, gone: [] });
+    stepF(q, { now: NOW + 2000, gone: [] });
     expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
     expect(C.effectiveClaims(byId(q, 'R'))).toContain('lib/shared.ts');
   });
@@ -374,12 +392,12 @@ describe('fix round 2: a gone mark that goes never lets two tasks hold one file'
     delete o.attempts[0].gone; // the mark went some other way: the attempt is live again
     expect(C.autoParkResumed(o, NOW + 1000)).toBe(false);
     expect(C.releasedNow(o, NOW + 1000)).toBe(true);
-    AU.step(q, { now: NOW + 1000, gone: [] });
+    stepF(q, { now: NOW + 1000, gone: [] });
     expect(o.parked?.by).toBe('auto-unblock');
     expect(both(q)).toBe(false);
     // The owner answers: continuePlan claims through claimConflict and waits for W1.
     q.resolved.push('h');
-    const r = AU.step(q, { now: NOW + 2000, gone: [] });
+    const r = stepF(q, { now: NOW + 2000, gone: [] });
     expect(o.parked).toMatchObject({ reclaim: { with: 'W1' } });
     expect(r.lines.some((l: string) => /^AUTO-CONTINUE WAITS R:/.test(l))).toBe(true);
     expect(both(q)).toBe(false);
@@ -392,7 +410,7 @@ describe('fix round 2: a gone mark that goes never lets two tasks hold one file'
     const q = parkedGone();
     // A pulse after the agent showed life, W1 running: the park releases R's files now, but a park can end, so the mark
     // stays through the claim check (round 3), and the park stays until the owner answers.
-    const r = AU.step(q, { now: NOW + 1000, gone: [] });
+    const r = stepF(q, { now: NOW + 1000, gone: [] });
     expect(byId(q, 'R').attempts[0].gone).toMatchObject({ kept: ['lib/shared.ts'] });
     expect(byId(q, 'R').parked?.by).toBe('auto-unblock');
     expect(r.lines).toEqual([expect.stringMatching(/^GONE MARK KEPT R: .*lib\/shared\.ts stay released until W1 is done/)]);
@@ -403,7 +421,7 @@ describe('fix round 2: a gone mark that goes never lets two tasks hold one file'
   it('resume --reason context of a gone-marked task whose diff cannot be read is refused while another holds its file', () => {
     readers();
     const q = queueWith([review('R', { attempts: [running()] }), waiter()]);
-    AU.step(q, { now: NOW, gone });
+    stepF(q, { now: NOW, gone });
     byId(q, 'W1').status = 'running';
     expect(C.resumeClaimRefusal(byId(q, 'R'), q.tasks, NOW)).toMatch(/^R: cannot resume: file lib\/shared\.ts is owned by W1/);
     byId(q, 'W1').status = 'done';
@@ -420,7 +438,7 @@ describe('fix round 3: a kept gone mark keeps the files a task still needs, and 
     const to = new Date(NOW + 60_000).toISOString();
     const q = queueWith([review('R', { parked: { by: 'owner', at: ago(5), to }, attempts: [marked()] }), waiter()]);
     byId(q, 'W1').status = 'running'; // W1 took lib/shared.ts while R was parked
-    AU.step(q, { now: NOW, gone: [] }); // the agent shows life
+    stepF(q, { now: NOW, gone: [] }); // the agent shows life
     expect(byId(q, 'R').attempts[0].gone).toMatchObject({ kept: ['lib/shared.ts'] });
     // The park's `to` passes: R holds its other files, never lib/shared.ts.
     expect(C.effectiveClaims(byId(q, 'R'), { now: NOW + 120_000 })).toEqual(['lib/R.ts']);
@@ -436,13 +454,13 @@ describe('fix round 3: a kept gone mark keeps the files a task still needs, and 
     byId(q, 'W1').status = 'running';
     // While gone: only the diff is held, so W2 could start.
     expect(C.conflictPart(byId(q, 'W2'), byId(q, 'R'))).toBeNull();
-    const r = AU.step(q, { now: NOW, gone: [] });
+    const r = stepF(q, { now: NOW, gone: [] });
     expect(r.lines[0]).toMatch(/^GONE MARK KEPT R: .*it holds its other owned files, and lib\/shared\.ts stay released until W1 is done/);
     expect(C.effectiveClaims(byId(q, 'R'))).toEqual(['lib/R.ts', 'lib/other.ts']);
     expect(C.conflictPart(byId(q, 'W2'), byId(q, 'R'))).toMatchObject({ name: 'lib/other.ts', with: 'R' });
     // The next pulse with the same conflict writes nothing; gone again: back to the diff alone.
-    expect(AU.step(q, { now: NOW + 1000, gone: [] }).changed).toBe(false);
-    AU.step(q, { now: NOW + 2000, gone: [{ id: 'R', attempt: 'a2', sign: 'launched-dead' }] });
+    expect(stepF(q, { now: NOW + 1000, gone: [] }).changed).toBe(false);
+    stepF(q, { now: NOW + 2000, gone: [{ id: 'R', attempt: 'a2', sign: 'launched-dead' }] });
     expect(byId(q, 'R').attempts[0].gone.kept).toBeUndefined();
     expect(C.effectiveClaims(byId(q, 'R'))).toEqual(['lib/R.ts']);
   });
@@ -450,11 +468,11 @@ describe('fix round 3: a kept gone mark keeps the files a task still needs, and 
   it('item 3: the facts could not be read: one GONE FACTS UNREADABLE line names the frozen marks', () => {
     readers();
     const q = queueWith([review('R', { attempts: [marked()] })]);
-    expect(AU.step(q, { now: NOW, gone: null }).lines).toEqual([
+    expect(stepF(q, { now: NOW, gone: null }).lines).toEqual([
       'GONE FACTS UNREADABLE: the GONE check could not be read this pulse; the gone marks stay as they are: R.',
     ]);
     expect(byId(q, 'R').attempts[0].gone).toBeTruthy();
-    expect(AU.step(queueWith([review('S')]), { now: NOW, gone: null }).lines).toEqual([]);
+    expect(stepF(queueWith([review('S')]), { now: NOW, gone: null }).lines).toEqual([]);
   });
 
   it('item 4: a parked task whose agent comes back and whose files are free: GONE MARK CLEARED, still parked', () => {
@@ -462,7 +480,7 @@ describe('fix round 3: a kept gone mark keeps the files a task still needs, and 
     const q = queueWith([review('R', { parked: { by: 'auto-unblock', at: ago(5), reason: 'x' }, merge_waiting_on: ['h'], attempts: [marked()] })], {
       question: { h: { type: 'question' } },
     });
-    const r = AU.step(q, { now: NOW, gone: [] });
+    const r = stepF(q, { now: NOW, gone: [] });
     expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
     expect(byId(q, 'R').parked?.by).toBe('auto-unblock');
     expect(r.lines).toEqual([
@@ -498,7 +516,7 @@ describe('fix round 4: a kept mark is a live agent; the cleared line only while 
       { question: { h: { type: 'question' } } },
     );
     byId(q, 'W1').status = 'running';
-    const r = AU.step(q, { now: NOW, gone: [] }); // the agent revives
+    const r = stepF(q, { now: NOW, gone: [] }); // the agent revives
     const o = byId(q, 'R');
     expect(o.attempts[0].gone).toMatchObject({ kept: ['lib/shared.ts'] });
     expect(o.parked).toBeUndefined();
@@ -520,13 +538,102 @@ describe('fix round 4: a kept mark is a live agent; the cleared line only while 
   it('item 2: GONE MARK CLEARED says "stays parked" only while the park releases (an owner park past its `to` says nothing)', () => {
     readers();
     const q = queueWith([review('R', { parked: { by: 'owner', at: ago(10), to: ago(1) }, attempts: [marked()] })]);
-    const r = AU.step(q, { now: NOW, gone: [] });
+    const r = stepF(q, { now: NOW, gone: [] });
     expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
     expect(r.lines).toEqual([]);
     const live = queueWith([review('S', { parked: { by: 'owner', at: ago(10) }, attempts: [{ ...marked() }] })]);
-    expect(AU.step(live, { now: NOW, gone: [] }).lines).toEqual([
+    expect(stepF(live, { now: NOW, gone: [] }).lines).toEqual([
       'GONE MARK CLEARED S: its agent is alive again; it stays parked (its files released) until ravenseat continue S.',
     ]);
+  });
+});
+
+describe('AUTO-UNBLOCK-2: a park waits 30 min and never takes a file the branch still changes', () => {
+  const AH = require('../../../../plugin/scripts/orchestrator/lib/autonomyHold') as any;
+  const held = (min: number | null, facts: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
+    readers();
+    const card = min == null ? { type: 'question', text: 'Merge?' } : { type: 'question', text: 'Merge?', time: ago(min) };
+    const q = queueWith([review('KS', { merge_waiting_on: ['h1'] }), waiter()], {
+      question: { h1: card },
+      ...(min == null ? { timed: false } : {}),
+      ...extra,
+    });
+    return { q, r: AU.step(q, { now: NOW, ...facts }) };
+  };
+
+  it('does not park a task that waited 5 min; parks it after 31 min (OWNER_WAIT_MIN of autonomyHold.js)', () => {
+    expect(AH.OWNER_WAIT_MIN).toBe(30);
+    const short = held(5, { unmerged: noDiff });
+    expect(byId(short.q, 'KS').parked).toBeUndefined();
+    expect(short.r).toMatchObject({ changed: false, lines: [] }); // a short wait is quiet
+    const long = held(31, { unmerged: noDiff });
+    expect(byId(long.q, 'KS').parked).toMatchObject({ by: 'auto-unblock', wait_on: ['h1'] });
+    expect(long.r.lines).toEqual([expect.stringMatching(/^AUTO-PARK KS: /)]);
+    // The block start counts the same way (a track question block from 5 min and 31 min ago).
+    const block = (min: number) => ({ code: 'track-question', from: ago(min), registered: ['tq-1'] });
+    expect(planF(queueWith([review('T', { blocks: [block(5)] }), waiter()]), { now: NOW })).toEqual([]);
+    expect(planF(queueWith([review('T', { blocks: [block(31)] }), waiter()]), { now: NOW }).map((p: any) => p.id)).toEqual(['T']);
+  });
+
+  it('does not park when the branch changes the contested file; parks when it changes only its own files', () => {
+    const hit = held(60, { unmerged: () => ['lib/shared.ts', 'lib/KS.ts'] });
+    expect(byId(hit.q, 'KS').parked).toBeUndefined();
+    expect(hit.r.changed).toBe(false);
+    expect(hit.r.lines).toEqual([
+      'AUTO-PARK HELD KS: not parked: its branch has unmerged changes to lib/shared.ts, which W1 would own, so it keeps them while it waits on h1.',
+    ]);
+    expect(L.blockers(byId(hit.q, 'W1'), hit.q.tasks, [])).toEqual(['file lib/shared.ts is owned by KS']);
+    const own = held(60, { unmerged: () => ['lib/KS.ts'] });
+    expect(byId(own.q, 'KS').parked).toMatchObject({ by: 'auto-unblock' });
+  });
+
+  it('an unreadable diff parks nothing (null, a throw, or no reader at all), with a line saying why', () => {
+    const why = 'AUTO-PARK HELD KS: not parked: its branch diff against the base could not be read, so it is not parked (fail closed).';
+    for (const facts of [{ unmerged: () => null }, { unmerged: () => { throw new Error('git'); } }, {}]) {
+      const { q, r } = held(60, facts);
+      expect(byId(q, 'KS').parked).toBeUndefined();
+      expect(r.lines).toEqual([why]);
+    }
+  });
+
+  it('a wait whose start is not recorded parks nothing, with a line; the diff is not read then', () => {
+    let reads = 0;
+    const { q, r } = held(null, { unmerged: () => { reads++; return []; } });
+    expect(byId(q, 'KS').parked).toBeUndefined();
+    expect(r.lines).toEqual(['AUTO-PARK HELD KS: not parked: the start of its owner wait (h1) is not recorded, so it is not parked (fail closed).']);
+    expect(reads).toBe(0);
+  });
+
+  it('an away stop is timed by the added_at the registry stamps (awayStops questionFile through setQuestion)', () => {
+    readers();
+    const AS = require('../../../../plugin/scripts/orchestrator/lib/awayStops') as any;
+    const stop = { task: 'JAM-9', kind: 'gate-red', override: 'ravenseat merge JAM-9 --x', stopLine: 'STOP: red.', tip: null, exitCode: 1 };
+    const registered = (min: number) => {
+      const q = queueWith([review('JAM-9'), waiter()], { timed: false });
+      const file = AS.questionFile([stop], q.question);
+      expect(Object.values(file).every((c: any) => !('time' in c) && !('added_at' in c))).toBe(true); // stopItem writes no time
+      const s = L.setQuestion(q, file, ago(min));
+      expect(s.error).toEqual([]);
+      expect(q.question['stop-JAM-9-gate-red'].added_at).toBe(ago(min));
+      return q;
+    };
+    expect(planF(registered(5), { now: NOW })).toEqual([]);
+    expect(planF(registered(31), { now: NOW }).map((p: any) => p.id)).toEqual(['JAM-9']);
+    // No stamp at all (a card written by hand): fail closed, with the line.
+    const bare = queueWith([review('JAM-9'), waiter()], { timed: false, question: { 'stop-JAM-9-gate-red': { type: 'question', text: 'x' } } });
+    expect(stepF(bare, { now: NOW }).lines).toEqual([expect.stringMatching(/^AUTO-PARK HELD JAM-9: .*is not recorded/)]);
+  });
+
+  it('parkGuard is the one rule: its codes for wait, start, diff and contested file', () => {
+    const o = review('G', { merge_waiting_on: ['h'] });
+    const w = waiter();
+    const g = (facts: Record<string, unknown>) => AU.parkGuard(o, [w], { now: NOW, ...facts }).code;
+    expect(g({ question: {} })).toBe('start-unknown');
+    expect(g({ question: { h: { time: ago(5) } }, unmerged: noDiff })).toBe('short');
+    expect(g({ question: { h: { time: ago(31) } } })).toBe('diff-unread');
+    expect(g({ question: { h: { time: ago(31) } }, unmerged: () => ['lib/shared.ts'] })).toBe('contested');
+    expect(g({ question: { h: { time: ago(31) } }, unmerged: noDiff })).toBe('ok');
+    expect(g({ question: { h: { time: ago(31) } }, resolved: ['h'], unmerged: noDiff })).toBe('none');
   });
 });
 

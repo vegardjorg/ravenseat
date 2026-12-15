@@ -17,7 +17,8 @@
 //      (a constant, not a setting), while at least one waiting task is blocked only by this task's files, is parked with
 //      `parked: { by: 'autonomy', at, reason: 'waits on <id>', wait_on }` (PARK-RELEASE-1 releases its claims). Never when
 //      the task's branch has unmerged changes to a file a blocked task would own (`facts.unmerged(o)`, the branch diff
-//      against the base tip; not readable: held too, fail closed): a `hold` action whose line says why.
+//      against the base tip; not readable: held too, fail closed): a `hold` action whose line says why. Both checks are
+//      lib/autoUnblock.js parkGuard (AUTO-UNBLOCK-2), the one guard auto-unblock uses too, so the two cannot drift.
 //   3. continue (taskId, the waited-on ids): a task parked by rule 2 whose every waited-on question is resolved (and
 //      whose owner block closed) is continued with focus.js proceed (claims again, or waits via parked.reclaim, which fill
 //      takes up with reclaimReady). Only `parked.by === 'autonomy'`: a park by the owner or the orchestrator is never
@@ -55,9 +56,12 @@ const msOf = (v) => (typeof v === 'number' ? v : typeof v === 'string' ? Date.pa
 const named = (ids) => ids.slice(0, MAX_NAMED).join(', ') + (ids.length > MAX_NAMED ? ', ...' : '');
 const asSet = (x) => (x instanceof Set ? x : new Set(Array.isArray(x) ? x : []));
 
-/** The time a question card was made, when the card records one (most do not). */
+/**
+ * The time a question card was made, when the card records one. AUTO-UNBLOCK-2: `added_at` is the stamp the registry
+ * writes on every card (logic/questions.js setQuestion, so also an away stop's card through `ravenseat question --file`).
+ */
 function cardTime(card) {
-  for (const k of ['time', 'at', 'created', 'created_at', 'asked']) {
+  for (const k of ['added_at', 'time', 'at', 'created', 'created_at', 'asked']) {
     const t = msOf(card?.[k]);
     if (Number.isFinite(t)) return t;
   }
@@ -218,32 +222,22 @@ function decideHold(queue, facts = {}) {
       if (workedOn(o, live)) continue;
       const blocked = [...waiters.values()].filter((x) => x.w.id !== o.id && x.by.size === 1 && x.by.has(o.id));
       if (!blocked.length) continue;
-      const waits = ownerWaits(o, { resolved, question });
-      if (!waits.length) continue;
-      const old = waits.filter((w) => Number.isFinite(w.since) && now - w.since > OWNER_WAIT_MIN * 60_000);
-      if (!old.length) continue; // a short wait, or one whose start is not recorded (fail closed)
-      const first = old.sort((p, q) => p.since - q.since)[0];
+      // AUTO-UNBLOCK-2: the one park guard both park paths share (lib/autoUnblock.js parkGuard): the 30 min wait first
+      // (a short wait or an unrecorded start: no action, fail closed), then the idempotency key, then the branch diff.
+      const guard = (unmerged) => require('./autoUnblock.js').parkGuard(o, blocked.map((x) => x.w), { now, resolved, question, unmerged });
+      const aged = guard(() => []);
+      if (!aged.first) continue; // no wait, a short wait, or one whose start is not recorded (fail closed)
+      const first = aged.first;
+      const waits = aged.waits;
       const key = keyOf(o.id, first.id, 'park');
       const entry = done.get(key);
       if (entry) {
         actions.push({ kind: 'noop', rule: 'park', taskId: o.id, key, entry });
         continue;
       }
-      const changed = typeof facts.unmerged === 'function' ? facts.unmerged(o) : null;
-      if (!Array.isArray(changed)) {
-        actions.push({ kind: 'hold', taskId: o.id, reason: 'its branch diff against the base could not be read, so it is not parked (fail closed)' });
-        continue;
-      }
-      const hit = [];
-      for (const x of blocked)
-        for (const f of changed)
-          if ((x.w.owned_files ?? []).some((g) => C.fileOverlap(f, g)) && !hit.some((h) => h.file === f)) hit.push({ file: f, by: x.w.id });
-      if (hit.length) {
-        actions.push({
-          kind: 'hold',
-          taskId: o.id,
-          reason: `its branch has unmerged changes to ${named(hit.map((h) => h.file))}, which ${named([...new Set(hit.map((h) => h.by))])} would own, so it keeps them while it waits on ${first.id}`,
-        });
+      const g = guard(typeof facts.unmerged === 'function' ? facts.unmerged : null);
+      if (!g.ok) {
+        actions.push({ kind: 'hold', taskId: o.id, reason: g.reason });
         continue;
       }
       const ids = blocked.map((x) => x.w.id);
