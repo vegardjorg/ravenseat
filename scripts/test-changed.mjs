@@ -3803,7 +3803,8 @@ function prepush({ ref, list }) {
     return 2;
   }
   // The pick and the run read the work tree: on a dirty tree they would test something other than the committed tip.
-  // A --list runs nothing, so it may look at a dirty tree.
+  // A --list runs nothing, so it may look at a dirty tree. Dirty: a tracked change, or an untracked file under the source
+  // folders (prepushEvidence.dirtyPaths, SOURCE_DIRS).
   const PE = require('../plugin/scripts/orchestrator/lib/prepushEvidence.js');
   const status = git(['status', '--porcelain', '--untracked-files=all']);
   const dirty = status === null ? null : PE.dirtyPaths(status);

@@ -4,7 +4,8 @@
 // Locks: with push.ciProof on and push.prepush set, a push is BLOCKED unless a green record of exactly the tip exists
 // (missing, red, timed out and another tip all block, each with the fix line); ciProof off adds nothing; push.prepush
 // unset says "not set up" and blocks nothing. The record round-trips through the data folder; a broken file is no
-// record. A dirty tree is read from git's porcelain output (tracked changes, untracked files, renames).
+// record. A dirty tree is read from git's porcelain output (tracked changes, renames, and untracked files only under the
+// source folders, so a foreign untracked folder such as .codex-attachments/ does not block a run).
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -95,6 +96,13 @@ describe('dirty tree (git status --porcelain --untracked-files=all)', () => {
   it('names tracked changes, untracked files and the new side of a rename; a clean tree is empty', () => {
     expect(PE.dirtyPaths('')).toEqual([]);
     expect(PE.dirtyPaths(' M scripts/a.mjs\n?? tests/new.test.ts\nR  old.js -> new.js\n')).toEqual(['scripts/a.mjs', 'tests/new.test.ts', 'new.js']);
+  });
+
+  it('an untracked file outside the source folders (an attachments folder, a run artifact) does not count; a tracked change anywhere does', () => {
+    const out = '?? .codex-attachments/a.png\n?? coverage/index.html\n?? notes.md\n?? plugin/x.js\n?? src/y.ts\n M README.md\r\n';
+    expect(PE.dirtyPaths(out)).toEqual(['plugin/x.js', 'src/y.ts', 'README.md']);
+    expect(PE.dirtyPaths('?? docs/a.md\n', { sourceDirs: ['docs'] })).toEqual(['docs/a.md']);
+    expect(PE.SOURCE_DIRS).toEqual(expect.arrayContaining(['plugin', 'scripts', 'tests']));
   });
 
   it('the line names at most five files and the way out', () => {

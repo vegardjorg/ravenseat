@@ -9,8 +9,9 @@
 // push.prepush set, a missing, red or other-tip record is BLOCKED with the fix line "run ravenseat prepush".
 //
 // The file: <dataFolder>/prepush-evidence.json, { v: 1, sha, ok, exit, timedOut, command, startedAt, sec }. One record,
-// the newest run; a run on another tip replaces it. Written by prepush.mjs only (the data folder is guarded against
-// queue agents' writes, as the gate evidence store).
+// the newest run; a run on another tip replaces it. Written by prepush.mjs only. The write guard (lib/writeGuard.js
+// PROTECTED) and the shell tamper check (lib/gateEvidence.js tamperReason) deny a queue agent's write of this file only
+// once their PREPUSH-1 entries are in (WIRE lines of PREPUSH-1); until then the file is NOT guarded. Like the gate evidence, it guards against mistakes and casual forgery, not a same-user attacker.
 // =============================================================
 const fs = require('node:fs');
 const path = require('node:path');
@@ -115,14 +116,25 @@ function blockedTexts(args, o = {}) {
 }
 
 /**
- * The paths of `git status --porcelain --untracked-files=all` output (tracked changes and untracked files, not ignored
- * ones): a pre-push run on a tree with any of them would test something other than the committed tip. Pure.
+ * The top folders whose untracked files make a tree dirty (the source and test folders a pre-push run loads). An
+ * untracked file elsewhere (a tool's attachments folder, a run artifact at the root) does not void a run.
  */
-function dirtyPaths(porcelain) {
-  return String(porcelain ?? '')
-    .split('\n')
-    .filter((l) => l.trim().length > 3)
-    .map((l) => l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop());
+const SOURCE_DIRS = Object.freeze(['plugin', 'scripts', 'tests', 'test', 'src', 'lib']);
+
+/**
+ * The paths of `git status --porcelain --untracked-files=all` output that make a pre-push run test something other
+ * than the committed tip: every tracked change (staged or not, a rename by its new name), and the untracked files (git
+ * leaves out the ignored ones) under one of `sourceDirs` (default SOURCE_DIRS). Pure.
+ */
+function dirtyPaths(porcelain, { sourceDirs = SOURCE_DIRS } = {}) {
+  const out = [];
+  for (const l of String(porcelain ?? '').split(/\r?\n/)) {
+    if (l.trim().length <= 3) continue;
+    const p = l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop();
+    if (l.startsWith('??') && !sourceDirs.includes(p.split('/')[0])) continue;
+    out.push(p);
+  }
+  return out;
 }
 
 /** The line a dirty tree gets: what is dirty (at most 5 named) and what to do. Pure. */
@@ -132,4 +144,4 @@ function dirtyLine(paths, what = 'pre-push') {
   return `${what}: the work tree has ${paths.length} uncommitted or untracked file(s) (${shown}${more}); commit or remove them first, so the run tests exactly the committed tip`;
 }
 
-module.exports = { FILE, DEFAULT_TIMEOUT_SEC, RUN, fileIn, commandOf, timeoutSecOf, parse, read, write, verdict, check, blockedTexts, dirtyPaths, dirtyLine };
+module.exports = { FILE, DEFAULT_TIMEOUT_SEC, RUN, SOURCE_DIRS, fileIn, commandOf, timeoutSecOf, parse, read, write, verdict, check, blockedTexts, dirtyPaths, dirtyLine };
