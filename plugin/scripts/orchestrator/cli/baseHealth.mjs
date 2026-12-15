@@ -1046,6 +1046,32 @@ function staleFixOf(c) {
   }
 }
 
+/**
+ * JAM-7B (lib/awayStops.js fileStop): while the owner is away (lib/awayMode.js awayFor), an owner-only merge stop is
+ * registered as its decide item `stop-<task>-<kind>` and merge prints `FILED <id>`, so the loop moves on. The same stop
+ * again files nothing. Called right before the stop exits; it never throws and never changes the stop itself.
+ * @param {{ id: string, text: string, exitCode?: number|null }} o text = the stop as printed
+ */
+export function fileAwayStop({ id, text, exitCode = null }) {
+  try {
+    if (!require('./lib/awayMode.js').awayFor(CONFIG, FOLDER).on) return [];
+    const AS = require('./lib/awayStops.js');
+    const fileOn = (queue) => AS.fileStop(queue, { away: true, text, exitCode, task: id, setQuestion: L.setQuestion });
+    // A cheap look first, so a stop already filed takes no lock and writes nothing. Only a task's own stop is filed (the
+    // batch merge's red-base guard runs as id "batch", which no override command can name).
+    const now = readQueueForPlan();
+    if (!(now.tasks ?? []).some((t) => t.id === id)) return [];
+    if (!Object.keys(AS.questionFile([AS.parseStop({ text, exitCode, task: id })], now.question ?? {})).length) return [];
+    const r = edit(fileOn);
+    for (const q of r.filed) console.log(`FILED ${q} (away mode: the owner decides it in the morning; ${CLI} decide)`);
+    if (r.error.length) console.log(`WARNING: the away stop item could not be registered: ${r.error.join('; ')}`);
+    return r.filed;
+  } catch (e) {
+    console.log(`WARNING: the away stop item could not be registered (${e?.message ?? e}).`);
+    return [];
+  }
+}
+
 export function guardBeforeMerge({ id, force, folder }) {
   if (!BASE_SETUP.enabled) return null;
   const tip = baseTip();
@@ -1098,12 +1124,13 @@ export function guardBeforeMerge({ id, force, folder }) {
   const current = state.current;
   if (!m.allow) {
     const by = current.made_red_by ? ` (made red by the merge of ${current.made_red_by.task})` : '';
-    console.log(
+    const text =
       `STOP: ${BASE} is red at ${short(tip)}${by}; ${id} is not merged on a red base.` +
-        (m.fixTask ? ` Merge the fix task first: ${CLI} merge ${m.fixTask}.` : ' Fix the base first.') +
-        `${current.tail_file ? ` Output tail: ${current.tail_file}.` : ''}\n` +
-        `On the owner's word only: ${CLI} merge ${id} --force-red-base (logged as "base-red-overridden"). Nothing was done.`,
-    );
+      (m.fixTask ? ` Merge the fix task first: ${CLI} merge ${m.fixTask}.` : ' Fix the base first.') +
+      `${current.tail_file ? ` Output tail: ${current.tail_file}.` : ''}\n` +
+      `On the owner's word only: ${CLI} merge ${id} --force-red-base (logged as "base-red-overridden"). Nothing was done.`;
+    console.log(text);
+    fileAwayStop({ id, text, exitCode: BH.EXIT_RED_BASE });
     process.exit(BH.EXIT_RED_BASE);
   }
   if (BH.verdict(state, tip) !== 'red') return null;

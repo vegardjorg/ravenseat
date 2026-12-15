@@ -105,6 +105,43 @@ describe('the decide item', () => {
   });
 });
 
+// JAM-7B: merge files its own owner-only stop (cli/baseHealth.mjs fileAwayStop runs fileStop under the queue lock).
+describe('fileStop', () => {
+  const NOW = '2026-12-07T03:00:00.000Z';
+  const file = (queue: { question?: Record<string, unknown> }, o: Record<string, unknown>) =>
+    AS.fileStop(queue, { setQuestion: Q.setQuestion, now: NOW, ...o });
+
+  it('a red-base stop in away mode registers one question, and a second identical stop registers none', () => {
+    const queue: { question?: Record<string, { source?: string; category?: string }> } = {};
+    const first = file(queue, { away: true, text: RED_BASE, exitCode: 9, task: 'JAM-9' });
+    expect(first).toEqual({ filed: ['stop-JAM-9-red-base'], error: [] });
+    expect(Object.keys(queue.question ?? {})).toEqual(['stop-JAM-9-red-base']);
+    expect(queue.question?.['stop-JAM-9-red-base']).toMatchObject({ source: 'away-stops', category: 'technical' });
+    const second = file(queue, { away: true, text: RED_BASE, exitCode: 9, task: 'JAM-9' });
+    expect(second).toEqual({ filed: [], error: [] });
+    expect(Object.keys(queue.question ?? {})).toHaveLength(1);
+  });
+
+  it('files nothing when the owner is not away, or when there is no owner-only stop', () => {
+    const queue: { question?: Record<string, unknown> } = {};
+    expect(file(queue, { away: false, text: RED_BASE, exitCode: 9, task: 'JAM-9' })).toEqual({ filed: [], error: [] });
+    expect(file(queue, { away: true, text: TIME_OUT, exitCode: 0, task: 'GL-7' })).toEqual({ filed: [], error: [] });
+    expect(queue.question).toBeUndefined();
+  });
+
+  it('an answered stop is not filed again', () => {
+    const queue = { question: { 'stop-GL-7-gate-red': { type: 'question', text: 'x' } }, resolved: ['stop-GL-7-gate-red'] };
+    expect(file(queue, { away: true, text: GATE_RED, task: 'GL-7' })).toEqual({ filed: [], error: [] });
+  });
+
+  it('a refused card is an error and changes nothing', () => {
+    const queue: { question?: Record<string, unknown> } = {};
+    const refuse = () => ({ set: [], error: ['bad card'] });
+    expect(AS.fileStop(queue, { away: true, text: GATE_RED, task: 'GL-7', setQuestion: refuse })).toEqual({ filed: [], error: ['bad card'] });
+    expect(queue.question).toBeUndefined();
+  });
+});
+
 describe('stopsFirst', () => {
   it('puts the away stop items first and keeps the rest in order', () => {
     const items = [{ id: 'Q-1' }, { id: 'stop-A-1-red-base' }, { id: 'Q-2' }, { id: 'stop-B-gate-red' }, { id: 'stop-light' }];

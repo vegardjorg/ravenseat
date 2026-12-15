@@ -25,7 +25,7 @@ const DELETE_TIMEOUT_MS = 60_000;
 /** `set <id> done` after a split (PARTIAL-SPLIT-1): the same child the done step runs, with an end. */
 const SPLIT_DONE_TIMEOUT_MS = 300_000;
 import { logTime, mergeBlock, readTimeLog, reviewerFindingsLines, trackReport } from '../tracks.mjs';
-import { BASE_SETUP, BH, HEALTH_FILE, heldPushLine, treeOf } from '../baseHealth.mjs';
+import { BASE_SETUP, BH, fileAwayStop, HEALTH_FILE, heldPushLine, treeOf } from '../baseHealth.mjs';
 import { logEvent } from '../events.mjs';
 import { cleanupDetachedOf, cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { tidyOptions } from '../tidy.mjs';
@@ -119,7 +119,7 @@ export function afterMerge({
     const seen = (re) => re.test(mergeOut ?? '') || res.stop.excerpt.some((l) => re.test(l));
     const foreign = seen(/OWNERSHIP:|\(owned by /);
     const hotspot = !foreign && seen(/HOTSPOT:/);
-    console.log(
+    const stopLine =
       foreign
         ? `STOP: the merge guard stopped ${branch} before the merge. The branch changes files that another active task ` +
             `owns (running, in review or picked), so it would change them under that task. Nothing was merged.`
@@ -128,8 +128,8 @@ export function afterMerge({
             `queue.config.json) that ${id} has not agreed in its hotspot_patch. Nothing was merged.`
         : `STOP: the merge guard stopped ${branch} before the merge. The branch changes protected paths ` +
             `(protectedPaths in queue.config.json: hooks, settings, agents, orchestrator scripts, the queue config, ` +
-            `package.json) that ${id} does not own. Nothing was merged.`,
-    );
+            `package.json) that ${id} does not own. Nothing was merged.`;
+    console.log(stopLine);
     if (res.stop.excerpt.length) console.log(res.stop.excerpt.map((l) => `  | ${l}`).join('\n'));
     // WIRE-MAIN-1: orchestrator commits on the track branch (applied WIRE lines) are what the guard stopped: say where they go.
     const WA = require('./lib/wiringApply.js');
@@ -144,6 +144,8 @@ export function afterMerge({
     ML.clearState(FOLDER, id);
     mergeBlock(id, 'merge-guard', foreign ? 'files another active task owns' : hotspot ? 'shared config not agreed (hotspot)' : 'protected paths the task does not own');
     logEvent(ER.mergeConflictRow({ task: id, branch, files: ER.conflictFiles(mergeOut), guard: true }));
+    // JAM-7B: in away mode the guard stop is filed as the morning decide item (FILED stop-<id>-guard).
+    fileAwayStop({ id, text: `${stopLine}\n\`${CLI} merge ${id} --allow-guard\` (logged as "guard-overridden").`, exitCode: 4 });
     console.log(`Full log: ${logFile}`);
     process.exit(4);
   }

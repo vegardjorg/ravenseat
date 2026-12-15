@@ -15,6 +15,7 @@
 // override command and "Recommend: X, because Y". It goes in with `ravenseat question --file <json>` (questionFile), so
 // `ravenseat since`, `decide` and the board show it like any owner question. The same stop again gives the same id, and
 // an id already registered (open or answered) is not filed again (dedupe; the answer is the owner's word for it).
+// JAM-7B: `ravenseat merge` files it itself while away (fileStop; cli/baseHealth.mjs fileAwayStop) and prints FILED <id>.
 //
 // Pure: no file, git or process. Tested in tests/orchestrator/lib/__tests__/awayStops.test.ts.
 // =============================================================
@@ -195,6 +196,23 @@ function questionFile(stops, existing = {}) {
   return out;
 }
 
+/**
+ * JAM-7B: the owner-only stop of one merge, filed on the queue in memory as its decide item while the owner is away
+ * (cli/baseHealth.mjs fileAwayStop calls it under the queue lock, then writes the queue). Not away, no owner-only stop,
+ * or its id already registered (open or answered): nothing changes. The card goes in strict, as `ravenseat question`.
+ * @param {object} queue queue.json (queue.question gets the item)
+ * @param {{ away: boolean, text?: string, exitCode?: number|null, task?: string|null,
+ *   setQuestion: (queue: object, input: object, now?: string, o?: object) => { set: string[], error: string[] }, now?: string }} o
+ * @returns {{ filed: string[], error: string[] }}
+ */
+function fileStop(queue, { away, text = '', exitCode = null, task = null, setQuestion, now } = {}) {
+  if (!away || !queue || typeof setQuestion !== 'function') return { filed: [], error: [] };
+  const input = questionFile([parseStop({ text, exitCode, task })], queue.question ?? {});
+  if (!Object.keys(input).length) return { filed: [], error: [] };
+  const r = setQuestion(queue, input, now ?? new Date().toISOString(), { strict: true });
+  return r.error.length ? { filed: [], error: r.error } : { filed: r.set, error: [] };
+}
+
 /** The morning list with the away stop items first (stable; the rest keep their order). */
 function stopsFirst(items) {
   const list = Array.isArray(items) ? items : [];
@@ -224,4 +242,4 @@ function openStops(task, questions, resolved = []) {
   return out;
 }
 
-module.exports = { EXIT_RED_BASE, KINDS, PREFIX, stopId, parseStop, stopItem, dedupeStops, questionFile, stopsFirst, openStops };
+module.exports = { EXIT_RED_BASE, KINDS, PREFIX, stopId, parseStop, stopItem, dedupeStops, questionFile, fileStop, stopsFirst, openStops };

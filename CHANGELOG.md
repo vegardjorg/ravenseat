@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Track agents that check the same running test log four times within a minute get one short hint to wait for the completion notice or continue other work, and the track instructions now say not to poll redirected test logs.
 - `ravenseat triage <id> --compare --agent <id>` reads the triage helper's logged answer and shows what would be recorded and the base commit it was judged on; an answer on a moved base asks for a new triage, and nothing is written.
 - With autonomy.transitions on, the pulse resumes an idle merged partial when a slot and its files are free, parks a review task that has waited on the owner for over 30 minutes while it blocks other work, continues it on the answer, and keeps a hold in place while its files are held elsewhere.
+- In away mode `ravenseat merge` files an owner-only stop (red base, red gate, partial, secret, focus, catalog, guard) as one morning decide item and prints FILED stop-<task>-<kind>; the same stop again files nothing.
 
 ### Hardened
 - Owner calls such as `focus add... --by owner`, park, pause, resume, rank, set, start, block, unblock, triage, qa, review-item, wiring, relay and add now get the --owner-said fix line at once instead of a permission dialog, and pass on the owner's quoted chat line; file grants of guard, config or protected files still keep their stop.
