@@ -5,16 +5,22 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
-### Fixed
-- A review finding repeated in a later round joins its earlier item, so closing that item clears the merge stop for the new round too.
-- `receive` reads the diff, files, gates and review binding at the branch tip it started with; a commit, a new attempt or a new report during receive now stops it with SUPERSEDED and records nothing, so run receive again.
+## 0.28.1 (2026-12-15)
+
+**Fewer pop-up questions: one chat line from you now carries a whole as-recommended round, so the queue keeps moving while you are away. Pushes, deploys, permission grants and merge overrides still ask you.**
 
 ### Added
-- OwnerQuestions.ack has three modes, off, remind and strict; remind adds the receipt reminder to each owner message and never denies a tool call, and true in an old config still means strict.
-- `ravenseat bisect --cmd "<command>"` finds which merge broke the base branch (git bisect --first-parent in a staging copy, never the main checkout), names its task and prints the ready `ravenseat undo <id>` line; a red full run whose test-phases output names its red files now reruns only those files.
+- `ravenseat bisect --cmd "<command>"` finds which merge broke the main branch, names its task and prints the ready `ravenseat undo <id>` line. It works in a separate copy, never in your checkout.
+- A red full test run now reruns only the files that failed.
+- `ownerQuestions.ack` has three modes: off, remind and strict. Remind adds a reminder to each of your messages and never blocks a step; `true` in an old config still means strict.
 
 ### Changed
-- One chat line from you is now enough for a routine round: approve, continue, edit, limit and decide --apply-recommended --ids pass on your latest message, once per distinct call, and a guard time-out or a script beside a commit naming push is refused with a fix instead of a dialog; push, deploy, permission grants, merge overrides and hidden pushes still ask.
+- One chat line from you is now enough for a routine round: approve, continue, edit, limit and `decide --apply-recommended --ids` pass on your latest message, once per call. A guard time-out is refused with a fix line instead of a dialog.
+- An edit that grants a task a plain file passes on your chat line; a folder, a protected file or an odd path spelling still asks you.
+
+### Fixed
+- A review finding repeated in a later round joins its earlier item, so closing that item clears the merge stop for the new round too.
+- `receive` checks the branch exactly as it was when it started. If the branch changes during receive, it stops with SUPERSEDED and records nothing, so run it again.
 
 ## 0.28.0 (2026-12-15)
 
