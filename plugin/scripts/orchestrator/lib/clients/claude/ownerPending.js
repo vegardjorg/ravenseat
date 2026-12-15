@@ -174,4 +174,29 @@ function ackReason(p, tool) {
   );
 }
 
-module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason };
+/**
+ * TOKEN-2 (token review 13.12: 95 OWNER ACK denials, 58 of them a repeat of the identical call after the receipt was
+ * already written): the mode of ownerQuestions.ack.
+ *   off    no receipt rule (the default);
+ *   remind the receipt reminder goes into the context of the owner's message (UserPromptSubmit, hook-context.mjs) and
+ *          no tool call is ever denied for it;
+ *   strict the first tool call after an owner message is denied once (OWNER-ACK, hook-owner-first.mjs).
+ * `true` (the old on/off row) is strict, `false` and anything unknown are off. RAVENSEAT_OWNER_ACK overrides the file:
+ * off, remind, strict, or on (= strict, the old word).
+ * @param {unknown} value  ownerQuestions.ack from queue.config.json
+ * @param {string | undefined} [env]  RAVENSEAT_OWNER_ACK
+ * @returns {'off' | 'remind' | 'strict'}
+ */
+function ackMode(value, env) {
+  const pick = (v) => (v === true || v === 'strict' || v === 'on' ? 'strict' : v === 'remind' ? 'remind' : v === 'off' || v === false ? 'off' : null);
+  const fromEnv = typeof env === 'string' ? pick(env.trim().toLowerCase()) : null;
+  if (fromEnv) return fromEnv;
+  return pick(typeof value === 'string' ? value.trim().toLowerCase() : value) || 'off';
+}
+
+/** The receipt reminder of ack remind: one context line with the owner's message, given at prompt submit (no deny). */
+const ACK_REMIND_LINE =
+  'OWNER ACK (remind): this is a message from the owner. Start your answer with one line to the owner: that it is ' +
+  'received and what you do with it now (answer, or when). Write it once, before or with your first tool call.';
+
+module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE };

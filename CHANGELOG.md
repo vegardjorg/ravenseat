@@ -8,6 +8,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - A review finding repeated in a later round joins its earlier item, so closing that item clears the merge stop for the new round too.
 
+### Added
+- OwnerQuestions.ack has three modes, off, remind and strict; remind adds the receipt reminder to each owner message and never denies a tool call, and true in an old config still means strict.
+
 ## 0.28.0 (2026-12-15)
 
 **The queue no longer gets stuck: a task that waits on you steps aside so other work can start, a task only holds the files it really changed, and a half-finished task can be merged while the rest goes back in the queue. Fewer settings, fewer pop-up questions, and sturdier safety guards.**

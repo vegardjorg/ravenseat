@@ -332,6 +332,29 @@ function waitingReminder(input) {
 }
 
 /**
+ * TOKEN-2: ownerQuestions.ack remind. A message from the owner gets the receipt reminder in its own context line
+ * (lib/clients/claude/ownerPending.js ACK_REMIND_LINE), so the model writes the receipt in its answer and no tool call
+ * is denied for it (strict, the deny in hook-owner-first.mjs, costs one model round per message). Only the main
+ * session (never a track) and only an owner message: a system message Claude Code queues by itself (a task
+ * notification, an agent hand-back) or a Ravenseat loop prompt gets none. RAVENSEAT_OWNER_ACK overrides the file,
+ * RAVENSEAT_OWNER_FIRST=off turns it off as it does the deny. Null otherwise or on any error (advice only).
+ */
+function ackRemind(input) {
+  try {
+    if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
+    const OP = require('./lib/clients/claude/ownerPending.js');
+    if (OP.ackMode(config().ownerQuestions?.ack, process.env.RAVENSEAT_OWNER_ACK) !== 'remind') return null;
+    const prompt = String(input.prompt || '');
+    if (!prompt.trim() || KV.isSystemMessage(prompt)) return null;
+    if (require('./lib/clients/claude/entries.js').isLoopPrompt(prompt)) return null;
+    if (require('./lib/ownerWait.js').inTrackSession(input)) return null;
+    return { additionalContext: OP.ACK_REMIND_LINE };
+  } catch {
+    return null; // error-ignored: a reminder only, the hook fails open
+  }
+}
+
+/**
  * Should the context-size warning for this assessment be given (U3)? True for a block (stop) and a fresh wind-down,
  * and for the first turn at each threshold (notice, compact, windDown) in a session. The threshold last warned about is
  * a small mark per session in the temp folder; action "none" clears it. Without a session id, or when the mark cannot
@@ -445,10 +468,11 @@ async function main() {
   }
   // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
   const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
+  const ack = ackRemind(input); // TOKEN-2: ownerQuestions.ack remind, the receipt reminder (never a deny)
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(merge(merge(null, cost), pause), away), instructions), waiting);
+    const out = merge(merge(merge(merge(merge(merge(null, cost), pause), away), instructions), waiting), ack);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -477,7 +501,7 @@ async function main() {
     ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
     : null;
   const out = merge(merge(merge(merge(warning, cost), pause), away), instructions);
-  const withWaiting = merge(out, waiting);
+  const withWaiting = merge(merge(out, waiting), ack);
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }
 
