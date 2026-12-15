@@ -102,12 +102,97 @@ describe('TOKEN-11 analyzeWaste', () => {
     expect(r.waste.waitRestart).toEqual({ rounds: 1, cacheRead: 20 });
   });
 
+  it('reads the real notification shape and counts the rounds run during a backgrounded wait, before and after H9', () => {
+    const real = (s: number, id: string) =>
+      JSON.stringify({
+        type: 'user',
+        timestamp: at(s),
+        message: {
+          role: 'user',
+          content: `<task-notification>\n<task-id>b2p</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>failed</status>\n<summary>Background command "Wait" failed with exit code 75</summary>\n</task-notification>`,
+        },
+      });
+    const lines = [
+      asst('a', 0, 10, [bash('b1', 'ravenseat gates --wait run-1')]),
+      asst('b', 10, 20, [bash('x', 'ls')]),
+      asst('c', 20, 30, [bash('y', 'ls')]),
+      real(40, 'b1'),
+    ];
+    const r = C.analyzeWaste(lines);
+    expect(r.waits.before).toEqual({ waits: 1, rounds: 2, cacheRead: 50 });
+    expect(r.waits.after).toEqual({ waits: 0, rounds: 0, cacheRead: 0 });
+    const late = (s: number) => new Date(C.WASTE_FIRST_CHANGE_MS + s * 1000).toISOString();
+    const row = (id: string, t: string, content: object[]) =>
+      JSON.stringify({ type: 'assistant', timestamp: t, message: { id, model: 'm', usage: { cache_read_input_tokens: 7 }, content } });
+    const after = [
+      row('a', late(0), [bash('b1', 'ravenseat gates --wait run-1')]),
+      row('b', late(5), [bash('x', 'ls')]),
+      JSON.stringify({ type: 'user', timestamp: late(9), message: { role: 'user', content: '<task-notification><tool-use-id>b1</tool-use-id>exit code 75</task-notification>' } }),
+    ];
+    expect(C.analyzeWaste(after).waits.after).toEqual({ waits: 1, rounds: 1, cacheRead: 7 });
+  });
+
   it('is safe on bad lines and sums sessions', () => {
     expect(C.analyzeWaste(['not json', '', '{}']).rounds).toBe(0);
     const s = C.sumWaste([w, w]);
     expect(s.rounds).toBe(16);
     expect(s.total).toEqual({ rounds: 12, cacheRead: 1460 });
     expect(s.guards).toEqual({ 'OWNER FIRST': 2, 'push guard': 2 });
+  });
+});
+
+describe('TOKEN-11 taskEfficiency', () => {
+  const ev = (track: string, turns: number, i: number, o: number, cr: number, round: number | null = null) => ({
+    track,
+    turns,
+    round,
+    tokens: { input: i, output: o, cache_read: cr, cache_written: 0 },
+  });
+  const queue = {
+    tasks: [
+      { id: 'A', class: 'K', status: 'done' },
+      { id: 'B', class: 'K', status: 'done' },
+      { id: 'C', class: 'D', status: 'cancelled' },
+      { id: 'E', class: 'K', status: 'working' },
+    ],
+  };
+  const events = [
+    ev('A', 10, 100, 50, 850),
+    ev('A-r1', 4, 10, 5, 85, 1),
+    ev('B', 20, 200, 100, 700),
+    ev('C', 3, 50, 50, 400),
+    ev('E', 5, 1, 1, 8),
+  ];
+  const e = C.taskEfficiency({ queue, events });
+
+  it('gives rounds, input, output and rework per task', () => {
+    const a = e.tasks.find((t: { id: string }) => t.id === 'A');
+    expect(a).toMatchObject({ rounds: 14, input: 110, output: 55, tokens: 1100, rework: 100, outcome: 'merged' });
+    expect(e.tasks.find((t: { id: string }) => t.id === 'C')).toMatchObject({ rework: 500, outcome: 'aborted' });
+    expect(e.tasks.find((t: { id: string }) => t.id === 'E')).toMatchObject({ outcome: 'open', rework: 0 });
+  });
+
+  it('gives n, median, p90 and rework_share per class', () => {
+    expect(e.classes.K).toMatchObject({
+      n: 2,
+      aborted: 0,
+      open: 1,
+      rounds: { median: 17, p90: 20 },
+      input: { median: 155, p90: 200 },
+      output: { median: 77.5, p90: 100 },
+      rework_share: 4.7,
+      tokens: 2110,
+    });
+    expect(e.classes.D).toMatchObject({ n: 0, aborted: 1, rounds: { median: null, p90: null }, rework_share: 100 });
+  });
+
+  it('prints one line per class', () => {
+    const lines = C.taskEfficiencyLines(e, 'x');
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toContain('n=2');
+    expect(lines[2]).toContain('rounds 17/20');
+    expect(lines[2]).toContain('rework 4.7 %');
+    expect(C.percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90)).toBe(9);
   });
 });
 

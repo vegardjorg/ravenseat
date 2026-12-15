@@ -1246,6 +1246,91 @@ function notMeasuredLine(notMeasured, { since = null } = {}) {
   );
 }
 
+// ---- Rounds, tokens and rework per task and class (TOKEN-11) -----------------------------------------------------
+//
+// The unit is one task with all its runs (first track, fix rounds `<id>-r<N>`, continuations, reviewers: the usage events
+// of timeCost.usageEvents, attributed by track label). Per task: model rounds (the events' turns), input and output
+// tokens, and the rework tokens (all tokens of the events that are fix rounds or continuations, `round` not null, and
+// every token of a cancelled or abandoned task) over all its tokens. Per class: n done tasks (a "successful merge"),
+// median and p90 of rounds, input and output per merge, the rework share of the class's tokens, and the aborted and
+// open tasks beside them. Conflict rounds carry no label of their own in the events, so they are not separated.
+// Shared orchestrator cost is not in these figures (see the orchestrator split).
+
+const ABORTED = new Set(['cancelled', 'canceled', 'abandoned', 'aborted']);
+const allTokens = (h) => ['input', 'output', 'cache_read', 'cache_written'].reduce((s, k) => s + (Number(h?.tokens?.[k] ?? 0) || 0), 0);
+
+/** Nearest-rank percentile (p in 0..100) of the numbers; null for none. */
+function percentile(xs, p) {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))];
+}
+
+/**
+ * @param {{ queue: object, events?: object[] }} x
+ * @returns {{ tasks: object[], classes: Record<string, { n: number, aborted: number, open: number, rounds: {median,p90},
+ *   input: {median,p90}, output: {median,p90}, rework_share: number|null, tokens: number }> }}
+ */
+function taskEfficiency({ queue, events = [] }) {
+  const byId = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
+  const per = new Map();
+  for (const h of events ?? []) {
+    const id = h?.track ? TK.taskIdFor(h.track, (x) => byId.has(x)) : null;
+    if (!id) continue;
+    const t = per.get(id) ?? { id, rounds: 0, input: 0, output: 0, tokens: 0, rework: 0 };
+    const total = allTokens(h);
+    t.rounds += Number(h.turns) || 0;
+    t.input += Number(h.tokens?.input) || 0;
+    t.output += Number(h.tokens?.output) || 0;
+    t.tokens += total;
+    if (h.round != null) t.rework += total;
+    per.set(id, t);
+  }
+  const tasks = [];
+  for (const t of per.values()) {
+    const o = byId.get(t.id);
+    const status = o?.status ?? null;
+    const aborted = ABORTED.has(status);
+    if (aborted) t.rework = t.tokens;
+    tasks.push({ ...t, class: o?.class ?? '?', status, outcome: status === 'done' ? 'merged' : aborted ? 'aborted' : 'open' });
+  }
+  tasks.sort((a, b) => a.id.localeCompare(b.id));
+  const classes = {};
+  const stat = (xs) => ({ median: median(xs), p90: percentile(xs, 90) });
+  for (const k of [...new Set(tasks.map((t) => t.class))].sort()) {
+    const mine = tasks.filter((t) => t.class === k);
+    const merged = mine.filter((t) => t.outcome === 'merged');
+    const tokens = mine.reduce((s, t) => s + t.tokens, 0);
+    classes[k] = {
+      n: merged.length,
+      aborted: mine.filter((t) => t.outcome === 'aborted').length,
+      open: mine.filter((t) => t.outcome === 'open').length,
+      rounds: stat(merged.map((t) => t.rounds)),
+      input: stat(merged.map((t) => t.input)),
+      output: stat(merged.map((t) => t.output)),
+      rework_share: tokens ? round1((mine.reduce((s, t) => s + t.rework, 0) / tokens) * 100) : null,
+      tokens,
+    };
+  }
+  return { tasks, classes };
+}
+
+/** The per-class lines of taskEfficiency for ravenseat cost. */
+function taskEfficiencyLines(e, label = '') {
+  const ks = Object.keys(e?.classes ?? {});
+  if (!ks.length) return [];
+  const out = [`Rounds and rework per class${label ? ` (${label})` : ''}: per merged task, all its runs (n = merged; median / p90):`];
+  for (const k of ks) {
+    const c = e.classes[k];
+    const m = (s) => (s.median == null ? '-' : `${fmt(s.median)}/${fmt(s.p90)}`);
+    out.push(
+      `  ${k.padEnd(2)} n=${String(c.n).padEnd(3)} rounds ${m(c.rounds)}  input ${m(c.input)}  output ${m(c.output)}  ` +
+        `rework ${c.rework_share == null ? '-' : `${c.rework_share} %`} of ${fmt(c.tokens)} tokens  aborted ${c.aborted}, open ${c.open}`,
+    );
+  }
+  return out;
+}
+
 // ---- Waste: orchestrator rounds that only repeat or fix a failed call (TOKEN-11) ----------------------------------
 //
 // A round is one model request (the assistant rows that share message.id); a tool result pairs with its call by tool id.
@@ -1260,6 +1345,8 @@ function notMeasuredLine(notMeasured, { since = null } = {}) {
 // Only counts, ids and lengths are kept, never the text of a message.
 
 const WASTE_RESTART_MS = 60_000;
+/** H9 (OWNER FIRST classes) landed 2026-12-13 about 22:30 Norwegian time (21:30 UTC): the first change. */
+const WASTE_FIRST_CHANGE_MS = Date.parse('2026-12-13T21:30:00Z');
 const WASTE_CATEGORIES = ['ownerRepeat', 'waitRestart', 'pulseExit13', 'guardDeny', 'guessed'];
 const WASTE_TEXT = {
   ownerRepeat: 'repeat after an OWNER FIRST/ACK deny',
@@ -1316,7 +1403,7 @@ function analyzeWaste(lines) {
       for (const p of e.parts ?? []) {
         if (p.kind === 'text' && typeof p.text === 'string' && p.text.trim()) r.text = true;
         if (p.kind === 'tool' && !r.calls.some((c) => c.id === p.id)) {
-          const call = { id: p.id, name: p.name, input: p.input };
+          const call = { id: p.id, name: p.name, input: p.input, round: r };
           r.calls.push(call);
           ids.set(p.id, call);
         }
@@ -1327,13 +1414,13 @@ function analyzeWaste(lines) {
       if (e.notification) {
         const t = e.text;
         const id = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(t)?.[1];
-        if (id && /exit code 75\b|\(exit 75\)/i.test(t)) exit75.set(id, e.at);
+        if (id && /exit code 75\b|\(exit 75\)/i.test(t)) exit75.set(id, { at: e.at, bg: true });
       }
       if (!res.length && !e.meta && !e.notification && !e.compactSummary && !E.isSystemMessage(e.text) && e.text.trim()) human++;
     }
   }
   for (const [id, r] of results)
-    if (r.isError && /exit code 75\b/i.test(r.text) && ids.has(id)) exit75.set(id, r.at);
+    if (r.isError && /exit code 75\b/i.test(r.text) && ids.has(id) && !exit75.has(id)) exit75.set(id, { at: r.at, bg: false });
 
   const list = [...rounds.values()].sort((a, b) => a.order - b.order);
   const waste = Object.fromEntries(WASTE_CATEGORIES.map((k) => [k, { rounds: 0, cacheRead: 0 }]));
@@ -1342,9 +1429,22 @@ function analyzeWaste(lines) {
   const failed = (c) => results.get(c.id)?.isError === true;
   const textOf = (c) => results.get(c.id)?.text ?? '';
   const restarts = []; // { key, at } of each exit 75 call
-  for (const [id, at] of exit75) {
+  // The cost of a wait (the TOKEN-3 measure): the rounds the model ran between the start of a backgrounded --wait and its
+  // exit 75 notification, before and after the first change (H9). A foreground exit 75 has no rounds between.
+  const waits = { before: { waits: 0, rounds: 0, cacheRead: 0 }, after: { waits: 0, rounds: 0, cacheRead: 0 } };
+  for (const [id, x] of exit75) {
     const c = ids.get(id);
-    if (c && /--wait\b/.test(commandOf(c))) restarts.push({ key: callKey(c), at });
+    if (!c || !/--wait\b/.test(commandOf(c))) continue;
+    restarts.push({ key: callKey(c), at: x.at });
+    const side = Number.isFinite(x.at) && x.at >= WASTE_FIRST_CHANGE_MS ? waits.after : waits.before;
+    side.waits++;
+    if (x.bg && Number.isFinite(x.at) && Number.isFinite(c.round.at))
+      for (const q of list) {
+        if (q.at > c.round.at && q.at < x.at) {
+          side.rounds++;
+          side.cacheRead += q.cacheRead;
+        }
+      }
   }
   list.forEach((r, i) => {
     if (!r.calls.length) return;
@@ -1378,7 +1478,7 @@ function analyzeWaste(lines) {
     total.rounds++;
     total.cacheRead += r.cacheRead;
   });
-  return { rounds: list.length, cacheRead: list.reduce((s, r) => s + r.cacheRead, 0), waste, guards, total };
+  return { rounds: list.length, cacheRead: list.reduce((s, r) => s + r.cacheRead, 0), waste, guards, total, waits };
 }
 
 /** Adds the analyses of several sessions into one (the shape of analyzeWaste's result). */
@@ -1395,6 +1495,8 @@ function sumWaste(parts) {
       out.waste[k].cacheRead += p.waste[k].cacheRead;
     }
     for (const [g, c] of Object.entries(p.guards)) out.guards[g] = (out.guards[g] ?? 0) + c;
+    for (const side of ['before', 'after'])
+      for (const k of ['waits', 'rounds', 'cacheRead']) out.waits[side][k] += p.waits?.[side]?.[k] ?? 0;
   }
   return out;
 }
@@ -1413,6 +1515,13 @@ function wasteLines(w, label = '') {
   }
   const g = Object.entries(w.guards).sort((a, b) => b[1] - a[1]);
   if (g.length) out.push(`  guard denies: ${g.map(([k, c]) => `${k} ${c}`).join(', ')}`);
+  const wb = w.waits?.before;
+  const wa = w.waits?.after;
+  if (wb && wa && wb.waits + wa.waits)
+    out.push(
+      `  --wait exit 75, rounds the model ran while it waited: before H9 ${wb.waits} waits, ${wb.rounds} rounds, cache read ${fmt(wb.cacheRead)}; ` +
+        `after ${wa.waits} waits, ${wa.rounds} rounds, cache read ${fmt(wa.cacheRead)}`,
+    );
   out.push(
     `  baseline ${WASTE_BASELINE.from}: ${WASTE_BASELINE.rounds} rounds, ${fmt(WASTE_BASELINE.cacheRead)} cache read, ${WASTE_BASELINE.sharePct} % of rounds (ownerRepeat and waitRestart only); the first change was H9 (OWNER FIRST classes), 2026-12-13 ~22:30`,
   );
@@ -1422,6 +1531,10 @@ function wasteLines(w, label = '') {
 module.exports = {
   WASTE_CATEGORIES,
   WASTE_BASELINE,
+  WASTE_FIRST_CHANGE_MS,
+  percentile,
+  taskEfficiency,
+  taskEfficiencyLines,
   analyzeWaste,
   sumWaste,
   wasteLines,

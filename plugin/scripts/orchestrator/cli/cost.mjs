@@ -328,6 +328,7 @@ export function cmdCost() {
     const max = Number(val('--max') ?? 10);
     const metrics = transcriptMetricsSince(from);
     const waste = wasteFor({ rows: rowsHere, from });
+    const rework = CM.taskEfficiency({ queue, events });
     if (a.includes('--json')) {
       console.log(
         JSON.stringify(
@@ -350,6 +351,7 @@ export function cmdCost() {
             by: s.by,
             metrics,
             waste,
+            rework,
           },
           null,
           2,
@@ -370,6 +372,7 @@ export function cmdCost() {
     for (const l of ES.flowLines(flow, label)) console.log(cut(l, WIDTH));
     for (const l of SX.efficiencyLines(efficiency, label)) console.log(cut(l, WIDTH));
     for (const l of CM.wasteLines(waste, label)) console.log(cut(l, WIDTH));
+    for (const l of CM.taskEfficiencyLines(rework, label)) console.log(cut(l, WIDTH));
     for (const l of TM().metricsLines(metrics)) console.log(cut(l, WIDTH));
     for (const l of CE.taskTotalLines(perTask, max)) console.log(cut(l, WIDTH));
     if (!s.rows.length)
