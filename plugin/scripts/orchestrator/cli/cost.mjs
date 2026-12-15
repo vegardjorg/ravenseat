@@ -233,6 +233,8 @@ export function cmdCost() {
   // ---- Cost per task. `cost measure <id...>` measures and saves again (e.g. older finished ones). ----
   // `cost --reads`: only the whole-file reads view (lib/wholeReads.js), not the full cost report.
   if (a.includes('--reads')) return cmdCostReads();
+  // `cost --context`: only the context-carry view of one session transcript (lib/costContext.js, COST-CTX-1).
+  if (a.includes('--context')) return cmdCostContext();
   // `cost --by-model` (or `--split <row field>`, e.g. effort): only the by-model view (MODEL-AB-1).
   if (a.includes('--by-model') || a.includes('--split')) return cmdCostByModel();
   if (a[1] === 'measure') {
@@ -585,6 +587,52 @@ function wasteFor({ rows, from }) {
     }
   }
   return CM.sumWaste(parts);
+}
+
+// ---- Context carry (lib/costContext.js): `ravenseat cost --context` ----
+/**
+ * The transcript for `cost --context`: `--session <path or id>` (a path that exists, else <TRANSCRIPTS>/<id>.jsonl), else
+ * the newest main session changed since `from` that the status line rows name as the orchestrator, else the newest
+ * main session. null when none is found.
+ */
+function contextTranscript(session, from) {
+  if (session) {
+    if (fs.existsSync(session)) return session;
+    const f = path.join(TRANSCRIPTS, `${String(session).replace(/\.jsonl$/, '')}.jsonl`);
+    return fs.existsSync(f) ? f : null;
+  }
+  const orchestrators = new Set();
+  for (const r of readTimeLog({ from })) if (r?.event === 'session' && r.orchestrator === true && r.session_id) orchestrators.add(r.session_id);
+  const mains = windowTranscripts(from).filter((f) => f.main);
+  return (mains.find((f) => orchestrators.has(f.session)) ?? mains[0])?.file ?? null;
+}
+
+/**
+ * `ravenseat cost --context [--session <jsonl or id>] [--since 24h] [--json]` (COST-CTX-1): per compaction period the
+ * model calls and input sizes, the top 8 tool result sources by carry (estimated tokens x later calls in the period),
+ * the avoidable repeats and the cost per call by context size, from one session transcript streamed once. `--since`
+ * also picks the newest session in that window (default 24h) and, when given, skips the rows before it. Display only.
+ */
+function cmdCostContext() {
+  if (a.includes('--session') && !/^[^-]/.test(val('--session') ?? '')) die('--session needs a path or a session id: ravenseat cost --context --session <jsonl or id>');
+  const given = val('--since');
+  const since = Date.parse(sinceTime(given ?? '24h'));
+  const file = contextTranscript(val('--session'), since);
+  if (!file) die(`No session transcript found${a.includes('--session') ? ` for ${val('--session')}` : ` in ${TRANSCRIPTS} since ${new Date(since).toISOString()}`}; pass --session <jsonl or id>.`);
+  const CX = require('./lib/costContext.js');
+  let r;
+  try {
+    r = CX.analyzeContext(TR.readLines(file, { strict: true }), { since: given ? since : null });
+  } catch (e) {
+    die(`Cannot read the transcript ${file}: ${e.code ?? e.message}`);
+  }
+  if (a.includes('--json')) {
+    console.log(JSON.stringify({ transcript: file, since: given ? new Date(since).toISOString() : null, ...r }, null, 2));
+    return;
+  }
+  const label = `${path.basename(file, '.jsonl').slice(0, 8)}${given ? `, since ${given}` : ''}`;
+  // Not cut to the terminal width: the lines are short already, and a cut would hide the avoidable counts.
+  for (const l of CX.contextLines(r, { label })) console.log(l);
 }
 
 // ---- Whole-file reads (lib/wholeReads.js): `ravenseat cost --reads` ----

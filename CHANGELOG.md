@@ -10,6 +10,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - Ravenseat cost shows a Waste section with the orchestrator rounds that only repeat or fix a failed call (OWNER deny repeats, --wait restarts, pulse-check exit 13, guard denies, guessed commands), with rounds and cache read per category.
+- `ravenseat cost --context` shows what each tool result costs while it stays in context (size times the later model calls before the next compaction), per compaction period, with the top 8 sources, avoidable repeats and cost per call by context size; the rounds and rework lines also count corrected tool calls per task.
 
 ## 0.29.0 (2026-12-15)
 
