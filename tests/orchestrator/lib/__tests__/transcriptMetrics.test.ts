@@ -640,7 +640,8 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     // the cost paths that need complete data ask for strict reads (a partial transcript is skipped, never counted)
     const orch = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
     const cost = fs.readFileSync(path.join(orch, 'cli', 'cost.mjs'), 'utf8');
-    expect(cost.match(/TR\.readLines\(f\.file, \{ strict: true \}\)/g)).toHaveLength(2);
+    // The strict reads in cost.mjs today: Turns and tools, waste, whole-file reads and cost --polls (TOKEN-POLL-MEASURE).
+    expect(cost.match(/TR\.readLines\(f\.file, \{ strict: true \}\)/g)).toHaveLength(4);
     expect(cost).not.toMatch(/TR\.readLines\(f\.file\)/);
     expect(fs.readFileSync(path.join(orch, 'hook-context.mjs'), 'utf8')).toMatch(/TR\.readLines\(p, \{ strict: true \}\)/);
   });

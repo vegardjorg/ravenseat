@@ -26,6 +26,7 @@ ravenseat wait                      # waits in the background at no token cost u
 ravenseat cost                      # USD per merged change, cost per task (all runs), then per class
 ravenseat cost --reads              # the files tracks most often read whole: candidates for a catalog excerpt or a split
 ravenseat cost --context            # what tool results cost while they stay in context: carry per source, per compaction period, avoidable repeats
+ravenseat cost --polls              # agents that keep checking a running test's output: episodes, poll-only requests, cache read, per agent type and track
 ravenseat cost --by-model           # per model and class: USD per merged task, fix rounds per task by cause, findings H/M; --split <row field> for effort etc.
 ravenseat calibrate                 # how far minute and cost estimates are off, per class
 ravenseat schedule [--json]         # the queue played forward: per focus step the expected end, the next tasks (rough); read only

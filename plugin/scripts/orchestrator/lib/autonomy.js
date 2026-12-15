@@ -37,8 +37,27 @@
 // written), every open item is a valid LOW marked defer, at least one, and foldWire.restAllowed holds. Any H or M, a
 // before-merge or mechanical LOW, an unparsed item, a missing reviewer or a PARTIAL delivery is a skip.
 //
-// Used by cli/pulseCheck.mjs (autoReceiveStep and autoDeferStep, the executors). Tested in
-// tests/orchestrator/lib/__tests__/autonomy.test.ts and (the pulse end to end) tests/orchestrator/__tests__/
+// Transition #6 (GATE-AUTO-WIRE, PL-AUTONOMY-1 step 5): decideWire(task, facts) -> one action, pure. Only in mode full
+// (safe never applies WIRE lines). For a task whose merge is in (the caller: the done step of `ravenseat merge`):
+//   { kind: 'wire', taskId, headSha, key, items, manual }  apply `items` in a staging copy (lib/wiringApply.js autoWire)
+//   { kind: 'noop', taskId, headSha, key, entry }          that key was tried already (one attempt per (task, tip, 'wire'))
+//   { kind: 'skip', taskId, reason, manual }               nothing automatic; the items stay open for the orchestrator
+// An item goes by itself only when it is open, has a valid target file, and that file is outside the protected paths
+// (lib/mergeGuard.js isProtected: the project's protectedPaths plus the floor). Every other open item is in `manual`
+// with its reason and is never touched. The anchor rules (exactly once, exact text) are wiringApply's, checked on apply.
+//
+// Transition #4 (GATE-AUTO-FIXPREP, PL-AUTONOMY-1 step 6): decideFix(queue, facts) -> actions[], pure. A red quick gate at
+// receive already prepares fix round 1 (receive runs `resume --reason fix` with gates-<id>.md as findings). That round is
+// sent by itself (a START FIX item naming the prepared file) only when ALL hold (fixDoubt): the task is in review with
+// an open gate-red block, a DONE delivery with ownerQuestions=0, the red is the quick gate on the branch tip as it is now
+// (not timed out, not tampered), exactly one gate command was red, the failing test files were read from its output (1
+// to MAX_FIX_FILES), the last round is fix round 1 made by receive and not started, and gate evidence shows every
+// failing file green on the current base tip (baseProof: a trusted green full run on that sha, or a trusted green delta
+// run on it that ran them). A red also red on base, unknown files, round 2 or later: a skip, the orchestrator decides.
+// One attempt per (task, tip, 'fix'); the second pulse is a NOOP.
+//
+// Used by cli/pulseCheck.mjs (autoReceiveStep, autoDeferStep and autoFixStep, the executors) and lib/wiringApply.js autoWireStep. Tested in
+// tests/orchestrator/lib/__tests__/autonomy.test.ts (transition #4: autonomyFix.test.ts) and (the pulse end to end) tests/orchestrator/__tests__/
 // reviewItemsFlow.test.ts ("GATE-AUTO-DEFER").
 // =============================================================
 'use strict';
@@ -151,7 +170,7 @@ function decide(queue, facts = {}) {
 // ---- Transition #3: the deferrable LOWs into the batch task (GATE-AUTO-DEFER) -----------------------------------
 
 /** The state entry kind per action kind (the plan's transition format names). */
-const ENTRY_KIND = Object.freeze({ receive: 'auto-receive', defer: 'auto-defer-l' });
+const ENTRY_KIND = Object.freeze({ receive: 'auto-receive', defer: 'auto-defer-l', wire: 'auto-wire', fix: 'auto-fix-prep' });
 
 /**
  * The open items `review-item <id> --defer-all-L` sees once its own registration (registerQuietly) has run: the task's
@@ -259,6 +278,187 @@ function decideDefer(queue, facts = {}) {
   return actions;
 }
 
+// ---- Transition #6: WIRE lines applied in the merge staging copy (GATE-AUTO-WIRE) --------------------------------
+
+/**
+ * Why one wiring item may not be applied by itself, or null when it may. `protectedPaths` is the resolved list (config
+ * protectedPaths; not a list: the defaults); the floor always counts on top. Pure.
+ */
+function wireDoubt(item, protectedPaths) {
+  if (!item || item.status !== 'open') return `the item is ${item?.status ?? 'missing'}`;
+  if (!item.file) return `no valid target file (${item.invalid ?? 'unknown'})`;
+  const MG = require('./mergeGuard.js');
+  if (MG.isProtected(item.file, Array.isArray(protectedPaths) ? protectedPaths : undefined))
+    return `${item.file} is a protected path: the orchestrator applies it by hand`;
+  return null;
+}
+
+/**
+ * The wire action for one merged task (see the header). Pure. `facts.tip` is the task's merged tip (full sha).
+ * @param {object} task
+ * @param {{ mode?: string, tip?: string, memory?: object[], protectedPaths?: string[] }} facts
+ * @returns {object|null} null: off, or nothing open
+ */
+function decideWire(task, facts = {}) {
+  if (facts.mode !== 'full') return null;
+  const open = (Array.isArray(task?.wiring) ? task.wiring : []).filter((x) => x?.status === 'open');
+  if (!task || !open.length) return null;
+  const taskId = String(task.id ?? '');
+  const manual = [];
+  const items = [];
+  for (const x of open) {
+    const why = wireDoubt(x, facts.protectedPaths);
+    if (why) manual.push({ id: x.id, reason: why });
+    else items.push(x);
+  }
+  const tip = String(facts.tip ?? '').trim().toLowerCase();
+  if (!FULL_SHA.test(tip)) return { kind: 'skip', taskId, reason: 'the merged tip could not be read', manual };
+  const key = keyOf(taskId, tip, 'wire');
+  const entry = (Array.isArray(facts.memory) ? facts.memory : []).find((e) => e?.idempotency_key === key);
+  if (entry) return { kind: 'noop', taskId, headSha: tip, key, entry };
+  if (!items.length) return { kind: 'skip', taskId, reason: 'no open item may be applied by itself', manual };
+  return { kind: 'wire', taskId, headSha: tip, key, items, manual };
+}
+
+// ---- Transition #4: fix round 1 sent by itself on a proven track-only red (GATE-AUTO-FIXPREP) --------------------
+
+/** At most this many failing test files for an automatic round (plan section 5, transition #4, rule 3). */
+const MAX_FIX_FILES = 3;
+
+/**
+ * The output of `command` in a gates.mjs --log file: the text after its LAST `===== <command> (` header (a rerun's
+ * section comes after the first run's) up to the next `\n===== ` header, or null when the command has no section. The
+ * caller reads the failing test files from it (lib/deltaClass.js failingTestFiles). Pure.
+ */
+function commandSection(logText, command) {
+  const text = String(logText ?? '');
+  const cmd = String(command ?? '');
+  if (!cmd) return null;
+  const head = `===== ${cmd} (`;
+  let at = -1;
+  for (let i = text.indexOf(head); i >= 0; i = text.indexOf(head, i + 1)) if (i === 0 || text[i - 1] === '\n') at = i;
+  if (at < 0) return null;
+  const start = text.indexOf('\n', at);
+  if (start < 0) return '';
+  const next = text.indexOf('\n===== ', start);
+  return text.slice(start + 1, next < 0 ? text.length : next);
+}
+
+/** The open block of a task (lib/logic/base.js openBlockOf, read here without the queue logic). */
+const openBlock = (o) => (Array.isArray(o?.blocks) ? o.blocks : []).find((b) => b && !b.to) ?? null;
+
+/**
+ * Whether gate evidence shows every one of `files` green on the base tip `base`. Pure. Proof is either a trusted full
+ * gate run on exactly that sha that is green (every test file ran and passed), or a trusted green delta run on it whose
+ * ran_files hold every file. A red full run there that names one of the files as failing is "red on base too"; anything
+ * else (no run, a red run, an untrusted or legacy entry, another setup) is no proof.
+ * @returns {{ ok: boolean, why: string, red?: boolean }}
+ */
+function baseProof(files, base, { entries = [], cfg = {}, baseHealth = null } = {}) {
+  const b = String(base ?? '').trim().toLowerCase();
+  if (!FULL_SHA.test(b)) return { ok: false, why: 'the base tip could not be read' };
+  const b7 = b.slice(0, 12);
+  if (baseHealth && String(baseHealth.tip ?? '').toLowerCase() === b && baseHealth.status === 'red')
+    return { ok: false, red: true, why: `base-health.json records ${b7} red` };
+  const GE = require('./gateEvidence.js');
+  const list = Array.isArray(entries) ? entries : [];
+  const want = GE.setupHash(cfg?.gates);
+  const full = GE.strictFullVerdict(list, { sha: b, cfg });
+  if (full === 'green') return { ok: true, why: `full gate GREEN at ${b7}` };
+  if (full === 'red') {
+    const fullCommands = Array.isArray(cfg?.gates?.full) ? cfg.gates.full : [];
+    const e = GE.latest(list, { sha: b, kinds: ['full'], commands: fullCommands, setupHash: want, legacy: false });
+    const failing = Array.isArray(e?.failing_files) ? e.failing_files.map(String) : [];
+    const both = files.filter((f) => failing.includes(f));
+    if (both.length) return { ok: false, red: true, why: `red on base too: the full gate at ${b7} failed ${both.join(', ')}` };
+    return { ok: false, why: `the full gate is red at ${b7}, so the base is not proven green for these files` };
+  }
+  const delta = list
+    .filter((e) => e && e.kind === 'delta' && e.sha === b && e.clean === true && GE.trusted(e, { setupHash: want, legacy: false }))
+    .at(-1);
+  if (delta?.ok === true && delta.clean_after === true) {
+    const ran = Array.isArray(delta.ran_files) ? delta.ran_files.map(String) : [];
+    if (files.every((f) => ran.includes(f))) return { ok: true, why: `delta GREEN at ${b7} ran them` };
+  }
+  return { ok: false, why: `no trusted gate evidence shows them green at ${b7}` };
+}
+
+/**
+ * Why a red receive may not get its fix round 1 sent by itself, or null when it may. `red` is what the caller read:
+ * { tip (refs/heads/<branch>, full sha), base (refs/heads/<base>), failing (the failing test files read from the red
+ * run's output, null when not known), entry (the red run's gate evidence entry), prepared (the round file receive wrote,
+ * null when there is none) }. Pure.
+ */
+function fixDoubt(task, red, { entries = [], cfg = {}, baseHealth = null } = {}) {
+  if (!task) return 'the task is not in the queue';
+  if (task.status !== 'review') return `the task is ${task.status ?? 'without a status'}`;
+  if (openBlock(task)?.code !== 'gate-red') return 'no open gate-red block';
+  if (task.delivered_partial === true) return 'the delivery was PARTIAL';
+  if (String(task.result?.status ?? '').toUpperCase() !== 'DONE') return `the recorded delivery is ${task.result?.status ?? 'not read'}, not DONE`;
+  if (task.result?.ownerQuestions !== 0) return 'ownerQuestions is not 0';
+  const g = task.gate_check;
+  if (!g || g.ok !== false || g.kind !== 'quick') return 'the last receive did not record a red quick gate';
+  if (g.timed_out) return 'the red run was stopped by its time budget';
+  const tip = String(red?.tip ?? '').trim().toLowerCase();
+  if (!FULL_SHA.test(tip)) return 'the branch tip could not be read';
+  if (String(g.tip ?? '').toLowerCase() !== tip) return `the branch moved after the red receive (tip ${tip.slice(0, 12)})`;
+  const resumed = Array.isArray(task.resumed) ? task.resumed : [];
+  const last = resumed.at(-1);
+  if (!last || last.reason !== 'fix' || last.round !== 1) return 'only fix round 1 goes by itself; this round is the orchestrator\'s';
+  if (!(Array.isArray(last.from) && last.from.includes('done_when'))) return 'round 1 was not made by receive';
+  if ((task.attempts ?? []).some((x) => x?.round === 1 && x.state !== 'reserved')) return 'round 1 has started already';
+  if (!red?.prepared) return 'no prepared round 1 file';
+  const e = red?.entry;
+  if (!e) return 'the red run left no gate evidence entry';
+  if (e.tampered) return 'the red run was tampered';
+  if (e.timed_out) return 'the red run timed out';
+  const failed = Array.isArray(e.failed) ? e.failed : [];
+  if (failed.length !== 1) return `${failed.length} gate commands were red, not exactly one test command`;
+  const files = Array.isArray(red?.failing) ? red.failing.map(String).filter(Boolean) : [];
+  if (!files.length) return 'the failing test files are not known';
+  if (files.length > MAX_FIX_FILES) return `${files.length} failing test files (more than ${MAX_FIX_FILES})`;
+  const proof = baseProof(files, red.base, { entries, cfg, baseHealth });
+  if (!proof.ok) return proof.why;
+  return null;
+}
+
+/**
+ * The fix actions for this pulse (transition #4). Pure. One attempt per key (taskId, branch tip, 'fix'): the key is
+ * looked up first, so the second pulse on the same tip is a NOOP. Never round 2 or later.
+ *   { kind: 'fix', taskId, headSha, key, round: 1, files, prepared, base, proof }  send the round receive prepared
+ *   { kind: 'noop', taskId, headSha, key, entry }
+ *   { kind: 'skip', taskId, reason }                                               the orchestrator decides, as before
+ * @param {{ tasks?: object[] }} queue
+ * @param {{ mode?: string, reds?: object[], memory?: object[], entries?: object[], cfg?: object, baseHealth?: object|null }} facts
+ */
+function decideFix(queue, facts = {}) {
+  const mode = MODES.includes(facts.mode) ? facts.mode : 'off';
+  if (mode === 'off') return [];
+  const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
+  const done = new Map((Array.isArray(facts.memory) ? facts.memory : []).filter((e) => e?.idempotency_key).map((e) => [e.idempotency_key, e]));
+  const ctx = { entries: facts.entries ?? [], cfg: facts.cfg ?? {}, baseHealth: facts.baseHealth ?? null };
+  const actions = [];
+  for (const red of Array.isArray(facts.reds) ? facts.reds : []) {
+    const taskId = String(red?.id ?? '');
+    const tip = String(red?.tip ?? '').trim().toLowerCase();
+    const key = FULL_SHA.test(tip) ? keyOf(taskId, tip, 'fix') : null;
+    const entry = key ? done.get(key) : null;
+    if (entry) {
+      actions.push({ kind: 'noop', taskId, headSha: tip, key, entry });
+      continue;
+    }
+    const doubt = fixDoubt(tasks.find((o) => o.id === taskId), red, ctx);
+    if (doubt) {
+      actions.push({ kind: 'skip', taskId, reason: doubt });
+      continue;
+    }
+    const files = red.failing.map(String).filter(Boolean);
+    const base = String(red.base).trim().toLowerCase();
+    actions.push({ kind: 'fix', taskId, headSha: tip, key, round: 1, files, prepared: red.prepared, base, proof: baseProof(files, base, ctx).why });
+  }
+  return actions;
+}
+
 /** A new state entry for an action that starts (status 'started'; the executor adds the run or the error). */
 function entryFor(action, { now = Date.now(), base = null } = {}) {
   return {
@@ -357,6 +557,13 @@ module.exports = {
   itemsAfterRegistration,
   deferDoubt,
   decideDefer,
+  wireDoubt,
+  decideWire,
+  MAX_FIX_FILES,
+  commandSection,
+  baseProof,
+  fixDoubt,
+  decideFix,
   entryFor,
   withEntry,
   readState,
