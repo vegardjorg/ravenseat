@@ -59,7 +59,7 @@ function waitingTasks(tasks, { heldIds, now }) {
 
 /** The holder lines: one per idle review/picked task whose files are all that blocks waiting tasks. */
 function holderItems(tasks, waiting, opts) {
-  const { resolved, cli } = opts;
+  const { resolved } = opts;
   const byId = new Map(tasks.map((o) => [o.id, o]));
   const held = new Map(); // holder id -> { files: Set, blocked: [] }
   for (const w of waiting) {
