@@ -77,6 +77,20 @@ import { cleanupWorktree } from './cleanup-worktree.mjs';
 const require = createRequire(import.meta.url);
 const { config } = require('./lib/queueConfig.js');
 const CLI = require('./lib/projectRoot.js').cliCommand();
+/** LOCK-SOFT-1: a merge stop on a soft-locked file counts in the follow entry F-LOCK-SOFT-1 (best effort, never stops the merge). */
+function logSoftConflicts(lines) {
+  try {
+    const soft = require('./lib/logic/conflicts.js').softConflictFiles(lines.map((x) => String(x).split(': ')[0]));
+    if (!soft.length) return;
+    spawnSync(
+      process.execPath,
+      [require.resolve('./queue.mjs'), 'follow', 'log', 'F-LOCK-SOFT-1', '--value', 'conflicts=1', '--text', `soft-lock merge stop: ${soft.join(', ')}`, '--source', 'merge-track'],
+      { stdio: 'ignore' },
+    );
+  } catch {
+    /* counting must never break a merge */
+  }
+}
 const K = config();
 
 const args = process.argv.slice(2);
@@ -746,6 +760,7 @@ function resolveOne(file, stages, current) {
         if (!r.ok) byHand.push(`${file}: ${r.reason}`);
       }
       if (byHand.length) {
+        logSoftConflicts(byHand);
         fs.rmSync(tmp, { recursive: true, force: true });
         console.log(`Conflicts in ${files.size} files.`);
         console.log(
@@ -1016,6 +1031,7 @@ if (overlap.length) {
   for (const o of overlap) console.log(`  ${o}`);
 }
 if (manual.length || error.length) {
+  logSoftConflicts(manual);
   console.log('\nMUST BE RESOLVED BY HAND (the merge is left in place; git merge --abort undoes it):');
   for (const x of [...manual, ...error]) console.log(`  ${x}`);
   process.exit(1);
