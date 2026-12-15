@@ -63,7 +63,7 @@ export function parseSinceArgs(args) {
  * owner question comes from its `kind` field when that names a group. Each extra part that cannot be read is left out.
  */
 function digest(queue, inbox) {
-  const items = decisionJson(inbox).items;
+  const items = require('./lib/awayStops.js').stopsFirst(decisionJson(inbox).items);
   const kinds = {};
   for (const [id, q] of Object.entries(queue.question ?? {})) if (q?.kind) kinds[id] = String(q.kind);
   const extra = [];
