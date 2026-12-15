@@ -490,6 +490,66 @@ export function withoutRedteam(pick) {
 }
 
 /**
+ * PREPUSH-1: the red-team files `npm run redteam` names (package.json scripts.redteam), from the package.json text.
+ * The same rule as scripts/test-phases.mjs redteamScriptFiles (which imports this file, so it is not imported back).
+ * [] when the text does not parse. Pure.
+ */
+export function redteamScriptNames(pkgText) {
+  try {
+    const script = String(JSON.parse(pkgText ?? '')?.scripts?.redteam ?? '');
+    return script
+      .split(/\s+/)
+      .map((a) => a.replace(/\\/g, '/'))
+      .filter((a) => /(^|\/)__tests__\/redteam\/[^/]+\.test\.(ts|mjs)$/.test(a));
+  } catch {
+    // error-ignored: no list, so no heavy red-team file counts as run by npm run redteam
+    return [];
+  }
+}
+
+/**
+ * PREPUSH-1 (owner 15.12): the pre-push pick, the tests the local unit and full runs leave out that the unpushed batch
+ * reaches. Those runs leave out the heavy E2E files (slow-e2e.json median HEAVY_E2E_SEC or more, they run in CI) and the
+ * heavy red-team files (heavyRedteam, CI's redteam:all), and pushes went red in CI on exactly such files. `pick` is the
+ * dependency graph's pick over the batch (selectTests, as --gate, transitive, but without slowSkips or withoutRedteam):
+ * of its files only the heavy ones are kept, never the rest of the broad set. A FULL pick reaches every heavy file. A
+ * heavy red-team file `npm run redteam` names is left out: that list runs on its own before push. Gives { e2e, red, why }:
+ * the heavy E2E files and the heavy red-team files (the red-team ones run in their own vitest run), with a reason each. Pure.
+ * @param {{ pick: { mode: string, reason?: string, tests: string[], why?: Map<string, string> }, files: Map<string, string|null>,
+ *   slow: Map<string, number>, redteamScript?: string[], isHeavyRed?: (file: string) => boolean }} o
+ */
+export function prepushPick({ pick, files, slow, redteamScript = [], isHeavyRed = (f) => heavyRedteam(f, (p) => files.get(p) ?? '') }) {
+  const reached = new Set(pick?.tests ?? []);
+  const why = new Map();
+  const touch = (t) => {
+    if (!files.has(t)) return null;
+    if (pick?.mode === 'full') return `full pick: ${pick.reason ?? 'the graph cannot bound the change'}`;
+    if (!reached.has(t)) return null;
+    return pick.why?.get(t) ?? 'reached by the graph';
+  };
+  const e2e = [];
+  for (const [t, sec] of slow) {
+    if (!(Number(sec) >= HEAVY_E2E_SEC)) continue;
+    const r = touch(t);
+    if (r) {
+      e2e.push(t);
+      why.set(t, `heavy e2e (${SLOW_LIST}, median ${sec} s): ${r}`);
+    }
+  }
+  const named = new Set(redteamScript);
+  const red = [];
+  for (const t of files.keys()) {
+    if (!t.startsWith(REDTEAM_DIR) || why.has(t) || named.has(t) || !isHeavyRed(t)) continue;
+    const r = touch(t);
+    if (r) {
+      red.push(t);
+      why.set(t, `heavy red-team file: ${r}`);
+    }
+  }
+  return { e2e: e2e.sort(), red: red.sort(), why };
+}
+
+/**
  * GL-6 `--unit-only` (the K class's quick gate, gates.byClass.K): no graph walk and no e2e fan-out. The pick is
  *   - every changed test file that still exists, in any pool (an e2e test the track changed runs too);
  *   - its direct unit-pool neighbors: the unit-pool test files (scripts/test-pools.mjs isUnitFile, the set
@@ -3474,7 +3534,34 @@ export function hubLine(hubs) {
 const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default: the newest commit with a green full gate run, else origin/main)\n' +
   '     node scripts/test-changed.mjs --gate [--unit-only] [--list]   (as a quick gate: the ref is QUEUE_GATE_BASE from gates.mjs)\n' +
   '     node scripts/test-changed.mjs [--gate] [--list] --files <test files>   (only these files, no pick)\n' +
+  '     node scripts/test-changed.mjs --prepush [--base <ref>] [--list]   (before push: the heavy E2E and heavy red-team files the unpushed batch reaches; ref default origin/main)\n' +
   '     node scripts/test-changed.mjs --stats [--days N]   (the local test run log)';
+
+/** The base a --prepush run reads the unpushed batch against when --base is not given. */
+export const PREPUSH_BASE = 'origin/main';
+
+/**
+ * PREPUSH-1: `--prepush [--base <ref>] [--list]` from the arguments: { ref, list } or { error } for another word, a
+ * missing or flag-shaped ref, or --gate / --unit-only beside it (a pre-push run is no quick gate). Pure.
+ * @param {string[]} argv
+ * @returns {{ ref: string, list: boolean } | { error: string }}
+ */
+export function prepushArgs(argv) {
+  let ref = null;
+  let list = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--prepush') continue;
+    if (a === '--list') list = true;
+    else if (a === '--base') {
+      const v = argv[++i];
+      if (!v || v.startsWith('-')) return { error: '--base needs a ref' };
+      if (ref) return { error: '--prepush takes one base' };
+      ref = v;
+    } else return { error: `--prepush takes only --base <ref> and --list beside it, not ${a}` };
+  }
+  return { ref: ref ?? PREPUSH_BASE, list };
+}
 
 /** A test file name `--files` takes: plain path characters, never a flag, never `..`, a test file by its name. */
 const FILES_ARG = /^(?!-)[\w@+./-]+$/;
@@ -3531,6 +3618,15 @@ function main(argv) {
     return 2;
   }
   if (only) return runFiles(only.files, { list: argv.includes('--list'), gate: argv.includes('--gate') });
+  if (argv.includes('--prepush')) {
+    const pre = prepushArgs(argv);
+    if (pre.error) {
+      console.error(`test:changed: ${pre.error}`);
+      console.error(USAGE);
+      return 2;
+    }
+    return prepush(pre);
+  }
   const list = argv.includes('--list');
   const gate = argv.includes('--gate');
   // GL-6: changed tests, their direct unit-pool neighbors and the consistency set; no e2e fan-out (unitOnlyPick).
@@ -3690,6 +3786,51 @@ function runFiles(files, { list, gate }) {
   }
   // The named files are the pick itself: a heavy red-team one runs in its own vitest run (FIX-RERUN-1).
   return vitest(files, row, { own: files, explicit: true });
+}
+
+/**
+ * PREPUSH-1: `--prepush`: the heavy E2E files and the heavy red-team files the unpushed batch (changes against `ref`,
+ * default origin/main) reaches through the dependency graph (selectTests, then prepushPick); the red-team ones in a
+ * vitest run of their own (vitest's heavy split). The local runs leave both out; CI runs them. A ref git cannot diff against is red (exit 2): a pre-push check never passes unread.
+ * Logged as mode 'prepush', one row per run.
+ */
+function prepush({ ref, list }) {
+  const t0 = Date.now();
+  const files = repoFiles();
+  const changed = files ? changedFiles(ref) : null;
+  if (!files || !changed) {
+    console.error(`test:changed: --prepush: git cannot give the change against ${ref}; give a base with --base <ref>`);
+    return 2;
+  }
+  // The pick and the run read the work tree: on a dirty tree they would test something other than the committed tip.
+  // A --list runs nothing, so it may look at a dirty tree. Dirty: a tracked change, or an untracked file under the source
+  // folders (prepushEvidence.dirtyPaths, SOURCE_DIRS).
+  const PE = require('../plugin/scripts/orchestrator/lib/prepushEvidence.js');
+  const status = git(['status', '--porcelain', '--untracked-files=all']);
+  const dirty = status === null ? null : PE.dirtyPaths(status);
+  if (!list && (!dirty || dirty.length)) {
+    console.error(dirty ? PE.dirtyLine(dirty, 'test:changed: --prepush') : 'test:changed: --prepush: git cannot read the status of the work tree');
+    return 2;
+  }
+  // The graph pick over the whole batch, as --gate makes it (transitive, no share cliff), before any slow or red-team skip.
+  const cacheFile = scanCacheFile();
+  const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
+  const graph = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: 1, cache });
+  if (cache) {
+    saveScanCache(cacheFile, cache);
+    pruneScanCaches(cacheFile);
+  }
+  const pick = prepushPick({ pick: graph, files, slow: slowTimes(files.get(SLOW_LIST) ?? ''), redteamScript: redteamScriptNames(files.get('package.json')) });
+  const tests = [...pick.e2e, ...pick.red];
+  const pickS = Math.round((Date.now() - t0) / 100) / 10;
+  const row = { time: new Date().toISOString(), via: 'test:changed', ref, mode: 'prepush', reason: graph.reason, changed: changed.length, pick_s: pickS, picked: tests.length, list: list || undefined };
+  console.log(
+    `test:changed: --prepush: ${pick.e2e.length} heavy e2e and ${pick.red.length} heavy red-team test files the batch reaches (graph pick ${graph.mode}; ${changed.length} changed files against ${ref}; ${pickS} s)`,
+  );
+  for (const t of tests) console.log(`${t}  (${pick.why.get(t)})`);
+  if (list || !tests.length) return logged({ ...row, ...(list ? {} : { run_s: 0, exit: 0, tests: 0, failed: 0 }) }, 0);
+  // FIX-RERUN-1's heavy split: the heavy red-team files are `own`, so they run in a vitest run of their own after the e2e one.
+  return vitest(tests, row, { own: pick.red, explicit: true });
 }
 
 /** The vitest arguments that leave out the given files. */
