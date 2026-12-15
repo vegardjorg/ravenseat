@@ -68,6 +68,7 @@ const SINKS = Object.freeze([
   row('cli/draftResult.mjs', 'metadata', null, "the track-result.md skeleton: branch, commits, changed files, gate run and test counts from git and ravenseat's own logs, no agent text"),
   row('cli/merge/receiveChecks.mjs', 'tailOf', 'tailOf(', "the reused red quick gates' tail at receive on an unchanged tip (gates-<id>.md, RCV-DEDUP-1)"),
   row('cli/wiring.mjs', 'redact', 'redact(', "wiring --apply puts the track's exact-text WIRE lines (anchor once, else refused) into the item's target file on the base branch; text that matches a secret pattern refuses the apply"),
+  row('lib/wiringApply.js', 'redact', 'redact(', "auto-wire (autonomy.transitions full) puts the same exact-text WIRE lines into a file outside the protected paths in the merge staging copy; text that matches a secret pattern refuses the apply"),
 ]);
 
 module.exports = { ROUTES, AGENT_TEXT, WRITES, SINKS };

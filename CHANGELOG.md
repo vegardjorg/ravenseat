@@ -13,6 +13,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat cost --context` shows what each tool result costs while it stays in context (size times the later model calls before the next compaction), per compaction period, with the top 8 sources, avoidable repeats and cost per call by context size; the rounds and rework lines also count corrected tool calls per task.
 - Autonomy.transitions (off by default): with safe or full, pulse-check receives a finished delivery by itself when its RESULT line's head= matches the branch tip, once per delivery; the track report's RESULT line now carries head=<sha>.
 - With autonomy.transitions at safe or full, pulse-check moves the deferrable LOW findings into the batch task by itself once every reviewer answered with only such LOWs on a DONE delivery (once per branch tip)
+- With autonomy.transitions full, merge applies a track's exact-text WIRE lines outside the protected paths by itself, in the merge staging copy after a green quick gate there, and closes them with that commit; a red gate leaves the base untouched and the items open
 
 ## 0.29.0 (2026-12-15)
 

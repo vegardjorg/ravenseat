@@ -37,7 +37,16 @@
 // written), every open item is a valid LOW marked defer, at least one, and foldWire.restAllowed holds. Any H or M, a
 // before-merge or mechanical LOW, an unparsed item, a missing reviewer or a PARTIAL delivery is a skip.
 //
-// Used by cli/pulseCheck.mjs (autoReceiveStep and autoDeferStep, the executors). Tested in
+// Transition #6 (GATE-AUTO-WIRE, PL-AUTONOMY-1 step 5): decideWire(task, facts) -> one action, pure. Only in mode full
+// (safe never applies WIRE lines). For a task whose merge is in (the caller: the done step of `ravenseat merge`):
+//   { kind: 'wire', taskId, headSha, key, items, manual }  apply `items` in a staging copy (lib/wiringApply.js autoWire)
+//   { kind: 'noop', taskId, headSha, key, entry }          that key was tried already (one attempt per (task, tip, 'wire'))
+//   { kind: 'skip', taskId, reason, manual }               nothing automatic; the items stay open for the orchestrator
+// An item goes by itself only when it is open, has a valid target file, and that file is outside the protected paths
+// (lib/mergeGuard.js isProtected: the project's protectedPaths plus the floor). Every other open item is in `manual`
+// with its reason and is never touched. The anchor rules (exactly once, exact text) are wiringApply's, checked on apply.
+//
+// Used by cli/pulseCheck.mjs (autoReceiveStep and autoDeferStep, the executors) and lib/wiringApply.js autoWireStep. Tested in
 // tests/orchestrator/lib/__tests__/autonomy.test.ts and (the pulse end to end) tests/orchestrator/__tests__/
 // reviewItemsFlow.test.ts ("GATE-AUTO-DEFER").
 // =============================================================
@@ -151,7 +160,7 @@ function decide(queue, facts = {}) {
 // ---- Transition #3: the deferrable LOWs into the batch task (GATE-AUTO-DEFER) -----------------------------------
 
 /** The state entry kind per action kind (the plan's transition format names). */
-const ENTRY_KIND = Object.freeze({ receive: 'auto-receive', defer: 'auto-defer-l' });
+const ENTRY_KIND = Object.freeze({ receive: 'auto-receive', defer: 'auto-defer-l', wire: 'auto-wire' });
 
 /**
  * The open items `review-item <id> --defer-all-L` sees once its own registration (registerQuietly) has run: the task's
@@ -259,6 +268,48 @@ function decideDefer(queue, facts = {}) {
   return actions;
 }
 
+// ---- Transition #6: WIRE lines applied in the merge staging copy (GATE-AUTO-WIRE) --------------------------------
+
+/**
+ * Why one wiring item may not be applied by itself, or null when it may. `protectedPaths` is the resolved list (config
+ * protectedPaths; not a list: the defaults); the floor always counts on top. Pure.
+ */
+function wireDoubt(item, protectedPaths) {
+  if (!item || item.status !== 'open') return `the item is ${item?.status ?? 'missing'}`;
+  if (!item.file) return `no valid target file (${item.invalid ?? 'unknown'})`;
+  const MG = require('./mergeGuard.js');
+  if (MG.isProtected(item.file, Array.isArray(protectedPaths) ? protectedPaths : undefined))
+    return `${item.file} is a protected path: the orchestrator applies it by hand`;
+  return null;
+}
+
+/**
+ * The wire action for one merged task (see the header). Pure. `facts.tip` is the task's merged tip (full sha).
+ * @param {object} task
+ * @param {{ mode?: string, tip?: string, memory?: object[], protectedPaths?: string[] }} facts
+ * @returns {object|null} null: off, or nothing open
+ */
+function decideWire(task, facts = {}) {
+  if (facts.mode !== 'full') return null;
+  const open = (Array.isArray(task?.wiring) ? task.wiring : []).filter((x) => x?.status === 'open');
+  if (!task || !open.length) return null;
+  const taskId = String(task.id ?? '');
+  const manual = [];
+  const items = [];
+  for (const x of open) {
+    const why = wireDoubt(x, facts.protectedPaths);
+    if (why) manual.push({ id: x.id, reason: why });
+    else items.push(x);
+  }
+  const tip = String(facts.tip ?? '').trim().toLowerCase();
+  if (!FULL_SHA.test(tip)) return { kind: 'skip', taskId, reason: 'the merged tip could not be read', manual };
+  const key = keyOf(taskId, tip, 'wire');
+  const entry = (Array.isArray(facts.memory) ? facts.memory : []).find((e) => e?.idempotency_key === key);
+  if (entry) return { kind: 'noop', taskId, headSha: tip, key, entry };
+  if (!items.length) return { kind: 'skip', taskId, reason: 'no open item may be applied by itself', manual };
+  return { kind: 'wire', taskId, headSha: tip, key, items, manual };
+}
+
 /** A new state entry for an action that starts (status 'started'; the executor adds the run or the error). */
 function entryFor(action, { now = Date.now(), base = null } = {}) {
   return {
@@ -357,6 +408,8 @@ module.exports = {
   itemsAfterRegistration,
   deferDoubt,
   decideDefer,
+  wireDoubt,
+  decideWire,
   entryFor,
   withEntry,
   readState,

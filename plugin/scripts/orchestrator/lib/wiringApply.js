@@ -16,8 +16,20 @@
 // Also guardLines: the merge guard's extra lines when a protected-path stop comes from orchestrator commits (the trailer
 // "Queue: orchestrator") on a track branch: apply WIRE on the base branch after the merge instead.
 //
-// Pure logic (the caller reads files and asks git). Used by: cli/wiring.mjs, cli/merge/afterMerge.mjs.
-// Tested in: lib/__tests__/wiringApply.test.ts and __tests__/wiringApplyFlow.test.ts.
+// Also auto-wire (GATE-AUTO-WIRE, PL-AUTONOMY-1 step 5, transition #6): with autonomy.transitions full, the done step of
+// `ravenseat merge` applies the open items lib/autonomy.js decideWire allows (outside the protected paths) by itself:
+//   autoWire(x)      the executor, every I/O injected: plan (planApply, the same rules), secret check, write and commit
+//                    in the staging copy on the base head (pre_sha), the quick gate there (lint and the targeted tests of
+//                    the change), then only on green and an unchanged base (CAS on pre_sha) the fast-forward of the base.
+//                    Red, not run, a moved base or any refusal: the staging result is thrown away (reset in the COPY,
+//                    never `git checkout --` in the shared tree), the base is untouched and the items stay open.
+//   autoWireStep(c)  the I/O around it: the switch, the one attempt per (task, tip, 'wire') in auto-transitions.json, the
+//                    staging copy the caller makes (cli/merge/mergeSteps.mjs stagingCopy), git and the gate as children
+//                    with a time limit, and on green the items closed with the wiring commit's sha.
+//
+// Pure logic apart from autoWireStep (the caller reads files and asks git). Used by: cli/wiring.mjs,
+// cli/merge/afterMerge.mjs, cli/merge/mergeSteps.mjs (autoWireStep). Tested in: lib/__tests__/wiringApply.test.ts,
+// __tests__/wiringApplyFlow.test.ts and lib/__tests__/autonomyWire.test.ts.
 // =============================================================
 'use strict';
 
@@ -249,4 +261,223 @@ function guardStopLines({ foreign, hotspot, readLog, branch, base, id, cli }) {
   return guardLines({ commits: parseGuardLog(readLog()), branch, base, id, cli });
 }
 
-module.exports = { GUARD_LOG_FORMAT, parseGuardLog, guardStopLines, FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines };
+// ---- Auto-wire (GATE-AUTO-WIRE): applied in the staging copy, tested there, landed only on green --------------------
+
+/** The commit message of an automatic apply: the subject, the items, why it is safe, and the orchestrator trailer. */
+function autoCommitMessage(id, applied) {
+  return (
+    `chore(${id}): auto-apply wiring ${applied.join(', ')}\n\n` +
+    "The track's WIRE lines outside the protected paths, applied in a staging copy and landed after a green quick gate " +
+    '(autonomy.transitions full).\n\nQueue: orchestrator'
+  );
+}
+
+/**
+ * The executor (see the header). Every effect goes through `io`, so the tests drive it without a process:
+ *   readFile(file) -> text|null      the file in the staging copy (at preSha)
+ *   writeFile(file, text)            into the staging copy
+ *   commit(files, message) -> sha|null   in the staging copy
+ *   gate(sha, files) -> { ok, notRun?, why? }   the quick gate on that commit in the staging copy
+ *   headNow() -> sha|null            the base branch head now
+ *   fastForward(sha) -> { ok, why? } the base to that commit
+ *   reset()                          the staging copy back to preSha (its own files only)
+ * `hits(text)` counts secret-pattern hits (the caller passes askBundle redact). Never throws for a refusal.
+ * @returns {{ kind: 'applied', sha: string, applied: string[], files: string[] } |
+ *   { kind: 'refused'|'red'|'notrun'|'moved', reason: string, sha?: string, failures?: object[] }}
+ */
+function autoWire({ id, items, reportText, protectedPaths, preSha, io, hits = () => 0, message = autoCommitMessage }) {
+  const MG = require('./mergeGuard.js');
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return { kind: 'refused', reason: 'no item to apply' };
+  // Acceptance 1: a protected path is never applied here, whatever the caller passed (decideWire filters it already).
+  const prot = list.filter((x) => !x?.file || MG.isProtected(x.file, Array.isArray(protectedPaths) ? protectedPaths : undefined));
+  if (prot.length) return { kind: 'refused', reason: `${prot.map((x) => x?.id ?? '?').join(', ')}: a protected path or no valid file (by hand)` };
+  if (!/^[0-9a-f]{40,64}$/.test(String(preSha ?? ''))) return { kind: 'refused', reason: 'the base head could not be read' };
+  const plan = planApply({ items: list, reportText, readFile: io.readFile });
+  if (plan.failures.length)
+    return { kind: 'refused', reason: plan.failures.map((f) => `${f.id}: ${f.error}`).join('; '), failures: plan.failures };
+  const secret = secretFiles(plan, hits);
+  if (secret.length) return { kind: 'refused', reason: `the WIRE text for ${secret.join(', ')} looks like it holds a secret` };
+  if (io.headNow() !== preSha) return { kind: 'moved', reason: 'the base moved before the apply' };
+  const files = [...plan.files.keys()];
+  let sha = null;
+  try {
+    for (const [file, f] of plan.files) io.writeFile(file, f.after);
+    sha = io.commit(files, message(id, plan.applied));
+  } catch (e) {
+    io.reset();
+    return { kind: 'refused', reason: `the wiring commit in the staging copy failed: ${e?.message ?? e}` };
+  }
+  if (!sha) {
+    io.reset();
+    return { kind: 'refused', reason: 'the wiring commit in the staging copy failed' };
+  }
+  const g = io.gate(sha, files) ?? {};
+  if (g.ok !== true) {
+    io.reset();
+    return { kind: g.notRun ? 'notrun' : 'red', reason: g.why ?? (g.notRun ? 'the quick gate did not complete' : 'the quick gate was red'), sha };
+  }
+  if (io.headNow() !== preSha) {
+    io.reset();
+    return { kind: 'moved', reason: 'the base moved during the gate (the tested commit is not on it)', sha };
+  }
+  const ff = io.fastForward(sha) ?? {};
+  if (ff.ok !== true) {
+    io.reset();
+    return { kind: 'refused', reason: `the fast-forward failed: ${ff.why ?? 'unknown'}`, sha };
+  }
+  return { kind: 'applied', sha, applied: plan.applied, files };
+}
+
+/** One git call: { code, out, err }, with a time limit (a hung git never holds the merge lock without end). */
+function gitRun(args, { cwd, timeout = 120_000 } = {}) {
+  const r = require('node:child_process').spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout });
+  return { code: r.error ? 1 : r.status ?? 1, out: String(r.stdout ?? '').trim(), err: String(r.stderr ?? r.error?.message ?? '').trim() };
+}
+
+/** The quick gate on `sha` in the staging copy: gates.mjs --quick on the change since preSha. Exit 0 is green; 3 is not run. */
+function gateRun({ id, folder, preSha, sha, log, timeoutMs }) {
+  const path = require('node:path');
+  const gates = path.join(__dirname, '..', 'gates.mjs');
+  const args = [gates, '--quick', '--evidence', '--cwd', folder, '--track-base', preSha, '--track-tip', sha, '--track', id, ...(log ? ['--log', log] : [])];
+  const r = require('node:child_process').spawnSync(process.execPath, args, { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 1 << 28 });
+  if (r.error) return { ok: false, notRun: true, why: `the quick gate did not complete: ${r.error.code === 'ETIMEDOUT' ? 'it reached its time limit' : r.error.message}` };
+  if (r.status === 0) return { ok: true };
+  if (r.status === 3) return { ok: false, notRun: true, why: 'the quick gate did not complete (exit 3)' };
+  return { ok: false, why: `the quick gate was red (exit ${r.status ?? 'none'})${log ? `; log: ${log}` : ''}` };
+}
+
+/**
+ * The step in `ravenseat merge`'s done check (cli/merge/mergeSteps.mjs beforeDone), under the merge lock, after the merge
+ * has landed. Does nothing unless autonomy.transitions is full. Never throws: any error is a line, the items stay open.
+ * @param {{ id: string, trackTip: string, root: string, base: string, config: object, folder: string,
+ *   copy: () => { at: (sha: string) => string, remove: () => void }, read: () => object, edit: (fn: Function) => any,
+ *   report: (task: object) => string|null, log?: (line: string) => void, git?: Function, gate?: Function,
+ *   now?: () => number, gateTimeoutMs?: number }} c
+ * @returns {object} what happened ({ kind: 'off'|'noop'|'skip'|'applied'|'red'|'notrun'|'moved'|'refused'|'error', ... })
+ */
+function autoWireStep(c) {
+  const AU = require('./autonomy.js');
+  const log = typeof c.log === 'function' ? c.log : () => {};
+  const mode = AU.modeOf(c.config);
+  if (mode !== 'full') return { kind: 'off' };
+  const id = String(c.id ?? '');
+  const tag = `AUTO-WIRE ${id}`;
+  const git = c.git ?? gitRun;
+  const now = c.now ?? Date.now;
+  let claimed = null;
+  const record = (fields) => {
+    if (!claimed || !AU.takeLock(c.folder)) return;
+    try {
+      const mem = AU.readState(c.folder);
+      if (mem) AU.writeState(c.folder, AU.withEntry(mem, { ...claimed, ...fields, finished_at: new Date(now()).toISOString() }));
+    } finally {
+      AU.releaseLock(c.folder);
+    }
+  };
+  try {
+    const task = (c.read()?.tasks ?? []).find((x) => x.id === id);
+    const memory = AU.readState(c.folder);
+    if (memory == null) {
+      log(`${tag}: skipped, the state file auto-transitions.json does not parse (fail closed); the items stay open.`);
+      return { kind: 'skip', reason: 'the state file does not parse' };
+    }
+    const action = AU.decideWire(task, { mode, tip: c.trackTip, memory, protectedPaths: c.config?.protectedPaths });
+    if (!action) return { kind: 'noop', reason: 'no open item' };
+    for (const m of action.manual ?? []) log(`${tag} ${m.id}: by hand (${m.reason}).`);
+    if (action.kind !== 'wire') {
+      if (action.kind === 'skip') log(`${tag}: skipped, ${action.reason}.`);
+      return action;
+    }
+    // One attempt per key: claimed in the state file before anything is touched.
+    const head = git(['rev-parse', '--verify', `refs/heads/${c.base}`], { cwd: c.root });
+    const preSha = head.code === 0 ? head.out : null;
+    if (!AU.takeLock(c.folder)) {
+      log(`${tag}: skipped, another step holds auto-transitions.lock; the items stay open.`);
+      return { kind: 'skip', reason: 'the state lock is held' };
+    }
+    try {
+      const mem = AU.readState(c.folder);
+      if (mem == null || mem.some((e) => e?.idempotency_key === action.key)) return { kind: 'noop', key: action.key };
+      claimed = AU.entryFor(action, { now: now(), base: preSha });
+      AU.writeState(c.folder, AU.withEntry(mem, claimed));
+    } finally {
+      AU.releaseLock(c.folder);
+    }
+    const stop = (kind, reason, extra = {}) => {
+      log(`${tag}: not applied (${kind}): ${reason}. ${c.base} is untouched by it; the items stay open for the orchestrator.`);
+      record({ status: kind, code: kind === 'red' ? 'WIRE_TEST_RED' : `WIRE_${kind.toUpperCase()}`, reason: String(reason).slice(0, 300), ...extra });
+      return { kind, reason, ...extra };
+    };
+    if (!preSha) return stop('refused', `${c.base} has no commit`);
+    const on = git(['symbolic-ref', '--short', '-q', 'HEAD'], { cwd: c.root });
+    if (on.code !== 0 || on.out !== c.base) return stop('refused', `the main checkout is not on ${c.base}`);
+    const files = [...new Set(action.items.map((x) => x.file))];
+    const dirty = git(['status', '--porcelain', '--', ...files], { cwd: c.root });
+    if (dirty.code !== 0 || dirty.out) return stop('refused', `uncommitted changes in the main checkout on ${files.join(', ')}`);
+    const reportText = c.report(task);
+    if (reportText == null) return stop('refused', 'no track report to read the full WIRE text from');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const copy = c.copy();
+    let r;
+    try {
+      const dir = copy.at(preSha);
+      const inCopy = (file) => path.join(dir, file);
+      const { redact } = require('./askBundle.js');
+      const commitSign = require('./commitSign.js');
+      r = autoWire({
+        id,
+        items: action.items,
+        reportText,
+        protectedPaths: c.config?.protectedPaths,
+        preSha,
+        hits: (text) => redact(text).count,
+        io: {
+          readFile: (file) => (fs.existsSync(inCopy(file)) ? fs.readFileSync(inCopy(file), 'utf8') : null),
+          writeFile: (file, text) => fs.writeFileSync(inCopy(file), text),
+          commit: (fl, message) => {
+            const m = git(['commit', '-q', '-m', commitSign.withTrailers(message, c.config), '--', ...fl], { cwd: dir });
+            if (m.code !== 0) return null;
+            const s = git(['rev-parse', '--verify', 'HEAD'], { cwd: dir });
+            return s.code === 0 && s.out !== preSha ? s.out : null;
+          },
+          gate: (sha, fl) =>
+            (c.gate ?? gateRun)({ id, folder: dir, preSha, sha, files: fl, log: path.join(c.folder, `auto-wire-${id}.log`), timeoutMs: c.gateTimeoutMs ?? 30 * 60_000 }),
+          headNow: () => {
+            const h = git(['rev-parse', '--verify', `refs/heads/${c.base}`], { cwd: c.root });
+            return h.code === 0 ? h.out : null;
+          },
+          fastForward: (sha) => {
+            const f = git(['merge', '--ff-only', '-q', sha], { cwd: c.root });
+            return f.code === 0 ? { ok: true } : { ok: false, why: (f.err || f.out).split('\n')[0] };
+          },
+          reset: () => git(['reset', '-q', '--hard', preSha], { cwd: dir }),
+        },
+      });
+    } finally {
+      copy.remove();
+    }
+    if (r.kind !== 'applied') return stop(r.kind, r.reason, r.sha ? { sha: r.sha } : {});
+    // Green: the commit is on the base; the items it applied are closed with its sha.
+    const at = new Date(now()).toISOString();
+    const closed = c.edit((queue) => {
+      const o = (queue.tasks ?? []).find((x) => x.id === id);
+      if (!o) return [];
+      return r.applied.filter((w) => !require('./wiringItems.js').closeItem(o, w, { commit: r.sha, now: at, by: 'auto-wire' }).error);
+    });
+    const done = Array.isArray(closed) ? closed : [];
+    record({ status: 'applied', commit: r.sha, items: done });
+    log(`${tag}: applied ${r.applied.join(', ')} in ${r.sha.slice(0, 12)} (${r.files.join(', ')}), tested in a staging copy; closed ${done.join(', ') || 'none'}.`);
+    return { kind: 'applied', sha: r.sha, applied: r.applied, closed: done };
+  } catch (e) {
+    log(`${tag}: stopped (${e?.message ?? e}); the items stay open for the orchestrator.`);
+    record({ status: 'error', reason: String(e?.message ?? e).slice(0, 300) });
+    return { kind: 'error', reason: String(e?.message ?? e) };
+  }
+}
+
+module.exports = {
+  GUARD_LOG_FORMAT, parseGuardLog, guardStopLines, FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines,
+  autoCommitMessage, autoWire, autoWireStep, gateRun,
+};
