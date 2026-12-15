@@ -493,7 +493,9 @@ export function claimReceive(id) {
   const project = String(CONFIG.projectName ?? path.basename(GIT_ROOT)).replace(/[^\w.-]+/g, '_');
   const file = path.join(dir, `${project}--${String(id).replace(/[^\w.-]+/g, '_')}.json`);
   const started = new Date(Date.now() - process.uptime() * 1000).toISOString();
-  const body = JSON.stringify({ pid: process.pid, id, started, at: new Date().toISOString() });
+  // RUN-STOP-1: the tip this receive gates, so a later receive on a moved tip can tell the claim is stale.
+  const tip = claimTip(id);
+  const body = JSON.stringify({ pid: process.pid, id, started, at: new Date().toISOString(), tip });
   const alive = (held) => require('./lib/pidIdentity.js').holderAlive({ pid: held.pid, started: held.started ?? null });
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -523,6 +525,10 @@ export function claimReceive(id) {
     } catch {
       held = null;
     }
+    // RUN-STOP-1: the live holder gates another tip than the branch has now: its wait-mode run is stopped (the STOPPED
+    // line), and once the holder is gone its claim is taken over below. The same tip, an older claim without a tip, or a
+    // foreground holder with no run to stop: refused as before.
+    if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held) && staleClaimStopped(id, held, tip, alive)) held = null;
     if (held && Number.isInteger(held.pid) && held.pid !== process.pid && alive(held)) {
       // RCV-DEDUP-1: the live run's own --wait line (the oldest wait-mode receive run of this id that is not this
       // process's own runner); a receive in another session's foreground has no run to attach to.
@@ -546,6 +552,39 @@ export function claimReceive(id) {
       // error-ignored: gone already; the next exclusive write decides
     }
   }
+}
+
+/** RUN-STOP-1: the tip of the task's branch now (the task's branch, else <branchPrefix><id>), or null. Never throws. */
+function claimTip(id) {
+  try {
+    const task = read().tasks.find((x) => x.id === id);
+    const branch = task?.branch ?? `${CONFIG.branchPrefix ?? 'queue/'}${id}`;
+    return git(['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`]) || null;
+  } catch {
+    return null; // error-ignored: no tip, the claim is judged as before
+  }
+}
+
+/** How long a receive waits for the holder of a stale claim to be gone after its run was stopped. */
+const STALE_HOLDER_GONE_MS = 10_000;
+
+/**
+ * RUN-STOP-1: is the live claim `held` stale (it gates another tip than `tip`), and is it gone now? Stops the holder's
+ * live wait-mode receive run (lib/waitMode.js stopRun, with the STOPPED stale run line) and waits for the holder's pid
+ * to end. False (the refusal stays) on the same tip, a claim without a tip, no tip now, no run to stop, or a holder
+ * that is still alive after STALE_HOLDER_GONE_MS.
+ */
+function staleClaimStopped(id, held, tip, alive) {
+  if (!held?.tip || !tip || held.tip === tip) return false;
+  const run = liveReceiveRun(id);
+  if (!run) return false;
+  const W = require('./lib/waitMode.js');
+  const r = W.stopRun({ folder: W.runsFolder(FOLDER), id: run.id, reason: `superseded: tip is now ${tip.slice(0, 12)}` });
+  if (!r.stopped && r.already !== 'stopped') return false;
+  if (r.stopped) console.log(W.staleLine({ id: run.id, old: String(held.tip).slice(0, 12), now: tip.slice(0, 12) }));
+  const until = Date.now() + STALE_HOLDER_GONE_MS;
+  while (alive(held) && Date.now() < until) sleepSync(100);
+  return !alive(held);
 }
 
 /**

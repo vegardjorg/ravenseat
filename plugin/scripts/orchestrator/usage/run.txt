@@ -4,3 +4,9 @@ node scripts/orchestrator/queue.mjs run --once [--auto-merge] [--dry-run] [--no-
       --allow-partial or --by owner. Refused (exit 18, another orchestrator is active) while the orchestrator marker
       shows a bound session that pulsed within --live-min minutes (default 30). A drained queue gets no fill step.
       Exit 0 work left, 3 idle, 14 waiting on the owner, 18 another orchestrator is active, 1 error. cli/runOnce.mjs)
+node scripts/orchestrator/queue.mjs run stop <run-id> [--reason "<why>"]
+     (stops a wait-mode run (the id a RUNNING line or status --runs names): ends the runner's whole process tree, never
+      a pid another process now has, and writes its done file with exit "stopped", so its key, gate slot and evidence
+      lock are free and a --wait on it returns at once. The way to stop a run: never Stop-Process, taskkill or TaskStop
+      on a runner. A receive on a moved tip stops the stale run of the same task by itself (STOPPED stale run ...).
+      Exit 0 stopped, or already finished or lost; 1 an unknown id (the live runs are listed). cli/runStop.mjs)
