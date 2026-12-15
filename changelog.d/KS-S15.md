@@ -1,0 +1,1 @@
+Fixed: a report without a RESULT line after a PARTIAL delivery keeps the PARTIAL merge stop; only one `merge --batch` runs at a time; the batch plan's SOLO line no longer suggests a merge after "receive first"; the review gate names a reviewer whose report is bound to another round.

@@ -382,6 +382,25 @@ describe('the merge gate and the review items', () => {
     expect(p.find().status).toBe('done');
   });
 
+  it('PARTIAL-KEEP-1: a report without a RESULT after a PARTIAL keeps the PARTIAL and its merge stop', () => {
+    const p = project({ review: { requireFindings: false } });
+    p.report(`${RES.replace('status=DONE', 'status=PARTIAL')}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    expect(p.find()).toMatchObject({ delivered_partial: true, result: { status: 'PARTIAL' } });
+    // The next report has no RESULT line: receive says so and leaves the earlier state as it was.
+    p.report('# Report A\n\nNo result line here.\n');
+    const again = p.run(['receive', 'A']);
+    expect(again.code, again.all).toBe(0);
+    expect(again.all).toMatch(/no RESULT line/);
+    expect(p.find()).toMatchObject({ delivered_partial: true, result: { status: 'PARTIAL' } });
+    // So merge still treats it as PARTIAL (here partial-auto, merge.autoAgreed on by default): only the finished part
+    // merges, and the rest becomes its own task. Without the fix it merged as a whole delivery.
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toMatch(/A was delivered PARTIAL: merged, but it stays in review/);
+    expect(m.all).toMatch(/SPLIT A: merged part done; rest is A-REST/);
+  });
+
   // REVIEW-SHA-1 (LOG-1, LOG-12): acceptance 1, 2 and 3 through the real commands.
   it('a commit after the review stops solo and batch merge as stale; receive again reviews only the new commit; the old round never counts', () => {
     // The test identity allowed, so the batch plan gets past its identity check to the review gate.
