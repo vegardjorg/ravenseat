@@ -35,6 +35,13 @@ afterAll(() => {
   }
 });
 
+/** The parent's env without GIT_* (the fixture's git must not read the parent's repo or index). */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k)) env[k] = v;
+  return env;
+}
+
 /** A temporary repo on `base` with a.txt, b.txt, c.txt, and branch queue/R that changed `changed`. */
 function repoWith(base: string, changed: string[]) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lockshrink-'));
@@ -42,7 +49,7 @@ function repoWith(base: string, changed: string[]) {
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv() }).trim();
   g('init', '-q', '-b', base);
   for (const f of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(repo, f), `${f}\n`);
   g('add', '--', 'a.txt', 'b.txt', 'c.txt');
