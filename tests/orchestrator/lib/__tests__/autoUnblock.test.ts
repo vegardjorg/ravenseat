@@ -240,38 +240,83 @@ describe('item 3: an idle merged partial releases with only deferred LOWs, open 
   });
 });
 
-describe('item 4: a running attempt whose agent is gone does not hold the full claim forever', () => {
-  const running = (startedMin: number, launched: Record<string, unknown> | null = null) => ({
+describe('item 4: a running attempt whose agent is gone (the GONE rule) does not hold the full claim forever', () => {
+  const TA = require('../../../../plugin/scripts/orchestrator/lib/trackActivity') as any;
+  const running = (startedMin: number, extra: Record<string, unknown> = {}) => ({
     id: 'a2',
     state: 'running',
     reserved: ago(startedMin),
     started: ago(startedMin),
-    ...(launched ? { launched } : {}),
+    ...extra,
+  });
+  const owned = ['lib/shared.ts', 'lib/a.ts', 'lib/b.ts'];
+  const gone = [{ id: 'R', attempt: 'a2', sign: 'launched-dead' }];
+
+  it('there is no clock of its own: a running attempt is live, however old, until the pulse marks it gone', () => {
+    expect(C.staleRunning(running(60 * 48))).toBe(false);
+    expect(C.liveAttempt(review('R', { attempts: [running(60 * 48)] }), NOW)).toBe(true);
+    expect(C.staleRunning(running(60, { gone: { at: ago(1), sign: 'session-ended' } }))).toBe(true);
+    expect(C.staleRunning({ ...running(60, { gone: { at: ago(1) } }), state: 'ended' })).toBe(false);
   });
 
-  it('no heartbeat: stale after the stuck sweep TTL (stuck.pickedHours, 24 h), live before', () => {
-    expect(C.staleRunning(running(60), { now: NOW })).toBe(false);
-    expect(C.staleRunning(running(25 * 60), { now: NOW })).toBe(true);
-    expect(C.staleRunning({ id: 'a', state: 'running' }, { now: NOW })).toBe(false); // no time: fail closed
-    expect(C.staleRunning({ ...running(25 * 60), state: 'ended' }, { now: NOW })).toBe(false);
-  });
-
-  it('a launched heartbeat: stale once the beat is quiet past the silent limit (20 min)', () => {
-    const launched = { at: ago(120), heartbeat_file: 'fake-beat.json' };
-    expect(C.staleRunning(running(120, launched), { now: NOW, readBeat: () => NOW - 5 * 60_000 })).toBe(false);
-    expect(C.staleRunning(running(120, launched), { now: NOW, readBeat: () => NOW - 30 * 60_000 })).toBe(true);
-    expect(C.staleRunning(running(120, launched), { now: NOW, readBeat: () => null })).toBe(true); // no beat since launch
-  });
-
-  it('a review task with a stale running attempt holds only its branch diff', () => {
+  it('marked gone by the step (trackActivity goneAttempts facts): the review task holds only its branch diff', () => {
     C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/shared.ts'] }));
-    const owned = ['lib/shared.ts', 'lib/a.ts', 'lib/b.ts'];
-    const fresh = review('R', { owned_files: owned, attempts: [running(30)] });
-    const crashed = review('R', { owned_files: owned, attempts: [running(26 * 60)] });
-    expect(C.liveAttempt(fresh, NOW)).toBe(true);
-    expect(C.claimOf(fresh, NOW)).toHaveLength(3);
-    expect(C.liveAttempt(crashed, NOW)).toBe(false);
-    expect(C.claimOf(crashed, NOW)).toEqual(['lib/shared.ts']);
+    const q = queueWith([review('R', { owned_files: owned, attempts: [running(90)] })]);
+    expect(C.claimOf(byId(q, 'R'), NOW)).toHaveLength(3);
+    expect(AU.step(q, { now: NOW, gone }).changed).toBe(true);
+    expect(byId(q, 'R').attempts[0].gone).toMatchObject({ sign: 'launched-dead' });
+    expect(C.liveAttempt(byId(q, 'R'), NOW)).toBe(false);
+    expect(C.claimOf(byId(q, 'R'), NOW)).toEqual(['lib/shared.ts']);
+    // The agent shows life again (no longer in the gone list): the mark goes, the full claim is back.
+    AU.step(q, { now: NOW + 1000, gone: [] });
+    expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
+    expect(C.claimOf(byId(q, 'R'), NOW)).toHaveLength(3);
+  });
+
+  it('a live track waiting for or running a long gate keeps its claim; a cloud task too; another attempt is not marked', () => {
+    C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/shared.ts'] }));
+    const q = queueWith([review('R', { owned_files: owned, attempts: [running(90)] })]);
+    AU.step(q, { now: NOW, gone, gateWaiting: ['R'] });
+    expect(byId(q, 'R').attempts[0].gone).toBeUndefined();
+    expect(C.claimOf(byId(q, 'R'), NOW)).toHaveLength(3);
+    const cloud = queueWith([review('R', { owned_files: owned, cloud: { id: 'c1' }, attempts: [running(90)] })]);
+    AU.step(cloud, { now: NOW, gone });
+    expect(byId(cloud, 'R').attempts[0].gone).toBeUndefined();
+    const other = queueWith([review('R', { owned_files: owned, attempts: [running(90, { id: 'a3' })] })]);
+    AU.step(other, { now: NOW, gone });
+    expect(byId(other, 'R').attempts[0].gone).toBeUndefined();
+  });
+
+  it('the gone facts follow limits.silentMin: a non-default limit is honoured and 0 turns it off', () => {
+    // The pulse's facts come from tracks.mjs findGone: trackActivity.goneAttempts with quietMin = silentMinFor(queue).
+    const t = review('R', { attempts: [running(90, { launched: { at: ago(25), pid: 4242 } })] });
+    const facts = (quietMin: number) =>
+      TA.goneAttempts({ tasks: [t], rows: [], find: () => null, sessionOf: () => null, now: NOW, quietMin, alive: () => false });
+    expect(facts(20).map((x: any) => x.id)).toEqual(['R']);
+    expect(facts(30)).toEqual([]); // quiet 25 min, limit 30: not gone
+    expect(facts(0)).toEqual([]); // off
+    expect(L.silentMinFor({ limits: { silentMin: 45 } })).toBe(45);
+    expect(L.silentMinFor({ limits: { silentMin: 0 } })).toBe(0);
+  });
+});
+
+describe('fix round 1: a parked task never claims files another task took', () => {
+  it('resume of an auto-parked task refuses while another task holds its file, even when its diff cannot be read', () => {
+    readers(); // the branch diff cannot be read: claimShrunk is false
+    const q = queueWith([review('KS-S9', { merge_waiting_on: ['h'] }), waiter()], { question: { h: { type: 'question' } } });
+    AU.step(q, { now: NOW });
+    expect(byId(q, 'KS-S9').parked?.by).toBe('auto-unblock');
+    byId(q, 'W1').status = 'running'; // the waiter took lib/shared.ts
+    expect(C.resumeClaimRefusal(byId(q, 'KS-S9'), q.tasks, NOW)).toMatch(/^KS-S9: cannot resume: file lib\/shared\.ts is owned by W1 .*parked/);
+    byId(q, 'W1').status = 'done';
+    expect(C.resumeClaimRefusal(byId(q, 'KS-S9'), q.tasks, NOW)).toBeNull();
+  });
+
+  it('a task busy in a receive or merge run under the lock is never parked (busy read inside the step)', () => {
+    readers();
+    const q = queueWith([review('A', { merge_waiting_on: ['h1'] }), waiter()]);
+    expect(AU.step(q, { now: NOW, busy: () => ['A'] }).changed).toBe(false);
+    expect(byId(q, 'A').parked).toBeUndefined();
   });
 });
 

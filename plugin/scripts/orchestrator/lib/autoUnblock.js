@@ -19,6 +19,10 @@
 // again with the conflict check, and when another task holds one now it stays parked with `parked.reclaim` and one WAITS
 // line naming the holder (fill claims it again once that task is done, focus.js reclaimReady). Never silently.
 //
+// THE GONE MARK (markGone, item 4): a review task's running attempt whose agent the GONE rule (lib/trackActivity.js
+// goneAttempts, limits.silentMin) calls gone gets `gone: { at, sign }`, so conflicts.js liveAttempt stops counting it
+// and the task holds only its branch diff; the mark goes once the agent shows life. No clock of its own.
+//
 // Only a park this module made is lifted here: an owner's park (`ravenseat park`) stays until `ravenseat continue`.
 // Mutates the queue it is given (call it inside the queue lock); no file, git or process of its own. Used by:
 // cli/pulseCheck.mjs (each pulse, under the lock). Tested in tests/orchestrator/lib/__tests__/autoUnblock.test.ts.
@@ -209,14 +213,49 @@ function continueLines({ continued = [], waits = [] } = {}, { cli = 'ravenseat' 
 }
 
 /**
- * One pulse step under the queue lock: continue what is answered first (so its files are claimed before a new park
- * is planned), then park what blocks others. Returns the lines and the time log rows for the caller to write after the
- * lock: [{ id, event, remark }].
- * @param {object} queue
- * @param {{ now?: number, heldIds?: Iterable<string>, busy?: Iterable<string>, cli?: string }} [facts]
+ * AUTO-UNBLOCK-1 item 4: the gone marks (conflicts.js staleRunning). `gone` is the GONE rule's answer for this pulse
+ * (tracks.mjs findGone: lib/trackActivity.js goneAttempts, quiet for limits.silentMin, 0 = off, cloud tasks skipped):
+ * [{ id, attempt, sign }]. The current, not ended attempt of a review task named there gets `gone: { at, sign }`; a mark
+ * on any attempt the list no longer names (the agent showed life, the limit is off, the facts could not be read) is
+ * taken off, so a doubt keeps the full claim. A task in `gateWaiting` (waiting for or running its gate) and a cloud
+ * task are never marked. Mutates the queue; returns how many marks changed.
  */
-function step(queue, { now = Date.now(), heldIds = [], busy = [], cli = 'ravenseat' } = {}) {
+function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaiting = [] } = {}) {
+  const AT = require('./logic/attempt.js');
+  const skip = asSet([...gateWaiting]);
+  const want = new Map();
+  for (const g of gone ?? []) if (g?.id && g.attempt && !skip.has(g.id)) want.set(g.id, g);
+  let changed = 0;
+  for (const o of queue?.tasks ?? []) {
+    const cur = AT.current(o);
+    for (const x of Array.isArray(o?.attempts) ? o.attempts : []) {
+      const g = want.get(o.id);
+      const mark = x === cur && x.state !== 'ended' && o.status === 'review' && !o.cloud && g && g.attempt === x.id;
+      if (mark && !x.gone) {
+        x.gone = { at: now, sign: String(g.sign ?? 'gone') };
+        changed++;
+      } else if (!mark && x.gone) {
+        delete x.gone;
+        changed++;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
+ * One pulse step under the queue lock: the gone marks first, then continue what is answered (so its files are claimed
+ * before a new park is planned), then park what blocks others. `busy` may be a function, read here (under the caller's
+ * lock), so a receive or merge that started after the pulse read its facts is never parked. Returns the lines and the
+ * time log rows for the caller to write after the lock: [{ id, event, remark }].
+ * @param {object} queue
+ * @param {{ now?: number, heldIds?: Iterable<string>, busy?: Iterable<string>|(() => Iterable<string>), cli?: string,
+ *   gone?: { id: string, attempt: string, sign?: string }[]|null, gateWaiting?: Iterable<string> }} [facts]
+ */
+function step(queue, { now = Date.now(), heldIds = [], busy = [], cli = 'ravenseat', gone = null, gateWaiting = [] } = {}) {
   const iso = new Date(now).toISOString();
+  if (typeof busy === 'function') busy = busy();
+  const marks = gone ? markGone(queue, gone, { now: iso, gateWaiting }) : 0;
   const cont = continuePlan(queue, { now: iso });
   const parked = applyPark(queue, parkPlan(queue, { now, heldIds, busy }), { now: iso });
   const rows = [
@@ -225,7 +264,7 @@ function step(queue, { now = Date.now(), heldIds = [], busy = [], cli = 'ravense
     ...parked.map((p) => ({ id: p.id, event: PARK_EVENT, remark: p.reason })),
   ];
   return {
-    changed: rows.length > 0,
+    changed: rows.length > 0 || marks > 0,
     lines: [...continueLines(cont, { cli }), ...parked.map(parkLine)],
     rows,
   };
@@ -241,5 +280,6 @@ module.exports = {
   continuePlan,
   continueLines,
   parkLine,
+  markGone,
   step,
 };

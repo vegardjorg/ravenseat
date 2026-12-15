@@ -86,7 +86,9 @@
 // a review task with no agent that waits on the owner (a question, a merge hold, an away stop) and whose claim blocks a
 // waiting task is parked by the queue (parked.by auto-unblock, its files released; the decide card stays), and one it
 // parked whose wait is over is continued (the `continue` logic; on a file another task now holds it stays parked with a
-// WAITS line). A queue write and an auto-parked / auto-continued time log row only when it acts. Display only:
+// WAITS line). It also marks a review task's attempt gone (`gone`, from the GONE facts of this pulse, never for a track
+// waiting in or running its gate) so a crashed agent no longer holds the full claim. A queue write and an
+// auto-parked / auto-continued time log row only when it acts. Display only:
 //   AUTO-PARK <id>: ...      AUTO-CONTINUE <id>: ...      AUTO-CONTINUE WAITS <id>: ...
 //
 // Writes, apart from the sweep's fixes and auto-unblock: the orchestrator marker (the same update `orchestrator pulse` makes, so the
@@ -396,16 +398,18 @@ function busyIds() {
  * AUTO-UNBLOCK-1 (lib/autoUnblock.js): under the queue lock, continue the review tasks the queue parked whose owner
  * wait is over, then park the review tasks with no agent that wait on the owner (a question, a merge hold, an away
  * stop) while their claim blocks a waiting task, so their files are released. Each park and continue is a time log row
- * and an AUTO-PARK / AUTO-CONTINUE display line. Returns { lines, changed }; never throws (an error changes nothing).
+ * and an AUTO-PARK / AUTO-CONTINUE display line. First the gone marks (item 4): the GONE facts of this pulse (`gone`,
+ * findGone: goneAttempts with limits.silentMin) less the tracks waiting for or running their gate (`gateWaiting`).
+ * The busy runs are read again under the lock (fix round 1), so a receive or merge that started after the dry run is
+ * never parked. Returns { lines, changed }; never throws (an error changes nothing).
  */
-function autoUnblockStep(queue, { heldIds }) {
+function autoUnblockStep(queue, { heldIds, gone = [], gateWaiting = [] }) {
   try {
     const AU = require('./lib/autoUnblock.js');
-    const busy = busyIds();
-    const facts = { now: Date.now(), heldIds, busy, cli: CLI };
+    const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
     if (!AU.step(L.cloneJson(queue), facts).changed) return { lines: [], changed: false };
-    const r = edit((q) => AU.step(q, facts));
+    const r = edit((q) => AU.step(q, { ...facts, busy: busyIds }));
     for (const row of r?.rows ?? []) logTime(row.id, row.event, row.remark);
     return { lines: r?.lines ?? [], changed: !!r?.changed };
   } catch {
@@ -1232,7 +1236,7 @@ export function cmdPulseCheck() {
   // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
   // AUTO-UNBLOCK-1: a review task that waits on the owner and blocks waiting work is parked (its files released) and
   // continued once answered; START and JAMMED then read the queue as it is after that step.
-  const unblock = autoUnblockStep(queue, { heldIds });
+  const unblock = autoUnblockStep(queue, { heldIds, gone: goneList, gateWaiting: waiting.ids });
   const live = unblock.changed ? read() : queue;
   const startState = {};
   const starts = startItems(live, scratch, startState);

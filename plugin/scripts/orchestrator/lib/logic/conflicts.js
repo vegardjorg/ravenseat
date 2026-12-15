@@ -561,54 +561,29 @@ function idlePartial(o, now = Date.now()) {
   return mergedInBase(o.merge_commit, now) === true;
 }
 
-/** How long a running attempt with no heartbeat file may go before it counts as stale (h): stuck.pickedHours (24). */
-const STALE_RUNNING_HOURS = 24;
-/** How long a launched heartbeat may be quiet before the attempt counts as stale (min): the SILENT default. */
-const STALE_BEAT_MIN = 20;
-
 /**
- * AUTO-UNBLOCK-1 item 4: is a running attempt stale (its agent gone after a crash, no stop row)? The stuck sweep's
- * rule, kept pure apart from the heartbeat file read:
- *   - launched with a heartbeat file (tracks.launch, lib/trackActivity.js heartbeatMs): the newest of the beat, the
- *     launch and the start is older than limits.silentMin (default 20 min);
- *   - no heartbeat: started (or launched or reserved) longer ago than stuck.pickedHours (default 24 h), the sweep's TTL
- *     for a claim with no agent (pickedLong). No track runs that long: the context cap ends it far sooner.
- * A time that cannot be read is not stale (fail closed: the attempt keeps the full claim).
+ * AUTO-UNBLOCK-1 item 4: is the attempt's agent gone (a crash, no stop row)? Only the GONE rule decides, never a clock
+ * of its own: the pulse (lib/autoUnblock.js markGone, from tracks.mjs findGone = lib/trackActivity.js goneAttempts and
+ * logic/attempt.js goneAgent: transcript, time log rows, launched pid and heartbeat, quiet for limits.silentMin, 0 =
+ * off; a cloud task and a track waiting in or running its gate never marked) writes `gone: { at, sign }` on the current
+ * attempt, and takes it off again once the agent shows life. Pure: a mark on an attempt that has not ended.
  * @param {object|null} x the attempt
- * @param {{ now?: number, readBeat?: (file: string) => number|null }} [opts]
  */
-function staleRunning(x, { now = Date.now(), readBeat = null } = {}) {
-  if (x?.state !== 'running') return false;
-  const c = cfg();
-  const file = typeof x.launched?.heartbeat_file === 'string' && x.launched.heartbeat_file ? x.launched.heartbeat_file : null;
-  const times = [msOf(x.started), msOf(x.launched?.at), msOf(x.reserved)];
-  if (file) {
-    let beat = null;
-    try {
-      beat = (readBeat ?? require('../trackActivity.js').heartbeatMs)(file);
-    } catch {
-      beat = null; // error-ignored: no beat read, the launch and start times decide
-    }
-    const last = Math.max(...[...times, Number(beat)].filter(Number.isFinite), -Infinity);
-    const quiet = Number(c.limits?.silentMin);
-    const min = Number.isFinite(quiet) && quiet > 0 ? quiet : STALE_BEAT_MIN;
-    return Number.isFinite(last) && now - last >= min * 60_000;
-  }
-  const first = Math.max(...times.filter(Number.isFinite), -Infinity);
-  const hours = Number(c.stuck?.pickedHours);
-  const ttl = Number.isFinite(hours) && hours > 0 ? hours : STALE_RUNNING_HOURS;
-  return Number.isFinite(first) && now - first >= ttl * 3_600_000;
+function staleRunning(x) {
+  if (!x || x.state === 'ended' || !x.gone || typeof x.gone !== 'object') return false;
+  return Number.isFinite(msOf(x.gone.at));
 }
 
 /**
- * Does the task's current attempt have a live agent? Running and not stale (staleRunning), or a reservation within its
- * TTL. The one rule idlePartial and idleReview share (AUTO-UNBLOCK-1: before, `state === 'running'` alone held the full
- * claim forever after a crash).
+ * Does the task's current attempt have a live agent? Running or a reservation within its TTL, and not marked gone by
+ * the pulse (staleRunning). The one rule idlePartial and idleReview share (AUTO-UNBLOCK-1: before, `state === 'running'`
+ * alone held the full claim forever after a crash).
  */
 function liveAttempt(o, now = Date.now()) {
   const AT = require('./attempt.js');
   const cur = AT.current(o);
-  if (cur?.state === 'running') return !staleRunning(cur, { now });
+  if (staleRunning(cur)) return false;
+  if (cur?.state === 'running') return true;
   return cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) });
 }
 
@@ -1110,10 +1085,18 @@ function claimConflict(o, tasks) {
 function resumeClaimRefusal(o, tasks, now = Date.now()) {
   if (!o) return null;
   const partial = idlePartial(o, now);
-  if (!partial && !claimShrunk(o, now)) return null;
+  // AUTO-UNBLOCK-1 fix round 1: a parked task (by the owner or auto-unblock) released its files too, and a resume
+  // before the pulse lifts the park must not take one back from the task that claimed it meanwhile, also when the
+  // branch diff cannot be read (claimShrunk false).
+  const parked = !!o.parked && (parkedRelease(o, now) || o.parked.by === AUTO_PARK_BY);
+  if (!partial && !parked && !claimShrunk(o, now)) return null;
   const k = claimConflict(o, tasks ?? []);
   if (!k) return null;
-  const why = partial ? 'was an idle partial merge' : 'held only its branch diff (shrunk: in review with no agent)';
+  const why = partial
+    ? 'was an idle partial merge'
+    : parked
+      ? 'was parked (its files released)'
+      : 'held only its branch diff (shrunk: in review with no agent)';
   return `${o.id}: cannot resume: ${k.text} (it took the file while ${o.id} ${why}); resume ${o.id} once ${k.with} is done.`;
 }
 
