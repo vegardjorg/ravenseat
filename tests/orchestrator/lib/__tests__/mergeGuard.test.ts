@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { assessGuard, foreignOwners, ownershipPulseLines, globMatch, isProtected, migrCovered, ownerNotes, readDiff, taskIdFromBranch } from '../../../../plugin/scripts/orchestrator/lib/mergeGuard';
+import { NEW_TEST_FILES, assessGuard, foreignOwners, ownershipPulseLines, globMatch, isProtected, migrCovered, ownerNotes, readDiff, taskIdFromBranch } from '../../../../plugin/scripts/orchestrator/lib/mergeGuard';
 import { mergePlan } from '../../../../plugin/scripts/orchestrator/lib/logic/merge';
 import { STANDARD } from '../../../../plugin/scripts/orchestrator/lib/queueConfig';
 
@@ -716,5 +716,92 @@ describe('merge-track.mjs and a test config change', () => {
     } finally {
       fs.rmSync(glob.repo, { recursive: true, force: true });
     }
+  });
+});
+
+// OWN-2 (plans/task-format-research-2026-12-06.md P1): a test file the branch ADDS under __tests__ counts as owned when
+// the task owns a non-test file. Protected paths, the floor and migrations still come first; a changed test file drifts.
+describe('OWN-2: new test files count as owned at merge', () => {
+  const added = (...paths: string[]) => paths.map((p) => ({ status: 'A', paths: [p] }));
+  const guard = (changes: { status: string; paths: string[] }[], ownedFiles: string[], extra: object = {}) =>
+    assessGuard({ changes, ownedFiles, ...extra });
+
+  it('the fixed patterns: a file directly in a __tests__ folder named *.test.ts, .js or .mjs, and no setting', () => {
+    expect(NEW_TEST_FILES).toEqual(['**/__tests__/*.test.ts', '**/__tests__/*.test.js', '**/__tests__/*.test.mjs']);
+    expect(Object.isFrozen(NEW_TEST_FILES)).toBe(true);
+    // Owner 14.12 (OWN-2-Q-ROWS): fixed patterns, no mergeGuard.newTestFiles row in the settings.
+    expect(STANDARD.mergeGuard).not.toHaveProperty('newTestFiles');
+    // A top-level __tests__ folder counts too ("**/" is also no folder).
+    expect(guard(added('__tests__/x.test.ts'), ['lib/x.js']).autoOwned).toEqual(['__tests__/x.test.ts']);
+  });
+
+  it('an added lib/__tests__/x.test.ts on a task that owns a non-test file: no stop, no drift, listed as auto-owned', () => {
+    const files = ['lib/__tests__/x.test.ts', 'tests/orchestrator/lib/__tests__/y.test.js', 'src/__tests__/z.test.mjs'];
+    const r = guard([...added(...files), ...changed('lib/x.js')], ['lib/x.js']);
+    expect(r.stop).toBe(false);
+    expect(r.violations).toEqual([]);
+    expect(r.drift).toEqual([]);
+    expect(r.guardWarned).toEqual([]);
+    expect(r.autoOwned).toEqual(files);
+  });
+
+  it('a newTestFiles value that is no list of strings gives no allowance: the file drifts as before', () => {
+    for (const bad of ['**', [1], null]) {
+      const r = guard(added('lib/__tests__/x.test.ts'), ['lib/x.js'], { newTestFiles: bad });
+      expect(r.autoOwned).toEqual([]);
+      expect(r.drift).toEqual(['lib/__tests__/x.test.ts']);
+    }
+  });
+
+  it('a modified, renamed or copied test file still drifts', () => {
+    const r = guard(
+      [
+        ...changed('lib/__tests__/old.test.ts'),
+        ...readDiff('R100\tlib/a.test.ts\tlib/__tests__/moved.test.ts\nC090\tlib/__tests__/b.test.ts\tlib/__tests__/copy.test.ts\n'),
+      ],
+      ['lib/x.js'],
+    );
+    expect(r.autoOwned).toEqual([]);
+    expect(r.drift).toEqual(['lib/__tests__/old.test.ts', 'lib/a.test.ts', 'lib/__tests__/moved.test.ts', 'lib/__tests__/copy.test.ts']);
+  });
+
+  it('an added file under .claude/, the floor, plugin/hooks/ or .github/ still stops or warns, also named like a test', () => {
+    const floor = ['.claude/__tests__/x.test.ts', 'pkg/.claude/__tests__/x.test.js', 'scripts/orchestrator/__tests__/x.test.mjs'];
+    const r = guard(added(...floor, '.github/workflows/ci.test.mjs', 'plugin/hooks/x.test.ts'), ['lib/x.js']);
+    expect(r.autoOwned).toEqual([]);
+    expect(r.violations.map((b) => b.path)).toEqual([...floor, '.github/workflows/ci.test.mjs', 'plugin/hooks/x.test.ts']);
+    expect(r.stop).toBe(true);
+    // The floor stops also with mergeGuard.mode "warn" and with a pattern that matches everything.
+    const warn = guard(added(...floor), ['lib/x.js'], { mode: 'warn', newTestFiles: ['**'] });
+    expect(warn.violations.map((b) => b.path)).toEqual(floor);
+    expect(warn.autoOwned).toEqual([]);
+    // A test folder under a protected path outside the floor keeps the REVIEW-PILE warning; it is never auto-owned.
+    const soft = guard(added('plugin/hooks/__tests__/x.test.ts', '.github/__tests__/x.test.ts'), ['lib/x.js']);
+    expect(soft.autoOwned).toEqual([]);
+    expect(soft.guardWarned.map((b) => b.path)).toEqual(['plugin/hooks/__tests__/x.test.ts', '.github/__tests__/x.test.ts']);
+  });
+
+  it('a migration named like a test still stops without a migration block', () => {
+    const r = guard(added('db/migrations/__tests__/x.test.ts'), ['lib/x.js']);
+    expect(r.autoOwned).toEqual([]);
+    expect(r.violations.map((b) => b.path)).toEqual(['db/migrations/__tests__/x.test.ts']);
+  });
+
+  it('a task that owns only test files, or nothing, gets no allowance', () => {
+    const t = 'lib/__tests__/new.test.ts';
+    expect(guard(added(t), ['lib/__tests__/x.test.ts']).drift).toEqual([t]);
+    expect(guard(added(t), ['tests/', 'src/__tests__/']).drift).toEqual([t]);
+    expect(guard(added(t), [], { sharedPatch: ['lib/x.js'] }).drift).toEqual([t]);
+    const none = guard(added(t), []);
+    expect(none.autoOwned).toEqual([]);
+    expect(none.unlisted).toEqual([t]);
+  });
+
+  it('only the patterns count: a nested fixture, a spec file or a test outside __tests__ drifts', () => {
+    const files = ['lib/__tests__/fixtures/x.test.ts', 'lib/__tests__/x.spec.ts', 'src/x.test.ts', 'lib/__tests__/x.test.tsx'];
+    const r = guard(added(...files), ['lib/x.js']);
+    expect(r.autoOwned).toEqual([]);
+    expect(r.drift).toEqual(files);
+    expect(guard(added('lib/__tests__/x.test.ts'), ['lib/x.js'], { newTestFiles: [] }).drift).toEqual(['lib/__tests__/x.test.ts']);
   });
 });
