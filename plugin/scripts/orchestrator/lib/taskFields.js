@@ -44,6 +44,8 @@ const WRITTEN = [
   'folded_into', 'fold', 'base_fix_follows', 'delivery_state',
   // GRANT-TIER-1: the protected files the mission names that add recorded instead of an owner question.
   'named_protected',
+  // PARTIAL-SPLIT-1: the task a rest task was split from (lib/partialSplit.js).
+  'split_from',
 ];
 
 const KNOWN = Object.freeze([...new Set([...AUTHOR, ...WRITTEN])]);
