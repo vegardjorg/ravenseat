@@ -95,6 +95,7 @@ describe('the main session passes an override', () => {
       expect(find(c), c).toBeNull();
   });
 
+  // PERM-12D: an override is critical, so an unread one keeps its question.
   it('a line the guard cannot read, with the queue CLI and an override token, asks', () => {
     expect(find('eval "$(echo ravenseat merge Q-1 --allow-guard)"')?.rule).toMatch(/override-(flag|unread)/);
     expect(find('ravenseat merge Q-1 {--allow-guard,}')?.decision).toBe('ask');

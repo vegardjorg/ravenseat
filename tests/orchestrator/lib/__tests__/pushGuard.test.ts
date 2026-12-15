@@ -1008,7 +1008,12 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     expect(answer(R1[0], MAIN), R1[0]).toBeNull();
     // Fix round 2 (fail closed) took R1[1] back: `cat > "$TEMP/…"` is no literal path and `start` runs a command.
     expect(answer(R1[1], MAIN), R1[1]).toBe('ask unread-push');
-    for (const c of R1_TAKEN_BACK) expect(answer(c, MAIN), c).toBe('ask unread-push');
+    // PERM-12D fix round 2: where the unread part (inline code) names no push, the false ask is a deny with the readable
+    // form now; where the reading leaves something it cannot place (read.unsure), it still asks (fail closed). Either
+    // way held; a push inside the unread part always asks (agentPushExec, H3 below).
+    for (const c of R1_TAKEN_BACK) expect(['ask unread-push', 'deny unread-push'], c).toContain(answer(c, MAIN));
+    const inline = R1_TAKEN_BACK.find((c) => c.includes('board.css')) ?? '';
+    expect(answer(inline, MAIN), inline).toBe('deny unread-push');
   });
   it('R2: PowerShell expression statements are no hidden program for the PowerShell tool', () => {
     for (const c of [R2[0], R2[2]]) expect(answer(c, PS), c).toBeNull();
@@ -1539,7 +1544,9 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
     ])
       stops(c, MAIN, [TRACK]);
   });
-  it('known false ask: a heredoc or a script written on the line, plus a commit naming push', () => {
+  // PERM-12D fix round 2: the known false ask is a deny with the readable form now (the unread script names no push);
+  // the workaround below is the same.
+  it('known false hold: a heredoc or a script written on the line, plus a commit naming push', () => {
     const heredoc = `node - <<'${H}'\nconsole.log(1)\n${H}\n`;
     for (const commit of [
       `${G} commit -m "${P} guard"`,
@@ -1549,12 +1556,13 @@ describe('pg3 fix round 3: no message strip, a narrower Process cast', () => {
       `${G} --no-pager log --grep=${P} | head`,
       `cd pkg && ${G} commit -m "docs: ${P} notes"`,
     ]) {
-      expect(answer(heredoc + commit, MAIN), heredoc + commit).toBe('ask');
+      expect(answer(heredoc + commit, MAIN), heredoc + commit).toBe('deny');
       // The workaround: the same commit as its own command stays free.
       expect(answer(commit, MAIN), commit).toBe(null);
       expect(answer(commit, TRACK), `agent: ${commit}`).toBe(null);
     }
     const twice = `${B} scripts/build.sh && ${G} add scripts/build.sh && ${G} commit -m "build.sh: ${P} step"`;
+    // A script file run on the line could push: it keeps its question.
     expect(answer(twice, MAIN), twice).toBe('ask');
     expect(answer(`${G} add scripts/build.sh && ${G} commit -m "build.sh: ${P} step"`, MAIN)).toBe(null);
   });

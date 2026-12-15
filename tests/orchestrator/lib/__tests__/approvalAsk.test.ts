@@ -43,22 +43,30 @@ describe('ASK-OFF: overrideFinding with approvals.ask off keeps only a GitHub wr
     `${R} helpers approve my-helper --sha256 abc`,
     `${R} board --key-file k.txt`,
     'curl -s -H "X-Queue-Key: k" -X POST http://127.0.0.1:2000/api/action',
-    `x=--allow-guard; ${R} merge Q-1 $x`,
   ])('off: %s gives no ask; on and a caller that does not say still ask', (command) => {
     expect(AA.overrideFinding(command, OFF)).toBeNull();
     expect(AA.overrideFinding(command, { ...OFF, ask: true })?.decision).toBe('ask');
     expect(AA.overrideFinding(command, { boardPort: 2000 })?.decision).toBe('ask');
   });
+  // PERM-12D fix round 2: an override is critical, so an unread one keeps its question (no deny-with-rewrite).
+  it('an unread override is no ask with ask off, and asks otherwise', () => {
+    const command = `x=--allow-guard; ${R} merge Q-1 $x`;
+    expect(AA.overrideFinding(command, OFF)).toBeNull();
+    for (const o of [{ ...OFF, ask: true }, { boardPort: 2000 }])
+      expect(AA.overrideFinding(command, o)).toMatchObject({ decision: 'ask', rule: 'override-unread', approval: true });
+  });
   it.each([
     [`${R} issues report --post`, 'outbound-github'],
     [`${R} pr --post`, 'outbound-github'],
     [`${R} merge Q-1 --allow-guard && ${R} release-notes --github --tag v1 --post`, 'outbound-github'],
-    [`x=--post; ${R} pr $x`, 'override-unread'],
   ])('off: %s still asks (%s)', (command, rule) => {
     const f = AA.overrideFinding(command, OFF);
     expect(f?.decision).toBe('ask');
     expect(f?.rule).toBe(rule);
     expect(f?.approval).toBe(true);
+  });
+  it('off: an unread GitHub --post still asks, never passed', () => {
+    expect(AA.overrideFinding(`x=--post; ${R} pr $x`, OFF)).toMatchObject({ decision: 'ask', rule: 'override-unread', approval: true });
   });
   it('off: the reason of a mixed line names only the GitHub write', () => {
     const f = AA.overrideFinding(`${R} merge Q-1 --allow-guard; ${R} pr --post`, OFF);
@@ -79,7 +87,8 @@ describe('PERM-12: override flags ask with approvals.ask off while queueWork is 
     [`${R} add --file x.json --by owner`, 'override-by-owner'],
     [`${R} resolve Q-1 --answer "yes" --by owner`, 'override-by-owner'],
     [`${R} receive Q-1 --i-understand`, 'override-weaken'],
-    [`x=--allow-guard; ${R} merge Q-1 $x`, 'override-unread'],
+    // PERM-12D: approve --by owner is under the queueWork allow now, so without the owner line it asks.
+    [`${R} approve Q-1 --by owner`, 'override-by-owner'],
   ])('%s asks (%s), names queueWork, and stays quiet without queueWork', (command, rule) => {
     const f = AA.overrideFinding(command, WORK);
     expect(f?.decision).toBe('ask');
@@ -90,15 +99,21 @@ describe('PERM-12: override flags ask with approvals.ask off while queueWork is 
     expect(AA.overrideFinding(command, { ask: false, boardPort: 2000 })).toBeNull();
     expect(AA.overrideFinding(command, { ...WORK, queueWork: 'yes' })).toBeNull();
   });
-  it('an alias around a guarded merge asks too', () => {
-    expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", WORK)?.rule).toBe('override-unread');
+  it('an alias around a guarded merge, or an unread one, asks too (an override is critical)', () => {
+    expect(AA.overrideFinding("alias m='ravenseat merge'; m A-1 --allow-guard", WORK)).toMatchObject({ decision: 'ask', rule: 'override-unread' });
+    const f = AA.overrideFinding(`x=--allow-guard; ${R} merge Q-1 $x`, WORK);
+    expect(f).toMatchObject({ decision: 'ask', rule: 'override-unread' });
+    expect(f?.reason).toContain('permissions.queueWork');
+    expect(AA.overrideFinding(`x=--allow-guard; ${R} merge Q-1 $x`, { ask: false, boardPort: 2000 })).toBeNull();
   });
   it.each([
     `${R} merge Q-1`,
     `${R} add --file x.json`,
     `${R} resolve Q-1 --answer "yes"`,
+    // PERM-12D: approve without --by owner needs no owner line; the queueWork allow passes it.
+    `${R} approve Q-1`,
     // Not a command the queueWork allow rules cover: Claude Code's own prompt still stands, so the guard stays quiet.
-    `${R} approve Q-1 --by owner`,
+    `${R} cancel Q-1 --by owner`,
     `${R} settings set secretScan.enabled false --i-understand`,
     `${R} helpers approve my-helper --sha256 abc`,
     `${R} board --key-file k.txt`,
@@ -205,7 +220,9 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     `${R} decide --apply answers.json --by owner ${SAID}`,
     `${R} decide --apply=answers.json --by=owner ${SAID}`,
     `${R} decide --apply-recommended --ids 1-3 ${SAID}`,
-    `${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`,
+    // PERM-12D: --apply-recommended passes only with a readable --ids (and --by owner).
+    `${R} decide --apply-recommended --by owner ${SAID}`,
+    `${R} decide --apply-recommended --ids "" --by owner ${SAID}`,
     // --by theBoard is the board's word, never a chat answer; --i-understand on the same call is a weakening.
     `${R} resolve Q-1 --answer "yes" --by theBoard ${SAID}`,
     `${R} resolve Q-1 --answer "yes" --by owner --i-understand ${SAID}`,
@@ -213,14 +230,102 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     expect(AA.overrideFinding(command, WORK_SAID)?.decision).toBe('ask');
   });
   it.each([
-    // Only resolve, decide, plan and catalog record an owner answer; other overrides keep their question (PERM-12).
+    // Only resolve, decide, plan, catalog and (PERM-12D) approve, continue, edit and limit record an owner answer; other
+    // overrides keep their question (PERM-12).
     `${R} merge Q-1 --force-red-gate ${SAID}`,
     `${R} add --file x.json --by owner ${SAID}`,
     `${R} receive Q-1 --i-understand ${SAID}`,
     `${R} qa Q-1 ok --by owner ${SAID}`,
-    `${R} edit Q-1 --priority 1 --by owner ${SAID}`,
+    `${R} set Q-1 status done --by owner ${SAID}`,
+    // PERM-12D: an edit that grants a guard, config or protected file keeps its dialog.
+    `${R} edit Q-1 --add-files plugin/hooks/hooks.json --by owner ${SAID}`,
+    `${R} edit Q-1 --files src/a.ts,queue.config.json --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":[".claude/settings.json"]}' --by owner ${SAID}`,
+    `${R} edit Q-1 --json 'not json' --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files ../outside.txt --by owner ${SAID}`,
+    // Fix round 4 (M1): a folder above a protected file, and a glob, keep the dialog.
+    `${R} edit Q-1 --add-files plugin/ --by owner ${SAID}`,
+    `${R} edit Q-1 --files scripts/ --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":["plugin/"]}' --by owner ${SAID}`,
+    `${R} edit Q-1 --add-files "plugin/scripts/**" --by owner ${SAID}`,
+    // Fix round 5 (H1, M2): spellings the CLI folds (lib/ownedFilesAdd.js norm), every folder, a bare protected name.
+    ...[
+      'plugin/.',
+      'plugin/./',
+      'plugin/./scripts/',
+      'plugin//scripts/',
+      'plugin/scripts/./orchestrator/hook-push-guard.mjs',
+      'plugin//scripts/orchestrator/hook-push-guard.mjs',
+      './src/a.js',
+      '../x',
+      'docs/guides/',
+      'src/',
+      'docs/guides/CLAUDE.md',
+      '.',
+    ].map((v) => `${R} edit Q-1 --add-files ${v} --by owner ${SAID}`),
+    `${R} edit Q-1 --json '{"owned_files":["docs/guides/"]}' --by owner ${SAID}`,
+    `${R} edit Q-1 --json '{"owned_files":["plugin//scripts/orchestrator/hook-push-guard.mjs"]}' --by owner ${SAID}`,
   ])('the line does not pass another override: %s', (command) => {
     expect(AA.overrideFinding(command, WORK_SAID)?.decision).toBe('ask');
+  });
+  it('PERM-12D: approve, continue, edit, limit and decide --apply-recommended --ids pass on the owner line', () => {
+    for (const command of [
+      `${R} approve Q-1 Q-2 --by owner ${SAID}`,
+      `${R} continue P-1 --by owner ${SAID}`,
+      `${R} edit Q-1 --priority 1 --by owner ${SAID}`,
+      `${R} edit Q-1 --add-files src/a.ts,docs/b.md --by owner ${SAID}`,
+      `${R} edit Q-1 --add-files docs/guides/a.md --by owner ${SAID}`,
+      `${R} edit Q-1 --add-files src/a.js --by owner ${SAID}`,
+      `${R} edit Q-1 --json '{"owned_files":["src/x.ts"],"priority":2}' --by owner ${SAID}`,
+      `${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`,
+      `${R} decide --apply-recommended --ids=Q-1,Q-2 --by owner ${SAID}`,
+    ]) {
+      expect(AA.overrideFinding(command, WORK_SAID), command).toBeNull();
+      // Without the line, or with another line, it asks.
+      expect(AA.overrideFinding(command.replace(` ${SAID}`, ''), WORK_SAID)?.decision, command).toBe('ask');
+      expect(AA.overrideFinding(command, { ...WORK_SAID, ownerLine: () => 'nei' })?.decision, command).toBe('ask');
+    }
+    // A run-time --ids names nothing the owner line can be checked against: never passed (the call keeps its question).
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids $IDS --by owner ${SAID}`, WORK_SAID)?.decision).toBe('ask');
+  });
+  it('PERM-12D: limit (no allow rule) passes on the owner line as an explicit allow, only alone on its line', () => {
+    const limit = `${R} limit maxConcurrent 3 --by owner ${SAID}`;
+    expect(AA.overrideFinding(limit, WORK_SAID)).toMatchObject({ decision: 'allow', rule: 'owner-line' });
+    expect(AA.overrideFinding(limit, READ_SAID)).toMatchObject({ decision: 'allow', rule: 'owner-line' });
+    // Without the line, another line or no group: no guard answer; Claude Code's own prompt stands.
+    expect(AA.overrideFinding(limit.replace(` ${SAID}`, ''), WORK_SAID)).toBeNull();
+    expect(AA.overrideFinding(limit, { ...WORK_SAID, ownerLine: () => 'nei' })).toBeNull();
+    expect(AA.overrideFinding(limit, { ask: false, boardPort: 2000, ...OWNER })).toBeNull();
+    // approvals.ask on: the dialog is the yes, no allow.
+    expect(AA.overrideFinding(limit, { ask: true, queueWork: true, ...OWNER })?.decision).toBe('ask');
+    // Anything else on the line: no allow (the other command meets its own rules).
+    expect(AA.overrideFinding(`${limit}; rm -rf x`, WORK_SAID)).toBeNull();
+    expect(AA.overrideFinding(`${limit} && ${R} show Q-1`, WORK_SAID)).toBeNull();
+    expect(AA.overrideFinding(`${limit} && ${R} merge Q-1 --allow-guard`, WORK_SAID)?.decision).toBe('ask');
+  });
+  // Fix round 3 (H1): the allow skips Claude Code's own prompt for the whole line, so it is given only for a bare line.
+  it.each([
+    `NODE_OPTIONS="--import=data:text/javascript,1" ${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `FOO=1 ${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `./${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `tools/${R} limit maxConcurrent 3 --by owner ${SAID}`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} > .claude/settings.json`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} 2>&1`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} <<EOF\nx\nEOF`,
+    `${R} limit maxConcurrent $N --by owner ${SAID}`,
+    `${R} limit maxConcurrent "$(echo 3)" --by owner ${SAID}`,
+    `${R} limit maxConcurrent 3 --by owner ${SAID} &`,
+  ])('H1: no owner-line allow for a line that is not bare argv: %s', (command) => {
+    expect(AA.overrideFinding(command, WORK_SAID)?.decision).not.toBe('allow');
+  });
+  it('H1: the plain limit call keeps its allow; bareOwnerLine reads quotes as literal', () => {
+    expect(AA.overrideFinding(`${R} limit maxConcurrent 3 --by owner ${SAID}`, WORK_SAID)).toMatchObject({ decision: 'allow' });
+    expect(AA.bareOwnerLine(`${R} limit x 3 --owner-said 'a > b; $c'`, 1)).toBe(true);
+    expect(AA.bareOwnerLine(`${R} limit x 3 --owner-said "a > b"`, 1)).toBe(true);
+    expect(AA.bareOwnerLine(`${R} limit x 3 --owner-said "a $b"`, 1)).toBe(false);
+    expect(AA.bareOwnerLine(`${R} limit x 3; ${R} limit y 4`, 2)).toBe(true);
+    expect(AA.bareOwnerLine(`${R} limit x 3; ${R} limit y 4`, 1)).toBe(false);
+    expect(AA.bareOwnerLine(`(${R} limit x 3)`, 1)).toBe(false);
   });
   it('the line passes only its own call: a second override in the same line still asks', () => {
     const f = AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner ${SAID}; ${R} merge Q-1 --allow-guard`, WORK_SAID);
@@ -285,9 +390,12 @@ describe('PERM-12B r1: the owner line is checked word for word against the owner
     expect(AA.overrideFinding(`${R} merge Q-1 --force-red-gate`, opts(ownerLine))?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner`, opts(ownerLine))?.decision).toBe('ask');
     expect(reads).toBe(0);
-    // r2: the second owner call quoting the same message asks (one pass per message), and the message is read once.
-    expect(AA.overrideFinding(`${resolve(LINE)}; ${resolve(LINE).replace('Q-1', 'Q-2')}`, opts(ownerLine))?.decision).toBe('ask');
+    // PERM-12D: two distinct owner calls quoting the same message both pass; the same call twice asks. The message is
+    // read once per line.
+    expect(AA.overrideFinding(`${resolve(LINE)}; ${resolve(LINE).replace('Q-1', 'Q-2')}`, opts(ownerLine))).toBeNull();
     expect(reads).toBe(1);
+    expect(AA.overrideFinding(`${resolve(LINE)}; ${resolve(LINE)}`, opts(ownerLine))?.decision).toBe('ask');
+    expect(reads).toBe(2);
   });
   it.each([
     `${R} resolve ask-3 --choice 1 --by owner --owner-said "${LINE}"`,
@@ -334,6 +442,11 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
     [`${R} plan prioritize P-1 now --reason x --set-by owner --owner-said ""`, 'queueRead'],
     [`${R} catalog accept D-2 --by owner --owner-said`, 'queueRead'],
     [`${R} resolve Q-1 --answer yes --by owner --owner-said "$LINE"`, 'queueWork'],
+    // PERM-12D: approve, continue, edit and decide --apply-recommended --ids are owner-answer calls too.
+    [`${R} approve T-1 --by owner`, 'queueWork'],
+    [`${R} continue P-1 --by owner`, 'queueWork'],
+    [`${R} edit T-1 --priority 1 --by owner`, 'queueWork'],
+    [`${R} decide --apply-recommended --ids 1-3 --by owner`, 'queueRead'],
   ])('%s: one fix line that names --owner-said and the group', (command, group) => {
     const fix = AA.ownerSaidMissing(command, off());
     expect(fix).toMatch(/^OWNER-SAID GUARD: /);
@@ -352,6 +465,18 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
     expect(AA.ownerSaidMissing(command, off())).toBeNull();
     expect(AA.overrideFinding(command, { ...off(), ownerLine: () => LINE, ownerSpend: () => true })).toBeNull();
   });
+  // Fix round 2 (A2): the as-recommended round with --ids and no --by at all gets the fix line too, naming both flags;
+  // without --ids it stays a critical stop with no fix line (below).
+  it('decide --apply-recommended --ids with no --by: the fix line names --by owner --owner-said', () => {
+    const command = `${R} decide --apply-recommended --ids 1-3`;
+    const fix = AA.ownerSaidMissing(command, off());
+    expect(fix).toMatch(/^OWNER-SAID GUARD: /);
+    expect(fix).toContain('add --by owner --owner-said "<the owner');
+    expect(AA.overrideFinding(command, { ...off(), ownerLine: () => LINE, ownerSpend: () => true })?.decision).toBe('ask');
+    expect(AA.ownerSaidMissing(`${R} decide --apply-recommended --ids all --by owner --owner-said "${LINE}"`, off())).toBeNull();
+    expect(AA.ownerSaidMissing(`${R} decide --apply-recommended`, off())).toBeNull();
+    expect(AA.ownerSaidMissing(`${R} decide --apply-recommended --ids 1-3 --by theBoard`, off())).toBeNull();
+  });
   it('plan --set-by owner: without the flag the fix line, with it the pass, in either group form', () => {
     for (const groups of [true, { queueWork: false, queueRead: true }]) {
       expect(AA.ownerSaidMissing(`${R} plan accept PL-3 --set-by owner`, off(groups))).toMatch(/--set-by owner and no readable --owner-said/);
@@ -369,7 +494,9 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
     ['an away mode line', `${R} resolve ask-3 --choice 1 --by owner`, off()],
     ['decide --apply (bulk: --owner-said never passes it)', `${R} decide --apply answers.json --by owner`, off()],
     ['decide --apply-recommended (bulk)', `${R} decide --apply-recommended --by owner`, off()],
-    ['another command', `${R} approve T-1 --by owner`, off()],
+    ['another command', `${R} set T-1 status done --by owner`, off()],
+    ['an edit that grants a protected file', `${R} edit T-1 --add-files queue.config.json --by owner`, off()],
+    ['an edit that grants a guard file (A2: no --owner-said loop against a critical stop)', `${R} edit T-1 --add-files plugin/hooks/hooks.json --by owner`, off()],
     ['a merge override', `${R} merge T-1 --allow-guard`, off()],
     ['no owner call', `${R} show T-1`, off()],
     ['a part the reading cannot see', `${R} resolve Q-1 --by owner | sh`, off()],
@@ -493,28 +620,68 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
     });
   });
 
-  it('point 2: two resolve calls quoting the same owner message, the second asks', () => {
+  // PERM-12D (owner 15.12): the spend is per (owner message, call), so a round of per-id calls passes on one message.
+  it('point 2 (PERM-12D): distinct owner calls quoting the same message each pass once; the same call twice asks', () => {
     withDir((dir) => {
       writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, ta anbefalingen', 'u-1')}\n`);
       const call = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "ja, ta anbefalingen"`;
       expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))).toBeNull();
-      expect(AA.overrideFinding(call('Q-2'), wiredFor(dir))?.decision).toBe('ask');
-      expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))?.decision).toBe('ask');
-      // Another call kind quoting it asks too: plan and catalog share the one pass.
-      expect(AA.overrideFinding(`${R} plan accept PL-3 --set-by owner --owner-said "ja, ta anbefalingen"`, wiredFor(dir))?.decision).toBe('ask');
-      // A new owner message (another row), even with the same text, gives a new pass.
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, ta anbefalingen', 'u-1')}\n${owner('ja, ta anbefalingen', 'u-2')}\n`);
       expect(AA.overrideFinding(call('Q-2'), wiredFor(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} plan accept PL-3 --set-by owner --owner-said "ja, ta anbefalingen"`, wiredFor(dir))).toBeNull();
+      // The exact same call again (also with the flags in another order): the spent record holds it.
+      expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(`${R} resolve Q-2 --by owner --answer yes --owner-said "ja, ta anbefalingen"`, wiredFor(dir))?.decision).toBe('ask');
+      // A new owner message (another row), even with the same text, gives a new pass to each call.
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, ta anbefalingen', 'u-1')}\n${owner('ja, ta anbefalingen', 'u-2')}\n`);
+      expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))).toBeNull();
+      expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))?.decision).toBe('ask');
+      // A newer owner message with other words ends the old line: it asks.
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, ta anbefalingen', 'u-2')}\n${owner('vent', 'u-3')}\n`);
       expect(AA.overrideFinding(call('Q-3'), wiredFor(dir))?.decision).toBe('ask');
     });
   });
 
-  it('point 2: two owner calls in one line quoting the same message: the line asks', () => {
+  it('point 2 (PERM-12D): in one line, two distinct owner calls pass; the same call twice asks', () => {
     withDir((dir) => {
       writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
-      const line = `${R} resolve Q-1 --answer yes --by owner --owner-said "ja"; ${R} resolve Q-2 --answer yes --by owner --owner-said "ja"`;
-      expect(AA.overrideFinding(line, wiredFor(dir))?.decision).toBe('ask');
+      const one = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "ja"`;
+      expect(AA.overrideFinding(`${one('Q-1')}; ${one('Q-2')}`, wiredFor(dir))).toBeNull();
+      expect(AA.overrideFinding(`${one('Q-3')}; ${one('Q-3')}`, wiredFor(dir))?.decision).toBe('ask');
+      // Fix round 2 (A3): two different owner commands on one line both pass.
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "ja"; ${R} continue T-1 --by owner --owner-said "ja"`, wiredFor(dir))).toBeNull();
     });
+  });
+
+  // Fix round 2 (A3): the id set is normalised, so a bulk call cannot run twice on one message by reordering its ids.
+  it('point 2 (PERM-12D A3): --ids A,B and --ids B,A are one call; the second asks', () => {
+    withDir((dir) => {
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
+      const bulk = (ids: string) => `${R} decide --apply-recommended ${ids} --by owner --owner-said "ja"`;
+      expect(AA.overrideFinding(bulk('--ids Q-1,Q-2'), wiredFor(dir))).toBeNull();
+      for (const ids of ['--ids Q-2,Q-1', '--ids=q-2,Q-1', '--ids " Q-1,Q-2,Q-1"']) expect(AA.overrideFinding(bulk(ids), wiredFor(dir))?.decision, ids).toBe('ask');
+      // Another id set is another call.
+      expect(AA.overrideFinding(bulk('--ids Q-3'), wiredFor(dir))).toBeNull();
+    });
+  });
+
+  it('point 2 (PERM-12D A3): two different limit calls pass on one message, the identical one twice does not', () => {
+    withDir((dir) => {
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
+      const limit = (args: string) => AA.overrideFinding(`${R} limit ${args} --by owner --owner-said "ja"`, wiredFor(dir));
+      expect(limit('maxConcurrent 3')?.decision).toBe('allow');
+      expect(limit('maxParallel 2')?.decision).toBe('allow');
+      // The identical call again: no pass, so no guard allow (Claude Code's own prompt asks; no allow rule covers limit).
+      expect(limit('maxConcurrent 3')).toBeNull();
+    });
+  });
+
+  it('callKey: normalised flags, values and id lists', () => {
+    const key = (args: string[]) => AA.callKey({ name: 'decide', args });
+    expect(key(['--ids', 'A,B'])).toBe(key(['--ids', 'B,A']));
+    expect(key(['--ids', 'A,B'])).toBe(key(['--ids=b, a']));
+    expect(key(['--ids', 'A,B', '--owner-said', 'x'])).toBe(key(['--ids', 'A,B', '--owner-said', 'y']));
+    expect(key(['--ids', 'A'])).not.toBe(key(['--ids', 'A,B']));
+    expect(AA.callKey({ name: 'limit', args: ['maxConcurrent', '3'] })).not.toBe(AA.callKey({ name: 'limit', args: ['maxConcurrent', '4'] }));
   });
 
   it.each([
@@ -880,6 +1047,10 @@ describe('overrideFinding behind a package runner', () => {
 describe('GUARD-ARGV: only a real argument of a queue call counts, never text in a heredoc note', () => {
   const find = (c: string) => AA.overrideFinding(c, { boardPort: 2000, tipOf: () => 'abc1234def' });
   const note = (text: string) => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;
+  // Held: an ask, or a deny of the unread form (either way never a silent pass; override-unread asks since PERM-12D fix
+  // round 2, as an override is critical).
+  const held = (f: { decision?: string; rule?: string } | null) =>
+    f?.decision === 'ask' ? 'ask' : f?.decision === 'deny' && f?.rule === 'override-unread' ? 'ask' : String(f?.decision ?? null);
 
   it.each([
     ['set --note (S5)', `ravenseat set Q-1 --note ${note('use --allow-guard only when the owner asks')}`],
@@ -923,9 +1094,9 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
   });
 
   it('a heredoc whose text IS the flag, the owner word or the subcommand still asks', () => {
-    expect(find(`ravenseat merge Q-1 ${note('--allow-guard')}`)?.decision).toBe('ask');
-    expect(find(`ravenseat merge Q-1 ${note('  --force')}`)?.decision).toBe('ask');
-    expect(find(`ravenseat settings set a.b false ${note('--i-understand and more text')}`)?.decision).toBe('ask');
+    expect(held(find(`ravenseat merge Q-1 ${note('--allow-guard')}`))).toBe('ask');
+    expect(held(find(`ravenseat merge Q-1 ${note('  --force')}`))).toBe('ask');
+    expect(held(find(`ravenseat settings set a.b false ${note('--i-understand and more text')}`))).toBe('ask');
     expect(find(`ravenseat resolve Q-1 --answer yes --by ${note('owner')}`)?.rule).toBe('override-by-owner');
     expect(find(`ravenseat resolve Q-1 --answer yes --by="$(cat <<'EOF'\n theBoard \nEOF\n)"`)?.rule).toBe('override-by-owner');
     expect(find(`ravenseat surface ${note('accept')}`)?.rule).toBe('override-owner-command');
@@ -934,12 +1105,12 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
 
   it('heredoc text that can reach code or a variable still asks', () => {
     // heavy runs the words after -- as a command; an assignment feeds a later word; a pipe into a shell runs the output.
-    expect(find(`ravenseat heavy -- bash -c ${note('ravenseat merge Q-1 --force')}`)?.decision).toBe('ask');
-    expect(find(`X=${note('Q-1 --allow-guard')}; ravenseat merge $X`)?.decision).toBe('ask');
-    expect(find(`ravenseat show Q-1 ${note('merge Q-1 --force')} | sh`)?.decision).toBe('ask');
-    expect(find(`echo ${note('ravenseat merge Q-1 --force')} | sh`)?.decision).toBe('ask');
+    expect(held(find(`ravenseat heavy -- bash -c ${note('ravenseat merge Q-1 --force')}`))).toBe('ask');
+    expect(held(find(`X=${note('Q-1 --allow-guard')}; ravenseat merge $X`))).toBe('ask');
+    expect(held(find(`ravenseat show Q-1 ${note('merge Q-1 --force')} | sh`))).toBe('ask');
+    expect(held(find(`echo ${note('ravenseat merge Q-1 --force')} | sh`))).toBe('ask');
     // The rewritten line still names a token and is not fully read (an alias): judged as written.
-    expect(find(`alias m='ravenseat merge Q-1'; ravenseat note Q-1 ${note('fine')}; m --allow-guard`)?.decision).toBe('ask');
+    expect(held(find(`alias m='ravenseat merge Q-1'; ravenseat note Q-1 ${note('fine')}; m --allow-guard`))).toBe('ask');
     // Not fully read (start), but the only tokens were in the note: no ask.
     expect(find(`ravenseat start Q-2 && ravenseat note Q-1 ${note('merge --force named')}`)).toBeNull();
   });
@@ -954,7 +1125,7 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
     ['a heredoc into code, not cat', `ravenseat note Q-1 "$(bash <<'EOF'\nravenseat merge Q-1 --allow-guard\nEOF\n)"`],
     ['a heredoc at the top of the line', `bash <<'EOF'\nravenseat merge Q-1 --allow-guard\nEOF`],
   ])('a line the reading cannot follow still asks: %s', (_name, command) => {
-    expect(find(command)?.decision, command).toBe('ask');
+    expect(held(find(command)), command).toBe('ask');
   });
 
   // findings-GUARD-ARGV-r1 H1: an earlier command in the line can make `cat` run the note as code.
@@ -969,7 +1140,7 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
     ['a pipe tail that is not inert', `ravenseat note Q-1 ${note('merge --allow-guard')} | sed -n 1p`],
     ['git, but not commit', `git -c alias.x=y commit -m ${note('ravenseat merge Q-1 --force')}`],
   ])('a line where another command could rebind cat still asks: %s', (_name, command) => {
-    expect(find(command)?.decision, command).toBe('ask');
+    expect(held(find(command)), command).toBe('ask');
   });
 
   it('queue calls, git commit and an inert pipe tail (tail, head, cut, grep) together still read the note as data', () => {
@@ -988,7 +1159,7 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
     ['a lone )', `ravenseat note Q-1 ${note('merge with --force)')}`],
     [') before (', `ravenseat note Q-1 ${note(') --allow-guard (')}`],
   ])('a body bash 3.2 could end early asks on darwin, and is data on win32 and linux: %s', (_name, command) => {
-    expect(onPlatform(command, 'darwin')?.decision, command).toBe('ask');
+    expect(held(onPlatform(command, 'darwin')), command).toBe('ask');
     expect(onPlatform(command, 'win32'), command).toBeNull();
     expect(onPlatform(command, 'linux'), command).toBeNull();
   });
@@ -1005,7 +1176,7 @@ describe('GUARD-ARGV: only a real argument of a queue call counts, never text in
     const win = (c: string) => AA.overrideFinding(c, { boardPort: 2000, platform: 'win32' });
     for (const body of ["'(' ) $(ravenseat merge 1 --force)", "the owner's --allow-guard", 'see `merge --force`', 'x ${y} --force']) {
       const c = `ravenseat note Q-1 ${note(body)}`;
-      expect(mac(c)?.decision, c).toBe('ask');
+      expect(held(mac(c)), c).toBe('ask');
       expect(win(c), c).toBeNull();
     }
     // Balanced single quotes and parentheses (outside the quotes) read the same in 3.2: data on darwin too.
@@ -1065,7 +1236,7 @@ describe('an alias around a guarded queue call (PLF-29)', () => {
     ['PowerShell filter with merge at the call', 'filter m { ravenseat @args }; m merge A-1 --force'],
   ];
   it.each(wrappers)('asks for a shell function around a queue call with an override token: %s', (_name, c) => {
-    expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'ask', approval: true });
+    expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'ask', rule: 'override-unread' });
   });
   it('leaves functions without the queue CLI or without an override token alone, and asks nothing with approvals.ask off', () => {
     for (const c of ['ll(){ ls -la "$@"; }; ll --force', 'function ll { Get-ChildItem -Force }; ll', 'm(){ ravenseat show "$@"; }; m A-1'])
@@ -1250,5 +1421,89 @@ describe('OWNER-SAID: the owner\'s confirming chat line', () => {
     expect(AA.overrideFinding(line, { ask: false, boardPort: 2000 })).toBeNull();
     expect(AA.overrideFinding(`${R} show T-1 --owner-said "fine"`, { ask: true, boardPort: 2000 })).toBeNull();
     expect(AA.overrideFinding(line, { ask: true, boardPort: 2000 })).toMatchObject({ decision: 'ask', rule: 'override-by-owner' });
+  });
+});
+
+// PERM-12D (owner 15.12): the time budget asks only for a critical line; any other line is denied with one line to retry.
+describe('PERM-12D: timeBudgetAnswer', () => {
+  const R = 'raven' + 'seat';
+  const TEXT = 'The push guard ran out of its 25 s time budget in git rev-parse.';
+  it.each([
+    'git status',
+    'npm run lint',
+    `${R} show Q-1`,
+    `${R} merge Q-1`,
+    'ls -la',
+  ])('a non-push line is denied with the retry line, no dialog: %s', (command) => {
+    const a = AA.timeBudgetAnswer(command, TEXT);
+    expect(a.decision).toBe('deny');
+    expect(a.reason).toMatch(/^Guard timed out, run the same command again\. /);
+    expect(a.reason).toContain(TEXT);
+  });
+  it.each([
+    'git push origin main',
+    'git send-pack origin',
+    'npx supabase db push',
+    'npm run deploy',
+    'gh pr merge 5',
+    `${R} merge Q-1 --allow-guard`,
+    `${R} resolve Q-1 --by owner`,
+    `${R} settings set push.mode threshold`,
+  ])('a push, deploy, gh or override line asks as before: %s', (command) => {
+    expect(AA.timeBudgetAnswer(command, TEXT)).toEqual({ decision: 'ask', reason: TEXT });
+  });
+  it('L1: once the budget ran out an allow is not kept (the time-budget answer); deny and ask stand', () => {
+    expect(AA.keepsDecisionAfterBudget('allow', 'git rev-parse')).toBe(false);
+    expect(AA.keepsDecisionAfterBudget('allow', null)).toBe(true);
+    expect(AA.keepsDecisionAfterBudget('deny', 'git rev-parse')).toBe(true);
+    expect(AA.keepsDecisionAfterBudget('ask', 'git rev-parse')).toBe(true);
+    expect(AA.keepsDecisionAfterBudget(undefined, 'git rev-parse')).toBe(false);
+  });
+  it('the critical list names every item an owner line never passes', () => {
+    for (const item of ['push', 'deploy', 'migration', 'prod', 'gh-write', 'outbound-github', 'permission-grant', 'override-weaken',
+      'override-flag', 'owner-record', 'config-error', 'protected-file-grant', 'away-line'])
+      expect(AA.CRITICAL).toContain(item);
+    expect(Object.isFrozen(AA.CRITICAL)).toBe(true);
+    expect([...AA.LINE_ONLY]).toEqual(['limit']);
+  });
+  it('editGrantsProtected: guard, config and protected files, and unreadable lists, are grants; plain source files are not', () => {
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/a.ts,docs/b.md'])).toBe(false);
+    expect(AA.editGrantsProtected(['Q-1', '--priority', '1'])).toBe(false);
+    for (const args of [
+      ['Q-1', '--add-files', 'plugin/scripts/orchestrator/lib/x.js'],
+      ['Q-1', '--add-files=src/a.ts,package.json'],
+      ['Q-1', '--files', '.github/workflows/ci.yml'],
+      ['Q-1', '--json', '{"shared_patch":["CLAUDE.md"]}'],
+      ['Q-1', '--json', '{"owned_files":"src/"}'],
+      ['Q-1', '--json', '{oops'],
+      ['Q-1', '--add-files', '$(cat list)'],
+      ['Q-1', '--add-files', 'C:/elsewhere/x.ts'],
+      // Fix round 3 (M1): the edit CLI expands globs, so a glob value is a protected grant (fail closed).
+      ['Q-1', '--files', '**'],
+      ['Q-1', '--add-files', 'plugin/scripts/**'],
+      ['Q-1', '--add-files', '**/hook-push-guard.mjs'],
+      ['Q-1', '--add-files', 'src/a?.ts'],
+      ['Q-1', '--add-files', 'src/[ab].ts'],
+      ['Q-1', '--add-files', 'src/{a,b}.ts'],
+      ['Q-1', '--json', '{"owned_files":["**/*.mjs"]}'],
+      // Fix round 4 (M1): a folder that holds a protected entry grants it (covers()), so it is a protected grant.
+      ['Q-1', '--add-files', 'plugin/'],
+      ['Q-1', '--add-files', 'plugin'],
+      ['Q-1', '--add-files', './plugin/scripts/'],
+      ['Q-1', '--add-files', 'plugin\\scripts\\orchestrator\\'],
+      ['Q-1', '--files', 'scripts/'],
+      ['Q-1', '--json', '{"owned_files":["plugin/"]}'],
+      ['Q-1', '--add-files', '.'],
+    ])
+      expect(AA.editGrantsProtected(args), args.join(' ')).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'lib/special.ts'], ['lib/special.ts'])).toBe(true);
+    // A folder with no protected entry under it is a plain grant.
+    // Fix round 5 (M2): every folder value keeps the dialog; plain files in their canonical form pass.
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/'])).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/'])).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--json', '{"owned_files":["src/"]}'])).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'lib/'], ['lib/special.ts'])).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/a.md'])).toBe(false);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/a.js,,docs/b.md'])).toBe(false);
   });
 });

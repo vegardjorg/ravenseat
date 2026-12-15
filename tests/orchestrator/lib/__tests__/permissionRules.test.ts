@@ -36,7 +36,7 @@ const READ = ['show', 'info', 'state', 'since', 'stats', 'cost', 'doctor', 'chec
   'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help'];
 const WORK = ['add', 'edit', 'edit-many', 'fill', 'start', 'next', 'receive', 'merge', 'triage', 'gates', 'test', 'question',
   'resolve', 'block', 'unblock', 'park', 'pause', 'resume', 'rank', 'focus', 'finding', 'handover', 'prepare-track',
-  'review-item', 'qa', 'wait', 'ask', 'relay'];
+  'review-item', 'qa', 'wait', 'ask', 'relay', 'approve', 'continue', 'wiring', 'set'];
 
 describe('rulesFor: each group alone gives exactly its rules, in both forms', () => {
   it('queueRead: bare and wildcard form of every read subcommand', () => {
@@ -53,6 +53,14 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
     expect(r.allow).toEqual(sortedUnique(WORK.flatMap((s) => [...both(`ravenseat ${s}`), ...both(`ravenseat ${s} *`)])));
     expect(r.allow).toContain('Bash(ravenseat merge *)');
     expect(r.ask).toEqual([]);
+  });
+
+  it('PERM-12D: approve, continue, wiring and set get the allow; limit never does (it passes only on the owner line)', () => {
+    const { allow } = rulesFor({ switches: { ...ALL_ON, gitLocal: false, folders: false, checkpoints: false, tests: false } });
+    for (const sub of ['approve', 'continue', 'wiring', 'set'])
+      for (const rule of [...both(`ravenseat ${sub}`), ...both(`ravenseat ${sub} *`)]) expect(allow, rule).toContain(rule);
+    expect(allow.some((a) => /ravenseat limit/.test(a))).toBe(false);
+    expect(allow.some((a) => /ravenseat settings/.test(a))).toBe(false);
   });
 
   it('gitLocal: add, commit, worktree add/list/prune, fetch, and git branch only in its list forms', () => {

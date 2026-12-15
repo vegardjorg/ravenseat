@@ -141,12 +141,16 @@ describe('the push guard hook keeps one time budget (HOLE-1)', () => {
     }
   }, 60_000);
 
-  it('a budget spent before git could answer is an explicit question, never a silent pass', () => {
+  it('a budget spent before git could answer is never a silent pass: a deny with the retry line, a question for a push', () => {
     const p = project();
     // 1 ms: spent before the first git call. `git status` has no finding of its own, so before HOLE-1 it passed silently.
+    // PERM-12D (owner 15.12): a line that is no push, deploy, gh call or override is denied with one line, no dialog.
     const main = p.hook('git status', 1);
-    expect(main.out?.permissionDecision).toBe('ask');
+    expect(main.out?.permissionDecision).toBe('deny');
+    expect(main.out.permissionDecisionReason).toContain('Guard timed out, run the same command again.');
     expect(main.out.permissionDecisionReason).toContain('ran out of its 1 ms time budget in git rev-parse');
+    // A push line keeps its question (or a fail-closed deny from a cut-off file check, as in the test above); the pure
+    // split is locked in tests/orchestrator/lib/__tests__/approvalAsk.test.ts (PERM-12D: timeBudgetAnswer).
   }, 60_000);
 
   it('with time to spare the answer is the plain verdict; an override above 25 s keeps 25 s', () => {

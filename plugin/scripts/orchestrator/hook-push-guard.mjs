@@ -846,6 +846,8 @@ export function decideShell(p, ctx = {}) {
             ask: approvalsOn,
             queueWork: queueWorkAsk,
             ...require('./lib/approvalAsk.js').ownerAnswerOptions(p.transcript, () => c.dataFolder()),
+            // PERM-12D: an edit --by owner that grants one of the project's protected files keeps its dialog.
+            protectedPaths: Array.isArray(k.protectedPaths) ? k.protectedPaths : [],
             boardPort: Number(k.board?.port ?? 2000),
             tipOf: (id) => c.git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
             // A GitHub write's --post (cli/ghWrite.mjs): the saved preview's targets and visibility for the question.
@@ -964,11 +966,18 @@ if (!AS_LIBRARY) {
         }
         writeThenExit(JSON.stringify(out));
       };
-      if (r.decision) return void answerWith(r.decision, r.reason, r.rule, r.guard, r.pkg);
+      // PERM-12D fix round 3 (L1): an allow found after the budget ran out is not kept; the time-budget answer below.
+      if (require('./lib/approvalAsk.js').keepsDecisionAfterBudget(r.decision, budgetOut))
+        return void answerWith(r.decision, r.reason, r.rule, r.guard, r.pkg);
       // A broken config and the main session: the plain exit, no other rule ran.
       if (r.plain) process.exit(0);
-      // Cut off with no finding: an explicit question (the main session) or a deny (a queue agent), never a silent pass.
-      if (budgetOut) return void answerWith(r.guarded ? 'deny' : 'ask', `push-guard: ${budgetText()}`, 'time-budget');
+      // Cut off with no finding: never a silent pass. A queue agent is denied. PERM-12D (owner 15.12): the main session is
+      // asked only for a line that looks like a push, a deploy, a gh call or an override; any other line is denied with
+      // one line to run it again (lib/approvalAsk.js timeBudgetAnswer), so a slow checkout gives no dialog.
+      if (budgetOut) {
+        const t = r.guarded ? { decision: 'deny', reason: budgetText() } : require('./lib/approvalAsk.js').timeBudgetAnswer(command, budgetText());
+        return void answerWith(t.decision, `push-guard: ${t.reason}`, 'time-budget');
+      }
       if (heavyNote) return void writeThenExit(JSON.stringify(HK.context('PreToolUse', heavyNote)));
       process.exit(0);
     } catch (e) {

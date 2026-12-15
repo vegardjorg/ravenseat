@@ -13,6 +13,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - OwnerQuestions.ack has three modes, off, remind and strict; remind adds the receipt reminder to each owner message and never denies a tool call, and true in an old config still means strict.
 - `ravenseat bisect --cmd "<command>"` finds which merge broke the base branch (git bisect --first-parent in a staging copy, never the main checkout), names its task and prints the ready `ravenseat undo <id>` line; a red full run whose test-phases output names its red files now reruns only those files.
 
+### Changed
+- One chat line from you is now enough for a routine round: approve, continue, edit, limit and decide --apply-recommended --ids pass on your latest message, once per distinct call, and a guard time-out or a script beside a commit naming push is refused with a fix instead of a dialog; push, deploy, permission grants, merge overrides and hidden pushes still ask.
+
 ## 0.28.0 (2026-12-15)
 
 **The queue no longer gets stuck: a task that waits on you steps aside so other work can start, a task only holds the files it really changed, and a half-finished task can be merged while the rest goes back in the queue. Fewer settings, fewer pop-up questions, and sturdier safety guards.**
