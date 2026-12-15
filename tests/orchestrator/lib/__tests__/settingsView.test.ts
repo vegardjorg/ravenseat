@@ -857,4 +857,11 @@ describe('removeJsonText: prune keeps the form of the file', () => {
     for (const segs of [['gates', 'quarantine'], ['baseGate', 'timeoutSec'], ['gates', 'timeoutSec']]) out = SV.removeJsonText(out, segs);
     expect(JSON.parse(out)).toEqual({ _comment: 'kept', mode: 'full', gates: { quick: ['npm test'] }, push: { mode: 'owner' } });
   });
+
+  it('cicd-RV8: when no single cut verifies, the file is written again with its own indentation and line ends', () => {
+    // A duplicate key: cutting either one leaves the other, so the text is written out again.
+    const crlf = '{\r\n\t"a": 1,\r\n\t"a": 2,\r\n\t"b": 3\r\n}\r\n';
+    expect(SV.removeJsonText(crlf, ['a'])).toBe('{\r\n\t"b": 3\r\n}\r\n');
+    expect(SV.removeJsonText('{\n    "a": 1,\n    "a": 2,\n    "b": 3\n}\n', ['a'])).toBe('{\n    "b": 3\n}\n');
+  });
 });

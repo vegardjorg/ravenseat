@@ -1072,7 +1072,8 @@ function valueEnd(src, at) {
 /**
  * Removes one key from the text of a JSON object file and keeps the rest as written (SETTINGS-HIDE-1, `settings
  * prune`): the key, its value and one comma go; a parent object it leaves empty goes with it. Anything unusual is
- * written out again with JSON.stringify (the key order is kept). The same text when the file does not set the key.
+ * written out again with JSON.stringify (the key order, the indentation and the line ends are kept). The same text
+ * when the file does not set the key.
  * @param {string} text the file's text
  * @param {string[]} segs the key's segments (pathOf)
  * @returns {string}
@@ -1118,7 +1119,11 @@ function removeJsonText(text, segs) {
       // error-ignored: this match was not the key (a string value with the same text); the next one is tried
     }
   }
-  return `${bom}${JSON.stringify(wantedObj, null, 2)}\n`;
+  // cicd-RV8 (review of SETTINGS-HIDE-1, L1): no match verified, so the file is written out again. It is JSON (JSON.parse
+  // above refuses comments), so only the layout can change: the file's own indentation and line ends are kept.
+  const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? 2;
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+  return `${bom}${JSON.stringify(wantedObj, null, indent).replace(/\n/g, eol)}${eol}`;
 }
 
 /**

@@ -239,6 +239,14 @@ describe('ravenseat doctor', () => {
     expect(r.out).toMatch(/^WARN {2}config {5}unknown key\(s\) ignored: push\.minTask$/m);
   }, 60_000);
 
+  it('cicd-RV8: an object that only held retired keys is closed: its retired keys are no warning, a stray key is', () => {
+    const p = project({
+      config: { zones: { detect: false, requireYes: true }, focus: { restDefault: 'fill', contiueWhenEmpty: true }, add: 5, loadGuard: { minFreeMemoryPct: null } },
+      checks: 'config',
+    });
+    expect(p.run().out).toMatch(/^WARN {2}config {5}unknown key\(s\) ignored: zones\.requireYes, focus\.contiueWhenEmpty, add$/m);
+  }, 60_000);
+
   it('gates.flakyRerun: a known key; a value that is not true or false is a wrong type', () => {
     let p = project({ config: { gates: { quick: ['node -e "1"'], flakyRerun: false }, loadGuard: { minFreeMemoryPct: null } }, checks: 'config' });
     expect(p.run().out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);

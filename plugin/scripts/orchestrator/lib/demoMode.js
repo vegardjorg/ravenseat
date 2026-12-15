@@ -97,7 +97,8 @@ const ACTION_OK = new Set([
 const ACTION_CLASS = {
   pick: 'start', release: 'start', requeue: 'start', 'track-answer': 'start',
   'cloud-start': 'start', 'cloud-done': 'start', 'cloud-cancel': 'start',
-  'board-switch': 'settings', 'cloud-switch': 'settings', 'cloud-setting': 'settings',
+  // cicd-RV8: board-switch went with the board.* toggles (SETTINGS-CUT-A); an old client's post is refused as unknown.
+  'cloud-switch': 'settings', 'cloud-setting': 'settings',
 };
 const ROUTE_CLASS = {
   'GET /api/cloudPackage': 'start', 'GET /api/cloud-bundles': 'start',
