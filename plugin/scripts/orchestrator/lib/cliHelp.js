@@ -227,6 +227,50 @@ function suggest(word, candidates, max = 3) {
 }
 
 /**
+ * TOKEN-7: words people (and agents) guess that are no command, with what they mean. `read`: the exact command that
+ * answers it. `explain`: the word could stop or change something, so the hint lists the real choices and runs nothing
+ * (an error message only: no forwarding, no second dispatch path). `{r}` stands for the ravenseat command.
+ */
+const INTENTS = {
+  runs: { kind: 'read', text: 'the wait-mode runs (receive, merge, gates) are listed by `{r} status --runs`; stop one with `{r} run stop <run-id>`.' },
+  'gate-queue': { kind: 'read', text: 'the gate lanes (running and queued) are listed by `{r} status --gates`.' },
+  gates: { kind: 'read', text: 'the gate lanes are listed by `{r} status --gates`; one task\'s gate evidence by `{r} gate <id>`.' },
+  agents: { kind: 'read', text: 'the running agents are listed by `{r} status --agents`.' },
+  version: { kind: 'read', text: 'the version is printed by `{r} --version`.' },
+  config: { kind: 'read', text: 'the settings are listed by `{r} settings`; one in full by `{r} settings <key>`.' },
+  find: { kind: 'read', text: 'search the catalog and the code exports with `{r} catalog find <word>`; one task with `{r} show <id>`.' },
+  stop: {
+    kind: 'explain',
+    text:
+      'Nothing was changed. Choose: `{r} pause --drain` (the queue starts nothing new, running work finishes; `{r} resume` lifts it), ' +
+      '`{r} run stop <run-id>` (ends one wait-mode run; ids in `{r} status --runs`), or `{r} cancel <id>` (one task).',
+  },
+  hold: {
+    kind: 'explain',
+    text:
+      'Nothing was changed. Choose: `{r} park <id> [--reason "..."]` (put one task on hold; `{r} continue <id>` lifts it) ' +
+      'or `{r} pause --drain` (the whole queue starts nothing new; `{r} resume` lifts it).',
+  },
+  cleanup: {
+    kind: 'explain',
+    text: 'Nothing was changed. Choose: `{r} tidy` (lists merged worktrees and branches left behind; `--execute` removes them).',
+  },
+  review: {
+    kind: 'explain',
+    text: 'Nothing was changed. Choose: `{r} review-item <id>` (the findings of one task) or `{r} xreview` (the cross review).',
+  },
+};
+
+/** The hint for a guessed word that has an intent, or null. Own keys only, so "constructor" is no intent. */
+function intentHint(word, ravenseat = 'ravenseat') {
+  const w = String(word ?? '').toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(INTENTS, w)) return null;
+  const i = INTENTS[w];
+  const text = i.text.split('{r}').join(ravenseat);
+  return i.kind === 'read' ? `Unknown command "${word}": ${text}` : `Unknown command "${word}". ${text}`;
+}
+
+/**
  * `Unknown command "shwo". Did you mean "show"? See ravenseat help.` (without the middle part when nothing is close).
  * `scripts`: the words only ravenseat.mjs runs (its scripts and aliases). queue.mjs given one of them says so plainly
  * instead of suggesting the same word back (FR-12). It does not run it: forwarding would be a second, hidden dispatch
@@ -234,6 +278,8 @@ function suggest(word, candidates, max = 3) {
  */
 function unknownCommandMessage(word, candidates, ravenseat = 'ravenseat', { scripts = [] } = {}) {
   if (scripts.includes(word)) return `"${word}" is a ${ravenseat} command: run ${ravenseat} ${word}.`;
+  const intent = intentHint(word, ravenseat);
+  if (intent) return intent;
   const hits = suggest(word, candidates).map((h) => `"${h}"`);
   // "a", "a" or "b", "a", "b" or "c".
   const list = hits.length > 1 ? `${hits.slice(0, -1).join(', ')} or ${hits[hits.length - 1]}` : hits[0];
@@ -268,6 +314,8 @@ module.exports = {
   editDistance,
   suggest,
   unknownCommandMessage,
+  INTENTS,
+  intentHint,
   undoHint,
   knownCommands,
 };
