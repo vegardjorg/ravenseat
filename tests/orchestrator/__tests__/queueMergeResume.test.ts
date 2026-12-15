@@ -403,9 +403,13 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
   const markPartial = (t: Task) => {
     t.delivered_partial = true;
   };
+  // PARTIAL-SPLIT-1: merge.partialSplit off is today's behaviour (the task stays in review), which these tests lock.
+  const splitOff = (folder: string, merge: Record<string, unknown> = {}) =>
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { partialSplit: false, ...merge } }));
 
   it('merges, but the task stays in review with a remark, delivered_partial stays, and resume --reason context continues it', () => {
     const p = project();
+    splitOff(p.folder);
     const tip = p.track('A', { 'a.txt': 'from A\n' });
     p.track('B', { 'b.txt': 'from B\n' });
     // B waits on A: a merge that carries only part of A must not free it.
@@ -454,6 +458,7 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
   // PARTIAL-RELEASE-1 (owner 14.12): an idle merged partial released its files; a task that took one meanwhile keeps it.
   it('resume --reason context of an idle merged partial refuses when another task now owns one of its files', () => {
     const p = project();
+    splitOff(p.folder);
     p.track('A', { 'a.txt': 'from A\n' });
     p.track('C', { 'a.txt': 'from C\n' });
     patch(p.folder, 'C', (t) => {
@@ -494,7 +499,7 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     const p = project();
     const tip = p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', markPartial);
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { partialStop: false } }));
+    splitOff(p.folder, { partialStop: false });
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.error).toBe('');
     expect(m.code).toBe(0);
@@ -506,6 +511,7 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
   // AUTO-MERGE-1 (lib/autoAgreed.js): agreed work merges without an owner yes; only push needs the owner.
   it('merge.autoAgreed default: an agreed PARTIAL delivery merges as partial-auto, logged, and the task stays in review', () => {
     const p = project();
+    splitOff(p.folder);
     const tip = p.track('A', { 'a.txt': 'from A\n' });
     patch(p.folder, 'A', markPartial);
     const m = p.run('merge', 'A', '--without-fill');
@@ -530,6 +536,64 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(m.error).toContain('--allow-partial');
     expect(p.contains(tip)).toBe(false);
     expect(p.ranSteps()).toEqual([]);
+  });
+
+  // PARTIAL-SPLIT-1 (lib/partialSplit.js): merge.partialSplit on (the default) closes the merged part and splits the rest.
+  it('merge.partialSplit default: partial-auto merge -> A done, A-REST waiting with the rest; dependents released or moved', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    p.track('B', { 'b.txt': 'from B\n' });
+    p.track('C', { 'c.txt': 'from C\n' });
+    const scratch = path.join(p.folder, 'scratch');
+    fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+    fs.writeFileSync(
+      path.join(scratch, 'A', 'track-result.md'),
+      'RESULT status=PARTIAL branch=queue/A commits=1\n## Done\n- a.txt\n## Not done\n- docs/rest.md, which C needs\n',
+    );
+    for (const id of ['B', 'C'])
+      patch(p.folder, id, (t) => {
+        t.depends_on = ['A'];
+        t.status = 'waiting';
+      });
+    patch(p.folder, 'A', (t) => {
+      markPartial(t);
+      t.project = 'P';
+      t.feature = 'f';
+      t.priority_bonus = 3;
+      t.scratchpad = scratch;
+      t.owned_files = ['a.txt', 'docs/rest.md'];
+    });
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.error).toBe('');
+    expect(m.code).toBe(0);
+    expect(p.contains(tip)).toBe(true);
+    expect(m.out).toContain('SPLIT A: merged part done; rest is A-REST (waiting)');
+    const a = p.find('A') as Task;
+    expect(a.status).toBe('done');
+    expect(a.delivered_partial).toBeUndefined();
+    const rest = p.find('A-REST') as Task;
+    expect(rest).toMatchObject({
+      status: 'waiting', title: 'Task A (rest)', split_from: 'A', class: 'K', domain: 'dom', project: 'P', feature: 'f',
+      priority_bonus: 3, owned_files: ['docs/rest.md'], depends_on: [],
+    });
+    expect(String(rest.mission)).toMatch(/^The mission for A\.[\s\S]*## Not done\n- docs\/rest\.md, which C needs/);
+    // B is released by A's done; C is named in the rest, so it waits on A-REST.
+    expect(p.find('B')?.depends_on).toEqual(['A']);
+    expect(p.find('C')?.depends_on).toEqual(['A-REST']);
+  });
+
+  it('merge.partialSplit default: a split when A-REST is taken uses A-REST2', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'from A\n' });
+    p.track('A-REST', { 'r.txt': 'r\n' });
+    patch(p.folder, 'A-REST', (t) => {
+      t.status = 'waiting';
+    });
+    patch(p.folder, 'A', markPartial);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).toBe(0);
+    expect(m.out).toContain('SPLIT A: merged part done; rest is A-REST2 (waiting)');
+    expect(p.find('A-REST2')).toMatchObject({ status: 'waiting', split_from: 'A', owned_files: ['a.txt'] });
   });
 });
 

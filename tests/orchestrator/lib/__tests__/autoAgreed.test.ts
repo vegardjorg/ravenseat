@@ -67,7 +67,7 @@ describe('partialMode: how merge treats a PARTIAL delivery', () => {
     expect(AA.partialMode({ merge: { partialStop: false, autoAgreed: false } }, T())).toBe('off');
     expect(AA.partialLine('A', 'flag')).toMatch(/WARNING: --allow-partial.*partial-overridden/);
     expect(AA.partialLine('A', 'off')).toMatch(/WARNING: merge\.partialStop off/);
-    expect(AA.partialLine('A', 'auto')).toMatch(/PARTIAL-AUTO.*"partial-auto".*A stays in review/);
+    expect(AA.partialLine('A', 'auto')).toMatch(/PARTIAL-AUTO.*"partial-auto".*merge\.partialSplit on.*own task.*A stays in review/);
   });
 
   it('a task that is not agreed (a proposal, or cancelled) still stops', () => {
