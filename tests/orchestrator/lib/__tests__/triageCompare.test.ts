@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs triage --compare and --verdict in a temporary folder (the CLI smoke of TOKEN-12) */
 // =============================================================
 // triageCompare.test.ts: smoke test of `ravenseat triage <id> --compare` (TOKEN-12) through queue.mjs against a copy of
 // the queue, a git repo and a transcripts folder (QUEUE_TRANSCRIPTS) in a temporary folder. The rules themselves are in
