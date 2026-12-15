@@ -16,4 +16,5 @@ node scripts/orchestrator/queue.mjs cost --reads [--since 7d] [--limit 15] [--js
                                                                from the subagent transcripts of the window: tracks, whole
                                                                and excerpt reads, size; candidates for a catalog excerpt or
                                                                a split; repo-relative, display only; lib/wholeReads.js)
+node scripts/orchestrator/queue.mjs cost --context [--session <jsonl or id>] [--since 24h] [--json]   (only the context-carry view: per compaction period, top 8 tool result sources by carry, avoidable repeats, cost per call by context size)
 node scripts/orchestrator/queue.mjs cost measure <id> [...] [--findings "..."]   (measures and saves again, e.g. older finished ones)
