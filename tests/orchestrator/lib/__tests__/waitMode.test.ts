@@ -346,7 +346,7 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
 
 // RUN-STOP-1: stopRun ends a live run's tree (the kill is injected here: no process starts) and writes exit "stopped";
 // a reused pid (the identity check says it is not the runner) is never killed; staleRuns finds the run a call on a moved
-// tip supersedes. The real tree kill is in runStopCli.test.ts.
+// tip supersedes. The real tree kill is in __tests__/receiveChecks.test.ts.
 describe('RUN-STOP-1: stop a run by its id', () => {
   const os = require('node:os');
   const sink = { write: (_s: string, cb?: () => void) => (cb?.(), true) };

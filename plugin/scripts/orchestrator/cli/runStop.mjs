@@ -13,8 +13,8 @@
 // that has no pid yet; 2 usage. Only the run's own tree is touched, never a process by name.
 //
 // No queue.mjs context (cli/context.mjs): this file only reads the data folder, so it also runs on its own
-// (`node cli/runStop.mjs stop <id>`, the end-to-end test). Tested in tests/orchestrator/lib/__tests__/runStopCli.test.ts
-// and (stopRun itself) tests/orchestrator/lib/__tests__/waitMode.test.ts.
+// (`node cli/runStop.mjs stop <id>`, the end-to-end test). Tested in tests/orchestrator/__tests__/receiveChecks.test.ts
+// (end to end, a real runner tree) and (stopRun itself) tests/orchestrator/lib/__tests__/waitMode.test.ts.
 // =============================================================
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
