@@ -1,0 +1,1 @@
+Changed: `gates --full` runs a thorough level (every E2E test locally) by itself on a large push batch, and `--thorough` forces it; the standard level now picks the local E2E tests by risk, not by run time.

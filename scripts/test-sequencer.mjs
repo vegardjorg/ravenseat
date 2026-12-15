@@ -9,7 +9,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONSISTENCY_TESTS, HEAVY_E2E_SEC, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
+import { CONSISTENCY_TESTS, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
+import { isUnitFile } from './test-pools.mjs';
 
 // TEST-EFF-2: the time table (slowTimes, shardEstimate) lives in test-changed.mjs, so its --list estimate and the shard
 // split below read the same times with no import cycle; re-exported here for test-phases.mjs and the tests.
@@ -54,13 +55,12 @@ function readSlowTimes(root = ROOT) {
   }
 }
 
-// ---- HEAVY-CI-1 (owner 13.12): the heavy E2E files run in CI, not in the local full suite ----------------------------
-// Measured 13.12 (test-file-times.jsonl): 61 files with a median of HEAVY_E2E_SEC or more carry about 68 % of the
-// suite's worker time. With push.ciProof the whole suite runs on GitHub Actions before main moves, so a local run leaves
-// them out (vitest.config.mjs) and says so in one informative GATE PARTIAL line (owner 13.12: the gate evidence is not
-// changed by it).
+// ---- HEAVY-CI-1 (owner 13.12): some E2E files run in CI, not in the local full suite ---------------------------------
+// With push.ciProof the whole suite runs on GitHub Actions before main moves, so a local run leaves some E2E files out
+// (vitest.config.mjs) and says so in one informative GATE PARTIAL line (owner 13.12: the gate evidence is not changed by
+// it). Which files: by risk since LOCAL-RISK-1 (riskExcludes below), no longer by time.
 
-/** The variable that brings the heavy files back into a local run. */
+/** The variable that brings the left-out files back into a local run (gates --full sets it at the thorough level). */
 export const FULL_E2E_ENV = 'RAVENSEAT_FULL_E2E';
 
 /**
@@ -75,27 +75,131 @@ export function namedPaths(argv, root = ROOT) {
     .filter(Boolean);
 }
 
+// ---- LOCAL-RISK-1 (owner 14.12): the local standard run leaves E2E files out by RISK, not by time ---------------------
+// HEAVY-CI-1's time rule (slow-e2e.json median HEAVY_E2E_SEC or more) sent high-risk files (queueBaseGate, batchMerge,
+// gitSurfaceBaseline, storeJournalFlow) to CI only and kept about 78 low-risk files local. Now scripts/e2e-risk.json
+// gives each E2E file a tier: core (always local), flow (only its flowSmoke files local) or low (CI only). A file no
+// pattern names is core. The slow list keeps its other job: test-changed's quick-gate skips and the shard estimate.
+
+/** The risk list, repo-relative. */
+export const RISK_LIST = 'scripts/e2e-risk.json';
+/** The folders the E2E include lists of vitest.config.mjs reach. */
+export const E2E_ROOTS = ['tests/orchestrator', 'bench', 'scripts/__tests__', 'eslint-rules'];
+
+/** A path glob (* within one folder, ** any folders, ? one character) as an anchored RegExp. Pure. */
+export function globRegExp(glob) {
+  let out = '';
+  const g = String(glob);
+  for (let i = 0; i < g.length; i++) {
+    if (g.startsWith('**/', i)) {
+      out += '(?:.*/)?';
+      i += 2;
+    } else if (g.startsWith('**', i)) {
+      out += '.*';
+      i += 1;
+    } else if (g[i] === '*') out += '[^/]*';
+    else if (g[i] === '?') out += '[^/]';
+    else out += g[i].replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${out}$`);
+}
+
+/** The risk list's text as { core, low, flow, flowSmoke }: RegExp lists and a Set of smoke paths. Broken text: empty. */
+export function parseRisk(text) {
+  let raw = {};
+  try {
+    raw = JSON.parse(String(text ?? '')) ?? {};
+  } catch {
+    raw = {}; // error-ignored: a broken list names nothing, so every file counts as core (nothing left out)
+  }
+  const globs = (k) => (Array.isArray(raw[k]) ? raw[k].filter((g) => typeof g === 'string' && g).map(globRegExp) : []);
+  const smoke = Array.isArray(raw.flowSmoke) ? raw.flowSmoke.filter((g) => typeof g === 'string') : [];
+  return { core: globs('core'), low: globs('low'), flow: globs('flow'), flowSmoke: new Set(smoke) };
+}
+
 /**
- * The heavy E2E files a local run leaves out: the slow list's files with a median of HEAVY_E2E_SEC or more, except one a
- * path on the command line names (a targeted `vitest run <file>`, test-changed's pick, a red file's rerun). None in CI
- * (CI set) or with RAVENSEAT_FULL_E2E=1: there every file runs. `slowText` is the slow list's text (read when null).
- * Pure apart from that read.
+ * The tier of one test file (a repo path): 'core', 'low', 'flow' (CI only) or 'smoke' (a flow file that stays local).
+ * The first match wins: core, low, flow; a file no pattern names is 'core'. Pure.
  */
-export function heavyE2eExcludes({ env = process.env, argv = process.argv.slice(2), root = ROOT, slowText = null } = {}) {
-  if (env.CI || env[FULL_E2E_ENV] === '1') return [];
-  let text = slowText;
+export function riskTier(file, risk) {
+  const p = String(file).replace(/\\/g, '/');
+  const hit = (list) => (list ?? []).some((re) => re.test(p));
+  if (hit(risk?.core)) return 'core';
+  if (hit(risk?.low)) return 'low';
+  if (hit(risk?.flow)) return risk?.flowSmoke?.has(p) ? 'smoke' : 'flow';
+  return 'core';
+}
+
+/** The test files under the E2E roots, repo-relative with forward slashes (node_modules and dot folders skipped). */
+export function e2eCandidates(root = ROOT) {
+  const out = [];
+  const walk = (rel) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
+    } catch {
+      return; // error-ignored: a partial checkout without the folder has no such files
+    }
+    for (const e of entries) {
+      const p = `${rel}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(p);
+      } else if (/\.test\.(ts|mjs)$/.test(e.name)) out.push(p);
+    }
+  };
+  for (const r of E2E_ROOTS) walk(r);
+  return out.sort();
+}
+
+/** Is this file an E2E file (not in the unit pool, scripts/test-pools.mjs isUnitFile)? Reads the file. */
+function isE2eFile(file, root) {
+  try {
+    return !isUnitFile(file, fs.readFileSync(path.join(root, file), 'utf8'));
+  } catch {
+    return true; // error-ignored: an unreadable file is treated as E2E (vitest would put it there)
+  }
+}
+
+/**
+ * The E2E files a local standard run leaves out, with the count per tier: { files, byTier: { low, flow } }. A `low` or a
+ * non-smoke `flow` file is left out, except one a path on the command line names (a targeted `vitest run <file>`, a red
+ * file's rerun; test-changed runs with RAVENSEAT_FULL_E2E=1, so its pick always runs). None in CI (CI set) or with
+ * RAVENSEAT_FULL_E2E=1: there every file runs. `riskText` (read when null), `files` (walked when null) and `isE2e` (reads
+ * the file when null) are for the tests. Pure apart from those reads.
+ */
+export function riskExcludes({ env = process.env, argv = process.argv.slice(2), root = ROOT, riskText = null, files = null, isE2e = null } = {}) {
+  const none = { files: [], byTier: { low: 0, flow: 0 } };
+  if (env.CI || env[FULL_E2E_ENV] === '1') return none;
+  let text = riskText;
   if (text == null) {
     try {
-      text = fs.readFileSync(path.join(root, SLOW_LIST), 'utf8');
+      text = fs.readFileSync(path.join(root, RISK_LIST), 'utf8');
     } catch {
-      return []; // error-ignored: no slow list, nothing left out
+      return none; // error-ignored: no risk list, every file is core
     }
   }
+  const risk = parseRisk(text);
   const named = namedPaths(argv, root);
-  return [...slowTimes(text)]
-    .filter(([, sec]) => sec >= HEAVY_E2E_SEC)
-    .map(([file]) => file)
-    .filter((file) => !named.some((n) => file.includes(n) || n.endsWith(file)));
+  const e2e = isE2e ?? ((f) => isE2eFile(f, root));
+  const byTier = { low: 0, flow: 0 };
+  const out = [];
+  for (const file of files ?? e2eCandidates(root)) {
+    const tier = riskTier(file, risk);
+    if (tier !== 'low' && tier !== 'flow') continue;
+    if (named.some((n) => file.includes(n) || n.endsWith(file))) continue;
+    if (!e2e(file)) continue;
+    byTier[tier]++;
+    out.push(file);
+  }
+  return { files: out, byTier };
+}
+
+/**
+ * The E2E files a local standard run leaves out (riskExcludes's list; the name stays for scripts/test-phases.mjs and
+ * vitest.config.mjs). `slowText` is no longer read (LOCAL-RISK-1: risk, not time).
+ */
+export function heavyE2eExcludes(opts = {}) {
+  return riskExcludes(opts).files;
 }
 
 /**
@@ -123,9 +227,10 @@ export function runExcludes({ argv = process.argv.slice(2), phase = globalThis[P
   return [...new Set(out.filter(Boolean).map((f) => f.replace(/\\/g, '/')))];
 }
 
-/** The one line a run that leaves heavy files out prints (informative only). */
-export function heavyE2eLine(count) {
-  return `GATE PARTIAL: ${count} heavy E2E files run in CI; ${FULL_E2E_ENV}=1 includes them locally`;
+/** The one line a run that leaves E2E files out prints (informative only), with the count per tier. */
+export function heavyE2eLine(count, byTier = null) {
+  const tiers = byTier ? ` (low ${byTier.low ?? 0}, flow ${byTier.flow ?? 0}; every core file runs here)` : '';
+  return `GATE PARTIAL: ${count} low-risk E2E files run in CI${tiers}; ${FULL_E2E_ENV}=1 includes them locally`;
 }
 
 /**
