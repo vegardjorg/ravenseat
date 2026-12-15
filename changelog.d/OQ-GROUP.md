@@ -1,0 +1,1 @@
+Changed: `ravenseat decide` groups a list of more than six items under theme headings with a table (Nr, Id, What, Recommendation), says a shared recommendation once, shows an owner question's optional why_now after the recommendation, and ends a bulk answer with Applied and Still open lines (`decide --full` keeps the cards).
