@@ -453,9 +453,10 @@ describe('ravenseat decide: the card fields (section 6.1 of plans/autonomi-nivaa
   });
 
   it('OQ-WHYNOW: a question with why_now prints "Why now:" right after the recommendation, and has whyNow in --json', () => {
-    const q = queue();
-    q.question['Q-1'] = { ...q.question['Q-1'], why_now: 'T-1 and T-2 stand still until it is answered.' };
-    writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
+    seedQueue(folder, {
+      tasks: START_TASKS.map((t) => ({ domain: 'client', mission: 'x', ...t })),
+      extra: { question: { 'Q-1': { ...START_QUESTION['Q-1'], why_now: 'T-1 and T-2 stand still until it is answered.' } } },
+    });
     expect(JSON.parse(run('decide', '--json')).items[0].whyNow).toBe('T-1 and T-2 stand still until it is answered.');
     const out = run('decide').split('\n');
     const rec = out.indexOf('   Recommendation: Vendor B');
