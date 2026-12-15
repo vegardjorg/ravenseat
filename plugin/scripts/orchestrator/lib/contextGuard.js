@@ -463,9 +463,10 @@ const AFTER_COMPACT_NOW_MAX = 4_000;
  * tasks, the next decision, the owner's last messages, the away rule, the resume instruction and the pointer to the full
  * state) is built first and never trimmed by the parts after it. The rest is shared in this order: orchestrator rules,
  * the U5 restore (shell and git bullets, snapshot), the other open questions (whole entries only), the handover "Now"
- * part, then the queue view, which takes what is left.
+ * part, then the queue view, which takes what is left up to its own cap (show, cicd-RV15: `ravenseat show` has the rest).
  */
 const AFTER_COMPACT_CAPS = Object.freeze({
+  show: 4_000,
   drain: 300,
   active: 700,
   decide: 400,
@@ -511,6 +512,19 @@ function clip(text, n, marker = '\n… (truncated)') {
   if (room <= 0) return '';
   const br = t.lastIndexOf('\n', room);
   return t.slice(0, br > room / 2 ? br : room) + marker;
+}
+
+/**
+ * Pure (cicd-RV15): `text` cut to `n` characters in the middle, so its last part (from the last `sep` on, when that
+ * part is at most half of n) stays whole: "<head>…; <tail>". Without such a tail, clip from the end with "…".
+ */
+function clipKeepTail(text, n, sep = '; ') {
+  const t = String(text ?? '');
+  if (t.length <= n) return t;
+  const i = t.lastIndexOf(sep);
+  const tail = i >= 0 ? t.slice(i) : '';
+  if (!tail || tail.length > n / 2) return clip(t, n, '…');
+  return clip(t.slice(0, i), n - tail.length, '…') + tail;
 }
 
 /** The active tasks in one line within `cap` characters, whole entries only, "+k more" for the rest. */
@@ -705,7 +719,8 @@ function afterCompactText({
   if (windDownRevoked)
     core.push('The wind-down for this session is revoked (the owner compacted), so ravenseat fill works again.');
   // IN-18: the owner's drain (queueLogic.drainLine): the stop state comes first, so no later part can lose it.
-  if (str(drain)) core.push(clip(str(drain), C.drain, '…'));
+  // cicd-RV15: a long drain reason is cut in the middle, so the closing "`ravenseat resume` to start new tracks" stays.
+  if (str(drain)) core.push(clipKeepTail(str(drain), C.drain));
   if (Array.isArray(active)) core.push(activeLine(active, C.active));
   // The next decision (ownerWait.decideLine). Whole or not at all: the hook acknowledges it only when it is in the text.
   if (str(decide) && str(decide).length <= C.decide) core.push(`Next decision: ${str(decide)}`);
@@ -755,7 +770,7 @@ function afterCompactText({
     }
   }
   const v = String(show ?? '').trimEnd();
-  const showPart = clip(v, Math.max(0, left), '\n… (truncated; run ravenseat show)');
+  const showPart = clip(v, Math.max(0, Math.min(C.show, left)), '\n… (truncated; run ravenseat show)');
   const text = [head, rulesPart, modeLine, nowPart, unpushedLine, questionsPart, restorePart, showHead]
     .filter(Boolean)
     .join('\n');

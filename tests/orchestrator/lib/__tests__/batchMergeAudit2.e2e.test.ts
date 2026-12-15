@@ -105,8 +105,10 @@ const PRELOAD = [
 type Options = {
   mode?: 'own' | 'off'; dplus?: string[]; red?: string[]; missing?: string[]; deferred?: string[]; merge?: Record<string, unknown>;
   runnerText?: (folder: string) => string;
+  /** cicd-RV12: more keys for the temp config, and per id extra files its branch adds (outside its owned_files). */
+  config?: Record<string, unknown>; extra?: Record<string, string[]>;
 };
-function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge, runnerText }: Options = {}) {
+function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge, runnerText, config = {}, extra = {} }: Options = {}) {
   const tips: Record<string, string> = {};
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-audit2-')));
   temporary.push(folder);
@@ -123,7 +125,11 @@ function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = 
   for (const [n, id] of ids.entries()) {
     g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
     fs.writeFileSync(path.join(repo, `${id}.txt`), `${id}\n`);
-    g(['add', '--', `${id}.txt`]);
+    for (const rel of extra[id] ?? []) {
+      fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo, rel), `${id}\n`);
+    }
+    g(['add', '--', `${id}.txt`, ...(extra[id] ?? [])]);
     g(['commit', '-q', '-m', `feat: ${id}`]);
     g(['switch', '-q', 'develop']);
     const tip = g(['rev-parse', `queue/${id}`]);
@@ -147,7 +153,7 @@ function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = 
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({
     baseBranch: 'develop', gates: GATES, baseGate: { enabled: false }, gateEvidence: { mode },
-    identity: { allow: ['queue-test@example.invalid'] }, ...(merge ? { merge } : {}),
+    identity: { allow: ['queue-test@example.invalid'] }, ...(merge ? { merge } : {}), ...config,
   }));
   const runner = path.join(folder, 'runner.mjs');
   fs.writeFileSync(runner, runnerText ? runnerText(folder) : "export default () => ({ code: 0, out: 'ALL GREEN' });\n");
@@ -248,6 +254,18 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
     expect(plan.lines.some((l: string) => l.startsWith('VERDICT: BATCH A B C'))).toBe(true);
     // The text lines are inside the JSON, not printed beside it.
     expect(r.stdout).not.toMatch(/^VERDICT: /m);
+  });
+
+  it('cicd-RV12: mergeGuard.mode "warn" in the config is ignored; a task changing a protected path it does not own goes solo', async () => {
+    // SAFETY-ALWAYS-ON-1: the batch plan's guard always stops. With "warn" read from the config, B rode in the chain
+    // (A B C) and only merge-track.mjs stopped it later.
+    const p = project(['A', 'B', 'C'], { mode: 'off', config: { protectedPaths: ['guarded/**'], mergeGuard: { mode: 'warn' } }, extra: { B: ['guarded/g.txt'] } });
+    const r = await p.run('merge', '--batch', '--plan', '--json', 'A', 'B', 'C');
+    expect(r.status, r.out).toBe(0);
+    const plan = BM.planFromJson(r.stdout);
+    expect(plan, r.out).not.toBeNull();
+    expect(plan.chain).toEqual(['A', 'C']);
+    expect(plan.solo.find((s: { id: string }) => s.id === 'B')?.reason).toMatch(/merge guard stops its own diff: guarded\/g\.txt/);
   });
 
   it('P1-6: merge --batch reads the time log for t_review outside the queue lock', async () => {

@@ -109,6 +109,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - the pure speed caps in the secret scan, review signal and gate temp tests count the test thread's CPU time instead of wall time, so a busy machine no longer turns them red.
 - with approvals.ask off, decide --apply, --apply-recommended and plan --set-by owner ask under the queueRead allow rules, and a resolve, decide --seen, plan or catalog owner call passes without a second dialog only when its --owner-said line is the owner's latest chat message word for word, once per message (never for decide's bulk calls or an away mode ask-<n> line); the session's writes to its transcript folder and the spent record ask, and so does a shell write whose target the guard cannot read.
 - the Codex adapter refuses any shell line that names apply_patch except the plain apply_patch heredoc (read by its paths), a grep, rg, git grep, findstr or Select-String pattern, and a lone git commit message; it checks the hook payload before the policy lookup, never trusts test fixtures as a policy, fails closed on EPIPE, refuses UNC hook paths, survives repeated error events and missing cached tokens, and gives read-only Codex tracks a checklist without commit or gates steps.
+- a repeated --by with owner in any place now asks; the after-compact text keeps the drain resume hint and the away rule whole, caps the queue view, and forgets unbound quiet records.
 
 ## 0.27.0 (2026-12-13)
 

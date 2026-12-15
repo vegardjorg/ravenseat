@@ -237,6 +237,24 @@ function valueOf(args, name) {
   return null;
 }
 
+/**
+ * Every value of `--by` / `--set-by` in the arguments (both forms, each occurrence), in order. cicd-RV12 (PERM-12B
+ * review, a repeated --by): the CLI's val() reads the first, so `--by x --by owner` records x; the guard reads them all,
+ * so an owner word in any place asks (fail closed), and the owner-said pass needs every one to be owner.
+ */
+function valuesOf(args, name) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === name) out.push(args[i + 1] == null ? '' : String(args[i + 1]));
+    else if (a.startsWith(`${name}=`)) out.push(a.slice(name.length + 1));
+  }
+  return out;
+}
+
+/** The --by and --set-by values of a call, trimmed and in lower case (valuesOf). */
+const byValues = (args) => ['--by', '--set-by'].flatMap((f) => valuesOf(args, f)).map((v) => v.trim().toLowerCase());
+
 /** The positional words that look like ids or keys (never free text), at most three, for the reason. */
 function idsOf(args) {
   return args
@@ -285,8 +303,8 @@ function overrideOf(call) {
   }
   if (args.some((x) => flagName(x) === '--i-understand')) return { rule: 'override-weaken', flags: ['--i-understand'] };
   for (const f of ['--by', '--set-by']) {
-    const v = valueOf(args, f);
-    if (v != null && OWNER_WORDS.has(v.trim().toLowerCase())) return { rule: 'override-by-owner', flags: [`${f} ${v.trim()}`] };
+    const v = valuesOf(args, f).find((x) => OWNER_WORDS.has(x.trim().toLowerCase()));
+    if (v != null) return { rule: 'override-by-owner', flags: [`${f} ${v.trim()}`] };
   }
   const sub = args.find((x) => !x.startsWith('-'));
   if (Object.hasOwn(OWNER_ONLY, name) && OWNER_ONLY[name].includes(sub)) return { rule: 'override-owner-command', flags: [] };
@@ -473,8 +491,8 @@ function recordedOwnerAnswer(call, o, ownerSaid) {
   if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
   if (name === 'decide' && args.some((x) => BULK_DECIDE.has(flagName(x)))) return false;
-  const by = ['--by', '--set-by'].map((f) => valueOf(args, f)).filter((v) => v != null).map((v) => v.trim().toLowerCase());
-  const byOwner = o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
+  const by = byValues(args);
+  const byOwner =o.rule === 'override-by-owner' && by.includes('owner') && by.every((v) => v === 'owner');
   if (!byOwner) return false;
   if (args.some((x) => ASK_ID.test(x))) return false;
   for (let i = 0; i < args.length; i += 1) {
@@ -515,7 +533,7 @@ function ownerSaidMissing(command, { ask, queueWork, platform = process.platform
       if (!coveringGroup(call.name, groups)) continue;
       const args = (call.args ?? []).map(String);
       if (call.name === 'decide' && args.some((x) => BULK_DECIDE.has(flagName(x)))) continue;
-      const by = ['--by', '--set-by'].map((f) => valueOf(args, f)).filter((v) => v != null).map((v) => v.trim().toLowerCase());
+      const by = byValues(args);
       if (!by.includes('owner') || !by.every((v) => v === 'owner')) continue;
       if (args.some((x) => ASK_ID.test(x))) continue;
       const built = args.some((x, i) => (x === OWNER_SAID_FLAG ? SC.isBuiltWord(args[i + 1] ?? '') : x.startsWith(`${OWNER_SAID_FLAG}=`) && SC.isBuiltWord(x.slice(OWNER_SAID_FLAG.length + 1))));

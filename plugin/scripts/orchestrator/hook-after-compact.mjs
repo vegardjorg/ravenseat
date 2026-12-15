@@ -337,11 +337,15 @@ function awayRule() {
   try {
     const s = require('./lib/awayMode.js').summary(K, require('./lib/queueConfig.js').dataFolder());
     if (!s.on && !s.open) return '';
-    return (
-      `Away mode: ${s.text}. A guard deny that says "Queued for the owner as ask-<n>" is final for that line: work on ` +
+    const rule =
+      'A guard deny that says "Queued for the owner as ask-<n>" is final for that line: work on ' +
       'with everything else and name the ask in your summary; never retry the denied line another way, never answer an ' +
-      'ask-<n> yourself and never run away apply (the owner does, after /ravenseat:decide).'
-    );
+      'ask-<n> yourself and never run away apply (the owner does, after /ravenseat:decide).';
+    // cicd-RV15: the state text (it can hold a long read error) is cut first, so the cap (AFTER_COMPACT_CAPS.away) never
+    // cuts the rule itself.
+    const room = Math.max(0, KV.AFTER_COMPACT_CAPS.away - rule.length - 'Away mode: . '.length);
+    const state = String(s.text ?? '');
+    return `Away mode: ${state.length > room ? `${state.slice(0, Math.max(0, room - 1))}…` : state}. ${rule}`;
   } catch {
     return '';
   }
