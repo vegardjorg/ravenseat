@@ -6,6 +6,11 @@
 //                                               records the triage helper's answer (lib/queueTriage.js recordVerdict)
 //   ravenseat triage <id> --prompt [--scratchpad <dir>]
 //                                               writes the triage prompt again and prints the agent line
+//   ravenseat triage <id> --compare --agent <agent id> [--transcript <file>]
+//                                               COMPARE ONLY (TOKEN-12, lib/triageImport.js): reads the triage agent's
+//                                               logged answer and prints what recordVerdict would record and the judged
+//                                               sha, or that the reply is old (re-triage) or must be recorded by hand.
+//                                               Writes nothing; the --verdict command above stays the way to record.
 //
 // The rule, the verdicts and the owner question live in lib/queueTriage.js; this module only reads files (the mission
 // file and its mtime) and prints. `fill` calls triageState under its lock and writeTriageSteps after it.
@@ -17,10 +22,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, CONFIG, CLI, die, edit, git, L, missionFile, positional, pulseCursor, read, readMission, require, val } from './context.mjs';
+import { a, BASE, CONFIG, CLI, die, edit, git, L, MAIN_TREE, missionFile, positional, pulseCursor, read, readMission, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
 
 export const T = require('./lib/queueTriage.js');
+const TI = require('./lib/triageImport.js');
 const ER = require('./lib/eventRows.js');
 // The plan review on the same step (DR-1) and the sensitive zones it counts (PG-5 step 0).
 const PR = require('./lib/planReview.js');
@@ -90,7 +96,10 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
     const prompt = path.join(scratch, `triage-${o.id}.md`);
     // The plan review on the same step (DR-1): the checklist joins the prompt, one agent for both. TOKEN-18: with a
     // PLANREVIEW part the agent's message has the larger budget (lib/queueTriage.js triageStep, answerBudget).
-    const { planReview, agent } = T.triageStep({ ...s, id: o.id }, prompt);
+    // TOKEN-12: the judged base sha and mission version go into the agent's message (the request tag), so
+    // `triage <id> --compare` reads them back from the log instead of the HEAD at compare time.
+    const judged = { head, mission: TI.missionVersion(o, queue, { missionMtimeMs: missionMtimeMs(o) }) };
+    const { planReview, agent } = T.triageStep({ ...s, id: o.id }, prompt, { judged });
     fs.writeFileSync(
       prompt,
       T.triagePrompt(o, {
@@ -130,9 +139,65 @@ export function askedLine(list) {
   return asked.length ? `Waiting on a triage verdict (step already given): ${asked.join(', ')}.` : null;
 }
 
+/** The parsed rows of a transcript file, streamed (TR.readLines strict: a read error throws, never a partial answer). */
+function* transcriptRowsOf(TR, E, file) {
+  for (const line of TR.readLines(file, { strict: true })) {
+    const r = E.parse(line);
+    if (r !== undefined) yield r;
+  }
+}
+
+/**
+ * `ravenseat triage <id> --compare --agent <agent id> [--transcript <file>]` (TOKEN-12): the lines to print. Reads the
+ * agent's transcript (found by its id, or the file given) and its meta file (the role), and compares the logged answer
+ * with the queue now (lib/triageImport.js compare). Writes nothing.
+ */
+function compareTriage(id) {
+  const agentId = val('--agent') ?? null;
+  const given = val('--transcript');
+  if (!agentId && !given) die(`triage <id> --compare --agent <agent id> [--transcript <file>]`);
+  const client = require('./lib/clients/index.js').clientFor();
+  const TR = client.transcripts;
+  const E = client.entries;
+  const file = given ? path.resolve(given) : TR.findAgentTranscript(TR.transcriptsDir(MAIN_TREE), agentId);
+  const queue = read();
+  const o = queue.tasks.find((x) => x.id === id);
+  if (!o) die(`Unknown task ${id}`);
+  const cmd = `${CLI} triage ${id} --verdict <${T.VERDICTS.join('|')}> --note "<its note>"`;
+  if (!file || !fs.existsSync(file)) return [`TRIAGE-COMPARE ${id}: manual: no transcript for agent ${agentId ?? '?'}.`, `  Record by hand: ${cmd}`];
+  // The role from the meta file next to the transcript (as cli/cost.mjs reads it); missing or unreadable: unknown.
+  let role = null;
+  try {
+    role = E.agentTypeOf(JSON.parse(fs.readFileSync(file.replace(/\.jsonl$/i, '.meta.json'), 'utf8')));
+  } catch {
+    role = null; // error-ignored: an unknown role fails closed in compare (manual)
+  }
+  const planSetup = PR.setupOf(CONFIG);
+  const mt = missionMtimeMs(o);
+  const planNeeded = planSetup.on && PR.needsPlanReview(o, queue, { setup: planSetup, zones: zonesReader()(o), missionMtimeMs: mt }).need;
+  let r;
+  try {
+    r = TI.compare({
+      queue,
+      id,
+      agentId: agentId ?? TR.agentOfFile(path.basename(file)),
+      role,
+      rows: transcriptRowsOf(TR, E, file),
+      entries: E,
+      head: git(['rev-parse', BASE]),
+      missionVersion: TI.missionVersion(o, queue, { missionMtimeMs: mt }),
+      planNeeded,
+      planSetup,
+    });
+  } catch (e) {
+    return [`TRIAGE-COMPARE ${id}: manual: the transcript could not be read (${e.message}).`, `  Record by hand: ${cmd}`];
+  }
+  return TI.compareLines(r, { id, agentId: agentId ?? TR.agentOfFile(path.basename(file)), cli: CLI });
+}
+
 /** `ravenseat triage` (the usage is at the top of queue.mjs). */
 export function cmdTriage() {
-  const [id] = positional(1, ['--verdict', '--note', '--by', '--scratchpad', '--plan', '--plan-note', '--plan-files']);
+  const [id] = positional(1, ['--verdict', '--note', '--by', '--scratchpad', '--plan', '--plan-note', '--plan-files', '--agent', '--transcript']);
   if (!id) {
     const queue = read();
     const s = triageState(queue);
@@ -165,6 +230,10 @@ export function cmdTriage() {
     });
     for (const l of w.lines) console.log(l);
     for (const l of L.concurrentBlock(w.agents)) console.log(l);
+    return;
+  }
+  if (a.includes('--compare')) {
+    for (const l of compareTriage(id)) console.log(l);
     return;
   }
   const verdict = val('--verdict');
