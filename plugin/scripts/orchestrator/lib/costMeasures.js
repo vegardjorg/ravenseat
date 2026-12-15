@@ -1269,7 +1269,7 @@ function percentile(xs, p) {
 /**
  * @param {{ queue: object, events?: object[] }} x
  * @returns {{ tasks: object[], classes: Record<string, { n: number, aborted: number, open: number, rounds: {median,p90},
- *   input: {median,p90}, output: {median,p90}, rework_share: number|null, tokens: number }> }}
+ *   input: {median,p90}, output: {median,p90}, corrected: {median,p90}, rework_share: number|null, tokens: number }> }}
  */
 function taskEfficiency({ queue, events = [] }) {
   const byId = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
@@ -1277,9 +1277,12 @@ function taskEfficiency({ queue, events = [] }) {
   for (const h of events ?? []) {
     const id = h?.track ? TK.taskIdFor(h.track, (x) => byId.has(x)) : null;
     if (!id) continue;
-    const t = per.get(id) ?? { id, rounds: 0, input: 0, output: 0, tokens: 0, rework: 0 };
+    const t = per.get(id) ?? { id, rounds: 0, input: 0, output: 0, tokens: 0, rework: 0, corrected: 0 };
     const total = allTokens(h);
     t.rounds += Number(h.turns) || 0;
+    // COST-CTX-1 (TOKEN-11 bonus 21:23): corrected tool calls = the failed calls the run's row counts (tools.<name>.errors);
+    // each failed call is one the agent had to correct or drop.
+    for (const v of Object.values(h.tools && typeof h.tools === 'object' ? h.tools : {})) t.corrected += Number(v?.errors) || 0;
     t.input += Number(h.tokens?.input) || 0;
     t.output += Number(h.tokens?.output) || 0;
     t.tokens += total;
@@ -1308,6 +1311,7 @@ function taskEfficiency({ queue, events = [] }) {
       rounds: stat(merged.map((t) => t.rounds)),
       input: stat(merged.map((t) => t.input)),
       output: stat(merged.map((t) => t.output)),
+      corrected: stat(merged.map((t) => t.corrected)),
       rework_share: tokens ? round1((mine.reduce((s, t) => s + t.rework, 0) / tokens) * 100) : null,
       tokens,
     };
@@ -1324,7 +1328,7 @@ function taskEfficiencyLines(e, label = '') {
     const c = e.classes[k];
     const m = (s) => (s.median == null ? '-' : `${fmt(s.median)}/${fmt(s.p90)}`);
     out.push(
-      `  ${k.padEnd(2)} n=${String(c.n).padEnd(3)} rounds ${m(c.rounds)}  input ${m(c.input)}  output ${m(c.output)}  ` +
+      `  ${k.padEnd(2)} n=${String(c.n).padEnd(3)} rounds ${m(c.rounds)}  input ${m(c.input)}  output ${m(c.output)}  corrected calls ${m(c.corrected)}  ` +
         `rework ${c.rework_share == null ? '-' : `${c.rework_share} %`} of ${fmt(c.tokens)} tokens  aborted ${c.aborted}, open ${c.open}`,
     );
   }

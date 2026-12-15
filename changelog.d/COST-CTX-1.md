@@ -1,0 +1,1 @@
+Added: `ravenseat cost --context` shows what each tool result costs while it stays in context (size times the later model calls before the next compaction), per compaction period, with the top 8 sources, avoidable repeats and cost per call by context size; the rounds and rework lines also count corrected tool calls per task.
