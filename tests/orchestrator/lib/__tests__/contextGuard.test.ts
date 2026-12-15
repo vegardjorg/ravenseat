@@ -755,6 +755,9 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     RAVENSEAT_CLAUDE_DIR: join(folder, 'claude'),
     RAVENSEAT_MANAGED_CLAUDE_MD: '',
     RAVENSEAT_INSTRUCTIONS_TOP: folder,
+    // TOKEN-2: the receipt reminder follows the test's config, never the caller's environment.
+    RAVENSEAT_OWNER_ACK: '',
+    RAVENSEAT_OWNER_FIRST: '',
     ...extraEnv,
     QUEUE_FOLDER: folder,
     QUEUE_GIT: folder,
@@ -1172,6 +1175,33 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
       writeFileSync(configFile, JSON.stringify({ ownerQuestions: { reminder: 'off' } }));
       extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
       expect(hookWith({})).toBeNull();
+    });
+
+    // TOKEN-2: ownerQuestions.ack remind puts the receipt reminder into the owner message's context (no deny anywhere).
+    it('TOKEN-2: ack remind gives the receipt reminder for an owner message, never for a system message or a track', () => {
+      const configFile = join(folder, 'queue.config.json');
+      writeFileSync(configFile, JSON.stringify({ ownerQuestions: { ack: 'remind' } }));
+      extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
+      const out = hookWith({}, 'Hvorfor stoppet køen?');
+      expect(context(out)).toMatch(/^OWNER ACK \(remind\): .*received and what you do with it now/);
+      expect(out.decision).toBeUndefined();
+      expect(out.systemMessage).toBeFalsy();
+      expect(hookWith({ session_id: 's-tn' }, '<task-notification><task-id>x</task-id>')).toBeNull();
+      expect(hookWith({ agent_id: 'a1', agent_type: 'track' }, 'hello')).toBeNull();
+      // Next to the "waiting on you" line, both in the context.
+      withQuestions(1);
+      expect(context(hookWith({ session_id: 's-both' }))).toMatch(/1 waiting on you: Q-1[\s\S]*OWNER ACK \(remind\)/);
+    });
+
+    it('TOKEN-2: ack off, strict and old true give no reminder line; RAVENSEAT_OWNER_ACK=remind turns it on', () => {
+      const configFile = join(folder, 'queue.config.json');
+      for (const ack of ['off', 'strict', true, false]) {
+        writeFileSync(configFile, JSON.stringify({ ownerQuestions: { ack } }));
+        extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
+        expect(hookWith({}), String(ack)).toBeNull();
+      }
+      extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile, RAVENSEAT_OWNER_ACK: 'remind' };
+      expect(context(hookWith({}))).toMatch(/^OWNER ACK \(remind\)/);
     });
   });
 });

@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 function childEnv(): NodeJS.ProcessEnv {
   return cleanEnv({}, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
 }
-const { ownerPending, isQueueStep, isQueueAgent, ackReason } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
+const { ownerPending, isQueueStep, isQueueAgent, ackReason, ackMode, ACK_REMIND_LINE } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-owner-first.mjs');
 
 const J = (o: object) => JSON.stringify(o);
@@ -162,6 +162,21 @@ describe('ownerPending', () => {
     expect(r).toMatch(/once per owner message/);
   });
 
+  it('TOKEN-2: ackMode reads off | remind | strict, old true is strict, and RAVENSEAT_OWNER_ACK overrides', () => {
+    expect(ackMode(undefined)).toBe('off');
+    expect(ackMode(false)).toBe('off');
+    expect(ackMode('off')).toBe('off');
+    expect(ackMode('remind')).toBe('remind');
+    expect(ackMode('strict')).toBe('strict');
+    expect(ackMode(true)).toBe('strict');
+    expect(ackMode('shout')).toBe('off');
+    expect(ackMode(true, 'remind')).toBe('remind');
+    expect(ackMode('remind', 'on')).toBe('strict');
+    expect(ackMode('strict', 'off')).toBe('off');
+    expect(ackMode('remind', '')).toBe('remind');
+    expect(ACK_REMIND_LINE).toMatch(/^OWNER ACK \(remind\): .*received/);
+  });
+
   it('a cut first line and a compact summary are ignored', () => {
     const t = ['ype":"user","origin":{"kind":"human"}}', J({ type: 'user', origin: { kind: 'human' }, isCompactSummary: true, timestamp: '2026-12-11T11:00:00Z', message: { content: 'summary' } })];
     expect(ownerPending(t.join('\n')).pending).toBe(false);
@@ -243,6 +258,26 @@ describe('hook-owner-first.mjs', () => {
     expect(JSON.parse(fill.stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
     // RAVENSEAT_OWNER_ACK=on turns it on without the key.
     expect(JSON.parse(run({ cwd: other, transcript_path: t2, tool_name: 'Grep', tool_input: {} }, { RAVENSEAT_OWNER_ACK: 'on' }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
+  });
+
+  it('TOKEN-2: ack remind never denies a tool call (OWNER-FIRST still holds steps); ack strict denies as true does', () => {
+    const mk = (ack: unknown) => {
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-ack-mode-'));
+      fs.writeFileSync(path.join(d, 'queue.config.json'), JSON.stringify({ ownerQuestions: { ack } }));
+      fs.mkdirSync(path.join(d, 'scripts', '.queue'), { recursive: true });
+      fs.writeFileSync(path.join(d, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
+      const t = path.join(d, 't.jsonl');
+      fs.writeFileSync(t, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:09:00Z', `Hei ${String(ack)}`)].join('\n') + '\n');
+      return { cwd: d, transcript_path: t };
+    };
+    const remind = mk('remind');
+    for (const tool_name of ['Read', 'Grep', 'Edit']) expect(run({ ...remind, tool_name, tool_input: { file_path: 'x' } }).stdout, tool_name).toBe('');
+    expect(run({ ...remind, tool_name: 'Bash', tool_input: { command: 'ravenseat show' } }).stdout).toBe('');
+    expect(JSON.parse(run({ ...remind, tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER FIRST/);
+    // RAVENSEAT_OWNER_ACK=strict overrides remind.
+    expect(JSON.parse(run({ ...remind, tool_name: 'Read', tool_input: { file_path: 'x' } }, { RAVENSEAT_OWNER_ACK: 'strict' }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
+    const strict = mk('strict');
+    expect(JSON.parse(run({ ...strict, tool_name: 'Read', tool_input: { file_path: 'x' } }).stdout).hookSpecificOutput.permissionDecisionReason).toMatch(/^OWNER ACK/);
   });
 
   it('U3: a project with queue.config.json but no queue.json yet gets no decision', () => {

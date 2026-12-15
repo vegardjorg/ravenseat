@@ -48,14 +48,21 @@ const ROWS = Object.freeze([
     'ladder: a question is shown in full once (again after compaction, on new facts or when you ask); later rounds give ' +
     'one line, "N waiting on you: <ids>, I recommend ...". full: in full every round. off: no reminder line.',
     { choices: ['ladder', 'full', 'off'] }),
-  // Q-U1 (owner 12.12). Friction: on, the first tool call after each owner message is denied once with a reminder to
-  // write a one-line receipt (Claude Code writes the text to the transcript only after the call), so every owner
-  // message costs one extra model round. Off by default for that cost; a project that wants the receipt turns it on.
-  // Advice, not a guard: off weakens nothing (OWNER-FIRST still holds queue steps). RAVENSEAT_OWNER_ACK=on|off overrides.
-  row('ownerQuestions.ack', 'board', 'onoff', 'Receipt line for each owner message',
-    'On: after each message from you, the main session writes one line saying it was received and what happens with ' +
-    'it before any other tool call (OWNER-ACK). Costs one extra model round per message. Off: no forced receipt; queue ' +
-    'steps still wait until your message has an answer.'),
+  // Q-U1 (owner 12.12), TOKEN-2 (token review 13.12). Friction: strict denies the first tool call after each owner
+  // message once with a reminder to write a one-line receipt (Claude Code writes the text to the transcript only after
+  // the call), so every owner message costs one extra model round. remind puts the same reminder into the context of
+  // your message and never denies: about 50 tokens per message, no extra round. Off by default; true in an old config
+  // is strict. Advice, not a guard: off weakens nothing (OWNER-FIRST still holds queue steps).
+  // RAVENSEAT_OWNER_ACK=off|remind|strict (on = strict) overrides.
+  row('ownerQuestions.ack', 'board', 'choice', 'Receipt line for each owner message',
+    'off: no receipt rule; queue steps still wait until your message has an answer. remind: each message from you ' +
+    'comes with a reminder to start the answer with one line saying it was received and what happens with it; no ' +
+    'tool call is denied. strict: the first tool call after your message is denied once until that line is written ' +
+    '(OWNER-ACK), one extra model round per message. true in an old config means strict.',
+    {
+      choices: ['off', 'remind', 'strict'],
+      choiceLabels: { off: 'No receipt rule', remind: 'A reminder with each message', strict: 'Deny the first tool call once' },
+    }),
   // EM-2. Friction: some owners find any voice noise, and a short answer reads curt to a new user; engineer and default
   // are one setting away. coworker is the default by owner decision (2026-12-04), an exception to "costs tokens means
   // off" (about 150 always-loaded tokens). Advice, not a guard: no value weakens anything.

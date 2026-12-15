@@ -10,7 +10,8 @@
 // RAVENSEAT_OWNER_FIRST=off. Reads at most the last 256 KB of the transcript.
 // OWNER-ACK (owner 11.12): every tool call (matcher "*") is denied while an owner message that has come in has had no
 // line of text since, so the owner always gets a receipt first. Off by default since U3 (owner 12.12, Q-U1): on with
-// ownerQuestions.ack true in queue.config.json or RAVENSEAT_OWNER_ACK=on; RAVENSEAT_OWNER_ACK=off still turns it off.
+// ownerQuestions.ack strict (or true) in queue.config.json or RAVENSEAT_OWNER_ACK=strict|on; RAVENSEAT_OWNER_ACK=off
+// still turns it off. TOKEN-2: ack remind never denies here (the reminder comes at prompt submit, hook-context.mjs).
 // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the decision is ownerFirstDeny below, and hook-push-guard.mjs runs it for Bash,
 // PowerShell and Monitor in its own process. hooks.json starts this file for every OTHER tool (matcher
 // `^(?!(?:Bash|PowerShell|Monitor)$).*`, a regex over the tool name), so a shell call starts no process for it while
@@ -57,20 +58,20 @@ function projectWithQueue(dir) {
 }
 
 /**
- * Q-U1 (owner 12.12): OWNER-ACK is off by default; `"ownerQuestions": { "ack": true }` in queue.config.json turns it
- * on (settings row ownerQuestions.ack). RAVENSEAT_OWNER_ACK=off|on overrides the file. Read straight from the config
- * file (configHome), no queueConfig.js.
+ * Q-U1 (owner 12.12): OWNER-ACK is off by default. TOKEN-2: ownerQuestions.ack is off | remind | strict (true = strict
+ * for old configs, lib/clients/claude/ownerPending.js ackMode); only strict denies here. remind gives the reminder in
+ * the owner's prompt context (hook-context.mjs) and never denies. RAVENSEAT_OWNER_ACK=off|remind|strict|on overrides
+ * the file. Read straight from the config file (configHome), no queueConfig.js.
  */
-function ownerAckOn(project) {
-  const env = process.env.RAVENSEAT_OWNER_ACK;
-  if (env === 'off') return false;
-  if (env === 'on') return true;
+function ownerAckStrict(project, ackMode) {
+  let value = false;
   try {
     const file = require('./lib/projectRoot.js').configHome(project).configFile;
-    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))?.ownerQuestions?.ack === true;
+    value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))?.ownerQuestions?.ack;
   } catch {
-    return false; // error-ignored: an unreadable config keeps the default (off)
+    value = false; // error-ignored: an unreadable config keeps the default (off)
   }
+  return ackMode(value, process.env.RAVENSEAT_OWNER_ACK) === 'strict';
 }
 
 function readTail(file) {
@@ -100,12 +101,12 @@ export function ownerFirstDeny(p) {
   if (!p || !p.tool || !p.agent || p.agent.id || p.agent.type) return null; // a subagent: the owner talks to the main session
   const project = p.transcript ? projectWithQueue(p.cwd) : null;
   if (!project) return null;
-  const { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason } = require('./lib/clients/claude/ownerPending.js');
+  const { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode } = require('./lib/clients/claude/ownerPending.js');
   const input = p.tool.input || {};
   let step = null;
   if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
   else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
-  const ack = ownerAckOn(project);
+  const ack = ownerAckStrict(project, ackMode);
   if (!step && !ack) return null;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return null;
