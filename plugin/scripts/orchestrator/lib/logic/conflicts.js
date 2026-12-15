@@ -12,7 +12,17 @@
 // Tested in lib/__tests__/queueBoardState.test.ts, queueLogic.test.ts and queueBoard.test.ts (through queueLogic.js).
 // =============================================================
 
-const { ACTIVE, isExternalRow, BATCHED_BLOCKER, isBatched, cfg, stuckBlockOf, openBlockOf } = require('./base.js');
+const {
+  ACTIVE,
+  isExternalRow,
+  BATCHED_BLOCKER,
+  isBatched,
+  cfg,
+  stuckBlockOf,
+  openBlockOf,
+  baseBranch,
+  queueBranch,
+} = require('./base.js');
 const { indexFor } = require('./projects.js');
 
 /** Normalizes a path: slashes, no leading ./. */
@@ -67,7 +77,7 @@ function readsMode() {
  */
 function readsPart(candidate, active, ownerText = () => active.id) {
   for (const f of candidate.reads ?? []) {
-    for (const g of active.owned_files ?? []) {
+    for (const g of claimOf(active)) {
       if (fileOverlap(f, g))
         return { type: 'reads', name: norm(f), with: active.id, text: `reads ${norm(f)}, which ${ownerText()} is changing` };
     }
@@ -123,8 +133,11 @@ function conflictPart(candidate, active, opts = {}) {
     isExternalRow(active)
       ? `${active.id} (work outside the queue: ${active.external_name ?? '?'})`
       : active.id;
+  // LOCK-SHRINK-1: the active side holds its claim (claimOf: the branch diff for a review task with no agent); the
+  // candidate keeps its full owned_files.
+  const held = candidate.owned_files?.length ? claimOf(active) : [];
   for (const f of candidate.owned_files ?? []) {
-    for (const g of active.owned_files ?? []) {
+    for (const g of held) {
       if (fileOverlap(f, g))
         return {
           type: 'file',
@@ -137,7 +150,7 @@ function conflictPart(candidate, active, opts = {}) {
   // B4: a shared_patch path against the other side's owned_files, both ways (only when one side has a shared_patch).
   if ((candidate.shared_patch?.length || active.shared_patch?.length) && sharedPatchCollides(opts)) {
     for (const f of candidate.shared_patch ?? []) {
-      for (const g of active.owned_files ?? []) {
+      for (const g of claimOf(active)) {
         if (fileOverlap(f, g))
           return { type: 'file', name: norm(f), with: active.id, text: `file ${norm(f)} is owned by ${ownerText()}` };
       }
@@ -377,6 +390,117 @@ function idlePartial(o, now = Date.now()) {
 }
 
 /**
+ * LOCK-SHRINK-1 (owner 14.12 and 15.12): the files an active task holds against other tasks. A task in review with no
+ * live agent (its current attempt neither running nor a live reservation) holds only the files its branch changes vs
+ * the base right now (`git diff --name-only <base>...<branch>`, the merge base, so after a partial merge with nothing
+ * left unmerged it holds none). Every other active task, and a review task whose diff cannot be read (no branch, git
+ * fails), holds its full owned_files (fail closed). owned_files itself never changes: it stays the record of what the
+ * task may touch (merge guard, drift), and the candidate side of a claim check (start, fill, resume) keeps it.
+ * WHY: owned_files is a guess made at the start, often wide (SETTINGS-CUT-B held 81 files); while the task waits in
+ * review, fix rounds or merge, the wide guess blocked tasks on files it never touched, and only a person freed them.
+ * @returns {string[]}
+ */
+function claimOf(o, now = Date.now()) {
+  const full = o?.owned_files ?? [];
+  if (!idleReview(o, now)) return full;
+  const diff = branchDiff(o.branch ?? queueBranch(o.id));
+  return diff ?? full;
+}
+
+/** Is the claim smaller than owned_files now (a review task with no agent, its branch diff read)? */
+function claimShrunk(o, now = Date.now()) {
+  if (!(o?.owned_files ?? []).length || !idleReview(o, now)) return false;
+  return branchDiff(o.branch ?? queueBranch(o.id)) != null;
+}
+
+/** Status review and no live agent: the current attempt is not running and not a live reservation. */
+function idleReview(o, now = Date.now()) {
+  if (!o || o.status !== 'review') return false;
+  const AT = require('./attempt.js');
+  const cur = AT.current(o);
+  if (cur?.state === 'running') return false;
+  if (cur?.state === 'reserved' && !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(cfg()) })) return false;
+  return true;
+}
+
+/**
+ * The branch diff reader: (branch, base) -> { key, files } | null. `key` names the two heads (the cache holds while
+ * they stay); files is null when the diff cannot be read. Under the test runner (VITEST set) the default reads nothing,
+ * so unit tests start no git and never see this repo's real queue branches (every review task keeps its full claim, the
+ * old behaviour); tests that need a diff set their own reader (setClaimDiffReader).
+ */
+const defaultReader = (...args) => (process.env.VITEST ? null : gitDiffReader(...args));
+let diffReader = defaultReader;
+/** branch -> { key, files, at }: one diff per review task while its base and branch heads stay the same. */
+const diffCache = new Map();
+/** How long a read pair of heads is trusted before git is asked again (ms); the board polls far more often. */
+const HEADS_TTL_MS = 10_000;
+
+function branchDiff(branch, now = Date.now()) {
+  const base = baseBranch();
+  const hit = diffCache.get(branch);
+  if (hit && hit.base === base && now - hit.at < HEADS_TTL_MS) return hit.files;
+  let r = null;
+  try {
+    r = diffReader(branch, base, hit && hit.base === base ? hit : null);
+  } catch {
+    r = null; // error-ignored: fail closed, the task keeps its full claim
+  }
+  const files = Array.isArray(r?.files) ? r.files.map(norm) : null;
+  diffCache.set(branch, { base, key: r?.key ?? null, files, at: now });
+  return files;
+}
+
+/** The real reader: one rev-parse for both heads, and the diff only when they moved since the last read. */
+function gitDiffReader(branch, base, last) {
+  const { spawnSync } = require('node:child_process');
+  let cwd;
+  try {
+    cwd = process.env.QUEUE_GIT ?? require('../projectRoot.js').roots().main;
+  } catch {
+    return null;
+  }
+  const git = (args) => {
+    const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    });
+    return r.error || r.status !== 0 ? null : String(r.stdout ?? '');
+  };
+  const heads = git(['rev-parse', '--verify', '-q', `${base}^{commit}`, `${branch}^{commit}`]);
+  if (heads == null) return null;
+  const key = heads.trim().split(/\s+/).join(' ');
+  if (key.split(' ').length !== 2) return null;
+  if (last && last.key === key && Array.isArray(last.files)) return { key, files: last.files };
+  const out = git(['diff', '--name-only', '-z', `${base}...${branch}`]);
+  if (out == null) return { key, files: null };
+  return { key, files: out.split('\0').filter(Boolean) };
+}
+
+/** Tests: set the branch diff reader (null = the default) and empty the cache. */
+function setClaimDiffReader(fn) {
+  diffReader = typeof fn === 'function' ? fn : defaultReader;
+  diffCache.clear();
+}
+
+/** The SHRUNK lines for show and fill: "SHRUNK: <id> holds N of M files" for each review task that holds fewer. */
+function shrunkLines(tasks, now = Date.now()) {
+  const out = [];
+  for (const o of tasks ?? []) {
+    if (releasedNow(o, now) || !claimShrunk(o, now)) continue;
+    const n = claimOf(o, now).length;
+    const m = (o.owned_files ?? []).length;
+    // A folder entry owns more than one file, so a claim of the same count is still smaller then.
+    if (n >= m && !(o.owned_files ?? []).some((f) => norm(f).endsWith('/'))) continue;
+    out.push(`SHRUNK: ${o.id} holds ${n} of ${m} files (its branch diff; resume claims the full list again)`);
+  }
+  return out;
+}
+
+/**
  * The tasks with an active status (ACTIVE) that hold their claims, in queue order (from the index when it applies). A
  * parked one (releasedNow) is left out, so start, fill, next and the blockers never wait on a file it only listed.
  */
@@ -419,6 +543,8 @@ function releasedLines(tasks, { cli = 'ravenseat', now = Date.now() } = {}) {
       `RELEASED by an idle partial merge: ${named(partial)}; merged in part and nothing runs, so they block no other ` +
         `task until ${cli} resume <id> --reason context claims them again (it refuses while another task owns one).`,
     );
+  // LOCK-SHRINK-1: review tasks with no agent that hold only their branch diff.
+  out.push(...shrunkLines(tasks, now));
   return out;
 }
 
@@ -558,6 +684,10 @@ module.exports = {
   releasedList,
   releasedLines,
   claimConflict,
+  claimOf,
+  claimShrunk,
+  shrunkLines,
+  setClaimDiffReader,
   childrenMap,
   successors,
   lockUpCount,

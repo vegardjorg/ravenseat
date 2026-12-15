@@ -1,0 +1,1 @@
+Fixed: a task in review with no agent holds only the files its branch changes vs the base (a merged partial with nothing left holds none), so a wide owned_files no longer blocks other tasks; show and fill name it with a SHRUNK line.
