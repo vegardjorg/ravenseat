@@ -141,7 +141,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, loadLine, measurePlan, poolFor, vitestLoadArgs } from './test-load.mjs';
-import { appendRun, DEFAULT_DAYS, enabled, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
+import { appendRun, DEFAULT_DAYS, enabled, fileTimesPath, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 import { isUnitFile } from './test-pools.mjs';
 
 const require = createRequire(import.meta.url);
@@ -211,11 +211,21 @@ export const UNIT_FILE_MS = 250;
  * the line receive's probe holds against the class's time budget (plugin lib/gateClass.js planBudget). `sizeOf(path)`
  * gives bytes. Pure.
  */
-export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map(), isUnit = () => false, forks = E2E_LOCAL_FORKS } = {}) {
+export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map(), isUnit = () => false, forks = E2E_LOCAL_FORKS, measured = new Map() } = {}) {
   let unitMs = 0;
   let e2eMs = 0;
   let longest = 0;
   for (const t of tests ?? []) {
+    // PICK-PRICE-1: a file's measured median (test-file-times.jsonl, measuredTimes) comes first, in either pool.
+    const m = measured.get(t);
+    if (Number.isFinite(m)) {
+      if (isUnit(t)) unitMs += m * 1000;
+      else {
+        e2eMs += m * 1000;
+        longest = Math.max(longest, m * 1000);
+      }
+      continue;
+    }
     if (isUnit(t)) {
       const s = slow.get(t);
       unitMs += Number.isFinite(s) ? s * 1000 : UNIT_FILE_MS;
@@ -250,13 +260,167 @@ export function pickMakeup(tests, { slow = new Map(), isUnit = () => false } = {
  * The estimate line of a --list run (TEST-EFF-2, PLAN-EST-1), for the files in `tests`, with the pick's makeup (OPT-3:
  * `for <n> test files: <u> unit, <e> e2e, <h> heavy (`), which plugin lib/gateClass.js planEstimate reads.
  */
-export function estimateLine(tests, files) {
-  const slow = slowTimes(files?.get(SLOW_LIST) ?? '');
-  const forks = poolFor({ argv: [], env: process.env }).forks ?? E2E_LOCAL_FORKS;
-  const isUnit = (t) => isUnitFile(t, files?.get(t) ?? '');
-  const secs = pickSeconds(tests, { sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''), slow, isUnit, forks });
+export function estimateLine(tests, files, { measured = new Map(), use = DEFERRAL_ESTIMATE } = {}) {
+  const { slow, forks, isUnit, sizeOf } = estimateInputs(files);
+  const secs = pickSeconds(tests, { sizeOf, slow, isUnit, forks, measured: use === 'measured' ? measured : new Map() });
   const m = pickMakeup(tests, { slow, isUnit });
   return `test:changed: estimate ${secs} s for ${tests.length} test files: ${m.unit} unit, ${m.e2e} e2e, ${m.heavy} heavy (wall time: unit files about ${UNIT_FILE_MS / 1000} s each, e2e files from ${SLOW_LIST} medians, else about 1 s per 10 KB, over ${forks} forks)`;
+}
+
+/** The inputs of a pick's estimate from the repo files: the slow list's times, the forks, the unit pool rule and the sizes. */
+function estimateInputs(files) {
+  return {
+    slow: slowTimes(files?.get(SLOW_LIST) ?? ''),
+    forks: poolFor({ argv: [], env: process.env }).forks ?? E2E_LOCAL_FORKS,
+    isUnit: (t) => isUnitFile(t, files?.get(t) ?? ''),
+    sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''),
+  };
+}
+
+/**
+ * PICK-PRICE-1 (owner 15.12): which estimate the deferral reads (receive's probe holds the `test:changed: estimate <n> s`
+ * line against the class budget): 'old' (the slow list's medians, else the size rule) or 'measured' (each file's
+ * measured median from test-file-times.jsonl first). LOG ONLY for now: the measured estimate is printed and logged
+ * beside the old one; the owner switches this after a day of logs (13 of 17 D+ runs would be deferred at once).
+ */
+export const DEFERRAL_ESTIMATE = 'old';
+
+/** How many of a file's newest representative rows its measured median is taken over. */
+export const MEASURED_RUNS = 5;
+
+/**
+ * PICK-PRICE-1: each test file's measured median in seconds from the per-file times log's text (test-file-times.jsonl,
+ * scripts/test-runs.mjs fileTimesRow): over its newest `runs` samples in rows that were not overloaded (a run on a
+ * starved machine says little about the file). A file with no sample is not in the Map (the old rule prices it).
+ * Unreadable lines are skipped. Pure.
+ */
+export function measuredTimes(text, { runs = MEASURED_RUNS } = {}) {
+  const rows = [];
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line);
+      if (r && typeof r.files === 'object' && r.files && !r.overloaded) rows.push(r);
+    } catch {
+      // error-ignored: a broken line is one sample less
+    }
+  }
+  rows.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const per = new Map();
+  for (const r of rows) {
+    for (const [f, s] of Object.entries(r.files)) {
+      const v = Number(s);
+      if (typeof s === 'number' && Number.isFinite(v) && v >= 0) (per.get(f) ?? per.set(f, []).get(f)).push(v);
+    }
+  }
+  const out = new Map();
+  for (const [f, all] of per) {
+    const last = all.slice(-runs).sort((a, b) => a - b);
+    const mid = Math.floor(last.length / 2);
+    out.set(f, last.length % 2 ? last[mid] : (last[mid - 1] + last[mid]) / 2);
+  }
+  return out;
+}
+
+let measuredCache = null;
+/** The measured medians of the log at `file` (measuredTimes), read once a run; an empty Map when it cannot be read. */
+export function readMeasured(file) {
+  if (measuredCache?.file === file) return measuredCache.times;
+  let times = new Map();
+  try {
+    times = measuredTimes(fs.readFileSync(file, 'utf8'));
+  } catch {
+    // error-ignored: no log means every file keeps the old rule
+  }
+  measuredCache = { file, times };
+  return times;
+}
+
+/**
+ * PICK-PRICE-1: both estimates of a pick, { old, measured, known }: `old` the one the deferral reads today
+ * (DEFERRAL_ESTIMATE), `measured` with each file's measured median first (files without a sample keep the old rule),
+ * `known` how many of the files had a measured median. Pure apart from poolFor's env read.
+ */
+export function pickEstimates(tests, files, measured = new Map()) {
+  const { slow, forks, isUnit, sizeOf } = estimateInputs(files);
+  const old = pickSeconds(tests, { sizeOf, slow, isUnit, forks });
+  const withTimes = pickSeconds(tests, { sizeOf, slow, isUnit, forks, measured });
+  const known = (tests ?? []).filter((t) => Number.isFinite(measured.get(t))).length;
+  return { old, measured: withTimes, known };
+}
+
+/**
+ * The log-only line of the measured estimate, printed after the estimate line. It never reads as one: receive's probe
+ * (plugin lib/gateClass.js planEstimate, `estimate <n> s` after `name:` prefixes) and its wide check (`<n> of <m> test
+ * files`, `FULL`) skip it.
+ */
+export function measuredLine(est, count) {
+  return `test:changed: measured-time estimate ${est.measured} s, log only (the deferral reads the old ${est.old} s): ${est.known} files priced by their measured median (test-file-times.jsonl, newest ${MEASURED_RUNS} runs), ${count - est.known} by the old rule`;
+}
+
+/**
+ * PICK-PRICE-1: the kind of reason a test file was picked for, from its `why` and, for a "depends on" pick, the chain
+ * of files from the test's own dependency to the changed file (graphPick `chains`). A chain through queue.mjs or the
+ * router is a CLI word; one that starts at a helper under a tests folder (not a test file) is a shared helper; one
+ * edge is a direct import, more a transitive one. Pure.
+ */
+export function reasonKind(why, chain = []) {
+  const w = String(why ?? '');
+  if (w === 'changed') return 'changed itself';
+  if (w.startsWith('consistency:')) return 'consistency test';
+  if (w.startsWith('unit neighbor:')) return 'direct import';
+  if (w.startsWith('reads data: uses ')) return 'shared helper';
+  if (w.startsWith('reads data:')) return 'data read';
+  if (w.startsWith('reads folders')) return 'folder read';
+  if (w.startsWith('uses ') && w.includes('which reads folders')) return 'shared helper (folder read)';
+  if (w.startsWith('names the folder')) return 'folder name';
+  if (w.startsWith('depends on')) {
+    const c = chain ?? [];
+    if (c.slice(0, -1).some((p) => p === QUEUE || p === ROUTER)) return 'CLI word';
+    if (c.length > 1 && /(^|\/)(__tests__|tests)\//.test(c[0]) && !/\.test\.[cm]?[jt]sx?$/.test(c[0])) return 'shared helper';
+    return c.length > 1 ? 'transitive import' : 'direct import';
+  }
+  return 'other';
+}
+
+/** How many of the most costly picked e2e files a --gate run logs. */
+export const COSTLY_TOP = 5;
+
+/**
+ * PICK-PRICE-1: the gate log lines that name the `top` most costly picked e2e files: each with its measured median
+ * (else the old estimate, marked so) and the kind and text of the reason it was picked (reasonKind). A header line
+ * comes first, also when no e2e file was picked. Pure apart from poolFor's env read.
+ */
+export function costlyLines(tests, files, { why = new Map(), chains = new Map(), measured = new Map(), top = COSTLY_TOP } = {}) {
+  const { slow, isUnit, sizeOf } = estimateInputs(files);
+  const e2e = (tests ?? []).filter((t) => !isUnit(t));
+  const priced = e2e.map((t) => {
+    const m = measured.get(t);
+    const known = Number.isFinite(m);
+    return { t, sec: known ? m : shardEstimate(t, sizeOf(t), slow) / 1000, known };
+  });
+  priced.sort((a, b) => b.sec - a.sec || a.t.localeCompare(b.t));
+  const head = priced.slice(0, top);
+  const out = [`test:changed: the ${head.length} most costly picked e2e files (of ${e2e.length} e2e picked; measured median, else the old estimate):`];
+  for (const p of head) {
+    const w = why.get(p.t) ?? '(no reason recorded)';
+    out.push(`test:changed:   ${p.t}  ${Math.round(p.sec * 10) / 10} s ${p.known ? 'measured' : 'estimated'}; ${reasonKind(w, chains.get(p.t))}: ${w}`);
+  }
+  return out;
+}
+
+/**
+ * PICK-PRICE-1 (review 15.12 E): the test files a --gate run over MAX_ARGS_CHARS really runs: every test file the
+ * vitest.config.mjs include list matches, but the skipped slow files (the run passes excludes instead of the pick).
+ * The plan and the estimate use this set, so they never show the smaller pick. Falls back to `pick` when the include
+ * list cannot be read. Pure.
+ */
+export function argsFallbackTests(files, skip, pick = []) {
+  const config = readConfig(files?.get('vitest.config.mjs'));
+  if (!config) return [...pick];
+  const res = config.include.map(globToRegex);
+  const left = new Set(skip ?? []);
+  return [...files.keys()].filter((p) => res.some((r) => r.test(p)) && !left.has(p)).sort();
 }
 
 /**
@@ -2804,6 +2968,14 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   // H10: the picked folder readers (tests) whose folder cannot be told, kept as before
   r.unknownReaders = [...unknownReaders].filter((t) => isTest(t) && why.get(t)?.endsWith('(the folder cannot be told)')).sort();
   r.unreasonedStops = unreasonedStops.sort();
+  // PICK-PRICE-1: the full chain of each "depends on" pick, for the gate log's reason kind (reasonKind).
+  r.chains = new Map();
+  for (const t of r.tests) {
+    if (!why.get(t)?.startsWith('depends on')) continue;
+    const out = [];
+    for (let x = parent.get(t); x; x = parent.get(x)) out.push(x);
+    r.chains.set(t, out);
+  }
   return r;
 }
 
@@ -3325,6 +3497,25 @@ export function filesArg(argv) {
   return { files };
 }
 
+/**
+ * PICK-PRICE-1: the price lines of a final pick, and its row fields. Both estimates go in the row (est_s, the one the
+ * deferral reads; est_measured_s and est_measured_n, log only). A --list run prints the estimate line (the one
+ * receive's probe reads) and the measured line after it; a --gate run prints the measured line and the most costly
+ * picked e2e files with why they were picked (its output is the gate log, not the agent's).
+ */
+function priceLines(pick, files, row, { list, gate }) {
+  const measured = readMeasured(fileTimesPath(logRoot()));
+  const est = pickEstimates(pick.tests, files, measured);
+  row.est_s = est.old;
+  row.est_measured_s = est.measured;
+  row.est_measured_n = est.known;
+  const out = [];
+  if (list) out.push(estimateLine(pick.tests, files, { measured }));
+  if (list || gate) out.push(measuredLine(est, pick.tests.length));
+  if (gate) out.push(...costlyLines(pick.tests, files, { why: pick.why, chains: pick.chains, measured }));
+  return out;
+}
+
 function main(argv) {
   if (argv.includes('--stats')) return stats(argv);
   const only = filesArg(argv);
@@ -3437,13 +3628,17 @@ function main(argv) {
   // The command-line length is checked on the final list (after the consistency files) and also when nothing slow
   // was skipped; it was checked only inside the skip branch and before those files (test audit 11.12).
   if (pick.tests.length && pick.tests.join(' ').length > MAX_ARGS_CHARS) {
-    console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files is too long a command line: running all but the slow files`);
+    // PICK-PRICE-1 (review 15.12 E): the plan, the estimate and the row show the set this run really runs (all but the
+    // slow files), not the smaller pick it replaces.
+    const runSet = argsFallbackTests(files, skip, pick.tests);
+    console.log(`test:changed: ${runSet.length} of ${pick.total} test files: the pick of ${pick.tests.length} is too long a command line, so all but the ${skip.length} slow files run`);
     if (skipLine) console.log(skipLine);
-    // TEST-EFF-2: the pick's estimate, a floor for the run (all but the slow files is at least the pick).
-    if (list) {
-      console.log(estimateLine(pick.tests, files));
-      return logged(row, 0);
-    }
+    row.picked = runSet.length;
+    row.args_fallback = pick.tests.length;
+    const why = new Map(runSet.map((t) => [t, pick.why.get(t) ?? 'all but the slow files run (the pick is too long a command line)']));
+    const fallback = { ...pick, tests: runSet, why };
+    for (const l of priceLines(fallback, files, row, { list, gate })) console.log(l);
+    if (list) return logged(row, 0);
     return vitest(excludes(skip), row);
   }
   for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
@@ -3460,12 +3655,14 @@ function main(argv) {
   }
   if (skipLine) console.log(skipLine);
   if (redLine) console.log(redLine);
+  // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
+  const priced = priceLines(pick, files, row, { list, gate });
   if (list) {
-    // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
-    console.log(estimateLine(pick.tests, files));
+    for (const l of priced) console.log(l);
     for (const t of pick.tests) console.log(`${t}  (${pick.why.get(t)})`);
     return logged(row, 0);
   }
+  for (const l of priced) console.log(l);
   if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: 0, tests: 0, failed: 0 }, 0);
   console.log(`npx vitest run ${pick.tests.join(' ')}`);
   return vitest(pick.tests, row);

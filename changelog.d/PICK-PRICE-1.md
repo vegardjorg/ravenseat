@@ -1,0 +1,1 @@
+Added: test picks log a second time estimate from measured per-file test times beside the current one, and each gate run logs its five most costly end-to-end files with the reason they were picked; a pick too long for the command line now plans and prices the set it really runs
