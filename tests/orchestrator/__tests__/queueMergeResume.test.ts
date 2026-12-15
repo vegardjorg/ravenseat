@@ -595,6 +595,25 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(m.out).toContain('SPLIT A: merged part done; rest is A-REST2 (waiting)');
     expect(p.find('A-REST2')).toMatchObject({ status: 'waiting', split_from: 'A', owned_files: ['a.txt'] });
   });
+
+  // The done gate is not weakened: an open WIRE item of the merged part refuses set done; the rest is split anyway.
+  it('merge.partialSplit default: an open wiring item refuses set done; A stays in review, A-REST waits, the track is kept', () => {
+    const p = project();
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    patch(p.folder, 'A', (t) => {
+      markPartial(t);
+      t.wiring = [{ id: 'W1', file: 'src/routes.ts', status: 'open', text: 'add the A route' }];
+    });
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).toBe(0);
+    expect(p.contains(tip)).toBe(true);
+    expect(m.out).toContain('NOT DONE: A has 1 open wiring item(s)');
+    expect(m.out).toContain('SPLIT A: merged part stays in review until its open items close (set A done refused); rest is A-REST (waiting)');
+    expect(p.find('A')?.status).toBe('review');
+    expect(p.find('A-REST')).toMatchObject({ status: 'waiting', split_from: 'A' });
+    // The branch stays for the open item (an applied WIRE commit lands on it).
+    expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).toBe(0);
+  });
 });
 
 describe('share.trackingGuard: the merge side of the data folder and private file stop (always on)', () => {

@@ -808,7 +808,8 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 const PUBLIC_MAX = 46;
-const ROWS_MAX = 414;
+// PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
+const ROWS_MAX = 415;
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
