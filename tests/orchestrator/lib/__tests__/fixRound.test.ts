@@ -144,11 +144,14 @@ describe('continueBrief and continueMessage', () => {
     expect(brief).toContain('The findings to fix: scratch/findings-A-r1.md');
     expect(brief).toContain("The reviewers' files: scratch/rev-A (reviewer-notes.md)");
     expect(brief).toContain('Fix the review findings: HIGH first.');
-    expect(brief).toContain('Rerun before you report: the quick gates (`npm test`) and the done command `npm run check`.');
+    expect(brief).toContain(FR.gateLines({ quick: ['npm test'], done: 'npm run check' }));
+    expect(brief).toContain('the done command `npm run check`');
+    expect(brief).not.toContain('Rerun before you report');
     expect(brief).toContain('scratch/A');
     expect(brief).not.toMatch(/\r/);
     const none = FR.continueBrief({ id: 'A', round: 2, branch: 'queue/A', worktree: 'w', reportFolder: 'r', work: [], gates: { quick: [], done: null } });
-    expect(none).toContain('No quick gates or done command are set: run the tests that cover your change.');
+    expect(none).toContain('Run before you report: the test files that failed or that your fix touches');
+    expect(none).not.toContain('ravenseat receive');
     expect(none).not.toContain('The findings to fix');
     const msg = FR.continueMessage({ id: 'A', round: 1, briefFile: 'scratch/fix-A-r1.md' });
     expect(msg).toContain('Fix round 1 for A');
@@ -157,8 +160,17 @@ describe('continueBrief and continueMessage', () => {
     expect(msg.length).toBeLessThan(500);
   });
 
-  it('gateLines names only what is set', () => {
-    expect(FR.gateLines({ quick: ['a', 'b'], done: null })).toBe('Rerun before you report: the quick gates (`a`, `b`).');
-    expect(FR.gateLines({ quick: [], done: 'c' })).toBe('Rerun before you report: the done command `c`.');
+  it('gateLines never asks for the quick gates: receive runs them once (FIX-RERUN-1)', () => {
+    const withQuick = FR.gateLines({ quick: ['npm run lint', 'node scripts/test-changed.mjs --gate'], done: null });
+    expect(withQuick).toBe(
+      'Run before you report: the test files that failed or that your fix touches (`npx vitest run <files>`) and the precheck ' +
+        '(`ravenseat gates --precheck`). Do not run the quick gate yourself: `ravenseat receive` runs it once on your delivered tip.',
+    );
+    expect(withQuick).not.toContain('test-changed.mjs --gate');
+    expect(FR.gateLines({ quick: [], done: 'c' })).toBe(
+      'Run before you report: the test files that failed or that your fix touches (`npx vitest run <files>`), the precheck ' +
+        '(`ravenseat gates --precheck`) and the done command `c`.',
+    );
+    expect(FR.continueMessage({ id: 'A', round: 1, briefFile: 'f' })).not.toMatch(/rerun the gates/i);
   });
 });

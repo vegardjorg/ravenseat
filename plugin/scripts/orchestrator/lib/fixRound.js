@@ -116,14 +116,18 @@ function continuation(x) {
   };
 }
 
-/** The gates line: what to rerun before the report (the quick gates and the done command, when set). */
+/**
+ * The gates line: what to run before the report. Never the quick gates (FIX-RERUN-1): `ravenseat receive` runs them once
+ * on the delivered tip, so asking for them here ran them twice per fix round (KS-S8 987 s + 1042 s, same files). The
+ * agent runs the test files that failed or that its fix touches, the precheck, and the done command when set. `quick`
+ * only says whether receive has a quick gate to run. missionText.js GATE_NOISE_LINE matches this line and the old one.
+ */
 function gateLines({ quick = [], done = null } = {}) {
-  const parts = [];
-  if (quick.length) parts.push(`the quick gates (${quick.map((c) => `\`${c}\``).join(', ')})`);
+  const parts = ['the test files that failed or that your fix touches (`npx vitest run <files>`)', 'the precheck (`ravenseat gates --precheck`)'];
   if (done) parts.push(`the done command \`${done}\``);
-  return parts.length
-    ? `Rerun before you report: ${parts.join(' and ')}.`
-    : 'No quick gates or done command are set: run the tests that cover your change.';
+  const list = `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+  const receive = quick.length ? ' Do not run the quick gate yourself: `ravenseat receive` runs it once on your delivered tip.' : '';
+  return `Run before you report: ${list}.${receive}`;
 }
 
 /**
@@ -165,7 +169,7 @@ function continueBrief({
 function continueMessage({ id, round, briefFile }) {
   return (
     `Fix round ${round} for ${id}: read ${briefFile} and fix what it lists, on the same branch in your worktree. ` +
-    'Rerun the gates it names, commit, then write track-result.md in your folder again (RESULT line first) and answer with that RESULT line.'
+    'Run the checks it names, commit, then write track-result.md in your folder again (RESULT line first) and answer with that RESULT line.'
   );
 }
 

@@ -1,0 +1,1 @@
+Fixed: a fix round no longer asks the agent to run the quick gate that receive runs anyway, and a changed heavy red-team test now runs in its own test run instead of being left out with a green result.

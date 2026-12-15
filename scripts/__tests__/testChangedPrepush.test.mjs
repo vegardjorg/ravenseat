@@ -2,16 +2,29 @@
 // testChangedPrepush.test.mjs: the --prepush pick of scripts/test-changed.mjs (PREPUSH-1) on a small fake repo (no git,
 // no disk, no process).
 //
-// Why (owner 15.12): the local full gate leaves out the heavy E2E files (slow-e2e.json, median 45 s or more) and the
-// heavy red-team files, and two pushes went red in CI on exactly such files (queueCloudTracks-collect.test.ts on the slow
-// list, redteam:all). --prepush picks those files when the unpushed batch touches them directly, and nothing else.
+// Why (owner 15.12): the local unit and full runs leave out the heavy E2E files (slow-e2e.json, median 45 s or more) and
+// the heavy red-team files, and pushes went red in CI on exactly such files, reached only through a chain of imports:
+// queueCloudTracks-collect.test.ts through cli/cloud.mjs -> lib/gateEvidence.js (CI-50cb1cf), the red-team files through
+// ./project (CI-ffa6b19). --prepush takes the dependency graph's pick over the batch (transitive, as --gate) and keeps
+// only those heavy files.
 // =============================================================
 // The repo file names below are keys and texts of the fake repo: nothing loads or runs them.
-// test-pick: stop at cloud.js, other.js, project.ts, merge.js (fake repo names)
+// test-pick: stop at cloud.mjs, gateEvidence.js, other.js, project.ts, merge.js, vitest.config.mjs (fake repo names)
 import { describe, expect, it } from 'vitest';
-import { HEAVY_E2E_SEC, prepushArgs, prepushPick, PREPUSH_BASE, redteamScriptNames, unitOnlyPick, withoutRedteam } from '../test-changed.mjs';
+import {
+  HEAVY_E2E_SEC,
+  prepushArgs,
+  prepushPick,
+  PREPUSH_BASE,
+  redteamScriptNames,
+  selectTests,
+  slowSkips,
+  unitOnlyPick,
+  withoutRedteam,
+} from '../test-changed.mjs';
 
-const LIB = 'plugin/scripts/orchestrator/lib';
+const O = 'plugin/scripts/orchestrator';
+const LIB = `${O}/lib`;
 const SLOW_E2E = 'tests/orchestrator/lib/__tests__/queueCloudTracks-collect.test.ts';
 const LIGHT_SLOW = 'tests/orchestrator/lib/__tests__/lightSlow.test.ts';
 const OTHER_SLOW = 'tests/orchestrator/__tests__/otherSlow.test.ts';
@@ -24,20 +37,23 @@ const RED_OTHER = `${RT}/rt41-other.test.ts`;
 // A process call in the fake slow test, so the pools read it as e2e; built at run time so this file stays a unit file.
 const E2E_SIGN = ['spawn', 'Sync', '(x);\n'].join('');
 
-/** The fake repo: path -> text. */
+/** The fake repo: path -> text. The slow test reaches lib/gateEvidence.js only through cli/cloud.mjs. */
 function repo() {
   return new Map([
-    [`${LIB}/cloud.js`, 'module.exports = {};\n'],
-    [`${LIB}/other.js`, 'module.exports = {};\n'],
-    [`${LIB}/merge.js`, 'module.exports = {};\n'],
-    [SLOW_E2E, E2E_SIGN + "import C from '../../../../plugin/scripts/orchestrator/lib/cloud.js';\n"],
-    [LIGHT_SLOW, "import C from '../../../../plugin/scripts/orchestrator/lib/cloud.js';\n"],
+    ['vitest.config.mjs', "export default defineConfig({ test: {\n  include: ['tests/orchestrator/**/__tests__/**/*.test.{ts,mjs}'],\n} });"],
+    [`${LIB}/gateEvidence.js`, "'use strict';\nmodule.exports = {};\n"],
+    [`${LIB}/other.js`, "'use strict';\nmodule.exports = {};\n"],
+    [`${LIB}/merge.js`, "'use strict';\nmodule.exports = {};\n"],
+    [`${O}/cli/cloud.mjs`, "import GE from '../lib/gateEvidence.js';\nexport const x = GE;\n"],
+    [SLOW_E2E, `${E2E_SIGN}import C from '../../../../plugin/scripts/orchestrator/cli/cloud.mjs';\n`],
+    [LIGHT_SLOW, "import C from '../../../../plugin/scripts/orchestrator/cli/cloud.mjs';\n"],
     [OTHER_SLOW, "import O from '../../../plugin/scripts/orchestrator/lib/other.js';\n"],
-    [PLAIN, "import C from '../../../../plugin/scripts/orchestrator/lib/cloud.js';\n"],
-    [`${RT}/project.ts`, 'export const x = 1;\n'],
-    [RED_HEAVY, "import { project } from './project';\nimport M from '../../../../plugin/scripts/orchestrator/lib/merge.js';\n"],
-    [RED_LISTED, "import { project } from './project';\nimport M from '../../../../plugin/scripts/orchestrator/lib/merge.js';\n"],
-    [RED_OTHER, "import { project } from './project';\n"],
+    [PLAIN, "import GE from '../../../../plugin/scripts/orchestrator/lib/gateEvidence.js';\n"],
+    [`${RT}/project.ts`, "import M from '../../../../plugin/scripts/orchestrator/lib/merge.js';\nexport const project = () => M;\n"],
+    [RED_HEAVY, "import { project } from './project';\nit('x', () => project());\n"],
+    [RED_LISTED, "import { project } from './project';\nit('y', () => project());\n"],
+    [RED_OTHER, "import { lab } from './lab';\nit('z', () => lab());\n"],
+    [`${RT}/lab.ts`, "import O from '../../../../plugin/scripts/orchestrator/lib/other.js';\nexport const lab = () => O;\n"],
   ]);
 }
 
@@ -47,46 +63,48 @@ const slow = new Map([
   [OTHER_SLOW, 120],
 ]);
 const changedOf = (...paths) => paths.map((p) => ({ path: p, status: 'M' }));
+/** As prepush() does: the graph pick over the batch, then the heavy files of it. */
+const prepushOf = (files, changed, redteamScript = []) =>
+  prepushPick({ pick: selectTests({ changed, files, maxShare: 1 }), files, slow, redteamScript });
 
-describe('prepushPick (PREPUSH-1)', () => {
-  it('a batch that changes a file a heavy slow-list test imports picks that test in --prepush, and the K --gate pick does not', () => {
+describe('prepushPick over the graph pick (PREPUSH-1)', () => {
+  it('a heavy slow-list test reached only through a transitive import is picked (CI-50cb1cf); the K gate and the slow skip miss it', () => {
     const files = repo();
-    const changed = changedOf(`${LIB}/cloud.js`);
-    const pre = prepushPick({ changed, files, slow });
+    const changed = changedOf(`${LIB}/gateEvidence.js`);
+    const pre = prepushOf(files, changed);
     expect(pre.e2e).toEqual([SLOW_E2E]);
-    expect(pre.why.get(SLOW_E2E)).toMatch(/imports plugin\/scripts\/orchestrator\/lib\/cloud\.js/);
-    // The K class's quick gate (--gate --unit-only) never reaches the e2e file.
+    expect(pre.why.get(SLOW_E2E)).toMatch(/heavy e2e/);
+    // --gate --unit-only never reaches the e2e file, and --gate's slow skip drops it (no direct import of the change).
     expect(unitOnlyPick({ changed, files, list: {} }).tests).not.toContain(SLOW_E2E);
+    expect(slowSkips({ slow: [...slow.keys()], changed, files })).toContain(SLOW_E2E);
   });
 
-  it('never the broad set: a plain test, a light slow-list file (the full gate runs them) and an untouched heavy file stay out', () => {
-    const pre = prepushPick({ changed: changedOf(`${LIB}/cloud.js`), files: repo(), slow });
+  it('never the broad set: a plain test, a light slow-list file (the full run has them) and an unreached heavy file stay out', () => {
+    const pre = prepushOf(repo(), changedOf(`${LIB}/gateEvidence.js`));
     expect(pre.e2e).not.toContain(PLAIN);
     expect(pre.e2e).not.toContain(LIGHT_SLOW);
     expect(pre.e2e).not.toContain(OTHER_SLOW);
     expect(pre.red).toEqual([]);
   });
 
-  it('a changed heavy file is picked itself; a deleted one is not', () => {
-    expect(prepushPick({ changed: changedOf(OTHER_SLOW), files: repo(), slow }).e2e).toEqual([OTHER_SLOW]);
-    const gone = repo();
-    gone.delete(OTHER_SLOW);
-    expect(prepushPick({ changed: [{ path: OTHER_SLOW, status: 'D' }], files: gone, slow }).e2e).toEqual([]);
+  it('a changed heavy file is picked itself', () => {
+    expect(prepushOf(repo(), changedOf(OTHER_SLOW)).e2e).toEqual([OTHER_SLOW]);
   });
 
-  it('a heavy red-team file that imports a changed file is picked on its own list, which --gate leaves out', () => {
+  it('heavy red-team files behind ./project are picked when a file below it changes (CI-ffa6b19), which --gate leaves out', () => {
     const files = repo();
     const changed = changedOf(`${LIB}/merge.js`);
-    const pre = prepushPick({ changed, files, slow, redteamScript: [RED_LISTED] });
+    const graph = selectTests({ changed, files, maxShare: 1 });
+    const pre = prepushPick({ pick: graph, files, slow, redteamScript: [RED_LISTED] });
     expect(pre.red).toEqual([RED_HEAVY]);
     expect(pre.e2e).toEqual([]);
-    // --gate drops a red-team file the change did not touch itself (withoutRedteam).
-    const why = new Map([[RED_HEAVY, `imports ${LIB}/merge.js`]]);
-    expect(withoutRedteam({ mode: 'some', tests: [RED_HEAVY], why }).left).toEqual([RED_HEAVY]);
+    expect(withoutRedteam(graph).left).toContain(RED_HEAVY);
   });
 
-  it('a change to the red-team helper picks every heavy file that imports it, except the npm run redteam list', () => {
-    const pre = prepushPick({ changed: changedOf(`${RT}/project.ts`), files: repo(), slow, redteamScript: [RED_LISTED] });
+  it('a FULL graph pick reaches every heavy file, except the npm run redteam list', () => {
+    const files = repo();
+    const pre = prepushPick({ pick: { mode: 'full', reason: 'x', tests: [], why: new Map() }, files, slow, redteamScript: [RED_LISTED] });
+    expect(pre.e2e).toEqual([OTHER_SLOW, SLOW_E2E].sort());
     expect(pre.red).toEqual([RED_HEAVY, RED_OTHER]);
   });
 });

@@ -94,11 +94,13 @@
 //           no ref beside it). The file rerun of a red quick gate (lib/trackFlaky.js fileRerunCommand) runs
 //           `node scripts/test-changed.mjs --gate --files <red files>`, so a red quick gate reruns only its red files,
 //           never the whole pick. The line below declares that form to gates.mjs (lib/trackFlaky.js declaredWrapper):
-//           this script runs at most one vitest run, with only worker and timeout flags added, and prints nothing after it.
+//           this script runs one vitest run, with only worker and timeout flags added, and prints nothing after it; a
+//           named heavy red-team file runs in a second vitest run of its own (FIX-RERUN-1, owner rule 11.12).
 // gate-file-rerun: --files
 //   --stats the local test run log over the last N days (default 14): runs, full/some/none, median picked share, times
-// Exit code: vitest's; 0 when no test is affected; 2 for a usage error; 78 (lib/trackDiff.js NOT_RUN_EXIT) for a
-// track's own gate run that ran nothing (below).
+// Exit code: vitest's (the worse of the main run and the heavy red-team run, heavySplit); 0 when no test is affected;
+// 1 when a pick named test files and none of them ran (nothingRan, FIX-RERUN-1); 2 for a usage error; 78
+// (lib/trackDiff.js NOT_RUN_EXIT) for a track's own gate run that ran nothing (below).
 //
 // A FULL pick in a track (GT-1, incident 04.12: a FULL quick gate took 52 min against a 900 s budget, timed out twice,
 // and the agent then ran it by hand for 54 more minutes):
@@ -141,7 +143,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, loadLine, measurePlan, poolFor, vitestLoadArgs } from './test-load.mjs';
-import { appendRun, DEFAULT_DAYS, enabled, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
+import { appendRun, DEFAULT_DAYS, enabled, fileTimesPath, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 import { isUnitFile } from './test-pools.mjs';
 
 const require = createRequire(import.meta.url);
@@ -211,11 +213,21 @@ export const UNIT_FILE_MS = 250;
  * the line receive's probe holds against the class's time budget (plugin lib/gateClass.js planBudget). `sizeOf(path)`
  * gives bytes. Pure.
  */
-export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map(), isUnit = () => false, forks = E2E_LOCAL_FORKS } = {}) {
+export function pickSeconds(tests, { sizeOf = () => 0, slow = new Map(), isUnit = () => false, forks = E2E_LOCAL_FORKS, measured = new Map() } = {}) {
   let unitMs = 0;
   let e2eMs = 0;
   let longest = 0;
   for (const t of tests ?? []) {
+    // PICK-PRICE-1: a file's measured median (test-file-times.jsonl, measuredTimes) comes first, in either pool.
+    const m = measured.get(t);
+    if (Number.isFinite(m)) {
+      if (isUnit(t)) unitMs += m * 1000;
+      else {
+        e2eMs += m * 1000;
+        longest = Math.max(longest, m * 1000);
+      }
+      continue;
+    }
     if (isUnit(t)) {
       const s = slow.get(t);
       unitMs += Number.isFinite(s) ? s * 1000 : UNIT_FILE_MS;
@@ -250,13 +262,167 @@ export function pickMakeup(tests, { slow = new Map(), isUnit = () => false } = {
  * The estimate line of a --list run (TEST-EFF-2, PLAN-EST-1), for the files in `tests`, with the pick's makeup (OPT-3:
  * `for <n> test files: <u> unit, <e> e2e, <h> heavy (`), which plugin lib/gateClass.js planEstimate reads.
  */
-export function estimateLine(tests, files) {
-  const slow = slowTimes(files?.get(SLOW_LIST) ?? '');
-  const forks = poolFor({ argv: [], env: process.env }).forks ?? E2E_LOCAL_FORKS;
-  const isUnit = (t) => isUnitFile(t, files?.get(t) ?? '');
-  const secs = pickSeconds(tests, { sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''), slow, isUnit, forks });
+export function estimateLine(tests, files, { measured = new Map(), use = DEFERRAL_ESTIMATE } = {}) {
+  const { slow, forks, isUnit, sizeOf } = estimateInputs(files);
+  const secs = pickSeconds(tests, { sizeOf, slow, isUnit, forks, measured: use === 'measured' ? measured : new Map() });
   const m = pickMakeup(tests, { slow, isUnit });
   return `test:changed: estimate ${secs} s for ${tests.length} test files: ${m.unit} unit, ${m.e2e} e2e, ${m.heavy} heavy (wall time: unit files about ${UNIT_FILE_MS / 1000} s each, e2e files from ${SLOW_LIST} medians, else about 1 s per 10 KB, over ${forks} forks)`;
+}
+
+/** The inputs of a pick's estimate from the repo files: the slow list's times, the forks, the unit pool rule and the sizes. */
+function estimateInputs(files) {
+  return {
+    slow: slowTimes(files?.get(SLOW_LIST) ?? ''),
+    forks: poolFor({ argv: [], env: process.env }).forks ?? E2E_LOCAL_FORKS,
+    isUnit: (t) => isUnitFile(t, files?.get(t) ?? ''),
+    sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''),
+  };
+}
+
+/**
+ * PICK-PRICE-1 (owner 15.12): which estimate the deferral reads (receive's probe holds the `test:changed: estimate <n> s`
+ * line against the class budget): 'old' (the slow list's medians, else the size rule) or 'measured' (each file's
+ * measured median from test-file-times.jsonl first). LOG ONLY for now: the measured estimate is printed and logged
+ * beside the old one; the owner switches this after a day of logs (13 of 17 D+ runs would be deferred at once).
+ */
+export const DEFERRAL_ESTIMATE = 'old';
+
+/** How many of a file's newest representative rows its measured median is taken over. */
+export const MEASURED_RUNS = 5;
+
+/**
+ * PICK-PRICE-1: each test file's measured median in seconds from the per-file times log's text (test-file-times.jsonl,
+ * scripts/test-runs.mjs fileTimesRow): over its newest `runs` samples in rows that were not overloaded (a run on a
+ * starved machine says little about the file). A file with no sample is not in the Map (the old rule prices it).
+ * Unreadable lines are skipped. Pure.
+ */
+export function measuredTimes(text, { runs = MEASURED_RUNS } = {}) {
+  const rows = [];
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line);
+      if (r && typeof r.files === 'object' && r.files && !r.overloaded) rows.push(r);
+    } catch {
+      // error-ignored: a broken line is one sample less
+    }
+  }
+  rows.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const per = new Map();
+  for (const r of rows) {
+    for (const [f, s] of Object.entries(r.files)) {
+      const v = Number(s);
+      if (typeof s === 'number' && Number.isFinite(v) && v >= 0) (per.get(f) ?? per.set(f, []).get(f)).push(v);
+    }
+  }
+  const out = new Map();
+  for (const [f, all] of per) {
+    const last = all.slice(-runs).sort((a, b) => a - b);
+    const mid = Math.floor(last.length / 2);
+    out.set(f, last.length % 2 ? last[mid] : (last[mid - 1] + last[mid]) / 2);
+  }
+  return out;
+}
+
+let measuredCache = null;
+/** The measured medians of the log at `file` (measuredTimes), read once a run; an empty Map when it cannot be read. */
+export function readMeasured(file) {
+  if (measuredCache?.file === file) return measuredCache.times;
+  let times = new Map();
+  try {
+    times = measuredTimes(fs.readFileSync(file, 'utf8'));
+  } catch {
+    // error-ignored: no log means every file keeps the old rule
+  }
+  measuredCache = { file, times };
+  return times;
+}
+
+/**
+ * PICK-PRICE-1: both estimates of a pick, { old, measured, known }: `old` the one the deferral reads today
+ * (DEFERRAL_ESTIMATE), `measured` with each file's measured median first (files without a sample keep the old rule),
+ * `known` how many of the files had a measured median. Pure apart from poolFor's env read.
+ */
+export function pickEstimates(tests, files, measured = new Map()) {
+  const { slow, forks, isUnit, sizeOf } = estimateInputs(files);
+  const old = pickSeconds(tests, { sizeOf, slow, isUnit, forks });
+  const withTimes = pickSeconds(tests, { sizeOf, slow, isUnit, forks, measured });
+  const known = (tests ?? []).filter((t) => Number.isFinite(measured.get(t))).length;
+  return { old, measured: withTimes, known };
+}
+
+/**
+ * The log-only line of the measured estimate, printed after the estimate line. It never reads as one: receive's probe
+ * (plugin lib/gateClass.js planEstimate, `estimate <n> s` after `name:` prefixes) and its wide check (`<n> of <m> test
+ * files`, `FULL`) skip it.
+ */
+export function measuredLine(est, count) {
+  return `test:changed: measured-time estimate ${est.measured} s, log only (the deferral reads the old ${est.old} s): ${est.known} files priced by their measured median (test-file-times.jsonl, newest ${MEASURED_RUNS} runs), ${count - est.known} by the old rule`;
+}
+
+/**
+ * PICK-PRICE-1: the kind of reason a test file was picked for, from its `why` and, for a "depends on" pick, the chain
+ * of files from the test's own dependency to the changed file (graphPick `chains`). A chain through queue.mjs or the
+ * router is a CLI word; one that starts at a helper under a tests folder (not a test file) is a shared helper; one
+ * edge is a direct import, more a transitive one. Pure.
+ */
+export function reasonKind(why, chain = []) {
+  const w = String(why ?? '');
+  if (w === 'changed') return 'changed itself';
+  if (w.startsWith('consistency:')) return 'consistency test';
+  if (w.startsWith('unit neighbor:')) return 'direct import';
+  if (w.startsWith('reads data: uses ')) return 'shared helper';
+  if (w.startsWith('reads data:')) return 'data read';
+  if (w.startsWith('reads folders')) return 'folder read';
+  if (w.startsWith('uses ') && w.includes('which reads folders')) return 'shared helper (folder read)';
+  if (w.startsWith('names the folder')) return 'folder name';
+  if (w.startsWith('depends on')) {
+    const c = chain ?? [];
+    if (c.slice(0, -1).some((p) => p === QUEUE || p === ROUTER)) return 'CLI word';
+    if (c.length > 1 && /(^|\/)(__tests__|tests)\//.test(c[0]) && !/\.test\.[cm]?[jt]sx?$/.test(c[0])) return 'shared helper';
+    return c.length > 1 ? 'transitive import' : 'direct import';
+  }
+  return 'other';
+}
+
+/** How many of the most costly picked e2e files a --gate run logs. */
+export const COSTLY_TOP = 5;
+
+/**
+ * PICK-PRICE-1: the gate log lines that name the `top` most costly picked e2e files: each with its measured median
+ * (else the old estimate, marked so) and the kind and text of the reason it was picked (reasonKind). A header line
+ * comes first, also when no e2e file was picked. Pure apart from poolFor's env read.
+ */
+export function costlyLines(tests, files, { why = new Map(), chains = new Map(), measured = new Map(), top = COSTLY_TOP } = {}) {
+  const { slow, isUnit, sizeOf } = estimateInputs(files);
+  const e2e = (tests ?? []).filter((t) => !isUnit(t));
+  const priced = e2e.map((t) => {
+    const m = measured.get(t);
+    const known = Number.isFinite(m);
+    return { t, sec: known ? m : shardEstimate(t, sizeOf(t), slow) / 1000, known };
+  });
+  priced.sort((a, b) => b.sec - a.sec || a.t.localeCompare(b.t));
+  const head = priced.slice(0, top);
+  const out = [`test:changed: the ${head.length} most costly picked e2e files (of ${e2e.length} e2e picked; measured median, else the old estimate):`];
+  for (const p of head) {
+    const w = why.get(p.t) ?? '(no reason recorded)';
+    out.push(`test:changed:   ${p.t}  ${Math.round(p.sec * 10) / 10} s ${p.known ? 'measured' : 'estimated'}; ${reasonKind(w, chains.get(p.t))}: ${w}`);
+  }
+  return out;
+}
+
+/**
+ * PICK-PRICE-1 (review 15.12 E): the test files a --gate run over MAX_ARGS_CHARS really runs: every test file the
+ * vitest.config.mjs include list matches, but the skipped slow files (the run passes excludes instead of the pick).
+ * The plan and the estimate use this set, so they never show the smaller pick. Falls back to `pick` when the include
+ * list cannot be read. Pure.
+ */
+export function argsFallbackTests(files, skip, pick = []) {
+  const config = readConfig(files?.get('vitest.config.mjs'));
+  if (!config) return [...pick];
+  const res = config.include.map(globToRegex);
+  const left = new Set(skip ?? []);
+  return [...files.keys()].filter((p) => res.some((r) => r.test(p)) && !left.has(p)).sort();
 }
 
 /**
@@ -311,8 +477,8 @@ export const REDTEAM_DIR = 'tests/orchestrator/__tests__/redteam/';
  * H10 (owner 13.12: slower tests are hotfixes): a --gate pick without the red-team files. A change to a red-team helper
  * (redteam/project.ts) reached about 40 of them, which made the EX-S7 quick gate 151 files and 262 s. They run in the
  * full gate (scripts/test-phases.mjs runs the light ones, `npm run redteam` its list) and in CI (redteam:all). A
- * red-team test the change itself touched stays (the track's own test; a heavy one still leaves at run time,
- * withoutHeavy), and the consistency tests come back after this (withConsistency). A 'full' pick is returned as it is.
+ * red-team test the change itself touched stays (the track's own test; a heavy one runs in its own vitest run,
+ * heavySplit), and the consistency tests come back after this (withConsistency). A 'full' pick is returned as it is.
  * Gives { pick, left }: left names the files taken out. Pure.
  */
 export function withoutRedteam(pick) {
@@ -342,26 +508,24 @@ export function redteamScriptNames(pkgText) {
 }
 
 /**
- * PREPUSH-1 (owner 15.12): the pre-push pick, the tests the local full gate leaves out that the unpushed batch touches
- * directly. The full gate (scripts/test-phases.mjs) runs every other file; it leaves out the heavy E2E files
- * (slow-e2e.json median HEAVY_E2E_SEC or more, they run in CI) and the heavy red-team files (heavyRedteam, CI's
- * redteam:all), and two pushes went red in CI on exactly such files. A file is picked when it changed itself or imports
- * a changed file directly (one edge, as slowSkips); never the broad graph set, which the full gate covers. A heavy
- * red-team file `npm run redteam` names is left out: gates.full runs that list. Gives { e2e, red, why }: the heavy E2E
- * files and the heavy red-team files (each its own vitest run), and the reason per file. Pure.
- * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, slow: Map<string, number>,
- *   redteamScript?: string[], isHeavyRed?: (file: string) => boolean }} o
+ * PREPUSH-1 (owner 15.12): the pre-push pick, the tests the local unit and full runs leave out that the unpushed batch
+ * reaches. Those runs leave out the heavy E2E files (slow-e2e.json median HEAVY_E2E_SEC or more, they run in CI) and the
+ * heavy red-team files (heavyRedteam, CI's redteam:all), and pushes went red in CI on exactly such files. `pick` is the
+ * dependency graph's pick over the batch (selectTests, as --gate, transitive, but without slowSkips or withoutRedteam):
+ * of its files only the heavy ones are kept, never the rest of the broad set. A FULL pick reaches every heavy file. A
+ * heavy red-team file `npm run redteam` names is left out: that list runs on its own before push. Gives { e2e, red, why }:
+ * the heavy E2E files and the heavy red-team files (the red-team ones run in their own vitest run), with a reason each. Pure.
+ * @param {{ pick: { mode: string, reason?: string, tests: string[], why?: Map<string, string> }, files: Map<string, string|null>,
+ *   slow: Map<string, number>, redteamScript?: string[], isHeavyRed?: (file: string) => boolean }} o
  */
-export function prepushPick({ changed, files, slow, redteamScript = [], isHeavyRed = (f) => heavyRedteam(f, (p) => files.get(p) ?? '') }) {
-  const live = new Set((changed ?? []).filter((c) => c.status !== 'D').map((c) => c.path));
-  const changedSet = new Set((changed ?? []).map((c) => c.path));
-  const exists = (p) => files.has(p);
+export function prepushPick({ pick, files, slow, redteamScript = [], isHeavyRed = (f) => heavyRedteam(f, (p) => files.get(p) ?? '') }) {
+  const reached = new Set(pick?.tests ?? []);
   const why = new Map();
   const touch = (t) => {
     if (!files.has(t)) return null;
-    if (live.has(t)) return 'changed';
-    const hit = scanCode(files.get(t) ?? '').specs.flatMap((sp) => resolve(t, sp, exists)).find((d) => changedSet.has(d));
-    return hit ? `imports ${hit}` : null;
+    if (pick?.mode === 'full') return `full pick: ${pick.reason ?? 'the graph cannot bound the change'}`;
+    if (!reached.has(t)) return null;
+    return pick.why?.get(t) ?? 'reached by the graph';
   };
   const e2e = [];
   for (const [t, sec] of slow) {
@@ -389,7 +553,8 @@ export function prepushPick({ changed, files, slow, redteamScript = [], isHeavyR
  * GL-6 `--unit-only` (the K class's quick gate, gates.byClass.K): no graph walk and no e2e fan-out. The pick is
  *   - every changed test file that still exists, in any pool (an e2e test the track changed runs too);
  *   - its direct unit-pool neighbors: the unit-pool test files (scripts/test-pools.mjs isUnitFile, the set
- *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further);
+ *     vitest.config.mjs runs as project "unit") that import a changed file directly (one edge, no further; a deleted
+ *     file by its old path);
  *   - the repo-wide consistency tests (CONSISTENCY_TESTS, about 5 s).
  * Never FULL: what the change reaches beyond that is the full suite's before push. Pure.
  * @param {{ changed: { path: string, status: string }[], files: Map<string, string|null>, list?: Record<string,string> }} o
@@ -399,7 +564,10 @@ export function unitOnlyPick({ changed, files, list = CONSISTENCY_TESTS }) {
   const live = changed.filter((c) => c.status !== 'D' && files.has(c.path));
   const changedSet = new Set(changed.map((c) => c.path));
   for (const c of live) if (/\.test\.[cm]?[jt]sx?$/.test(c.path)) why.set(c.path, 'changed');
-  const exists = (p) => files.has(p);
+  // A deleted file is matched by its old path (FIX-RERUN-1): the import lookup needs the target to exist, and a test that
+  // still imports a deleted source is exactly the one to run. A deleted path is never a runnable test file (live above).
+  const gone = new Set(changed.filter((c) => c.status === 'D').map((c) => c.path));
+  const exists = (p) => files.has(p) || gone.has(p);
   for (const [p, text] of files) {
     if (why.has(p) || text == null || !isUnitFile(p, text)) continue;
     const hit = scanCode(text).specs.flatMap((sp) => resolve(p, sp, exists)).find((d) => changedSet.has(d));
@@ -2866,6 +3034,14 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   // H10: the picked folder readers (tests) whose folder cannot be told, kept as before
   r.unknownReaders = [...unknownReaders].filter((t) => isTest(t) && why.get(t)?.endsWith('(the folder cannot be told)')).sort();
   r.unreasonedStops = unreasonedStops.sort();
+  // PICK-PRICE-1: the full chain of each "depends on" pick, for the gate log's reason kind (reasonKind).
+  r.chains = new Map();
+  for (const t of r.tests) {
+    if (!why.get(t)?.startsWith('depends on')) continue;
+    const out = [];
+    for (let x = parent.get(t); x; x = parent.get(x)) out.push(x);
+    r.chains.set(t, out);
+  }
   return r;
 }
 
@@ -3358,7 +3534,7 @@ export function hubLine(hubs) {
 const USAGE = 'Use: npm run test:changed [-- <ref>] [--list]   (ref default: the newest commit with a green full gate run, else origin/main)\n' +
   '     node scripts/test-changed.mjs --gate [--unit-only] [--list]   (as a quick gate: the ref is QUEUE_GATE_BASE from gates.mjs)\n' +
   '     node scripts/test-changed.mjs [--gate] [--list] --files <test files>   (only these files, no pick)\n' +
-  '     node scripts/test-changed.mjs --prepush [--base <ref>] [--list]   (before push: the heavy E2E and heavy red-team files the unpushed batch touches directly; ref default origin/main)\n' +
+  '     node scripts/test-changed.mjs --prepush [--base <ref>] [--list]   (before push: the heavy E2E and heavy red-team files the unpushed batch reaches; ref default origin/main)\n' +
   '     node scripts/test-changed.mjs --stats [--days N]   (the local test run log)';
 
 /** The base a --prepush run reads the unpushed batch against when --base is not given. */
@@ -3412,6 +3588,25 @@ export function filesArg(argv) {
     if (!files.includes(f)) files.push(f);
   }
   return { files };
+}
+
+/**
+ * PICK-PRICE-1: the price lines of a final pick, and its row fields. Both estimates go in the row (est_s, the one the
+ * deferral reads; est_measured_s and est_measured_n, log only). A --list run prints the estimate line (the one
+ * receive's probe reads) and the measured line after it; a --gate run prints the measured line and the most costly
+ * picked e2e files with why they were picked (its output is the gate log, not the agent's).
+ */
+function priceLines(pick, files, row, { list, gate }) {
+  const measured = readMeasured(fileTimesPath(logRoot()));
+  const est = pickEstimates(pick.tests, files, measured);
+  row.est_s = est.old;
+  row.est_measured_s = est.measured;
+  row.est_measured_n = est.known;
+  const out = [];
+  if (list) out.push(estimateLine(pick.tests, files, { measured }));
+  if (list || gate) out.push(measuredLine(est, pick.tests.length));
+  if (gate) out.push(...costlyLines(pick.tests, files, { why: pick.why, chains: pick.chains, measured }));
+  return out;
 }
 
 function main(argv) {
@@ -3535,13 +3730,17 @@ function main(argv) {
   // The command-line length is checked on the final list (after the consistency files) and also when nothing slow
   // was skipped; it was checked only inside the skip branch and before those files (test audit 11.12).
   if (pick.tests.length && pick.tests.join(' ').length > MAX_ARGS_CHARS) {
-    console.log(`test:changed: ${pick.tests.length} of ${pick.total} test files is too long a command line: running all but the slow files`);
+    // PICK-PRICE-1 (review 15.12 E): the plan, the estimate and the row show the set this run really runs (all but the
+    // slow files), not the smaller pick it replaces.
+    const runSet = argsFallbackTests(files, skip, pick.tests);
+    console.log(`test:changed: ${runSet.length} of ${pick.total} test files: the pick of ${pick.tests.length} is too long a command line, so all but the ${skip.length} slow files run`);
     if (skipLine) console.log(skipLine);
-    // TEST-EFF-2: the pick's estimate, a floor for the run (all but the slow files is at least the pick).
-    if (list) {
-      console.log(estimateLine(pick.tests, files));
-      return logged(row, 0);
-    }
+    row.picked = runSet.length;
+    row.args_fallback = pick.tests.length;
+    const why = new Map(runSet.map((t) => [t, pick.why.get(t) ?? 'all but the slow files run (the pick is too long a command line)']));
+    const fallback = { ...pick, tests: runSet, why };
+    for (const l of priceLines(fallback, files, row, { list, gate })) console.log(l);
+    if (list) return logged(row, 0);
     return vitest(excludes(skip), row);
   }
   for (const f of pick.markedButRepo ?? []) console.log(`test:changed: ${f} is marked "lists temp only" but one listing reaches the repo: picked as a folder reader (TSTL-1)`);
@@ -3558,15 +3757,19 @@ function main(argv) {
   }
   if (skipLine) console.log(skipLine);
   if (redLine) console.log(redLine);
+  // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
+  const priced = priceLines(pick, files, row, { list, gate });
   if (list) {
-    // TEST-EFF-2: the estimate before the file lines, so a probe that keeps only the head still sees it.
-    console.log(estimateLine(pick.tests, files));
+    for (const l of priced) console.log(l);
     for (const t of pick.tests) console.log(`${t}  (${pick.why.get(t)})`);
     return logged(row, 0);
   }
+  for (const l of priced) console.log(l);
   if (!pick.tests.length) return logged({ ...row, run_s: 0, exit: 0, tests: 0, failed: 0 }, 0);
   console.log(`npx vitest run ${pick.tests.join(' ')}`);
-  return vitest(pick.tests, row);
+  // FIX-RERUN-1: a heavy red-team file the change itself touched runs in its own vitest run; a pick that runs nothing is refused.
+  const own = pick.tests.filter((t) => pick.why.get(t) === 'changed');
+  return vitest(pick.tests, row, { own, explicit: true });
 }
 
 /**
@@ -3581,13 +3784,14 @@ function runFiles(files, { list, gate }) {
     for (const f of files) console.log(f);
     return logged(row, 0);
   }
-  return vitest(files, row);
+  // The named files are the pick itself: a heavy red-team one runs in its own vitest run (FIX-RERUN-1).
+  return vitest(files, row, { own: files, explicit: true });
 }
 
 /**
  * PREPUSH-1: `--prepush`: the heavy E2E files and the heavy red-team files the unpushed batch (changes against `ref`,
- * default origin/main) touches directly (prepushPick), the two sets in a vitest run each. The full gate leaves both
- * out locally; CI runs them. A ref git cannot diff against is red (exit 2): a pre-push check never passes unread.
+ * default origin/main) reaches through the dependency graph (selectTests, then prepushPick); the red-team ones in a
+ * vitest run of their own (vitest's heavy split). The local runs leave both out; CI runs them. A ref git cannot diff against is red (exit 2): a pre-push check never passes unread.
  * Logged as mode 'prepush', one row per run.
  */
 function prepush({ ref, list }) {
@@ -3598,20 +3802,25 @@ function prepush({ ref, list }) {
     console.error(`test:changed: --prepush: git cannot give the change against ${ref}; give a base with --base <ref>`);
     return 2;
   }
-  const pick = prepushPick({ changed, files, slow: slowTimes(files.get(SLOW_LIST) ?? ''), redteamScript: redteamScriptNames(files.get('package.json')) });
-  const n = pick.e2e.length + pick.red.length;
+  // The graph pick over the whole batch, as --gate makes it (transitive, no share cliff), before any slow or red-team skip.
+  const cacheFile = scanCacheFile();
+  const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
+  const graph = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: 1, cache });
+  if (cache) {
+    saveScanCache(cacheFile, cache);
+    pruneScanCaches(cacheFile);
+  }
+  const pick = prepushPick({ pick: graph, files, slow: slowTimes(files.get(SLOW_LIST) ?? ''), redteamScript: redteamScriptNames(files.get('package.json')) });
+  const tests = [...pick.e2e, ...pick.red];
   const pickS = Math.round((Date.now() - t0) / 100) / 10;
-  const row = { time: new Date().toISOString(), via: 'test:changed', ref, mode: 'prepush', changed: changed.length, pick_s: pickS, list: list || undefined };
+  const row = { time: new Date().toISOString(), via: 'test:changed', ref, mode: 'prepush', reason: graph.reason, changed: changed.length, pick_s: pickS, picked: tests.length, list: list || undefined };
   console.log(
-    `test:changed: --prepush: ${pick.e2e.length} heavy e2e and ${pick.red.length} heavy red-team test files the batch touches directly (${changed.length} changed files against ${ref}; ${pickS} s)`,
+    `test:changed: --prepush: ${pick.e2e.length} heavy e2e and ${pick.red.length} heavy red-team test files the batch reaches (graph pick ${graph.mode}; ${changed.length} changed files against ${ref}; ${pickS} s)`,
   );
-  for (const t of [...pick.e2e, ...pick.red]) console.log(`${t}  (${pick.why.get(t)})`);
-  if (list || !n) return logged({ ...row, picked: n, ...(list ? {} : { run_s: 0, exit: 0, tests: 0, failed: 0 }) }, 0);
-  let code = 0;
-  if (pick.e2e.length) code = vitest(pick.e2e, { ...row, picked: pick.e2e.length, prepush: 'e2e' });
-  // The heavy red-team files never run with other tests (owner 11.12): their own run, which names only them.
-  if (pick.red.length) code = vitest(pick.red, { ...row, picked: pick.red.length, prepush: 'redteam' }, { keepHeavy: true }) || code;
-  return code;
+  for (const t of tests) console.log(`${t}  (${pick.why.get(t)})`);
+  if (list || !tests.length) return logged({ ...row, ...(list ? {} : { run_s: 0, exit: 0, tests: 0, failed: 0 }) }, 0);
+  // FIX-RERUN-1's heavy split: the heavy red-team files are `own`, so they run in a vitest run of their own after the e2e one.
+  return vitest(tests, row, { own: pick.red, explicit: true });
 }
 
 /** The vitest arguments that leave out the given files. */
@@ -3687,26 +3896,23 @@ export function heavyRedteam(file, read = (f) => fs.readFileSync(path.join(ROOT,
  * The counting reporter (scripts/test-run-reporter.mjs) writes the test and failed counts to a temp file named in
  * RAVENSEAT_TEST_RUN_OUT, and the row of this run gets them with the run time and exit code.
  */
-function vitest(testFiles, row, { keepHeavy = false } = {}) {
+function vitest(testFiles, row, { own = [], explicit = false } = {}) {
   // Owner 11.12: the heavy red-team files never run with other tests. The fast set runs before push (gates.full: npm run
-  // redteam), the rest in CI only (npm run redteam:all; TC-1d, owner 12.12). A --prepush run of only heavy red-team
-  // files keeps them (keepHeavy, PREPUSH-1): that run is their own.
-  const { args: kept, heavy } = keepHeavy ? { args: testFiles, heavy: [] } : withoutHeavy(testFiles);
-  if (heavy.length) {
-    console.log(`test-changed: ${heavy.length} heavy red-team file(s) left out; they run in npm run redteam (before push) or redteam:all (CI): ${heavy.join(', ')}`);
-    testFiles = kept;
-    if (!testFiles.length) return 0;
+  // redteam), the rest in CI only (npm run redteam:all; TC-1d, owner 12.12). FIX-RERUN-1: one the change itself touched
+  // (own) runs in its own vitest run after the main one, so it is never dropped; one reached only through the graph stays out.
+  const split = heavySplit(testFiles, own);
+  if (split.left.length) {
+    console.log(`test-changed: ${split.left.length} heavy red-team file(s) left out; they run in npm run redteam (before push) or redteam:all (CI): ${split.left.join(', ')}`);
   }
-  const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
-  let out = null;
-  try {
-    out = path.join(os.tmpdir(), `ravenseat-test-run-${process.pid}-${Date.now()}.json`);
-  } catch {
-    // error-ignored: no counts then
+  const refused = nothingRan({ explicit, ...split });
+  if (refused) {
+    console.log(refused.line);
+    return logged({ ...row, run_s: 0, exit: refused.exit, tests: 0, failed: 0 }, refused.exit);
   }
+  if (!split.main && !split.alone.length) return 0;
   // HEAVY-CI-1: test-changed picks the heavy E2E files itself (a --gate run skips the slow list unless the change touches
   // a file or a file it imports directly, slowSkips), so vitest.config.mjs must not leave them out a second time.
-  const env = { ...process.env, RAVENSEAT_FULL_E2E: '1', ...(out ? { RAVENSEAT_TEST_RUN_OUT: out } : {}) };
+  const env = { ...process.env, RAVENSEAT_FULL_E2E: '1' };
   // Load-adaptive (scripts/test-load.mjs, testChanged.adaptLoad): fewer workers and longer timeouts on a busy machine.
   const { plan, load } = measurePlan(ROOT);
   if (plan) {
@@ -3724,8 +3930,37 @@ function vitest(testFiles, row, { keepHeavy = false } = {}) {
   const pool = poolFor({ argv: poolArgs, env: process.env });
   row = { ...row, workers: pool.workers ?? undefined, forks: pool.forks ?? undefined };
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [bin, 'run', ...poolArgs, ...testFiles], { cwd: ROOT, stdio: 'inherit', env });
-  const code = r.status ?? 1;
+  let code = 0;
+  const counts = { tests: undefined, failed: undefined };
+  const add = (c) => {
+    for (const k of ['tests', 'failed']) if (typeof c[k] === 'number') counts[k] = (counts[k] ?? 0) + c[k];
+  };
+  if (split.main) {
+    const r = vitestOnce(split.main, poolArgs, env);
+    code = r.code;
+    add(r.counts);
+  }
+  if (split.alone.length) {
+    // The red-team flag lets vitest.config.mjs keep the heavy files (WITH_REDTEAM); this run names only them.
+    console.log(`test-changed: ${split.alone.length} heavy red-team file(s) the change touched run in their own vitest run: ${split.alone.join(' ')}`);
+    const r = vitestOnce(split.alone, poolArgs, { ...env, RAVENSEAT_REDTEAM: '1' });
+    code = worseExit(code, r.code);
+    add(r.counts);
+    row = { ...row, heavy_alone: split.alone.length };
+  }
+  return logged({ ...row, run_s: Math.round((Date.now() - t0) / 100) / 10, exit: code, tests: counts.tests, failed: counts.failed }, code);
+}
+
+/** One vitest run of `files` from node_modules with node itself: { code, counts } (counts from the counting reporter). */
+function vitestOnce(files, poolArgs, env) {
+  const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
+  let out = null;
+  try {
+    out = path.join(os.tmpdir(), `ravenseat-test-run-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
+  } catch {
+    // error-ignored: no counts then
+  }
+  const r = spawnSync(process.execPath, [bin, 'run', ...poolArgs, ...files], { cwd: ROOT, stdio: 'inherit', env: out ? { ...env, RAVENSEAT_TEST_RUN_OUT: out } : env });
   let counts = {};
   try {
     if (out && fs.existsSync(out)) {
@@ -3735,7 +3970,40 @@ function vitest(testFiles, row, { keepHeavy = false } = {}) {
   } catch {
     // error-ignored: the counts are optional
   }
-  return logged({ ...row, run_s: Math.round((Date.now() - t0) / 100) / 10, exit: code, tests: counts.tests, failed: counts.failed }, code);
+  return { code: r.status ?? 1, counts };
+}
+
+/**
+ * FIX-RERUN-1: the vitest args split by the owner's heavy red-team rule (11.12: never in one run with other tests).
+ * main: the args of the ordinary run, null when a heavy file was dropped and nothing is left (a FULL run of only
+ * `--exclude` pairs, or no args, keeps its main run); alone: the heavy files the change itself touched (own: changed, or
+ * named by --files), which run in their own vitest run after the main one; left: the heavy files reached only through
+ * the graph, which stay out (npm run redteam before push, redteam:all in CI). Pure apart from heavyRedteam's read.
+ */
+export function heavySplit(args, own = [], isHeavy = (f) => heavyRedteam(f)) {
+  const { args: kept, heavy } = withoutHeavy(args, isHeavy);
+  const mine = new Set(own);
+  const alone = heavy.filter((f) => mine.has(f));
+  const left = heavy.filter((f) => !mine.has(f));
+  return { main: heavy.length && !kept.length ? null : kept, alone, left };
+}
+
+/** The exit code of two vitest runs: the worse one (the first that is not 0). */
+export function worseExit(a, b) {
+  return a !== 0 ? a : b;
+}
+
+/**
+ * FIX-RERUN-1: an explicit pick (--files, or a --gate pick that was not empty) that runs no test file at all is refused:
+ * { exit, line } with a non-zero exit, never a green 0. null when something runs or the run was no explicit pick (an empty
+ * pick never gets here: it is the "no tests" green before vitest). Pure.
+ */
+export function nothingRan({ explicit, main, alone = [], left = [] }) {
+  if (!explicit || main || alone.length) return null;
+  return {
+    exit: 1,
+    line: `test:changed: REFUSED: the pick named ${left.length} test file(s) and none of them ran (heavy red-team files reached only through the graph: ${left.join(', ')}); not green. Run them with npm run redteam, or name them with --files.`,
+  };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
