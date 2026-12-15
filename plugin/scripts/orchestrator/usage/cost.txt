@@ -8,7 +8,9 @@ node scripts/orchestrator/queue.mjs cost [--since 7d|24h|2026-10-01] [--max 10] 
                                                                a Waste section: orchestrator rounds that repeat or fix a failed
                                                                call (OWNER deny repeat, --wait restart after exit 75, pulse-check
                                                                exit 13, guard denies, guessed commands) with rounds and cache
-                                                               read per category, from the orchestrator transcripts; also in --json)
+                                                               read per category, from the orchestrator transcripts, and the rounds run during
+                                                               --wait exits before/after H9; then rounds, input, output per merged
+                                                               task per class with median/p90 and the rework share; also in --json)
 node scripts/orchestrator/queue.mjs cost --reads [--since 7d] [--limit 15] [--json]   (only the files tracks most often read
                                                                WHOLE (a Read with no offset/limit/pages), across tracks,
                                                                from the subagent transcripts of the window: tracks, whole
