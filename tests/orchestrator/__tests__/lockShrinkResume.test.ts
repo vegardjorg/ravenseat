@@ -159,6 +159,19 @@ describe('the default branch diff reader on a real repo (LOCK-SHRINK-1)', () => 
     expect(C.claimOf({ ...reviewTask(owned), merge_commit: 'f'.repeat(40) }, Date.now())).toEqual(owned);
   });
 
+  // CLAIM-SSOT-1 review r2 M1: a rename claims both names (the diff runs with --no-renames).
+  it('a branch that renames a.txt to d.txt holds both a.txt and d.txt', () => {
+    const { repo, g } = repoWith('main', ['b.txt']);
+    process.env.QUEUE_GIT = repo;
+    delete process.env.RAVENSEAT_CLAIM_SHRINK;
+    g('switch', '-q', 'queue/R');
+    g('mv', 'a.txt', 'd.txt');
+    g('commit', '-q', '-m', 'refactor: rename');
+    g('switch', '-q', 'main');
+    C.setClaimDiffReader(null);
+    expect([...C.claimOf(reviewTask(['a.txt', 'b.txt', 'c.txt', 'd.txt']), Date.now())].sort()).toEqual(['a.txt', 'b.txt', 'd.txt']);
+  });
+
   // CLAIM-SSOT-1 review L2: the write guard hook is a new process per Write or Edit; with the same heads it reads the
   // claim from the disk cache and starts no git. setClaimDiffReader(null) empties every in-memory cache (a new process).
   it('a new process with the same heads reads the claim from disk and starts no git (diff and merged-in-base)', () => {
@@ -250,6 +263,42 @@ describe('a ref read error is never "branch gone" (CLAIM-SSOT-1)', () => {
   it.each(['EBUSY', 'EPERM', 'EACCES'])('%s on the branch ref keeps the full list', (code) => {
     failRead('refs/heads/queue/R', code);
     expect(C.claimOf(merged(), Date.now())).toEqual(owned);
+  });
+
+  // Review r2 L1: a loose ref that holds no sha (empty while git writes it, or a symbolic ref) is no missing ref.
+  it.each([
+    ['empty', ''],
+    ['symbolic', 'ref: refs/heads/main\n'],
+  ])('a loose branch ref that is %s keeps the full list', (_name, text) => {
+    fs.writeFileSync(path.join(root, '.git', 'refs', 'heads', 'queue', 'R'), text);
+    expect(C.claimOf(merged(), Date.now())).toEqual(owned);
+  });
+
+  // Review r2 H1 (defence in depth): a disk entry is read only when it names the key's two shas and its time has
+  // passed; an old-version key (`d`, read with renames) is never read. The fake repo has no objects, so a miss runs a
+  // git diff that fails, and the task keeps its full list.
+  it('the disk cache trusts only a current-version entry with matching shas and a past time', () => {
+    const base = 'a'.repeat(40);
+    const tip = 'c'.repeat(40);
+    fs.writeFileSync(path.join(root, '.git', 'refs', 'heads', 'queue', 'R'), `${tip}\n`);
+    const r = reviewTask(owned);
+    const write = (entries: Record<string, unknown>) => {
+      fs.writeFileSync(path.join(root, 'claim-cache.json'), JSON.stringify({ entries }));
+      C.setClaimDiffReader(null);
+    };
+    const past = Date.now() - 1000;
+    write({ [`d2 ${base} ${tip}`]: { v: ['a.txt'], a: base, b: tip, at: past } });
+    expect(C.claimOf(r, Date.now())).toEqual(['a.txt']);
+    expect(C.claimDiffRuns()).toBe(0);
+    for (const forged of [
+      { [`d2 ${base} ${tip}`]: { v: [], a: base, b: tip, at: 9e15 } },
+      { [`d2 ${base} ${tip}`]: { v: [], a: base, b: 'd'.repeat(40), at: past } },
+      { [`d2 ${base} ${tip}`]: { v: [], at: past } },
+      { [`d ${base} ${tip}`]: { v: [], at: past } },
+    ]) {
+      write(forged);
+      expect(C.claimOf(r, Date.now())).toEqual(owned);
+    }
   });
 
   it('EBUSY on packed-refs keeps the full list', () => {

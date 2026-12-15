@@ -678,8 +678,8 @@ function gitMergedReader(sha, base) {
   const baseHead = gitDir ? headOrFail(gitDir, base) : null;
   if (!baseHead) return null;
   // Only a full sha names one fixed answer, so only that is cached on disk (CLAIM-SSOT-1 review L2).
-  const diskKey = /^[0-9a-f]{40,64}$/i.test(sha) ? `m ${sha.toLowerCase()} ${baseHead}` : null;
-  const disk = diskKey ? diskGet(diskKey) : undefined;
+  const full = /^[0-9a-f]{40,64}$/i.test(sha) ? sha.toLowerCase() : null;
+  const disk = full ? diskGet(DISK_MERGED, full, baseHead) : undefined;
   if (typeof disk === 'boolean') return disk;
   const { spawnSync } = require('node:child_process');
   diffRuns++;
@@ -692,7 +692,7 @@ function gitMergedReader(sha, base) {
   });
   if (r.error) return null;
   const v = r.status === 0 ? true : r.status === 1 ? false : null;
-  if (v != null && diskKey) diskPut(diskKey, v);
+  if (v != null && full) diskPut(DISK_MERGED, full, baseHead, v);
   return v;
 }
 
@@ -750,7 +750,11 @@ function headOf(gitDir, name) {
   try {
     const loose = fs.readFileSync(path.join(gitDir, ...ref.split('/')), 'utf8').trim();
     if (/^[0-9a-f]{40,64}$/.test(loose)) return loose;
+    // Review r2 L1: a loose ref that is there but holds no sha (empty while git writes it, or a symbolic
+    // "ref: ..." line) is a read we cannot trust, never a missing ref: the claim stays full.
+    throw new RefReadError({ code: loose ? 'NOT_A_SHA' : 'EMPTY' });
   } catch (e) {
+    if (e instanceof RefReadError) throw e;
     if (!ABSENT_CODES.has(e?.code)) throw new RefReadError(e);
     // not a loose ref; packed-refs below
   }
@@ -791,10 +795,12 @@ function headOrFail(gitDir, name) {
 /**
  * CLAIM-SSOT-1 review L2: the claim readers' answers on disk, so a new process (the write guard hook runs once per
  * Write or Edit) does not start `git diff` again for the same pair of heads. One JSON file in the queue data folder
- * (claim-cache.json): key -> { v, at }; keys are `d <base sha> <branch sha>` (the diff: a list of paths) and
- * `m <commit> <base sha>` (merged in base: true or false). Full shas only, so a key names one fixed answer forever.
- * Kept to the newest DISK_CACHE_MAX keys; written through a temp file and a rename. Every error is ignored: a miss
- * just asks git. The file lives with the queue's own data, which tracks cannot write (the write guard and push guard).
+ * (claim-cache.json): key -> { v, a, b, at }; keys are `d2 <base sha> <branch sha>` (the diff, read with
+ * --no-renames: a list of paths) and `m2 <commit> <base sha>` (merged in base: true or false). Full shas only, so a key
+ * names one fixed answer forever; an entry is read only when its a and b match the key and its `at` has passed
+ * (diskGet). Kept to the newest DISK_CACHE_MAX keys; written through a temp file and a rename. Every error is ignored:
+ * a miss just asks git. The file lives with the queue's own data, which tracks must not write (the write guard's
+ * protected names: claim-cache.json is to be added there, review r2 H1).
  */
 const DISK_CACHE_FILE = 'claim-cache.json';
 const DISK_CACHE_MAX = 300;
@@ -825,20 +831,34 @@ function diskEntries(file) {
   }
 }
 
-/** The cached value for a key, or undefined. A diff value must be a list of strings, a merged value a boolean. */
-function diskGet(key) {
+/**
+ * The disk key kinds, versioned (CLAIM-SSOT-1 review r2 M1): `d2` a diff read with --no-renames, `m2` merged in base.
+ * Entries under any older kind (`d`, `m`: diffs read with rename detection) are never read.
+ */
+const DISK_DIFF = 'd2';
+const DISK_MERGED = 'm2';
+
+/**
+ * The cached value for (kind, a, b), or undefined. Trusted only when the entry names the same two shas it was computed
+ * from (a, b) and its `at` is a time that has passed (review r2 H1, defence in depth: a hand-made entry with a future
+ * `at` that would never age out is ignored). A diff value must be a list of strings, a merged value a boolean.
+ */
+function diskGet(kind, a, b, now = Date.now()) {
   const file = diskCachePath();
   if (!file) return undefined;
-  const v = diskEntries(file)[key]?.v;
-  if (key.startsWith('d ')) return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined;
+  const e = diskEntries(file)[`${kind} ${a} ${b}`];
+  if (!e || typeof e !== 'object' || e.a !== a || e.b !== b) return undefined;
+  if (typeof e.at !== 'number' || !Number.isFinite(e.at) || e.at > now) return undefined;
+  const v = e.v;
+  if (kind === DISK_DIFF) return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined;
   return typeof v === 'boolean' ? v : undefined;
 }
 
-function diskPut(key, v) {
+function diskPut(kind, a, b, v) {
   const file = diskCachePath();
   if (!file) return;
   try {
-    const entries = { ...diskEntries(file), [key]: { v, at: Date.now() } };
+    const entries = { ...diskEntries(file), [`${kind} ${a} ${b}`]: { v, a, b, at: Date.now() } };
     const keep = Object.entries(entries)
       .sort((a, b) => Number(b[1]?.at ?? 0) - Number(a[1]?.at ?? 0))
       .slice(0, DISK_CACHE_MAX);
@@ -874,11 +894,12 @@ function gitDiffReader(branch, base, last) {
   const key = `${baseHead} ${branchHead}`;
   if (last && last.key === key) return { key, files: last.files };
   // CLAIM-SSOT-1 review L2: a new process (the write guard hook) reads the answer from disk before it starts git.
-  const disk = diskGet(`d ${key}`);
+  const disk = diskGet(DISK_DIFF, baseHead, branchHead);
   if (disk) return { key, files: disk };
   const { spawnSync } = require('node:child_process');
   diffRuns++;
-  const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', 'diff', '--name-only', '-z', `${baseHead}...${branchHead}`], {
+  // --no-renames (review r2 M1): a rename a.js -> b.js claims both names, not only the new one.
+  const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', '-z', `${baseHead}...${branchHead}`], {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -889,7 +910,7 @@ function gitDiffReader(branch, base, last) {
   });
   if (r.error || r.status !== 0) return { key, files: null };
   const files = String(r.stdout ?? '').split('\0').filter(Boolean);
-  diskPut(`d ${key}`, files);
+  diskPut(DISK_DIFF, baseHead, branchHead, files);
   return { key, files };
 }
 
