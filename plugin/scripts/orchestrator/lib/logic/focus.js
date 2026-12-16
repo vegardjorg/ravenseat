@@ -14,7 +14,7 @@
 
 const { PID_PATTERN, estimate, utcText, isExternalRow, isBatched, openTask, openQuestion } = require('./base.js');
 const { projectFor, projectPaused, projectOverview, withIndex } = require('./projects.js');
-const { blockerParts, blockers, claimConflict } = require('./conflicts.js');
+const { blockerParts, blockers, claimConflict, locksMode } = require('./conflicts.js');
 const {
   WITHOUT_AREA, OLD_WITHOUT_AREA, FOCUS_REST, FOCUS_MAX_TEXT, areaFor, parseStep, stepMatch, ownStep, parkedNow, rankingContext,
   focusSpace, parseToDate, stepTitle, focusText, focusApplies, focusRanEmpty, focusContinues, focusEndQuestionId,
@@ -1036,7 +1036,7 @@ function park(queue, ids, { by, reason = null, to = null, now = new Date().toISO
 /**
  * Takes tasks off hold (queue.mjs continue). Unknown ids are errors (nothing is changed); one that was not parked is reported.
  * A task held in review is continued only by the owner or the orchestrator (`by`; an agent is refused, all or nothing).
- * @returns {{ error: string[], still?: string[], notParked?: string[], waits?: { id: string, with: string, text: string }[] }} (`waits` only when a file is taken)
+ * @returns {{ error: string[], still?: string[], notParked?: string[], waits?: { id: string, with: string, text: string, soft?: boolean }[] }} (`waits` only when a file is taken; `soft`: AUTO-PARK-2, under locks.mode soft a held review task is continued anyway and is in `still` too)
  */
 function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {}) {
   const list = [...new Set(ids ?? [])];
@@ -1063,6 +1063,14 @@ function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {})
       // A held review task: it stays released (parked, so merges skip it) with the claim asked for; fill claims it
       // again by itself once the owner is done (reclaimReady).
       const k = claimConflict(o, tasks);
+      // AUTO-PARK-2 item 4: under locks.mode soft the continue unparks it anyway; the conflict comes back with `soft`, so
+      // the CLI prints a SOFT LOCK line (waitsLines) and the merge order decides. Mode hard keeps the wait.
+      if (k && locksMode() === 'soft') {
+        delete o.parked;
+        still.push(id);
+        waits.push({ id, with: k.with, text: k.text, soft: true });
+        continue;
+      }
       if (k) {
         o.parked = { ...o.parked, reclaim: { at: now, with: k.with, text: k.text } };
         waits.push({ id, with: k.with, text: k.text });
@@ -1088,7 +1096,10 @@ function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {})
 function waitsLines(waits, { cli = 'ravenseat', tasks = [] } = {}) {
   const perId = new Map((tasks ?? []).map((o) => [o.id, o]));
   return (waits ?? []).map((w) =>
-    perId.get(w.id)?.status === RH.HOLD_STATUS
+    w.soft
+      ? `SOFT LOCK ${w.id}: ${w.text}; continued anyway (locks.mode soft): it claims its files again next to that task, ` +
+        'and the merge order decides'
+      : perId.get(w.id)?.status === RH.HOLD_STATUS
       ? `WAITS ${w.id}: ${w.text}; its files stay released (held, nothing stolen), and ${cli} fill claims them again ` +
         'when that task is done'
       : `WAITS ${w.id}: ${w.text}; it waits as an ordinary waiting task until that task is done`,

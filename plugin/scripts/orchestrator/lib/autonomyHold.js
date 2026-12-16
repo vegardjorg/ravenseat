@@ -19,6 +19,8 @@
 //      the task's branch has unmerged changes to a file a blocked task would own (`facts.unmerged(o)`, the branch diff
 //      against the base tip; not readable: held too, fail closed): a `hold` action whose line says why. Both checks are
 //      lib/autoUnblock.js parkGuard (AUTO-UNBLOCK-2), the one guard auto-unblock uses too, so the two cannot drift.
+//      AUTO-PARK-2: under locks.mode soft the branch diff check is skipped (the merge order decides), and a FILE GRANT
+//      card for the task parks at once; merge and resume take such a park back with no continue (conflicts.js isAutoPark).
 //   3. continue (taskId, the waited-on ids): a task parked by rule 2 whose every waited-on question is resolved (and
 //      whose owner block closed) is continued with focus.js proceed (claims again, or waits via parked.reclaim, which fill
 //      takes up with reclaimReady). Only `parked.by === 'autonomy'` AND proven: `parked.key` names an auto-park entry
@@ -328,7 +330,11 @@ function holdLine(act, { cli = 'ravenseat', waits = [] } = {}) {
     case 'hold':
       return `AUTO HOLD ${act.taskId}: not parked: ${act.reason}.`;
     case 'continue': {
-      const w = waits.find((x) => x.id === act.taskId);
+      // AUTO-PARK-2: a soft wait (locks.mode soft) was continued anyway, so only a hard one keeps it parked.
+      const w = waits.find((x) => x.id === act.taskId && !x.soft);
+      const s = waits.find((x) => x.id === act.taskId && x.soft);
+      if (s)
+        return `AUTO CONTINUE ${act.taskId}: answered (${act.headSha}); continued, it claims its files again. SOFT LOCK: ${s.text}; the merge order decides.`;
       return w
         ? `AUTO CONTINUE WAITS ${act.taskId}: answered, but ${w.text}; it stays parked with its files released, and ${cli} fill claims them again when ${w.with} is done.`
         : `AUTO CONTINUE ${act.taskId}: answered (${act.headSha}); continued, it claims its files again. Next: ${cli} show ${act.taskId}`;

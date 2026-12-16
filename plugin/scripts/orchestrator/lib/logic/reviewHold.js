@@ -12,6 +12,9 @@
 //   - merge --batch (plan and run), auto-merge, auto-batch and the suggested merge order skip it, with one line naming
 //     the hold (heldLines, skipLine, splitHeld, withHeldOrder);
 //   - a direct `ravenseat merge <id>` refuses with the reason until the task is continued (mergeRefusal).
+// AUTO-PARK-2: a park the queue made itself (conflicts.js isAutoPark) is not a merge hold (mergeHeld): the merge paths
+// take it, auto-parked tasks go first in the suggested order (mergeLaneOrder), and it still does not count against
+// maxReview. An owner's park keeps every rule above.
 // Who: the owner or the orchestrator. An agent never holds or continues a review task (holdActorError; the push guard
 // also denies park and continue to queue agents, and the CLI refuses them from a track worktree).
 //
@@ -31,6 +34,16 @@ const HOLD_STATUS = 'review';
 /** Is the task held in review now? Status review and a parking that has not ended (parkedNow: `to` not passed). */
 function heldInReview(o, now = Date.now()) {
   return o?.status === HOLD_STATUS && parkedNow(o, now);
+}
+
+/**
+ * AUTO-PARK-2 item 3: is the task held from merging now? Held in review (heldInReview), but not by a park the queue made
+ * itself (conflicts.js isAutoPark: auto-unblock, or autonomy with its proof key): such a park only released the claim of
+ * a task that waits with no agent, so `merge <id>`, merge --batch and the suggested order take it as it is. An owner's
+ * park still holds the merge until `ravenseat continue`. A held auto park still does not count against maxReview.
+ */
+function mergeHeld(o, now = Date.now()) {
+  return heldInReview(o, now) && !require('./conflicts.js').isAutoPark(o);
 }
 
 /**
@@ -80,7 +93,7 @@ function skipLine(o, { cli = 'ravenseat', what = null } = {}) {
 
 /** One skipLine per task held in review now (empty when none is held). */
 function heldLines(tasks, { cli = 'ravenseat', what = null, now = Date.now() } = {}) {
-  return (tasks ?? []).filter((o) => heldInReview(o, now)).map((o) => skipLine(o, { cli, what }));
+  return (tasks ?? []).filter((o) => mergeHeld(o, now)).map((o) => skipLine(o, { cli, what }));
 }
 
 /**
@@ -93,7 +106,7 @@ function splitHeld(list, { cli = 'ravenseat', what = null, now = Date.now() } = 
   const held = [];
   const lines = [];
   for (const o of list ?? []) {
-    if (heldInReview(o, now)) {
+    if (mergeHeld(o, now)) {
       held.push(o.id);
       lines.push(skipLine(o, { cli, what }));
     } else keep.push(o);
@@ -101,9 +114,12 @@ function splitHeld(list, { cli = 'ravenseat', what = null, now = Date.now() } = 
   return { keep, held, lines };
 }
 
-/** The line a direct `merge <id>` refuses with while the task is held, or null when it is not held. */
+/**
+ * The line a direct `merge <id>` refuses with while the task is held, or null when it is not held. AUTO-PARK-2: a park
+ * the queue made (mergeHeld) never refuses; the merge takes the task out of review, and the pulse drops the park.
+ */
 function mergeRefusal(o, { cli = 'ravenseat', now = Date.now() } = {}) {
-  if (!heldInReview(o, now)) return null;
+  if (!mergeHeld(o, now)) return null;
   return (
     `${o.id} is ${holdText(o)}. A held task does not merge: ${cli} continue ${o.id} first, then ${cli} merge ${o.id}. ` +
     'Nothing was done.'
@@ -118,13 +134,41 @@ function mergeRefusal(o, { cli = 'ravenseat', now = Date.now() } = {}) {
 function withHeldOrder(r, tasks, { cli = 'ravenseat', now = Date.now() } = {}) {
   if (!r || r.error || !Array.isArray(r.order)) return r;
   const perId = new Map((tasks ?? []).map((o) => [o.id, o]));
-  const held = r.order.filter((id) => heldInReview(perId.get(id), now));
-  if (!held.length) return r;
+  const held = r.order.filter((id) => mergeHeld(perId.get(id), now));
+  const kept = r.order.filter((id) => !held.includes(id));
+  const order = mergeLaneOrder(kept, tasks, now);
+  const moved = order.some((id, i) => id !== kept[i]);
+  if (!held.length && !moved) return r;
   return {
     ...r,
-    order: r.order.filter((id) => !held.includes(id)),
-    heldOrder: held.map((id) => skipLine(perId.get(id), { cli, what: 'the suggested merge order' })),
+    order,
+    ...(held.length ? { heldOrder: held.map((id) => skipLine(perId.get(id), { cli, what: 'the suggested merge order' })) } : {}),
   };
+}
+
+/**
+ * AUTO-PARK-2 item 5: the merge lane order. The tasks the queue parked itself (conflicts.js isAutoPark, parked now) go
+ * first, oldest park first (parked.at), since each one's work is done and waits on its branch while its claim is
+ * released; the rest keep their order. Ids not in `tasks` keep their place among the rest. Pure.
+ * @param {string[]} ids  @param {object[]} tasks
+ * @returns {string[]}
+ */
+function mergeLaneOrder(ids, tasks, now = Date.now()) {
+  const C = require('./conflicts.js');
+  const perId = new Map((tasks ?? []).map((o) => [o.id, o]));
+  const at = (id) => {
+    const t = Date.parse(perId.get(id)?.parked?.at ?? '');
+    return Number.isFinite(t) ? t : Infinity;
+  };
+  const first = [];
+  const rest = [];
+  for (const id of ids ?? []) {
+    const o = perId.get(id);
+    if (o && C.isAutoPark(o) && heldInReview(o, now)) first.push(id);
+    else rest.push(id);
+  }
+  first.sort((a, b) => at(a) - at(b));
+  return [...first, ...rest];
 }
 
 /** The held lines to print under the suggested merge order (only when the order line is printed: something conflicts). */
@@ -361,6 +405,8 @@ module.exports = {
   setAsideLines,
   HOLD_STATUS,
   heldInReview,
+  mergeHeld,
+  mergeLaneOrder,
   countsAgainstReview,
   holdFacts,
   reviewHeldList,

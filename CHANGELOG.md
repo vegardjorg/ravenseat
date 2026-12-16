@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Pulse-check no longer asks you to receive a track whose receive is already running (one RECEIVING line, exit 0), and the board and pulse show the quota percent as measured or estimated with the 5-hour window.
 - `ravenseat cost` now says how many orchestrator transcripts its Waste figures leave out, and the polling report lists the top agents beside the top tracks.
 - The live cost notice for running tracks is retired, with its two settings and its doctor row; `ravenseat cost` shows the same costly tasks, and a config that still sets the keys keeps working.
+- A review task with no agent that blocks waiting work is parked by the queue whatever it waits on (merge, a red gate, a fix-round cap, the rest of a partial, receive or the owner), and `merge`, `resume` and `continue` take it back with no hand step; under soft locks they go ahead next to another task's file with a SOFT LOCK line.
 
 ### Fixed
 - `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
