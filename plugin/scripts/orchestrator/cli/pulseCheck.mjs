@@ -108,6 +108,10 @@
 // it is continued on the answer, and a hold whose `to` passes while its file is held elsewhere is extended. Once per key
 // (auto-transitions.json); the queue edits are one changelog entry by autonomy (`ravenseat undo`).
 //
+// The decision log (AUTONOMY-LOG-1, lib/autonomyLog.js): every decision of the steps above (act, noop and skip) is one
+// line in <dataFolder>/auto-transitions.log.jsonl (a decline once per task, head, step, kind and reason); a new skip
+// prints `AUTO SKIP <id> (<step>): <reason>` once (display). `ravenseat autonomy` reads it. A log error is one line.
+//
 // Writes, apart from the sweep's fixes and auto-unblock: the orchestrator marker (the same update `orchestrator pulse` makes, so the
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
 // one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
@@ -429,7 +433,10 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [] }) {
     const dry = AU.step(L.cloneJson(queue), facts);
     if (!dry.changed) return { lines: dry.lines, changed: false };
     const r = edit((q) => AU.step(q, { ...facts, busy: busyIds }));
-    for (const row of r?.rows ?? []) logTime(row.id, row.event, row.remark);
+    for (const row of r?.rows ?? []) {
+      logTime(row.id, row.event, row.remark);
+      note('unblock', { task: row.id, kind: row.event, outcome: row.remark });
+    }
     return { lines: r?.lines ?? [], changed: !!r?.changed };
   } catch {
     return { lines: [], changed: false }; // error-ignored: the rest of the pulse; the next pulse tries again
@@ -1006,6 +1013,24 @@ function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidence
 // ---- Auto-receive (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2; lib/autonomy.js) --------------------------------------
 
 const AU = require('./lib/autonomy.js');
+const AL = require('./lib/autonomyLog.js');
+
+/**
+ * AUTONOMY-LOG-1 (lib/autonomyLog.js): every decision of this pulse's automatic steps (act, noop and skip alike), noted
+ * by the executors below and written once at the end by autonomyLogLines (a decline already in the log is not written
+ * again). Noting never throws and never changes what a step does.
+ */
+const DECISIONS = [];
+function note(step, d) {
+  DECISIONS.push({ step, ...d });
+}
+
+/** Writes the noted decisions; the lines to print (AUTO SKIP per new skip, one line on a log error). Never throws. */
+export function autonomyLogLines({ folder = FOLDER, now = Date.now(), session = null, mode = AU.modeOf(CONFIG), io } = {}) {
+  const list = DECISIONS.splice(0);
+  if (!list.length) return [];
+  return AL.recordDecisions(folder, list, { now, session, mode, ...(io ? { io } : {}) }).lines;
+}
 
 /**
  * Whether this pulse-check runs from a track worktree (its cwd is on `<branchPrefix><id>`). The autonomy steps that
@@ -1063,8 +1088,11 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
       const hide = new Set();
       let entries = memory;
       const withScratch = scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch];
+      const tipOf = (id) => deliveries.find((x) => x.id === id)?.tip ?? null;
       for (const act of actions) {
         const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('receive', { task: act.taskId, head: act.headSha ?? tipOf(act.taskId), kind: act.kind, reason: act.reason ?? `already handled (${act.entry?.status ?? 'started'})` });
         if (act.kind === 'noop') {
           // The second wake-up for one delivery: one short line. While its receive runs the RECEIVE item is left out; a
           // receive that ended without receiving keeps it (the orchestrator's turn, as before).
@@ -1085,6 +1113,7 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
           (s) => AU.writeState(FOLDER, s),
         );
         entries = res.entries;
+        note('receive', { task: act.taskId, head: act.headSha, kind: 'receive', run: run?.id ?? null, outcome: res.ok ? 'started' : `failed: ${res.error}` });
         if (res.ok) {
           hide.add(act.taskId);
           lines.push(`AUTO RECEIVE ${act.taskId}: receive started at head ${short} (run ${run?.id ?? '?'}, autonomy.transitions ${mode}); its RUN line brings the result.`);
@@ -1155,6 +1184,8 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
       let entries = memory;
       for (const act of actions) {
         const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('defer', { task: act.taskId, head: act.headSha ?? reviews.find((x) => x.id === act.taskId)?.tip, kind: act.kind, reason: act.reason ?? `already handled (${act.entry?.status ?? 'started'})` });
         if (act.kind === 'noop') {
           quiet.push(`NOOP AUTO DEFER ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}).`);
           continue;
@@ -1173,6 +1204,7 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
         );
         entries = res.entries;
         const said = AU.deferOutcome(r ?? { code: 1, out: res.error ?? '' }).said;
+        note('defer', { task: act.taskId, head: act.headSha, kind: 'defer', outcome: `${res.ok ? 'done' : 'failed'}${said ? `: ${said}` : ''}` });
         acted.push(act.taskId);
         lines.push(
           res.ok
@@ -1268,6 +1300,8 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
       let state = memory;
       for (const act of actions) {
         const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('fix', { task: act.taskId, head: act.headSha ?? reds.find((x) => x.id === act.taskId)?.tip, kind: act.kind, reason: act.reason ?? 'round 1 already sent' });
         if (act.kind === 'noop') {
           quiet.push(`NOOP AUTO FIX ${act.taskId}: round 1 already sent at head ${short}.`);
           continue;
@@ -1275,6 +1309,7 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
         if (act.kind !== 'fix') continue; // skip: the orchestrator decides, as before
         state = AU.withEntry(state, { ...AU.entryFor(act, { now, base: act.base }), status: 'done', files: act.files, prepared: act.prepared });
         AU.writeState(FOLDER, state);
+        note('fix', { task: act.taskId, head: act.headSha, kind: 'fix', outcome: `round 1 sent (${act.files.join(', ')})` });
         const how = (queue.tasks ?? []).find((o) => o.id === act.taskId)?.resumed?.at(-1)?.mode === 'continue' ? 'continue the agent with the brief' : 'start its agent with the prompt';
         items.push(
           `START FIX ${act.taskId}: the red quick gate at ${short} is the track's own (${act.files.join(', ')} green on ${BASE}: ${act.proof}); ` +
@@ -1395,6 +1430,7 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
         for (const act of res?.done ?? []) {
           changed = true;
           if (act.key) state = AU.withEntry(state, { ...AU.entryFor(act, { now, base: baseHead() }), status: 'done' });
+          note('hold', { task: act.taskId, head: act.headSha ?? null, kind: act.kind, outcome: `done${act.reason ? `: ${act.reason}` : ''}` });
           lines.push(AH.holdLine(act, { cli: CLI, waits: res.waits ?? [] }));
           logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-hold-${act.kind}`, task: act.taskId, head: act.headSha ?? null }]);
         }
@@ -1404,6 +1440,7 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
       for (const act of plan) {
         if (HOLD_EDITS.has(act.kind)) continue;
         if (act.kind !== 'resume') {
+          note('hold', { task: act.taskId, head: act.headSha ?? null, kind: act.kind, reason: act.reason ?? (act.kind === 'noop' ? `already handled (${act.rule ?? 'hold'})` : null) });
           const l = AH.holdLine(act, { cli: CLI });
           if (l) quiet.push(l);
           continue;
@@ -1426,6 +1463,7 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
         const ok = res.ok;
         if (!said) said = res.error ?? '';
         changed = changed || ok;
+        note('hold', { task: act.taskId, head: act.headSha, kind: 'resume', outcome: `${ok ? 'done' : `failed (exit ${r.code})`}${said ? `: ${said}` : ''}` });
         if (ok) items.push(`${AH.holdLine(act, { cli: CLI })} ran (autonomy.transitions ${mode}): ${said}`);
         else lines.push(`AUTO RESUME ${act.taskId}: ${CLI} resume ${act.taskId} --reason context failed (exit ${r.code}): ${said}; not tried again for this merge, its claims stay released.`);
         logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: ok ? 'done' : 'failed', kind: 'auto-resume-partial', task: act.taskId, head: act.headSha }]);
@@ -1776,6 +1814,8 @@ export function cmdPulseCheck() {
   lines.push(...inflight.receiving.map((x) => x.line), ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...hold.lines, ...unblock.lines);
+  // AUTONOMY-LOG-1: every automatic decision of this tick into auto-transitions.log.jsonl; a new skip says AUTO SKIP once.
+  lines.push(...autonomyLogLines({ session: args.session ?? process.env.QUEUE_SESSION ?? readCursor()?.session ?? null }));
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
   if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...autoFix.quiet, ...hold.quiet, ...auto.quiet);
