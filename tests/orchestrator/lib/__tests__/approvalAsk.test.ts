@@ -1659,6 +1659,10 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
       for (const mode of [undefined, 'strict', 'STRICT', 'off', 42]) expect(AA.overrideFinding(call, wired(dir, { ownerLineMode: mode }))?.decision, String(mode)).toBe('deny');
       // A reader works too (the push guard may pass the config read lazily).
       expect(AA.overrideFinding(call, wired(dir, { ownerLineMode: () => 'strict' }))?.decision).toBe('deny');
+      const throws = () => {
+        throw new Error('fake-unreadable-config');
+      };
+      expect(AA.overrideFinding(call, wired(dir, { ownerLineMode: throws }))?.decision).toBe('deny');
       for (const mode of ['ask', ' Ask ', () => 'ask']) {
         const f = AA.overrideFinding(call, wired(dir, { ownerLineMode: mode }));
         expect(f?.decision).toBe('ask');

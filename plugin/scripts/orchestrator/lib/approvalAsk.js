@@ -568,6 +568,15 @@ function lineOwnerCall(call, o, protectedPaths = []) {
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
 const lineMode = (value) => (String(value ?? '').trim().toLowerCase() === 'ask' ? 'ask' : 'strict');
 
+/** lineMode of a value or a reader; a reader that throws is the default (strict). */
+function modeOf(value) {
+  try {
+    return lineMode(typeof value === 'function' ? value() : value);
+  } catch {
+    return 'strict'; // error-ignored: the safe default stands
+  }
+}
+
 /** OWNER-LINE-3: the deny's last line (the default and the hidden switch that changes it). */
 const OWNER_LINE_OFF =
   'I held this owner call because it did not quote your newest line (approvals.ownerLine strict). To change it: ravenseat settings set approvals.ownerLine ask.';
@@ -1188,7 +1197,7 @@ function findingOf(
       // OWNER-LINE-3: a line owner call whose line is missing, stale or spent is denied with the fix (strict, the
       // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
       // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog.
-      if (mayPass && lineMode(typeof ownerLineMode === 'function' ? ownerLineMode() : ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths)) {
+      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths)) {
         stale.push({ call, why: !line ? 'none' : matches ? 'spent' : 'stale' });
         continue;
       }
