@@ -1049,26 +1049,53 @@ function staleFixOf(c) {
 /**
  * JAM-7B (lib/awayStops.js fileStop): while the owner is away (lib/awayMode.js awayFor), an owner-only merge stop is
  * registered as its decide item `stop-<task>-<kind>` and merge prints `FILED <id>`, so the loop moves on. The same stop
- * again files nothing. Called right before the stop exits; it never throws and never changes the stop itself.
+ * again files nothing. Called right before the stop exits; it never throws, never exits and never changes the stop
+ * itself, so the caller still exits with the stop's own code. EX-S19 (JAM-7B review L1): the queue edit goes through
+ * withLock, whose busy lock (and a write that finds an open store journal or a lost lock) calls die, which exits 1; that
+ * exit is turned into a thrown error for the length of the edit (noExit), so a busy lock is only a WARNING here.
  * @param {{ id: string, text: string, exitCode?: number|null }} o text = the stop as printed
+ * @param {{ awayOn?: () => boolean, readQueue?: () => any, editQueue?: (fn: (q: any) => any) => any, log?: (s: string) => void }} [io]
+ *   the outside world, for the tests (default: away mode from the config, the queue file, edit under the lock, console)
  */
-export function fileAwayStop({ id, text, exitCode = null }) {
+export function fileAwayStop({ id, text, exitCode = null }, io = {}) {
+  const {
+    awayOn = () => require('./lib/awayMode.js').awayFor(CONFIG, FOLDER).on,
+    readQueue = readQueueForPlan,
+    editQueue = edit,
+    log = console.log,
+  } = io;
   try {
-    if (!require('./lib/awayMode.js').awayFor(CONFIG, FOLDER).on) return [];
+    if (!awayOn()) return [];
     const AS = require('./lib/awayStops.js');
     const fileOn = (queue) => AS.fileStop(queue, { away: true, text, exitCode, task: id, setQuestion: L.setQuestion });
     // A cheap look first, so a stop already filed takes no lock and writes nothing. Only a task's own stop is filed (the
     // batch merge's red-base guard runs as id "batch", which no override command can name).
-    const now = readQueueForPlan();
+    const now = readQueue();
     if (!(now.tasks ?? []).some((t) => t.id === id)) return [];
     if (!Object.keys(AS.questionFile([AS.parseStop({ text, exitCode, task: id })], now.question ?? {})).length) return [];
-    const r = edit(fileOn);
-    for (const q of r.filed) console.log(`FILED ${q} (away mode: the owner decides it in the morning; ${CLI} decide)`);
-    if (r.error.length) console.log(`WARNING: the away stop item could not be registered: ${r.error.join('; ')}`);
+    const r = noExit(() => editQueue(fileOn));
+    for (const q of r.filed) log(`FILED ${q} (away mode: the owner decides it in the morning; ${CLI} decide)`);
+    if (r.error.length) log(`WARNING: the away stop item could not be registered: ${r.error.join('; ')}`);
     return r.filed;
   } catch (e) {
-    console.log(`WARNING: the away stop item could not be registered (${e?.message ?? e}).`);
+    log(`WARNING: the away stop item could not be registered (${e?.message ?? e}).`);
     return [];
+  }
+}
+
+/**
+ * Runs fn with process.exit turned into a thrown error, and puts process.exit back after. For a side step (fileAwayStop)
+ * that must never end the command: die releases the lock before it exits, and withLock's finally releases a held one.
+ */
+function noExit(fn) {
+  const exit = process.exit;
+  process.exit = (code) => {
+    throw new Error(`the queue step stopped (exit ${code ?? 0}); see the line above`);
+  };
+  try {
+    return fn();
+  } finally {
+    process.exit = exit;
   }
 }
 
