@@ -530,8 +530,9 @@ function startOrAttach({ folder, command, args, key, what, childArgv, cwd, hardS
   fs.mkdirSync(folder, { recursive: true });
   // THE KEY (LAGRING step 6: one lock implementation): the pointer file key-<key>.run holds the id of the key's last
   // run, and is read and written only under a short lib/queueLock.js lock (key-<key>.lockState). A pointer to a run
-  // that is over means the key is free. Nothing removes a pointer, so a fresh one is never lost to a slow remover (the
-  // read-then-remove race of the old key-<key>.lock file).
+  // that is over means the key is free. Only cli/cleanupSweep.mjs (run-keys) removes a pointer, and only one older than
+  // KEEP_MS whose run is over, checked again under this same key lock, so a fresh one is never lost to a slow remover
+  // (the read-then-remove race of the old key-<key>.lock file).
   const QL = require('./queueLock.js');
   const pointer = path.join(folder, `key-${key}.run`);
   const lockDir = path.join(folder, `key-${key}.lockState`);
