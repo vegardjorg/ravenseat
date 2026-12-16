@@ -9,13 +9,15 @@
 //        <id>: default the task of the worktree's queue branch. <folder>: --out's file, otherwise the newest track folder
 //        (<id> or <id>-r<N>) under the scratchpad root (--scratchpad, QUEUE_SCRATCHPAD or the root saved on the task).
 //        --log: the log(s) to read the test counts from (default <folder>/gates.log, the precheck's --log file; the
-//        last summary found wins). An existing track-result.md is kept unless --force; --print writes to stdout only.
+//        last summary found wins). An existing track-result.md is kept unless --force (the owner's; the push guard
+//        denies --force to queue agents, so the advice never names it); --print writes to stdout only.
+//        <id> may be a fix round's track name <id>-r<N>: the queue task <id> is used (DRAFT-RESULT-FIX-1).
 //   ravenseat draft-result [<id>] --judgement <json file> [same options]
 //        DRAFT-WRITE-1: the whole report in one call. The track Writes one small JSON (status, summary, ownerQuestions,
 //        assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, suspicious,
 //        append) and this builds track-result.md from it and the facts above, then prints the RESULT line and any
-//        warnings, so the track needs no Read or Edit of the file. A draft or an earlier judgement report is rebuilt
-//        without --force; a hand-written one is kept unless --force. Rules: lib/draftResult.js buildReport.
+//        warnings, so the track needs no Read or Edit of the file. A draft or an earlier judgement report is rebuilt;
+//        a hand-written one is copied to track-result.hand.md first, then replaced. Rules: lib/draftResult.js buildReport.
 // The rules (what counts as proven, the format) are in lib/draftResult.js.
 //
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/draftResult.test.ts.
@@ -55,11 +57,15 @@ function lines(text) {
 export function cmdDraftResult() {
   const withValue = ['--scratchpad', '--out', '--log', '--judgement'];
   const fromBranch = trackBranchHere();
-  const id = positional(1, withValue)[0] ?? (fromBranch ? fromBranch.slice(PREFIX.length) : null);
-  if (!id) die(`Use: ${CLI} draft-result <id> [--scratchpad <root>] [--judgement <json file>] [--out <file>] [--log <file>] [--force] [--print]`);
+  const given = positional(1, withValue)[0] ?? (fromBranch ? fromBranch.slice(PREFIX.length) : null);
+  if (!given) die(DR.ADVICE.usage(CLI));
   const queue = read();
+  // DRAFT-RESULT-FIX-1: a fix round's mission names the track <id>-r<N>; the queue task is <id>.
+  const resolved = DR.resolveTaskId(given, (x) => queue.tasks.some((t) => t.id === x));
+  if (!resolved.id) die(DR.ADVICE.noTask(given));
+  const id = resolved.id;
+  if (resolved.note) console.log(resolved.note);
   const o = queue.tasks.find((t) => t.id === id);
-  if (!o) die(`No task ${id} in the queue.`);
 
   const branch = o.branch ?? branchFor(id);
   const tip = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);
@@ -126,7 +132,7 @@ export function cmdDraftResult() {
       die(`Cannot read the judgement file ${judgementFile}: ${e.code ?? e.message}`);
     }
     const parsed = DR.parseJudgement(raw);
-    if (parsed.errors.length) die(`${parsed.errors.join('; ')}. Nothing written.`);
+    if (parsed.errors.length) die(DR.ADVICE.badJudgement(parsed.errors));
     const report = DR.buildReport(facts, parsed.judgement);
     const warnings = [...parsed.warnings, ...report.warnings];
     if (a.includes('--print')) {
@@ -134,20 +140,29 @@ export function cmdDraftResult() {
       for (const w of warnings) console.error(`Warning: ${w}`);
       return;
     }
-    // A draft (status TODO) or an earlier judgement report is rebuilt; a hand-written report needs --force.
+    // A draft (status TODO) or an earlier judgement report is rebuilt. DRAFT-RESULT-FIX-1: a hand-written report is
+    // copied aside (track-result.hand.md, then .hand-2.md ...) and replaced, so the track needs no --force (the push
+    // guard denies it to queue agents) and nothing it wrote is lost. --force (the owner's) replaces without a copy.
+    let kept = null;
     if (fs.existsSync(file) && !a.includes('--force')) {
-      let old = '';
+      let old = null;
       try {
         old = fs.readFileSync(file, 'utf8');
       } catch {
-        // error-ignored: unreadable counts as hand-written, so it is kept
+        // error-ignored: unreadable counts as hand-written; the copy below fails loudly if it cannot be read
       }
-      const draft = /^RESULT status=TODO\b/.test(old) || old.includes(DR.JUDGED_MARK);
-      if (!draft) die(`${file} exists and was not built by draft-result; kept as it is. --force replaces it.`);
+      const draft = old != null && (/^RESULT status=TODO\b/.test(old) || old.includes(DR.JUDGED_MARK));
+      if (!draft) {
+        const stem = file.replace(/\.md$/i, '');
+        kept = `${stem}.hand.md`;
+        for (let n = 2; fs.existsSync(kept); n++) kept = `${stem}.hand-${n}.md`;
+        fs.copyFileSync(file, kept);
+      }
     }
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(file, `${report.text}\n`);
     console.log(`Report written: ${file}`);
+    if (kept) console.log(DR.ADVICE.handKept(kept));
     console.log(report.result);
     for (const w of warnings) console.log(`Warning: ${w}`);
     return;
@@ -159,8 +174,7 @@ export function cmdDraftResult() {
     process.stdout.write(`${text}\n`);
     return;
   }
-  if (fs.existsSync(file) && !a.includes('--force'))
-    die(`${file} exists; kept as it is. --force replaces it with a fresh draft, --print shows the draft only.`);
+  if (fs.existsSync(file) && !a.includes('--force')) die(DR.ADVICE.draftExists(file, id));
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(file, `${text}\n`);
   console.log(`Draft written: ${file} (commits=${commits.length}, gates=${gate.value}${tests?.counts ? `, tests ${tests.counts.tests.passed}/${tests.counts.tests.total} passed` : ''}).`);
