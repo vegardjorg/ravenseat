@@ -319,6 +319,7 @@ function checkConfig() {
   const retiredTop = (k) => retired.some((r) => r.startsWith(`${k}.`));
   for (const [k, v] of Object.entries(own)) {
     if (skip(k)) continue;
+    if (k === 'locks') { if (kind(v) !== 'object' || (v.mode != null && !['soft', 'hard'].includes(v.mode))) wrong.push('locks must be an object with mode soft or hard'); continue; } // DOCTOR-LOCKS-KEY-1: read by lib/logic/conflicts.js locksMode and hardLocks (LOCK-SOFT-1)
     if (!Object.hasOwn(S, k)) {
       if (!retiredTop(k)) unknown.push(k);
       // cicd-RV8 (review of SETTINGS-CUT-A2, L2): such an object (focus, zones, add, ...) is closed: a key in it that is

@@ -257,12 +257,15 @@ function entry(raw) {
 
 /**
  * TOKEN-12: the bare agent type in a subagent's meta file (agent-<id>.meta.json next to its transcript, as cli/cost.mjs
- * reads it): agentType without a plugin prefix ("ravenseat:triage" gives "triage"), lower case, or null when the parsed
- * meta has none. The triage import checks the role with it and fails closed on null.
+ * reads it): agentType without the Ravenseat plugin prefix ("ravenseat:triage" gives "triage"), lower case, or null when
+ * the parsed meta has none. Another plugin's prefix stays ("otherplugin:triage" is not "triage"; review of TOKEN-12): an
+ * agent of the same name from another plugin never passes the role check. The triage import fails closed on null.
  */
+const OWN_PREFIX = 'ravenseat:';
 function agentTypeOf(meta) {
   const t = meta && typeof meta === 'object' ? meta.agentType : null;
-  const bare = typeof t === 'string' ? t.replace(/^.*:/, '').trim().toLowerCase() : '';
+  const low = typeof t === 'string' ? t.trim().toLowerCase() : '';
+  const bare = low.startsWith(OWN_PREFIX) ? low.slice(OWN_PREFIX.length).trim() : low;
   return bare || null;
 }
 

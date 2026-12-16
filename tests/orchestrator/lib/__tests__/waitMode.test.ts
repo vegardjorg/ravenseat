@@ -342,6 +342,42 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
       fs.rmSync(data, { recursive: true, force: true });
     }
   }, 20_000);
+
+  // cicd-RV11 (review gap from TOKEN-3): the first-call flag, the signal handler in main and a resume through main.
+  it('first call: --until-done is out of the arguments, the run key and the command the runner starts', () => {
+    const w = W.waitArgs({ args: ['--quick', '--until-done'], childArgv: ['queue.mjs', 'gates', '--quick', '--until-done'] });
+    expect(w).toEqual({ untilDone: true, args: ['--quick'], childArgv: ['queue.mjs', 'gates', '--quick'] });
+    const key = (args: string[]) => W.runKey({ command: 'gates', args, cwd: os.tmpdir(), sha: 'abc', trackTips: [] });
+    // The same key as the foreground call: a backgrounded first call attaches to a run already going, never a second one.
+    expect(key(w.args)).toBe(key(['--quick']));
+    expect(W.waitArgs({ args: ['--quick'] })).toEqual({ untilDone: false, args: ['--quick'], childArgv: [] });
+  });
+
+  it('main: a signal ends the backgrounded wait with RUNNING (exit 75), removes its listeners, and a restarted call resumes the same run', async () => {
+    const { EventEmitter } = require('node:events');
+    const { data, folder } = plant('gates-gggg');
+    const signals = new EventEmitter();
+    try {
+      let printed = '';
+      const stdout = { write: (s: string, cb?: () => void) => ((printed += s), cb?.(), true) };
+      const input = { command: 'gates', childArgv: [], setup: setup(), cwd: data, dataFolder: data, cli: 'ravenseat', stdout, stderr: sink, signals };
+      setTimeout(() => signals.emit('SIGTERM'), 500);
+      const first = await W.main({ ...input, args: ['--wait', 'gates-gggg', '--until-done'] });
+      expect(first).toBe(W.RUNNING_EXIT);
+      expect(printed).toContain('out\n');
+      expect(printed).toMatch(/RUNNING: .*\(run gates-gggg\)/);
+      for (const sig of W.SIGNALS) expect(signals.listenerCount(sig)).toBe(0);
+      // The run goes on while nobody waits; the restarted call shows only what is new, then the result.
+      fs.appendFileSync(path.join(folder, 'gates-gggg.out'), 'more\n');
+      fs.writeFileSync(path.join(folder, 'gates-gggg.done.json'), JSON.stringify({ exit: 0 }));
+      printed = '';
+      const again = await W.main({ ...input, args: ['--wait', 'gates-gggg', '--until-done'] });
+      expect(again).toBe(0);
+      expect(printed).toBe('more\n');
+    } finally {
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
 
 // RUN-STOP-1: stopRun ends a live run's tree (the kill is injected here: no process starts) and writes exit "stopped";

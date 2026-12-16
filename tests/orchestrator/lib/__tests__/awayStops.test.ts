@@ -4,7 +4,8 @@
 // Locks: a red-base stop (exit 9) gives one decide item with the override command and "Recommend: X, because Y"; the
 // same stop twice gives one item; an id already registered is not filed again; a gate run cut off only by the time budget
 // (JAM-1) is no stop and gives no item; the other owner-only stops get their own kind; the card passes the strict owner
-// question check (lib/logic/questions.js setQuestion); the morning list puts the stop items first.
+// question check (lib/logic/questions.js setQuestion); the morning list puts the stop items first; the merge wiring
+// (cli/baseHealth.mjs fileAwayStop) files only in away mode, only a task's own stop, and never exits.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
@@ -139,6 +140,67 @@ describe('fileStop', () => {
     const refuse = () => ({ set: [], error: ['bad card'] });
     expect(AS.fileStop(queue, { away: true, text: GATE_RED, task: 'GL-7', setQuestion: refuse })).toEqual({ filed: [], error: ['bad card'] });
     expect(queue.question).toBeUndefined();
+  });
+});
+
+// EX-S19 (JAM-7B review L2): the wiring in cli/baseHealth.mjs fileAwayStop, with its outside world (away mode, the queue
+// file, the locked edit, the log) passed in, so nothing here touches a real queue. ownerStop and the red-base guard exit
+// right after it with the stop's own code, so it must never exit itself, also not when the lock is busy (die exits 1).
+describe('fileAwayStop (the merge wiring)', () => {
+  const load = async () => (await import('../../../../plugin/scripts/orchestrator/cli/baseHealth.mjs')).fileAwayStop;
+  const world = (o: { away?: boolean; queue?: Record<string, unknown>; edit?: (fn: (q: unknown) => unknown) => unknown } = {}) => {
+    const lines: string[] = [];
+    const queue = o.queue ?? { tasks: [{ id: 'JAM-9' }], question: {} };
+    let edits = 0;
+    const io = {
+      awayOn: () => o.away ?? true,
+      readQueue: () => queue,
+      editQueue: (fn: (q: unknown) => unknown) => {
+        edits += 1;
+        return o.edit ? o.edit(fn) : fn(queue);
+      },
+      log: (s: string) => lines.push(s),
+    };
+    return { io, queue, lines, edits: () => edits };
+  };
+
+  it('away: files the stop once, prints FILED, and a second identical stop takes no lock', async () => {
+    const fileAwayStop = await load();
+    const w = world();
+    expect(fileAwayStop({ id: 'JAM-9', text: RED_BASE, exitCode: 9 }, w.io)).toEqual(['stop-JAM-9-red-base']);
+    expect(w.lines.join('\n')).toMatch(/^FILED stop-JAM-9-red-base /);
+    expect(fileAwayStop({ id: 'JAM-9', text: RED_BASE, exitCode: 9 }, w.io)).toEqual([]);
+    expect(w.edits()).toBe(1);
+  });
+
+  it('not away: files nothing and takes no lock', async () => {
+    const fileAwayStop = await load();
+    const w = world({ away: false });
+    expect(fileAwayStop({ id: 'JAM-9', text: RED_BASE, exitCode: 9 }, w.io)).toEqual([]);
+    expect(w.edits()).toBe(0);
+    expect(w.lines).toEqual([]);
+  });
+
+  it('the batch merge\'s guard (id "batch", no such task) files nothing', async () => {
+    const fileAwayStop = await load();
+    const w = world();
+    expect(fileAwayStop({ id: 'batch', text: RED_BASE.replaceAll('JAM-9', 'batch'), exitCode: 9 }, w.io)).toEqual([]);
+    expect(w.edits()).toBe(0);
+  });
+
+  it('a busy lock (die exits 1 inside the edit) is a WARNING: no exit, process.exit put back', async () => {
+    const fileAwayStop = await load();
+    const realExit = process.exit;
+    const w = world({
+      edit: () => {
+        process.exit(1);
+        return { filed: [], error: [] };
+      },
+    });
+    expect(fileAwayStop({ id: 'JAM-9', text: RED_BASE, exitCode: 9 }, w.io)).toEqual([]);
+    expect(process.exit).toBe(realExit);
+    expect(w.lines).toHaveLength(1);
+    expect(w.lines[0]).toMatch(/^WARNING: the away stop item could not be registered \(the queue step stopped \(exit 1\)/);
   });
 });
 

@@ -43,7 +43,7 @@
 // =============================================================
 'use strict';
 
-const { globMatch, migrCovered } = require('./mergeGuard.js');
+const { autoOwnsNewTest, globMatch, migrCovered } = require('./mergeGuard.js');
 const { isTestFile } = require('./testWeakening.js');
 
 /** The defaults (lib/queueConfig.js STANDARD.scopeNotes holds the same values). */
@@ -474,18 +474,30 @@ function entryFolder(entry) {
  * V5: how many changed files lie outside owned_files + shared_patch + reads, and their folders; `unnamed` are the
  * folders among them no entry of the task names. A task without owned_files, shared_patch or migr_block has no
  * ownership: every file counts as outside, and `unnamed` is empty (nothing was named).
+ * `added`: the paths the diff adds (status A). An added test file the merge guard counts as owned (OWN-2, mergeGuard.js
+ * autoOwnsNewTest) is no drift here either (EX-S19), so the review package agrees with the merge.
  */
-function driftFacts(changedPaths, task, { migrations = null } = {}) {
+function driftFacts(changedPaths, task, { migrations = null, added = [] } = {}) {
   const changed = [...new Set((changedPaths ?? []).map(norm).filter(Boolean))];
   const owned = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].map(norm).filter(Boolean);
   const entries = [...owned, ...(task?.reads ?? []).map(norm).filter(Boolean)];
   const hasOwnership = owned.length > 0 || Boolean(task?.migr_block);
-  const covered = (p) => entries.some((e) => covers(e, p)) || migrCovered(p, task?.migr_block ?? null, migrations);
+  const isAdded = new Set((added ?? []).map(norm).filter(Boolean));
+  const covered = (p) =>
+    entries.some((e) => covers(e, p)) ||
+    migrCovered(p, task?.migr_block ?? null, migrations) ||
+    (isAdded.has(p) && autoOwnsNewTest(p, task?.owned_files ?? []));
   const outside = hasOwnership ? changed.filter((p) => !covered(p)) : changed;
   const folders = [...new Set(outside.map(dirOf))].sort();
   const named = entries.map(entryFolder);
   const isNamed = (f) => named.some((n) => n.folder === f || (n.below && n.folder !== '(root)' && f.startsWith(`${n.folder}/`)) || (n.below && n.folder === '(root)'));
   return { changed: changed.length, outside: outside.length, hasOwnership, folders, unnamed: hasOwnership ? folders.filter((f) => !isNamed(f)) : [] };
+}
+
+const addedOf = (files) => files.filter((f) => f.status === 'A' && f.to).map((f) => f.to);
+/** The paths a unified diff adds (new file mode), for driftFacts' `added`. */
+function addedPaths(diff) {
+  return addedOf(parseDiff(diff));
 }
 
 /**
@@ -534,7 +546,7 @@ function assess({ diff, changedPaths = [], task = null, setup = setupOf({}), io 
       // choices: the catalog's stack entries (KD-2), so a note can name the one an added package goes against.
       r.dependencies = dependencyFacts(manifests, PURPOSES, choices);
     });
-  if (setup.drift) part('drift', () => (r.drift = driftFacts(changedPaths, task, { migrations })));
+  if (setup.drift) part('drift', () => (r.drift = driftFacts(changedPaths, task, { migrations, added: addedOf(files) })));
   return r;
 }
 
@@ -671,6 +683,7 @@ module.exports = {
   dependencyFacts,
   exampleProblems,
   driftFacts,
+  addedPaths,
   driftGapReason,
   writeOutside,
   assess,

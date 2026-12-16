@@ -140,22 +140,30 @@ describe('snapshot', () => {
   });
 
   it('V3 P1-12: writes through the store\'s locked update, never an unlocked read + write', () => {
-    const storeMod = require('../../../../plugin/scripts/orchestrator/lib/store/index.js');
-    const real = storeMod.openStore;
+    require('../../../../plugin/scripts/orchestrator/lib/store/index.js');
+    // Patch every loaded copy of the store module: the module cache is keyed by path, and on Windows the same file can
+    // sit in it twice (drive-letter case differs by who loaded it first in a shared worker), so a patch on one copy
+    // alone was order-dependent (PL-FINDING-168).
+    const copies = Object.keys(require.cache)
+      .filter((k) => /lib[\\/]store[\\/]index\.js$/i.test(k))
+      .map((k) => require.cache[k]!.exports as { openStore: (o: object) => any });
+    const reals = copies.map((m) => m.openStore);
     const calls: string[] = [];
-    storeMod.openStore = (o: object) => {
-      const st = real(o);
-      return {
-        ...st,
-        readJson: (...a: unknown[]) => (calls.push('readJson'), st.readJson(...a)),
-        writeJson: (...a: unknown[]) => (calls.push('writeJson'), st.writeJson(...a)),
-        update: (fam: string, fn: (v: unknown) => unknown) => (calls.push('update'), st.update(fam, fn)),
+    copies.forEach((m, i) => {
+      m.openStore = (o: object) => {
+        const st = reals[i](o);
+        return {
+          ...st,
+          readJson: (...a: unknown[]) => (calls.push('readJson'), st.readJson(...a)),
+          writeJson: (...a: unknown[]) => (calls.push('writeJson'), st.writeJson(...a)),
+          update: (fam: string, fn: (v: unknown) => unknown) => (calls.push('update'), st.update(fam, fn)),
+        };
       };
-    };
+    });
     try {
       expect(CR.writeSnapshot(folder, 's1', ['one'], { now: 1_000 })).toBe(true);
     } finally {
-      storeMod.openStore = real;
+      copies.forEach((m, i) => { m.openStore = reals[i]; });
     }
     expect(calls).toEqual(['update']);
     expect(CR.readSnapshot(folder, 's1')).toBe('one');

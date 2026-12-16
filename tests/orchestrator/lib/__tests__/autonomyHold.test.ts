@@ -198,22 +198,53 @@ describe('rule 2: park a review task that waits on the owner', () => {
 });
 
 describe('rule 3: continue on the answer', () => {
+  const PARK_KEY = AU.keyOf('A1', 'q1', 'park');
   const parkedBy = (by: string) =>
-    asking('A1', 120, { parked: { by, at: ago(60), reason: 'waits on q1', wait_on: ['q1'] } });
+    asking('A1', 120, { parked: { by, at: ago(60), reason: 'waits on q1', wait_on: ['q1'], key: PARK_KEY } });
+  // The proof rule 3 reads: the auto-park entry the executor wrote for this park (cicd-RV31).
+  const parkEntry = AU.entryFor({ kind: 'park', key: PARK_KEY, taskId: 'A1', headSha: 'q1' }, { now: NOW });
+  const pfacts = (extra: Record<string, unknown> = {}) => facts({ memory: [parkEntry], ...extra });
 
   it('continues an autonomy park once every question is resolved, and only once', () => {
     const q = queueWith([parkedBy(AH.AUTONOMY_BY), waiter()], { resolved: ['q1'] });
-    const acts = AH.decideHold(q, facts());
+    const acts = AH.decideHold(q, pfacts());
     expect(kinds(acts)).toEqual(['continue:A1']);
     const r = AH.applyHold(q, acts, { now: new Date(NOW).toISOString() });
     expect(r.done.map((x: any) => x.kind)).toEqual(['continue']);
     expect(byId(q, 'A1').parked).toBeUndefined();
-    const again = AH.decideHold(queueWith([parkedBy(AH.AUTONOMY_BY)], { resolved: ['q1'] }), facts({ memory: [{ idempotency_key: acts[0].key }] }));
+    const again = AH.decideHold(queueWith([parkedBy(AH.AUTONOMY_BY)], { resolved: ['q1'] }), pfacts({ memory: [parkEntry, { idempotency_key: acts[0].key }] }));
     expect(kinds(again)).toEqual(['noop:A1']);
   });
 
+  it('the park rule 2 makes carries its key, the proof rule 3 reads back', () => {
+    const q = queueWith([asking('A1', 45), waiter('W1')]);
+    const acts = AH.decideHold(q, facts());
+    AH.applyHold(q, acts, { now: new Date(NOW).toISOString() });
+    expect(byId(q, 'A1').parked.key).toBe(PARK_KEY);
+  });
+
+  it('never continues a forged park: parked.by autonomy without its state entry is an unproven line (security L1)', () => {
+    for (const memory of [[], [{ ...parkEntry, task_id: 'OTHER' }], [{ ...parkEntry, kind: 'auto-receive' }]]) {
+      const q = queueWith([parkedBy(AH.AUTONOMY_BY)], { resolved: ['q1'] });
+      const acts = AH.decideHold(q, facts({ memory }));
+      expect(kinds(acts)).toEqual(['unproven:A1']);
+      expect(AH.applyHold(q, acts).done).toEqual([]);
+      expect(AH.holdLine(acts[0])).toMatch(/not continued by itself/);
+    }
+    // A forged park resumed after it is not lifted either.
+    const t = parkedBy(AH.AUTONOMY_BY);
+    (t as any).resumed = [{ reason: 'context', round: 2, time: ago(1) }];
+    expect(AH.decideHold(queueWith([t]), facts())).toEqual([]);
+  });
+
+  it('leaves a held or busy park alone: a receive or merge that runs is never touched (security L2)', () => {
+    const q = queueWith([parkedBy(AH.AUTONOMY_BY)], { resolved: ['q1'] });
+    expect(AH.decideHold(q, pfacts({ busy: ['A1'] }))).toEqual([]);
+    expect(AH.decideHold(q, pfacts({ heldIds: ['A1'] }))).toEqual([]);
+  });
+
   it('keeps waiting while a question is open', () => {
-    expect(AH.decideHold(queueWith([parkedBy(AH.AUTONOMY_BY)]), facts())).toEqual([]);
+    expect(AH.decideHold(queueWith([parkedBy(AH.AUTONOMY_BY)]), pfacts())).toEqual([]);
   });
 
   it('never continues a park by the owner or the orchestrator', () => {
@@ -227,7 +258,7 @@ describe('rule 3: continue on the answer', () => {
 
   it('waits to reclaim when another task took a file meanwhile (never steals)', () => {
     const q = queueWith([parkedBy(AH.AUTONOMY_BY), running('R1')], { resolved: ['q1'] });
-    const acts = AH.decideHold(q, facts());
+    const acts = AH.decideHold(q, pfacts());
     const r = AH.applyHold(q, acts, { now: new Date(NOW).toISOString() });
     expect(r.waits.map((w: any) => w.with)).toEqual(['R1']);
     expect(byId(q, 'A1').parked.reclaim).toMatchObject({ with: 'R1' });
@@ -238,7 +269,7 @@ describe('rule 3: continue on the answer', () => {
     const t = parkedBy(AH.AUTONOMY_BY);
     (t as any).resumed = [{ reason: 'context', round: 2, time: ago(1) }];
     const q = queueWith([t]);
-    const acts = AH.decideHold(q, facts());
+    const acts = AH.decideHold(q, pfacts());
     expect(kinds(acts)).toEqual(['lift:A1']);
     AH.applyHold(q, acts);
     expect(byId(q, 'A1').parked).toBeUndefined();
@@ -261,6 +292,31 @@ describe('rule 4: a hold whose end comes while its file is held elsewhere', () =
   it('ends as today when its files are free, and is not touched while far from its end', () => {
     expect(AH.decideHold(queueWith([held(-1)]), facts())).toEqual([]);
     expect(AH.decideHold(queueWith([held(120), running('R1')]), facts())).toEqual([]);
+  });
+
+  it('the 10 min lookahead: a `to` within it is extended, one just past it is not yet (cicd-RV31 gap L1)', () => {
+    expect(AH.EXPIRE_LOOKAHEAD_MS).toBe(10 * 60_000);
+    expect(kinds(AH.decideHold(queueWith([held(5), running('R1')]), facts()))).toEqual(['expire:H1']);
+    expect(kinds(AH.decideHold(queueWith([held(9.9), running('R1')]), facts()))).toEqual(['expire:H1']);
+    expect(AH.decideHold(queueWith([held(10.5), running('R1')]), facts())).toEqual([]);
+  });
+
+  it('the same `to` again is a NOOP; the extended `to` is a new key (cicd-RV31 gap L1)', () => {
+    const q = queueWith([held(-1), running('R1')]);
+    const [first] = AH.decideHold(q, facts());
+    const memory = [{ ...AU.entryFor(first, { now: NOW }), status: 'done' }];
+    expect(kinds(AH.decideHold(queueWith([held(-1), running('R1')]), facts({ memory })))).toEqual(['noop:H1']);
+    AH.applyHold(q, [first]);
+    // After the extension the hold ends 30 min later: far from its end now, so nothing until that `to` comes near.
+    expect(AH.decideHold(q, facts({ memory }))).toEqual([]);
+    const later = AH.decideHold(q, facts({ memory, now: NOW + 25 * 60_000 }));
+    expect(kinds(later)).toEqual(['expire:H1']);
+    expect(later[0].key).not.toBe(first.key);
+  });
+
+  it('never extends the hold of a held or busy task (security L2)', () => {
+    expect(AH.decideHold(queueWith([held(-1), running('R1')]), facts({ busy: ['H1'] }))).toEqual([]);
+    expect(AH.decideHold(queueWith([held(-1), running('R1')]), facts({ heldIds: ['H1'] }))).toEqual([]);
   });
 });
 

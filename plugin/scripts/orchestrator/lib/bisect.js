@@ -20,8 +20,10 @@
 // chains; here the merges are already on the base, so git's own bisect over the first-parent line is the tool. Its
 // merge-subject reader (lib/pushBatch.js queueIdFromMerge) is shared with lib/undoMerge.js.
 //
-// Pure parts: parseFirstBad, culpritOf, resultLines. The I/O is runBisect (git and the command through spawnSync).
-// Used by: cli/bisect.mjs. Tested in: lib/__tests__/bisect.test.ts (pure), __tests__/queueUndoMerge.test.ts (a seeded repo).
+// Pure parts: parseFirstBad, culpritOf, resultLines, and (BISECT-BASE-1) sharedRed, baseRedHow, confirmOnBase: the base
+// check lib/batchMerge.js runBatch runs before a batch culprit is blamed (BASE-RED). The I/O is runBisect (git and the
+// command through spawnSync).
+// Used by: cli/bisect.mjs, lib/batchMerge.js (confirmOnBase). Tested in: lib/__tests__/bisect.test.ts (pure), __tests__/queueUndoMerge.test.ts (a seeded repo).
 // =============================================================
 'use strict';
 
@@ -257,4 +259,66 @@ function runBisect({ gitRoot, cmd, base = 'main', good = null, bad = null, tasks
   }
 }
 
-module.exports = { DEFAULT_BACK, parseFirstBad, culpritOf, resultLines, runBisect, cleanEnv };
+// ---- BISECT-BASE-1: the base check before a batch culprit search blames a task -----------------------------------------
+// On 16.12 a batch stood 2.3 hours over 6 full gate runs: each round was red on one order-dependent test file that was
+// red on the base too in a full run, and the search blamed each task in turn (gate-red blocks on all three). The search's
+// own base check either ran the red files alone (an order-dependent test is green that way) or was skipped on trusted
+// evidence. confirmOnBase runs between findCulprit and the blame in lib/batchMerge.js runBatch: before a task is named,
+// the base gets ONE run of the same gate (the full-run shape: the same command, test order and shared workers) and the
+// tip's red files are compared with the base's. Red there too is BASE-RED: no task is blamed, so no gate-red block.
+
+/** The test files red on both sides (case and slash folded, as Windows paths differ only in those). Pure. */
+function sharedRed(tipFiles, baseFiles) {
+  const key = (f) => String(f ?? '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  const onBase = new Set((Array.isArray(baseFiles) ? baseFiles : []).map(key));
+  return (Array.isArray(tipFiles) ? tipFiles : []).filter((f) => onBase.has(key(f)));
+}
+
+/** The BASE-RED line: the files, the base, and the next step for the orchestrator. Pure. */
+function baseRedHow(base, files) {
+  const what = files.length ? `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` (+${files.length - 5} more)` : ''}` : 'the full gate';
+  return (
+    `BASE-RED: ${what} red on the base ${short(base)} too under the same gate: the base, not a task, so no task is blamed. ` +
+    'Fix or quarantine the test on the base, then merge the batch again.'
+  );
+}
+
+/**
+ * The base check before a culprit is named (BISECT-BASE-1). `c` is lib/batchMerge.js findCulprit's result. When it names
+ * no task, or its own search already proved the base red (atBase) or green under the full gate (baseChecked), it is
+ * returned as is, with no run. Otherwise `gate(base)` runs once (memo: a Map the caller keeps across rounds, keyed by the
+ * base sha, so one batch pays it once) and:
+ *   - green: the blame stands (base green for the same files), baseChecked;
+ *   - no verdict (notRun): nobody is blamed (a green base is not proven), notRun;
+ *   - red with a tip red file among the base's red files, or with either list unknown: BASE-RED, atBase, no task;
+ *   - red on other files only: the tip's files are green on the base, so the blame stands.
+ * Pure apart from the gate it is given.
+ * @param {object} c findCulprit's result
+ * @param {{ base: string, gate: (sha: string) => { ok: boolean, files?: string[], notRun?: string|null },
+ *   tipFiles?: string[], memo?: Map<string, object>, log?: (line: string) => void }} o
+ * @returns {object} c, or c with the verdict of the base check (id null on BASE-RED or no verdict)
+ */
+function confirmOnBase(c, { base, gate, tipFiles = [], memo = null, log = () => {} }) {
+  if (!c?.id || c.atBase || c.baseChecked || typeof gate !== 'function') return c;
+  const cached = memo?.get(base);
+  const r = cached ?? gate(base);
+  if (!cached) memo?.set(base, r);
+  const fullRuns = (c.fullRuns ?? 0) + (cached ? 0 : 1);
+  if (r?.ok) return { ...c, fullRuns, baseChecked: true, how: `${c.how}; the base ${short(base)} is green under the same gate` };
+  if (!r || r.notRun)
+    return {
+      id: null, index: -1, runs: c.runs ?? 0, fullRuns, notRun: true,
+      how: `the base check on ${short(base)} (same gate) did not complete (no verdict), so ${c.id} is not blamed`,
+    };
+  const tip = Array.isArray(tipFiles) ? tipFiles : [];
+  const onBase = Array.isArray(r.files) ? r.files : [];
+  const both = sharedRed(tip, onBase);
+  if (tip.length && onBase.length && !both.length)
+    return { ...c, fullRuns, how: `${c.how}; its red files are green on the base ${short(base)} (the base is red on other files)` };
+  const files = both.length ? both : tip.length ? tip : onBase;
+  const how = baseRedHow(base, files);
+  log(how);
+  return { id: null, index: -1, runs: c.runs ?? 0, fullRuns, atBase: true, baseRed: true, baseFiles: files, cleared: c.id, how };
+}
+
+module.exports = { DEFAULT_BACK, parseFirstBad, culpritOf, resultLines, runBisect, cleanEnv, sharedRed, baseRedHow, confirmOnBase };

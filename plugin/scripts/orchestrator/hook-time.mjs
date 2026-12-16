@@ -157,6 +157,7 @@ async function main() {
     agent_id: input.agent.id ?? null,
     agent_type: require('./lib/projectRoot.js').bareAgentType(input.agent.type) ?? null, // bare name: "ravenseat:track" is logged as "track"
   };
+  Object.assign(row, T.runSettingsFor?.({ agentType: input.agent.type, root: input.cwd || process.cwd(), hookEffort: input.effort?.level ?? null, observedTtl: stat?.cache_ttl ?? null }));
   if (event === 'done' && stat) {
     const { track: _track, ...counts } = stat;
     row.cumulative = true;
