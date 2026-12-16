@@ -698,18 +698,10 @@ export async function cmdFill() {
   for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
   { const su = L.spaceUse(read()); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
   if (reclaimed.length) console.log(`CLAIMED AGAIN (continue asked, files free now; off hold): ${reclaimed.join(', ')}`); // PARK-RELEASE-1
-  // PARK-REENTRY-1: each reclaimed task's branch is brought up to date (clean) or gets its conflict recorded, now.
-  if (reclaimed.length) {
-    const rq = read();
-    for (const id of reclaimed) {
-      const o = rq.tasks.find((x) => x.id === id);
-      const branch = o ? (o.branch ?? branchFor(id)) : null;
-      if (!o || !branchInfo(branch).exists) continue;
-      const wt = PR.holderOf(require('./lib/conflictPredict.js').makeRunner(GIT_ROOT), branch);
-      const same = (p, q) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() === path.resolve(q).toLowerCase() : path.resolve(p) === path.resolve(q));
-      reentryFor(o, rq.tasks, branch, wt, !!wt && same(wt, GIT_ROOT));
-    }
-  }
+  // PARK-REENTRY-1: each reclaimed task's branch is brought up to date (clean) or gets its conflict recorded, now; so is
+  // every other task a park left marked (a pulse's auto-continue only marks: it runs under the queue lock).
+  const marked = read().tasks.filter((x) => x.reentry && !reclaimed.includes(x.id)).map((x) => x.id);
+  if (reclaimed.length || marked.length) reenterTasks([...reclaimed, ...marked]);
   for (const l of L.releasedLines(read().tasks, { cli: CLI })) console.log(l); // PARK-RELEASE-1
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
@@ -1163,6 +1155,35 @@ function reentryFor(o, tasks, branch, worktree, onMain = false) {
   });
   PR.applyOutcome(o, out);
   return out;
+}
+
+/**
+ * PARK-REENTRY-1 fix round 1 (M1): the re-entry for tasks taken back from a park outside resume: fill's reclaim, fill's
+ * catch-up of the marked ones (a pulse's auto-continue only marks, under the queue lock) and `ravenseat continue`
+ * (cli/projects.mjs). Only a task in review or running with the marker (or just reclaimed), a branch that exists and
+ * no live attempt (an agent at work is never moved under its feet). Runs after the queue lock. Never throws.
+ * @param {string[]} ids
+ */
+export function reenterTasks(ids) {
+  try {
+    const q = read();
+    const rows = attemptRows(q.tasks);
+    const run = require('./lib/conflictPredict.js').makeRunner(GIT_ROOT);
+    const same = (p, r) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() === path.resolve(r).toLowerCase() : path.resolve(p) === path.resolve(r));
+    for (const id of [...new Set(ids ?? [])]) {
+      const o = q.tasks.find((x) => x.id === id);
+      if (!o || !['review', 'running'].includes(o.status) || runningAttempt(o, rows)) continue;
+      const branch = o.branch ?? branchFor(id);
+      if (!branchInfo(branch).exists) continue;
+      // A conflict already recorded for this same branch tip and base tip: nothing new to say every fill.
+      const mc = o.merge_conflict;
+      if (mc?.source === 'reentry' && mc.tip_sha === git(['rev-parse', `refs/heads/${branch}`]) && mc.base_sha === git(['rev-parse', BASE])) continue;
+      const wt = PR.holderOf(run, branch);
+      reentryFor(o, q.tasks, branch, wt, !!wt && same(wt, GIT_ROOT));
+    }
+  } catch (e) {
+    console.log(`NOTE: the re-entry sync failed (${e?.message ?? e}); the branches are left as they are.`);
+  }
 }
 
 /** `ravenseat resume` (the usage is at the top of queue.mjs). */

@@ -641,4 +641,40 @@ describe('PARK-REENTRY-1: the re-entry check and sync against a temporary repo',
     PR.applyOutcome(o, out);
     expect(o.reentry).toBeTruthy();
   });
+
+  // Fix round 1 (L2): through the real entry, so a broken wiring fails here (cli/projects.mjs cmdContinue ->
+  // cli/run.mjs reenterTasks -> parkReentry.js).
+  it('ravenseat continue on a parked review task: SYNCED, and the branch has B\'s change', () => {
+    const root = reentryRepo();
+    mergeB(root, 9);
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-reentry-cli-'));
+    temporary.push(folder);
+    const data = path.join(folder, 'data');
+    fs.mkdirSync(data, { recursive: true });
+    const created = new Date(Date.now() - 86_400_000).toISOString();
+    const parked = { by: 'owner', at: created, reason: 'set aside' };
+    fs.writeFileSync(
+      path.join(data, 'queue.json'),
+      JSON.stringify({
+        created, limits: {}, next_migr: 3600, resolved: [],
+        tasks: [{ ...taskA({ parked }), migr_tens: 0, added_at: created, started: created, scratchpad: path.join(folder, 'scratch') }],
+      }),
+    );
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({}));
+    const env = {
+      ...cleanEnv(),
+      GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid', GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
+      QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root,
+      QUEUE_TIME_LOG: path.join(data, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'), QUEUE_GIT_VERSION: '',
+    };
+    const r = spawnSync(process.execPath, [QUEUE, 'continue', 'A', '--by', 'owner'], { encoding: 'utf8', env, cwd: root, windowsHide: true });
+    expect(r.stderr ?? '').not.toMatch(/Error/);
+    expect(r.stdout).toContain('Off hold: A');
+    expect(r.stdout).toMatch(/SYNCED A: 1 file\(s\) from main /);
+    expect(git(root, 'show', 'queue/A:lib/a.js')).toContain('ten (B)');
+    const a = JSON.parse(fs.readFileSync(path.join(data, 'queue.json'), 'utf8')).tasks[0];
+    expect(a.parked).toBeUndefined();
+    expect(a.reentry).toBeUndefined();
+  });
 });
