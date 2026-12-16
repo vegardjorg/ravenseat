@@ -1034,6 +1034,18 @@ function park(queue, ids, { by, reason = null, to = null, now = new Date().toISO
 }
 
 /**
+ * PARK-REENTRY-1: lifts a park. A task with a branch (running or review) gets the re-entry marker, so its next resume
+ * (or fill's reclaim) checks the branch against the base first (lib/parkReentry.js). Mutates the task.
+ */
+function liftPark(o, now, by) {
+  delete o.parked;
+  if (o.branch || o.status === 'running' || o.status === 'review') {
+    const at = typeof now === 'number' ? new Date(now).toISOString() : String(now);
+    require('../parkReentry.js').markReentry(o, { at, by });
+  }
+}
+
+/**
  * Takes tasks off hold (queue.mjs continue). Unknown ids are errors (nothing is changed); one that was not parked is reported.
  * A task held in review is continued only by the owner or the orchestrator (`by`; an agent is refused, all or nothing).
  * @returns {{ error: string[], still?: string[], notParked?: string[], waits?: { id: string, with: string, text: string, soft?: boolean }[] }} (`waits` only when a file is taken; `soft`: AUTO-PARK-2, under locks.mode soft a held review task is continued anyway and is in `still` too)
@@ -1069,7 +1081,7 @@ function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {})
       const k = split ? split.hard : claimConflict(o, tasks);
       if (!k && split?.soft.length) {
         const s = split.soft[0];
-        delete o.parked;
+        liftPark(o, now, 'continue');
         still.push(id);
         waits.push({ id, with: s.with, text: s.text, soft: true });
         continue;
@@ -1079,12 +1091,12 @@ function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {})
         waits.push({ id, with: k.with, text: k.text });
         continue;
       }
-      delete o.parked;
+      liftPark(o, now, 'continue');
       still.push(id);
       continue;
     }
     // A waiting or proposed task: an ordinary waiting task again; its blockers name an owner that holds a file.
-    delete o.parked;
+    liftPark(o, now, 'continue');
     still.push(id);
     const k = claimConflict(o, tasks);
     if (k) waits.push({ id, with: k.with, text: k.text });
@@ -1121,7 +1133,7 @@ function reclaimReady(queue, now = Date.now()) {
     if (o.status !== RH.HOLD_STATUS || !o.parked?.reclaim || !parkedNow(o, now)) continue;
     // PARK-UNBLOCK-3 item 5: the same split as proceed: under soft locks only a hard conflict keeps it waiting.
     if (locksMode() === 'soft' ? claimConflictParts(o, tasks).hard : claimConflict(o, tasks)) continue;
-    delete o.parked;
+    liftPark(o, now, 'reclaim');
     out.push(o.id);
   }
   return out;

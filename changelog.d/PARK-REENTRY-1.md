@@ -1,0 +1,1 @@
+Fixed: a parked task that comes back (resume, fill's reclaim) gets the base merged into its branch when the trial merge is clean, or its next round names the conflicting files and merge --batch leaves it out; a worktree with uncommitted changes is never touched.

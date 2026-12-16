@@ -37,6 +37,8 @@ const GB = require('./lib/gitSurfaceBaseline.js');
 // The git pre-push hook that stops a push from a track worktree (owner decision B1): installed, or removed when
 // agentPushBlock.enabled is false, next to the baseline. The baseline never counts it (lib/agentPushBlock.js).
 const APB = require('./lib/agentPushBlock.js');
+// PARK-REENTRY-1: a task back from a park comes back on an up-to-date branch (resume, fill's reclaim).
+const PR = require('./lib/parkReentry.js');
 const GI = require('./lib/gitIdentity.js');
 
 // FEEDBACK #67 (fb2 WIRE): THE MACHINE IS FULL names what uses the memory, like the LOAD line (loadGuard.topProcesses).
@@ -696,6 +698,18 @@ export async function cmdFill() {
   for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
   { const su = L.spaceUse(read()); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
   if (reclaimed.length) console.log(`CLAIMED AGAIN (continue asked, files free now; off hold): ${reclaimed.join(', ')}`); // PARK-RELEASE-1
+  // PARK-REENTRY-1: each reclaimed task's branch is brought up to date (clean) or gets its conflict recorded, now.
+  if (reclaimed.length) {
+    const rq = read();
+    for (const id of reclaimed) {
+      const o = rq.tasks.find((x) => x.id === id);
+      const branch = o ? (o.branch ?? branchFor(id)) : null;
+      if (!o || !branchInfo(branch).exists) continue;
+      const wt = PR.holderOf(require('./lib/conflictPredict.js').makeRunner(GIT_ROOT), branch);
+      const same = (p, q) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() === path.resolve(q).toLowerCase() : path.resolve(p) === path.resolve(q));
+      reentryFor(o, rq.tasks, branch, wt, !!wt && same(wt, GIT_ROOT));
+    }
+  }
   for (const l of L.releasedLines(read().tasks, { cli: CLI })) console.log(l); // PARK-RELEASE-1
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
@@ -1123,6 +1137,34 @@ function claimRefusal(o, tasks) {
   return require('./lib/logic/conflicts.js').resumeClaimRefusal(o, tasks);
 }
 
+/**
+ * PARK-REENTRY-1: the re-entry of one task back from a park (lib/parkReentry.js reenter): prints its line, writes the
+ * outcome on the task in the queue (and on `o`, so the brief made after this sees merge_conflict) and returns it.
+ * `onMain`: the branch is checked out in the main checkout, which is never touched (a note, nothing else). Fail open:
+ * an error is a note, never a stop.
+ */
+function reentryFor(o, tasks, branch, worktree, onMain = false) {
+  if (onMain) {
+    console.log(`NOTE ${o.id}: ${branch} is checked out in the main checkout; the re-entry sync never touches it.`);
+    return null;
+  }
+  let out;
+  try {
+    const run = require('./lib/conflictPredict.js').makeRunner(GIT_ROOT);
+    out = PR.reenter({ run, task: o, tasks, base: BASE, branch, worktree, prefix: CONFIG.branchPrefix ?? 'queue/', cli: CLI });
+  } catch (e) {
+    console.log(`NOTE ${o.id}: the re-entry check failed (${e?.message ?? e}); the branch is left as it is.`);
+    return null;
+  }
+  for (const l of out.lines) console.log(l);
+  edit((q) => {
+    const x = q.tasks.find((y) => y.id === o.id);
+    if (x) PR.applyOutcome(x, out);
+  });
+  PR.applyOutcome(o, out);
+  return out;
+}
+
 /** `ravenseat resume` (the usage is at the top of queue.mjs). */
 export function cmdResume() {
   // ---- Adoption: the mission for a NEW agent that continues a track on the same branch (fix round or continuation) ----
@@ -1390,6 +1432,10 @@ export function cmdResume() {
   const worktrees = (git(['worktree', 'list', '--porcelain']) ?? '').split(/\r?\n\r?\n/);
   const holder = worktrees.find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${branch}`));
   const holderPath = holder ? holder.split(/\r?\n/)[0].replace(/^worktree /, '') : null;
+  // PARK-REENTRY-1 (lib/parkReentry.js): a task back from a park or a release gets its branch checked against the base
+  // first: clean = the base merged in (never a worktree with uncommitted changes), conflict = merge_conflict on the task,
+  // so the brief names the paths. The main checkout is never touched.
+  const reentry = PR.needsReentry(o) ? reentryFor(o, queue.tasks, branch, holder ? holderPath : null, holder === worktrees[0]) : null;
   // The gates the round reruns before it reports: the quick gates and the task's done command.
   const gates = { quick: CONTROLS.commandsOf(CONFIG.gates?.quick), done: o.done_when ? String(o.done_when) : null };
   // ---- Continuation first (lib/fixRound.js): the agent that delivered gets only the fix list, when it is still
@@ -1419,6 +1465,7 @@ export function cmdResume() {
   });
   if (mode.mode === 'continue') {
     const work = L.fixWorkLines({ o, reviewFiles, doneCheck, gateCheck, base: BASE, branch });
+    if (reentry?.state === 'synced') work.unshift(`${reentry.lines[0]} Your worktree moved with it; build on it.`, '');
     if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
@@ -1547,7 +1594,10 @@ export function cmdResume() {
   }
   const prompt = path.join(scratch, `prompt-${trackId}.md`);
   const adjusted = L.resumePromptAdjust(fs.readFileSync(prompt, 'utf8'), { trackId, branch, base: BASE });
-  fs.writeFileSync(prompt, adjusted.text);
+  // PARK-REENTRY-1: a fix round's brief names a re-entry conflict through merge_conflict (fixWorkLines); a context round
+  // gets the same lines at the end of its prompt.
+  const reentryPrompt = reason === 'fix' ? [] : PR.promptLines(o, { base: BASE, branch });
+  fs.writeFileSync(prompt, reentryPrompt.length ? `${adjusted.text.replace(/\s*$/, '\n')}${reentryPrompt.join('\n')}\n` : adjusted.text);
   // IN-16: the gone agent's uncommitted work goes on the branch BEFORE its attempt ends, so a failed commit changes nothing.
   const deadWorktree = dead && holder && holder !== worktrees[0] ? holderPath : null;
   if (dead && deadWorktree && CONFIG.resume?.saveUncommitted !== false) {

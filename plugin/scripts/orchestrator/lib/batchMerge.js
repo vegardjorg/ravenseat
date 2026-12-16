@@ -294,6 +294,9 @@ function eligibility(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
   if (RH.mergeHeld(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
+  // PARK-REENTRY-1: back from a park with a conflict with the base (lib/parkReentry.js): its conflict round first, then solo.
+  const reentry = require('./parkReentry.js').batchReason(o, { into: f.into ?? 'the base' });
+  if (reentry) return no(reentry);
   // DELIVERY-STATE-1: a gate that is off, green or stale on the tip does not stand in for the receive.
   const unreceived = awaitingReceiveReason(o);
   if (unreceived) return no(unreceived);

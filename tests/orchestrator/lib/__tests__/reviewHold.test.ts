@@ -123,7 +123,10 @@ describe('park and continue on a task in review', () => {
     const c = L.continue(queue, ['R-1'], { by: 'owner' });
     expect(c.error).toEqual([]);
     expect(c.still).toEqual(['R-1']);
-    expect(queue.tasks[0]).toEqual(before);
+    // PARK-REENTRY-1: the only trace is the re-entry marker, so the next resume checks the branch against the base.
+    const { reentry, ...back } = queue.tasks[0];
+    expect(back).toEqual(before);
+    expect(reentry).toMatchObject({ by: 'continue' });
   });
 
   it('the hold ends by itself at the --to date', () => {
