@@ -166,6 +166,34 @@ describe('acceptance 1: a clean check brings the base onto the branch as a merge
   });
 });
 
+describe('HF2-PARK (A3): a reviewed task is never stranded by the sync, and an unknown worktree is never moved', () => {
+  it('sync false (a task in review outside resume): a clean check is deferred, no commit and no ref move; the marker goes', () => {
+    const g = fakeGit();
+    const o: any = taskA({ reentry: { at: NOW_ISO, by: 'continue' }, review_sha: TIP, gate_check: { ok: true, tip: TIP }, merge_conflict: reentryConflict });
+    const out = PR.reenter({ run: g.run, task: o, tasks: [o], base: 'main', branch: 'queue/A', sync: false });
+    expect(out.state).toBe('deferred');
+    expect(out.lines).toEqual([expect.stringMatching(/^CHECKED A: main changed 1 of its file\(s\) .*the merge takes them in\. The reviewed branch is left as it is/)]);
+    expect(g.did('commit-tree') || g.did('update-ref') || g.did('worktree')).toBe(false);
+    PR.applyOutcome(o, out);
+    expect(o.reentry).toBeUndefined();
+    expect(o.merge_conflict).toBeUndefined();
+    expect(o.review_sha).toBe(TIP);
+  });
+  it('sync false still records a conflict (no ref is moved for one anyway)', () => {
+    const g = fakeGit({ trial: { code: 1, stdout: `${TREE}\0lib/a.js\0` } });
+    expect(PR.reenter({ run: g.run, task: taskA(), tasks: [], base: 'main', branch: 'queue/A', sync: false }).state).toBe('conflict');
+  });
+  it('holderOf fails closed: a worktree list that cannot be read throws, and reenter syncs nothing', () => {
+    const g = fakeGit();
+    const run = (args: string[]) => (args.includes('worktree') ? { code: 128, stdout: '' } : g.run(args));
+    expect(() => PR.holderOf(run, 'queue/A')).toThrow(/worktree list failed/);
+    const out = PR.reenter({ run, task: taskA(), tasks: [], base: 'main', branch: 'queue/A' });
+    expect(out.state).toBe('error');
+    expect(out.lines[0]).toMatch(/^NOTE A: git worktree list failed.*the branch is left as it is\./);
+    expect(g.did('commit-tree') || g.did('update-ref')).toBe(false);
+  });
+});
+
 describe('acceptance 2: a conflict names the paths in the brief and keeps the task out of merge --batch', () => {
   it('reenter: the CONFLICT line names the path; the branch is not moved; merge_conflict gets source reentry', () => {
     const g = fakeGit({ trial: { code: 1, stdout: `${TREE}\0lib/a.js\0` } });

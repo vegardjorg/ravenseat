@@ -10,7 +10,8 @@
 //   - clean: the base is merged into the branch (syncBranch) as a merge commit made from the trial tree, never a rebase,
 //     a force or a push. A branch no worktree holds moves by update-ref (with the old tip as the guard); a branch held
 //     by a clean worktree moves by `git merge --ff-only` there, so its files follow. A worktree with uncommitted changes
-//     (untracked files too) is never touched;
+//     (untracked files too) is never touched. HF2-PARK: outside resume a task in review is checked only (`deferred`),
+//     never synced, so its recorded review and green gate stay on its tip;
 //   - conflict: merge_conflict on the task (the same record a stopped merge writes, conflictPredict.js
 //     mergeConflictContext) with `source: 'reentry'`, so the fix round brief names the paths (logic/resume.js
 //     fixWorkLines) and `merge --batch` leaves the task out with the reason (batchMerge.js eligibility, batchReason).
@@ -53,12 +54,14 @@ function needsReentry(o, now = Date.now()) {
 }
 
 /**
- * The worktree that has `branch` checked out (from `git worktree list --porcelain`), or null.
+ * The worktree that has `branch` checked out (from `git worktree list --porcelain`), or null when none has.
+ * HF2-PARK: fail closed. A list that cannot be read throws, so no caller takes "unknown" for "not checked out" and
+ * moves the ref of a branch a worktree holds (update-ref under a checked-out worktree).
  * @param {(args: string[]) => { code: number|null, stdout: string }} run conflictPredict.js makeRunner
  */
 function holderOf(run, branch) {
   const r = run(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
-  if (r.code !== 0) return null;
+  if (r.code !== 0) throw new Error('git worktree list failed, so the worktree that holds the branch is unknown');
   for (const block of String(r.stdout ?? '').split(/\r?\n\r?\n/)) {
     const rows = block.split(/\r?\n/);
     if (rows.includes(`branch refs/heads/${branch}`)) return (rows[0] ?? '').replace(/^worktree /, '') || null;
@@ -156,9 +159,13 @@ function conflictRecord({ run, check, task, tasks = [], base, branch, prefix = '
 /**
  * The whole re-entry for one task: the check, then the sync (clean) or the conflict record. Changes the branch only on
  * a clean check and a clean (or no) worktree; the queue is changed by the caller with applyOutcome.
+ * HF2-PARK (A3): `sync: false` checks only. A clean check is then `deferred`: the branch is left as it is and the merge
+ * takes the base in (its trial merge is clean). cli/run.mjs passes it for a task in review outside resume: a sync
+ * commit there made the recorded review (review_sha) and the green gate (gate_check.tip) stale with no new delivery to
+ * receive, so the task could neither merge nor come back by itself. Resume syncs, as its round is received anew.
  * @returns {{ id: string, state: string, lines: string[], check: object, sync?: object, conflict?: object }}
  */
-function reenter({ run, task, tasks = [], base, branch, worktree, prefix = 'queue/', now = new Date(), cli = 'ravenseat' }) {
+function reenter({ run, task, tasks = [], base, branch, worktree, prefix = 'queue/', now = new Date(), cli = 'ravenseat', sync: move = true }) {
   const id = task.id;
   const check = reentryCheck({ run, base, branch });
   if (check.state === 'error')
@@ -179,7 +186,22 @@ function reenter({ run, task, tasks = [], base, branch, worktree, prefix = 'queu
       ],
     };
   }
-  const wt = worktree === undefined ? holderOf(run, branch) : worktree;
+  if (!move)
+    return {
+      id,
+      state: 'deferred',
+      check,
+      lines: [
+        `CHECKED ${id}: ${base} changed ${check.overlap.length} of its file(s) since it was parked; the trial merge is clean, ` +
+          `so the merge takes them in. The reviewed branch is left as it is (a sync commit would make its review stale).`,
+      ],
+    };
+  let wt;
+  try {
+    wt = worktree === undefined ? holderOf(run, branch) : worktree;
+  } catch (e) {
+    return { id, state: 'error', check, lines: [`NOTE ${id}: ${e?.message ?? e}; the branch is left as it is.`] };
+  }
   const sync = syncBranch({ run, check, id, base, branch, worktree: wt });
   if (sync.synced)
     return { id, state: 'synced', check, sync, lines: [`SYNCED ${id}: ${check.overlap.length} file(s) from ${base} (merge commit ${short(sync.sha)} on ${branch}).`] };
@@ -199,13 +221,13 @@ function reenter({ run, task, tasks = [], base, branch, worktree, prefix = 'queu
 }
 
 /**
- * Writes the outcome on the task (inside the caller's queue edit). Up to date or synced: the marker and a re-entry
- * conflict record are cleared. Conflict: the record replaces a re-entry one (a conflict a real merge recorded is kept).
- * Dirty or an error: unchanged, so the next resume checks again. Mutates `x`.
+ * Writes the outcome on the task (inside the caller's queue edit). Up to date, synced or deferred (a clean check left to
+ * the merge): the marker and a re-entry conflict record are cleared. Conflict: the record replaces a re-entry one (a
+ * conflict a real merge recorded is kept). Dirty or an error: unchanged, so the next resume checks again. Mutates `x`.
  */
 function applyOutcome(x, outcome) {
   if (!x || !outcome) return x;
-  if (outcome.state === 'up-to-date' || outcome.state === 'synced') {
+  if (outcome.state === 'up-to-date' || outcome.state === 'synced' || outcome.state === 'deferred') {
     delete x.reentry;
     if (x.merge_conflict?.source === 'reentry') delete x.merge_conflict;
   } else if (outcome.state === 'conflict' && outcome.conflict) {

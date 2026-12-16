@@ -1130,20 +1130,49 @@ function claimRefusal(o, tasks) {
 }
 
 /**
+ * HF2-PARK (A4): a resume never runs an agent on a task whose park still releases its files (conflicts.js parkedRelease:
+ * effectiveClaims empty, so another task could claim and write the same file). An owner's or orchestrator's park in
+ * force refuses, as merge does (reviewHold.js mergeRefusal): `continue` first. Null when the resume may go ahead; then
+ * liftParkOnResume drops any park left (a queue-made park, one waiting to reclaim, an expired one) under the lock.
+ */
+function parkRefusal(o) {
+  const C = require('./lib/logic/conflicts.js');
+  if (!o?.parked || o.parked.reclaim || C.isAutoPark(o) || !C.parkedRelease(o)) return null;
+  return `${o.id} is parked by ${o.parked.by ?? '?'} (its files are released): a parked task does not resume. ${CLI} continue ${o.id} first, then resume it. Nothing was done.`;
+}
+
+/** HF2-PARK (A4): inside the resume's locked edit: refuse a park in force (parkRefusal), else drop the park. Mutates x. */
+function liftParkOnResume(x, round, reason) {
+  if (!x?.parked) return;
+  const refused = parkRefusal(x);
+  if (refused) die(refused);
+  x.remarks = [...(x.remarks ?? []), `${new Date().toISOString()} park by ${x.parked.by ?? '?'} lifted: ${reason} round ${round} resumed it`];
+  delete x.parked;
+}
+
+/**
  * PARK-REENTRY-1: the re-entry of one task back from a park (lib/parkReentry.js reenter): prints its line, writes the
  * outcome on the task in the queue (and on `o`, so the brief made after this sees merge_conflict) and returns it.
  * `onMain`: the branch is checked out in the main checkout, which is never touched (a note, nothing else). Fail open:
  * an error is a note, never a stop.
+ * HF2-PARK (A3): `sync` false checks only (parkReentry.js reenter: a clean check is deferred to the merge). A task a
+ * receive or merge run works on now (guards.js liveBusyIds), or any task while a batch merge runs or the busy reading
+ * failed, is not touched at all (fail closed): its marker stays, so the next fill or resume checks it again.
  */
-function reentryFor(o, tasks, branch, worktree, onMain = false) {
+function reentryFor(o, tasks, branch, worktree, onMain = false, { sync = true } = {}) {
   if (onMain) {
     console.log(`NOTE ${o.id}: ${branch} is checked out in the main checkout; the re-entry sync never touches it.`);
+    return null;
+  }
+  const busyWhy = reentryBusy(o.id, tasks);
+  if (busyWhy) {
+    console.log(`NOTE ${o.id}: ${busyWhy}; the re-entry check waits, and the branch is left as it is.`);
     return null;
   }
   let out;
   try {
     const run = require('./lib/conflictPredict.js').makeRunner(GIT_ROOT);
-    out = PR.reenter({ run, task: o, tasks, base: BASE, branch, worktree, prefix: CONFIG.branchPrefix ?? 'queue/', cli: CLI });
+    out = PR.reenter({ run, task: o, tasks, base: BASE, branch, worktree, prefix: CONFIG.branchPrefix ?? 'queue/', cli: CLI, sync });
   } catch (e) {
     console.log(`NOTE ${o.id}: the re-entry check failed (${e?.message ?? e}); the branch is left as it is.`);
     return null;
@@ -1158,10 +1187,30 @@ function reentryFor(o, tasks, branch, worktree, onMain = false) {
 }
 
 /**
+ * HF2-PARK (A3): why the re-entry must not move this task's branch now, or null. A receive or merge run on it, a batch
+ * merge (it may take any task in review), or a busy reading that failed (fail closed). Never throws.
+ */
+function reentryBusy(id, tasks) {
+  try {
+    const G = require('./lib/logic/guards.js');
+    const busy = G.liveBusyIds({ folder: FOLDER, fresh: true, known: (tasks ?? []).map((x) => x.id) });
+    const failed = G.busyErrorLine();
+    if (failed) return `the busy check could not read everything (${failed})`;
+    if (busy.has(id)) return 'a receive or merge runs for it now';
+    if (busy.has('--batch')) return 'a batch merge runs now';
+    return null;
+  } catch (e) {
+    return `the busy check failed (${e?.message ?? e})`;
+  }
+}
+
+/**
  * PARK-REENTRY-1 fix round 1 (M1): the re-entry for tasks taken back from a park outside resume: fill's reclaim, fill's
  * catch-up of the marked ones (a pulse's auto-continue only marks, under the queue lock) and `ravenseat continue`
  * (cli/projects.mjs). Only a task in review or running with the marker (or just reclaimed), a branch that exists and
  * no live attempt (an agent at work is never moved under its feet). Runs after the queue lock. Never throws.
+ * HF2-PARK (A3): a task in review is checked only, never synced here (reentryFor `sync` false): no new delivery follows
+ * to receive, so a sync commit would leave its review and gate stale for good. Its resume syncs.
  * @param {string[]} ids
  */
 export function reenterTasks(ids) {
@@ -1178,8 +1227,14 @@ export function reenterTasks(ids) {
       // A conflict already recorded for this same branch tip and base tip: nothing new to say every fill.
       const mc = o.merge_conflict;
       if (mc?.source === 'reentry' && mc.tip_sha === git(['rev-parse', `refs/heads/${branch}`]) && mc.base_sha === git(['rev-parse', BASE])) continue;
-      const wt = PR.holderOf(run, branch);
-      reentryFor(o, q.tasks, branch, wt, !!wt && same(wt, GIT_ROOT));
+      let wt;
+      try {
+        wt = PR.holderOf(run, branch);
+      } catch (e) {
+        console.log(`NOTE ${id}: ${e?.message ?? e}; the branch is left as it is.`); // fail closed (HF2-PARK)
+        continue;
+      }
+      reentryFor(o, q.tasks, branch, wt, !!wt && same(wt, GIT_ROOT), { sync: o.status !== 'review' });
     }
   } catch (e) {
     console.log(`NOTE: the re-entry sync failed (${e?.message ?? e}); the branches are left as they are.`);
@@ -1229,6 +1284,8 @@ export function cmdResume() {
   // so two resumes at the same time cannot both claim the same file.
   const early = claimRefusal(o, queue.tasks);
   if (early) die(early);
+  const parkedNo = parkRefusal(o);
+  if (parkedNo) die(parkedNo);
   for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(o, queue.tasks, { what: 'resumes' })) console.log(l);
   // The reviewers' findings become items on the task now, before the fix round (lib/reviewItems.js): what the
   // orchestrator leaves out of the findings file is then still on the task, and done waits for it. Never a stop.
@@ -1459,13 +1516,30 @@ export function cmdResume() {
     if (path.resolve(roundFindings) !== path.resolve(findingsFile)) fs.copyFileSync(findingsFile, roundFindings);
   }
   // The worktrees: which one holds the branch (the old agent's, when it is still there). The main checkout is never it.
-  const worktrees = (git(['worktree', 'list', '--porcelain']) ?? '').split(/\r?\n\r?\n/);
+  const worktreeList = git(['worktree', 'list', '--porcelain']);
+  const worktrees = (worktreeList ?? '').split(/\r?\n\r?\n/);
   const holder = worktrees.find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${branch}`));
   const holderPath = holder ? holder.split(/\r?\n/)[0].replace(/^worktree /, '') : null;
+  // IN-16: the gone agent's uncommitted work goes on the branch BEFORE its attempt ends, so a failed commit changes nothing.
+  // HF2-PARK (A3): before the re-entry check too, so a dead agent's dirty worktree no longer skips the sync, and the
+  // plateau tip below is read after both.
+  const deadWorktree = dead && holder && holder !== worktrees[0] ? holderPath : null;
+  if (dead && deadWorktree && CONFIG.resume?.saveUncommitted !== false) {
+    const saved = saveUncommitted(deadWorktree, id);
+    if (saved.error) die(`${id}: could not save the gone agent's uncommitted work in ${deadWorktree}: ${saved.error}. Nothing changed.`);
+    if (saved.files)
+      console.log(`Saved ${saved.files} uncommitted file(s) in ${deadWorktree} as one WIP commit on ${branch} (${saved.sha.slice(0, 12)}).`);
+  }
   // PARK-REENTRY-1 (lib/parkReentry.js): a task back from a park or a release gets its branch checked against the base
   // first: clean = the base merged in (never a worktree with uncommitted changes), conflict = merge_conflict on the task,
-  // so the brief names the paths. The main checkout is never touched.
-  const reentry = PR.needsReentry(o) ? reentryFor(o, queue.tasks, branch, holder ? holderPath : null, holder === worktrees[0]) : null;
+  // so the brief names the paths. The main checkout is never touched. HF2-PARK: a worktree list that could not be read
+  // passes `undefined`, so parkReentry.js reads it itself and fails closed (never an update-ref under a worktree).
+  const reentry = PR.needsReentry(o)
+    ? reentryFor(o, queue.tasks, branch, worktreeList == null ? undefined : holder ? holderPath : null, worktreeList != null && holder === worktrees[0])
+    : null;
+  // HF2-PARK (A3): the plateau tip is the tip this round starts from (after the WIP save and the sync), so the next
+  // round's "committed nothing" check compares with it and not with the tip before the orchestrator's own commits.
+  if (plateauFields.tip) plateauFields = { ...plateauFields, tip: git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) || plateauFields.tip };
   // The gates the round reruns before it reports: the quick gates and the task's done command.
   const gates = { quick: CONTROLS.commandsOf(CONFIG.gates?.quick), done: o.done_when ? String(o.done_when) : null };
   // ---- Continuation first (lib/fixRound.js): the agent that delivered gets only the fix list, when it is still
@@ -1520,6 +1594,7 @@ export function cmdResume() {
       // CLAIM-SSOT-1: the claim check under the queue lock (nothing is written on a refusal).
       const refused = claimRefusal(x, q.tasks);
       if (refused) die(refused);
+      liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
       // The report that exists now has been dealt with; the continued agent's next report is the new delivery.
       if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
       if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
@@ -1629,14 +1704,6 @@ export function cmdResume() {
   // gets the same lines at the end of its prompt.
   const reentryPrompt = reason === 'fix' ? [] : PR.promptLines(o, { base: BASE, branch });
   fs.writeFileSync(prompt, reentryPrompt.length ? `${adjusted.text.replace(/\s*$/, '\n')}${reentryPrompt.join('\n')}\n` : adjusted.text);
-  // IN-16: the gone agent's uncommitted work goes on the branch BEFORE its attempt ends, so a failed commit changes nothing.
-  const deadWorktree = dead && holder && holder !== worktrees[0] ? holderPath : null;
-  if (dead && deadWorktree && CONFIG.resume?.saveUncommitted !== false) {
-    const saved = saveUncommitted(deadWorktree, id);
-    if (saved.error) die(`${id}: could not save the gone agent's uncommitted work in ${deadWorktree}: ${saved.error}. Nothing changed.`);
-    if (saved.files)
-      console.log(`Saved ${saved.files} uncommitted file(s) in ${deadWorktree} as one WIP commit on ${branch} (${saved.sha.slice(0, 12)}).`);
-  }
   // The report that exists now has already been reported; only a NEW report from the new agent is reported by pulse.
   const attemptLog = attemptRows([read().tasks.find((y) => y.id === id)]);
   const attempt = edit((q) => {
@@ -1644,6 +1711,7 @@ export function cmdResume() {
     // CLAIM-SSOT-1: the claim check under the queue lock (nothing is written on a refusal).
     const refused = claimRefusal(x, q.tasks);
     if (refused) die(refused);
+    liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
     if (dead) {
       // The gone agent wrote no stop row: end its attempt here, as `attempt close --outcome interrupted` would.
       syncAttempts(x, attemptLog);

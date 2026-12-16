@@ -192,10 +192,24 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     // HF-FLOW-B: a task a person picked and delivered: the round the queue reserves clears picked_by, so the delivery
     // scan and the monitor see the task again.
     const qFile = path.join(folder, 'queue.json');
-    const q0 = JSON.parse(fs.readFileSync(qFile, 'utf8'));
-    Object.assign(q0.tasks[0], { picked_by: 'Sam', picked_at: new Date().toISOString() });
-    fs.writeFileSync(qFile, JSON.stringify(q0));
     fs.writeFileSync(path.join(scratch, 'findings2.md'), 'FINDINGS H=1 M=0 L=0\n- H2 src/b.ts:1 another');
+    // HF2-PARK (A4): an owner's park in force (its files released) refuses the resume, nothing written; a park the
+    // queue made (auto-unblock) is lifted by the resume under the lock, so the round never runs on released files.
+    const qp = JSON.parse(fs.readFileSync(qFile, 'utf8'));
+    Object.assign(qp.tasks[0], { parked: { by: 'owner', at: new Date().toISOString(), reason: 'set aside' } });
+    fs.writeFileSync(qFile, JSON.stringify(qp));
+    const before = fs.readFileSync(qFile, 'utf8');
+    const refused = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
+    expect(refused.code).not.toBe(0);
+    expect(refused.error).toMatch(/A is parked by owner \(its files are released\): a parked task does not resume\. .*continue A first/);
+    expect(fs.readFileSync(qFile, 'utf8')).toBe(before);
+    const q0 = JSON.parse(fs.readFileSync(qFile, 'utf8'));
+    Object.assign(q0.tasks[0], {
+      picked_by: 'Sam',
+      picked_at: new Date().toISOString(),
+      parked: { by: 'auto-unblock', at: new Date().toISOString(), reason: 'waits: gate-red', wait_on: ['gate-red'], wait_kind: 'gate-red' },
+    });
+    fs.writeFileSync(qFile, JSON.stringify(q0));
     const res2 = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
     expect(res2.error).toBe('');
     expect(res2.code).toBe(0);
@@ -214,5 +228,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(find().picked_by).toBeUndefined();
     expect(find().picked_at).toBeUndefined();
     expect(String((find().remarks as string[]).at(-1))).toContain('picked_by Sam cleared');
+    expect(find().parked).toBeUndefined();
+    expect((find().remarks as string[]).some((r) => r.includes('park by auto-unblock lifted: fix round 2 resumed it'))).toBe(true);
   });
 });

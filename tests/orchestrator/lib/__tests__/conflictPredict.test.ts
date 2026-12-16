@@ -644,9 +644,12 @@ describe('PARK-REENTRY-1: the re-entry check and sync against a temporary repo',
 
   // Fix round 1 (L2): through the real entry, so a broken wiring fails here (cli/projects.mjs cmdContinue ->
   // cli/run.mjs reenterTasks -> parkReentry.js).
-  it('ravenseat continue on a parked review task: SYNCED, and the branch has B\'s change', () => {
+  // HF2-PARK (A3): a task in review is checked only outside resume: a sync commit made its review and green gate stale
+  // with no new delivery to receive, so it could never merge. The merge takes the base in (the trial merge is clean).
+  it('ravenseat continue on a parked review task: CHECKED, the reviewed branch is left as it is, the marker goes', () => {
     const root = reentryRepo();
     mergeB(root, 9);
+    const tip = git(root, 'rev-parse', 'queue/A');
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-reentry-cli-'));
     temporary.push(folder);
     const data = path.join(folder, 'data');
@@ -671,8 +674,9 @@ describe('PARK-REENTRY-1: the re-entry check and sync against a temporary repo',
     const r = spawnSync(process.execPath, [QUEUE, 'continue', 'A', '--by', 'owner'], { encoding: 'utf8', env: cliEnv, cwd: root, windowsHide: true });
     expect(r.stderr ?? '').not.toMatch(/Error/);
     expect(r.stdout).toContain('Off hold: A');
-    expect(r.stdout).toMatch(/SYNCED A: 1 file\(s\) from main /);
-    expect(git(root, 'show', 'queue/A:lib/a.js')).toContain('ten (B)');
+    expect(r.stdout).toMatch(/CHECKED A: main changed 1 of its file\(s\) .*the merge takes them in/);
+    expect(r.stdout).not.toMatch(/SYNCED A/);
+    expect(git(root, 'rev-parse', 'queue/A')).toBe(tip);
     const a = JSON.parse(fs.readFileSync(path.join(data, 'queue.json'), 'utf8')).tasks[0];
     expect(a.parked).toBeUndefined();
     expect(a.reentry).toBeUndefined();
