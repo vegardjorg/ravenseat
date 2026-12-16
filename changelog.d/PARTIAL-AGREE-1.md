@@ -1,0 +1,1 @@
+Fixed: receive's advice for a PARTIAL delivery now matches what merge does: it promises partial-auto only when no owner question or open review item stops the merge, and otherwise names the reason and --allow-partial.
