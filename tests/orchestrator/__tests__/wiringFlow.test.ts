@@ -167,7 +167,7 @@ describe('the wiring spec stops done until each item is closed', () => {
 
     // ---- 3. merge: the merge goes in, the done step refuses with the items and the commands ----
     const m1 = p.run(['merge', 'A', '--without-fill']);
-    expect(m1.code).toBe(1);
+    expect(m1.code).toBe(19); // WAIT-EXIT-1 (KS-S5-REST-1): the merge landed and stopped at done, its own action code
     expect(m1.out).toContain('STOP in the step done');
     expect(m1.out).toContain('NOT DONE: A has 2 open wiring item(s)');
     expect(m1.out).toContain('W1 src/routes.ts');
