@@ -807,9 +807,19 @@ function readyStartBlock(o) {
   // CTX-MAP-FIX-1: an owned file that exists but was not read is never shown as new.
   for (const [f, st] of o.notes ?? new Map())
     out.push(`File  ${f} ${st === 'large' ? 'over 2 MiB, exists, not read: open it with Read offset/limit' : 'exists but could not be read'}`);
+  // CTX-START-BUDGET-1: per owned-file line, its file (g) and its rank inside the file, so a multi-file cut can share
+  // the budget round-robin (rank 0 of every file, then rank 1 of every file, ...): File 0, first Def 1, Test 2, Run 3,
+  // first Use 4, later Def/Use pairs 5 and up, the "+n more symbols" note last.
+  const tag = [];
+  let g = -1;
+  const put = (line, rank) => {
+    out.push(line);
+    tag[out.length - 1] = { g, rank };
+  };
   for (const [f, fact] of facts) {
+    g++;
     const imp = [...new Set(fact.imports)].slice(0, 4).join(', ');
-    out.push(`File  ${f} ${fact.lineCount} lines${imp ? `; imports ${imp}` : ''}`);
+    put(`File  ${f} ${fact.lineCount} lines${imp ? `; imports ${imp}` : ''}`, 0);
     const ex = fact.exports.filter((e) => e.name !== 'default');
     const fileLines = (o.read(f) ?? '').split(/\r?\n/);
     const isFn = (e) => /\bfunction\b|=>/.test(fileLines[e.line - 1] ?? '');
@@ -818,11 +828,11 @@ function readyStartBlock(o) {
     const syms = named.length ? named.slice(0, 3) : [ex.find(isFn) ?? ex[0]].filter(Boolean);
     if (!syms.length) continue;
     if (named.length > 3)
-      out.push(`      +${named.length - 3} more symbols named in the mission, not shown: ${named.slice(3).map((e) => e.name).join(', ')}`);
+      put(`      +${named.length - 3} more symbols named in the mission, not shown: ${named.slice(3).map((e) => e.name).join(', ')}`, 99);
     const text = o.read(f) ?? '';
-    for (const sym of syms) {
+    for (const [k, sym] of syms.entries()) {
       const sig = (text.split(/\r?\n/)[sym.line - 1] ?? '').replace(/^\s*export\s+(default\s+)?/, '');
-      out.push(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`);
+      put(`Def   ${f}:${sym.line}  ${lineClip(sig || sym.name, 90)}`, k ? 3 + 2 * k : 1);
       const call = new RegExp(`\\b${sym.name.replace(/\$/g, '\\$')}\\s*\\(`);
       let use = null;
       for (const c of fact.importers) {
@@ -837,7 +847,10 @@ function readyStartBlock(o) {
         }
         if (use) break;
       }
-      out.push(use ?? (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'));
+      put(
+        use ?? (fact.importers.length ? `Use   (import only, no visible call) ${fact.importers[0]}` : 'Use   none found (an unexported or new symbol: search by name)'),
+        4 + 2 * k,
+      );
     }
     const sym = syms[0];
     const t = fact.tests[0];
@@ -845,7 +858,7 @@ function readyStartBlock(o) {
       const tt = o.read(t);
       const pick = tt ? pickTest(tt, sym.name) : null;
       const cand = fact.nameOnly?.includes(t) ? ' (name match only: a candidate)' : '';
-      out.push(`Test  ${t}${pick ? `:${pick.line}  ${lineClip(pick.title, 70)}` : ''}${cand}`);
+      put(`Test  ${t}${pick ? `:${pick.line}  ${lineClip(pick.title, 70)}` : ''}${cand}`, 2);
       // Only real import statements (a string literal in a test body is not a helper).
       const helper = tt
         ? [...tt.matchAll(/^\s*import\s[^;'"]*?from\s+['"](\.[^'"]+)['"]/gm)].map((m) => m[1]).find((s) => stemOf(s) !== stemOf(f))
@@ -855,12 +868,13 @@ function readyStartBlock(o) {
         : o.runner
           ? runCommand([t], o.runner)
           : null;
-      out.push(`Run   ${cmd ?? 'test runner unknown: run the test file with the project command'}${helper ? `  (helper: ${helper})` : ''}`);
+      put(`Run   ${cmd ?? 'test runner unknown: run the test file with the project command'}${helper ? `  (helper: ${helper})` : ''}`, 3);
     } else
-      out.push(
+      put(
         fact.partial
           ? `Test  partly searched (${fact.partialWhy ?? TIME_LIMIT_WHY}), none found so far`
           : 'Test  none found (direct imports, name mentions and file names)',
+        2,
       );
   }
   // Moved references: `file:line name` in the mission, checked against the current text of the same file.
@@ -873,6 +887,9 @@ function readyStartBlock(o) {
     if (out.length > 14) break;
   }
   if (o.packPath) out.push(`Map   ${o.packPath}`);
+  const note = (n) => `+${n} more lines not shown (cap; the map has the rest)`;
+  if ((out.join('\n').length > START_MAX_CHARS || out.length > START_MAX_LINES) && facts.length > 1)
+    return shareStartBudget(out, tag, note);
   if (out.join('\n').length > START_MAX_CHARS || out.length > START_MAX_LINES) {
     // The first Test and Run lines, the first two Moved lines (a moved reference is what a stale line number needs)
     // and the Map line stay; later lines go from the end first, until both the character and the line cap hold.
@@ -894,6 +911,43 @@ function readyStartBlock(o) {
     return lines;
   }
   return out;
+}
+
+/**
+ * CTX-START-BUDGET-1: the over-cap cut for a start block with two or more owned files (pure). The same 15-line /
+ * 1,100-character budget, shared round-robin: the Map line and the first two Moved lines first (as in the one-file
+ * cut), then the head lines (Root, main-only, unread files), then rank 0 of every file, rank 1 of every file and so on,
+ * then the later Moved lines. A file whose next line does not fit takes no more lines, so each file keeps a prefix of
+ * its ranks (never a Use without its Def). Kept lines keep their order; the cut note goes right above the Map line.
+ * @param {string[]} out the full block
+ * @param {Array<{g: number, rank: number} | undefined>} tag per line of `out`: its owned file and rank, or none
+ * @param {(n: number) => string} note the cut note for n lines not shown
+ * @returns {string[]}
+ */
+function shareStartBudget(out, tag, note) {
+  const moved = out.map((l, i) => (l.startsWith('Moved') ? i : -1)).filter((i) => i >= 0);
+  const idx = out.map((_, i) => i);
+  const pins = idx.filter((i) => !tag[i] && (out[i].startsWith('Map') || moved.slice(0, 2).includes(i)));
+  const head = idx.filter((i) => !tag[i] && !out[i].startsWith('Map') && !out[i].startsWith('Moved'));
+  const files = idx.filter((i) => tag[i]).sort((a, b) => tag[a].rank - tag[b].rank || tag[a].g - tag[b].g || a - b);
+  const later = moved.slice(2);
+  const kept = new Set(pins);
+  const closed = new Set();
+  const fits = (i) => {
+    const lines = [...kept, i].map((j) => out[j]);
+    const n = out.length - lines.length;
+    return lines.length + 1 <= START_MAX_LINES && [...lines, note(n)].join('\n').length <= START_MAX_CHARS;
+  };
+  for (const i of [...head, ...files, ...later]) {
+    const g = tag[i]?.g;
+    if (g !== undefined && closed.has(g)) continue;
+    if (fits(i)) kept.add(i);
+    else if (g !== undefined) closed.add(g);
+  }
+  const lines = [...kept].sort((a, b) => a - b).map((i) => out[i]);
+  const mapAt = lines.findIndex((l) => l.startsWith('Map'));
+  lines.splice(mapAt < 0 ? lines.length : mapAt, 0, note(out.length - kept.size));
+  return lines;
 }
 
 /**
