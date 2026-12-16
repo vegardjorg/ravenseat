@@ -1,1 +1,0 @@
-Changed: long output from test runners other than vitest and node:test (pytest, cargo, go, tsc, builds) is now cut to its error lines with context, head and tail, and a pointer to the full log; lockfile changes in the review package's per-file diffs show as one line.

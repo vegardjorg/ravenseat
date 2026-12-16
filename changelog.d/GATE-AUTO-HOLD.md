@@ -1,1 +1,0 @@
-Hardened: the automatic pulse steps (autonomy.transitions) only continue a park they made themselves, leave held or busy tasks alone, report a defer that moved nothing as failed, check the red run's own gate evidence before a fix round, and do nothing when pulse-check runs from a track worktree.

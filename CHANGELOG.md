@@ -5,7 +5,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.31.0 (2026-12-16)
+
+**Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. Fewer settings, shorter owner questions, and owner calls that answer with text instead of a dialog.**
+
 ### Changed
+- Long output from test runners other than vitest and node:test (pytest, cargo, go, tsc, builds) is now cut to its error lines with context, head and tail, and a pointer to the full log; lockfile changes in the review package's per-file diffs show as one line.
 - Three more settings are fixed and retired (metrics.idleGapMin 5, queue.missionInlineMax 16000, awayLoop.maxHours 10); a leftover key changes nothing and doctor names it in one INFO line.
 - Settings cut B2 (round 1): mission.riskFirst, plans.postCheck, plans.tolerance, shape.nudge, the decisionSignals thresholds and six planChecks switches are no longer settings; their defaults always apply, and doctor names a leftover key in one INFO line.
 - The install line adds the marketplace by its raw marketplace.json URL, so only the plugin folder is fetched (about 13 MB instead of 63 MB), and doctor's update hint still names the newer version after such an add.
@@ -40,15 +45,19 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat cost` counts the orchestrator's own session cost without its subagents, books a warm fix round as fix from its resume time, and names any main transcript it skipped for size.
 - An automatic receive now ends in a clear state (completed, failed or lost) and its reviewer lines or READY TO MERGE show in the pulse; `ravenseat autonomy` counts eligible, started, completed, manual-first, skipped and failed per step.
 - A review task with no agent no longer keeps waiting work from starting: a full review, domain or DB limit parks the oldest idle one, blocked tasks and open review items park too, a parked task frees its domain and DB slot, each pulse takes back files whose holder is done, and an automatic park never passes a hard lock.
+- Board tips keep their screen-reader text current and a help popup's text is read when it opens; a Codex or Antigravity task shows no stale cost on the board; the push guard also catches a private file whose name holds a quote or a control character.
 - A parked task that comes back (resume, fill's reclaim) gets the base merged into its branch when the trial merge is clean, or its next round names the conflicting files and merge --batch leaves it out; a worktree with uncommitted changes is never touched.
 
 ### Hardened
+- The automatic pulse steps (autonomy.transitions) only continue a park they made themselves, leave held or busy tasks alone, report a defer that moved nothing as failed, check the red run's own gate evidence before a fix round, and do nothing when pulse-check runs from a track worktree.
+- The background tidy sweep leaves worktrees you made by hand outside .claude/worktrees for tidy --execute; the Antigravity read check refuses writing flags after `--` again; a quoted note that names a shell function no longer asks for approval; the STALL line returns when an agent dies after idle-ok, and the idle-ok log names who marked and stays capped.
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
 - The owner dialog for `apply --file` and `decide --apply` shows the file's short sha256, and `--digest <hex>` makes the command refuse a file changed after the dialog.
 - A hand process kill in the main session (taskkill, Stop-Process, kill <pid>) and a redirect into a file are now turned back at once with the way around instead of waiting in a permission dialog, in PowerShell too; every such deny names the hidden switch guards.promptShape that turns it off.
 - An owner call now passes on your chat line only when that line is your newest and names every id the call acts on; a stale, used or unnamed line is refused with text instead of a permission dialog, and hand-backs, task notifications and system reminders no longer count as your newest line.
 
 ### Added
+- `ravenseat resume --test-level lint` gives a hotfix or fix-round agent the lint rules: lint and its own new or changed test files once at the end, no gates and no other tests.
 - Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
 - The context pack a track starts with now maps Python, Go and Rust files too: public definitions with their line, and test files named the language's way (test_x.py, x_test.go, tests/x.rs).
 - Every automatic pulse decision (act, noop or skip) is logged with its reason in auto-transitions.log.jsonl, a new skip prints `AUTO SKIP <id> (<step>): <reason>` once, and `ravenseat autonomy [--task] [--since] [--skips] [--json]` shows the decisions with the mode, state file health and lock holder
