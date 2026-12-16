@@ -69,9 +69,24 @@ export function killTree(pid: number) {
 }
 
 const owned: number[] = [];
-/** A process a scenario started: ended with its tree after the file, also when the scenario failed before its own kill. */
-export function ownTree(pid: number | undefined) {
-  if (pid) owned.push(pid);
+/**
+ * A process a scenario started: ended with its tree after the file, also when the scenario failed before its own kill.
+ * Pass the child itself: on Windows its pid leaves the list when it exits. A pid kept after its process ended is free
+ * for Windows to give to another process, and the afterAll taskkill /T /F then ended a process of another test file
+ * running in parallel (CI 0c5e4bdd: fixPlateau-cli's receive died right after its GATES line when rt24-cold-restart's
+ * file ended). taskkill /T of a pid that is gone ends nothing, so the list loses no cleanup there. On POSIX the pid is
+ * kept: kill(-pid) still reaches a group whose leader exited, which is that cleanup.
+ */
+export function ownTree(proc: number | { pid?: number; once(event: 'exit', fn: () => void): unknown } | undefined) {
+  const pid = typeof proc === 'number' ? proc : proc?.pid;
+  if (pid) {
+    owned.push(pid);
+    if (typeof proc === 'object' && process.platform === 'win32')
+      proc.once('exit', () => {
+        const at = owned.indexOf(pid);
+        if (at >= 0) owned.splice(at, 1);
+      });
+  }
   noteInLedger();
 }
 

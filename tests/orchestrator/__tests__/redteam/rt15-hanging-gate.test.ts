@@ -147,7 +147,7 @@ function killParent(pid: number, group: boolean) {
 /** Starts `args` under node as the parent, waits until the hanging command runs, kills the parent, and lists what lives. */
 async function crash(args: string[], gate: ReturnType<typeof hangingCommand>, { group = false, env = process.env, cwd = process.cwd() } = {}) {
   const parent = spawn(process.execPath, args, { cwd, env, detached: posix, stdio: 'ignore' });
-  ownTree(parent.pid);
+  ownTree(parent);
   const exited = new Promise((r) => parent.on('exit', r));
   try {
     await waitFor(gate.started);

@@ -213,7 +213,8 @@ describe('RCV-1: a receive gate that is not a real red', () => {
     const g = modeGate('fail-then-sleep');
     const { p, A } = setup(BUDGET, [g.command]);
     const r = p.run('receive', 'A');
-    expect(r.out).toContain('RESUME A-r1 (fix)');
+    // The exit and time say whether receive ended by itself or was ended from outside (no output after GATES).
+    expect(r.out, `receive exit ${r.code} after ${r.ms} ms`).toContain('RESUME A-r1 (fix)');
     expect(r.out).not.toMatch(/GATE TIMEOUT/);
     expect(A().gate_check).toMatchObject({ ok: false });
   }, 240_000);

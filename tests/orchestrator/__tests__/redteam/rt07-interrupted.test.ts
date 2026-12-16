@@ -77,7 +77,7 @@ async function killedMerge(afterMerge: boolean) {
     detached: process.platform !== 'win32',
     stdio: 'ignore',
   });
-  ownTree(child.pid);
+  ownTree(child);
   const exited = new Promise((r) => child.on('exit', r));
   try {
     await waitFor(gate.started);

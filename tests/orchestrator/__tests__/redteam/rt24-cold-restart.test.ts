@@ -62,7 +62,7 @@ async function waitFor(file: string, ms = STEP_MS) {
  */
 function background(p: P, args: string[], cwd = p.repo, env = p.env) {
   const child = spawn(process.execPath, args, { cwd, env, detached: process.platform !== 'win32', stdio: 'ignore' });
-  ownTree(child.pid);
+  ownTree(child);
   const exited = new Promise((r) => child.on('exit', r));
   return { pid: child.pid!, exited };
 }
