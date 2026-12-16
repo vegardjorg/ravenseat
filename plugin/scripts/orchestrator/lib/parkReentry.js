@@ -57,7 +57,7 @@ function needsReentry(o, now = Date.now()) {
  * @param {(args: string[]) => { code: number|null, stdout: string }} run conflictPredict.js makeRunner
  */
 function holderOf(run, branch) {
-  const r = run(['worktree', 'list', '--porcelain']);
+  const r = run(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
   if (r.code !== 0) return null;
   for (const block of String(r.stdout ?? '').split(/\r?\n\r?\n/)) {
     const rows = block.split(/\r?\n/);
@@ -86,8 +86,8 @@ function reentryCheck({ run, base, branch }) {
   const fork = String(mb.stdout).trim();
   const done = { baseSha, tipSha, fork };
   if (fork === baseSha) return { state: 'up-to-date', ...done, overlap: [] };
-  const onBase = run(['diff', '--name-only', '--no-renames', fork, baseSha]);
-  const onBranch = run(['diff', '--name-only', '--no-renames', fork, tipSha]);
+  const onBase = run(['-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', fork, baseSha]);
+  const onBranch = run(['-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', fork, tipSha]);
   if (onBase.code !== 0 || onBranch.code !== 0) return { state: 'error', error: 'git diff failed', ...done };
   const mine = new Set(lines(onBranch.stdout));
   const overlap = lines(onBase.stdout).filter((f) => mine.has(f)).sort();
@@ -117,7 +117,7 @@ function syncMessage({ id, base, branch, overlap = [] }) {
 function syncBranch({ run, check, id, base, branch, worktree = null }) {
   if (check?.state !== 'clean') return { synced: false, skipped: 'failed', error: 'the check was not clean' };
   if (worktree) {
-    const st = run(['-C', worktree, 'status', '--porcelain']);
+    const st = run(['-C', worktree, '-c', 'core.quotepath=off', 'status', '--porcelain']);
     if (st.code !== 0) return { synced: false, skipped: 'failed', worktree, error: 'git status failed in the worktree' };
     const dirty = lines(st.stdout).length;
     if (dirty) return { synced: false, skipped: 'dirty', worktree, dirty };

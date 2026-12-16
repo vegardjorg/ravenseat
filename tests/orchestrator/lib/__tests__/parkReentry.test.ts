@@ -44,7 +44,10 @@ function fakeGit({ fork = FORK, onBase = 'lib/a.js\n', onBranch = 'lib/a.js\n', 
     [['-C', String(holder), 'merge'], { code: 0, stdout: '' }],
     [['log'], { code: 0, stdout: '' }],
   ];
-  const run = (args: string[]) => {
+  const run = (raw: string[]) => {
+    // The path-list reads carry `-c core.quotepath=off` (GATE-23); the fake matches the git command without it.
+    const at = raw.indexOf('core.quotepath=off');
+    const args = at > 0 && raw[at - 1] === '-c' ? [...raw.slice(0, at - 1), ...raw.slice(at + 1)] : raw;
     calls.push(args);
     const hit = rules.find(([p]) => p.every((x, i) => args[i] === x));
     return hit ? hit[1] : { code: 128, stdout: '' };
