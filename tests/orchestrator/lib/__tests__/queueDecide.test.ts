@@ -101,6 +101,14 @@ describe('ravenseat decide', () => {
     expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
   });
 
+  it('AUTO-2b-RV1: the away hint names a queued-asks file that does not parse; a missing file prints no away line', () => {
+    expect(run('decide')).not.toMatch(/Away mode:/);
+    writeFileSync(join(folder, 'queued-asks.json'), '{"ask-1": {"status": "queued"');
+    const out = run('decide');
+    expect(out).toMatch(/Away mode: .*queued-asks\.json does not parse/);
+    expect(out).toMatch(/the queued asks cannot be counted/);
+  });
+
   it('a stopped merge in review gets a card with the next step; a running fix round does not', () => {
     const q = queue();
     const from = new Date().toISOString();

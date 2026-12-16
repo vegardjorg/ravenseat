@@ -104,16 +104,30 @@ function awayDeny(finding, away) {
   return { ...finding, decision: 'deny', away: away.id ?? null, reason: `${awayReason(finding)} ${queued}${next}` };
 }
 
-/** The board's key in a text: an X-Queue-Key header value or the key link (as lib/awayMode.js BOARD_KEY). */
+/**
+ * The board's key in a text: an X-Queue-Key header value or the key link. A replace pattern with groups, so it is its
+ * own copy of lib/awayMode.js BOARD_KEY (a test pattern); awayReason checks its result with awayMode's holdsSecret,
+ * so when the two drift a missed key form gives the rule-only text, never the key (AUTO-2b-RV1).
+ */
 const BOARD_KEY_VALUE = /(x-queue-key\s*:?\s*["']?)[^\s"']+|([#&?]key=)[A-Za-z0-9_-]{16,}/gi;
+/** A header this file already redacted: awayMode's BOARD_KEY matches the header name alone, so it is masked for the check. */
+const REDACTED_HEADER = /x-queue-key(\s*:?\s*["']?\[REDACTED:board-key\])/gi;
 
-/** The away deny's reason with secrets and the board key redacted (AUTO-2b); fails closed to the rule name only. */
+/**
+ * The away deny's reason with secrets and the board key redacted (AUTO-2b). An error, or a redacted text that
+ * lib/awayMode.js holdsSecret still flags, gives the rule name only. The .env values come from lib/secretLiterals.js,
+ * which fails open: when they cannot be read, only the patterns (askBundle redact) and the board key run.
+ */
 function awayReason(finding) {
+  const ruleOnly = () => `A guard stopped this line (rule ${String(finding?.rule ?? 'unknown')}); its reason is left out here.`;
   try {
-    const text = require('./askBundle.js').redact(String(finding?.reason ?? '')).text;
-    return text.replace(BOARD_KEY_VALUE, (_, h, k) => `${h ?? k}[REDACTED:board-key]`);
+    const redacted = require('./askBundle.js').redact(String(finding?.reason ?? '')).text;
+    const text = redacted.replace(BOARD_KEY_VALUE, (_, h, k) => `${h ?? k}[REDACTED:board-key]`);
+    // Lazy require: lib/awayMode.js requires this file too, so neither loads the other at module load.
+    if (require('./awayMode.js').holdsSecret(text.replace(REDACTED_HEADER, 'header$1'))) return ruleOnly();
+    return text;
   } catch {
-    return `A guard stopped this line (rule ${String(finding?.rule ?? 'unknown')}); its reason is left out here.`;
+    return ruleOnly();
   }
 }
 
