@@ -30,7 +30,8 @@ function rootUnderTest(env = process.env) {
 const ROOT = rootUnderTest();
 const SCAN_DIRS = ['tests', 'bench', 'scripts', 'eslint-rules'];
 const SKIP_DIRS = new Set(['node_modules', '.git']);
-const SKIP_PATHS = new Set(['tests/guards']);
+// scripts/.queue holds the queue's data, including clean-gate staging copies of the repo.
+const SKIP_PATHS = new Set(['tests/guards', 'scripts/.queue']);
 const CODE = /\.(?:[cm]?js|[cm]?ts|tsx|jsx)$/;
 
 /** `<repo-relative file>:<line>` entries that may fake setImmediate, each with a reason. */

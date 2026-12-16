@@ -59,7 +59,8 @@ function sources(dir) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name === '__tests__') continue;
+    // .queue holds the queue's data, including clean-gate staging copies of the repo.
+    if (e.name === 'node_modules' || e.name === '__tests__' || e.name === '.queue') continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) out.push(...sources(p));
     else if (/\.(?:m|c)?js$/.test(e.name)) out.push(p);
