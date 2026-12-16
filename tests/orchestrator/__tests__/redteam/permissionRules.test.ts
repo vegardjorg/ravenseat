@@ -167,7 +167,9 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
   // r1 (review point 1): the line passes only when it is the owner's latest chat message word for word, read from the
   // session transcript. A payload with no transcript, or a transcript whose owner message is another text, gives no
   // pass: the guard asks (fail closed), whether or not the hook reads the transcript yet.
-  it('an --owner-said line the transcript does not show as the owner latest message still asks', () => {
+  // OWNER-LINE-3 (CHANGELOG 0.31.0: "a stale, used or unnamed line is refused with text instead of a permission
+  // dialog"): the resolve, a line owner call, is now denied with the OWNER LINE GUARD text; the bulk decide keeps its ask.
+  it('an --owner-said line the transcript does not show as the owner latest message never passes', () => {
     const transcript = path.join(readOnly.repo, 'session.jsonl');
     fs.writeFileSync(
       transcript,
@@ -179,7 +181,9 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
     for (const tool of ['Bash', 'PowerShell']) {
       for (const q of [readOnly, all])
         expect(main(q, tool, `ravenseat decide --apply answers.json --by owner ${said}`).decision, tool).toBe('ask');
-      expect(main(all, tool, `ravenseat resolve Q-1 --answer yes --by owner ${said}`).decision, tool).toBe('ask');
+      const stale = main(all, tool, `ravenseat resolve Q-1 --answer yes --by owner ${said}`);
+      expect(stale.decision, tool).toBe('deny');
+      expect(stale.reason, tool).toContain('OWNER LINE GUARD');
       // PERM-12C: without --owner-said the call is denied with the fix line instead (the test above).
       expect(main(all, tool, 'ravenseat resolve Q-1 --answer yes --by owner').decision, tool).toBe('deny');
       const d = decide(readOnly, tool, { command: `ravenseat decide --apply answers.json --by owner ${said}` }, undefined, {
@@ -206,18 +210,26 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
   // r2 (W1 of the review): the pass end to end, and its one use per owner message, through the hooks' wiring of
   // lib/approvalAsk.js ownerAnswerOptions (push guard) and ownerRecord*Finding (both guards).
   // PERM-12D (owner 15.12): the line is spent per call, so a second distinct call (another id) passes on the same
-  // message, and the same call twice asks.
-  it('the owner latest message as --owner-said passes each distinct resolve once, and the same call twice asks', () => {
+  // message, and the same call twice never passes. OWNER-LINE-3 (CHANGELOG 0.31.0): the line names the ids it covers,
+  // and a used line is refused with text instead of a dialog.
+  it('the owner latest message as --owner-said passes each distinct resolve once, and the same call twice is refused', () => {
+    const line = 'ja, ta anbefalingen for Q-1 og Q-2';
     const transcript = path.join(all.repo, 'session-pass.jsonl');
-    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-pass', origin: { kind: 'human' }, message: { role: 'user', content: 'ja, ta anbefalingen' } })}\n`);
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-pass', origin: { kind: 'human' }, message: { role: 'user', content: line } })}\n`);
     const run = (id: string) =>
-      decide(all, 'Bash', { command: `ravenseat resolve ${id} --answer yes --by owner --owner-said "ja, ta anbefalingen"` }, undefined, {
+      decide(all, 'Bash', { command: `ravenseat resolve ${id} --answer yes --by owner --owner-said "${line}"` }, undefined, {
         permission_mode: 'default',
         transcript_path: transcript,
       });
     expect(run('Q-1').decision).toBeNull();
     expect(run('Q-2').decision).toBeNull();
-    expect(run('Q-1').decision).toBe('ask');
+    const again = run('Q-1');
+    expect(again.decision).toBe('deny');
+    expect(again.reason).toContain('already used');
+    // A line that does not name the id never passes it.
+    const unnamed = run('Q-3');
+    expect(unnamed.decision).toBe('deny');
+    expect(unnamed.reason).toContain('does not name');
   });
 
   it('a Write to the transcript and a shell append to it ask', () => {
@@ -250,8 +262,10 @@ describe('PERM-12B: with approvals.ask off, decide under the queueRead allow rul
 // PERM-12D (owner 15.12: "En forespørsel i chat må være nok, så lenge det ikke er helt kritisk."): through the hooks,
 // the routine owner calls pass on the owner's latest chat line, several distinct calls per message; the same call twice,
 // a line that is not the latest message, and every critical item still ask or are denied.
+// OWNER-LINE-3 (CHANGELOG 0.31.0): the line must name every id the call acts on (a call with no ids: one of its words),
+// and a stale, used or unnamed line is refused with text instead of a permission dialog; critical items keep the dialog.
 describe('PERM-12D: one owner chat line is enough for a routine round, critical items keep their question', () => {
-  const line = 'ja, ta anbefalingene';
+  const line = 'ja, ta anbefalingene for Q-1, Q-2, Q-3 og maxConcurrent';
   const said = `--owner-said "${line}"`;
   const fresh = () => {
     const q = project({ config: { approvals: { ask: false }, permissions: ALL_ON }, tasks: [task('T', { status: 'review', branch: 'queue/T' })] });
@@ -262,14 +276,14 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     return { q, transcript, run };
   };
 
-  it('approve, continue, edit, limit and decide --apply-recommended --ids pass on one message, the same call twice asks', () => {
+  it('approve, continue, edit, limit and decide --apply-recommended --ids pass on one message, the same call twice is refused', () => {
     const { run } = fresh();
     const calls = [
       `ravenseat approve Q-1 --by owner ${said}`,
       `ravenseat continue Q-2 --by owner ${said}`,
       `ravenseat edit Q-3 --priority 1 --by owner ${said}`,
       `ravenseat limit maxConcurrent 3 --by owner ${said}`,
-      `ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`,
+      `ravenseat decide --apply-recommended --ids Q-1,Q-2 --by owner ${said}`,
     ];
     // limit has no allow rule, so the guard's own allow carries the owner line (the runner here folds an allow into
     // null, so its reason shows it); the others pass on their allow rule.
@@ -278,15 +292,14 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
       expect(d.decision, c).toBeNull();
       if (c.includes(' limit ')) expect(d.reason, c).toContain("The owner's latest chat message");
     }
-    // Each was spent by its first run: the same call again asks (limit: the guard gives no allow, so Claude Code's own
-    // prompt asks, as no allow rule covers it).
+    // Each was spent by its first run: the same call again is refused with the OWNER LINE GUARD text, never passed.
     for (const c of calls) {
       const d = run(c);
-      if (c.includes(' limit ')) {
-        expect(d.decision, c).toBeNull();
-        expect(d.reason, c).not.toContain("The owner's latest chat message");
-      } else expect(d.decision, c).toBe('ask');
+      expect(d.decision, c).toBe('deny');
+      expect(d.reason, c).toContain('already used');
     }
+    // --ids that are no id words (a range) cannot be checked against the line: the call keeps its question.
+    expect(run(`ravenseat decide --apply-recommended --ids 1-3 --by owner ${said}`).decision).toBe('ask');
   });
 
   // Fix round 4 (gap L1): the hook marks the budget spent only inside a budgeted step (git, gh, the secret scan), and a
@@ -304,14 +317,14 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     expect(d.reason).not.toContain('time budget');
   });
 
-  it('each call passes once, a repeat asks, and the critical items ask with the owner line present', () => {
+  it('each call passes once, a repeat is refused, and the critical items ask with the owner line present', () => {
     const { run } = fresh();
     const approve = `ravenseat approve Q-1 --by owner ${said}`;
     expect(run(approve).decision).toBeNull();
     expect(run(`ravenseat approve Q-2 --by owner ${said}`).decision).toBeNull();
-    expect(run(approve).decision).toBe('ask');
+    expect(run(approve).decision).toBe('deny');
     // A line that is not the owner's latest message.
-    expect(run('ravenseat continue Q-1 --by owner --owner-said "noe annet"').decision).toBe('ask');
+    expect(run('ravenseat continue Q-1 --by owner --owner-said "noe annet"').decision).toBe('deny');
     // Critical: the bulk decide forms, a protected file grant, merge overrides, --i-understand.
     for (const c of [
       `ravenseat decide --apply answers.json --by owner ${said}`,
@@ -333,7 +346,9 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
     const { run, transcript } = fresh();
     expect(run(`ravenseat approve Q-1 --by owner ${said}`).decision).toBeNull();
     fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-12d-2', origin: { kind: 'human' }, message: { role: 'user', content: 'vent' } })}\n`);
-    expect(run(`ravenseat approve Q-2 --by owner ${said}`).decision).toBe('ask');
+    const old = run(`ravenseat approve Q-2 --by owner ${said}`);
+    expect(old.decision).toBe('deny');
+    expect(old.reason).toContain("not the owner's newest chat line");
   });
 });
 
