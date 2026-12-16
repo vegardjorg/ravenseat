@@ -66,6 +66,7 @@
 // =============================================================
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseResult } = require('./logic/results.js');
@@ -200,11 +201,12 @@ function itemsAfterRegistration(o, reports, { now = null } = {}) {
 }
 
 /**
- * Why the task's deferrable LOWs may not go to the batch task by themselves, or null when they may. `review` is
- * { tip, reports } read by the caller (tip: the full sha of refs/heads/<branch>, or null). `cfg` is the resolved config
- * (fold.auto for restAllowed). Pure.
+ * The cheap part of deferDoubt: everything it checks before the reviewer reports (the task's state, the delivery, the
+ * chosen reviewers, the recorded review and the branch tip). A reason, or null. Pure. cicd-RV30: the executor calls it
+ * first and reads the transcripts only for a task that passes, so a task that is skipped anyway (moved branch, PARTIAL,
+ * no reviewer) no longer costs a transcript read on every pulse.
  */
-function deferDoubt(task, review, cfg = {}) {
+function deferPrecheck(task, tipRead) {
   if (!task) return 'the task is not in the queue';
   if (task.status !== 'review') return `the task is ${task.status ?? 'without a status'}`;
   if (task.delivered_partial === true) return 'the delivery was PARTIAL';
@@ -217,9 +219,24 @@ function deferDoubt(task, review, cfg = {}) {
   const since = Date.parse(g.since ?? '');
   if (!Number.isFinite(since)) return 'the last receive has no readable review time';
   if (!g.sha || !Number.isInteger(g.round)) return 'the reviewed commit or round is not recorded';
-  const tip = String(review?.tip ?? '').trim().toLowerCase();
+  const tip = String(tipRead ?? '').trim().toLowerCase();
   if (!FULL_SHA.test(tip)) return 'the branch tip could not be read';
   if (tip !== String(g.sha).toLowerCase()) return `the branch moved after the review (tip ${tip.slice(0, 12)}, reviewed ${String(g.sha).slice(0, 12)})`;
+  return null;
+}
+
+/**
+ * Why the task's deferrable LOWs may not go to the batch task by themselves, or null when they may. `review` is
+ * { tip, reports } read by the caller (tip: the full sha of refs/heads/<branch>, or null). `cfg` is the resolved config
+ * (fold.auto for restAllowed). Pure.
+ */
+function deferDoubt(task, review, cfg = {}) {
+  const pre = deferPrecheck(task, review?.tip);
+  if (pre) return pre;
+  const RI = require('./reviewItems.js');
+  const chosen = task.review_reviewers.map(String);
+  const g = RI.gateOf(task);
+  const since = Date.parse(g.since ?? '');
   const reports = Array.isArray(review?.reports) ? review.reports : [];
   const missing = [];
   const doubts = [];
@@ -292,6 +309,22 @@ function decideDefer(queue, facts = {}) {
   return actions;
 }
 
+/**
+ * What one `review-item <id> --defer-all-L` run did, from its exit code and output: { patch, said }. `patch` finishes
+ * the state entry: status 'done' only when the run exited 0 AND printed its "placed in" line; an exit 0 that moved
+ * nothing (restAllowed stopped it, every item skipped by the changed-line check, nothing left) is 'failed' too
+ * (cicd-RV30: it used to read as done). `said` is the line to show (the "placed in" line, else the last one). Pure.
+ */
+function deferOutcome(r) {
+  const code = Number.isInteger(r?.code) ? r.code : 1;
+  const out = String(r?.out ?? '').split(/\r?\n/).filter(Boolean);
+  const placed = out.find((l) => / placed in /.test(l));
+  const said = String(placed ?? out.at(-1) ?? '').slice(0, 300);
+  if (code !== 0) return { patch: { status: 'failed', error: said || `exit ${code}` }, said };
+  if (!placed) return { patch: { status: 'failed', error: `exit 0 but nothing was moved: ${said || 'no output'}`.slice(0, 300) }, said };
+  return { patch: { status: 'done' }, said };
+}
+
 // ---- Transition #6: WIRE lines applied in the merge staging copy (GATE-AUTO-WIRE) --------------------------------
 
 /**
@@ -356,6 +389,31 @@ function commandSection(logText, command) {
   if (start < 0) return '';
   const next = text.indexOf('\n===== ', start);
   return text.slice(start + 1, next < 0 ? text.length : next);
+}
+
+/** How far the receive log's time may lie from the red record's (the record is written right after the run). */
+const FIX_LOG_SLACK_MS = 2 * 60 * 1000;
+
+/**
+ * Whether a gates.mjs log written at `mtimeMs` belongs to the red run `gateCheck` records (task.gate_check: `at` when
+ * the record was written, `duration_s` how long the run took): its time lies in [at - duration - slack, at + slack]. A
+ * record without a readable time never matches (fail closed: no failing files, no automatic round). Pure; cicd-RV31
+ * moved it here from cli/pulseCheck.mjs redOutput so the window is tested.
+ */
+function logInWindow(mtimeMs, gateCheck) {
+  const at = Date.parse(gateCheck?.at ?? '');
+  if (!Number.isFinite(at) || !Number.isFinite(mtimeMs)) return false;
+  const took = Number.isFinite(gateCheck?.duration_s) ? gateCheck.duration_s * 1000 : 0;
+  return mtimeMs <= at + FIX_LOG_SLACK_MS && mtimeMs >= at - took - FIX_LOG_SLACK_MS;
+}
+
+/**
+ * The name of the round 1 file resume wrote for the task: `fix-<id>-r1.md` (the brief for a continued agent) when the
+ * last resume continued the agent, else `prompt-<id>-r1.md` (a new agent). Pure; moved from autoFixStep (cicd-RV31).
+ */
+function fixRoundFile(task) {
+  const last = (Array.isArray(task?.resumed) ? task.resumed : []).at(-1);
+  return last?.mode === 'continue' ? `fix-${task.id}-r1.md` : `prompt-${task.id}-r1.md`;
 }
 
 /** The open block of a task (lib/logic/base.js openBlockOf, read here without the queue logic). */
@@ -424,6 +482,11 @@ function fixDoubt(task, red, { entries = [], cfg = {}, baseHealth = null } = {})
   if (!red?.prepared) return 'no prepared round 1 file';
   const e = red?.entry;
   if (!e) return 'the red run left no gate evidence entry';
+  // cicd-RV31 (security L2): the entry itself must be one the gate runner wrote for this setup (no legacy, no hand-made
+  // entry) and for this very commit, not only an entry the task's gate_check points to.
+  const GE = require('./gateEvidence.js');
+  if (!GE.trusted(e, { setupHash: GE.setupHash(cfg?.gates), legacy: false })) return 'the red run\'s gate evidence entry is not trusted (writer or setup)';
+  if (String(e.sha ?? '').toLowerCase() !== tip) return `the red run's gate evidence is for another commit (${String(e.sha ?? 'none').slice(0, 12)})`;
   if (e.tampered) return 'the red run was tampered';
   if (e.timed_out) return 'the red run timed out';
   const failed = Array.isArray(e.failed) ? e.failed : [];
@@ -494,6 +557,31 @@ function withEntry(entries, entry) {
   return [...rest, entry].slice(-KEEP);
 }
 
+/**
+ * One automatic attempt for a key, in the order every executor in cli/pulseCheck.mjs keeps (cicd-RV29/RV31: the order
+ * is tested here, without a process): `entry` (status 'started') goes into the state through `write` BEFORE `start`
+ * runs, so a crash, a second wake-up or a later pulse never makes a second attempt on the key (decide* see the key and
+ * answer NOOP, also for a failed one). `start()` returns the fields that finish the entry ({ status: 'done' }, a run
+ * id, ...); a throw is recorded as status 'failed' with its first line. The state is written again after.
+ * @returns {{ entries: object[], entry: object, ok: boolean, error: string|null }}
+ */
+function attemptOnce(entries, entry, start, write) {
+  let state = withEntry(entries, entry);
+  write(state);
+  let patch;
+  let error = null;
+  try {
+    patch = start() ?? {};
+  } catch (e) {
+    error = String(e?.message ?? e).split('\n')[0].slice(0, 300);
+    patch = { status: 'failed', error };
+  }
+  const done = { ...entry, ...patch };
+  state = withEntry(state, done);
+  write(state);
+  return { entries: state, entry: done, ok: error == null && done.status !== 'failed', error: error ?? (done.status === 'failed' ? (done.error ?? null) : null) };
+}
+
 // ---- The state file and its short lock (I/O; decide above never calls these) ----------------------------------
 
 const stateFile = (folder) => path.join(folder, STATE_FILE);
@@ -530,13 +618,21 @@ function writeState(folder, entries) {
 /**
  * Takes <folder>/auto-transitions.lock (an exclusive create), so two wake-ups at the same moment cannot both claim one
  * key. A lock older than LOCK_STALE_MS is taken over. Returns true when this process holds it.
+ * cicd-RV29 (review of GATE-AUTO-RECV, security L1): the lock holds a random token, and releaseLock removes the file
+ * only while it still holds the token this process wrote, so a holder whose stale lock was taken over never deletes
+ * the new holder's lock. A stale lock is taken over by a rename to a unique name (only one renamer wins), and a lock
+ * that turns out fresh once renamed (another pulse took it between the stat and the rename) is put back.
  */
+const heldTokens = new Map();
+
 function takeLock(folder, { now = Date.now() } = {}) {
   fs.mkdirSync(folder, { recursive: true });
   const file = path.join(folder, LOCK_FILE);
-  for (let i = 0; i < 2; i += 1) {
+  const token = `${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
+  for (let i = 0; i < 3; i += 1) {
     try {
-      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: new Date(now).toISOString() }), { flag: 'wx' });
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: new Date(now).toISOString(), token }), { flag: 'wx' });
+      heldTokens.set(path.resolve(folder), token);
       return true;
     } catch (e) {
       if (e?.code !== 'EEXIST') throw e;
@@ -547,15 +643,44 @@ function takeLock(folder, { now = Date.now() } = {}) {
         continue; // removed meanwhile: try again
       }
       if (age < LOCK_STALE_MS) return false;
-      fs.rmSync(file, { force: true });
+      const aside = `${file}.${token}.stale`;
+      try {
+        require('./stateFile.js').renameWithRetry(file, aside);
+      } catch {
+        continue; // another pulse moved it first: try the create again
+      }
+      let fresh = false;
+      try {
+        fresh = now - fs.statSync(aside).mtimeMs < LOCK_STALE_MS;
+        if (fresh) fs.linkSync(aside, file); // put a live lock back (fails when a new one exists already)
+      } catch {
+        // a new lock exists already: it stands
+      } finally {
+        fs.rmSync(aside, { force: true });
+      }
+      if (fresh) return false;
     }
   }
   return false;
 }
 
-/** Gives the lock back. */
+/** The token in the lock file, or null when there is none or it does not parse. */
+function lockToken(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))?.token ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Gives the lock back: only a lock this process took and still holds (its token is in the file). */
 function releaseLock(folder) {
-  fs.rmSync(path.join(folder, LOCK_FILE), { force: true });
+  const key = path.resolve(folder);
+  const token = heldTokens.get(key);
+  heldTokens.delete(key);
+  if (!token) return;
+  const file = path.join(folder, LOCK_FILE);
+  if (lockToken(file) === token) fs.rmSync(file, { force: true });
 }
 
 module.exports = {
@@ -571,15 +696,20 @@ module.exports = {
   itemsAfterRegistration,
   deferDoubt,
   decideDefer,
+  deferPrecheck,
+  deferOutcome,
   wireDoubt,
   decideWire,
   MAX_FIX_FILES,
   commandSection,
+  logInWindow,
+  fixRoundFile,
   baseProof,
   fixDoubt,
   decideFix,
   entryFor,
   withEntry,
+  attemptOnce,
   readState,
   writeState,
   takeLock,
