@@ -628,11 +628,23 @@ export function receivePackage({
     // TOKEN-19: the last review's findings (deltaScope never gives a gate brief here); none gives a one-line file, and
     // findings null so the reviewer prompt does not ask to check it. The gate brief of a gate-red round: previous-gate.md.
     if (!delta.stale) {
-      if (delta.findings && fs.existsSync(delta.findings)) {
+      // PREV-FINDINGS-1: a recorded findings file that is gone is "unavailable" (with the open review items), never
+      // the clean "no findings" line; no recorded file keeps that line.
+      const prev = DR.previousFindingsText({
+        recorded: !!delta.findings,
+        readable: !!delta.findings && fs.existsSync(delta.findings),
+        items: RI.openItems(o0),
+      });
+      if (prev.state === 'copied') {
         fs.copyFileSync(delta.findings, path.join(folder, 'previous-findings.md'));
         files.previousFindings = true;
       } else {
-        fs.writeFileSync(path.join(folder, 'previous-findings.md'), `${DR.NO_FINDINGS_LINE}\n`);
+        fs.writeFileSync(path.join(folder, 'previous-findings.md'), `${prev.text}\n`);
+        if (prev.state === 'unavailable') {
+          console.log(`WARN ${id}: the last review's findings file ${delta.findings} could not be read; previous-findings.md lists the open review items instead.`);
+          files.previousFindingsUnavailable = true;
+          delta.findingsUnavailable = true;
+        }
         delta.findings = null;
       }
       if (delta.gate && fs.existsSync(delta.gate)) {
@@ -851,7 +863,7 @@ export function receivePackage({
       assumptions,
       mergeDanger: dangerValues ? MDG.packageSection(dangerValues) : null,
       delta,
-      deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings, previousGate: !!files.previousGate }) : null,
+      deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings, previousGate: !!files.previousGate, findingsUnavailable: !!files.previousFindingsUnavailable }) : null,
       preReview: require('./lib/reviewSignals.js').preReviewPackage({ diff, git, base: reviewBase, tip: reviewTip }),
     }),
   );
