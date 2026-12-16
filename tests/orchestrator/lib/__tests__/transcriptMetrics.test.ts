@@ -569,6 +569,20 @@ const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.j
   firstUserMessage: (t: string) => string | null;
 };
 
+// TEST-BRITTLE-1: every transcript read in a cost path goes through the safe reader with strict: true. Returns the
+// offending snippets: a TR.readLines call without `{ strict: true }`, or a direct fs read of the transcript path
+// (`file` or `f.file`; the `.meta.json` sibling read through `.replace(` is not a transcript read).
+function unsafeTranscriptReads(src: string): string[] {
+  const bad: string[] = [];
+  for (const m of src.matchAll(/TR\.readLines\(([^()]*)\)/g)) {
+    if (!/,\s*\{\s*strict:\s*true\s*\}\s*$/.test(m[1])) bad.push(m[0]);
+  }
+  for (const m of src.matchAll(/fs\.(?:readFileSync|createReadStream|openSync|readSync)\(\s*(?:f\.)?file\b(?!\.replace\()[^)]*\)/g)) {
+    bad.push(m[0]);
+  }
+  return bad;
+}
+
 describe('TM-1: transcripts are streamed, never read whole', () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -635,9 +649,17 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     // the cost paths that need complete data ask for strict reads (a partial transcript is skipped, never counted)
     const orch = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
     const cost = fs.readFileSync(path.join(orch, 'cli', 'cost.mjs'), 'utf8');
-    // The strict reads in cost.mjs today: Turns and tools, waste, whole-file reads and cost --polls (TOKEN-POLL-MEASURE).
-    expect(cost.match(/TR\.readLines\(f\.file, \{ strict: true \}\)/g)).toHaveLength(4);
-    expect(cost).not.toMatch(/TR\.readLines\(f\.file\)/);
+    // TEST-BRITTLE-1: a guard on the rule, not a count of calls. Adding or moving a strict read passes; a read that
+    // skips strict, or reads the transcript file whole, fails. The self-check below proves the guard still bites.
+    expect(cost).toMatch(/TR\.readLines\(/);
+    expect(unsafeTranscriptReads(cost)).toEqual([]);
+    expect(unsafeTranscriptReads('x(TR.readLines(f.file, { strict: true }));\ny(TR.readLines(file, { strict: true }));')).toEqual([]);
+    expect(unsafeTranscriptReads('const m = fs.readFileSync(f.file.replace(/\\.jsonl$/, ".meta.json"), "utf8");')).toEqual([]);
+    expect(unsafeTranscriptReads('a(TR.readLines(f.file));')).toHaveLength(1);
+    expect(unsafeTranscriptReads('a(TR.readLines(file, { start: 0 }));')).toHaveLength(1);
+    expect(unsafeTranscriptReads('a(TR.readLines(f.file, { strict: false }));')).toHaveLength(1);
+    expect(unsafeTranscriptReads('const t = fs.readFileSync(f.file, "utf8");')).toHaveLength(1);
+    expect(unsafeTranscriptReads('const s = fs.createReadStream(file);')).toHaveLength(1);
     // GUARD-RETIRE-B5b: hook-context.mjs read agent transcripts only for the retired cost guard; it reads none now.
     expect(fs.readFileSync(path.join(orch, 'hook-context.mjs'), 'utf8')).not.toMatch(/readLines\(|findAgentTranscript/);
   });
