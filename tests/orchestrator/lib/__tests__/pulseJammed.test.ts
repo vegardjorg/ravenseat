@@ -2,6 +2,10 @@
 // every waiting task needed. jammedItems names such a holder (JAMMED <id>) with the next command, and a pile of tasks
 // that wait only on dependencies (JAMMED: ... root <id>). Pure: no process, no files.
 import { describe, expect, it } from 'vitest';
+import { pinHardLocks } from './helpers/hardLocks';
+
+// The jams below come from file collisions: the hard lock (LOCK-SOFT-2).
+pinHardLocks();
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);

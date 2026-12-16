@@ -323,7 +323,8 @@ describe('ravenseat resume claims the full list again with a conflict check (LOC
     const noProject = ({ project: _p, ...t }: Record<string, any>) => t;
     const { file: queueFile } = seedQueue(folder, { tasks: [noProject(reviewTask(['a.txt', 'b.txt'])), noProject(other)] });
     const configFile = path.join(folder, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
+    // The refusal is the hard lock on b.txt (LOCK-SOFT-2: soft is the code default).
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', locks: { mode: 'hard' } }));
     const env = {
       ...process.env,
       QUEUE_FOLDER: folder,
@@ -374,7 +375,8 @@ describe('ravenseat resume claims the full list again with a conflict check (LOC
     const s = { ...reviewTask(['b.txt', 'c.txt']), id: 'S', title: 'Task S', domain: 'd-S', branch: 'queue/S' };
     const { file: queueFile } = seedQueue(folder, { tasks: [noProject(reviewTask(['a.txt', 'c.txt'])), noProject(s)] });
     const configFile = path.join(folder, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
+    // The refusal is the hard lock on c.txt (LOCK-SOFT-2: soft is the code default).
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', locks: { mode: 'hard' } }));
     const env = {
       ...process.env,
       QUEUE_FOLDER: folder,
