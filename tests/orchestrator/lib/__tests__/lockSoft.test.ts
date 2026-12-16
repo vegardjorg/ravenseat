@@ -5,7 +5,7 @@
 // file can run at once. A hard claim made the whole second task wait for a conflict that happened in about 3 of 92
 // merges. With locks.mode "soft" such an overlap is a SOFT LOCK note; a hard lock (the old block) stays for migrations,
 // protected paths (with CLAUDE*.md and README.md), hotspots and the locks.hard list (ratchet, budget, dependency and
-// generated files). locks.mode "hard" (and, for now, a config without the key) blocks as before.
+// generated files). locks.mode "hard" blocks as before; a config without the key is soft (LOCK-SOFT-2, the code default).
 // =============================================================
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
@@ -169,10 +169,29 @@ describe('locks.mode hard: every overlap blocks as before', () => {
     expect(RC.softConflictFiles(['src/a.js'])).toEqual([]);
   });
 
-  it('a config without locks keeps today\'s block (the code default until the owner flips it)', () => {
+  it('only the value "hard" gives hard; another value is soft', () => {
+    expect(RC.locksMode({ locks: { mode: 'hard' } })).toBe('hard');
+    expect(RC.locksMode({ locks: { mode: 'soft' } })).toBe('soft');
+    expect(RC.locksMode({ locks: { mode: 'HARD' } })).toBe('soft');
+    expect(RC.locksMode({ locks: {} })).toBe('soft');
+  });
+});
+
+describe('the code default is soft (LOCK-SOFT-2, owner 15.12)', () => {
+  it('a config without locks is soft: an overlap on a .js file is a SOFT LOCK note, not a block', () => {
     withConfig({});
-    expect(RC.locksMode()).toBe('hard');
+    expect(RC.locksMode()).toBe('soft');
+    expect(RC.locksMode(null)).toBe('soft');
     const t = pair('src/a.js');
-    expect(RC.blockers(t[1], t, [])).toHaveLength(1);
+    expect(RC.blockers(t[1], t, [])).toEqual([]);
+    expect(RC.softLockLines(t[1], t)).toHaveLength(1);
+  });
+
+  it('a config without locks still blocks a hard path (package.json, a migration)', () => {
+    withConfig({});
+    for (const f of ['package.json', 'supabase/migrations/20261216_x.sql']) {
+      const t = pair(f);
+      expect(RC.blockers(t[1], t, [])).toHaveLength(1);
+    }
   });
 });

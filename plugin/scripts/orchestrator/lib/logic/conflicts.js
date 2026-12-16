@@ -120,8 +120,8 @@ function sharedPatchCollides(opts = {}) {
 // ordinary file can run at once: the overlap is a NOTE (SOFT LOCK), not a block. A HARD lock (the old block) stays for
 // the files where a hand merge is costly or unsafe: migrations, protected paths (the merge guard's list plus CLAUDE*.md
 // and README.md), hotspots, and the config list `locks.hard` (ratchet and budget files, dependency and lock files,
-// generated files). `locks.mode: "hard"` is the off switch (every overlap blocks, as before; also the value when the
-// config has no `locks` key yet, see locksMode). DB objects (owner_db),
+// generated files). `locks.mode: "hard"` is the off switch (every overlap blocks, as before); a config without the
+// `locks` key is soft (LOCK-SOFT-2, see locksMode). DB objects (owner_db),
 // shared patches and hotspot_patch are always hard: they are handled below the file loop and never soft.
 
 /** The default `locks.hard` list (inList rules of lib/mergeGuard.js: "folder/", "dir/file", a bare name, a glob). */
@@ -149,12 +149,11 @@ const DEFAULT_HARD_LOCKS = Object.freeze([
 const HARD_FLOOR = Object.freeze(['CLAUDE*.md', 'README.md']);
 
 /**
- * The lock mode (config `locks.mode`): "soft" or "hard" (every file overlap blocks, as before). A config without the key
- * stays "hard" for now: the queue's own config and the setup template turn soft on (see the LOCK-SOFT-1 report: the
- * code default flips to soft once the tests that pin today's block set locks.mode hard themselves).
+ * The lock mode (config `locks.mode`): "soft" or "hard" (every file overlap blocks, as before). Soft is the code default
+ * (LOCK-SOFT-2, owner 15.12): a config without the key, or with any other value, is soft; only "hard" gives hard.
  */
 function locksMode(c = cfg()) {
-  return c?.locks?.mode === 'soft' ? 'soft' : 'hard';
+  return c?.locks?.mode === 'hard' ? 'hard' : 'soft';
 }
 
 /** The `locks.hard` list: the config's list when it is one (it replaces the default), else DEFAULT_HARD_LOCKS. */
