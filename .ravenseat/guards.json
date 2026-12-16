@@ -1262,6 +1262,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-34",
+      "title": "no spawn in lib unit tests",
+      "explain": "The repo's eslint config must keep test-level/no-spawn-in-unit-tests as an error for tests/orchestrator/lib/__tests__, so a child_process import or a spawn in a unit test file stays red in npm run lint.",
+      "kind": "gate",
+      "against": {
+        "signature": "f55d08551d95",
+        "lesson": "eslint: <n>:<line> error 'node:child_process' moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /* e2e…"
+      },
+      "command": "node --test tests/guards/insp-46.test.mjs",
+      "task": "INSP-46",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
