@@ -75,8 +75,8 @@ type Task = {
   attempts?: { round: number; state: string; started?: string; ended?: string }[];
 };
 
-function setup(config: Record<string, unknown> = {}, gates: string[] = [redForA()]) {
-  const p = project({ gates, config, tasks: [task('A')] });
+function setup(config: Record<string, unknown> = {}, gates: string[] = [redForA()], taskExtra: Record<string, unknown> = {}) {
+  const p = project({ gates, config, tasks: [task('A', taskExtra)] });
   const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
   const A = () => p.taskOf('A') as Task;
   const scratch = p.localDelivers('A');
@@ -404,6 +404,28 @@ describe('RCV-1 fix round 1 (M3): a gate run that did not complete', () => {
     ].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
     expect(logs).toMatch(/NOT COMPLETED/);
     expect(logs).not.toContain('maxWaitMin (0 min)');
+  }, 240_000);
+
+  // KS-S7-REST-1 (GATE-STATE-1 review L1): a time-out is neither green nor red, so it never closes an open gate-red block
+  // (receiveRecord.mjs gateClosesRed), and with that block open the task merges solo.
+  it('a time-out keeps an open gate-red block open and says the task merges solo', () => {
+    const g = modeGate('green');
+    const red = { blocks: [{ code: 'gate-red', from: '2026-12-13T00:00:00.000Z', note: 'fake red gate' }] };
+    const { p, A } = setup({ ...BUDGET, gateQueue: { maxWaitMin: 0 } }, [g.command], red);
+    const root = heavyQueue(p);
+    fs.mkdirSync(path.join(root, 'slot-0'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'slot-0', 'holder.json'),
+      JSON.stringify({ pid: process.pid, kind: 'full', project: 'other', track: 'HOLDER', started: new Date().toISOString() }),
+    );
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/GATE TIMEOUT: A's quick gates/);
+    expect(A().gate_check).toMatchObject({ state: 'timeout', ok: null });
+    const open = ((A() as { blocks?: Array<{ code: string; to?: string }> }).blocks ?? []).find((b) => !b.to);
+    expect(open?.code).toBe('gate-red');
+    expect(r.out).toMatch(/MERGE GATE DECIDES: A's quick gate .* merges solo, not in a batch \(a gate-red block is still open\)/);
+    expect(r.out).not.toMatch(/BATCH GATE DECIDES/);
   }, 240_000);
 
   it('a run that lost its slot after a failed test (NOT COMPLETED, a FAIL line in the log) stays red: a fix round', () => {
