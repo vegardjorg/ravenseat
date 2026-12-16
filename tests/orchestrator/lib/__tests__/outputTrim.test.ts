@@ -198,6 +198,75 @@ describe('when unsure, the line stays', () => {
   });
 });
 
+// TRIM-GENERIC-1: an unknown runner's long output (pytest, cargo, go, tsc, a build) gets error slices, never its middle.
+describe('generic fallback for an unknown runner', () => {
+  const filler = (from: number, n: number) => Array.from({ length: n }, (_, i) => `tests/test_mod.py::test_case_${from + i} PASSED  [ ${String(i % 100).padStart(3)}%]`);
+  const pytest = () => {
+    const lines = [
+      '============================= test session starts ==============================',
+      'platform win32 -- Python 3.12.1, pytest-8.0.0',
+      ...filler(0, 450),
+      'tests/test_db.py::test_connect',
+      '    def test_connect():',
+      'Traceback (most recent call last):',
+      '  File "app/db.py", line 12, in connect',
+      '    raise ConnectionRefused("db down")',
+      'app.db.ConnectionRefused: db down',
+      ...filler(450, 450),
+      '=========================== short test summary info ============================',
+      '1 broken, 899 passed in 3.21s',
+    ];
+    return `${lines.join('\n')}\n`;
+  };
+
+  it('a 40 KB pytest-like output keeps the head, the Traceback with context, the tail and one pointer line', () => {
+    const text = pytest();
+    expect(text.length).toBeGreaterThan(40 * 1024);
+    const r = T.trim(text, { exitCode: 1, logPath: 'L.log' });
+    expect(r.text).toContain('============================= test session starts');
+    expect(r.text).toContain('tests/test_mod.py::test_case_0 PASSED');
+    // Three lines of context on each side of the Traceback line, a gap line on each side of the slice.
+    expect(r.text).toContain(
+      ['[... 431 lines left out ...]', 'tests/test_mod.py::test_case_449 PASSED  [  49%]', 'tests/test_db.py::test_connect', '    def test_connect():', 'Traceback (most recent call last):', '  File "app/db.py", line 12, in connect', '    raise ConnectionRefused("db down")', 'app.db.ConnectionRefused: db down', '[... 432 lines left out ...]'].join('\n'),
+    );
+    expect(r.text).toContain('1 broken, 899 passed in 3.21s');
+    expect(r.text).not.toContain('test_case_150 ');
+    expect(r.text).not.toContain('test_case_450 ');
+    expect(r.text).not.toContain('test_case_650 ');
+    expect(r.text).toMatch(/^\[trimmed 4\d\.\d KB -> \d+\.\d KB \| full log: L\.log\]$/m);
+    expect(r.text.length).toBeLessThan(text.length / 4);
+    expect(r.text.trimEnd().split('\n').pop()).toMatch(/^ravenseat heavy: command exit 1;.*full log: L\.log/);
+  });
+
+  it('a 10 KB unknown output is unchanged (only ANSI and blank runs go)', () => {
+    const text = `${filler(0, 220).join('\n')}\nE   assert 1 == 2\n`;
+    expect(text.length).toBeGreaterThan(9 * 1024);
+    expect(text.length).toBeLessThan(T.GENERIC_MAX);
+    const r = T.trim(text, { exitCode: 1, logPath: 'L' });
+    expect(r.text).toBe(`${text}\nravenseat heavy: command exit 1; full log: L (--verbose prints it all)\n`);
+  });
+
+  it('a non-zero exit with no matching line keeps a longer tail; exit 0 a short one', () => {
+    const text = `${Array.from({ length: 1500 }, (_, i) => `line ${i} of a quiet build step`).join('\n')}\n`;
+    const red = T.trim(text, { exitCode: 2, logPath: 'L' }).text;
+    const green = T.trim(text, { exitCode: 0, logPath: 'L' }).text;
+    expect(red).toContain('line 1499 of');
+    expect(red).toContain(`line ${1500 - T.GENERIC_TAIL_RED} of`);
+    expect(green).not.toContain(`line ${1500 - T.GENERIC_TAIL_RED} of`);
+    expect(green).toContain(`line ${1500 - T.GENERIC_TAIL} of`);
+    expect(red).not.toContain('line 700 of');
+  });
+
+  it('vitest output of any size keeps the vitest path (no generic slicing)', () => {
+    const pass = Array.from({ length: 900 }, (_, i) => ` \u2713 src/f${i}.test.ts (3 tests) 12ms`);
+    const text = [' RUN  v3.2.4 C:/x', ...pass, '', ' Test Files  900 passed (900)', '      Tests  2700 passed (2700)', '   Duration  9.1s', ''].join('\n');
+    expect(text.length).toBeGreaterThan(T.GENERIC_MAX);
+    const r = T.trim(text, { exitCode: 0, logPath: 'L' });
+    expect(r.text).not.toContain('[trimmed');
+    expect(r.text).toBe('ravenseat heavy: command exit 0; Test Files 900 passed (900); Tests 2700 passed (2700); Duration 9.1s; 904 passing or noise lines left out; full log: L (--verbose prints it all)\n');
+  });
+});
+
 describe('stripAnsi', () => {
   it('removes colour and OSC codes, and keeps the last state of a line rewritten by carriage returns', () => {
     expect(T.stripAnsi('\u001b[1m\u001b[31mred\u001b[39m\u001b[22m')).toBe('red');

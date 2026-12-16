@@ -15,7 +15,13 @@
 //     into the one summary line at the end;
 //   - a FAIL block longer than BLOCK_MAX lines loses its tail (the header and the first error lines stay), and a run of
 //     blank lines becomes one; vitest's long separator rules shrink to three marks (their [i/n] or title stays).
-// Everything else (lint errors, a crash, a stack, an unknown runner's output) is kept as it is.
+// Everything else (lint errors, a crash, a stack) is kept as it is.
+//
+// TRIM-GENERIC-1: an unknown runner's output (pytest, cargo test, go test, tsc, a build: no vitest or node:test mark)
+// above GENERIC_MAX bytes gets error slices: the first and last lines, every line that names an error, failure, panic,
+// traceback, exception or fatal (case-insensitive) with GENERIC_CONTEXT lines around it, a `[... n lines left out ...]`
+// line per gap and one `[trimmed X KB -> Y KB | full log: <path>]` line. A non-zero exit with no such line keeps a
+// longer tail. Below GENERIC_MAX it is kept as it is (only ANSI and blank runs go). No setting: a constant.
 //
 // Pure apart from sink() (it writes the log file). Used by cli/heavy.mjs (wiring: track-result of OUT-TRIM-1).
 // Tested in lib/__tests__/outputTrim.test.ts (with real vitest output).
@@ -32,6 +38,26 @@ const BLOCK_MAX = 40;
 const ERROR_MAX = 300;
 /** Log files of earlier runs older than this are removed when a new one is made. */
 const LOG_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+/** TRIM-GENERIC-1: an unknown runner's output above this many bytes (ANSI stripped) gets error slices. */
+const GENERIC_MAX = 24 * 1024;
+/** Lines kept around each matching line, and at the start and end of a sliced output. */
+const GENERIC_CONTEXT = 3;
+const GENERIC_HEAD = 20;
+const GENERIC_TAIL = 20;
+/** The tail of a red run (non-zero exit) with no matching line: its cause is most likely at the end. */
+const GENERIC_TAIL_RED = 60;
+/** A line worth keeping in a sliced output (never hide a failure: the words are broad on purpose). */
+const GENERIC_HIT = /error|fail|panic|traceback|exception|fatal/i;
+/** A mark of vitest or node:test output: such output keeps the vitest path, whatever its size. */
+const KNOWN_RUNNER = [
+  /^\s*RUN\s+v\d+\.\d+/, // vitest's RUN header
+  /^\s*Test Files\s+\S/, // vitest's summary
+  /^\s*(?:✓|√|✔)\s/, // a pass mark (vitest, node:test spec)
+  /^\s*(?:stdout|stderr)\s+\|\s+\S/, // vitest's console block header
+  /^\s*⎯{3,}/, // vitest's separator rule
+  /^test at \S+:\d+:\d+\s*$/, // node:test spec
+  /^\s*(?:ℹ|#) (?:tests|pass|fail) \d+\s*$/, // node:test summary (spec and TAP)
+];
 
 // CSI sequences (colour, cursor) and OSC sequences (hyperlinks, titles), and lone escapes.
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
@@ -265,6 +291,59 @@ function nameKey(s) {
 }
 
 /**
+ * TRIM-GENERIC-1: an unknown runner's long output as error slices (see the header). null when it is not one: the output
+ * has a vitest or node:test mark, or it is at most GENERIC_MAX bytes. Pure.
+ * @param {string[]} lines the output's lines, ANSI stripped
+ * @param {{ exitCode?: number|null, logPath?: string|null }} [o]
+ * @returns {{ lines: string[], left: number } | null}
+ */
+function genericSlice(lines, { exitCode = null, logPath = null } = {}) {
+  const bytes = Buffer.byteLength(lines.join('\n'));
+  if (bytes <= GENERIC_MAX) return null;
+  if (lines.some((l) => KNOWN_RUNNER.some((re) => re.test(l)))) return null;
+  // A run of blank lines as one, no trailing spaces, no blank line at either end (as the vitest path does).
+  const src = [];
+  for (const raw of lines) {
+    const l = raw.replace(/\s+$/, '');
+    if (l === '' && (src.length === 0 || src[src.length - 1] === '')) continue;
+    src.push(l);
+  }
+  while (src.length && src[src.length - 1] === '') src.pop();
+  const keep = new Uint8Array(src.length);
+  const mark = (from, to) => {
+    for (let i = Math.max(0, from); i <= Math.min(src.length - 1, to); i++) keep[i] = 1;
+  };
+  let hits = 0;
+  src.forEach((l, i) => {
+    if (!GENERIC_HIT.test(l)) return;
+    hits++;
+    mark(i - GENERIC_CONTEXT, i + GENERIC_CONTEXT);
+  });
+  const red = exitCode !== null && exitCode !== undefined && Number(exitCode) !== 0;
+  mark(0, GENERIC_HEAD - 1);
+  mark(src.length - (red && !hits ? GENERIC_TAIL_RED : GENERIC_TAIL), src.length - 1);
+  // A gap of one line costs as much as the line: keep it.
+  for (let i = 1; i < src.length - 1; i++) if (!keep[i] && keep[i - 1] && keep[i + 1]) keep[i] = 1;
+  const out = [];
+  let gap = 0;
+  let left = 0;
+  for (let i = 0; i < src.length; i++) {
+    if (!keep[i]) {
+      gap++;
+      left++;
+      continue;
+    }
+    if (gap) out.push(`[... ${gap} lines left out ...]`);
+    gap = 0;
+    out.push(src[i]);
+  }
+  const kb = (n) => (n / 1024).toFixed(1);
+  const after = Buffer.byteLength(out.join('\n'));
+  out.push(`[trimmed ${kb(bytes)} KB -> ${kb(after)} KB | full log: ${logPath ?? 'run with --verbose for the full output'}]`);
+  return { lines: out, left };
+}
+
+/**
  * The short form of a command's output.
  * @param {string} text the full output (ANSI and all)
  * @param {{ exitCode?: number|null, logPath?: string|null, blockMax?: number }} [o]
@@ -390,6 +469,12 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
     body.push(l.replace(/\s+$/, '').replace(/⎯{4,}/g, '⎯⎯⎯'));
   }
   while (body.length && body[body.length - 1] === '') body.pop();
+  // TRIM-GENERIC-1: an unknown runner's long output: error slices of the whole output instead (never of the cut body).
+  const generic = genericSlice(lines, { exitCode, logPath });
+  if (generic) {
+    body.splice(0, body.length, ...generic.lines);
+    dropped = generic.left;
+  }
 
   const errors = [...counts].map(([line, count]) => ({ line, count }));
 
@@ -507,4 +592,4 @@ function sink({ verbose = false, stdout = process.stdout, stderr = process.stder
   };
 }
 
-module.exports = { BLOCK_MAX, VITEST_RPC_TIMEOUT, stripAnsi, trim, verboseFlag, logFile, prune, sink, kindOf, kindLine, parseKind, isRpcTimeout, phaseFailFiles };
+module.exports = { BLOCK_MAX, GENERIC_MAX, GENERIC_TAIL, GENERIC_TAIL_RED, genericSlice, VITEST_RPC_TIMEOUT, stripAnsi, trim, verboseFlag, logFile, prune, sink, kindOf, kindLine, parseKind, isRpcTimeout, phaseFailFiles };
