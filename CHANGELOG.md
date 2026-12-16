@@ -25,6 +25,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat decide` says so when the away-mode asks file cannot be read instead of staying quiet, and the cleanup sweep prints a line when a worktree stays behind without its shared links.
 - `ravenseat cost` Waste section counts only the rounds and waits inside the report window, so long orchestrator sessions no longer inflate it; earlier rounds stay context for repeats and restarts.
 - A fix round whose agent never started no longer raises a plateau question; resume prints a restart hint instead, and reads a round's findings file under the old name too.
+- The gate precheck and the context pack now find changed and test files whose names hold non-ASCII letters or quotes.
 
 ### Hardened
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.

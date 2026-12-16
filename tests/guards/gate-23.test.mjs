@@ -85,23 +85,6 @@ const ALLOWED = new Map([
     "plugin/scripts/orchestrator/lib/conflictPredict.js | run(['diff', '--name-only', '--diff-filter=U'])",
     'the runner is injected; the real one is makeRunner, which adds core.quotepath=off (checked in the test above)',
   ],
-  // Open: real instances of the class, fixed by the follow-up task QUOTEPATH-2 (which removes these entries).
-  [
-    "plugin/scripts/orchestrator/gates.mjs | git('diff', '--name-only', '--relative', '--diff-filter=d', for",
-    'open: QUOTEPATH-2 (the precheck file list; git() at gates.mjs has no quotepath)',
-  ],
-  [
-    "plugin/scripts/orchestrator/gates.mjs | git('ls-files', '--others', '--exclude-standard')",
-    'open: QUOTEPATH-2 (the precheck untracked file list)',
-  ],
-  [
-    "plugin/scripts/orchestrator/lib/contextPack.js | gitSync(['ls-files', '--', ...testNamePatterns(stems)], left)",
-    'open: QUOTEPATH-2 (the context pack test file list; a map for the agent, no guard decision)',
-  ],
-  [
-    "plugin/scripts/orchestrator/lib/contextPack.js | gitSync( ['log', '-n', '5', '--format=%x1e%h %ad %s', '--date=short",
-    'open: QUOTEPATH-2 (the context pack last-commit list; a map for the agent, no guard decision)',
-  ],
   // QUOTEPATH-3 triage (16.12): git worktree list --porcelain prints the worktree path raw (only a lock or prune
   // reason is C-quoted), so core.quotepath does not apply to the paths these sites read.
   ...[
@@ -126,10 +109,6 @@ const ALLOWED = new Map([
     "plugin/scripts/orchestrator/prepare-track.mjs | git('status', '--porcelain', '--untracked-files=no')",
     "plugin/scripts/orchestrator/queue-takeover.mjs | git(['status', '--porcelain'], wtPath)",
   ].map((k) => [k, 'git status is only read as clean or dirty (or counted), never matched against a path']),
-  [
-    "plugin/scripts/orchestrator/gates.mjs | git('status', '--porcelain', '--untracked-files=normal')",
-    '--delta compares the whole status text before and after the run; a quoted name is the same text both times',
-  ],
   [
     "plugin/scripts/orchestrator/cleanup-worktree.mjs | git(['-C', w.path, 'status', '--porcelain'], main)",
     'names are only compared with IGNORE_UNTRACKED (ASCII names); a quoted name counts as dirty, so the worktree is kept',
