@@ -575,6 +575,19 @@ describe('EVIDENCE-LOCK-1 review r2 friction: an honest write is never refused b
     expect(r).toMatchObject({ recorded: false, tampered: false, unverified: true });
     expect(r.reason).toMatch(/run the gate again/);
     expect(times(file)).toEqual([]);
+    // HF2-GATE (B2b): the other run's file is never deleted for a list that could not be read: it is kept aside (with
+    // its sealed line), out of the run folder, so it is still never read as evidence.
+    const aside = path.join(path.dirname(file), 'gate-evidence.d', 'unverified');
+    const kept = fs.readdirSync(aside).filter((n) => !n.endsWith('.seal.json'));
+    expect(kept).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(path.join(aside, kept[0]), 'utf8')).time).toBe('other');
+    expect(fs.existsSync(path.join(aside, `${kept[0]}.seal.json`))).toBe(true);
+    expect(r.reason).toMatch(/kept aside/);
+    // A later record by another window compacts the store and keeps the folder aside.
+    const o2 = GE.openWindow(file, { env: cleanEnv() });
+    expect(GE.recordRun({ file, before: o2.window, entry: runEntry('later'), env: cleanEnv() })).toMatchObject({ recorded: true, tampered: false });
+    expect(times(file)).toEqual(['later']);
+    expect(fs.readdirSync(aside).filter((n) => !n.endsWith('.seal.json'))).toHaveLength(1);
     expect(GE.liveWindows(file)).toEqual([]);
     expect(fs.existsSync(path.join(GE.lockRoot(file), 'slot-0'))).toBe(false);
   }, 60_000);

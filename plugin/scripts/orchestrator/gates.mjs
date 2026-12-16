@@ -1581,6 +1581,8 @@ if (NEEDS_SLOT) await takeSlot();
 
 let evidenceSlot = null;
 let evidenceBeat = null;
+/** HF2-GATE (B2b): the extra tries at the evidence lock while the slot is held, 100 ms apart (2 s at most). */
+const FIRST_LOCK_TRIES = 20;
 /**
  * Gives the evidence lock back (beat first, then the folder). EVIDENCE-LOCK-1: called right after this run's window is
  * open, so the lock is never held while the gate commands run; again at exit, where it does nothing when it is back.
@@ -1639,7 +1641,16 @@ if (evidenceWanted().wanted && evidenceFile()) {
   // EVLOCK-FAIR-1: only when nobody waits in the lock's line, so a run that arrives as the lock comes free never takes it
   // ahead of a waiter (readLine drops a dead waiter's ticket).
   const lineEmpty = GQ.readLine(lockRoot).length === 0;
-  const first = slot && lineEmpty ? GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly }) : null;
+  const tryLock = () => GQ.tryAcquire({ root: lockRoot, slots: 1, who, confirm: GQ.takesGoneOnly });
+  let first = slot && lineEmpty ? tryLock() : null;
+  // HF2-GATE (B2b): since EVIDENCE-LOCK-1 a holder keeps the lock for milliseconds (open a window, record), so a held
+  // lock at the first try is given a short, bounded second look (FIRST_LOCK_TRIES x 100 ms, still nobody in the lock's
+  // line) before the slot goes back and the run goes to the end of the slot line.
+  for (let i = 0; first && !first.ok && !first.failed && first.holders?.length && i < FIRST_LOCK_TRIES; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (GQ.readLine(lockRoot).length) break;
+    first = tryLock();
+  }
   // The lock holder beats from the moment it holds the lock, also while it waits for its slot again.
   const holdLock = (s) => {
     evidenceSlot = s;
@@ -1715,6 +1726,13 @@ if (evidenceWanted().wanted && evidenceFile()) {
       // The window's ceiling counts from its opening, so a long wait for the slot again could pass it and let another
       // run compact the store under this run (audit 11.12, then for the lock): the ceiling is raised by that wait
       // (leaseCeilingSec is 3 x budget + 10 min, so a third of the wait on the budget adds the whole wait).
+      // HF2-GATE (B2b): raised BEFORE the wait as well, by the longest the wait can take (its deadline): a window whose
+      // `until` passed during the wait is no longer live, so another run compacted the store or pruned this window under
+      // it and this run's own record read that as tampering. A wait with no end takes the most a window gets (24 h); a
+      // run without a budget has that already (leaseStartSec 0).
+      const slotEnd = waitDeadline();
+      const maxWaitSec = Number.isFinite(slotEnd) ? Math.max(0, (slotEnd - Date.now()) / 1000) : 24 * 3600;
+      if (budgetSec > 0) raiseLease(budgetSec + maxWaitSec / 3);
       const t = Date.now();
       await takeSlot();
       const waitedSec = Math.round((Date.now() - t) / 1000);

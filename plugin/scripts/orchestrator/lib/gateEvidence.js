@@ -536,8 +536,9 @@ function append(file, e, o = {}) {
 // A process list that cannot be read gives no verdict and is asked again (F-H1); a run that still has an unchecked
 // sealed name at its record records no evidence and says to run the gate again, never "tampered". Review r3 M1: the
 // same for a writer found gone when this window may not have checked while it waited (the list failed for the name
-// before, or the watch did not beat), and for a writer whose relative script the OS gives no folder for. Such a file is
-// still removed: no window confirmed its writer, and a kept file would stay read as evidence (and compacted later).
+// before, or the watch did not beat), and for a writer whose relative script the OS gives no folder for. Such a file
+// leaves the run folder: no window confirmed its writer, and a file left there would stay read as evidence (and compacted
+// later). HF2-GATE (B2b): it is moved to <run folder>/unverified/ (keepUnverified), never read, instead of deleted.
 // Limits (all same-user, on purpose): the acks and notes are plain files, so a gate command can forge an ack (a writer
 // then stops waiting early and its file is refused: that run's evidence is lost and its gate runs again, never green
 // for a forger) or delete a note (only a warning); a write removed within one watch tick (WATCH_MS) by another window's
@@ -547,6 +548,12 @@ const SEALED_NAME = 'sealed.json';
 const WINDOWS_NAME = 'windows';
 const NOTES_NAME = 'notes.json';
 const ACKS_NAME = 'acks';
+/**
+ * HF2-GATE (B2b): the folder an unverified run file is moved to (never read as evidence, never compacted), so a process
+ * list that could not be read never deletes another run's file; at most UNVERIFIED_KEEP files, the oldest go first.
+ */
+const UNVERIFIED_NAME = 'unverified';
+const UNVERIFIED_KEEP = 50;
 /** A window file's hand-over marker (the fast lane's capped run reran itself in the normal lane), beside <id>.json. */
 const HANDED_OVER = '.closed';
 /** The longest a window counts as live, whatever its run asked for. */
@@ -564,7 +571,7 @@ const TABLE_TRIES = 3;
 const WATCH_MS = 500;
 const textHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 /** A run file's name: not the sealed list, the windows, the notes or the acks, not a tmp file of an atomic write. */
-const isRunFileName = (n) => ![SEALED_NAME, WINDOWS_NAME, NOTES_NAME, ACKS_NAME].includes(n) && !n.endsWith('.tmp') && !n.startsWith('.');
+const isRunFileName = (n) => ![SEALED_NAME, WINDOWS_NAME, NOTES_NAME, ACKS_NAME, UNVERIFIED_NAME].includes(n) && !n.endsWith('.tmp') && !n.startsWith('.');
 /** The names this process sealed itself, with their hashes (in memory only: nothing another process can write). */
 const WROTE = new Map();
 
@@ -668,7 +675,30 @@ function clearRunFiles(file) {
   } catch {
     return;
   }
-  for (const n of names) if (n !== WINDOWS_NAME) fs.rmSync(path.join(dir, n), { force: true, recursive: true });
+  for (const n of names) if (n !== WINDOWS_NAME && n !== UNVERIFIED_NAME) fs.rmSync(path.join(dir, n), { force: true, recursive: true });
+}
+
+/**
+ * HF2-GATE (B2b): moves an unverified run file (no window could confirm its writer: the process list could not be read,
+ * or the writer was gone before a check) out of the run folder into <run folder>/unverified/, with its sealed line in
+ * <name>.seal.json beside it. Out of the run folder it is never read as evidence and never compacted, so the tamper
+ * check stays as strict as before; the file is kept for a person to look at instead of deleted. Caller holds the lock.
+ * A move that fails removes the file, as before (fail closed). Keeps the newest UNVERIFIED_KEEP files.
+ */
+function keepUnverified(dir, name, seal) {
+  const to = path.join(dir, UNVERIFIED_NAME);
+  try {
+    fs.mkdirSync(to, { recursive: true });
+    fs.renameSync(path.join(dir, name), path.join(to, name));
+    if (seal) FB.writeJson(path.join(to, `${name}.seal.json`), seal);
+    const kept = fs.readdirSync(to).filter((n) => !n.endsWith('.seal.json') && !n.endsWith('.tmp')).sort();
+    for (const n of kept.slice(0, Math.max(0, kept.length - UNVERIFIED_KEEP))) {
+      fs.rmSync(path.join(to, n), { force: true });
+      fs.rmSync(path.join(to, `${n}.seal.json`), { force: true });
+    }
+  } catch {
+    fs.rmSync(path.join(dir, name), { force: true, recursive: true }); // error-ignored: not moved: removed, as before
+  }
 }
 
 /**
@@ -1142,7 +1172,11 @@ function windowTamper(file, win, { tableSync = null } = {}) {
     else FB.writeText(file, win.raw);
   }
   if (reasons.length) for (const n of changedOld) FB.writeText(path.join(dir, n), win.files[n]);
-  for (const n of remove) fs.rmSync(path.join(dir, n), { force: true, recursive: true });
+  // HF2-GATE (B2b): an unverified name (no verdict) is moved aside, never deleted; unsealed and refused ones go.
+  for (const n of remove) {
+    if (unverified.includes(n)) keepUnverified(dir, n, now.seals[n]);
+    else fs.rmSync(path.join(dir, n), { force: true, recursive: true });
+  }
   if (remove.length || (reasons.length && (changedOld.length || changedSealed.length))) {
     const seals = {};
     for (const n of Object.keys(now.files)) {
@@ -1165,7 +1199,7 @@ function windowTamper(file, win, { tableSync = null } = {}) {
   return {
     reason: reasons.length ? reasons.join('; ') : null,
     warning,
-    unverified: !reasons.length && unverified.length ? `another run's sealed write could not be checked (${unverified.map((n) => verdict(n)?.why).find(Boolean) ?? 'the OS process list could not be read'})` : null,
+    unverified: !reasons.length && unverified.length ? `another run's sealed write could not be checked (${unverified.map((n) => verdict(n)?.why).find(Boolean) ?? 'the OS process list could not be read'}; kept aside in ${path.join(RUN_DIR, UNVERIFIED_NAME)}, not read as evidence)` : null,
   };
 }
 
