@@ -70,6 +70,9 @@ function sendAlert(text) {
   return r.error || r.status !== 0 ? `failed (notify.command exit ${r.status ?? 'none'}): ${text}` : 'sent through notify.command';
 }
 
+/** The outer bound of one run --once tick (a generous sum of its steps' budgets). */
+const TICK_TIMEOUT_MS = 30 * 60_000;
+
 /** One run --once tick in the main tree, with exactly the arguments the rules gave. */
 function runTick(args) {
   SW.assertSafeArgs(args);
@@ -79,7 +82,12 @@ function runTick(args) {
     stdio: 'pipe',
     windowsHide: true,
     env: { ...process.env },
+    // An outer bound for the whole tick (STALL-1 review L4): each step inside has its own budget, this only ends a
+    // tick that hangs past all of them, so the next scheduled tick is not stacked on a stuck one.
+    timeout: TICK_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
   });
+  if (r.error?.code === 'ETIMEDOUT') return { code: 124, out: `run --once timed out after ${TICK_TIMEOUT_MS / 60_000} min and was ended` };
   return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ? `\n${r.stderr}` : ''}` };
 }
 
@@ -109,7 +117,14 @@ export function cmdStallWatch(args = a.slice(1)) {
     {
       notify: sendAlert,
       runOnce: runTick,
-      saveWatch: (w) => require('./lib/store/fileBackend.js').writeText(watchFile, JSON.stringify(w, null, 2) + '\n', { mkdir: true }),
+      // A failed write must not crash the tick after the alert went out (STALL-1 review L3): say so and go on.
+      saveWatch: (w) => {
+        try {
+          require('./lib/store/fileBackend.js').writeText(watchFile, JSON.stringify(w, null, 2) + '\n', { mkdir: true });
+        } catch (e) {
+          console.log(`watch not saved (${watchFile}): ${e?.message ?? e}; the next tick may send the alert again.`);
+        }
+      },
     },
   );
   for (const l of r.lines) console.log(l);
