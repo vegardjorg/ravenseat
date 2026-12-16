@@ -1,0 +1,1 @@
+Changed: `ravenseat merge --batch` now takes a task whose open wiring items are all exact text (after, before or replace), makes them in its merge commit before the gate and closes them; receive names each WIRE line that is not exact text, and a guard change is never applied by the batch.
