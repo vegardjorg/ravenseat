@@ -193,21 +193,28 @@ const msOf = (v) => (typeof v === 'number' ? v : typeof v === 'string' ? Date.pa
  * (liveAttempt), so a round that never got an agent no longer blocks the park forever. A reservation made for that
  * round that has not ended keeps it open even past its TTL: its agent may still start late, and a park would release
  * the files under it (conflicts.js autoParkResumed lifts such a park on the late start too).
- * PARK-MERGE-1B (review H, decided: not bounded here). A TTL bound on the reservation or a ceiling on a continue round
- * is not safe in this module alone: a late start lifts the park through conflicts.js autoParkResumed with no claim
- * check (a waiter may have taken a released file meanwhile), and conflicts.js idleReview keeps a continued agent's
- * claim with no ceiling (CLAIM-SSOT-1), so the task is not idle anyway. Both bounds need a claim check in conflicts.js
- * first (named in the PARK-MERGE-1B report); until then the round stays open, which keeps files, never frees them twice.
+ * PARK-MERGE-1B (review H): the reservation counts only within its TTL (attempt.js isExpired with reservationTtlMin, the
+ * bound liveAttempt uses), since a receive-prepared round that never started is never marked gone and the task never
+ * parked. Safe now because a late start takes no file back by itself: conflicts.js lateStart, and continuePlan lifts
+ * the park only when no other active task holds one of its files (else parked.reclaim). A continue round stays open with
+ * no ceiling: it has no attempt, so a continued agent that still works gives no start to check, and conflicts.js
+ * idleReview keeps its full claim (CLAIM-SSOT-1); a park would release files under a live agent with no check after.
  */
-function roundOpen(o) {
+function roundOpen(o, now = Date.now()) {
   const last = Array.isArray(o?.resumed) ? o.resumed.at(-1) : null;
   const at = msOf(last?.time);
   if (!Number.isFinite(at)) return false;
   const delivered = Math.max(...[msOf(o.delivered), msOf(o.report_received)].filter(Number.isFinite), -Infinity);
   if (delivered > at) return false;
   if (last.mode === 'continue') return true;
-  const cur = require('./logic/attempt.js').current(o);
-  return cur?.state === 'reserved' && !C.staleRunning(cur) && msOf(cur.reserved) >= at;
+  const AT = require('./logic/attempt.js');
+  const cur = AT.current(o);
+  return (
+    cur?.state === 'reserved' &&
+    !C.staleRunning(cur) &&
+    msOf(cur.reserved) >= at &&
+    !AT.isExpired(cur, { now, ttlMin: AT.reservationTtlMin(B.cfg()) })
+  );
 }
 
 /**
@@ -220,7 +227,7 @@ function parkable(o, { now, heldIds, busy, reviewRows = null }) {
   if (B.holdOf(o) || heldIds.has(o.id) || busy.has(o.id)) return false;
   // PARK-MERGE-1B: a reviewer of its round that has not answered works on it (the parity autonomyHold.js rule 2 had).
   if (reviewerRunning(o, now, reviewRows)) return false;
-  return (C.idleReview(o, now) || deliveredRunning(o)) && !roundOpen(o);
+  return (C.idleReview(o, now) || deliveredRunning(o)) && !roundOpen(o, now);
 }
 
 /**
@@ -568,11 +575,25 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
   // since the park: both checked the claim; conflicts.js autoParkResumed already counts its full claim): the park is
   // lifted, with nothing to claim here. An older attempt that turns live again never lifts it (fix round 2).
   const lifted = [];
-  for (const o of mine)
+  const lateWaits = [];
+  for (const o of mine) {
     if (o.status !== 'review' || C.autoParkResumed(o, nowMs)) {
       delete o.parked;
       if (o.status === 'review') lifted.push(o.id);
+      continue;
     }
+    // PARK-MERGE-1B: a late start (conflicts.js lateStart) passed no claim check: it takes its files back only when no
+    // other active task holds one; otherwise it waits via parked.reclaim (never two tasks on one file).
+    if (o.parked.reclaim || !C.lateStart(o, nowMs)) continue;
+    const k = C.locksMode() === 'soft' ? C.claimConflictParts(o, queue.tasks).hard : C.claimConflict(o, queue.tasks);
+    if (!k) {
+      delete o.parked;
+      lifted.push(o.id);
+      continue;
+    }
+    o.parked = { ...o.parked, reclaim: { at: now, with: k.with, text: k.text } };
+    lateWaits.push({ id: o.id, with: k.with, text: k.text });
+  }
   // AUTO-PARK-2: only an owner wait (or a park from before wait_kind) is continued when it is over; the other kinds come
   // back by merge (the task leaves review) or resume (autoParkResumed), never by themselves here. PARK-MERGE-1A (A4): a
   // fix-cap wait is the owner's too and is continued once answered. A legacy autonomy park also needs every question id
@@ -592,9 +613,9 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
         !legacyOpen(o),
     )
     .map((o) => o.id);
-  if (!ready.length) return { continued: lifted, waits: [] };
+  if (!ready.length) return { continued: lifted, waits: lateWaits };
   const r = require('./logic/focus.js').proceed(queue, ready, { by: 'orchestrator', now });
-  if (r.error?.length) return { continued: lifted, waits: [] };
+  if (r.error?.length) return { continued: lifted, waits: lateWaits };
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // A soft wait (locks.mode soft) continued anyway: it is in `still`, and its SOFT LOCK line stays in `soft`.
   const waits = (r.waits ?? []).filter((w) => !w.soft);
@@ -602,7 +623,7 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
     const o = perId.get(w.id);
     if (o?.parked) o.parked = { ...o.parked, reason: cut(`answered; waits for ${w.with} to claim its files again (${w.text})`, REASON_MAX) };
   }
-  return { continued: [...lifted, ...(r.still ?? [])], waits, soft: (r.waits ?? []).filter((w) => w.soft) };
+  return { continued: [...lifted, ...(r.still ?? [])], waits: [...lateWaits, ...waits], soft: (r.waits ?? []).filter((w) => w.soft) };
 }
 
 /** The pulse lines for a park and a continue (display; the park needs no action). */

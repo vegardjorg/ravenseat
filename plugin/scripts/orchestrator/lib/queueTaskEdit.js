@@ -149,6 +149,7 @@ function editPlan(queue, id, form) {
     { ...o, ...field },
     (queue.tasks ?? []).filter((x) => x.id !== id),
     queue.projects,
+    { before: o }, // PARK-MERGE-1B: an edit that keeps the task's own auto park passes
   );
   if (f.length) return { error: f };
   return { error: [], field };

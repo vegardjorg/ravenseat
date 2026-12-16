@@ -11,7 +11,6 @@
 // =============================================================
 import { describe, it, expect, afterEach } from 'vitest';
 import { pinHardLocks } from './hardLocks';
-
 // The parks below exist because one task's file claim blocks another: that is the hard lock (LOCK-SOFT-2).
 pinHardLocks();
 
@@ -394,9 +393,9 @@ describe('(1B-c) autonomyHold decides only rule 1; autoUnblock parks what rule 2
   });
 });
 
-// Decided not safe in autoUnblock.js alone (review H): a late start lifts the park with no claim check
-// (conflicts.js autoParkResumed) and idleReview keeps a continued agent's claim with no ceiling. These pin the safe side.
-describe('(1B-e) roundOpen stays unbounded until conflicts.js checks the claim on a late start', () => {
+// Review H: the reservation is bounded by its TTL, safe since a late start is claim-checked (conflicts.js lateStart,
+// continuePlan). A continue round has no attempt and no start to check, so it stays open (idleReview keeps its claim).
+describe('(1B-e) roundOpen: a reservation past its TTL parks; a late start is claim-checked; a continue round stays open', () => {
   // Delivered long ago, then a round was resumed after the delivery.
   const round = (resumedMin: number, mode: string, attempt: Record<string, unknown> | null = null) =>
     review('R', {
@@ -406,15 +405,39 @@ describe('(1B-e) roundOpen stays unbounded until conflicts.js checks the claim o
       attempts: [{ id: 'a1', state: 'ended', reserved: ago(1000), outcome: 'delivered' }, ...(attempt ? [attempt] : [])],
     });
 
-  it('a reservation past its TTL keeps the round open: a late agent would take its files back unchecked', () => {
+  it('a reservation past its TTL parks; one within its TTL keeps the round open', () => {
     readers();
     const q = queueWith([round(601, 'fresh', { id: 'a2', state: 'reserved', reserved: ago(600) }), waiter()]);
     stepAt(q);
-    expect(byId(q, 'R').parked).toBeUndefined();
-    // The other side: once that reservation ended, the round is closed and the task parks.
-    byId(q, 'R').attempts[1].state = 'ended';
-    stepAt(q);
     expect(byId(q, 'R').parked).toMatchObject({ by: 'auto-unblock' });
+    const fresh = queueWith([round(12, 'fresh', { id: 'a2', state: 'reserved', reserved: ago(10) }), waiter()]);
+    stepAt(fresh);
+    expect(byId(fresh, 'R').parked).toBeUndefined();
+  });
+
+  it('its late start: free files lift the park; a file the waiter took meanwhile gives reclaim, never two owners', () => {
+    readers();
+    const startLate = (q: any) => {
+      const a2 = byId(q, 'R').attempts[1];
+      a2.state = 'running';
+      a2.started = new Date(NOW + 1000).toISOString();
+    };
+    const free = queueWith([round(601, 'fresh', { id: 'a2', state: 'reserved', reserved: ago(600) }), waiter()]);
+    stepAt(free);
+    expect(byId(free, 'R').parked).toBeTruthy();
+    startLate(free);
+    expect(C.releasedNow(byId(free, 'R'), NOW + 2000)).toBe(true); // nothing taken back before the check
+    stepAt(free, NOW + 2000);
+    expect(byId(free, 'R').parked).toBeUndefined();
+
+    const taken = queueWith([round(601, 'fresh', { id: 'a2', state: 'reserved', reserved: ago(600) }), waiter()]);
+    stepAt(taken);
+    expect(byId(taken, 'R').parked).toBeTruthy();
+    Object.assign(byId(taken, 'W1'), { status: 'running', attempts: [{ id: 'w1', state: 'running', reserved: ago(1), started: ago(1) }] });
+    startLate(taken);
+    stepAt(taken, NOW + 2000);
+    expect(byId(taken, 'R').parked).toMatchObject({ by: 'auto-unblock', reclaim: { with: 'W1' } });
+    expect(C.effectiveClaims(byId(taken, 'R'), { now: NOW + 2000 })).toEqual([]);
   });
 
   it('a continue round keeps the task unparked at 30 and at 130 min (idleReview keeps its claim); a delivery ends it', () => {
@@ -478,4 +501,11 @@ describe('(1B-d) add: a new task cannot carry an auto park label (validate)', ()
     const owner = task('N', { parked: parked('owner') });
     expect(L.validate({ ...owner, parked: parked('autonomy') }, [], undefined, { before: owner }).join(' ')).toMatch(/reserved/);
   });
+
+  it('the board edit form (queueTaskEdit.editPlan) of an auto-parked task passes', () => {
+    const QT = require('../../../../plugin/scripts/orchestrator/lib/queueTaskEdit') as any;
+    const q = queueWith([task('N', { parked: parked('auto-unblock') })]);
+    expect(QT.editPlan(q, 'N', { value: '7' })).toEqual({ error: [], field: { value: 7 } });
+  });
+  // `ravenseat edit` (cli/taskEdit.mjs) end to end: tests/orchestrator/__tests__/parkEditCli.test.ts.
 });

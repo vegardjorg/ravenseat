@@ -428,6 +428,7 @@ export function cmdEdit() {
       fresh,
       queue.tasks.filter((x) => x.id !== id),
       queue.projects,
+      { before: o }, // PARK-MERGE-1B: an edit that keeps the task's own auto park passes; a new reserved label does not
     );
     // Batched (into or out of the batch queue) and depends_on against a task in the batch queue.
     f.push(

@@ -892,23 +892,37 @@ describe('HF2-PARK (A4): only a continue round or a live reservation keeps a rou
     expect(parkedNow(review('R', { resumed: [{ round: 2, reason: 'fix', mode: 'continue', time: ago(120) }] }))).toBeNull();
   });
 
-  it('the round reservation past its TTL that has not ended keeps the round open: its files are never released under a late agent', () => {
+  it('PARK-MERGE-1B: a round reservation past its TTL no longer keeps the round open (a late start is claim-checked); within it, it does', () => {
     readers();
     const late = { id: 'a2', state: 'reserved', round: 2, reserved: ago(118) };
     const o = review('R', { resumed: [{ round: 2, reason: 'fix', mode: 'new', time: ago(120) }], attempts: [late] });
     expect(C.liveAttempt(o, NOW)).toBe(false); // past the 30 min TTL
-    expect(parkedNow(o)).toBeNull();
+    expect(parkedNow(o)).toBe('auto-unblock');
+    const fresh = review('R', { resumed: [{ round: 2, reason: 'fix', mode: 'new', time: ago(12) }], attempts: [{ ...late, reserved: ago(10) }] });
+    expect(parkedNow(fresh)).toBeNull();
   });
 
   it('an agent that starts at or after an auto park lifts it; one running before the park never does (fix round 2)', () => {
     const park = { by: 'auto-unblock', at: ago(60) };
     const lateStart = { id: 'a2', state: 'running', reserved: ago(120), started: ago(10) };
     const o = review('R', { parked: park, attempts: [lateStart] });
-    expect(C.autoParkResumed(o, NOW)).toBe(true);
-    expect(C.releasedNow(o, NOW)).toBe(false);
+    // PARK-MERGE-1B: a late start passed no claim check, so it takes nothing back by itself; the step checks the claim.
+    expect(C.autoParkResumed(o, NOW)).toBe(false);
+    expect(C.lateStart(o, NOW)).toBe(true);
+    expect(C.releasedNow(o, NOW)).toBe(true);
     const q = queueWith([o, waiter()]);
     stepF(q, { now: NOW });
     expect(byId(q, 'R').parked).toBeUndefined();
+    // A file another active task took meanwhile: the park stays with reclaim, never two tasks on one file.
+    const taken = review('R', { parked: park, attempts: [lateStart] });
+    const q2 = queueWith([taken, task('X', { status: 'running', owned_files: ['lib/shared.ts'], attempts: [{ id: 'x1', state: 'running', reserved: ago(20), started: ago(20) }] })]);
+    const r2 = stepF(q2, { now: NOW });
+    expect(byId(q2, 'R').parked).toMatchObject({ by: 'auto-unblock', reclaim: { with: 'X' } });
+    expect(C.releasedNow(byId(q2, 'R'), NOW)).toBe(true);
+    expect(r2.changed).toBe(true);
+    // X is done: reclaimReady (fill) takes the files back.
+    byId(q2, 'X').status = 'done';
+    expect(require('../../../../plugin/scripts/orchestrator/lib/logic/focus.js').reclaimReady(q2).map((x: any) => x.id ?? x)).toContain('R');
     // The same agent running since before the park (its gone mark went): the park stays and keeps its files released.
     const old = review('R', { parked: park, attempts: [{ ...lateStart, started: ago(90) }] });
     expect(C.autoParkResumed(old, NOW)).toBe(false);

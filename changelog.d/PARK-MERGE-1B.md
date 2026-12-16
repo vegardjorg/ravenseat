@@ -6,3 +6,6 @@ Fixed: a new park by hand ends the skip a hand continue left on the task.
 Hardened: add, import and pick refuse a `parked.by` reserved for the auto park (`auto-unblock`, `autonomy`); an edit that keeps the task's own auto park as it is passes.
 Changed: the pulse shows the state of a cut-off or running batch run.
 Changed: every auto-unblock edit writes an auto-transition audit event.
+Fixed: `edit` and the board's edit form work again on an auto-parked task; an edit that writes a reserved park label is still refused.
+Hardened: an agent that starts late on an auto-parked task takes its files back only when no other active task holds one; otherwise the task waits with its files released and claims them once the holder is done.
+Fixed: a round reservation past its reservation time no longer keeps a task from the auto park.
