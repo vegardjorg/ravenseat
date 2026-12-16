@@ -146,9 +146,11 @@ That is why an unattended tick does not merge while `tracks.launch` is on (see [
 free slots (through `tracks.launch` when it is set). An outside scheduler calls it every few minutes.
 
 ```text
-ravenseat run --once [--auto-merge] [--dry-run] [--no-launch] [--scratchpad <dir>] [--json]
+ravenseat run --once [--auto-merge] [--dry-run] [--no-launch] [--live-min <min>] [--scratchpad <dir>] [--json]
 ```
 
+- `--live-min <min>` (default 30): the tick refuses to run while an orchestrator session pulsed within the last
+  `<min>` minutes, so a scheduled tick never works the queue beside a live orchestrator (exit 18, nothing done).
 - `--dry-run` lists what it would receive and merge, and starts nothing.
 - `--no-launch` fills without calling `tracks.launch`.
 - `--scratchpad` sets the folder for launch files and reports (default: `run-once` in the queue's data folder).
@@ -158,13 +160,15 @@ ravenseat run --once [--auto-merge] [--dry-run] [--no-launch] [--scratchpad <dir
 It never passes `--force`, `--allow-partial` or `--by owner`. A tick lock (`.lockRunOnce` in the data folder) makes a
 second tick that starts while one runs stop with exit 1, so a slow tick and the next timer never overlap. Every step
 has its own timeout. If a control file changed outside git while a track ran, the tick merges and fills nothing and
-exits 14, so you look first.
+exits 14, so you look first. On a drained queue (`ravenseat pause --drain`) the tick still receives (and merges with
+`--auto-merge`), but fills nothing: it prints the drain line, and a stopped queue stays stopped.
 
 | Exit | Meaning | What the scheduler does |
 |---|---|---|
 | `0` | Work is left (running, in review or waiting) | Run again at the next interval |
 | `3` | Idle: nothing active and nothing waiting on you | Nothing to do; the timer can keep running cheaply |
 | `14` | Waiting on the owner (questions, a merge hold, changed control files) | Tell a person, for example through your event sink |
+| `18` | Another orchestrator is active (it pulsed within `--live-min` minutes); the tick did nothing | Nothing; the next tick tries again |
 | `1` | Error, or another tick holds the lock | Log it; the next tick tries again |
 
 A cron line for a nightly window on your own server (Linux or macOS):
@@ -184,7 +188,7 @@ Description=Ravenseat queue tick
 Type=oneshot
 WorkingDirectory=/srv/myproject
 ExecStart=/usr/bin/env ravenseat run --once --json
-SuccessExitStatus=3 14
+SuccessExitStatus=3 14 18
 
 # /etc/systemd/system/ravenseat-tick.timer
 [Unit]

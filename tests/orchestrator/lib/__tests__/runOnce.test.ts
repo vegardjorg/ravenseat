@@ -120,7 +120,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
  * Not covered (AM-1 review L2): the `launcher.command` setting and `supervise --auto-merge` on the parked
  * feat/extension-seams branch; autoMergeRefusal reads only tracks.launch, so that branch needs its own refusal.
  */
-function tick(tracks: object) {
+function tick(tracks: object, { args: argsFor = null, drain = null }: { args?: string[] | null; drain?: object | null } = {}) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-am-')));
   temps.push(folder);
   const repo = path.join(folder, 'repo');
@@ -137,6 +137,7 @@ function tick(tracks: object) {
     resolved: [],
     resolutions: {},
     limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
+    ...(drain ? { drain } : {}),
   };
   fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
   const configFile = path.join(folder, 'queue.config.json');
@@ -150,7 +151,7 @@ function tick(tracks: object) {
     QUEUE_WAIT: 'off',
     TZ: 'UTC',
   });
-  const args = [QUEUE_MJS, 'run', '--once', '--auto-merge', '--dry-run', '--json', '--scratchpad', path.join(folder, 'scratch')];
+  const args = [QUEUE_MJS, 'run', '--once', ...(argsFor ?? ['--auto-merge', '--dry-run', '--json']), '--scratchpad', path.join(folder, 'scratch')];
   return new Promise<{ code: number | null; out: string; folder: string }>((resolve) => {
     execFile(process.execPath, args, { cwd: repo, env, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : null) : 0;
@@ -180,5 +181,22 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
     expect(summary.schema).toBe('ravenseat.runOnce.v1');
     expect(summary.merged).toEqual([{ id: 'LAUNCHED-K', dryRun: true }]);
     expect(fs.existsSync(path.join(r.folder, SUP.LOCK_FILE))).toBe(false);
+  });
+
+  // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.
+  it('a drained queue: the tick runs, fills nothing and prints the drain line', async () => {
+    const drain = { since: '2026-12-16T10:00:00.000Z', reason: 'owner away' };
+    const r = await tick({}, { args: ['--no-launch'], drain });
+    expect(r.out).toMatch(/RUN --once: received 0, merged 0, filled 0/);
+    expect(r.out).toContain('Queue drained since 2026-12-16 10:00 UTC (owner away)');
+    expect(r.out).toContain('No fill this tick.');
+    expect(r.out).not.toMatch(/FILLED \d+ track/);
+    const json = await tick({}, { args: ['--no-launch', '--json'], drain });
+    const summary = JSON.parse(json.out.slice(json.out.indexOf('{'), json.out.lastIndexOf('}') + 1));
+    expect(summary).toMatchObject({ drained: true, filled: 0 });
+    // Without the drain the same tick reaches fill (the step the drain skips).
+    const open = await tick({}, { args: ['--no-launch', '--json'] });
+    const free = JSON.parse(open.out.slice(open.out.indexOf('{'), open.out.lastIndexOf('}') + 1));
+    expect(free.drained).toBe(false);
   });
 });
