@@ -578,9 +578,16 @@ const STALE_HOLDER_GONE_MS = 10_000;
  */
 function staleClaimStopped(id, held, tip, alive) {
   if (!held?.tip || !tip || held.tip === tip) return false;
-  const run = liveReceiveRun(id);
-  if (!run) return false;
   const W = require('./lib/waitMode.js');
+  // KS-S26 (review security#2 L1): only the stale holder's own run, the one whose recorded tips hold the tip the claim
+  // gates. Another live receive run of the same id (another tip, or one from before RUN-STOP-1 with no tips) is never
+  // stopped here; the refusal stays.
+  const gatesHeldTip = (runId) => {
+    const tips = W.runState(W.runsFolder(FOLDER), runId).meta?.tips;
+    return Array.isArray(tips) && tips.includes(held.tip);
+  };
+  const run = liveReceiveRun(id, { match: gatesHeldTip });
+  if (!run) return false;
   const r = W.stopRun({ folder: W.runsFolder(FOLDER), id: run.id, reason: `superseded: tip is now ${tip.slice(0, 12)}` });
   if (!r.stopped && r.already !== 'stopped') return false;
   if (r.stopped) console.log(W.staleLine({ id: run.id, old: String(held.tip).slice(0, 12), now: tip.slice(0, 12) }));
@@ -594,9 +601,10 @@ function staleClaimStopped(id, held, tip, alive) {
  * arguments name the id), the oldest first, leaving out this process's own run. GEMINI-P2-1: its own run is the id the
  * runner hands down (lib/waitMode.js RUN_ENV); the parent pid (the pid in `<run>.pid`) is only the fallback for a run
  * started by an older version, since an extra process between runner and receive (a shell on Windows, the tree guard)
- * breaks that match. { id, started } or null (none, or the runs folder cannot be read).
+ * breaks that match. { id, started } or null (none, or the runs folder cannot be read). `match(runId)`, when given,
+ * keeps only the runs it says yes to (staleClaimStopped: the stale holder's own run).
  */
-function liveReceiveRun(id) {
+function liveReceiveRun(id, { match = null } = {}) {
   try {
     const W = require('./lib/waitMode.js');
     const folder = W.runsFolder(FOLDER);
@@ -612,7 +620,7 @@ function liveReceiveRun(id) {
     };
     const runs = require('./lib/pulseRuns.js')
       .runFacts(FOLDER, now)
-      .filter((r) => r.command === 'receive' && (r.args ?? []).map(String).includes(String(id)) && !isOwn(r.id))
+      .filter((r) => r.command === 'receive' && (r.args ?? []).map(String).includes(String(id)) && !isOwn(r.id) && (!match || match(r.id)))
       .sort((x, y) => (y.ageMs ?? 0) - (x.ageMs ?? 0));
     if (!runs.length) return null;
     const r = runs[0];
