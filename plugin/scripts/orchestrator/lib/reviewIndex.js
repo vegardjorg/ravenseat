@@ -8,7 +8,8 @@
 //
 // What `receive` writes next to diff.patch (which stays, whole, for tools and older agents):
 //   diff-index.md            one table row per changed file: lines added and removed, risk hint, its diff file
-//   diffs/<nnn>-<name>.patch that file's part of the diff, byte for byte
+//   diffs/<nnn>-<name>.patch that file's part of the diff, byte for byte; a lockfile's (isLockfile) keeps its header
+//                            and one `omitted lockfile diff: +N/-M lines` line instead of its hunks (TRIM-GENERIC-1)
 //
 // Pure apart from writeReviewIndex (which takes an fs-like object, so tests use a temp folder).
 //
@@ -111,6 +112,29 @@ function diffFileName(i, file) {
 const TEST_RE = /(^|\/)(__tests__|tests?|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$/i;
 const CONFIG_RE = /(^|\/)(package(-lock)?\.json|queue\.config\.json|tsconfig[^/]*\.json|[^/]*\.config\.[cm]?[jt]s|eslint[^/]*|\.github\/.*|hooks\/.*|settings[^/]*\.json)$/i;
 
+// TRIM-GENERIC-1: a lockfile's hunks are machine hashes and URLs; its diff file and index row carry one line instead.
+const LOCKFILE_RE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|Cargo\.lock|go\.sum|poetry\.lock|Pipfile\.lock|uv\.lock|Gemfile\.lock|composer\.lock)$/;
+
+/** Is this path a package manager's lockfile (by its base name, in any folder)? Pure. */
+function isLockfile(file) {
+  return LOCKFILE_RE.test(String(file ?? '').replace(/\\/g, '/'));
+}
+
+/** The one line a lockfile's hunks become. */
+const omittedLine = (entry) => `omitted lockfile diff: +${entry.added}/-${entry.removed} lines`;
+
+/**
+ * The text of an entry's diff file: the entry's text, or for a lockfile its header lines (up to the first hunk) and
+ * one omitted line (diff.patch keeps the hunks whole). Pure.
+ */
+function reviewText(entry) {
+  if (!isLockfile(entry.file) && !isLockfile(entry.oldFile)) return entry.text;
+  const lines = String(entry.text ?? '').split('\n');
+  const at = lines.findIndex((l) => l.startsWith('@@'));
+  if (at < 0) return entry.text; // no hunk (a rename, a mode change, binary): nothing to omit
+  return `${lines.slice(0, at).join('\n')}\n${omittedLine(entry)}\n`;
+}
+
 /** Short risk words for one entry: the review signals it hits first, then what the diff itself shows. */
 function riskHints(entry, signals = []) {
   const out = [...new Set((signals ?? []).filter((s) => typeof s === 'string' && s))];
@@ -121,6 +145,7 @@ function riskHints(entry, signals = []) {
   if (entry.added + entry.removed >= LARGE) out.push('large');
   if (TEST_RE.test(entry.file)) out.push('test');
   else if (CONFIG_RE.test(entry.file)) out.push('config');
+  if (isLockfile(entry.file)) out.push('lockfile');
   return out;
 }
 
@@ -132,7 +157,7 @@ function indexMarkdown(entries, { title = 'Diff index' } = {}) {
   const removed = entries.reduce((n, e) => n + e.removed, 0);
   const rows = entries.map(
     (e) =>
-      `| ${cell(e.status === 'renamed' ? `${e.oldFile} -> ${e.file}` : e.file)} | +${e.added} | -${e.removed} | ${cell(e.hints.join(', ') || '-')} | ${DIFFS_DIR}/${e.diffFile} |`,
+      `| ${cell(e.status === 'renamed' ? `${e.oldFile} -> ${e.file}` : e.file)} | +${e.added} | -${e.removed} | ${cell(e.hints.join(', ') || '-')} | ${DIFFS_DIR}/${e.diffFile}${e.omitted ? ` (${omittedLine(e)})` : ''} |`,
   );
   return [
     `# ${title}`,
@@ -160,14 +185,15 @@ function writeReviewIndex({ folder, diff, riskOf = () => [], fs = require('node:
     } catch {
       signals = [];
     }
-    return { ...e, diffFile: diffFileName(i, e.file), hints: riskHints(e, signals) };
+    const shown = reviewText(e);
+    return { ...e, diffFile: diffFileName(i, e.file), hints: riskHints(e, signals), omitted: shown !== e.text, shown };
   });
   const dir = path.join(folder, DIFFS_DIR);
   fs.mkdirSync(dir, { recursive: true });
-  for (const e of entries) fs.writeFileSync(path.join(dir, e.diffFile), e.text);
+  for (const e of entries) fs.writeFileSync(path.join(dir, e.diffFile), e.shown);
   const indexFile = path.join(folder, INDEX_FILE);
   fs.writeFileSync(indexFile, indexMarkdown(entries, { title }));
   return { entries, indexFile };
 }
 
-module.exports = { LARGE, DIFFS_DIR, INDEX_FILE, splitDiff, diffFileName, riskHints, indexMarkdown, writeReviewIndex };
+module.exports = { LARGE, DIFFS_DIR, INDEX_FILE, splitDiff, diffFileName, isLockfile, reviewText, riskHints, indexMarkdown, writeReviewIndex };

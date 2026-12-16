@@ -137,6 +137,41 @@ describe('writeReviewIndex', () => {
     }
   });
 
+  // TRIM-GENERIC-1: reviewers never read machine hashes; diff.patch keeps the lockfile hunk whole.
+  it('a lockfile hunk becomes one omitted line in its diff file and the index; the code hunk stays whole', () => {
+    const LOCK = [
+      'diff --git a/package-lock.json b/package-lock.json',
+      'index 7777777..8888888 100644',
+      '--- a/package-lock.json',
+      '+++ b/package-lock.json',
+      '@@ -10,3 +10,4 @@',
+      '     "node_modules/x": {',
+      '-      "integrity": "sha512-aaaa"',
+      '+      "integrity": "sha512-bbbb",',
+      '+      "resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"',
+      '',
+    ].join('\n');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rev-index-'));
+    try {
+      const { entries, indexFile } = RI.writeReviewIndex({ folder, diff: MODIFIED + LOCK });
+      expect(fs.readFileSync(path.join(folder, RI.DIFFS_DIR, entries[0].diffFile), 'utf8')).toBe(MODIFIED);
+      const lock = fs.readFileSync(path.join(folder, RI.DIFFS_DIR, entries[1].diffFile), 'utf8');
+      expect(lock).toBe(['diff --git a/package-lock.json b/package-lock.json', 'index 7777777..8888888 100644', '--- a/package-lock.json', '+++ b/package-lock.json', 'omitted lockfile diff: +2/-1 lines', ''].join('\n'));
+      expect(lock).not.toContain('sha512');
+      expect(entries[1].text).toBe(LOCK);
+      const index = fs.readFileSync(indexFile, 'utf8');
+      expect(index).toContain('| package-lock.json | +2 | -1 | config, lockfile | diffs/002-package-lock.json.patch (omitted lockfile diff: +2/-1 lines) |');
+      expect(index).not.toContain('sha512');
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('knows the common lockfiles by name, in any folder', () => {
+    for (const f of ['package-lock.json', 'web/pnpm-lock.yaml', 'yarn.lock', 'crates/Cargo.lock', 'go.sum', 'poetry.lock', 'Gemfile.lock', 'composer.lock', 'npm-shrinkwrap.json', 'Pipfile.lock', 'uv.lock', 'bun.lock']) expect(RI.isLockfile(f)).toBe(true);
+    for (const f of ['package.json', 'src/lock.js', 'yarn.lock.md', 'go.mod', 'docs/Cargo.lock.txt']) expect(RI.isLockfile(f)).toBe(false);
+  });
+
   it('writes an empty index for an empty diff', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rev-index-'));
     try {
