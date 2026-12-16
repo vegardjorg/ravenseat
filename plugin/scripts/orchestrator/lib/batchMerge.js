@@ -1533,7 +1533,9 @@ const AUTO_TRIED_KEEP = 20;
  * they are on that base head (autoKey ends in @<base>). A new base head starts an empty list. Pure.
  */
 function triedKeys(prev, key) {
-  const on = (k) => typeof k === 'string' && typeof key === 'string' && k !== key && k.slice(k.lastIndexOf('@')) === key.slice(key.lastIndexOf('@'));
+  // The base part of a key (from its last @), or null for a key without one (never matched).
+  const baseOf = (k) => (typeof k === 'string' && k.lastIndexOf('@') >= 0 ? k.slice(k.lastIndexOf('@')) : null);
+  const on = (k) => typeof k === 'string' && k !== key && baseOf(k) != null && baseOf(k) === baseOf(key);
   const list = [...(Array.isArray(prev?.tried) ? prev.tried : []), prev?.key].filter(on);
   return [...new Set(list)].slice(-AUTO_TRIED_KEEP);
 }

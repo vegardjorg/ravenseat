@@ -5,4 +5,6 @@ Hardened: a run file whose writer cannot be checked (the process list unreadable
 Fixed: a merge whose only failed step is fill (for example a drained queue, exit 15) leaves no merge state behind; the task is done and the line says to run fill later.
 Fixed: a cut-off batch merge whose landed tasks are all done or cancelled no longer blocks every merge: the next merge and tidy remove its state; one with work left names the step it stopped in and `merge --batch --resume`.
 Fixed: with merge.maxTracks, a full batch that was run once and did not land no longer holds the next full batch on the same base head; batches that were all run once are not started again until the base moves.
-Fixed: a merge's gate run under `merge --wait` writes a progress line every 5 minutes into the wait's output, so a long gate run is no longer reported as STALLED.
+Fixed: a gate run under `merge --wait` or `receive --wait` writes a progress line every 5 minutes into the wait's output, so a long gate run is no longer reported as STALLED.
+Fixed: a fill that ends on a drained queue or a merge hold (exit 15) counts as "no new ones" in a merge, not as a failed step.
+Changed: `ravenseat tidy` names a cut-off batch merge with the step it stopped in and `merge --batch --resume`.

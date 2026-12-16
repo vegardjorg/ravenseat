@@ -166,8 +166,11 @@ function lastLine(out, pattern = null, max = 140) {
   return l.length > max ? `${l.slice(0, max - 1)}…` : l;
 }
 
-/** Exit codes from `fill` that are not errors: dailyBudget (4), nightPause (5), windDown (6), the machine is full (7). */
-const FILL_STOP_CODES = new Set([4, 5, 6, 7]);
+/**
+ * Exit codes from `fill` that are not errors: dailyBudget (4), nightPause (5), windDown (6), the machine is full (7), the
+ * queue is drained or merges are held (15, guards.js EXIT_DRAIN; HF2-GATE B2c: it read as a failed merge after done).
+ */
+const FILL_STOP_CODES = new Set([4, 5, 6, 7, 15]);
 
 /**
  * Runs the steps in `merge` in order and stops at the first error. Does no I/O itself: `run({ step })` runs one

@@ -103,6 +103,14 @@ function printPicture(p, { demo, sizes = true }) {
   const states = p.stateFiles ?? [];
   console.log(`Leftover state files and empty lock folders in the data folder: ${states.length}`);
   for (const x of states) console.log(`  ${x.name} (${x.kind}: ${x.why})`);
+  // HF2-GATE (B2c): a cut-off batch merge blocks every merge; name it with the step that clears it (a stale one is
+  // listed above already). Display only: never throws.
+  try {
+    const line = T.batchStateLine(FOLDER, stateTasks(), { cli: CLI });
+    if (line && !states.some((x) => x.name === `merge-state-${T.BATCH_STATE_KEY}.json`)) console.log(line);
+  } catch {
+    // error-ignored: the listing stands without the line
+  }
   const c = p.cleanCopies;
   console.log(
     c.count

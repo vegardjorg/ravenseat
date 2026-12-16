@@ -221,6 +221,10 @@ describe('HF2-GATE B2f: a batch that was run once and did not land never holds t
       expect(BM.readAutoMemory(folder)).toEqual({ key: 'A,B@2222222' });
       expect(BM.writeAutoMemory(folder, {})).toBe(true);
       expect(BM.readAutoMemory(folder)).toEqual({});
+      // Keys without an @ (no base part) are never counted as on the same base head.
+      expect(BM.writeAutoMemory(folder, { key: 'odd' })).toBe(true);
+      expect(BM.writeAutoMemory(folder, { key: 'other' })).toBe(true);
+      expect(BM.readAutoMemory(folder)).toEqual({ key: 'other' });
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }

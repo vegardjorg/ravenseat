@@ -1064,6 +1064,14 @@ describe('executeMerge (order and stop rules)', () => {
     expect(r.ok).toBe(true);
     expect(r.lines.join('\n')).toMatch(/fill: no new ones \(exit 6\)/);
   });
+
+  it('HF2-GATE B2c: a fill on a drained queue or a merge hold (exit 15) is not an error either', () => {
+    const { run } = running({ fill: { code: 15, out: 'DRAINED: the queue is drained' } });
+    const plan = K2.mergePlan({ o: { id: 'K' }, files: ['lib/k.ts'], migrations: WITHOUT_MIGR });
+    const r = K2.executeMerge({ ...common, o: { id: 'K' }, plan, branch: 'queue/K', run });
+    expect(r.ok).toBe(true);
+    expect(r.lines.join('\n')).toMatch(/fill: no new ones \(exit 15\)/);
+  });
 });
 
 describe('concurrent calls, report cap, info, bonus, activeOnes and next-migr', () => {
