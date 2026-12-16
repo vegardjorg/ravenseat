@@ -766,6 +766,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
   let waiting = [];
   let gateRuns = 0;
   let fileRuns = 0;
+  const baseMemo = new Map(); // BISECT-BASE-1: one base check per batch
   for (let round = 1; round <= setup.maxRounds; round++) {
     const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message });
     // The tasks that wait for the next batch: those of this packing (a culprit's absence can free a conflict).
@@ -792,7 +793,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       `RED batch tip ${short(packed.head)}${known ? `: ${g.files.length} red test file(s) after the gate's own rerun; ` +
         'searching with only those' : ': the red files are not known; searching with full gate runs'}`,
     );
-    const c = findCulprit({
+    const c = require('./bisect.js').confirmOnBase(findCulprit({
       base,
       chain: packed.chain,
       failing: g.files ?? [],
@@ -804,7 +805,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       },
       filesOf,
       baseGreen: baseKnownGreen,
-    });
+    }), { base, gate, tipFiles: g.files ?? [], memo: baseMemo, log });
     if (c.baseChecked) baseKnownGreen = true;
     fileRuns += c.runs;
     gateRuns += c.fullRuns;
