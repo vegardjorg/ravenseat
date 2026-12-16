@@ -610,9 +610,13 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
       t.wiring = [{ id: 'W1', file: 'src/routes.ts', status: 'open', text: 'add the A route' }];
     });
     const m = p.run('merge', 'A', '--without-fill');
-    expect(m.code).toBe(0);
+    // HF2-GATE (B1e): merged with the done step left: exit 19 (WAIT-EXIT-1), the merge state kept for --resume.
+    expect(m.code).toBe(19);
     expect(p.contains(tip)).toBe(true);
     expect(m.out).toContain('NOT DONE: A has 1 open wiring item(s)');
+    expect(m.out).toMatch(/RESUME: close the open items above, then .*merge A --resume runs the done step/);
+    expect(p.state('A')).toMatchObject({ stopped: { step: 'done' } });
+    expect(p.state('A').steps_done).not.toContain('done');
     expect(m.out).toContain('SPLIT A: merged part stays in review until its open items close (set A done refused); rest is A-REST (waiting)');
     expect(p.find('A')?.status).toBe('review');
     expect(p.find('A-REST')).toMatchObject({ status: 'waiting', split_from: 'A' });
@@ -620,6 +624,17 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(JSON.stringify((p.find('A') as Record<string, unknown> | undefined)?.bonus ?? [])).toContain('The unfinished rest of A moved to A-REST');
     // The branch stays for the open item (an applied WIRE commit lands on it).
     expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).toBe(0);
+    // The item closed: the resume runs only the done step, and A is done.
+    patch(p.folder, 'A', (t) => {
+      (t.wiring as { status: string }[])[0].status = 'applied';
+    });
+    p.ranSteps();
+    const r = p.run('merge', 'A', '--resume', '--without-fill');
+    expect(r.error).toBe('');
+    expect(r.code).toBe(0);
+    expect(p.ranSteps()).toEqual(['done']);
+    expect(p.find('A')?.status).toBe('done');
+    expect(fs.existsSync(p.stateFile('A'))).toBe(false);
   });
 });
 

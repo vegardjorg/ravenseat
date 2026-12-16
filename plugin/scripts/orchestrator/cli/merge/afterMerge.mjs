@@ -282,10 +282,20 @@ export function afterMerge({
     if (!splitDone.ok)
       edit((q) => {
         const x = q.tasks.find((y) => y.id === id);
-        if (x) L.addToBonus(x, `The unfinished rest of ${id} moved to ${split.rest} at the partial merge; do not build it here. ${id} stays in review only for its open review and WIRE items: close them, then ${CLI} set ${id} done.`, new Date().toISOString());
+        if (x) L.addToBonus(x, `The unfinished rest of ${id} moved to ${split.rest} at the partial merge; do not build it here. ${id} stays in review only for its open review and WIRE items: close them, then ${CLI} merge ${id} --resume.`, new Date().toISOString());
       });
   }
-  ML.clearState(FOLDER, id);
+  // HF2-GATE (B1e): a refused (or failed) done after the split keeps the merge state with only `done` left, so
+  // `merge <id> --resume` runs the done step (the auto wiring and the open items first, as on any merge) and nothing
+  // else; the task is no longer partial (applySplit cleared delivered_partial), so the resumed plan has the done step.
+  const splitStuck = !!split && !splitDone?.ok;
+  if (splitStuck) {
+    const steps = mstate.plan ?? plan.step;
+    mstate.plan = steps.includes('done') ? steps : [...steps.filter((s) => s !== 'fill'), 'done', ...(steps.includes('fill') ? ['fill'] : [])];
+    mstate.steps_done = (mstate.steps_done ?? []).filter((s) => s !== 'done');
+    mstate.stopped = { step: 'done', message: `set ${id} done after the split ${splitDone?.out ? 'was refused' : 'failed'}`, at: new Date().toISOString() };
+    saveState();
+  } else ML.clearState(FOLDER, id);
   // A split that ended done: the track is finished, so its branch and worktree go as after any merge (merge-track kept
   // the worktree for the partial, so it is cleaned up here as on a resume). Otherwise the track stays for the rest or
   // for the open items (an applied WIRE commit lands on the track branch).
@@ -297,6 +307,8 @@ export function afterMerge({
   if (split) {
     console.log(PS.splitLine(id, split.rest, { done: splitDone?.ok === true }));
     if (split.moved.length) console.log(`SPLIT ${id}: depends_on moved to ${split.rest} (the report names the rest as needed): ${split.moved.join(', ')}.`);
+    if (splitStuck)
+      console.log(`RESUME: close the open items above, then ${CLI} merge ${id} --resume runs the done step (the merge state is kept).`);
   } else if (keepReview)
     console.log(
       `PARTIAL: ${id} is merged, but ${id} stays in review, not done: the track delivered it PARTIAL, so the rest remains. ` +
@@ -311,6 +323,8 @@ export function afterMerge({
   // The merge went through, but the base gate made the base red: exit 9 (as a refused merge), so a script that chains
   // merges stops here instead of reading a 0.
   if (baseSettled && BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) === 'red') process.exit(BH.EXIT_RED_BASE);
+  // HF2-GATE (B1e): merged with the done step left, as any merge whose done step is refused (WAIT-EXIT-1): exit 19.
+  if (splitStuck) process.exit(require('./lib/mergedExit.js').MERGED_ACTION_EXIT);
 }
 
 /** A cloud track's branch on the remote: a session cannot delete it, and an old one would get in the way of a new attempt. cloud.deleteBranch false keeps it. */
