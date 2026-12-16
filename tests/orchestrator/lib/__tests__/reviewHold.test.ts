@@ -529,3 +529,15 @@ describe('queue.mjs park and continue on a task in review (against a copy)', () 
     expect(readQueue().tasks.every((o: { parked?: unknown }) => o.parked === undefined)).toBe(true);
   });
 });
+
+describe('HF2-PARK (B1d): a running attempt marked gone frees the run slot, as it frees the claim', () => {
+  const HOUR = 3_600_000;
+  const started = new Date(NOW - 5 * HOUR).toISOString();
+  const run = (gone?: Record<string, unknown>) => ({ id: 'a1', state: 'running', round: 1, reserved: started, started, ...(gone ? { gone } : {}) });
+  it('a live running attempt keeps the slot; marked gone it is set aside; a kept mark (alive again) keeps it', () => {
+    const base = { review_items: [] as unknown[] };
+    expect(RH.reviewWaitReason(reviewTask('G', { ...base, attempts: [run()] }), { now: NOW })).toBeNull();
+    expect(RH.reviewWaitReason(reviewTask('G', { ...base, attempts: [run({ at: started, sign: 'quiet' })] }), { now: NOW })).toBe('ready, waits for merge');
+    expect(RH.reviewWaitReason(reviewTask('G', { ...base, attempts: [run({ at: started, sign: 'quiet', kept: ['lib/G.ts'] })] }), { now: NOW })).toBeNull();
+  });
+});

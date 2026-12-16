@@ -217,7 +217,8 @@ function holdActorError(by, tasks = []) {
 // Kept on purpose (KS-S30, SLOT-FREE-1 review L2, L3): a started reviewer keeps the slot before the any-block rule, so an
 // owner question opened while it runs frees the slot only when it answers, at most REVIEWERS_RUN_MIN later (bounded).
 // An attempt left 'running' by an agent that crashed without a stop row keeps the slot (the safe direction: never two
-// agents on one slot); a time bound there would free the slot of a long live round too.
+// agents on one slot); a time bound there would free the slot of a long live round too. HF2-PARK (B1d): once the pulse
+// marks it gone (the GONE rule, autoUnblock.js markGone) it frees the slot, as it frees the claim (conflicts.js liveAttempt).
 
 /** Open block codes that mean the task waits on the owner (monitor.js BLOCK_CODES). */
 const OWNER_WAIT_CODES = Object.freeze(['owner-question', 'track-question', 'merge-hold', 'merge-guard']);
@@ -242,8 +243,12 @@ const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
  */
 function roundLive(o, { now, spinMin }) {
   const AT = require('./attempt.js');
+  const C = require('./conflicts.js');
   const x = AT.current(o);
-  if (x && (x.state === 'running' || (x.state === 'reserved' && !AT.isExpired(x, { now })))) return true;
+  // HF2-PARK (B1d): a running attempt the pulse marked gone (conflicts.js staleRunning, autoUnblock.js markGone) has no
+  // agent, so it frees the slot as the claim does (liveAttempt). A kept mark (the agent shows life again) still holds it.
+  const goneRun = x?.state === 'running' && C.staleRunning(x) && !(Array.isArray(x.gone?.kept) && x.gone.kept.length);
+  if (x && ((x.state === 'running' && !goneRun) || (x.state === 'reserved' && !AT.isExpired(x, { now })))) return true;
   // Round 5 L4: a bad date counts as expired; a time in the future is clamped to now (it never keeps the slot longer).
   const raw = lastResumeMs(o);
   if (!Number.isFinite(raw)) return false;

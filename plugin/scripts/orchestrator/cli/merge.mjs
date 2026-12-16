@@ -499,9 +499,11 @@ function planVerdict(chain, setup, say = (l) => console.log(l)) {
 export function batchPulseItem(queue, { entries = null } = {}) {
   try {
     const use = L.spaceUse(queue);
-    if (use.review < 2) return null;
-    const setup = BM.setupOf(CONFIG);
     const tasks = queue.tasks ?? [];
+    // HF2-PARK (A4): use.review leaves every park out, also an auto park (AUTO-PARK-2) that merge --batch takes; count
+    // what the batch may take (in review, not merge-held), so auto-parked merge-ready tasks still raise MERGE BATCH.
+    if (tasks.filter((x) => x.status === 'review' && !RH.mergeHeld(x)).length < 2) return null;
+    const setup = BM.setupOf(CONFIG);
     const review = tasks
       .filter((x) => x.status === 'review')
       .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));

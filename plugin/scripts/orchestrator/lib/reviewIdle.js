@@ -85,8 +85,10 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
   const out = [];
   for (const o of queue?.tasks ?? []) {
     if (o.status !== 'review' || o.picked_by) continue;
-    // Held in review (park): set aside on purpose until its time ends or someone continues it.
-    if (RH.heldInReview(o, now)) continue;
+    // Held in review (park): set aside on purpose until its time ends or someone continues it. HF2-PARK (A4): only a
+    // merge hold (an owner's or orchestrator's park); a park the queue made itself (AUTO-PARK-2: gate-red, fix-cap,
+    // blocked, review-items, merge-ready, ...) comes back only by merge or resume, so it keeps its lines here.
+    if (RH.mergeHeld(o, now)) continue;
     // A round that is reserved or running is not idle: RESUME or IDLE for it would start a second agent on the same
     // task (recent-commits audit P0-1, 12.12).
     if (AT.hasOpen(o.attempts)) continue;
@@ -133,7 +135,7 @@ function reentryConflict(o) {
 /**
  * HF-FLOW-A: one ACTION item per review task back from a park whose trial merge with the base conflicted (merge_conflict
  * with source 'reentry') and that no agent works on: `REENTRY CONFLICT <id>: <files>; Next: <cli> resume <id> --reason fix`.
- * The caller says it once per state (lib/pulseSaid.js). Held, parked-in-review and busy tasks are left out. Pure.
+ * The caller says it once per state (lib/pulseSaid.js). Merge-held (an owner's park) and busy tasks are left out. Pure.
  * @param {object} queue
  * @param {{ now?: number, cli?: string, busy?: Set<string> }} [opts]
  * @returns {string[]}
@@ -142,7 +144,7 @@ function reentryConflictItems(queue, { now = Date.now(), cli = 'ravenseat', busy
   const out = [];
   for (const o of queue?.tasks ?? []) {
     if (o.status !== 'review' || o.picked_by || busy.has(o.id)) continue;
-    if (RH.heldInReview(o, now) || AT.hasOpen(o.attempts)) continue;
+    if (RH.mergeHeld(o, now) || AT.hasOpen(o.attempts)) continue; // HF2-PARK: an auto park still gets its item
     const mc = reentryConflict(o);
     if (!mc) continue;
     const files = mc.files.map((f) => f?.file).filter(Boolean);

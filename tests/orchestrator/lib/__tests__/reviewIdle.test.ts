@@ -36,6 +36,30 @@ describe('HF-FLOW-A: merge hold and re-entry conflicts', () => {
   });
 });
 
+describe('HF2-PARK (A4): a park the queue made keeps its lines; an owner park stays quiet', () => {
+  const at = '2026-12-11T14:00:00Z';
+  const auto = (kind: string) => ({ parked: { by: 'auto-unblock', at, reason: `waits: ${kind}`, wait_on: [kind], wait_kind: kind } });
+  it('an auto-parked gate-red task gets its STUCK line and an auto-parked merge-ready one its IDLE line', () => {
+    const red = task('R', { ...auto('gate-red'), blocks: [{ code: 'gate-red', from: OLD }] });
+    const ready = task('M', auto('merge-ready'));
+    expect(reviewIdleItems({ tasks: [red, ready] }, { now: NOW })).toEqual([
+      expect.stringMatching(/^STUCK R .*block gate-red/),
+      expect.stringMatching(/^IDLE M /),
+    ]);
+  });
+  it('an answered fix-cap question on an auto-parked task gets its RESUME line', () => {
+    const block = { code: 'owner-question', from: OLD, to: OLD, registered: ['F.fixcap3'] };
+    const q = { resolved: ['F.fixcap3'], tasks: [task('F', { ...auto('fix-cap'), blocks: [block] })] };
+    expect(reviewIdleItems(q, { now: NOW })).toEqual([expect.stringMatching(/^RESUME F .*resume F --reason fix/)]);
+  });
+  it('an owner park (a merge hold) stays quiet, and so does an auto park that still waits on the owner', () => {
+    const owner = task('O', { parked: { by: 'owner', at } });
+    const waits = task('W', { ...auto('owner'), waiting_on: ['W-1'] });
+    expect(reviewIdleItems({ tasks: [owner, waits] }, { now: NOW })).toEqual([]);
+    expect(reentryConflictItems({ tasks: [task('O', { parked: { by: 'owner', at }, merge_conflict: { source: 'reentry', files: [{ file: 'x' }] } })] }, { now: NOW })).toEqual([]);
+  });
+});
+
 describe('reviewIdleItems', () => {
   it('RESUME when every registered question is resolved', () => {
     const q = { resolved: ['A-1'], tasks: [task('A', { blocks: [qBlock(['A-1'])] })] };
