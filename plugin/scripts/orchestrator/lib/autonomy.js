@@ -751,22 +751,38 @@ function moveAsideIfStale(file, aside, stillStale) {
   } catch {
     stale = false; // error-ignored: unreadable counts as fresh, so it goes back
   }
-  if (!stale) {
-    try {
-      fs.linkSync(aside, file);
-    } catch (e) {
-      // No hard links here (or the link failed): put it back by rename, but only while no newer file stands there.
-      if (e?.code !== 'EEXIST' && !fs.existsSync(file)) {
-        try {
-          require('./stateFile.js').renameWithRetry(aside, file);
-        } catch {
-          // error-ignored: the aside copy is removed below; the next pulse sees no lock and starts clean
-        }
-      }
-    }
-  }
+  if (!stale && !putBack(aside, file)) return 'kept'; // the aside copy stays: never drop a fresh file nobody put back
   fs.rmSync(aside, { force: true });
   return stale ? 'moved' : 'kept';
+}
+
+/**
+ * KS-S27-REST (review of KS-S29, L1): puts the moved fresh file `aside` back at `file` without ever replacing a file
+ * created there meanwhile: a hard link, else a rename while no file stands there, else an exclusive copy. Returns
+ * true when a file stands at `file` afterwards (ours or a newer one), so the aside copy may go; false when every way
+ * failed and `file` is empty, so the caller keeps the aside copy instead of deleting the only copy of a fresh lock.
+ */
+function putBack(aside, file) {
+  try {
+    fs.linkSync(aside, file);
+    return true;
+  } catch (e) {
+    if (e?.code === 'EEXIST') return true; // a newer file stands there: it wins, the moved copy may go
+  }
+  if (!fs.existsSync(file)) {
+    try {
+      require('./stateFile.js').renameWithRetry(aside, file);
+      return true;
+    } catch {
+      // error-ignored: the copy below is the last way back
+    }
+  }
+  try {
+    fs.copyFileSync(aside, file, fs.constants.COPYFILE_EXCL);
+  } catch {
+    // error-ignored: EEXIST means a newer file stands there; any other failure is answered by existsSync below
+  }
+  return fs.existsSync(file);
 }
 
 /** The token in the lock file, or null when there is none or it does not parse. */
