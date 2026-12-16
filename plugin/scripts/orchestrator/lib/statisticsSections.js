@@ -461,7 +461,8 @@ function efficiencyBlock({ queue, events = [], from, to, figures }) {
   const measured = accepted.filter((o) => !o.cloud).length;
   const items = [];
 
-  // 1a. Cost per accepted task, all in: all measured agent cost + the orchestrator's net session cost / accepted.
+  // 1a. Cost per accepted task, all in: all measured agent cost + the orchestrator's own session cost (own_usd when its rows carry it, so no subagent
+  // is counted twice; eventStatistics.orchestrationOverhead) / accepted.
   const allUsd = (Number(pm.total_usd) || 0) + (Number(oh.usd) || 0);
   const allTokens = evIn.reduce((s, h) => s + eventTokens(h), 0);
   items.push(
@@ -470,7 +471,7 @@ function efficiencyBlock({ queue, events = [], from, to, figures }) {
       'Cost per accepted task, all in',
       measured ? round(allUsd / measured, 2) : null,
       measured ? `${$(allUsd / measured)} at list price` : `no accepted task (${$(allUsd)} measured)`,
-      'All measured cost in the window (agents, the orchestrator session net of its subagents, unlinked work) / root tasks done in it; a fix task counts with the task it fixes. Estimate: $ is list price from the tokens, not the invoice.',
+      'All measured cost in the window (agents, the orchestrator session\'s own cost without its subagents, unlinked work) / root tasks done in it; a fix task counts with the task it fixes. Estimate: $ is list price from the tokens, not the invoice.',
       {
         tokens: measured ? `${tokenText(allTokens / measured)} (agents only)` : null,
         estimate: true,
