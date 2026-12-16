@@ -422,11 +422,15 @@ export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }) {
   return spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).status === 0 ? o.review_sha : null;
 }
 
-/** The gate store's size and change time as one memo key part ('' when there is no store). Never throws. */
+/**
+ * The gate store's size, change times and file id as one memo key part ('' when there is no store). Never throws.
+ * cicd-RV45 (review of BATCH-S22, light L1): nanosecond times (bigint stat) and the inode, so two writes inside one
+ * millisecond tick, or a store replaced by a rename, still give a new key and never reuse a stale plan.
+ */
 function storeStamp() {
   try {
-    const st = fs.statSync(require('./lib/gateEvidence.js').storeFile(FOLDER));
-    return `${st.size}:${st.mtimeMs}`;
+    const st = fs.statSync(require('./lib/gateEvidence.js').storeFile(FOLDER), { bigint: true });
+    return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`;
   } catch {
     return ''; // error-ignored: no store yet, so no green entry either
   }

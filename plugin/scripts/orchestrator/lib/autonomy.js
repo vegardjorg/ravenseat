@@ -677,18 +677,26 @@ function takeLock(folder, { now = Date.now() } = {}) {
  * can still win between the removal and our create; then that pulse holds the lock and this one returns false.
  * A mutex older than LOCK_STALE_MS (its holder died inside the takeover) is removed and this pulse steps back; the
  * next one takes over. Returns true (held), false (someone else holds it or takes it over) or 'retry' (the lock went).
+ * cicd-RV43 (review of KS-S27): a dead mutex and a stale lock are both removed through moveAsideIfStale, never by
+ * path, so a pulse that judged an old file stale never removes a fresh one another pulse created in its place. A mutex
+ * that cannot be created for another reason than EEXIST (EACCES, ENOSPC, a Windows EPERM) makes this pulse step back
+ * (false), as the old rename path did; takeLock's own first create still throws such an error to its caller.
  */
 function takeOverStale(folder, file, token, now) {
   const mutex = `${file}.takeover`;
   try {
     fs.writeFileSync(mutex, token, { flag: 'wx' });
   } catch (e) {
-    if (e?.code !== 'EEXIST') throw e;
+    if (e?.code !== 'EEXIST') return false; // error-ignored: no mutex, no takeover; a later pulse tries again
+    let seen = null;
     try {
-      if (Date.now() - fs.statSync(mutex).mtimeMs >= LOCK_STALE_MS) fs.rmSync(mutex, { force: true });
+      seen = fs.readFileSync(mutex, 'utf8');
+      if (Date.now() - fs.statSync(mutex).mtimeMs < LOCK_STALE_MS) return false;
     } catch {
-      // gone meanwhile: the takeover ended
+      return false; // gone meanwhile: the takeover ended
     }
+    // Only the dead holder's mutex goes: the moved file must still hold the token read above and still be stale.
+    moveAsideIfStale(mutex, `${mutex}.${token}.dead`, (p) => fs.readFileSync(p, 'utf8') === seen && Date.now() - fs.statSync(p).mtimeMs >= LOCK_STALE_MS);
     return false;
   }
   try {
@@ -700,14 +708,12 @@ function takeOverStale(folder, file, token, now) {
     }
     if (age < LOCK_STALE_MS) return false; // taken over just before us: it stands
     // Moved aside, not deleted by path: the file stays stale from the second stat to here (no plain create can replace
-    // an existing file, and every other takeover waits on the mutex), so what is moved is the stale lock.
-    const aside = `${file}.${token}.stale`;
-    try {
-      require('./stateFile.js').renameWithRetry(file, aside); // a reader holding it open (Windows) only delays the move
-    } catch {
-      return 'retry'; // given back meanwhile, or still held open: try again
-    }
-    fs.rmSync(aside, { force: true });
+    // an existing file, and every other takeover waits on the mutex), so what is moved is the stale lock. The moved
+    // file is checked stale once more (its mtime moves with it): should a second mutex holder exist after all, the
+    // fresh lock it moved is put back and this pulse steps back.
+    const moved = moveAsideIfStale(file, `${file}.${token}.stale`, (p) => now - fs.statSync(p).mtimeMs >= LOCK_STALE_MS);
+    if (moved === 'gone') return 'retry'; // given back meanwhile, or still held open (Windows): try again
+    if (moved === 'kept') return false; // a fresh lock stood there: it stays
     try {
       fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: new Date(now).toISOString(), token }), { flag: 'wx' });
     } catch (e) {
@@ -725,6 +731,42 @@ function takeOverStale(folder, file, token, now) {
     }
     if (mine) fs.rmSync(mutex, { force: true });
   }
+}
+
+/**
+ * cicd-RV43: moves `file` to `aside` (a name only this pulse uses) and keeps it gone only when `stillStale(aside)`
+ * says the moved file is the one this pulse judged stale. Else it is put back with fs.linkSync, which never replaces a
+ * file created there meanwhile (then that newer file stands). A rename moves one file whole, so two pulses never both
+ * move the same one. Returns 'moved', 'kept' (a fresh file stood there and stays) or 'gone' (nothing could be moved).
+ */
+function moveAsideIfStale(file, aside, stillStale) {
+  try {
+    require('./stateFile.js').renameWithRetry(file, aside); // a reader holding it open (Windows) only delays the move
+  } catch {
+    return 'gone';
+  }
+  let stale = false;
+  try {
+    stale = stillStale(aside) === true;
+  } catch {
+    stale = false; // error-ignored: unreadable counts as fresh, so it goes back
+  }
+  if (!stale) {
+    try {
+      fs.linkSync(aside, file);
+    } catch (e) {
+      // No hard links here (or the link failed): put it back by rename, but only while no newer file stands there.
+      if (e?.code !== 'EEXIST' && !fs.existsSync(file)) {
+        try {
+          require('./stateFile.js').renameWithRetry(aside, file);
+        } catch {
+          // error-ignored: the aside copy is removed below; the next pulse sees no lock and starts clean
+        }
+      }
+    }
+  }
+  fs.rmSync(aside, { force: true });
+  return stale ? 'moved' : 'kept';
 }
 
 /** The token in the lock file, or null when there is none or it does not parse. */
@@ -776,6 +818,8 @@ module.exports = {
   readState,
   writeState,
   takeLock,
+  takeOverStale,
+  moveAsideIfStale,
   releaseLock,
   trackWorktreeVerdict,
 };

@@ -2,7 +2,8 @@
 // autonomy.js takeLock) must never have two holders. Before the fix a stale lock was taken over by renaming it aside:
 // pulse A saw a stale lock, pulse B took it over and wrote a fresh one, then A renamed B's fresh lock aside, and a
 // pulse C could create a lock before A put it back. Now a takeover runs inside a short exclusive mutex
-// (<lock>.takeover) and checks staleness again there, so a fresh lock is never removed.
+// (<lock>.takeover) and checks staleness again there, so a fresh lock is never removed. cicd-RV43: a dead mutex and a
+// stale lock are moved aside and checked once more (moveAsideIfStale), never removed by path; the races run below.
 //
 // Real files in a temp folder (no git, no process). Run: node --test tests/guards/autonomyStaleLockTakeover.test.mjs
 import { test } from 'node:test';
@@ -45,22 +46,57 @@ test('while another pulse takes a stale lock over (its mutex is live), a second 
   assert.equal(fs.readFileSync(path.join(d, `${LOCK}.takeover`), 'utf8'), 'pulse-b');
 });
 
-test('a fresh lock stands, and inside the mutex the lock is checked stale again before it is moved', () => {
+test('a fresh lock stands', () => {
   const d = temp();
   writeLock(d, 'pulse-b');
   assert.equal(AU.takeLock(d), false);
   assert.equal(tokenIn(d), 'pulse-b');
   assert.deepEqual(fs.readdirSync(d), [LOCK]);
-  // The interleaving itself (B writes a fresh lock between A's first stat and A's takeover) has no hook to stage it;
-  // the order in the source holds it: the mutex first, then the second stat, then the only removal of the lock.
-  const src = fs.readFileSync(path.join(REPO, 'plugin/scripts/orchestrator/lib/autonomy.js'), 'utf8');
-  const over = src.slice(src.indexOf('function takeOverStale('), src.indexOf('function lockToken('));
-  const iMutex = over.indexOf("{ flag: 'wx' }");
-  const iStat = over.indexOf('fs.statSync(file)');
-  const iMove = over.indexOf('renameWithRetry(file,');
-  assert.ok(iMutex > 0 && iMutex < iStat && iStat < iMove, `order: mutex ${iMutex}, stat ${iStat}, move ${iMove}`);
-  assert.equal(iMove, over.lastIndexOf('renameWithRetry(file,'));
-  assert.doesNotMatch(over, /fs\.rmSync\(file\b/);
+});
+
+// cicd-RV43 (review of KS-S27, L2/L3): the interleavings run for real, not as an order of strings in the source.
+// takeOverStale is the step after takeLock's first stat, so calling it with a fresh lock in place is exactly "pulse B
+// wrote a fresh lock between pulse A's first stat and A's takeover".
+test('race: B writes a fresh lock after A saw a stale one; A then takes over and leaves B\'s lock alone', () => {
+  const d = temp();
+  writeLock(d, 'pulse-b');
+  assert.equal(AU.takeOverStale(d, path.join(d, LOCK), 'pulse-a', Date.now()), false);
+  assert.equal(tokenIn(d), 'pulse-b');
+  assert.deepEqual(fs.readdirSync(d), [LOCK], 'no mutex and no side file left behind');
+});
+
+test('race: a pulse that moves a lock which turned fresh puts it back (a second mutex holder never removes it)', () => {
+  const d = temp();
+  const file = path.join(d, LOCK);
+  writeLock(d, 'pulse-c');
+  const stale = (p) => Date.now() - fs.statSync(p).mtimeMs >= 60_000;
+  assert.equal(AU.moveAsideIfStale(file, `${file}.pulse-b.stale`, stale), 'kept');
+  assert.equal(tokenIn(d), 'pulse-c');
+  assert.deepEqual(fs.readdirSync(d), [LOCK]);
+  age(file, 120_000);
+  assert.equal(AU.moveAsideIfStale(file, `${file}.pulse-b.stale`, stale), 'moved');
+  assert.deepEqual(fs.readdirSync(d), []);
+  assert.equal(AU.moveAsideIfStale(file, `${file}.pulse-b.stale`, stale), 'gone');
+});
+
+test('race: B read a dead mutex, A cleared it, C made a fresh one; B\'s clean-up leaves C\'s mutex in place', () => {
+  const d = temp();
+  const mutex = path.join(d, `${LOCK}.takeover`);
+  fs.writeFileSync(mutex, 'pulse-c'); // C's fresh mutex where the dead one stood
+  const dead = (p) => fs.readFileSync(p, 'utf8') === 'died-inside' && Date.now() - fs.statSync(p).mtimeMs >= 60_000;
+  assert.equal(AU.moveAsideIfStale(mutex, `${mutex}.pulse-b.dead`, dead), 'kept');
+  assert.equal(fs.readFileSync(mutex, 'utf8'), 'pulse-c');
+  assert.deepEqual(fs.readdirSync(d), [`${LOCK}.takeover`]);
+  // An old file with another token is kept too: only the token B read goes.
+  age(mutex, 120_000);
+  assert.equal(AU.moveAsideIfStale(mutex, `${mutex}.pulse-b.dead`, dead), 'kept');
+  assert.equal(fs.readFileSync(mutex, 'utf8'), 'pulse-c');
+});
+
+test('a mutex that cannot be created (not EEXIST) makes the pulse step back instead of throwing', () => {
+  const d = temp();
+  assert.equal(AU.takeOverStale(d, path.join(d, 'no-such-folder', LOCK), 'pulse-a', Date.now()), false);
+  assert.deepEqual(fs.readdirSync(d), []);
 });
 
 test('a mutex left by a pulse that died inside the takeover is cleared, and the next pulse takes the lock over', () => {

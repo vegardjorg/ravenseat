@@ -29,6 +29,13 @@ describe('gateLogKeep verdicts', () => {
     expect(v.find((x: { file: { run: string } }) => x.file.run === run(4)).reason).toBe('older than 7 days');
   });
 
+  it('KEEP_DAYS is the 7-day edge: a file just under it stays, one just past it goes', () => {
+    expect(GK.KEEP_DAYS).toBe(7);
+    const edge = GK.KEEP_DAYS * DAY;
+    const v = GK.verdicts([file(run(1), 1, edge - 1), file(run(2), 1, edge + 1)], { now: NOW, keepRuns: 5 });
+    expect(v.map((x: { keep: boolean }) => x.keep)).toEqual([true, false]);
+  });
+
   it('reserve leaves room for the run about to write (gates.mjs keeps one run fewer than the sweep)', () => {
     const files = [file(run(1), 1), file(run(2), 1), file(run(3), 1)];
     const keptRuns = (reserve: number) =>
