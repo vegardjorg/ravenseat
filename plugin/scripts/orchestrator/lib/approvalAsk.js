@@ -46,6 +46,30 @@ function queueWorkOn(cfg, queue, record = null) {
 }
 
 /**
+ * KS-S30 (example-RV32, EX-S18 review L1): queueWorkOn with the data folder's permissions-managed.json record, read the
+ * way the push guard reads it (hook-push-guard.mjs queueWorkInForce), so the prompt-shape hook sees the same groups. No
+ * folder or no record (ENOENT) adds nothing; a record that cannot be read or parsed, or any other error, answers true
+ * (fail closed). `io` (tests): an fs with readFileSync.
+ */
+function queueWorkInFolder(cfg, queue, folder, { io = null } = {}) {
+  try {
+    let record = null;
+    if (folder) {
+      let text = null;
+      try {
+        text = (io ?? require('node:fs')).readFileSync(require('./permissionSync.js').recordFile(folder), 'utf8');
+      } catch (e) {
+        if (e?.code !== 'ENOENT') return true; // unreadable record: fail closed
+      }
+      if (text != null) record = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text); // a parse error: the catch below
+    }
+    return queueWorkOn(cfg, queue, record);
+  } catch {
+    return true;
+  }
+}
+
+/**
  * The groups whose allow rules a permissions-managed.json record still lists ({ queueWork, queueRead }, each a boolean):
  * a rule of the group's own list (lib/permissionRules.js rulesFor with only that group on) in the record's allow. A
  * record that is not an object, or has no allow list, gives neither. Pure.
@@ -2214,6 +2238,7 @@ module.exports = {
   DENY_MODES,
   setupOf,
   queueWorkOn,
+  queueWorkInFolder,
   writtenGroupsOf,
   forMode,
   awayDeny,

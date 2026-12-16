@@ -8,7 +8,7 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
-import { promptShapeDeny, OFF_LINE } from '../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs';
+import { promptShapeDeny, OFF_LINE, approvalSetup } from '../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -132,5 +132,32 @@ describe('promptShapeDeny: DIALOG-SHAPE-2 (kill, redirect, PowerShell, the hidde
     expect(row).toMatchObject({ category: 'files', type: 'onoff' });
     expect(row.weakens).toBeNull();
     expect(R.CORE).not.toContain('guards.promptShape');
+  });
+});
+
+// KS-S30 (example-RV32, EX-S18 review L1): the hook reads the groups the way the push guard does, record included.
+describe('approvalSetup: the permissions-managed.json record (as the push guard reads it)', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const PR = require('../../../../plugin/scripts/orchestrator/lib/permissionRules.js');
+  const PS = require('../../../../plugin/scripts/orchestrator/lib/permissionSync.js');
+  const withFolder = (record: string | null) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-s30-shape-'));
+    if (record != null) fs.writeFileSync(PS.recordFile(dir), record);
+    const qc = { config: () => ({}), dataFolder: () => dir };
+    try {
+      return approvalSetup(qc);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  it('a group whose allow rules Ravenseat wrote is in force though the config has it off; no record adds nothing; a broken one fails closed', () => {
+    const rule = PR.rulesFor({ switches: { enabled: true, queueWork: true } }).allow[0];
+    expect(withFolder(JSON.stringify({ allow: [rule] })).queueWork).toMatchObject({ queueWork: true });
+    expect(withFolder(null).queueWork).toBe(false);
+    expect(withFolder('{ not json').queueWork).toBe(true);
+    // With no data folder at all: the config alone.
+    expect(approvalSetup({ config: () => ({}), dataFolder: () => { throw new Error('no folder'); } }).queueWork).toBe(false);
   });
 });
