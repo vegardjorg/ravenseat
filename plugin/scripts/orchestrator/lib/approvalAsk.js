@@ -530,7 +530,9 @@ function ownerLineFrom(ownerLine, memo) {
     if (text == null || !ownerLineKey(text)) memo.value = null;
     else {
       const key = v && typeof v === 'object' && typeof v.key === 'string' && v.key ? v.key : `text:${hashOf(ownerLineKey(text))}`;
-      memo.value = { text, key };
+      // HF-FLOW-C: the assistant's last text before the line (ownerAnswerOf), kept only as a string.
+      const asked = v && typeof v === 'object' && typeof v.asked === 'string' && v.asked ? v.asked : null;
+      memo.value = asked ? { text, key, asked } : { text, key };
     }
   } catch {
     memo.value = null; // error-ignored: no owner message known; the question stays
@@ -693,6 +695,62 @@ function lineNamesCall(text, call) {
   if (c.ids.length) return c.ids.every((id) => tokens.has(id));
   if (c.name && tokens.has(c.name)) return true;
   return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
+}
+
+/**
+ * HF-FLOW-C: the short bare assents (the whole line, case-insensitive, end punctuation dropped). A fixed small list:
+ * anything longer or with other words keeps lineNamesCall's rules.
+ */
+const BARE_ASSENTS = new Set([
+  'yes', 'yes please', 'yep', 'yeah', 'ok', 'okay', 'sure', 'agreed', 'go ahead', 'do it', 'as recommended',
+  'ja', 'ja takk', 'jepp', 'jo', 'greit', 'enig', 'kjør', 'kjør på', 'gjør det', 'som anbefalt',
+]);
+
+/** HF-FLOW-C: true when the owner line is one bare assent and nothing else. */
+function isBareAssent(text) {
+  const t = ownerLineKey(text).toLowerCase().replace(/[.!]+$/, '').trim();
+  return BARE_ASSENTS.has(t);
+}
+
+/** HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is no id. */
+function askedIds(text) {
+  const out = new Set();
+  for (const raw of String(text ?? '').split(/[^A-Za-z0-9_-]+/)) {
+    const w = raw.replace(/^-+|-+$/g, '');
+    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+$/.test(w)) out.add(w.toLowerCase());
+  }
+  return out;
+}
+
+/**
+ * HF-FLOW-C: the assistant text without quoted or echoed material: fenced code blocks (an unclosed fence drops the rest),
+ * inline code, block quote lines and double-quoted spans. Ids there were shown, not asked about. Removing text only ever
+ * drops ids and question marks, so a call on an id that was only quoted is denied.
+ */
+function ownWords(text) {
+  return String(text ?? '')
+    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+    .replace(/~~~[\s\S]*?(?:~~~|$)/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/^[ \t]*>.*$/gm, ' ')
+    .replace(/"[^"\n]*"|“[^”\n]*”/g, ' ');
+}
+
+/**
+ * HF-FLOW-C (owner 16.12): a bare assent ("yes", "ja", "som anbefalt") names the ids of the call only when the
+ * assistant's last text before that owner line (line.asked, read from the transcript by ownerAnswerOf, never from the
+ * call) is a question ("?") that names exactly the call's ids: every id of the call, and no other id. The call needs at
+ * least one readable id, and the verbs rule of lineNamesCall holds on that text. Anything else is false (fail closed).
+ */
+function assentNamesCall(line, call) {
+  if (!line || typeof line.asked !== 'string' || !isBareAssent(line.text)) return false;
+  const asked = ownWords(line.asked);
+  if (!asked.includes('?')) return false;
+  const c = callIds(call);
+  if (c.unreadable || !c.ids.length) return false;
+  const named = askedIds(asked);
+  if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
+  return lineNamesCall(asked, call);
 }
 
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
@@ -1345,10 +1403,14 @@ function findingOf(
       if (!group) continue;
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
       const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
-      const key = line ? `${line.key}\u0000${callKey(call)}` : null;
       const matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths);
       // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on.
-      const named = matches && lineNamesCall(line.text, call);
+      const byLine = matches && lineNamesCall(line.text, call);
+      // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
+      // spend key is the owner message alone, so a second call on the same "yes" is spent.
+      const byAssent = matches && !byLine && assentNamesCall(line, call);
+      const named = byLine || byAssent;
+      const key = !line ? null : byAssent ? `${line.key}\u0000assent` : `${line.key}\u0000${callKey(call)}`;
       if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
@@ -1618,10 +1680,27 @@ function ownerWords(e, content) {
   return rowWords(content);
 }
 
-/** ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`. */
+/** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
+const onlyToolResults = (content) =>
+  Array.isArray(content) && content.length > 0 && content.every((c) => c && typeof c === 'object' && c.type === 'tool_result');
+
+/**
+ * ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`.
+ * HF-FLOW-C: plus `asked`, the main session's last assistant text right before that owner row (the text blocks of its
+ * newest assistant message), when there is one. Fail closed: anything between that text and the owner row other than
+ * the session's own tool results clears it (a hand-back, a task notification, a system or reminder row, a compaction, an
+ * API error row, a non-owner turn), and a mid-turn queued owner message never has one.
+ */
 function ownerAnswerOf(jsonlText) {
   let last = null;
   let key = null;
+  let asked = null;
+  let said = null;
+  let saidId = null;
+  const clear = () => {
+    said = null;
+    saidId = null;
+  };
   const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
   let waiting = 0;
   for (const line of String(jsonlText ?? '').split('\n')) {
@@ -1642,9 +1721,14 @@ function ownerAnswerOf(jsonlText) {
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
       const words = ownerWords(e, e.message?.content);
-      if (words == null) continue;
+      if (words == null) {
+        clear(); // HF-FLOW-C: a hand-back, notification or reminder row: no question stands before the next line
+        continue;
+      }
       last = words;
       key = keyOf(e, line);
+      asked = words === BLIND ? null : said;
+      clear();
       waiting = 0;
     } else if (
       e.type === 'attachment' &&
@@ -1652,14 +1736,31 @@ function ownerAnswerOf(jsonlText) {
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
       const words = ownerWords(e.attachment, e.attachment.prompt);
+      clear(); // HF-FLOW-C: a mid-turn message answers no finished question
       if (words == null) continue;
       last = words;
       key = keyOf(e, line);
+      asked = null;
       if (waiting) waiting -= 1;
-    }
+    } else if (e.type === 'assistant') {
+      // HF-FLOW-C: the main session's own text; an API error or synthetic row is no question.
+      const m = e.message;
+      if (!m || typeof m !== 'object' || e.isApiErrorMessage === true || m.model === '<synthetic>') {
+        clear();
+        continue;
+      }
+      const texts = blockList(m.content).filter((t) => t.trim());
+      if (!texts.length) continue; // a tool call or thinking block of the same turn
+      const id = typeof m.id === 'string' && m.id ? m.id : null;
+      said = id && id === saidId && said != null ? `${said}\n${texts.join('\n')}` : texts.join('\n');
+      saidId = id;
+    } else if (e.type === 'user') {
+      if (!onlyToolResults(e.message?.content)) clear(); // HF-FLOW-C: any other user row (notification, compaction summary)
+    } else if (e.type === 'system' && e.subtype === 'compact_boundary') clear();
   }
   // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
-  return waiting || last == null || last === BLIND ? null : { text: last, key };
+  if (waiting || last == null || last === BLIND) return null;
+  return asked ? { text: last, key, asked } : { text: last, key };
 }
 
 /** The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws. */

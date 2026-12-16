@@ -1,0 +1,177 @@
+// =============================================================
+// ownerAssent.test.ts: HF-FLOW-C (owner 16.12). A bare owner assent ("yes", "ja", "som anbefalt") passes one owner
+// call when the main session's last text before it asked about exactly the call's ids. A stale or unrelated line still
+// never passes, a line passes one call once, and hand-backs, notifications and later text never count as the question.
+// =============================================================
+import { describe, it, expect } from 'vitest';
+import { join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+
+const R = 'raven' + 'seat';
+const row = (o: object) => JSON.stringify(o);
+const owner = (text: unknown, uuid: string, extra: object = {}) =>
+  row({ type: 'user', uuid, origin: { kind: 'human' }, message: { role: 'user', content: text }, ...extra });
+const assistant = (text: string, id = `m-${text.length}-${text.slice(0, 8)}`) =>
+  row({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } });
+const toolUse = (id: string) => row({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: {} }] } });
+const toolResult = (text: string) => row({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: text }] } });
+
+function withDir(fn: (dir: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), 'hf-flow-c-'));
+  try {
+    fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const wired = (dir: string) => ({
+  ask: false,
+  queueWork: true,
+  boardPort: 2000,
+  ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => join(dir, 'data')),
+});
+const transcript = (dir: string, rows: string[]) => writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
+const approve = (id: string, said = 'yes') => `${R} approve ${id} --by owner --owner-said "${said}"`;
+
+describe('HF-FLOW-C: a bare assent answers the question right before it', () => {
+  it('bare yes after a question about T-12 passes approve T-12 once; the second call is spent', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant('T-12 is ready. Recommend: approve T-12, because the review is green. Approve T-12?'), owner('yes', 'u-1')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))).toBeNull();
+      const again = AA.overrideFinding(approve('T-12'), wired(dir));
+      expect(again).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+      expect(again.reason).toContain('already used');
+      // One line passes one call: another call on the same id is spent too.
+      expect(AA.overrideFinding(`${R} continue T-12 --by owner --owner-said "yes"`, wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('the Norwegian and short forms pass, case and end punctuation aside', () => {
+    for (const [said, n] of [['Som anbefalt.', 1], ['ja', 2], ['OK!', 3], ['as recommended', 4], ['kjør på', 5]] as const)
+      withDir((dir) => {
+        transcript(dir, [assistant('Skal jeg godkjenne T-12?'), owner(said, `u-${n}`)]);
+        expect(AA.overrideFinding(approve('T-12', said), wired(dir)), said).toBeNull();
+      });
+  });
+
+  it('tool results between the question and the answer keep it; text blocks of one message are read together', () => {
+    withDir((dir) => {
+      transcript(dir, [
+        assistant('Merged T-11.', 'm-1'),
+        toolUse('m-1'),
+        toolResult('ok'),
+        assistant('T-12 is next.', 'm-2'),
+        assistant('Approve T-12?', 'm-2'),
+        owner('ja', 'u-1'),
+      ]);
+      expect(AA.ownerAnswerOf([assistant('T-12 is next.', 'm-2'), assistant('Approve T-12?', 'm-2'), owner('ja', 'u-1')].join('\n')).asked).toBe(
+        'T-12 is next.\nApprove T-12?',
+      );
+      expect(AA.overrideFinding(approve('T-12', 'ja'), wired(dir))).toBeNull();
+    });
+  });
+
+  it('a question naming T-12 and T-13 passes neither a call on T-99 nor one on T-12 alone', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant('Approve T-12 and T-13?'), owner('yes', 'u-1')]);
+      expect(AA.overrideFinding(approve('T-99'), wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(approve('T-12 T-13'), wired(dir))).toBeNull();
+    });
+  });
+
+  it('bare yes with no preceding question is denied', () => {
+    withDir((dir) => {
+      transcript(dir, [owner('yes', 'u-1')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+      // A statement that names the id is no question.
+      transcript(dir, [assistant('I will approve T-12 next.'), owner('yes', 'u-2')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      // Two owner lines in a row: the second answers nothing.
+      transcript(dir, [assistant('Approve T-12?'), owner('wait', 'u-3'), owner('yes', 'u-4')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('a yes after a subagent hand-back or a notification that named the id is denied', () => {
+    withDir((dir) => {
+      const handback = owner('<agent-message from="hf">RESULT DONE, approve T-12?</agent-message>', 'h-1');
+      transcript(dir, [handback, owner('yes', 'u-1')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      // The question came first, then the hand-back: the yes may answer the hand-back, so it is denied.
+      transcript(dir, [assistant('Approve T-12?'), handback, owner('yes', 'u-2')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      const note = row({ type: 'user', origin: { kind: 'task-notification' }, message: { content: '<task-notification>T-12 done</task-notification>' } });
+      transcript(dir, [assistant('Approve T-12?'), note, owner('yes', 'u-3')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      // A hand-back as the main session's tool result is no assistant text either.
+      transcript(dir, [toolResult('[Subagent hand-back] approve T-12?'), owner('yes', 'u-4')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('text after the owner line, a mid-turn queued yes, and an API error row never count', () => {
+    withDir((dir) => {
+      transcript(dir, [owner('yes', 'u-1'), assistant('Approve T-12?')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      const queued = row({ type: 'attachment', uuid: 'u-2', attachment: { type: 'queued_command', humanTurn: true, prompt: 'yes' } });
+      transcript(dir, [assistant('Approve T-12?'), queued]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      const apiError = row({ type: 'assistant', isApiErrorMessage: true, message: { model: '<synthetic>', content: [{ type: 'text', text: 'API Error' }] } });
+      transcript(dir, [assistant('Approve T-12?'), apiError, owner('yes', 'u-3')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('ids only inside quoted or echoed material are not asked about', () => {
+    const fence = '```';
+    for (const [n, text] of [
+      [1, `Output:\n${fence}\napprove T-12?\n${fence}\nShall I go on?`],
+      [2, 'The log says `approve T-12?`. Go on?'],
+      [3, '> approve T-12?\nShall I go on?'],
+      [4, 'The agent wrote "approve T-12?" Go on?'],
+      [5, `${fence}\napprove T-12?`],
+    ] as const)
+      withDir((dir) => {
+        transcript(dir, [assistant(text), owner('yes', `u-${n}`)]);
+        expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision, text).toBe('deny');
+      });
+    // An echoed other id does not widen the ask: the asked id passes, the echoed one never does.
+    withDir((dir) => {
+      transcript(dir, [assistant('The hand-back said `T-13 failed`. Approve T-12?'), owner('yes', 'u-6')]);
+      expect(AA.overrideFinding(approve('T-13'), wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))).toBeNull();
+    });
+  });
+
+  it('never for a call that keeps its dialog today (protected-file grant, bulk decide, ask-<n>)', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant('Grant CLAUDE.md to T-12?'), owner('yes', 'u-1')]);
+      const grant = AA.overrideFinding(`${R} edit T-12 --add-files CLAUDE.md --by owner --owner-said "yes"`, wired(dir));
+      expect(grant?.decision).toBe('ask');
+      transcript(dir, [assistant('Apply the recommendations for Q-1?'), owner('yes', 'u-2')]);
+      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes"`, wired(dir))?.decision).toBe('ask');
+      // Nothing was spent by those: the same yes still passes the one line owner call it answers.
+      transcript(dir, [assistant('Approve T-12?'), owner('yes', 'u-3')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))).toBeNull();
+    });
+  });
+
+  it('a question about another verb, a longer line, or a call with no ids keeps the old rules', () => {
+    withDir((dir) => {
+      transcript(dir, [assistant('Park T-12?'), owner('yes', 'u-1')]);
+      expect(AA.overrideFinding(approve('T-12'), wired(dir))?.decision).toBe('deny');
+      transcript(dir, [assistant('Approve T-12?'), owner('yes but wait', 'u-2')]);
+      expect(AA.overrideFinding(approve('T-12', 'yes but wait'), wired(dir))?.decision).toBe('deny');
+      transcript(dir, [assistant('Pause the queue?'), owner('yes', 'u-3')]);
+      expect(AA.overrideFinding(`${R} pause --by owner --owner-said "yes"`, wired(dir))?.decision).toBe('deny');
+      // --owner-said must still be the owner's newest line itself.
+      transcript(dir, [assistant('Approve T-12?'), owner('yes', 'u-4')]);
+      expect(AA.overrideFinding(approve('T-12', 'ja'), wired(dir))?.decision).toBe('deny');
+    });
+  });
+});
