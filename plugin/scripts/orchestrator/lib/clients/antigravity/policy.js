@@ -68,8 +68,14 @@ const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md
  * words, git only with its reading subcommands and allow-listed options (no -c, -O, --output, --ext-diff, --textconv),
  * rg, sort and uniq only with allow-listed options. CLIENT-TRUST-SHARE-1 replaced the deny list of writing flags that
  * stood here (CLW-1 review L1), so the two read checks cannot drift. cd and pwd are neutral words beside it.
+ * Fix round 1 (security L1, L2): the allow-list only narrows the old check, never widens it. A command word must also be
+ * one the old check took (ANTIGRAVITY_READ_WORDS: no sort, which runs a PowerShell script block or writes with cmd /O,
+ * no uniq, diff, ...), and git must have a reading subcommand as its FIRST word (GIT_ONLY_READS): no global option
+ * before it (`-p` forces core.pager, `-C`, `--git-dir`), which readCommand lets through for the control-file guard.
  */
 const NEUTRAL_WORDS = new Set(['cd', 'pwd']);
+const ANTIGRAVITY_READ_WORDS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'git', 'echo', 'true', 'cut', 'tr']);
+const GIT_ONLY_READS = new Set(['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files']);
 
 /**
  * Fix round 1 (security M2): an output redirection left after the harmless ones are taken out, read here and not only
@@ -92,7 +98,10 @@ function onlyReads(text) {
       // Fix round 1 (security M1): an assignment or any other word before the command word (GIT_EXTERNAL_DIFF=...,
       // GIT_PAGER=..., env, command) can run a program, so the line is no read.
       if (c.i0 > 0) return false;
-      if (NEUTRAL_WORDS.has(c.word) && !c.opaque && !c.built) return true;
+      if (c.opaque || c.built) return false;
+      if (NEUTRAL_WORDS.has(c.word)) return true;
+      if (!ANTIGRAVITY_READ_WORDS.has(c.word)) return false;
+      if (c.word === 'git' && !GIT_ONLY_READS.has(String(c.t[c.i0 + 1]))) return false;
       return CF.readCommand(c);
     });
   } catch {

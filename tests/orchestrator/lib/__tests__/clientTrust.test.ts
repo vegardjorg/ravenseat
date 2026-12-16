@@ -116,6 +116,19 @@ describe('one read allow-list (controlFiles readCommand) in the Antigravity read
       'rg --pre-glob x AGENTS.md',
       'nl AGENTS.md',
       'FOO=1 cat AGENTS.md',
+      // Fix round 1 (security L1, L2): nothing the old Antigravity check refused passes now. Words it did not take
+      // (uniq, sort: a PowerShell script block, cmd /O) and git global options before the subcommand (-p forces a pager).
+      'sort -r AGENTS.md',
+      'uniq -c AGENTS.md',
+      'diff a AGENTS.md',
+      'uniq x AGENTS.md',
+      'sort --output=x AGENTS.md',
+      'sort --compress-program=x AGENTS.md',
+      'ls | sort { x } AGENTS.md',
+      'sort /O AGENTS.md',
+      'git -p diff AGENTS.md',
+      'git -C x diff AGENTS.md',
+      'git --git-dir=x diff AGENTS.md',
     ]) {
       expect((await shell(line)).decision, line).toBe('deny');
     }
