@@ -228,6 +228,44 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
     expect(DR.packageSection(d, { previousFindings: false, previousGate: true }).join('\n')).toContain('previous-gate.md');
   });
 
+  it('PREV-FINDINGS-1: a recorded findings file that cannot be read is unavailable, with the open items, never no findings', () => {
+    const items = [
+      { key: 'R1', severity: 'H', mark: 'before-merge', file: 'src/a.js', line: 12, text: 'unchecked error', status: 'open' },
+      { key: 'R2', severity: 'M', file: 'src/b.js', text: 'missing test', status: 'open' },
+    ];
+    const r = DR.previousFindingsText({ recorded: true, readable: false, items });
+    expect(r.state).toBe('unavailable');
+    expect(r.text).toContain(DR.UNAVAILABLE_LINE);
+    expect(r.text).toContain('R1 H before-merge src/a.js:12: unchecked error');
+    expect(r.text).toContain('R2 M src/b.js: missing test');
+    expect(r.text).not.toContain(DR.NO_FINDINGS_LINE);
+    expect(DR.UNAVAILABLE_LINE.split('\n')).toHaveLength(1);
+    const none = DR.previousFindingsText({ recorded: true, readable: false, items: [] });
+    expect(none.state).toBe('unavailable');
+    expect(none.text).toContain(DR.UNAVAILABLE_LINE);
+    expect(none.text).toMatch(/no recorded review items/i);
+    expect(none.text).not.toContain(DR.NO_FINDINGS_LINE);
+  });
+
+  it('PREV-FINDINGS-1: no recorded findings file is still "no findings"; a readable one is copied', () => {
+    expect(DR.previousFindingsText({ recorded: false, readable: false, items: [{ key: 'R1' }] })).toEqual({ state: 'none', text: DR.NO_FINDINGS_LINE });
+    expect(DR.previousFindingsText({ recorded: true, readable: true, items: [] }).state).toBe('copied');
+  });
+
+  it('PREV-FINDINGS-1: a delta marked unavailable never says "left no findings" in the package or the reviewer line', () => {
+    const d = { from: 'a', to: 'c', round: 2, findings: null, findingsUnavailable: true };
+    const line = DR.reviewerLine(d);
+    expect(line).not.toMatch(/left no findings/);
+    expect(line).toMatch(/unavailable/);
+    expect(line).toContain('previous-findings.md');
+    const text = DR.packageSection(d, { previousFindings: false, findingsUnavailable: true }).join('\n');
+    expect(text).not.toMatch(/left no findings/);
+    expect(text).toMatch(/unavailable/);
+    expect(text).toContain('previous-findings.md');
+    // The delta mark alone is enough for the package section too.
+    expect(DR.packageSection(d).join('\n')).toMatch(/unavailable/);
+  });
+
   it('the package files (diff-index.md, diffs/, the delta files) never count as reviewer output', () => {
     const names = [
       '00-package.md', 'mission.md', 'diff.patch', 'diff-index.md', 'diffs', 'files', 'trackReply.md', 'trackReport.md',

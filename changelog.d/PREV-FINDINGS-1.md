@@ -1,0 +1,1 @@
+Fixed: a delta review whose previous findings file has gone missing now says the findings are unavailable and lists the open review items, instead of telling the reviewer the last review found nothing.

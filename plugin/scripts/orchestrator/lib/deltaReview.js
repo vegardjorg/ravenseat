@@ -113,6 +113,28 @@ function reviewerOutputFiles(names) {
 /** The one line previous-findings.md holds when the last review left no findings file. */
 const NO_FINDINGS_LINE = 'No findings from the last review: there is nothing to check from it.';
 
+/** PREV-FINDINGS-1: the first line of previous-findings.md when the last review's findings file was recorded but is gone. */
+const UNAVAILABLE_LINE =
+  "Previous findings unavailable: the last review's findings file could not be read. Verify against the recorded review items or ask for a full review (--full-review).";
+
+/**
+ * PREV-FINDINGS-1: what previous-findings.md holds. `recorded`: the fix round named a findings file (delta.findings set);
+ * `readable`: that file exists; `items`: the task's open review items (lib/reviewItems.js openItems). A recorded file that
+ * is gone is "unavailable" (unknown), never "no findings" (clean): the text lists the open items instead.
+ * 'copied': the caller copies the file itself, text null.
+ * @returns {{ state: 'copied'|'none'|'unavailable', text: string|null }}
+ */
+function previousFindingsText({ recorded, readable, items } = {}) {
+  if (!recorded) return { state: 'none', text: NO_FINDINGS_LINE };
+  if (readable) return { state: 'copied', text: null };
+  const open = Array.isArray(items) ? items : [];
+  const { itemLine } = require('./reviewItems.js');
+  const body = open.length
+    ? ['Open review items recorded on the task:', ...open.map((x) => `- ${itemLine(x)}`)]
+    : ['No recorded review items on the task.'];
+  return { state: 'unavailable', text: [UNAVAILABLE_LINE, '', ...body].join('\n') };
+}
+
 /**
  * The fix rounds (`resumed` reason fix) started at or after `time`; every one when `time` is missing or unreadable.
  * At or after: lib/reviewItems.js roundOf counts the ones strictly before, so the two never disagree on a round.
@@ -144,7 +166,8 @@ function reviewRecord({ tip, mergeBase, now, reviewers, prev = null }) {
 }
 
 /** The "Delta review" section of 00-package.md, as lines. */
-function packageSection(delta, { previousFindings = false, previousGate = false } = {}) {
+function packageSection(delta, { previousFindings = false, previousGate = false, findingsUnavailable = false } = {}) {
+  const unavailable = findingsUnavailable || delta.findingsUnavailable === true;
   if (delta.stale)
     return [
       '',
@@ -161,7 +184,9 @@ function packageSection(delta, { previousFindings = false, previousGate = false 
     `This package holds only the commits since the last review: \`git diff ${short(delta.from)}..${short(delta.to)}\` (diff.patch and files/).`,
     previousFindings
       ? '- `previous-findings.md`: what the last review found. Check that each HIGH and MEDIUM finding is fixed, then review the new commits.'
-      : '- The last review left no findings: review the new commits.',
+      : unavailable
+        ? "- The last review's findings are unavailable (its findings file could not be read): `previous-findings.md` lists the open review items recorded on the task. Verify each is fixed, or say a full review (--full-review) is needed; then review the new commits."
+        : '- The last review left no findings: review the new commits.',
     ...(previousGate
       ? ['- `previous-gate.md`: the red gate the last fix round fixed, for context only (the gates ran again on this tip).']
       : []),
@@ -177,6 +202,13 @@ function reviewerLine(delta) {
       'Review the new commits; diff-full.patch is context only.'
     );
   const head = `This is a delta review after fix round ${delta.round ?? '?'}: diff.patch holds only the commits since the last review. `;
+  // PREV-FINDINGS-1: a findings file was recorded but could not be read: unknown, never "no findings".
+  if (delta.findingsUnavailable === true)
+    return (
+      head +
+      "The last review's findings are unavailable (its findings file could not be read): previous-findings.md lists the open review items recorded on the task. " +
+      'Verify each is fixed, or say a full review (--full-review) is needed, and review the new commits; diff-full.patch is context only.'
+    );
   // TOKEN-19: no findings file (receive sets findings null when there is none to copy): nothing to check from it.
   if (!delta.findings) return head + 'The last review left no findings; review the new commits. diff-full.patch is context only.';
   return head + 'Check that the findings in previous-findings.md are fixed and review the new commits; diff-full.patch is context only.';
@@ -192,4 +224,6 @@ module.exports = {
   PACKAGE_FILES,
   reviewerOutputFiles,
   NO_FINDINGS_LINE,
+  UNAVAILABLE_LINE,
+  previousFindingsText,
 };
