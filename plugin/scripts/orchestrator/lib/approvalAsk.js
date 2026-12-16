@@ -1477,16 +1477,6 @@ function ownerSaidSplit(argv) {
 /** How much of the transcript's end the guard reads for the owner's latest message (a cut start line is skipped). */
 const OWNER_LINE_TAIL = 1024 * 1024;
 
-/** The text blocks of a message's content joined with a space (a string is itself); images and tool results add nothing. */
-function textBlocks(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
-    .map((c) => c.text)
-    .join(' ');
-}
-
 /**
  * The owner's latest chat message in a transcript's JSONL text (the rule of clients/claude/ownerPending.js), or null,
  * also when a newer owner message still waits in the input queue (fail closed). Pure.
@@ -1495,8 +1485,6 @@ function ownerLineOf(jsonlText) {
   return ownerAnswerOf(jsonlText)?.text ?? null;
 }
 
-/** OWNER-LINE-3: a <system-reminder> section (Claude Code adds it to a turn by itself; never the owner's words). */
-const REMINDER_SECTION = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 /** OWNER-LINE-3 (FR-102): how a subagent hand-back can read when it arrives as a turn of its own. */
 const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
 
@@ -1509,40 +1497,73 @@ const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent
  * pasted by the owner, so it is not skipped (an older line would stay the newest): it gives BLIND, no line known.
  */
 const BLIND = Symbol('blind');
-/** r2 (S2-M1): a whole block Claude Code queues by itself (lib/clients/claude/entries.js isSystemMessage, the tags). */
-const SYSTEM_BLOCK = /<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-/** r2: a system tag left after the whole blocks are gone (an unclosed block): the row cannot be classified. */
+/** r3 (H1): a text block that is one system reminder as a whole (Claude Code adds it as a block of its own). */
+const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
+/** r3 (H1): a row that is one system block from its first tag to its last (lib/clients/claude/entries.js, the tags). */
+const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
+/** r2: any system tag, open or close. */
 const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|system-reminder)\b/i;
-/**
- * r2 (S2-M1): a Ravenseat loop prompt as a whole row: it starts as the rescue pulse prompt, a /loop line
- * (lib/rescuePulse.js loopLines) or the pulse-check call itself (`[Run] [npx] <cli> pulse-check`, the away loop's
- * prompt), and runs `pulse-check --until`. An owner line that only mentions pulse-check somewhere is no loop prompt.
- */
-const LOOP_PROMPT = new RegExp(
-  `^\\s*(?:(?:/loop\\b|Rescue pulse:)[\\s\\S]*?|(?:run\\s+)?\`?(?:npx\\s+)?(?:${String(NAMES.CLI_NAME).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+)?)` +
-    '\\bpulse-check\\b[^\\n]*--until\\b',
-  'i',
-);
 
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
- * r2 (S2-M1): the owner's words of a row's text after the system blocks are stripped: null when nothing of the owner's
- * is left (only reminders, hand-backs, notifications, teammate messages) or the row is a loop prompt as a whole; BLIND
- * when the row cannot be classified (a system tag left unclosed, or a plain hand-back opening); else the words left.
- * A row that holds owner words beside a system block is the owner's line (those words), never skipped.
+ * r3 (M1): the away loop's prompt, the pulse-check call alone: `[Run] [`][npx] [<cli>] pulse-check --flag [value] ...[`][.]`.
+ * Flags and their values only, so no owner word fits in it.
  */
-function rowWords(raw) {
-  const text = String(raw ?? '');
-  const words = text.replace(REMINDER_SECTION, ' ').replace(SYSTEM_BLOCK, ' ');
-  if (!words.trim()) return text.trim() ? null : words; // only system blocks (an empty row stays as it was)
-  if (SYSTEM_TAG.test(words)) return BLIND;
-  if (LOOP_PROMPT.test(words)) return null;
-  if (HANDBACK_TEXT.test(words)) return BLIND;
-  return words;
+const PULSE_CALL =
+  `(?:run\\s+)?(\`?)(?:npx\\s+)?(?:${escapeRe(NAMES.CLI_NAME)}\\s+)?pulse-check(?:\\s+--[a-z][\\w-]*(?:[ =][^\\s\`-][^\\s\`]*)?)*\\1\\.?`;
+let loopForms = null;
+/**
+ * r3 (M1): the whole-row loop prompt forms: the rescue pulse prompt word for word (lib/rescuePulse.js loopLines, its
+ * end, checklist and scratchpad as patterns), the pulse-check call alone, and a /loop line with either. Built once;
+ * when rescuePulse.js cannot load, only the call forms are known (the rescue prompt then counts as owner words: a deny).
+ */
+function loopPromptForms() {
+  if (loopForms) return loopForms;
+  let rescue = null;
+  try {
+    const MARK = (s) => `\u0001${s}\u0001`;
+    const { prompt } = require('./rescuePulse.js').loopLines({ now: 0, hours: 1, cli: NAMES.CLI_NAME, checklist: MARK('C'), scratch: MARK('S') });
+    rescue = escapeRe(prompt)
+      .replace(escapeRe(` --scratchpad ${MARK('S')}`), '(?: --scratchpad [^`\\n]+)?')
+      .replace(escapeRe(MARK('C')), '[^\\n]+?')
+      .replace(escapeRe('1970-01-01T01:00Z'), '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z');
+  } catch {
+    rescue = null; // error-ignored: the rescue prompt is then not known as a loop prompt (fail closed)
+  }
+  const one = rescue ? `(?:${rescue}|${PULSE_CALL})` : PULSE_CALL;
+  loopForms = new RegExp(`^\\s*(?:/loop\\s+\\d+[smhd]\\s+)?${one}\\s*$`, 'i');
+  return loopForms;
+}
+/** r3 (M1): a loop prompt is a whole row in a known loop form that runs pulse-check --until; anything else is no loop prompt. */
+const isLoopRow = (text) => /--until\b/.test(text) && loopPromptForms().test(text);
+
+/** The text blocks of a message's content (a string is one block); images and tool results add nothing. */
+function blockList(content) {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text);
 }
 
-function ownerWords(e, raw) {
+/**
+ * r3: the owner's words of a row's content: null when the row is Claude Code's own (only reminder blocks, one system
+ * block as a whole, or a loop prompt as a whole); BLIND when it holds a system tag anywhere else (H1: text between or
+ * around system blocks is never salvaged as owner words, a hand-back body can forge close tags) or opens like a plain
+ * hand-back; else the row's text without its whole reminder blocks.
+ */
+function rowWords(content) {
+  const blocks = blockList(content);
+  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b));
+  if (blocks.length && !kept.length) return null; // only system reminders
+  const text = kept.join(' ');
+  if (SYSTEM_TAG.test(text)) return WHOLE_SYSTEM.test(text) ? null : BLIND;
+  if (isLoopRow(text)) return null;
+  if (HANDBACK_TEXT.test(text)) return BLIND;
+  return text;
+}
+
+function ownerWords(e, content) {
   if (e.isMeta === true || e.turnOrigin === 'task_notification' || e.turnOrigin === 'scheduled') return null;
-  return rowWords(raw);
+  return rowWords(content);
 }
 
 /** ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`. */
@@ -1568,7 +1589,7 @@ function ownerAnswerOf(jsonlText) {
       continue;
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      const words = ownerWords(e, textBlocks(e.message?.content));
+      const words = ownerWords(e, e.message?.content);
       if (words == null) continue;
       last = words;
       key = keyOf(e, line);
@@ -1578,7 +1599,7 @@ function ownerAnswerOf(jsonlText) {
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      const words = ownerWords(e.attachment, textBlocks(e.attachment.prompt));
+      const words = ownerWords(e.attachment, e.attachment.prompt);
       if (words == null) continue;
       last = words;
       key = keyOf(e, line);
