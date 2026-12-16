@@ -1201,7 +1201,14 @@ export function cmdResume() {
   // The same round written again keeps the answer it was made with, first in the brief (a new --answer replaces it).
   const briefAnswer = answer ?? (again ? (last.answer ?? null) : null);
   if (!Number.isInteger(round) || round < 1) die('--round must be an integer >= 1');
-  const findingsFile = val('--findings-file') ? path.resolve(val('--findings-file')) : null;
+  const FP = require('./lib/fixPlateau.js');
+  // PLATEAU-NOAGENT-1: without --findings-file a fix round reads its own findings file in the scratchpad, under the
+  // written name (findings-<id>-r<N>.md) or the old one (<id>-findings-r<N>.md).
+  const findingsFile = val('--findings-file')
+    ? path.resolve(val('--findings-file'))
+    : reason === 'fix'
+      ? FP.roundFindingsIn(scratch, id, round, fs.existsSync)
+      : null;
   if (findingsFile && !fs.existsSync(findingsFile)) die(`Could not find --findings-file ${findingsFile}`);
   // The fix-round cap (lib/doneCheck.js): at max_fix_rounds (task) or maxFixRounds (config, default 3) the queue stops
   // retrying by itself. The task becomes an owner question the existing way: a registered question, the id in
@@ -1276,7 +1283,6 @@ export function cmdResume() {
   // fails the same way as before it. Then the owner is asked before the next round, the same way as the cap (exit 8).
   // The cap is checked first and wins; a round the owner allowed past the cap, or past this plateau, is not asked again.
   // The tip and the signature are saved on the new `resumed` entry below, so the next round can compare.
-  const FP = require('./lib/fixPlateau.js');
   let plateauFields = {};
   let findingsText = null;
   try {
@@ -1288,7 +1294,11 @@ export function cmdResume() {
     const tip = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) || null;
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
-    const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts }) : null;
+    const known = AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts;
+    const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
+    // A round with no recorded agent start is no plateau (PLATEAU-NOAGENT-1): say so, with how to start it instead.
+    const idle = !p && FP.plateauOn(CONFIG) ? FP.neverRanRound(o, { attempts: known }) : null;
+    if (idle != null) console.log(FP.restartHint(id, idle));
     // Resolved with "Take it over" or "Cancel the task" is no yes to a round (audit P0-10): stop without a new question.
     if (p && (queue.resolved ?? []).includes(p.questionId) && !DC.answerAllowsRound(queue, p.questionId))
       die(`${id}: the owner answered ${p.questionId} with "${queue.resolutions?.[p.questionId]?.answer}"; no fix round is started.`);
@@ -1362,7 +1372,7 @@ export function cmdResume() {
   // removes the old one, and the delta review after this round reads the findings from here (lib/deltaReview.js).
   let roundFindings = findingsFile;
   if (reason === 'fix' && findingsFile) {
-    roundFindings = path.join(scratch, `findings-${id}-r${round}.md`);
+    roundFindings = path.join(scratch, FP.roundFindingsName(id, round));
     if (path.resolve(roundFindings) !== path.resolve(findingsFile)) fs.copyFileSync(findingsFile, roundFindings);
   }
   // The worktrees: which one holds the branch (the old agent's, when it is still there). The main checkout is never it.
