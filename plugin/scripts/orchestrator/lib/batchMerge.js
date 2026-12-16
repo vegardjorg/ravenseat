@@ -1401,14 +1401,43 @@ function createWhole(file, text) {
 }
 
 /**
+ * BM-AUDIT-2 review L2: the temp files a writer killed between its write and its clean-up left next to `names`
+ * (writeWhole and createWhole name them `<name>.tmp-<pid>-...`), removed when that pid is no longer alive. A live
+ * writer's temp file (this process's too) is left alone. Returns how many were removed. Never throws.
+ */
+function sweepTemps(folder, names, { alive = pidAlive } = {}) {
+  let list;
+  try {
+    list = fs.readdirSync(folder);
+  } catch {
+    return 0; // error-ignored: no folder, nothing left behind
+  }
+  let removed = 0;
+  for (const f of list) {
+    const base = names.find((x) => f.startsWith(`${x}.tmp-`));
+    if (!base) continue;
+    const pid = Number(/^(\d+)-/.exec(f.slice(base.length + '.tmp-'.length))?.[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || alive(pid)) continue;
+    try {
+      fs.rmSync(path.join(folder, f), { force: true });
+      removed++;
+    } catch {
+      // error-ignored: a temp file still in use is tried again on the next take
+    }
+  }
+  return removed;
+}
+
+/**
  * Takes the lock for one run (an exclusive create, so two runs never both get it). A stale lock (readAutoLock null) is
  * moved aside (moveStaleLock) and the create tried once more. The run checks it still holds the lock before each step
- * (refreshAutoLock), so a takeover race costs at most the step under way.
+ * (refreshAutoLock), so a takeover race costs at most the step under way. Temp files a killed run left are swept first.
  * @returns {{ ok: true }|{ ok: false, held: object|null, error?: string }}
  */
 function takeAutoLock(folder, { pid = process.pid, now = Date.now(), key = null, alive = pidAlive, name = AUTO_LOCK } = {}) {
   const file = autoLockFile(folder, name);
   const body = JSON.stringify({ pid, at: new Date(now).toISOString(), key });
+  sweepTemps(folder, [name, AUTO_MEMORY], { alive });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       fs.mkdirSync(folder, { recursive: true });
@@ -1697,4 +1726,5 @@ module.exports = {
   verdictOf,
   addedFiles,
   filesRunEnv,
+  sweepTemps,
 };
