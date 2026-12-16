@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A fix round whose agent never started no longer raises a plateau question; resume prints a restart hint instead, and reads a round's findings file under the old name too.
 - The gate precheck and the context pack now find changed and test files whose names hold non-ASCII letters or quotes.
 - Receive's advice for a PARTIAL delivery now matches what merge does: it promises partial-auto only when no owner question or open review item stops the merge, and otherwise names the reason and --allow-partial.
+- The pulse's auto batch now waits while another merge holds the merge lock instead of running merges that are all refused, and a fix round after a failed test is labelled gate-red, not gate-infra.
 
 ### Hardened
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.

@@ -55,6 +55,20 @@ function infraFailure(check) {
   return (Array.isArray(check.tail) ? check.tail : []).some((l) => INFRA_TAIL.test(String(l)));
 }
 
+// A failed test in a check's tail (BATCH-LOCK-1, FR-106): an assertion, a vitest/jest `FAIL <file>` line, or an
+// `expected X to be Y` message. A check with one is red because of the code, whatever else its tail or exit says.
+const TEST_FAIL_TAIL = [
+  /\bAssertionError\b/,
+  /^\s*FAIL\s+\S/,
+  /\bexpected\b.+\bto (?:be|equal|deeply|strictly|have|contain|match|throw|include|satisfy|not)\b/i,
+];
+
+/** Does this red check's tail show a failed test? `check` is { tail }. */
+function testFailure(check) {
+  const tail = Array.isArray(check?.tail) ? check.tail : [];
+  return tail.some((l) => TEST_FAIL_TAIL.some((re) => re.test(String(l))));
+}
+
 // A compaction or a turn limit ended the track (the protocol's handover at the context cap says so).
 const CONTEXT_RE =
   /\b(auto-?compact(ed|ion)?|compact(ed|ion)|context (cap|limit|window|budget)|ran out of context|out of context|context (was )?exhaust\w*|turn limit|max(imum)?[ -]turns|about 300k)\b/i;
@@ -77,6 +91,8 @@ function inferCause(x) {
     const red = x.doneCheck ?? x.gateCheck ?? null;
     if (red) {
       const what = x.doneCheck ? 'the done command' : 'the quick gates';
+      // A failed test decides first: a merge's gate record without `exit` made BATCH-S20's AssertionError gate-infra.
+      if (testFailure(red)) return { cause: 'gate-red', why: `${what} was red: a failed test` };
       return infraFailure(red)
         ? { cause: 'gate-infra', why: `${what} failed on the environment (time-out, killed run or a missing tool)` }
         : { cause: 'gate-red', why: `${what} was red` };
@@ -166,4 +182,4 @@ function causeLines(summary) {
   return out;
 }
 
-module.exports = { CAUSES, severityCounts, infraFailure, inferCause, roundCost, causeSummary, causeLines };
+module.exports = { CAUSES, severityCounts, infraFailure, testFailure, inferCause, roundCost, causeSummary, causeLines };
