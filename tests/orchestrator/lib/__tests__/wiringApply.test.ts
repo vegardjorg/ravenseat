@@ -72,10 +72,57 @@ describe('planApply', () => {
     const plan = WA.planApply({ items: itemsOf(report), reportText: report, readFile });
     expect(plan.failures).toEqual([{ id: 'W3', error: 'the anchor `old` is in src/c.ts 2 times (it must be there once)' }]);
   });
-  it('an item not in the report, or a missing file, fails', () => {
+  it('applied from the whole text stored on the item (WIRE-BATCH-1), with no report at all', () => {
+    const items = itemsOf(report).slice(0, 2);
+    const plan = WA.planApply({ items, reportText: null, readFile });
+    expect(plan.failures).toEqual([]);
+    expect(plan.files.get('src/a.ts').after).toBe(`const start = 1;\nconst b = 2;\nconst value = ${'x'.repeat(220)};\n`);
+  });
+  it('an item not in the report (recorded before the whole text was stored), or a missing file, fails', () => {
     const items = itemsOf(report);
-    expect(WA.planApply({ items: [items[0]], reportText: 'nothing', readFile }).failures[0].error).toMatch(/not in the track report/);
+    const older = { ...items[0], full: undefined };
+    expect(WA.planApply({ items: [older], reportText: 'nothing', readFile }).failures[0].error).toMatch(/not in the track report/);
     expect(WA.planApply({ items: [items[0]], reportText: report, readFile: () => null }).failures[0].error).toBe('src/a.ts does not exist');
+  });
+});
+
+describe('batchWiring and receiveLines (WIRE-BATCH-1)', () => {
+  const exact = 'WIRE src/a.ts | after `const start = 1;`: `const b = 2;`';
+  const free = 'WIRE src/cli.mjs | line 286 in cmdQuestion, replace with: the new flag text';
+  const guard = 'WIRE .ravenseat/guards.json | run `ravenseat guards add push-x --pattern "x"`';
+  const guardExact = 'WIRE src/g.ts | after `a`: `b` then ravenseat guards add x';
+  it('all exact text: ok, with each item and its whole text', () => {
+    const w = WA.batchWiring({ items: itemsOf(exact) });
+    expect(w).toEqual({ ok: true, items: [{ id: 'W1', file: 'src/a.ts', full: 'after `const start = 1;`: `const b = 2;`' }] });
+  });
+  it('a free-text item keeps the task solo, with the reason', () => {
+    const w = WA.batchWiring({ items: itemsOf([exact, free].join('\n')) });
+    expect(w).toEqual({ ok: false, reason: 'W2 is free text, not exact text' });
+  });
+  it('a guard change is never taken, even written in an exact form or on another file', () => {
+    expect(WA.batchWiring({ items: itemsOf(guard) }).reason).toMatch(/W1 is a guard change/);
+    expect(WA.batchWiring({ items: itemsOf(guardExact) }).reason).toMatch(/W1 is a guard change/);
+    expect(WA.isGuardChange({ file: '.ravenseat/guards.json', text: 'after `a`: `b`' })).toBe(true);
+    expect(WA.isGuardChange({ file: 'src/a.ts', text: 'after `guards`: `b`' })).toBe(false);
+  });
+  it('a protected path or an item without a file is refused; a closed item is not looked at', () => {
+    expect(WA.batchWiring({ items: itemsOf(exact), isProtected: () => true }).reason).toMatch(/W1 targets a protected path/);
+    expect(WA.batchWiring({ items: itemsOf('WIRE ../x.ts | after `a`: `b`') }).reason).toMatch(/no valid target file/);
+    const closed = itemsOf([exact, free].join('\n')).map((x: { id: string }) => (x.id === 'W2' ? { ...x, status: 'rejected' } : x));
+    expect(WA.batchWiring({ items: closed }).ok).toBe(true);
+  });
+  it('an older item without the whole text is read from the report, and refused without one', () => {
+    const older = itemsOf(exact).map((x: object) => ({ ...x, full: undefined }));
+    expect(WA.batchWiring({ items: older, reportText: exact }).ok).toBe(true);
+    expect(WA.batchWiring({ items: older, reportText: null }).reason).toMatch(/neither on the item nor in the track report/);
+  });
+  it('receive names each item that is not exact text with the forms, and each guard change; exact items say nothing', () => {
+    const lines = WA.receiveLines(itemsOf([exact, free, guard].join('\n')));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('WIRE NOT EXACT W2 (src/cli.mjs): not an exact-text WIRE line. Write it as one of: after `<anchor>`');
+    expect(lines[0]).toContain('replace `<old>` with `<new>`');
+    expect(lines[1]).toMatch(/^WIRE GUARD W3: a guard change/);
+    expect(WA.receiveLines(itemsOf(exact))).toEqual([]);
   });
 });
 

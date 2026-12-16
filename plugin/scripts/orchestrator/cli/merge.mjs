@@ -40,7 +40,7 @@ import { pathToFileURL } from 'node:url';
 import {
   a, BASE, CLI, CONFIG, die, edit, FOLDER, GIT_ROOT, HERE, L, TK, branchFor, positional, read, require, saveOwnerLog, underLock, val,
 } from './context.mjs';
-import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor } from './tracks.mjs';
+import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor, trackReport } from './tracks.mjs';
 import { BASE_SETUP, guardBeforeMerge, readHealth, recordVerdict, redLines } from './baseHealth.mjs';
 import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
@@ -340,8 +340,18 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   }
   if (!f.reviewStop && RI.stopOn(CONFIG) && RI.refusalLines(fresh, { cli: CLI })) f.reviewStop = 'open review items';
   const WI = require('./lib/wiringItems.js');
-  if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE }))
+  if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE })) {
     f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
+    // WIRE-BATCH-1: open items that are all exact text go in the batch (made on its merge tree before the gate); a
+    // free-text item, a guard change or a protected path keeps the task solo, with the reason (lib/wiringApply.js).
+    const WA = require('./lib/wiringApply.js');
+    const open = WI.openItems(fresh);
+    const prot = MG.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, shared.helperPaths);
+    const needReport = open.some((x) => x?.file && !(typeof x.full === 'string' && x.full.trim()));
+    const w = WA.batchWiring({ items: open, reportText: needReport ? wiringReportText(fresh) : null, isProtected: (p) => MG.isProtected(p, prot) });
+    if (w.ok) f.wiringBatch = w.items;
+    else f.wiringWhy = w.reason;
+  }
   const diffRun = gitRun(['diff', `refs/heads/${BASE}...${tip}`]);
   // An unread diff read as empty gave focus 0 and no catalog stop (fail open; audit 11.12): stop as the guard above does.
   if (diffRun.code !== 0 && !f.guardStop) f.guardStop = 'its diff could not be read';
@@ -372,6 +382,21 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   f.ownerRowsStop = ownerRowsStop(o.id, { write: register, queue: shared.queue });
   f.pick = receivePick(o);
   return f;
+}
+
+/**
+ * WIRE-BATCH-1: the track report's text for items recorded before receive stored the whole WIRE text (`full`), as
+ * `ravenseat wiring --apply` reads it (cli/wiring.mjs). null when there is none (the task then merges solo).
+ */
+function wiringReportText(o) {
+  try {
+    const found = trackReport(o, [scratchpadFor(o.scratchpad ?? null), o.scratchpad ?? null]);
+    const p = found.report?.path;
+    return p && fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null;
+  } catch {
+    // error-ignored: no readable report, the items stay free of a whole text and the task merges solo
+    return null;
+  }
 }
 
 // ---- The cost verdict of merge --batch --plan and the pulse trigger (MB-1, BM-1 section 2) -----------------------------
@@ -542,7 +567,7 @@ async function cmdMergeBatch() {
     if (e.ok)
       candidates.push({
         id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
-        class: o.class ?? null, migr_block: o.migr_block ?? null,
+        class: o.class ?? null, migr_block: o.migr_block ?? null, ...(f.wiringBatch?.length ? { wiring: f.wiringBatch } : {}),
       });
     else solo.push({ id: o.id, reason: e.reason });
   }
@@ -834,6 +859,8 @@ function landBatch({ result, mainHead, gateSet = null }) {
     done_ids: [],
     landed: result.landed.map((c) => ({
       id: c.id, branch: c.branch, tip: c.tip, commit: c.commit, head_start: c.head_start ?? null,
+      // WIRE-BATCH-1: the wiring items made in this merge commit; the done step closes them with it.
+      ...(c.wired?.length ? { wired: c.wired } : {}),
       diff_lines: TK.diffLinesFromShortstat(gitOut(['diff', '--shortstat', `${c.head_start ?? mainHead}...${c.tip}`]) ?? ''),
       name: gitOut(['diff', '--name-only', `${mainHead}...${c.tip}`]),
     })),
@@ -1012,6 +1039,18 @@ function finishBatch(state, lockCtl) {
 function doneBatchTask(c, state) {
   const o = read().tasks.find((x) => x.id === c.id);
   if (!o) return 'the task is no longer in the queue';
+  // WIRE-BATCH-1: the wiring items made in the task's merge commit are closed with it (now on the base) before set done,
+  // which waits for open items. A resume closes what is still open; an item closed meanwhile stays as it is.
+  if (c.wired?.length && o.status !== 'done') {
+    const WI = require('./lib/wiringItems.js');
+    const at = new Date().toISOString();
+    const closed = edit((queue) => {
+      const ox = queue.tasks.find((x) => x.id === c.id);
+      if (!ox) return [];
+      return c.wired.filter((w) => (ox.wiring ?? []).some((y) => y.id === w && y.status === 'open') && !WI.closeItem(ox, w, { commit: c.commit, now: at, by: 'merge --batch' }).error);
+    });
+    if (Array.isArray(closed) && closed.length) console.log(`WIRING ${c.id}: closed ${closed.join(', ')} with ${short(c.commit)} (made in its merge commit on the batch).`);
+  }
   if (o.status !== 'done') {
     const remark = `merged with ravenseat merge --batch (${state.landed.length} task(s), one gate on ${short(state.tip)})`;
     const setRun = spawnSync(

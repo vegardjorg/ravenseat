@@ -6,7 +6,8 @@
 // one the base has moved, so the next merge cannot reuse the receive gate). One batch costs one run. BM-1's report
 // (plans/reports/bm-1-batch-merge.md) measured the case and set the shape; this module follows it:
 //   * Eligible (BM-1 section 2 and 3): in review, the receive gate green on the tip, the done command green on it, the
-//     review gate and review items clear, no open wiring item, the merge guard clean on the task's OWN diff, not D+, no
+//     review gate and review items clear, no open wiring item but exact-text ones (WIRE-BATCH-1: made in the task's
+//     merge commit before the gate, closed with it at done), the merge guard clean on the task's OWN diff, not D+, no
 //     migration, no merge.hooks step, not a PARTIAL delivery, no secret, no open owner question. Anything else merges
 //     solo with `ravenseat merge <id>`, which has the full flow for it (eligibility). RV-BM2: a receive gate that was
 //     deferred (wide) or stopped at its time budget with nothing red goes in too, as receive says (receiveWaived).
@@ -247,6 +248,7 @@ function awaitingReceiveReason(o) {
  * @param {object} o the task
  * @param {{ tip?: string|null, ahead?: number, gate?: 'green'|'red'|'missing'|'off'|'deferred'|'timeout', done?: 'green'|'red'|'missing'|'off',
  *   guardStop?: string|null, foreign?: string[], migration?: string|null, mergeHooks?: boolean, wiringOpen?: number,
+ *   wiringBatch?: object[]|null, wiringWhy?: string|null,
  *   reviewStop?: string|null, ownerWaits?: string[], focus?: number, noTest?: boolean, catalogStop?: boolean,
  *   shareStop?: string|null, pick?: number|null, identityStop?: string|null, hotspots?: string[],
  *   ownerRowsStop?: string|null }} f  (pick: the share of the test files receive's quick gate picked, MB-1)
@@ -285,7 +287,10 @@ function eligibility(o, f = {}) {
   if (f.hotspots?.length) return no(`it changes hotspot(s) not agreed in its hotspot_patch: ${f.hotspots.slice(0, 3).join(', ')}`);
   if (f.shareStop) return no(f.shareStop);
   if (f.ownerRowsStop) return no(f.ownerRowsStop);
-  if (f.wiringOpen > 0) return no(`${f.wiringOpen} open wiring item(s) (done waits for them)`);
+  // WIRE-BATCH-1: open items that are all exact text (wiringApply.js batchWiring, f.wiringBatch) go in: packFrom applies
+  // them on the batch's merge tree before the gate. Any other open item (free text, a guard change) keeps the task solo.
+  if (f.wiringOpen > 0 && !(f.wiringBatch?.length > 0))
+    return no(`${f.wiringOpen} open wiring item(s) (done waits for them)${f.wiringWhy ? `: ${f.wiringWhy}` : ''}`);
   if (f.reviewStop) return no(f.reviewStop);
   if (f.focus > 0) return no(`${f.focus} focus marker(s) in its diff`);
   if (f.noTest) return no('a fix without a proven red test');
@@ -429,13 +434,20 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
     const subject = message ? message(c) : subjectFor(c.branch, into);
     // P1-4 (review 13.12): the task's own changelog fragment folded into CHANGELOG.md in its merge commit, as the solo merge does.
     const f = foldFragment(git, { tree: m.tree, tip: c.tip, id: c.id });
-    const r = git(['commit-tree', f.tree ?? m.tree, '-p', head, '-p', c.tip, '-F', '-'], { input: `${subject}\n` });
+    // WIRE-BATCH-1: the task's exact-text wiring made on its merge tree, so the batch gate tests it and the merge commit
+    // holds it. A refusal (an anchor missing or twice, a secret) keeps the task out: it merges solo.
+    const w = c.wiring?.length ? wireTree(git, { tree: f.tree ?? m.tree, items: c.wiring }) : null;
+    if (w?.error) {
+      waiting.push({ id: c.id, reason: `its wiring could not be applied on the batch (${w.error}); merge it solo`, wiring: true });
+      continue;
+    }
+    const r = git(['commit-tree', w?.tree ?? f.tree ?? m.tree, '-p', head, '-p', c.tip, '-F', '-'], { input: `${subject}\n` });
     const commit = r.out.trim();
     if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) {
       waiting.push({ id: c.id, reason: `the merge commit could not be written: ${(r.err || '').trim().split('\n')[0]}` });
       continue;
     }
-    chain.push({ ...c, commit, union: m.union, ...(f.line ? { changelog: f.line } : {}) });
+    chain.push({ ...c, commit, union: m.union, ...(f.line ? { changelog: f.line } : {}), ...(w ? { wired: w.applied, wiredFiles: w.files } : {}) });
     head = commit;
   }
   return { head, chain, waiting };
@@ -492,6 +504,17 @@ function foldFragment(git, { tree, tip, id }) {
   });
   if (!out) return no('the folded tree could not be written');
   return { tree: out, line: `CHANGELOG FOLDED ${id}: ${p.entries.length} line(s) from ${f} into ${CF.FILE} under ${CF.OPEN}; the fragment removed.` };
+}
+
+/**
+ * WIRE-BATCH-1: a candidate's exact-text wiring items ({ id, file, full }, wiringApply.js batchWiring) made on `tree`
+ * (wiringApply.js applyToTree: the --apply rules and its secret check).
+ * @returns {{ tree: string, applied: string[], files: string[] } | { error: string }}
+ */
+function wireTree(git, { tree, items }) {
+  const WA = require('./wiringApply.js');
+  const { redact } = require('./askBundle.js');
+  return WA.applyToTree(git, { tree, items, hits: (text) => redact(text).count, withTempIndex });
 }
 
 /** The commit after the first k merges of the chain (0 = the base). Pure. */
@@ -775,6 +798,8 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       return { landed: [], tip: null, waiting, culprits, gateRuns, fileRuns, stop: 'nothing left to merge in this batch' };
     for (const c of packed.chain) if (c.union.length) log(`UNION ${c.id}: ${c.union.join(', ')} merged as the union of both sides (append-only)`);
     for (const c of packed.chain) if (c.changelog) log(c.changelog);
+    for (const c of packed.chain)
+      if (c.wired?.length) log(`WIRED ${c.id}: ${c.wired.join(', ')} applied in its merge commit on the batch (${c.wiredFiles.join(', ')}), before the gate`);
     log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})`);
     const g = gate(packed.head);
     gateRuns++;
