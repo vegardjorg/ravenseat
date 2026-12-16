@@ -24,6 +24,8 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-docs.md` and the review packag
   with the review. A track that changes hooks, settings, agent definitions or CI its mission does not own is a HIGH
   finding.
 - Never change files. Use Bash only to read: `git log`, `git diff`, `git show`, `grep`, `find`.
+- **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`); inspect with Read and Grep. Never
+  `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
 
 ## What you check
 

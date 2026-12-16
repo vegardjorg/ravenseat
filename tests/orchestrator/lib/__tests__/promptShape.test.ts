@@ -85,4 +85,30 @@ describe('promptShape (DIALOG-1)', () => {
       expect(fs.readFileSync(path.join(dir, f), 'utf8'), f).toMatch(/\$\(\.\.\.\)/);
     }
   });
+
+  it('AGENT-SHELL-2: every agent file with Bash in its tools carries the shell shape rule', () => {
+    const dir = path.resolve(__dirname, '../../../../plugin/agents');
+    const withBash = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.md'))
+      .filter((f) => /^tools:.*\bBash\b/m.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+    expect(withBash).toEqual(expect.arrayContaining(['researcher.md', 'ask.md', 'reviewer-gap.md', 'reviewer-security.md']));
+    // triage.md carries the TOKEN-9 wording inline (checked in the test above).
+    for (const f of withBash.filter((x) => x !== 'triage.md')) {
+      const t = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r?\n\s*/g, ' ');
+      expect(t, f).toContain('**Shell shapes');
+      expect(t, f).toContain('`$(...)`, backticks, heredocs');
+    }
+    // The researcher writes: with the Write tool, never a shell redirect.
+    expect(fs.readFileSync(path.join(dir, 'researcher.md'), 'utf8').replace(/\r?\n\s*/g, ' ')).toContain('only with the Write tool, never a redirect');
+  });
+
+  it('AGENT-SHELL-2: track and track-d name the start block after READY and its Read-first use', () => {
+    const dir = path.resolve(__dirname, '../../../../plugin/agents');
+    for (const f of ['track.md', 'track-d.md']) {
+      const t = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r?\n\s*/g, ' ');
+      expect(t, f).toContain('After READY comes a start block');
+      expect(t, f).toContain('skip Grep/Glob for files, symbols and tests the block already names');
+    }
+  });
 });
