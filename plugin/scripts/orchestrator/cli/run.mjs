@@ -1430,6 +1430,15 @@ export function cmdResume() {
       /* no cost: the field stays out */
     }
   };
+  // HF-FLOW-B: a round the queue reserves is the queue's agent, not the person or session that picked the task. With
+  // picked_by left on, findDeliveries, the monitor and the slot count skipped the task for good after its fix round.
+  // The cloud field stays (the remote branch cleanup after merge and the cost split read it).
+  const unpick = (x) => {
+    if (!x.picked_by) return;
+    x.remarks = [...(x.remarks ?? []), `${new Date().toISOString()} ${reason} round ${round} reserved by the queue; picked_by ${x.picked_by} cleared`];
+    delete x.picked_by;
+    delete x.picked_at;
+  };
   // The review package: the saved one (receive), otherwise rev-<id> in one of the roots. Files beyond the package's own are
   // the reviewers'. TOKEN-19: the package's file names live in one list (lib/deltaReview.js PACKAGE_FILES, with
   // diff-index.md, diffs/ and previous-gate.md), so a new package file never counts as reviewer output.
@@ -1519,6 +1528,7 @@ export function cmdResume() {
         if (t) die(`Invalid answer: ${t}`);
       }
       backfill(x);
+      unpick(x);
       (x.resumed ??= []).push({
         round,
         reason,
@@ -1642,6 +1652,7 @@ export function cmdResume() {
     }
     // CLW-1: a hand-run client's round gets its own report folder too, so its line names that report path.
     const reserved = reserveAttempt(x, { round, head, scratch, rows: attemptLog, attemptFolder: !!L.clientWait(x) });
+    unpick(x);
     if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
     // The new round is the answer to what the track asked.
     if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);

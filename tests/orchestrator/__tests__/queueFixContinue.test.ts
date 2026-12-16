@@ -189,6 +189,12 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(fs.readFileSync(path.join(pkg, 'diff.patch'), 'utf8')).toContain('src/a.ts');
 
     // 3. A new agent (asked for): a short mission with a pointer to the original one, not its text.
+    // HF-FLOW-B: a task a person picked and delivered: the round the queue reserves clears picked_by, so the delivery
+    // scan and the monitor see the task again.
+    const qFile = path.join(folder, 'queue.json');
+    const q0 = JSON.parse(fs.readFileSync(qFile, 'utf8'));
+    Object.assign(q0.tasks[0], { picked_by: 'Sam', picked_at: new Date().toISOString() });
+    fs.writeFileSync(qFile, JSON.stringify(q0));
     fs.writeFileSync(path.join(scratch, 'findings2.md'), 'FINDINGS H=1 M=0 L=0\n- H2 src/b.ts:1 another');
     const res2 = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
     expect(res2.error).toBe('');
@@ -205,5 +211,8 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(prompt).toContain(original);
     expect(fs.readFileSync(original, 'utf8')).toContain('The long original mission text for A.');
     expect(find().resumed).toMatchObject([{ round: 1, mode: 'continue' }, { round: 2, reason: 'fix', mode: 'new' }]);
+    expect(find().picked_by).toBeUndefined();
+    expect(find().picked_at).toBeUndefined();
+    expect(String((find().remarks as string[]).at(-1))).toContain('picked_by Sam cleared');
   });
 });
