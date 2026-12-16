@@ -222,7 +222,7 @@ const CORE = Object.freeze([
   // Project and git: where merges and pushes go, what a worktree links, more than one repo.
   'mode', 'baseBranch', 'remote', 'branchPrefix', 'productionBranch', 'sharedLinks', 'repos',
   // Limits and cost: cost and unattended work.
-  'limits.maxConcurrent', 'limits.dailyBudget', 'limits.nightRun', 'limits.nightWindow', 'costGuard.mode',
+  'limits.maxConcurrent', 'limits.dailyBudget', 'limits.nightRun', 'limits.nightWindow',
   'usageLimit.pause', 'models', 'tracks.autoMerge',
   // Gates: how the project's tests run, machine load, weakened tests.
   'gates.quick', 'gates.full', 'gates.byClass', 'gates.raisePaths', 'gates.precheck', 'gates.failFast',

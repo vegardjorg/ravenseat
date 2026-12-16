@@ -398,17 +398,6 @@ export function checkMainNodeModules({ root = MAIN_TREE } = {}) {
 }
 
 /**
- * cost-guard (COST-OPT, owner 10.12): INFO with costGuard.mode and costGuard.factor (lib/costGuard.js settings), so the
- * owner sees whether the orchestrator gets cost notices and at what multiple. Read only.
- */
-export function checkCostGuard({ cfg = CONFIG } = {}) {
-  const s = require('./lib/costGuard.js').settings(cfg);
-  return s.mode === 'off'
-    ? [info('cost-guard', 'costGuard.mode off: no cost measurement, no notice and no log row', `${CLI} settings set costGuard.mode notify turns it on`)]
-    : [info('cost-guard', `costGuard.mode notify: a running track that passes ${s.factor}x its baseline (class average or own estimate) gives the orchestrator one notice`, `nothing to do; ${CLI} settings set costGuard.factor <n> changes the multiple`)];
-}
-
-/**
  * commit-signing (GIT-SIGN-1): commit.gpgsign and gpg.format in the main checkout, what that means for ravenseat's
  * commits in a hidden shell, and the configured commits.trailers (lib/commitSign.js doctorRow). INFO, or WARN for ssh
  * signing without a key or a bad trailer line. Read only.
@@ -420,4 +409,4 @@ export function checkCommitSigning({ cfg = CONFIG, setup = null } = {}) {
 }
 
 /** The checks in the order cmdDoctor prints them. */
-export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkPermissionRules, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCostGuard, checkCommitSigning];
+export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkPermissionRules, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCommitSigning];

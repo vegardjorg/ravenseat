@@ -272,7 +272,6 @@ export const BASELINE = [
   'contextGuardTrack.test.ts',
   'contextPack.test.ts',
   'costEstimate.test.ts',
-  'costGuard.test.ts',
   'costLink.test.ts',
   'costMeasures.test.ts',
   'crossRepo.test.ts',

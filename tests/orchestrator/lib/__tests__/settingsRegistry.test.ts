@@ -808,14 +808,16 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // SETTINGS-HIDE-1 (owner 14.12, phase 1 of the settings cut): only the CORE rows are public; every other row is internal
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
-const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
+// GUARD-RETIRE-B5b (owner answer GUARD-REGISTRY-2-COST, 14.12): the retired cost guard's public row left: 47 -> 46.
+const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
 // GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
 // SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
 // SETTINGS-CUT-B2 (bundle B2, round 1): mission.riskFirst, decisionSignals.deleteMin/.bigDiffLines, plans.postCheck,
 // plans.tolerance, shape.nudge and six planChecks keys: 414 -> 402.
 // OWNER-FIRST-SETTINGS-1 (approved 16.12): 403 -> 405 for the internal rows ownerFirst.enabled and ownerQuestions.popup.
-const ROWS_MAX = 405; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2)
+// GUARD-RETIRE-B5b: the cost guard's two rows (mode and factor) left: 405 -> 403.
+const ROWS_MAX = 403; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {

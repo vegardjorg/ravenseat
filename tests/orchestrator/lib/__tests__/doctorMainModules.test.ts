@@ -113,21 +113,3 @@ describe('ravenseat doctor: the main checkout node_modules (FR-51)', () => {
     expect(project({ name: 'x', scripts: { test: 'x' } }).rows()).toEqual([]);
   }, 60_000);
 });
-
-// COST-OPT (owner 10.12): doctor shows the cost guard setting (cli/doctorRepo.mjs checkCostGuard).
-describe('ravenseat doctor: the cost-guard row', () => {
-  const costRows = (extra: object) => project(null, { check: 'checkCostGuard', row: 'cost-guard', extra }).rows();
-
-  it('default: INFO notify at 3x', () => {
-    const [r] = costRows({});
-    expect(r.status).toBe('INFO');
-    expect(r.message).toMatch(/costGuard\.mode notify: .* 3x/);
-  }, 60_000);
-
-  it('a configured factor and off are shown as set', () => {
-    expect(costRows({ costGuard: { factor: 4 } })[0].message).toMatch(/ 4x /);
-    const [off] = costRows({ costGuard: { mode: 'off' } });
-    expect(off.message).toMatch(/costGuard\.mode off/);
-    expect(off.fix).toMatch(/settings set costGuard\.mode notify/);
-  }, 60_000);
-});
