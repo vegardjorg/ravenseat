@@ -1282,6 +1282,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-35",
+      "title": "Merge advice reads the recorded task",
+      "explain": "After a command records the task with edit(), any merge-rule reader it calls for advice must take the recorded task, not the o0 snapshot, or the advice contradicts the merge.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "An advice line computed from the task before the command's own record disagrees with the step that r"
+      },
+      "command": "node --test tests/guards/gate-24.test.mjs",
+      "task": "GATE-24",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
