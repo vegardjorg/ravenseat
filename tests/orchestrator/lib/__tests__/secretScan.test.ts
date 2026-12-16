@@ -137,6 +137,15 @@ describe('scanPush (temporary repos)', () => {
     // scanRange takes any range (e.g. a track branch against its base).
     expect(scanRange({ cwd: r.work, from: 'origin/main', to: 'main' })?.hits.length).toBe(2);
   });
+  it('HF2-PUSH A1: a push from a source to a branch with no local ref scans the source (sha:refs/heads/batch/x)', () => {
+    const r = repo({ 'src/config.ts': `key = "${AWS}"\n` });
+    const sha = r.g(r.work, 'rev-parse', 'HEAD').toString().trim();
+    // No local batch/x: without the source the scan cannot read what the push sends.
+    expect(scanPush({ cwd: r.work, remote: 'origin', branch: 'batch/x' })?.incomplete).toMatch(/cannot read/);
+    const out = scanPush({ cwd: r.work, remote: 'origin', branch: 'batch/x', source: sha });
+    expect(out?.hits.map((h) => h.file)).toEqual(['src/config.ts']);
+    expect(out?.incomplete).toBeUndefined();
+  });
   it('miss: clean changes give no hits', () => {
     const r = repo({ 'src/app.ts': 'export const port = 3000;\n' });
     expect(scanPush({ cwd: r.work, remote: 'origin', branch: 'main' })?.hits).toEqual([]);

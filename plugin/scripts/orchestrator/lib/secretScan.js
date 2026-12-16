@@ -518,7 +518,9 @@ function gitleaks(cwd, range, timeoutMs, testPrefix, lines) {
  * @param {object} o
  * @param {string} o.cwd
  * @param {string} o.remote
- * @param {string} o.branch
+ * @param {string} o.branch  the push's target branch on the remote
+ * @param {string} [o.source]  HF2-PUSH A1: what the push sends (a ref or a commit sha the caller resolved); default
+ *   refs/heads/<branch>. `git push origin <sha>:refs/heads/batch/x` has no local batch/x, so the scan reads <sha>.
  * @param {{ maxBytes?: number, timeoutMs?: number }} [o.setup]
  * @param {number} [o.deadlineMs] a shorter overall limit than DEADLINE_MS (tests)
  */
@@ -526,7 +528,7 @@ function scanPush(o) {
   return scanRange({
     cwd: o.cwd,
     from: `refs/remotes/${o.remote}/${o.branch}`,
-    to: `refs/heads/${o.branch}`,
+    to: o.source || `refs/heads/${o.branch}`,
     remote: o.remote,
     setup: o.setup,
     deadlineMs: o.deadlineMs,

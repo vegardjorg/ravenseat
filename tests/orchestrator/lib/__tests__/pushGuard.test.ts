@@ -2194,3 +2194,57 @@ describe('Q-U2: push.otherBranches', () => {
     expect(decision('git push origin feat/x')).toBe('deny'); // the pure default: deny
   });
 });
+
+// HF2-PUSH A1 (live 16.12): `git push origin <sha>:refs/heads/batch/<day>-<n>` was denied because the checks read the
+// commits from a local branch named like the target. The checks now get what each target sends (src) and the remote;
+// with the CI proof on, batch/* is a plain push with no push-branch question.
+describe('HF2-PUSH A1: src:dst refspecs and the CI proof branch', () => {
+  const proof = { proofBranches: ['batch/*'], otherBranches: 'ask' };
+  const SHA = '881b516b'.padEnd(40, '0');
+  it('the tracking deny and the secret question get the source and the remote, not the target alone', () => {
+    const seen: string[] = [];
+    const track = (n: string, s: string, r: string | null) => {
+      seen.push(`track ${n} ${s} ${r}`);
+      return null;
+    };
+    const secret = (n: string, s: string, r: string | null) => {
+      seen.push(`secret ${n} ${s} ${r}`);
+      return null;
+    };
+    expect(assess(`git push origin ${SHA}:refs/heads/batch/2026-12-16-1`, { ...STD, ...proof, trackingDeny: track, allowedBranchQuestion: secret })).toBeNull();
+    expect(seen).toEqual([`track batch/2026-12-16-1 ${SHA} origin`, `secret batch/2026-12-16-1 ${SHA} origin`]);
+    seen.length = 0;
+    const base: string[] = [];
+    assess('git push origin feat:main', { ...STD, trackingDeny: track, secretQuestion: (s: string, r: string) => (base.push(`${s} ${r}`), null) });
+    expect(seen).toEqual(['track main feat origin']);
+    expect(base).toEqual(['feat origin']);
+    seen.length = 0;
+    assess('git push origin main', { ...STD, branch: 'main', trackingDeny: track });
+    expect(seen).toEqual(['track main main origin']);
+  });
+  it('a tracking reason on what the batch push sends still denies', () => {
+    expect(decision(`git push origin ${SHA}:refs/heads/batch/2026-12-16-1`, { ...proof, trackingDeny: () => 'private file' })).toBe('deny');
+  });
+  it('the exact command proofStep prints passes with the CI proof on, and asks without it', () => {
+    const step = PB.proofStep({ fullGate: 'missing', ciProof: true, now: Date.parse('2026-12-16T12:00:00Z') }) ?? '';
+    const shape = /\((git push [^;]+);/.exec(step)?.[1];
+    expect(shape).toBe('git push origin main:refs/heads/batch/2026-12-16-<n>');
+    const command = String(shape).replace('<n>', '1');
+    const seen: string[] = [];
+    const track = (n: string, s: string) => (seen.push(`${n} ${s}`), null);
+    expect(assess(command, { ...STD, branch: 'main', ...proof, trackingDeny: track })).toBeNull();
+    // It sends main's tip, never main itself: no base push questions, the checks read main as the source.
+    expect(seen).toEqual(['batch/2026-12-16-1 main']);
+    const off = assess(command, { ...STD, branch: 'main', otherBranches: 'ask' });
+    expect(off?.decision).toBe('ask');
+    expect(off?.rule).toBe('push-branch');
+  });
+  it('the proof branch covers a plain push only: forced, delete, another branch and an agent keep their rule', () => {
+    expect(decision('git push --force origin main:refs/heads/batch/2026-12-16-1', proof)).toBe('deny');
+    expect(decision('git push origin +main:refs/heads/batch/2026-12-16-1', proof)).toBe('deny');
+    expect(decision('git push origin :batch/2026-12-16-1', proof)).toBe('deny');
+    expect(decision('git push origin --delete batch/2026-12-16-1', proof)).toBe('deny');
+    expect(decision('git push origin main:refs/heads/other', proof)).toBe('ask');
+    expect(decision('git push origin main:refs/heads/batch/2026-12-16-1', { ...proof, agentType: 'track' })).toBe('deny');
+  });
+});

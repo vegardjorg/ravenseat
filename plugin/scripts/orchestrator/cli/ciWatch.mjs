@@ -110,6 +110,23 @@ function clearOwnBaseRed(redSha, why) {
 }
 
 /**
+ * HF2-PUSH B3d: gh's `--repo <host/owner/repo>` for the push remote (config remote, default origin), as the CI proof asks
+ * (lib/gateEvidence.js ciProof), so a repo with several remotes or a set gh default never reads another repo's runs (a
+ * silent "no CI run"). [] when the URL is not plainly a GitHub repo (lib/ciWatch.js repoOf null) or git cannot read
+ * it: gh picks, as before.
+ */
+function ghRepoArgs() {
+  try {
+    const remote = typeof CONFIG?.remote === 'string' && CONFIG.remote ? CONFIG.remote : 'origin';
+    const url = spawnSync('git', ['-C', GIT_ROOT, 'remote', 'get-url', '--push', remote], { encoding: 'utf8', windowsHide: true });
+    const repo = url.status === 0 ? CW.repoOf(String(url.stdout ?? '').trim()) : null;
+    return repo ? ['--repo', repo] : [];
+  } catch {
+    return []; // error-ignored: gh picks the repo, as before
+  }
+}
+
+/**
  * Green after the watch's own red (FR-28, CIW-1; JAM-2): the CI red for `redSha` is cleared in the CI file, the red base
  * the watch set for it (if any) is cleared, and the waiting CI task is settled. `greenSha`: the commit CI was green on
  * (the red sha after a rerun, or a newer commit that contains it).
@@ -134,7 +151,7 @@ export async function recheckCiRed({ gh = null } = {}) {
     if (!red) return { state: 'none' };
     const run = gh ?? (await makeGh({ required: false }));
     if (!run) return { state: 'no-gh', sha: red.sha };
-    const r = run(['run', 'list', '--commit', red.sha, '--json', CW.RUN_FIELDS, '--limit', '50']);
+    const r = run(['run', 'list', '--commit', red.sha, '--json', CW.RUN_FIELDS, '--limit', '50', ...ghRepoArgs()]);
     if (r?.code !== 0) return { state: 'unknown', sha: red.sha };
     const v = BH.ciRunsVerdict(CW.parseRuns(r.out));
     if (v.verdict !== 'green') return { state: v.verdict === 'none' ? 'none-runs' : v.verdict, sha: red.sha };
@@ -160,6 +177,7 @@ async function watch() {
   const sha = String(resolved.stdout ?? '').trim();
   if (resolved.status !== 0 || !sha) die(`CI WATCH: unknown commit ${given} (git rev-parse). Nothing watched.`);
   const sha7 = sha.slice(0, 7);
+  const repoArgs = ghRepoArgs();
 
   const num = (name, standard) => {
     const v = Number(val(name));
@@ -209,7 +227,7 @@ async function watch() {
   for (;;) {
     // CIPROOF-PREPUSH-1: runs by commit sha on every branch; a green batch/ run of the same sha stands for a main run
     // that is not done yet (ci.yml skips the main push's heavy jobs when that batch/ run is green).
-    const r = gh(['run', 'list', '--commit', sha, '--json', CW.WATCH_FIELDS, '--limit', '50']);
+    const r = gh(['run', 'list', '--commit', sha, '--json', CW.WATCH_FIELDS, '--limit', '50', ...repoArgs]);
     const all = r.code === 0 ? CW.parseRuns(r.out) : [];
     const runs = CW.preferBatchGreen(BH.newestPerWorkflow(all), all);
     summary = CW.summarize(runs);
@@ -242,10 +260,10 @@ async function watch() {
   // Red: only the failed jobs' log tail per red run, redacted, into the report file.
   const items = summary.red.map((run) => {
     const id = String(run.databaseId ?? '');
-    const log = id ? gh(['run', 'view', id, '--log-failed']) : { code: 1, out: '' };
+    const log = id ? gh(['run', 'view', id, '--log-failed', ...repoArgs]) : { code: 1, out: '' };
     let jobs = null;
     if (id) {
-      const j = gh(['run', 'view', id, '--json', 'jobs']);
+      const j = gh(['run', 'view', id, '--json', 'jobs', ...repoArgs]);
       try {
         jobs = j.code === 0 ? (JSON.parse(j.out)?.jobs ?? null) : null;
       } catch {

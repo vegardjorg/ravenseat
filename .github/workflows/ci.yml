@@ -57,7 +57,7 @@ jobs:
           skip=false
           if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
             n=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&status=completed&per_page=100" \
-              --jq '[.workflow_runs[] | select(.event == "push" and .conclusion == "success" and .head_sha == env.SHA and (.head_branch | startswith("batch/")))] | length' || echo 0)
+              --jq '[.workflow_runs[] | select(.event == "push" and .conclusion == "success" and .head_sha == env.SHA and ((.head_branch // "") | startswith("batch/")))] | length' || echo 0)
             if [ "${n:-0}" -gt 0 ]; then skip=true; fi
             echo "green batch/ push runs of CI on $SHA: ${n:-0}"
           fi
@@ -203,9 +203,10 @@ jobs:
   shards-complete:
     name: shards complete (windows, node 22)
     needs: [dedupe, test-windows]
-    # Runs also when a shard failed or was cancelled, so the reason is named here; it is red then. Skipped only with the
-    # shards, by the dedupe rule above.
-    if: always() && needs.dedupe.outputs.skip != 'true'
+    # Runs also when a shard failed or was cancelled, so the reason is named here; it is red then. Skipped with the
+    # shards (the dedupe rule above, or a failed dedupe job, which ci-ok names) and when the whole run was cancelled
+    # (cancel-in-progress: a newer push to the same ref replaced it; always() would run it then and turn that red).
+    if: ${{ !cancelled() && needs.test-windows.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -232,11 +233,12 @@ jobs:
 
   # CIPROOF-PREPUSH-1: one rollup a branch rule can require. Green when every job passed, or when the heavy jobs were
   # skipped by the dedupe rule (a green batch/ push run on this exact commit); any failure or cancel, or a skip without
-  # that rule, is red.
+  # that rule, is red. A run cancelled as a whole (cancel-in-progress, a newer push to the same ref) skips it instead of
+  # turning the cancel red; a job cancelled on its own (its timeout) still makes it red.
   ci-ok:
     name: ci-ok
     needs: [dedupe, lint, redteam, test, test-windows, shards-complete]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

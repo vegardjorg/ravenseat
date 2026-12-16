@@ -129,7 +129,7 @@ function project(config: Record<string, unknown>) {
     g(['commit', '-q', '-m', `add ${file}`]);
     return tip();
   };
-  return { folder, setGh, watch, queue, health, ghCalls, tip, commit };
+  return { folder, setGh, watch, queue, health, ghCalls, tip, commit, g };
 }
 
 describe('push-check --watch-ci', () => {
@@ -218,6 +218,19 @@ describe('push-check --watch-ci', () => {
     // GATE-AUTO-CIFILE (KS-S15): a green run writes no failure file and no report, and names none.
     expect(fs.readdirSync(p.folder).filter((f) => /^ci-.*\.md$/.test(f))).toEqual([]);
     expect(w.out).not.toContain('Failure file');
+  });
+
+  // HF2-PUSH B3d: gh gets the push remote's repo, so a set gh default or a second remote never answers for another repo.
+  it('asks gh for the push remote repo (--repo); no GitHub remote leaves gh to pick', () => {
+    const p = project({ push: { ciWatch: 'github' } });
+    const sha = p.commit('c.txt');
+    p.setGh({ lists: [[run({ conclusion: 'success' })]] });
+    expect(p.watch(sha).code).toBe(0);
+    expect(p.ghCalls().filter((c) => c.startsWith('run list')).every((c) => !c.includes('--repo'))).toBe(true);
+    p.g(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
+    p.g(['remote', 'add', 'upstream', 'https://github.com/other/r.git']);
+    expect(p.watch(sha).code).toBe(0);
+    expect(p.ghCalls().filter((c) => c.startsWith('run list')).at(-1)).toMatch(/ --repo github\.com\/o\/r$/);
   });
 
   it('off by default: nothing is polled', () => {

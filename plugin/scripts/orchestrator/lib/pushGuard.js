@@ -117,9 +117,12 @@ function pushTemplate(args, currentBranch) {
   // first positional is the remote; FR-19: `tag <name>` is git's short form of refs/tags/<name>.
   const refspecs = [];
   for (let i = 1; i < pos.length; i++) refspecs.push(pos[i] === 'tag' && i + 1 < pos.length ? `refs/tags/${pos[++i]}` : pos[i]);
-  if (all) return { template: [], force, all, tags, deletes: [], tagNames: new Map(), sources: [] };
+  // HF2-PUSH A1: the remote the line names (null when none), so the tracking check reads "not on the remote" against the
+  // remote the push goes to, and a push to another remote keeps the whole-history check.
+  const remote = pos.length ? pos[0] : null;
+  if (all) return { template: [], force, all, tags, deletes: [], tagNames: new Map(), sources: [], remote };
   if (refspecs.length === 0)
-    return { template: currentBranch ? [currentBranch] : ['<unknown>'], force, all, tags, deletes: [], tagNames: new Map(), sources: ['HEAD'] };
+    return { template: currentBranch ? [currentBranch] : ['<unknown>'], force, all, tags, deletes: [], tagNames: new Map(), sources: ['HEAD'], remote };
   const deletes = [];
   // FR-19: the names that may be a tag pushed as itself (`v1`, `tag v1`, `refs/tags/v1`, `refs/tags/v1:refs/tags/v1`),
   // never forced, deleted or pushed from another source; the hook decides whether it is a tag (context.tagOnBase).
@@ -147,7 +150,7 @@ function pushTemplate(args, currentBranch) {
     return branch;
   });
   // explicit (V1): refspecs were named, so the template is what the line names, not the current branch's default.
-  return { template, force, all, tags, deletes, tagNames, sources, explicit: true };
+  return { template, force, all, tags, deletes, tagNames, sources, explicit: true, remote };
 }
 
 /** The usual tools' commands that change a database. A queue agent writes the migration; it does not run it. */
@@ -1462,7 +1465,11 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *   environment: string|null           the contents of migrations.environmentFile (trimmed), null when the file does not exist,
  *   baseBranch?: string            default config().baseBranch,
  *   allowBranches?: string[]       config().push.allowBranches: other branches the main session may push,
- *   allowedBranchQuestion?: (name) => string|null  the secret precheck for such a push,
+ *   allowedBranchQuestion?: (name, src, remote) => string|null  the secret precheck for such a push (src: the refspec's
+ *                                  source, `HEAD` when none; remote: the line's remote or null),
+ *   proofBranches?: string[]       HF2-PUSH A1: patterns a plain push may reach with no push-branch question, as
+ *                                  push.allowBranches does (the hook passes batch/* when push.ciProof is on); a forced
+ *                                  push or a delete of them is not covered,
  *   migrations?: { pushCommand, environmentFile, allowedEnvironment }   default config().migrations,
  *   agentType?: string|null        the hook payload's agent_type; tracks, reviewers and helpers get the network guard,
  *                                  never push, and run only the allowed queue commands,
@@ -1475,7 +1482,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *   batchQuestion?: () => string|null   the batch threshold question for a plain push of baseBranch (the hook reads
  *                                  git and base-health.json); asked only for the main session, and only when nothing
  *                                  else is found. null = no question.
- *   secretQuestion?: () => string|null  the secret precheck question for the same push (lib/secretScan.js), same rules.
+ *   secretQuestion?: (src, remote) => string|null  the secret precheck question for the same push (lib/secretScan.js),
+ *                                  same rules; called once per base target with what it sends.
  *   controlsQuestion?: () => string|null  the same push with no CI config or no gates (lib/controls.js), same rules.
  *   tagOnBase?: (tag) => string|null  FR-19: the tag's commit (sha) when `tag` is a tag (and no branch of that name)
  *                                  whose commit is on <remote>/<baseBranch>, else null. Main session only.
@@ -1486,7 +1494,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *   pushVerdict?: () => string|null  PCV: the reason when push-check's verdict for the tip is BLOCKED or could not be
  *                                  read (pushVerdictReason), else null. An approval ask in the main session, a deny
  *                                  for an agent that reaches a base push. Read only when nothing is denied.
- *   trackingDeny?: (branch) => string|null  a push of that branch (the base or an allowed one) by the main session
+ *   trackingDeny?: (branch, src, remote) => string|null  a push to that branch (the base or an allowed one; src what
+ *                                  it sends, the refspec's source, `HEAD` when none; remote the line's) by the main session
  *                                  that carries a file that must stay out of git (lib/queueShare.js denyReason: the
  *                                  data folder, privatePaths, a shared file in a repo not known to be private). A
  *                                  reason is a deny, never a question: the file would leave the machine for good.
@@ -1542,6 +1551,11 @@ function assess(command, context = {}) {
   let basePush = false;
   const baseSources = new Set();
   const allowedPushes = [];
+  // HF2-PUSH A1: what each checked target sends: { name, src, remote } (src the refspec's source, `HEAD` when none is
+  // named; remote the line's remote or null). The tracking deny and the secret checks read the commits from src, so
+  // `git push origin <sha>:refs/heads/batch/x` is checked on <sha> even with no local batch/x branch.
+  const baseSpecs = [];
+  const allowedSpecs = [];
   // pg2 R2: the PowerShell tool's expression statements (`$id=$null`, `"$($_.x)"`) are no call, for the main session
   // only (context.tool is the hook's tool_name). Bash, a subagent and `pwsh -c` text are read strictly.
   const readOpts = { powershell: mainOnly && context.tool === 'PowerShell' };
@@ -1624,18 +1638,30 @@ function assess(command, context = {}) {
             'commands, so the guard can see what runs.',
         });
     } else if (g && sub === 'push') {
-      const { template, force, all, tags, deletes, tagNames, sources, explicit = false } = pushTemplate(g.args, context.branch || null);
+      const { template, force, all, tags, deletes, tagNames, sources, explicit = false, remote: pushRemote = null } = pushTemplate(g.args, context.branch || null);
       // pcv fix round 1 M1: what each base target sends, for push-check's verdict (context.pushVerdict below).
       const markBase = () => {
         basePush = true;
-        template.forEach((m, i) => m === baseBranch && !deletes.includes(m) && baseSources.add(sources[i] ?? 'HEAD'));
+        template.forEach((m, i) => {
+          if (m !== baseBranch || deletes.includes(m)) return;
+          baseSources.add(sources[i] ?? 'HEAD');
+          baseSpecs.push({ name: m, src: sources[i] ?? 'HEAD', remote: pushRemote });
+        });
       };
+      /** HF2-PUSH A1: the specs of the targets named in `names`, one per refspec (a name pushed twice keeps both sources). */
+      const specsOf = (names) =>
+        template.flatMap((m, i) => (names.includes(m) && !deletes.includes(m) ? [{ name: m, src: sources[i] ?? 'HEAD', remote: pushRemote }] : []));
       // The targets of a plain push (no forced push, --all or --tags in the way): the base, the allowed branches, a tag
       // on the base, the other branches and an unknown target. V1 (P0-1): a `--tags` push with refspecs runs this too,
       // so --tags only adds its question; V1 (P0-2): each part gets its own answer, the base the whole base path.
       const plainPush = () => {
         const named = template.filter((m) => m !== baseBranch && m !== '<unknown>');
-        const allowed = named.filter((m) => !deletes.includes(m) && allowedBranch(m, context.allowBranches));
+        // HF2-PUSH A1: context.proofBranches (the CI proof's batch/* when push.ciProof is on) count as allowed for a plain
+        // push only: no push-branch question, the same tracking deny and secret question. A forced push or a delete of
+        // them is judged as before (forceAllowed reads push.allowBranches alone).
+        const allowed = named.filter(
+          (m) => !deletes.includes(m) && (allowedBranch(m, context.allowBranches) || allowedBranch(m, context.proofBranches)),
+        );
         // FR-19 (push.tagAsk): a tag pushed as itself whose commit is already on the remote base asks the main session
         // instead of the deny below (context.tagOnBase, the hook's git reading: the short sha, or null for no such tag).
         // Only when every named target is such a tag or allowed, so a mixed push keeps its deny.
@@ -1646,6 +1672,7 @@ function assess(command, context = {}) {
         const tagsOnBase = tagged.filter((x) => x.sha);
         const others = named.filter((m) => !allowed.includes(m) && !tagsOnBase.some((x) => x.m === m));
         allowedPushes.push(...allowed);
+        allowedSpecs.push(...specsOf(allowed));
         if (tagsOnBase.length && !others.length)
           findings.push({
             decision: 'ask', rule: 'push-tag', approval: true,
@@ -1661,6 +1688,7 @@ function assess(command, context = {}) {
           // The tracking deny and the secret question below run on such a branch as on an allowed one (a name the
           // template keeps as a possible tag is a ref all the same).
           allowedPushes.push(...others);
+          allowedSpecs.push(...specsOf(others));
           findings.push({
             decision: 'ask', rule: 'push-branch', approval: true,
             reason:
@@ -1703,7 +1731,7 @@ function assess(command, context = {}) {
       if (forceAllowed) {
         const secrets =
           typeof context.allowedBranchQuestion === 'function'
-            ? template.map((name) => context.allowedBranchQuestion(name)).filter(Boolean)
+            ? template.map((name, i) => context.allowedBranchQuestion(name, sources[i] ?? 'HEAD', pushRemote)).filter(Boolean)
             : [];
         findings.push({
           decision: 'ask', rule: 'force-push-allowed',
@@ -1955,8 +1983,9 @@ function assess(command, context = {}) {
   // An agent with agentGuard.queueRules off can push the base, so its push is checked too; V1 (P0-3): an unguarded
   // subagent's allowed branch as well (a queue agent with its rules on never pushes).
   if ((basePush || allowedPushes.length) && noDeny() && !agentRules && typeof context.trackingDeny === 'function') {
-    const names = [...(basePush ? [baseBranch] : []), ...allowedPushes];
-    const reasons = [...new Set(names.map((name) => context.trackingDeny(name)).filter(Boolean))];
+    // HF2-PUSH A1: each target with what it sends (its refspec source and remote), not the target's name alone.
+    const specs = [...(basePush ? (baseSpecs.length ? baseSpecs : [{ name: baseBranch, src: 'HEAD', remote: null }]) : []), ...allowedSpecs];
+    const reasons = [...new Set(specs.map((s) => context.trackingDeny(s.name, s.src, s.remote)).filter(Boolean))];
     // share.trackingGuard is always on (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js): a tracking reason always denies; the old
     // "warn" value (context.trackingGuard) is ignored.
     if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
@@ -1991,7 +2020,16 @@ function assess(command, context = {}) {
   // permission mode rule applies to it (lib/approvalAsk.js forMode).
   if (basePush && noDeny() && !context.agentType) {
     const owner = typeof context.ownerPushQuestion === 'function' ? context.ownerPushQuestion() : null;
-    const questions = [owner, ...[context.secretQuestion, context.controlsQuestion, context.batchQuestion].map((f) => (typeof f === 'function' ? f() : null))]
+    // HF2-PUSH A1: the secret precheck reads what each base target sends (`feat:main` sends feat).
+    const secret =
+      typeof context.secretQuestion === 'function'
+        ? () => {
+            const qs = baseSpecs.length ? baseSpecs.map((s) => context.secretQuestion(s.src, s.remote)) : [context.secretQuestion()];
+            const shown = [...new Set(qs.filter(Boolean))];
+            return shown.length ? shown.join(' Also: ') : null;
+          }
+        : null;
+    const questions = [owner, ...[secret, context.controlsQuestion, context.batchQuestion].map((f) => (typeof f === 'function' ? f() : null))]
       .filter(Boolean);
     if (questions.length)
       findings.push({ decision: 'ask', rule: 'push-questions', reason: questions.join(' Also: '), ...(owner ? { approval: true } : {}) });
@@ -1999,7 +2037,7 @@ function assess(command, context = {}) {
   // A branch the owner allowed (push.allowBranches): no batch or CI question, but a secret is as bad on any branch.
   // V1 (P0-3): an unguarded subagent's too.
   if (allowedPushes.length && noDeny() && !guarded && typeof context.allowedBranchQuestion === 'function') {
-    const questions = allowedPushes.map((name) => context.allowedBranchQuestion(name)).filter(Boolean);
+    const questions = [...new Set(allowedSpecs.map((s) => context.allowedBranchQuestion(s.name, s.src, s.remote)).filter(Boolean))];
     if (questions.length) findings.push({ decision: 'ask', rule: 'allowed-branch-secret', reason: questions.join(' Also: ') });
   }
   if (findings.length === 0) return null;

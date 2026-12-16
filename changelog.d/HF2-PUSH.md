@@ -1,0 +1,6 @@
+Fixed: the push guard checks a push from a source to a branch the checkout does not have (`git push origin <sha>:refs/heads/batch/<day>-<n>`, `main:refs/heads/batch/...`) on the commits the source has and the remote lacks, so the CI proof push is no longer denied with "could not read"; a source git cannot read is still denied.
+Hardened: the private path, queue data and secret checks read what each refspec sends, also for `feat:main`, instead of the local branch named like the target; a push to another remote keeps the whole-history check.
+Changed: with push.ciProof on, the main session's plain push to a batch/ branch asks no push-branch question; a forced push or a delete of it is judged as before.
+Fixed: CI no longer turns a run cancelled by a newer push into a red ci-ok or shards-complete, a failed dedupe job no longer starts shards-complete on shards that never ran, and the dedupe lookup reads a run with no head branch.
+Fixed: in away mode the owner-record ask of the push and write guards is denied and queued for the owner, as every other main-session ask, instead of leaving a dialog waiting.
+Fixed: the CI watch asks gh for the push remote's repo, so a second remote or a gh default repo no longer gives a silent "no CI run".

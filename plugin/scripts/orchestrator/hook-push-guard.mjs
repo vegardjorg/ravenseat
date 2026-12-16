@@ -433,13 +433,39 @@ function ownerPushQuestion(cwd, k) {
   return PB.ownerQuestion({ cfg: k, batch, base: k.baseBranch, tip });
 }
 
+/**
+ * HF2-PUSH A1: the commit a push to `branch` sends, as a ref git log can read: refs/heads/<branch> when the refspec's
+ * source is that branch (or none is named), else the source resolved to its commit sha (`git push origin
+ * <sha>:refs/heads/batch/x`, `main:batch/x`, `HEAD:batch/x`). null when git cannot resolve the source to a commit, or it
+ * starts with a dash (never passed to git as an option): the callers fail closed on null.
+ */
+function pushedRef(cwd, branch, src) {
+  if (!src || src === branch || src === `refs/heads/${branch}`) return `refs/heads/${branch}`;
+  if (typeof src !== 'string' || src.startsWith('-')) return null;
+  const sha = git(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]);
+  return typeof sha === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : null;
+}
+
+/**
+ * HF2-PUSH A1: is the CI proof usable (push.ciProof exactly true and push.ciProofWorkflows not empty)? The same test as
+ * lib/pushBatch.js ciProofOn (lib/ciWatch.js ciProofSetup), without loading those modules on every hook run.
+ */
+function proofOn(k) {
+  const own = k?.push;
+  return own?.ciProof === true && Array.isArray(own.ciProofWorkflows) && own.ciProofWorkflows.some((w) => typeof w === 'string' && w.trim() !== '');
+}
+
 /** The secret precheck question for a plain push of baseBranch (lib/secretScan.js), or null. Any error: null. */
-function secretQuestion(cwd, k, branch = k.baseBranch) {
+function secretQuestion(cwd, k, branch = k.baseBranch, src = null) {
   try {
     if (k.secretScan?.enabled === false) return null;
     const SS = require('./lib/secretScan.js');
+    // HF2-PUSH A1: the scan reads what the push sends (its refspec source); a source git cannot read is an unfinished
+    // scan, so the push asks, as for any scan that could not run.
+    const source = pushedRef(cwd, branch, src);
+    if (!source) return SS.question({ hits: [], scanner: 'none', incomplete: `git cannot read ${src}, the commit this push sends` });
     // HOLE-1: the scan's own deadline (DEADLINE_MS) and never more than is left of the hook's budget.
-    const result = SS.scanPush({ cwd, remote: k.remote, branch, setup: k.secretScan, deadlineMs: Math.max(0, budgetLeft()) });
+    const result = SS.scanPush({ cwd, remote: k.remote, branch, source, setup: k.secretScan, deadlineMs: Math.max(0, budgetLeft()) });
     if (result?.incomplete && budgetLeft() <= 0) spent('the secret scan');
     return SS.question(result);
   } catch {
@@ -454,15 +480,25 @@ function secretQuestion(cwd, k, branch = k.baseBranch) {
  * private paths with share off still checks the data folder, which is ignored by default and so only reaches a commit by
  * `git add -f` or a missing .gitignore.
  */
-function trackingDeny(cwd, k, branch) {
+function trackingDeny(cwd, k, branch, src = null, pushRemote = null) {
+  const shown = src && src !== branch && src !== `refs/heads/${branch}` ? src : branch;
   const unread = (why) =>
     `The push guard could not check the files the commits of ${branch} carry (${why}), so it cannot rule out a private ` +
     'path or a queue data file. Nothing was pushed. Try again; if it keeps happening, look at ' +
-    `git log --name-only ${branch} and push a shorter range at a time.`;
+    `git log --name-only ${shown} and push a shorter range at a time.`;
   try {
-    const head = `refs/heads/${branch}`;
+    // HF2-PUSH A1: the commits come from the push's source (a sha, a local ref, HEAD), not from a local branch named like
+    // the target: `git push origin <sha>:refs/heads/batch/x` has no local batch/x. A source git cannot read still denies.
+    const head = pushedRef(cwd, branch, src);
+    if (!head) return unread(`git could not read ${src}, the commit this push sends`);
     const remote = `refs/remotes/${k.remote}/${branch}`;
-    const range = git(cwd, ['rev-parse', '-q', '--verify', remote]) ? `${remote}..${head}` : head;
+    // A target the remote does not have yet: every commit the remote has none of (`--not --remotes=<remote>`), when the
+    // line pushes to the configured remote. Another remote, or none named, keeps the whole history (fails closed).
+    const revs = git(cwd, ['rev-parse', '-q', '--verify', remote])
+      ? [`${remote}..${head}`]
+      : pushRemote && pushRemote === k.remote
+        ? [head, '--not', `--remotes=${k.remote}`]
+        : [head];
     // HOLE-1: the time left of the budget; out of time is a deny like any other unread list (fails closed).
     const t = budgetLeft();
     if (t <= 0) {
@@ -472,7 +508,7 @@ function trackingDeny(cwd, k, branch) {
     // core.quotepath off: a path with a space or a non-ASCII letter comes back as it is, not quoted (HF-6). -z: a name
     // with a quote, a backslash or a control character is C-quoted even then ("secret/a\"b"), which no private path
     // matched; NUL-separated names come back exactly as they are (Test-speed-RV1).
-    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
+    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-filter=ACMR', ...revs, '--'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,
@@ -718,7 +754,30 @@ export function decideShell(p, ctx = {}) {
     }
     if (control) return out('deny', control.reason, control.rule);
   }
-  if (ownerRecord) { const shown = guarded || agentGuard.subagent ? { ...ownerRecord, decision: 'deny' } : require('./lib/approvalAsk.js').forMode(ownerRecord, p.permissionMode); return out(shown.decision, `push-guard: ${shown.reason}`, ownerRecord.rule); }
+  if (ownerRecord) {
+    const agent = guarded || agentGuard.subagent;
+    // HF2-PUSH (HF2-OWNER find): the main session's owner-record ask goes through away mode like every other ask, so
+    // no dialog waits while the owner is away (the line is queued and denied, as for config-error below).
+    const awayRec =
+      !agent && ownerRecord.decision === 'ask'
+        ? require('./lib/awayMode.js').hookAway({
+            cfg: k,
+            folder: (() => {
+              try {
+                return c.dataFolder();
+              } catch {
+                return null; // no folder: the ask stays
+              }
+            })(),
+            finding: ownerRecord,
+            command,
+            tool: tool ?? 'Bash',
+            cwd,
+          })
+        : null;
+    const shown = agent ? { ...ownerRecord, decision: 'deny' } : require('./lib/approvalAsk.js').forMode(ownerRecord, p.permissionMode, { away: awayRec });
+    return out(shown.decision, `push-guard: ${shown.reason}`, ownerRecord.rule);
+  }
   // queue.config.json exists but does not parse (lib/configGuard.js, review H3): the project's base branch,
   // migration guard and deploy commands are unknown, so a push, migration or deploy shaped command gets ask (main
   // session) or deny (queue agent). The main session stops here: the other rules would run on defaults that are not
@@ -828,7 +887,12 @@ export function decideShell(p, ctx = {}) {
     baseBranch: k.baseBranch,
     branchPrefix: k.branchPrefix,
     allowBranches: k.push?.allowBranches,
-    allowedBranchQuestion: (name) => Q.secretQuestion(cwd, k, name),
+    allowedBranchQuestion: (name, src) => Q.secretQuestion(cwd, k, name, src),
+    // HF2-PUSH A1: with the CI proof on (push.ciProof and push.ciProofWorkflows, as lib/pushBatch.js ciProofOn), the
+    // proof push to a batch/ branch (lib/pushBatch.js proofStep) is the queue's own step: the main session's plain push
+    // of it gets no push-branch question. The tracking deny and the secret question still run on what it sends; a
+    // forced push or a delete of it is judged as before.
+    proofBranches: mainSession && proofOn(k) ? ['batch/*'] : [],
     migrations: k.migrations,
     deployCommands: k.deployCommands,
     unreadCommand: require('./lib/shellCommands.js').unreadMode(k.guards?.unreadCommand),
@@ -852,9 +916,9 @@ export function decideShell(p, ctx = {}) {
     tagAsk: k.push?.tagAsk !== false,
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
-    secretQuestion: () => Q.secretQuestion(cwd, k),
+    secretQuestion: (src) => Q.secretQuestion(cwd, k, k.baseBranch, src),
     controlsQuestion: () => Q.controlsQuestion(cwd, k),
-    trackingDeny: (name) => Q.trackingDeny(cwd, k, name),
+    trackingDeny: (name, src, remote) => Q.trackingDeny(cwd, k, name, src, remote),
     mainSession,
     // pg2 R2: the PowerShell tool's expression statements are no call (main session only, lib/pushGuard.js).
     tool,
