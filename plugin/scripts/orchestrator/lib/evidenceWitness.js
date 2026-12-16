@@ -45,7 +45,10 @@
 // gates.mjs AND has left the run's process tree before it writes is confirmed; NODE_OPTIONS (--require in the
 // environment) does not show on the command line, so a gates.mjs started with it and outside the run's tree is
 // confirmed; a subreaper (Linux prctl) that adopts an orphan looks like an ordinary parent; a run killed by its own gate
-// command never checks. These are the class "a write from outside the run" that the whole-run lock did not catch either.
+// command never checks; the parent pid is what the OS reports, and Windows lets a same-user process pick its parent at
+// creation (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS), and a direct child can change its own title, so ppid and command
+// line are trusted as reported (EVIDENCE-LOCK-1 review L2); node is told by the program's file name (node, node.exe),
+// not by comparing its executable path with process.execPath, so any program named node passes that part. These are the class "a write from outside the run" that the whole-run lock did not catch either.
 // Pure apart from processTable/processTableSync/osStartMs (one OS query) and startWitness (one child process).
 // Used by lib/gateEvidence.js. Tested in lib/__tests__/evidenceWitness.test.ts (pure) and
 // __tests__/gateEvidenceRunFiles.test.ts (real processes).

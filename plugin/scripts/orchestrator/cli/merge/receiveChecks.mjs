@@ -420,10 +420,6 @@ function deferredSetup(commands) {
  * tamper check never see it, as with a done entry. Not written: merge finds no record and runs the gate (safe side).
  */
 function recordDeferral(o, record) {
-  // GATE-COUNT-2: the deferral layer acted with no gates.mjs run, so it gets its own time log row (measurement only).
-  require('./lib/timeLogRows.js').logLayer(TIME_LOG, {
-    layer: 'deferral', source: 'receive', track: String(o.id), sha: record.tip, reason: `deferred to ${record.deferred}`,
-  });
   const GE = require('./lib/gateEvidence.js');
   const e = {
     id: `def-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`,
@@ -431,8 +427,15 @@ function recordDeferral(o, record) {
     ran: false, task: String(o.id), gate_setup: record.setup_hash, commands: [...record.commands],
     deferred: record.deferred, reason: String(record.reason ?? ''),
   };
-  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) }))
+  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) })) {
     console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
+    return;
+  }
+  // GATE-COUNT-2: the deferral layer acted with no gates.mjs run, so it gets its own time log row (measurement only).
+  // Only once the store holds the deferral (review L1): a failed append means merge runs the gate, so nothing was deferred.
+  require('./lib/timeLogRows.js').logLayer(TIME_LOG, {
+    layer: 'deferral', source: 'receive', track: String(o.id), sha: record.tip, reason: `deferred to ${record.deferred}`,
+  });
 }
 
 /**

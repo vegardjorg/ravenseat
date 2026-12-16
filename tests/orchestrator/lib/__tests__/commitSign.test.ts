@@ -19,6 +19,16 @@ const ON = { on: true, format: 'openpgp', key: true };
 const OFF = { on: false, format: '', key: false };
 const GPG_ERR = 'error: cannot spawn no-such-signer: No such file or directory\nerror: gpg failed to sign the data:\n(no gpg output)\nfatal: failed to write commit object\n';
 
+describe('signingDetail', () => {
+  // GIT-SIGN-1 review L1: gpg names the key owner; that never reaches an error text or a log.
+  it('keeps the signing lines and replaces the key owner and mail address', () => {
+    const d = CS.signingDetail('gpg: skipped "Fake Owner <fake-owner@example.test>": No secret key\nerror: gpg failed to sign the data\n');
+    expect(d).toBe('gpg: skipped "<key owner>": No secret key; error: gpg failed to sign the data');
+    expect(CS.signingDetail('error: no key for <fake@example.test>')).not.toContain('fake@example.test');
+    expect(CS.signingDetail('')).toBe('');
+  });
+});
+
 describe('failureLine', () => {
   it('names signing, the setting and the fix for a gpg failure', () => {
     const line = CS.failureLine({ status: 128, stderr: GPG_ERR }, ON, { what: 'the merge commit' });

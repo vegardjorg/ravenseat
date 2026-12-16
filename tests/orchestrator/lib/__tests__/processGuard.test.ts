@@ -441,13 +441,19 @@ describe('a real guard run', () => {
           return null; // not started yet, or gone (then `exited` ends the wait)
         }
       };
+      // The result is the condition as the loop last saw it, so the assert does not read the guard a second time (it
+      // could exit or change class between the wait and a new read).
       const until = async (done: () => boolean) => {
         const t0 = Date.now();
-        while (!done() && !exited && Date.now() - t0 < CEILING_MS) await new Promise((res) => setTimeout(res, 50));
-        return Date.now() - t0;
+        let ok = done();
+        while (!ok && !exited && Date.now() - t0 < CEILING_MS) {
+          await new Promise((res) => setTimeout(res, 50));
+          ok = done();
+        }
+        return { ok, ms: Date.now() - t0 };
       };
-      const msLow = await until(() => prioOf() === LOW);
-      expect(prioOf(), `not BELOW_NORMAL after ${msLow} ms, guard exited: ${exited}`).toBe(LOW);
+      const low = await until(() => prioOf() === LOW);
+      expect(low.ok, `not BELOW_NORMAL after ${low.ms} ms, guard exited: ${exited}`).toBe(true);
       // Give the guard its normal class back, so the rest (register, spawn) does not wait on the machine's load. POSIX
       // may refuse a non-root caller to raise it again; the rest then runs at nice 10, which still gets its share there.
       try {
@@ -455,8 +461,8 @@ describe('a real guard run', () => {
       } catch {
         // see above
       }
-      const msFile = await until(() => fs.existsSync(file));
-      expect(fs.existsSync(file), `no register file after ${msFile} ms, guard exited: ${exited}`).toBe(true);
+      const registered = await until(() => fs.existsSync(file));
+      expect(registered.ok, `no register file after ${registered.ms} ms, guard exited: ${exited}`).toBe(true);
       const row = JSON.parse(fs.readFileSync(file, 'utf8'));
       expect(row).toMatchObject({ pid, parentPid: process.pid, track: 'T-LOW', kind: 'gate' });
     } finally {

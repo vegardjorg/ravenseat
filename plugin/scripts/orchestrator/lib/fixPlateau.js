@@ -8,12 +8,13 @@
 //
 // Pure functions only. cli/run.mjs (cmdResume) reads the tip with git, builds the signature from the same done check
 // and gate check it writes into the fix file, and stores both on the new `resumed` entry, so the next round can
-// compare. Old entries without the fields never give a plateau, and a round whose agent never ran is skipped (RCV-1,
-// roundRan): it is no sign that the track is stuck.
+// compare. Old entries without the fields never give a plateau, and a round with no recorded agent start is skipped
+// (RCV-1, PLATEAU-NOAGENT-1, roundRan): it is no sign that the track is stuck, so the caller prints a restart hint.
 // =============================================================
 'use strict';
 
 const crypto = require('node:crypto');
+const path = require('node:path');
 const DC = require('./doneCheck.js');
 
 /**
@@ -61,19 +62,68 @@ function plateauQuestionId(id, n) {
 /**
  * Did the agent of a round run? RCV-1 (plans/reports/stops-2026-12-09.md, R2): on 09.12 receive wrote a fix round on a
  * gate that had only timed out; no agent ever ran it, so the tip did not move, and the plateau read that as "committed
- * nothing" and asked the owner. A round counts only when an attempt of that round (logic/attempt.js: `round`, `started`,
- * `ended`) has both a start and an end. A round with attempts but none that started and ended never ran (a reservation
- * that expired, was superseded, or was closed by receive without a start). A round with no attempt of its own cannot be
- * told (a continued agent, a client without attempts, a task from before attempts) and counts as before.
- * A round also counts when receive read a report the round's own agent wrote (`artifacts.report` in the round's folder,
- * `<id>-r<round>`, as logic/resume.js findTrackReport names it): without the time log rows (the hook missing, or a row
- * with no label) no attempt ever gets `started`, and the plateau would be off without a word. The report is proof that
- * an agent ran; a never-run round has none of its own (receive then reads an older round's report). `id` is the task id.
+ * nothing" and asked the owner. PLATEAU-NOAGENT-1 (CLEANUP-1, 13.12): the same happened for a round with no attempt at
+ * all, which used to count. Now a round counts only when the attempts record an agent start for it:
+ *   - an attempt of that round (logic/attempt.js: `round`, `started`) has a start, or
+ *   - receive read a report the round's own agent wrote (`artifacts.report` in the round's folder, `<id>-r<round>`, as
+ *     logic/resume.js findTrackReport names it): without the time log rows (the hook missing, or a row with no label)
+ *     no attempt gets `started`, and the report is proof that an agent ran, or
+ *   - the round continued an agent (`entry.mode` 'continue', `entry.agent`) whose attempt recorded a start: a continued
+ *     round has no attempt of its own, the agent it continued is the one that ran.
+ * A round with no such record never ran as far as the queue can tell (a reservation that expired or was superseded, a
+ * round receive wrote that no agent picked up, a task from before attempts): it is no sign of being stuck.
+ * `id` is the task id; `entry` the round's `resumed` entry (optional).
  */
-function roundRan(round, attempts, id = null) {
-  const own = (Array.isArray(attempts) ? attempts : []).filter((x) => x && x.round === round);
-  if (!own.length) return true;
-  return own.some((x) => (x.started && x.ended) || reportOfRound(x.artifacts?.report, id, round));
+function roundRan(round, attempts, id = null, entry = null) {
+  const list = (Array.isArray(attempts) ? attempts : []).filter(Boolean);
+  if (list.some((x) => x.round === round && (x.started || reportOfRound(x.artifacts?.report, id, round)))) return true;
+  return entry?.mode === 'continue' && !!entry.agent && list.some((x) => x.started && x.session_id === entry.agent);
+}
+
+/**
+ * The last fix round with the fields whose agent never ran, when it is the newest such round (no plateau is asked for
+ * it): the caller prints a restart hint instead of a question. Null otherwise.
+ */
+function neverRanRound(o, { attempts = undefined } = {}) {
+  const fixes = (o?.resumed ?? []).filter((r) => r?.reason === 'fix' && (r.tip || r.signature));
+  const last = fixes.at(-1);
+  if (!last) return null;
+  return roundRan(last.round, attempts ?? o?.attempts, o?.id ?? null, last) ? null : last.round;
+}
+
+/** The restart hint for a fix round that never had an agent start (neverRanRound). */
+function restartHint(id, round) {
+  return (
+    `NOTE: fix round ${round} of ${id} has no recorded agent start, so it is not counted as stuck (no plateau question). ` +
+    `If its agent was never launched, start that round's agent (the Agent call its resume printed) instead of paying ` +
+    `for another round.`
+  );
+}
+
+/**
+ * The findings file of a fix round. One name is written: `findings-<id>-r<N>.md` (cli/run.mjs, docs/orchestration.md).
+ * The old name `<id>-findings-r<N>.md` is still read (PLATEAU-NOAGENT-1).
+ */
+function roundFindingsName(id, round) {
+  return `findings-${id}-r${round}.md`;
+}
+
+/** The old name, read only. */
+function legacyFindingsName(id, round) {
+  return `${id}-findings-r${round}.md`;
+}
+
+/**
+ * The findings file of the round in `dir`: the written name first, then the old one; null when neither exists.
+ * `exists` is injected (fs.existsSync in the caller) so this stays pure.
+ */
+function roundFindingsIn(dir, id, round, exists) {
+  if (!dir || !id || !(round > 0) || typeof exists !== 'function') return null;
+  for (const name of [roundFindingsName(id, round), legacyFindingsName(id, round)]) {
+    const p = path.join(dir, name);
+    if (exists(p)) return p;
+  }
+  return null;
 }
 
 /** Is `report` (a path) in the round's own folder `<id>-r<round>`? Both separators, as the path came from any client. */
@@ -94,7 +144,7 @@ function reportOfRound(report, id, round) {
 function plateauOf(o, { tip = null, signature = null, attempts = undefined } = {}) {
   const fixes = (o?.resumed ?? []).filter((r) => r?.reason === 'fix');
   const known = attempts ?? o?.attempts;
-  const prev = [...fixes].reverse().find((r) => (r.tip || r.signature) && roundRan(r.round, known, o?.id ?? null));
+  const prev = [...fixes].reverse().find((r) => (r.tip || r.signature) && roundRan(r.round, known, o?.id ?? null, r));
   if (!prev) return null;
   const questionId = plateauQuestionId(o.id, fixes.length);
   if (tip && prev.tip && tip === prev.tip) return { kind: 'tip', previous: prev.round, questionId };
@@ -133,4 +183,17 @@ function plateauOn(cfg = {}) {
   return cfg?.fixPlateau !== false;
 }
 
-module.exports = { normalizeLine, failureSignature, plateauQuestionId, roundRan, plateauOf, plateauQuestion, plateauOn };
+module.exports = {
+  normalizeLine,
+  failureSignature,
+  plateauQuestionId,
+  roundRan,
+  neverRanRound,
+  restartHint,
+  roundFindingsName,
+  legacyFindingsName,
+  roundFindingsIn,
+  plateauOf,
+  plateauQuestion,
+  plateauOn,
+};

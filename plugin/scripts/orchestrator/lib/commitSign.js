@@ -61,11 +61,19 @@ function readSigning({ cwd = process.cwd(), env = process.env, prefix = [], run 
   return { on, format: val('gpg.format') || 'openpgp', key: Boolean(val('user.signingkey')) };
 }
 
-/** The first two lines of git's output that speak of signing, or the last non-empty line. Pure. */
+/**
+ * The first two lines of git's output that speak of signing, or the last non-empty line. Pure. GIT-SIGN-1 review L1:
+ * gpg names the key's owner (`skipped "Name <mail>": No secret key`); the mail address and the name before it are
+ * replaced, so the line can go into an error text and a log.
+ */
 function signingDetail(text) {
   const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const hits = lines.filter((l) => SIGNING_TEXT.test(l)).slice(0, 2);
-  return (hits.length ? hits.join('; ') : lines[lines.length - 1] ?? '').replace(/:$/, '').slice(0, 240);
+  return (hits.length ? hits.join('; ') : lines[lines.length - 1] ?? '')
+    .replace(/"[^"\n]*<[^<>\s]+@[^<>\s]+>"/g, '"<key owner>"')
+    .replace(/<[^<>\s]+@[^<>\s]+>/g, '<mail>')
+    .replace(/:$/, '')
+    .slice(0, 240);
 }
 
 /**

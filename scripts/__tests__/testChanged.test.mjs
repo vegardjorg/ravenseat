@@ -443,8 +443,12 @@ describe('the pick: FULL', () => {
       'require(fromJoin)',
       'require(fromTpl)',
       'require(fromUrl)',
+      // KS-S7 (review L1): the value on the line after the "="
+      'require(fromNext)',
     ];
-    const pre = "const fromJoin = path.join(__dirname, n);\nlet fromTpl;\nfromTpl = `./p/${n}`;\nconst fromUrl = new URL(n, import.meta.url);\n";
+    const pre =
+      "const fromJoin = path.join(__dirname, n);\nlet fromTpl;\nfromTpl = `./p/${n}`;\nconst fromUrl = new URL(n, import.meta.url);\n" +
+      'const fromNext =\n  path.join(__dirname, n);\n';
     for (const load of cases) {
       const r = pick([`${O}/lib/util.js`], repo({ [`${O}/lib/loader.js`]: `const U = require('./util.js');\n${pre}const P = ${load};${marker}` }), { maxShare: 1 });
       expect(r.mode, load).toBe('full');

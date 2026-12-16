@@ -239,6 +239,16 @@ describe('the slot', () => {
     expect(r.status).toBe(0);
     expect(fs.readFileSync(path.join(p.repo, 'seen.txt'), 'utf8')).toBe('off');
   }, 60_000);
+
+  // MERGE-REUSE-1 review L2: a gate command never gets the wait-mode credit file (gates.mjs childEnvironment), so a
+  // project's own gate queue can never move the wait run's hard cap.
+  it('a gate command never gets RAVENSEAT_WAIT_CREDIT', async () => {
+    const p = project({ quick: [`node -e "require('fs').writeFileSync('credit.txt', String(process.env.RAVENSEAT_WAIT_CREDIT))"`] });
+    p.env.RAVENSEAT_WAIT_CREDIT = path.join(p.repo, 'fake-credit.txt');
+    const r = await start(p, '--quick').done;
+    expect(r.status, r.out).toBe(0);
+    expect(fs.readFileSync(path.join(p.repo, 'credit.txt'), 'utf8')).toBe('undefined');
+  }, 60_000);
 });
 
 describe('GQ-1: no single run freezes the queue', () => {
