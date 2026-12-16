@@ -296,6 +296,7 @@ const ROWS = Object.freeze([
       whyNot: 'You turned it on so that an override from the main session waits for your click; off, the CLI only sees the flag and cannot tell the model\'s from yours.',
       changes: 'Back to the default: the main session passes overrides and writes the control files without a question. The queue\'s agents stay denied, and GitHub writes (gh, --post) and an owner-mode push still ask.',
     }),
+  row('approvals.ownerLine', 'push', 'choice', 'Owner calls with a stale owner line', 'strict (default): a --by owner call whose --owner-said is not your newest chat line, does not name the ids it acts on, or was already used for the same call, is refused with text instead of a permission dialog. ask: such a call opens Claude Code\'s dialog as before.', { choices: ['strict', 'ask'], protects: 'Unattended work standing still in a permission dialog because a call quoted an old or used owner line.' }),
   // Friction: none at home (ask, the default, is today's dialog). Away (queue, or night inside limits.nightWindow, or
   // `ravenseat away on`) no guard asks: the line is denied and queued as owner question ask-<n>, so the owner's own
   // overrides wait until the morning round (`ravenseat away apply --by owner`). Nothing runs without the owner's answer,

@@ -361,7 +361,7 @@ const STANDARD = Object.freeze({
   // --allow-* or --force*, --i-understand, --by owner, surface/owner-log accept, helpers approve, a call to the board's
   // API and a direct write of a main tree control file. A deny in dontAsk and bypassPermissions. false = no question
   // (ASK-OFF, owner 10.12: false is the default; true asks. Off from on asks for --i-understand, the default is never weakened).
-  approvals: { ask: false, mode: 'ask' },
+  approvals: { ask: false, mode: 'ask', ownerLine: 'strict' },
   // Which agent types the agent guards (push, network, queue CLI, the write guard) apply to (lib/agentGuard.js, owner
   // decision B3; Q-U2, owner 12.12): the queue's own types (track, track-d, the shipped agents, the reviewers and
   // helpers) are always guarded. enabled false (default since Q-U2): only those, so the user's own subagents (Explore,
