@@ -73,15 +73,21 @@ const batchOf = (plan, id) => (plan?.batches ?? []).find((b) => b.ids.includes(i
 
 /**
  * Whether the pulse starts a run now, and with which tasks. maxTracks 0: batchMerge.js autoBatchDecision as it is (ids:
- * every ready task, as the pulse ran it before). Otherwise a run starts for the first full batch only, under the same
- * lock and once-memory (the key is that batch's ids on this base head). Pure.
+ * every ready task, as the pulse ran it before). Otherwise a run starts for the first full batch not run once already on
+ * this base head (memory.key and memory.tried, HF2-GATE B2f), under the same lock and once-memory (the key is that
+ * batch's ids on this base head). Pure.
  * @returns {{ start: boolean, key: string|null, state: 'off'|'below'|'running'|'once'|'start', why: string,
  *   ids: string[], plan: object|null }}
  */
 function decide({ maxTracks = 0, threshold = 0, ready = [], alone = [], lock = null, memory = null, base = null }) {
   if (!(maxTracks > 0)) return { ...BM.autoBatchDecision({ threshold, ready, lock, memory, base }), ids: [...ready], plan: null };
   const plan = slotPlan({ maxTracks, ready, alone });
-  const c = plan.close;
+  // HF2-GATE (B2f): a full batch that was run once on this base head (the memory's key, or one it tried before) and did
+  // not land is passed over for the next full one, so one batch that stays red never holds batch 2 and on. When every
+  // full batch was run once, the first is named as before ('once').
+  const tried = new Set([memory?.key, ...(Array.isArray(memory?.tried) ? memory.tried : [])].filter(Boolean));
+  const c = plan.batches.find((b) => b.full && !tried.has(BM.autoKey(b.ids, base))) ?? plan.close;
+  if (c && c !== plan.close) plan.close = c;
   if (!c) {
     const open = plan.batches[0];
     const why = open
@@ -94,7 +100,7 @@ function decide({ maxTracks = 0, threshold = 0, ready = [], alone = [], lock = n
     ? `${c.ids[0]} counts alone (class K, its green receive gate ran on a branch that contains the base head)`
     : `batch ${c.n} is full: ${c.ids.length} of merge.maxTracks ${maxTracks}`;
   if (lock) return { start: false, key, state: 'running', why: `a run is going (pid ${lock.pid ?? '?'} since ${lock.at ?? '?'})`, ids: [...c.ids], plan };
-  if (memory?.key === key)
+  if (tried.has(key))
     return { start: false, key, state: 'once', why: 'a run was started once already for this batch on this base head', ids: [...c.ids], plan };
   return { start: true, key, state: 'start', why: what, ids: [...c.ids], plan };
 }

@@ -184,3 +184,45 @@ describe('merge.maxTracks: the setting', () => {
     expect(BS.decide({ maxTracks: 1, ready: ['A', 'B'], base: sha('1') })).toMatchObject({ start: true, ids: ['A'] });
   });
 });
+
+describe('HF2-GATE B2f: a batch that was run once and did not land never holds the next full batch', () => {
+  it('batch 1 run once on this base head: batch 2 starts; when both were run once, nothing starts again until the base moves', () => {
+    const base = sha('1');
+    const ready = ['A', 'B', 'C', 'D'];
+    const k1 = BM.autoKey(['A', 'B'], base);
+    const k2 = BM.autoKey(['C', 'D'], base);
+    let d = BS.decide({ maxTracks: 2, ready, memory: { key: k1 }, base });
+    expect(d).toMatchObject({ start: true, state: 'start', ids: ['C', 'D'], key: k2 });
+    expect(d.plan.close.ids).toEqual(['C', 'D']);
+    // Both were run once (memory.tried keeps batch 1): no back and forth, batch 1 is named as before.
+    d = BS.decide({ maxTracks: 2, ready, memory: { key: k2, tried: [k1] }, base });
+    expect(d).toMatchObject({ start: false, state: 'once', ids: ['A', 'B'] });
+    // The base moved: new keys, batch 1 first again.
+    expect(BS.decide({ maxTracks: 2, ready, memory: { key: k2, tried: [k1] }, base: sha('2') })).toMatchObject({ start: true, ids: ['A', 'B'] });
+    // A run going still holds every start.
+    expect(BS.decide({ maxTracks: 2, ready, lock: { pid: 1 }, memory: { key: k1 }, base })).toMatchObject({ start: false, state: 'running' });
+  });
+
+  it('the memory keeps the keys tried on the same base head; a new base head, a forget to {} and a forget back to the earlier memory start clean', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-autotried-'));
+    try {
+      expect(BM.writeAutoMemory(folder, { key: 'A,B@1111111' })).toBe(true);
+      const before = BM.readAutoMemory(folder);
+      expect(BM.writeAutoMemory(folder, { key: 'C,D@1111111' })).toBe(true);
+      expect(BM.readAutoMemory(folder)).toEqual({ key: 'C,D@1111111', tried: ['A,B@1111111'] });
+      // The pulse's forget writes the memory from before its start: C,D is not counted as tried.
+      expect(BM.writeAutoMemory(folder, before)).toBe(true);
+      expect(BM.readAutoMemory(folder)).toEqual({ key: 'A,B@1111111' });
+      expect(BM.writeAutoMemory(folder, { key: 'C,D@1111111' })).toBe(true);
+      expect(BM.writeAutoMemory(folder, { key: 'A,B@2222222' })).toBe(true);
+      expect(BM.readAutoMemory(folder)).toEqual({ key: 'A,B@2222222' });
+      expect(BM.writeAutoMemory(folder, {})).toBe(true);
+      expect(BM.readAutoMemory(folder)).toEqual({});
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});

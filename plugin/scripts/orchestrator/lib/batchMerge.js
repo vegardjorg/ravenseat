@@ -1525,11 +1525,33 @@ function readAutoMemory(folder) {
   }
 }
 
-/** Saves the memory of a start; false when it could not be written. */
+/** How many earlier keys on one base head the memory keeps (HF2-GATE B2f: `tried`). */
+const AUTO_TRIED_KEEP = 20;
+
+/**
+ * HF2-GATE (B2f): the keys started before on the same base head as `key`: the earlier memory's tried list and key, when
+ * they are on that base head (autoKey ends in @<base>). A new base head starts an empty list. Pure.
+ */
+function triedKeys(prev, key) {
+  const on = (k) => typeof k === 'string' && typeof key === 'string' && k !== key && k.slice(k.lastIndexOf('@')) === key.slice(key.lastIndexOf('@'));
+  const list = [...(Array.isArray(prev?.tried) ? prev.tried : []), prev?.key].filter(on);
+  return [...new Set(list)].slice(-AUTO_TRIED_KEEP);
+}
+
+/**
+ * Saves the memory of a start; false when it could not be written. HF2-GATE (B2f): it also keeps `tried`, the keys
+ * started before on the same base head, so merge.maxTracks can pass over a batch that was run once and start the next
+ * full one (lib/batchSlots.js decide) without going back and forth between two of them.
+ */
 function writeAutoMemory(folder, memory) {
   try {
     fs.mkdirSync(folder, { recursive: true });
-    writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(memory, null, 2)}\n`);
+    // A memory given with its own tried list, or one going back to a key the last one had tried (the pulse's forget,
+    // which writes the memory from before its start), is written as it is: a start that was taken back is not a try.
+    const prev = readAutoMemory(folder);
+    const back = Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
+    const tried = Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
+    writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(tried.length ? { ...memory, tried } : memory, null, 2)}\n`);
     return true;
   } catch {
     return false;

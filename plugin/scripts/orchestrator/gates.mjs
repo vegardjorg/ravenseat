@@ -731,6 +731,25 @@ function coverageNow(want) {
 
 // Before --precheck too: its commands run in their own process group on POSIX, so Ctrl-C reaches them only through here.
 const GQ = require('./lib/gateQueue.js');
+// HF2-GATE (B2f): merge captures its gate run's stdout until the run ends (spawnSync), so a `merge --wait` run's output
+// file did not grow for the whole slot wait and gate run, and a full gate over wait.stallSec (30 min) read as STALLED
+// (exit 75) while it worked. A line every 5 min into that file only (merge's captured output is unchanged); unref'd,
+// so it never holds the process open. Only for a merge's gate run under a wait-mode run (waitRunOutFile).
+const RUN_BEAT_MS = 5 * 60_000;
+{
+  const beatFile = MERGE_RUN ? GQ.waitRunOutFile(process.env) : null;
+  if (beatFile) {
+    const t0 = Date.now();
+    const beat = setInterval(() => {
+      try {
+        fs.appendFileSync(beatFile, `GATES: the merge's gate run (pid ${process.pid}) still works after ${Math.round((Date.now() - t0) / 60_000)} min.\n`);
+      } catch {
+        // error-ignored: the wait then counts this stretch as quiet, as before
+      }
+    }, RUN_BEAT_MS);
+    beat.unref?.();
+  }
+}
 let slot = null;
 // The heartbeat on the held slot (lib/gateQueue.js startBeat, roadmap 0s V11): stopped before the slot is given back.
 let slotBeat = null;
