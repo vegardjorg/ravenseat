@@ -219,6 +219,24 @@ describe('BM-AUDIT-1 P0-1: runTimes reads the test-phases rows and counts the wh
     expect(BM.runTimes(rows, { gateRows: noSuite, commands: FULL }).F).toBe(2430);
   });
 
+  it('fullGateSec: per command the median of the newest runs, green apart from all; not_run and other kinds left out', () => {
+    const rows = [
+      gateRow({ lint: 10, suite: 100 }),
+      gateRow({ lint: 20, suite: 300 }, ['suite']),
+      { ...gateRow({ lint: 30, suite: 999 }), not_run: ['suite'] },
+      { event: 'gate', kind: 'quick', durations: { lint: 500 } },
+      { event: 'gate', kind: 'full', durations: { lint: -1 } },
+    ];
+    const per = BM.fullGateSec(rows, ['lint', 'suite', 'redteam']);
+    expect(per.lint).toEqual({ green: 20, any: 20 });
+    expect(per.suite).toEqual({ green: 100, any: 200 });
+    expect(per.redteam).toEqual({ green: null, any: null });
+    // Only the newest RUN_ROWS (5) rows count.
+    const many = [1000, 1, 2, 3, 4, 5].map((s) => gateRow({ lint: s }));
+    expect(BM.fullGateSec(many, ['lint']).lint).toEqual({ green: 3, any: 3 });
+    expect(BM.fullGateSec(null, null)).toEqual({});
+  });
+
   it('pulse-check raises MERGE BATCH on a seeded log that has only test-phases suite rows', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
@@ -339,6 +357,8 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     off.track('B', { 'b.txt': 'B\n' });
     const r1 = await off.run('merge', '--batch', 'A', 'B', '--without-fill');
     expect(r1.out).toContain('NOT MERGED');
+    // The culprit search got as far as proving the base red (review L2): only the recording is left out.
+    expect(r1.out).toMatch(/red on the base \w+ too: the base, not a task/);
     expect(r1.out).not.toContain('BASE RED');
     expect(fs.existsSync(path.join(off.folder, 'base-health.json'))).toBe(false);
 
@@ -349,6 +369,7 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     fs.writeFileSync(path.join(moved.folder, 'move-base'), '');
     const r2 = await moved.run('merge', '--batch', 'A', 'B', '--without-fill');
     expect(r2.out).toContain('NOT MERGED');
+    expect(r2.out).toMatch(/red on the base \w+ too: the base, not a task/);
     expect(moved.g(['rev-parse', 'develop'])).not.toBe(base);
     expect(r2.out).not.toContain('BASE RED');
     expect(moved.health().current).toMatchObject({ tip: base, status: 'green' });
@@ -376,6 +397,19 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
     const tip = p.g(['rev-parse', 'develop']);
     expect(tip).not.toBe(before);
     expect(p.health().current.tip).not.toBe(tip);
+  });
+
+  it('sweepTemps removes the temp files of a dead writer only (review L2)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-sweep-'));
+    temporary.push(dir);
+    const files = ['auto-batch.lock.tmp-111-1-abc', 'auto-batch.json.tmp-222-1-abc', `auto-batch.lock.tmp-${process.pid}-1-abc`, 'auto-batch.lock', 'other.tmp-111-1-abc'];
+    for (const f of files) fs.writeFileSync(path.join(dir, f), 'x');
+    expect(BM.sweepTemps(dir, ['auto-batch.lock', 'auto-batch.json'], { alive: (pid: number) => pid === 222 })).toBe(1);
+    expect(fs.readdirSync(dir).sort()).toEqual(files.filter((f) => !f.includes('-111-') || f.startsWith('other')).sort());
+    expect(BM.sweepTemps(path.join(dir, 'missing'), ['auto-batch.lock'])).toBe(0);
+    // takeAutoLock sweeps first: the dead writer's memory temp file goes too.
+    expect(BM.takeAutoLock(dir, { alive: () => false, name: 'run.lock' }).ok).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'auto-batch.json.tmp-222-1-abc'))).toBe(false);
   });
 
   it('baseCovered: each base gate command must be one of the full gate commands', () => {

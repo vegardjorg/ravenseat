@@ -25,6 +25,8 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-challenger.md` and the review 
   finding.
 - Never change files. Use Bash only to read: `git log`, `git diff`, `git show`, `git blame`, `grep`, `find`, and
   the project's test command when a claim can only be settled by running a test.
+- **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`) and for that one test run; inspect
+  with Read and Grep. Never `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
 
 ## What you test
 

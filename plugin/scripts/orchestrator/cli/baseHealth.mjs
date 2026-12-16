@@ -139,6 +139,27 @@ function takeLaneSync({ setup, who, deadline, slotsNow }) {
 }
 
 /**
+ * The slot under `root` whose holder is `pid` and started at or after `sinceMs` (BASE-WAITBOUNDS-1211-RV1): what an
+ * acquire child took for this process before it was killed. The holder file is gateQueue.js's holder.json; null when
+ * there is none. Never throws.
+ * @param {string} root @param {number} slots @param {{ pid?: number, sinceMs?: number }} [o]
+ * @returns {{ dir: string, holder: Record<string, unknown> }|null}
+ */
+export function leftoverSlot(root, slots, { pid = process.pid, sinceMs = 0 } = {}) {
+  for (let i = 0; i < slots; i++) {
+    const dir = path.join(root, `slot-${i}`);
+    try {
+      const holder = JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8'));
+      const started = Date.parse(holder?.started);
+      if (holder?.pid === pid && Number.isFinite(started) && started >= sinceMs) return { dir, holder };
+    } catch {
+      // error-ignored: no slot (or no readable holder) here
+    }
+  }
+  return null;
+}
+
+/**
  * BASE-SLOT: waits for the receive lane and a gate queue slot, and holds both with a heartbeat. Returns
  * { release, mark } (mark: the child mark for the commands, null without a slot), or { notCompleted, release } when a
  * wait ran out (nothing may run). Never throws: a part that fails opens (the check runs without it).
@@ -215,7 +236,8 @@ export function takeGateSlot(cause = null) {
       out,
     };
     // The child gives up at `deadline` itself; the timeout is the outer cap (deadline plus a grace minute), so a hung child
-    // cannot hold the base check forever. Killed: no out file, so the check runs without a slot (fail open, as above).
+    // cannot hold the base check forever. Killed: no out file, so the check runs without a slot (fail open, as above),
+    // unless the child took a slot first: that one is adopted below.
     const timeout = Math.max(0, deadline - Date.now()) + 60_000;
     spawnSync(process.execPath, ['-e', ACQUIRE_JS, GQ_FILE, JSON.stringify(options)], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout });
     got = JSON.parse(fs.readFileSync(out, 'utf8'));
@@ -223,6 +245,18 @@ export function takeGateSlot(cause = null) {
     got = null;
   } finally {
     fs.rmSync(out, { force: true });
+  }
+  if (!got) {
+    // BASE-WAITBOUNDS-1211-RV1: a child killed after it took a slot but before it wrote the out file left a slot held
+    // under this pid, which the pid rule keeps until this process ends. Adopt it: held now, and released by release().
+    let count = setup.slots;
+    try {
+      count = Math.max(count, slotsNow());
+    } catch {
+      // error-ignored: the count at the start stays
+    }
+    const mine = leftoverSlot(setup.root, count, { sinceMs: t0 });
+    if (mine) got = { slot: mine, waitSec: (Date.now() - t0) / 1000 };
   }
   if (got?.gaveUp) return giveUp(got.holders ?? [], 'a gate queue slot');
   if (!got?.slot) {

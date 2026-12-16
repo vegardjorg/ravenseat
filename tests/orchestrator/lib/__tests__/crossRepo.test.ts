@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { parallelDiagnose } from '../../../../plugin/scripts/orchestrator/lib/queueDiagnose';
 import {
@@ -29,11 +29,6 @@ import {
   repoFolder,
   clearCache,
 } from '../../../../plugin/scripts/orchestrator/lib/crossRepo';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* or HOME (hermeticEnv.test.ts). */
-function childEnv(set: Record<string, string | undefined>): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|HOME$)/i.test(k))));
-}
 
 let base = '';
 let root = '';
@@ -233,14 +228,17 @@ describe('lite add --depends (cli/tasks.mjs)', () => {
     const q = fs.mkdtempSync(path.join(os.tmpdir(), 'xrepo-cli-'));
     try {
       const configFile = path.join(q, 'queue.config.json');
-      const env = childEnv({
-        QUEUE_ROOT: q,
-        QUEUE_FOLDER: path.join(q, 'q'),
-        QUEUE_CONFIG: configFile,
-        QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
-        QUEUE_GIT: q,
-        DISABLE_UPDATES: '1',
-      });
+      const env = cleanEnvNoGit(
+        {
+          QUEUE_ROOT: q,
+          QUEUE_FOLDER: path.join(q, 'q'),
+          QUEUE_CONFIG: configFile,
+          QUEUE_TIME_LOG: path.join(q, 'times.jsonl'),
+          QUEUE_GIT: q,
+          DISABLE_UPDATES: '1',
+        },
+        { dropHome: true },
+      );
       const run = (...args: string[]) => spawnSync(process.execPath, [path.join(DIR, 'queue.mjs'), ...args], { cwd: q, env, encoding: 'utf8' });
       expect(run('init').status).toBe(0);
       fs.writeFileSync(configFile, JSON.stringify({ mode: 'lite', repos }));

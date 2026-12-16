@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const QUEUE_MJS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
@@ -29,11 +29,6 @@ afterAll(() => {
   }
 });
 
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
-
 const minAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
 /** A temporary repo and queue folder; the orchestrator marker is `cursor`, the queue may be drained. */
@@ -42,7 +37,7 @@ function setup({ cursor, drained = false }: { cursor: object; drained?: boolean 
   temps.push(folder);
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
-  const gitEnv = childEnv();
+  const gitEnv = cleanEnvNoGit();
   const git = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { env: gitEnv, stdio: 'ignore', timeout: 30_000 });
   git(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
@@ -57,19 +52,16 @@ function setup({ cursor, drained = false }: { cursor: object; drained?: boolean 
     configFile,
     JSON.stringify({ gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off', notify: { command: [process.execPath, '-e', notifyCode] } }),
   );
-  const env = cleanEnv(
-    {
-      QUEUE_FOLDER: folder,
-      QUEUE_CONFIG: configFile,
-      QUEUE_ROOT: folder,
-      QUEUE_GIT: repo,
-      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
-      QUEUE_WAIT: 'off',
-      QUEUE_STUCK_PIGGYBACK: 'off',
-      TZ: 'UTC',
-    },
-    gitEnv,
-  );
+  const env = cleanEnvNoGit({
+    QUEUE_FOLDER: folder,
+    QUEUE_CONFIG: configFile,
+    QUEUE_ROOT: folder,
+    QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_WAIT: 'off',
+    QUEUE_STUCK_PIGGYBACK: 'off',
+    TZ: 'UTC',
+  });
   const run = (args: string[]) =>
     new Promise<{ code: number | null; out: string }>((resolve) => {
       execFile(process.execPath, [QUEUE_MJS, ...args], { cwd: repo, env, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {

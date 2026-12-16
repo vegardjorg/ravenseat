@@ -72,19 +72,30 @@ export function coreCount() {
 /** A worker value ('50%' or a number) as a count, the way vitest 3 resolves it (getWorkersCountByPercentage). */
 export function resolveWorkers(value, cores = coreCount()) {
   if (typeof value === 'string' && value.trim().endsWith('%')) {
-    const n = Math.round((Number.parseInt(value, 10) / 100) * cores);
+    // TEST-EFF-1 review (security L1): 'abc%' is no percentage; NaN must not pass Math.max and Math.min into the pool.
+    const pct = Number.parseInt(value, 10);
+    if (!Number.isFinite(pct)) return null;
+    const n = Math.round((pct / 100) * cores);
     return Math.max(1, Math.min(cores, n));
   }
   const n = Number(value);
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : null;
 }
 
-/** The value of a CLI flag (`--name=v` or `--name v`) in argv, or null. */
+/** A flag name as cac (vitest's argv parser) reads it: each dotted part camel-cased, so kebab and mixed spellings match. */
+const flagKey = (name) =>
+  String(name).replace(/^--/, '').split('.').map((p) => p.replace(/-([a-z])/gi, (_, c) => c.toUpperCase())).join('.');
+
+/** The value of a CLI flag (`--name=v` or `--name v`, any kebab or camel spelling vitest accepts) in argv, or null. */
 function flagValue(argv, name) {
+  const want = flagKey(name);
   for (let i = 0; i < argv.length; i++) {
     const a = String(argv[i]);
-    if (a === name && i + 1 < argv.length) return String(argv[i + 1]);
-    if (a.startsWith(`${name}=`)) return a.slice(name.length + 1);
+    if (!a.startsWith('--')) continue;
+    const eq = a.indexOf('=');
+    if (flagKey(eq < 0 ? a : a.slice(0, eq)) !== want) continue;
+    if (eq >= 0) return a.slice(eq + 1);
+    if (i + 1 < argv.length) return String(argv[i + 1]);
   }
   return null;
 }
@@ -212,7 +223,8 @@ export function measurePlan(root, env = process.env) {
   try {
     const { measure } = require('../plugin/scripts/orchestrator/lib/loadSlots.js');
     const load = measure({ cpu: true, sampleMs: SAMPLE_MS, env: env.QUEUE_LOAD });
-    return { plan: loadPlan({ ...load, cores: os.cpus().length }), load };
+    // TEST-EFF-1 review L1: the cores vitest resolves its workers from (coreCount), not os.cpus().
+    return { plan: loadPlan({ ...load, cores: coreCount() }), load };
   } catch {
     // error-ignored: no measurement means no change
     return { plan: null, load: null };

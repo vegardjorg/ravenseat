@@ -200,17 +200,16 @@ export function stateData(ctx) {
   function mascotNumbers(queue) {
     try {
       const events = ctx.usage();
-      let quotaPct = null;
       // Only with a calibrated weekly quota (queue.mjs capacity) or Claude's own reading (QUOTA-REAL-1: it wins);
-      // otherwise {p} and "quota-90" are skipped.
+      // otherwise {p}, {pq} and "quota-90" are skipped. QUOTA-LABEL-1: the label and the 5-hour window go with it.
       const calibrated = queue.capacity?.usd_per_100 != null || queue.capacity?.calibrations?.length;
+      let quota = M.quotaFromForecast(null);
       try {
-        const p = KAP.forecast({ queue, events, observed: KAP.readObserved(ctx.FOLDER) });
-        quotaPct = calibrated || p.pctSource === 'measured' ? p.pct : null;
+        quota = M.quotaFromForecast(KAP.forecast({ queue, events, observed: KAP.readObserved(ctx.FOLDER) }), { calibrated });
       } catch {
-        quotaPct = null;
+        // error-ignored: no forecast, so no quota numbers (the phrases that need them are skipped)
       }
-      return M.numbers(queue, { events, quotaPct });
+      return M.numbers(queue, { events, ...quota });
     } catch {
       return null;
     }

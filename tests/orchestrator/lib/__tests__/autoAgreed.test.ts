@@ -10,15 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
-const require = createRequire(import.meta.url);
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (hermeticEnv.test.ts). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
-const AA = require('../../../../plugin/scripts/orchestrator/lib/autoAgreed.js');
+const require = createRequire(import.meta.url);const AA = require('../../../../plugin/scripts/orchestrator/lib/autoAgreed.js');
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
 const STANDARD = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD;
 const RG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
@@ -221,7 +215,7 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     const repo = path.join(folder, 'repo');
     const wt = path.join(folder, 'wt');
     fs.mkdirSync(repo);
-    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env: childEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env: cleanEnvNoGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     git(repo, 'init', '-q', '-b', 'main');
     git(repo, 'config', 'user.email', 'test@example.invalid');
     git(repo, 'config', 'user.name', 'test');
@@ -245,7 +239,7 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
         process.execPath,
         [QUEUE_MJS, 'question', qid, '--text', 'Which name?', '--category', category, '--context', 'c', '--if-yes', 'y', '--if-no', 'n',
           '--recommendation', 'A', '--choice', 'A', '--choice', 'B', ...extra],
-        { cwd: wt, env: childEnv({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }), encoding: 'utf8' },
+        { cwd: wt, env: cleanEnvNoGit({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }), encoding: 'utf8' },
       );
     const questions = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).question ?? {};
     return { ask, questions };

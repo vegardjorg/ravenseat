@@ -126,7 +126,7 @@ export function cmdDeliveries() {
 
 // ---- ravenseat merge --batch (BM-2) ------------------------------------------------------------------------------------
 //
-// merge --batch [<id> ...] [--plan] [--max <n>]: the review-ready tasks (the ids given, else every task in review, oldest
+// merge --batch [<id> ...] [--plan [--json]] [--max <n>]: the review-ready tasks (the ids given, else every task in review, oldest
 // delivery first) that may go together (lib/batchMerge.js eligibility; the rest is named SOLO with why, and merges with
 // `ravenseat merge <id>`; RV-BM1: batchFacts runs the solo merge's own guards per task too, so a batch never lands what
 // a solo merge refuses: the git identity, the custom helper paths, the hotspots, share and privatePaths, the owner rows) are packed onto the base head as one chain of ordinary merge commits, gated ONCE with the full
@@ -276,7 +276,9 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   f.migration = o.migr_block ? null : (files.find((p) => MG.isMigrationPath(p, CONFIG.migrations)) ?? null);
   const MH = require('./lib/mergeHooks.js');
   f.mergeHooks = MH.HOOK_STEPS.some((s) => MH.hasHook(CONFIG, s));
-  f.ownerWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, shared.queue.resolved);
+  // BM-AUDIT-2 review (security L1): a real run (register) reads the queue fresh, so an owner question opened while the
+  // batch runs still holds the task; the plan and the pulse use the run's one read.
+  f.ownerWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, (register ? read() : shared.queue).resolved);
   // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
   const GE = require('./lib/gateEvidence.js');
   // GL-6: the same list receive ran for this track (evidence.mjs trackGates), so its green evidence is not called stale.
@@ -490,6 +492,8 @@ export function batchPulseItem(queue, { entries = null } = {}) {
       if (f.gate === 'stale') stale++;
       eligible.push({ id: o.id, pick: f.pick ?? null });
     }
+    // BM-AUDIT-1 review L2: under two eligible tasks batchTrigger never holds, so the 30-day time log is not read.
+    if (eligible.length < 2) return null;
     const first = eligible.slice(0, setup.maxSize);
     const t = runTimesNow();
     const cost = BM.batchCost({ shares: first.map((e) => e.pick), Q: t.Q, F: t.F });

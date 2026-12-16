@@ -158,4 +158,6 @@ function readMissionText(mission, opts = {}) {
   }
 }
 
-module.exports = { resolveMissionPath, readMissionText, nameError, hiddenDirsFor, DEFAULT_HIDDEN_DIRS };
+// nameError, hiddenDirsFor and DEFAULT_HIDDEN_DIRS stay inside: no caller uses them, and their tests go through
+// resolveMissionPath (MISSION-PATH-1 review).
+module.exports = { resolveMissionPath, readMissionText };

@@ -86,13 +86,18 @@ function places(d) {
   return { worktree, report: own ?? [scratch, d.track_id, 'track-result.md'].join(sep) };
 }
 
-/** An attempt id and a base commit as the queue writes them (a<N>, hex); anything else is left out of the prompt. */
-const PLAIN_ATTEMPT = /^[A-Za-z0-9_.-]+$/;
+/**
+ * An attempt id and a base commit as the queue writes them (a<N>, hex). CLW-1 review L3: one rule with the Antigravity
+ * adapter (antigravity/index.js attemptLines): an attempt id that is not a plain word throws, so a run never starts
+ * without the attempt= its RESULT line needs; a base that is not plain is left out of the prompt.
+ */
+const PLAIN_ATTEMPT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const PLAIN_SHA = /^[0-9a-f]{4,64}$/i;
 
-/** The descriptor's attempt and base, when they are plain enough to print (CLW-1). */
+/** The descriptor's attempt and base (CLW-1). No attempt is null; one that is not a plain word throws. */
 function attemptOf(d) {
-  const id = typeof d.attempt_id === 'string' && PLAIN_ATTEMPT.test(d.attempt_id) ? d.attempt_id : null;
+  if (d.attempt_id != null && (typeof d.attempt_id !== 'string' || !PLAIN_ATTEMPT.test(d.attempt_id))) throw new Error('Invalid attempt_id');
+  const id = d.attempt_id ?? null;
   const base = typeof d.base_sha === 'string' && PLAIN_SHA.test(d.base_sha) ? d.base_sha : null;
   return { id, base };
 }

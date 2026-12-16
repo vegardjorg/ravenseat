@@ -33,7 +33,7 @@
 //     lib/queueTriage.js (`triage` in queue.config.json), and their measurement adds the verdict counts.
 //
 // reviewersForTask() is used by `ravenseat receive` (the reviewer prompts and the review package), allReviewerTypes() by the
-// cost per task, the cost guard and the read guard. helperStatistics() is the measurement (runs, minutes, tokens, USD,
+// cost per task and the read guard. helperStatistics() is the measurement (runs, minutes, tokens, USD,
 // share of the task cost, findings per run) in the board tab, `ravenseat helpers` and `ravenseat cost`.
 //
 // Pure logic (no file I/O), tested in lib/__tests__/queueHelpers.test.ts and helperCustom.test.ts.
@@ -385,7 +385,7 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
 /**
  * All reviewer types the queue knows: the fixed ones in every class and every helper (on or off, so earlier runs of a
  * helper that is now off are still counted), also the custom helpers registered in queue.json when `queue` is given.
- * Used by the cost per task, the cost guard and the read guard.
+ * Used by the cost per task and the read guard.
  */
 function allReviewerTypes(config, queue = null) {
   const out = [];

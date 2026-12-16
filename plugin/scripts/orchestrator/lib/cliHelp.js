@@ -90,9 +90,9 @@ const LITE_GROUPS = [
 
 /** The command words queue.mjs dispatches on (`command === '...'`); the test keeps this list in step with queue.mjs. */
 const QUEUE_COMMANDS = [
-  'activeOnes', 'add', 'approve', 'archive', 'area', 'areas', 'ask', 'attempt', 'audit', 'away', 'base', 'batch', 'block', 'blockers', 'calibrate', 'cancel', 'capacity', 'catalog', 'changelog', 'checks', 'classify', 'cloud', 'cloud-bundles',
+  'activeOnes', 'add', 'approve', 'archive', 'area', 'areas', 'ask', 'attempt', 'audit', 'autonomy', 'away', 'base', 'batch', 'bisect', 'block', 'blockers', 'calibrate', 'cancel', 'capacity', 'catalog', 'changelog', 'checks', 'classify', 'cloud', 'cloud-bundles',
   'cloud-package', 'compact', 'conflicts', 'continue', 'controls', 'cost', 'decide', 'deliver', 'deliveries', 'diagnose', 'doctor', 'draft-result', 'edit', 'edit-many', 'explain', 'external',
-  'fill', 'finding', 'focus', 'fold', 'follow', 'forecast', 'gate', 'guards', 'guidance', 'handover', 'heavy', 'helpers', 'info', 'init', 'inspection', 'issues', 'instructions', 'kickstart', 'limit', 'machine', 'merge', 'migr', 'mode', 'next', 'next-migr',
+  'fill', 'finding', 'focus', 'fold', 'follow', 'forecast', 'gate', 'guards', 'guidance', 'handover', 'heavy', 'helpers', 'idle-ok', 'info', 'init', 'inspection', 'issues', 'instructions', 'kickstart', 'limit', 'machine', 'merge', 'migr', 'mode', 'next', 'next-migr',
   'orchestrator', 'owner-log', 'park', 'pause', 'pick', 'pickable', 'pin-local', 'plan', 'pr', 'private', 'project', 'projects', 'proposals', 'pulse-check', 'qa', 'question', 'rank', 'receive', 'relay',
   'release', 'release-notes', 'rescue', 'resolutions', 'resolve', 'resume', 'review-item', 'run', 'schedule', 'secrets', 'set', 'settings', 'share', 'show', 'since', 'start', 'state', 'stats', 'status', 'store', 'surface', 'sync', 'task-checks', 'test', 'tidy', 'trackFile', 'triage', 'unblock', 'undo', 'unlock', 'update', 'wait', 'wiring', 'xreview',
 ];
@@ -101,7 +101,7 @@ const QUEUE_COMMANDS = [
 const ALIASES = { queue: 'queue', board: 'queue-board', takeover: 'queue-takeover' };
 
 /** Scripts the other scripts start by themselves (or Claude Code does): listed only under "Internal" in `ravenseat help all`. */
-const INTERNAL_SCRIPTS = ['context-measure', 'cost-guard-statistics', 'make-mission', 'make-queue-common', 'statusline'];
+const INTERNAL_SCRIPTS = ['context-measure','make-mission', 'make-queue-common', 'statusline'];
 
 /**
  * The short grouped help, as lines. `ravenseat` is the command to show (ravenseat, or node scripts/orchestrator/ravenseat.mjs).

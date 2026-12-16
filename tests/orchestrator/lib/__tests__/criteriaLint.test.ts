@@ -154,6 +154,13 @@ describe('AC-1 acceptance 2: AC5 denial and AC6 states', () => {
     expect(CL.securityWord({ title: 'Refresh the OAuth session', acceptance: [] })).toBe('oauth');
     expect(CL.securityTouching({ class: 'D+', title: 'x', acceptance: [] })).toBe(true);
   });
+  it('a token named by its security kind stays a security word next to a cost word (AC-1 review)', () => {
+    expect(CL.securityWord({ title: 'Limit refresh token use per device', acceptance: [] })).toBe('token');
+    expect(CL.securityWord({ title: 'API token budget per tenant key', acceptance: [] })).toBe('token');
+    expect(CL.securityWord({ title: 'Count refresh-tokens per user', acceptance: [] })).toBe('tokens');
+    // the cost forms without a security kind are still stripped
+    expect(CL.securityWord({ title: 'Cut input tokens and token use per call', acceptance: [] })).toBeNull();
+  });
   it('EFF-0b gets no AC6 line (its A4 names the states); MVP-5, MVP-6 and MVP-8 do', () => {
     expect(CL.lint(get('EFF-0b')).some((f: { rule: string }) => f.rule === 'AC6')).toBe(false);
     expect(byTask('AC6')).toEqual(['MVP-5', 'MVP-6', 'MVP-8']);

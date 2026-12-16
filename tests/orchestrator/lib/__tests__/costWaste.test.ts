@@ -210,4 +210,81 @@ describe('TOKEN-11 wasteLines', () => {
   it('prints nothing without rounds', () => {
     expect(C.wasteLines(C.analyzeWaste([]))).toEqual([]);
   });
+
+  it('WASTE_BASELINE is the frozen 13.12 measuring point, printed from the object', () => {
+    expect(Object.isFrozen(C.WASTE_BASELINE)).toBe(true);
+    // A measured number (plans/token-gjennomgang-2026-12-13.md), not derived: the run's total rounds were not kept.
+    expect(C.WASTE_BASELINE).toEqual({ rounds: 114, cacheRead: 20_501_134, sharePct: 3.4, from: '2026-12-13' });
+    const text = C.wasteLines(C.analyzeWaste(FIXTURE)).join('\n');
+    expect(text).toContain(`${C.WASTE_BASELINE.sharePct} % of rounds`);
+  });
+
+  it('percentile is the one nearest-rank definition of queueStatistics', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const S = require('../../../../plugin/scripts/orchestrator/lib/queueStatistics');
+    for (const [xs, p] of [[[], 90], [[7], 90], [[3, 1, 2], 50], [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 85]] as [number[], number][])
+      expect(C.percentile(xs, p)).toBe(S.percentile(xs, p));
+  });
+});
+
+describe('cicd-RV27 wasteFromTranscripts (the cost.mjs wasteFor wiring)', () => {
+  const rows = [
+    { event: 'session', orchestrator: true, session_id: 'orch-1' },
+    { event: 'session', orchestrator: true, session_id: 'orch-2' },
+    { event: 'session', orchestrator: false, session_id: 'track-1' },
+  ];
+  const content: Record<string, string[]> = { 'o1.jsonl': FIXTURE, 'o2.jsonl': FIXTURE, 't1.jsonl': FIXTURE, 'big.jsonl': FIXTURE };
+  const readLines = ({ file }: { file: string }) => {
+    if (file === 'bad.jsonl') throw new Error('EACCES');
+    return content[file];
+  };
+
+  it('sums only the orchestrator main transcripts', () => {
+    const w = C.wasteFromTranscripts({
+      rows,
+      files: [
+        { file: 'o1.jsonl', session: 'orch-1', main: true, size: 10 },
+        { file: 't1.jsonl', session: 'track-1', main: true, size: 10 },
+        { file: 'o2.jsonl', session: 'orch-2', main: false, size: 10 },
+      ],
+      readLines,
+      maxFile: 100,
+      budget: 1000,
+    });
+    expect(w.rounds).toBe(8);
+    expect(w.total).toEqual({ rounds: 6, cacheRead: 730 });
+    expect(w.skipped).toEqual({ files: 0, bytes: 0 });
+    expect(C.wasteLines(w).join('\n')).not.toContain('left out');
+  });
+
+  it('counts a transcript over the cap, past the budget or unreadable as skipped and says so', () => {
+    const w = C.wasteFromTranscripts({
+      rows,
+      files: [
+        { file: 'o1.jsonl', session: 'orch-1', main: true, size: 60 },
+        { file: 'big.jsonl', session: 'orch-2', main: true, size: 101 },
+        { file: 'o2.jsonl', session: 'orch-2', main: true, size: 50 },
+        { file: 'bad.jsonl', session: 'orch-1', main: true, size: 5 },
+      ],
+      readLines,
+      maxFile: 100,
+      budget: 100,
+    });
+    expect(w.rounds).toBe(8);
+    expect(w.skipped).toEqual({ files: 3, bytes: 156 });
+    expect(C.wasteLines(w)).toContain('  left out: 3 orchestrator transcript(s), 156 bytes (over the size cap or read budget, or unreadable)');
+  });
+
+  it('says what was left out even when nothing could be read', () => {
+    const w = C.wasteFromTranscripts({ rows, files: [{ file: 'big.jsonl', session: 'orch-1', main: true, size: 500 }], readLines, maxFile: 100, budget: 1000 });
+    expect(w.rounds).toBe(0);
+    const lines = C.wasteLines(w, 'x');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('left out: 1 orchestrator transcript(s)');
+  });
+
+  it('keeps the shape the --json waste key had (sumWaste) plus skipped', () => {
+    const w = C.wasteFromTranscripts({ rows: [], files: [], readLines, maxFile: 1, budget: 1 });
+    expect(Object.keys(w).sort()).toEqual([...Object.keys(C.sumWaste([])), 'skipped'].sort());
+  });
 });

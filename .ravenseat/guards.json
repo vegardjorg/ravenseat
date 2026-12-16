@@ -673,17 +673,16 @@
     {
       "id": "B-5",
       "title": "Cost guard (costGuard)",
-      "explain": "Flags a task costing 3x its class average. Off (mode off), no catch acted on, and ravenseat cost shows the same outliers; retire candidate, owner question open.",
+      "explain": "Retired 2026-12-16 (GUARD-RETIRE-B5b; owner answer GUARD-REGISTRY-2-COST choice 1, 14.12): it was off (mode off), no catch was acted on, and ravenseat cost shows the same outliers. Its code (lib/costGuard.js, the hook-context.mjs wiring, cost-guard-statistics.mjs), the costGuard.mode and costGuard.factor settings, the doctor row and its tests are gone; quota handling in capacity and fill is unchanged.",
       "kind": "gate",
       "against": {
         "signature": null,
         "lesson": "a task costing three times its class average"
       },
       "command": null,
-      "fixture": "tests/orchestrator/lib/__tests__/costGuard.test.ts",
-      "task": null,
+      "task": "GUARD-RETIRE-B5b",
       "built": "2026-12-14",
-      "status": "active",
+      "status": "retired",
       "measures": {
         "runs": null,
         "redRuns": null,
@@ -1213,6 +1212,48 @@
       },
       "command": "node --test tests/guards/reviewBindingFirstMessage.test.mjs",
       "task": "KS-S25",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-32",
+      "title": "Permission groups read with the written-rules record",
+      "explain": "Every read of the Permission prompts groups in force must include permissions-managed.json, so a switch turned off by hand while its allow rules remain still asks on an override.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": null,
+        "class": "access-control",
+        "area": null
+      },
+      "command": "node --test tests/guards/gate-22.test.mjs",
+      "task": "GATE-22",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-33",
+      "title": "git path lists unquoted",
+      "explain": "Every git path list read line by line in plugin/scripts comes from a run with -z or core.quotepath=off, so non-ASCII names match the path rules",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a git path list read line by line without -z gets C-quoted names that no path rule matches"
+      },
+      "command": "node --test tests/guards/gate-23.test.mjs",
+      "task": "GATE-23",
       "built": "2026-12-16",
       "status": "active",
       "measures": {

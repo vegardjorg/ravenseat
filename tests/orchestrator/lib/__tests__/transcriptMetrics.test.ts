@@ -15,12 +15,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 type Tokens = Record<string, number>;
 type Row = Record<string, unknown>;
@@ -432,7 +427,7 @@ describe('queue.mjs cost measure: a killed agent is measured from its transcript
     write('fresh1', [mission(0, 'Read prompt-X-1.md'), turn('m1', 5, 'claude-opus-5-5', usage)].join('\n'), null);
     // Another task's agent: never part of X-1.
     write('other1', [mission(0, 'Read prompt-Y-9.md'), turn('m1', 5, 'claude-opus-5-5', usage)].join('\n'), 60);
-    const env = childEnv({
+    const env = cleanEnvNoGit({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: configFile,
       QUEUE_ROOT: folder,
@@ -478,8 +473,8 @@ describe('queue.mjs cost measure: a killed agent is measured from its transcript
 const WHOLE_TRANSCRIPT_READS: Record<string, number> = {
   // TM-1 (streamed, now 0): hook-time.mjs (SubagentStop and --analyser), cli/tracks.mjs readTranscript, the board's
   // readSmallTranscript (queue-board/data/tracks.mjs).
-  // TM-STREAM-2 (streamed, now 0): cli/cost.mjs "Turns and tools" and --reads (TR.readLines), the hook-context.mjs cost
-  // guard (findAgentTranscript + transcriptDigest(readLines)); readAgentTranscript has no product caller left.
+  // TM-STREAM-2 (streamed, now 0): cli/cost.mjs "Turns and tools" and --reads (TR.readLines), the retired
+  // hook-context.mjs cost notice (gone since GUARD-RETIRE-B5b); readAgentTranscript has no product caller left.
 };
 
 /** The whole-file transcript reads in one source text: the 1-based line numbers. */
@@ -643,7 +638,8 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     // The strict reads in cost.mjs today: Turns and tools, waste, whole-file reads and cost --polls (TOKEN-POLL-MEASURE).
     expect(cost.match(/TR\.readLines\(f\.file, \{ strict: true \}\)/g)).toHaveLength(4);
     expect(cost).not.toMatch(/TR\.readLines\(f\.file\)/);
-    expect(fs.readFileSync(path.join(orch, 'hook-context.mjs'), 'utf8')).toMatch(/TR\.readLines\(p, \{ strict: true \}\)/);
+    // GUARD-RETIRE-B5b: hook-context.mjs read agent transcripts only for the retired cost guard; it reads none now.
+    expect(fs.readFileSync(path.join(orch, 'hook-context.mjs'), 'utf8')).not.toMatch(/readLines\(|findAgentTranscript/);
   });
 
   it('readLines closes the file when the loop breaks early (the file can be removed at once)', () => {
@@ -674,7 +670,7 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     const hook = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-time.mjs');
     const r = spawnSync(process.execPath, [hook, '--analyser', f], {
       encoding: 'utf8',
-      env: childEnv({ QUEUE_TRANSCRIPTS: path.dirname(f) }),
+      env: cleanEnvNoGit({ QUEUE_TRANSCRIPTS: path.dirname(f) }),
     });
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual(JSON.parse(JSON.stringify(T.analyzeTranscript(transcript))));

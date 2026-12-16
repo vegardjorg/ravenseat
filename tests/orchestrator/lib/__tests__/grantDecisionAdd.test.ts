@@ -11,20 +11,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { RESULT, project, registerTempCleanup, task } from '../../__tests__/helpers/queueAttemptProject';
 
 registerTempCleanup();
 
 const require = createRequire(import.meta.url);
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
-
-/** A child's env (HE-1, redteam/hermeticEnv.test.ts): none of the parent's GIT_*, HOME or RAVENSEAT_*, then cleanEnv. */
-function childEnv(set: Record<string, string>): NodeJS.ProcessEnv {
-  const base: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of Object.keys(base)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || /^HOME$/i.test(k)) delete base[k];
-  return cleanEnv(set, base);
-}
 
 type Task = Record<string, unknown>;
 
@@ -42,7 +35,7 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
       path.join(folder, 'queue.json'),
       JSON.stringify({ tasks: [], resolved: [], limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 }, next_migr: 100 }),
     );
-    const env = childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
+    const env = cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }, { dropHome: true });
     const add = (o: Record<string, unknown>) =>
       execFileSync(process.execPath, [QUEUE_MJS, 'add', '--approved', '--json', JSON.stringify({ title: 'Grant filter', class: 'K', domain: 'core', project: 'p', feature: 'f', ...o })], {
         cwd: folder,

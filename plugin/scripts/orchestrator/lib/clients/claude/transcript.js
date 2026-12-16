@@ -86,7 +86,7 @@ function findAgentTranscript(dir, agentId) {
 
 /**
  * The text of an agent's transcript, or null when it is missing, unreadable or larger than maxBytes. It holds the whole
- * file, so product code does not call it (TM-STREAM-2: the hook-context cost guard streams with findAgentTranscript +
+ * file, so product code does not call it (TM-STREAM-2: cost readers stream with findAgentTranscript +
  * readLines); it stays for the client contract and reads only below maxBytes, through readSlice.
  */
 function readAgentTranscript(dir, agentId, { maxBytes = Infinity } = {}) {
@@ -215,7 +215,7 @@ const LINE_CHUNK = 64 * 1024;
  * generator, so only one chunk and the current line are in memory, never the whole transcript. The lines are without
  * their "\n"; a multibyte character cut by a chunk edge is kept whole (StringDecoder). A file that cannot be opened or
  * read gives no more lines (never throws, like the other readers here); the file is closed when the loop ends or breaks.
- * OPT-11: `strict: true` (the cost paths that need complete data: cli/cost.mjs, the hook-context.mjs cost guard) throws
+ * OPT-11: `strict: true` (the cost paths that need complete data, such as cli/cost.mjs) throws
  * instead: a file that cannot be opened, and a read error part way ("partial read"), so the caller reports the
  * transcript as unreadable and never counts a partial read as whole.
  * @param {string} filePath

@@ -98,7 +98,7 @@ so many small pushes cost money quietly. By default (`push.mode` `"owner"`) only
 
 Helper agents are optional reviewers on top of the fixed ones. The class is the floor: D and D+ always get their fixed
 reviewers, and the helpers only add to that. The reviewers for a task are worked out in one place,
-`lib/queueHelpers.js` (`reviewersForTask`); `receive`, the cost per task, the cost guard and the read guard all use it.
+`lib/queueHelpers.js` (`reviewersForTask`); `receive`, the cost per task and the read guard all use it.
 
 | Helper | What it does | Runs when (default) | On by default |
 |---|---|---|---|
@@ -326,8 +326,9 @@ context size. The system keeps both small:
 
 - **Small, self-contained missions.** A track starts with only its mission and reads excerpts (`grep -n`, then
   `offset`/`limit`), never whole files twice.
-- **Read-first list.** `make-mission.mjs` starts each prompt with "Read these in your first turn, all in the same
-  turn:", the task's own documents first (its plan entry's reading sources or its `sources`, with line ranges; see
+- **Read-first list.** `make-mission.mjs` puts "Read these in your first turn, all in the same turn:" right under the
+  track title, which follows the common part of the shared protocol (the part for the track's class comes after the
+  list; the reviewers' copy, `mission.md`, keeps the title and the list but not the protocol). The list holds the task's own documents first (its plan entry's reading sources or its `sources`, with line ranges; see
   [task links](queue.md#task-links)), then the files the mission text names (a "Read also" section first, then the rest in order; the ownership,
   reads and done command lines only fill what is left; deduplicated, at most 12), keeping a `:line`, `:a-b` or `§ N` suffix. Only existing files inside the repo come through: the mission
   text is data, so URLs, globs, absolute paths and `..` escapes are dropped. No such paths, no block. A file that is

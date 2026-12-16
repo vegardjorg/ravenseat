@@ -32,7 +32,14 @@ const emptyChart = (text) => el('p', { class: 'empty graph-empty', text: text ??
 const CLASS_CSS = { K: 's-K', D: 's-D', 'D+': 's-Dp', U: 's-U' };
 const counts = (x, d = 0) =>
   Number(x ?? 0).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d });
-const usd = (x) => `${counts(x, Math.abs(Number(x ?? 0)) >= 100 ? 0 : 2)} USD`;
+/**
+ * "$11.82", "$250": money on the board in the same form as the chart axes (axisMoney), so a chart's axis, its per-day
+ * values and its summary read alike (STATS-DAY-A11Y-1; the tips said "11.82 USD" under a "$25" axis before).
+ */
+const usd = (x) => {
+  const n = Number(x ?? 0);
+  return `${n < 0 ? '-' : ''}$${counts(Math.abs(n), Math.abs(n) >= 100 ? 0 : 2)}`;
+};
 const date = (day) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const thousand = (x) => `${counts(Number(x ?? 0) / 1000)}k`;
 /** "25 min", "1 h 38 min". */
@@ -445,6 +452,7 @@ function graph(title, content, explanation, o = {}) {
       entry ? toggletip(o.help, { label: title }) : null,
     ),
     content,
+    empty ? null : dayValuesFold(content),
     !empty && explanation?.length
       ? el(
           'ul',
@@ -464,6 +472,36 @@ function graph(title, content, explanation, o = {}) {
       : null,
     !empty && o.inline ? el('p', { class: 'graph-remark', text: o.inline }) : null,
     !empty && o.crossed && entry?.more?.text ? crossedLine(o.crossed, entry.more) : null,
+  );
+}
+
+/**
+ * The per-day values of a bar or line chart as table rows [day, values] (STATS-DAY-A11Y-1): the same text as each day's
+ * hover tip, split at its first ": " ("12.12: $4.10, of which night $1.00" gives ["12.12", "$4.10, of which night
+ * $1.00"]). Self-contained on purpose: lib/__tests__/queueBoardStatsDays.test.ts runs this function alone.
+ */
+function dayValueRows(rows, tipsFor) {
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const text = String(tipsFor(r) ?? '');
+    const cut = text.indexOf(': ');
+    return cut > 0 ? [text.slice(0, cut), text.slice(cut + 2)] : [String(r?.day ?? ''), text];
+  });
+}
+
+/**
+ * A closed "Values per day" fold under a bar or line chart (STATS-DAY-A11Y-1, WCAG 2.1.1 and 1.4.13): the day tips are
+ * on hover only, so a keyboard or screen-reader user reads the same values in a table here. It reads the builder's own
+ * arguments from the chart (`_fit`, see fitted), so fitCharts' redraw of the svg leaves it as it is. Null for a chart
+ * without day tips (horizontal bars, the dot strip).
+ */
+function dayValuesFold(content) {
+  const o = content?._fit?.o;
+  if (typeof o?.tipsFor !== 'function' || !Array.isArray(o.rows) || !o.rows.length) return null;
+  return el(
+    'details',
+    { class: 'stat-fold graph-days' },
+    el('summary', { text: 'Values per day' }),
+    metricsTableOf(['Day', 'Values'], dayValueRows(o.rows, o.tipsFor)),
   );
 }
 

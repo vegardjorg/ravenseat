@@ -239,6 +239,30 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(own.error + own.out).toContain('The track says: RESULT status=PARTIAL');
     expect(own.error + own.out).not.toContain('another attempt');
   });
+
+  it('CLW-1 review L1/L2: with commits on the branch, a foreign attempt is refused and the last review package stays', () => {
+    const p = twoTasks();
+    expect(p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch).code).toBe(0);
+    expect(p.run('release', 'CX1').code).toBe(0);
+    expect(p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch).code).toBe(0);
+    // queue/CX1 one commit ahead of develop: receive takes the main path (a package of the diff), not the no-commit one.
+    p.g(['branch', 'queue/CX1']);
+    p.g(['checkout', '-q', 'queue/CX1']);
+    fs.writeFileSync(path.join(p.scratch, '..', 'repo', 'CX1.txt'), 'work\n');
+    p.g(['add', '--', 'CX1.txt']);
+    p.g(['commit', '-q', '-m', 'work on CX1']);
+    p.g(['checkout', '-q', 'develop']);
+    // The package of an earlier round, which a refused delivery must leave as it was.
+    const previous = path.join(p.scratch, 'rev-CX1', 'trackReply.md');
+    fs.mkdirSync(path.dirname(previous), { recursive: true });
+    fs.writeFileSync(previous, 'the earlier round\n');
+    const report2 = path.join(p.scratch, 'CX1', 'a2', 'track-result.md');
+    fs.writeFileSync(report2, 'RESULT status=DONE branch=queue/CX1 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=- attempt=a1\n');
+    const foreign = p.run('receive', 'CX1', '--scratchpad', p.scratch);
+    expect(foreign.code).not.toBe(0);
+    expect(foreign.error + foreign.out).toContain('the delivery is from another attempt');
+    expect(fs.readFileSync(previous, 'utf8')).toBe('the earlier round\n');
+  });
 });
 
 // cx0 follow-up (SPOR 06.12 g): a fix round (resume) writes the common protocol in the task's client wording (fix round

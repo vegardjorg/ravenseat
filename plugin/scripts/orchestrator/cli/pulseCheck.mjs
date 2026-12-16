@@ -21,7 +21,8 @@
 //   SILENT                       (one line, exit 0): nothing to do; the session answers one line and stops.
 //   ACTION: <n>                  (exit 13), then one line per item: what, and the exact next command.
 // The items, each from the same check the other commands use (nothing is measured a second way here):
-//   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries)
+//   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries);
+//                  while a live receive run names it, a display line `RECEIVING <id> (run <runId>, N min)` instead (PULSE-INFLIGHT-1)
 //   NO AGENT <id>  a track marked running (or a round prepared) that no agent took (findWithoutAgent, limits.noAgentMin grace, 15 min);
 //                 a prepared round names fill --only-rounds (FR-46), which prints its agent line and starts nothing new
 //   GONE <id>      a running attempt whose agent is gone: quiet for limits.silentMin and its session ended or another
@@ -34,6 +35,8 @@
 //                  plain `JAMMED:` line names the root dependency when 5 or more tasks wait only on dependencies
 //   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
 //                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
+//   STALL <n> min  STALL-WAKE-1 (lib/stallFingerprint.js): the queue's fingerprint has not changed for stall.minutes
+//                  (default 20, floor 10, off) while work could run; `idle-ok --reason` silences it until it changes
 // A track whose agent waits in the gate queue or holds a slot there gets `WAITING <id>` (display) instead of its GONE,
 // SILENT or SPINNING item (FR-58): following GONE then would start a second agent on the same branch.
 //   PROCESS <pid>  a process Ravenseat started that outlived its starter or its time budget (lib/processGuard.js,
@@ -55,6 +58,8 @@
 // The machine queue (lib/gateQueueView.js, roadmap 0s V12): with ACTION, or with --include-owner, one more line
 // `GATE QUEUE: <who holds>; <n> waiting (...)` when a slot is held or a run waits, so a track waiting for a slot is not
 // read as hung. Display only: never an item, never the exit code, and a plain SILENT stays exactly one line.
+// The same way (QUOTA-LABEL-1) `QUOTA: <n> % (<measured, N min old | estimated>; 5-hour window <m> %)` with a calibrated
+// quota or Claude's own reading (quotaLine), so a measured percent reads apart from an estimate.
 //
 // The stuck sweep (JAM-9, lib/stuckSweep.js): after the items above, the sweep looks for the states that hang and takes
 // the SAFE fix by itself, once per instance, each a `stuck-fixed` time log row:
@@ -105,6 +110,10 @@
 // it is continued on the answer, and a hold whose `to` passes while its file is held elsewhere is extended. Once per key
 // (auto-transitions.json); the queue edits are one changelog entry by autonomy (`ravenseat undo`).
 //
+// The decision log (AUTONOMY-LOG-1, lib/autonomyLog.js): every decision of the steps above (act, noop and skip) is one
+// line in <dataFolder>/auto-transitions.log.jsonl (a decline once per task, head, step, kind and reason); a new skip
+// prints `AUTO SKIP <id> (<step>): <reason>` once (display). `ravenseat autonomy` reads it. A log error is one line.
+//
 // Writes, apart from the sweep's fixes and auto-unblock: the orchestrator marker (the same update `orchestrator pulse` makes, so the
 // session counts as active), the drain's idle_said mark (once, when DRAINED is said) and, on SILENT with no running track,
 // one queue-idle time log row when a queue session is open (AW-5, cli/events.mjs logQueueSession), and the said-runs
@@ -134,6 +143,7 @@ import { cloudPulseItems } from './cloudParts.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, autoAcceptIn, BASE, branchFor, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';
+import { readStallState, writeStallState } from './idleOk.mjs';
 import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
@@ -366,6 +376,7 @@ function endedItems(queue) {
 function startItems(queue, scratch, state = {}) {
   state.slotsFree = 0;
   state.startable = 0;
+  state.startIds = [];
   const load = measureLoad();
   const usage = dailyUsageFor(queue);
   const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
@@ -382,6 +393,7 @@ function startItems(queue, scratch, state = {}) {
   const slotted = new Set(L.selectNext(queue, now, { uncommitted, load }).map((v) => v.id));
   const triageDue = triage.list.filter((x) => !x.asked && slotted.has(x.id)).map((x) => x.id);
   state.startable = startable.length + triageDue.length;
+  state.startIds = [...startable, ...triageDue]; // STALL-WAKE-1: the waiting tasks that could start, for the fingerprint
   try {
     const available = L.spaceUse(queue, { now }).available;
     state.slotsFree = Math.max(0, load ? Math.min(available, L.loadSlotsFor(queue, load).newSlots) : available);
@@ -403,10 +415,7 @@ function startItems(queue, scratch, state = {}) {
  */
 /** The tasks a receive or merge run works on now (a running wait-mode run, a live receive claim). May throw. */
 function busyIds() {
-  const busy = new Set(SW.receiveClaimIds(FOLDER).map(String));
-  for (const r of runFacts(Date.now()))
-    if (r?.running && (r.command === 'receive' || r.command === 'merge')) for (const x of [r.track, ...(r.args ?? [])]) if (x) busy.add(String(x));
-  return busy;
+  return require('./lib/pulseWake.js').busyFrom(runFacts(Date.now()), SW.receiveClaimIds(FOLDER));
 }
 
 /**
@@ -429,7 +438,10 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [] }) {
     const dry = AU.step(L.cloneJson(queue), facts);
     if (!dry.changed) return { lines: dry.lines, changed: false };
     const r = edit((q) => AU.step(q, { ...facts, busy: busyIds }));
-    for (const row of r?.rows ?? []) logTime(row.id, row.event, row.remark);
+    for (const row of r?.rows ?? []) {
+      logTime(row.id, row.event, row.remark);
+      note('unblock', { task: row.id, kind: row.event, outcome: row.remark });
+    }
     return { lines: r?.lines ?? [], changed: !!r?.changed };
   } catch {
     return { lines: [], changed: false }; // error-ignored: the rest of the pulse; the next pulse tries again
@@ -560,6 +572,25 @@ function ownerLine(queue, cloudOwner) {
   if (open.length) parts.push(`${open.length} open question(s)`);
   if (cloudOwner.length) parts.push(`${cloudOwner.length} finished cloud track(s) to collect on your yes (${cloudOwner.join(', ')})`);
   return parts.length ? `FOR THE OWNER: ${parts.join(', ')}. Next (in the morning): ${CLI} decide` : null;
+}
+
+/**
+ * QUOTA-LABEL-1: the weekly quota line, `QUOTA: 42 % (measured, 12 min old; 5-hour window 30 %)`, with the forecast's
+ * pctLabel so a measured percent reads apart from an estimate (lib/queueMascot.js quotaText, the board's {pq} wording).
+ * Only with a calibrated quota or Claude's own reading, as on the board. Display only, never an item; null on any error.
+ */
+function quotaLine(queue) {
+  try {
+    const CH = require('./lib/queueCapacity.js');
+    const M = require('./lib/queueMascot.js');
+    const events = TK.usageEvents(readTimeLog({ from: Date.now() - 8 * 86_400_000 }));
+    const calibrated = queue.capacity?.usd_per_100 != null || !!queue.capacity?.calibrations?.length;
+    const q = M.quotaFromForecast(CH.forecast({ queue, events, observed: CH.readObserved(FOLDER) }), { calibrated });
+    const text = M.quotaText({ pct: q.quotaPct, label: q.quotaLabel, fiveHour: q.fiveHourPct });
+    return text ? `QUOTA: ${text}` : null;
+  } catch {
+    return null; // error-ignored: a display line; the pulse goes on without it
+  }
 }
 
 /** The machine queue's one line (lib/gateQueueView.js), or null. Never throws: display only. */
@@ -987,6 +1018,24 @@ function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidence
 // ---- Auto-receive (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2; lib/autonomy.js) --------------------------------------
 
 const AU = require('./lib/autonomy.js');
+const AL = require('./lib/autonomyLog.js');
+
+/**
+ * AUTONOMY-LOG-1 (lib/autonomyLog.js): every decision of this pulse's automatic steps (act, noop and skip alike), noted
+ * by the executors below and written once at the end by autonomyLogLines (a decline already in the log is not written
+ * again). Noting never throws and never changes what a step does.
+ */
+const DECISIONS = [];
+function note(step, d) {
+  DECISIONS.push({ step, ...d });
+}
+
+/** Writes the noted decisions; the lines to print (AUTO SKIP per new skip, one line on a log error). Never throws. */
+export function autonomyLogLines({ folder = FOLDER, now = Date.now(), session = null, mode = AU.modeOf(CONFIG), io } = {}) {
+  const list = DECISIONS.splice(0);
+  if (!list.length) return [];
+  return AL.recordDecisions(folder, list, { now, session, mode, ...(io ? { io } : {}) }).lines;
+}
 
 /**
  * Whether this pulse-check runs from a track worktree (its cwd is on `<branchPrefix><id>`). The autonomy steps that
@@ -1044,8 +1093,11 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
       const hide = new Set();
       let entries = memory;
       const withScratch = scratch === '<scratchpad>' ? [] : ['--scratchpad', scratch];
+      const tipOf = (id) => deliveries.find((x) => x.id === id)?.tip ?? null;
       for (const act of actions) {
         const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('receive', { task: act.taskId, head: act.headSha ?? tipOf(act.taskId), kind: act.kind, reason: act.reason ?? `already handled (${act.entry?.status ?? 'started'})` });
         if (act.kind === 'noop') {
           // The second wake-up for one delivery: one short line. While its receive runs the RECEIVE item is left out; a
           // receive that ended without receiving keeps it (the orchestrator's turn, as before).
@@ -1066,6 +1118,7 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
           (s) => AU.writeState(FOLDER, s),
         );
         entries = res.entries;
+        note('receive', { task: act.taskId, head: act.headSha, kind: 'receive', run: run?.id ?? null, outcome: res.ok ? 'started' : `failed: ${res.error}` });
         if (res.ok) {
           hide.add(act.taskId);
           lines.push(`AUTO RECEIVE ${act.taskId}: receive started at head ${short} (run ${run?.id ?? '?'}, autonomy.transitions ${mode}); its RUN line brings the result.`);
@@ -1136,6 +1189,8 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
       let entries = memory;
       for (const act of actions) {
         const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('defer', { task: act.taskId, head: act.headSha ?? reviews.find((x) => x.id === act.taskId)?.tip, kind: act.kind, reason: act.reason ?? `already handled (${act.entry?.status ?? 'started'})` });
         if (act.kind === 'noop') {
           quiet.push(`NOOP AUTO DEFER ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}).`);
           continue;
@@ -1154,6 +1209,7 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
         );
         entries = res.entries;
         const said = AU.deferOutcome(r ?? { code: 1, out: res.error ?? '' }).said;
+        note('defer', { task: act.taskId, head: act.headSha, kind: 'defer', outcome: `${res.ok ? 'done' : 'failed'}${said ? `: ${said}` : ''}` });
         acted.push(act.taskId);
         lines.push(
           res.ok
@@ -1249,6 +1305,8 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
       let state = memory;
       for (const act of actions) {
         const short = String(act.headSha ?? '').slice(0, 12);
+        if (act.kind === 'skip' || act.kind === 'noop')
+          note('fix', { task: act.taskId, head: act.headSha ?? reds.find((x) => x.id === act.taskId)?.tip, kind: act.kind, reason: act.reason ?? 'round 1 already sent' });
         if (act.kind === 'noop') {
           quiet.push(`NOOP AUTO FIX ${act.taskId}: round 1 already sent at head ${short}.`);
           continue;
@@ -1256,6 +1314,7 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
         if (act.kind !== 'fix') continue; // skip: the orchestrator decides, as before
         state = AU.withEntry(state, { ...AU.entryFor(act, { now, base: act.base }), status: 'done', files: act.files, prepared: act.prepared });
         AU.writeState(FOLDER, state);
+        note('fix', { task: act.taskId, head: act.headSha, kind: 'fix', outcome: `round 1 sent (${act.files.join(', ')})` });
         const how = (queue.tasks ?? []).find((o) => o.id === act.taskId)?.resumed?.at(-1)?.mode === 'continue' ? 'continue the agent with the brief' : 'start its agent with the prompt';
         items.push(
           `START FIX ${act.taskId}: the red quick gate at ${short} is the track's own (${act.files.join(', ')} green on ${BASE}: ${act.proof}); ` +
@@ -1376,6 +1435,7 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
         for (const act of res?.done ?? []) {
           changed = true;
           if (act.key) state = AU.withEntry(state, { ...AU.entryFor(act, { now, base: baseHead() }), status: 'done' });
+          note('hold', { task: act.taskId, head: act.headSha ?? null, kind: act.kind, outcome: `done${act.reason ? `: ${act.reason}` : ''}` });
           lines.push(AH.holdLine(act, { cli: CLI, waits: res.waits ?? [] }));
           logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-hold-${act.kind}`, task: act.taskId, head: act.headSha ?? null }]);
         }
@@ -1385,6 +1445,7 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
       for (const act of plan) {
         if (HOLD_EDITS.has(act.kind)) continue;
         if (act.kind !== 'resume') {
+          note('hold', { task: act.taskId, head: act.headSha ?? null, kind: act.kind, reason: act.reason ?? (act.kind === 'noop' ? `already handled (${act.rule ?? 'hold'})` : null) });
           const l = AH.holdLine(act, { cli: CLI });
           if (l) quiet.push(l);
           continue;
@@ -1407,6 +1468,7 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
         const ok = res.ok;
         if (!said) said = res.error ?? '';
         changed = changed || ok;
+        note('hold', { task: act.taskId, head: act.headSha, kind: 'resume', outcome: `${ok ? 'done' : `failed (exit ${r.code})`}${said ? `: ${said}` : ''}` });
         if (ok) items.push(`${AH.holdLine(act, { cli: CLI })} ran (autonomy.transitions ${mode}): ${said}`);
         else lines.push(`AUTO RESUME ${act.taskId}: ${CLI} resume ${act.taskId} --reason context failed (exit ${r.code}): ${said}; not tried again for this merge, its claims stay released.`);
         logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: ok ? 'done' : 'failed', kind: 'auto-resume-partial', task: act.taskId, head: act.headSha }]);
@@ -1615,6 +1677,60 @@ function hungBlockLines(queue, heldIds = new Set()) {
   return lines.filter((_, i) => !onlyHeld[i]);
 }
 
+/**
+ * STALL-WAKE-1 (lib/stallFingerprint.js): the stall counter. The fingerprint of this pulse (active tasks with status
+ * and branch head, running background runs, free slots, startable ids, open owner questions) is kept with its first-seen
+ * time in <dataFolder>/stall-fingerprint.json; once it has stood for stall.minutes and work could run, one STALL item.
+ * The work and blocker reads (git, worktrees) run only when the counter is due. Never throws: an error gives no line.
+ * @returns {string[]} zero or one item
+ */
+function stallItems(live, seen, { startState, found, keep, goneList, waitingIds, entries, now = Date.now() }) {
+  try {
+    const SF = require('./lib/stallFingerprint.js');
+    const heads = new Map();
+    const refs = String(gitRead(['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads/']) ?? '');
+    for (const row of refs.split(/\r?\n/)) {
+      const [name, sha] = row.trim().split(' ');
+      if (name && sha) heads.set(name, sha);
+    }
+    const active = (live.tasks ?? [])
+      .filter((o) => ['running', 'review', 'picked'].includes(o.status) && !L.isExternalRow(o))
+      .map((o) => ({ id: o.id, status: o.status, head: heads.get(o.branch ?? branchFor(o.id)) ?? null }));
+    const resolved = new Set(live.resolved ?? []);
+    const fp = SF.fingerprintOf({
+      active,
+      runs: runFacts(now).map((r) => r.id),
+      slotsFree: startState.slotsFree,
+      startable: startState.startIds ?? [],
+      ownerCalls: Object.keys(live.question ?? {}).filter((id) => !resolved.has(id)),
+    });
+    const r = SF.stallDue({ fp, state: readStallState(), now, minutes: SF.stallMinutes(CONFIG) });
+    if (r.changed) writeStallState(r.state);
+    if (!r.due) return [];
+    const noAgent = [...findWithoutAgent(seen).map((x) => x.id), ...goneList.filter((x) => !waitingIds.has(x.id)).map((x) => x.id)];
+    const work = SF.workFrom({
+      slotsFree: startState.slotsFree,
+      startable: startState.startIds ?? [],
+      unreceived: (keep ?? []).map((d) => d.id),
+      ready: autoReady(seen, found, { entries }),
+      noAgent,
+    });
+    if (!work.length) return [];
+    const rk = L.rankingContext(live);
+    const blockers = [];
+    for (const o of live.tasks ?? []) {
+      if (blockers.length >= 5) break;
+      if (o.status !== 'waiting') continue;
+      const h = L.blockersWithPause(o, live, rk);
+      if (h.length) blockers.push(`${o.id}: ${h.join(', ')}`);
+    }
+    const line = SF.stallLine({ ageMin: r.ageMin, work, blockers, cli: CLI });
+    return line ? [line] : [];
+  } catch {
+    return []; // error-ignored: no stall reading this pulse; the next pulse tries again
+  }
+}
+
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
 export function cmdPulseCheck() {
   const args = parseArgs(a.slice(1));
@@ -1682,8 +1798,14 @@ export function cmdPulseCheck() {
   const earlier = new Set([...hung, ...sweep.items].flatMap((l) => String(l).split(': ')[0].split(/[\s,]+/)));
   const ended = endedItems(seen).filter((x) => !earlier.has(x.id));
   const endedIds = new Set(ended.map((x) => x.id));
+  // PULSE-INFLIGHT-1: a delivery whose receive run is live (the run registry `receive --wait` reads; a dead run does
+  // not count) gets one RECEIVING display line instead of its RECEIVE action, so it alone gives no exit 13.
+  const inflight = require('./lib/pulseWake.js').inflightReceives(
+    found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id)),
+    PR.runFacts(FOLDER, Date.now()),
+  );
   const head = [
-    ...deliveryItems(seen, scratch, found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id))),
+    ...deliveryItems(seen, scratch, inflight.keep),
     ...hung,
     ...ended.map((x) => x.line),
     ...sweep.items,
@@ -1726,6 +1848,8 @@ export function cmdPulseCheck() {
     ...require('./lib/quarantine.js').pulseItems({ config: CONFIG, folder: FOLDER }),
     ...starts,
     ...drainedItems(queue),
+    // STALL-WAKE-1: nothing moved for stall.minutes while work could run (idle-ok silences it until the state changes).
+    ...stallItems(live, seen, { startState, found, keep: inflight.keep, goneList, waitingIds: waiting.ids, entries }),
   ];
   // Any other item that names a held task (a conflict, a wiring item ...) is left out too.
   const { items: allItems } = withoutHeld(rawItems, heldIds);
@@ -1748,15 +1872,19 @@ export function cmdPulseCheck() {
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  lines.push(...inflight.receiving.map((x) => x.line), ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...hold.lines, ...unblock.lines);
+  // AUTONOMY-LOG-1: every automatic decision of this tick into auto-transitions.log.jsonl; a new skip says AUTO SKIP once.
+  lines.push(...autonomyLogLines({ session: args.session ?? process.env.QUEUE_SESSION ?? readCursor()?.session ?? null }));
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
   lines.push(...pulseSweep({ main: MAIN_TREE }));
   if (items.length || args.includeOwner) lines.push(...autoDefer.quiet, ...autoFix.quiet, ...hold.quiet, ...auto.quiet);
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
+    const ql = quotaLine(queue);
+    if (ql) lines.push(ql);
     const hl = heldLine(held);
     if (hl) lines.push(hl);
   }

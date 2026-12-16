@@ -16,7 +16,11 @@ import path from 'node:path';
 type Item = { key: string; line: string };
 type Wake = { keys: string[]; fresh: Item[] };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const PW = require('../../../../plugin/scripts/orchestrator/lib/pulseWake.js') as { REVIEWERS_GRACE_MIN: number; pulseWake: (facts: object, opts?: object) => Wake };
+const PW = require('../../../../plugin/scripts/orchestrator/lib/pulseWake.js') as {
+  REVIEWERS_GRACE_MIN: number;
+  pulseWake: (facts: object, opts?: object) => Wake;
+  inflightReceives: (deliveries: { id: string }[], runs: object[]) => { keep: { id: string }[]; receiving: { id: string; run: string; line: string }[] };
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PR = require('../../../../plugin/scripts/orchestrator/lib/pulseRuns.js') as {
   SAID_FILE: string;
@@ -85,6 +89,19 @@ describe('pulseWake: the items that wake the orchestrator', () => {
     expect(w.fresh.map((x) => x.key)).toEqual(['question Q7']);
     expect(PW.pulseWake({ now: NOW })).toEqual({ keys: [], fresh: [] });
   });
+
+  it('PULSE-INFLIGHT-1: no RECEIVE item while a live receive run names the delivery; without a run, or another command, it stays', () => {
+    const delivery = { id: 'A-1', status: 'DONE', mtimeMs: NOW - 5 * MIN, file: 'track-result.md' };
+    const recv = { id: 'receive-x1', running: true, quietMs: MIN, ageMs: 7 * MIN, command: 'receive', track: 'A-1', args: ['A-1'] };
+    const busy = PW.pulseWake({ now: NOW, deliveries: [delivery], runs: [recv] });
+    expect(busy.keys).toEqual([]);
+    const plain = PW.pulseWake({ now: NOW, deliveries: [delivery] });
+    expect(lines(plain)[0]).toMatch(/^RECEIVE A-1: track-result.md DONE/);
+    const other = PW.pulseWake({ now: NOW, deliveries: [delivery], runs: [{ ...recv, command: 'gates' }] });
+    expect(lines(other)[0]).toMatch(/^RECEIVE A-1:/);
+    expect(PW.inflightReceives([delivery], [recv])).toEqual({ keep: [], receiving: [{ id: 'A-1', run: 'receive-x1', line: 'RECEIVING A-1 (run receive-x1, 7 min)' }] });
+    expect(PW.inflightReceives([delivery], [{ ...recv, running: false }]).keep).toEqual([delivery]);
+  });
 });
 
 describe('pulseRuns: the run reading shared with pulse-check', () => {
@@ -121,6 +138,25 @@ describe('pulseRuns: the run reading shared with pulse-check', () => {
     expect(Object.keys(PR.readSaid(f))).toEqual(['gates-aaa111']);
     expect(PR.runItems(f)).toEqual([]);
     expect(PR.runFacts(f, Date.now()).map((x) => x.id)).toEqual(['merge-ccc333']);
+  });
+
+  it('PULSE-INFLIGHT-1: a delivery whose receive run is live in the registry gets RECEIVING, a dead run keeps RECEIVE', () => {
+    const f = folder();
+    const runs = path.join(f, 'runs');
+    fs.mkdirSync(runs);
+    const started = new Date(Date.now() - process.uptime() * 1000).toISOString();
+    const receiveMeta = (id: string, track: string) =>
+      fs.writeFileSync(path.join(runs, `${id}.json`), JSON.stringify({ id, command: 'receive', args: [track, '--scratchpad', 'x'], what: `ravenseat receive ${track}`, startedAt: started }));
+    receiveMeta('receive-live01', 'LIVE-1');
+    fs.writeFileSync(path.join(runs, 'receive-live01.pid'), String(process.pid));
+    // A run whose process is gone: no pid that lives, no done file (runState counts it as not running).
+    receiveMeta('receive-dead02', 'DEAD-1');
+    fs.writeFileSync(path.join(runs, 'receive-dead02.pid'), '2147480');
+    const facts = PR.runFacts(f, Date.now());
+    const deliveries = [{ id: 'LIVE-1' }, { id: 'DEAD-1' }, { id: 'NONE-1' }];
+    const r = PW.inflightReceives(deliveries, facts);
+    expect(r.keep.map((d) => d.id)).toEqual(['DEAD-1', 'NONE-1']);
+    expect(r.receiving.map((x) => x.line)).toEqual([expect.stringMatching(/^RECEIVING LIVE-1 \(run receive-live01, \d+ min\)$/)]);
   });
 
   it('runItems leaves the said memory alone when there is no runs folder (as pulse-check did)', () => {

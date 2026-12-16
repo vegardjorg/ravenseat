@@ -202,7 +202,7 @@ const FACTS = Object.freeze(
       // lib/clients/claude/hookInput.js (clientFor().hooks).
       // W2b1 (2026-11-17): contextGuard.hookOutput builds its additionalContext with clientFor().hooks.context.
       // 0w W3 (2026-11-17): systemMessage and decision 'block' with reason are built by clientFor().hooks.message and
-      // .block (contextGuard.hookOutput, pauseAdvice and assessEndGate, costGuard.hookText, hook-context.mjs merge),
+      // .block (contextGuard.hookOutput, pauseAdvice and assessEndGate, hook-context.mjs merge),
       // byte for byte as before (lib/__tests__/transcriptReadersCompat.test.ts); the coupling gate catches a new
       // direct build.
       // hook-push-guard.mjs failSafe keeps a raw last-resort read and deny on purpose, so the push guard still denies

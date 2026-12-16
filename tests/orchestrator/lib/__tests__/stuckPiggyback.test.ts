@@ -27,7 +27,9 @@ function rig(memory: Any = {}) {
   const store: Any = { memory };
   const calls: Any[] = [];
   const o = {
-    folder: '/data',
+    // A folder that never exists (JAM-9d review): a gather without receiveClaims makes the piggyback read
+    // <folder>/receive-claims itself, and '/data' could be a real one.
+    folder: path.join(os.tmpdir(), `stuck-piggyback-none-${process.pid}`),
     env: {},
     now: NOW,
     read: () => store.memory,

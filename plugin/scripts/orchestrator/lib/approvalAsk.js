@@ -29,13 +29,33 @@ function setupOf(cfg) {
 
 /**
  * PERM-12: the Permission prompts groups in force (permissions.enabled and the group exactly true, permissionSync
- * switchesFor), as `{ queueWork, queueRead }`, or false when none.
+ * switchesFor), as `{ queueWork, queueRead }`, or false when none. `record` (EX-S18, the parsed
+ * permissions-managed.json, or null) adds every group whose allow rules Ravenseat wrote and has not removed: a hand
+ * edit that turns a switch off without a sync leaves those rules in .claude/settings.local.json, so the override must
+ * still ask (writtenGroupsOf).
  */
-function queueWorkOn(cfg, queue) {
+function queueWorkOn(cfg, queue, record = null) {
   const s = require('./permissionSync.js').switchesFor(cfg, queue);
-  if (s.enabled !== true) return false;
-  const groups = { queueWork: s.queueWork === true, queueRead: s.queueRead === true };
+  const on = s.enabled === true;
+  const written = writtenGroupsOf(record);
+  const groups = {
+    queueWork: (on && s.queueWork === true) || written.queueWork,
+    queueRead: (on && s.queueRead === true) || written.queueRead,
+  };
   return groups.queueWork || groups.queueRead ? groups : false;
+}
+
+/**
+ * The groups whose allow rules a permissions-managed.json record still lists ({ queueWork, queueRead }, each a boolean):
+ * a rule of the group's own list (lib/permissionRules.js rulesFor with only that group on) in the record's allow. A
+ * record that is not an object, or has no allow list, gives neither. Pure.
+ */
+function writtenGroupsOf(record) {
+  const allow = record && typeof record === 'object' && Array.isArray(record.allow) ? record.allow.filter((x) => typeof x === 'string') : [];
+  if (!allow.length) return { queueWork: false, queueRead: false };
+  const has = new Set(allow);
+  const of = (g) => require('./permissionRules.js').rulesFor({ switches: { enabled: true, [g]: true } }).allow.some((r) => has.has(r));
+  return { queueWork: of('queueWork'), queueRead: of('queueRead') };
 }
 
 /** overrideFinding's queueWork option as groups, or null: true counts as both (fail closed), an object per exact field. */
@@ -84,16 +104,30 @@ function awayDeny(finding, away) {
   return { ...finding, decision: 'deny', away: away.id ?? null, reason: `${awayReason(finding)} ${queued}${next}` };
 }
 
-/** The board's key in a text: an X-Queue-Key header value or the key link (as lib/awayMode.js BOARD_KEY). */
+/**
+ * The board's key in a text: an X-Queue-Key header value or the key link. A replace pattern with groups, so it is its
+ * own copy of lib/awayMode.js BOARD_KEY (a test pattern); awayReason checks its result with awayMode's holdsSecret,
+ * so when the two drift a missed key form gives the rule-only text, never the key (AUTO-2b-RV1).
+ */
 const BOARD_KEY_VALUE = /(x-queue-key\s*:?\s*["']?)[^\s"']+|([#&?]key=)[A-Za-z0-9_-]{16,}/gi;
+/** A header this file already redacted: awayMode's BOARD_KEY matches the header name alone, so it is masked for the check. */
+const REDACTED_HEADER = /x-queue-key(\s*:?\s*["']?\[REDACTED:board-key\])/gi;
 
-/** The away deny's reason with secrets and the board key redacted (AUTO-2b); fails closed to the rule name only. */
+/**
+ * The away deny's reason with secrets and the board key redacted (AUTO-2b). An error, or a redacted text that
+ * lib/awayMode.js holdsSecret still flags, gives the rule name only. The .env values come from lib/secretLiterals.js,
+ * which fails open: when they cannot be read, only the patterns (askBundle redact) and the board key run.
+ */
 function awayReason(finding) {
+  const ruleOnly = () => `A guard stopped this line (rule ${String(finding?.rule ?? 'unknown')}); its reason is left out here.`;
   try {
-    const text = require('./askBundle.js').redact(String(finding?.reason ?? '')).text;
-    return text.replace(BOARD_KEY_VALUE, (_, h, k) => `${h ?? k}[REDACTED:board-key]`);
+    const redacted = require('./askBundle.js').redact(String(finding?.reason ?? '')).text;
+    const text = redacted.replace(BOARD_KEY_VALUE, (_, h, k) => `${h ?? k}[REDACTED:board-key]`);
+    // Lazy require: lib/awayMode.js requires this file too, so neither loads the other at module load.
+    if (require('./awayMode.js').holdsSecret(text.replace(REDACTED_HEADER, 'header$1'))) return ruleOnly();
+    return text;
   } catch {
-    return `A guard stopped this line (rule ${String(finding?.rule ?? 'unknown')}); its reason is left out here.`;
+    return ruleOnly();
   }
 }
 
@@ -594,19 +628,43 @@ function outboundText(call, o, outboundPreview) {
   return `${shown}: a write to GitHub, from the main session. It ${require('./ghOutbound.js').dialogSummary(p)}`;
 }
 
-/** A JSON file's summary through sum (BOM stripped), or the fallback text when it cannot be read. */
+/**
+ * A JSON file's summary through sum (BOM stripped) and the short sha256 of the bytes it summed (APPLY-DIGEST-1: the
+ * `--digest` the command checks), or the fallback text when it cannot be read.
+ */
 function jsonFileText(file, sum, fallback) {
   try {
-    const t = require('node:fs').readFileSync(require('node:path').resolve(String(file)), 'utf8');
-    return sum(JSON.parse(t.charCodeAt(0) === 0xfeff ? t.slice(1) : t));
+    const OB = require('./opsBatch.js');
+    const bytes = require('node:fs').readFileSync(require('node:path').resolve(String(file)));
+    const r = OB.boundEntries(bytes, undefined);
+    return r.error ? fallback : `${sum(r.entries)} (file sha256 ${r.digest})`;
   } catch {
     return fallback;
   }
 }
+/**
+ * APPLY-DIGEST-1: what the dialog says about the binding between the shown content and the run. `s` = the reader's text
+ * (with "file sha256 <hex>" when it read the file), `given` = the call's --digest (opsBatch.digestArg).
+ */
+function digestText(s, given) {
+  // Anchored at the end: jsonFileText appends it there, so an answer text quoting the same words never counts.
+  const shown = / \(file sha256 ([0-9a-f]{12})\)$/.exec(s)?.[1] ?? null;
+  if (given === undefined)
+    return ` Not bound to this content: the command runs what the file holds when it runs${shown ? `; add --digest ${shown} to bind it` : ''}.`;
+  const g = String(given).trim().toLowerCase();
+  if (!/^[0-9a-f]{12,64}$/.test(g)) return ` The --digest value is not a sha256: the command will refuse.`;
+  if (shown && g.slice(0, shown.length) !== shown) return ` The file does not match --digest ${g.slice(0, 12)} now: the command will refuse.`;
+  return ` Bound by --digest ${g.slice(0, 12)}: the command refuses when the file no longer matches.`;
+}
 /** PERM-10: what a `decide --apply <file>` round approves (ids and answers cut to 40 characters, never a note). */
 const answerFileText = (file) =>
   jsonFileText(file, (j) => require('./queueDecisions.js').answerSummary(j), 'an answer file the guard could not read');
-/** PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only). */
+/**
+ * PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only).
+ * APPLY-DIGEST-1: the dialog reads the file when it asks and cli/decide.mjs reads it again when it runs (the same for
+ * `decide --apply`). The text names the short sha256 of the bytes it read; with `--digest <hex>` the command refuses
+ * before anything runs when the file no longer matches (digestText says whether the call is bound).
+ */
 const opsFileText = (file) =>
   jsonFileText(file, (j) => require('./opsBatch.js').opsSummary(j), 'an operations file the guard could not read');
 
@@ -628,7 +686,7 @@ function callText(call, o, tip, answersOf = answerFileText, opsOf = opsFileText)
     } catch {
       s = `an ${file ? 'operations' : 'answer'} file the guard could not read`;
     }
-    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.`;
+    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.${digestText(s, require('./opsBatch.js').digestArg(call.args ?? []))}`;
   }
   const what = {
     'override-flag': 'an override of a merge stop',
@@ -1109,6 +1167,9 @@ function findingOf(
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
+  // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
+  // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
+  // allow rule covers it is unknown. Fail closed on purpose: at worst one extra question on a line the owner can rewrite.
   if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
     rule = 'override-unread';
     if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
@@ -1876,6 +1937,7 @@ module.exports = {
   DENY_MODES,
   setupOf,
   queueWorkOn,
+  writtenGroupsOf,
   forMode,
   awayDeny,
   taskIdsOf,

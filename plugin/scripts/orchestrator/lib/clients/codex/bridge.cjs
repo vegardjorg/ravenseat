@@ -39,7 +39,10 @@ const hooks = require('./hooks.js');
 
 const MAX_BYTES = 1024 * 1024;
 const DEADLINE_MS = 4000;
-/** The folder a trusted policy module must live in: plugin/scripts/orchestrator. */
+/**
+ * The folder a trusted policy module must live in: plugin/scripts/orchestrator. It holds ./fixtures/ too: the fixtures
+ * are kept out by NOT_HOST_DIRS in trustedPolicyPath, not by this root (CX-SEC-1 review: the A2 wording).
+ */
 const TRUSTED_ROOT = path.resolve(__dirname, '..', '..', '..');
 /** The naming rule for a policy host: policy.js, policyHost.cjs. */
 const POLICY_HOST = /^policy[A-Za-z0-9]*\.c?js$/;

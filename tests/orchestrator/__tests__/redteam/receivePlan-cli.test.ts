@@ -90,7 +90,7 @@ describe('TEST-EFF-2: one test plan for the receive probe and the gate', () => {
     expect(A().gate_check).toMatchObject({ ok: true });
   }, 240_000);
 
-  it('an over-budget plan is deferred to the pre-push gate, marked unverified; the gate never runs', () => {
+  it('an over-budget plan is deferred to the batch/pre-push gate, marked unverified; the gate never runs', () => {
     const { p, A, calls } = setup('K', 100);
     const r = p.run('receive', 'A');
     expect(r.code, r.out).toBe(0);
@@ -98,7 +98,7 @@ describe('TEST-EFF-2: one test plan for the receive probe and the gate', () => {
     expect(gateRuns(calls())).toEqual([]);
     expect(A().status).toBe('review');
     expect(A().gate_check).toMatchObject({
-      state: 'deferred', deferred: 'pre-push gate', unverified: true, ok: null, ran: false, estimate_s: 100, budget_s: 45, class: 'K',
+      state: 'deferred', deferred: 'batch/pre-push gate', unverified: true, ok: null, ran: false, estimate_s: 100, budget_s: 45, class: 'K',
     });
   }, 240_000);
 
