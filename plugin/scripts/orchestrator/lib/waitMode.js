@@ -182,7 +182,7 @@ function stalledLine({ what, id, stallSec }) {
 /**
  * The folder of the run files. Without a data folder: the temp folder, per user on POSIX (`ravenseat.<uid>`), since
  * /tmp is shared there and stopRun and staleRuns act on what the run files say (KS-S26, review security#2 L3). A dot,
- * not a hyphen: the test temp sweep (TSTL-7) takes `ravenseat-*` names and must never take this live folder.
+ * not a hyphen: the test temp sweep (TSTL-7) takes hyphenated product-prefix names and must never take this live folder.
  */
 function runsFolder(dataFolder, { uid = typeof process.getuid === 'function' ? process.getuid() : null } = {}) {
   if (dataFolder) return path.join(dataFolder, 'runs');
