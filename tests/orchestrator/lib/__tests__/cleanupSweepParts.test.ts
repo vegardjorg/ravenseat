@@ -25,6 +25,16 @@ describe('taskByBranch', () => {
     expect(m.get('queue/B-2')).toBe(b);
     expect(m.size).toBe(3);
   });
+
+  it('cicd-RV45: an ended task whose stored branch equals an active task\'s branch never takes the name, in either order', () => {
+    const live = { id: 'A-1', status: 'running' };
+    const ended = { id: 'OLD-1', status: 'done', branch: 'queue/A-1' };
+    expect(taskByBranch({ prefix: 'queue/', tasks: [live, ended] }).get('queue/A-1')).toBe(live);
+    expect(taskByBranch({ prefix: 'queue/', tasks: [ended, live] }).get('queue/A-1')).toBe(live);
+    // Between two ended tasks (or two active ones) the later one still wins, as before.
+    const later = { id: 'OLD-2', status: 'cancelled', branch: 'queue/OLD-1' };
+    expect(taskByBranch({ prefix: 'queue/', tasks: [ended, later] }).get('queue/OLD-1')).toBe(later);
+  });
 });
 
 describe('keptAfterUnlink', () => {

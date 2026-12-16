@@ -106,13 +106,20 @@ const reasonOf = (message) => String(message).slice(String(message).indexOf(': '
 /**
  * The task per branch name, from ctx.tasks: its stored branch, else <prefix><id>, as lib/mergeGuard.js and
  * lib/queueBoard.js read it (CLEANUP-1 review). Both names point at the task, so a stored branch still protects it.
+ * cicd-RV45 (review of BATCH-S20, security L1): when two tasks claim one name (an ended task's stored branch equal to
+ * an active task's branch), the active task keeps it, whatever the queue order, so its worktree is never swept.
  */
 export function taskByBranch(ctx) {
   const out = new Map();
+  const put = (name, o) => {
+    const had = out.get(name);
+    if (had && ACTIVE.has(had.status) && !ACTIVE.has(o.status)) return;
+    out.set(name, o);
+  };
   for (const o of ctx.tasks ?? []) {
     if (!o?.id) continue;
-    out.set(`${ctx.prefix}${o.id}`, o);
-    if (typeof o.branch === 'string' && o.branch) out.set(o.branch, o);
+    put(`${ctx.prefix}${o.id}`, o);
+    if (typeof o.branch === 'string' && o.branch) put(o.branch, o);
   }
   return out;
 }
