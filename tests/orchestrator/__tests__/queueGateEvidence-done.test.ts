@@ -255,16 +255,27 @@ describe('RECEIVE-SNAPSHOT-1: receive binds the package to the tip it started wi
 
   it("RECEIVE-SNAPSHOT-1 (KS-S26): the task's active attempt switching during the gate gives a superseded receive", () => {
     // Review gap#2 L1: the attempt switch in the receive flow, not only in the pure pin test.
+    // The other process changes the task through the queue's own edit (cli/context.mjs, under the queue lock), as a
+    // fill or resume in another session would; the gate's own environment is scrubbed, so the script names the queue.
     const p = project({});
-    const queueFile = path.join(p.folder, 'queue.json').split(path.sep).join('/');
-    config(p, [
-      once(p, 'switch-attempt', [
-        `const q = JSON.parse(fs.readFileSync(${JSON.stringify(queueFile)}, 'utf8'));`,
-        "const t = q.tasks.find((x) => x.id === 'A');",
-        "t.attempts = [...(t.attempts || []), { id: 'att-switched', round: 9, state: 'running' }];",
-        `fs.writeFileSync(${JSON.stringify(queueFile)}, JSON.stringify(q));`,
-      ]),
-    ]);
+    const slash = (x: string) => x.split(path.sep).join('/');
+    const script = path.join(p.folder, 'switch-attempt.mjs');
+    const marker = slash(path.join(p.folder, 'switch-attempt.done'));
+    fs.writeFileSync(
+      script,
+      [
+        "import fs from 'node:fs';",
+        "import { pathToFileURL } from 'node:url';",
+        `if (!fs.existsSync(${JSON.stringify(marker)})) {`,
+        `  fs.writeFileSync(${JSON.stringify(marker)}, 'x');`,
+        `  Object.assign(process.env, ${JSON.stringify({ QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo })});`,
+        `  const { edit } = await import(pathToFileURL(${JSON.stringify(slash(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'context.mjs')))}).href);`,
+        "  edit((q) => { const t = q.tasks.find((x) => x.id === 'A'); t.attempts = [...(t.attempts || []), { id: 'att-switched', round: 9, state: 'running' }]; });",
+        '}',
+        'process.exit(0);',
+      ].join('\n'),
+    );
+    config(p, [`node "${slash(script)}"`]);
     p.report('A', REPORT);
     const r = p.run('receive', 'A');
     expect(r.code).not.toBe(0);
