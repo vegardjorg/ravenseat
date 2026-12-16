@@ -4,13 +4,15 @@
 // Locks: (1) autonomy.transitions off (the default, or any unknown value) gives no action at all; (2) only a DONE
 // delivery with gates TARGETED or OK, ownerQuestions=0 and head= equal to the branch tip is received by itself, every
 // other case is a skip (fail closed); (3) the same key a second time is a NOOP; (4) one start per pulse, none while a
-// receive runs; (5) results.js reads head= and still reads an old line without it; (6) the state file and its lock.
+// receive runs; (5) results.js reads head= and still reads an old line without it; (6) the state file and its lock
+// (a release never deletes another holder's lock); (7) the executors' shared order (attemptOnce: the key before the
+// start) and their pure parts (deferOutcome, deferPrecheck, logInWindow, fixRoundFile); restAllowed on its own.
 // Pure logic and a temp folder only: no process is started.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const AU = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js');
 const RS = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
@@ -269,5 +271,128 @@ describe('the state file and its lock', () => {
     AU.releaseLock(d);
     expect(AU.takeLock(d, { now })).toBe(true);
     AU.releaseLock(d);
+  });
+
+  it('cicd-RV29: a holder whose stale lock was taken over never deletes the new holder\'s lock', () => {
+    const d = temp();
+    const file = path.join(d, 'auto-transitions.lock');
+    const now = Date.now();
+    expect(AU.takeLock(d, { now })).toBe(true);
+    // Another pulse took the lock over (a new token in the file): the first holder's release leaves it.
+    fs.writeFileSync(file, JSON.stringify({ pid: 1, at: new Date(now).toISOString(), token: 'other-pulse' }));
+    AU.releaseLock(d);
+    expect(fs.existsSync(file)).toBe(true);
+    // A release without having taken the lock removes nothing either.
+    AU.releaseLock(d);
+    expect(fs.existsSync(file)).toBe(true);
+    // A stale takeover leaves no side file behind, and its own release removes the lock.
+    expect(AU.takeLock(d, { now: now + 120_000 })).toBe(true);
+    expect(fs.readdirSync(d)).toEqual(['auto-transitions.lock']);
+    AU.releaseLock(d);
+    expect(fs.readdirSync(d)).toEqual([]);
+  });
+});
+
+// ---- The executors' shared order (cicd-RV29, RV31): attemptOnce, without a process --------------------------------
+
+describe('attemptOnce: the key is in the state before the start, once', () => {
+  const act = { kind: 'receive', key: `receive:T-1:${TIP}`, taskId: 'T-1', headSha: TIP };
+
+  it('writes the started entry before start runs, then the finished one', () => {
+    const writes: object[][] = [];
+    const seen: object[][] = [];
+    const r = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => {
+      seen.push(writes.at(-1) ?? []);
+      return { run: 'r-1' };
+    }, (s: object[]) => writes.push(s));
+    expect(seen[0]).toEqual([expect.objectContaining({ idempotency_key: act.key, status: 'started', run: null })]);
+    expect(writes).toHaveLength(2);
+    expect(r).toMatchObject({ ok: true, error: null, entry: { status: 'started', run: 'r-1' } });
+    expect(writes[1]).toEqual(r.entries);
+  });
+
+  it('a start that throws is recorded failed, and the next decide on the key is a NOOP (never tried again)', () => {
+    const writes: object[][] = [];
+    const r = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => {
+      throw new Error('spawn failed\nstack');
+    }, (s: object[]) => writes.push(s));
+    expect(r).toMatchObject({ ok: false, error: 'spawn failed', entry: { status: 'failed', error: 'spawn failed' } });
+    expect(writes[0][0]).toMatchObject({ status: 'started' });
+    const [again] = AU.decide(queue(), facts({ memory: r.entries }));
+    expect(again).toMatchObject({ kind: 'noop', key: act.key });
+  });
+
+  it('a start that answers status failed is not ok, with its error', () => {
+    const r = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => ({ status: 'failed', error: 'exit 2' }), () => {});
+    expect(r).toMatchObject({ ok: false, error: 'exit 2' });
+  });
+
+  it('a write that fails stops before the start (no attempt without its key)', () => {
+    let started = false;
+    expect(() => AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => { started = true; return {}; }, () => { throw new Error('disk'); })).toThrow('disk');
+    expect(started).toBe(false);
+  });
+});
+
+describe('deferOutcome: a --defer-all-L that moved nothing is no success (cicd-RV30)', () => {
+  it('done only on exit 0 with the "placed in" line', () => {
+    const placed = 'T-1: 2 deferrable LOW finding(s) placed in T-1-RV1 (new review-rest task): reviewer#1:L1, reviewer#1:L2.';
+    expect(AU.deferOutcome({ code: 0, out: `x\n${placed}\n` })).toEqual({ patch: { status: 'done' }, said: placed });
+  });
+  it('exit 0 without it (restAllowed, every item skipped, nothing left) is failed with the said line', () => {
+    const o = AU.deferOutcome({ code: 0, out: 'T-1 has no open deferrable LOW findings left to defer.' });
+    expect(o.patch.status).toBe('failed');
+    expect(o.patch.error).toMatch(/nothing was moved: T-1 has no open/);
+    expect(AU.deferOutcome({ code: 0, out: '' }).patch.error).toMatch(/no output/);
+  });
+  it('a non-zero exit is failed', () => {
+    expect(AU.deferOutcome({ code: 1, out: 'boom' }).patch).toEqual({ status: 'failed', error: 'boom' });
+    expect(AU.deferOutcome(undefined).patch).toEqual({ status: 'failed', error: 'exit 1' });
+  });
+});
+
+describe('deferPrecheck: the cheap checks before any transcript read (cicd-RV30)', () => {
+  it('passes the clean case and gives the same reason decideDefer gives for a cheap skip', () => {
+    expect(AU.deferPrecheck(rtask(), TIP)).toBeNull();
+    expect(AU.deferPrecheck(rtask({ delivered_partial: true }), TIP)).toMatch(/PARTIAL/);
+    expect(AU.deferPrecheck(rtask(), 'c'.repeat(40))).toMatch(/moved after the review/);
+    expect(AU.deferPrecheck(rtask({ review_reviewers: [] }), TIP)).toMatch(/chose no reviewer/);
+    const [a] = AU.decideDefer({ tasks: [rtask()] }, dfacts({ reviews: [review({ tip: 'c'.repeat(40) })] }));
+    expect(a.reason).toBe(AU.deferPrecheck(rtask(), 'c'.repeat(40)));
+  });
+});
+
+describe('restAllowed on its own (cicd-RV30 gap L3)', () => {
+  it('a restAllowed refusal stops the defer even when every other check passes, with the cfg passed through', () => {
+    const FW = require('../../../../plugin/scripts/orchestrator/lib/logic/foldWire.js');
+    const spy = vi.spyOn(FW, 'restAllowed').mockReturnValue({ ok: false, why: 'fold.auto: the LOWs ride the fix round' });
+    try {
+      const cfg = { fold: { auto: true } };
+      expect(AU.deferDoubt(rtask(), review(), cfg)).toBe('fold.auto: the LOWs ride the fix round');
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ id: 'T-1' }), cfg);
+      const [a] = AU.decideDefer({ tasks: [rtask()] }, dfacts({ cfg }));
+      expect(a).toMatchObject({ kind: 'skip', reason: 'fold.auto: the LOWs ride the fix round' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('the fix executor\'s pure parts (cicd-RV31)', () => {
+  it('logInWindow: the log must lie in [at - duration - 2 min, at + 2 min]; no readable time never matches', () => {
+    const at = Date.parse(AT);
+    const g = { at: AT, duration_s: 60 };
+    expect(AU.logInWindow(at, g)).toBe(true);
+    expect(AU.logInWindow(at + 119_000, g)).toBe(true);
+    expect(AU.logInWindow(at + 121_000, g)).toBe(false);
+    expect(AU.logInWindow(at - 60_000 - 119_000, g)).toBe(true);
+    expect(AU.logInWindow(at - 60_000 - 121_000, g)).toBe(false);
+    expect(AU.logInWindow(at, { duration_s: 60 })).toBe(false);
+    expect(AU.logInWindow(NaN, g)).toBe(false);
+  });
+  it('fixRoundFile: the brief for a continued agent, else the prompt for a new one', () => {
+    expect(AU.fixRoundFile({ id: 'T-1', resumed: [{ round: 1, mode: 'continue' }] })).toBe('fix-T-1-r1.md');
+    expect(AU.fixRoundFile({ id: 'T-1', resumed: [{ round: 1, mode: 'new' }] })).toBe('prompt-T-1-r1.md');
+    expect(AU.fixRoundFile({ id: 'T-1' })).toBe('prompt-T-1-r1.md');
   });
 });
