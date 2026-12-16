@@ -33,24 +33,17 @@
 // =============================================================
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
 const hooks = require('./hooks.js');
+const trust = require('../trust.cjs');
 
 const MAX_BYTES = 1024 * 1024;
 const DEADLINE_MS = 4000;
 /**
- * The folder a trusted policy module must live in: plugin/scripts/orchestrator. It holds ./fixtures/ too: the fixtures
- * are kept out by NOT_HOST_DIRS in trustedPolicyPath, not by this root (CX-SEC-1 review: the A2 wording).
+ * The trust rule's constants, from ../trust.cjs (CLIENT-TRUST-SHARE-1): TRUSTED_ROOT is plugin/scripts/orchestrator. It
+ * holds ./fixtures/ too: the fixtures are kept out by NOT_HOST_DIRS (policyDeny.cjs and the hanging policies), not by
+ * this root (CX-SEC-1 review: the A2 wording). POLICY_HOST is the naming rule: policy.js, policyHost.cjs.
  */
-const TRUSTED_ROOT = path.resolve(__dirname, '..', '..', '..');
-/** The naming rule for a policy host: policy.js, policyHost.cjs. */
-const POLICY_HOST = /^policy[A-Za-z0-9]*\.c?js$/;
-/**
- * Folders whose files are never a policy host, whatever their name (CX-SEC-1, audit 12.12, as antigravity/bridge.cjs):
- * the test doubles in ./fixtures/ (policyDeny.cjs and the hanging policies) sit inside TRUSTED_ROOT.
- */
-const NOT_HOST_DIRS = new Set(['fixtures', '__tests__', '__fixtures__']);
+const { TRUSTED_ROOT, POLICY_HOST, NOT_HOST_DIRS } = trust;
 
 /**
  * Throws unless raw is a hook payload ./hooks.js reads, with a session and agent id that cannot name a path (no
@@ -123,60 +116,18 @@ async function run({ input, output, error, policyModule, timeoutMs = DEADLINE_MS
 }
 
 /**
- * The real path of file, following every link; a file that does not exist yet keeps its name under its folder's real
- * path (requiring it fails anyway, so the bridge exits 2). Null when neither can be resolved.
- */
-function realPath(file) {
-  try {
-    return fs.realpathSync(file);
-  } catch {
-    try {
-      return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
-    } catch {
-      return null;
-    }
-  }
-}
-
-/**
  * The real path of the policy module when it is a policy host (POLICY_HOST) whose REAL path is inside the real root,
  * else null. CX-INT-1b (review L1): a link inside the root that leads outside is judged by where it leads, and a module
  * in the root that is not named as a policy host (a CLI or a lib file with side effects on load) is never loaded.
+ * CX-SEC-1: no folder on the way is a test folder, and a path that exists is a file. A missing file passes here:
+ * requiring it fails, so the bridge exits 2. The check itself is ../trust.cjs, shared with antigravity/bridge.cjs
+ * (CLIENT-TRUST-SHARE-1); a worktree path is refused by ./setupPlan.js, not here.
  */
 function trustedPolicyPath(file, root = TRUSTED_ROOT) {
-  if (typeof file !== 'string' || !path.isAbsolute(file) || !POLICY_HOST.test(path.basename(file))) return null;
-  const real = realPath(path.resolve(file));
-  const realRoot = realPath(path.resolve(root));
-  if (!real || !realRoot || !POLICY_HOST.test(path.basename(real))) return null;
-  const rel = path.relative(realRoot, real);
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
-  // CX-SEC-1: no folder on the way is a test folder, and a path that exists is a file (require of a folder named
-  // policyX.js would load its index.js or package main, a module not named as a policy host). A missing file stays as
-  // it was: requiring it fails, so the bridge exits 2.
-  if (rel.split(/[\\/]+/).slice(0, -1).some((part) => NOT_HOST_DIRS.has(part.toLowerCase()))) return null;
-  let stat = null;
-  try {
-    stat = fs.statSync(real, { throwIfNoEntry: false }) ?? null;
-  } catch {
-    return null;
-  }
-  return stat && !stat.isFile() ? null : real;
+  return trust.trustedPolicyPath(file, root, { allowMissing: true });
 }
 
-/** How long the exit waits for stdout and stderr to flush before it exits anyway. */
-const FLUSH_MS = 500;
-
-/** End the process with code once stdout and stderr have flushed (at most FLUSH_MS), whatever handles are still open. */
-function exitWith(code) {
-  process.exitCode = code;
-  let pending = 2;
-  const done = () => {
-    if (--pending === 0) process.exit(code);
-  };
-  setTimeout(() => process.exit(code), FLUSH_MS);
-  process.stdout.write('', done);
-  process.stderr.write('', done);
-}
+const { exitWith } = trust;
 
 /**
  * Fail closed on a broken stream or a crash (CX-SEC-1, audit 12.12): an `error` on stdout or stderr (EPIPE when Codex

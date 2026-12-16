@@ -34,6 +34,7 @@ const { READ_ONLY_ROLES } = require('./hooks.js');
 const PK = require('../../pathKey.js');
 const TT = require('../../turnTools.js');
 const SC = require('../../shellCommands.js');
+const CF = require('../../controlFiles.js');
 
 const SUBAGENT_TOOLS = new Set(TOOLS.subagent);
 const PRECEDENCE = Object.freeze({ pass: 0, ask: 1, force_ask: 2, deny: 3 });
@@ -63,16 +64,12 @@ const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md
 /**
  * AG-SEC-1 (audit A P1, the false deny): a line that only reads may name AGENTS.md or `.agents` (git diff AGENTS.md,
  * cat .agents/hooks.json). Only reads means lib/turnTools.js readOnlyBash says so (no redirection, nothing unreadable)
- * AND every command is one whose arguments cannot name a file to write: the reading words below without the ones that
- * can (sed `w`, find -fprint, tree -o, sort -o, uniq OUT, less, more), git only with its reading subcommands and no
- * global option before it (`-c diff.external=...`), and no output or program flag (--output, --pre, -O).
+ * AND every command is a plain read by the ONE read allow-list, lib/controlFiles.js readCommand (FR-8): its reading
+ * words, git only with its reading subcommands and allow-listed options (no -c, -O, --output, --ext-diff, --textconv),
+ * rg, sort and uniq only with allow-listed options. CLIENT-TRUST-SHARE-1 replaced the deny list of writing flags that
+ * stood here (CLW-1 review L1), so the two read checks cannot drift. cd and pwd are neutral words beside it.
  */
-const ONLY_READ_WORDS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'git']);
-const NEUTRAL_WORDS = new Set(['cd', 'pwd', 'echo', 'true', 'cut', 'tr', 'nl']);
-const GIT_ONLY_READS = new Set(['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files']);
-// CLW-1 review L1: also the flags that run a program a config names (git --ext-diff, --textconv; rg --search-zip). The
-// deny list stays a mistake guard; the allow-list of lib/controlFiles.js onlyReads (FR-8) is not exported yet.
-const WRITING_FLAG = /^(?:--output|--pre(?:=|$)|--pre-glob|--hostname-bin|-O|--open-files-in-pager|--ext-diff|--textconv|--search-zip)/;
+const NEUTRAL_WORDS = new Set(['cd', 'pwd']);
 
 /**
  * Fix round 1 (security M2): an output redirection left after the harmless ones are taken out, read here and not only
@@ -95,11 +92,8 @@ function onlyReads(text) {
       // Fix round 1 (security M1): an assignment or any other word before the command word (GIT_EXTERNAL_DIFF=...,
       // GIT_PAGER=..., env, command) can run a program, so the line is no read.
       if (c.i0 > 0) return false;
-      if (NEUTRAL_WORDS.has(c.word)) return true;
-      if (!ONLY_READ_WORDS.has(c.word)) return false;
-      const args = c.t.slice(c.i0 + 1);
-      if (args.some((a) => WRITING_FLAG.test(String(a)))) return false;
-      return c.word !== 'git' || GIT_ONLY_READS.has(args[0]);
+      if (NEUTRAL_WORDS.has(c.word) && !c.opaque && !c.built) return true;
+      return CF.readCommand(c);
     });
   } catch {
     return false; // A line the reader cannot judge is no read.
