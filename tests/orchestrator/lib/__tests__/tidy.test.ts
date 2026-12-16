@@ -840,6 +840,36 @@ describe('ravenseat tidy: stale state files and the age of a worktree (TIDY-STAL
     expect(fs.existsSync(path.join(p.data, 'gate-evidence.json.lock'))).toBe(false);
   });
 
+  it('HF2-GATE B2c: a batch state goes only when every task it landed is done or cancelled; one with work left is named with its step', () => {
+    const data = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tidy-batch-')));
+    temporary.push(data);
+    const file = path.join(data, 'merge-state---batch.json');
+    const old = new Date(Date.now() - HOUR);
+    const write = (ids: string[]) => {
+      fs.writeFileSync(file, JSON.stringify({ task: '--batch', plan: ['ff', 'verdict', 'done', 'tidy'], steps_done: ['ff', 'verdict'], stopped: { step: 'done' }, landed: ids.map((id) => ({ id })) }));
+      fs.utimesSync(file, old, old);
+    };
+    const tasks = [{ id: 'A', status: 'done' }, { id: 'B', status: 'cancelled' }, { id: 'C', status: 'review' }];
+    write(['A', 'C']);
+    expect(T.staleStateFiles({ dataFolder: data, tasks })).toEqual([]);
+    expect(T.batchStateLine(data, tasks)).toBe(
+      'BATCH CUT OFF: a batch merge stopped in the step done with C not done; every merge waits for it. ' +
+        'Next: ravenseat merge --batch --resume (or ravenseat merge --batch --resume --skip <id> to finish without one of them).',
+    );
+    // An id the queue does not know counts as left: kept.
+    write(['A', 'X']);
+    expect(T.staleStateFiles({ dataFolder: data, tasks })).toEqual([]);
+    write(['A', 'B']);
+    expect(T.batchStateLine(data, tasks)).toMatch(/^BATCH STATE: merge-state---batch\.json is left over \(every task of the batch, A, B, is done or cancelled\)/);
+    expect(T.staleStateFiles({ dataFolder: data, tasks })).toMatchObject([{ kind: 'merge state', name: 'merge-state---batch.json' }]);
+    // A file that does not parse is kept.
+    fs.writeFileSync(file, '{ half');
+    fs.utimesSync(file, old, old);
+    expect(T.staleStateFiles({ dataFolder: data, tasks })).toEqual([]);
+    fs.rmSync(file);
+    expect(T.batchStateLine(data, tasks)).toBeNull();
+  });
+
   it('a merged worktree whose files are old stays old when its folder was touched (a junction made, a file deleted)', () => {
     const p = project();
     const wt = p.worktree('queue-OLD-1', { withLink: false });

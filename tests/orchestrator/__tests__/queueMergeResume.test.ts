@@ -664,3 +664,41 @@ describe('share.trackingGuard: the merge side of the data folder and private fil
     expect(p.contains(tip)).toBe(false);
   });
 });
+
+// HF2-GATE (B2c): no merge state is left behind that nobody clears.
+describe('HF2-GATE B2c: merge states that are over go, a cut-off batch is named with its step', () => {
+  it('fill stopping after done (a drained queue, exit 15) leaves no merge state; the task is done', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'from A\n' });
+    p.scenario({ fill: { code: 15, out: 'DRAINED: the queue is drained' } });
+    const m = p.run('merge', 'A', '--scratchpad', path.join(p.folder, 'scratch'));
+    expect(m.out).toMatch(/A is merged and done; only fill did not start new tracks/);
+    expect(m.out).not.toMatch(/RESUME:/);
+    expect(p.find('A')?.status).toBe('done');
+    expect(fs.existsSync(p.stateFile('A'))).toBe(false);
+  });
+
+  it('a batch state whose every landed task is done is removed by the next merge; one with a task left stops it, naming the step', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'from A\n' });
+    p.track('B', { 'b.txt': 'from B\n' });
+    const qFile = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(qFile, 'utf8')) as { tasks: Task[] };
+    (q.tasks.find((x) => x.id === 'B') as Task).status = 'done';
+    fs.writeFileSync(qFile, JSON.stringify(q));
+    const batch = path.join(p.folder, 'merge-state---batch.json');
+    const write = (ids: string[]) =>
+      fs.writeFileSync(batch, JSON.stringify({ task: '--batch', kind: 'batch', plan: ['ff', 'verdict', 'done', 'tidy'], steps_done: ['ff', 'verdict'], stopped: { step: 'done' }, landed: ids.map((id) => ({ id })) }));
+    write(['A', 'B']);
+    const held = p.run('merge', 'A', '--without-fill');
+    expect(held.code).not.toBe(0);
+    expect(held.error).toMatch(/BATCH CUT OFF: a batch merge stopped in the step done with A not done; every merge waits for it\. Next: .*merge --batch --resume/);
+    expect(fs.existsSync(batch)).toBe(true);
+    write(['B']);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code).toBe(0);
+    expect(m.out).toMatch(/NB: removed a left-over batch merge state \(every task of that batch, B, is done or cancelled\)/);
+    expect(fs.existsSync(batch)).toBe(false);
+    expect(p.find('A')?.status).toBe('done');
+  });
+});

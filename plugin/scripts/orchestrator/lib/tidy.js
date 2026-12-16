@@ -483,7 +483,8 @@ const LOCK_DIR = /\.(lock|lockState)$/;
  *   merge state  merge-state-<id>.json whose task is done or cancelled (in the queue or its archive), older than
  *                STATE_MIN_AGE_MS. A green merge removes its own (lib/mergeLock.js clearState); a merge that stopped keeps
  *                it for --resume, and when the task is closed another way after that (set done, cancel), nobody did.
- *                A task the queue does not know (or the batch key) keeps its file: it may still be resumed.
+ *                A task the queue does not know keeps its file: it may still be resumed. The batch key's file
+ *                (merge-state---batch.json) goes when every task it landed is done or cancelled (HF2-GATE B2c).
  *   empty lock   a lock folder (*.lock, *.lockState) with nothing in it, older than lockMaxAgeMs (queueLock STALE_AGE_MS,
  *                60 s: the age at which a lock without a readable holder is free anyway). An empty folder is no holder
  *                (queueLock: a holder between mkdir and its token, or a release Windows refused); removing it is what
@@ -513,6 +514,12 @@ function staleStateFiles({ dataFolder, tasks = [], now = Date.now(), lockMaxAgeM
       continue;
     }
     const m = /^merge-state-(.+)\.json$/.exec(name);
+    if (m && st.isFile() && m[1] === BATCH_STATE_KEY) {
+      // HF2-GATE (B2c): a cut-off batch whose every landed task is done or cancelled has nothing left to resume.
+      const b = batchStateOf(p, tasks);
+      if (b?.stale && now - st.mtimeMs >= STATE_MIN_AGE_MS) out.push({ kind: 'merge state', path: p, name, why: `every task of the cut-off batch is done or cancelled (${b.ids.join(', ')})` });
+      continue;
+    }
     if (m && st.isFile()) {
       const s = status.get(m[1]);
       if (FINISHED.has(s) && now - st.mtimeMs >= STATE_MIN_AGE_MS) out.push({ kind: 'merge state', path: p, name, why: `task ${m[1]} is ${s}` });
@@ -529,6 +536,54 @@ function staleStateFiles({ dataFolder, tasks = [], now = Date.now(), lockMaxAgeM
     }
   }
   return out;
+}
+
+/** The key of the batch merge's state (cli/merge.mjs BATCH_KEY): merge-state---batch.json. */
+const BATCH_STATE_KEY = '--batch';
+
+/**
+ * HF2-GATE (B2c): a cut-off batch merge's state, read: { file, ids (the landed tasks), left (those not done or
+ * cancelled), step (the step it stopped in, or the first one not done), stale (every landed task is done or cancelled:
+ * nothing is left to resume) }. Null when there is no such file. A file that does not parse, or names no landed task, is
+ * not stale (kept, the safe side: `merge --batch --resume` says what it is). `tasks`: the queue with its archive; an id it
+ * does not know counts as left.
+ */
+function batchStateOf(file, tasks = []) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  let s = null;
+  try {
+    s = JSON.parse(text);
+  } catch {
+    // error-ignored: a broken file is kept and named
+  }
+  const ids = Array.isArray(s?.landed) ? s.landed.map((c) => String(c?.id ?? '')).filter(Boolean) : [];
+  const status = new Map((Array.isArray(tasks) ? tasks : []).filter((t) => t?.id != null).map((t) => [String(t.id), String(t.status ?? '')]));
+  const left = ids.filter((id) => !FINISHED.has(status.get(id)));
+  const done = Array.isArray(s?.steps_done) ? s.steps_done : [];
+  const plan = Array.isArray(s?.plan) ? s.plan : [];
+  const step = s?.stopped?.step ?? s?.current ?? plan.find((x) => !done.includes(x)) ?? null;
+  return { file, ids, left, step, stale: ids.length > 0 && left.length === 0 };
+}
+
+/**
+ * HF2-GATE (B2c): the one line that names a cut-off batch merge and the step that clears it (pulse, tidy, a refused solo
+ * merge), or null when there is none. A stale one (batchStateOf) says tidy or the next merge removes it.
+ */
+function batchStateLine(dataFolder, tasks = [], { cli = 'ravenseat' } = {}) {
+  if (!dataFolder) return null;
+  const b = batchStateOf(path.join(dataFolder, `merge-state-${BATCH_STATE_KEY}.json`), tasks);
+  if (!b) return null;
+  if (b.stale) return `BATCH STATE: ${path.basename(b.file)} is left over (every task of the batch, ${b.ids.join(', ')}, is done or cancelled); the next merge or ${cli} tidy --execute removes it.`;
+  const skip = b.left.length ? ` (or ${cli} merge --batch --resume --skip <id> to finish without one of them)` : '';
+  return (
+    `BATCH CUT OFF: a batch merge stopped${b.step ? ` in the step ${b.step}` : ''} with ${b.left.join(', ') || 'its tasks'} not done; ` +
+    `every merge waits for it. Next: ${cli} merge --batch --resume${skip}.`
+  );
 }
 
 /**
@@ -1037,6 +1092,9 @@ module.exports = {
   lastChangedMs,
   staleStateFiles,
   removeStaleStateFiles,
+  BATCH_STATE_KEY,
+  batchStateOf,
+  batchStateLine,
   parseWorktrees,
   linksInside,
   folderSize,

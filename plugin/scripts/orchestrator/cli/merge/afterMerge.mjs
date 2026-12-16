@@ -97,6 +97,9 @@ export function afterMerge({
     mstate.stopped = { step: res.stop.step, message: res.stop.message, at: new Date().toISOString() };
     if (res.stop.step === 'merge' && mergeCode !== 0 && !containsCommit(trackTip, `refs/heads/${BASE}`) && !ML.gitInProgress(gitPathOf).length)
       ML.clearState(FOLDER, id); // nothing was merged and nothing is in progress: nothing to resume
+    // HF2-GATE (B2c): fill is the last step and nothing of the merge waits on it (a drained queue exits 15 there): no
+    // state is left behind for it, the orchestrator's own fill starts what is due (15 of 21 stale states came from this).
+    else if (res.stop.step === 'fill') ML.clearState(FOLDER, id);
     else saveState();
   }
   // A flow that stopped after the merge but before any verdict (the migration push): the tip is unknown, so the next
@@ -205,6 +208,8 @@ export function afterMerge({
     if (notAsChecked) {
       // Never resume on top of commits nobody checked: the merge is undone first, and receive runs again.
       ML.clearState(FOLDER, id);
+    } else if (res.stop.step === 'fill') {
+      console.log(`${id} is merged${keepReview ? ' and stays in review' : ' and done'}; only fill did not start new tracks. Nothing of the merge is left to resume: run ${CLI} fill when the queue may start tracks again.`);
     } else if (containsCommit(trackTip, `refs/heads/${BASE}`)) {
       const left = ML.remainingSteps(plan.step, mstate.steps_done);
       if (left.length)

@@ -325,11 +325,23 @@ export async function mergeChecks() {
   }
   // A batch merge cut off after its gate holds a fast-forward still to come: a solo merge in between moved the base
   // under it (audit 11.12). '--batch' is merge.mjs BATCH_KEY.
-  if (ML.readState(FOLDER, '--batch'))
-    die(
-      `A batch merge was cut off after its gate (${ML.stateFile(FOLDER, '--batch')}): run ${CLI} merge --batch --resume ` +
-        `first, then merge ${id}. Nothing was done.`,
-    );
+  // HF2-GATE (B2c): under the merge lock (no batch runs now), a cut-off batch whose every landed task is done or
+  // cancelled has nothing left to resume: its state goes, with a line. Otherwise the stop names what is left and how.
+  if (ML.readState(FOLDER, '--batch')) {
+    const TIDY = require('./lib/tidy.js');
+    const q = read();
+    // queue.archived maps an archived id to its status (lib/queueArchive.js).
+    const all = [...(q.tasks ?? []), ...Object.entries(q.archived ?? {}).map(([k, v]) => ({ id: k, status: typeof v === 'string' ? v : v?.status }))];
+    const b = TIDY.batchStateOf(ML.stateFile(FOLDER, '--batch'), all);
+    if (b?.stale) {
+      ML.clearState(FOLDER, '--batch');
+      console.log(`NB: removed a left-over batch merge state (every task of that batch, ${b.ids.join(', ')}, is done or cancelled).`);
+    } else
+      die(
+        `A batch merge was cut off after its gate (${ML.stateFile(FOLDER, '--batch')}). ` +
+          `${TIDY.batchStateLine(FOLDER, all, { cli: CLI }) ?? `Next: ${CLI} merge --batch --resume.`} Then merge ${id}. Nothing was done.`,
+      );
+  }
   const state0 = ML.readState(FOLDER, id);
   const force = a.includes('--force');
   // A PARTIAL delivery (receive sets delivered_partial, a later finished delivery clears it): merged only with
