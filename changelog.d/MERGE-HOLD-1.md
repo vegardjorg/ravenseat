@@ -1,1 +1,0 @@
-Added: `ravenseat pause --merges` holds only the merges while a push is tested (one MERGE HOLD line, exit 15); everything else keeps running, `pause --merges --off` lifts it, and it ends by itself after 2 hours.

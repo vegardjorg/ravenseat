@@ -1,1 +1,0 @@
-Fixed: a short owner "yes" ("ja", "ok", "som anbefalt") now answers the question right before it: it passes the one owner call on exactly the ids that question asked about, once, instead of being refused and asked again.

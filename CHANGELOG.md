@@ -7,9 +7,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## 0.31.0 (2026-12-16)
 
-**Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. Fewer settings, shorter owner questions, and owner calls that answer with text instead of a dialog.**
+**Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. One proof per push (a green CI run is enough), a merge-only hold while a push is tested, a plain "yes" answers the question before it, and fewer settings.**
 
 ### Changed
+- One proof per push: with push.ciProof on, a green CI run on the exact tip counts even after a red local full run, the pre-push run no longer asks for a second proof, push-check names one cheapest next step, a large batch stays at the standard level, a red full run whose only extra errors are vitest worker timeouts still gets its file rerun, and CI skips the heavy jobs on main for a commit already green on its batch/ branch.
+- Pulse-check names a held task that blocks waiting work, with the unhold command, and a task back from a park with a merge conflict and no agent, with the fix round to start; each once per state.
+- `wait --pulse` takes over from a plain waiter, and ALREADY WAITING names the waiter's mode and the next step.
 - Long output from test runners other than vitest and node:test (pytest, cargo, go, tsc, builds) is now cut to its error lines with context, head and tail, and a pointer to the full log; lockfile changes in the review package's per-file diffs show as one line.
 - Three more settings are fixed and retired (metrics.idleGapMin 5, queue.missionInlineMax 16000, awayLoop.maxHours 10); a leftover key changes nothing and doctor names it in one INFO line.
 - Settings cut B2 (round 1): mission.riskFirst, plans.postCheck, plans.tolerance, shape.nudge, the decisionSignals thresholds and six planChecks switches are no longer settings; their defaults always apply, and doctor names a leftover key in one INFO line.
@@ -29,6 +32,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A `gates` call without one mode and a `handover write` without --from now name the right form in one line, and the exit code list reads in number order.
 
 ### Fixed
+- A short owner "yes" ("ja", "ok", "som anbefalt") now answers the question right before it: it passes the one owner call on exactly the ids that question asked about, once, instead of being refused and asked again.
+- An auto batch that meets a merge hold set while it runs stops before the next merge and runs again after the hold; while merges are held, idle and jammed review tasks whose next step is a merge show as plain lines instead of waking the session.
+- A jammed, unmerged partial delivery that merge would stop on now points at a context round, not at merge.
+- A parked task whose worktree holds only its own track-result.md is brought up to date on its way back, a park whose end time has passed is lifted with the same check, and `merge --batch` names the fix round for a task back from a park with a conflict.
+- A fix round the queue reserves for a task someone picked clears `picked_by`, so its next delivery and the monitor see the task again.
+- The stuck sweep puts a first start that no agent took back to waiting once (no commits, no report, no or an empty worktree), so it no longer holds a run slot.
 - `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
 - A batch merge whose red test is red on the base too now reports BASE-RED and blames no task, instead of blocking each task in turn.
 - A delta review after a gate-red round gets the last review's findings in previous-findings.md (the gate brief goes in previous-gate.md), and says so in one line when there are none.
@@ -57,6 +66,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An owner call now passes on your chat line only when that line is your newest and names every id the call acts on; a stale, used or unnamed line is refused with text instead of a permission dialog, and hand-backs, task notifications and system reminders no longer count as your newest line.
 
 ### Added
+- `ravenseat pause --merges` holds only the merges while a push is tested (one MERGE HOLD line, exit 15); everything else keeps running, `pause --merges --off` lifts it, and it ends by itself after 2 hours.
 - `ravenseat resume --test-level lint` gives a hotfix or fix-round agent the lint rules: lint and its own new or changed test files once at the end, no gates and no other tests.
 - Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
 - The context pack a track starts with now maps Python, Go and Rust files too: public definitions with their line, and test files named the language's way (test_x.py, x_test.go, tests/x.rs).
