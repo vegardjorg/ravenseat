@@ -20,7 +20,9 @@
 //             changed: the hook may be yours on purpose (lib/approvalAsk.js permissionHookFindings).
 //   permissions  PERM-8: OK when Ravenseat's managed rules in .claude/settings.local.json match the Permission prompts
 //             switches; INFO before setup --settings wrote them; WARN per rule removed or changed by hand, or still there
-//             while its switch is off (checkPermissionRules). Tested in lib/__tests__/doctorPermissions.test.ts.
+//             while its switch is off (checkPermissionRules). Tested in lib/__tests__/doctorPermissions.test.ts. The
+//             name is the one the PERM-8 mission set; doctorBaseline.mjs checkBroadPermissions (the shared
+//             .claude/settings.json) uses it too, and its messages name settings.json, these settings.local.json.
 //   away-mode INFO with approvals.mode, whether the owner is away now, and the open queued asks (lib/awayMode.js).
 //   node-modules  WARN when package.json lists dependencies and the main checkout's node_modules is missing, empty, or has
 //             no .bin and none of the packages (FR-51: a worktree removal through a junction emptied it); INFO when the
@@ -91,22 +93,30 @@ export function managedSettingsFile(platform = process.platform, env = process.e
       : '/etc/claude-code/managed-settings.json';
 }
 
-/** The scope of each settingsFiles() entry, in the same order. */
-export const SETTINGS_SCOPES = ['project local', 'project', 'user', 'managed'];
-
-/** The Claude Code settings files that can hold disableAllHooks or hooks, most specific first (scopes: SETTINGS_SCOPES). */
-export function settingsFiles({
+/**
+ * The Claude Code settings files that can hold disableAllHooks or hooks, most specific first, each paired with its
+ * scope ({ scope, file }), so a label never depends on a position in a separate list (EX-S18).
+ */
+export function settingsFileEntries({
   root = MAIN_TREE,
   claude = require('./lib/clients/claude/folder.js').claudeDir(),
   platform = process.platform,
   managed = managedSettingsFile(platform),
 } = {}) {
   return [
-    path.join(root, '.claude', 'settings.local.json'),
-    path.join(root, '.claude', 'settings.json'),
-    path.join(claude, 'settings.json'),
-    managed,
+    { scope: 'project local', file: path.join(root, '.claude', 'settings.local.json') },
+    { scope: 'project', file: path.join(root, '.claude', 'settings.json') },
+    { scope: 'user', file: path.join(claude, 'settings.json') },
+    { scope: 'managed', file: managed },
   ];
+}
+
+/** The scope of each settingsFiles() entry, in the same order (taken from settingsFileEntries, never typed twice). */
+export const SETTINGS_SCOPES = Object.freeze(settingsFileEntries({ root: '', claude: '', managed: '' }).map((e) => e.scope));
+
+/** The paths of settingsFileEntries(), most specific first (scopes: SETTINGS_SCOPES). */
+export function settingsFiles(opts = {}) {
+  return settingsFileEntries(opts).map((e) => e.file);
 }
 
 /** hooks-off: disableAllHooks set in any Claude Code settings file. */
@@ -134,11 +144,14 @@ export function checkDisableAllHooks() {
 
 /**
  * permission-hook: a PermissionRequest hook in a Claude Code settings file (project, project local, user or managed;
- * DH-1) that can answer the guards' questions. `files` are settingsFiles() paths, in its order (SETTINGS_SCOPES).
+ * DH-1) that can answer the guards' questions. `files` are settingsFileEntries() ({ scope, file }) by default; a bare
+ * path (tests, older callers) takes its scope from its place in SETTINGS_SCOPES.
  */
-export function checkPermissionHooks({ root = MAIN_TREE, files = settingsFiles({ root }) } = {}) {
-  const read = files.map((f, i) => {
-    const file = `${SETTINGS_SCOPES[i] ?? 'other'} settings ${f}`;
+export function checkPermissionHooks({ root = MAIN_TREE, files = settingsFileEntries({ root }) } = {}) {
+  const read = files.map((entry, i) => {
+    const f = typeof entry === 'string' ? entry : entry.file;
+    const scope = typeof entry === 'string' ? SETTINGS_SCOPES[i] : entry.scope;
+    const file = `${scope ?? 'other'} settings ${f}`;
     try {
       return { file, settings: JSON.parse(fs.readFileSync(f, 'utf8')) };
     } catch {
@@ -156,10 +169,23 @@ export function checkPermissionHooks({ root = MAIN_TREE, files = settingsFiles({
   ];
 }
 
-/** The Permission prompts groups (lib/settings/permissions.js), each one switch under the master permissions.enabled. */
-export const PERMISSION_GROUPS = Object.freeze(['queueRead', 'queueWork', 'gitLocal', 'folders', 'checkpoints', 'tests']);
+/**
+ * The Permission prompts groups, each one switch under the master permissions.enabled. Taken from the settings rows
+ * (lib/settings/permissions.js ROWS, the list the board and `ravenseat settings` show), so a new group row is checked
+ * here without a second list to keep in step.
+ */
+export const PERMISSION_GROUPS = Object.freeze(
+  require('./lib/settings/permissions.js')
+    .ROWS.map((r) => String(r.key))
+    .filter((k) => k.startsWith('permissions.') && k !== 'permissions.enabled')
+    .map((k) => k.slice('permissions.'.length)),
+);
 const PERMISSION_KINDS = Object.freeze({ allow: 'allow rule', ask: 'ask rule', additionalDirectories: 'working folder' });
-/** WARN rows the permissions row shows before one "and N more" row. */
+/**
+ * WARN rows the permissions row shows before one "and N more" row. Kept on purpose (PERM-8 review): with the master
+ * switch off after setup every managed rule is a row (30 and more), which buries the other doctor rows; the first rows
+ * name the cause and `setup --settings` fixes them all at once.
+ */
 const PERMISSION_ROWS_MAX = 8;
 
 /** A JSON file: { value } | { missing: true } | { error }. */
@@ -177,8 +203,10 @@ function readJsonFile(file) {
   }
 }
 
+// Local on purpose: no lib module exports these (checksCatalog.js and permissionSync.js keep their own unexported
+// copies, and deltaClass.js `strings` is another function that pulls quoted words from source text).
 const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+const strings =(v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
 
 /**
  * permissions (PERM-8, plans/orchestrator-permissions-2026-12-07.md section 7 layer C): do the rules Ravenseat keeps in
@@ -234,7 +262,7 @@ export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = C
       found.push(
         mine.includes(e)
           ? [`${label} ${e} (permissions.${g}) is missing from ${file}: removed or changed by hand`, `${setup} writes it again`]
-          : [`${label} ${e} is not in ${file}: permissions.${g} is on but the rule was never written`, `${setup} writes it`],
+          : [`${label} ${e} is not in ${file}: permissions.${g} is on but the rule is not there (never written by setup, or an own entry of yours removed by hand)`, `${setup} writes it`],
       );
     }
     for (const e of [...new Set(inFile)]) {
@@ -247,11 +275,15 @@ export function checkPermissionRules({ root = GIT_ROOT, folder = FOLDER, cfg = C
         found.push([`${label} ${e} is still in ${file} while ${off}${broad}`, `${setup} removes it (it is recorded as Ravenseat's)`]);
       else if (mine.includes(e))
         found.push([`${label} ${e} is still in ${file} while ${off}; it is not an ask rule Ravenseat writes, so setup leaves it`, `remove it from ${file} by hand if you do not want it`]);
-      else if (g && k !== 'ask')
+      else if (g && k !== 'ask') {
+        // Every switch that must be on for the rule to be wanted: the master and its group (both when both are off).
+        const needed = [!masterOn ? 'permissions.enabled' : null, switches[g] !== true ? `permissions.${g}` : null].filter(Boolean);
+        const turnOn = needed.map((s) => `${CLI} settings set ${s} true`).join(' and ');
         found.push([
           `${label} ${e} is still in ${file} while ${off}${broad}; Ravenseat did not write it (a hand edit, "Yes, and don't ask again" or /fewer-permission-prompts), so ${setup} leaves it`,
-          `remove it from ${file} by hand, or turn the switch on (${CLI} settings set ${off.split(' ')[0]} true)`,
+          `remove it from ${file} by hand, or turn ${needed.length > 1 ? 'both switches' : 'the switch'} on (${turnOn})`,
         ]);
+      }
     }
   }
   if (!found.length) {

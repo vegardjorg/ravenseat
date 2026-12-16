@@ -630,7 +630,9 @@ const STANDARD = Object.freeze({
     'CLAUDE.local.md',
     // Other tools' instruction files (TTM-3): they steer Codex, Cursor, Copilot and other agents the way CLAUDE.md and
     // .claude/ steer Claude. AGENTS.md in any folder (nested ones are read too); copilot-instructions.md by its exact
-    // path, so it stays protected when a project removes .github/.
+    // path, so it stays protected when a project removes .github/. These are defaults, not the floor (CORE_PROTECTED in
+    // lib/mergeGuard.js): a project's protectedPaths { remove } can drop them on purpose, for example a repo whose own
+    // product is AGENTS.md files (EX-S5 review; GEMINI.md and .gemini/ below are on the floor as well).
     'AGENTS.md',
     '.agents/', // agent skills and settings shared across tools
     '**/.agents/',

@@ -47,6 +47,7 @@ const SHA = /^[0-9a-f]{7,40}$/i;
 const KEY = /^[A-Za-z_]\w{0,39}$/;
 
 const isText = (v) => typeof v === 'string' && v.trim() !== '';
+// A local copy like the other lib modules' (no lib module exports one yet; a shared helper is its own refactor).
 const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 
 /**
