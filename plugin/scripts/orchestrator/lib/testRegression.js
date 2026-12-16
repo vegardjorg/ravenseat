@@ -1,0 +1,360 @@
+// =============================================================
+// testRegression.js: the regression check of changed test files at receive (RG-1).
+//
+// Why: a track that owns an existing test file can change an expected value or drop one assertion, and the gates stay
+// green. lib/testWeakening.js flags only whole files on purpose (a single removed assertion is ordinary tidying), so such
+// a change reached review alone. Hashing test files or asking for a "why" log would repeat git, and a track that cheats
+// writes a good reason anyway. The proven practice is regression testing: the OLD test is the specification the base
+// agreed on, so run it against the NEW code.
+//
+// How (cli/merge/receiveChecks.mjs regressionCheck, at receive, beside red on base):
+//   1. The test files the branch MODIFIED (git status M: not added, not deleted; a rename counts as delete plus add, so
+//      --no-renames keeps it out). Only files whose name says they are runnable tests (*.test.*, *.spec.*, test_*.py,
+//      *_test.*), at most MAX_FILES; the rest are listed as not run.
+//   2. A temporary copy of the delivered tip (lib/gateClean.js make, a detached worktree under <dataFolder>/clean-gate,
+//      with the shared folders linked), never the track's worktree, never committed. Each picked file gets its merge-base
+//      text there and runs on its own with the project's test command (tests.runFiles, else gates.redOnBase), all of
+//      them inside the gate budget (baseGate.timeoutSec). The copy is removed in every case.
+//   3. Old file green: the change to it was tidying, one INFO line. Old file red: what the test expects changed. The
+//      WARNING names the failing tests and their first assertion line; a "Regression" section goes in 00-package.md, a
+//      finding log row is written (caught_by test-weakening, excerpt "regression: ..."), and a file with no "Test changes"
+//      line in track-result.md adds reviewer-tests to the review. An old file that cannot run (it imports a removed
+//      helper, a renamed module, the budget ran out) is a "not run: <reason>" line: information, never a red.
+// One fixed behaviour (scope freeze 14.12): always on, a warning only, never a stop, no setting.
+//
+// The parsing and the texts are pure; check() does the I/O through what the caller hands it (git, run, copies), so the
+// test runs it on a fixture repo with no process started. Tested in lib/__tests__/testRegression.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const TW = require('./testWeakening.js');
+
+/** At most this many old files run per delivery; the rest are named as not run. */
+const MAX_FILES = 10;
+/** The budget for all the runs together when baseGate.timeoutSec is not a positive number (the gate budget's default). */
+const DEFAULT_BUDGET_SEC = 900;
+/** The output lines kept per run, for the failing names and the first assertion line. Never stored. */
+const TAIL_LINES = 120;
+/** A file name a test runner runs (helpers and fixtures under a tests folder are test files, but not runnable). */
+const RUNNABLE = /(?:[._-](?:test|spec)\.[^/]+|^test_[^/]+\.py|_test\.[^/.]+)$/i;
+/** Characters a shell could read as code or a variable inside double quotes: such a path never runs (as redOnBase.js). */
+const UNSAFE = /["$`%!\r\n\\]/;
+/** Output that says the old file could not load against the new code: information, not a red. */
+const LOAD_ERRORS = [
+  /Failed to load url/i,
+  /Failed to resolve import/i,
+  /Cannot find module/i,
+  /ERR_MODULE_NOT_FOUND/,
+  /does not provide an export named/i,
+  /No test suite found/i,
+  /No test files found/i,
+  /ModuleNotFoundError/,
+  /ImportError/,
+];
+/** Output that says the command itself could not start. */
+const NO_START = [/is not recognized as an internal or external command/i, /command not found/i];
+
+const stripAnsi = (s) => String(s ?? '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+const clip = (s, n = 200) => {
+  const t = String(s ?? '').trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+const norm = (p) => String(p ?? '').trim().replace(/\\/g, '/');
+
+/**
+ * The modified test files from `git diff --name-status --no-renames <mergeBase>..<tip>`: `files` to run (status M, a
+ * runnable test name, a path the shell cannot misread), `unsafe` (never run). Added and deleted files are never here.
+ */
+function pickModified(nameStatus, extraTestPaths = []) {
+  const files = [];
+  const unsafe = [];
+  for (const line of String(nameStatus ?? '').split(/\r?\n/)) {
+    const [st, ...rest] = line.split('\t');
+    const p = norm(rest.join('\t'));
+    const status = (st ?? '').trim().charAt(0);
+    if (!p || status !== 'M') continue;
+    if (!TW.isTestFile(p, extraTestPaths) || !RUNNABLE.test(p.split('/').pop())) continue;
+    (UNSAFE.test(p) ? unsafe : files).push(p);
+  }
+  return { files, unsafe };
+}
+
+/** The project's test command for named files: tests.runFiles, else gates.redOnBase's command, else null. Pure. */
+function commandOf(config) {
+  const own = config?.tests?.runFiles;
+  if (typeof own === 'string' && own.trim()) return own.trim();
+  const rb = require('./redOnBase.js').setup(config?.gates ?? {});
+  return rb?.command ?? null;
+}
+
+/** The gate budget in seconds (baseGate.timeoutSec), for all the old files together. Pure. */
+function budgetSecOf(config) {
+  const n = Number(config?.baseGate?.timeoutSec);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_BUDGET_SEC;
+}
+
+/**
+ * The failing tests in a runner's output: [{ name, assertion }]. Reads vitest ("FAIL  file > suite > test" then the error
+ * line; "× name" then "→ message"), jest ("● suite › test") and node:test ("not ok 1 - name", "✖ name"). At most 5.
+ */
+function failuresOf(output) {
+  const lines = stripAnsi(output).split(/\r?\n/);
+  const out = [];
+  const seen = new Set();
+  const nextAssertion = (i) => {
+    for (let j = i + 1; j < Math.min(lines.length, i + 12); j += 1) {
+      const t = lines[j].trim();
+      if (!t || /^[⎯-]+$/.test(t)) continue;
+      if (/^(?:FAIL|●|×|✖|not ok)\b/.test(t)) return null;
+      if (/^→\s*/.test(t)) return clip(t.replace(/^→\s*/, ''));
+      if (/(?:Error|expect|Expected|Received|assert)/i.test(t)) return clip(t);
+    }
+    return null;
+  };
+  const add = (name, i) => {
+    const n = clip(name, 160);
+    if (!n || seen.has(n) || out.length >= 5) return;
+    seen.add(n);
+    out.push({ name: n, assertion: nextAssertion(i) });
+  };
+  lines.forEach((raw, i) => {
+    const t = raw.trim();
+    let m = /^FAIL\s+\S+\s+>\s+(.+)$/.exec(t);
+    if (m) return add(m[1].replace(/\s+>\s+/g, ' > '), i);
+    m = /^[×✖✕]\s+(.+?)(?:\s+\(?\d+(?:\.\d+)?\s*ms\)?)?$/.exec(t);
+    if (m) return add(m[1], i);
+    m = /^●\s+(.+)$/.exec(t);
+    if (m && !/Console$/.test(m[1])) return add(m[1].replace(/\s+›\s+/g, ' > '), i);
+    m = /^not ok \d+ - (.+)$/.exec(t);
+    if (m) return add(m[1], i);
+    return undefined;
+  });
+  // Merge the vitest "× name" and "FAIL file > name" forms of the same test: keep the one with an assertion.
+  return out.filter((f) => f.assertion || !out.some((g) => g !== f && g.assertion && g.name.endsWith(f.name)));
+}
+
+/**
+ * One run's result. `r` is { status, timedOut, error, output }. Returns { result: 'green'|'red'|'not-run', reason,
+ * failures }. A load error, a command that cannot start or the budget running out is not-run (information, never red).
+ */
+function classify(r) {
+  const output = stripAnsi(r?.output ?? '');
+  if (r?.timedOut) return { result: 'not-run', reason: 'the gate budget ran out', failures: [] };
+  if (r?.error && typeof r?.status !== 'number') return { result: 'not-run', reason: `the test command could not start (${clip(r.error.message ?? r.error, 120)})`, failures: [] };
+  if (r?.status === 0) return { result: 'green', reason: null, failures: [] };
+  const failures = failuresOf(output);
+  const firstHit = (list) => {
+    for (const line of output.split(/\r?\n/)) if (list.some((re) => re.test(line))) return clip(line, 160);
+    return null;
+  };
+  if (r?.status === 127 || r?.status === 9009 || firstHit(NO_START)) return { result: 'not-run', reason: 'the test command could not start', failures: [] };
+  const load = firstHit(LOAD_ERRORS);
+  // A load error with no named failing test: the old file cannot run against the new code (a removed helper, a renamed
+  // module). With named failures it ran, so the load line was only part of a test's own output.
+  if (load && !failures.some((f) => f.assertion && !LOAD_ERRORS.some((re) => re.test(f.assertion)))) return { result: 'not-run', reason: `the old file cannot load: ${load}`, failures: [] };
+  if (!failures.length) {
+    const any = output.split(/\r?\n/).map((l) => l.trim()).find((l) => /(?:AssertionError|Error:)/.test(l));
+    return { result: 'red', reason: null, failures: [{ name: null, assertion: any ? clip(any) : `exit ${r?.status ?? '?'}` }] };
+  }
+  return { result: 'red', reason: null, failures };
+}
+
+/**
+ * Does the report explain the change to `file`? A line "Test changes: <file> ..." (also as a list item, or "Test change"),
+ * or a list item naming the file under a "Test changes" heading. The file by its path or its name.
+ */
+function explained(file, reportText) {
+  const name = norm(file).split('/').pop();
+  const names = (l) => l.includes(norm(file)) || l.includes(name);
+  let inSection = false;
+  for (const raw of String(reportText ?? '').split(/\r?\n/)) {
+    const l = raw.replace(/\\/g, '/');
+    const head = /^\s*#{1,6}\s+(.*)$/.exec(l);
+    if (head) {
+      inSection = /^test changes?\b/i.test(head[1].trim());
+      continue;
+    }
+    if (/^\s*(?:[-*]\s+)?\**test changes?\**\s*[:|]/i.test(l) && names(l)) return true;
+    if (inSection && /^\s*(?:[-*]|\d+\.)\s+/.test(l) && names(l)) return true;
+  }
+  return false;
+}
+
+/**
+ * The check. Never throws; the copy is removed in every case.
+ * @param {{ root: string, base: string, mergeBase: string, tip: string, files: string[], command: string|null,
+ *   budgetSec?: number, maxFiles?: number, links?: string[], linkFrom?: string[], report?: string|null,
+ *   git?: (args: string[], cwd: string) => {status:number, stdout:string, stderr?:string},
+ *   run?: (command: string, o: {cwd: string, timeoutMs: number}) => {status:number|null, timedOut?:boolean, error?:any, output?:string},
+ *   copies?: object, now?: () => number, at?: string }} o
+ *   root: the repo to copy; base: the copies' folder (<dataFolder>/clean-gate); copies: lib/gateClean.js.
+ * @returns {{ at, tip, command, files: object[], skipped: object[], error: string|null, removed: true|string|null }}
+ */
+function check(o) {
+  const { root, base, mergeBase, tip, command, report = null, links = [], linkFrom = [root], now = Date.now } = o;
+  const git = o.git ?? gitDefault;
+  const run = o.run ?? runDefault;
+  const GC = o.copies ?? require('./gateClean.js');
+  const maxFiles = Number.isInteger(o.maxFiles) && o.maxFiles > 0 ? o.maxFiles : MAX_FILES;
+  const budgetMs = (Number(o.budgetSec) > 0 ? Number(o.budgetSec) : DEFAULT_BUDGET_SEC) * 1000;
+  const all = (o.files ?? []).map(norm).filter(Boolean);
+  const rec = { at: o.at ?? new Date().toISOString(), tip, command, files: [], skipped: [], error: null, removed: null };
+  if (!all.length) return rec;
+  const picked = all.slice(0, maxFiles);
+  rec.skipped = all.slice(maxFiles).map((p) => ({ path: p, reason: `over the cap of ${maxFiles} files` }));
+  const notRun = (reason) => {
+    rec.files = picked.map((p) => ({ path: p, result: 'not-run', reason, failures: [], explained: explained(p, report) }));
+    return rec;
+  };
+  if (!command) return notRun('no test command for named files (tests.runFiles)');
+  if (!mergeBase || !tip) return notRun('no merge base or tip to compare');
+  const made = GC.make({ base, cwd: root, sha: tip });
+  try {
+    if (!made.ok) return notRun(`the temporary copy could not be made: ${made.error}`);
+    if (links.length) {
+      const l = GC.linkShared({ base, name: made.name, folder: made.folder, links, from: linkFrom });
+      if (!l.ok) return notRun(`the temporary copy's shared folders could not be linked: ${l.error}`);
+    }
+    const t0 = now();
+    for (const p of picked) {
+      const entry = { path: p, result: 'not-run', reason: null, failures: [], explained: explained(p, report) };
+      rec.files.push(entry);
+      const old = git(['show', `${mergeBase}:${p}`], root);
+      if (!old || old.status !== 0) {
+        entry.reason = 'the base version could not be read';
+        continue;
+      }
+      const left = budgetMs - (now() - t0);
+      if (left <= 0) {
+        entry.reason = 'the gate budget ran out';
+        continue;
+      }
+      try {
+        fs.writeFileSync(path.join(made.folder, ...p.split('/')), old.stdout);
+      } catch (e) {
+        entry.reason = `the base version could not be written in the copy (${e?.code ?? e?.message ?? e})`;
+        continue;
+      }
+      let r;
+      try {
+        r = run(require('./redOnBase.js').commandFor(command, [p]), { cwd: made.folder, timeoutMs: left });
+      } catch (e) {
+        r = { status: null, error: e };
+      }
+      const c = classify(r);
+      entry.result = c.result;
+      entry.reason = c.reason;
+      entry.failures = c.failures;
+    }
+    return rec;
+  } catch (e) {
+    rec.error = clip(e?.message ?? e);
+    return rec;
+  } finally {
+    if (made.name) {
+      const r = GC.removeCopy({ base, name: made.name, gitCwd: root });
+      rec.removed = r.removed ? true : r.reason ?? 'not removed';
+    }
+  }
+}
+
+function gitDefault(args, cwd) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 26, windowsHide: true });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+function runDefault(command, { cwd, timeoutMs }) {
+  const r = require('./treeRun.js').runBounded(command, { cwd, timeoutMs });
+  const text = `${r?.stdout ?? ''}\n${r?.stderr ?? ''}`.split(/\r?\n/);
+  return { status: r?.status ?? null, timedOut: !!r?.timedOut, error: r?.error ?? null, output: text.slice(-TAIL_LINES).join('\n') };
+}
+
+const red = (rec) => (rec?.files ?? []).filter((f) => f.result === 'red');
+const fname = (f) => (f.name ? `${f.name}: ${f.assertion ?? 'failed'}` : f.assertion ?? 'failed');
+
+/** Does the review need reviewer-tests (a red old file with no Test changes line)? Pure. */
+function needsReviewer(rec) {
+  return red(rec).some((f) => !f.explained);
+}
+
+/** The lines receive prints. Nothing when no existing test file was modified. Pure. */
+function receiveLines(id, rec) {
+  if (!rec || (!rec.files?.length && !rec.skipped?.length && !rec.error)) return [];
+  const lines = [];
+  const green = rec.files.filter((f) => f.result === 'green');
+  if (green.length)
+    lines.push(
+      `INFO regression ${id}: the base version of ${green.map((f) => f.path).join(', ')} passes on the delivered code, so the change to ${green.length === 1 ? 'it' : 'them'} is tidying.`,
+    );
+  for (const f of red(rec))
+    lines.push(
+      `WARNING regression ${id}: the base version of ${f.path} fails on the delivered code, so what the test expects changed: ` +
+        `${f.failures.slice(0, 3).map(fname).join('; ')}.` +
+        (f.explained
+          ? ' track-result.md has a Test changes line for it.'
+          : ' track-result.md has no "Test changes: <file> | <why>" line for it, so reviewer-tests is added to the review.'),
+    );
+  const notRun = [...rec.files.filter((f) => f.result === 'not-run'), ...(rec.skipped ?? [])];
+  if (notRun.length) lines.push(`INFO regression ${id}: not run: ${notRun.map((f) => `${f.path} (${f.reason})`).join('; ')}.`);
+  if (rec.error) lines.push(`INFO regression ${id}: not run: the check stopped (${rec.error}).`);
+  if (rec.removed != null && rec.removed !== true) lines.push(`WARN regression ${id}: the temporary copy was not removed (${rec.removed}); the doctor's sweep tries again.`);
+  return lines;
+}
+
+/** The "Regression" section of 00-package.md (lines), or [] when no old file went red. Pure. */
+function packageSection(rec) {
+  const list = red(rec);
+  if (!list.length) return [];
+  const out = [
+    '',
+    '## Regression',
+    '',
+    `The base version of ${list.length === 1 ? 'this test file' : 'these test files'} fails on the delivered code${rec.command ? ` (\`${rec.command}\`)` : ''}: the track changed what the test expects. Check that the new expectation is the intended behaviour, not a test bent to fit the code.`,
+    '',
+  ];
+  for (const f of list) {
+    out.push(`- \`${f.path}\`${f.explained ? ' (the report has a Test changes line)' : ' (no Test changes line in the report)'}`);
+    for (const x of f.failures.slice(0, 5)) out.push(`  - ${fname(x)}`);
+  }
+  const green = (rec.files ?? []).filter((f) => f.result === 'green');
+  if (green.length) out.push('', `Green on the delivered code (tidying): ${green.map((f) => `\`${f.path}\``).join(', ')}.`);
+  return out;
+}
+
+/** The finding log row for the red old files (lib/findingLog.js input), or null. Only paths and counts, never output. */
+function findingRow({ id, rec }) {
+  const list = red(rec);
+  if (!list.length) return null;
+  const silent = list.filter((f) => !f.explained).length;
+  return {
+    caught_by: 'test-weakening',
+    stage: 'track-gate',
+    severity: 'M',
+    class: 'other',
+    excerpt: `regression: the base version of ${list.length} changed test file${list.length === 1 ? '' : 's'} fails on the delivered code${silent ? ` (${silent} with no Test changes line)` : ''}`,
+    files: list.map((f) => f.path),
+    task: id,
+    rule_hints: { event: 'test-weakening' },
+  };
+}
+
+module.exports = {
+  MAX_FILES,
+  DEFAULT_BUDGET_SEC,
+  TAIL_LINES,
+  pickModified,
+  commandOf,
+  budgetSecOf,
+  failuresOf,
+  classify,
+  explained,
+  check,
+  needsReviewer,
+  receiveLines,
+  packageSection,
+  findingRow,
+};

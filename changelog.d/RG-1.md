@@ -1,0 +1,1 @@
+Added: receive runs the base version of each changed existing test file against the delivered code in a temporary copy; a red old test gives a warning, a Regression section in the review package and a finding row, and adds the tests reviewer when the report has no Test changes line.
