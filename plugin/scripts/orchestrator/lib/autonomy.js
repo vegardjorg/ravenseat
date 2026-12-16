@@ -673,7 +673,7 @@ function takeLock(folder, { now = Date.now() } = {}) {
  * (<lock>.takeover, an exclusive create), and staleness is checked again inside it. Before, a pulse that had seen a
  * stale lock could rename aside the fresh lock another pulse had just written in its place, and a third pulse could
  * then create one too: two holders. Now a second takeover waits for the mutex (it returns false), and a fresh lock is
- * never removed: the only remover is the mutex holder, after it saw the lock stale under the mutex. A plain create
+ * never moved: the only mover is the mutex holder, after it saw the lock stale under the mutex. A plain create
  * can still win between the removal and our create; then that pulse holds the lock and this one returns false.
  * A mutex older than LOCK_STALE_MS (its holder died inside the takeover) is removed and this pulse steps back; the
  * next one takes over. Returns true (held), false (someone else holds it or takes it over) or 'retry' (the lock went).
@@ -699,7 +699,15 @@ function takeOverStale(folder, file, token, now) {
       return 'retry'; // the lock was given back meanwhile: a plain create again
     }
     if (age < LOCK_STALE_MS) return false; // taken over just before us: it stands
-    fs.rmSync(file, { force: true });
+    // Moved aside, not deleted by path: the file stays stale from the second stat to here (no plain create can replace
+    // an existing file, and every other takeover waits on the mutex), so what is moved is the stale lock.
+    const aside = `${file}.${token}.stale`;
+    try {
+      require('./stateFile.js').renameWithRetry(file, aside); // a reader holding it open (Windows) only delays the move
+    } catch {
+      return 'retry'; // given back meanwhile, or still held open: try again
+    }
+    fs.rmSync(aside, { force: true });
     try {
       fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: new Date(now).toISOString(), token }), { flag: 'wx' });
     } catch (e) {

@@ -45,7 +45,7 @@ test('while another pulse takes a stale lock over (its mutex is live), a second 
   assert.equal(fs.readFileSync(path.join(d, `${LOCK}.takeover`), 'utf8'), 'pulse-b');
 });
 
-test('a fresh lock stands, and inside the mutex the lock is checked stale again before it is removed', () => {
+test('a fresh lock stands, and inside the mutex the lock is checked stale again before it is moved', () => {
   const d = temp();
   writeLock(d, 'pulse-b');
   assert.equal(AU.takeLock(d), false);
@@ -57,9 +57,10 @@ test('a fresh lock stands, and inside the mutex the lock is checked stale again 
   const over = src.slice(src.indexOf('function takeOverStale('), src.indexOf('function lockToken('));
   const iMutex = over.indexOf("{ flag: 'wx' }");
   const iStat = over.indexOf('fs.statSync(file)');
-  const iRemove = over.indexOf('fs.rmSync(file');
-  assert.ok(iMutex > 0 && iMutex < iStat && iStat < iRemove, `order: mutex ${iMutex}, stat ${iStat}, remove ${iRemove}`);
-  assert.equal(over.indexOf('fs.rmSync(file'), over.lastIndexOf('fs.rmSync(file'));
+  const iMove = over.indexOf('renameWithRetry(file,');
+  assert.ok(iMutex > 0 && iMutex < iStat && iStat < iMove, `order: mutex ${iMutex}, stat ${iStat}, move ${iMove}`);
+  assert.equal(iMove, over.lastIndexOf('renameWithRetry(file,'));
+  assert.doesNotMatch(over, /fs\.rmSync\(file\b/);
 });
 
 test('a mutex left by a pulse that died inside the takeover is cleared, and the next pulse takes the lock over', () => {
@@ -77,10 +78,10 @@ test('a mutex left by a pulse that died inside the takeover is cleared, and the 
   AU.releaseLock(d);
 });
 
-test('the takeover no longer renames a lock aside (the rename was what moved a fresh lock)', () => {
+test('takeLock moves no lock itself: only takeOverStale does, inside its mutex (an unguarded move moved a fresh lock)', () => {
   const src = fs.readFileSync(path.join(REPO, 'plugin/scripts/orchestrator/lib/autonomy.js'), 'utf8');
-  const take = src.slice(src.indexOf('function takeLock('), src.indexOf('function lockToken('));
+  const take = src.slice(src.indexOf('function takeLock('), src.indexOf('function takeOverStale('));
   assert.ok(take.length > 0);
-  assert.doesNotMatch(take, /renameWithRetry|renameSync|\.stale`/);
-  assert.match(take, /\.takeover`/);
+  assert.doesNotMatch(take, /renameWithRetry|renameSync|rmSync/);
+  assert.match(src.slice(src.indexOf('function takeOverStale(')), /\.takeover`/);
 });
