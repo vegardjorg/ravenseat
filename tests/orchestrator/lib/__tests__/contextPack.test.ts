@@ -169,6 +169,57 @@ describe('buildPack', () => {
   });
 });
 
+// CTX-START-BUDGET-1: the READY start block shares its 15-line / 1,100-character budget across the owned files.
+describe('readyStartBlock budget across owned files', () => {
+  const names = ['alpha', 'bravo', 'charlie'];
+  const text: Record<string, string> = {};
+  for (const n of names) {
+    text[`src/${n}.js`] = [0, 1, 2].map((i) => `export function ${n}Handler${i}(input, options) {}`).join('\n');
+    text[`src/use-${n}.js`] = `import { x } from './${n}.js';\n${[0, 1, 2].map((i) => `const r${i} = ${n}Handler${i}(1, {});`).join('\n')}\n`;
+    text[`tests/${n}.test.ts`] = `import { y } from '../src/${n}.js';\nit('${n}Handler0 works', () => {});\n`;
+  }
+  const read = (p: string) => text[p] ?? null;
+  const mission = names.flatMap((n) => [0, 1, 2].map((i) => `${n}Handler${i}`)).join(' ');
+  const packFor = (owned: string[]) =>
+    CP.buildPack({ track: 'T', owned, read, files: Object.keys(text), grep: () => Object.keys(text), log: () => '' });
+
+  it('keeps the File and Def lines of files 2 and 3 inside the same cap', () => {
+    const owned = names.map((n) => `src/${n}.js`);
+    const lines: string[] = CP.readyStartBlock({ facts: packFor(owned).facts, read, mission, runFiles: 'run {files}', packPath: 'map' });
+    const joined = lines.join('\n');
+    expect(lines.length).toBeLessThanOrEqual(15);
+    expect(joined.length).toBeLessThanOrEqual(1100);
+    for (const n of names) {
+      expect(joined).toMatch(new RegExp(`^File  src/${n}\\.js `, 'm'));
+      expect(joined).toContain(`Def   src/${n}.js:1  function ${n}Handler0(input, options) {}`);
+    }
+    expect(joined).toMatch(/more lines not shown/);
+    expect(lines[lines.length - 1]).toBe('Map   map');
+    // Each file's lines stay together, in the owned order.
+    const at = names.map((n) => lines.findIndex((l) => l.startsWith(`File  src/${n}.js`)));
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('gives a one-file task the same block as before', () => {
+    const lines: string[] = CP.readyStartBlock({ facts: packFor(['src/alpha.js']).facts, read, mission, mainOnly: ['q'.repeat(600)], runFiles: 'run {files}', packPath: 'map' });
+    expect(lines).toEqual(ONE_FILE_BEFORE);
+  });
+});
+
+// The block the old (single-pass) cut gave for this one-file case, recorded before the change.
+const ONE_FILE_BEFORE: string[] = [
+  'Root  src/ (all paths relative to the worktree root)',
+  `Main tree only (missing here, read by absolute path): ${'q'.repeat(600)}`,
+  'File  src/alpha.js 3 lines',
+  'Def   src/alpha.js:1  function alphaHandler0(input, options) {}',
+  'Use   src/use-alpha.js:2  const r0 = alphaHandler0(1, {});',
+  'Def   src/alpha.js:2  function alphaHandler1(input, options) {}',
+  'Test  tests/alpha.test.ts:2  alphaHandler0 works',
+  'Run   run tests/alpha.test.ts',
+  '+3 more lines not shown (cap; the map has the rest)',
+  'Map   map',
+];
+
 describe('writeContextPack on this repo', () => {
   it('writes context-pack.md in the track folder and records the time', async () => {
     const root = path.resolve(__dirname, '..', '..', '..', '..');
