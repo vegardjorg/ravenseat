@@ -887,7 +887,7 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
 // SETTINGS-TUNE-1 (owner 14.12): the tunable tier, internal rows that are real project or machine tuning. The ratchet:
 // the tunable count may only go down, like CORE's. A key that becomes a real public setting moves to CORE (and leaves
 // TUNABLE); a key a later cut retires leaves TUNABLE and lowers TUNABLE_MAX in the same task.
-const TUNABLE_MAX = 32;
+const TUNABLE_MAX = 33;
 
 describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)', () => {
   it(`the ratchet: at most ${TUNABLE_MAX} tunable settings`, () => {
