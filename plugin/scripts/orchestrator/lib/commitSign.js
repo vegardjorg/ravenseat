@@ -64,7 +64,8 @@ function readSigning({ cwd = process.cwd(), env = process.env, prefix = [], run 
 /**
  * The first two lines of git's output that speak of signing, or the last non-empty line. Pure. GIT-SIGN-1 review L1:
  * gpg names the key's owner (`skipped "Name <mail>": No secret key`); the mail address and the name before it are
- * replaced, so the line can go into an error text and a log.
+ * replaced, so the line can go into an error text and a log; so are a quoted user ID with no mail and the user name in a
+ * home-folder path.
  */
 function signingDetail(text) {
   const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -72,6 +73,11 @@ function signingDetail(text) {
   return (hits.length ? hits.join('; ') : lines[lines.length - 1] ?? '')
     .replace(/"[^"\n]*<[^<>\s]+@[^<>\s]+>"/g, '"<key owner>"')
     .replace(/<[^<>\s]+@[^<>\s]+>/g, '<mail>')
+    // KS-S7 security review L2: a quoted user ID with no mail, and the user name in a home-folder path (an ssh-format
+    // signing error shows the key file: C:\Users\<name>\.ssh\..., /home/<name>/..., /Users/<name>/...).
+    .replace(/\b(skipped|user ID)\s+"(?!<key owner>")[^"\n]*"/gi, '$1 "<key owner>"')
+    .replace(/\b([A-Za-z]:[\\/]+Users[\\/]+)[^\\/"'\s]+/gi, '$1<user>')
+    .replace(/(^|[\s"'(=:])(\/(?:home|Users)\/)[^/"'\s]+/g, '$1$2<user>')
     .replace(/:$/, '')
     .slice(0, 240);
 }
