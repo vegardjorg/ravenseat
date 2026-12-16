@@ -78,13 +78,13 @@ describe('PG-2 shapeQuestion', () => {
     expect(q?.text).toMatch(/D-0001/);
   });
 
-  it('off gives nothing at all; always-shape shapes without asking', () => {
-    expect(G.shapeQuestion({ tasks: 20 }, G.gateSetup({ shape: { nudge: 'off' } }))).toBeNull();
-    const q = G.shapeQuestion({ tasks: 6 }, G.gateSetup({ shape: { nudge: 'always-shape' } }));
-    expect(q?.mode).toBe('always-shape');
+  // SETTINGS-CUT-B2: shape.nudge is retired; a leftover off or always-shape still gives the offer.
+  it('a leftover shape.nudge is ignored: always the offer', () => {
+    expect(G.shapeQuestion({ tasks: 20 }, G.gateSetup({ shape: { nudge: 'off' } }))?.mode).toBe('offer');
+    expect(G.shapeQuestion({ tasks: 6 }, G.gateSetup({ shape: { nudge: 'always-shape' } }))?.mode).toBe('offer');
   });
 
-  it('a wrong value in the config falls back to the default; the retired shape.threshold is ignored', () => {
+  it('a wrong value in the config falls back to the default; the retired shape keys are ignored', () => {
     expect(G.gateSetup({ shape: { nudge: 'yes', threshold: -2 }, plans: { readyCheck: 'hard', decisionNote: 'x' } })).toEqual(
       { nudge: 'offer', threshold: 5, readyCheck: 'advisory' },
     );

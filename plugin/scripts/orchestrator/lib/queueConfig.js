@@ -518,10 +518,10 @@ const STANDARD = Object.freeze({
   // kind zone). mode: advisory (the default: the notes go into the mission, the task starts), block (an "ask" becomes an
   // owner question before the start; off by default since it stops work) or off.
   planReview: { mode: 'advisory', classes: ['D+'] },
-  // The mission's optional blocks (DR-2): riskFirst = a task's `risk_first` (the riskiest assumption) is checked first,
-  // and a zone task without one is told to prove the choice can be reversed. The block appears only when it applies.
-  // toolCatalog (tc1): the "Tools here" block (missionText.js toolCatalog), on: about 150 tokens that spare denied npx tries.
-  mission: { riskFirst: true, toolCatalog: true },
+  // The mission's optional blocks. toolCatalog (tc1): the "Tools here" block (missionText.js toolCatalog), on: about
+  // 150 tokens that spare denied npx tries. The riskiest-assumption block (DR-2, lib/riskFirst.js) is always on since
+  // SETTINGS-CUT-B2 (mission.riskFirst in RETIRED_SETTINGS); it appears only when it applies.
+  mission: { toolCatalog: true },
   // Door and blast radius (MS-1, lib/mergeDanger.js) are always shown since SETTINGS-CUT-B (lib/doorShow.js).
   // The checks before a task starts (PS-1..4, lib/startChecks.js), each a WARNING or NOTE only, never a stop (so all on):
   // missionPaths = paths the mission names outside owned_files / shared_patch / reads (add and start), emptyOwnership = a
@@ -533,13 +533,9 @@ const STANDARD = Object.freeze({
   // "Owned files:" statement against owned_files (PS-5, OWN-1): warn (one line at add and start), refuse (add stops
   // with the same line; for a repo where every unowned file is a merge stop) or off. warn: the one PS check that can
   // stop is opt-in.
+  // Since SETTINGS-CUT-B2 only ownershipProse is a setting here; the other checks are fixed at the values above
+  // (RETIRED_SETTINGS planChecks.*).
   planChecks: {
-    missionPaths: true,
-    emptyOwnership: true,
-    sizeNotSet: true,
-    ownerQuestionCount: true,
-    maxTaskMin: 180,
-    criteriaClasses: ['D', 'D+'],
     ownershipProse: 'warn',
   },
   // The checks at receive that hold the track's word against the record (lib/receiveClaims.js), each a WARN line in the
@@ -574,13 +570,8 @@ const STANDARD = Object.freeze({
   //                     opens when stage 1 is done. offer (default): /add-to-queue offers it as the recommended answer
   //                     for a gated plan; always: stages a gated plan without asking; off: queues it all, as before.
   //                     The rest waits for one owner answer, which stops work, so it is never applied without a choice.
-  //   postCheck         PG-6 (lib/planPostCheck.js): a plan whose queue tasks are all done gets a row in Statistics
-  //                     (size estimate against the tasks and fix rounds, estimate against the measured time, the cost)
-  //                     and, only when its decision section has a success measure, one owner question PC-<plan>
-  //                     ("Met, partly, not met?") that holds no task. true (default); false: neither.
-  //   tolerance         TOL-1 (lib/planTolerance.js): a plan in flight whose tasks plus fix rounds, or cost, pass this
-  //                     factor x its size registers one owner question TOL-<plan>; its unstarted tasks wait on it.
-  //                     1.5 (default); 0: off.
+  //   The plan follow-up (PG-6, lib/planPostCheck.js, always on) and the plan tolerance (TOL-1, lib/planTolerance.js,
+  //   factor 1.5) are fixed since SETTINGS-CUT-B2 (plans.postCheck and plans.tolerance in RETIRED_SETTINGS).
   //   devilsAdvocate    PG-7 (lib/devilsAdvocate.js): /plans offers a challenger run on the decision section of an XL or
   //                     zone plan (three objections and the cheapest test, appended under the section). false
   //                     (default): no offer; it costs one agent run per use, and the premortem lines come first.
@@ -589,15 +580,12 @@ const STANDARD = Object.freeze({
     inboxAutoApply: false,
     readyCheck: 'advisory',
     checkpoint: 'offer',
-    postCheck: true,
-    tolerance: 1.5,
     devilsAdvocate: false,
   },
-  // The shape-first question (PG-2, lib/planGate.js): when a request with no plan entry splits into more than
-  // 5 tasks (fixed since SETTINGS-CUT-A2), or meets an accepted sensitive zone, /add-to-queue asks once: shape it first (recommended), the
-  // smallest version first, or all now. nudge: offer (default: the question, never a stop), always-shape (shape
-  // without asking first; the user can still decline) or off (as before). `ravenseat plan shape --tasks <n>` prints it.
-  shape: { nudge: 'offer' },
+  // The shape-first question (PG-2, lib/planGate.js): when a request with no plan entry splits into more than 5 tasks,
+  // or meets an accepted sensitive zone, /add-to-queue asks once: shape it first (recommended), the smallest version
+  // first, or all now. Never a stop. The threshold is fixed since SETTINGS-CUT-A2 and the offer since SETTINGS-CUT-B2
+  // (shape.nudge in RETIRED_SETTINGS). `ravenseat plan shape --tasks <n>` prints it.
   // Read guard (hook-read-guard.mjs): in addition to the built-in lists.
   readGuard: {
     // false = no read denials at all (auto-loaded files, large and long files) and no read hint; privatePaths read:false
@@ -737,11 +725,11 @@ const STANDARD = Object.freeze({
   // first assertion or only logs is one more part of the same warning. On: text only, 0 tokens, never a stop; false = off.
   testWeakening: { enabled: true, focusStop: true, findingLog: true, silentSkip: true, testPaths: [], markers: [] },
   // Decision signals at receive (lib/decisionSignals.js, phase 1 of the question level study): a new package, a migration
-  // or schema file, at least deleteMin deleted non-test files, and unstated choices (a change of at least bigDiffLines
-  // lines without Assumptions, or owner question text with ownerQuestions=0). One SIGNALS line, a record on the task,
-  // one time log row per delivery and rows in "Decided for you". On by default: read from the diff receive already has,
-  // no tokens, never a stop. false = none of it.
-  decisionSignals: { enabled: true, deleteMin: 3, bigDiffLines: 300 },
+  // or schema file, at least 3 deleted non-test files, and unstated choices (a change of at least 300 lines without
+  // Assumptions, or owner question text with ownerQuestions=0; both thresholds fixed since SETTINGS-CUT-B2). One SIGNALS
+  // line, a record on the task, one time log row per delivery and rows in "Decided for you". On by default: read from
+  // the diff receive already has, no tokens, never a stop. false = none of it.
+  decisionSignals: { enabled: true },
   // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs) is always on at 3 repeats since SETTINGS-CUT-B.
   // The local test run log (scripts/test-runs.mjs, TC-1) is always on since SETTINGS-CUT-B (testRuns.log retired;
   // RAVENSEAT_TEST_RUNS=off still turns it off).
@@ -1427,6 +1415,19 @@ const RETIRED_SETTINGS = Object.freeze({
   'metrics.idleGapMin': '5',
   'queue.missionInlineMax': '16000',
   'awayLoop.maxHours': '10',
+  // SETTINGS-CUT-B2 (phase 2, bundle B2): plan, scope and catalog advice.
+  'mission.riskFirst': 'on (the block shows only for a risk_first value or a zone)',
+  'decisionSignals.deleteMin': '3',
+  'decisionSignals.bigDiffLines': '300',
+  'plans.postCheck': 'on',
+  'plans.tolerance': '1.5',
+  'shape.nudge': 'offer',
+  'planChecks.missionPaths': 'on',
+  'planChecks.emptyOwnership': 'on',
+  'planChecks.sizeNotSet': 'on',
+  'planChecks.ownerQuestionCount': 'on',
+  'planChecks.maxTaskMin': '180',
+  'planChecks.criteriaClasses': 'D and D+ (a K task that is visual, touches security or is over 60 minutes too)',
 });
 
 /**
@@ -1464,10 +1465,9 @@ function plansView(cfg = config()) {
     readyCheck: ['off', 'advisory', 'block'].includes(own.readyCheck) ? own.readyCheck : std.readyCheck,
     // PG-4 (lib/checkpoint.js checkpointSetup has the same fallback)
     checkpoint: ['off', 'offer', 'always'].includes(own.checkpoint) ? own.checkpoint : std.checkpoint,
-    // PG-6 (lib/planPostCheck.js postCheckSetup has the same fallback): on unless a real false
-    postCheck: typeof own.postCheck === 'boolean' ? own.postCheck : std.postCheck,
-    // TOL-1 (lib/planTolerance.js toleranceSetup has the fallback): a factor of 0 or more, 0 is off
-    tolerance: require('./planTolerance.js').toleranceSetup({ plans: own }).factor,
+    // PG-6 and TOL-1: fixed since SETTINGS-CUT-B2 (the board still reads both fields)
+    postCheck: true,
+    tolerance: require('./planTolerance.js').toleranceSetup().factor,
     // PG-7 (lib/devilsAdvocate.js setup): only a real true turns it on, since a run costs an agent
     devilsAdvocate: own.devilsAdvocate === true,
   };

@@ -5,7 +5,7 @@
 // Locks: (1) add warns about a path the mission names outside the task's files, about a D task with no owned_files and
 // about a D task without content_min, and the task is added anyway; (2) such a D task is stored with content_min null
 // (the estimate still counts 30) and start says the size is a guess, and repeats the warnings; (3) with the
-// planChecks settings off, add is as before: no lines, and content_min 30 is stored.
+// the retired planChecks switches (SETTINGS-CUT-B2) left in a config change nothing.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -159,12 +159,13 @@ describe('the checks before a task starts, at add and start', () => {
     }
   });
 
-  it('with the settings off, add says nothing and stores 30 as before', () => {
+  // SETTINGS-CUT-B2: the switches are retired; a leftover false changes nothing.
+  it('with leftover switches off, add still warns and stores no size', () => {
     const p = setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, criteriaClasses: [] } });
     const r = p.run('add', '--json', JSON.stringify(dTask()));
     expect(r.code, r.error).toBe(0);
-    expect(r.out).not.toContain('WARNING: D1');
-    expect(p.tasks()[0].content_min).toBe(30);
+    expect(r.out).toContain('WARNING: D1');
+    expect(p.tasks()[0].content_min).toBeNull();
   });
 
   // PLAN-1 smoke: the base branch's file list reaches the add check through the CLI (the logic is unit tested in

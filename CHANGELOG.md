@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - Three more settings are fixed and retired (metrics.idleGapMin 5, queue.missionInlineMax 16000, awayLoop.maxHours 10); a leftover key changes nothing and doctor names it in one INFO line.
+- Settings cut B2 (round 1): mission.riskFirst, plans.postCheck, plans.tolerance, shape.nudge, the decisionSignals thresholds and six planChecks switches are no longer settings; their defaults always apply, and doctor names a leftover key in one INFO line.
 
 ## 0.30.0 (2026-12-16)
 

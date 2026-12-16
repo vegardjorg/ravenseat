@@ -137,12 +137,13 @@ describe('the plan follow-up in the CLI', () => {
     expect(run(['plan', 'postcheck']).out).toMatch(/PL-SM-1 no size: no estimate/);
   });
 
-  it('plans.postCheck false: no question and no rows', () => {
+  // SETTINGS-CUT-B2: plans.postCheck is retired; a leftover false changes nothing.
+  it('a leftover plans.postCheck false is ignored: the question still comes', () => {
     config = join(folder, 'queue.config.json');
     writeFileSync(config, JSON.stringify({ plans: { postCheck: false } }));
     done('EX-1');
     done('EX-2');
-    expect(readQueue().question['PC-PL-EX-1']).toBeUndefined();
-    expect(json(['plan', 'postcheck'])).toMatchObject({ on: false, rows: [] });
+    expect(readQueue().question['PC-PL-EX-1']).toBeDefined();
+    expect(json(['plan', 'postcheck']).on).toBe(true);
   });
 });
