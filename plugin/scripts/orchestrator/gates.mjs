@@ -805,7 +805,13 @@ if (precheck) process.exit(await precheckMode());
  */
 function git(...a) {
   return GF.run(cwd, a, (list) => {
-    const r = spawnSync('git', ['-C', cwd, ...list], { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true });
+    // core.quotepath=off: the precheck's path lists (diff --name-only, ls-files) print a non-ASCII name plainly, not
+    // C-quoted, so it matches the file on disk (GATE-23). Added here, not in `a`, so GF's cache keys stay the same.
+    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', ...list], {
+      encoding: 'utf8',
+      maxBuffer: 64 << 20,
+      windowsHide: true,
+    });
     return r.status === 0 ? r.stdout : null;
   });
 }

@@ -957,7 +957,8 @@ async function writeContextPack(o) {
         if (!done) (done = true), resolve(v);
       };
       try {
-        const child = spawn('git', args, { cwd: o.root, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        // core.quotepath=off: git grep -l prints a non-ASCII path plainly, not C-quoted (GATE-23).
+        const child = spawn('git', ['-c', 'core.quotepath=off', ...args], { cwd: o.root, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
         const timer = setTimeout(() => {
           child.kill();
           finish(null);
@@ -982,7 +983,8 @@ async function writeContextPack(o) {
   const stopAt = t0 + limit;
   // Later git calls run inside buildPack, after the importer scan, on what is left of the time limit.
   const gitSync = (args, ms) => {
-    const r = spawnSync('git', args, {
+    // core.quotepath=off: the ls-files and log --name-only lists print a non-ASCII path plainly (GATE-23).
+    const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
       cwd: o.root,
       encoding: 'utf8',
       windowsHide: true,
