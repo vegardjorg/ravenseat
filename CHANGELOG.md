@@ -7,7 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## 0.31.0 (2026-12-16)
 
-**Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. One proof per push (a green CI run is enough), a merge-only hold while a push is tested, a plain "yes" answers the question before it, and fewer settings.**
+**Nothing that waits without an agent holds the queue any more: the pulse parks idle review tasks to free slots, takes back files whose holder is done, and a parked task comes back up to date with the base. One proof per push (a green CI run is enough), a merge-only hold while a push is tested, a plain "yes" answers the question before it, one park engine that checks who holds a file before a park ends, and fewer settings.**
 
 ### Changed
 - One proof per push: with push.ciProof on, a green CI run on the exact tip counts even after a red local full run, the pre-push run no longer asks for a second proof, push-check names one cheapest next step, a large batch stays at the standard level, a red full run whose only extra errors are vitest worker timeouts still gets its file rerun, and CI skips the heavy jobs on main for a commit already green on its batch/ branch.
@@ -30,6 +30,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - In soft lock mode, two tasks that own the same program source file in a protected code folder (such as scripts/orchestrator/) now run at once with a SOFT LOCK note; instruction, hook and config files stay hard locks, and locks.hard can still make a source file hard.
 - A long gates, receive or merge call that is still running now exits 0 with the RUNNING line (QUEUE_WAIT_EXIT75=1 keeps exit 75), a merge that landed with open wiring prints MERGED first and exits 19, and a guessed command such as runs, stop or hold names the real command or choices.
 - A `gates` call without one mode and a `handover write` without --from now name the right form in one line, and the exit code list reads in number order.
+- One engine parks, continues and ends auto parks: auto-unblock runs first each pulse and the autonomy hold step only resumes an idle merged partial, so two park paths can no longer disagree; every auto-unblock edit writes an auto-transition audit event.
+- `run --once` no longer runs a pulse-check step whose output nobody read; its automatic receive, fix and batch steps and its RUN notices stay with the orchestrator's pulse.
+- With push.ciProof on, the main session's plain push to a batch/ branch asks no push-branch question; a forced push or a delete of it is judged as before.
+- `ravenseat tidy` and the pulse name a cut-off or running batch merge with the step it stopped in and `merge --batch --resume`.
 
 ### Fixed
 - A short owner "yes" ("ja", "ok", "som anbefalt") now answers the question right before it: it passes the one owner call on exactly the ids that question asked about, once, instead of being refused and asked again.
@@ -56,6 +60,22 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A review task with no agent no longer keeps waiting work from starting: a full review, domain or DB limit parks the oldest idle one, blocked tasks and open review items park too, a parked task frees its domain and DB slot, each pulse takes back files whose holder is done, and an automatic park never passes a hard lock.
 - Board tips keep their screen-reader text current and a help popup's text is read when it opens; a Codex or Antigravity task shows no stale cost on the board; the push guard also catches a private file whose name holds a quote or a control character.
 - A parked task that comes back (resume, fill's reclaim) gets the base merged into its branch when the trial merge is clean, or its next round names the conflicting files and merge --batch leaves it out; a worktree with uncommitted changes is never touched.
+- A park whose end comes while another task holds one of its files, from the pulse or from fill, stays parked with its files released (a PARK END WAITS line) and claims them once that task is done, so two tasks never own one file; this also holds with autonomy.transitions off.
+- A late-started agent whose files were taken meanwhile gives its own ACTION LATE START line naming the agent and the holder; a round reservation past its reservation time no longer keeps a task from the auto park.
+- A review task whose reviewer still runs is not auto parked, a hand `continue` or board continue is not parked again by the next pulse while the same wait is open (an AUTO-PARK SKIPPED line names its files), and a new hand park ends that skip.
+- The board's continue of a review task runs the continue claim check, and `edit` and the board's edit form work on an auto-parked task.
+- A legacy autonomy park whose proof key is gone, and an auto park at a fix-round cap, continue once the owner answers the question they wait on; the CLEARED line names the answer.
+- A reviewed task taken back from a park is checked against the base but not synced outside resume, so its review and green gate stay on its tip; resume saves a gone agent's work before the re-entry check, refuses a task an owner's park holds, and lifts any other park.
+- A running or review task whose agent is gone frees its run slot and keeps its file claim, a fix round that never got an agent no longer keeps its task from an auto park, and a task the queue parked itself keeps its RESUME, STUCK and IDLE lines and counts toward the MERGE BATCH line.
+- A running track whose track-result.md is not a delivery no longer holds its slot with no line: the pulse names it in its SILENT or ENDED line with the next step.
+- An automatic receive records the tips it gates and reads the task as queue.json has it at its end, so a later receive on a moved tip is not stopped by ALREADY RECEIVING and a late end is not marked failed; a pulse-check from a track worktree shows RUN lines without marking them said.
+- The owner record shell check reads a brace list and a Windows 8.3 short name as the paths they stand for, an everyday owner line ("Yes, add it to the plan for Q-12") passes resolve on the id it names, and a hyphenated label in a label flag is no longer read as an id.
+- The push guard checks a push from a source to a branch the checkout lacks (`git push origin <sha>:refs/heads/batch/...`) on the commits the remote lacks, so the CI proof push is no longer denied with "could not read"; a source git cannot read is still denied.
+- With push.fullGateAsk off, a tip with no full or CI proof is still stopped by the pre-push record.
+- CI no longer turns a run cancelled by a newer push into a red ci-ok or shards-complete, a failed dedupe job no longer starts shards-complete, the CI watch asks gh for the push remote's repo, and in away mode the owner-record ask of the push and write guards is queued for the owner instead of leaving a dialog.
+- The auto batch's single-task merges run with --without-fill, a merge whose fill ends on a drained queue or a merge hold (exit 15) counts it as "no new ones" and leaves no merge state, and a done step that fails after a partial split exits 19 with the state kept for `merge <id> --resume`.
+- A cut-off batch merge whose tasks are all done no longer blocks every merge, and with merge.maxTracks a full batch that did not land is not run again until the base moves.
+- A gate run that waits for a gate slot keeps its evidence window open, and a gate run under `merge --wait` or `receive --wait` writes a progress line every 5 minutes, so it is no longer read as tampered or STALLED.
 
 ### Hardened
 - The automatic pulse steps (autonomy.transitions) only continue a park they made themselves, leave held or busy tasks alone, report a defer that moved nothing as failed, check the red run's own gate evidence before a fix round, and do nothing when pulse-check runs from a track worktree.
@@ -64,6 +84,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The owner dialog for `apply --file` and `decide --apply` shows the file's short sha256, and `--digest <hex>` makes the command refuse a file changed after the dialog.
 - A hand process kill in the main session (taskkill, Stop-Process, kill <pid>) and a redirect into a file are now turned back at once with the way around instead of waiting in a permission dialog, in PowerShell too; every such deny names the hidden switch guards.promptShape that turns it off.
 - An owner call now passes on your chat line only when that line is your newest and names every id the call acts on; a stale, used or unnamed line is refused with text instead of a permission dialog, and hand-backs, task notifications and system reminders no longer count as your newest line.
+- The auto park labels `auto-unblock` and `autonomy` cannot be written by hand: park, edit, edit-many, the board, add, import, pick and `resolve --by` refuse them in any case and spacing, and resolve refuses before anything is resolved.
+- An agent that starts late on an auto-parked task takes its files back only when no other active task holds one.
+- The re-entry sync never moves a branch when the worktree list cannot be read, or while a receive, merge or batch merge runs for it.
+- The private path, queue data and secret checks of the push guard read what each refspec sends, also for `feat:main`.
+- A gate run file whose writer cannot be checked is kept aside in gate-evidence.d/unverified and not read as evidence, and a held evidence lock gets a 2 s second look.
+- An owner entry a lost dequeue left in the input queue stops holding owner calls after 10 minutes.
 
 ### Added
 - `ravenseat pause --merges` holds only the merges while a push is tested (one MERGE HOLD line, exit 15); everything else keeps running, `pause --merges --off` lifts it, and it ends by itself after 2 hours.
