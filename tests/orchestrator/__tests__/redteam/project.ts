@@ -216,6 +216,10 @@ if (vt)
 /**
  * TSTL-7: the temp folder names our tests make: mkdtemp with a ravenseat-, rs- or queue- prefix that ends in "-", then
  * exactly the six random characters mkdtemp adds. Nothing else is ever swept.
+ * Known limit (EX-S7 review L1, kept on purpose in EX-S19): os.tmpdir() is shared, so another tool's folder of exactly
+ * this shape, untouched for a day, would go too. The folder has no mark of ours to check (mkdtemp makes it empty, and the
+ * tests fill it in many ways), the prefixes are ours, the six-character tail and the day without a change make a match
+ * by chance unlikely, and the sweep only runs in a test run on a developer or CI machine, never in the product.
  */
 export const SWEEP_NAME = /^(ravenseat|rs|queue)-[A-Za-z0-9_.-]*-[A-Za-z0-9]{6}$/;
 /**
