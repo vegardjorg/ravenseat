@@ -39,6 +39,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The context pack a track starts with now maps Python, Go and Rust files too: public definitions with their line, and test files named the language's way (test_x.py, x_test.go, tests/x.rs).
 - Every automatic pulse decision (act, noop or skip) is logged with its reason in auto-transitions.log.jsonl, a new skip prints `AUTO SKIP <id> (<step>): <reason>` once, and `ravenseat autonomy [--task] [--since] [--skips] [--json]` shows the decisions with the mode, state file health and lock holder
 - Pulse-check says `STALL <n> min` when nothing in the queue has moved for `stall.minutes` (default 20) while work could run, and `ravenseat idle-ok --reason "<why>"` silences it until the state changes.
+- Receive runs the base version of each changed existing test file against the delivered code in a temporary copy; a red old test gives a warning, a Regression section in the review package and a finding row, and adds the tests reviewer when the report has no Test changes line.
 
 ## 0.30.0 (2026-12-16)
 

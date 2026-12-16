@@ -1,6 +1,7 @@
 // =============================================================
 // cli/merge/receiveChecks.mjs: the checks receive runs on a delivery: the gate and done command step (receiveEvidence, with
-// its red paths: a fix round or an owner question), red on base, the secret scan of the track's commits (opt-in,
+// its red paths: a fix round or an owner question), red on base, the regression check of changed test files (RG-1,
+// lib/testRegression.js), the secret scan of the track's commits (opt-in,
 // secretScan.atReceive, off by default), the reuse and
 // scope notes, the design choices' check rules, and the control file and outside-the-CLI config warnings.
 //
@@ -20,7 +21,8 @@
 // Tested in: __tests__/redteam/redOnBase-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
 //   __tests__/catalogChecksFlow.test.ts, __tests__/redteam/controlFiles-cli.test.ts, __tests__/queueDoneCheck.test.ts,
 //   __tests__/queueGateBroken.test.ts, __tests__/queueAttempt.test.ts, lib/__tests__/scopeNotes.test.ts,
-//   __tests__/redteam/fixPlateau-cli.test.ts (RCV-1), lib/__tests__/receiveDedup.test.ts (RCV-DEDUP-1).
+//   __tests__/redteam/fixPlateau-cli.test.ts (RCV-1), lib/__tests__/receiveDedup.test.ts (RCV-DEDUP-1),
+//   lib/__tests__/testRegression.test.ts (RG-1).
 // =============================================================
 
 import fs from 'node:fs';
@@ -970,6 +972,63 @@ export function redOnBaseCheck(o, { branch, pin = null }) {
     files: base.map((b) => ({ path: b.path, base: b.ok ? 'green' : 'red' })),
     skipped: [...tests.slice(set.maxFiles), ...unsafe],
   });
+}
+
+/**
+ * The regression check (RG-1, lib/testRegression.js): the merge-base version of each existing test file the branch
+ * modified runs against the delivered tip, in a temporary copy (never the track's worktree), with the project's test
+ * command inside the gate budget. Prints its lines; a red old file writes a finding log row (once per delivery) and, with
+ * no "Test changes" line in the report, adds reviewer-tests to `reviewerList` and `reviewers` (the caller's lists, so
+ * the package and the prompts get it). Always on, a warning only, never a stop. Returns { record, section } or null
+ * when no existing test file was modified; `section` is the "Regression" part of 00-package.md ([] when none went red).
+ */
+export function regressionCheck(o, { branch, pin = null, report = null, reviewerList = null, reviewers = null }) {
+  const TR = require('./lib/testRegression.js');
+  const tip = tipFor(branch, pin?.tip);
+  const mb = (pin?.mergeBase ?? git(['merge-base', BASE, tip]) ?? '').trim();
+  if (!tip || !mb) return null;
+  const { files, unsafe } = TR.pickModified(gitLarge(['diff', '--name-status', '--no-renames', `${mb}..${tip}`]), CONFIG.testWeakening?.testPaths ?? []);
+  if (!files.length && !unsafe.length) return null;
+  const GC = require('./lib/gateClean.js');
+  const DC = require('./lib/doneCheck.js');
+  // The old test runs the track's code: the scrubbed environment, the process guard and the git-surface watch, as in
+  // red on base above.
+  const spawn = require('./lib/gateEnv.js').trackCodeSpawn(process.env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: CONFIG.root });
+  const run = (command, { cwd, timeoutMs }) => {
+    const watch = GB.watch(FOLDER, cwd);
+    const r = DC.runDoneWhen({
+      command,
+      cwd,
+      timeoutSec: Math.max(1, Math.ceil(timeoutMs / 1000)),
+      tailLines: TR.TAIL_LINES,
+      spawn,
+      processGuard: { cfg: CONFIG, folder: FOLDER, kind: 'done', track: o.id },
+    });
+    const tamper = watch.finish();
+    if (tamper) console.log(`WARNING: the regression check of ${o.id} changed the git surface: ${tamper}`);
+    return { status: r.exit, timedOut: r.timedOut, error: null, output: (r.tail ?? []).join('\n') };
+  };
+  const record = TR.check({
+    root: GIT_ROOT,
+    base: path.join(FOLDER, GC.FOLDER),
+    mergeBase: mb,
+    tip,
+    files,
+    command: TR.commandOf(CONFIG),
+    budgetSec: TR.budgetSecOf(CONFIG),
+    links: require('./lib/orchestratorHelp.js').trackLinks(CONFIG.sharedLinks),
+    linkFrom: [GIT_ROOT, CONFIG.root].filter(Boolean),
+    report,
+    run,
+  });
+  record.skipped.push(...unsafe.map((p) => ({ path: p, reason: 'a path the shell could misread' })));
+  for (const l of TR.receiveLines(o.id, record)) console.log(l);
+  if (TR.needsReviewer(record) && Array.isArray(reviewerList) && !reviewerList.some((x) => x.type === 'reviewer-tests')) {
+    reviewerList.push({ type: 'reviewer-tests', fixed: false, reasons: ['an old test file fails on the new code with no Test changes line (regression check)'] });
+    if (Array.isArray(reviewers) && !reviewers.includes('reviewer-tests')) reviewers.push('reviewer-tests');
+  }
+  require('./lib/findingSources.js').record(() => [TR.findingRow({ id: o.id, rec: record })], { once: true });
+  return { record, section: TR.packageSection(record) };
 }
 
 // ---- The secret scan at receive (H5, lib/secretScan.js scanRange) ---------------------------------------------------
