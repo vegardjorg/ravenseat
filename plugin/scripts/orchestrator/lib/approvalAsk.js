@@ -606,7 +606,12 @@ function jsonFileText(file, sum, fallback) {
 /** PERM-10: what a `decide --apply <file>` round approves (ids and answers cut to 40 characters, never a note). */
 const answerFileText = (file) =>
   jsonFileText(file, (j) => require('./queueDecisions.js').answerSummary(j), 'an answer file the guard could not read');
-/** PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only). */
+/**
+ * PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only).
+ * Known limit (PERM-APPLY-1 review): the dialog reads the file when it asks and cli/decide.mjs cmdApply reads it again
+ * when it runs (the same for `decide --apply`), so a write between the two runs what the owner did not see. Binding the
+ * run to the shown content needs a digest the command checks (follow-up task APPLY-DIGEST-1, outside this module).
+ */
 const opsFileText = (file) =>
   jsonFileText(file, (j) => require('./opsBatch.js').opsSummary(j), 'an operations file the guard could not read');
 
