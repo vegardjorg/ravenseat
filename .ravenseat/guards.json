@@ -1221,6 +1221,28 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-32",
+      "title": "Permission groups read with the written-rules record",
+      "explain": "Every read of the Permission prompts groups in force must include permissions-managed.json, so a switch turned off by hand while its allow rules remain still asks on an override.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": null,
+        "class": "access-control",
+        "area": null
+      },
+      "command": "node --test tests/guards/gate-22.test.mjs",
+      "task": "GATE-22",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
