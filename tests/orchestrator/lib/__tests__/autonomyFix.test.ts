@@ -178,6 +178,16 @@ describe('round 1 only, and only the red as it is now', () => {
     expect(one(task(), facts({ reds: [red({ entry: quickRed({ tampered: true }) })] })).kind).toBe('skip');
     expect(one(task({ gate_check: { ok: false, kind: 'quick', tip: TIP, timed_out: true } }), facts()).kind).toBe('skip');
   });
+  it('cicd-RV31: a red entry not written by the gate runner, of another setup, legacy, or for another commit', () => {
+    expect(one(task(), facts({ reds: [red({ entry: quickRed({ writer: 'someone' }) })] })).reason).toMatch(/not trusted/);
+    expect(one(task(), facts({ reds: [red({ entry: quickRed({ setup_hash: 'other' }) })] })).reason).toMatch(/not trusted/);
+    const legacy = quickRed();
+    delete (legacy as Record<string, unknown>).writer;
+    expect(one(task(), facts({ reds: [red({ entry: legacy })] })).reason).toMatch(/not trusted/);
+    expect(one(task(), facts({ reds: [red({ entry: quickRed({ sha: BASE }) })] })).reason).toMatch(/another commit/);
+    // The clean case still sends the round.
+    expect(one(task(), facts()).kind).toBe('fix');
+  });
   it('PARTIAL, owner questions, no gate-red block or not in review', () => {
     expect(one(task({ delivered_partial: true }), facts()).kind).toBe('skip');
     expect(one(task({ result: { status: 'DONE', ownerQuestions: 1 } }), facts()).kind).toBe('skip');
