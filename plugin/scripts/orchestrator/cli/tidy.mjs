@@ -43,6 +43,18 @@ function tasks() {
   }
 }
 
+/**
+ * TIDY-STALE-1: the tasks a merge-state file is judged by: the queue and its archive (a task done long ago is archived;
+ * its leftover file is still a leftover). A broken archive means the queue alone (the file of an unknown task stays).
+ */
+function stateTasks() {
+  try {
+    return require('./lib/queueArchive.js').withArchive({ tasks: tasks() }, FOLDER).tasks ?? [];
+  } catch {
+    return tasks();
+  }
+}
+
 /** The scan options from the config, shared with doctor, the board and tidy.afterMerge. */
 export function tidyOptions(extra = {}) {
   const minAge = Number(CONFIG.tidy?.minAgeHours);
@@ -87,6 +99,10 @@ function printPicture(p, { demo, sizes = true }) {
   for (const b of p.branches) console.log(`  ${b.name}`);
   console.log(`Demo folders: ${t.demos} (${st(t.demoBytes)}), not worktrees; removed only with --demo --execute`);
   if (demo) for (const d of p.demos) console.log(`  ${d.path} (${st(d.bytes, d.capped)})`);
+  // TIDY-STALE-1: leftovers in the data folder (merge state of a finished task, an empty lock folder).
+  const states = p.stateFiles ?? [];
+  console.log(`Leftover state files and empty lock folders in the data folder: ${states.length}`);
+  for (const x of states) console.log(`  ${x.name} (${x.kind}: ${x.why})`);
   const c = p.cleanCopies;
   console.log(
     c.count
@@ -134,7 +150,7 @@ function tidyOne(target, execute, unlockAgentLocked = false) {
 export async function cmdTidy() {
   // TIDY-LOCK-1: the detached child a merge starts (lib/tidy.js startAutoSweep); its marker was written by the parent.
   if (a.includes('--auto-sweep')) {
-    for (const line of T.runAutoSweep(tidyOptions({ unlockAgentLocked: true }))) console.log(line);
+    for (const line of T.runAutoSweep(tidyOptions({ unlockAgentLocked: true, stateTasks: stateTasks() }))) console.log(line);
     return;
   }
   const execute = a.includes('--execute');
@@ -144,7 +160,7 @@ export async function cmdTidy() {
   const demo = a.includes('--demo');
   const yes = a.includes('--yes');
   // TIDY-FAST-1: no folder sizes by default (a walk of up to 400k files per worktree); --sizes asks for them.
-  const picture = T.scan(tidyOptions({ sizes: a.includes('--sizes'), unlockAgentLocked }));
+  const picture = T.scan(tidyOptions({ sizes: a.includes('--sizes'), unlockAgentLocked, stateTasks: stateTasks() }));
   if (a.includes('--json')) {
     console.log(JSON.stringify(picture, null, 2));
     return;
@@ -154,14 +170,15 @@ export async function cmdTidy() {
     console.log(`\nNothing was changed. To remove what can go: ${CLI} tidy --execute${picture.totals.demos ? ` (demo folders: ${CLI} tidy --demo --execute)` : ''}`);
     return;
   }
-  const count = demo ? picture.totals.demos : picture.totals.worktrees + picture.totals.branches;
+  const count = demo ? picture.totals.demos : picture.totals.worktrees + picture.totals.branches + (picture.totals.stateFiles ?? 0);
   if (!count) {
     console.log('\nNothing to remove.');
     return;
   }
   const what = demo
     ? `${picture.totals.demos} demo folder(s)`
-    : `${picture.totals.worktrees} worktree(s) and ${picture.totals.branches} branch(es) with no worktree, plus the branches of the removed worktrees (git branch -d)`;
+    : `${picture.totals.worktrees} worktree(s) and ${picture.totals.branches} branch(es) with no worktree, plus the branches of the removed worktrees (git branch -d)` +
+      `${picture.totals.stateFiles ? `, and ${picture.totals.stateFiles} leftover state file(s) or empty lock folder(s)` : ''}`;
   if (!yes) {
     if (!process.stdin.isTTY) {
       console.log(`\nNothing was deleted: there is no terminal to ask in. Add --yes to remove ${what}.`);
@@ -172,7 +189,7 @@ export async function cmdTidy() {
       return;
     }
   }
-  const r = T.execute(tidyOptions({ demo, unlockAgentLocked }));
+  const r = T.execute(tidyOptions({ demo, unlockAgentLocked, stateTasks: stateTasks() }));
   console.log(`\nRemoved: ${r.removed.length}`);
   for (const x of r.removed) console.log(`  ${x.kind}: ${x.name}`);
   console.log(`Kept: ${r.skipped.length}`);

@@ -1,0 +1,1 @@
+Fixed: `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
