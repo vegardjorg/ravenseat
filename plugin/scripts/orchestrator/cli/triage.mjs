@@ -99,19 +99,16 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
     // TOKEN-12: the judged base sha and mission version go into the agent's message (the request tag), so
     // `triage <id> --compare` reads them back from the log instead of the HEAD at compare time.
     const judged = { head, mission: TI.missionVersion(o, queue, { missionMtimeMs: missionMtimeMs(o) }) };
-    const { planReview, agent } = T.triageStep({ ...s, id: o.id }, prompt, { judged });
-    fs.writeFileSync(
-      prompt,
-      T.triagePrompt(o, {
-        reason: s.reason,
-        base: BASE,
-        head,
-        missionText: m.error ? `(${m.error})` : m.text,
-        missionPath: m.path,
-        ravenseat: CLI,
-        planReview,
-      }) + '\n',
-    );
+    // cicd-RV19: the prompt text and the agent come from one pure call (lib/queueTriage.js triageStepFile, tested there).
+    const { agent, text } = T.triageStepFile(o, s, prompt, {
+      base: BASE,
+      head,
+      judged,
+      missionText: m.error ? `(${m.error})` : m.text,
+      missionPath: m.path,
+      ravenseat: CLI,
+    });
+    fs.writeFileSync(prompt, text);
     agents.push(agent);
     lines.push(`  ${o.id}: ${s.reason}. Prompt ${prompt}`);
   }
@@ -165,6 +162,10 @@ function compareTriage(id) {
   if (!o) die(`Unknown task ${id}`);
   const cmd = `${CLI} triage ${id} --verdict <${T.VERDICTS.join('|')}> --note "<its note>"`;
   if (!file || !fs.existsSync(file)) return [`TRIAGE-COMPARE ${id}: manual: no transcript for agent ${agentId ?? '?'}.`, `  Record by hand: ${cmd}`];
+  // A --transcript file named for another agent than --agent is refused (review of TOKEN-12: the agent id must match).
+  const fileAgent = TR.agentOfFile(path.basename(file));
+  if (agentId && fileAgent && fileAgent !== agentId)
+    return [`TRIAGE-COMPARE ${id}: manual: the transcript is agent ${fileAgent}'s, not ${agentId}.`, `  Record by hand: ${cmd}`];
   // The role from the meta file next to the transcript (as cli/cost.mjs reads it); missing or unreadable: unknown.
   let role = null;
   try {
@@ -180,7 +181,7 @@ function compareTriage(id) {
     r = TI.compare({
       queue,
       id,
-      agentId: agentId ?? TR.agentOfFile(path.basename(file)),
+      agentId: agentId ?? fileAgent,
       role,
       rows: transcriptRowsOf(TR, E, file),
       entries: E,
@@ -192,7 +193,7 @@ function compareTriage(id) {
   } catch (e) {
     return [`TRIAGE-COMPARE ${id}: manual: the transcript could not be read (${e.message}).`, `  Record by hand: ${cmd}`];
   }
-  return TI.compareLines(r, { id, agentId: agentId ?? TR.agentOfFile(path.basename(file)), cli: CLI });
+  return TI.compareLines(r, { id, agentId: agentId ?? fileAgent, cli: CLI });
 }
 
 /** `ravenseat triage` (the usage is at the top of queue.mjs). */

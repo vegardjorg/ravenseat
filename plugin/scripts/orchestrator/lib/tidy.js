@@ -25,6 +25,9 @@
 //     of their own, removed only with --demo --execute, by the same link rules.
 //   * Stale clean-gate copies (GOS-1, <dataFolder>/clean-gate): GOS-1 is not built yet, so this only counts what is
 //     there and never deletes it (cleanCopies). The removal belongs to GOS-1's own sweep (pid and age rules).
+//   * TIDY-STALE-1: merge-state-<id>.json of a done or cancelled task and empty lock folders in the data folder
+//     (staleStateFiles), removed by execute() and the sweep. The age rule reads the newest file, not a folder's mtime
+//     (lastChangedMs).
 //
 // tidyWorktree() is the one-worktree form (`tidy --worktree <path>`, FR-18): the same rules without the age rule.
 // sweepAfterMerge() (TIDY-AUTO) is execute() after a merge: every rule including the age rule, git status only of
@@ -204,18 +207,63 @@ function gitdirOf(wt) {
   }
 }
 
+/** TIDY-STALE-1: the most entries the age walk reads before it falls back to the folder's own mtime. */
+const AGE_WALK_CAP = 50_000;
+
 /**
- * Last activity: the worktree folder itself and its HEAD and logs/HEAD (checkout and commit). Not the index: a plain
- * git status rewrites it (the same rule as cleanup-worktree.mjs lastChangedMs).
+ * Last activity: the worktree's HEAD and logs/HEAD (checkout and commit) and the newest FILE in it outside .git and
+ * any link (the shared node_modules junction and every other junction or symlink are never entered). Not the index (a
+ * plain git status rewrites it, the same rule as cleanup-worktree.mjs lastChangedMs) and not a folder's own mtime:
+ * TIDY-STALE-1 (owner 14.12, 20 merged worktrees days old kept as "changed recently") found that the folder's mtime moves
+ * whenever an entry is added or removed in it: prepare-track making its node_modules junction, a sweep that removed the
+ * junction and then kept the folder, a deleted temp file. None of those is work in the worktree.
+ * `since` (ms): stop at the first file at or after it (the caller only asks "newer than since?"). Over AGE_WALK_CAP
+ * entries the folder's own mtime counts too (the old rule: on the safe side, it may keep a worktree, never remove one).
  */
-function lastChangedMs(wt) {
+function lastChangedMs(wt, { since = Infinity, skip = [], cap = AGE_WALK_CAP } = {}) {
   const gd = gitdirOf(wt);
   let max = 0;
-  for (const k of [wt, ...(gd ? [path.join(gd, 'HEAD'), path.join(gd, 'logs', 'HEAD')] : [])]) {
+  for (const k of gd ? [path.join(gd, 'HEAD'), path.join(gd, 'logs', 'HEAD')] : []) {
     try {
       max = Math.max(max, fs.statSync(k).mtimeMs);
     } catch {
       // not there
+    }
+  }
+  if (max >= since) return max;
+  const skipped = new Set(['.git', ...skip.map((s) => String(s).toLowerCase())]);
+  const stack = [wt];
+  let seen = 0;
+  while (stack.length) {
+    const dir = stack.pop();
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const p = path.join(dir, name);
+      if (skipped.has(path.relative(wt, p).split(path.sep).join('/').toLowerCase())) continue;
+      if (++seen > cap) {
+        try {
+          return Math.max(max, fs.statSync(wt).mtimeMs);
+        } catch {
+          return max;
+        }
+      }
+      let st;
+      try {
+        st = fs.lstatSync(p);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) stack.push(p);
+      else if (st.mtimeMs > max) {
+        max = st.mtimeMs;
+        if (max >= since) return max;
+      }
     }
   }
   return max;
@@ -276,6 +324,7 @@ function scan(o) {
   const sizes = o.sizes === 'removable' ? 'removable' : o.sizes !== false;
   const minAgeHours = Number.isFinite(Number(o.minAgeHours)) ? Number(o.minAgeHours) : 3;
   const now = o.now ?? Date.now();
+  const sharedLinks = sharedLinksOf(o.sharedLinks);
   const git = gitIn(main);
   const list = gitIn(main)(['worktree', 'list', '--porcelain']);
   if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
@@ -356,7 +405,12 @@ function scan(o) {
       // change or any other untracked file still counts.
       const harmless = (l) => f.merged && l.startsWith('?? ') && ignoreUntracked.has(l.slice(3).trim().replace(/^"|"$/g, ''));
       f.dirty = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)).length : -1;
-      f.recent = minAgeHours > 0 && now - lastChangedMs(w.path) < minAgeHours * 3600e3;
+      // TIDY-STALE-1: the age walk only for a worktree every other rule lets go (recent is the last reason in keepReason,
+      // so the reason is the same), and it stops at the first file inside the age window.
+      if (minAgeHours > 0 && keepReason({ ...f, recent: false }) === null) {
+        const since = now - minAgeHours * 3600e3;
+        f.recent = lastChangedMs(w.path, { since, skip: sharedLinks }) >= since;
+      }
     }
     f.reason = keepReason(f);
     f.removable = f.reason === null;
@@ -398,6 +452,8 @@ function scan(o) {
   }
 
   const cleanCopies = cleanCopiesIn(o.dataFolder, { sizes });
+  // TIDY-STALE-1: merge-state files of finished tasks and empty lock folders in the data folder.
+  const stateFiles = staleStateFiles({ dataFolder: o.dataFolder, tasks: o.stateTasks ?? o.tasks, now });
   const removable = worktrees.filter((w) => w.removable);
   const totals = {
     worktrees: removable.length,
@@ -406,8 +462,89 @@ function scan(o) {
     branches: branches.length,
     demos: demos.length,
     demoBytes: demos.reduce((n, d) => n + d.bytes, 0),
+    stateFiles: stateFiles.length,
   };
-  return { worktrees, branches, demos, cleanCopies, totals };
+  return { worktrees, branches, demos, cleanCopies, stateFiles, totals };
+}
+
+/** TIDY-STALE-1: the task statuses whose merge state is over (nothing is left to resume). */
+const FINISHED = new Set(['done', 'cancelled']);
+/** A merge-state file younger than this stays, whatever its task says (a merge that is writing it now). */
+const STATE_MIN_AGE_MS = 10 * 60 * 1000;
+/** The data folder's lock folders (lib/queueLock.js and the per-file locks, e.g. gate-evidence.json.lock). */
+const LOCK_DIR = /\.(lock|lockState)$/;
+
+/**
+ * TIDY-STALE-1 (owner 14.12): what is left over in the data folder, read only.
+ *   merge state  merge-state-<id>.json whose task is done or cancelled (in the queue or its archive), older than
+ *                STATE_MIN_AGE_MS. A green merge removes its own (lib/mergeLock.js clearState); a merge that stopped keeps
+ *                it for --resume, and when the task is closed another way after that (set done, cancel), nobody did.
+ *                A task the queue does not know (or the batch key) keeps its file: it may still be resumed.
+ *   empty lock   a lock folder (*.lock, *.lockState) with nothing in it, older than lockMaxAgeMs (queueLock STALE_AGE_MS,
+ *                60 s: the age at which a lock without a readable holder is free anyway). An empty folder is no holder
+ *                (queueLock: a holder between mkdir and its token, or a release Windows refused); removing it is what
+ *                the next taker would do.
+ * @returns {{ kind: 'merge state'|'empty lock', path: string, name: string, why: string }[]}
+ */
+function staleStateFiles({ dataFolder, tasks = [], now = Date.now(), lockMaxAgeMs = null } = {}) {
+  if (!dataFolder) return [];
+  let names;
+  try {
+    names = fs.readdirSync(dataFolder);
+  } catch {
+    return [];
+  }
+  const maxAge = Number.isFinite(lockMaxAgeMs) ? lockMaxAgeMs : require('./queueLock.js').STALE_AGE_MS;
+  // The file name keeps only [A-Za-z0-9._-] of the id (lib/mergeLock.js stateFile).
+  const fileId = (id) => String(id).replace(/[^A-Za-z0-9._-]/g, '_');
+  const status = new Map();
+  for (const t of Array.isArray(tasks) ? tasks : []) if (t?.id != null) status.set(fileId(t.id), String(t.status ?? ''));
+  const out = [];
+  for (const name of names) {
+    const p = path.join(dataFolder, name);
+    let st;
+    try {
+      st = fs.lstatSync(p);
+    } catch {
+      continue;
+    }
+    const m = /^merge-state-(.+)\.json$/.exec(name);
+    if (m && st.isFile()) {
+      const s = status.get(m[1]);
+      if (FINISHED.has(s) && now - st.mtimeMs >= STATE_MIN_AGE_MS) out.push({ kind: 'merge state', path: p, name, why: `task ${m[1]} is ${s}` });
+      continue;
+    }
+    if (LOCK_DIR.test(name) && st.isDirectory() && !st.isSymbolicLink() && now - st.mtimeMs >= maxAge) {
+      let inside;
+      try {
+        inside = fs.readdirSync(p);
+      } catch {
+        continue;
+      }
+      if (!inside.length) out.push({ kind: 'empty lock', path: p, name, why: `an empty lock folder, ${Math.round((now - st.mtimeMs) / 1000)} s old` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes what staleStateFiles found: a merge-state file with rm, an empty lock folder with a NON-recursive rmdir (it
+ * refuses a folder a holder wrote its token into since the scan, so a live lock is never removed).
+ * @returns {{ removed: { kind: string, name: string }[], skipped: { kind: string, name: string, reason: string }[] }}
+ */
+function removeStaleStateFiles(found) {
+  const removed = [];
+  const skipped = [];
+  for (const x of found ?? []) {
+    try {
+      if (x.kind === 'empty lock') fs.rmdirSync(x.path);
+      else fs.rmSync(x.path, { force: true });
+      removed.push({ kind: x.kind, name: x.name });
+    } catch (e) {
+      skipped.push({ kind: x.kind, name: x.name, reason: e.code ?? String(e.message) });
+    }
+  }
+  return { removed, skipped };
 }
 
 /**
@@ -669,6 +806,10 @@ function execute(o) {
       if (d.ok) removed.push({ kind: 'branch', name: b.name });
       else skipped.push({ kind: 'branch', name: b.name, reason: `git branch -d refused: ${d.error.split('\n')[0]}` });
     }
+  // TIDY-STALE-1: the merge-state files of finished tasks and the empty lock folders (data folder files, no links).
+  const s = removeStaleStateFiles(picture.stateFiles);
+  removed.push(...s.removed);
+  skipped.push(...s.skipped);
   return { removed, skipped, stopped };
 }
 
@@ -745,7 +886,8 @@ function sweepAfterMerge(o) {
   const r = execute({ ...o, demo: false, lazyStatus: true, unlockAgentLocked: o.unlockAgentLocked !== false });
   const trees = r.removed.filter((x) => x.kind === 'worktree');
   const branches = r.removed.filter((x) => x.kind === 'branch');
-  writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: true, worktrees: trees.length, branches: branches.length, stopped: r.stopped ?? null }, marker);
+  const states = r.removed.filter((x) => x.kind === 'merge state' || x.kind === 'empty lock');
+  writeSweepMarker(o.dataFolder, { at: new Date(now).toISOString(), done: true, worktrees: trees.length, branches: branches.length, stateFiles: states.length, stopped: r.stopped ?? null }, marker);
   const out = [];
   if (trees.length || branches.length) {
     const names = trees.slice(0, 5).map((x) => x.name).join(', ');
@@ -754,6 +896,7 @@ function sweepAfterMerge(o) {
         `${names ? ` (${names}${trees.length > 5 ? ', ...' : ''})` : ''}.`,
     );
   }
+  if (states.length) out.push(`Tidy sweep: ${states.length} leftover merge-state file(s) or empty lock folder(s) removed (${states.slice(0, 5).map((x) => x.name).join(', ')}).`);
   if (r.stopped) out.push(`Tidy sweep: stopped: ${r.stopped}. The merge stands; run tidy by hand to look.`);
   return out;
 }
@@ -864,6 +1007,10 @@ module.exports = {
   ACTIVE,
   DEMO_NAME,
   IGNORE_UNTRACKED,
+  STATE_MIN_AGE_MS,
+  lastChangedMs,
+  staleStateFiles,
+  removeStaleStateFiles,
   parseWorktrees,
   linksInside,
   folderSize,

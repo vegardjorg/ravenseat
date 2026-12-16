@@ -187,4 +187,71 @@ describe('entries.js (TOKEN-12): agentId on a row and the role in the meta file'
     expect(E.agentTypeOf({})).toBeNull();
     expect(E.agentTypeOf(null)).toBeNull();
   });
+
+  it('review of TOKEN-12 (L2): another plugin\'s prefix stays, so its "triage" agent never passes the role check', () => {
+    expect(E.agentTypeOf({ agentType: 'otherplugin:triage' })).toBe('otherplugin:triage');
+    expect(E.agentTypeOf({ agentType: 'RAVENSEAT:Triage' })).toBe('triage');
+    expect(run({ role: E.agentTypeOf({ agentType: 'otherplugin:triage' }) }).reasons[0]).toMatch(/role is otherplugin:triage/);
+  });
+});
+
+// Review of TOKEN-12 (reviewer#2 L1, L3 and gap L3): the recorded check, the agent id and which part is the answer.
+describe('compare: review fixes of TOKEN-12', () => {
+  const recordedLater = { triage: { verdict: 'ready', at: '2026-12-15T10:30:00.000Z' } };
+
+  it('an answer already recorded stays "recorded" after main moved or the mission version changed (no needless re-triage)', () => {
+    expect(run({ queue: queueOf(recordedLater), head: MOVED }).outcome).toBe('recorded');
+    expect(run({ queue: queueOf(recordedLater), missionVersion: VERSION + 60_000 }).outcome).toBe('recorded');
+    // A verdict older than the answer is no record of it: the moved base still asks again.
+    expect(run({ queue: queueOf({ triage: { verdict: 'ready', at: '2026-12-15T09:00:00.000Z' } }), head: MOVED }).outcome).toBe('retriage');
+  });
+
+  it('the given agent id must be in the rows: rows without agentId, or no id given, are manual', () => {
+    const bare = (r: Record<string, unknown>) => ({ ...r, agentId: undefined });
+    const r = run({ rows: [bare(start()), bare(handback('TRIAGE ready'))] });
+    expect(r.outcome).toBe('manual');
+    expect(r.reasons[0]).toMatch(new RegExp(`no row of the transcript carries agent ${AGENT}`));
+    expect(run({ agentId: null }).reasons[0]).toMatch(/another agent|no agent id/);
+    expect(run({ agentId: null, rows: [bare(start()), bare(handback('TRIAGE ready'))] }).reasons[0]).toMatch(/no agent id/);
+  });
+
+  it('the last handback is the answer, even with assistant text after it; the text counts only without a handback', () => {
+    const after = { type: 'assistant', agentId: AGENT, timestamp: '2026-12-15T10:06:00.000Z', message: { content: [{ type: 'text', text: 'Done, handed back.' }] } };
+    const r = run({ rows: [start(), handback('TRIAGE ready\nFits.'), after] });
+    expect(r.outcome).toBe('import');
+    expect(r.note).toBe('Fits.');
+    expect(r.answerAt).toBe(Date.parse('2026-12-15T10:05:00.000Z'));
+    const a = TI.readAnswer([start(), after], E);
+    expect(a.answer).toBe('Done, handed back.');
+  });
+});
+
+// cicd-RV19 (review gap of TOKEN-18): what fill's writeTriageSteps writes and starts comes from triageStepFile, so the
+// plan review part reaches both the prompt file and the agent's message with the same budget.
+describe('triageStepFile: the prompt and the agent of one triage step', () => {
+  const zone = { id: 'D-0001', title: 'Sign-in', reason: 'Sessions are hard to migrate.', why: 'files', detail: 'src/auth/a.ts' };
+  const o = () => queueOf().tasks[0];
+  const judged = { head: SHA, mission: VERSION };
+
+  it('a plan step: the PLANREVIEW checklist in the prompt and 1,600 characters in both, with the request tag', () => {
+    const s = T.triageStepFile(o(), { id: 'TK-1', reason: 'old', plan: true, zones: [] }, 'C:\\s\\triage-TK-1.md', { base: 'main', head: SHA, judged });
+    expect(s.planReview).toEqual({ zones: [] });
+    expect(s.text).toMatch(/PLANREVIEW ok/);
+    expect(s.text).toMatch(/At most about 1,600 characters\./);
+    expect(s.text.endsWith('\n')).toBe(true);
+    expect(s.agent).toMatchObject({ id: 'TK-1', subagent_type: T.TRIAGE, prompt: 'C:\\s\\triage-TK-1.md' });
+    expect(s.agent.message).toMatch(/at most approx\. 1,600 characters \(the TRIAGE and the PLANREVIEW part\)\./);
+    expect(s.agent.message).toContain(`[triage-request task=TK-1 base=${SHA} mission=${VERSION}]`);
+  });
+
+  it('a zone step gives 2,000 in both; a plain step 800 and no plan review part', () => {
+    const z = T.triageStepFile(o(), { id: 'TK-1', reason: 'old', plan: true, zones: [zone] }, 'p.md', { base: 'main' });
+    expect(z.text).toMatch(/At most about 2,000 characters\./);
+    expect(z.agent.message).toMatch(/2,000 characters/);
+    const plain = T.triageStepFile(o(), { id: 'TK-1', reason: 'old', plan: false }, 'p.md', { base: 'main' });
+    expect(plain.planReview).toBeNull();
+    expect(plain.text).not.toMatch(/PLANREVIEW/);
+    expect(plain.text).toMatch(/At most about 800 characters\./);
+    expect(plain.agent.message).toMatch(/at most approx\. 800 characters\.$/);
+  });
 });

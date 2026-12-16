@@ -10,4 +10,8 @@ node scripts/orchestrator/queue.mjs triage <id> [--verdict ...] --plan ok|notes|
       in block mode (planReview.mode) becomes the owner question planreview-<id>. A note without file:line counts as ok.)
 node scripts/orchestrator/queue.mjs triage <id> --prompt [--scratchpad <folder>]   (writes triage-<id>.md again and
                                                                prints the agent line)
+node scripts/orchestrator/queue.mjs triage <id> --compare --agent <agent id> [--transcript <file>]
+     (compare only, writes nothing: reads the triage agent's logged answer and prints what --verdict would record and
+      the judged base sha, or that the reply is old (re-triage), already recorded, or must be recorded by hand. The role
+      must be triage and the transcript's rows must carry the agent id. --compare wins over --verdict in one call.)
 The transcripts: ~/.claude/projects/<repo-slug>/<session>/subagents/agent-<id>.jsonl (QUEUE_TRANSCRIPTS overrides).

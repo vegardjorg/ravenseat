@@ -379,6 +379,18 @@ function triageStep(step, promptPath, { judged = null } = {}) {
 }
 
 /**
+ * cicd-RV19: what cli/triage.mjs writeTriageSteps writes and starts for one step, pure (the CLI only writes `text` to
+ * `promptPath`). The SAME planReview goes to the prompt (triagePrompt) and the agent's message (triageMessage), so the
+ * PLANREVIEW checklist and its larger answer budget never part. `o` the task, `step` a triageCandidates entry.
+ * @returns {{ planReview: object|null, agent: object, text: string }}
+ */
+function triageStepFile(o, step, promptPath, { base, head = null, judged = null, missionText = null, missionPath = null, ravenseat = 'ravenseat' } = {}) {
+  const { planReview, agent } = triageStep({ ...step, id: o.id }, promptPath, { judged });
+  const text = triagePrompt(o, { reason: step.reason, base, head, missionText, missionPath, ravenseat, planReview }) + '\n';
+  return { planReview, agent, text };
+}
+
+/**
  * The triage prompt file: the task, its mission and owned files, and the answer format. `missionText` is the mission
  * (the file's text when the mission is a path); `head` the base branch's commit the check is against.
  */
@@ -488,6 +500,7 @@ module.exports = {
   ANSWER_ROWS,
   ROW_CHARS,
   triageStep,
+  triageStepFile,
   triagePrompt,
   verdictStatistics,
   whenText,

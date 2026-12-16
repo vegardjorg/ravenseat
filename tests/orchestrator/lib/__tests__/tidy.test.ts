@@ -50,6 +50,28 @@ function link(at: string, target: string) {
   else fs.symlinkSync(target, at, 'dir');
 }
 
+/**
+ * Makes a worktree old as a whole: its folder, its HEAD and logs/HEAD and every file in it (never through a link).
+ * TIDY-STALE-1: the age rule reads the newest file, so aging only the folder and HEAD no longer makes it old.
+ */
+function ageTree(wt: string, when: Date) {
+  const m = fs.readFileSync(path.join(wt, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m);
+  const gd = path.resolve(wt, (m as RegExpMatchArray)[1].trim());
+  for (const f of [path.join(gd, 'HEAD'), path.join(gd, 'logs', 'HEAD')]) if (fs.existsSync(f)) fs.utimesSync(f, when, when);
+  const stack = [wt];
+  while (stack.length) {
+    const d = stack.pop() as string;
+    for (const n of fs.readdirSync(d)) {
+      const p = path.join(d, n);
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) stack.push(p);
+      else fs.utimesSync(p, when, when);
+    }
+  }
+  fs.utimesSync(wt, when, when);
+}
+
 /** A temporary project: a repo on main with one commit, a data folder, a config, and a folder for worktrees. */
 function project() {
   const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tidy-')));
@@ -676,12 +698,7 @@ describe('ravenseat tidy: the detached background sweep (TIDY-LOCK-1)', () => {
     const wtRoot = path.join(p.root, '.claude', 'worktrees');
     fs.mkdirSync(wtRoot, { recursive: true });
     const old = new Date(Date.now() - 4 * 3600e3);
-    const age = (wt: string) => {
-      fs.utimesSync(wt, old, old);
-      const m = fs.readFileSync(path.join(wt, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m);
-      const gd = path.resolve(wt, (m as RegExpMatchArray)[1].trim());
-      for (const f of [path.join(gd, 'HEAD'), path.join(gd, 'logs', 'HEAD')]) if (fs.existsSync(f)) fs.utimesSync(f, old, old);
-    };
+    const age = (wt: string) => ageTree(wt, old);
     // A zero-commit worktree-agent-* branch, agent-locked, and a zero-commit detached one: both old.
     const agentWt = path.join(wtRoot, 'agent-d5e7d591891494877');
     p.g('worktree', 'add', '-q', agentWt, '-b', 'worktree-agent-d5e7d591891494877', 'main');
@@ -705,5 +722,114 @@ describe('ravenseat tidy: the detached background sweep (TIDY-LOCK-1)', () => {
     for (const wt of [fresh, dirty, active]) expect(fs.existsSync(wt), wt).toBe(true);
     expect(p.branches()).not.toContain('worktree-agent-d5e7d591891494877');
     expect(JSON.parse(fs.readFileSync(path.join(p.data, T.AUTO_MARKER), 'utf8'))).toMatchObject({ done: true, worktrees: 2 });
+  });
+});
+
+// TIDY-STALE-1 (owner 14.12): merge-state files of finished tasks, empty lock folders, and the age of a merged worktree
+// read from its files, not from what touched its folder (a junction made or removed, a deleted temp file).
+describe('ravenseat tidy: stale state files and the age of a worktree (TIDY-STALE-1)', () => {
+  const HOUR = 3600e3;
+
+  /** A data folder with merge-state files and lock folders; `old` ones get an mtime an hour back. */
+  const plantData = () => {
+    const data = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tidy-state-')));
+    temporary.push(data);
+    const old = new Date(Date.now() - HOUR);
+    const file = (name: string, aged = true) => {
+      fs.writeFileSync(path.join(data, name), '{}\n');
+      if (aged) fs.utimesSync(path.join(data, name), old, old);
+    };
+    const dir = (name: string, { aged = true, holder = false } = {}) => {
+      fs.mkdirSync(path.join(data, name));
+      if (holder) fs.writeFileSync(path.join(data, name, 'owner-1.json'), '{}\n');
+      if (aged) fs.utimesSync(path.join(data, name), old, old);
+    };
+    for (const n of ['merge-state-DONE-1.json', 'merge-state-GONE-1.json', 'merge-state-ARCH-1.json', 'merge-state-RUN-1.json', 'merge-state-NOPE-1.json', 'merge-state---batch.json']) file(n);
+    file('merge-state-NEW-1.json', false);
+    dir('gate-evidence.json.lock');
+    dir('key-abc.lockState');
+    dir('held.json.lock', { holder: true });
+    dir('fresh.json.lock', { aged: false });
+    dir('not-a-lock');
+    const tasks = [
+      { id: 'DONE-1', status: 'done' },
+      { id: 'GONE-1', status: 'cancelled' },
+      { id: 'ARCH-1', status: 'done', archived: true },
+      { id: 'RUN-1', status: 'review' },
+      { id: 'NEW-1', status: 'done' },
+    ];
+    return { data, tasks };
+  };
+
+  it('lists the merge state of a done or cancelled task and an old empty lock folder; keeps the rest', () => {
+    const { data, tasks } = plantData();
+    const found = T.staleStateFiles({ dataFolder: data, tasks });
+    expect(found.map((x: { name: string }) => x.name).sort()).toEqual(
+      ['gate-evidence.json.lock', 'key-abc.lockState', 'merge-state-ARCH-1.json', 'merge-state-DONE-1.json', 'merge-state-GONE-1.json'].sort(),
+    );
+    expect(found.find((x: { name: string }) => x.name === 'merge-state-GONE-1.json')).toMatchObject({ kind: 'merge state', why: 'task GONE-1 is cancelled' });
+    expect(found.find((x: { name: string }) => x.name === 'gate-evidence.json.lock')).toMatchObject({ kind: 'empty lock' });
+    // Read only: nothing is gone yet.
+    expect(fs.existsSync(path.join(data, 'merge-state-DONE-1.json'))).toBe(true);
+    expect(T.staleStateFiles({ dataFolder: null, tasks })).toEqual([]);
+  });
+
+  it('removes them; a lock folder that got a holder since the scan is never removed', () => {
+    const { data, tasks } = plantData();
+    const found = T.staleStateFiles({ dataFolder: data, tasks });
+    // A holder takes the lock between the scan and the removal: the non-recursive rmdir refuses it.
+    fs.writeFileSync(path.join(data, 'key-abc.lockState', 'owner-1.json'), '{}\n');
+    const r = T.removeStaleStateFiles(found);
+    expect(r.removed.map((x: { name: string }) => x.name).sort()).toEqual(['gate-evidence.json.lock', 'merge-state-ARCH-1.json', 'merge-state-DONE-1.json', 'merge-state-GONE-1.json'].sort());
+    expect(r.skipped.map((x: { name: string }) => x.name)).toEqual(['key-abc.lockState']);
+    expect(fs.existsSync(path.join(data, 'key-abc.lockState', 'owner-1.json'))).toBe(true);
+    for (const n of ['merge-state-RUN-1.json', 'merge-state-NOPE-1.json', 'merge-state---batch.json', 'merge-state-NEW-1.json', 'held.json.lock', 'fresh.json.lock', 'not-a-lock'])
+      expect(fs.existsSync(path.join(data, n)), n).toBe(true);
+  });
+
+  it('tidy --execute and the sweep after a merge remove them too, with nothing else to remove', () => {
+    const p = project();
+    const old = new Date(Date.now() - HOUR);
+    fs.writeFileSync(path.join(p.data, 'merge-state-DONE-1.json'), '{}\n');
+    fs.utimesSync(path.join(p.data, 'merge-state-DONE-1.json'), old, old);
+    fs.mkdirSync(path.join(p.data, 'gate-evidence.json.lock'));
+    fs.utimesSync(path.join(p.data, 'gate-evidence.json.lock'), old, old);
+    const tasks = [{ id: 'DONE-1', status: 'done' }];
+    expect(T.scan(p.opts({ tasks, sizes: false })).totals.stateFiles).toBe(2);
+    const lines = T.sweepAfterMerge(p.opts({ tasks, everyMinutes: 0 }));
+    expect(lines.join('\n')).toMatch(/Tidy sweep: 2 leftover merge-state file\(s\) or empty lock folder\(s\) removed/);
+    expect(fs.existsSync(path.join(p.data, 'merge-state-DONE-1.json'))).toBe(false);
+    expect(fs.existsSync(path.join(p.data, 'gate-evidence.json.lock'))).toBe(false);
+  });
+
+  it('a merged worktree whose files are old stays old when its folder was touched (a junction made, a file deleted)', () => {
+    const p = project();
+    const wt = p.worktree('queue-OLD-1', { withLink: false });
+    fs.writeFileSync(path.join(wt, 'temp.txt'), 'x\n');
+    ageTree(wt, new Date(Date.now() - 48 * HOUR));
+    // What touched the folder in the owner's case: the node_modules junction (prepare-track) and a removed file.
+    link(path.join(wt, 'node_modules'), p.shared);
+    fs.rmSync(path.join(wt, 'temp.txt'));
+    expect(Date.now() - fs.statSync(wt).mtimeMs).toBeLessThan(HOUR);
+    expect(Date.now() - T.lastChangedMs(wt, { skip: ['node_modules'] })).toBeGreaterThan(47 * HOUR);
+    const w = T.scan(p.opts({ minAgeHours: 3, sizes: false })).worktrees.find((x: { path: string }) => x.path === wt);
+    expect(w.reason).toBeNull();
+    expect(w.removable).toBe(true);
+  });
+
+  it('a file written in the worktree within tidy.minAgeHours still keeps it (ignored output counts as work too)', () => {
+    const p = project();
+    const wt = p.worktree('queue-NEW-2');
+    ageTree(wt, new Date(Date.now() - 48 * HOUR));
+    // An ignored file (git status stays clean), written just now.
+    fs.mkdirSync(path.join(wt, 'data'));
+    fs.writeFileSync(path.join(wt, 'data', 'out.log'), 'x\n');
+    const w = T.scan(p.opts({ minAgeHours: 3, sizes: false })).worktrees.find((x: { path: string }) => x.path === wt);
+    expect(w.reason).toMatch(/changed recently/);
+    // The shared junction's target is never read: a fresh file there does not make the worktree recent.
+    const wt2 = p.worktree('queue-OLD-3');
+    fs.writeFileSync(path.join(p.shared, 'fresh.txt'), 'x\n');
+    ageTree(wt2, new Date(Date.now() - 48 * HOUR));
+    expect(T.scan(p.opts({ minAgeHours: 3, sizes: false })).worktrees.find((x: { path: string }) => x.path === wt2).removable).toBe(true);
   });
 });
