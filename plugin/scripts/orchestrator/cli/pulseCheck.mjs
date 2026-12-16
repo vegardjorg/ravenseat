@@ -35,6 +35,8 @@
 //                  plain `JAMMED:` line names the root dependency when 5 or more tasks wait only on dependencies
 //   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
 //                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
+//   STALL <n> min  STALL-WAKE-1 (lib/stallFingerprint.js): the queue's fingerprint has not changed for stall.minutes
+//                  (default 20, floor 10, off) while work could run; `idle-ok --reason` silences it until it changes
 // A track whose agent waits in the gate queue or holds a slot there gets `WAITING <id>` (display) instead of its GONE,
 // SILENT or SPINNING item (FR-58): following GONE then would start a second agent on the same branch.
 //   PROCESS <pid>  a process Ravenseat started that outlived its starter or its time budget (lib/processGuard.js,
@@ -141,6 +143,7 @@ import { cloudPulseItems } from './cloudParts.mjs';
 import { logEvent, logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, autoAcceptIn, BASE, branchFor, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, pulseCursor, read, readCursor, require, TIME_LOG, TK, uncommittedPaths } from './context.mjs';
+import { readStallState, writeStallState } from './idleOk.mjs';
 import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
@@ -373,6 +376,7 @@ function endedItems(queue) {
 function startItems(queue, scratch, state = {}) {
   state.slotsFree = 0;
   state.startable = 0;
+  state.startIds = [];
   const load = measureLoad();
   const usage = dailyUsageFor(queue);
   const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
@@ -389,6 +393,7 @@ function startItems(queue, scratch, state = {}) {
   const slotted = new Set(L.selectNext(queue, now, { uncommitted, load }).map((v) => v.id));
   const triageDue = triage.list.filter((x) => !x.asked && slotted.has(x.id)).map((x) => x.id);
   state.startable = startable.length + triageDue.length;
+  state.startIds = [...startable, ...triageDue]; // STALL-WAKE-1: the waiting tasks that could start, for the fingerprint
   try {
     const available = L.spaceUse(queue, { now }).available;
     state.slotsFree = Math.max(0, load ? Math.min(available, L.loadSlotsFor(queue, load).newSlots) : available);
@@ -1672,6 +1677,60 @@ function hungBlockLines(queue, heldIds = new Set()) {
   return lines.filter((_, i) => !onlyHeld[i]);
 }
 
+/**
+ * STALL-WAKE-1 (lib/stallFingerprint.js): the stall counter. The fingerprint of this pulse (active tasks with status
+ * and branch head, running background runs, free slots, startable ids, open owner questions) is kept with its first-seen
+ * time in <dataFolder>/stall-fingerprint.json; once it has stood for stall.minutes and work could run, one STALL item.
+ * The work and blocker reads (git, worktrees) run only when the counter is due. Never throws: an error gives no line.
+ * @returns {string[]} zero or one item
+ */
+function stallItems(live, seen, { startState, found, keep, goneList, waitingIds, entries, now = Date.now() }) {
+  try {
+    const SF = require('./lib/stallFingerprint.js');
+    const heads = new Map();
+    const refs = String(gitRead(['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads/']) ?? '');
+    for (const row of refs.split(/\r?\n/)) {
+      const [name, sha] = row.trim().split(' ');
+      if (name && sha) heads.set(name, sha);
+    }
+    const active = (live.tasks ?? [])
+      .filter((o) => ['running', 'review', 'picked'].includes(o.status) && !L.isExternalRow(o))
+      .map((o) => ({ id: o.id, status: o.status, head: heads.get(o.branch ?? branchFor(o.id)) ?? null }));
+    const resolved = new Set(live.resolved ?? []);
+    const fp = SF.fingerprintOf({
+      active,
+      runs: runFacts(now).map((r) => r.id),
+      slotsFree: startState.slotsFree,
+      startable: startState.startIds ?? [],
+      ownerCalls: Object.keys(live.question ?? {}).filter((id) => !resolved.has(id)),
+    });
+    const r = SF.stallDue({ fp, state: readStallState(), now, minutes: SF.stallMinutes(CONFIG) });
+    if (r.changed) writeStallState(r.state);
+    if (!r.due) return [];
+    const noAgent = [...findWithoutAgent(seen).map((x) => x.id), ...goneList.filter((x) => !waitingIds.has(x.id)).map((x) => x.id)];
+    const work = SF.workFrom({
+      slotsFree: startState.slotsFree,
+      startable: startState.startIds ?? [],
+      unreceived: (keep ?? []).map((d) => d.id),
+      ready: autoReady(seen, found, { entries }),
+      noAgent,
+    });
+    if (!work.length) return [];
+    const rk = L.rankingContext(live);
+    const blockers = [];
+    for (const o of live.tasks ?? []) {
+      if (blockers.length >= 5) break;
+      if (o.status !== 'waiting') continue;
+      const h = L.blockersWithPause(o, live, rk);
+      if (h.length) blockers.push(`${o.id}: ${h.join(', ')}`);
+    }
+    const line = SF.stallLine({ ageMin: r.ageMin, work, blockers, cli: CLI });
+    return line ? [line] : [];
+  } catch {
+    return []; // error-ignored: no stall reading this pulse; the next pulse tries again
+  }
+}
+
 /** `ravenseat pulse-check` (the usage is at the top of queue.mjs and of this file). */
 export function cmdPulseCheck() {
   const args = parseArgs(a.slice(1));
@@ -1789,6 +1848,8 @@ export function cmdPulseCheck() {
     ...require('./lib/quarantine.js').pulseItems({ config: CONFIG, folder: FOLDER }),
     ...starts,
     ...drainedItems(queue),
+    // STALL-WAKE-1: nothing moved for stall.minutes while work could run (idle-ok silences it until the state changes).
+    ...stallItems(live, seen, { startState, found, keep: inflight.keep, goneList, waitingIds: waiting.ids, entries }),
   ];
   // Any other item that names a held task (a conflict, a wiring item ...) is left out too.
   const { items: allItems } = withoutHeld(rawItems, heldIds);

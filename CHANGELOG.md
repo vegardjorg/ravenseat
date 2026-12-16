@@ -32,6 +32,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
 - The context pack a track starts with now maps Python, Go and Rust files too: public definitions with their line, and test files named the language's way (test_x.py, x_test.go, tests/x.rs).
 - Every automatic pulse decision (act, noop or skip) is logged with its reason in auto-transitions.log.jsonl, a new skip prints `AUTO SKIP <id> (<step>): <reason>` once, and `ravenseat autonomy [--task] [--since] [--skips] [--json]` shows the decisions with the mode, state file health and lock holder
+- Pulse-check says `STALL <n> min` when nothing in the queue has moved for `stall.minutes` (default 20) while work could run, and `ravenseat idle-ok --reason "<why>"` silences it until the state changes.
 
 ## 0.30.0 (2026-12-16)
 
