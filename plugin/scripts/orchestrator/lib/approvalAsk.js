@@ -562,7 +562,107 @@ function lineOwnerCall(call, o, protectedPaths = []) {
     const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
     if (v != null && SC.isBuiltWord(v)) return false;
   }
+  if (callIds(call).unreadable) return false; // ids the guard cannot read: the call keeps its dialog
   return splitSaid(args).raw != null;
+}
+
+/** OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen. */
+const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+$/;
+/** Flags whose value is free text, never an id the call acts on. */
+const FREE_TEXT_FLAGS = new Set([
+  '--reason', '--answer', '--note', '--text', '--title', '--detail', '--context', '--message', '--choice',
+  '--recommendation', '--if-yes', '--if-no', '--mission',
+]);
+
+/** The ids of an add --json value (`id` of the task, a list, or tasks[]), or null when it does not parse. */
+function jsonIds(value) {
+  try {
+    const j = JSON.parse(value);
+    const tasks = Array.isArray(j) ? j : j && typeof j === 'object' ? [j, ...(Array.isArray(j.tasks) ? j.tasks : [])] : [];
+    const out = [];
+    for (const t of tasks) {
+      if (t == null || typeof t !== 'object' || t.id == null) continue;
+      if (typeof t.id !== 'string' || !ID_TOKEN.test(t.id.trim())) return null;
+      out.push(t.id.trim());
+    }
+    return out;
+  } catch {
+    return null; // error-ignored: unread ids, so the call keeps its dialog
+  }
+}
+
+/**
+ * OWNER-LINE-3 r1 (S-M1): the ids an owner call acts on (lower case: positional words and flag values that are id words,
+ * every --ids piece, the ids of add --json), its other positional words, and unreadable: true when an id is known only
+ * at run time, an --ids piece is no id word (a range, `all`) or a --json value does not parse. Never throws.
+ */
+function callIds(call) {
+  try {
+    const name = String(call.name ?? '');
+    const args = splitSaid((call.args ?? []).map(String)).args.map(String);
+    const ids = new Set();
+    const words = [];
+    let unreadable = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      let flag = null;
+      let val = null;
+      if (a.startsWith('--')) {
+        const eq = a.indexOf('=');
+        if (eq > 0) [flag, val] = [a.slice(0, eq), a.slice(eq + 1)];
+        else {
+          flag = a;
+          const next = args[i + 1];
+          if (next != null && !String(next).startsWith('-')) [val, i] = [String(next), i + 1];
+        }
+      } else if (a.startsWith('-')) continue;
+      else val = a;
+      if (val == null || FREE_TEXT_FLAGS.has(flag) || flag === '--by' || flag === '--set-by') continue;
+      if (SC.isBuiltWord(val)) {
+        unreadable = true;
+        continue;
+      }
+      if (flag === '--json') {
+        const found = name === 'add' ? jsonIds(val) : [];
+        if (found == null) unreadable = true;
+        else for (const id of found) ids.add(id.toLowerCase());
+        continue;
+      }
+      for (const p of val.split(',').map((s) => s.trim()).filter(Boolean)) {
+        if (ID_TOKEN.test(p)) ids.add(p.toLowerCase());
+        else if (flag === '--ids') unreadable = true;
+        else if (!flag) words.push(p.toLowerCase());
+      }
+    }
+    return { name: name.toLowerCase(), ids: [...ids], words, unreadable };
+  } catch {
+    return { name: '', ids: [], words: [], unreadable: true }; // error-ignored: fail closed, the call keeps its dialog
+  }
+}
+
+/** The whole words of an owner line, lower case (ids keep their hyphens). */
+function lineTokens(text) {
+  return new Set(
+    String(text ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9_-]+/)
+      .map((t) => t.replace(/^-+|-+$/g, ''))
+      .filter(Boolean),
+  );
+}
+
+/**
+ * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
+ * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
+ * number). False when the ids cannot be read. A quoted line about T-1 never passes a call on Q-9.
+ */
+function lineNamesCall(text, call) {
+  const c = callIds(call);
+  if (c.unreadable) return false;
+  const tokens = lineTokens(text);
+  if (c.ids.length) return c.ids.every((id) => tokens.has(id));
+  if (c.name && tokens.has(c.name)) return true;
+  return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
 }
 
 /** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
@@ -577,33 +677,36 @@ function modeOf(value) {
   }
 }
 
-/** OWNER-LINE-3: the deny's last line (the default and the hidden switch that changes it). */
-const OWNER_LINE_OFF =
-  'I held this owner call because it did not quote your newest line (approvals.ownerLine strict). To change it: ravenseat settings set approvals.ownerLine ask.';
-
-/** OWNER-LINE-3: why a line owner call did not pass: 'none' (no newest owner line readable), 'stale' or 'spent'. */
+/**
+ * OWNER-LINE-3: why a line owner call did not pass: 'none' (no newest owner line readable), 'stale' (not the newest
+ * line), 'unnamed' (the newest line does not name the call's ids) or 'spent'.
+ */
 const STALE_WHY = {
-  none:
-    "no newest owner chat line could be read (a newer owner message may still wait in the input queue: answer it in text first)",
-  stale: "its --owner-said is not the owner's newest chat line (a hand-back, a task notification or a system reminder is never an owner line)",
-  spent: 'the owner line it quotes was already used for this same call, so a repeat needs a new owner line',
+  none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
+  stale: "its --owner-said is not the owner's newest chat line",
+  unnamed: "the owner's newest chat line does not name what this call acts on",
+  spent: 'the owner line was already used for this same call',
 };
 
-/** OWNER-LINE-3: the deny for owner calls whose line is missing, stale or spent (strict), naming the fix. */
+/**
+ * OWNER-LINE-3: the deny for owner calls whose line is missing, stale, unnamed or spent (strict). r1 (S-M1): it never
+ * tells the agent to copy the owner's words; it says the call needs the owner's own line naming its ids, asked in chat.
+ */
 function staleLineDeny(found) {
   const calls = found.map(({ call, why }) => {
-    const args = (call.args ?? []).map(String);
-    const shown = [NAMES.CLI_NAME, call.name, ...idsOf(args.filter((_, i) => !String(args[i - 1] ?? '').startsWith('-')))].join(' ');
+    const ids = callIds(call).ids.map((id) => id.toUpperCase());
+    const shown = [NAMES.CLI_NAME, call.name, ...ids.slice(0, 3)].join(' ');
     return `\`${shown}\`: ${STALE_WHY[why]}`;
   });
+  const named = [...new Set(found.flatMap(({ call }) => callIds(call).ids.map((id) => id.toUpperCase())))];
+  const what = named.length ? `names ${named.slice(0, 6).join(', ')}` : 'names this step';
   return {
     decision: 'deny',
     rule: 'owner-line-stale',
     reason:
       `OWNER LINE GUARD: ${[...new Set(calls)].join('; ')}. It would ask the owner in a dialog, which stops the work until they answer. ` +
-      "Quote your newest line: put the owner's newest chat message, word for word, in --owner-said of the same call; " +
-      'when the owner has not said it, ask in chat and leave the step for their answer.\n' +
-      OWNER_LINE_OFF,
+      `This call needs the owner's own chat line that ${what}. Ask the owner in chat and leave the step until they answer; ` +
+      'never reuse an older owner line or one about other ids.',
   };
 }
 
@@ -1188,7 +1291,9 @@ function findingOf(
       const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
       const key = line ? `${line.key}\u0000${callKey(call)}` : null;
       const matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths);
-      if (matches && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
+      // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on.
+      const named = matches && lineNamesCall(line.text, call);
+      if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
         if (!covering) lineOnlyPassed = true;
@@ -1198,7 +1303,7 @@ function findingOf(
       // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
       // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog.
       if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths)) {
-        stale.push({ call, why: !line ? 'none' : matches ? 'spent' : 'stale' });
+        stale.push({ call, why: !line ? 'none' : !matches ? 'stale' : !named ? 'unnamed' : 'spent' });
         continue;
       }
       if (!covering) continue;
@@ -1394,14 +1499,18 @@ const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent
  * notification, a hand-back (<agent-message>, "Another Claude session sent a message"), a teammate message, a loop
  * prompt, a meta or scheduled turn, or nothing but system reminders. Such a row arrives as a user turn and was read as
  * the owner's newest message, so a call that quoted the real newest line fell through to a dialog.
+ * r1 (S-L1): a hand-back's plain text ("[Subagent hand-back]", "Another Claude session sent a message") can also be
+ * pasted by the owner, so it is not skipped (an older line would stay the newest): it gives BLIND, no line known.
  */
+const BLIND = Symbol('blind');
 function ownerWords(e, raw, system) {
   if (e.isMeta === true || e.turnOrigin === 'task_notification' || e.turnOrigin === 'scheduled') return null;
   const text = String(raw ?? '');
-  if (system(text) || HANDBACK_TEXT.test(text)) return null;
+  if (system(text)) return null;
   const words = text.replace(REMINDER_SECTION, ' ');
   if (text.trim() && !words.trim()) return null; // only system reminders
-  if (system(words.trim()) || HANDBACK_TEXT.test(words)) return null;
+  if (system(words.trim())) return null;
+  if (HANDBACK_TEXT.test(words)) return BLIND;
   return words;
 }
 
@@ -1446,7 +1555,8 @@ function ownerAnswerOf(jsonlText) {
       if (waiting) waiting -= 1;
     }
   }
-  return waiting || last == null ? null : { text: last, key };
+  // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
+  return waiting || last == null || last === BLIND ? null : { text: last, key };
 }
 
 /** The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws. */

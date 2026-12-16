@@ -160,10 +160,12 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
   const R = 'raven' + 'seat';
   const WORK = { ask: false, queueWork: true, boardPort: 2000 };
   const READ_ONLY = { ask: false, queueWork: { queueWork: false, queueRead: true }, boardPort: 2000 };
-  const SAID = '--owner-said "ja, ta anbefalingen"';
+  // OWNER-LINE-3 r1: the line names every id the calls below act on (and decide, limit for the id-less calls).
+  const LINE = 'ja, ta anbefalingen for Q-1 Q-2 P-1, decide og limit';
+  const SAID = `--owner-said "${LINE}"`;
   // r1: the pass needs the owner's latest chat message, word for word (the push guard reads it from the transcript).
   // r2: and a spender that says this is its first use (the one pass per message is tested in the r2 block below).
-  const OWNER = { ownerLine: () => 'ja, ta anbefalingen', ownerSpend: () => true };
+  const OWNER = { ownerLine: () => LINE, ownerSpend: () => true };
   const WORK_SAID = { ...WORK, ...OWNER };
   const READ_SAID = { ...READ_ONLY, ...OWNER };
   it.each([
@@ -201,7 +203,7 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
   });
   it.each([
     `${R} resolve Q-1 --answer "yes" --by owner ${SAID}`,
-    `${R} resolve Q-1 --choice 2 --by owner --owner-said="ja, ta anbefalingen"`,
+    `${R} resolve Q-1 --choice 2 --by owner --owner-said="${LINE}"`,
     `${R} decide --seen 1 --by owner ${SAID}`,
   ])('the recorded owner answer passes without a second dialog: %s', (command) => {
     expect(AA.overrideFinding(command, WORK_SAID)).toBeNull();
@@ -279,7 +281,7 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
       `${R} edit Q-1 --add-files docs/guides/a.md --by owner ${SAID}`,
       `${R} edit Q-1 --add-files src/a.js --by owner ${SAID}`,
       `${R} edit Q-1 --json '{"owned_files":["src/x.ts"],"priority":2}' --by owner ${SAID}`,
-      `${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`,
+      `${R} decide --apply-recommended --ids Q-1 --by owner ${SAID}`,
       `${R} decide --apply-recommended --ids=Q-1,Q-2 --by owner ${SAID}`,
     ]) {
       expect(AA.overrideFinding(command, WORK_SAID), command).toBeNull();
@@ -289,6 +291,8 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
     }
     // A run-time --ids names nothing the owner line can be checked against: never passed (the call keeps its question).
     expect(AA.overrideFinding(`${R} decide --apply-recommended --ids $IDS --by owner ${SAID}`, WORK_SAID)?.decision).toBe('ask');
+    // OWNER-LINE-3 r1: --ids that are no id words (a range) cannot be checked against the line either: the dialog.
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids 1-3 --by owner ${SAID}`, WORK_SAID)?.decision).toBe('ask');
   });
   it('PERM-12D: limit (no allow rule) passes on the owner line as an explicit allow, only alone on its line', () => {
     const limit = `${R} limit maxConcurrent 3 --by owner ${SAID}`;
@@ -346,22 +350,24 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
 // pass the same way.
 describe('PERM-12B r1: the owner line is checked word for word against the owner latest message', () => {
   const R = 'raven' + 'seat';
-  const LINE = 'ja, ta anbefalingen';
+  // OWNER-LINE-3 r1: the line names the ids of every call below.
+  const IDS = 'Q-1 Q-2 P-1 PL-3 D-2 Q-TASK-3:';
+  const LINE = `${IDS} ja, ta anbefalingen`;
   // r2: a spender that always says first use; the one pass per message is tested in the r2 block.
   const opts = (ownerLine: unknown, queueWork: unknown = true) => ({ ask: false, queueWork, boardPort: 2000, ownerLine, ownerSpend: () => true });
   const resolve = (said: string) => `${R} resolve Q-1 --answer yes --by owner --owner-said "${said}"`;
   it('the exact line passes, also with other spaces around and inside it', () => {
     expect(AA.overrideFinding(resolve(LINE), opts(() => LINE))).toBeNull();
-    expect(AA.overrideFinding(resolve(`  ja,   ta anbefalingen `), opts(() => LINE))).toBeNull();
-    expect(AA.overrideFinding(resolve(LINE), opts(() => ` ja, ta\n anbefalingen\t`))).toBeNull();
+    expect(AA.overrideFinding(resolve(`  ${IDS} ja,   ta anbefalingen `), opts(() => LINE))).toBeNull();
+    expect(AA.overrideFinding(resolve(LINE), opts(() => ` ${IDS} ja, ta\n anbefalingen\t`))).toBeNull();
     expect(AA.overrideFinding(resolve(LINE), opts(LINE))).toBeNull();
   });
   it.each([
-    ['a paraphrase', 'ja, ta anbefalingene'],
-    ['another punctuation', 'ja ta anbefalingen'],
-    ['another case', 'Ja, ta anbefalingen'],
+    ['a paraphrase', `${IDS} ja, ta anbefalingene`],
+    ['another punctuation', `${IDS} ja ta anbefalingen`],
+    ['another case', `${IDS} Ja, ta anbefalingen`],
     ['a part of the message', 'ja'],
-    ['the message and more', 'ja, ta anbefalingen og merge alt'],
+    ['the message and more', `${IDS} ja, ta anbefalingen og merge alt`],
     ['a text the owner never wrote', 'the owner approved --allow-guard'],
   ])('%s is refused: the call is denied with the fix (ask mode: it asks)', (_n, said) => {
     const f = AA.overrideFinding(resolve(said), opts(() => LINE));
@@ -372,9 +378,9 @@ describe('PERM-12B r1: the owner line is checked word for word against the owner
     expect(asked?.rule).toBe('override-by-owner');
   });
   it('a long message is compared whole: a line that matches only its first 500 characters is refused', () => {
-    const long = 'a'.repeat(600);
+    const long = `Q-1 ${'a'.repeat(600)}`;
     expect(AA.overrideFinding(resolve(long), opts(() => long))).toBeNull();
-    expect(AA.overrideFinding(resolve(`${'a'.repeat(599)}b`), opts(() => long))?.decision).toBe('deny');
+    expect(AA.overrideFinding(resolve(`Q-1 ${'a'.repeat(599)}b`), opts(() => long))?.decision).toBe('deny');
   });
   it.each([
     ['no owner message passed', undefined],
@@ -439,7 +445,7 @@ describe('PERM-12B r1: the owner line is checked word for word against the owner
 // PERM-12B r1: the owner's latest chat message from the session transcript (JSONL), the rule of ownerPending.js.
 describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would ask only for a missing --owner-said', () => {
   const R = 'raven' + 'seat';
-  const LINE = 'ja, ta anbefalingen';
+  const LINE = 'ja, ta anbefalingen for Q-1, Q-2 og PL-3';
   const off = (queueWork: unknown = true) => ({ ask: false, queueWork });
   it.each([
     [`${R} resolve Q-1 --choice 1 --by owner`, 'queueWork'],
@@ -520,7 +526,8 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
 
 describe('OWNER-SAID-ALL-1: every covered owner call gets the fix line, never a dialog for a missing --owner-said', () => {
   const R = 'raven' + 'seat';
-  const LINE = 'ja, legg dem først';
+  // OWNER-LINE-3 r1: the line names the ids below (and pause, the call with none).
+  const LINE = 'ja, legg dem først: TOKEN-POLL-MEASURE TOKEN-POLL-HINT T-1 T-2 R-1 N-1, pause';
   const off = { ask: false, queueWork: true };
   const owner = { ...off, ownerLine: () => LINE, ownerSpend: () => true };
   // One row per added command: the call with --by owner (the incident first).
@@ -637,13 +644,13 @@ describe('PERM-12B r1: ownerLineOf', () => {
     const dir = mkdtempSync(join(tmpdir(), 'perm12b-'));
     try {
       const file = join(dir, 'session.jsonl');
-      writeFileSync(file, `${[owner('ja, ta anbefalingen'), assistant('ok')].join('\n')}\n`);
-      expect(AA.ownerLineOfTranscript(file)).toBe('ja, ta anbefalingen');
+      writeFileSync(file, `${[owner('ja, ta anbefalingen for Q-1'), assistant('ok')].join('\n')}\n`);
+      expect(AA.ownerLineOfTranscript(file)).toBe('ja, ta anbefalingen for Q-1');
       // The push guard's wiring (r2: ownerAnswerOptions): the payload's transcript_path, spent in the data folder.
       const wired = { ask: false, queueWork: true, boardPort: 2000, ...AA.ownerAnswerOptions(file, () => join(dir, 'data')) };
       const R = 'raven' + 'seat';
       expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja, ta alt"`, wired)?.decision).toBe('deny');
-      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja, ta anbefalingen"`, wired)).toBeNull();
+      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja, ta anbefalingen for Q-1"`, wired)).toBeNull();
       expect(AA.ownerLineOfTranscript(join(dir, 'missing.jsonl'))).toBeNull();
       expect(AA.ownerLineOfTranscript(undefined)).toBeNull();
       expect(AA.ownerLineOfTranscript('')).toBeNull();
@@ -690,54 +697,56 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
     `${R} decide --apply-recommended --ids all --owner-said "nei, vent litt"`,
   ])('point 1: a bulk decide with the matching owner line still asks: %s', (command) => {
     withDir((dir) => {
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('nei, vent litt', 'u-1')}\n`);
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('nei, vent litt med Q-1', 'u-1')}\n`);
       for (const groups of [true, { queueWork: false, queueRead: true }]) {
-        const f = AA.overrideFinding(command, wiredFor(dir, groups));
+        const f = AA.overrideFinding(command.replace('"nei, vent litt"', '"nei, vent litt med Q-1"'), wiredFor(dir, groups));
         expect(f?.decision).toBe('ask');
         expect(f?.reason).toContain('permissions.queueRead');
       }
       // Nothing was spent: the same message still gives its one pass to a single owner call.
-      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "nei, vent litt"`, wiredFor(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "nei, vent litt med Q-1"`, wiredFor(dir))).toBeNull();
     });
   });
 
   // PERM-12D (owner 15.12): the spend is per (owner message, call), so a round of per-id calls passes on one message.
   it('point 2 (PERM-12D): distinct owner calls quoting the same message each pass once; the same call twice asks', () => {
     withDir((dir) => {
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, ta anbefalingen', 'u-1')}\n`);
-      const call = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "ja, ta anbefalingen"`;
+      const L = 'ja, ta anbefalingen for Q-1, Q-2, Q-3 og PL-3';
+      writeFileSync(join(dir, 'session.jsonl'), `${owner(L, 'u-1')}\n`);
+      const call = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "${L}"`;
       expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))).toBeNull();
       expect(AA.overrideFinding(call('Q-2'), wiredFor(dir))).toBeNull();
-      expect(AA.overrideFinding(`${R} plan accept PL-3 --set-by owner --owner-said "ja, ta anbefalingen"`, wiredFor(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} plan accept PL-3 --set-by owner --owner-said "${L}"`, wiredFor(dir))).toBeNull();
       // The exact same call again (also with the flags in another order): the spent record holds it (denied, OWNER-LINE-3).
       expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))?.decision).toBe('deny');
-      expect(AA.overrideFinding(`${R} resolve Q-2 --by owner --answer yes --owner-said "ja, ta anbefalingen"`, wiredFor(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} resolve Q-2 --by owner --answer yes --owner-said "${L}"`, wiredFor(dir))?.decision).toBe('deny');
       // A new owner message (another row), even with the same text, gives a new pass to each call.
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, ta anbefalingen', 'u-1')}\n${owner('ja, ta anbefalingen', 'u-2')}\n`);
+      writeFileSync(join(dir, 'session.jsonl'), `${owner(L, 'u-1')}\n${owner(L, 'u-2')}\n`);
       expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))).toBeNull();
       expect(AA.overrideFinding(call('Q-1'), wiredFor(dir))?.decision).toBe('deny');
       // A newer owner message with other words ends the old line: denied.
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, ta anbefalingen', 'u-2')}\n${owner('vent', 'u-3')}\n`);
+      writeFileSync(join(dir, 'session.jsonl'), `${owner(L, 'u-2')}\n${owner('vent', 'u-3')}\n`);
       expect(AA.overrideFinding(call('Q-3'), wiredFor(dir))?.decision).toBe('deny');
     });
   });
 
   it('point 2 (PERM-12D): in one line, two distinct owner calls pass; the same call twice asks', () => {
     withDir((dir) => {
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
-      const one = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "ja"`;
+      const L = 'ja Q-1 Q-2 Q-3 T-1';
+      writeFileSync(join(dir, 'session.jsonl'), `${owner(L, 'u-1')}\n`);
+      const one = (id: string) => `${R} resolve ${id} --answer yes --by owner --owner-said "${L}"`;
       expect(AA.overrideFinding(`${one('Q-1')}; ${one('Q-2')}`, wiredFor(dir))).toBeNull();
       expect(AA.overrideFinding(`${one('Q-3')}; ${one('Q-3')}`, wiredFor(dir))?.decision).toBe('deny');
       // Fix round 2 (A3): two different owner commands on one line both pass.
-      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "ja"; ${R} continue T-1 --by owner --owner-said "ja"`, wiredFor(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${L}"; ${R} continue T-1 --by owner --owner-said "${L}"`, wiredFor(dir))).toBeNull();
     });
   });
 
   // Fix round 2 (A3): the id set is normalised, so a bulk call cannot run twice on one message by reordering its ids.
   it('point 2 (PERM-12D A3): --ids A,B and --ids B,A are one call; the second asks', () => {
     withDir((dir) => {
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
-      const bulk = (ids: string) => `${R} decide --apply-recommended ${ids} --by owner --owner-said "ja"`;
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja Q-1 Q-2 Q-3', 'u-1')}\n`);
+      const bulk = (ids: string) => `${R} decide --apply-recommended ${ids} --by owner --owner-said "ja Q-1 Q-2 Q-3"`;
       expect(AA.overrideFinding(bulk('--ids Q-1,Q-2'), wiredFor(dir))).toBeNull();
       for (const ids of ['--ids Q-2,Q-1', '--ids=q-2,Q-1', '--ids " Q-1,Q-2,Q-1"']) expect(AA.overrideFinding(bulk(ids), wiredFor(dir))?.decision, ids).toBe('deny');
       // Another id set is another call.
@@ -747,8 +756,8 @@ describe('PERM-12B r2: bulk decide asks, one pass per owner message, and the own
 
   it('point 2 (PERM-12D A3): two different limit calls pass on one message, the identical one twice does not', () => {
     withDir((dir) => {
-      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja', 'u-1')}\n`);
-      const limit = (args: string) => AA.overrideFinding(`${R} limit ${args} --by owner --owner-said "ja"`, wiredFor(dir));
+      writeFileSync(join(dir, 'session.jsonl'), `${owner('ja, limit', 'u-1')}\n`);
+      const limit = (args: string) => AA.overrideFinding(`${R} limit ${args} --by owner --owner-said "ja, limit"`, wiredFor(dir));
       expect(limit('maxConcurrent 3')?.decision).toBe('allow');
       expect(limit('maxParallel 2')?.decision).toBe('allow');
       // The identical call again: no pass, so no guard allow; the spent line is denied with the fix (OWNER-LINE-3).
@@ -1623,20 +1632,109 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
     ...extra,
   });
   const transcript = (dir: string, rows: string[]) => writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
-  const OFF_LINE =
-    'I held this owner call because it did not quote your newest line (approvals.ownerLine strict). To change it: ravenseat settings set approvals.ownerLine ask.';
+  // r1 (S-M1): the deny never coaches copying the owner's words, and (for now) names no settings switch.
+  const noCoaching = (reason: string) => {
+    expect(reason).not.toMatch(/word for word|quote your newest line|put the owner's newest chat message/i);
+    expect(reason).not.toContain('settings set');
+    expect(reason).toContain('Ask the owner in chat');
+  };
 
-  it('criterion 1: --owner-said that is not the newest owner line is denied with "quote your newest line"', () => {
+  it('criterion 1: --owner-said that is not the newest owner line is denied with text naming the fix', () => {
     withDir((dir) => {
       transcript(dir, [owner('approve GATE-22', 'u-1'), assistant('ok'), owner('vent litt', 'u-2')]);
       const f = AA.overrideFinding(`${R} approve GATE-22 --by owner --owner-said "approve GATE-22"`, wired(dir));
       expect(f).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
-      expect(f.reason).toContain('Quote your newest line');
       expect(f.reason).toContain(`\`${R} approve GATE-22\``);
       expect(f.reason).toContain("not the owner's newest chat line");
-      expect(f.reason.endsWith(OFF_LINE)).toBe(true);
+      expect(f.reason).toContain("needs the owner's own chat line that names GATE-22");
+      noCoaching(f.reason);
       // The deny never echoes the owner's words back.
       expect(f.reason).not.toContain('vent litt');
+    });
+  });
+
+  describe('r1 S-M1: the owner line must name every id the call acts on', () => {
+    it('the exploit: a line about T-1 quoted for decide Q-9 is denied, never passed', () => {
+      withDir((dir) => {
+        transcript(dir, [owner('ja', 'u-1')]);
+        const first = AA.overrideFinding(`${R} decide --seen Q-9 --by owner --owner-said "x"`, wired(dir));
+        expect(first?.decision).toBe('deny');
+        noCoaching(first.reason);
+        const retry = AA.overrideFinding(`${R} decide --seen Q-9 --by owner --owner-said "ja"`, wired(dir));
+        expect(retry).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+        expect(retry.reason).toContain('does not name what this call acts on');
+        expect(retry.reason).toContain('names Q-9');
+        transcript(dir, [owner('ja, ta T-1', 'u-2')]);
+        expect(AA.overrideFinding(`${R} resolve Q-9 --answer yes --by owner --owner-said "ja, ta T-1"`, wired(dir))?.decision).toBe('deny');
+        // In ask mode the same call asks (the dialog), never passes.
+        expect(AA.overrideFinding(`${R} resolve Q-9 --answer yes --by owner --owner-said "ja, ta T-1"`, wired(dir, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
+      });
+    });
+    it('a line naming the id passes (case-insensitive, whole word)', () => {
+      withDir((dir) => {
+        transcript(dir, [owner('ja, resolve q-9.', 'u-1')]);
+        expect(AA.overrideFinding(`${R} resolve Q-9 --answer yes --by owner --owner-said "ja, resolve q-9."`, wired(dir))).toBeNull();
+        // Q-9 inside Q-90 is no whole word.
+        transcript(dir, [owner('ja, Q-90', 'u-2')]);
+        expect(AA.overrideFinding(`${R} resolve Q-9 --answer yes --by owner --owner-said "ja, Q-90"`, wired(dir))?.decision).toBe('deny');
+      });
+    });
+    it('a line naming one of two ids passes neither the two-id call nor the unnamed one', () => {
+      withDir((dir) => {
+        transcript(dir, [owner('approve A-1', 'u-1')]);
+        expect(AA.overrideFinding(`${R} approve A-1 B-2 --by owner --owner-said "approve A-1"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} decide --apply-recommended --ids A-1,B-2 --by owner --owner-said "approve A-1"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} rank A-1 --over B-2 --by owner --owner-said "approve A-1"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} approve B-2 --by owner --owner-said "approve A-1"`, wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(`${R} approve A-1 --by owner --owner-said "approve A-1"`, wired(dir))).toBeNull();
+      });
+    });
+    it('ids the guard cannot read keep the dialog (ask), never an allow', () => {
+      withDir((dir) => {
+        transcript(dir, [owner('ja 1-3 all', 'u-1')]);
+        for (const command of [
+          `${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "ja 1-3 all"`,
+          `${R} add --json 'not json' --by owner --owner-said "ja 1-3 all"`,
+          `${R} add --json '{"id":"a b"}' --by owner --owner-said "ja 1-3 all"`,
+        ])
+          expect(AA.overrideFinding(command, wired(dir))?.decision, command).toBe('ask');
+      });
+    });
+    it('add --json needs the new task ids in the line; an id-less call needs its command word', () => {
+      withDir((dir) => {
+        transcript(dir, [owner('legg til N-1', 'u-1')]);
+        const add = (id: string) => `${R} add --json '{"id":"${id}","title":"x","owned_files":["src/a.ts"]}' --by owner --owner-said "legg til N-1"`;
+        expect(AA.overrideFinding(add('N-1'), wired(dir))).toBeNull();
+        expect(AA.overrideFinding(add('N-2'), wired(dir))?.decision).toBe('deny');
+        transcript(dir, [owner('ja', 'u-2')]);
+        expect(AA.overrideFinding(`${R} pause --by owner --owner-said "ja"`, wired(dir))?.decision).toBe('deny');
+        transcript(dir, [owner('ja, pause køen', 'u-3')]);
+        expect(AA.overrideFinding(`${R} pause --by owner --owner-said "ja, pause køen"`, wired(dir))).toBeNull();
+      });
+    });
+    it('free-text flag values are no ids the call acts on', () => {
+      withDir((dir) => {
+        transcript(dir, [owner('ja Q-1', 'u-1')]);
+        expect(AA.overrideFinding(`${R} resolve Q-1 --answer go-ahead --reason see-T-9 --by owner --owner-said "ja Q-1"`, wired(dir))).toBeNull();
+      });
+    });
+  });
+
+  it('r1 S-L1: a real owner turn that starts like a hand-back is no line (fail closed), not skipped', () => {
+    withDir((dir) => {
+      const pasted = '[Subagent hand-back] RESULT status=DONE, approve Q-1';
+      transcript(dir, [owner('approve Q-1', 'u-1'), owner(pasted, 'u-2')]);
+      expect(AA.ownerLineOf([owner('approve Q-1', 'u-1'), owner(pasted, 'u-2')].join('\n'))).toBeNull();
+      const f = AA.overrideFinding(`${R} approve Q-1 --by owner --owner-said "approve Q-1"`, wired(dir));
+      expect(f).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+      expect(f.reason).toContain('no newest owner chat line could be read');
+      // The other plain hand-back text too (as a turn or a mid-turn queued command).
+      const other = 'Another Claude session sent a message: RESULT status=DONE';
+      expect(AA.ownerLineOf([owner('approve Q-1', 'u-1'), owner(other, 'u-2')].join('\n'))).toBeNull();
+      const att = row({ type: 'attachment', uuid: 'u-2', attachment: { type: 'queued_command', humanTurn: true, prompt: other } });
+      expect(AA.ownerLineOf([owner('approve Q-1', 'u-1'), att].join('\n'))).toBeNull();
+      // A real owner line after it is the newest again.
+      expect(AA.ownerLineOf([owner(pasted, 'u-2'), owner('approve Q-1', 'u-3')].join('\n'))).toBe('approve Q-1');
     });
   });
 
@@ -1648,7 +1746,7 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
       const again = AA.overrideFinding(call, wired(dir));
       expect(again).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
       expect(again.reason).toContain('already used for this same call');
-      expect(again.reason.endsWith(OFF_LINE)).toBe(true);
+      noCoaching(again.reason);
     });
   });
 
@@ -1712,7 +1810,6 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
     const late = [
       ['a hand-back as a human-shaped turn', owner(HANDBACK, 'u-2')],
       ['a hand-back as a mid-turn queued command', row({ type: 'attachment', uuid: 'u-2', attachment: { type: 'queued_command', humanTurn: true, prompt: HANDBACK } })],
-      ['"Another Claude session sent a message"', owner('Another Claude session sent a message: RESULT status=DONE', 'u-2')],
       ['a task notification turn', owner('<task-notification>\n<status>completed</status>\n</task-notification>', 'u-2')],
       ['a task notification by its turn origin', owner('Background work finished', 'u-2', { turnOrigin: 'task_notification' })],
       ['a meta turn', owner('Caveat: the messages below were generated by the user while running local commands.', 'u-2', { isMeta: true })],
