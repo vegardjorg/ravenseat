@@ -1157,7 +1157,8 @@ function costSectionOf(d) {
 /**
  * "Did the plans hold?" (PG-6, lib/planPostCheck.js): each built plan's size estimate against its tasks and fix rounds,
  * the estimate against the measured time, the cost and the owner's success answer, then the record per size. Display
- * only; null (nothing drawn) without built plans or with plans.postCheck off.
+ * only; null (nothing drawn) without built plans. Always on since SETTINGS-CUT-B2 (plans.postCheck retired), so the
+ * advice names no setting.
  */
 function plansFollowUp(p) {
   if (!p?.rows?.length) return null;
@@ -1203,7 +1204,7 @@ function plansFollowUp(p) {
         `${p.total} built plan(s), the last finished first. Actual is the tasks plus their fix rounds; 1.00 × is as ` +
         'estimated. A plan with a decision section asks once whether its success measure was met.',
     }),
-    adviceLine('Far over the estimate for one size again and again: size those plans one step up, or split them.', ['plans.postCheck']),
+    adviceLine('Far over the estimate for one size again and again: size those plans one step up, or split them.'),
   );
 }
 
