@@ -1609,11 +1609,11 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     expect(p.solo[1].reason).toBe('a migration (3600-3609) merges solo');
     expect(p.next).toEqual([{ id: 'D', reason: 'a conflict with the batch so far in x.txt' }]);
     const s = BM.autoSteps(p, ['E', 'A', 'B', 'C', 'D', 'F']);
-    expect(s.steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge --batch A B C', 'merge E']);
+    expect(s.steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge --batch A B C', 'merge E --without-fill']);
     expect(s.left.map((x: { id: string }) => x.id)).toEqual(['F', 'D']);
     // A SOLO verdict: the chain merges one by one, in delivery order.
     const solo = BM.parsePlan('VERDICT: SOLO B A (picks 0.60 x quick 10.0 min = 6.0 min < 1.5 x full 10.0 min = 15.0 min: solo quick gates are cheaper)');
-    expect(BM.autoSteps(solo, ['A', 'B']).steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge A', 'merge B']);
+    expect(BM.autoSteps(solo, ['A', 'B']).steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge A --without-fill', 'merge B --without-fill']);
     expect(BM.parsePlan('VERDICT: SOLO (none) (a batch needs 2 in the chain)')).toMatchObject({ verdict: 'SOLO', chain: [] });
     expect(BM.autoSteps(BM.parsePlan(''), []).steps).toEqual([]);
   });

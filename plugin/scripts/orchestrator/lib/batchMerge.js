@@ -1676,7 +1676,9 @@ function autoSteps(plan, order = []) {
     ...(plan?.verdict === 'SOLO' ? plan.chain : []),
     ...(plan?.solo ?? []).filter((s) => costSolo(s.reason)).map((s) => s.id),
   ];
-  for (const id of [...new Set(solo)].sort((x, y) => at(x) - at(y))) steps.push({ args: ['merge', id], ids: [id] });
+  // HF2-GATE (B1a): the run is detached and nobody reads its log, so a solo merge never runs fill there (fill marks
+  // tracks running that no agent starts). The orchestrator's own fill starts them, as after the batch step.
+  for (const id of [...new Set(solo)].sort((x, y) => at(x) - at(y))) steps.push({ args: ['merge', id, '--without-fill'], ids: [id] });
   const left = [...(plan?.solo ?? []).filter((s) => !costSolo(s.reason)), ...(plan?.next ?? [])];
   return { steps, left };
 }
