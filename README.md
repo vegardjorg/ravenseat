@@ -435,10 +435,6 @@ npm run test:changed    # only the tests your change can reach; run it before ea
 A new file in the data folder is registered as a family in `plugin/scripts/orchestrator/lib/store/families.js` and
 written through the storage layer ([ARCHITECTURE.md, the storage layer](ARCHITECTURE.md#the-storage-layer)).
 
-## Just for fun
-
-<p align="center"><img src="assets/infographics/ai-reviews.webp" width="800" alt="For fun: Ravenseat as reviewed by four AIs in incognito mode (Fable 5.2, Gemini, ChatGPT and Grok), each given the README and docs and asked for a five-line review with stars and humor. All four gave 4 out of 5. A footnote says half of them could not count to five."></p>
-
 ## License
 
 MIT. See [LICENSE](LICENSE). Third-party material and credits are in [NOTICE](NOTICE).
