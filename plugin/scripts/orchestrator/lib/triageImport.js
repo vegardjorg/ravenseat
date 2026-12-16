@@ -67,8 +67,10 @@ function missionVersion(o, queue, { missionMtimeMs = null } = {}) {
  */
 function readAnswer(rows, entries) {
   let first = null;
-  let answer = null;
-  let answerAt = null;
+  // Review of TOKEN-12 (L3): the last handback wins over any text; the last text counts only without a handback (as the
+  // header says), so a closing remark after the handback is never read as the answer.
+  let handback = null;
+  let text = null;
   const agents = new Set();
   for (const r of rows ?? []) {
     const e = entries.entry(r);
@@ -76,13 +78,12 @@ function readAnswer(rows, entries) {
     if (first === null && e.kind === 'user' && !e.meta && String(e.text ?? '').trim()) first = e.text;
     if (e.kind !== 'assistant' || !e.parts) continue;
     for (const p of e.parts) {
-      const text = p.kind === 'text' && String(p.text ?? '').trim() ? p.text : p.kind === 'tool' && p.handback ? p.handback : null;
-      if (text == null) continue;
-      answer = String(text);
-      answerAt = e.at;
+      if (p.kind === 'tool' && p.handback) handback = { answer: String(p.handback), at: e.at };
+      else if (p.kind === 'text' && String(p.text ?? '').trim()) text = { answer: String(p.text), at: e.at };
     }
   }
-  return { first, answer, answerAt, agents: [...agents] };
+  const a = handback ?? text;
+  return { first, answer: a?.answer ?? null, answerAt: a?.at ?? null, agents: [...agents] };
 }
 
 /**
@@ -130,6 +131,9 @@ function compare({ queue, id, agentId = null, role = null, rows = [], entries, h
   out.answerAt = a.answerAt;
   const others = a.agents.filter((x) => x !== agentId);
   if (others.length) return manual(`the transcript has rows of another agent (${others.slice(0, 2).join(', ')})`);
+  // Review of TOKEN-12 (L3): the given agent id must be the one in the rows; rows without any agentId prove nothing.
+  if (!agentId) return manual('no agent id to check the transcript against');
+  if (!a.agents.includes(agentId)) return manual(`no row of the transcript carries agent ${agentId}`);
   if (!a.first) return manual('no logged start message');
   if (!new RegExp(`for track ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} in the work queue`).test(a.first))
     return manual(`the start message is not the triage message for ${id}`);
@@ -141,16 +145,18 @@ function compare({ queue, id, agentId = null, role = null, rows = [], entries, h
   const v = parseVerdict(a.answer);
   if (!v) return { ...manual('the first line of the answer is not exactly one TRIAGE verdict'), judged: out.judged };
   Object.assign(out, { verdict: v.verdict, plan: v.plan, note: v.note || null });
-  // Stale state first: an old reply on a moved base or an edited mission is asked again, whatever it says.
+  // A verdict recorded at or after this answer first (review of TOKEN-12, L1): main moves on every merge, so a stale
+  // check ahead of it would ask for a triage nobody needs once the answer is already recorded.
+  const last = Date.parse(o.triage?.at ?? '');
+  if (Number.isFinite(last) && Number.isFinite(a.answerAt) && last >= a.answerAt)
+    return { ...out, outcome: 'recorded', reasons: [`a verdict (${o.triage.verdict}) is already recorded at ${o.triage.at}`] };
+  // Then the stale state: an old reply on a moved base or an edited mission is asked again, whatever it says.
   // The exact sha: the tag carries the full one (git rev-parse), so a shorter or other value is a moved base.
   const base = String(head ?? '').trim().toLowerCase();
   const stale = [];
   if (!base || base !== req.base) stale.push(`judged on base ${short(req.base)}, the base is now ${base ? short(base) : 'unknown'}`);
   if (current == null || current !== req.mission) stale.push(`the mission changed since the request (version ${req.mission}, now ${current ?? 'unknown'})`);
   if (stale.length) return { ...out, outcome: 'retriage', reasons: stale };
-  const last = Date.parse(o.triage?.at ?? '');
-  if (Number.isFinite(last) && Number.isFinite(a.answerAt) && last >= a.answerAt)
-    return { ...out, outcome: 'recorded', reasons: [`a verdict (${o.triage.verdict}) is already recorded at ${o.triage.at}`] };
   if (v.verdict !== 'ready') return { ...out, outcome: 'manual', reasons: [`verdict ${v.verdict} keeps the owner flow${v.verdict === 'adjust' ? ' and its note' : ''}`] };
   if (v.plan === 'many') return { ...out, outcome: 'manual', reasons: ['more than one PLANREVIEW line'] };
   if (v.plan && v.plan !== 'ok') return { ...out, outcome: 'manual', reasons: [`plan deviation: PLANREVIEW ${v.plan}`] };
