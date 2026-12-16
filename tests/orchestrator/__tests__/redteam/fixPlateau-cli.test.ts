@@ -274,6 +274,28 @@ describe('RCV-1: a receive gate that is not a real red', () => {
     expect(A().gate_check).toMatchObject({ ok: true });
   }, 240_000);
 
+  // KS-S7-REST-1 (GATE-STATE-1 review L1): batch merge sends a task with an open gate-red block solo (receiveWaived), so
+  // receive must not promise a batch for it.
+  it('deferred while a gate-red block is still open: the solo line, never BATCH GATE DECIDES', () => {
+    const probeDir = tmp('rcv1-probe-');
+    const probe = path.join(probeDir, 'probe.cjs');
+    fs.writeFileSync(
+      probe,
+      "const fs = require('fs'); const wide = fs.existsSync(require('path').join(__dirname, 'wide'));\n" +
+        "console.log(wide ? 'test:changed: FULL: lib/A.ts reaches a core file (0.1 s)' : 'test:changed: 2 of 90 test files (1 changed files against abc; imports; 0.1 s)');\n",
+    );
+    const { p, A, fixRound } = setup({ receiveChecks: { wideProbe: `node "${probe}"` } });
+    expect(p.run('receive', 'A').out).toContain('RESUME A-r1 (fix)');
+    expect(A().blocks?.some((b) => b.code === 'gate-red' && !b.to)).toBe(true);
+    fixRound(1);
+    fs.writeFileSync(path.join(probeDir, 'wide'), '1');
+    const r = p.run('receive', 'A');
+    expect(r.out).toMatch(/GATE DEFERRED: A's quick gate would be wide/);
+    expect(r.out).not.toMatch(/BATCH GATE DECIDES/);
+    expect(r.out).toMatch(/MERGE GATE DECIDES: A's quick gate was deferred \(wide\) at receive.*A merges solo, not in a batch \(a gate-red block is still open\)/);
+    expect(A().blocks?.some((b) => b.code === 'gate-red' && !b.to)).toBe(true);
+  }, 240_000);
+
   // The probe's pick line is scripts/test-changed.mjs's own: a change to its wording must show here. That script is this
   // repository's, not the plugin's, so a copy of the plugin without it has nothing to pin.
   const testChanged = path.resolve(__dirname, '..', '..', '..', '..', 'scripts', 'test-changed.mjs');

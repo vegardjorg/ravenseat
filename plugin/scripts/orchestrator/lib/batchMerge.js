@@ -155,8 +155,10 @@ function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null
       at = i;
   });
   if (at < 0) return null;
-  const run = GE.latest(list, { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
-  return run && list.lastIndexOf(run) > at ? null : list[at];
+  // GATE-STATE-1 review L2: "newer" is any trusted run AFTER the entry in store order, asked of the entries after it, so
+  // the rule never rests on GE.latest handing back the same object reference (lastIndexOf did).
+  const newer = GE.latest(list.slice(at + 1), { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
+  return newer ? null : list[at];
 }
 
 /**
@@ -187,9 +189,39 @@ function receiveWaived(o, tip, entries, { commands = [], setupHash = null } = {}
 }
 
 /**
+ * KS-S7-REST-1 (GATE-STATE-1 review L1): receive's closing line for a quick gate that is neither green nor red (state
+ * timeout or deferred), or null for any other gate. `joinsBatch` is receiveWaived on the evidence store for the task as
+ * receive recorded it: only then does a batch take the task, and the line says BATCH GATE DECIDES. Without it (an open
+ * gate-red block, or a waiver receive could not write to the store) batch merge sends the task solo, and the line says
+ * so instead of promising a batch. Pure.
+ * @param {{ id: string, status?: string, joinsBatch: boolean, soloWhy?: string|null, autoBatch?: number, cli?: string }} p
+ * @returns {string|null}
+ */
+function receiveGateLine({ id, status, joinsBatch, soloWhy = null, autoBatch = 0, cli = 'ravenseat' }) {
+  if (status !== 'timeout' && status !== 'deferred') return null;
+  const what = status === 'timeout' ? 'stopped at its time budget with no failing test' : 'was deferred (wide)';
+  const head = `${id}'s quick gate ${what} at receive, so it is neither green nor red here.`;
+  if (!joinsBatch)
+    return (
+      `MERGE GATE DECIDES: ${head} ${id} merges solo, not in a batch (${soloWhy || 'no waiver in the evidence store'}): ` +
+      `${cli} merge ${id} runs its quick gates on the tip, and that run is the verdict.`
+    );
+  return (
+    `BATCH GATE DECIDES: ${head} The batch gate decides: ${cli} merge runs the quick gates once on the ` +
+    'tip (merge --batch once for the whole batch), and that run is the verdict.' +
+    // REVIEW-PILE 11.12: with merge.autoBatch 0 no batch comes by itself, and AUTO-3b waited 19 h for one.
+    (Number(autoBatch) > 0
+      ? ''
+      : ` merge.autoBatch is off, so no batch starts by itself: run ${cli} merge ${id} when the review is done (pulse-check lists it as IDLE until then).`)
+  );
+}
+
+/**
  * The auto batch's count only (mergeReady): receive's gate record in queue.json said 'deferred' or 'timeout' on exactly
  * this tip. Not a merge decision: the batch's facts read the evidence store (tipGate, receiveWaived), and solo merge
- * reads it too. Pure.
+ * reads it too. Pure. GATE-STATE-1 security review L1 (kept on purpose): a track can write gate_check, so a forged record
+ * can raise this count by one; the batch it nominates still reads the store per task (tipGate), so such a task goes
+ * solo with its own gate, and nothing merges on the count.
  */
 function recordWaived(o, tip) {
   const rc = o?.gate_check;
@@ -1681,6 +1713,7 @@ module.exports = {
   filesVerdict,
   teeArgs,
   receiveWaived,
+  receiveGateLine,
   standingDeferral,
   standingWaitGaveUp,
   WAIT_GAVE_UP_KIND,
