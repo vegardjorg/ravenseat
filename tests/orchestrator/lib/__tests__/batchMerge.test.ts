@@ -1766,3 +1766,29 @@ describe('AUTO-BATCH r3: the run itself (cmdAutoBatchRun, temp repos) refuses wh
     for (const id of ids) expect(p.find(id).status).toBe('done');
   });
 });
+
+// ---- KS-S7-REST-1 (GATE-STATE-1 review L1): receive's line says solo when the batch would send the task solo --------------
+
+describe('receiveGateLine: BATCH GATE DECIDES only when the task joins a batch', () => {
+  it('a waiver in the store: the batch line, with the autoBatch-off hint', () => {
+    const on = BM.receiveGateLine({ id: 'A', status: 'deferred', joinsBatch: true, autoBatch: 2, cli: 'rs' });
+    expect(on).toMatch(/^BATCH GATE DECIDES: A's quick gate was deferred \(wide\) at receive/);
+    expect(on).not.toMatch(/autoBatch is off/);
+    const off = BM.receiveGateLine({ id: 'A', status: 'timeout', joinsBatch: true, autoBatch: 0, cli: 'rs' });
+    expect(off).toMatch(/stopped at its time budget with no failing test/);
+    expect(off).toMatch(/merge\.autoBatch is off, so no batch starts by itself: run rs merge A/);
+  });
+
+  it('no waiver the batch reads (an open gate-red block, or no store entry): the solo line, never BATCH GATE DECIDES', () => {
+    const red = BM.receiveGateLine({ id: 'A', status: 'deferred', joinsBatch: false, soloWhy: 'a gate-red block is still open', cli: 'rs' });
+    expect(red).not.toMatch(/BATCH GATE/);
+    expect(red).toMatch(/^MERGE GATE DECIDES: A's quick gate was deferred \(wide\) at receive/);
+    expect(red).toMatch(/A merges solo, not in a batch \(a gate-red block is still open\): rs merge A runs its quick gates on the tip/);
+    const none = BM.receiveGateLine({ id: 'A', status: 'timeout', joinsBatch: false, cli: 'rs' });
+    expect(none).toMatch(/merges solo, not in a batch \(no waiver in the evidence store\)/);
+  });
+
+  it('a green, red or skipped gate gets no line', () => {
+    for (const status of ['green', 'red', 'off', undefined]) expect(BM.receiveGateLine({ id: 'A', status, joinsBatch: true })).toBeNull();
+  });
+});

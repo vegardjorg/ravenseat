@@ -27,7 +27,9 @@
 //                 ravenseat receive, ravenseat merge and the push check rely on is the gate evidence store (lib/gateEvidence.js).
 //   gate layer    { time, event: "gateLayer", layer, source, track, sha?, reason? }   GATE-COUNT-2: a layer of LAYER_IDS
 //                 that acted where no gates.mjs run happens (receive's deferral, merge's reuse, the push check's CI
-//                 proof); counted next to the gate rows' `layers` by lib/gateHealth.js layerCounts. Measurement only.
+//                 proof); counted next to the gate rows' `layers` by lib/gateHealth.js layerCounts. Measurement only:
+//                 any agent can append to the time log, so a forged row can raise the acts counts in `gates --health`.
+//                 No gate decision may ever read these rows (GATE-COUNT-2 security review L2); a decision reads the store.
 //   compaction    { time, event: "compact", scope: "session", session_id, orchestrator }   a main session (SessionStart
 //                 compact; orchestrator = the session is the bound orchestrator, contextGuard.afterCompactBound)
 //                 { time, event: "compact", scope: "track", agent_id, agent_type, track, compactions }   one row per new

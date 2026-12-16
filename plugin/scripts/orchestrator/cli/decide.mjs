@@ -616,9 +616,10 @@ export function cmdApply() {
     }
   }
   for (const l of OB.afterRunLines(plan, entries, results, undoOpts)) console.log(l);
-  // The whole group: the entries in queue.json and the older ones only its group file still holds.
+  // The whole group: the entries in queue.json and the older ones only its group file still holds; never an entry a
+  // child logged whose queue write then failed (lib/logic/edit.js groupLogged).
   const inFile = require('./lib/changelogGroups.js').readGroup(group, groupDir) ?? [];
-  const logged = [...new Set([...inFile, ...(read().changelog ?? []).filter((p) => p?.group === group && !p.undone)].map((p) => p.nr))].sort((x, y) => x - y);
+  const logged = require('./lib/logic/edit.js').groupLogged(inFile, read().changelog ?? [], group);
   const stopped = results.length < plan.length || results.includes(false);
   console.log(
     logged.length

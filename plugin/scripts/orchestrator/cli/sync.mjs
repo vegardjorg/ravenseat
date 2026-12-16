@@ -130,7 +130,9 @@ function takeLock() {
 
 /** Fetches <remote>/<base>; dies with the reason when git refuses (a rewritten remote branch, no network, no branch). */
 function fetchRemote(remoteRef) {
-  const r = gitTimed(['fetch', '--no-tags', '--quiet', REMOTE, `refs/heads/${BASE}:refs/remotes/${remoteRef}`]);
+  // Not --quiet: it drops git's "! [rejected] ... (non-fast-forward)" line too, and a force-pushed remote then read as a
+  // plain "fetch failed" (KS-S7-REST-1, queueSync.test.ts case 4). The output is captured, never printed on success.
+  const r = gitTimed(['fetch', '--no-tags', REMOTE, `refs/heads/${BASE}:refs/remotes/${remoteRef}`]);
   if (r.status === 0) return;
   const rewritten = /non-fast-forward|\[rejected\]/i.test(r.stderr);
   die(

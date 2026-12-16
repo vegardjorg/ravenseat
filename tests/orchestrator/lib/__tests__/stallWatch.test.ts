@@ -171,3 +171,20 @@ describe('scheduleLines (criterion 5: printed, never installed)', () => {
     expect(text).toContain("cd '/home/o'\\''neil/repo'");
   });
 });
+
+// KS-S7 security review L3: the tick runs as one shell line under lib/treeRun.js runBounded (the whole tree ends at the
+// budget), so the line must hold only the quoted paths and plain words.
+describe('tickCommand: the shell line of one tick', () => {
+  it('quotes node and queue.mjs and keeps the rules\' arguments as plain words', () => {
+    const line = SW.tickCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\x y\\queue.mjs', SW.tickArgs(30));
+    expect(line).toBe('"C:\\Program Files\\nodejs\\node.exe" "C:\\x y\\queue.mjs" run --once --live-min 30');
+  });
+
+  it('refuses an owner-only flag, an argument a shell would read, and a path it cannot quote', () => {
+    expect(() => SW.tickCommand('node', 'q.mjs', ['run', '--force'])).toThrow(/never passes --force/);
+    for (const bad of ['a b', 'x&y', '$(id)', '"q"', 'a;b', '%PATH%'])
+      expect(() => SW.tickCommand('node', 'q.mjs', ['run', bad])).toThrow(/not a plain word/);
+    expect(() => SW.tickCommand('no"de', 'q.mjs', ['run'])).toThrow(/cannot quote/);
+    expect(() => SW.tickCommand('node', 'C:\\%TEMP%\\q.mjs', ['run'])).toThrow(/cannot quote/);
+  });
+});

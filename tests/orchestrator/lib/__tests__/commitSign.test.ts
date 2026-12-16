@@ -27,6 +27,19 @@ describe('signingDetail', () => {
     expect(CS.signingDetail('error: no key for <fake@example.test>')).not.toContain('fake@example.test');
     expect(CS.signingDetail('')).toBe('');
   });
+
+  // KS-S7 security review L2: a quoted user ID with no mail, and ssh-format errors that show the key path in a home folder.
+  it('replaces a quoted user ID with no mail and the user name in home-folder paths', () => {
+    expect(CS.signingDetail('gpg: skipped "Fake Owner": No secret key')).toBe('gpg: skipped "<key owner>": No secret key');
+    expect(CS.signingDetail('gpg: signing failed: user ID "fake-owner" not found')).not.toContain('fake-owner');
+    const win = CS.signingDetail('error: Load key "C:\\Users\\fake-user\\.ssh\\id_ed25519": invalid format\nfatal: failed to write commit object');
+    expect(win).not.toContain('fake-user');
+    expect(CS.signingDetail('error: ssh-keygen: C:/Users/fake-user/.ssh/id_ed25519.pub: No such file')).toContain('C:/Users/<user>/.ssh/');
+    expect(CS.signingDetail('error: ssh-keygen: cannot load /home/fake-user/.ssh/key.pub')).toContain('/home/<user>/.ssh/key.pub');
+    expect(CS.signingDetail('error: ssh-keygen: cannot load /Users/fake-user/.ssh/key.pub')).toContain('/Users/<user>/.ssh/key.pub');
+    // A signing line with no identity in it is kept as it was.
+    expect(CS.signingDetail('error: gpg failed to sign the data')).toBe('error: gpg failed to sign the data');
+  });
 });
 
 describe('failureLine', () => {

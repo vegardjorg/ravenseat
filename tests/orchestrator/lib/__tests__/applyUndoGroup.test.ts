@@ -282,3 +282,21 @@ describe('opsBatch: what undo covers per operation', () => {
     expect(all).not.toContain('not one unit');
   });
 });
+
+// KS-S7-REST-1 (APPLY-UNDO-1 review #3 L2): apply's "Changelog group" summary counts only entries that reached queue.json.
+describe('groupLogged: the summary never counts an entry whose queue write failed', () => {
+  const e = (nr: number, group: string | null, extra: Record<string, unknown> = {}) => ({ nr, group, ...extra });
+  it('an orphan in the group file (logged, then the write failed) is left out, archived entries stay in', () => {
+    // nr 1-2 were trimmed out of queue.json (only the file has them); 3 is in both; the failed child logged 4 in the file only.
+    const file = [e(1, G), e(2, G), e(3, G), e(4, G)];
+    const log = [e(3, G)];
+    expect(E.groupLogged(file, log, G)).toEqual([1, 2, 3]);
+  });
+
+  it('a file entry whose number queue.json gave to another writer is left out; undone entries are not counted', () => {
+    const file = [e(5, G), e(6, G)];
+    const log = [e(5, G, { undone: true }), e(6, H), e(7, G)];
+    expect(E.groupLogged(file, log, G)).toEqual([7]);
+    expect(E.groupLogged([], [], G)).toEqual([]);
+  });
+});

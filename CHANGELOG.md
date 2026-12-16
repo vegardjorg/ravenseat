@@ -36,6 +36,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A delta review whose previous findings file has gone missing now says the findings are unavailable and lists the open review items, instead of telling the reviewer the last review found nothing.
 - Draft-result asks D and D+ tracks for the precheck like every other class, accepts a fix round's track name, keeps a hand-written report aside instead of asking for --force, and shows judgement JSON that parses; the mission's allowed queue commands now come from the push guard's own list.
 - Round causes no longer class a timeout setting such as `timeout 0` as an environment failure, and findings with a role-prefixed id such as `reviewer-gap#1:M1` count toward the round's severity.
+- Sync names a force-pushed origin/main, receive says when a task merges solo, run names the findings file it picked, and the stall watch tick's time limit ends its whole process tree.
 
 ### Hardened
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.

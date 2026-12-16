@@ -5,7 +5,8 @@
 //
 // Why a module: the receive flow in steps (SPLIT-1, see cli/merge.mjs). Moved as it was: same output, exit codes and
 // files; this is the end of cmdReceive, cut at its seam. RCV-1: a gate in state timeout or deferred gets the one
-// BATCH GATE DECIDES line (tested in __tests__/redteam/fixPlateau-cli.test.ts).
+// BATCH GATE DECIDES line, or the MERGE GATE DECIDES solo line when batch merge would not take the task (tested in
+// __tests__/redteam/fixPlateau-cli.test.ts; the wording in lib/__tests__/batchMerge.test.ts).
 //
 // Used by: cli/merge.mjs (cmdReceive).
 // Tested in: __tests__/wiringFlow.test.ts, lib/__tests__/queueQuestionRegistered.test.ts, __tests__/queueAttempt.test.ts,
@@ -14,13 +15,13 @@
 
 import path from 'node:path';
 
-import { autoCleanFocus, BASE, CLI, CONFIG, die, edit, focusCleanOut, git, HERE, L, MAIN_TREE, parallelWarning, pulseCursor, read, require } from '../context.mjs';
+import { autoCleanFocus, BASE, CLI, CONFIG, die, edit, FOLDER, focusCleanOut, git, HERE, L, MAIN_TREE, parallelWarning, pulseCursor, read, require } from '../context.mjs';
 import { applyRules, logTime, minutes, receiveRules } from '../tracks.mjs';
 import { logEvent } from '../events.mjs';
 import { coveredLine, proposeGate } from '../gate.mjs';
 import { proposeRuleGates } from '../catalog.mjs';
 import { secretWhere } from './receiveChecks.mjs';
-import { stopOnMovedPin } from './evidence.mjs';
+import { stopOnMovedPin, trackGates } from './evidence.mjs';
 import { batchSlotLine } from './batchSlotLine.mjs';
 
 const GUIDANCE = require('./lib/guidance.js');
@@ -301,16 +302,23 @@ export function receiveRecord({
   // RCV-1: a gate that stopped only at its time budget, or a wide one deferred, is neither green nor red at receive. The
   // review goes on; the gate is run once at the merge (merge --batch for the batch, or merge itself on a tip without
   // ravenseat's own evidence), and that run decides.
-  if (gateCheck.status === 'timeout' || gateCheck.status === 'deferred')
-    console.log(
-      `BATCH GATE DECIDES: ${id}'s quick gate ${gateCheck.status === 'timeout' ? 'stopped at its time budget with no failing test' : 'was deferred (wide)'} ` +
-        `at receive, so it is neither green nor red here. The batch gate decides: ${CLI} merge runs the quick gates once on the ` +
-        'tip (merge --batch once for the whole batch), and that run is the verdict.' +
-        // REVIEW-PILE 11.12: with merge.autoBatch 0 no batch comes by itself, and AUTO-3b waited 19 h for one.
-        (Number(CONFIG.merge?.autoBatch ?? 0) > 0
-          ? ''
-          : ` merge.autoBatch is off, so no batch starts by itself: run ${CLI} merge ${id} when the review is done (pulse-check lists it as IDLE until then).`),
-    );
+  // KS-S7-REST-1 (GATE-STATE-1 review L1): BATCH GATE DECIDES only when batch merge will take the task, read as it reads
+  // it (lib/batchMerge.js receiveWaived on the evidence store); else the solo line (lib/batchMerge.js receiveGateLine).
+  if (gateCheck.status === 'timeout' || gateCheck.status === 'deferred') {
+    const BM = require('./lib/batchMerge.js');
+    const tip = gateCheck.record?.tip ?? null;
+    const redOpen = (r?.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to);
+    let joinsBatch = false;
+    try {
+      const GE = require('./lib/gateEvidence.js');
+      const commands = trackGates(r, { tip }).commands;
+      joinsBatch = Boolean(tip && BM.receiveWaived(r, tip, GE.readStore(GE.storeFile(FOLDER)).entries, { commands, setupHash: GE.setupHash(CONFIG.gates) }));
+    } catch {
+      joinsBatch = false; // the store cannot be read: merge runs the gate, so the solo line is the true one
+    }
+    const soloWhy = redOpen ? 'a gate-red block is still open' : null;
+    console.log(BM.receiveGateLine({ id, status: gateCheck.status, joinsBatch, soloWhy, autoBatch: Number(CONFIG.merge?.autoBatch ?? 0), cli: CLI }));
+  }
   // The reviewers (D+: two, plus the helpers that hit) are started in the SAME turn.
   for (const x of reviewerList.filter((y) => !y.fixed))
     console.log(

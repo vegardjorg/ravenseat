@@ -7,5 +7,7 @@ node scripts/orchestrator/queue.mjs apply --file <ops.json> --by owner   (a batc
      {"op":"review-item","id":"A-1","item":"reviewer-gap#1:M1","commit":"<sha>"|"task":"B-2"|"batch":true|"reject":"wont-fix","note":"..."}
      Every entry is checked first: one bad entry (unknown op, key or id) applies nothing. Then each runs in order
      with --by owner; the first failure stops the rest. The batch is one changelog group: ravenseat undo rolls it back
-     as one unit (set's status changes are not in the changelog). The dialog lists the ids and operations, never a text.)
+     as one unit (set's status changes are not in the changelog). The dialog lists the ids and operations, never a text.
+     Before the run it names the operations undo does not fully cover; after it: Applied / Failed / Not run counts,
+     Undo available, Manual reversal, and the changelog group's entry numbers. Exit 1 when an operation failed.)
      --digest <hex>: the sha256 the owner dialog showed; the command refuses when the file no longer matches.

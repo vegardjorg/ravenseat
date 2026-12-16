@@ -171,4 +171,26 @@ describe.concurrent('ravenseat sync', () => {
     expect(fs.existsSync(path.join(p.repo, '.git', 'MERGE_HEAD'))).toBe(false);
     expect(fs.readFileSync(p.healthFile, 'utf8')).toBe(healthBefore);
   }, 60_000);
+
+  // KS-S7-REST-1 (GIT-SYNC-1 review L2): the fetch runs --quiet, so the rewritten-remote line must still be told apart
+  // from any other fetch failure, and nothing may follow the rewritten history.
+  it('(4) a force-pushed origin/main: STOP with the rewritten line, exit 1, main and origin/main unchanged', async () => {
+    const p = setup();
+    p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    // main has seen that tip once (the last fetch), so the remote-tracking ref points at it.
+    p.g(p.repo, ['fetch', '-q', 'origin']);
+    const fetched = p.tip(p.repo, 'refs/remotes/origin/main');
+    const mainBefore = p.tip(p.repo);
+    // The colleague rewrites it: the commit replaced, pushed with force.
+    p.g(p.other, ['commit', '-q', '--amend', '-m', 'chore(deps): bump (rewritten)']);
+    p.g(p.other, ['push', '-q', '--force', 'origin', 'main']);
+    const r = await p.sync();
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/origin\/main was rewritten on origin \(not a fast-forward of the last fetched tip\)/);
+    expect(r.out).toContain('sync never follows rewritten history');
+    expect(r.out).not.toMatch(/SYNCED/);
+    expect(p.tip(p.repo)).toBe(mainBefore);
+    expect(p.tip(p.repo, 'refs/remotes/origin/main')).toBe(fetched);
+    expect(fs.existsSync(p.timeLog) ? fs.readFileSync(p.timeLog, 'utf8') : '').not.toContain('git-sync');
+  }, 60_000);
 });
