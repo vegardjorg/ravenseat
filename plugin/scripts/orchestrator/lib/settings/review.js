@@ -96,13 +96,7 @@ const ROWS = Object.freeze([
   row('planReview.classes', 'review', 'list', 'Plan review for classes',
     'The task classes that get the plan review (default D+). A task in an accepted sensitive zone (catalog kind zone) ' +
     'gets it whatever its class.', { fullWhy: WHY_PLAN_REVIEW }),
-  // DR-2. Friction: none for a task without risk_first (the mission is unchanged); with one, the track checks it first
-  // and stops with PARTIAL and one owner question when it fails, the PARTIAL path the owner already handles. On: the
-  // block appears only when the field is set (or the task is in an accepted zone, none by default).
-  row('mission.riskFirst', 'review', 'onoff', 'Riskiest assumption first',
-    'A task\'s risk_first (the assumption that would sink the plan) is checked first in the track, before other code; ' +
-    'if it fails, the track stops with PARTIAL and one question for you. A task in a sensitive zone without one is told ' +
-    'to prove the choice can be reversed. Off: no such block in the mission.'),
+  // mission.riskFirst (DR-2) is always on since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   // tc1. Friction: a few short lines in every mission (names only, each list capped at 12 with "+N more"), about 150
   // tokens. On: a queue agent's npx of a package the project does not have is denied (guards.agentNetwork), and the list
   // spares the denied tries that cost a turn each. Off: the block is gone; the deny still names the missing package.
@@ -110,22 +104,8 @@ const ROWS = Object.freeze([
     'Every mission gets a short "Tools here" block: package.json scripts and devDependencies, the names in ' +
     'node_modules/.bin, the gates, the targeted test command when vitest is installed, node --check and read-only git. ' +
     'Off: no such block; agents find the tools by trying.'),
-  // PS-1..4 (roadmap 3c, plans/drift-vurdering-2026-11-21.md). Friction: one line per task at add and at start, only when
-  // the check finds something, and never a stop, so all four are on. Off: the line is gone and add behaves as before.
-  row('planChecks.missionPaths', 'review', 'onoff', 'Warn about paths the mission names',
-    'At add and start, a repo path the mission names that the task does not own, share or read gets one warning line ' +
-    '(at most five paths named). Only real paths count: a file with an extension or something in the tree, not links ' +
-    'or prose. Off: only a protected path is named, and the rest shows up as drift at the merge.',
-    { fullWhy: 'lite has no task ownership' }),
-  row('planChecks.emptyOwnership', 'review', 'onoff', 'Warn about a task with no files',
-    'At add and start, a K, D or D+ task with no owned_files gets a warning: nothing is promised, so the merge reports ' +
-    'no drift and parallel tracks are not kept off its files.', { fullWhy: 'lite has no task ownership' }),
-  row('planChecks.sizeNotSet', 'review', 'onoff', 'Say when a D task has no size',
-    'A D or D+ task added without content_min gets a warning and shows "size not set"; the estimate still counts 30 ' +
-    'minutes for planning. Off: add fills in 30 without a word, as before.', { fullWhy: 'lite has one task type (class K)' }),
-  row('planChecks.ownerQuestionCount', 'review', 'onoff', 'Check the owner question count',
-    'At receive, the ownerQuestions number on the track\'s RESULT line is compared with the items under its owner ' +
-    'question heading; a mismatch is one note, so a question the count left out is still read.'),
+  // PS-1..4 (planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount) are always on since
+  // SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   // Friction: none. Read from the diff receive already has (no tokens, at most two git show calls per manifest), one
   // SIGNALS line and rows in Decided for you, which are not counted in the Decisions tab; it never stops a merge. On by
   // default: a new package or a migration nobody asked about is what the owner most needs to see. A display and a log
@@ -134,12 +114,7 @@ const ROWS = Object.freeze([
     'Receive reads the diff for a new package, a migration or schema file, deleted files and choices with no ' +
     'Assumptions, and marks each one not asked when no owner question names it. One line, a time log row and an entry ' +
     'in Decided for you. Never a stop. Off: none of it.'),
-  // Friction: none, a threshold for a hint. 3: one or two deleted files are a normal cleanup, three is a choice worth a look.
-  row('decisionSignals.deleteMin', 'review', 'integer', 'Deleted files before a signal',
-    'Deleted files outside the tests that make a deletion signal at receive. A hint only.'),
-  // Friction: none, a threshold for a hint. 300 lines: below it a missing Assumptions section is usual for small work.
-  row('decisionSignals.bigDiffLines', 'review', 'integer', 'Big change without Assumptions',
-    'Changed lines outside tests and lockfiles at which a delivery with no Assumptions section gets an unstated choices signal.'),
+  // decisionSignals.deleteMin (3) and .bigDiffLines (300) are fixed since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   row('proposals.autoAccept.enabled', 'limits', 'onoff', 'Auto-accept proposals',
     'A proposal from an agent that fits the rules is approved by the queue itself, logged and can be undone.', {
       ...QUEUE,

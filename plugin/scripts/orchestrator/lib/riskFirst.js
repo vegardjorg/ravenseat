@@ -10,8 +10,9 @@
 // choice can be reversed before building on it. Without the field and without a zone nothing changes: the mission
 // is byte-identical to before.
 //
-// Setting: mission.riskFirst (on by default). Friction: one short block in the mission and one probe before the
-// build; it never stops a task by itself (the track stops only when its own probe fails). Off: no block at all.
+// Always on since SETTINGS-CUT-B2 (mission.riskFirst retired, lib/queueConfig.js RETIRED_SETTINGS). Friction: one short
+// block in the mission and one probe before the build; it never stops a task by itself (the track stops only when its
+// own probe fails).
 //
 // The field is locked after the start like the acceptance criteria (lib/doneCheck.js LOCKED_FIELDS): a track must
 // not soften its own stop condition. Tested in lib/__tests__/riskFirst.test.ts.
@@ -35,19 +36,13 @@ function riskFirstErrors(o) {
   return [];
 }
 
-/** Is the setting on (mission.riskFirst, default on)? */
-function enabled(config) {
-  return config?.mission?.riskFirst !== false;
-}
-
 /**
- * The mission block, or null (no value and no zone, or the setting off).
+ * The mission block, or null (no value and no zone).
  * @param {object} o the task
- * @param {{ on?: boolean, zones?: { id: string, title?: string }[] }} [v] zones: the accepted zones the task meets
+ * @param {{ zones?: { id: string, title?: string }[] }} [v] zones: the accepted zones the task meets
  * @returns {string|null}
  */
-function riskFirstBlock(o, { on = true, zones = [] } = {}) {
-  if (!on) return null;
+function riskFirstBlock(o, { zones = [] } = {}) {
   const own = typeof o?.risk_first === 'string' ? o.risk_first.trim() : '';
   const zs = Array.isArray(zones) ? zones : [];
   if (!own && !zs.length) return null;
@@ -65,4 +60,4 @@ function riskFirstBlock(o, { on = true, zones = [] } = {}) {
   ].join('\n');
 }
 
-module.exports = { TEXT_MAX, TITLE, ZONE_DEFAULT, riskFirstErrors, enabled, riskFirstBlock };
+module.exports = { TEXT_MAX, TITLE, ZONE_DEFAULT, riskFirstErrors, riskFirstBlock };

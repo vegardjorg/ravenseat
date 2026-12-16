@@ -1,0 +1,1 @@
+Changed: settings cut B2 (round 1): mission.riskFirst, plans.postCheck, plans.tolerance, shape.nudge, the decisionSignals thresholds and six planChecks switches are no longer settings; their defaults always apply, and doctor names a leftover key in one INFO line.

@@ -49,9 +49,9 @@
 //                           WARNING line per task, fixed (no setting). Friction: FR-67, two tasks with non-existent paths cost a track; 32 of 52 track
 //                           question stops on 13.12 were a missing or wrong owned path.
 //
-// Settings: planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount, .addChecks (all on by default),
-// .maxTaskMin (180, 0 = off), .criteriaClasses (["D", "D+"], [] = off) and .ownershipProse ("warn",
-// "refuse" or "off"). Friction: one line per task at add and start, only when the check finds something.
+// Settings: planChecks.addChecks (on by default) and .ownershipProse ("warn", "refuse" or "off"). PS-1..4, PS-6 (180
+// minutes) and PS-7 (D and D+) are always on since SETTINGS-CUT-B2. Friction: one line per task at add and start,
+// only when the check finds something.
 //
 // Pure logic: the caller passes `exists` (does a repo-relative path exist in the tree) and may pass `ignored` (is it
 // gitignored). Used by cli/tasks.mjs (add),
@@ -78,21 +78,22 @@ const MAX_TASK_MIN = 180;
 /** PS-7: the classes whose missing success criteria are worth a line (K is often a small fix whose diff says enough). */
 const CRITERIA_CLASSES = Object.freeze(['D', 'D+']);
 
-/** The four switches, each on unless the config says false. */
+/**
+ * The checks' setup. PS-1, PS-2, PS-3, PS-4, PS-6 and PS-7 are fixed since SETTINGS-CUT-B2 (planChecks.missionPaths,
+ * .emptyOwnership, .sizeNotSet, .ownerQuestionCount, .maxTaskMin and .criteriaClasses in lib/queueConfig.js
+ * RETIRED_SETTINGS): a leftover value changes nothing. The callers keep the same shape.
+ */
 function setup(config) {
   const own = config?.planChecks && typeof config.planChecks === 'object' ? config.planChecks : {};
-  const on = (k) => own[k] !== false;
   return {
-    missionPaths: on('missionPaths'),
-    emptyOwnership: on('emptyOwnership'),
-    sizeNotSet: on('sizeNotSet'),
-    ownerQuestionCount: on('ownerQuestionCount'),
+    missionPaths: true,
+    emptyOwnership: true,
+    sizeNotSet: true,
+    ownerQuestionCount: true,
     // PLAN-1: the checks at add and in `task-checks` (addCheckLines). Off: no refusal and no line from them.
-    addChecks: on('addChecks'),
-    // PS-6: a number of minutes, 0 = off; anything else (missing, negative, text) is the default.
-    maxTaskMin: Number.isFinite(own.maxTaskMin) && own.maxTaskMin >= 0 ? own.maxTaskMin : MAX_TASK_MIN,
-    // PS-7: a list of classes, [] = off; anything that is not a list is the default.
-    criteriaClasses: Array.isArray(own.criteriaClasses) ? own.criteriaClasses : [...CRITERIA_CLASSES],
+    addChecks: own.addChecks !== false,
+    maxTaskMin: MAX_TASK_MIN,
+    criteriaClasses: [...CRITERIA_CLASSES],
     // PS-5: warn, refuse or off; anything else is warn.
     ownershipProse: OWNERSHIP_PROSE_MODES.includes(own.ownershipProse) ? own.ownershipProse : OWNERSHIP_PROSE_MODES[0],
   };
@@ -650,7 +651,7 @@ function tooBigLine(task, { ravenseat = 'ravenseat', max = MAX_TASK_MIN } = {}) 
   const min = task?.content_min;
   if (!max || typeof min !== 'number' || min <= max) return null;
   return (
-    `WARNING: ${task.id}: content_min ${min} is over the ${max}-minute task size (planChecks.maxTaskMin): consider ` +
+    `WARNING: ${task.id}: content_min ${min} is over the ${max}-minute task size: consider ` +
     `splitting it into smaller tasks (${ravenseat} add one per part, with depends_on), so each part is reviewed and ` +
     'redone on its own.'
   );
@@ -711,18 +712,18 @@ function warningLines(task, { config = {}, exists = () => false, ignored = () =>
   const prose = on.ownershipProse !== 'off' && !lite;
   const lines = [];
   if (prose) lines.push(ownershipProseLine(task, { ravenseat }));
-  if (on.missionPaths && !lite)
+  if (!lite)
     lines.push(
       missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }), { ravenseat }),
     );
   // OWN-ADDQ printed the ready ownership question here at start and fill. GRANT-TIER-1 (owner 14.12): a protected file
   // the mission only names is no question any more; receive asks only for one the branch changes (after the text-edit
   // rule). The callers' `tasks` and `isHotspot` are no longer read here.
-  if (on.emptyOwnership && !lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
-  if (on.sizeNotSet) lines.push(sizeNotSetLine(task, { ravenseat }));
-  if (!lite) lines.push(tooBigLine(task, { ravenseat, max: on.maxTaskMin }));
+  if (!lite) lines.push(emptyOwnershipLine(task, { ravenseat }));
+  lines.push(sizeNotSetLine(task, { ravenseat }));
+  if (!lite) lines.push(tooBigLine(task, { ravenseat }));
   // AC-1: the widened PS-7 (K tasks) only in full mode; lite runs small tasks and has no lint at add either.
-  lines.push(noCriteriaLine(task, { ravenseat, classes: on.criteriaClasses, wide: !lite }));
+  lines.push(noCriteriaLine(task, { ravenseat, wide: !lite }));
   return lines.filter(Boolean);
 }
 
@@ -743,8 +744,7 @@ function questionItems(section) {
  * PS-4: a NOTE when ownerQuestions=<n> on the RESULT line and the report's owner question section disagree, or null.
  * No count on the line, or no section at all, is no mismatch (receive already says when the section is missing).
  */
-function ownerQuestionNote({ result, reportText = null, reply = null, config = {} }) {
-  if (!setup(config).ownerQuestionCount) return null;
+function ownerQuestionNote({ result, reportText = null, reply = null }) {
   const count = result?.ownerQuestions;
   if (count == null) return null;
   const R = require('./logic/results.js');

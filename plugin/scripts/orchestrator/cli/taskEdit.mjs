@@ -89,14 +89,13 @@ function withAgentStart(o) {
 }
 
 /**
- * The success question for the plan of task `id` (PG-6), or null: plans.postCheck off, no plan, no decision section
- * with a success measure, or anything unreadable. Read-only; fail open, since it must never stop a done.
+ * The success question for the plan of task `id` (PG-6), or null: no plan, no decision section with a success
+ * measure, or anything unreadable. Read-only; fail open, since it must never stop a done.
  * @returns {null | { entry: object, id: string, question: object }}
  */
 function postCheckFor(id) {
   try {
     const PC = require('./lib/planPostCheck.js');
-    if (!PC.postCheckSetup(CONFIG).on) return null;
     const o = read().tasks.find((x) => x.id === id);
     if (!o?.plan) return null;
     const reg = readPlans();
@@ -227,7 +226,7 @@ export function cmdSet() {
   if (postCheckAdded)
     console.log(
       `${postCheckAdded.entry.id} is built: owner question ${postCheckAdded.id} asks whether its success measure was met ` +
-        `(no task waits on it; ${CLI} plan postcheck shows the estimate record; plans.postCheck).`,
+        `(no task waits on it; ${CLI} plan postcheck shows the estimate record).`,
     );
   if (wiringOff) console.error(wiringOff);
   if (reviewOff) console.error(reviewOff);

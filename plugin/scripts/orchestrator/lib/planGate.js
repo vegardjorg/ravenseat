@@ -21,9 +21,9 @@
 // Why advisory by default: for a solo owner the author and the approver are the same person, so a block they lift with
 // one command trains them to lift it. Seeing the gap, and a visible "skipped" mark, keep it honest without a wall.
 //
-// The settings: shape.nudge (off / offer / always-shape, default offer) and plans.readyCheck (off / advisory / block,
-// default advisory). gateSetup reads them each with its own fallback, so a hand-edited config never breaks a command.
-// shape.threshold (5), plans.decisionNote (on) and add.largeBatchWarn (5) are fixed since SETTINGS-CUT-A2.
+// The setting: plans.readyCheck (off / advisory / block, default advisory). gateSetup reads it with its own fallback,
+// so a hand-edited config never breaks a command. shape.threshold (5), plans.decisionNote (on) and add.largeBatchWarn
+// (5) are fixed since SETTINGS-CUT-A2; shape.nudge (offer) since SETTINGS-CUT-B2.
 //
 //   PG-8  largeBatchLine  `ravenseat add` with 5 or more tasks without a plan entry, or an estimate over a week at the
 //                         measured pace, prints one WARNING. Never stops.
@@ -35,7 +35,6 @@
 // =============================================================
 'use strict';
 
-const NUDGES = Object.freeze(['off', 'offer', 'always-shape']);
 const READY_CHECKS = Object.freeze(['off', 'advisory', 'block']);
 /** The values a task's `shaped` field may have: the user chose "build it all now" (skipped) or "smallest first". */
 const SHAPED = Object.freeze(['skipped', 'smallest']);
@@ -71,14 +70,14 @@ const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 /**
  * The gate's settings from the configuration, each checked on its own (a wrong value falls back to its default).
  * @param {object} [cfg] the resolved configuration (queueConfig.config())
- * The threshold is fixed at 5 (shape.threshold was a setting until SETTINGS-CUT-A2).
+ * The threshold is fixed at 5 (shape.threshold was a setting until SETTINGS-CUT-A2) and nudge at offer (shape.nudge
+ * until SETTINGS-CUT-B2).
  * @returns {{ nudge: string, threshold: number, readyCheck: string }}
  */
 function gateSetup(cfg = {}) {
-  const shape = isObject(cfg?.shape) ? cfg.shape : {};
   const plans = isObject(cfg?.plans) ? cfg.plans : {};
   return {
-    nudge: NUDGES.includes(shape.nudge) ? shape.nudge : STANDARD.nudge,
+    nudge: STANDARD.nudge,
     threshold: STANDARD.threshold,
     readyCheck: READY_CHECKS.includes(plans.readyCheck) ? plans.readyCheck : STANDARD.readyCheck,
   };
@@ -87,8 +86,8 @@ function gateSetup(cfg = {}) {
 // ---- PG-2: the shape-first question -------------------------------------------------------------------------------
 
 /**
- * The one question before the split, or null when none applies (nudge off, a plan entry already given, or at most
- * `threshold` tasks and no zone hit). mode `always-shape` means: shape without asking (the user can still decline).
+ * The one question before the split, or null when none applies (a plan entry already given, or at most `threshold`
+ * tasks and no zone hit). The mode is always `offer` since SETTINGS-CUT-B2 (shape.nudge retired).
  * @param {{ tasks: number, zones?: string[], plan?: string|null }} req the split's task count, the zone ids it meets,
  *   and the plan entry when the work already has one
  * @param {{ nudge: string, threshold: number }} setup gateSetup's result
@@ -96,7 +95,7 @@ function gateSetup(cfg = {}) {
  *   record: string|null }[] }}
  */
 function shapeQuestion(req, setup = STANDARD) {
-  if (setup.nudge === 'off' || req?.plan) return null;
+  if (req?.plan) return null;
   const tasks = Number.isFinite(req?.tasks) ? req.tasks : 0;
   const zones = Array.isArray(req?.zones) ? req.zones.filter(Boolean) : [];
   const over = tasks > setup.threshold;
@@ -106,7 +105,7 @@ function shapeQuestion(req, setup = STANDARD) {
     ...(zones.length ? [`sensitive zone ${zones.join(', ')}`] : []),
   ].join(' and ');
   return {
-    mode: setup.nudge,
+    mode: STANDARD.nudge,
     why,
     text: `This would be ${why}. How do you want to go on?`,
     choices: [
@@ -342,7 +341,6 @@ module.exports = {
   LARGE_BATCH,
   weekPace,
   largeBatchLine,
-  NUDGES,
   READY_CHECKS,
   SHAPED,
   LARGE_SIZES,

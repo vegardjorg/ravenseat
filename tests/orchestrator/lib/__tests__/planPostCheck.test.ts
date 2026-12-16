@@ -3,7 +3,7 @@
 // plans/plan-gate-vurdering-2026-11-21.md, PG-6).
 //
 // What the tests prove:
-//   - plans.postCheck is on by default and off only for false,
+//   - the follow-up is always on (plans.postCheck retired in SETTINGS-CUT-B2),
 //   - a built plan gets the row (size estimate against tasks plus fix rounds, estimate against measured time, cost),
 //     a plan with an open task gets none, and an unsized plan has no estimate,
 //   - the success measure is read from the decision section (label on the line, or the line under the heading),
@@ -44,12 +44,11 @@ const SECTION = [
 ].join('\n');
 const HEADED = ['## Decision', '### Success measure', '', '- Nine of ten exports open first time.', '### Cost', 'Two tracks.'].join('\n');
 
-describe('the plans.postCheck switch', () => {
-  it('is on by default and off only for false', () => {
-    expect(KK.STANDARD.plans.postCheck).toBe(true);
-    expect(PC.postCheckSetup({}).on).toBe(true);
-    expect(PC.postCheckSetup({ plans: { postCheck: false } }).on).toBe(false);
-    expect(PC.postCheckSetup({ plans: 'odd' }).on).toBe(true);
+describe('the retired plans.postCheck switch', () => {
+  it('is always on; a leftover key is named as retired', () => {
+    expect('postCheck' in KK.STANDARD.plans).toBe(false);
+    expect(PC.postCheckSetup().on).toBe(true);
+    expect(KK.retiredSettings({ plans: { postCheck: false } }).map((r: { key: string }) => r.key)).toEqual(['plans.postCheck']);
   });
 });
 

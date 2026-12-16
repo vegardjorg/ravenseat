@@ -5,7 +5,7 @@
 //
 // WHY: a plan grew past its size one "small" task at a time, and the overrun showed only after the plan was done
 // (lib/planPostCheck.js). Now, while a plan has open tasks, its tasks plus fix rounds are measured against
-// plans.tolerance x its size in tracks (queuePlan.SIZE_TRACK), and its cost against the same factor x the median cost of
+// the factor (1.5) x its size in tracks (queuePlan.SIZE_TRACK), and its cost against the same factor x the median cost of
 // the done plans of that size (only with at least MIN_PEERS such plans). The first time either passes, ONE owner question
 // TOL-<plan> is registered: "Plan X has used 11 of 7 tracks. Continue (raise size), cut scope, or stop?". The plan's
 // tasks that have not started wait on it (and so does a task added to the plan while it is open); running tasks finish.
@@ -20,10 +20,10 @@
 // asked again for the same overrun either. Nothing is written to the plan register: the raised size lives in the
 // answered question, and a stored plan size is never changed behind the owner's back.
 //
-// The setting: plans.tolerance, a factor, default 1.5; 0 turns it off (toleranceSetup).
+// The factor is fixed at 1.5 since SETTINGS-CUT-B2 (plans.tolerance retired).
 //
 // The parts:
-//   toleranceSetup(cfg)            plans.tolerance as { factor }, with the fallback 1.5 for a bad value.
+//   toleranceSetup()               { factor: 1.5 }.
 //   questionIds(queue, plan)       the TOL ids registered for a plan, in order.
 //   baseline(entry, queue)         the size in tracks the plan is measured against now (raised by answered questions).
 //   check(entry, queue, o)         the overrun, or null: { id, used, tracks, cost, costLimit, why, question }.
@@ -47,15 +47,15 @@ const ID_MAX = 40;
 /** At most this many open tasks makes Continue the recommendation (the plan is close to done). */
 const NEAR_DONE = 2;
 
-const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 const round = (x, d = 0) => Math.round(x * 10 ** d) / 10 ** d;
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** plans.tolerance from the configuration: a factor of 0 or more (0 = off); anything else falls back to 1.5. */
-function toleranceSetup(cfg = {}) {
-  const plans = isObject(cfg?.plans) ? cfg.plans : {};
-  const f = plans.tolerance;
-  return { factor: typeof f === 'number' && Number.isFinite(f) && f >= 0 ? f : STANDARD.factor };
+/**
+ * The factor, fixed at 1.5 since SETTINGS-CUT-B2: plans.tolerance is retired (lib/queueConfig.js RETIRED_SETTINGS), so
+ * a leftover value in queue.config.json changes nothing.
+ */
+function toleranceSetup() {
+  return { factor: STANDARD.factor };
 }
 
 /** The question id of the n-th tolerance question of a plan: TOL-<plan>, then TOL-<plan>.2 and so on. */
@@ -159,7 +159,7 @@ function openQuestion(queue, plan) {
  * id that would be too long).
  * @param {object} entry the plan entry
  * @param {object} queue the queue
- * @param {{ factor?: number, usd?: Map<string, number>|null, entries?: object[] }} [o] factor: plans.tolerance; usd: the
+ * @param {{ factor?: number, usd?: Map<string, number>|null, entries?: object[] }} [o] factor: 1.5 (toleranceSetup); usd: the
  *   cost per task id (planPostCheck.usdPerTask), null skips the cost test; entries: the plan register, for the median
  */
 function check(entry, queue, { factor = STANDARD.factor, usd = null, entries = [] } = {}) {
@@ -197,7 +197,7 @@ function check(entry, queue, { factor = STANDARD.factor, usd = null, entries = [
     plan: entry.id,
     used,
     tracks,
-    why: `Plan tolerance (plans.tolerance ${factor}): ${why}`,
+    why: `Plan tolerance (factor ${factor}): ${why}`,
     raise: raise.label,
     recommend: open <= NEAR_DONE ? 'continue' : 'cut',
     open,
@@ -245,15 +245,14 @@ function entryFor(entries, plan) {
  * tolerance only asks, it never stops the command it rides on.
  * @param {object} queue the queue
  * @param {string[]} ids the task ids just added or changed
- * @param {{ cfg?: object, entries?: object[], events?: object[]|null, now?: string }} [o] events: the time log's usage
- *   events (timeCost.usageEvents), null skips the cost test
+ * @param {{ entries?: object[], events?: object[]|null, now?: string }} [o] events: the time log's usage
+ *   events (timeCost.usageEvents), null skips the cost test (a `cfg` a caller still passes is not read)
  * @returns {{ results: object[], lines: string[] }}
  */
-function applyForTasks(queue, ids, { cfg = {}, entries = [], events = null, now = new Date().toISOString() } = {}) {
+function applyForTasks(queue, ids, { entries = [], events = null, now = new Date().toISOString() } = {}) {
   const out = { results: [], lines: [] };
   try {
-    const { factor } = toleranceSetup(cfg);
-    if (!(factor > 0)) return out;
+    const { factor } = toleranceSetup();
     const want = new Set(ids ?? []);
     const plans = new Set((queue?.tasks ?? []).filter((o) => want.has(o.id) && o.plan).map((o) => o.plan));
     if (!plans.size) return out;
@@ -269,7 +268,7 @@ function applyForTasks(queue, ids, { cfg = {}, entries = [], events = null, now 
       if (r.error.length) out.lines.push(`WARNING: plan tolerance question for ${entry.id} not registered: ${r.error.join('; ')}`);
       else if (r.fired)
         out.lines.push(
-          `Plan ${entry.id} passed its tolerance (plans.tolerance ${factor}): owner question ${r.id}. ` +
+          `Plan ${entry.id} passed its tolerance (factor ${factor}): owner question ${r.id}. ` +
             `${r.held.length ? `${r.held.join(', ')} wait${r.held.length === 1 ? 's' : ''} on it` : 'No task waits on it yet'}; running tasks finish.`,
         );
       else if (r.held.length) out.lines.push(`${r.held.join(', ')} wait${r.held.length === 1 ? 's' : ''} on the open plan tolerance question ${r.id}.`);

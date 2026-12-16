@@ -421,7 +421,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ...one('gates.runner=clean', 'gates.clean.dependencies', 'gates.clean.copy', 'gates.clean.include', 'gates.clean.kinds', 'gates.clean.keepOnRed'),
       ...one('baseGate.enabled', 'baseGate.commands', 'baseGate.flakyRerun'),
       ...one('testWeakening.enabled', 'testWeakening.focusStop', 'testWeakening.findingLog', 'testWeakening.markers', 'testWeakening.silentSkip'),
-      ...one('decisionSignals.enabled', 'decisionSignals.deleteMin', 'decisionSignals.bigDiffLines'),
       ['checksPanel.marker', ['checksPanel.mode']],
       ...one('inspection.mode', 'inspection.minRepeats', 'inspection.windowDays'),
       ...one('learning.repeats', 'learning.windowDays', 'learning.areaRepeats', 'learning.projectRepeats', 'learning.guardFailedMarker'),
@@ -451,8 +450,9 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    expect(pinned).toHaveLength(72);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(72);
+    // SETTINGS-CUT-B2: 72 -> 70, the two retired decisionSignals thresholds.
+    expect(pinned).toHaveLength(70);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(70);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
   });
 });
@@ -812,7 +812,9 @@ const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
 // GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
 // SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
-const ROWS_MAX = 414; // +1 owner 15.12: push.prepushRequired
+// SETTINGS-CUT-B2 (bundle B2, round 1): mission.riskFirst, decisionSignals.deleteMin/.bigDiffLines, plans.postCheck,
+// plans.tolerance, shape.nudge and six planChecks keys: 414 -> 402.
+const ROWS_MAX = 402; // +1 owner 15.12: push.prepushRequired
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -829,7 +831,7 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(64);
+    expect(retired.length).toBe(76);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>

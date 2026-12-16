@@ -12,10 +12,10 @@
 //     success measure: one owner question PC-<plan>, "Success measure: …. Met, partly, not met?". No task waits on it,
 //     so it stops nothing. The answers build the accuracy record per size (`accuracy`).
 //
-// The setting: plans.postCheck (on by default; postCheckSetup). Off: no rows and no question.
+// Always on since SETTINGS-CUT-B2 (plans.postCheck retired).
 //
 // The parts:
-//   postCheckSetup(cfg)            plans.postCheck, on unless false.
+//   postCheckSetup()               { on: true } (the shape the callers read).
 //   successMeasure(text, anchor)   the success measure from a decision section, one line, or null.
 //   decisionMeasure(entry, read)   the same from a plan entry's decision source (read: path -> text|null).
 //   planRow(entry, queue, o)       the Statistics row of one built plan, or null when it is not built.
@@ -39,13 +39,14 @@ const CHOICES = Object.freeze(['Met', 'Partly', 'Not met']);
 const ID_MAX = 40;
 const MEASURE_MAX = 200;
 
-const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 const round = (x, d = 0) => Math.round(x * 10 ** d) / 10 ** d;
 
-/** plans.postCheck from the configuration: on unless it is false. */
-function postCheckSetup(cfg = {}) {
-  const plans = isObject(cfg?.plans) ? cfg.plans : {};
-  return { on: plans.postCheck !== false };
+/**
+ * Always on since SETTINGS-CUT-B2: plans.postCheck is retired (lib/queueConfig.js RETIRED_SETTINGS), so a leftover
+ * false in queue.config.json changes nothing. The callers keep the { on } shape.
+ */
+function postCheckSetup() {
+  return { on: true };
 }
 
 /** One line, without markdown emphasis, list marks or a closing full stop, at most MEASURE_MAX characters. */
@@ -243,7 +244,7 @@ function postCheckQuestion(entry, measure) {
       choices: [...CHOICES],
       context:
         'Every queue task of the plan is done. No task waits on this answer; it goes into the estimate record per size ' +
-        '(Statistics, Plans follow-up) so the next plan of this size is estimated better (plans.postCheck).',
+        '(Statistics, Plans follow-up) so the next plan of this size is estimated better.',
       // The card (audit gap 3 and 5): a category, and why there is no recommendation, shown as "No recommendation: …".
       category: 'product',
       no_recommendation_reason: 'Only you can judge whether the built result meets the success measure.',

@@ -391,25 +391,22 @@ describe('the settings: plans.* in queue.config.json (queueConfig.plansView)', (
       readyCheck: 'advisory',
       // PG-4: staged queueing offered for gated plans, never applied without a choice
       checkpoint: 'offer',
-      // PG-6: built plans get the follow-up question; PG-7: the devil's advocate costs an agent, so off
-      postCheck: true,
-      // TOL-1: one owner question when a plan in flight passes 1.5 x its size
-      tolerance: 1.5,
+      // PG-7: the devil's advocate costs an agent, so off
       devilsAdvocate: false,
     });
-    expect(KK.plansView({})).toEqual(KK.STANDARD.plans);
-    expect(KK.plansView({ plans: { postCheck: false, devilsAdvocate: 'yes' } })).toMatchObject({ postCheck: false, devilsAdvocate: false });
+    // PG-6 (postCheck on) and TOL-1 (tolerance 1.5) are fixed since SETTINGS-CUT-B2; the view still carries both.
+    expect(KK.plansView({})).toEqual({ ...KK.STANDARD.plans, postCheck: true, tolerance: 1.5 });
+    expect(KK.plansView({ plans: { postCheck: false, devilsAdvocate: 'yes' } })).toMatchObject({ postCheck: true, devilsAdvocate: false });
     expect(KK.plansView({ plans: { devilsAdvocate: true } }).devilsAdvocate).toBe(true);
     expect(KK.plansView({ plans: { checkpoint: 'always' } }).checkpoint).toBe('always');
     expect(KK.plansView({ plans: { checkpoint: 'maybe' } }).checkpoint).toBe('offer');
-    expect(KK.plansView({ plans: { tolerance: 0 } }).tolerance).toBe(0);
-    expect(KK.plansView({ plans: { tolerance: -1 } }).tolerance).toBe(1.5);
+    expect(KK.plansView({ plans: { tolerance: 0 } }).tolerance).toBe(1.5);
   });
 
   it('a retired key is ignored: the view is the defaults', () => {
     expect(
       KK.plansView({ plans: { startView: 'overview', roadmapLayout: 'list', roadmapFoldAfter: 0, leadFromDocument: false, decisionNote: false } }),
-    ).toEqual(KK.STANDARD.plans);
+    ).toEqual(KK.plansView({}));
   });
 });
 

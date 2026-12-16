@@ -8,7 +8,7 @@
 // signal without a matching owner question is "not asked", the one number that shows whether the instruction works.
 // It is a hint, never a stop: the existing stops (merge guard on dependency files and migrations) stay as they are.
 //
-//   detect({ diff, migrations, testPaths, read, setup, report })
+//   detect({ diff, migrations, testPaths, read, report })
 //       -> { signals: [{ category, what, items, asked, told }], notAsked: [category], lines }
 //       category   dependency | migration | deletion | unstated
 //       what       one line for a person ("2 new packages: date-fns, zod")
@@ -34,7 +34,7 @@ const MF = require('./manifests.js');
 const { isMigrationPath } = require('./mergeGuard.js');
 const { isTestFile } = require('./testWeakening.js');
 
-/** The settings' defaults (config().decisionSignals in queueConfig.js STANDARD). */
+/** The thresholds: fixed since SETTINGS-CUT-B2 (decisionSignals.deleteMin/bigDiffLines in RETIRED_SETTINGS). */
 const DEFAULTS = Object.freeze({ deleteMin: 3, bigDiffLines: 300 });
 /** Stored on the task: at most this many items per signal, each at most this long. */
 const ITEMS_MAX = 5;
@@ -169,12 +169,11 @@ function dependencyItems(files, read) {
  * The signals in a track's diff and report.
  * @param {{ diff?: string, migrations?: { folder?: string|null }|null, testPaths?: string[],
  *   read?: (side: 'base'|'branch', path: string) => string|null,
- *   setup?: { deleteMin?: number, bigDiffLines?: number },
  *   report?: { assumptions?: string|null, questionText?: string|null, ownerQuestions?: number|null } }} input
+ *   The thresholds are DEFAULTS, fixed since SETTINGS-CUT-B2; a `setup` a caller still passes is ignored.
  */
-function detect({ diff = '', migrations = null, testPaths = [], read = null, setup = {}, report = {} } = {}) {
-  const deleteMin = Number.isInteger(setup?.deleteMin) && setup.deleteMin > 0 ? setup.deleteMin : DEFAULTS.deleteMin;
-  const bigDiffLines = Number.isInteger(setup?.bigDiffLines) && setup.bigDiffLines > 0 ? setup.bigDiffLines : DEFAULTS.bigDiffLines;
+function detect({ diff = '', migrations = null, testPaths = [], read = null, report = {} } = {}) {
+  const { deleteMin, bigDiffLines } = DEFAULTS;
   const files = parseFiles(diff);
   const isTest = (p) => isTestFile(p, testPaths ?? []);
   const signals = [];

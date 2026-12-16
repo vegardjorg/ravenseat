@@ -17,6 +17,7 @@ import { describe, it, expect } from 'vitest';
 const T = require('../../../../plugin/scripts/orchestrator/lib/planTolerance.js') as any;
 const CP = require('../../../../plugin/scripts/orchestrator/lib/checkpoint.js') as any;
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
+const K = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const NOW = '2026-12-07T10:00:00.000Z';
@@ -47,12 +48,10 @@ const planTasks = (plan: string, n: number, done: number) =>
 const entry = (id: string, size: string | null = 'L') => ({ id, title: `Plan ${id}`, size });
 
 describe('plans.tolerance', () => {
-  it('defaults to 1.5, 0 is off, a bad value falls back', () => {
-    expect(T.toleranceSetup({}).factor).toBe(1.5);
-    expect(T.toleranceSetup({ plans: { tolerance: 0 } }).factor).toBe(0);
-    expect(T.toleranceSetup({ plans: { tolerance: 2 } }).factor).toBe(2);
-    expect(T.toleranceSetup({ plans: { tolerance: -1 } }).factor).toBe(1.5);
-    expect(T.toleranceSetup({ plans: { tolerance: 'x' } }).factor).toBe(1.5);
+  // SETTINGS-CUT-B2: the factor is fixed; a leftover plans.tolerance is ignored and named as retired.
+  it('is fixed at 1.5; a leftover setting is retired', () => {
+    expect(T.toleranceSetup().factor).toBe(1.5);
+    expect(K.retiredSettings({ plans: { tolerance: 0 } }).map((r: { key: string }) => r.key)).toEqual(['plans.tolerance']);
   });
 });
 
@@ -106,12 +105,11 @@ describe('the track test', () => {
     expect(queue.tasks.filter((o: any) => (o.waiting_on ?? []).filter((x: string) => x === 'TOL-PX').length > 1)).toEqual([]);
   });
 
-  it('tolerance 0 never fires', () => {
+  it('check with factor 0 never fires; a leftover plans.tolerance 0 in the config no longer turns it off', () => {
     const queue: any = { tasks: planTasks('PX', 40, 3) };
     expect(T.check(entry('PX'), queue, { factor: 0 })).toBe(null);
     const r = T.applyForTasks(queue, ['PX-1'], { cfg: { plans: { tolerance: 0 } }, entries: [entry('PX')], now: NOW });
-    expect(r.results).toEqual([]);
-    expect(queue.question ?? {}).toEqual({});
+    expect(r.results.length).toBeGreaterThan(0);
   });
 
   it('a plan with no open task, or with no size, does not fire', () => {

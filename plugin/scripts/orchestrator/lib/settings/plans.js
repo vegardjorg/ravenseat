@@ -56,15 +56,7 @@ const ROWS = Object.freeze([
     }),
   // The light plan gate (plans/plan-gate-vurdering-2026-11-21.md PG-1..PG-3, owner decision 2026-11-21 "as
   // recommended"; lib/planGate.js). None of the defaults can stop work.
-  // PG-2. Friction: one question, only for a request with no plan entry that splits into more than 5 tasks
-  // or meets an accepted zone; "Build it all now" is one answer and is recorded (shaped: skipped). About 50 tokens in the
-  // always-loaded instructions. Offer is the default: it never stops work and it reaches the user who would never open
-  // /plans. always-shape is for those who want to be asked more; off is today's behaviour.
-  row('shape.nudge', 'plans', 'choice', 'Shape large requests first',
-    'When a request with no plan entry would become more than 5 tasks, or touches a sensitive zone, ' +
-    '/add-to-queue asks once: shape it first (recommended: up to three questions and a one-page note), the smallest ' +
-    'version first, or build it all now. offer (default): that question. always-shape: shape without asking first. ' +
-    'off: no question.', { choices: ['offer', 'always-shape', 'off'] }),
+  // PG-2 shape.nudge is fixed at offer since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   // PG-3. Friction: one WARNING line in advisory mode, only when a large plan is set to ready without a complete
   // section. Block stops the edit, so it is off by default: a solo owner who lifts their own block learns to lift it.
   row('plans.readyCheck', 'plans', 'choice', 'Check at ready',
@@ -82,21 +74,7 @@ const ROWS = Object.freeze([
     'or Stop). offer (default): offered, you choose per plan. always: without asking. off: all tasks start as usual.',
     // Full only in lite (friction review 22.11): the lite path of /add-to-queue skips the planning steps, staging too.
     { choices: ['offer', 'always', 'off'], fullWhy: 'the lite /add-to-queue adds one task per thing asked and skips staged queueing' }),
-  // PG-6 (lib/planPostCheck.js). Friction: one Statistics row per built plan (display), and for a plan with a decision
-  // section one owner question that holds no task, so nothing waits on it. On by default: it is the only way the
-  // estimates learn, and the question asks for one click.
-  row('plans.postCheck', 'plans', 'onoff', 'Follow up built plans',
-    'When every queue task of a plan is done: a Statistics row (size estimate against the tasks and fix rounds, ' +
-    'estimate against the measured time, cost), and for a plan with a decision section one question "Success measure: ' +
-    '... Met, partly, not met?" that holds no task. Off: neither.'),
-  // TOL-1 (lib/planTolerance.js, owner decision 2026-12-07: default 1.5). Friction: one owner question per plan that
-  // passes its tolerance, and the plan's tasks that have not started wait on it (running ones finish), so it stops work
-  // for that plan until one answer. It fires only for a plan in flight that has used 1.5x its size, where the decision is
-  // worth more than the wait. 0 turns it off: the overrun then shows only after the plan is done (plans.postCheck).
-  row('plans.tolerance', 'plans', 'number', 'Plan tolerance',
-    'A plan in flight whose tasks plus fix rounds reach this factor x its size in tracks, or whose cost reaches it x ' +
-    'the median of done plans of that size (with at least 3), asks you once TOL-<plan>: continue (raise the size), ' +
-    'cut scope or stop. The plan\'s unstarted tasks wait on it; running ones finish. Default 1.5; 0: off.'),
+  // PG-6 plans.postCheck (on) and TOL-1 plans.tolerance (1.5) are fixed since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   // PG-7 (lib/devilsAdvocate.js). Friction: one agent run (tokens) per use and a few minutes of reading, so it is off by
   // default; when on it is only offered for XL or zone plans, never run without a yes.
   row('plans.devilsAdvocate', 'plans', 'onoff', 'Devil\'s advocate for big plans',
@@ -128,23 +106,9 @@ const ROWS = Object.freeze([
   row('links.doctor', 'plans', 'onoff', 'Task links in doctor',
     'Doctor shows one INFO row with counts for open tasks: dead links, anchors without a heading, gitignored sources ' +
     'and tasks with nothing to read. Counts only, never content. It stops nothing.'),
-  // PS-6 (lib/startChecks.js; here and not with the other planChecks rows, since Review and agents is at its cap of 25
-  // rows). Friction: one line at add and start for a task over the limit, never a stop, 0 tokens, so it is on. 180:
-  // three hours of work is already a long track to review and to redo; a well-cut task is far below it.
-  row('planChecks.maxTaskMin', 'plans', 'integer', 'Suggest splitting a big task',
-    'At add and start, a task whose content_min is over this many minutes gets one warning suggesting it be split ' +
-    'into smaller tasks. Never a stop. 0: no such line.', { fullWhy: 'lite runs small tasks without sizes' }),
-  // PS-7 (lib/startChecks.js, placed here for the same cap). Friction: one line at add and start for a task of a listed
-  // class with no acceptance and no done_when, never a stop, 0 tokens, so it is on. D and D+: the changes hardest to
-  // undo, where a track's own "DONE" is least enough; K is often a small fix whose diff says enough. A task that has no
-  // criteria on purpose says why once (--no-criteria-reason) and the line is quiet. AC-1 (P4): a K task that is visual,
-  // touches security or is over 60 minutes is asked too, where 4 of 8 fix-round tasks in a user project had none. The
-  // criteria lint itself (lib/criteriaLint.js, AC1-AC6) has no row: it warns, fixed (owner scope freeze 14.12).
-  row('planChecks.criteriaClasses', 'plans', 'list', 'Warn about tasks without success criteria',
-    'At add and start, a task of these classes (default D and D+) with no acceptance and no done_when gets one ' +
-    'warning, unless it has a reason (add or edit --no-criteria-reason "<why>"). A K task labelled visual, touching ' +
-    'security or over 60 minutes gets it too. Never a stop. Add K to include every K task; an empty list: no such line.'),
-  // PS-5 (OWN-1, lib/startChecks.js, placed here for the same cap). Friction: warn is one line at add and start when the
+  // PS-6 planChecks.maxTaskMin (180) and PS-7 planChecks.criteriaClasses (D, D+) are fixed since SETTINGS-CUT-B2
+  // (RETIRED_SETTINGS).
+  // PS-5 (OWN-1, lib/startChecks.js, placed here for the cap of Review and agents). Friction: warn is one line at add and start when the
   // mission's ownership statement names a path or a phrase ("their tests") the fields do not hold, 0 tokens; refuse
   // costs the author a few seconds to list the paths at add, and saves the owner question a track asks after its start
   // (both of 06.12's were this gap). warn by default, since a stop at add is the owner's choice. Like the other

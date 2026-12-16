@@ -120,7 +120,7 @@ describe('plan gate in the CLI', () => {
     expect(run(['plan', 'edit', 'PL-EX-1', '--field', 'maturity=ready']).data.warnings).toEqual([]);
   });
 
-  it('plan shape: 6 tasks ask, 3 do not, a plan entry does not, off never does', () => {
+  it('plan shape: 6 tasks ask, 3 do not, a plan entry does not; a leftover shape.nudge off is ignored', () => {
     const six = run(['plan', 'shape', '--tasks', '6']);
     expect(six.data.question.choices.map((c: { key: string }) => c.key)).toEqual(['shape', 'smallest', 'all']);
     expect(run(['plan', 'shape', '--tasks', '3']).data.question).toBeNull();
@@ -128,7 +128,7 @@ describe('plan gate in the CLI', () => {
     expect(run(['plan', 'shape', '--tasks', '2', '--zones', 'D-0001']).data.question.why).toMatch(/D-0001/);
     expect(run(['plan', 'shape', '--tasks', '6'], false).out).toMatch(/Shape it first \(recommended\)/);
     useConfig({ shape: { nudge: 'off' } });
-    expect(run(['plan', 'shape', '--tasks', '20']).data.question).toBeNull();
+    expect(run(['plan', 'shape', '--tasks', '20']).data.question.mode).toBe('offer');
   });
 
   it('plan edit takes category as now_category (FB-1 #76), and the missing-category warning names the field', () => {
