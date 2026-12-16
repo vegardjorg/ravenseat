@@ -177,7 +177,7 @@ describe('wait mode for long calls', () => {
   }, 180_000);
 
   // MERGE-REUSE-1 (owner 13.12): BATCH-S19's merge was ended at the hard cap after a green gate, because the cap counted
-  // the time it queued for the gate slot. Here the gate waits 12 s for a held slot under a 10 s cap, then runs 0.3 s:
+  // the time it queued for the gate slot. Here the gate waits 22 s for a held slot under a 20 s cap, then runs 0.3 s:
   // the wait is credited (lib/gateQueue.js creditWait), so the runner lets it finish green.
   it('MERGE-REUSE-1: the time a run queues for the gate slot does not count against the hard cap', async () => {
     const p = project([fakeGate('ran.txt', 300)]);
@@ -187,9 +187,12 @@ describe('wait mode for long calls', () => {
     const slot = path.join(root, 'slot-0');
     fs.mkdirSync(slot, { recursive: true });
     fs.writeFileSync(path.join(slot, 'holder.json'), JSON.stringify({ pid: process.pid, started: new Date().toISOString(), kind: 'full', project: 'other', beatSec: 30, staleSec: 300 }));
-    const release = setTimeout(() => fs.rmSync(slot, { recursive: true, force: true }), 12_000);
+    // The slot frees after the hard cap (22 s > 20 s), so only the credit lets the run finish. The credit counts up to one
+    // more hardSec (waitMode.js capSec): the run has 40 s in all, so a loaded machine's slow process starts still fit
+    // (with 12 s under a 10 s cap the 8 s left were eaten in a full gate run).
+    const release = setTimeout(() => fs.rmSync(slot, { recursive: true, force: true }), 22_000);
     try {
-      const more = { QUEUE_WAIT_HARD_SEC: '10', QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: root };
+      const more = { QUEUE_WAIT_HARD_SEC: '20', QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: root };
       const first = await p.runAsync(['gates', '--quick'], { ...more, QUEUE_WAIT_BLOCK_SEC: '1' });
       const { id } = runningLine(first.out);
       let last = first;
