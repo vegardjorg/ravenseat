@@ -632,24 +632,45 @@ function freshQueue(changed, current, read) {
 /** The final states of an automatic receive entry; 'started' is the only state that is not final. */
 const RECEIVE_FINAL = Object.freeze(['completed', 'failed', 'lost']);
 
-/** The lines of a receive's output that tell the orchestrator which reviewers to start (receiveRecord.mjs). */
-const REVIEWER_LINE = [/^Start these in the SAME turn:/, /^\s+subagent_type=/, /^Antigravity dispatch intent /, /^Review signal: /, /^Helper agent /, /^Light review: /];
+/** receiveRecord.mjs's own lines at the end of a receive: the SAME-turn header, its agent lines, the no-review line. */
+const SAME_TURN_LINE = /^Start these in the SAME turn:$/;
+const AGENT_LINE = /^(?: {2}subagent_type=\S+ .*· message: |Antigravity dispatch intent \{)/;
+const NO_REVIEW_LINE = /^Class \S+: no review \(/;
 /** receiveRecord.mjs's merge line (never printed for a PARTIAL delivery). */
 const MERGE_LINE = /^Merge \((?:after an approved review, )?from Bash\): /;
 
-/** The reviewer lines and the merge line of a receive's output. Pure. */
-function liftReceiveLines(text) {
-  const reviewers = [];
-  let merge = null;
-  for (const raw of String(text ?? '').split(/\r?\n/)) {
-    const line = raw.replace(/\s+$/, '');
-    if (!line) continue;
-    if (REVIEWER_LINE.some((re) => re.test(line))) reviewers.push(line);
-    else if (MERGE_LINE.test(line)) merge = line.trim();
-  }
-  // A SAME-turn header with no agent under it starts nothing: not a reviewer line on its own.
-  const agents = reviewers.filter((l) => !/^Start these in the SAME turn:/.test(l));
-  return { reviewers: agents.length ? reviewers : [], merge };
+/**
+ * The reviewer lines and the merge line of a receive's output, read ONLY from receive's own closing block
+ * (cli/merge/receiveRecord.mjs): the LAST merge line that names `merge <id>`, and directly before it either the agent
+ * lines under a SAME-turn header (Claude) or the dispatch-intent lines (Antigravity), or the "Class X: no review" line
+ * (`ready`). Receive prints track-written text (the report's sections) earlier in the same output, so a reviewer-shaped
+ * line anywhere else is never lifted (cicd review M1 of AUTONOMY-FINISH-1): it could name an agent the track chose.
+ * Anything else before the merge line: nothing is lifted (the caller fails closed). Pure.
+ * @returns {{ reviewers: string[], merge: string|null, ready: boolean }}
+ */
+function liftReceiveLines(text, taskId = null) {
+  const lines = String(text ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+$/, ''))
+    .filter(Boolean);
+  const none = { reviewers: [], merge: null, ready: false };
+  const names = (l) => taskId == null || new RegExp(` merge ${String(taskId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`).test(l);
+  let m = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1)
+    if (MERGE_LINE.test(lines[i]) && names(lines[i])) {
+      m = i;
+      break;
+    }
+  if (m < 0) return none;
+  const merge = lines[m].trim();
+  let i = m - 1;
+  while (i >= 0 && AGENT_LINE.test(lines[i])) i -= 1;
+  const agents = lines.slice(i + 1, m);
+  if (!agents.length) return { reviewers: [], merge, ready: i >= 0 && NO_REVIEW_LINE.test(lines[i]) };
+  const claude = agents.filter((l) => l.startsWith('  subagent_type='));
+  if (claude.length && claude.length !== agents.length) return none; // a mix: not receive's own shape
+  if (claude.length) return i >= 0 && SAME_TURN_LINE.test(lines[i]) ? { reviewers: [lines[i], ...agents], merge, ready: false } : none;
+  return { reviewers: agents, merge, ready: false };
 }
 
 /**
@@ -661,8 +682,9 @@ function liftReceiveLines(text) {
  *   line   the one pulse item naming the end; `lift` the reviewer lines that follow it
  *   display  true when the line is for display only (the output was read already, `read`: nothing is lifted twice)
  *   show   true only when the output's instruction is in the pulse (reviewer lines or READY TO MERGE): the caller then
- *          marks the output read (.shown.json), after the pulse is printed; otherwise the RUN line and --wait stay.
- * Every doubt (an output not read, no reviewer and no merge line, an open block, a task not in review) is completed
+ *          marks the output read (.shown.json), after the pulse is printed; otherwise the output stays unread and the line names --wait.
+ * Every doubt (an output not read, closing lines not in receive's own form, an open block, a task not in review, a
+ * delivery not recorded as DONE) is completed
  * without show, so the orchestrator reads the run itself. A failed or lost run is final too: never tried again. Pure.
  */
 function receiveFinish(entry, run, { text = null, read = false, task = null, cli = 'ravenseat', now = Date.now() } = {}) {
@@ -686,11 +708,13 @@ function receiveFinish(entry, run, { text = null, read = false, task = null, cli
   const block = openBlock(task);
   if (block) return doubt(`but the task has an open block (${block.code ?? 'block'})`);
   if (task?.status !== 'review') return doubt(`but the task is ${task?.status ?? 'not in the queue'}, not in review`);
-  const { reviewers, merge } = liftReceiveLines(text);
+  if (task.delivered_partial || String(task.result?.status ?? '').toUpperCase() !== 'DONE')
+    return doubt(`but the recorded delivery is ${task.delivered_partial ? 'PARTIAL' : (task.result?.status ?? 'not read')}, not DONE`);
+  const { reviewers, merge, ready } = liftReceiveLines(text, id);
   if (reviewers.length)
     return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); start the reviewers:`, { lift: reviewers, show: true });
-  if (merge) return end('completed', `READY TO MERGE ${id}: received at head ${short} (run ${runId}), no reviewer to start. ${merge}`, { show: true });
-  return doubt('but its output names neither reviewers nor a merge');
+  if (merge && ready) return end('completed', `READY TO MERGE ${id}: received at head ${short} (run ${runId}), no reviewer to start. ${merge}`, { show: true });
+  return doubt("but its closing lines name neither reviewers nor a merge without review in receive's own form");
 }
 
 // ---- The state file and its short lock (I/O; decide above never calls these) ----------------------------------

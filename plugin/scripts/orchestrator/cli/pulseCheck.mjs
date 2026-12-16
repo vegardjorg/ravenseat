@@ -1176,8 +1176,8 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
  * whose run has ended gets its final state (lib/autonomy.js receiveFinish: completed, failed or lost), written under
  * the lock before anything is printed, so a run is ended once and never looped. A completed run's reviewer lines, or a
  * READY TO MERGE line, are pulse items; `show` holds the calls that mark that output read (<id>.shown.json), which the
- * caller runs only after the pulse is printed. Every other end (failed, lost, any doubt) is one item and keeps the RUN
- * line and `receive --wait`. `runIds` is the runs whose RUN line an item here replaces. `deps` ({ state(run),
+ * caller runs only after the pulse is printed. Every other end (failed, lost, any doubt) is one item in place of the
+ * RUN line that names `receive --wait` (the output stays unread). `runIds` is the runs whose RUN line an item here replaces. `deps` ({ state(run),
  * output(run), mark(run, sizes) }) is for a test double. With the switch off it reads and writes nothing. Never throws.
  */
 function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(), deps = null } = {}) {
@@ -1890,12 +1890,17 @@ export function cmdPulseCheck() {
   const entries = evidenceReader();
   // GATE-AUTO-DEFER: the deferrable LOWs into the batch task before the auto batch counts what is ready to merge.
   const autoDefer = autoDeferStep(seen);
-  // AUTONOMY-FINISH-1: a defer that ran may have edited queue.json; the steps after it read the queue again (held
-  // tasks left out as above), and the deliveries from it. null (the read failed): nothing more automatic this pulse.
-  const fresh = AU.freshQueue(autoDefer.changed, seen, () => {
-    const q = read();
-    return heldIds.size ? { ...q, tasks: (q.tasks ?? []).filter((o) => !heldIds.has(o.id)) } : q;
-  });
+  // AUTONOMY-FINISH-1: a defer that ran may have edited queue.json; every automatic step after it (fix, batch, hold)
+  // reads the queue again, once (held tasks left out as above where `seen` was used), and the deliveries from it.
+  // null (the read failed): nothing more automatic this pulse.
+  const queueAfterDefer = AU.freshQueue(autoDefer.changed, queue, read);
+  const fresh = !queueAfterDefer
+    ? null
+    : queueAfterDefer === queue
+      ? seen
+      : heldIds.size
+        ? { ...queueAfterDefer, tasks: (queueAfterDefer.tasks ?? []).filter((o) => !heldIds.has(o.id)) }
+        : queueAfterDefer;
   const freshFound = fresh === seen ? found : fresh ? findDeliveries(fresh) : [];
   // GATE-AUTO-FIXPREP: fix round 1 that receive prepared, sent by itself only on a red proven the track's own.
   const autoFix = fresh ? autoFixStep(fresh, { entries }) : { items: [], quiet: [] };
@@ -1936,8 +1941,11 @@ export function cmdPulseCheck() {
   // continued once answered; START and JAMMED then read the queue as it is after that step.
   // GATE-AUTO-HOLD (autonomy.transitions safe or full): resume idle merged partials, park what waits on the owner over
   // 30 min, continue it on the answer and extend a hold whose files are held elsewhere; before AUTO-UNBLOCK-1.
-  const hold = autoHoldStep(queue, { heldIds, scratch, rows: log.rows });
-  const afterHold = hold.changed ? read() : queue;
+  // AUTONOMY-FINISH-1 (review H1): the hold step reads the queue as it is after the auto defer too.
+  const hold = queueAfterDefer
+    ? autoHoldStep(queueAfterDefer, { heldIds, scratch, rows: log.rows })
+    : { items: [], lines: ['(auto hold: queue.json could not be read again after the auto defer; nothing is parked or resumed this pulse)'], quiet: [], changed: false };
+  const afterHold = hold.changed ? read() : (queueAfterDefer ?? queue);
   const unblock = autoUnblockStep(afterHold, { heldIds, gone: goneFacts, gateWaiting: waiting.ids });
   const live = unblock.changed ? read() : afterHold;
   const startState = {};

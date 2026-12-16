@@ -870,6 +870,7 @@ describe('GATE-AUTO-DEFER: the pulse defers the LOWs by itself', () => {
     const file = path.join(p.folder, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
     q.tasks[0].status = 'review';
+    q.tasks[0].result = { ...(q.tasks[0].result ?? {}), status: 'DONE' };
     fs.writeFileSync(file, JSON.stringify(q));
     const W = require('../../../plugin/scripts/orchestrator/lib/waitMode.js');
     const runs = W.runsFolder(p.folder);
