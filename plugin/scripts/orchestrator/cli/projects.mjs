@@ -18,6 +18,7 @@ import {
   a, byName, checkExpect, CLI, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, queueBranchId,
   read, readPlans, require, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
+import { reenterTasks } from './run.mjs';
 
 const RH = require('./lib/logic/reviewHold.js');
 
@@ -577,6 +578,9 @@ export function cmdContinue() {
   if (r.notParked.length) console.log(`Was not parked: ${r.notParked.join(', ')}`);
   // PARK-RELEASE-1: a file another active task owns now is never taken; the task waits with the blocker named.
   for (const l of L.waitsLines(r.waits, { cli: CLI, tasks: read().tasks })) console.log(l);
+  // PARK-REENTRY-1 fix round 1 (M1): a task taken off hold comes back on an up-to-date branch (cli/run.mjs reenterTasks:
+  // clean = the base merged in, conflict = merge_conflict with the paths; never a dirty worktree or the main checkout).
+  if (r.still.length) reenterTasks(r.still);
   if (undoHint()) console.log(undoHint());
   // SLOT-FREE-1 fix round 3 (M1): a continued review task takes its slot back, also when the slots are full. One
   // warning line then (run.mjs overSlotWarning has the same wording); no hard cap.

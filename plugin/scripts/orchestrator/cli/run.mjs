@@ -37,6 +37,8 @@ const GB = require('./lib/gitSurfaceBaseline.js');
 // The git pre-push hook that stops a push from a track worktree (owner decision B1): installed, or removed when
 // agentPushBlock.enabled is false, next to the baseline. The baseline never counts it (lib/agentPushBlock.js).
 const APB = require('./lib/agentPushBlock.js');
+// PARK-REENTRY-1: a task back from a park comes back on an up-to-date branch (resume, fill's reclaim).
+const PR = require('./lib/parkReentry.js');
 const GI = require('./lib/gitIdentity.js');
 
 // FEEDBACK #67 (fb2 WIRE): THE MACHINE IS FULL names what uses the memory, like the LOAD line (loadGuard.topProcesses).
@@ -696,6 +698,10 @@ export async function cmdFill() {
   for (const l of roundHintLines({ queue: read(), printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
   { const su = L.spaceUse(read()); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
   if (reclaimed.length) console.log(`CLAIMED AGAIN (continue asked, files free now; off hold): ${reclaimed.join(', ')}`); // PARK-RELEASE-1
+  // PARK-REENTRY-1: each reclaimed task's branch is brought up to date (clean) or gets its conflict recorded, now; so is
+  // every other task a park left marked (a pulse's auto-continue only marks: it runs under the queue lock).
+  const marked = read().tasks.filter((x) => x.reentry && !reclaimed.includes(x.id)).map((x) => x.id);
+  if (reclaimed.length || marked.length) reenterTasks([...reclaimed, ...marked]);
   for (const l of L.releasedLines(read().tasks, { cli: CLI })) console.log(l); // PARK-RELEASE-1
   focusCleanOut();
   // The triage prompt files and lines (cli/triage.mjs); the agents join the same-turn block below.
@@ -1123,6 +1129,63 @@ function claimRefusal(o, tasks) {
   return require('./lib/logic/conflicts.js').resumeClaimRefusal(o, tasks);
 }
 
+/**
+ * PARK-REENTRY-1: the re-entry of one task back from a park (lib/parkReentry.js reenter): prints its line, writes the
+ * outcome on the task in the queue (and on `o`, so the brief made after this sees merge_conflict) and returns it.
+ * `onMain`: the branch is checked out in the main checkout, which is never touched (a note, nothing else). Fail open:
+ * an error is a note, never a stop.
+ */
+function reentryFor(o, tasks, branch, worktree, onMain = false) {
+  if (onMain) {
+    console.log(`NOTE ${o.id}: ${branch} is checked out in the main checkout; the re-entry sync never touches it.`);
+    return null;
+  }
+  let out;
+  try {
+    const run = require('./lib/conflictPredict.js').makeRunner(GIT_ROOT);
+    out = PR.reenter({ run, task: o, tasks, base: BASE, branch, worktree, prefix: CONFIG.branchPrefix ?? 'queue/', cli: CLI });
+  } catch (e) {
+    console.log(`NOTE ${o.id}: the re-entry check failed (${e?.message ?? e}); the branch is left as it is.`);
+    return null;
+  }
+  for (const l of out.lines) console.log(l);
+  edit((q) => {
+    const x = q.tasks.find((y) => y.id === o.id);
+    if (x) PR.applyOutcome(x, out);
+  });
+  PR.applyOutcome(o, out);
+  return out;
+}
+
+/**
+ * PARK-REENTRY-1 fix round 1 (M1): the re-entry for tasks taken back from a park outside resume: fill's reclaim, fill's
+ * catch-up of the marked ones (a pulse's auto-continue only marks, under the queue lock) and `ravenseat continue`
+ * (cli/projects.mjs). Only a task in review or running with the marker (or just reclaimed), a branch that exists and
+ * no live attempt (an agent at work is never moved under its feet). Runs after the queue lock. Never throws.
+ * @param {string[]} ids
+ */
+export function reenterTasks(ids) {
+  try {
+    const q = read();
+    const rows = attemptRows(q.tasks);
+    const run = require('./lib/conflictPredict.js').makeRunner(GIT_ROOT);
+    const same = (p, r) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() === path.resolve(r).toLowerCase() : path.resolve(p) === path.resolve(r));
+    for (const id of [...new Set(ids ?? [])]) {
+      const o = q.tasks.find((x) => x.id === id);
+      if (!o || !['review', 'running'].includes(o.status) || runningAttempt(o, rows)) continue;
+      const branch = o.branch ?? branchFor(id);
+      if (!branchInfo(branch).exists) continue;
+      // A conflict already recorded for this same branch tip and base tip: nothing new to say every fill.
+      const mc = o.merge_conflict;
+      if (mc?.source === 'reentry' && mc.tip_sha === git(['rev-parse', `refs/heads/${branch}`]) && mc.base_sha === git(['rev-parse', BASE])) continue;
+      const wt = PR.holderOf(run, branch);
+      reentryFor(o, q.tasks, branch, wt, !!wt && same(wt, GIT_ROOT));
+    }
+  } catch (e) {
+    console.log(`NOTE: the re-entry sync failed (${e?.message ?? e}); the branches are left as they are.`);
+  }
+}
+
 /** `ravenseat resume` (the usage is at the top of queue.mjs). */
 export function cmdResume() {
   // ---- Adoption: the mission for a NEW agent that continues a track on the same branch (fix round or continuation) ----
@@ -1390,6 +1453,10 @@ export function cmdResume() {
   const worktrees = (git(['worktree', 'list', '--porcelain']) ?? '').split(/\r?\n\r?\n/);
   const holder = worktrees.find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${branch}`));
   const holderPath = holder ? holder.split(/\r?\n/)[0].replace(/^worktree /, '') : null;
+  // PARK-REENTRY-1 (lib/parkReentry.js): a task back from a park or a release gets its branch checked against the base
+  // first: clean = the base merged in (never a worktree with uncommitted changes), conflict = merge_conflict on the task,
+  // so the brief names the paths. The main checkout is never touched.
+  const reentry = PR.needsReentry(o) ? reentryFor(o, queue.tasks, branch, holder ? holderPath : null, holder === worktrees[0]) : null;
   // The gates the round reruns before it reports: the quick gates and the task's done command.
   const gates = { quick: CONTROLS.commandsOf(CONFIG.gates?.quick), done: o.done_when ? String(o.done_when) : null };
   // ---- Continuation first (lib/fixRound.js): the agent that delivered gets only the fix list, when it is still
@@ -1419,6 +1486,7 @@ export function cmdResume() {
   });
   if (mode.mode === 'continue') {
     const work = L.fixWorkLines({ o, reviewFiles, doneCheck, gateCheck, base: BASE, branch });
+    if (reentry?.state === 'synced') work.unshift(`${reentry.lines[0]} Your worktree moved with it; build on it.`, '');
     if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
@@ -1547,7 +1615,10 @@ export function cmdResume() {
   }
   const prompt = path.join(scratch, `prompt-${trackId}.md`);
   const adjusted = L.resumePromptAdjust(fs.readFileSync(prompt, 'utf8'), { trackId, branch, base: BASE });
-  fs.writeFileSync(prompt, adjusted.text);
+  // PARK-REENTRY-1: a fix round's brief names a re-entry conflict through merge_conflict (fixWorkLines); a context round
+  // gets the same lines at the end of its prompt.
+  const reentryPrompt = reason === 'fix' ? [] : PR.promptLines(o, { base: BASE, branch });
+  fs.writeFileSync(prompt, reentryPrompt.length ? `${adjusted.text.replace(/\s*$/, '\n')}${reentryPrompt.join('\n')}\n` : adjusted.text);
   // IN-16: the gone agent's uncommitted work goes on the branch BEFORE its attempt ends, so a failed commit changes nothing.
   const deadWorktree = dead && holder && holder !== worktrees[0] ? holderPath : null;
   if (dead && deadWorktree && CONFIG.resume?.saveUncommitted !== false) {

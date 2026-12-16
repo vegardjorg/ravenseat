@@ -483,3 +483,198 @@ describe('the CLI: ravenseat conflicts, the pulse, ravenseat merge and ravenseat
     expect(c.queue().tasks.find((x: { id: string }) => x.id === 'A').merge_conflict).toBeUndefined();
   });
 });
+
+// ---- PARK-REENTRY-1: a parked task comes back on an up-to-date branch (lib/parkReentry.js, temporary repos) -------------
+// Owner 16.12: parked task A released lib/a.js, task B merged a change to it, and A's next agent built on a branch
+// without it. The re-entry check (merge-base, diffs, git merge-tree) and the sync (commit-tree, update-ref or a
+// fast-forward in the worktree) against real git; the pure parts are in parkReentry.test.ts.
+describe('PARK-REENTRY-1: the re-entry check and sync against a temporary repo', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const PR = require('../../../../plugin/scripts/orchestrator/lib/parkReentry.js') as any;
+  const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
+  const NOW_ISO = '2026-12-16T08:00:00.000Z';
+  const LINES = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  const text = (over: Record<number, string> = {}) => LINES.map((l, i) => over[i] ?? l).join('\n') + '\n';
+  const cleanEnv = (): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) if (!/^(GIT_|QUEUE_)/.test(k)) env[k] = v;
+    return env;
+  };
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync('git', [...ID, ...args], { cwd, encoding: 'utf8', windowsHide: true, env: cleanEnv() });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  /** The runner parkReentry uses, with the test identity (commit-tree needs one). */
+  const runner = (root: string) => (args: string[]) => {
+    const r = spawnSync('git', ['--no-optional-locks', ...ID, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, env: cleanEnv() });
+    return { code: r.error ? null : r.status, stdout: r.stdout ?? '' };
+  };
+
+  /** main with lib/a.js and lib/other.js; queue/A changes the first line of lib/a.js. */
+  function reentryRepo() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-reentry-'));
+    temporary.push(root);
+    git(root, 'init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(root, 'lib'));
+    fs.writeFileSync(path.join(root, 'lib/a.js'), text());
+    fs.writeFileSync(path.join(root, 'lib/other.js'), 'other\n');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'base');
+    git(root, 'switch', '-q', '-c', 'queue/A');
+    fs.writeFileSync(path.join(root, 'lib/a.js'), text({ 0: 'one (A)' }));
+    git(root, 'commit', '-q', '-am', 'A: its change');
+    git(root, 'switch', '-q', 'main');
+    return root;
+  }
+  /** Task B merges a change to main: `line` of lib/a.js (0 = the line A changed too), or lib/other.js. */
+  function mergeB(root: string, line: number, file = 'lib/a.js', name = 'B') {
+    git(root, 'switch', '-q', '-c', `queue/${name}`);
+    fs.writeFileSync(path.join(root, file), file === 'lib/a.js' ? text({ [line]: `${LINES[line]} (B)` }) : 'other (B)\n');
+    git(root, 'commit', '-q', '-am', `${name}: its change`);
+    git(root, 'switch', '-q', 'main');
+    git(root, 'merge', '-q', '--no-ff', '-m', `Merge branch 'queue/${name}'`, `queue/${name}`);
+  }
+  function worktreeOf(root: string) {
+    const wt = `${root}-wt`;
+    temporary.push(wt);
+    git(root, 'worktree', 'add', '-q', wt, 'queue/A');
+    return wt;
+  }
+  const taskA = (extra: Record<string, unknown> = {}) => ({
+    id: 'A', title: 'Task A', domain: 'd-A', class: 'K', status: 'review', branch: 'queue/A', mission: 'Mission for A.',
+    value: 5, content_min: 30, depends_on: [], waiting_on: [], owned_files: ['lib/a.js'], project: 'app',
+    delivered: '2026-12-15T10:00:00.000Z', ...extra,
+  });
+  /** Parks A, then lifts the park the way `continue` does (focus.js proceed): it gets the re-entry marker. */
+  function parkAndContinue(o: any) {
+    const q = { tasks: [o], resolved: [], projects: {}, limits: { maxConcurrent: 20, maxPerDomain: 5 } };
+    expect(QL.park(q, ['A'], { by: 'owner', now: NOW_ISO }).error).toEqual([]);
+    expect(QL.continue(q, ['A'], { by: 'owner', now: NOW_ISO }).error).toEqual([]);
+    expect(PR.needsReentry(o)).toBe(true);
+  }
+
+  it('up to date (base unmoved, or moved only in other files), clean with the tree, conflict with the path', () => {
+    const root = reentryRepo();
+    const run = runner(root);
+    expect(PR.reentryCheck({ run, base: 'main', branch: 'queue/A' }).state).toBe('up-to-date');
+    mergeB(root, 0, 'lib/other.js', 'C');
+    expect(PR.reentryCheck({ run, base: 'main', branch: 'queue/A' })).toMatchObject({ state: 'up-to-date', overlap: [] });
+    mergeB(root, 9);
+    const tip = git(root, 'rev-parse', 'queue/A');
+    const c = PR.reentryCheck({ run, base: 'main', branch: 'queue/A' });
+    expect(c).toMatchObject({ state: 'clean', overlap: ['lib/a.js'] });
+    expect(c.tree).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(root, 'rev-parse', 'queue/A')).toBe(tip);
+    expect(PR.reentryCheck({ run, base: 'main', branch: 'queue/NOPE' }).state).toBe('error');
+  });
+
+  it('acceptance 1: B merged a clean change to A\'s file; the resumed branch is a merge commit with B\'s change and A\'s', () => {
+    const root = reentryRepo();
+    const o: any = taskA();
+    parkAndContinue(o);
+    mergeB(root, 9);
+    const run = runner(root);
+    const before = git(root, 'rev-parse', 'queue/A');
+    const out = PR.reenter({ run, task: o, tasks: [o], base: 'main', branch: 'queue/A', worktree: null });
+    expect(out.state).toBe('synced');
+    expect(out.lines).toEqual([expect.stringMatching(/^SYNCED A: 1 file\(s\) from main /)]);
+    const after = git(root, 'show', 'queue/A:lib/a.js');
+    expect(after).toContain('ten (B)');
+    expect(after).toContain('one (A)');
+    expect(git(root, 'rev-list', '--parents', '-n', '1', 'queue/A').split(' ').slice(1)).toEqual([before, git(root, 'rev-parse', 'main')]);
+    expect(git(root, 'log', '-1', '--format=%B', 'queue/A')).toContain('Queue: orchestrator');
+    PR.applyOutcome(o, out);
+    expect(o.reentry).toBeUndefined();
+    expect(PR.reentryCheck({ run, base: 'main', branch: 'queue/A' }).state).toBe('up-to-date');
+  });
+
+  it('acceptance 1: a clean worktree that holds the branch moves with it (fast-forward to the merge commit)', () => {
+    const root = reentryRepo();
+    const wt = worktreeOf(root);
+    mergeB(root, 9);
+    const run = runner(root);
+    expect(PR.holderOf(run, 'queue/A')).toBeTruthy();
+    expect(PR.reenter({ run, task: taskA(), tasks: [], base: 'main', branch: 'queue/A' }).state).toBe('synced');
+    expect(fs.readFileSync(path.join(wt, 'lib/a.js'), 'utf8')).toContain('ten (B)');
+    expect(git(wt, 'status', '--porcelain')).toBe('');
+  });
+
+  it('acceptance 2: a conflict leaves the branch, names the path in the line and the fix brief, and B as who touched it', () => {
+    const root = reentryRepo();
+    const o: any = taskA();
+    parkAndContinue(o);
+    mergeB(root, 0);
+    const run = runner(root);
+    const tip = git(root, 'rev-parse', 'queue/A');
+    const out = PR.reenter({ run, task: o, tasks: [o], base: 'main', branch: 'queue/A', worktree: null });
+    expect(out.state).toBe('conflict');
+    expect(out.lines[0]).toMatch(/^CONFLICT A: .*lib\/a\.js/);
+    expect(git(root, 'rev-parse', 'queue/A')).toBe(tip);
+    PR.applyOutcome(o, out);
+    expect(o.merge_conflict).toMatchObject({ source: 'reentry', files: [{ file: 'lib/a.js', tasks: ['B'] }] });
+    const brief = QL.resumeBlock({ o, round: 1, reason: 'fix', original: '' });
+    expect(brief).toContain('lib/a.js');
+    expect(brief).toMatch(/git merge main/);
+    expect(PR.batchReason(o, { into: 'main' })).toContain('lib/a.js');
+  });
+
+  it.each([
+    ['a changed tracked file', (wt: string) => fs.writeFileSync(path.join(wt, 'lib/other.js'), 'work in progress\n')],
+    ['an untracked file', (wt: string) => fs.writeFileSync(path.join(wt, 'lib/new.js'), 'new\n')],
+  ])('acceptance 3: %s in the worktree: NOT SYNCED, branch, files and marker unchanged', (_name, dirty) => {
+    const root = reentryRepo();
+    const wt = worktreeOf(root);
+    const o: any = taskA();
+    parkAndContinue(o);
+    mergeB(root, 9);
+    dirty(wt);
+    const run = runner(root);
+    const tip = git(root, 'rev-parse', 'queue/A');
+    const status = git(wt, 'status', '--porcelain');
+    const out = PR.reenter({ run, task: o, tasks: [o], base: 'main', branch: 'queue/A' });
+    expect(out.state).toBe('dirty');
+    expect(out.lines[0]).toMatch(/^NOT SYNCED A: .* 1 uncommitted change\(s\), so it is not touched/);
+    expect(git(root, 'rev-parse', 'queue/A')).toBe(tip);
+    expect(git(wt, 'status', '--porcelain')).toBe(status);
+    expect(fs.readFileSync(path.join(wt, 'lib/a.js'), 'utf8')).not.toContain('(B)');
+    PR.applyOutcome(o, out);
+    expect(o.reentry).toBeTruthy();
+  });
+
+  // Fix round 1 (L2): through the real entry, so a broken wiring fails here (cli/projects.mjs cmdContinue ->
+  // cli/run.mjs reenterTasks -> parkReentry.js).
+  it('ravenseat continue on a parked review task: SYNCED, and the branch has B\'s change', () => {
+    const root = reentryRepo();
+    mergeB(root, 9);
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-reentry-cli-'));
+    temporary.push(folder);
+    const data = path.join(folder, 'data');
+    fs.mkdirSync(data, { recursive: true });
+    const created = new Date(Date.now() - 86_400_000).toISOString();
+    const parked = { by: 'owner', at: created, reason: 'set aside' };
+    fs.writeFileSync(
+      path.join(data, 'queue.json'),
+      JSON.stringify({
+        created, limits: {}, next_migr: 3600, resolved: [],
+        tasks: [{ ...taskA({ parked }), migr_tens: 0, added_at: created, started: created, scratchpad: path.join(folder, 'scratch') }],
+      }),
+    );
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({}));
+    const cliEnv: NodeJS.ProcessEnv = {
+      ...cleanEnv(),
+      GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid', GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
+      QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root,
+      QUEUE_TIME_LOG: path.join(data, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'), QUEUE_GIT_VERSION: '',
+    };
+    const r = spawnSync(process.execPath, [QUEUE, 'continue', 'A', '--by', 'owner'], { encoding: 'utf8', env: cliEnv, cwd: root, windowsHide: true });
+    expect(r.stderr ?? '').not.toMatch(/Error/);
+    expect(r.stdout).toContain('Off hold: A');
+    expect(r.stdout).toMatch(/SYNCED A: 1 file\(s\) from main /);
+    expect(git(root, 'show', 'queue/A:lib/a.js')).toContain('ten (B)');
+    const a = JSON.parse(fs.readFileSync(path.join(data, 'queue.json'), 'utf8')).tasks[0];
+    expect(a.parked).toBeUndefined();
+    expect(a.reentry).toBeUndefined();
+  });
+});
