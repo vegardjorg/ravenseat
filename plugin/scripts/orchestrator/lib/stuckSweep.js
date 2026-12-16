@@ -15,7 +15,9 @@
 //   unverified    the base gate stopped only by its time budget (JAM-1): rerun the full gate once with no budget (heavy)
 //   ciGreen       base red set by the CI watch: run the watch again for that commit; a green rerun clears it (CIW-1)
 //   fixFirst      base red, its fix task waiting without the unblock rule: label it `unblock` (JAM-3: jumps the slots)
-//   silent        silent past limits.silentMin with no gate run of its own: `resume --reason context` once, then ask
+//   silent        silent past limits.silentMin with no gate run of its own: `resume --reason context` once, then ask;
+//                 also (HF-FLOW-B, key noAgent:) a first start no agent took (facts.noAgent, noAgentFacts): no commits,
+//                 no report, no or an empty worktree, past stuck.runQuietMin: `set <id> waiting` once
 //   partialGates  PARTIAL whose only gap is gates that never ran (partialGatesCandidate): start `receive` once (JAM-9b:
 //                 receive runs the quick gate on the tip and counts it DONE when green; otherwise it stays PARTIAL)
 //   staleReview   in review for stuck.reviewDays: a line for the board and the morning decide list (JAM-6)
@@ -404,6 +406,25 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     });
   }
 
+  // HF-FLOW-B: running with no agent on its FIRST start (facts.noAgent, noAgentFacts): the task held a run slot and
+  // nothing worked on it. Back to waiting once, under the silent switch (a silent track with no process at all). Never
+  // a task with commits, a report, a later round, a dirty worktree or a fact that could not be read.
+  for (const x of facts.noAgent ?? []) {
+    const o = tasks.find((t) => t.id === x?.id);
+    if (!o || o.status !== 'running' || o.picked_by || o.cloud) continue;
+    if (x.prepared || (o.resumed ?? []).length || (o.attempts ?? []).length > 1) continue;
+    if (x.commits !== 0 || x.report || (x.worktree && x.dirty !== 0)) continue;
+    if (!(Number(x.age_ms) >= setup.runQuietMin * 60_000)) continue;
+    out.push({
+      state: 'silent',
+      task: o.id,
+      key: `noAgent:${o.id}:${o.started ?? ''}`,
+      text: `running for ${ageText(Number(x.age_ms))} on its first start, but no agent took it (no commits, no report, ${x.worktree ? 'an empty worktree' : 'no worktree'}); it holds a run slot`,
+      next: `${cli} set ${o.id} waiting, then ${cli} fill --ids ${o.id}`,
+      action: { kind: 'sync', args: ['set', o.id, 'waiting', '--expect-status', 'running', '--remark', 'stuck sweep: no agent took its first start'] },
+    });
+  }
+
   // review older than the limit
   for (const o of tasks) {
     if (o.status !== 'review') continue;
@@ -535,6 +556,38 @@ function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}), cli = 'ra
     text: `the pulse has not run for ${ageText(age)}`,
     next: `start the recurring check again (${cli} pulse-check)`,
   };
+}
+
+/**
+ * HF-FLOW-B: the facts of the noAgent row in detect, for the NO AGENT list (cli/tracks.mjs findWithoutAgent): per
+ * track the commits its branch has over the base, the worktree that holds the branch (or null) and that worktree's
+ * `git status` line count (null when it could not be read). `git(args)` gives stdout or null (context.mjs gitRead).
+ * A prepared round is left out (it is a later round, never a first start). Never throws.
+ * @returns {{ id: string, age_ms: number, commits: number|null, worktree: string|null, dirty: number|null }[]}
+ */
+function noAgentFacts(list, { base = 'main', git } = {}) {
+  const out = [];
+  if (typeof git !== 'function') return out;
+  let porcelain = null;
+  for (const x of list ?? []) {
+    if (!x?.id || !x.branch || x.prepared) continue;
+    try {
+      const n = git(['rev-list', '--count', `refs/heads/${base}..refs/heads/${x.branch}`]);
+      const commits = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
+      porcelain ??= git(['worktree', 'list', '--porcelain']) ?? '';
+      const block = String(porcelain).split(/\r?\n\r?\n/).find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${x.branch}`));
+      const worktree = block ? block.split(/\r?\n/)[0].replace(/^worktree /, '') || null : null;
+      let dirty = null;
+      if (worktree) {
+        const st = git(['-C', worktree, 'status', '--porcelain']);
+        dirty = st == null ? null : String(st).split(/\r?\n/).filter((l) => l.trim()).length;
+      }
+      out.push({ id: x.id, age_ms: x.age_ms, commits: Number.isFinite(commits) ? commits : null, worktree, dirty });
+    } catch {
+      // error-ignored: a track whose facts cannot be read gets no row (the sweep never acts on a guess)
+    }
+  }
+  return out;
 }
 
 // ---- Plan and act ------------------------------------------------------------------------------------------
@@ -759,6 +812,7 @@ module.exports = {
   gateWaitText,
   swapDependency,
   detect,
+  noAgentFacts,
   heartbeatStale,
   plan,
   act,

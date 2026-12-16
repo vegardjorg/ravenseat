@@ -241,6 +241,62 @@ describe('silent: resume once, then ask; a gate-queue waiter is not silent (1e)'
   });
 });
 
+// HF-FLOW-B: a first start no agent took held its run slot until someone read the NO AGENT line.
+describe('noAgent: a first start no agent took goes back to waiting once', () => {
+  const tasks = [{ id: 'N', status: 'running', started: ago(40 * MIN), branch: 'queue/N', attempts: [{ id: 1, state: 'reserved' }] }];
+  const fact = { id: 'N', age_ms: 40 * MIN, commits: 0, worktree: null, dirty: null };
+
+  it('no commits, no worktree, past the grace: set waiting once (logged), then ask', () => {
+    const { f, first, second } = twice({ tasks, noAgent: [fact] });
+    expect(f.calls).toEqual([['sync', 'set', 'N', 'waiting', '--expect-status', 'running', '--remark', 'stuck sweep: no agent took its first start']]);
+    expect(first.items[0]).toMatch(/^FIXED silent N: running for 40 min on its first start, but no agent took it/);
+    expect(f.rows[0]).toMatchObject({ event: 'stuck-fixed', state: 'silent', task: 'N' });
+    expect(second.items[0]).toMatch(/^STUCK silent N: .*now it is yours/);
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it('an empty worktree counts as none; a dirty one, commits, an unknown count, a later round or a fresh start never', () => {
+    expect(sweep({ tasks, noAgent: [{ ...fact, worktree: '/wt/N', dirty: 0 }] }).planned).toHaveLength(1);
+    for (const x of [
+      { ...fact, worktree: '/wt/N', dirty: 2 },
+      { ...fact, worktree: '/wt/N', dirty: null },
+      { ...fact, commits: 1 },
+      { ...fact, commits: null },
+      { ...fact, report: true },
+      { ...fact, age_ms: 5 * MIN },
+    ])
+      expect(sweep({ tasks, noAgent: [x] }).planned).toEqual([]);
+    expect(sweep({ tasks: [{ ...tasks[0], resumed: [{ round: 1 }] }], noAgent: [fact] }).planned).toEqual([]);
+    expect(sweep({ tasks: [{ ...tasks[0], status: 'review' }], noAgent: [fact] }).planned).toEqual([]);
+  });
+
+  it('switch off (stuck.silent): only the line', () => {
+    const f = fakeDeps();
+    const r = sweep({ tasks, noAgent: [fact] }, { cfg: { stuck: { silent: false } }, deps: f.deps });
+    expect(f.calls).toEqual([]);
+    expect(r.items[0]).toMatch(/stuck\.silent is off/);
+  });
+
+  it('noAgentFacts: commits, the holding worktree and its status from git; a prepared round is left out', () => {
+    const git = (args: string[]) => {
+      if (args[0] === 'rev-list') return args[2].endsWith('queue/N') ? '0\n' : '3\n';
+      if (args[0] === 'worktree') return 'worktree /main\nHEAD x\nbranch refs/heads/main\n\nworktree /wt/N\nHEAD y\nbranch refs/heads/queue/N\n';
+      if (args[0] === '-C') return '';
+      return null;
+    };
+    const list = [
+      { id: 'N', branch: 'queue/N', age_ms: 1 },
+      { id: 'M', branch: 'queue/M', age_ms: 2 },
+      { id: 'R', branch: 'queue/R', age_ms: 3, prepared: true, round: 1 },
+    ];
+    expect(SW.noAgentFacts(list, { base: 'main', git })).toEqual([
+      { id: 'N', age_ms: 1, commits: 0, worktree: '/wt/N', dirty: 0 },
+      { id: 'M', age_ms: 2, commits: 3, worktree: null, dirty: null },
+    ]);
+    expect(SW.noAgentFacts(list, {})).toEqual([]);
+  });
+});
+
 describe('the line-only rows', () => {
   it('staleReview: in review for reviewDays', () => {
     const r = sweep({ tasks: [{ id: 'R', status: 'review', delivered: ago(4 * 86_400_000) }, { id: 'S', status: 'review', delivered: ago(MIN) }] });
