@@ -391,17 +391,22 @@ function testNamedAfter(c, f) {
   return Boolean(forms) && base.endsWith(`.${ext}`) && forms(stem).includes(stemOf(c));
 }
 
-/** The git ls-files patterns that find the tests named after the given stems (pure). */
+/**
+ * The git ls-files patterns that find the tests named after the given stems (pure). A form that starts with a word
+ * (test_, tests/) is anchored on a path separator, at the root or below a folder (cicd-RV45 bonus, CTX-MAP-LANG-1
+ * review): `*tests/x.rs` also matched contests/x.rs, and `*test_x.py` latest_x.py.
+ */
 function testNamePatterns(stems) {
+  const anchored = (p) => [p, `*/${p}`];
   return stems.flatMap((s) => [
     `*${s}.test.*`,
     `*${s}.spec.*`,
-    `*test_${s}.py`,
+    ...anchored(`test_${s}.py`),
     `*${s}_test.py`,
     `*${s}_test.go`,
-    `*tests/${s}.rs`,
+    ...anchored(`tests/${s}.rs`),
     `*${s}_test.rs`,
-    `*test_${s}.rs`,
+    ...anchored(`test_${s}.rs`),
   ]);
 }
 

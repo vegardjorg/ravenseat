@@ -25,8 +25,13 @@ const ROOT = process.env.GATE23_ROOT ? path.resolve(process.env.GATE23_ROOT) : R
 if (process.env.GATE23_ROOT) console.error(`gate-23: GATE23_ROOT is set, testing ${ROOT} instead of this tree`);
 const SCAN = 'plugin/scripts';
 
-/** The git arguments that print a path list, one path per line unless -z is given. */
-const PATH_LIST = /(['"])(--name-only|--name-status|ls-files)\1/g;
+/**
+ * The git arguments that print a path list, one path per line unless -z is given. KS-S29 (GATE-23 review, gap L1):
+ * --numstat, --raw and diff-tree too (no call site today, so a new one is caught). status --porcelain, worktree list
+ * --porcelain and ls-tree are not in the list yet: 27 sites today, most only test "is anything printed"; their triage
+ * is the follow-up task QUOTEPATH-3.
+ */
+const PATH_LIST = /(['"])(--name-only|--name-status|ls-files|--numstat|--raw|diff-tree)\1/g;
 /** Arguments that make the list safe to read: NUL separated, or printed plainly. */
 const SAFE_ARGS = /(['"])-z\1|quotepath|QUOTE_OFF|PINNED/;
 /** A runner built by a shared helper that adds core.quotepath=off (each checked in the self-test below). */
@@ -87,7 +92,7 @@ const ALLOWED = new Map([
     'open: QUOTEPATH-2 (the precheck untracked file list)',
   ],
   [
-    "plugin/scripts/orchestrator/lib/contextPack.js | gitSync(['ls-files', '--', ...stems.flatMap((s) => [`*${s}.test.*`,",
+    "plugin/scripts/orchestrator/lib/contextPack.js | gitSync(['ls-files', '--', ...testNamePatterns(stems)], left)",
     'open: QUOTEPATH-2 (the context pack test file list; a map for the agent, no guard decision)',
   ],
   [
@@ -244,6 +249,8 @@ test('red fixture: the pre-HF-6 push guard path list is flagged, the fixed form 
   const fixed = PRE_HF6.replace("['-C', cwd, 'log'", "['-C', cwd, '-c', 'core.quotepath=off', 'log'");
   assert.deepEqual(scanText(fixed, 'fixture/hook-push-guard.mjs'), []);
   assert.deepEqual(scanText(PRE_HF6.replace("range, '--']", "range, '-z', '--']"), 'f.mjs'), [], '-z is safe too');
+  for (const form of ['--numstat', '--raw']) assert.equal(scanText(PRE_HF6.replace("'--name-only'", `'${form}'`), 'f.mjs').length, 1, `${form} prints paths too`);
+  assert.equal(scanText("spawnSync('git', ['diff-tree', '-r', sha]);", 'f.mjs').length, 1, 'diff-tree prints paths too');
 });
 
 test('runners: a local wrapper without quotepath is flagged, with it or from a safe factory it is not', () => {
