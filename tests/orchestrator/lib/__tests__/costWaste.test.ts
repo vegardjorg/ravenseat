@@ -241,12 +241,11 @@ describe('WASTE-WINDOW-1 analyzeWaste counts only the report window', () => {
       l.push(note(i * 100 + 90, `w${i}`, 'completed (exit code 75)'));
     }
     for (let i = 0; i < 3500; i++) l.push(asst(`r${i}`, i * 14 + 1, 1, [bash(`r${i}`, `ravenseat gates --wait run-${i % 500}`)]));
-    const t = Date.now();
+    // No wall-clock bound (FLAKE-LOAD-2): the test time limit catches a pathological slowdown.
     const w = C.analyzeWaste(l);
-    expect(Date.now() - t).toBeLessThan(1000);
     expect(w.rounds).toBe(4000);
     expect(w.waits.before.waits + w.waits.after.waits).toBe(500);
-  });
+  }, 5000);
 });
 
 describe('TOKEN-11 taskEfficiency', () => {

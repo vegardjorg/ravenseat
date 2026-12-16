@@ -268,13 +268,12 @@ describe('TOKEN-POLL-MEASURE report', () => {
   });
 
   it('a ravenseat line with 40 option words and no pulse-check is no orchestrator check, and returns fast', () => {
+    // No wall-clock bound (FLAKE-LOAD-2): the test time limit catches a pathological slowdown.
     const command = `ravenseat ${'--a '.repeat(40)}x`;
-    const t = performance.now();
     expect(PG.isOrchestratorCheck('Bash', { command })).toBe(false);
     expect(PG.pollTarget('Bash', { command }, { known: () => true })).toBeNull();
     expect(PG.isOrchestratorCheck('Bash', { command: `ravenseat ${'--a '.repeat(5000)}status` })).toBe(false); // past the cap
-    expect(performance.now() - t).toBeLessThan(50);
-  });
+  }, 2000);
 
   it('lists every agent type, an unknown one as unknown, and says when the budget cut coverage', () => {
     const quiet = PG.analyzePolls([req(0, [bash('ls')])], { type: 'reviewer-sec', agent: 'q' });

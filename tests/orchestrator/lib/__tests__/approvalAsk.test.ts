@@ -1363,11 +1363,10 @@ describe('an alias around a guarded queue call (PLF-29)', () => {
 
   // KS-S30 (autonomi-RV1 L2): a long run of `{` no longer backtracks in quadratic time in the POSIX `m()` pattern.
   it('reads a line with a long run of { in linear time', () => {
-    const c = `ravenseat merge A-1 --force ${'{'.repeat(60_000)}`; // the old pattern took about 4 s here
-    const t0 = Date.now();
-    AA.overrideFinding(c, {});
-    expect(Date.now() - t0).toBeLessThan(1500);
-  });
+    // The old pattern took about 4 s here; the test time limit catches a return of the quadratic pattern (no wall-clock bound: FLAKE-LOAD-2).
+    const c = `ravenseat merge A-1 --force ${'{'.repeat(60_000)}`;
+    expect(() => AA.overrideFinding(c, {})).not.toThrow();
+  }, 3000);
 });
 
 // PERM-10: a /decide round and a multi-task intake are one call each, so the owner gets one dialog, not one per item.

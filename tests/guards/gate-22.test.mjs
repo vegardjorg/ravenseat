@@ -33,11 +33,7 @@ const SCAN = ['plugin/scripts', 'scripts'];
  * a new entry needs a reason a reviewer accepts.
  */
 const ALLOWED = new Map([
-  [
-    'plugin/scripts/orchestrator/hook-prompt-shape.mjs | AA.queueWorkOn(k, queue)',
-    'a hint layer only (the --owner-said fix text); the push guard decides through queueWorkInForce with the record, ' +
-      'so a group known only from the record still asks (fail closed). PL-FINDING-177 passes the record here too.',
-  ],
+  // Empty: KS-S30 made hook-prompt-shape.mjs pass the record, so its old exception is gone.
 ]);
 
 const BASE = fs.mkdtempSync(path.join(os.tmpdir(), 'gate22-'));
