@@ -67,6 +67,12 @@ branch, merging and pushing; you only do your track.
 - **Wiring spec:** a hotspot (or another shared file) you may not change gets one line per change in `track-result.md`,
   exactly `WIRE <file> | <anchor and the exact line to add>` (a repo-relative path, then ` | `, then one line). Each
   line becomes an open item on the task that `done` waits for until the orchestrator applies it; never edit the file.
+  Write the description as exact text in one of three forms (the anchor must be in the file once):
+  ``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``,
+  ``WIRE src/app.ts | before `export default app;`: `app.use(a);` `` or
+  ``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``. The batch merge applies
+  these itself; free text ("line 286: ...", "add the flag") keeps the task out of the batch. A guard change
+  (`ravenseat guards add ...`) is never applied by the batch: it waits for the owner's yes.
 - **Known bug:** when you fixed a bug another change could easily repeat, add one line `GATE <failure class> @ <file:line>`
   to `track-result.md` (the mission says when). Optionally the new form: `GATE <class> @ <file:line> | <one sentence>`,
   with a class id from the reviewers' list (`unchecked-error`, `access-control`, ... `other`).

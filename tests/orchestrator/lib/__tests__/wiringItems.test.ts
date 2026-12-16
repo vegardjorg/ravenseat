@@ -47,6 +47,19 @@ describe('parseWiring', () => {
     expect(r.items.at(-1)).toMatchObject({ file: null, invalid: 'over the cap' });
     expect(r.items.at(-1).text).toMatch(/^3 more WIRE line/);
   });
+  // WIRE-BATCH-1: the description is cut for display, the whole text is kept for the apply.
+  it('a long WIRE line is stored whole (full), not cut; a short one keeps full equal to its text', () => {
+    const line = `after \`const start = 1;\`: \`const value = "${'x'.repeat(400)}";\``;
+    const r = W.mergeItems([], W.parseWiring(`WIRE src/a.ts | ${line}\nWIRE src/b.ts | after \`a\`: \`b\``).items, { now: NOW });
+    expect(r.items[0].text.length).toBe(W.MAX_TEXT);
+    expect(r.items[0].full).toBe(line);
+    expect(r.items[1].full).toBe('after `a`: `b`');
+    // Spaces inside a span are kept as written (the display text collapses them).
+    const spaced = W.parseWiring('WIRE src/a.ts | after `a`: `x  =  1`').items[0];
+    expect(spaced).toEqual({ file: 'src/a.ts', text: 'after `a`: `x = 1`', full: 'after `a`: `x  =  1`' });
+    // An item without a valid file gets no full (it can only be rejected).
+    expect(W.mergeItems([], W.parseWiring('WIRE ../x.ts | y').items, { now: NOW }).items[0].full).toBeUndefined();
+  });
 });
 
 describe('mergeItems', () => {

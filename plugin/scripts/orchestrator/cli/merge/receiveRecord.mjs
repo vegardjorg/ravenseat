@@ -190,6 +190,8 @@ export function receiveRecord({
         `Done waits until each is closed; after the merge apply each on ${BASE}, commit it, then close it:`,
     );
     for (const x of wiringOpen) console.log(`  ${WI.itemLine(x)}  ->  ${WI.closeCommands(id, x, CLI).join('  or  ')}`);
+    // WIRE-BATCH-1: each item merge --batch cannot apply itself (free text, a guard change), so a fix round can rewrite it.
+    for (const l of require('./lib/wiringApply.js').receiveLines(wiringOpen)) console.log(l);
   }
   if (delta)
     console.log(

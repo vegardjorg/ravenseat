@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The install line adds the marketplace by its raw marketplace.json URL, so only the plugin folder is fetched (about 13 MB instead of 63 MB), and doctor's update hint still names the newer version after such an add.
 - `ravenseat decide` groups a list of more than six items under theme headings with a table (Nr, Id, What, Recommendation), says a shared recommendation once, shows an owner question's optional why_now after the recommendation, and ends a bulk answer with Applied and Still open lines (`decide --full` keeps the cards).
 - The context map at track start finds index imports and tests by file name, says why a file was not read (missing, large, unreadable), never guesses a test command, marks a search cut by the time limit, and runs git history only for fix rounds; time log rows record effort, compaction window and cache TTL when known, so `cost --split effort` has data.
+- `ravenseat merge --batch` now takes a task whose open wiring items are all exact text (after, before or replace), makes them in its merge commit before the gate and closes them; receive names each WIRE line that is not exact text, and a guard change is never applied by the batch.
 
 ### Fixed
 - `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
