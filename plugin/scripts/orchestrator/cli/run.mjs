@@ -1166,6 +1166,7 @@ export function cmdResume() {
   // so two resumes at the same time cannot both claim the same file.
   const early = claimRefusal(o, queue.tasks);
   if (early) die(early);
+  for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(o, queue.tasks, { what: 'resumes' })) console.log(l);
   // The reviewers' findings become items on the task now, before the fix round (lib/reviewItems.js): what the
   // orchestrator leaves out of the findings file is then still on the task, and done waits for it. Never a stop.
   if (reason === 'fix') registerQuietly(o);

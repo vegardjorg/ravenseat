@@ -261,7 +261,7 @@ function awaitingReceiveReason(o) {
 function eligibility(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
-  if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
+  if (RH.mergeHeld(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
   // DELIVERY-STATE-1: a gate that is off, green or stale on the tip does not stand in for the receive.
   const unreceived = awaitingReceiveReason(o);
   if (unreceived) return no(unreceived);
@@ -1221,7 +1221,7 @@ function partialReason(o, f = {}) {
 function mergeReady(o, f = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!o || o.status !== 'review') return no(`status ${o?.status ?? 'unknown'}, not review`);
-  if (RH.heldInReview(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
+  if (RH.mergeHeld(o)) return no(`${RH.holdText(o)} (ravenseat continue ${o.id} first)`);
   const unreceived = awaitingReceiveReason(o);
   if (unreceived) return no(unreceived);
   if (!f.tip) return no('its branch does not exist');
