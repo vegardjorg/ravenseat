@@ -119,7 +119,7 @@ function sharedPatchCollides(opts = {}) {
 // Tasks merge one at a time, and the second merge syncs the base in a staging copy, so two tasks that own the same
 // ordinary file can run at once: the overlap is a NOTE (SOFT LOCK), not a block. A HARD lock (the old block) stays for
 // the files where a hand merge is costly or unsafe: migrations, protected paths (the merge guard's list plus CLAUDE*.md
-// and README.md), hotspots, and the config list `locks.hard` (ratchet and budget files, dependency and lock files,
+// and README.md; program source in a protected code folder is soft, LOCK-SOFT-3 below), hotspots, and the config list `locks.hard` (ratchet and budget files, dependency and lock files,
 // generated files). `locks.mode: "hard"` is the off switch (every overlap blocks, as before); a config without the
 // `locks` key is soft (LOCK-SOFT-2, see locksMode). DB objects (owner_db),
 // shared patches and hotspot_patch are always hard: they are handled below the file loop and never soft.
@@ -148,6 +148,50 @@ const DEFAULT_HARD_LOCKS = Object.freeze([
 /** Always hard on top of the protected paths (owner 15.12): the instruction files and the README in any folder. */
 const HARD_FLOOR = Object.freeze(['CLAUDE*.md', 'README.md']);
 
+// ---- Protected source is soft (LOCK-SOFT-3, 16.12) --------------------------------------------------------------
+// Protection decides who must approve a MERGE of a path (lib/mergeGuard.js), not who may work on it at once: tasks
+// merge one at a time and the second syncs the base in a staging copy. So a protected path is soft when it is ordinary
+// program source in a protected code folder, and hard otherwise. The rule, per path:
+//   - every protected entry it matches (the floor CORE_PROTECTED plus protectedPaths) is a plain FOLDER entry ("x/",
+//     no glob): a named file ("CLAUDE.md", "package.json") or a glob ("vitest.config.*") keeps it hard;
+//   - its file name has a program source extension (SOURCE_EXT): config, data and text files (.json, .md, .yml, a hook
+//     without an extension) in the folder stay hard;
+//   - no folder or file name on the path starts with "." (.claude/, .githooks/, .husky/, .github/, .vscode/, .cursor/:
+//     tool folders that steer agents or run code on commit or open stay hard);
+//   - it is not under PROTECTED_HARD_FOLDERS (the plugin's hooks, agents, skills, the catalog and the lint rules: they
+//     steer agents or run inside every gate).
+// So scripts/orchestrator/ and plugin/scripts/orchestrator/ (and any project folder entry) make their source files soft.
+// A project makes such a file hard again with locks.hard (checked first in isHardPath).
+
+/** Program source extensions: a file with one of these in a protected code folder is soft (see above). */
+const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kts?|cs|php|swift)$/i;
+
+/** Protected folders whose files stay hard even when they are source: hooks, agents, skills, catalog, lint rules. */
+const PROTECTED_HARD_FOLDERS = Object.freeze([
+  'plugin/hooks/',
+  'plugin/agents/',
+  'plugin/skills/',
+  'plugin/.claude-plugin/',
+  'docs/queue/catalog/',
+  '.ravenseat/queue/catalog/',
+  'eslint-rules/',
+]);
+
+/**
+ * Is a protected path ordinary program source in a protected code folder (soft under LOCK-SOFT-3)? Only meaningful for
+ * a path that is protected; the caller checks that first.
+ * @param {string} path normalised
+ * @param {string[]} protectedList the project's list (CORE_PROTECTED is added here)
+ */
+function isProtectedSource(path, protectedList) {
+  const G = require('../mergeGuard.js');
+  if (path.endsWith('/') || !SOURCE_EXT.test(path)) return false;
+  if (path.split('/').some((seg) => seg.startsWith('.'))) return false;
+  if (G.inList(path, PROTECTED_HARD_FOLDERS)) return false;
+  const hits = [...G.CORE_PROTECTED, ...(protectedList || [])].filter((e) => G.inList(path, [e]));
+  return hits.length > 0 && hits.every((e) => norm(e).endsWith('/') && !/[*?]/.test(e));
+}
+
 /**
  * The lock mode (config `locks.mode`): "soft" or "hard" (every file overlap blocks, as before). Soft is the code default
  * (LOCK-SOFT-2, owner 15.12): a config without the key, or with any other value, is soft; only "hard" gives hard.
@@ -165,7 +209,8 @@ function hardLocks(c = cfg()) {
 }
 
 /**
- * Is a path hard-locked: a migration, a protected path, a hotspot, CLAUDE*.md/README.md or a `locks.hard` entry? A
+ * Is a path hard-locked: a migration, a protected path (not program source in a protected code folder, LOCK-SOFT-3), a
+ * hotspot, CLAUDE*.md/README.md or a `locks.hard` entry? A
  * folder entry ("docs/") is judged on its own name, so a folder that is itself covered (a migrations folder, a protected
  * folder) is hard; the caller treats a folder-to-folder overlap as hard anyway.
  * @param {string} p
@@ -176,7 +221,8 @@ function isHardPath(p, c = cfg()) {
   const H = require('../hotspots.js');
   const path = norm(p);
   if (G.isMigrationPath(path, c?.migrations ?? null)) return true;
-  if (G.isProtected(path, Array.isArray(c?.protectedPaths) ? c.protectedPaths : undefined)) return true;
+  const protectedList = Array.isArray(c?.protectedPaths) ? c.protectedPaths : require('../queueConfig.js').STANDARD.protectedPaths;
+  if (G.isProtected(path, protectedList) && !isProtectedSource(path, protectedList)) return true;
   if (G.inList(path, HARD_FLOOR)) return true;
   if (H.isHotspot(path, H.hotspotsOf(c))) return true;
   return G.inList(path, hardLocks(c));
@@ -1310,6 +1356,8 @@ module.exports = {
   readsPart,
   readsOverlaps,
   DEFAULT_HARD_LOCKS,
+  PROTECTED_HARD_FOLDERS,
+  isProtectedSource,
   locksMode,
   hardLocks,
   isHardPath,

@@ -177,6 +177,75 @@ describe('locks.mode hard: every overlap blocks as before', () => {
   });
 });
 
+// LOCK-SOFT-3 (16.12): protection decides who approves a MERGE (the merge guard), not who may work at once. Program
+// source under a protected code FOLDER entry (the floor's scripts/orchestrator/, plugin/scripts/orchestrator/, a project
+// folder) is soft; named files, globs, dot folders and the hook, agent, skill and rule folders stay hard.
+describe('LOCK-SOFT-3: source in a protected code folder is soft, instructions, hooks and config stay hard', () => {
+  const APPROVAL = 'plugin/scripts/orchestrator/lib/approvalAsk.js';
+  const lockOf = (file: string, cfg: object = {}) => {
+    withConfig({ locks: { mode: 'soft' }, ...cfg });
+    const t = pair(file);
+    return { blockers: RC.blockers(t[1], t, []), soft: RC.softLockLines(t[1], t) };
+  };
+
+  it('acceptance 1: an overlap on plugin/scripts/orchestrator/lib/approvalAsk.js in soft mode is a SOFT LOCK, not a block', () => {
+    const r = lockOf(APPROVAL);
+    expect(r.blockers).toEqual([]);
+    expect(r.soft).toEqual([`SOFT LOCK: ${APPROVAL} is also owned by A; merge one at a time, the second may need a hand merge`]);
+    expect(RC.isHardPath(APPROVAL)).toBe(false);
+    expect(RC.softConflictFiles([APPROVAL, 'CLAUDE.md'])).toEqual([APPROVAL]);
+    // The same for the floor entry scripts/orchestrator/ (an installed project) and a .mjs or .ts file there.
+    expect(lockOf('scripts/orchestrator/cli/run.mjs').blockers).toEqual([]);
+    expect(lockOf('plugin/scripts/orchestrator/lib/x.ts').blockers).toEqual([]);
+  });
+
+  it('acceptance 2: .claude/settings.json, .githooks/pre-commit and CLAUDE.md stay a hard lock', () => {
+    for (const f of ['.claude/settings.json', '.githooks/pre-commit', 'CLAUDE.md']) {
+      const r = lockOf(f);
+      expect(r.blockers).toEqual([`file ${f} is owned by A`]);
+      expect(r.soft).toEqual([]);
+    }
+  });
+
+  it('a non-source file in the code folder, a dot folder and a hook or skill folder stay hard', () => {
+    for (const f of [
+      'plugin/scripts/orchestrator/hooks.json',
+      'plugin/scripts/orchestrator/lib/rules.md',
+      '.claude/hooks/guard.mjs',
+      '.github/workflows/ci.js',
+      'plugin/hooks/hook-x.mjs',
+      'plugin/skills/queue/run.js',
+      'eslint-rules/no-x.js',
+    ]) {
+      expect(lockOf(f).blockers).toHaveLength(1);
+    }
+  });
+
+  it('a project protectedPaths folder: its source is soft, a named file or a glob entry stays hard', () => {
+    const cfg = { protectedPaths: ['infra/', 'src/auth/session.ts', 'src/pay/*.ts'] };
+    expect(lockOf('infra/deploy.ts', cfg).blockers).toEqual([]);
+    expect(lockOf('infra/deploy.yml', cfg).blockers).toHaveLength(1);
+    expect(lockOf('src/auth/session.ts', cfg).blockers).toHaveLength(1);
+    expect(lockOf('src/pay/charge.ts', cfg).blockers).toHaveLength(1);
+  });
+
+  it('acceptance 3: a locks.hard entry under the code folder stays hard', () => {
+    expect(lockOf(APPROVAL, { locks: { mode: 'soft', hard: [APPROVAL] } }).blockers).toEqual([`file ${APPROVAL} is owned by A`]);
+    expect(lockOf(APPROVAL, { locks: { mode: 'soft', hard: ['plugin/scripts/orchestrator/lib/'] } }).blockers).toHaveLength(1);
+    // Another file in the same folder is still soft with that list.
+    expect(lockOf('plugin/scripts/orchestrator/lib/x.js', { locks: { mode: 'soft', hard: [APPROVAL] } }).blockers).toEqual([]);
+  });
+
+  it('acceptance 4: locks.mode hard makes every overlap block, also on the code folder', () => {
+    withConfig({ locks: { mode: 'hard' } });
+    for (const f of [APPROVAL, 'src/a.js', '.claude/settings.json']) {
+      const t = pair(f);
+      expect(RC.blockers(t[1], t, [])).toEqual([`file ${f} is owned by A`]);
+      expect(RC.softLockLines(t[1], t)).toEqual([]);
+    }
+  });
+});
+
 describe('the code default is soft (LOCK-SOFT-2, owner 15.12)', () => {
   it('a config without locks is soft: an overlap on a .js file is a SOFT LOCK note, not a block', () => {
     withConfig({});

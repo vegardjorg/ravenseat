@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The live cost notice for running tracks is retired, with its two settings and its doctor row; `ravenseat cost` shows the same costly tasks, and a config that still sets the keys keeps working.
 - A review task with no agent that blocks waiting work is parked by the queue whatever it waits on (merge, a red gate, a fix-round cap, the rest of a partial, receive or the owner), and `merge`, `resume` and `continue` take it back with no hand step; under soft locks they go ahead next to another task's file with a SOFT LOCK line.
 - 18 more scope, catalog and intake settings are retired and always on at their defaults (the reuse, new folder and dependency notes, the catalog doctor row, plan links, excerpt, stack facts and dependency rows, not-building matches, the mission's tools block and the triage rule numbers); a config that still sets one gets one doctor INFO line.
+- In soft lock mode, two tasks that own the same program source file in a protected code folder (such as scripts/orchestrator/) now run at once with a SOFT LOCK note; instruction, hook and config files stay hard locks, and locks.hard can still make a source file hard.
 
 ### Fixed
 - `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
