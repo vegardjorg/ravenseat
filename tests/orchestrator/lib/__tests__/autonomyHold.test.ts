@@ -327,3 +327,13 @@ describe('the state kinds', () => {
     expect(AU.entryFor({ kind: 'resume', key: 'k', taskId: 'P1', headSha: 'abc' }, { now: NOW }).kind).toBe('auto-resume-partial');
   });
 });
+
+describe('AUTO-PARK-2: a continue that went ahead under soft locks', () => {
+  it('says continued with a SOFT LOCK note, not that it stays parked', () => {
+    const act = { kind: 'continue', taskId: 'A1', headSha: 'q1' };
+    const soft = [{ id: 'A1', with: 'R1', text: 'file lib/s.ts is owned by R1', soft: true }];
+    expect(AH.holdLine(act, { waits: soft })).toMatch(/^AUTO CONTINUE A1: answered \(q1\); continued.*SOFT LOCK: file lib\/s\.ts is owned by R1/);
+    const hard = [{ id: 'A1', with: 'R1', text: 'file lib/s.ts is owned by R1' }];
+    expect(AH.holdLine(act, { waits: hard })).toMatch(/^AUTO CONTINUE WAITS A1:/);
+  });
+});

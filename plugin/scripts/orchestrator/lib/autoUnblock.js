@@ -29,6 +29,16 @@
 // and the task holds only its branch diff; the mark goes once the agent shows life, through the claim check (it stays
 // with a GONE MARK KEPT line while another task holds one of its files). No clock of its own.
 //
+// AUTO-PARK-2 (owner 16.12: "park and re introduce to queue when they are blocking slots"): one park rule for every
+// wait with no agent, not only the owner's. waitKindOf names the kind (parked.wait_kind; parked.wait_on the question ids,
+// or the kind itself): owner (OWNER_WAIT_MIN still applies, but a FILE GRANT card for the task parks at once),
+// fix-cap, gate-red, partial-rest, receive-pending, merge-ready (no minimum wait). Under locks.mode soft parkGuard no
+// longer refuses a park whose branch diff touches a blocked task's file (also a protected or hard path): the started
+// track gets a NOTE (conflicts.js parkedDiffNotes) and the merge order decides; mode hard keeps the old guard. Only an
+// owner wait is continued here when it is over; the other kinds come back by `merge` (reviewHold.js mergeHeld lets a park
+// the queue made through, and the park goes when the task leaves review) or `resume` (conflicts.js autoParkResumed, and
+// resumeClaimRefusal goes ahead under soft locks).
+//
 // Only a park this module made is lifted here: an owner's park (`ravenseat park`) stays until `ravenseat continue`.
 // Mutates the queue it is given (call it inside the queue lock); no file, git or process of its own. Used by:
 // cli/pulseCheck.mjs (each pulse, under the lock). Tested in tests/orchestrator/lib/__tests__/autoUnblock.test.ts.
@@ -85,6 +95,57 @@ function ownerWaitOf(o, { resolved = [], question = {} } = {}) {
   return why.length ? { why, ids } : null;
 }
 
+/** AUTO-PARK-2: the wait kinds (parked.wait_kind). Only OWNER_KIND waits OWNER_WAIT_MIN and is continued when over. */
+const OWNER_KIND = 'owner';
+const WAIT_KINDS = Object.freeze([OWNER_KIND, 'merge-ready', 'gate-red', 'fix-cap', 'partial-rest', 'receive-pending']);
+/** The open block codes of a red gate that waits for a fix round. */
+const GATE_RED_CODES = new Set(['gate-red', 'gate-broken']);
+/** A fix-round cap question id (doneCheck.js capQuestionId: `<id>.fixcap<used>`). */
+const FIXCAP_ID = /\.fixcap\d+$/;
+const KIND_TEXT = {
+  'merge-ready': 'ready, waits for merge',
+  'gate-red': 'its gate is red, waits for a fix round',
+  'fix-cap': 'at its fix-round cap, waits for the owner and a gate rerun',
+  'partial-rest': 'delivered in part, waits for the rest',
+  'receive-pending': 'delivered, waits for receive',
+};
+
+/**
+ * AUTO-PARK-2 item 1: what a review task with no agent waits on now: { kind, why: string[], ids: string[] } or null when
+ * it waits on nothing the park covers (an open review item, another open block such as a merge conflict: work on its
+ * files is still to come). In order: an owner wait (ownerWaitOf; 'fix-cap' when every open id is a fix-cap question),
+ * a red gate block, any other open block (null), open review items (null), a partial delivery not merged
+ * ('partial-rest'), a delivery newer than its review ('receive-pending'), else 'merge-ready'. Pure.
+ * @param {object} o  @param {{ resolved?: Iterable<string>, question?: object }} parts
+ */
+function waitKindOf(o, parts = {}) {
+  const owner = ownerWaitOf(o, parts);
+  if (owner) {
+    const kind = owner.ids.length && owner.ids.every((id) => FIXCAP_ID.test(id)) ? 'fix-cap' : OWNER_KIND;
+    return { kind, ...owner };
+  }
+  const block = B.openBlockOf(o);
+  if (block && GATE_RED_CODES.has(block.code)) return { kind: 'gate-red', why: [`${KIND_TEXT['gate-red']} (open block ${block.code})`], ids: [] };
+  if (block) return null;
+  if ((Array.isArray(o?.review_items) ? o.review_items : []).some((x) => x?.status === 'open')) return null;
+  const pick = (kind) => ({ kind, why: [KIND_TEXT[kind]], ids: [] });
+  if (o?.delivered_partial === true && !o.merge_commit) return pick('partial-rest');
+  const delivered = Math.max(...[msOf(o?.delivered), msOf(o?.report_received)].filter(Number.isFinite), -Infinity);
+  const reviewed = msOf(o?.review_at ?? o?.t_receive);
+  if (Number.isFinite(delivered) && Number.isFinite(reviewed) && delivered > reviewed) return pick('receive-pending');
+  return pick('merge-ready');
+}
+
+/**
+ * AUTO-PARK-2 (owner 16.12 on a file grant): is the card a FILE GRANT for the task (an `actions` entry, lib/questionActions.js,
+ * that adds files to it)? Such an owner wait parks at once, with no OWNER_WAIT_MIN.
+ */
+function grantCard(card, id) {
+  const acts = card?.actions;
+  if (!acts || typeof acts !== 'object') return false;
+  return Object.values(acts).some((a) => a?.task === id && Array.isArray(a.addFiles) && a.addFiles.length > 0);
+}
+
 /** The waiting tasks that count: waiting, not parked, not held, not in the batch queue. */
 function waitingTasks(tasks, { now, heldIds }) {
   const ranking = require('./logic/ranking.js');
@@ -124,7 +185,9 @@ function parkable(o, { now, heldIds, busy }) {
  *   2. no unmerged change on the task's branch to a file a blocked task owns: `unmerged(o)` gives the files the branch
  *      changes that still differ from the base tip; not a function, not a list or a throw: fails closed.
  * `code` says which: 'ok', 'none' (no open owner wait), 'short', 'start-unknown', 'diff-unread', 'contested'.
- * Pure apart from `unmerged`.
+ * AUTO-PARK-2: `kind` (waitKindOf) other than 'owner' skips step 1 (no minimum wait); an owner wait on a FILE GRANT card
+ * for the task skips the minimum too; under locks.mode soft step 2 is skipped (the merge order decides). Pure apart
+ * from `unmerged` and the lock mode (config).
  * @param {object} o the task
  * @param {object[]} blocked the waiting tasks its claim blocks (their owned_files are the contested files)
  * @param {{ now?: number, resolved?: Iterable<string>, question?: object, unmerged?: ((o: object) => string[]|null)|null,
@@ -133,23 +196,36 @@ function parkable(o, { now, heldIds, busy }) {
  * @returns {{ ok: boolean, code: string, reason: string, first?: { id: string, since: number }, waits: { id: string,
  *   since: number }[] }}
  */
-function parkGuard(o, blocked, { now = Date.now(), resolved = [], question = {}, unmerged = null, also = [] } = {}) {
-  const listed = new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? [])]);
-  const extra = (also ?? []).filter((id) => !listed.has(id));
-  const timed = extra.length ? { ...o, waiting_on: [...(o?.waiting_on ?? []), ...extra] } : o;
-  const waits = AH.ownerWaits(timed, { resolved: new Set(resolved ?? []), question: question ?? {} });
-  if (!waits.length) return { ok: false, code: 'none', reason: 'it does not wait on the owner', waits };
-  const known = waits.filter((w) => Number.isFinite(w.since));
-  if (!known.length)
-    return {
-      ok: false,
-      code: 'start-unknown',
-      reason: `the start of its owner wait (${named(waits.map((w) => w.id))}) is not recorded, so it is not parked (fail closed)`,
-      waits,
-    };
-  const old = known.filter((w) => now - w.since > AH.OWNER_WAIT_MIN * 60_000);
-  if (!old.length) return { ok: false, code: 'short', reason: `it has waited on the owner under ${AH.OWNER_WAIT_MIN} min`, waits };
-  const first = [...old].sort((p, q) => p.since - q.since)[0];
+function parkGuard(o, blocked, { now = Date.now(), resolved = [], question = {}, unmerged = null, also = [], kind = OWNER_KIND } = {}) {
+  let waits = [];
+  let first = null;
+  if (kind === OWNER_KIND) {
+    const listed = new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? [])]);
+    const extra = (also ?? []).filter((id) => !listed.has(id));
+    const timed = extra.length ? { ...o, waiting_on: [...(o?.waiting_on ?? []), ...extra] } : o;
+    waits = AH.ownerWaits(timed, { resolved: new Set(resolved ?? []), question: question ?? {} });
+    if (!waits.length) return { ok: false, code: 'none', reason: 'it does not wait on the owner', waits };
+    // AUTO-PARK-2 (owner 16.12): a FILE GRANT card for the task parks at once (no OWNER_WAIT_MIN, no start needed).
+    first = waits.find((w) => grantCard(Object.hasOwn(question ?? {}, w.id) ? question[w.id] : null, o?.id)) ?? null;
+    if (!first) {
+      const known = waits.filter((w) => Number.isFinite(w.since));
+      if (!known.length)
+        return {
+          ok: false,
+          code: 'start-unknown',
+          reason: `the start of its owner wait (${named(waits.map((w) => w.id))}) is not recorded, so it is not parked (fail closed)`,
+          waits,
+        };
+      const old = known.filter((w) => now - w.since > AH.OWNER_WAIT_MIN * 60_000);
+      if (!old.length) return { ok: false, code: 'short', reason: `it has waited on the owner under ${AH.OWNER_WAIT_MIN} min`, waits };
+      first = [...old].sort((p, q) => p.since - q.since)[0];
+    }
+  } else if (!WAIT_KINDS.includes(kind)) return { ok: false, code: 'none', reason: `unknown wait kind ${kind}`, waits };
+  const on = first ? first.id : kind;
+  const pass = { ok: true, code: 'ok', reason: first ? `waits on ${first.id}` : `waits: ${kind}`, ...(first ? { first } : {}), waits };
+  // AUTO-PARK-2 item 2: under locks.mode soft an overlap with a blocked task's files never refuses the park (also on a
+  // protected or hard path): the started track gets a note (conflicts.js parkedDiffNotes), the merge order decides.
+  if (C.locksMode() === 'soft') return pass;
   let changed = null;
   try {
     changed = typeof unmerged === 'function' ? unmerged(o) : null;
@@ -161,7 +237,7 @@ function parkGuard(o, blocked, { now = Date.now(), resolved = [], question = {},
       ok: false,
       code: 'diff-unread',
       reason: 'its branch diff against the base could not be read, so it is not parked (fail closed)',
-      first,
+      ...(first ? { first } : {}),
       waits,
     };
   const hit = [];
@@ -172,11 +248,11 @@ function parkGuard(o, blocked, { now = Date.now(), resolved = [], question = {},
     return {
       ok: false,
       code: 'contested',
-      reason: `its branch has unmerged changes to ${named(hit.map((h) => h.file))}, which ${named([...new Set(hit.map((h) => h.by))])} would own, so it keeps them while it waits on ${first.id}`,
-      first,
+      reason: `its branch has unmerged changes to ${named(hit.map((h) => h.file))}, which ${named([...new Set(hit.map((h) => h.by))])} would own, so it keeps them while it waits on ${on}`,
+      ...(first ? { first } : {}),
       waits,
     };
-  return { ok: true, code: 'ok', reason: `waits on ${first.id}`, first, waits };
+  return pass;
 }
 
 /** The guard codes that give an AUTO-PARK HELD line (a short wait or no wait is quiet). */
@@ -204,7 +280,7 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
   const out = [];
   for (const o of tasks) {
     if (!parkable(o, opts)) continue;
-    const wait = ownerWaitOf(o, parts);
+    const wait = waitKindOf(o, parts);
     if (!wait) continue;
     const blocked = [];
     const files = [];
@@ -218,13 +294,14 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
     if (!blocked.length) continue;
     const blockedTasks = waiting.filter((w) => blocked.includes(w.id));
     const also = wait.ids.filter((id) => id.startsWith(AS.PREFIX));
-    const g = parkGuard(o, blockedTasks, { now, ...parts, unmerged: diff, also });
+    const g = parkGuard(o, blockedTasks, { now, ...parts, unmerged: diff, also, kind: wait.kind });
     if (!g.ok) {
       if (HELD_CODES.has(g.code)) held.push({ id: o.id, code: g.code, reason: g.reason });
       continue;
     }
-    const reason = cut(`waits on the owner (${wait.why.join('; ')}); its claim blocked ${named(blocked)}`, REASON_MAX);
-    out.push({ id: o.id, why: wait.why, ids: wait.ids, blocked, files, reason });
+    const what = wait.kind === OWNER_KIND ? `waits on the owner (${wait.why.join('; ')})` : `${wait.why.join('; ')} (no agent)`;
+    const reason = cut(`${what}; its claim blocked ${named(blocked)}`, REASON_MAX);
+    out.push({ id: o.id, kind: wait.kind, why: wait.why, ids: wait.ids, blocked, files, reason });
   }
   return { park: out, held };
 }
@@ -257,7 +334,9 @@ function applyPark(queue, plan, { now = new Date().toISOString() } = {}) {
   for (const p of plan ?? []) {
     const o = perId.get(p.id);
     if (!o || o.status !== 'review' || o.parked) continue;
-    o.parked = { by: AUTO_BY, at: now, reason: p.reason, wait_on: [...p.ids] };
+    // AUTO-PARK-2: the wait kind is recorded; a wait with no question ids names its kind in wait_on.
+    const kind = p.kind ?? OWNER_KIND;
+    o.parked = { by: AUTO_BY, at: now, reason: p.reason, wait_on: p.ids?.length ? [...p.ids] : [kind], wait_kind: kind };
     done.push(p);
   }
   return done;
@@ -282,31 +361,41 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
       delete o.parked;
       if (o.status === 'review') lifted.push(o.id);
     }
+  // AUTO-PARK-2: only an owner wait (or a park from before wait_kind) is continued when it is over; the other kinds come
+  // back by merge (the task leaves review) or resume (autoParkResumed), never by themselves here.
   const ready = mine
-    .filter((o) => o.parked && !o.parked.reclaim && !ownerWaitOf(o, parts))
+    .filter((o) => o.parked && !o.parked.reclaim && (o.parked.wait_kind ?? OWNER_KIND) === OWNER_KIND && !ownerWaitOf(o, parts))
     .map((o) => o.id);
   if (!ready.length) return { continued: lifted, waits: [] };
   const r = require('./logic/focus.js').proceed(queue, ready, { by: 'orchestrator', now });
   if (r.error?.length) return { continued: lifted, waits: [] };
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
-  for (const w of r.waits ?? []) {
+  // A soft wait (locks.mode soft) continued anyway: it is in `still`, and its SOFT LOCK line stays in `soft`.
+  const waits = (r.waits ?? []).filter((w) => !w.soft);
+  for (const w of waits) {
     const o = perId.get(w.id);
     if (o?.parked) o.parked = { ...o.parked, reason: cut(`answered; waits for ${w.with} to claim its files again (${w.text})`, REASON_MAX) };
   }
-  return { continued: [...lifted, ...(r.still ?? [])], waits: r.waits ?? [] };
+  return { continued: [...lifted, ...(r.still ?? [])], waits, soft: (r.waits ?? []).filter((w) => w.soft) };
 }
 
 /** The pulse lines for a park and a continue (display; the park needs no action). */
-function parkLine(p) {
+function parkLine(p, { cli = 'ravenseat' } = {}) {
+  if ((p.kind ?? OWNER_KIND) !== OWNER_KIND)
+    return (
+      `AUTO-PARK ${p.id}: ${p.reason}. Its ${p.files.length} file(s) are released; ${cli} merge ${p.id} or ${cli} resume ${p.id} ` +
+      'takes it back with no continue.'
+    );
   return (
     `AUTO-PARK ${p.id}: ${p.reason}. Its ${p.files.length} file(s) are released until the owner answers; ` +
     'the decide card stays.'
   );
 }
 
-function continueLines({ continued = [], waits = [] } = {}, { cli = 'ravenseat' } = {}) {
+function continueLines({ continued = [], waits = [], soft = [] } = {}, { cli = 'ravenseat' } = {}) {
   return [
     ...continued.map((id) => `AUTO-CONTINUE ${id}: the owner's wait is over; it claims its files again. Next: ${cli} show ${id}`),
+    ...soft.map((w) => `SOFT LOCK ${w.id}: ${w.text}; continued anyway (locks.mode soft), the merge order decides.`),
     ...waits.map(
       (w) =>
         `AUTO-CONTINUE WAITS ${w.id}: the owner's wait is over, but ${w.text}; it stays parked with its files released, ` +
@@ -418,7 +507,12 @@ function keptLine(k) {
 
 /** Round 3: the pulse line for a parked task whose agent came back (display). */
 function clearedLine(c, { cli = 'ravenseat' } = {}) {
-  const until = c.parked?.by === AUTO_BY ? "the owner's answer" : `${cli} continue ${c.id}`;
+  const auto = c.parked?.by === AUTO_BY;
+  const until = !auto
+    ? `${cli} continue ${c.id}`
+    : (c.parked.wait_kind ?? OWNER_KIND) === OWNER_KIND
+      ? "the owner's answer"
+      : `${cli} merge ${c.id} or ${cli} resume ${c.id}`;
   return `GONE MARK CLEARED ${c.id}: its agent is alive again; it stays parked (its files released) until ${until}.`;
 }
 
@@ -462,7 +556,7 @@ function step(
       ...gm.kept.map(keptLine),
       ...gm.cleared.map((c) => clearedLine(c, { cli })),
       ...continueLines(cont, { cli }),
-      ...parked.map(parkLine),
+      ...parked.map((p) => parkLine(p, { cli })),
       ...plan.held.map(heldLine),
     ],
     rows,
@@ -473,7 +567,9 @@ module.exports = {
   AUTO_BY,
   PARK_EVENT,
   CONTINUE_EVENT,
+  WAIT_KINDS,
   ownerWaitOf,
+  waitKindOf,
   parkGuard,
   parkPlan,
   heldLine,
