@@ -983,7 +983,8 @@ function agentTypeLines(list, label, { max = 12 } = {}) {
 // fix rounds by their own setting value (a Sonnet fix round inside an Opus task), and per reviewer type and value the
 // findings per review and the defects after merge in the tasks it reviewed (a reviewer that misses things shows there).
 // The value is read from each agent's own time log rows (the `model` field, or any row field via `key`), never from
-// the config, so a per-task override counts right. Display only.
+// the config, so a per-task override counts right. Display only. TIMELOG-FIELDS-1: the rows carry `effort`,
+// `compaction_window` and `cache_ttl` when known (lib/timeCost.js rowSettings), so `--split effort` has data.
 
 /** The value no row recorded. */
 const UNRECORDED = 'unrecorded';
