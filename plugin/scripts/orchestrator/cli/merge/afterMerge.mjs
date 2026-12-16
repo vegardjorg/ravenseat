@@ -277,6 +277,13 @@ export function afterMerge({
     logTime(id, PS.SPLIT_EVENT, `rest ${split.rest}${split.moved.length ? `; depends_on moved: ${split.moved.join(', ')}` : ''}`);
     splitDone = setDoneAfterSplit(id, o, split.rest);
     if (!splitDone.ok && splitDone.out) console.log(splitDone.out.split('\n').map((l) => `  | ${l}`).join('\n'));
+    // cicd-RV23 (PARTIAL-SPLIT-1 review L2): <id> stays in review for its open items only. A bonus on its mission says
+    // so, so a later resume or delivery of <id> does not build what the rest task now owns.
+    if (!splitDone.ok)
+      edit((q) => {
+        const x = q.tasks.find((y) => y.id === id);
+        if (x) L.addToBonus(x, `The unfinished rest of ${id} moved to ${split.rest} at the partial merge; do not build it here. ${id} stays in review only for its open review and WIRE items: close them, then ${CLI} set ${id} done.`, new Date().toISOString());
+      });
   }
   ML.clearState(FOLDER, id);
   // A split that ended done: the track is finished, so its branch and worktree go as after any merge (merge-track kept

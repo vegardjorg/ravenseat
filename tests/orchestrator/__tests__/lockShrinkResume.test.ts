@@ -12,7 +12,7 @@
 // on the console and returns, so it never fails.
 // =============================================================
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -406,4 +406,54 @@ describe('ravenseat resume claims the full list again with a conflict check (LOC
     expect(second.stderr).toMatch(/held only its branch diff/);
     expect(fs.readFileSync(queueFile, 'utf8')).toBe(before);
   });
+
+  // cicd-RV23 (CLAIM-SSOT-1 review gap L1/L2): the in-lock re-check (run.mjs claimRefusal inside edit) on its own. The
+  // test holds the queue lock while both resumes start, so both pass the early check on the same queue and then wait at
+  // the lock; after the release exactly one may claim c.txt, the other is refused under the lock (exit 1, nothing written).
+  it('two concurrent resumes: both pass the early check, the in-lock check lets exactly one claim c.txt', async () => {
+    const QL = require('../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
+    const { folder, repo, g } = repoWith('develop', ['a.txt']);
+    g('switch', '-q', '-c', 'queue/S');
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'b from S\n');
+    g('add', '--', 'b.txt');
+    g('commit', '-q', '-m', 'feat: S');
+    g('switch', '-q', 'develop');
+    const noProject = ({ project: _p, ...t }: Record<string, any>) => t;
+    const s = { ...reviewTask(['b.txt', 'c.txt']), id: 'S', title: 'Task S', domain: 'd-S', branch: 'queue/S' };
+    seedQueue(folder, { tasks: [noProject(reviewTask(['a.txt', 'c.txt'])), noProject(s)] });
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', locks: { mode: 'hard' } }));
+    const env = {
+      ...process.env,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+      QUEUE_LOAD: 'free=100,cpu=5',
+    } as NodeJS.ProcessEnv;
+    delete env.QUEUE_SCRATCHPAD;
+    delete env.QUEUE_SESSION;
+    delete env.RAVENSEAT_CLAIM_SHRINK;
+    delete env.QUEUE_LOCK_WAIT_MS;
+    const lockDir = path.join(folder, '.lockState');
+    const got = QL.acquire(lockDir, { waitMs: 5_000 });
+    expect(got.ok).toBe(true);
+    const resume = (id: string) =>
+      new Promise<{ status: number | null; stderr: string }>((done) => {
+        const p = spawn(process.execPath, [QUEUE, 'resume', id, '--reason', 'context', '--scratchpad', path.join(folder, 'scratch')], { env, cwd: folder });
+        let stderr = '';
+        p.stderr.on('data', (b) => (stderr += String(b)));
+        p.on('close', (status) => done({ status, stderr }));
+      });
+    const both = [resume('R'), resume('S')];
+    // Both read the queue (no attempt claimed yet) and pass the early check while the test holds the lock.
+    await new Promise((r) => setTimeout(r, 4_000));
+    QL.release(lockDir, got.me);
+    const [r, sOut] = await Promise.all(both);
+    expect([r.status, sOut.status].sort(), `${r.stderr}\n${sOut.stderr}`).toEqual([0, 1]);
+    const loser = r.status === 1 ? { out: r, id: 'R', other: 'S' } : { out: sOut, id: 'S', other: 'R' };
+    expect(loser.out.stderr).toMatch(new RegExp(`${loser.id}: cannot resume: file c\\.txt is owned by ${loser.other}`));
+  }, 90_000);
 });

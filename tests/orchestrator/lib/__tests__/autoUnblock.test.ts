@@ -340,6 +340,25 @@ describe('fix round 1: a parked task never claims files another task took', () =
     expect(stepF(q, { now: NOW, busy: () => ['A'] }).changed).toBe(false);
     expect(byId(q, 'A').parked).toBeUndefined();
   });
+
+  // cicd-RV23 (AUTO-UNBLOCK-1 review gap L1): the pulse's busy rule (pulseWake.js busyFrom, which pulse-check busyIds
+  // passes as `busy`) from the run facts it reads: a running receive or merge run and a live receive claim make a task
+  // busy, a gates run or a finished run do not; the step given that function parks nothing busy.
+  it('busyFrom: running receive and merge runs and live receive claims are busy, other runs not; the step honours it', () => {
+    const PW = require('../../../../plugin/scripts/orchestrator/lib/pulseWake') as any;
+    const runs = [
+      { id: 'receive-1', running: true, command: 'receive', track: 'A', args: ['A', '--scratchpad', 's'] },
+      { id: 'merge-2', running: true, command: 'merge', track: null, args: ['B'] },
+      { id: 'gates-3', running: true, command: 'gates', track: 'C', args: ['C'] },
+      { id: 'receive-4', running: false, command: 'receive', track: 'D', args: ['D'] },
+    ];
+    const busy = PW.busyFrom(runs, ['E']);
+    expect(['A', 'B', 'C', 'D', 'E'].filter((id) => busy.has(id))).toEqual(['A', 'B', 'E']);
+    readers();
+    const q = queueWith([review('A', { merge_waiting_on: ['h1'] }), waiter()]);
+    expect(stepF(q, { now: NOW, busy: () => PW.busyFrom(runs, []) }).changed).toBe(false);
+    expect(byId(q, 'A').parked).toBeUndefined();
+  });
 });
 
 describe('fix round 2: a gone mark that goes never lets two tasks hold one file', () => {

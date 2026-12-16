@@ -75,6 +75,10 @@ function restSection(reportText) {
   return cap(out.join('\n\n'));
 }
 
+// cicd-RV23 (PARTIAL-SPLIT-1 review): cap, restText and norm are deliberate local variants, not copies to fold:
+// cap trims and names the cut in the text (askBundle.js cap returns { text, truncated } with a keep side), restText
+// joins this module's own sections (logic/focus.js restText formats a focus row), and norm lowercases because the
+// merged-file list and owned_files are compared case-blind here (the queueHelpers/hotspots norm keeps the case).
 function cap(s) {
   const t = String(s ?? '').trim();
   return t.length > MAX_PART ? `${t.slice(0, MAX_PART)}\n[... cut at ${MAX_PART} characters]` : t;

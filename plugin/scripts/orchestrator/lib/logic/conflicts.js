@@ -151,6 +151,8 @@ const HARD_FLOOR = Object.freeze(['CLAUDE*.md', 'README.md']);
 /**
  * The lock mode (config `locks.mode`): "soft" or "hard" (every file overlap blocks, as before). Soft is the code default
  * (LOCK-SOFT-2, owner 15.12): a config without the key, or with any other value, is soft; only "hard" gives hard.
+ * A typo ("HARD", "hrad") is not silent: ravenseat doctor's config check names any mode other than soft or hard
+ * (cli/doctor.mjs, DOCTOR-LOCKS-KEY-1), so the weaker soft reading is visible there.
  */
 function locksMode(c = cfg()) {
   return c?.locks?.mode === 'hard' ? 'hard' : 'soft';
