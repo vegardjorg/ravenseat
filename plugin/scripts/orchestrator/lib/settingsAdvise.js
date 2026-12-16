@@ -88,7 +88,6 @@ const NO_ADVICE = Object.freeze({
   'push.mode': 'Who pushes is a decision about trust and rhythm; the push already asks when checks are missing.',
   'push.pr': 'A draft PR per batch follows how the owner reviews, and needs the network, which the fit check does not use.',
   helpers: 'Helper agents are switched per need with ravenseat helpers; their cost follows the owner\'s choice, not a fact.',
-  'scopeNotes.reuse': 'A note that stops nothing; on or off is taste, with no fact to compare.',
   guidance: TASTE,
   'ownerQuestions.mode': TASTE,
   'communication.mode': TASTE,
