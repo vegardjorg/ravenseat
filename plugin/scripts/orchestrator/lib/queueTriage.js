@@ -8,8 +8,8 @@
 //
 // The parts:
 //   - triageSetup(config, queue): is triage on, and the rule's numbers. The switch is the helper switch (`ravenseat helpers
-//     on|off triage`, the board's Helper agents tab, `helpers.triage.enabled`); the rule is `triage` in
-//     queue.config.json. Lite mode: off unless the owner switched it on in the queue.
+//     on|off triage`, the board's Helper agents tab, `helpers.triage.enabled`); the rule is fixed (DEFAULTS,
+//     since SETTINGS-CUT-B2). Lite mode: off unless the owner switched it on in the queue.
 //   - needsTriage(o, queue, ...): THE rule. A waiting task needs a verdict when it was added or last edited at least
 //     minAgeDays ago, or when an agent added it (a proposal, approved) and it was never triaged. Never for fix tasks
 //     or continuations (a task that has been started before, has a branch, or fixes another task). A verdict newer than
@@ -35,9 +35,9 @@ const TRIAGE = 'triage';
 /** The verdicts, in the order the docs and the help list them. */
 const VERDICTS = Object.freeze(['ready', 'done', 'stale', 'adjust']);
 
-/** The rule's defaults (`triage` in queue.config.json overrides them field by field). */
+/** The rule (fixed since SETTINGS-CUT-B2; a caller may still pass its own setup, as the tests do). */
 const DEFAULTS = Object.freeze({
-  // A task added or last edited this many days ago or more needs a verdict. null turns the age rule off.
+  // A task added or last edited this many days ago or more needs a verdict (a setup with null has no age rule).
   minAgeDays: 3,
   // A task an agent added (a proposal or finding that was approved) needs a verdict once, whatever its age.
   agentAdded: true,
@@ -83,23 +83,15 @@ function triageSetup(config, queue = null) {
   else if (!h.enabled) why = 'switched off (ravenseat helpers on triage)';
   // Lite mode keeps the core loop: triage only when the owner switched it on in the queue itself.
   else if (lite && !(h.switchedInQueue && h.wantedOn)) why = 'off in lite mode (ravenseat helpers on triage)';
-  return { on: !why, why, ...ruleSetup(config) };
+  return { on: !why, why, ...ruleSetup() };
 }
 
-/** The rule's numbers only (`triage` in queue.config.json over DEFAULTS), without the switch. */
-function ruleSetup(config) {
-  const t = isObject(config?.triage) ? config.triage : {};
-  const num = (v, d, { nullable = false } = {}) => {
-    if (nullable && v === null) return null;
-    const n = Number(v);
-    return v !== undefined && v !== null && Number.isFinite(n) && n >= 0 ? n : d;
-  };
-  return {
-    minAgeDays: num(t.minAgeDays, DEFAULTS.minAgeDays, { nullable: true }),
-    agentAdded: typeof t.agentAdded === 'boolean' ? t.agentAdded : DEFAULTS.agentAdded,
-    maxPerFill: Math.floor(num(t.maxPerFill, DEFAULTS.maxPerFill)),
-    askAgainMin: num(t.askAgainMin, DEFAULTS.askAgainMin),
-  };
+/**
+ * The rule's numbers only, without the switch: DEFAULTS, fixed since SETTINGS-CUT-B2 (triage.minAgeDays, .agentAdded,
+ * .maxPerFill and .askAgainMin in lib/queueConfig.js RETIRED_SETTINGS), so a leftover `triage` object changes nothing.
+ */
+function ruleSetup() {
+  return { ...DEFAULTS };
 }
 
 /**
@@ -476,7 +468,7 @@ function whenText(setup) {
   const parts = [];
   if (setup.minAgeDays != null) parts.push(`a task added or last edited ${setup.minAgeDays}+ days ago`);
   if (setup.agentAdded) parts.push('a task an agent added (once)');
-  if (!parts.length) return 'When: no rule set (triage.minAgeDays null and triage.agentAdded false), so it never runs.';
+  if (!parts.length) return 'When: no rule set (no age limit and no agent rule), so it never runs.';
   return `When: before fill starts ${parts.join(' or ')}; never fix tasks or continuations. At most ${setup.maxPerFill} per fill.`;
 }
 

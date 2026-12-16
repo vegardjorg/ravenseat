@@ -128,7 +128,7 @@ const MIN_NODE = 20;
 /** A lock older than this was left by a process that died (the same limit as withLock in cli/context.mjs). */
 const STALE_LOCK_MS = 60_000;
 /** The config objects whose keys are fixed: an unknown key in them is a typo. The others are open maps. */
-const CLOSED = ['identity', 'cloud', 'gates', 'migrations', 'readGuard', 'loadGuard', 'qa', 'capacity', 'board', 'contextGuard', 'features', 'documents', 'proposals', 'push', 'secretScan', 'gitignoreCheck', 'permissionsCheck', 'dbGuard', 'testWeakening', 'gateQueue', 'gateTemp', 'usageLimit', 'stateSnapshots', 'reads', 'agentGuard', 'agentPushBlock', 'controlFiles', 'guardLog', 'gateEvidence', 'ownership', 'history', 'share', 'client', 'updates', 'notBuilding', 'deps', 'tidy', 'issues', 'codeMode', 'processGuard', 'tracks', 'doctor'];
+const CLOSED = ['identity', 'cloud', 'gates', 'migrations', 'readGuard', 'loadGuard', 'qa', 'capacity', 'board', 'contextGuard', 'features', 'documents', 'proposals', 'push', 'secretScan', 'gitignoreCheck', 'permissionsCheck', 'dbGuard', 'testWeakening', 'gateQueue', 'gateTemp', 'usageLimit', 'stateSnapshots', 'reads', 'agentGuard', 'agentPushBlock', 'controlFiles', 'guardLog', 'gateEvidence', 'ownership', 'history', 'share', 'client', 'updates', 'deps', 'tidy', 'issues', 'codeMode', 'processGuard', 'tracks', 'doctor'];
 
 const ok = (name, message) => ({ status: 'OK', name, message, fix: null });
 const warn = (name, message, fix) => ({ status: 'WARN', name, message, fix });
@@ -375,14 +375,12 @@ function checkConfig() {
   wrong.push(...require('./lib/inspection.js').setupProblems(own.inspection).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
   // The repeat count on class and area (lib/findingRepeats.js setupProblems): on/off as true or false, whole numbers.
   wrong.push(...require('./lib/findingRepeats.js').setupProblems(own.learning).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
-  // The reuse and scope facts (lib/scopeNotes.js setupProblems): on/off as true or false, names, a depth of 1 to 3.
+  // The reuse and scope facts (lib/scopeNotes.js setupProblems): on/off as true or false, names, the gap numbers.
   wrong.push(...require('./lib/scopeNotes.js').setupProblems(own.scopeNotes).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
-  // The project catalog's switches (lib/catalog.js setupProblems): doctor and planLinks, true or false.
+  // The project catalog's settings (lib/catalog.js setupProblems): index, checks, checkStop and captureAnswers.
   wrong.push(...require('./lib/catalog.js').setupProblems(own.catalog).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
-  // "Not building" (lib/notBuilding.js setupProblems): match, true or false.
   // The dependency audit (lib/osv.js setupProblems): audit manual|off, privateScopes a list, auditStop true or false.
   wrong.push(...require('./lib/osv.js').setupProblems(own.deps).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
-  wrong.push(...require('./lib/notBuilding.js').setupProblems(own.notBuilding).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
   wrong.push(...baselineProblems(own).filter((p) => !wrong.some((w) => w.startsWith(p.split(' ')[0]))));
   const out = [];
   if (wrong.length) out.push(fail('config', `wrong type in ${path.basename(file)}: ${wrong.join('; ')}`, 'compare with queue.config.example.json'));
@@ -1007,11 +1005,10 @@ function checkTaxonomy() {
 
 /**
  * The project catalog (docs/queue/catalog/, lib/catalog.js): one WARN row when `ravenseat catalog check` finds an error,
- * such as a design choice set to accepted without the owner. Nothing without the folder or without an error, and nothing
- * with catalog.doctor off. Never FAIL: the catalog guides the tracks, it does not stop them.
+ * such as a design choice set to accepted without the owner. Nothing without the folder or without an error (always on
+ * since SETTINGS-CUT-B2: catalog.doctor is retired). Never FAIL: the catalog guides the tracks, it does not stop them.
  */
 function checkCatalog() {
-  if (!require('./lib/catalog.js').setupOf(CONFIG).doctor) return [];
   const r = checkTree(MAIN_TREE);
   if (!r.cat.exists || !r.errors.length) return [];
   const more = r.errors.length > 2 ? ` And ${r.errors.length - 2} more.` : '';
@@ -1327,7 +1324,7 @@ function checkCloud() {
 
 /**
  * The "Not building" entries (roadmap 0f, cli/notBuilding.mjs): one INFO row when an entry's revisit date has passed
- * (always shown) or entries are old (shown with --all only). Never WARN or FAIL; notBuilding.match off shows nothing.
+ * (always shown) or entries are old (shown with --all only). Never WARN or FAIL.
  */
 function checkNotBuilding() {
   return doctorNotBuilding();

@@ -13,12 +13,12 @@
 //                  reason is the text, the title gives the keywords); `catalog propose` writes it, the owner accepts
 //   entries        the not-building entries of a catalog with the status that counts and the reason in one line
 //   matches/lines  a new proposal against the keywords of the entries the owner decided: one INFO line each. Never a
-//                  stop, never more than MAX_LINES lines (notBuilding.match, on)
+//                  stop, never more than MAX_LINES lines (always on since SETTINGS-CUT-B2)
 //   doctorRows     one INFO row for entries whose revisit date has passed (always) or that are old (only doctor --all)
 //   boardEntries   the list for the board's "Not building" view in Decisions
 //
-// Friction: advice only. Nothing here stops work, writes a file or accepts an entry. notBuilding.match off turns the
-// INFO lines and the doctor row off; the drafts follow catalog.captureAnswers (Z-A), the board view is display only.
+// Friction: advice only. Nothing here stops work, writes a file or accepts an entry. The INFO lines and the doctor row
+// are always on (notBuilding.match is retired, SETTINGS-CUT-B2); the drafts follow catalog.captureAnswers (Z-A), the board view is display only.
 //
 // Used by: cli/notBuilding.mjs (add, receive, plan capture, cancel --keep, checks dismiss --keep, doctor),
 // queue-board.mjs (the view). Tested in: lib/__tests__/notBuilding.test.ts, __tests__/notBuildingFlow.test.ts.
@@ -27,7 +27,7 @@
 
 const C = require('./catalog.js');
 
-/** The defaults for config().notBuilding (lib/queueConfig.js STANDARD.notBuilding holds the same). */
+/** The fixed setup (setupOf): match is always on. A caller may still pass { match: false } to get no lines. */
 const DEFAULTS = Object.freeze({ match: true });
 /** At most this many INFO lines per command: the rest is one "and N more" line. */
 const MAX_LINES = 3;
@@ -38,28 +38,17 @@ const OLD_DAYS = 180;
 const WHY_MAX = 140;
 const DAY = 86_400_000;
 
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const cutTo = (s, n) => (s.length <= n ? s : `${s.slice(0, n - 3).replace(/\s+\S*$/, '')}...`);
 
 // ---- the setting ----------------------------------------------------------------------------------------------------
 
-/** The shape errors in the project's own `notBuilding` object (doctor's config row). */
-function setupProblems(own) {
-  if (own === undefined) return [];
-  if (!isObject(own)) return ['notBuilding must be an object'];
-  const out = [];
-  for (const [k, v] of Object.entries(own)) {
-    if (!Object.hasOwn(DEFAULTS, k)) out.push(`notBuilding.${k} is not a notBuilding setting (${Object.keys(DEFAULTS).join(', ')})`);
-    else if (typeof v !== 'boolean') out.push(`notBuilding.${k} must be true or false`);
-  }
-  return out;
-}
-
-/** The settings with the defaults filled in; a broken value reads as its default. */
-function setupOf(config) {
-  const own = isObject(config?.notBuilding) ? config.notBuilding : {};
-  return Object.fromEntries(Object.entries(DEFAULTS).map(([k, d]) => [k, typeof own[k] === 'boolean' ? own[k] : d]));
+/**
+ * The setup: always on since SETTINGS-CUT-B2 (notBuilding.match in lib/queueConfig.js RETIRED_SETTINGS), so a leftover
+ * value changes nothing and doctor names it in one INFO line. The callers keep the same shape.
+ */
+function setupOf() {
+  return { ...DEFAULTS };
 }
 
 // ---- drafts ---------------------------------------------------------------------------------------------------------
@@ -184,8 +173,8 @@ function infoLine(e, { subject, cli = 'ravenseat' } = {}) {
 }
 
 /**
- * The INFO lines for new proposals ({ id, text }), at most MAX_LINES and one "and N more". [] with notBuilding.match
- * off, without a catalog or without an entry the owner decided.
+ * The INFO lines for new proposals ({ id, text }), at most MAX_LINES and one "and N more". [] with a setup whose
+ * match is off, without a catalog or without an entry the owner decided.
  */
 function lines(cat, ledger, items, { setup = DEFAULTS, cli = 'ravenseat', max = MAX_LINES } = {}) {
   if (!setup?.match || !cat?.exists) return [];
@@ -251,7 +240,6 @@ module.exports = {
   MAX_LINES,
   KEYWORDS_MAX,
   OLD_DAYS,
-  setupProblems,
   setupOf,
   keywordsOf,
   draft,

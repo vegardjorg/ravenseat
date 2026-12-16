@@ -26,7 +26,7 @@
 //   - the prefer lines of stack.md, at most MAX.prefer (they apply to the whole project).
 //   - the reuse.md rows in the task's folders (the folder of an owned or read file, or inside an owned folder), at most
 //     MAX.reuse; a task that names no files gets the first rows.
-//   - the dependencies the task's files import (roadmap 0å KD-3, lib/catalogDeps.js depRows, catalog.depsExcerpt on):
+//   - the dependencies the task's files import (roadmap 0å KD-3, lib/catalogDeps.js depRows, always on):
 //     the installed version from the lockfile, the local file to read (types, README or the installed folder) and the
 //     docs link from stack.md's Dependencies table, at most catalogDeps.MAX_ROWS, under one rule: read the installed
 //     types, not memory. A track has no network, so the files on disk are the docs it can read. Cut before the reuse
@@ -35,7 +35,7 @@
 //     in the task's folders (the same folder rule as the reuse rows, a reuse row for the same symbol wins), at most
 //     MAX.shared; and in the review form only, the near names (V1b): a name the delivery defines that is close to one
 //     the code exports elsewhere, at most MAX.near.
-// The cap (excerptTokens, default 1500; a token is counted as 4 characters, as lib/instructionSize.js does): the items
+// The cap (1500 tokens, fixed since SETTINGS-CUT-B2; a token is counted as 4 characters, as lib/instructionSize.js does): the items
 // are added in the order binding choices, near names, prefer lines, suggestions, reuse rows, tagged blocks while they
 // fit, so the tagged blocks and the reuse rows are cut first. The heading says how many tokens the block used, the cap,
 // and how many items of each kind were cut. Without an index the text is byte for byte what it was before B5.
@@ -392,7 +392,7 @@ function excerpt(cat, task, { ledger, capTokens = C.DEFAULTS.excerptTokens, form
 }
 
 /**
- * The excerpt for a task from the catalog on disk, or null: the setting for the form is off, there is no catalog, it
+ * The excerpt for a task from the catalog on disk, or null: there is no catalog, it
  * has nothing for the task, or anything fails (a mission is never lost over the excerpt).
  * @param {object} task
  * @param {{ which?: 'mission'|'review', root?: string, dataFolder?: string, config?: object, cli?: string,
@@ -405,8 +405,9 @@ function forTask(task, { which = 'mission', root, dataFolder, config, cli, fsLik
   try {
     const QC = require('./queueConfig.js');
     const k = config ?? QC.config();
+    // The excerpt in both forms, its 1500-token cap and the dependency rows are fixed since SETTINGS-CUT-B2
+    // (catalog.missionExcerpt, .reviewExcerpt, .excerptTokens and .depsExcerpt in RETIRED_SETTINGS).
     const setup = C.setupOf(k);
-    if (which === 'review' ? !setup.reviewExcerpt : !setup.missionExcerpt) return null;
     const tree = root ?? k.root ?? QC.config().root;
     const cat = C.readCatalog(C.dirIn(tree, fsLike), fsLike);
     // Without a catalog and without the index setting nothing is read or built: the mission stays byte for byte.
@@ -422,8 +423,8 @@ function forTask(task, { which = 'mission', root, dataFolder, config, cli, fsLik
     const CI = require('./catalogIndex.js');
     const index = setup.index ? (CI.refresh(tree, { dataFolder: data, fsLike })?.index ?? null) : null;
     const near = index && which === 'review' && Array.isArray(newNames) ? CI.nearNames(newNames, index) : [];
-    // The dependency rows (roadmap 0å KD-3, catalog.depsExcerpt): read from the same tree, never the network.
-    const deps = setup.depsExcerpt ? depsFor(task, tree, cat, fsLike) : null;
+    // The dependency rows (roadmap 0å KD-3): read from the same tree, never the network.
+    const deps = depsFor(task, tree, cat, fsLike);
     // The project register (KD-6), only when an entry's applies names a project and the task has none of its own: the
     // project then comes from the register's id prefixes, as everywhere else in the queue.
     let register = null;
@@ -437,7 +438,7 @@ function forTask(task, { which = 'mission', root, dataFolder, config, cli, fsLik
     return excerpt(cat, task, {
       register,
       ledger,
-      capTokens: setup.excerptTokens,
+      capTokens: C.DEFAULTS.excerptTokens,
       form: which === 'review' ? 'review' : 'mission',
       cli: cli ?? require('./projectRoot.js').cliCommand(),
       index,

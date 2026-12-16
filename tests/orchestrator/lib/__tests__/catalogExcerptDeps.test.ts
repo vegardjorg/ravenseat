@@ -6,8 +6,8 @@
 // the docs link, and the section carries the one rule (read the installed types or README, not memory); (2) without
 // dependency rows the text is byte for byte what it was; (3) under a tight cap the dependency rows are cut before the
 // reuse rows, and the heading counts them; (4) forTask reads the tree (the manifest, the lockfile, node_modules and the
-// task's files) and gives the rows while catalog.depsExcerpt is on, none when it is off; (5) catalog.depsExcerpt is on
-// by default, in STANDARD, in the settings registry and in the docs' settings table.
+// task's files) and gives the rows; (5) catalog.depsExcerpt is retired since SETTINGS-CUT-B2-REST
+// (always on, no registry row, a leftover false is ignored).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -94,24 +94,22 @@ describe('forTask and catalog.depsExcerpt', () => {
     return root;
   };
 
-  it('reads the tree and gives the rows while the setting is on, none when it is off', () => {
+  it('reads the tree and gives the rows, also with a leftover depsExcerpt false', () => {
     const root = project();
     const on = text(X.forTask(task, { which: 'mission', root, dataFolder: path.join(root, 'data'), config: {} }));
     expect(on).toContain('  - zod 3.23.8 (locked; types in `node_modules/zod/index.d.ts`; docs https://zod.dev): validation of all input; v3 API');
     const review = text(X.forTask(task, { which: 'review', root, dataFolder: path.join(root, 'data'), config: {} }));
     expect(review).toContain('zod 3.23.8 (locked');
-    const off = text(X.forTask(task, { which: 'mission', root, dataFolder: path.join(root, 'data'), config: { catalog: { depsExcerpt: false } } }));
-    expect(off).toContain('validation: zod');
-    expect(off).not.toContain('zod 3.23.8');
+    const leftover = text(X.forTask(task, { which: 'mission', root, dataFolder: path.join(root, 'data'), config: { catalog: { depsExcerpt: false } } }));
+    expect(leftover).toContain('zod 3.23.8');
   });
 
-  it('is on by default, in STANDARD, in the registry and in the docs table', () => {
+  // SETTINGS-CUT-B2-REST: catalog.depsExcerpt is retired: always on, no row, no default, named as retired.
+  it('is always on: no registry row, not in STANDARD, listed as retired', () => {
     expect(C.DEFAULTS.depsExcerpt).toBe(true);
-    expect(QC.STANDARD.catalog.depsExcerpt).toBe(true);
-    expect(C.setupProblems({ depsExcerpt: 'yes' })).toEqual(['catalog.depsExcerpt must be true or false']);
-    const row = REG.rowFor('catalog.depsExcerpt');
-    expect(row).toMatchObject({ category: 'scope', type: 'onoff' });
-    const docs = fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'configuration.md'), 'utf8');
-    expect(docs).toMatch(/\| `catalog\.depsExcerpt` \| `true` \|/);
+    expect(QC.STANDARD.catalog.depsExcerpt).toBeUndefined();
+    expect(C.setupProblems({ depsExcerpt: 'yes' })).toEqual([]);
+    expect(REG.rowFor('catalog.depsExcerpt')).toBeFalsy();
+    expect(QC.RETIRED_SETTINGS['catalog.depsExcerpt']).toMatch(/^on/);
   });
 });

@@ -31,7 +31,7 @@
 // separate tasks, a gate proposal. At merge only the stop is checked again, on the merge's own diff, and only when
 // catalog.checkStop is on: a delivery changed after receive cannot slip past a stop, and nothing else runs twice.
 //
-// A rule broken again and again (in at least catalog.gateAfter separate tasks) becomes a proposed gate task for the
+// A rule broken again and again (in at least 3 separate tasks, catalog setupOf().gateAfter) becomes a proposed gate task for the
 // project's own lint (proposalTask), with the GATE tail's three parts: class scope-drift, the place and one sentence.
 // Only with learning.proposals on, under the cap shared with the inspection queue and the GATE lines
 // (lib/knownBugGate.js decide): Ravenseat should not become the project's linter.

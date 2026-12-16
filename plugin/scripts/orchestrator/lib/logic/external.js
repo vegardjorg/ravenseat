@@ -311,7 +311,7 @@ function missingProject(tasks, register) {
  *   `addendum`: the client's missionAddendum (lib/clients/<client>/mission.js; default Claude Code), which says how the
  *   track reports a path someone else owns (Claude: SendMessage, or "stop" in the cloud).
  *   `catalog`: the excerpt of the project catalog as lines (lib/catalogExcerpt.js); left out, it is read from the main
- *   tree's docs/queue/catalog/ (catalog.missionExcerpt); null or [] = none (a fix round's short mission).
+ *   tree's docs/queue/catalog/ (always on); null or [] = none (a fix round's short mission).
  */
 /** The mission lines for `reads`: the list, and each read file an active task is changing now (empty without reads). */
 function readsLines(o, queue) {

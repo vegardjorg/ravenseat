@@ -10,7 +10,7 @@
 // missing from the manifest its paths name) or a Prefer line for the same job says another tool; (4) V3 names the
 // choice: an added alternative, or a package of the tool's purpose group, gets the D-id; accepted gives a CATALOG line
 // first (warn only), proposed a NOTE as before with the D-id; the review package names it; the tool itself is no fact;
-// (5) catalog.stackFacts is on by default, in STANDARD and in the settings registry.
+// (5) catalog.stackFacts is retired (always on) since SETTINGS-CUT-B2-REST.
 // Pure except the temporary folder readCatalog reads.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -179,11 +179,13 @@ describe('V3 names the stack choice', () => {
   });
 });
 
-describe('the setting catalog.stackFacts', () => {
-  it('is on by default, in STANDARD and in the settings registry', () => {
+// SETTINGS-CUT-B2-REST: catalog.stackFacts is retired: always on, no row, a leftover false is ignored.
+describe('catalog.stackFacts, retired', () => {
+  it('is always on: no row, not in STANDARD, a leftover false reads as on', () => {
     expect(C.DEFAULTS.stackFacts).toBe(true);
-    expect(C.setupOf({}).stackFacts).toBe(true);
-    expect(QC.STANDARD.catalog.stackFacts).toBe(true);
-    expect(REG.rowFor('catalog.stackFacts')).toMatchObject({ key: 'catalog.stackFacts', category: 'scope', type: 'onoff' });
+    expect(C.setupOf({ catalog: { stackFacts: false } }).stackFacts).toBe(true);
+    expect(QC.STANDARD.catalog.stackFacts).toBeUndefined();
+    expect(REG.rowFor('catalog.stackFacts')).toBeFalsy();
+    expect(QC.RETIRED_SETTINGS['catalog.stackFacts']).toMatch(/^on/);
   });
 });

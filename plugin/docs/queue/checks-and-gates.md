@@ -272,15 +272,14 @@ NOTE dependency (A): dayjs in package.json, and the project already has moment f
 NOTE drift (A): 7 of 9 changed files are outside owned_files, shared_patch and reads, in 3 folders the task does not name (cli, docs, lib/x).
 ```
 
-- **Reuse** (`scopeNotes.reuse`): a name the delivery defines on an added line in a JS or TS file (a top-level
+- **Reuse**: a name the delivery defines on an added line in a JS or TS file (a top-level
   function, a `const` holding a function, a class, `exports.x =`, an entry of `module.exports = { ... }`) that the base
   already defines in another file. A use of the name does not count, nor a test file, a name the same change removes
   (a move), a name under three letters, or `main`, `run`, `setup` and a few other names every script has;
   `scopeNotes.ignoreNames` adds your own. At most 30 names are looked up per receive.
-- **New folder** (`scopeNotes.newFolders`): a file added in a folder the base does not have, at depth 1 or 2
-  (`scopeNotes.folderDepth`, 1 to 3). Only the shallowest new folder of a path is named. A folder the task planned is
+- **New folder**: a file added in a folder the base does not have, at depth 1 or 2. Only the shallowest new folder of a path is named. A folder the task planned is
   left out: `owned_files`, `shared_patch` or `reads` hold it or a path in it, or the title or mission names it.
-- **Dependency** (`scopeNotes.dependencies`): a new package in `package.json`, `requirements*.txt`, `pyproject.toml`,
+- **Dependency**: a new package in `package.json`, `requirements*.txt`, `pyproject.toml`,
   `Cargo.toml` or `go.mod` whose job the same manifest already has a package for. The groups (dates, HTTP,
   validation, helpers, test runner, logging, ids, Rust HTTP, dates and arguments, Go routers and logging) are data in `dependency-purposes.json`, each with examples a test runs. It also sees a manifest the task owns,
   which the dependency file guard does not.
@@ -288,7 +287,8 @@ NOTE drift (A): 7 of 9 changed files are outside owned_files, shared_patch and r
   folders among them the task does not name. A task that names no files gets the number of folders it touches
   instead, from two folders. Off in lite, where no task names files (set `scopeNotes.drift` to `true` to turn it on).
 
-Each part has its own setting, and all are on by default in both modes, since each is only a fact:
+Reuse, new folder and dependency are always on (their settings were retired in the settings cut), and drift is on by
+default in full mode, since each is only a fact:
 
 | Part | Friction | Default and why |
 |---|---|---|
@@ -296,7 +296,7 @@ Each part has its own setting, and all are on by default in both modes, since ea
 | New folder | Rare; one line | On: an architecture choice nobody asked about shows before the merge |
 | Dependency | Only when a manifest changes | On: two libraries for one job are cheap to stop now and costly later |
 | Drift | One line per receive when files lie outside the task's own | On: the merge's drift warning, but with numbers and earlier. It is a number, not a stop, since `owned_files` is often a rough guess |
-| Ignore names, folder depth | None; they only narrow | Empty list and depth 2 |
+| Ignore names | None; it only narrows | Empty list (`scopeNotes.ignoreNames`); the folder depth is fixed at 2 |
 | Gap review on large drift (V6) | One more reviewer run, only for a delivery where at least `driftGapFiles` changed files and over `driftGapShare` % of them lie outside the task's files and reads; the reviewer list gives the reason line | `scopeNotes.driftGap`, off: it costs a reviewer run, and `owned_files` is often a rough guess. Full mode only |
 | Write warning for drift (V7) | One note per file while a track writes outside its files and reads, never a denial; a track may still stop and ask, which costs time when the files were a guess | `scopeNotes.driftWarn`, off: it can slow a track down. Full mode only |
 

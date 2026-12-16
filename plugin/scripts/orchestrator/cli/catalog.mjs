@@ -825,9 +825,6 @@ export async function cmdCatalog() {
   die(USAGE);
 }
 
-// The settings this command reads (config().catalog through lib/catalog.js setupOf): doctor and the plan commands use them.
-export const catalogSetup = () => C().setupOf(CONFIG);
-
 // ---- The check rules at receive and merge (lib/catalogChecks.js, bolk B6) ------------------------------------------
 
 /**
@@ -856,7 +853,7 @@ export function stackChoicesNow() {
 }
 
 /**
- * The gate proposals for the rules this delivery broke that were broken in catalog.gateAfter separate tasks (counted
+ * The gate proposals for the rules this delivery broke that were broken in 3 separate tasks (lib/catalog.js, counted
  * from catalog_checks on the tasks and the archive). Only with learning.proposals on; through lib/knownBugGate.js decide,
  * so the same rule again extends its open task, a cancelled one stays declined, and the cap shared with the inspection
  * queue and the GATE lines holds. Always proposed, never approved. Returns the lines to print; never throws.

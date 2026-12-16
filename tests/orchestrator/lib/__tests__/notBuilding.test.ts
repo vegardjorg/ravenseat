@@ -165,10 +165,9 @@ describe('(d) doctor and the setting', () => {
     expect(recent).toEqual([]);
   });
 
-  it('notBuilding.match is a boolean, on by default', () => {
-    expect(NB.setupOf({})).toEqual({ match: true });
-    expect(NB.setupOf({ notBuilding: { match: false } })).toEqual({ match: false });
-    expect(NB.setupProblems({ match: 'yes' })).toEqual(['notBuilding.match must be true or false']);
-    expect(NB.setupProblems({ other: true })[0]).toMatch(/not a notBuilding setting/);
+  // SETTINGS-CUT-B2-REST: notBuilding.match is retired, so the match is always on and a leftover false is ignored.
+  it('the match is always on', () => {
+    expect(NB.setupOf()).toEqual({ match: true });
+    expect(NB.setupProblems).toBeUndefined();
   });
 });

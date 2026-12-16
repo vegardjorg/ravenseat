@@ -67,8 +67,8 @@ describe('when a task needs a triage verdict (needsTriage)', () => {
     const q: Queue = { tasks: [tracks, byAgent, approved] };
     expect(need(byAgent, q).reason).toBe('added by an agent (X-1)');
     expect(need(approved, q).reason).toBe('added by an agent (approved proposal)');
-    // agentAdded false turns that part off.
-    expect(need(byAgent, q, { triage: { agentAdded: false } }).need).toBe(false);
+    // A leftover triage.agentAdded false (retired in SETTINGS-CUT-B2-REST) changes nothing.
+    expect(need(byAgent, q, { triage: { agentAdded: false } }).need).toBe(true);
     // Once triaged, it is not asked again for being agent-added.
     expect(need({ ...byAgent, triage: { verdict: 'ready', at: ago(0) } }, q).need).toBe(false);
   });
@@ -89,8 +89,8 @@ describe('when a task needs a triage verdict (needsTriage)', () => {
     // An edit after the verdict: the age counts from the edit (1 day), so no verdict is needed by age.
     const after: Queue = { tasks: [o], changelog: [{ nr: 1, at: ago(0.5), by: 'x', action: 'edit', changes: [{ id: 'A', field: 'title' }] }] };
     expect(need(o, after).need).toBe(false);
-    // ... but with a lower age limit it is asked again.
-    expect(need(o, after, { triage: { minAgeDays: 0.25 } }).need).toBe(true);
+    // ... but once the edit is itself 3 days old it is asked again.
+    expect(need(o, after, {}, NOW + 2.6 * DAY).need).toBe(true);
   });
 
   it('the triage bookkeeping (the adjust note, the owner answer to a triage question) is not an edit', () => {
@@ -123,8 +123,8 @@ describe('when a task needs a triage verdict (needsTriage)', () => {
       const edit: Queue = { tasks: [o], changelog: [{ nr: 1, at: ago(0.2), by: 'x', action: 'edit', changes: [{ id: 'A', field }] }] };
       // The plan review (files true, the default) counts both.
       expect(T.lastEdit(o, edit)).toBe(Date.parse(ago(0.2)));
-      // FILL-MSG-1B: triage only the mission (owned_files leaves the verdict standing; with minAgeDays 0.1 it is old).
-      expect(need(o, edit, { triage: { minAgeDays: 0.1 } }).reason).toMatch(field === 'mission' ? /last edited/ : /last verdict/);
+      // FILL-MSG-1B: triage only the mission (owned_files leaves the verdict standing; 2.85 days on, it is old).
+      expect(need(o, edit, {}, NOW + 2.85 * DAY).reason).toMatch(field === 'mission' ? /last edited/ : /last verdict/);
     }
   });
 
@@ -134,29 +134,31 @@ describe('when a task needs a triage verdict (needsTriage)', () => {
       tasks: [o],
       changelog: [{ nr: 1, at: ago(0.2), by: 'owner', action: 'edit', changes: [{ id: 'A', field }, { id: 'A', field: 'remarks' }, { id: 'A', field: 'edited_at' }] }],
     });
-    // A standing verdict (0.3 days, default minAgeDays) holds. With minAgeDays 0.1 the reason tells a standing verdict
+    // A standing verdict (0.3 days, the fixed 3-day age) holds. 2.85 days on, the reason tells a standing verdict
     // that is old ("last verdict") from a voided one ("last edited").
     for (const field of ['owned_files', 'shared_patch', 'owner_db']) {
       expect(T.lastEdit(o, grant(field), { files: false })).toBe(Date.parse(ago(10)));
       expect(need(o, grant(field)).need).toBe(false);
-      expect(need(o, grant(field), { triage: { minAgeDays: 0.1 } }).reason).toMatch(/last verdict/);
+      expect(need(o, grant(field), {}, NOW + 2.85 * DAY).reason).toMatch(/last verdict/);
       // The plan review still counts a files edit.
       expect(T.lastEdit(o, grant(field))).toBe(Date.parse(ago(0.2)));
     }
     expect(T.lastEdit(o, grant('mission'), { files: false })).toBe(Date.parse(ago(0.2)));
-    expect(need(o, grant('mission'), { triage: { minAgeDays: 0.1 } }).reason).toMatch(/last edited/);
+    expect(need(o, grant('mission'), {}, NOW + 2.85 * DAY).reason).toMatch(/last edited/);
     // An edited_at the changelog no longer holds still counts (fail safe).
     expect(T.lastEdit(o, { tasks: [o] }, { files: false })).toBe(Date.parse(ago(0.2)));
   });
 
-  it('config off: the helper switch (queue.json or config), minAgeDays null with agentAdded false', () => {
+  // SETTINGS-CUT-B2-REST: the triage.* rule keys are retired (3 days, agent-added once, 3 per fill, 60 min); a
+  // leftover minAgeDays null no longer turns it off, only the helper switch does.
+  it('config off: the helper switch (queue.json or config); a leftover rule key changes nothing', () => {
     const o = task('A', { added_at: ago(10) });
     const off: Queue = { tasks: [o], helpers: { triage: { enabled: false } } };
     expect(setupFor(off).on).toBe(false);
     expect(need(o, off).need).toBe(false);
     expect(need(o, { tasks: [o] }, { helpers: { triage: { enabled: false } } }).need).toBe(false);
-    expect(need(o, { tasks: [o] }, { triage: { minAgeDays: null } }).need).toBe(false);
-    expect(T.whenText(T.ruleSetup(conf({ triage: { minAgeDays: null, agentAdded: false } })))).toMatch(/never runs/);
+    expect(need(o, { tasks: [o] }, { triage: { minAgeDays: null } }).need).toBe(true);
+    expect(T.ruleSetup(conf({ triage: { minAgeDays: null, agentAdded: false } }))).toMatchObject({ minAgeDays: 3, agentAdded: true });
   });
 
   it('lite mode: off by default, on when the owner switched it on in the queue', () => {
