@@ -1,0 +1,1 @@
+Changed: a review task with no agent that blocks waiting work is parked by the queue whatever it waits on (merge, a red gate, a fix-round cap, the rest of a partial, receive or the owner), and `merge`, `resume` and `continue` take it back with no hand step; under soft locks they go ahead next to another task's file with a SOFT LOCK line.
