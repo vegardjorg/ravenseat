@@ -10,7 +10,9 @@
 // How (no LLM, no network, about 3 process starts):
 //   - exports: a plain line scan (exportNames): ESM `export function|const|class|...`, `export { a, b as c }`,
 //     `export default`, TypeScript `interface|type|enum`, CommonJS `module.exports = { ... }`, `module.exports.x =` and
-//     `exports.x =`. The line is the definition's line when the file has one, else the export line.
+//     `exports.x =`. The line is the definition's line when the file has one, else the export line. Python, Go and
+//     Rust files (CTX-MAP-LANG-1) list their public definitions from line patterns (LANG_DEFS) and match their tests
+//     by the language's file names (test_x.py, x_test.py, x_test.go, tests/x.rs).
 //   - importers: one `git grep -l -F` for the owned files' base names (tracked) gives the candidates; each
 //     candidate's import specifiers come from scripts/test-changed.mjs's scanCode (the same lexer the test pick builds
 //     its import graph with; loaded read-only by loadScanner, only from the plugin's own repo copy) or, without it, a
@@ -46,9 +48,20 @@ const MAX_EXPORTS = 40;
 const MAX_IMPORTERS = 12;
 const MAX_TESTS = 10; // the mission's "at most 10 files per vitest call"
 const MAX_COMMITS = 5;
-const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts)$/;
+// CTX-MAP-LANG-1: Python, Go and Rust files get the same map from line patterns (no AST): definitions, the candidate
+// search and the test name lookup; their imports are not resolved (tests are found by name or by naming the file).
+const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts|py|go|rs)$/;
+const CODE_GLOBS = ['*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts', '*.py', '*.go', '*.rs'];
 const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', '/index.ts', '/index.mjs', '/index.js'];
-const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+// JS/TS: __tests__/ and *.test|spec.*; Python: test_*.py and *_test.py; Go: *_test.go; Rust: tests/*.rs.
+const TEST_FILE =
+  /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|(^|\/)tests\/(?:[^/]+\/)*[^/]+\.rs$/;
+/** The test file base names (without the extension) a source file of the given extension is named by (pure). */
+const LANG_TEST_STEMS = {
+  py: (s) => [`test_${s}`, `${s}_test`],
+  go: (s) => [`${s}_test`],
+  rs: (s) => [s, `${s}_test`, `test_${s}`],
+};
 const ID = '[A-Za-z_$][\\w$]*';
 
 const posix = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
@@ -178,11 +191,44 @@ function readyOutput(readyLine, startLines) {
   return [readyLine, ...(startLines ?? [])].join('\n');
 }
 
+// CTX-MAP-LANG-1: the public definitions of Python, Go and Rust, one line pattern each (no AST, no nesting).
+// Python: a top-level def/async def/class whose name does not start with `_`. Go: a top-level func (also a method,
+// `func (r T) Name`) or type whose name starts upper case (Go's export rule). Rust: `pub` (also `pub(crate)`) fn,
+// struct, enum, trait, type, const, static or mod, at any indent (impl methods too).
+const LANG_DEFS = {
+  py: { re: /^(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)/, keep: (n) => !n.startsWith('_') },
+  go: { re: /^(?:func\s+(?:\([^)]*\)\s*)?|type\s+)([A-Za-z_]\w*)/, keep: (n) => /^[A-Z]/.test(n) },
+  rs: {
+    re: /^\s*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const|extern(?:\s+"[^"]*")?)\s+)*(?:fn|struct|enum|trait|type|const|static|mod|union)\s+([A-Za-z_]\w*)/,
+    keep: () => true,
+  },
+};
+
+/** The public definitions of a Python, Go or Rust file: [{ name, line }] in file order, each name once (pure). */
+function langDefs(text, ext) {
+  const spec = LANG_DEFS[ext];
+  const out = [];
+  const seen = new Set();
+  const lines = String(text ?? '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = spec.re.exec(lines[i]);
+    if (m && spec.keep(m[1]) && !seen.has(m[1])) {
+      seen.add(m[1]);
+      out.push({ name: m[1], line: i + 1 });
+    }
+  }
+  return out;
+}
+
 /**
- * The exported names of a code file with their line: [{ name, line }] in file order, each name once.
+ * The exported names of a code file with their line: [{ name, line }] in file order, each name once. With a `file`
+ * path ending in .py, .go or .rs (CTX-MAP-LANG-1) the language's public definitions instead of the JS/TS scan.
  * @param {string} text
+ * @param {string} [file]
  */
-function exportNames(text) {
+function exportNames(text, file) {
+  const ext = file ? /\.([^.]+)$/.exec(posix(file))?.[1] : null;
+  if (ext && LANG_DEFS[ext]) return langDefs(text, ext);
   const lines = String(text ?? '').split(/\r?\n/);
   const out = [];
   const seen = new Set();
@@ -331,6 +377,34 @@ function nameStem(p) {
   return s === 'index' && dirOf(p) ? baseName(dirOf(p)) : s;
 }
 
+/**
+ * Whether test file `c` is named after source file `f` (pure): `<stem>.test.*` for JS/TS; for Python, Go and Rust
+ * (CTX-MAP-LANG-1) the language's own form with the same extension: test_<stem>.py, <stem>_test.py, <stem>_test.go,
+ * tests/<stem>.rs.
+ */
+function testNamedAfter(c, f) {
+  const stem = nameStem(f);
+  const base = baseName(c);
+  if (base.startsWith(`${stem}.`)) return true;
+  const ext = /\.([^.]+)$/.exec(posix(f))?.[1];
+  const forms = LANG_TEST_STEMS[ext];
+  return Boolean(forms) && base.endsWith(`.${ext}`) && forms(stem).includes(stemOf(c));
+}
+
+/** The git ls-files patterns that find the tests named after the given stems (pure). */
+function testNamePatterns(stems) {
+  return stems.flatMap((s) => [
+    `*${s}.test.*`,
+    `*${s}.spec.*`,
+    `*test_${s}.py`,
+    `*${s}_test.py`,
+    `*${s}_test.go`,
+    `*tests/${s}.rs`,
+    `*${s}_test.rs`,
+    `*test_${s}.rs`,
+  ]);
+}
+
 /** CTX-MAP-FIX-1: the words the candidate search looks for (pure): stems, the folder name instead of `index`. */
 function searchStems(codeFiles) {
   return [...new Set((codeFiles ?? []).map(posix).filter((p) => CODE_EXT.test(p)).map(nameStem))];
@@ -472,7 +546,7 @@ function buildPack(o) {
     }
     return hits;
   };
-  const nameMatch = (c, f) => c !== f && isTestFile(c) && baseName(c).startsWith(`${nameStem(f)}.`);
+  const nameMatch = (c, f) => c !== f && isTestFile(c) && testNamedAfter(c, f);
   // The regex reads every candidate (cheap); the scanner (it skips comments and strings) confirms the files the regex
   // links to an owned file, while the time allows. Past the time limit the regex reading stands, said in the Cut line.
   // Past the hard limit (stopAt) the reading stops, also said there (a hub file can have hundreds of candidates).
@@ -561,7 +635,7 @@ function buildPack(o) {
   for (const f of files) {
     const lines = [`## ${f}`];
     const text = o.read(f);
-    const ex = text !== null && text !== undefined && CODE_EXT.test(f) ? exportNames(text) : [];
+    const ex = text !== null && text !== undefined && CODE_EXT.test(f) ? exportNames(text, f) : [];
     if (text !== null && text !== undefined && CODE_EXT.test(f) && !isTestFile(f)) {
       facts.set(f, {
         lineCount: text.replace(/\r?\n$/, '').split(/\r?\n/).length,
@@ -896,7 +970,7 @@ async function writeContextPack(o) {
   // CTX-MAP-FIX-1: only the candidate search starts here; git history no longer runs beside it (it ate the time
   // limit, which counts from the start, before importers and tests were read).
   const grepArgs = ['grep', '-l', '-F', ...codeStems.flatMap((s) => ['-e', s])];
-  grepArgs.push('--', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts');
+  grepArgs.push('--', ...CODE_GLOBS);
   const tGrep = Date.now();
   const g = codeStems.length ? await git(grepArgs) : { status: 1, out: '' };
   const grepMs = Date.now() - tGrep;
@@ -916,7 +990,7 @@ async function writeContextPack(o) {
   const listTests = (stems) => {
     const left = stopAt - Date.now();
     if (left < 50) return null;
-    const out = gitSync(['ls-files', '--', ...stems.flatMap((s) => [`*${s}.test.*`, `*${s}.spec.*`])], left);
+    const out = gitSync(['ls-files', '--', ...testNamePatterns(stems)], left);
     return out === null ? null : out.split(/\r?\n/).filter(Boolean);
   };
   const history = o.history ?? historyWanted(o.track, o.mission);

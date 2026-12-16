@@ -29,6 +29,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
+- The context pack a track starts with now maps Python, Go and Rust files too: public definitions with their line, and test files named the language's way (test_x.py, x_test.go, tests/x.rs).
 
 ## 0.30.0 (2026-12-16)
 
