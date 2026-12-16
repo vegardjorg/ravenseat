@@ -152,7 +152,8 @@ describe('reviewRecord, packageSection and the reviewer prompt', () => {
     expect(text).toContain('previous-findings.md');
     expect(text).toContain('diff-full.patch');
     const without = DR.packageSection({ from: 'a', to: 'c', round: 2 }, { previousFindings: false }).join('\n');
-    expect(without).toContain('No findings file was given to the fix round');
+    expect(without).toContain('The last review left no findings');
+    expect(without).not.toMatch(/check/i);
   });
 
   it('reviewPackageIndex and reviewerPrompt keep the whole-package text without delta and say delta with it', () => {
@@ -173,8 +174,65 @@ describe('reviewRecord, packageSection and the reviewer prompt', () => {
     expect(delta).not.toContain('the whole diff');
     const p = L.reviewerPrompt({ o: task, type: 'reviewer', folder: 'scratch/rev-A' });
     expect(p).not.toMatch(/delta/i);
-    const pd = L.reviewerPrompt({ o: task, type: 'reviewer', folder: 'scratch/rev-A', delta: { from: 'a', to: 'c', round: 1 } });
+    const pd = L.reviewerPrompt({ o: task, type: 'reviewer', folder: 'scratch/rev-A', delta: { from: 'a', to: 'c', round: 1, findings: 'scratch/findings-A-r1.md' } });
     expect(pd).toMatch(/delta review after fix round 1/i);
     expect(pd).toContain('previous-findings.md');
+  });
+});
+
+// TOKEN-19: previous-findings.md holds the last review's findings, never a gate brief; the package files are not the
+// reviewers' output.
+describe('TOKEN-19: the delta after a gate-red round, no findings, and the package files', () => {
+  const review = { round: 1, reason: 'fix', cause: 'review-H', time: '2026-11-13T09:30:00.000Z', findings: 'scratch/findings-A-r1.md' };
+  const gate = { round: 2, reason: 'fix', cause: 'gate-red', time: '2026-11-13T10:30:00.000Z', findings: 'scratch/findings-A-r2.md' };
+  const args = { tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R };
+
+  it('a delta after a gate-red round gets the review findings of the round before it, and the gate brief on its own', () => {
+    // The review round came before review_at: the receive that ended in the red gate saved a new review record.
+    expect(DR.deltaScope({ ...args, o: { ...o, resumed: [review, gate] } }).delta).toEqual({
+      from: 'aaa111',
+      to: 'ccc333',
+      round: 2,
+      findings: 'scratch/findings-A-r1.md',
+      gate: 'scratch/findings-A-r2.md',
+    });
+    const infra = { ...gate, cause: 'gate-infra' };
+    expect(DR.deltaScope({ ...args, o: { ...o, resumed: [review, infra] } }).delta).toMatchObject({ findings: 'scratch/findings-A-r1.md' });
+  });
+
+  it('a gate-red round with no review round before it has no findings, never the gate log', () => {
+    const d = DR.deltaScope({ ...args, o: { ...o, resumed: [gate] } }).delta;
+    expect(d.findings).toBeNull();
+    expect(d.gate).toBe('scratch/findings-A-r2.md');
+  });
+
+  it('a review round after the gate round, and rounds without a cause, keep their own findings', () => {
+    const later = { ...review, round: 3, time: '2026-11-13T11:00:00.000Z', findings: 'scratch/findings-A-r3.md' };
+    expect(DR.deltaScope({ ...args, o: { ...o, resumed: [gate, later] } }).delta).toEqual({
+      from: 'aaa111', to: 'ccc333', round: 3, findings: 'scratch/findings-A-r3.md',
+    });
+    expect(DR.isGateRound({ cause: undefined })).toBe(false);
+    expect(DR.isGateRound({ cause: 'review-M' })).toBe(false);
+  });
+
+  it('no findings: the one-line file text, no check instruction, and the gate file named only when it exists', () => {
+    expect(DR.NO_FINDINGS_LINE.split('\n')).toHaveLength(1);
+    const d = { from: 'a', to: 'c', round: 2, findings: null };
+    expect(DR.reviewerLine(d)).not.toMatch(/check/i);
+    expect(DR.reviewerLine(d)).toMatch(/left no findings/);
+    const text = DR.packageSection(d, { previousFindings: false }).join('\n');
+    expect(text).not.toMatch(/check/i);
+    expect(text).not.toContain('previous-gate.md');
+    expect(DR.packageSection(d, { previousFindings: false, previousGate: true }).join('\n')).toContain('previous-gate.md');
+  });
+
+  it('the package files (diff-index.md, diffs/, the delta files) never count as reviewer output', () => {
+    const names = [
+      '00-package.md', 'mission.md', 'diff.patch', 'diff-index.md', 'diffs', 'files', 'trackReply.md', 'trackReport.md',
+      'handover.md', 'diff-full.patch', 'previous-findings.md', 'previous-gate.md', 'reviewer-tests.md',
+      'findings-reviewer.md', 'notes.md',
+    ];
+    expect(DR.reviewerOutputFiles(names)).toEqual(['findings-reviewer.md', 'notes.md']);
+    expect(DR.reviewerOutputFiles(undefined)).toEqual([]);
   });
 });

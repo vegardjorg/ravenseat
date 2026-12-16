@@ -625,9 +625,20 @@ export function receivePackage({
   }
   if (delta) {
     fs.writeFileSync(path.join(folder, 'diff-full.patch'), diff);
-    if (delta.findings && fs.existsSync(delta.findings)) {
-      fs.copyFileSync(delta.findings, path.join(folder, 'previous-findings.md'));
-      files.previousFindings = true;
+    // TOKEN-19: the last review's findings (deltaScope never gives a gate brief here); none gives a one-line file, and
+    // findings null so the reviewer prompt does not ask to check it. The gate brief of a gate-red round: previous-gate.md.
+    if (!delta.stale) {
+      if (delta.findings && fs.existsSync(delta.findings)) {
+        fs.copyFileSync(delta.findings, path.join(folder, 'previous-findings.md'));
+        files.previousFindings = true;
+      } else {
+        fs.writeFileSync(path.join(folder, 'previous-findings.md'), `${DR.NO_FINDINGS_LINE}\n`);
+        delta.findings = null;
+      }
+      if (delta.gate && fs.existsSync(delta.gate)) {
+        fs.copyFileSync(delta.gate, path.join(folder, 'previous-gate.md'));
+        files.previousGate = true;
+      }
     }
   }
   const copied = [];
@@ -839,7 +850,7 @@ export function receivePackage({
       assumptions,
       mergeDanger: dangerValues ? MDG.packageSection(dangerValues) : null,
       delta,
-      deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings }) : null,
+      deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings, previousGate: !!files.previousGate }) : null,
       preReview: require('./lib/reviewSignals.js').preReviewPackage({ diff, git, base: reviewBase, tip: reviewTip }),
     }),
   );
