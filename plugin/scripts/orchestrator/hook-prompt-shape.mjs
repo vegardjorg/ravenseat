@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // =============================================================
-// hook-prompt-shape.mjs: PreToolUse (Bash) deny for command shapes that open an approval dialog (DIALOG-1).
+// hook-prompt-shape.mjs: PreToolUse (Bash, PowerShell) deny for command shapes that open an approval dialog (DIALOG-1).
+// Shipped installs run it through plugin/hooks/hooks.json: the push guard (matcher Bash|PowerShell|Monitor) folds it in.
 //
 // lib/promptShape.js lists the shapes and the way around each. A deny goes back to the agent at once with that way;
 // the dialog it replaces would wait for the owner. QUEUE_PROMPT_SHAPE=off turns it off. Never in the way otherwise:
@@ -22,11 +23,14 @@ const require = createRequire(import.meta.url);
 
 /**
  * The DIALOG-1 deny reason for one hook payload in the core's names (hookInput.js read), or null for no decision.
- * Only the Bash tool (PERM-12C's owner call check: PowerShell too); off with QUEUE_PROMPT_SHAPE=off; only in a project with a queue (lib/projectRoot.js hasQueue,
- * asked last and only when a shape is found, so a plain line costs no file read).
+ * The Bash and PowerShell tools (in PowerShell only the shapes marked for it, lib/promptShape.js shells); off with
+ * QUEUE_PROMPT_SHAPE=off, the shape denials also with guards.promptShape false; only in a project with a queue
+ * (lib/projectRoot.js hasQueue, asked last and only when a shape is found, so a plain line costs no file read).
+ * Every shape deny ends with OFF_LINE (DIALOG-SHAPE-2).
  * @param {{ tool?: { name?: string, input?: { command?: unknown } } } | null} p
  * PERM-12C: also a main-session owner call that would ask only for a missing --owner-said (ownerSaidDeny below).
- * @param {{ env?: NodeJS.ProcessEnv, hasQueue?: () => boolean, approvals?: () => { ask: boolean, queueWork: unknown } }} [o]
+ * @param {{ env?: NodeJS.ProcessEnv, hasQueue?: () => boolean, shapeOn?: () => boolean, approvals?: () => { ask: boolean, queueWork: unknown } }} [o]
+ *   shapeOn: guards.promptShape (read from the config by default, only when a shape is found)
  *   approvals: the approval setup (approvals.ask and the Permission prompts groups); read from the config by default
  * @returns {{ reason: string, rule: string } | null}
  */
@@ -36,16 +40,35 @@ export function promptShapeDeny(p, o = {}) {
   const tool = p?.tool;
   const hasQueue = o.hasQueue ?? (() => require('./lib/projectRoot.js').hasQueue());
   // PERM-12C: the owner call's dialog comes from the push guard in either shell, so its deny reads PowerShell too.
-  if (tool?.name === 'PowerShell') return ownerSaidDeny(p, o, hasQueue);
-  if (tool?.name !== 'Bash') return null;
-  const shape = require('./lib/promptShape.js').shapeOf(tool.input?.command);
+  // DIALOG-SHAPE-2: the shapes marked for PowerShell (a hand kill, a redirect into a file) are read there too.
+  if (tool?.name !== 'Bash' && tool?.name !== 'PowerShell') return null;
+  const main = !(typeof p?.agent?.id === 'string' && p.agent.id !== '');
+  const shell = tool.name === 'PowerShell' ? 'powershell' : 'bash';
+  const shape = require('./lib/promptShape.js').shapeOf(tool.input?.command, { shell, main });
   if (!shape) return ownerSaidDeny(p, o, hasQueue);
   if (!hasQueue()) return null;
+  // DIALOG-SHAPE-2: guards.promptShape false (a hidden row) turns the shape denials off; read only when a shape is found.
+  if (!(o.shapeOn ?? shapeOnInConfig)()) return null;
   return {
-    reason: `DIALOG GUARD: a ${shape.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${shape.fix}.`,
+    reason:
+      `DIALOG GUARD: a ${shape.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${shape.fix}.\n` +
+      OFF_LINE,
     // GUARD-LOG-2: the rule on the guard row is the shape's kind as a word ("command-substitution", "heredoc").
     rule: require('./lib/guardLog.js').promptShapeRule(shape.kind),
   };
+}
+
+/** DIALOG-SHAPE-2 (owner 16.12): the last line of every shape deny, the default and the hidden switch that changes it. */
+export const OFF_LINE =
+  'I stopped this by default (it opens a permission dialog that waits for the owner). To change it: ravenseat settings set guards.promptShape off.';
+
+/** guards.promptShape from the config: on unless it is false. Fails open to on (an unreadable config keeps the default). */
+function shapeOnInConfig() {
+  try {
+    return require('./lib/queueConfig.js').config()?.guards?.promptShape !== false;
+  } catch {
+    return true; // error-ignored: the default (on) stands
+  }
 }
 
 /** A line that may hold an owner call: the only lines ownerSaidDeny reads on (a plain line costs no config read). */

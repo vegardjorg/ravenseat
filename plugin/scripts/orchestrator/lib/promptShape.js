@@ -51,9 +51,44 @@ function withoutSingleQuoted(c) {
   return dq ? c : out;
 }
 
-// Bash only: in PowerShell a backtick is the escape sign and $( a plain subexpression. Single-quoted text is literal in
-// bash and is left out (withoutSingleQuoted); the 11.12 sed with backticks also had escaped \n and is caught as a
-// multi-line sed edit below.
+/** The command with each double-quoted span (after withoutSingleQuoted) replaced by "q": text, not a redirect. */
+function withoutQuoted(u) {
+  return u.replace(/"(?:[^"\\]|\\.)*"/g, '"q"');
+}
+
+/** Redirect targets that write no file: the null devices, the terminal and the standard streams. */
+const NO_FILE = /^(\/dev\/(null|stdout|stderr|tty)|\$null|nul)$/i;
+
+// DIALOG-SHAPE-2: the place a command starts (line start, after ; & | ( or a newline), so a word inside an argument is
+// not read as the command.
+const AT_START = String.raw`(?:^|[;&|(\n])\s*(?:sudo\s+)?`;
+const KILL = new RegExp(String.raw`${AT_START}(?:taskkill(?:\.exe)?\b|stop-process\b|spps\b|kill(?:\s+-\S+)*(?:\s+[A-Za-z]+)?\s+(?:%?\d|\$\w))`, 'i');
+
+/**
+ * DIALOG-SHAPE-2: true when the line writes a file through a redirect (`>`, `>>`, `2>`, `&>`, PowerShell `*>`) or `tee`,
+ * to a target other than a null device or a stream. `2>&1` (a stream copy), `=>`, `->` and anything inside quotes are no
+ * file write. `u`: the command without its single-quoted spans (withoutSingleQuoted).
+ */
+function writesByRedirect(u) {
+  const t = withoutQuoted(u);
+  const re = /(^|[^<>=-])[0-9*&]?>>?(?!&)[ \t]*([^\s;&|<>()]*)/g;
+  let m;
+  while ((m = re.exec(t))) {
+    const target = m[2];
+    if (target && !NO_FILE.test(target)) return true;
+  }
+  const tee = /(?:^|[|;&\n])\s*tee\b((?:\s+-\S+)*)((?:\s+[^\s;&|<>]+)*)/g;
+  while ((m = tee.exec(t))) {
+    const files = m[2].trim().split(/\s+/).filter(Boolean);
+    if (files.some((f) => !NO_FILE.test(f))) return true;
+  }
+  return false;
+}
+
+// Bash only unless `shells` says so: in PowerShell a backtick is the escape sign and $( a plain subexpression.
+// Single-quoted text is literal in bash and is left out (withoutSingleQuoted); the 11.12 sed with backticks also had
+// escaped \n and is caught as a multi-line sed edit below. `mainOnly`: only in the main session (a track stops its own
+// pid by the mission's rule).
 const SHAPES = [
   {
     kind: 'command substitution',
@@ -85,14 +120,39 @@ const SHAPES = [
     test: (c, u) => /\bgit\b(\s+-C\s+\S+)?\s+worktree\s+remove\b/.test(u),
     fix: 'do not remove worktrees by hand: the after-merge sweep and `ravenseat tidy` (or `ravenseat tidy --worktree <path> --execute`) remove them safely',
   },
+  {
+    // DIALOG-SHAPE-2 (dialog map 10.12-16.12): three dialogs from hand kills of duplicate receive runs.
+    kind: 'process kill by hand',
+    shells: ['bash', 'powershell'],
+    mainOnly: true,
+    test: (c, u) => KILL.test(u),
+    fix: 'stop a run with `ravenseat run stop <run-id>` (`ravenseat status --runs` lists them); it ends only that run\'s own process tree',
+  },
+  {
+    // DIALOG-SHAPE-2: one dialog from a `>>` redirect into a file.
+    kind: 'file write by redirect',
+    shells: ['bash', 'powershell'],
+    test: (c, u) => writesByRedirect(u),
+    fix: 'write or append the file with the Write or Edit tool; to read a command\'s output, run it without the redirect (the output comes back to you) or use its own --log or --output option; `> /dev/null`, `2>&1` and `$null` are fine',
+  },
 ];
 
-/** The first dialog-prone shape in a shell command, or null. */
-function shapeOf(command) {
+/**
+ * The first dialog-prone shape in a shell command, or null.
+ * @param {unknown} command
+ * @param {{ shell?: 'bash'|'powershell', main?: boolean }} [o] shell: the tool (bash by default); main: the call comes
+ *   from the main session (the mainOnly shapes are read only then; false by default)
+ */
+function shapeOf(command, o = {}) {
   if (typeof command !== 'string' || !command) return null;
+  const shell = o.shell ?? 'bash';
   const unquoted = withoutSingleQuoted(command);
-  for (const s of SHAPES) if (s.test(command, unquoted)) return { kind: s.kind, fix: s.fix };
+  for (const s of SHAPES) {
+    if (!(s.shells ?? ['bash']).includes(shell)) continue;
+    if (s.mainOnly && o.main !== true) continue;
+    if (s.test(command, unquoted)) return { kind: s.kind, fix: s.fix };
+  }
   return null;
 }
 
-module.exports = { shapeOf, SHAPES, withoutSingleQuoted };
+module.exports = { shapeOf, SHAPES, withoutSingleQuoted, writesByRedirect };

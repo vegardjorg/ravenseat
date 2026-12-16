@@ -350,7 +350,9 @@ const STANDARD = Object.freeze({
   // because it only adds a line to an ask that already happens, costs no tokens and allows nothing.
   // agentPackages (tc1, lib/pushGuard.js agentPackagesOf): npm names a guarded agent may npx although the project does
   // not have them. [] so every package an agent fetches is one the project chose.
-  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny', askRepeatHint: 3, agentPackages: [] },
+  // promptShape (DIALOG-SHAPE-2, hook-prompt-shape.mjs): dialog-prone command shapes are denied with the way around;
+  // false brings Claude Code's own dialog back. On by default (owner 16.12), an internal row.
+  guards: { secretReads: 'log', onHookFailure: 'block', unreadCommand: 'agents', stateFiles: true, agentNetwork: 'deny', askRepeatHint: 3, agentPackages: [], promptShape: true },
   // The values of the project's own .env files (main tree; never .env.example and the like) removed as literals from
   // everything Ravenseat stores from transcripts and commands (lib/secretLiterals.js, SP-1): held in memory only. It
   // only removes text, stops nothing, so it is on. false = the pattern redaction alone (a weakened setting).

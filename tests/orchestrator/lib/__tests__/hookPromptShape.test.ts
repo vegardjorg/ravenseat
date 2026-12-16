@@ -7,7 +7,10 @@
 // the approval setup and hasQueue are given.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { promptShapeDeny } from '../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs';
+import { createRequire } from 'node:module';
+import { promptShapeDeny, OFF_LINE } from '../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs';
+
+const require = createRequire(import.meta.url);
 
 const R = 'raven' + 'seat';
 const LINE = 'ja, ta anbefalingen';
@@ -15,6 +18,7 @@ const bash = (command: string, agentId?: string) => ({ tool: { name: 'Bash', inp
 const opts = (setup: unknown = { ask: false, queueWork: { queueWork: true, queueRead: true } }) => ({
   env: {},
   hasQueue: () => true,
+  shapeOn: () => true,
   approvals: () => setup,
 });
 
@@ -56,7 +60,7 @@ describe('promptShapeDeny: an owner call without --owner-said (PERM-12C)', () =>
     expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), { ...opts(), env: { QUEUE_PROMPT_SHAPE: 'off' } })).toBeNull();
     expect(promptShapeDeny({ tool: { name: 'Write', input: { command: `${R} resolve Q-1 --by owner` } } }, opts())).toBeNull();
   });
-  it('the PowerShell tool gets the owner call deny too (the push guard asks there as well), never the DIALOG-1 shapes', () => {
+  it('the PowerShell tool gets the owner call deny too (the push guard asks there as well), never the bash-only shapes', () => {
     const ps = (command: string) => ({ tool: { name: 'PowerShell', input: { command } }, agent: {} });
     expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner`), opts())?.rule).toBe('owner-said-missing');
     expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner --owner-said "${LINE}"`), opts())).toBeNull();
@@ -75,5 +79,58 @@ describe('promptShapeDeny: an owner call without --owner-said (PERM-12C)', () =>
   });
   it('the DIALOG-1 shapes are denied as before', () => {
     expect(promptShapeDeny(bash('echo "$(date)"'), opts())?.reason).toMatch(/^DIALOG GUARD: a command substitution/);
+  });
+});
+
+describe('promptShapeDeny: DIALOG-SHAPE-2 (kill, redirect, PowerShell, the hidden off row)', () => {
+  const ps = (command: string, agentId?: string) => ({ tool: { name: 'PowerShell', input: { command } }, agent: { id: agentId } });
+  it.each([
+    ['taskkill /PID 4242 /F', bash],
+    ['kill 4242', bash],
+    ['Stop-Process -Id 4242', ps],
+    ['taskkill /PID 4242 /F', ps],
+  ])('a hand kill %j in the main session is denied with the run stop fix', (command, make) => {
+    const d = promptShapeDeny(make(command), opts());
+    expect(d?.rule).toBe('process-kill-by-hand');
+    expect(d?.reason).toContain('ravenseat run stop <run-id>');
+    expect(d?.reason).toContain('ravenseat status --runs');
+  });
+  it('a subagent kill is no shape deny (a track stops its own pid)', () => {
+    expect(promptShapeDeny(bash('kill 4242', 'agent-1'), opts())).toBeNull();
+    expect(promptShapeDeny(ps('Stop-Process -Id 4242', 'agent-1'), opts())).toBeNull();
+  });
+  it('a redirect into a file is denied in both shells, for agents too; a null target is not', () => {
+    expect(promptShapeDeny(bash('echo x >> file'), opts())?.rule).toBe('file-write-by-redirect');
+    expect(promptShapeDeny(bash('cmd > file', 'agent-1'), opts())?.rule).toBe('file-write-by-redirect');
+    expect(promptShapeDeny(ps('echo x >> file'), opts())?.rule).toBe('file-write-by-redirect');
+    expect(promptShapeDeny(bash('git status > /dev/null 2>&1'), opts())).toBeNull();
+    expect(promptShapeDeny(ps('git status 2>&1 > $null'), opts())).toBeNull();
+  });
+  it('every shape deny ends with the one line that names the default and the hidden switch', () => {
+    for (const p of [bash('echo $(date)'), bash('kill 4242'), ps('echo x >> file')]) {
+      const lines = String(promptShapeDeny(p, opts())?.reason).split('\n');
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toBe(OFF_LINE);
+    }
+    expect(OFF_LINE).toMatch(/^I stopped this by default \(.*permission dialog.*\)\. To change it: ravenseat settings set guards\.promptShape off\.$/);
+  });
+  it('the off row (guards.promptShape false) lets the command through; QUEUE_PROMPT_SHAPE=off still works', () => {
+    const off = { ...opts(), shapeOn: () => false };
+    for (const p of [bash('echo $(date)'), bash('kill 4242'), bash('echo x >> file'), ps('Stop-Process -Id 1')]) expect(promptShapeDeny(p, off)).toBeNull();
+    expect(promptShapeDeny(bash('kill 4242'), { ...opts(), env: { QUEUE_PROMPT_SHAPE: 'off' } })).toBeNull();
+  });
+  it('the off row is read only when a shape is found', () => {
+    let reads = 0;
+    const o = { ...opts(), shapeOn: () => (reads += 1) > 0 };
+    expect(promptShapeDeny(bash('git status --short'), o)).toBeNull();
+    expect(promptShapeDeny(ps('Get-ChildItem'), o)).toBeNull();
+    expect(reads).toBe(0);
+  });
+  it('the off row is a hidden (internal) guards row, on by default', () => {
+    const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+    const row = R.rowFor('guards.promptShape');
+    expect(row).toMatchObject({ category: 'files', type: 'onoff' });
+    expect(row.weakens).toBeNull();
+    expect(R.CORE).not.toContain('guards.promptShape');
   });
 });
