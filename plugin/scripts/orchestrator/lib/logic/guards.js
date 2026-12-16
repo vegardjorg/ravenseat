@@ -713,6 +713,52 @@ function drainGuard(queue, cli = 'ravenseat') {
   };
 }
 
+// ---- Merge hold (MERGE-HOLD-1) -----------------------------------------------------------------------------------
+//
+// `ravenseat pause --merges [--reason "..."]` stores { since, until, reason, by } as queue.merge_hold. While it is set,
+// only merges wait (merge, merge --batch, the pulse's auto batch, run --once --auto-merge): the tip a push is being
+// proven on stays the tip, so a red proof is fixed on main with no rebase. fill, start, receive, reviews, resume and
+// continue go on, and a merge already running finishes (merge --resume and the read-only --plan pass). It ends by itself
+// at `until` (MERGE_HOLD_MS after it was set), so a forgotten hold never stops merges for good;
+// `ravenseat pause --merges --off` lifts it at once. Exit code while held: EXIT_DRAIN (15), the owner's held step.
+
+/** How long a merge hold lasts before it ends by itself (2 hours). */
+const MERGE_HOLD_MS = 2 * 3600_000;
+
+/** The merge hold record while it holds at `now`, or null (none, unreadable, or past its `until`). */
+function mergeHoldOf(queue, now = Date.now()) {
+  const h = queue?.merge_hold;
+  if (!h || typeof h !== 'object' || !h.since) return null;
+  const until = Date.parse(h.until ?? '');
+  const end = Number.isFinite(until) ? until : Date.parse(h.since) + MERGE_HOLD_MS;
+  if (!Number.isFinite(end) || now >= end) return null;
+  return { ...h, until: new Date(end).toISOString() };
+}
+
+/**
+ * The one MERGE HOLD line, or null: "MERGE HOLD: merges wait while the push is tested (<reason>, since <time>);
+ * `ravenseat pause --merges --off` lifts it, or it ends by itself at <time> UTC." Times are UTC to the minute.
+ */
+function mergeHoldLine(queue, cli = 'ravenseat', now = Date.now()) {
+  const h = mergeHoldOf(queue, now);
+  if (!h) return null;
+  const t = (iso) => String(iso).slice(0, 16).replace('T', ' ');
+  const why = h.reason ? `${h.reason}, ` : '';
+  return (
+    `MERGE HOLD: merges wait while the push is tested (${why}since ${t(h.since)} UTC); ` +
+    `${cli} pause --merges --off lifts it, or it ends by itself at ${t(h.until)} UTC.`
+  );
+}
+
+/**
+ * The stop for a merge while the hold is on, or null: { code: 15, stop: 'mergeHold', message }. Not a failure: the
+ * merge waits for the push proof. --force does not pass it (the owner lifts the hold instead).
+ */
+function mergeHoldGuard(queue, cli = 'ravenseat', now = Date.now()) {
+  const line = mergeHoldLine(queue, cli, now);
+  return line ? { code: EXIT_DRAIN, stop: 'mergeHold', message: line } : null;
+}
+
 /**
  * The stop while the usage limit pause is on (lib/usageLimit.js), or null. Without a project config, or with
  * usageLimit.pause false in it, it is off.
@@ -1064,6 +1110,10 @@ module.exports = {
   drainOf,
   drainLine,
   drainGuard,
+  MERGE_HOLD_MS,
+  mergeHoldOf,
+  mergeHoldLine,
+  mergeHoldGuard,
   spaceUse,
   liveBusyIds,
   liveMergeIds,

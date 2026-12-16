@@ -56,6 +56,11 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
   and continuations go on. `show`, `pulse-check`, the after-compact text and the board's "Next up" carry one line:
   "Queue drained since <time> (<reason>); `ravenseat resume` to start new tracks." When the last running track is
   merged or parked, `pulse-check` says `DRAINED: nothing running` once. No setting: it is off until the owner asks.
+- The merge hold: `ravenseat pause --merges [--reason "…"]` holds only the merges while a push is tested, so the
+  proven tip stays the tip and a red proof is fixed on main with no rebase. `merge`, `merge --batch`, the pulse's auto
+  batch and `run --once --auto-merge` start no merge (one `MERGE HOLD` line, exit 15, not a failure); fill, start,
+  receive, reviews, resume and continue go on, and a merge already running finishes. `pulse-check` shows the line and
+  counts no STALL for it. `ravenseat pause --merges --off` lifts it; it ends by itself after 2 hours.
 - Plain phrases: the owner talks, the orchestrator acts and answers short (guidance, not a setting).
   - "I'm leaving", "I'm offline", "going to bed": update the "Now" part of the handover note
     (`ravenseat handover write`) and answer one line, "all saved". Keep running tracks going.

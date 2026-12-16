@@ -600,8 +600,12 @@ export function cmdContinue() {
  * owner asks (no setting: it is a command). Pausing again keeps the first `since` and takes the new reason.
  */
 export function cmdPause() {
+  if (a.includes('--merges')) return pauseMerges();
   if (!a.includes('--drain'))
-    die(`pause --drain [--reason "..."]: stop starting new tracks and let the running ones finish (${CLI} resume lifts it).`);
+    die(
+      `pause --drain [--reason "..."]: stop starting new tracks and let the running ones finish (${CLI} resume lifts it). ` +
+        `pause --merges [--reason "..."]: only merges wait while a push is tested (${CLI} pause --merges --off lifts it).`,
+    );
   const reason = a.includes('--reason') ? String(val('--reason') ?? '').trim() || null : null;
   const d = edit((queue) => {
     const was = L.drainOf(queue);
@@ -611,6 +615,39 @@ export function cmdPause() {
   const running = read().tasks.filter((o) => ['running', 'review', 'picked'].includes(o.status)).length;
   console.log(
     `${L.drainLine({ drain: d }, CLI)} Nothing new starts; ${running} running track(s) go on (receive, review, merge, fix rounds).`,
+  );
+}
+
+/**
+ * `ravenseat pause --merges [--reason "..."]` / `pause --merges --off` (MERGE-HOLD-1, logic/guards.js mergeHoldOf):
+ * only merges wait while a push is tested; everything else runs. Stored as queue.merge_hold { since, until, reason, by };
+ * setting it again keeps the first `since` and the new reason, and moves `until` to MERGE_HOLD_MS from now.
+ */
+function pauseMerges() {
+  if (a.includes('--off')) {
+    const was = edit((queue) => {
+      const h = L.mergeHoldOf(queue);
+      delete queue.merge_hold;
+      return h;
+    });
+    if (!was) console.log('Merges are not held; nothing changed.');
+    else console.log(`Merge hold lifted (it was on since ${String(was.since).slice(0, 16).replace('T', ' ')} UTC). Merges go again.`);
+    return;
+  }
+  const reason = a.includes('--reason') ? String(val('--reason') ?? '').trim() || null : null;
+  const now = Date.now();
+  const h = edit((queue) => {
+    const was = L.mergeHoldOf(queue, now);
+    queue.merge_hold = {
+      since: was?.since ?? new Date(now).toISOString(),
+      until: new Date(now + L.MERGE_HOLD_MS).toISOString(),
+      reason: reason ?? was?.reason ?? null,
+      by: byName(),
+    };
+    return queue.merge_hold;
+  });
+  console.log(
+    `${L.mergeHoldLine({ merge_hold: h }, CLI, now)} Only merges wait; fill, start, receive, reviews, resume and continue go on.`,
   );
 }
 

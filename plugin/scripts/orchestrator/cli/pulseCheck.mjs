@@ -555,6 +555,7 @@ function autoAcceptItems(queue) {
  * one MERGE BATCH item while the rule holds, with the read-only plan as the next command. Nothing is merged here.
  */
 function batchItems(queue, { entries = null } = {}) {
+  if (L.mergeHoldOf(queue)) return []; // MERGE-HOLD-1: no merge to point at while merges are held
   const b = batchPulseItem(queue, { entries });
   return b ? [b.line] : [];
 }
@@ -889,6 +890,14 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       return { ran: false, steps: [], left: [], refused: 'the merge lock is held' };
     }
     const queue = read();
+    // MERGE-HOLD-1: the hold came on after the pulse started this run: nothing merges, and the memory is given back so
+    // the pulse after the hold starts the batch again.
+    const hold = L.mergeHoldLine(queue, CLI);
+    if (hold) {
+      if (BM.readAutoMemory(FOLDER)?.key === BM.autoKey(ids, base)) BM.writeAutoMemory(FOLDER, {});
+      say(`${hold} Nothing was done; the pulse after the hold tries again.`);
+      return { ran: false, steps: [], left: [], refused: 'merges are held' };
+    }
     const refused = BM.autoRunRefusal({
       ids,
       threshold: autoThreshold(),
@@ -1009,6 +1018,8 @@ function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidence
   try {
     const threshold = autoThreshold();
     if (!threshold) return none;
+    // MERGE-HOLD-1: while a push is tested no auto batch starts (the pulse shows the one MERGE HOLD line itself).
+    if (L.mergeHoldOf(queue, now)) return none;
     const d = batchDecision({ queue, ready: autoReady(queue, found, { entries }), lock: BM.readAutoLock(FOLDER, { now }), memory: BM.readAutoMemory(FOLDER), base: baseHead() });
     const ready = d.ids;
     const slots = [...(d.line ? [d.line] : []), ...RH.heldLines(queue.tasks ?? [], { cli: CLI, what: 'auto-batch' })];
@@ -1812,7 +1823,8 @@ function stallItems(live, seen, { startState, found, keep, goneList, waitingIds,
       slotsFree: startState.slotsFree,
       startable: startState.startIds ?? [],
       unreceived: (keep ?? []).map((d) => d.id),
-      ready: autoReady(seen, found, { entries }),
+      // MERGE-HOLD-1: a task that waits only on the merge hold is not work that could run, so it never makes a STALL.
+      ready: L.mergeHoldOf(live, now) ? [] : autoReady(seen, found, { entries }),
       noAgent,
     });
     if (!work.length) return [];
@@ -1990,6 +2002,9 @@ export function cmdPulseCheck() {
   // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
   const drain = L.drainLine(queue, CLI);
   if (drain) lines.push(drain);
+  // MERGE-HOLD-1: one HOLD line while merges wait for a push proof (display only, never an item or the exit code).
+  const mergeHold = L.mergeHoldLine(queue, CLI);
+  if (mergeHold) lines.push(mergeHold);
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.

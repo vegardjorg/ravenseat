@@ -1,3 +1,7 @@
 node scripts/orchestrator/queue.mjs pause --drain [--reason "..."]   (IN-18: the queue-wide drain, stored in the
      queue file: fill, next and start start nothing new (exit 15; start --force on the owner's word passes it);
      receive, review, merge, fix rounds and continuations go on; pulse-check says "drained: nothing running" once)
+node scripts/orchestrator/queue.mjs pause --merges [--reason "..."] | pause --merges --off   (MERGE-HOLD-1: only
+     merges wait while a push is tested: merge, merge --batch, the pulse's auto batch and run --once --auto-merge
+     print one MERGE HOLD line and exit 15; fill, start, receive, reviews, resume and continue go on, a running merge
+     finishes; pulse-check shows the line and counts no STALL for it; the hold ends by itself after 2 hours)

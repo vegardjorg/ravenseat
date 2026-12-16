@@ -75,6 +75,15 @@ export async function cmdMerge() {
   // the I/O. With --resume: the steps after the merge that have not run yet (the merge state, lib/mergeLock.js). ----
   // --batch (BM-2): several review-ready tasks with one gate run (cmdMergeBatch below, the rules in lib/batchMerge.js).
   if (a.includes('--auto-batch-run')) return (await import('./pulseCheck.mjs')).cmdAutoBatchRun(); // AUTO-BATCH: the pulse's own run, under queueWork merge
+  // MERGE-HOLD-1: while a push is tested (pause --merges) no merge starts: one MERGE HOLD line and exit 15 (held, not a
+  // failure). A cut-off merge's --resume finishes what already started, and --plan only reads, so both pass.
+  if (!a.includes('--resume') && !a.includes('--plan')) {
+    const held = L.mergeHoldGuard(read(), CLI);
+    if (held) {
+      console.log(held.message);
+      process.exit(held.code);
+    }
+  }
   if (a.includes('--batch')) return cmdMergeBatch();
   const checked = await mergeChecks();
   if (!checked) return;

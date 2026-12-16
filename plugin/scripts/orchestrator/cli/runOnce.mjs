@@ -153,7 +153,9 @@ export function cmdRunOnce() {
     // 3. Optional --auto-merge (strict night-run rules: never --force, --allow-partial or --by owner; a PARTIAL delivery
     // is skipped even with merge.autoAgreed on, so an unattended tick never merges unfinished work)
     const stopForOwner = summary.controlChanged.length > 0;
-    if (autoMerge && !stopForOwner) {
+    // MERGE-HOLD-1: while a push is tested (pause --merges) the tick merges nothing; receive and fill go on.
+    summary.mergeHold = autoMerge ? L.mergeHoldLine(read(), CLI) : null;
+    if (autoMerge && !stopForOwner && !summary.mergeHold) {
       const candidates = SUP.findReadyToMerge(read());
       summary.held = RH.heldLines(read().tasks ?? [], { cli: CLI, what: 'auto-merge' });
       for (const id of candidates) {
@@ -203,6 +205,7 @@ export function cmdRunOnce() {
       );
       for (const e of summary.errors) console.error(`  error: ${e}`);
       for (const l of summary.held ?? []) console.log(`  ${l}`);
+      if (summary.mergeHold) console.log(`  ${summary.mergeHold} No merge this tick.`);
       if (summary.drained) console.log(`  ${L.drainLine(read(), CLI) ?? 'The queue is drained.'} No fill this tick.`);
       if (stopForOwner)
         console.log(`  CONTROL FILES CHANGED in ${summary.controlChanged.join(', ')}: no merge and no fill this tick; look first.`);
