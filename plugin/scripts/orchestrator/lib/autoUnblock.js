@@ -644,10 +644,11 @@ function parkLine(p, { cli = 'ravenseat' } = {}) {
   );
 }
 
-function continueLines({ continued = [], waits = [], soft = [], late = undefined } = {}, { cli = 'ravenseat' } = {}) {
+function continueLines({ continued = [], waits = [], soft = [], late = undefined } = {}, { cli = 'ravenseat', lateWaits = true } = {}) {
   return [
     // PARK-MERGE-1B: a late start has its own lines (also on resolve, cli/owner.mjs), never "the owner's wait is over".
-    ...lateStartLines(late, { cli }),
+    // The pulse passes lateWaits false: its ACTION LATE START lines are items (step().items), so wait --pulse wakes.
+    ...lateStartLines(lateWaits ? late : { lifted: late?.lifted ?? [] }, { cli }),
     ...continued.map((id) => `AUTO-CONTINUE ${id}: the owner's wait is over; it claims its files again. Next: ${cli} show ${id}`),
     ...soft.map((w) => `SOFT LOCK ${w.id}: ${w.text}; continued anyway (locks.mode soft), the merge order decides.`),
     ...waits.map(
@@ -897,11 +898,14 @@ function step(
       ...gm.cleared.map((c) => clearedLine(c, { cli })),
       ...ended.map((e) => endWaitLine(e, { cli })),
       ...reclaimed.map((id) => reclaimLine(id, { cli })),
-      ...continueLines(cont, { cli }),
+      ...continueLines(cont, { cli, lateWaits: false }),
       ...parked.map((p) => parkLine(p, { cli })),
       ...plan.held.map(heldLine),
       ...plan.skipped.map((s) => skippedLine(s, { cli })),
     ],
+    // PARK-MERGE-1B: what the orchestrator must act on (pulse items: ACTION count and exit code). Said once: the reclaim
+    // mark keeps the next pulse from asking again, so it must never be a display line only.
+    items: lateStartLines({ waits: cont.late.waits }, { cli }),
     rows,
   };
 }

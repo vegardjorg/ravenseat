@@ -501,7 +501,7 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], review
     const facts = { now: Date.now(), heldIds, busy: busyIds(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
     const dry = AU.step(L.cloneJson(queue), facts);
-    if (!dry.changed) return { lines: dry.lines, changed: false };
+    if (!dry.changed) return { lines: dry.lines, items: [], changed: false };
     const r = edit((q) => AU.step(q, { ...facts, busy: busyIds }));
     const iso = new Date().toISOString();
     for (const row of r?.rows ?? []) {
@@ -510,9 +510,10 @@ function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], review
       // PARK-MERGE-1B: one audit event per edit (no changelog entry: `undo` stays the owner's own last step).
       logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-unblock-${row.event}`, task: row.id }]);
     }
-    return { lines: r?.lines ?? [], changed: !!r?.changed };
+    // PARK-MERGE-1B: the ACTION LATE START lines are items (they wake wait --pulse and are said once, under the lock).
+    return { lines: r?.lines ?? [], items: r?.items ?? [], changed: !!r?.changed };
   } catch {
-    return { lines: [], changed: false }; // error-ignored: the rest of the pulse; the next pulse tries again
+    return { lines: [], items: [], changed: false }; // error-ignored: the rest of the pulse; the next pulse tries again
   }
 }
 
@@ -2096,7 +2097,10 @@ export function cmdPulseCheck() {
     ...stallItems(live, seen, { startState, found, keep: inflight.keep, goneList, waitingIds: waiting.ids, entries }),
   ];
   // Any other item that names a held task (a conflict, a wiring item ...) is left out too.
-  const { items: allItems } = withoutHeld(rawItems, heldIds);
+  const { items: keptItems } = withoutHeld(rawItems, heldIds);
+  // PARK-MERGE-1B: an ACTION LATE START item is shown once (the reclaim mark keeps the next pulse from asking again), so
+  // it is never left out for a held task and pulseSaid never hides it (no CONFLICTS, INSPECTION or STUCK head).
+  const allItems = [...keptItems, ...(unblock.items ?? [])];
   // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
