@@ -494,6 +494,10 @@ function reviewerMessage(file, binding) {
 
 /**
  * The binding in a reviewer's mission, or null. Two lines that disagree are null too: nothing guesses which one counts.
+ * reportsOf passes the FIRST user message only, by design (cicd-RV32): that one is the orchestrator's dispatch. A later
+ * user message can be a SendMessage from any agent, so a track could rebind an old clean report to a new commit by
+ * sending a binding line. A reviewer continued for a later round stays unbound (unboundHint says so: start a new one).
+ * Pinned by tests/guards/reviewBindingFirstMessage.test.mjs.
  * @returns {{ sha: string, round: number } | null}
  */
 function bindingOf(mission) {
