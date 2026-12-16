@@ -178,6 +178,42 @@ describe('the write guard: a control file write away is a deny plus a queued "pr
   });
 });
 
+// HF2-PUSH (HF2-OWNER find): the owner-record ask (a write to the spent owner record) went to forMode without away, so
+// away mode left a dialog waiting. Both guards now queue it and deny, as every other main-session ask.
+describe('the owner-record ask goes through away mode (push and write guard)', () => {
+  it('push guard: at home ask; away deny with ask-1', () => {
+    const p = project();
+    const line = `rm ${path.join(p.folder, 'owner-said-spent', 'k1').replace(/\\/g, '/')}`;
+    expect(p.push(line).permissionDecision).toBe('ask');
+    p.awayOn();
+    const h = p.push(line);
+    expect(h.permissionDecision).toBe('deny');
+    expect(h.permissionDecisionReason).toContain('Queued for the owner as ask-1');
+    expect(p.asks()['ask-1']).toMatchObject({ rule: 'owner-record-write', status: 'queued' });
+  });
+  it('write guard: at home ask; away deny with ask-1 holding the path', () => {
+    const p = project();
+    const hook = path.join(ORCH, 'hook-write-guard.mjs');
+    const file = path.join(p.folder, 'owner-said-spent', 'k1');
+    const write = () => {
+      const r = spawnSync(process.execPath, [hook], {
+        input: JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_input: { file_path: file, content: '' }, cwd: p.folder }),
+        encoding: 'utf8',
+        env: p.env,
+        cwd: p.folder,
+        timeout: 30_000,
+      });
+      return JSON.parse(r.stdout || '{}').hookSpecificOutput ?? {};
+    };
+    expect(write().permissionDecision).toBe('ask');
+    p.awayOn();
+    const h = write();
+    expect(h.permissionDecision).toBe('deny');
+    expect(h.permissionDecisionReason).toContain('Queued for the owner as ask-1');
+    expect(p.asks()['ask-1']).toMatchObject({ tool: 'Write', rule: 'owner-record-write', status: 'queued' });
+  });
+});
+
 describe('lib/awayMode.js', () => {
   const AW = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
 

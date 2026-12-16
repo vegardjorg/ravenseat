@@ -285,7 +285,29 @@ export function decideWrite(input, ctx = {}) {
   } catch {
     // error-ignored: no away file decision; the rules below still run
   }
-  const ownerRecord = file ? require('./lib/approvalAsk.js').ownerRecordWriteFinding({ filePath: absOf(file), transcript: input.transcript, folderOf: c.dataFolder }) : null; if (ownerRecord) { const shown = typeof input.agent.id === 'string' && input.agent.id !== '' ? { ...ownerRecord, decision: 'deny' } : require('./lib/approvalAsk.js').forMode(ownerRecord, input.permissionMode); return { decision: shown.decision, reason: `Write guard: ${shown.reason}`, rule: ownerRecord.rule }; }
+  const ownerRecord = file ? require('./lib/approvalAsk.js').ownerRecordWriteFinding({ filePath: absOf(file), transcript: input.transcript, folderOf: c.dataFolder }) : null;
+  if (ownerRecord) {
+    const agent = typeof input.agent.id === 'string' && input.agent.id !== '';
+    // HF2-PUSH (HF2-OWNER find): the main session's owner-record ask goes through away mode like the control-file ask
+    // below: denied and queued as ask-<n> with the path and "proposed write", never the content.
+    let away = null;
+    if (!agent && ownerRecord.decision === 'ask') {
+      try {
+        away = require('./lib/awayMode.js').hookAway({
+          cfg: c.config(),
+          folder: c.dataFolder(),
+          finding: ownerRecord,
+          command: `${String(input.tool.name ?? 'Write')} ${absOf(file)} (proposed write)`,
+          tool: 'Write',
+          cwd: input.cwd || process.cwd(),
+        });
+      } catch {
+        away = null; // error-ignored: no config or folder, the ask stays
+      }
+    }
+    const shown = agent ? { ...ownerRecord, decision: 'deny' } : require('./lib/approvalAsk.js').forMode(ownerRecord, input.permissionMode, { away });
+    return { decision: shown.decision, reason: `Write guard: ${shown.reason}`, rule: ownerRecord.rule };
+  }
   // The main session (no agent_id): never denied by the agent rules below, but a direct write to a main tree control
   // file asks (lib/approvalAsk.js, approvals.ask).
   // A main session started with --agent has an agent_type and no agent_id: after the ask it goes on as before.
