@@ -1,0 +1,1 @@
+Changed: owner questions go in the chat instead of a popup by default (ownerQuestions.popup), and the queue-step hold while your message waits for an answer can be turned off with ownerFirst.enabled; each deny names the next step and the setting that changes it.
