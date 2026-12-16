@@ -757,6 +757,21 @@ function removeFolderSafely(folder, sharedLinks) {
 }
 
 /**
+ * KS-S30 (general-RV1, TIDY-LOCK-1 review L2): the worktrees the background sweep may take: under the main checkout's
+ * .claude/worktrees/, or on a queue branch (prefix) or a Claude Code agent branch (worktree-agent-*), or held by an agent
+ * lock. A zero-commit worktree counts as merged (its HEAD is a base commit), and git status does not list ignored files,
+ * so a hand-made worktree elsewhere (its .env) is never the sweep's to delete; tidy --execute still lists and takes it.
+ * Returns a predicate over scan() worktrees.
+ */
+function madeByQueue(mainPath, prefix) {
+  const agentsHome = mainPath ? path.join(mainPath, '.claude', 'worktrees') : null;
+  return (w) =>
+    Boolean(w.agentLock) ||
+    (typeof w.branch === 'string' && (w.branch.startsWith(prefix) || w.branch.startsWith('worktree-agent-'))) ||
+    (agentsHome != null && within(w.path, agentsHome) && !same(w.path, agentsHome));
+}
+
+/**
  * Removes the removable worktrees and branches of a scan (scan() is run again first, so the facts are fresh). Each
  * worktree: links, check for other links, folder, git worktree prune, git branch -d. Then the merged branches with no
  * worktree. Returns { removed: [{ kind, name }], skipped: [{ kind, name, reason }], stopped }.
@@ -781,10 +796,15 @@ function execute(o) {
     return { removed, skipped, stopped };
   }
   const keep = protectedBranches({ base: o.base, production: o.production, exclude: o.exclude, mainBranch: picture.worktrees[0]?.branch });
+  const made = o.madeOnly ? madeByQueue(picture.worktrees[0]?.path ?? o.main, o.prefix ?? 'queue/') : null;
   for (const w of picture.worktrees) {
     const name = `${w.path}${w.branch ? ` (${w.branch})` : ''}`;
     if (!w.removable) {
       if (!w.isMain) skipped.push({ kind: 'worktree', name, reason: w.reason });
+      continue;
+    }
+    if (made && !made(w)) {
+      skipped.push({ kind: 'worktree', name, reason: 'not made by the queue or an agent (the background sweep leaves it; tidy --execute looks at it)' });
       continue;
     }
     const r = removeWorktreeFolder(w, o);
@@ -947,7 +967,8 @@ function startAutoSweep(o = {}) {
 
 /**
  * The detached child's work (`tidy --auto-sweep`): sweepAfterMerge with the 6 h marker and its age rule of at least 3 h.
- * It removes, anywhere on disk, every merged, clean worktree no active task uses, with agent locks lifted by
+ * It removes every merged, clean worktree no active task uses that the queue or an agent made (madeByQueue: under
+ * .claude/worktrees/, a queue or worktree-agent-* branch, or an agent lock; anywhere on disk), with agent locks lifted by
  * canUnlockAgentLock; a zero-commit detached or worktree-agent-* leftover under .claude/worktrees/ is one of them (its
  * HEAD is a commit of the base, so it counts as merged). Never throws: returns its lines.
  */
@@ -961,6 +982,7 @@ function runAutoSweep(o) {
       everyMinutes: AUTO_EVERY_MINUTES,
       minAgeHours: Math.max(Number.isFinite(minAge) ? minAge : 0, AUTO_MIN_AGE_HOURS),
       unlockAgentLocked: true,
+      madeOnly: true,
     });
   } catch (e) {
     writeSweepMarker(o.dataFolder, { at: new Date(o.now ?? Date.now()).toISOString(), done: false, error: String(e?.message ?? e).slice(0, 200) }, AUTO_MARKER);
