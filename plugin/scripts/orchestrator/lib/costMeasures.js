@@ -1260,12 +1260,12 @@ function notMeasuredLine(notMeasured, { since = null } = {}) {
 const ABORTED = new Set(['cancelled', 'canceled', 'abandoned', 'aborted']);
 const allTokens = (h) => ['input', 'output', 'cache_read', 'cache_written'].reduce((s, k) => s + (Number(h?.tokens?.[k] ?? 0) || 0), 0);
 
-/** Nearest-rank percentile (p in 0..100) of the numbers; null for none. */
-function percentile(xs, p) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))];
-}
+/**
+ * Nearest-rank percentile (p in 0..100) of the numbers; null for none. cicd-RV27: the one definition in
+ * queueStatistics.js, loaded on first use (it pulls in queueLogic, which ravenseat cost does not need otherwise).
+ */
+let qsPercentile;
+const percentile = (xs, p) => (qsPercentile ??= require('./queueStatistics.js').percentile)(xs, p);
 
 /**
  * @param {{ queue: object, events?: object[] }} x
@@ -1377,8 +1377,12 @@ function guardOf(text) {
   return 'other';
 }
 
-const callKey = (c) => `${c.name}\u0000${typeof c.input?.command === 'string' ? c.input.command : JSON.stringify(c.input ?? null)}`;
-const commandOf = (c) => (typeof c.input?.command === 'string' ? c.input.command : '');
+// cicd-RV27: not the same helpers as approvalAsk.callKey (an owner call's folded, sorted words), prepushEvidence.commandOf
+// (push.prepush from the config) or allowlistSecrets.commandOf (a permission rule's command): these key a transcript
+// tool_use block by its exact tool name and command (or input), so a repeat is the same call verbatim. Named apart so no
+// one swaps them.
+const toolCallKey = (c) => `${c.name}\u0000${typeof c.input?.command === 'string' ? c.input.command : JSON.stringify(c.input ?? null)}`;
+const toolCommandOf = (c) => (typeof c.input?.command === 'string' ? c.input.command : '');
 
 /**
  * Reads one session transcript (an iterable of JSONL lines) and counts the waste rounds. Streams: only the rounds'
@@ -1439,8 +1443,8 @@ function analyzeWaste(lines) {
   const waits = { before: { waits: 0, rounds: 0, cacheRead: 0 }, after: { waits: 0, rounds: 0, cacheRead: 0 } };
   for (const [id, x] of exit75) {
     const c = ids.get(id);
-    if (!c || !/--wait\b/.test(commandOf(c))) continue;
-    restarts.push({ key: callKey(c), at: x.at });
+    if (!c || !/--wait\b/.test(toolCommandOf(c))) continue;
+    restarts.push({ key: toolCallKey(c), at: x.at });
     const side = Number.isFinite(x.at) && x.at >= WASTE_FIRST_CHANGE_MS ? waits.after : waits.before;
     side.waits++;
     if (x.bg && Number.isFinite(x.at) && Number.isFinite(c.round.at))
@@ -1458,15 +1462,15 @@ function analyzeWaste(lines) {
     if (
       prev && !r.text && r.human === prev.human && prev.calls.length &&
       prev.calls.every((c) => failed(c) && OWNER_DENY.test(textOf(c))) &&
-      r.calls.every((c) => prev.calls.some((p) => callKey(p) === callKey(c)))
+      r.calls.every((c) => prev.calls.some((p) => toolCallKey(p) === toolCallKey(c)))
     ) {
       kind = 'ownerRepeat';
     } else if (
       !r.text && r.calls.length === 1 && Number.isFinite(r.at) &&
-      restarts.some((x) => x.key === callKey(r.calls[0]) && Number.isFinite(x.at) && r.at >= x.at && r.at - x.at <= WASTE_RESTART_MS)
+      restarts.some((x) => x.key === toolCallKey(r.calls[0]) && Number.isFinite(x.at) && r.at >= x.at && r.at - x.at <= WASTE_RESTART_MS)
     ) {
       kind = 'waitRestart';
-    } else if (r.calls.every((c) => /pulse-check/.test(commandOf(c)) && failed(c) && /exit code 13\b/i.test(textOf(c)))) {
+    } else if (r.calls.every((c) => /pulse-check/.test(toolCommandOf(c)) && failed(c) && /exit code 13\b/i.test(textOf(c)))) {
       kind = 'pulseExit13';
     } else if (r.calls.every((c) => failed(c) && GUARD_DENY.test(textOf(c)))) {
       kind = 'guardDeny';
@@ -1506,12 +1510,50 @@ function sumWaste(parts) {
   return out;
 }
 
+/**
+ * cicd-RV27: the Waste data for ravenseat cost (cli/cost.mjs wasteFor), pure so the wiring is unit tested. Keeps the
+ * main session transcripts the status line rows name as the orchestrator, reads each under the size cap and the read
+ * budget, and sums them. A transcript over the cap or past the budget, or one that cannot be read, is counted in
+ * `skipped` (files, bytes), so the section says the figures leave it out instead of a silent undercount.
+ * @param {{ rows?: object[], files?: { file: string, session?: string, main?: boolean, size: number }[],
+ *   readLines: (file: string) => Iterable<string>, maxFile: number, budget: number }} x
+ */
+function wasteFromTranscripts({ rows, files, readLines, maxFile, budget }) {
+  const orchestrators = new Set();
+  for (const r of rows ?? []) if (r?.event === 'session' && r.orchestrator === true && r.session_id) orchestrators.add(r.session_id);
+  const parts = [];
+  const skipped = { files: 0, bytes: 0 };
+  let bytes = 0;
+  for (const f of files ?? []) {
+    if (!f?.main || !orchestrators.has(f.session)) continue;
+    const size = Number(f.size) || 0;
+    if (size > maxFile || bytes + size > budget) {
+      skipped.files++;
+      skipped.bytes += size;
+      continue;
+    }
+    try {
+      parts.push(analyzeWaste(readLines(f.file)));
+      bytes += size;
+    } catch {
+      // error-ignored: an unreadable transcript is left out of the sum and counted as skipped
+      skipped.files++;
+      skipped.bytes += size;
+    }
+  }
+  return { ...sumWaste(parts), skipped };
+}
+
 /** The "Waste" section of ravenseat cost: each category with its rounds and cache read, the share, the baseline. */
 function wasteLines(w, label = '') {
-  if (!w || !w.rounds) return [];
+  const head = `Waste${label ? ` (${label})` : ''}: orchestrator rounds that repeat or fix a failed call (counts only, no message text):`;
+  const leftOut = w?.skipped?.files
+    ? `  left out: ${w.skipped.files} orchestrator transcript(s), ${fmt(w.skipped.bytes)} bytes (over the size cap or read budget, or unreadable)`
+    : null;
+  if (!w || !w.rounds) return leftOut ? [head, leftOut] : [];
   const share = (w.total.rounds / w.rounds) * 100;
   const out = [
-    `Waste${label ? ` (${label})` : ''}: orchestrator rounds that repeat or fix a failed call (counts only, no message text):`,
+    head,
     `  total       ${fmt(w.total.rounds)} of ${fmt(w.rounds)} rounds (${round1(share)} %), cache read ${fmt(w.total.cacheRead)} of ${fmt(w.cacheRead)}`,
   ];
   for (const k of WASTE_CATEGORIES) {
@@ -1520,6 +1562,7 @@ function wasteLines(w, label = '') {
   }
   const g = Object.entries(w.guards).sort((a, b) => b[1] - a[1]);
   if (g.length) out.push(`  guard denies: ${g.map(([k, c]) => `${k} ${c}`).join(', ')}`);
+  if (leftOut) out.push(leftOut);
   const wb = w.waits?.before;
   const wa = w.waits?.after;
   if (wb && wa && wb.waits + wa.waits)
@@ -1542,6 +1585,7 @@ module.exports = {
   taskEfficiencyLines,
   analyzeWaste,
   sumWaste,
+  wasteFromTranscripts,
   wasteLines,
   NOT_MEASURED,
   usageNotMeasured,
