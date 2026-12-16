@@ -196,3 +196,38 @@ describe('PULSE-IDLE-1: pulse-check names a review task with no agent that jams 
     expect(parked.run('pulse-check').out).not.toMatch(/JAMMED/);
   });
 });
+
+// E2E-DEFERRED-1 (KS-S23 rest): TOKEN-5's said-once filter on the real pulse path (pulseCheck.mjs PS.apply wiring; the
+// pure rule is lib/pulseSaid.js, unit file lib/__tests__/pulseSaid.test.ts). Fails when the pulse no longer passes its
+// items through PS.apply.
+describe('E2E-DEFERRED-1: pulse-check says an unchanged CONFLICTS line once (PS.apply wiring)', () => {
+  const lines = (out: string) => out.split(/\r?\n/);
+  const conflicts = (out: string) => lines(out).filter((l) => l.startsWith('CONFLICTS:'));
+  const unchanged = (out: string) => lines(out).filter((l) => l.startsWith('Unchanged:'));
+
+  it('run twice: the second run leaves the line out and shows one Unchanged line; --full shows it again', () => {
+    const p = project([task('A'), task('B')]);
+    // Both track branches change the same line of README.md: a predicted conflict between A and B.
+    const repo = path.join(p.folder, 'repo');
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() });
+    for (const id of ['A', 'B']) {
+      g(['checkout', '-q', '-b', `queue/${id}`, 'main']);
+      fs.writeFileSync(path.join(repo, 'README.md'), `from ${id}\n`);
+      g(['commit', '-q', '-am', `feat: ${id}`]);
+    }
+    g(['checkout', '-q', 'main']);
+
+    const first = p.run('pulse-check').out;
+    expect(conflicts(first), first).toHaveLength(1);
+    expect(unchanged(first), first).toEqual([]);
+
+    const second = p.run('pulse-check').out;
+    expect(conflicts(second), second).toEqual([]);
+    expect(unchanged(second), second).toHaveLength(1);
+    expect(unchanged(second)[0]).toMatch(/^Unchanged: 1 conflict, 0 inspections /);
+
+    const full = p.run('pulse-check', '--full').out;
+    expect(conflicts(full), full).toHaveLength(1);
+    expect(unchanged(full), full).toEqual([]);
+  });
+});
