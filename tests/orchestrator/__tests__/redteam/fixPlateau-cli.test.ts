@@ -15,7 +15,20 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { project, task, tmp } from './project';
+
+const req = createRequire(import.meta.url);
+const GE = req('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+/** The evidence store's entries of a data folder, as receive and merge read them. */
+const storeOf = (folder: string): Record<string, unknown>[] => GE.readStore(GE.storeFile(folder)).entries;
+/** The time log's gateLayer rows of one layer (GATE-COUNT-2). */
+const layerRows = (log: string, layer: string) =>
+  (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l))
+    .filter((r) => r.event === 'gateLayer' && r.layer === layer);
 
 /** A quick gate that is red wherever lib/A.ts exists (A's worktree), green elsewhere. Same output every run. */
 function redForA() {
@@ -226,6 +239,27 @@ describe('RCV-1: a receive gate that is not a real red', () => {
     expect(fs.existsSync(path.join(String(A().review_package), '00-package.md'))).toBe(true);
     // The probe got the fork point of the track, as gates.mjs gives a quick gate command.
     expect(fs.readFileSync(path.join(probeDir, 'base'), 'utf8')).toBe(p.g(['rev-parse', 'main']));
+    // KS-S7-REST-1 (writer side): the deferral is in ravenseat's store for this task and tip, and its time log row is there.
+    const tip = String(A().gate_check?.tip);
+    expect(storeOf(p.folder).filter((e) => e.kind === 'deferred' && e.task === 'A' && e.sha === tip)).toHaveLength(1);
+    expect(layerRows(p.env.QUEUE_TIME_LOG as string, 'deferral')).toHaveLength(1);
+  }, 240_000);
+
+  // KS-S7-REST-1 (GATE-COUNT-2 review L1, the writer side): a deferral the store refuses is no deferral: no time log row,
+  // the NOTE line, and receive says the task merges solo (merge runs the gate).
+  it('a deferral the evidence store cannot take: the NOTE line, no deferral row, the solo line', () => {
+    const g = modeGate('green');
+    const probe = path.join(tmp('rcv1-probe-'), 'probe.cjs');
+    fs.writeFileSync(probe, "console.log('test:changed: FULL: lib/A.ts reaches a core file (0.1 s)');\n");
+    const { p } = setup({ receiveChecks: { wideProbe: `node "${probe}"` } }, [g.command]);
+    // A folder where the store file goes: every write to it fails, every read finds no entries.
+    fs.mkdirSync(GE.storeFile(p.folder), { recursive: true });
+    const r = p.run('receive', 'A');
+    expect(r.out).toMatch(/GATE DEFERRED: A's quick gate would be wide/);
+    expect(r.out).toContain("NOTE: the deferral of A's quick gate could not be recorded in the evidence store; merge will run the gate.");
+    expect(layerRows(p.env.QUEUE_TIME_LOG as string, 'deferral')).toEqual([]);
+    expect(r.out).not.toMatch(/BATCH GATE DECIDES/);
+    expect(r.out).toMatch(/MERGE GATE DECIDES: A's quick gate was deferred \(wide\).*\(no waiver in the evidence store\)/);
   }, 240_000);
 
   it('a narrow pick runs the quick gate as before', () => {
@@ -322,6 +356,9 @@ describe('RCV-1: a receive gate that is not a real red', () => {
     expect(r.out).toContain('RESUME A-r1 (fix)');
     expect(A().gate_check).toMatchObject({ ok: false });
     expect(A().gate_check?.state).toBeUndefined();
+    // KS-S7-REST-1 (writer side): mode off writes no waiver of any kind and no deferral row.
+    expect(storeOf(p.folder).filter((e) => e.kind === 'deferred' || e.kind === 'wait-gave-up')).toEqual([]);
+    expect(layerRows(p.env.QUEUE_TIME_LOG as string, 'deferral')).toEqual([]);
   }, 240_000);
 });
 
@@ -355,6 +392,10 @@ describe('RCV-1 fix round 1 (M3): a gate run that did not complete', () => {
     expect(fs.existsSync(path.join(scratch, 'prompt-A-r1.md'))).toBe(false);
     expect(A().status).toBe('review');
     expect(A().gate_check).toMatchObject({ state: 'timeout', ok: null, timed_out: true, exit: 3 });
+    // KS-S7-REST-1 (GATE-WAIT-1 security review L1, the writer side): receive's own store entry for the wait, on this tip.
+    const waits = storeOf(p.folder).filter((e) => e.kind === 'wait-gave-up');
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toMatchObject({ task: 'A', sha: A().gate_check?.tip, state: 'timeout', ok: null, ran: false, writer: 'orchestrator' });
     // V2 (review P1-9): the reason names the budget the wait ran to, never "gateQueue.maxWaitMin (0 min)".
     const isLog = (f: string) => /gates-[^\\/]*-A\.log$/.test(f);
     const logs = [

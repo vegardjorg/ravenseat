@@ -440,6 +440,9 @@ function recordDeferral(o, record) {
   });
 }
 
+/** The longest recordWaitGaveUp waits for the evidence lock (GATE-WAIT-1 light review L1). */
+const WAIT_GAVE_UP_APPEND_MS = 5_000;
+
 /**
  * GATE-WAIT-1: a receive gate whose wait for a gate queue slot or the evidence lock gave up (waitGaveUp) leaves no
  * evidence entry, and batch merge reads waivers only from the store (lib/batchMerge.js receiveWaived, B2). So receive
@@ -459,7 +462,10 @@ function recordWaitGaveUp(id, gateCheck, why) {
     time: new Date().toISOString(), by: 'receive', writer: GE.WRITER, sha: tip, kind: BM.WAIT_GAVE_UP_KIND, state: 'timeout',
     ok: null, ran: false, task: String(id), gate_setup: GE.setupHash(CONFIG.gates), commands: [...commands], reason: String(why),
   };
-  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) }))
+  // GATE-WAIT-1 light review L1: the wait that gave up may have been for this same evidence lock, so a second full
+  // lockWaitMs would stall receive again for a write that likely fails too. A short wait; missing, merge runs the gate.
+  const waitMs = Math.min(GE.lockWaitMs(CONFIG), WAIT_GAVE_UP_APPEND_MS);
+  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs }))
     console.log(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
 }
 
