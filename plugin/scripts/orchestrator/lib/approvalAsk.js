@@ -536,6 +536,18 @@ function spendOnce(ownerSpend, key, spent) {
  */
 function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
+  if (!lineOwnerCall(call, o, protectedPaths)) return false;
+  const { raw } = splitSaid((call.args ?? []).map(String));
+  return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
+}
+
+/**
+ * OWNER-LINE-3: true when this call is an owner call the line can pass: every condition of recordedOwnerAnswer except
+ * the line itself (an owner-answer command, every --by exactly owner, no ask-<n>, no bulk decide, no protected-file
+ * grant, and a readable --owner-said value that is no run-time word). Only such a call gets the stale-line deny; any
+ * other keeps its dialog.
+ */
+function lineOwnerCall(call, o, protectedPaths = []) {
   const name = String(call.name ?? '');
   if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
@@ -550,8 +562,158 @@ function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
     const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
     if (v != null && SC.isBuiltWord(v)) return false;
   }
-  const { raw } = splitSaid(args);
-  return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
+  if (callIds(call).unreadable) return false; // ids the guard cannot read: the call keeps its dialog
+  return splitSaid(args).raw != null;
+}
+
+/** OWNER-LINE-3 r1 (S-M1): an id word (T-1, KS-S5-REST-1, TOKEN-POLL-HINT): a letter first, at least one hyphen. */
+const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+$/;
+/** Flags whose value is free text, never an id the call acts on. */
+const FREE_TEXT_FLAGS = new Set([
+  '--reason', '--answer', '--note', '--text', '--title', '--detail', '--context', '--message', '--choice',
+  '--recommendation', '--if-yes', '--if-no', '--mission',
+]);
+
+/** The ids of an add --json value (`id` of the task, a list, or tasks[]), or null when it does not parse. */
+function jsonIds(value) {
+  try {
+    const j = JSON.parse(value);
+    const tasks = Array.isArray(j) ? j : j && typeof j === 'object' ? [j, ...(Array.isArray(j.tasks) ? j.tasks : [])] : [];
+    const out = [];
+    for (const t of tasks) {
+      if (t == null || typeof t !== 'object' || t.id == null) continue;
+      if (typeof t.id !== 'string' || !ID_TOKEN.test(t.id.trim())) return null;
+      out.push(t.id.trim());
+    }
+    return out;
+  } catch {
+    return null; // error-ignored: unread ids, so the call keeps its dialog
+  }
+}
+
+/**
+ * OWNER-LINE-3 r1 (S-M1): the ids an owner call acts on (lower case: positional words and flag values that are id words,
+ * every --ids piece, the ids of add --json), its other positional words, and unreadable: true when an id is known only
+ * at run time, an --ids piece is no id word (a range, `all`) or a --json value does not parse. Never throws.
+ */
+function callIds(call) {
+  try {
+    const name = String(call.name ?? '');
+    const args = splitSaid((call.args ?? []).map(String)).args.map(String);
+    const ids = new Set();
+    const words = [];
+    let unreadable = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      let flag = null;
+      let val = null;
+      if (a.startsWith('--')) {
+        const eq = a.indexOf('=');
+        if (eq > 0) [flag, val] = [a.slice(0, eq), a.slice(eq + 1)];
+        else {
+          flag = a;
+          const next = args[i + 1];
+          if (next != null && !String(next).startsWith('-')) [val, i] = [String(next), i + 1];
+        }
+      } else if (a.startsWith('-')) continue;
+      else val = a;
+      if (val == null || FREE_TEXT_FLAGS.has(flag) || flag === '--by' || flag === '--set-by') continue;
+      if (SC.isBuiltWord(val)) {
+        unreadable = true;
+        continue;
+      }
+      if (flag === '--json') {
+        const found = name === 'add' ? jsonIds(val) : [];
+        if (found == null) unreadable = true;
+        else for (const id of found) ids.add(id.toLowerCase());
+        continue;
+      }
+      for (const p of val.split(',').map((s) => s.trim()).filter(Boolean)) {
+        if (ID_TOKEN.test(p)) ids.add(p.toLowerCase());
+        else if (flag === '--ids') unreadable = true;
+        else if (!flag) words.push(p.toLowerCase());
+      }
+    }
+    return { name: name.toLowerCase(), ids: [...ids], words, unreadable };
+  } catch {
+    return { name: '', ids: [], words: [], unreadable: true }; // error-ignored: fail closed, the call keeps its dialog
+  }
+}
+
+/** The whole words of an owner line, lower case (ids keep their hyphens). */
+function lineTokens(text) {
+  return new Set(
+    String(text ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9_-]+/)
+      .map((t) => t.replace(/^-+|-+$/g, ''))
+      .filter(Boolean),
+  );
+}
+
+/** r2 (S2-L1): the command words an owner line can name: the owner-answer commands and a few more the queue knows. */
+const LINE_VERBS = new Set([...OWNER_ANSWER_COMMANDS, 'cancel', 'merge', 'receive', 'drop', 'unpark', 'hold', 'release']);
+
+/**
+ * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
+ * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
+ * number). False when the ids cannot be read. A quoted line about T-1 never passes a call on Q-9.
+ */
+function lineNamesCall(text, call) {
+  const c = callIds(call);
+  if (c.unreadable) return false;
+  const tokens = lineTokens(text);
+  // r2 (S2-L1): a line that names command words covers only those commands ("approve T-1" never passes park T-1).
+  const verbs = [...tokens].filter((t) => LINE_VERBS.has(t));
+  if (verbs.length && !verbs.includes(c.name)) return false;
+  if (c.ids.length) return c.ids.every((id) => tokens.has(id));
+  if (c.name && tokens.has(c.name)) return true;
+  return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
+}
+
+/** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
+const lineMode = (value) => (String(value ?? '').trim().toLowerCase() === 'ask' ? 'ask' : 'strict');
+
+/** lineMode of a value or a reader; a reader that throws is the default (strict). */
+function modeOf(value) {
+  try {
+    return lineMode(typeof value === 'function' ? value() : value);
+  } catch {
+    return 'strict'; // error-ignored: the safe default stands
+  }
+}
+
+/**
+ * OWNER-LINE-3: why a line owner call did not pass: 'none' (no newest owner line readable), 'stale' (not the newest
+ * line), 'unnamed' (the newest line does not name the call's ids) or 'spent'.
+ */
+const STALE_WHY = {
+  none: 'no newest owner chat line could be read (a newer owner message may still wait in the input queue)',
+  stale: "its --owner-said is not the owner's newest chat line",
+  unnamed: "the owner's newest chat line does not name what this call acts on",
+  spent: 'the owner line was already used for this same call',
+};
+
+/**
+ * OWNER-LINE-3: the deny for owner calls whose line is missing, stale, unnamed or spent (strict). r1 (S-M1): it never
+ * tells the agent to copy the owner's words; it says the call needs the owner's own line naming its ids, asked in chat.
+ */
+function staleLineDeny(found) {
+  const calls = found.map(({ call, why }) => {
+    const ids = callIds(call).ids.map((id) => id.toUpperCase());
+    const shown = [NAMES.CLI_NAME, call.name, ...ids.slice(0, 3)].join(' ');
+    return `\`${shown}\`: ${STALE_WHY[why]}`;
+  });
+  const named = [...new Set(found.flatMap(({ call }) => callIds(call).ids.map((id) => id.toUpperCase())))];
+  const what = named.length ? `names ${named.slice(0, 6).join(', ')}` : 'names this step';
+  return {
+    decision: 'deny',
+    rule: 'owner-line-stale',
+    reason:
+      `OWNER LINE GUARD: ${[...new Set(calls)].join('; ')}. It would ask the owner in a dialog, which stops the work until they answer. ` +
+      `This call needs the owner's own chat line that ${what}. Ask the owner in chat and leave the step until they answer; ` +
+      'never reuse an older owner line or one about other ids.',
+  };
 }
 
 /**
@@ -1025,6 +1187,9 @@ function dataWordsLine(command, platform = process.platform) {
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * o: ask, queueWork (queueWorkOn), boardPort, tipOf(id), platform, ownerLine (the owner's latest chat message, or a
  * reader), ownerSpend(key) (true only on first use). Without ownerLine and ownerSpend no owner call passes.
+ * ownerLineMode (OWNER-LINE-3, the hidden row approvals.ownerLine, a value or a reader): 'strict' (missing = the
+ * default) denies a line owner call whose line is missing, stale or spent with { decision: 'deny', rule:
+ * 'owner-line-stale' }; 'ask' keeps the dialog.
  */
 function overrideFinding(command, o = {}) {
   if (typeof o.ownerLine === 'function') {
@@ -1104,6 +1269,7 @@ function findingOf(
     queueWork = false,
     ownerLine = null,
     ownerSpend = null,
+    ownerLineMode = undefined,
     spent = new Map(),
     protectedPaths = [],
   } = {},
@@ -1118,6 +1284,7 @@ function findingOf(
   const used = new Set();
   let passed = 0;
   let lineOnlyPassed = false;
+  const stale = [];
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
@@ -1129,10 +1296,20 @@ function findingOf(
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
       const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
       const key = line ? `${line.key}\u0000${callKey(call)}` : null;
-      if (line && !used.has(key) && recordedOwnerAnswer(call, o, line.text, protectedPaths) && spendOnce(ownerSpend, key, spent)) {
+      const matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths);
+      // OWNER-LINE-3 r1 (S-M1): the line must also name every id the call acts on.
+      const named = matches && lineNamesCall(line.text, call);
+      if (named && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
         if (!covering) lineOnlyPassed = true;
+        continue;
+      }
+      // OWNER-LINE-3: a line owner call whose line is missing, stale or spent is denied with the fix (strict, the
+      // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
+      // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog.
+      if (mayPass && modeOf(ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths)) {
+        stale.push({ call, why: !line ? 'none' : !matches ? 'stale' : !named ? 'unnamed' : 'spent' });
         continue;
       }
       if (!covering) continue;
@@ -1162,6 +1339,7 @@ function findingOf(
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
+  if (stale.length) return staleLineDeny(stale);
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
@@ -1299,16 +1477,6 @@ function ownerSaidSplit(argv) {
 /** How much of the transcript's end the guard reads for the owner's latest message (a cut start line is skipped). */
 const OWNER_LINE_TAIL = 1024 * 1024;
 
-/** The text blocks of a message's content joined with a space (a string is itself); images and tool results add nothing. */
-function textBlocks(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
-    .map((c) => c.text)
-    .join(' ');
-}
-
 /**
  * The owner's latest chat message in a transcript's JSONL text (the rule of clients/claude/ownerPending.js), or null,
  * also when a newer owner message still waits in the input queue (fail closed). Pure.
@@ -1317,10 +1485,91 @@ function ownerLineOf(jsonlText) {
   return ownerAnswerOf(jsonlText)?.text ?? null;
 }
 
+/** OWNER-LINE-3 (FR-102): how a subagent hand-back can read when it arrives as a turn of its own. */
+const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
+
+/**
+ * OWNER-LINE-3 (FR-102): the owner's words of a human-shaped row, or null when the row is Claude Code's own: a task
+ * notification, a hand-back (<agent-message>, "Another Claude session sent a message"), a teammate message, a loop
+ * prompt, a meta or scheduled turn, or nothing but system reminders. Such a row arrives as a user turn and was read as
+ * the owner's newest message, so a call that quoted the real newest line fell through to a dialog.
+ * r1 (S-L1): a hand-back's plain text ("[Subagent hand-back]", "Another Claude session sent a message") can also be
+ * pasted by the owner, so it is not skipped (an older line would stay the newest): it gives BLIND, no line known.
+ */
+const BLIND = Symbol('blind');
+/** r3 (H1): a text block that is one system reminder as a whole (Claude Code adds it as a block of its own). */
+const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
+/** r3 (H1): a row that is one system block from its first tag to its last (lib/clients/claude/entries.js, the tags). */
+const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
+/** r2: any system tag, open or close. */
+const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|system-reminder)\b/i;
+
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * r3 (M1): the away loop's prompt, the pulse-check call alone: `[Run] [`][npx] [<cli>] pulse-check --flag [value] ...[`][.]`.
+ * Flags and their values only, so no owner word fits in it.
+ */
+const PULSE_CALL =
+  `(?:run\\s+)?(\`?)(?:npx\\s+)?(?:${escapeRe(NAMES.CLI_NAME)}\\s+)?pulse-check(?:\\s+--[a-z][\\w-]*(?:[ =][^\\s\`-][^\\s\`]*)?)*\\1\\.?`;
+let loopForms = null;
+/**
+ * r3 (M1): the whole-row loop prompt forms: the rescue pulse prompt word for word (lib/rescuePulse.js loopLines, its
+ * end, checklist and scratchpad as patterns), the pulse-check call alone, and a /loop line with either. Built once;
+ * when rescuePulse.js cannot load, only the call forms are known (the rescue prompt then counts as owner words: a deny).
+ */
+function loopPromptForms() {
+  if (loopForms) return loopForms;
+  let rescue = null;
+  try {
+    const MARK = (s) => `\u0001${s}\u0001`;
+    const { prompt } = require('./rescuePulse.js').loopLines({ now: 0, hours: 1, cli: NAMES.CLI_NAME, checklist: MARK('C'), scratch: MARK('S') });
+    rescue = escapeRe(prompt)
+      .replace(escapeRe(` --scratchpad ${MARK('S')}`), '(?: --scratchpad [^`\\n]+)?')
+      .replace(escapeRe(MARK('C')), '[^\\n]+?')
+      .replace(escapeRe('1970-01-01T01:00Z'), '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z');
+  } catch {
+    rescue = null; // error-ignored: the rescue prompt is then not known as a loop prompt (fail closed)
+  }
+  const one = rescue ? `(?:${rescue}|${PULSE_CALL})` : PULSE_CALL;
+  loopForms = new RegExp(`^\\s*(?:/loop\\s+\\d+[smhd]\\s+)?${one}\\s*$`, 'i');
+  return loopForms;
+}
+/** r3 (M1): a loop prompt is a whole row in a known loop form that runs pulse-check --until; anything else is no loop prompt. */
+const isLoopRow = (text) => /--until\b/.test(text) && loopPromptForms().test(text);
+
+/** The text blocks of a message's content (a string is one block); images and tool results add nothing. */
+function blockList(content) {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text);
+}
+
+/**
+ * r3: the owner's words of a row's content: null when the row is Claude Code's own (only reminder blocks, one system
+ * block as a whole, or a loop prompt as a whole); BLIND when it holds a system tag anywhere else (H1: text between or
+ * around system blocks is never salvaged as owner words, a hand-back body can forge close tags) or opens like a plain
+ * hand-back; else the row's text without its whole reminder blocks.
+ */
+function rowWords(content) {
+  const blocks = blockList(content);
+  // r4 (M1): each block on its own: a whole reminder or a whole system block is Claude Code's; any other block is the
+  // owner's, or BLIND when it also holds a system tag. The greedy whole match never spans two blocks.
+  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
+  if (blocks.length && !kept.length) return null; // only system reminders and system blocks
+  if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
+  const text = kept.join(' ');
+  if (isLoopRow(text)) return null;
+  if (HANDBACK_TEXT.test(text)) return BLIND;
+  return text;
+}
+
+function ownerWords(e, content) {
+  if (e.isMeta === true || e.turnOrigin === 'task_notification' || e.turnOrigin === 'scheduled') return null;
+  return rowWords(content);
+}
+
 /** ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`. */
 function ownerAnswerOf(jsonlText) {
-  const E = require('./clients/index.js').clientFor().entries;
-  const system = (t) => typeof t === 'string' && (E.isSystemMessage(t) || E.isLoopPrompt(t));
   let last = null;
   let key = null;
   const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
@@ -1335,13 +1584,16 @@ function ownerAnswerOf(jsonlText) {
     }
     if (!e || typeof e !== 'object' || e.isSidechain === true) continue;
     if (e.type === 'queue-operation') {
-      if (system(e.content)) continue;
+      // r2 (S2-M1): only a row that is wholly Claude Code's own is skipped; owner words in it count as waiting.
+      if (typeof e.content === 'string' && rowWords(e.content) === null) continue;
       if (e.operation === 'enqueue') waiting += 1;
       else if ((e.operation === 'dequeue' || e.operation === 'remove') && waiting) waiting -= 1;
       continue;
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      last = textBlocks(e.message?.content);
+      const words = ownerWords(e, e.message?.content);
+      if (words == null) continue;
+      last = words;
       key = keyOf(e, line);
       waiting = 0;
     } else if (
@@ -1349,12 +1601,15 @@ function ownerAnswerOf(jsonlText) {
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      last = textBlocks(e.attachment.prompt);
+      const words = ownerWords(e.attachment, e.attachment.prompt);
+      if (words == null) continue;
+      last = words;
       key = keyOf(e, line);
       if (waiting) waiting -= 1;
     }
   }
-  return waiting || last == null ? null : { text: last, key };
+  // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
+  return waiting || last == null || last === BLIND ? null : { text: last, key };
 }
 
 /** The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws. */

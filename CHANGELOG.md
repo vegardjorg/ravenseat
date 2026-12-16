@@ -37,6 +37,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
 - The owner dialog for `apply --file` and `decide --apply` shows the file's short sha256, and `--digest <hex>` makes the command refuse a file changed after the dialog.
 - A hand process kill in the main session (taskkill, Stop-Process, kill <pid>) and a redirect into a file are now turned back at once with the way around instead of waiting in a permission dialog, in PowerShell too; every such deny names the hidden switch guards.promptShape that turns it off.
+- An owner call now passes on your chat line only when that line is your newest and names every id the call acts on; a stale, used or unnamed line is refused with text instead of a permission dialog, and hand-backs, task notifications and system reminders no longer count as your newest line.
 
 ### Added
 - Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
