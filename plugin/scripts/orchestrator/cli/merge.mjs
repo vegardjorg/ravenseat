@@ -55,6 +55,7 @@ import * as BLOCKS from './merge/blocks.mjs';
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
+const ME = require('./lib/mergedExit.js');
 
 // Exported from here before the split; kept so the import path stays.
 export { controlFileLines, outsideCliLines } from './merge/receiveChecks.mjs';
@@ -81,16 +82,18 @@ export async function cmdMerge() {
   if (!ran) return;
   // WAIT-EXIT-1: a merge that landed but stopped at the done step (open wiring or review items) is not a failed merge. It
   // says MERGED first and ends with its own action code, so a caller that reads exit 1 as "nothing landed" is not misled.
-  if (!ran.res.ok && ran.res.stop?.step === 'done' && containsCommit(ran.trackTip, `refs/heads/${BASE}`)) {
+  // The decision is pure (lib/mergedExit.js, unit tested); the git check (is the tip in base) runs only for a stop at done.
+  const landed = () => containsCommit(ran.trackTip, `refs/heads/${BASE}`);
+  if (ME.landedWithStepsLeft({ ok: ran.res.ok, stopStep: ran.res.stop?.step, landed })) {
     console.log(`MERGED ${ran.id}: ${ran.short(ran.trackTip)} is in ${BASE}; open items stop done (exit ${MERGED_ACTION_EXIT}, action needed, not a failed merge).`);
     const realExit = process.exit;
-    process.exit = (code) => realExit(code === 1 || code === undefined ? MERGED_ACTION_EXIT : code);
+    process.exit = (code) => realExit(ME.mergedExitCode(code));
   }
   afterMerge(ran);
 }
 
 /** WAIT-EXIT-1: the exit code of a merge that landed with steps left (done and fill not run); documented in the exit code table. */
-export const MERGED_ACTION_EXIT = 19;
+export const MERGED_ACTION_EXIT = ME.MERGED_ACTION_EXIT;
 
 // The smaller commands (merge/blocks.mjs), named here so queue.mjs's dispatch finds them in this file.
 

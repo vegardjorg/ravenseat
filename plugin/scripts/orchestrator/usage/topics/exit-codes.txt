@@ -1,6 +1,7 @@
 Exit codes: 0 ok, 1 error, 3 empty queue (state), 4 the daily budget is used up (next, start), 5 night pause (next,
-start), 19 merge landed with steps left (MERGED is printed first; open wiring or review items stopped done: close them, then merge <id> --resume),
-75 only with QUEUE_WAIT_EXIT75=1 or a STALLED wait: RUNNING (gates, receive, merge) now exits 0 and prints the Next line, 6 the orchestrator is in windDown (next, start, fill) or the queue has changed since the preview
+start), 6 the orchestrator is in windDown (next, start, fill) or the queue has changed since the preview
 (--expect-changed), 7 the machine is full (the load guard; next, start, fill), 13 ACTION
 (pulse-check; 2 is its usage error), 15 the queue is drained (pause --drain; next, start, fill; resume lifts it),
-17 the orchestrator pulse is stale (pulse-check --stale), 18 another orchestrator is active (run --once).
+17 the orchestrator pulse is stale (pulse-check --stale), 18 another orchestrator is active (run --once),
+19 merge landed with steps left (MERGED is printed first; open wiring or review items stopped done: close them, then merge <id> --resume),
+75 only with QUEUE_WAIT_EXIT75=1 or a STALLED wait: RUNNING (gates, receive, merge) now exits 0 and prints the Next line.

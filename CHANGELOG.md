@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - 18 more scope, catalog and intake settings are retired and always on at their defaults (the reuse, new folder and dependency notes, the catalog doctor row, plan links, excerpt, stack facts and dependency rows, not-building matches, the mission's tools block and the triage rule numbers); a config that still sets one gets one doctor INFO line.
 - In soft lock mode, two tasks that own the same program source file in a protected code folder (such as scripts/orchestrator/) now run at once with a SOFT LOCK note; instruction, hook and config files stay hard locks, and locks.hard can still make a source file hard.
 - A long gates, receive or merge call that is still running now exits 0 with the RUNNING line (QUEUE_WAIT_EXIT75=1 keeps exit 75), a merge that landed with open wiring prints MERGED first and exits 19, and a guessed command such as runs, stop or hold names the real command or choices.
+- A `gates` call without one mode and a `handover write` without --from now name the right form in one line, and the exit code list reads in number order.
 
 ### Fixed
 - `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.

@@ -295,6 +295,35 @@ function undoHint(ravenseat = 'ravenseat') {
   return `Undo the last queue edit. To take a merged task back out: ${ravenseat} undo <id>.`;
 }
 
+/** The gates flags that take a value, so the value is no stray word (gates.mjs's usage block lists them). */
+const GATES_VALUE_FLAGS = ['--track', '--log', '--timeout-sec', '--cwd', '--in', '--base', '--track-base', '--track-tip', '--class'];
+const GATES_MODES = ['--quick', '--full', '--precheck', '--delta'];
+
+/**
+ * TOKEN-7: the first line of a wrong `gates` call (not one mode), naming the right form in one line; gates.mjs prints
+ * its usage block below it. Two modes: give one. A stray word (most often a task id): it goes after --in. No mode: the
+ * modes in one line, --precheck first (a track's check).
+ */
+function gatesUsageHint(args = [], ravenseat = 'ravenseat') {
+  const modes = GATES_MODES.filter((m) => args.includes(m));
+  if (modes.length > 1) return `gates: ${modes.join(' and ')} are ${modes.length} modes; give one, for example ${ravenseat} gates ${modes[0]}.`;
+  const stray = args.find((x, i) => !String(x).startsWith('-') && !GATES_VALUE_FLAGS.includes(args[i - 1]));
+  if (stray !== undefined) return `gates: "${stray}" is no flag; a task goes after --in: ${ravenseat} gates ${modes[0] ?? '--precheck'} --in ${stray}.`;
+  return `gates: give one mode: ${ravenseat} gates --precheck (a track's cheap checks), --quick, --full, --delta or --health.`;
+}
+
+/**
+ * TOKEN-7: the usage error of `handover write` without --from, in one line. `rest`: the words after `handover write`.
+ * A bare word is taken as the file the caller meant (the exact form back); --text gets the reason (the note's text
+ * comes from a file); otherwise the form with what it does.
+ */
+function handoverWriteHint(rest = [], ravenseat = 'ravenseat') {
+  if (rest.includes('--text')) return `handover write takes a file, not --text: write the text to a file, then ${ravenseat} handover write --from <file> [--append].`;
+  const file = rest.find((x) => !String(x).startsWith('-'));
+  if (file !== undefined) return `Use: ${ravenseat} handover write --from ${file}${rest.includes('--append') ? ' --append' : ''} (the file goes after --from).`;
+  return `Use: ${ravenseat} handover write --from <file> [--append] (the file replaces the note; --append adds it at the end).`;
+}
+
 /** Every word ravenseat accepts as a command: the queue commands, the aliases, the scripts and help. */
 function knownCommands(scripts = []) {
   return [...QUEUE_COMMANDS, ...Object.keys(ALIASES), ...scripts, 'help'];
@@ -317,5 +346,7 @@ module.exports = {
   INTENTS,
   intentHint,
   undoHint,
+  gatesUsageHint,
+  handoverWriteHint,
   knownCommands,
 };

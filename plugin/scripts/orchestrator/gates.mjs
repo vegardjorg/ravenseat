@@ -229,6 +229,8 @@ if (args.includes('--health')) {
   process.exit(0);
 }
 if ([quick, full, precheck, delta].filter(Boolean).length !== 1) {
+  // TOKEN-7: the right form in one line first (lib/cliHelp.js gatesUsageHint), then the full usage block.
+  console.error(require('./lib/cliHelp.js').gatesUsageHint(args, require('./lib/projectRoot.js').cliCommand()));
   console.error(
     'use: gates.mjs --quick|--full [--thorough] [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder> | --in <task-id>] [--clean]\n' +
       '     gates.mjs --delta [--log <file>] [--timeout-sec <n>] [--evidence] [--cwd <folder>]   (tests/docs only since a green full run)\n' +
