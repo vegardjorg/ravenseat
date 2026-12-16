@@ -11,12 +11,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 type Task = { id: string; title?: string; mission?: string; class?: string; done_when?: string; owned_files?: string[]; reads?: string[]; waiting_on?: string[]; status?: string };
 
@@ -93,7 +88,7 @@ describe('queue.mjs: add records the named protected files, no Q-<id>-FILES (GRA
     try {
       const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
         cwd: folder,
-        env: childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+        env: cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -167,7 +162,7 @@ describe('queue.mjs: an add from a queue/ track branch registers no question (L2
     const repo = join(folder, 'repo');
     const wt = join(folder, 'wt');
     mkdirSync(repo);
-    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnvNoGit() });
     git(repo, 'init', '-q', '-b', 'main');
     git(repo, 'config', 'user.email', 'test@example.invalid');
     git(repo, 'config', 'user.name', 'test');
@@ -189,7 +184,7 @@ describe('queue.mjs: an add from a queue/ track branch registers no question (L2
       [QUEUE_MJS, 'add', '--json', JSON.stringify({ id: 'TR-P1', title: 'Fix CI', mission: 'Change .github/workflows/ci.yml.' })],
       {
         cwd: wt,
-        env: childEnv({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+        env: cleanEnvNoGit({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       },
