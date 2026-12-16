@@ -4,7 +4,7 @@
 // Why: a long decide list (more than GROUP_AT items) read as one card after another, so the owner lost the overview
 // (HMS chat style review, OQ-GROUP). Past GROUP_AT the list is grouped under theme headings (a question's category, or
 // the kind of card), each theme a table "Nr | Id | What | Recommendation"; a theme whose items all have the same
-// recommendation says it once above the table. The numbers are the list's own (decide-last-list.json), so an answer
+// recommendation says it once above the table. A delivery's door and blast radius (MS-1) stay under its row. The numbers are the list's own (decide-last-list.json), so an answer
 // by number still maps to the id the owner saw. Also here: the optional "Why now" line of an owner question
 // (OQ-WHYNOW), and the two closing lines of a bulk answer, "Applied: …" and "Still open: …" (OQ-PARTIAL-ECHO).
 //
@@ -101,8 +101,25 @@ function groupedLines(items, { width = Infinity } = {}) {
     out.push('', `${g.theme} (${g.items.length})`);
     if (g.shared) out.push(cutTo(`  Recommendation for all ${g.items.length}: ${g.shared}`, width));
     out.push(row('Nr', 'Id', 'What', 'Recommendation'));
-    for (const x of g.items) out.push(row(x.nr, x.id, x.title ?? '', g.shared ? SHARED : recommendationOf(x)));
+    for (const x of g.items) {
+      out.push(row(x.nr, x.id, x.title ?? '', g.shared ? SHARED : recommendationOf(x)));
+      out.push(...dangerLines(x, width));
+    }
   }
+  return out;
+}
+
+/**
+ * A delivery's door and blast radius (MS-1) and each reviewer who disagrees, right under its table row, as the card
+ * shows them (cli/decide.mjs itemLines): the table must never hide a one-way door from an owner who answers "all".
+ */
+function dangerLines(x, width = Infinity) {
+  const d = x?.danger;
+  if (!d) return [];
+  const pad = '       ';
+  const out = [];
+  out.push(cutTo(`${pad}${d.badge ? `${d.badge}. ` : ''}${d.text ?? ''}`.trimEnd(), width));
+  for (const r of Array.isArray(d.disagree) ? d.disagree : []) out.push(cutTo(`${pad}${r}`, width));
   return out;
 }
 
@@ -134,6 +151,7 @@ module.exports = {
   recommendationOf,
   groupItems,
   groupedLines,
+  dangerLines,
   whyNowOf,
   answerEchoLines,
 };

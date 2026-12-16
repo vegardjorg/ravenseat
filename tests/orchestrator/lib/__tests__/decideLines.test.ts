@@ -120,6 +120,21 @@ describe('groupedLines (OQ-GROUP)', () => {
     for (const r of rows) expect(r.endsWith(DL.SHARED)).toBe(true);
   });
 
+  it("a delivery's door and blast radius (MS-1) and a disagreeing reviewer stay visible right under its row", () => {
+    const danger = { badge: 'One-way door', text: 'Blast radius: data (the track says)', disagree: ['Reviewer: two-way, local'] };
+    const withDanger = [...items.slice(0, 6), { ...proposal(7, 'T-9'), danger }];
+    const out = DL.groupedLines(withDanger);
+    const row = out.findIndex((l: string) => /^ {2}7 +\| T-9 /.test(l));
+    expect(row).toBeGreaterThan(-1);
+    expect(out[row + 1]).toBe('       One-way door. Blast radius: data (the track says)');
+    expect(out[row + 2]).toBe('       Reviewer: two-way, local');
+    // Without a badge only the text; a narrow width cuts the line.
+    const plain = DL.groupedLines([{ ...proposal(1, 'T-1'), danger: { text: 'Blast radius: module', disagree: [] } }]);
+    expect(plain).toContain('       Blast radius: module');
+    const narrow = DL.groupedLines([{ ...proposal(1, 'T-1'), danger: { badge: 'One-way door', text: 'z'.repeat(200), disagree: [] } }], { width: 60 });
+    expect(narrow.find((l: string) => l.includes('One-way door')).length).toBeLessThanOrEqual(60);
+  });
+
   it('the columns line up over all tables; a narrow width cuts What and Recommendation, never Nr or Id', () => {
     const out = DL.groupedLines(items);
     const bars = out.filter((l: string) => l.startsWith('  ') && l.includes(' | ')).map((l: string) => l.indexOf(' | '));
