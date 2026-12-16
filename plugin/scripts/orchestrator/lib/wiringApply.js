@@ -512,6 +512,7 @@ function autoWireStep(c) {
       return { kind: 'skip', reason: 'the state file does not parse' };
     }
     const action = AU.decideWire(task, { mode, tip: c.trackTip, memory, protectedPaths: c.config?.protectedPaths });
+    if (action) require('./autonomyLog.js').recordDecisions(c.folder, [{ step: 'wire', task: id, head: action.headSha ?? c.trackTip, kind: action.kind, reason: action.reason ?? (action.kind === 'wire' ? null : 'already tried on this tip'), outcome: action.kind === 'wire' ? `apply ${action.items.length} item(s)` : null }], { mode });
     if (!action) return { kind: 'noop', reason: 'no open item' };
     for (const m of action.manual ?? []) log(`${tag} ${m.id}: by hand (${m.reason}).`);
     if (action.kind !== 'wire') {

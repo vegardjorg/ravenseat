@@ -239,6 +239,8 @@ if (command === 'init') {
   (await import('./cli/sync.mjs')).cmdSync();
 } else if (command === 'rescue') {
   (await import('./cli/rescuePulse.mjs')).cmdRescue();
+} else if (command === 'autonomy') {
+  (await import('./cli/autonomy.mjs')).cmdAutonomy();
 } else if (command === 'pulse-check' && a.includes('--stale')) {
   // STALL-1: the stall watch (read-only stale check, the scheduled stale tick, the printed schedule lines).
   (await import('./cli/stallWatch.mjs')).cmdStallWatch();
