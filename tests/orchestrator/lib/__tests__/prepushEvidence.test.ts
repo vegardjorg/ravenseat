@@ -64,6 +64,11 @@ describe('verdict with the push proof (CIPROOF-PREPUSH-1: one proof per tip)', (
   it('a missing or red full/CI proof: the pre-push run never blocks beside it (that proof is the next step)', () => {
     for (const verdict of ['missing', 'red']) expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: { verdict, proof: null } })).toMatchObject({ state: 'after-proof', blocked: false });
   });
+  it('push.fullGateAsk off: a missing or red proof stops nothing, so the record still decides (no unproven push)', () => {
+    const off = { push: { ...cfg.push, fullGateAsk: false } };
+    for (const verdict of ['missing', 'red']) expect(PE.verdict({ cfg: off, evidence: null, sha: TIP, proof: { verdict, proof: null } })).toMatchObject({ state: 'missing', blocked: true });
+    expect(PE.verdict({ cfg: off, evidence: null, sha: TIP, proof: { verdict: 'green', proof: 'ci' } })).toMatchObject({ state: 'covered', blocked: false });
+  });
   it('gates off keeps the old rule, and without a proof the record decides as before', () => {
     expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: { verdict: 'off', proof: null } })).toMatchObject({ state: 'missing', blocked: true });
     expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: null })).toMatchObject({ state: 'missing', blocked: true });
