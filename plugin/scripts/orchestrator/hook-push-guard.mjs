@@ -469,8 +469,10 @@ function trackingDeny(cwd, k, branch) {
       spent('git log --name-only');
       return unread('the push guard ran out of time');
     }
-    // core.quotepath off: a path with a space or a non-ASCII letter comes back as it is, not quoted (HF-6).
-    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'log', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
+    // core.quotepath off: a path with a space or a non-ASCII letter comes back as it is, not quoted (HF-6). -z: a name
+    // with a quote, a backslash or a control character is C-quoted even then ("secret/a\"b"), which no private path
+    // matched; NUL-separated names come back exactly as they are (Test-speed-RV1).
+    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,
@@ -483,7 +485,8 @@ function trackingDeny(cwd, k, branch) {
     }
     if (r.error) return unread(/ENOBUFS|maxBuffer/i.test(`${r.error.code ?? ''} ${r.error.message}`) ? 'the list is too long' : 'git could not run');
     if (r.status !== 0) return unread('git could not read the commits');
-    const files = [...new Set(String(r.stdout ?? '').split(/\r?\n/).filter(Boolean))];
+    // With -z git ends each name with NUL; the newline it puts between commits leads the next commit's first name.
+    const files = [...new Set(String(r.stdout ?? '').split('\0').map((f) => f.replace(/^\n+/, '')).filter(Boolean))];
     const cache = require('./lib/repoVisibility.js').readCache(dataFolder(), { any: true });
     return require('./lib/queueShare.js').denyReason({ files, cfg: k, cache });
   } catch (e) {

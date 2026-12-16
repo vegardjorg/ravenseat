@@ -70,7 +70,9 @@ const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md
 const ONLY_READ_WORDS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'git']);
 const NEUTRAL_WORDS = new Set(['cd', 'pwd', 'echo', 'true', 'cut', 'tr', 'nl']);
 const GIT_ONLY_READS = new Set(['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files']);
-const WRITING_FLAG = /^(?:--output|--pre(?:=|$)|--pre-glob|--hostname-bin|-O|--open-files-in-pager)/;
+// CLW-1 review L1: also the flags that run a program a config names (git --ext-diff, --textconv; rg --search-zip). The
+// deny list stays a mistake guard; the allow-list of lib/controlFiles.js onlyReads (FR-8) is not exported yet.
+const WRITING_FLAG = /^(?:--output|--pre(?:=|$)|--pre-glob|--hostname-bin|-O|--open-files-in-pager|--ext-diff|--textconv|--search-zip)/;
 
 /**
  * Fix round 1 (security M2): an output redirection left after the harmless ones are taken out, read here and not only

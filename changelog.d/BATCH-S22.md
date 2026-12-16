@@ -1,0 +1,1 @@
+- Fixed: board tips keep their screen-reader text current and a help popup's text is read when it opens; a Codex or Antigravity task shows no stale cost on the board; the push guard also catches a private file whose name holds a quote or a control character.

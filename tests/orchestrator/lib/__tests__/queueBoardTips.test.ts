@@ -167,6 +167,24 @@ describe('tip', () => {
     expect(shown()).toBe(false);
   });
 
+  it('TIP-1 review L1: the aria-description the tip set follows a changed data-tip; an own one is left alone', () => {
+    const c = document.getElementById('c')!;
+    c.focus();
+    expect(c.getAttribute('aria-description')).toBe('Charlie tip');
+    document.getElementById('d')!.focus();
+    c.setAttribute('data-tip', 'Charlie new');
+    // A pointer focus shows no tip, but the description is current all the same.
+    fire('pointerdown', c);
+    c.focus();
+    expect(shown()).toBe(false);
+    expect(c.getAttribute('aria-description')).toBe('Charlie new');
+    const own = document.getElementById('a')!;
+    own.setAttribute('aria-description', 'author text');
+    vi.advanceTimersByTime(1000);
+    own.focus();
+    expect(own.getAttribute('aria-description')).toBe('author text');
+  });
+
   it('tipAttrs gives data-tip-id for a registry key and data-tip for text', () => {
     expect(T.tipAttrs('stat.window')).toEqual({ 'data-tip-id': 'stat.window' });
     expect(T.tipAttrs('12 Dec: $24.10')).toEqual({ 'data-tip': '12 Dec: $24.10' });
@@ -197,6 +215,19 @@ describe('toggletip', () => {
     expect(popup.isConnected).toBe(false);
     expect(button.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(button);
+  });
+
+  it('TIP-1 review L2: opening reads the text once through the polite live region; closing empties it', () => {
+    const button = T.toggletip('stat.window', { label: 'Statistics' });
+    document.body.append(button);
+    button.click();
+    const live = document.getElementById('board-tip-live')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent).toBe('');
+    vi.advanceTimersByTime(50);
+    expect(live.textContent).toContain(T.HELP_TEXTS['stat.window'].tip);
+    button.click();
+    expect(live.textContent).toBe('');
   });
 
   it('a second click and a click outside close it; extra nodes go into the popup', () => {

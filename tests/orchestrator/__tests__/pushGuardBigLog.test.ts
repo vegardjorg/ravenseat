@@ -75,6 +75,23 @@ describe('push guard: the tracking deny on a big or unreadable history', () => {
     expect(out?.permissionDecisionReason).toMatch(/privatePaths: secret\/key\.txt/);
   }, 90_000);
 
+  // Test-speed-RV1: git C-quotes a name with a quote even with core.quotepath off; the -z list reads it as it is.
+  it('denies a private path whose name git would C-quote, over two commits', () => {
+    const r = bigRepo(1);
+    const blob = r.g(['hash-object', '-w', '--stdin'], 'y\n');
+    const inner = r.g(['mktree'], `100644 blob ${blob}\ta"b.txt\n`);
+    const tree = r.g(['mktree'], `040000 tree ${inner}\tsecret\n`);
+    const head = r.g(['rev-parse', 'main']);
+    // The premise: the second commit adds only the quoted name, and git prints it C-quoted.
+    r.g(['update-ref', 'refs/heads/main', r.g(['commit-tree', tree, '-p', head, '-m', 'quoted'])]);
+    // The first commit is on the remote already, so the push carries the second one only.
+    r.g(['update-ref', 'refs/remotes/origin/main', head]);
+    expect(r.g(['-c', 'core.quotepath=off', 'log', '-1', '--format=', '--name-only', '--diff-filter=A'])).toBe('"secret/a\\"b.txt"');
+    const out = r.push();
+    expect(out?.permissionDecision).toBe('deny');
+    expect(out?.permissionDecisionReason).toContain('privatePaths: secret/a"b.txt)');
+  }, 90_000);
+
   it('denies, with "could not read", when git cannot read the commits', () => {
     const r = bigRepo(2);
     // Take the root tree object away: rev-parse still works, git log --name-only fails.

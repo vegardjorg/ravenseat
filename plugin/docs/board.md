@@ -951,9 +951,13 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
 - Tips and toggletips (`board/tips.js`, `board/helptexts.js`): to give an element a short hover and focus tip, add
   `data-tip="text"` (data-driven text) or `data-tip-id="<room>.<thing>"` (a key in `HELP_TEXTS`); `tipAttrs(idOrText)`
   gives either for `el()` or the SVG helper, and SVG elements work too. The tip shows after 400 ms of hover, at once on
-  keyboard focus, can be hovered, and Escape hides it without moving focus. For longer help, or help with buttons,
+  keyboard focus, can be hovered, and Escape hides it without moving focus. A tip on an element that takes no focus
+  (an SVG bar, a `<span>`) shows on hover only: keyboard and touch users never see it, so the same information must
+  also be reachable another way (a focusable trigger, a toggletip, the chart's summary or a table). A focusable trigger
+  also carries its tip as `aria-description`, kept current on every focus. For longer help, or help with buttons,
   use `toggletip(id, { label, extra })`: a "?" button that opens a small non-modal popup with the entry's `tip`,
-  `more.text`, a button per `more.settings` key, the `extra` nodes and "More in the help" when the entry has `help`. A new
+  `more.text`, a button per `more.settings` key, the `extra` nodes and "More in the help" when the entry has `help`; its
+  text is read once through a polite live region, since focus stays on the button. A new
   entry goes at the end of `HELP_TEXTS` (one block per track): `'stat.thing': { tip: '…' }`, plain text, at most about 200
   characters in `tip`. `helpText(id)` reads an entry; `hideTips()` hides both.
 - `a11y.js`, `performance.js`, `graph.js`, `plan.js` and `mascot.js`: shared helpers and views with their own
