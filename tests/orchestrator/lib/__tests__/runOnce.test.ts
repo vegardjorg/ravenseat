@@ -80,6 +80,14 @@ describe('lib/supervisor.js (ravenseat run --once, SEAM-5)', () => {
   });
 });
 
+describe('run --once runs no pulse-check step (HF2-PULSE, B2d)', () => {
+  it('its output was never read, so its auto receive, auto batch and RUN notices are not run or spent by a tick', () => {
+    const src = fs.readFileSync(path.join(path.dirname(QUEUE_MJS), 'cli', 'runOnce.mjs'), 'utf8');
+    expect(src).not.toMatch(/runStep\(\s*\[\s*'pulse-check'/);
+    expect(src).toMatch(/runStep\(\s*\[\s*'deliveries', '--json'\]/);
+  });
+});
+
 describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12)', () => {
   const launch = { launch: ['node', 'launch.mjs'], launchRoles: ['track'] };
   const load = () => import('../../../../plugin/scripts/orchestrator/cli/runOnce.mjs');

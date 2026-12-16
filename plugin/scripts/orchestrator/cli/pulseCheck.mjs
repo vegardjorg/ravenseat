@@ -303,8 +303,43 @@ function deliveryItems(queue, scratch, found = findDeliveries(queue)) {
   );
 }
 
+/**
+ * HF2-PULSE (B1b): the tasks among `ids` whose track-result.md since the start is not a delivery (lib/logic/monitor.js
+ * reportNotDelivery: a heading first, status=BLOCKED, a draft), as a Map id -> { path, first, status }. Such a report
+ * gets no RECEIVE line, so the SILENT and ENDED lines name it instead. Never throws.
+ */
+function notDeliveredReports(queue, ids) {
+  const out = new Map();
+  for (const id of ids ?? []) {
+    try {
+      const o = (queue.tasks ?? []).find((t) => t.id === id);
+      const r = o ? require('./lib/logic/monitor.js').reportNotDelivery(o, trackReport(o).report) : null;
+      if (r) out.set(id, r);
+    } catch {
+      // error-ignored: that task keeps its plain line
+    }
+  }
+  return out;
+}
+
+/** The words for a report that is not a delivery (notDeliveredReports). */
+function notDeliveryText(r) {
+  return (
+    `its track-result.md is not a delivery (first line "${r.first}"${r.status ? `, status=${r.status}` : ''}; a delivery ` +
+    'starts with RESULT status=DONE or PARTIAL), so no RECEIVE line comes and it holds its slot and files'
+  );
+}
+
+/** The next step for such a track: read the report, then receive it as written or start a new round. */
+function notDeliveryNext(id, r) {
+  return (
+    `read ${r.path ?? 'its track-result.md'}; if the track has ended, ${CLI} receive ${id} (it reads the report as written), ` +
+    `else ${CLI} resume ${id} --reason context (or ${CLI} set ${id} waiting)`
+  );
+}
+
 /** Tracks no agent took and silent tracks, with the next command each. */
-function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = findGone(queue), drop = new Set(), waiting = new Set(), rows = null } = {}) {
+function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = findGone(queue), drop = new Set(), waiting = new Set(), rows = null, badReports = new Map() } = {}) {
   const none = findWithoutAgent(queue).map((x) =>
     x.prepared
       ? `NO AGENT ${x.id}: round ${x.round} prepared ${L.ageText(x.age_ms)} ago, no agent started it. ` +
@@ -324,8 +359,10 @@ function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = f
   // JAM-9: a silent track the sweep resumed, or that waits in the gate queue (1e), has its own line instead.
   const silent = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id)).map(
     (x) =>
-      `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min). ` +
-      `Next: ${CLI} explain ${x.id}, then ${CLI} resume ${x.id} --reason context (or ${CLI} set ${x.id} waiting)` +
+      `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min)` +
+      (badReports.has(x.id)
+        ? `, and ${notDeliveryText(badReports.get(x.id))}. Next: ${notDeliveryNext(x.id, badReports.get(x.id))}`
+        : `. Next: ${CLI} explain ${x.id}, then ${CLI} resume ${x.id} --reason context (or ${CLI} set ${x.id} waiting)`) +
       (x.snapshot ? `. Evidence: ${x.snapshot}` : ''),
   );
   // SPINNING (lib/trackSpin.js): busy without real work for limits.spinMin minutes. A line to look at, never a stop.
@@ -363,8 +400,18 @@ function endedItems(queue) {
     if (asked && (registered.length < total || !registered.length)) continue;
     const branch = o.branch ?? branchFor(o.id);
     const count = String(gitRead(['rev-list', '--count', `${BASE}..refs/heads/${branch}`]) ?? '').trim();
-    if (!/^\d+$/.test(count) || Number(count) > 0) continue;
+    if (!/^\d+$/.test(count)) continue;
     const outcome = AT.current(o)?.outcome ?? 'ended';
+    if (Number(count) > 0) {
+      // HF2-PULSE (B1b): commits, but a report that is not a delivery: no RECEIVE line comes, so this one names it.
+      const bad = notDeliveredReports(queue, [o.id]).get(o.id);
+      if (bad)
+        out.push({
+          id: o.id,
+          line: `ENDED ${o.id}: running, but every attempt has ended (${outcome}) and ${notDeliveryText(bad)}. Next: ${notDeliveryNext(o.id, bad)}`,
+        });
+      continue;
+    }
     out.push({
       id: o.id,
       line: `ENDED ${o.id}: running, but every attempt has ended (${outcome}) and ${branch} has no commits ahead of ${BASE}, so receive refuses it. ` +
@@ -505,6 +552,9 @@ function drainedItems(queue) {
  * (lib/pulseRuns.js, WAIT-PULSE).
  */
 function runItems() {
+  // HF2-PULSE (B2e): a pulse-check run from a track worktree is not the orchestrator's: it shows the lines but marks
+  // nothing said, so the orchestrator's own pulse still gets each RUN line once.
+  if (fromTrackWorktree()) return PR.finishedRuns(FOLDER, { said: PR.readSaid(FOLDER), cli: CLI }).items.map((x) => x.line);
   return PR.runItems(FOLDER, { cli: CLI });
 }
 
@@ -732,6 +782,19 @@ function stuckFacts(queue, { scratch = null, found = null, silent = [], gate = {
   };
 }
 
+/**
+ * HF2-PULSE (B2a): the track tips a receive or merge run gates, read as lib/waitMode.js trackTipsOf reads them (each
+ * positional word of keyArgs that can be a task id, `<branchPrefix><id>`, null when git has no such branch). [] for
+ * any other command, so its key stays as it was.
+ */
+function runTips(command, args) {
+  if (command !== 'receive' && command !== 'merge') return [];
+  return require('./lib/waitMode.js')
+    .keyArgs(command, args)
+    .filter((w) => typeof w === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(w))
+    .map((id) => String(gitRead(['rev-parse', '--verify', '-q', `refs/heads/${PREFIX}${id}^{commit}`]) ?? '').trim() || null);
+}
+
 /** What the sweep acts with: wait-mode runs, a detached command, a short command, the queue lock and the time log. */
 function sweepDeps() {
   const W = require('./lib/waitMode.js');
@@ -742,9 +805,19 @@ function sweepDeps() {
     startRun(command, args) {
       const head = spawnSync('git', ['-C', MAIN_TREE, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
       const sha = head.status === 0 ? String(head.stdout).trim() : null;
-      // The same key the orchestrator's own call gets (command, arguments, folder, commit), so it attaches to this run.
-      const key = W.runKey({ command, args, cwd: MAIN_TREE, sha });
+      // HF2-PULSE (B2a): the track tips read once, as the manual path (lib/waitMode.js main) reads them, for the key and
+      // for the run's meta. Without keyCwd and tips in the meta a later receive on a moved tip could not find this run
+      // as stale (staleRuns, cli/merge/receiveChecks.mjs staleClaimStopped) and stopped on ALREADY RECEIVING instead.
+      const tips = runTips(command, args);
+      // The same key the orchestrator's own call gets (command, arguments, folder, commit, tips), so it attaches to this run.
+      const key = W.runKey({ command, args, cwd: MAIN_TREE, sha, trackTips: tips });
+      const extra = { keyCwd: MAIN_TREE, sha, tips, linked: false };
+      // As the manual path: a live run of the same receive on a tip that has moved since is stopped first.
+      for (const x of W.staleRuns({ folder: W.runsFolder(FOLDER), command, args, keyCwd: MAIN_TREE, tips, sha })) {
+        W.stopRun({ folder: W.runsFolder(FOLDER), id: x.id, reason: `superseded: tip is now ${x.now}` });
+      }
       const run = W.startOrAttach({
+        extra,
         folder: W.runsFolder(FOLDER),
         command,
         args,
@@ -1222,6 +1295,7 @@ function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(), deps
   const W = require('./lib/waitMode.js');
   const d = {
     state: (run) => W.runState(W.runsFolder(FOLDER), run, { now }),
+    queue: () => read(),
     output: (run) => PR.runOutput(FOLDER, run),
     mark: (run, sizes) => PR.markShown(FOLDER, run, sizes),
     ...(deps ?? {}),
@@ -1235,12 +1309,17 @@ function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(), deps
     try {
       let state = AU.readState(FOLDER);
       if (state == null) return none; // does not parse: autoReceiveStep says so, nothing is ended here (fail closed)
+      // HF2-PULSE (B2e): the task as queue.json has it now, read once under the lock and after the run has ended. The
+      // pulse's own read is from before: a receive that ended after it had the task still running there, so a clean
+      // receive was ended as "not in review" for good.
+      let live = null;
       for (const e of open(state)) {
         if (heldIds.has(e.task_id)) continue; // PULSE-HOLD-1: a held task's run is ended once the hold is lifted
         const run = e.run ? d.state(e.run) : { missing: true };
         if (run?.running) continue;
         const out = e.run && run?.done && run.exit === 0 ? d.output(e.run) : null;
-        const task = (queue.tasks ?? []).find((o) => o.id === e.task_id) ?? null;
+        live ??= d.queue() ?? queue;
+        const task = (live.tasks ?? []).find((o) => o.id === e.task_id) ?? null;
         const fin = AU.receiveFinish(e, run, { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now });
         if (!fin) continue;
         state = AU.withEntry(state, { ...e, ...fin.patch });
@@ -1921,7 +2000,10 @@ export function cmdPulseCheck() {
   const recvEnd = autoReceiveEndStep(seen, { heldIds });
   // GATE-AUTO-RECV: before the sweep, so the sweep sees the receive run it started (and starts no second one).
   const autoRecv = autoReceiveStep(seen, { found, scratch });
-  const sweep =stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
+  // HF2-PULSE (B1b): a silent track whose report is not a delivery gets a SILENT line that names the report; the sweep
+  // does not resume it by itself (the report may say why it stopped).
+  const badReports = notDeliveredReports(seen, silentAll.map((x) => x.id));
+  const sweep = stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll: silentAll.filter((x) => !badReports.has(x.id)), gate, args });
   // BM-AUDIT-2 (P1-1): one reader of the evidence store for the auto batch's count and the MERGE BATCH item (read once,
   // and only when one of them needs it); both get this pulse's queue, so neither reads queue.json again.
   const entries = evidenceReader();
@@ -1947,7 +2029,7 @@ export function cmdPulseCheck() {
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
   // line already names keeps that line only.
-  const hung = hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows });
+  const hung = hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows, badReports });
   const earlier = new Set([...hung, ...sweep.items].flatMap((l) => String(l).split(': ')[0].split(/[\s,]+/)));
   const ended = endedItems(seen).filter((x) => !earlier.has(x.id));
   const endedIds = new Set(ended.map((x) => x.id));
@@ -1992,7 +2074,9 @@ export function cmdPulseCheck() {
   const RI = require('./lib/reviewIdle.js');
   const idleShown = [];
   const notNamed = (l) => !named(l.split(' ')[1].replace(/:$/, '')) && !jammed.ids.has(l.split(' ')[1].replace(/:$/, ''));
-  const idleItems = RI.reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI, mergeHeld: !!L.mergeHoldOf(live), display: idleShown }).filter(notNamed);
+  // HF2-PULSE (B2e): the queue as it is after this tick's hold and unblock steps, as START and JAMMED read it: a task
+  // the tick parked or continued got an IDLE line for its old state before.
+  const idleItems = RI.reviewIdleItems(live, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI, mergeHeld: !!L.mergeHoldOf(live), display: idleShown }).filter(notNamed);
   // HF-FLOW-A: a held task that blocks waiting tasks, said once per state as a display line (lib/pulseSaid.js).
   let heldBlocks = [];
   try {
@@ -2018,7 +2102,7 @@ export function cmdPulseCheck() {
       const id = String(l).split(': ')[0].split(' ')[1];
       return !id || !named(id); // a holder another line names already (RECEIVE, WIRING ...) keeps that line only
     }),
-    ...(auto.active ? [] : batchItems(queue, { entries })),
+    ...(auto.active ? [] : batchItems(live, { entries })),
     ...conflictPulseItems({ queue }),
     ...autoAcceptItems(queue),
     ...inspectionItems(queue),

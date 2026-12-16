@@ -197,10 +197,34 @@ function startedWithoutAgent(
  * Does this report belong to the current start? One from before the start (the task was put back and filled again) says
  * nothing about the agent now, so it must not turn the warnings off. The same idea as assessDelivery.
  */
-function reportSinceStart(o, report) {
+function reportWrittenSinceStart(o, report) {
   if (!report) return false;
   const started = watchedSince(o);
   return !Number.isFinite(started) || report.mtimeMs > started;
+}
+
+/**
+ * Does this report end the watch on the track: written since the start and, when its text is known, a delivery
+ * (lib/logic/resume.js deliverySignal: the first line is RESULT status=DONE|PARTIAL). HF2-PULSE (B1b): a report with a
+ * heading first or status=BLOCKED gets no RECEIVE, so it must not turn the SILENT and SPINNING warnings off either: the
+ * track then held its slot and files with no line at all. A report object without text is judged by its time only.
+ */
+function reportSinceStart(o, report) {
+  if (!reportWrittenSinceStart(o, report)) return false;
+  return typeof report.text !== 'string' || !!require('./resume.js').deliverySignal(report.text);
+}
+
+/**
+ * HF2-PULSE (B1b): a report written since the start that is not a delivery (no RESULT status=DONE|PARTIAL first line),
+ * as { path, first, status } (first: its first non-empty line, cut; status: what a RESULT line elsewhere in it says, or
+ * null), so the pulse can name it. null for no report, an older one, one without text, or a delivery.
+ */
+function reportNotDelivery(o, report) {
+  if (!reportWrittenSinceStart(o, report) || typeof report.text !== 'string') return null;
+  if (require('./resume.js').deliverySignal(report.text)) return null;
+  const first = report.text.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? '';
+  const status = require('./results.js').parseResult(report.text)?.status ?? null;
+  return { path: report.path ?? null, first: cutText(first, 80), status };
 }
 
 /** A round is prepared or working: the last attempt has not ended (ravenseat receive and a close end it). */
@@ -277,7 +301,8 @@ function reservedWithoutAgent(
 function noAgentTracks(queue, { worktreeBranches, reportOf = () => null, rows = [], lastCommitMs, activityMs = null, now = Date.now() } = {}) {
   const first = startedWithoutAgent(queue, {
     worktreeBranches,
-    hasReport: (o) => reportSinceStart(o, reportOf(o)),
+    // Any report since the start, a delivery or not: an agent did run, so "no agent started" would be wrong.
+    hasReport: (o) => reportWrittenSinceStart(o, reportOf(o)),
     now,
   });
   const seen = new Set(first.map((x) => x.id));
@@ -558,6 +583,8 @@ module.exports = {
   noAgentMinFor,
   startedWithoutAgent,
   reportSinceStart,
+  reportWrittenSinceStart,
+  reportNotDelivery,
   reservedWithoutAgent,
   noAgentTracks,
   withoutAgentLines,

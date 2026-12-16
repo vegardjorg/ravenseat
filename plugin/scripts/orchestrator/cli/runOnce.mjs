@@ -1,7 +1,8 @@
 // =============================================================
 // cli/runOnce.mjs: `ravenseat run --once` stateless headless orchestrator tick (HL-0 & SEAM-5).
 //
-// Runs one bounded round: pulse -> receive deliveries -> optional --auto-merge -> fill (invoking tracks.launch).
+// Runs one bounded round: deliveries -> receive them -> optional --auto-merge -> fill (invoking tracks.launch). No
+// pulse-check step (HF2-PULSE): its automatic steps assume a reader of its output, and a tick has none.
 // Holds a single-tick lock (.lockRunOnce, the queue lock's token protocol; released on exit, SIGINT and SIGTERM), bounds
 // every step with a limit derived from the gate budget and ends the step's whole tree at it (lib/supervisor.js
 // runStepBounded, lib/treeRun.js), and never passes --force, --allow-partial or --by owner. merge.autoAgreed
@@ -116,11 +117,10 @@ export function cmdRunOnce() {
   };
 
   try {
-    // 1. Pulse (detect deliveries & status)
-    if (!dryRun) {
-      const pulse = runStep(['pulse-check'], TIMEOUTS.pulse);
-      if (pulse.timedOut) summary.errors.push('pulse-check timed out');
-    }
+    // 1. No pulse-check step (HF2-PULSE, B2d): its output was never read, yet it acted as if an orchestrator read it. Its
+    // auto receive held the claim the foreground receive below then hit (ALREADY RECEIVING), its RUN and auto-receive
+    // lines were marked said and lost, and its auto fix and auto batch ran past --auto-merge and tracks.autoMerge. The
+    // deliveries step finds what to receive; receive and fill run the stuck piggyback sweep themselves.
 
     // 2. Receive finished deliveries (running tasks whose branch has commits & a report)
     const deliv = runStep(['deliveries', '--json'], TIMEOUTS.pulse);
