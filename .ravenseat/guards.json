@@ -1141,6 +1141,66 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-28",
+      "title": "Common track text budget",
+      "explain": "The common track text stays under its char budget; a template edit trims what it adds.",
+      "kind": "gate",
+      "against": {
+        "signature": "f7ba73b1f12d",
+        "lesson": "node scripts/test-changed.mjs --gate: × Ravenseat's own instructions stay within a budget > the common track text (in every track's prompt) is under <n>,<n> chars <dur>"
+      },
+      "command": "npx vitest run tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts",
+      "task": "INSP-40",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-29",
+      "title": "No helper import in a unit test",
+      "explain": "The lint rule test-level/no-spawn-in-unit-tests stops a unit test that imports a shared helper.",
+      "kind": "gate",
+      "against": {
+        "signature": "495bb16326b0",
+        "lesson": "eslint: <n>:<line> error from '../../__tests__/helpers/ moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this f…"
+      },
+      "command": "npm run lint",
+      "task": "INSP-43",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-30",
+      "title": "Every cli module is dispatched",
+      "explain": "A new cli/ module needs its queue.mjs dispatch in the same delivery, or the dispatch test is red.",
+      "kind": "gate",
+      "against": {
+        "signature": "2c29b093019f",
+        "lesson": "node scripts/test-changed.mjs --gate: × the dispatch in queue.mjs > every cli/ module is used <dur>"
+      },
+      "command": "npx vitest run tests/orchestrator/__tests__/queueDispatch.test.ts",
+      "task": "INSP-44",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
