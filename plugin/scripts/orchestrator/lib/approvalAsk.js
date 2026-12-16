@@ -614,23 +614,42 @@ function outboundText(call, o, outboundPreview) {
   return `${shown}: a write to GitHub, from the main session. It ${require('./ghOutbound.js').dialogSummary(p)}`;
 }
 
-/** A JSON file's summary through sum (BOM stripped), or the fallback text when it cannot be read. */
+/**
+ * A JSON file's summary through sum (BOM stripped) and the short sha256 of the bytes it summed (APPLY-DIGEST-1: the
+ * `--digest` the command checks), or the fallback text when it cannot be read.
+ */
 function jsonFileText(file, sum, fallback) {
   try {
-    const t = require('node:fs').readFileSync(require('node:path').resolve(String(file)), 'utf8');
-    return sum(JSON.parse(t.charCodeAt(0) === 0xfeff ? t.slice(1) : t));
+    const OB = require('./opsBatch.js');
+    const bytes = require('node:fs').readFileSync(require('node:path').resolve(String(file)));
+    const r = OB.boundEntries(bytes, undefined);
+    return r.error ? fallback : `${sum(r.entries)} (file sha256 ${r.digest})`;
   } catch {
     return fallback;
   }
+}
+/**
+ * APPLY-DIGEST-1: what the dialog says about the binding between the shown content and the run. `s` = the reader's text
+ * (with "file sha256 <hex>" when it read the file), `given` = the call's --digest (opsBatch.digestArg).
+ */
+function digestText(s, given) {
+  // Anchored at the end: jsonFileText appends it there, so an answer text quoting the same words never counts.
+  const shown = / \(file sha256 ([0-9a-f]{12})\)$/.exec(s)?.[1] ?? null;
+  if (given === undefined)
+    return ` Not bound to this content: the command runs what the file holds when it runs${shown ? `; add --digest ${shown} to bind it` : ''}.`;
+  const g = String(given).trim().toLowerCase();
+  if (!/^[0-9a-f]{12,64}$/.test(g)) return ` The --digest value is not a sha256: the command will refuse.`;
+  if (shown && g.slice(0, shown.length) !== shown) return ` The file does not match --digest ${g.slice(0, 12)} now: the command will refuse.`;
+  return ` Bound by --digest ${g.slice(0, 12)}: the command refuses when the file no longer matches.`;
 }
 /** PERM-10: what a `decide --apply <file>` round approves (ids and answers cut to 40 characters, never a note). */
 const answerFileText = (file) =>
   jsonFileText(file, (j) => require('./queueDecisions.js').answerSummary(j), 'an answer file the guard could not read');
 /**
  * PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only).
- * Known limit (PERM-APPLY-1 review): the dialog reads the file when it asks and cli/decide.mjs cmdApply reads it again
- * when it runs (the same for `decide --apply`), so a write between the two runs what the owner did not see. Binding the
- * run to the shown content needs a digest the command checks (follow-up task APPLY-DIGEST-1, outside this module).
+ * APPLY-DIGEST-1: the dialog reads the file when it asks and cli/decide.mjs reads it again when it runs (the same for
+ * `decide --apply`). The text names the short sha256 of the bytes it read; with `--digest <hex>` the command refuses
+ * before anything runs when the file no longer matches (digestText says whether the call is bound).
  */
 const opsFileText = (file) =>
   jsonFileText(file, (j) => require('./opsBatch.js').opsSummary(j), 'an operations file the guard could not read');
@@ -653,7 +672,7 @@ function callText(call, o, tip, answersOf = answerFileText, opsOf = opsFileText)
     } catch {
       s = `an ${file ? 'operations' : 'answer'} file the guard could not read`;
     }
-    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.`;
+    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.${digestText(s, require('./opsBatch.js').digestArg(call.args ?? []))}`;
   }
   const what = {
     'override-flag': 'an override of a merge stop',

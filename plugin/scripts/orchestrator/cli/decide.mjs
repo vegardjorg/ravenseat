@@ -481,6 +481,29 @@ function runChild(p, { env = null } = {}) {
 }
 
 /**
+ * APPLY-DIGEST-1: the checked entries of the file named on the command line (apply --file, decide --apply), read ONCE as
+ * bytes, so the content checked against --digest is the content parsed (lib/opsBatch.js boundEntries). Exits 1 when
+ * refused, before anything runs.
+ */
+function readBoundFile(file) {
+  let bytes;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch (e) {
+    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
+    process.exit(1);
+  }
+  const OB = require('./lib/opsBatch.js');
+  const r = OB.boundEntries(bytes, OB.digestArg(a));
+  if (r.error) {
+    console.error(`Nothing applied: ${file}: ${r.error}.`);
+    process.exit(1);
+  }
+  if (!r.bound) console.log(`File sha256 ${r.digest} (not bound: --digest ${r.digest} refuses the run when the file changed).`);
+  return r.entries;
+}
+
+/**
  * `ravenseat decide --apply <file> --by owner` (PERM-10): the owner's answers of a whole /decide round in ONE call, so
  * the permission dialog comes once per round, not once per item. The file is JSON the skill writes with Write:
  * `[{ "id": "Q-1", "answer": "recommended" | "<option number or label>" | "<own words>", "note": "<text>" }]`; an id
@@ -496,15 +519,7 @@ function applyAnswers(j, queue) {
     console.error(`Usage: ${CLI} decide --apply <answers.json> --by owner   (the file: [{ "id": "Q-1", "answer": "recommended", "note": "..." }])`);
     process.exit(2);
   }
-  let entries;
-  try {
-    // A byte order mark (a PowerShell write) is dropped before parsing.
-    const text = fs.readFileSync(file, 'utf8');
-    entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  } catch (e) {
-    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
-    process.exit(1);
-  }
+  const entries = readBoundFile(file);
   // List numbers as ids map through the list decide printed last, refused when that list is stale (pickIds).
   if (Array.isArray(entries) && entries.some((e) => /^\d+$/.test(String(e?.id ?? '').trim()))) {
     const last = readLastList();
@@ -573,14 +588,7 @@ export function cmdApply() {
     console.error(`Usage: ${CLI} apply --file <ops.json> --by owner   (the file: [{ "op": "set", "id": "A-1", "status": "waiting" }, ...]; ${CLI} help apply)`);
     process.exit(2);
   }
-  let entries;
-  try {
-    const text = fs.readFileSync(file, 'utf8');
-    entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  } catch (e) {
-    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
-    process.exit(1);
-  }
+  const entries = readBoundFile(file);
   const OB = require('./lib/opsBatch.js');
   const { plan, errors } = OB.opsPlan(entries, knownIds(read()));
   if (errors.length) {

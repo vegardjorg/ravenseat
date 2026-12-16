@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Hardened
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
+- The owner dialog for `apply --file` and `decide --apply` shows the file's short sha256, and `--digest <hex>` makes the command refuse a file changed after the dialog.
 
 ## 0.30.0 (2026-12-16)
 

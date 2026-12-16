@@ -288,4 +288,83 @@ function afterRunLines(plan, entries, results, opts = {}) {
   return out;
 }
 
-module.exports = { OPS, STATUSES, MAX_OPS, opsPlan, opsSummary, newGroupId, undoKind, beforeRunLines, afterRunLines };
+// ---- Binding the run to the content the dialog showed (APPLY-DIGEST-1) -------------------------------------------------
+// The owner dialog (lib/approvalAsk.js) reads the file when it asks and the command reads it again when it runs. The dialog
+// shows a short sha256 of the file's bytes; `apply --file <f> --digest <hex>` and `decide --apply <f> --digest <hex>` read
+// the bytes once, refuse before anything runs when they no longer match, and parse those same bytes.
+
+/** The hex characters the dialog shows (and the fewest a --digest may give). */
+const DIGEST_SHOWN = 12;
+const DIGEST = /^[0-9a-f]{12,64}$/;
+
+/** The full sha256 (hex) of a file's bytes (a Buffer or a string). */
+function fileDigest(bytes) {
+  return require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+}
+
+/** The short digest the dialog shows. */
+const shortDigest = (bytes) => fileDigest(bytes).slice(0, DIGEST_SHOWN);
+
+/**
+ * Why the bytes do not match a given --digest, or null when they do. `given` = the flag's value (12 to 64 hex
+ * characters, any case: a prefix of the file's sha256). A missing or malformed value is refused, never ignored.
+ */
+function digestError(given, bytes) {
+  const g = typeof given === 'string' ? given.trim().toLowerCase() : '';
+  if (!DIGEST.test(g)) return `--digest must be ${DIGEST_SHOWN} to 64 hex characters (the sha256 the dialog showed)`;
+  const now = fileDigest(bytes);
+  return now.startsWith(g)
+    ? null
+    : `the file changed after the dialog showed it (--digest ${g.slice(0, DIGEST_SHOWN)}, the file is now ${now.slice(0, DIGEST_SHOWN)})`;
+}
+
+/**
+ * The --digest value in an argument list, `--digest <hex>` or `--digest=<hex>` (the last one wins): undefined when the
+ * flag is absent, '' when it is there without a value (refused by digestError, never read as absent).
+ */
+function digestArg(args) {
+  let out;
+  (args ?? []).forEach((x, i) => {
+    if (x === '--digest') out = typeof args[i + 1] === 'string' && !args[i + 1].startsWith('--') ? args[i + 1] : '';
+    else if (typeof x === 'string' && x.startsWith('--digest=')) out = x.slice('--digest='.length);
+  });
+  return out;
+}
+
+/**
+ * The entries of a batch or answer file from its bytes, checked against --digest first (`digest` = digestArg's value;
+ * undefined = no flag, the run is not bound). Returns { error } (nothing may run) or { entries, digest, bound }, where
+ * `digest` is the short sha256 of the same bytes.
+ */
+function boundEntries(bytes, digest) {
+  if (digest !== undefined) {
+    const why = digestError(digest, bytes);
+    if (why) return { error: why };
+  }
+  try {
+    const text = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : String(bytes);
+    // A byte order mark (a PowerShell write) is dropped before parsing.
+    const entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+    return { entries, digest: shortDigest(bytes), bound: digest !== undefined };
+  } catch (e) {
+    return { error: `not readable JSON (${e.message})` };
+  }
+}
+
+module.exports = {
+  digestArg,
+  boundEntries,
+  OPS,
+  STATUSES,
+  MAX_OPS,
+  opsPlan,
+  opsSummary,
+  newGroupId,
+  undoKind,
+  beforeRunLines,
+  afterRunLines,
+  DIGEST_SHOWN,
+  fileDigest,
+  shortDigest,
+  digestError,
+};
