@@ -397,7 +397,7 @@ function wideGateDeferred(o, { branch, tip: pinned = null }) {
       'The review package and the reviewers go on.',
   );
   const record = {
-    ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'pre-push gate',
+    ok: null, kind: 'quick', tip, at: new Date().toISOString(), ran: false, state: 'deferred', deferred: 'batch/pre-push gate',
     unverified: true, reason: over, estimate_s: plan.estimate.seconds, budget_s: plan.budgetSec, class: plan.cls,
     ...deferredSetup(commands),
   };
