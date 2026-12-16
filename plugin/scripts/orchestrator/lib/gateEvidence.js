@@ -689,7 +689,7 @@ function keepUnverified(dir, name, seal) {
   const to = path.join(dir, UNVERIFIED_NAME);
   try {
     fs.mkdirSync(to, { recursive: true });
-    fs.renameSync(path.join(dir, name), path.join(to, name));
+    require('./stateFile.js').renameWithRetry(path.join(dir, name), path.join(to, name));
     if (seal) FB.writeJson(path.join(to, `${name}.seal.json`), seal);
     const kept = fs.readdirSync(to).filter((n) => !n.endsWith('.seal.json') && !n.endsWith('.tmp')).sort();
     for (const n of kept.slice(0, Math.max(0, kept.length - UNVERIFIED_KEEP))) {
