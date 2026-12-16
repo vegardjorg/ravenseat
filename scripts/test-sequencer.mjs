@@ -10,7 +10,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONSISTENCY_TESTS, HEAVY_E2E_SEC, SLOW_LIST, shardEstimate, slowTimes, upperDrive } from './test-changed.mjs';
-import { isUnitFile } from './test-pools.mjs';
+// LOCAL-RISK-1 review: one E2E definition, the ratchet's (scripts/lib/e2eFiles.mjs: the vitest e2e include list, then
+// test-pools.mjs isUnitFile), so the local split and the E2E count can never drift apart.
+import { E2E_INCLUDE, globToRegex, isE2eFile as isE2eText } from './lib/e2eFiles.mjs';
+
+const E2E_INCLUDE_RE = E2E_INCLUDE.map(globToRegex);
 
 // TEST-EFF-2: the time table (slowTimes, shardEstimate) lives in test-changed.mjs, so its --list estimate and the shard
 // split below read the same times with no import cycle; re-exported here for test-phases.mjs and the tests.
@@ -130,7 +134,10 @@ export function riskTier(file, risk) {
   return 'core';
 }
 
-/** The test files under the E2E roots, repo-relative with forward slashes (node_modules and dot folders skipped). */
+/**
+ * The test files under the E2E roots that the e2e include list matches (scripts/lib/e2eFiles.mjs E2E_INCLUDE),
+ * repo-relative with forward slashes (node_modules and dot folders skipped).
+ */
 export function e2eCandidates(root = ROOT) {
   const out = [];
   const walk = (rel) => {
@@ -144,17 +151,17 @@ export function e2eCandidates(root = ROOT) {
       const p = `${rel}/${e.name}`;
       if (e.isDirectory()) {
         if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(p);
-      } else if (/\.test\.(ts|mjs)$/.test(e.name)) out.push(p);
+      } else if (/\.test\.(ts|mjs)$/.test(e.name) && E2E_INCLUDE_RE.some((re) => re.test(p))) out.push(p);
     }
   };
   for (const r of E2E_ROOTS) walk(r);
   return out.sort();
 }
 
-/** Is this file an E2E file (not in the unit pool, scripts/test-pools.mjs isUnitFile)? Reads the file. */
+/** Is this file an E2E file (scripts/lib/e2eFiles.mjs isE2eFile: the include list, then the unit pool)? Reads the file. */
 function isE2eFile(file, root) {
   try {
-    return !isUnitFile(file, fs.readFileSync(path.join(root, file), 'utf8'));
+    return isE2eText(file, fs.readFileSync(path.join(root, file), 'utf8'));
   } catch {
     return true; // error-ignored: an unreadable file is treated as E2E (vitest would put it there)
   }

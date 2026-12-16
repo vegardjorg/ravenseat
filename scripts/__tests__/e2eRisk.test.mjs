@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { e2eCandidates, globRegExp, parseRisk, riskExcludes, riskTier, heavyE2eLine } from '../test-sequencer.mjs';
 import FL from '../../plugin/scripts/orchestrator/lib/fullLevel.js';
+import { E2E_INCLUDE, globToRegex, listE2eFiles } from '../lib/e2eFiles.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -94,6 +95,16 @@ describe('LOCAL-RISK-1 A2: an E2E file the list does not name counts as core and
     expect(riskExcludes({ ...opts, env: { RAVENSEAT_FULL_E2E: '1' } }).files).toEqual([]);
     const off = JSON.stringify({ ...JSON.parse(fake.riskText), heavyCoreToCi: false });
     expect(riskExcludes({ ...opts, riskText: off }).files).toEqual([]);
+  });
+  // LOCAL-RISK-1 review L1: the local split uses the ratchet's E2E definition (scripts/lib/e2eFiles.mjs), so the two
+  // never drift apart: every candidate is on the include list, and every E2E file the ratchet counts is a candidate.
+  it('the candidates follow the e2e include list of scripts/lib/e2eFiles.mjs, and hold every file the ratchet counts', () => {
+    const all = e2eCandidates(ROOT);
+    const include = E2E_INCLUDE.map(globToRegex);
+    for (const f of all) expect(include.some((re) => re.test(f)), f).toBe(true);
+    const counted = listE2eFiles(ROOT);
+    expect(counted.length).toBeGreaterThan(0);
+    for (const f of counted) expect(all, f).toContain(f);
   });
   it('globs: * stays in one folder, ** crosses folders', () => {
     expect(globRegExp('a/*.test.ts').test('a/b.test.ts')).toBe(true);
