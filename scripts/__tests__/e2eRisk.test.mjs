@@ -53,7 +53,7 @@ describe('LOCAL-RISK-1 A2: an E2E file the list does not name counts as core and
   it('core wins over low and flow: security, guard, merge, lock, evidence, push, hook and store files are core', () => {
     for (const f of [
       'tests/orchestrator/lib/__tests__/settingsPermissionSync.test.ts',
-      'tests/orchestrator/lib/__tests__/costGuard.test.ts',
+      'tests/orchestrator/lib/__tests__/contextGuard.test.ts',
       'tests/orchestrator/lib/__tests__/setupMerge.test.ts',
       'tests/orchestrator/lib/__tests__/boardKeyHidden.test.ts',
       'tests/orchestrator/lib/__tests__/queueBoardServe.test.ts',
@@ -111,7 +111,7 @@ describe('LOCAL-RISK-1 A2: an E2E file the list does not name counts as core and
     expect(globRegExp('a/*.test.ts').test('a/x/b.test.ts')).toBe(false);
     expect(globRegExp('a/**/b.test.ts').test('a/b.test.ts')).toBe(true);
     expect(globRegExp('a/**/b.test.ts').test('a/x/y/b.test.ts')).toBe(true);
-    expect(globRegExp('**/*uard*.test.*').test('t/lib/costGuard.test.ts')).toBe(true);
+    expect(globRegExp('**/*uard*.test.*').test('t/lib/contextGuard.test.ts')).toBe(true);
   });
 });
 

@@ -673,17 +673,16 @@
     {
       "id": "B-5",
       "title": "Cost guard (costGuard)",
-      "explain": "Flags a task costing 3x its class average. Off (mode off), no catch acted on, and ravenseat cost shows the same outliers; retire candidate, owner question open.",
+      "explain": "Retired 2026-12-16 (GUARD-RETIRE-B5b; owner answer GUARD-REGISTRY-2-COST choice 1, 14.12): it was off (mode off), no catch was acted on, and ravenseat cost shows the same outliers. Its code (lib/costGuard.js, the hook-context.mjs wiring, cost-guard-statistics.mjs), the costGuard.mode and costGuard.factor settings, the doctor row and its tests are gone; quota handling in capacity and fill is unchanged.",
       "kind": "gate",
       "against": {
         "signature": null,
         "lesson": "a task costing three times its class average"
       },
       "command": null,
-      "fixture": "tests/orchestrator/lib/__tests__/costGuard.test.ts",
-      "task": null,
+      "task": "GUARD-RETIRE-B5b",
       "built": "2026-12-14",
-      "status": "active",
+      "status": "retired",
       "measures": {
         "runs": null,
         "redRuns": null,

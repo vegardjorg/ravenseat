@@ -98,7 +98,7 @@ so many small pushes cost money quietly. By default (`push.mode` `"owner"`) only
 
 Helper agents are optional reviewers on top of the fixed ones. The class is the floor: D and D+ always get their fixed
 reviewers, and the helpers only add to that. The reviewers for a task are worked out in one place,
-`lib/queueHelpers.js` (`reviewersForTask`); `receive`, the cost per task, the cost guard and the read guard all use it.
+`lib/queueHelpers.js` (`reviewersForTask`); `receive`, the cost per task and the read guard all use it.
 
 | Helper | What it does | Runs when (default) | On by default |
 |---|---|---|---|

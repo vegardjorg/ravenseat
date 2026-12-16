@@ -1,0 +1,1 @@
+Changed: The live cost notice for running tracks is retired, with its two settings and its doctor row; `ravenseat cost` shows the same costly tasks, and a config that still sets the keys keeps working.

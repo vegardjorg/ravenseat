@@ -42,15 +42,6 @@
 // Who is the orchestrator? The session that LAST ran `queue.mjs orchestrator pulse|start|fill` (seen in its own transcript)
 // while the cursor is active. The hook binds the cursor to the session by session_id. See contextGuard.orchestratorBinding.
 //
-// COST_GUARD: in the active orchestrator session the hook measures (at most every 10 min, COST_GUARD_INTERVAL_MIN overrides)
-// the usage of running tasks, the same way as `queue.mjs set <id> done` (usage from the agent transcripts,
-// queueLogic.sumCost). If a track passes FACTOR (3x) the average cost for its class (`queue.mjs cost --since 7d`; class from
-// the mission file; while the class has fewer than 3 such tasks, the task's own calibrated estimate), the owner gets a systemMessage and the orchestrator a ready-made message to send the track (wrap up or
-// deliver PARTIAL). No automatic stop. Each track is notified once (<dataFolder>/costGuard.json), and each notice is logged in
-// <dataFolder>/cost-guard-log.jsonl (read with cost-guard-statistics.mjs). The thresholds and text live in lib/costGuard.js,
-// with tests. costGuard.mode off in queue.config.json (or COST_GUARD_BY=1) turns the guard off: no measurement, no
-// notice, no log row; costGuard.factor replaces FACTOR. A track whose delivery the queue has seen gets no notice.
-//
 // PAUSE ADVICE: when the owner's message says they are leaving the machine ("have to go", "be back", "good night",
 // "pause" and so on, whole words, English and Norwegian) and the active orchestrator session is over 150k
 // (CONTEXT_PAUSE overrides), one line is added: run /compact before the break (a pause longer than the cache lifetime,
@@ -86,31 +77,17 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const { lastContext, readTail, cachedCompactions } = require('./lib/trackGuard.js');
 export { lastContext };
 const KV = require('./lib/contextGuard.js');
-const COST = require('./lib/costGuard.js');
-const CE = require('./lib/costEstimate.js');
-const L = require('./lib/queueLogic.js');
-const TK = require('./lib/timeCost.js');
-const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
+const { config, dataFolder } = require('./lib/queueConfig.js');
 
 // Main tree (config().root is always mainTree, also from a worktree) and the data folder (QUEUE_FOLDER overrides).
 const MAIN_TREE = config().root;
 const QUEUE_FOLDER = dataFolder();
 const CURSOR = path.join(QUEUE_FOLDER, 'orchestrator.json');
 const QUEUE_FILE = path.join(QUEUE_FOLDER, 'queue.json');
-const COST_GUARD_FILE = path.join(QUEUE_FOLDER, 'costGuard.json');
 // Compaction count cache: { <transcript path>: { pos, n, at } } (lib/trackGuard.js cachedCompactions).
 const COMPACT_COUNT = path.join(QUEUE_FOLDER, 'compact-count.json');
-// Statistics: one line per notice, append-only. Read with scripts/orchestrator/cost-guard-statistics.mjs.
-const COST_GUARD_LOG = path.join(QUEUE_FOLDER, 'cost-guard-log.jsonl');
-// Same sources as queue.mjs (the time log and the agent transcripts); the env vars override in tests.
-const TIME_LOG = timeLog();
-// The transcripts folder and the agent files, from the default client's adapter (lib/clients/claude/transcript.js:
-// the folder, the slug rule and the file names live there). QUEUE_TRANSCRIPTS overrides (tests).
-const TR = require('./lib/clients/index.js').clientFor().transcripts;
 // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
 const HK = require('./lib/clients/index.js').clientFor().hooks;
-const TRANSCRIPTS = TR.transcriptsDir(MAIN_TREE);
-const MAX_TRANSCRIPT = 300 * 1024 * 1024;
 
 /** Read stdin (hook input as JSON). */
 async function readIn() {
@@ -155,123 +132,6 @@ function readJson(filePath) {
   } catch {
     return null;
   }
-}
-
-/**
- * An agent's transcript, streamed once (TM-STREAM-2: never held whole): { stat, text } from timeCost.transcriptDigest,
- * where stat has the tokens and model and text holds the first user row (firstUserMessage). Null when missing, empty,
- * unreadable or too large: without a transcript the time log's last row is used.
- */
-function agentTranscript(agentId) {
-  try {
-    const p = TR.findAgentTranscript(TRANSCRIPTS, agentId);
-    if (!p || fs.statSync(p).size > MAX_TRANSCRIPT) return null;
-    // OPT-11: strict, so a read error part way falls back to the time log instead of a cost from part of the file.
-    const d = TK.transcriptDigest(TR.readLines(p, { strict: true }));
-    return d.lines > 0 ? d : null;
-  } catch {
-    return null; // error-ignored: the caller falls back to the time log
-  }
-}
-
-/**
- * The class from the mission file (path in o.mission, or the text itself), otherwise o.class. The path goes through the
- * shared mission path rule (lib/missionPath.js, MISSION-PATH-1): a refused path is never read.
- */
-function classFor(o) {
-  const text = require('./lib/missionPath.js').readMissionText(o.mission, {
-    roots: [process.cwd(), MAIN_TREE],
-    dataFolder: QUEUE_FOLDER,
-  });
-  return COST.classFromMission(text) ?? o.class ?? null;
-}
-
-/** The usage of a running task, measured as in queue.mjs (transcript, otherwise last done row). */
-function measureTask(o, rows) {
-  const agents = [];
-  for (const a of COST.liveAgents(rows, o.id, { from: o.started ?? o.picked_at ?? null })) {
-    const digest = agentTranscript(a.agent);
-    if (!a.safe && !(digest && L.mentionsTask(L.firstUserMessage(digest.text), o.id))) continue;
-    if (digest) {
-      const t = digest.stat;
-      agents.push({
-        agent: a.agent,
-        type: a.type,
-        tokens: t.tokens,
-        model: t.model,
-        source: 'transcript',
-      });
-    } else if (a.row) {
-      agents.push({ agent: a.agent, type: a.type, tokens: a.row.tokens, model: a.row.model });
-    }
-  }
-  return L.sumCost(agents).usd;
-}
-
-/** The cost guard: hook text when a track has passed the threshold, otherwise null. Only in the active orchestrator session. */
-function costGuard(now) {
-  if (process.env.COST_GUARD_BY === '1') return null;
-  // costGuard.mode off: nothing at all, not even the state file (COST-OPT).
-  const set = COST.settings(config());
-  if (set.mode === 'off') return null;
-  const state = readJson(COST_GUARD_FILE) ?? {};
-  const min = Number(process.env.COST_GUARD_INTERVAL_MIN);
-  const interval = Number.isFinite(min) && min >= 0 ? min * 60_000 : COST.INTERVAL_MS;
-  if (!COST.shouldMeasure(state, now, interval)) return null;
-  const queue = readJson(QUEUE_FILE);
-  if (!queue) return null;
-  const running = (queue.tasks ?? []).filter((o) => o.status === 'running');
-  const average = COST.averagePerClass(
-    L.costStatistics(queue, { since: new Date(now - COST.SINCE_MS).toISOString() }),
-  );
-  let rows = [];
-  if (running.length) {
-    try {
-      // Across the monthly archives, from the earliest start of a running task (lib/timeLogArchive.js, B5).
-      const starts = running.map((o) => Date.parse(o.started ?? o.added_at ?? ''));
-      const from = starts.every(Number.isFinite) ? Math.min(...starts) : null;
-      rows = TK.readRows(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from }));
-    } catch {
-      rows = [];
-    }
-  }
-  // The task's own calibrated estimate: the baseline while its class has too little history (lib/costGuard.js baselineFor).
-  // The archive's done tasks feed the model too (archiveDoneAfterDays; audit 11.12).
-  const model = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, QUEUE_FOLDER), { now });
-  const measurements = running.map((o) => {
-    const cls = classFor(o);
-    return {
-      id: o.id,
-      class: cls,
-      usd: measureTask(o, rows),
-      estimate: CE.calibratedCost({ ...o, class: cls ?? o.class }, model),
-      status: o.status,
-      // Delivered but not yet received (a pulse saw its track-result.md, or its attempt ended): no notice.
-      delivered: require('./lib/logic/projects.js').deliverySeen(o),
-    };
-  });
-  const v = COST.assess({ measurements, average, notified: state.notified, factor: set.factor, now });
-  try {
-    require('./lib/store/fileBackend.js').writeText(
-      COST_GUARD_FILE,
-      JSON.stringify({ last_measured: new Date(now).toISOString(), notified: v.notified }, null, 2) + '\n',
-      { mkdir: false },
-    );
-  } catch {
-    // error-ignored: without saved state it is measured again on the next message
-  }
-  try {
-    // One line per notice: id, class, usage at notice, average, limit and factor. The final cost comes from queue.json.
-    for (const x of v.notices) {
-      fs.appendFileSync(
-        COST_GUARD_LOG,
-        JSON.stringify({ time: new Date(now).toISOString(), factor: set.factor, ...x }) + '\n',
-      );
-    }
-  } catch {
-    // error-ignored: the statistics are an aid; the notice must come even if the log cannot be written
-  }
-  return COST.hookText(v.notices, { factor: set.factor });
 }
 
 /**
@@ -391,12 +251,12 @@ function onceAt(sessionId, b) {
   }
 }
 
-/** Adds an advice's text (cost guard, pause advice) to the context hook's output (a block stands alone). */
-function merge(out, cost) {
-  if (!cost) return out;
+/** Adds an advice's text (pause advice, away loop, reminders) to the context hook's output (a block stands alone). */
+function merge(out, advice) {
+  if (!advice) return out;
   if (out?.decision === 'block') return out;
-  const sys = [out?.systemMessage, cost.systemMessage].filter(Boolean).join('\n');
-  const ctx = [HK.contextOf(out), cost.additionalContext].filter(Boolean).join('\n');
+  const sys = [out?.systemMessage, advice.systemMessage].filter(Boolean).join('\n');
+  const ctx = [HK.contextOf(out), advice.additionalContext].filter(Boolean).join('\n');
   return {
     ...(out ?? {}),
     ...HK.message(sys),
@@ -428,15 +288,6 @@ async function main() {
     lastCall: KV.lastOrchestratorCall(tail),
     now,
   });
-  // The cost guard is measured only in the active orchestrator session; an error in it must never take down the context guard.
-  let cost = null;
-  if (bind.orchestrator) {
-    try {
-      cost = costGuard(now);
-    } catch {
-      cost = null;
-    }
-  }
   // Pause advice: the owner says they are leaving, and the orchestrator session is over 150k. Advice only, never block.
   // The compact mode (FL-7): in auto mode the tip is never given. queue.json is read only when the tip would be given
   // (orchestrator, a pause message), not on every message.
@@ -472,7 +323,7 @@ async function main() {
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(merge(merge(merge(null, cost), pause), away), instructions), waiting), ack);
+    const out = merge(merge(merge(merge(merge(null, pause), away), instructions), waiting), ack);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -500,7 +351,7 @@ async function main() {
   const warning = onceAt(sessionId, { ...b, key: `${b.action}:${compactions}:${mode}` })
     ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
     : null;
-  const out = merge(merge(merge(merge(warning, cost), pause), away), instructions);
+  const out = merge(merge(merge(warning, pause), away), instructions);
   const withWaiting = merge(merge(out, waiting), ack);
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }

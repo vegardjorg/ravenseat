@@ -48,7 +48,7 @@ describe('guidance', () => {
   it('quiet hides every INFO row that is no safety row, and the settings advice, never a WARN problem (U4, audit 4.4)', () => {
     const rows = [
       { name: 'temp', status: 'INFO' },
-      { name: 'cost-guard', status: 'INFO' },
+      { name: 'commit-signing', status: 'INFO' },
       { name: 'session rows', status: 'INFO' },
       { name: 'settings', status: 'INFO', advice: true },
       { name: 'settings', status: 'INFO' },

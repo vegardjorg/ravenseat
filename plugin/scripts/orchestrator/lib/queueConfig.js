@@ -1005,10 +1005,6 @@ const STANDARD = Object.freeze({
   // tokens a track is told to deliver PARTIAL. 0 = off. TRACK_CONTEXT_WARNING (tokens) wins.
   // softK / softTurns: the soft checkpoint (CTX-SOFT-1), 0 = off by default; suggested on 150 and 80.
   trackContext: { partialK: 280, softK: 0, softTurns: 0 },
-  // The cost guard (hook-context.mjs, lib/costGuard.js settings; COST-OPT, owner 10.12): mode 'notify' = the orchestrator
-  // gets a notice when a running track passes factor x its baseline (the class average or its own estimate); 'off' = no
-  // measurement, no notice, no log row. factor: the multiple (3). A track that has delivered never gets a notice.
-  costGuard: { mode: 'notify', factor: 3 },
   // Owner questions (IN-17, CLAUDE.queue.md "Orchestrator rules", contextGuard.afterCompactText). mode: remind = one
   // chat line each and the "N waiting on you" line, never a blocking dialog while anything can run; dialog = ask with
   // the dialog as soon as a question appears. remind stops nothing, so it is the default. The brief format

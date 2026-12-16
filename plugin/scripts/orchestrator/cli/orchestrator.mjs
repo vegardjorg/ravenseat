@@ -9,7 +9,7 @@
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
 // Used by: queue.mjs (dispatch), cli/view.mjs (followLines).
-// Tested in: lib/__tests__/queueOrchestrator.test.ts, queueFollow.test.ts, queueHandover.test.ts, contextGuard.test.ts, costGuard.test.ts.
+// Tested in: lib/__tests__/queueOrchestrator.test.ts, queueFollow.test.ts, queueHandover.test.ts, contextGuard.test.ts.
 // =============================================================
 
 import fs from 'node:fs';

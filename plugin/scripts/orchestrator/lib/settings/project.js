@@ -278,15 +278,6 @@ const ROWS = Object.freeze([
     'From this context size the orchestrator starts no new tasks (start, fill and next refuse with exit 6) until the ' +
     'session is compacted. 0 = off, and a wind-down set earlier no longer refuses. The CONTEXT_WIND_DOWN variable wins.',
     { protects: 'New tracks started from an orchestrator session so large that every turn costs about three times as much.' }),
-  // COST-OPT (owner 10.12): the cost guard as a setting. Advice to the orchestrator, never a stop, so off is not a weakening
-  // of a guard (no weakens texts). notify by default keeps today's behavior.
-  row('costGuard.mode', 'limits', 'choice', 'Cost guard',
-    'notify: the orchestrator gets a notice and a wrap-up message for a running track whose usage passes the factor ' +
-    'below times its baseline (the class average, or its own estimate while the class has little history). off: no ' +
-    'measurement, no notice, no log row. A track that has delivered never gets a notice.', { choices: ['notify', 'off'] }),
-  row('costGuard.factor', 'limits', 'number', 'Cost guard factor',
-    'How many times its baseline a running track may cost before the cost guard notifies. 3 by default; a value that is ' +
-    'not above 0 keeps 3.'),
 
   // ---- 3. Machine load ----
   row('limits.minFreeMemoryPct', 'load', 'integer', 'Minimum free memory (%), this queue',

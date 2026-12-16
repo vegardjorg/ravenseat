@@ -119,7 +119,6 @@ const LIST = [
   { name: 'log-index', kind: 'cache', writers: ['main', 'track', 'hook'], onCorrupt: 'skip', share: 'never', match: [/\.jsonl\.[a-z]+\.idx$/], note: 'sidecar indexes of the logs (lib/store/logBackend.js): rebuilt from the log when missing or stale' },
   { name: 'changelog-archive', file: 'changelog-archive.jsonl', kind: 'log', writers: ['main'], onCorrupt: 'skip', share: 'never', note: 'queue changelog entries past the last 20 (lib/logic/edit.js), kept for later measurement' },
   { name: 'test-runs', file: 'test-runs.jsonl', kind: 'log', writers: ['main', 'track'], onCorrupt: 'skip', note: 'test run rows (cut at 512 KB)' },
-  { name: 'cost-guard-log', file: 'cost-guard-log.jsonl', kind: 'log', writers: ['hook'], onCorrupt: 'skip', note: 'cost guard rows' },
   // ---- GitHub writes (cli/ghWrite.mjs, lib/ghOutbound.js) ------------------------------------------------------------
   { name: 'gh-write-ledger', file: 'issue-reports.json', writers: ['main'], share: 'never', owner: 'cli/ghWrite.mjs', note: 'the GitHub write log: which issue reports were posted, so none is posted twice (cli/ghWrite.mjs)' },
   { name: 'gh-outbound-preview', file: 'outbound-preview.json', writers: ['main'], kind: 'cache', share: 'never', owner: 'lib/ghOutbound.js', note: 'the preview of a GitHub post awaiting --post (lib/ghOutbound.js)' },
@@ -158,7 +157,7 @@ const LIST = [
     onCorrupt: 'empty',
     share: 'never',
     match: [
-      'orchestrator.json', 'setup.json', 'effort.json', 'inspection.json', 'seen.json', 'git-surface.json', 'costGuard.json',
+      'orchestrator.json', 'setup.json', 'effort.json', 'inspection.json', 'seen.json', 'git-surface.json',
       'statusline.json', 'queue-session.json', 'session-cost.json', 'rate-limits.json', 'tool-trouble.json', 'usage-limit.json',
       'demo-offer.json', 'demo.json', 'update-check.json', 'version-drift.json', 'checks-report.json',
       'branch-protection.json', 'deps-audit.json', 'instruction-size.json', 'repo-visibility.json', 'conflict-predict.json',

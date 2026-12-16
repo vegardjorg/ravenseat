@@ -101,7 +101,7 @@ const QUEUE_COMMANDS = [
 const ALIASES = { queue: 'queue', board: 'queue-board', takeover: 'queue-takeover' };
 
 /** Scripts the other scripts start by themselves (or Claude Code does): listed only under "Internal" in `ravenseat help all`. */
-const INTERNAL_SCRIPTS = ['context-measure', 'cost-guard-statistics', 'make-mission', 'make-queue-common', 'statusline'];
+const INTERNAL_SCRIPTS = ['context-measure','make-mission', 'make-queue-common', 'statusline'];
 
 /**
  * The short grouped help, as lines. `ravenseat` is the command to show (ravenseat, or node scripts/orchestrator/ravenseat.mjs).
