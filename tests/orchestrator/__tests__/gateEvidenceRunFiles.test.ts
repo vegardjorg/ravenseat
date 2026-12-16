@@ -78,8 +78,28 @@ function appendFromProcess(dir: string, file: string, e: unknown, env: NodeJS.Pr
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const WLIB = path.join(ORCH, 'lib', 'evidenceWitness.js');
-/** A file another process reads: written whole (tmp, then rename), so it never reads half of it. */
-const PUT = "const put = (f, t) => { fs.writeFileSync(f + '.part', t); fs.renameSync(f + '.part', f); };\n";
+/**
+ * A file another process reads: written whole (tmp, then rename), so it never reads half of it. Windows refuses the
+ * rename (EPERM/EBUSY) while another process has the target open, so it tries up to 5 times, 50-200 ms apart, as
+ * fileBackend.writeText does (FORGE-RETRY-1: RT-03 went red under load on that refusal). Used inside the child scripts.
+ */
+const PUT =
+  "const put = (f, t) => { fs.writeFileSync(f + '.part', t); for (let i = 1; ; i++) { try { fs.renameSync(f + '.part', f); return; } catch (err) {\n" +
+  "  if (i >= 5 || (err.code !== 'EPERM' && err.code !== 'EBUSY')) throw err;\n" +
+  '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(200, 50 * i)); } } };\n';
+/** The same rename with retries, for the test's own writes into a control folder the run reads. */
+function renameRetry(from: string, to: string) {
+  for (let i = 1; ; i++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (i >= 5 || (code !== 'EPERM' && code !== 'EBUSY')) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(200, 50 * i));
+    }
+  }
+}
 
 /**
  * A recording run in a process of its own, as gates.mjs (review r2: the OS check reads the command line, so the script
@@ -141,7 +161,7 @@ function holder(dir: string, file: string, { tableFrom = '', writers = writersOf
   };
   const put = (f: string, t: string) => {
     fs.writeFileSync(path.join(ctl, `${f}.part`), t);
-    fs.renameSync(path.join(ctl, `${f}.part`), path.join(ctl, f));
+    renameRetry(path.join(ctl, `${f}.part`), path.join(ctl, f));
   };
   return {
     pid: child.pid,
