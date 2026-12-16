@@ -29,13 +29,33 @@ function setupOf(cfg) {
 
 /**
  * PERM-12: the Permission prompts groups in force (permissions.enabled and the group exactly true, permissionSync
- * switchesFor), as `{ queueWork, queueRead }`, or false when none.
+ * switchesFor), as `{ queueWork, queueRead }`, or false when none. `record` (EX-S18, the parsed
+ * permissions-managed.json, or null) adds every group whose allow rules Ravenseat wrote and has not removed: a hand
+ * edit that turns a switch off without a sync leaves those rules in .claude/settings.local.json, so the override must
+ * still ask (writtenGroupsOf).
  */
-function queueWorkOn(cfg, queue) {
+function queueWorkOn(cfg, queue, record = null) {
   const s = require('./permissionSync.js').switchesFor(cfg, queue);
-  if (s.enabled !== true) return false;
-  const groups = { queueWork: s.queueWork === true, queueRead: s.queueRead === true };
+  const on = s.enabled === true;
+  const written = writtenGroupsOf(record);
+  const groups = {
+    queueWork: (on && s.queueWork === true) || written.queueWork,
+    queueRead: (on && s.queueRead === true) || written.queueRead,
+  };
   return groups.queueWork || groups.queueRead ? groups : false;
+}
+
+/**
+ * The groups whose allow rules a permissions-managed.json record still lists ({ queueWork, queueRead }, each a boolean):
+ * a rule of the group's own list (lib/permissionRules.js rulesFor with only that group on) in the record's allow. A
+ * record that is not an object, or has no allow list, gives neither. Pure.
+ */
+function writtenGroupsOf(record) {
+  const allow = record && typeof record === 'object' && Array.isArray(record.allow) ? record.allow.filter((x) => typeof x === 'string') : [];
+  if (!allow.length) return { queueWork: false, queueRead: false };
+  const has = new Set(allow);
+  const of = (g) => require('./permissionRules.js').rulesFor({ switches: { enabled: true, [g]: true } }).allow.some((r) => has.has(r));
+  return { queueWork: of('queueWork'), queueRead: of('queueRead') };
 }
 
 /** overrideFinding's queueWork option as groups, or null: true counts as both (fail closed), an object per exact field. */
@@ -1114,6 +1134,9 @@ function findingOf(
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
+  // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
+  // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
+  // allow rule covers it is unknown. Fail closed on purpose: at worst one extra question on a line the owner can rewrite.
   if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
     rule = 'override-unread';
     if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
@@ -1881,6 +1904,7 @@ module.exports = {
   DENY_MODES,
   setupOf,
   queueWorkOn,
+  writtenGroupsOf,
   forMode,
   awayDeny,
   taskIdsOf,

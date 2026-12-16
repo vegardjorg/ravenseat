@@ -344,7 +344,10 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   the test, not Claude Code's own matcher, which is not run here (PERM-11 checks it live). With `approvals.ask` off
   (the default) the override flags still ask on a command a group in force covers: `merge --allow-*` and `--force*`,
   `--by owner` and `--i-understand` under queueWork (PERM-12), and `decide --apply`, `--apply-recommended` and
-  `plan --set-by owner` under queueRead (PERM-12B). One exception, so one chat line from the owner is enough: a
+  `plan --set-by owner` under queueRead (PERM-12B). A group counts as in force by its switches (queue.json over
+  queue.config.json) and also while the rules Ravenseat wrote for it are still recorded (permissions-managed.json), so a
+  switch turned off by hand without a sync keeps the question; a record that does not parse asks too (`approvalAsk`,
+  EX-S18). One exception, so one chat line from the owner is enough: a
   `resolve`, `decide`, `plan`, `catalog`, `approve`, `continue`, `edit` or `limit` call with `--by owner` (or
   `--set-by owner`) that carries the owner's chat line in `--owner-said` passes without the guard's question, but only
   when that line is the owner's latest message in the session transcript word for word (after trim and whitespace
