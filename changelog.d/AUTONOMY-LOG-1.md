@@ -1,0 +1,1 @@
+Added: every automatic pulse decision (act, noop or skip) is logged with its reason in auto-transitions.log.jsonl, a new skip prints `AUTO SKIP <id> (<step>): <reason>` once, and `ravenseat autonomy [--task] [--since] [--skips] [--json]` shows the decisions with the mode, state file health and lock holder
