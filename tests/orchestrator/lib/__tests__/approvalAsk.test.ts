@@ -161,7 +161,8 @@ describe('PERM-12B: a recorded owner answer passes; decide --apply without one a
   const WORK = { ask: false, queueWork: true, boardPort: 2000 };
   const READ_ONLY = { ask: false, queueWork: { queueWork: false, queueRead: true }, boardPort: 2000 };
   // OWNER-LINE-3 r1: the line names every id the calls below act on (and decide, limit for the id-less calls).
-  const LINE = 'ja, ta anbefalingen for Q-1 Q-2 P-1, decide og limit';
+  // r2 (S2-L1): a line that names command words covers only those, so it names every command the calls below run.
+  const LINE = 'ja, ta anbefalingen for Q-1 Q-2 P-1: resolve, approve, continue, edit, add, decide og limit';
   const SAID = `--owner-said "${LINE}"`;
   // r1: the pass needs the owner's latest chat message, word for word (the push guard reads it from the transcript).
   // r2: and a spender that says this is its first use (the one pass per message is tested in the r2 block below).
@@ -527,9 +528,12 @@ describe('PERM-12C: ownerSaidMissing, the fix line for an owner call that would 
 describe('OWNER-SAID-ALL-1: every covered owner call gets the fix line, never a dialog for a missing --owner-said', () => {
   const R = 'raven' + 'seat';
   // OWNER-LINE-3 r1: the line names the ids below (and pause, the call with none).
-  const LINE = 'ja, legg dem først: TOKEN-POLL-MEASURE TOKEN-POLL-HINT T-1 T-2 R-1 N-1, pause';
+  const LINE = 'ja, legg dem først: TOKEN-POLL-MEASURE TOKEN-POLL-HINT T-1 T-2 R-1 N-1';
   const off = { ask: false, queueWork: true };
   const owner = { ...off, ownerLine: () => LINE, ownerSpend: () => true };
+  // r2 (S2-L1): a line that names a command word covers only that command, so each call's line names its own
+  // command (pause has no ids and needs its command word anyway).
+  const lineFor = (command: string) => `${LINE}, ${command.split(' ')[1]}`;
   // One row per added command: the call with --by owner (the incident first).
   const ADDED: [string, string][] = [
     ['focus (the incident)', `${R} focus add TOKEN-POLL-MEASURE TOKEN-POLL-HINT --at 1 --by owner`],
@@ -558,9 +562,9 @@ describe('OWNER-SAID-ALL-1: every covered owner call gets the fix line, never a 
     expect(AA.overrideFinding(command, owner)?.decision).toBe('ask');
   });
   it.each(ADDED)('%s: (b) a matching --owner-said passes without a dialog', (_n, command) => {
-    const said = `${command} --owner-said "${LINE}"`;
+    const said = `${command} --owner-said "${lineFor(command)}"`;
     expect(AA.ownerSaidMissing(said, off)).toBeNull();
-    expect(AA.overrideFinding(said, owner)).toBeNull();
+    expect(AA.overrideFinding(said, { ...owner, ownerLine: () => lineFor(command) })).toBeNull();
     // Another line than the owner's latest message is denied with the fix (OWNER-LINE-3); ask mode asks.
     expect(AA.overrideFinding(`${command} --owner-said "something else"`, owner)?.decision).toBe('deny');
     expect(AA.overrideFinding(`${command} --owner-said "something else"`, { ...owner, ownerLineMode: 'ask' })?.decision).toBe('ask');
@@ -1847,6 +1851,65 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
       // A newer owner line ends it.
       transcript(dir, [owner(LINE, 'u-1'), owner('stopp', 'u-3')]);
       expect(AA.overrideFinding(`${R} approve C-3 --by owner --owner-said "${LINE}"`, wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  describe('r2 S2-M1: only a row that is wholly a system, hand-back or loop block is skipped', () => {
+    it('the exploit: an owner line that mentions pulse-check --until is the newest line, so the older one is denied', () => {
+      withDir((dir) => {
+        const hold = 'hold T-1, wait for pulse-check --until 18:00';
+        transcript(dir, [owner('approve T-1', 'u-1'), assistant('ok'), owner(hold, 'u-2')]);
+        expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), owner(hold, 'u-2')].join('\n'))).toBe(hold);
+        const f = AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "approve T-1"`, wired(dir));
+        expect(f).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+        expect(f.reason).toContain("not the owner's newest chat line");
+      });
+    });
+    it('a row that is only a loop prompt is still skipped', () => {
+      const rescue = 'Rescue pulse: go through docs/pulse-checklist.md in order. Run `ravenseat pulse-check --agent --include-owner --until 2026-12-17T02:00Z` and act on its lines.';
+      const loop = `/loop 5m ${rescue}`;
+      const away = 'Run `ravenseat pulse-check --agent --until 07:30` and act on its lines.';
+      for (const prompt of [rescue, loop, away])
+        expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), owner(prompt, 'u-2')].join('\n')), prompt).toBe('approve T-1');
+      // The same prompt in the input queue holds no owner message.
+      const queued = row({ type: 'queue-operation', operation: 'enqueue', content: rescue });
+      expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), queued].join('\n'))).toBe('approve T-1');
+      // Owner words in the input queue that mention pulse-check do hold (fail closed: no line).
+      const ownerQueued = row({ type: 'queue-operation', operation: 'enqueue', content: 'stop T-1, never mind pulse-check --until' });
+      expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), ownerQueued].join('\n'))).toBeNull();
+    });
+    it('a hand-back block followed by owner words counts as the owner line (those words)', () => {
+      const text = '<agent-message from="a1b2c3">\n[Subagent hand-back] RESULT status=DONE\n</agent-message>\nnei, park T-1';
+      const line = AA.ownerLineOf([owner('approve T-1', 'u-1'), owner(text, 'u-2')].join('\n'));
+      expect(line?.trim()).toBe('nei, park T-1');
+      withDir((dir) => {
+        transcript(dir, [owner('approve T-1', 'u-1'), owner(text, 'u-2')]);
+        expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "approve T-1"`, wired(dir))?.decision).toBe('deny');
+      });
+    });
+    it('a row that cannot be classified (an unclosed system tag) is no line, never skipped', () => {
+      const cut = '<agent-message from="x">\nRESULT status=DONE';
+      expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), owner(cut, 'u-2')].join('\n'))).toBeNull();
+      withDir((dir) => {
+        transcript(dir, [owner('approve T-1', 'u-1'), owner(cut, 'u-2')]);
+        const f = AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "approve T-1"`, wired(dir));
+        expect(f).toMatchObject({ decision: 'deny', rule: 'owner-line-stale' });
+        expect(f.reason).toContain('no newest owner chat line could be read');
+      });
+    });
+  });
+
+  it('r2 S2-L1: a line that names a command word covers only that command; a line with only the id keeps today\'s rule', () => {
+    withDir((dir) => {
+      transcript(dir, [owner('approve T-1', 'u-1')]);
+      for (const verb of ['park', 'block', 'resolve', 'set'])
+        expect(AA.overrideFinding(`${R} ${verb} T-1 --by owner --owner-said "approve T-1"`, wired(dir))?.decision, verb).toBe('deny');
+      expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "approve T-1"`, wired(dir))).toBeNull();
+      transcript(dir, [owner('ja, T-2', 'u-2')]);
+      expect(AA.overrideFinding(`${R} park T-2 --by owner --owner-said "ja, T-2"`, wired(dir))).toBeNull();
+      // "unblock" is not "block".
+      transcript(dir, [owner('unblock T-3', 'u-3')]);
+      expect(AA.overrideFinding(`${R} block T-3 --by owner --owner-said "unblock T-3"`, wired(dir))?.decision).toBe('deny');
     });
   });
 });

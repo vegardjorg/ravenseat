@@ -651,6 +651,9 @@ function lineTokens(text) {
   );
 }
 
+/** r2 (S2-L1): the command words an owner line can name: the owner-answer commands and a few more the queue knows. */
+const LINE_VERBS = new Set([...OWNER_ANSWER_COMMANDS, 'cancel', 'merge', 'receive', 'drop', 'unpark', 'hold', 'release']);
+
 /**
  * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
@@ -660,6 +663,9 @@ function lineNamesCall(text, call) {
   const c = callIds(call);
   if (c.unreadable) return false;
   const tokens = lineTokens(text);
+  // r2 (S2-L1): a line that names command words covers only those commands ("approve T-1" never passes park T-1).
+  const verbs = [...tokens].filter((t) => LINE_VERBS.has(t));
+  if (verbs.length && !verbs.includes(c.name)) return false;
   if (c.ids.length) return c.ids.every((id) => tokens.has(id));
   if (c.name && tokens.has(c.name)) return true;
   return c.words.some((w) => w.length >= 4 && !/^\d+$/.test(w) && tokens.has(w));
@@ -1503,21 +1509,44 @@ const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent
  * pasted by the owner, so it is not skipped (an older line would stay the newest): it gives BLIND, no line known.
  */
 const BLIND = Symbol('blind');
-function ownerWords(e, raw, system) {
-  if (e.isMeta === true || e.turnOrigin === 'task_notification' || e.turnOrigin === 'scheduled') return null;
+/** r2 (S2-M1): a whole block Claude Code queues by itself (lib/clients/claude/entries.js isSystemMessage, the tags). */
+const SYSTEM_BLOCK = /<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+/** r2: a system tag left after the whole blocks are gone (an unclosed block): the row cannot be classified. */
+const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|system-reminder)\b/i;
+/**
+ * r2 (S2-M1): a Ravenseat loop prompt as a whole row: it starts as the rescue pulse prompt, a /loop line
+ * (lib/rescuePulse.js loopLines) or the pulse-check call itself (`[Run] [npx] <cli> pulse-check`, the away loop's
+ * prompt), and runs `pulse-check --until`. An owner line that only mentions pulse-check somewhere is no loop prompt.
+ */
+const LOOP_PROMPT = new RegExp(
+  `^\\s*(?:(?:/loop\\b|Rescue pulse:)[\\s\\S]*?|(?:run\\s+)?\`?(?:npx\\s+)?(?:${String(NAMES.CLI_NAME).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+)?)` +
+    '\\bpulse-check\\b[^\\n]*--until\\b',
+  'i',
+);
+
+/**
+ * r2 (S2-M1): the owner's words of a row's text after the system blocks are stripped: null when nothing of the owner's
+ * is left (only reminders, hand-backs, notifications, teammate messages) or the row is a loop prompt as a whole; BLIND
+ * when the row cannot be classified (a system tag left unclosed, or a plain hand-back opening); else the words left.
+ * A row that holds owner words beside a system block is the owner's line (those words), never skipped.
+ */
+function rowWords(raw) {
   const text = String(raw ?? '');
-  if (system(text)) return null;
-  const words = text.replace(REMINDER_SECTION, ' ');
-  if (text.trim() && !words.trim()) return null; // only system reminders
-  if (system(words.trim())) return null;
+  const words = text.replace(REMINDER_SECTION, ' ').replace(SYSTEM_BLOCK, ' ');
+  if (!words.trim()) return text.trim() ? null : words; // only system blocks (an empty row stays as it was)
+  if (SYSTEM_TAG.test(words)) return BLIND;
+  if (LOOP_PROMPT.test(words)) return null;
   if (HANDBACK_TEXT.test(words)) return BLIND;
   return words;
 }
 
+function ownerWords(e, raw) {
+  if (e.isMeta === true || e.turnOrigin === 'task_notification' || e.turnOrigin === 'scheduled') return null;
+  return rowWords(raw);
+}
+
 /** ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`. */
 function ownerAnswerOf(jsonlText) {
-  const E = require('./clients/index.js').clientFor().entries;
-  const system = (t) => typeof t === 'string' && (E.isSystemMessage(t) || E.isLoopPrompt(t));
   let last = null;
   let key = null;
   const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
@@ -1532,13 +1561,14 @@ function ownerAnswerOf(jsonlText) {
     }
     if (!e || typeof e !== 'object' || e.isSidechain === true) continue;
     if (e.type === 'queue-operation') {
-      if (system(e.content)) continue;
+      // r2 (S2-M1): only a row that is wholly Claude Code's own is skipped; owner words in it count as waiting.
+      if (typeof e.content === 'string' && rowWords(e.content) === null) continue;
       if (e.operation === 'enqueue') waiting += 1;
       else if ((e.operation === 'dequeue' || e.operation === 'remove') && waiting) waiting -= 1;
       continue;
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      const words = ownerWords(e, textBlocks(e.message?.content), system);
+      const words = ownerWords(e, textBlocks(e.message?.content));
       if (words == null) continue;
       last = words;
       key = keyOf(e, line);
@@ -1548,7 +1578,7 @@ function ownerAnswerOf(jsonlText) {
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      const words = ownerWords(e.attachment, textBlocks(e.attachment.prompt), system);
+      const words = ownerWords(e.attachment, textBlocks(e.attachment.prompt));
       if (words == null) continue;
       last = words;
       key = keyOf(e, line);
