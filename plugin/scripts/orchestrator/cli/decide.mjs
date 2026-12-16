@@ -694,7 +694,9 @@ export function cmdDecide() {
   // AUTO-2 (lib/awayMode.js): the lines queued while the owner was away, and the one command that runs the approved ones.
   try {
     const s = require('./lib/awayMode.js').summary(CONFIG, FOLDER);
-    if (s.open) console.log(`\nAway mode: ${s.open} queued line(s) (ask-<n> above). After your answers: ${CLI} away apply --by owner`);
+    // AUTO-2b-RV1: a queued-asks.json that does not parse counts 0 open; name it, or the owner's queued lines stay hidden.
+    if (s.broken) console.log(`\nAway mode: ${s.broken}: the queued asks cannot be counted (${CLI} away status names the file).`);
+    else if (s.open) console.log(`\nAway mode: ${s.open} queued line(s) (ask-<n> above). After your answers: ${CLI} away apply --by owner`);
   } catch {
     // error-ignored: a hint only
   }
