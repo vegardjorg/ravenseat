@@ -313,8 +313,8 @@ function keepReason(f) {
 
 /**
  * The read-only picture. o: { main, base, prefix = 'queue/', tasks = [], cwd = process.cwd(), sizes = true,
- * minAgeHours = 3, sharedLinks, production, exclude, dataFolder, now = Date.now() }.
- * Returns { worktrees, branches, demos, cleanCopies, totals }.
+ * minAgeHours = 3, sharedLinks, production, exclude, dataFolder, stateTasks = tasks, now = Date.now() }.
+ * Returns { worktrees, branches, demos, cleanCopies, stateFiles, totals }.
  */
 function scan(o) {
   const main = o.main;
@@ -452,8 +452,12 @@ function scan(o) {
   }
 
   const cleanCopies = cleanCopiesIn(o.dataFolder, { sizes });
-  // TIDY-STALE-1: merge-state files of finished tasks and empty lock folders in the data folder.
-  const stateFiles = staleStateFiles({ dataFolder: o.dataFolder, tasks: o.stateTasks ?? o.tasks, now });
+  // TIDY-STALE-1: merge-state files of finished tasks and empty lock folders in the data folder. KS-S28 (review KS-S20
+  // light#1 L2): judged by o.stateTasks (the queue with its archive: cli/tidy.mjs stateTasks); a caller that passes only
+  // o.tasks (the queue) keeps the file of an archived task, which is the safe side (an unknown task's file stays). A
+  // scan for one worktree or one branch (only, onlyBranch: tidyWorktree, tidyBranch) never removes state files, so it
+  // does not read the data folder for them.
+  const stateFiles = o.only || o.onlyBranch ? [] : staleStateFiles({ dataFolder: o.dataFolder, tasks: o.stateTasks ?? o.tasks, now });
   const removable = worktrees.filter((w) => w.removable);
   const totals = {
     worktrees: removable.length,

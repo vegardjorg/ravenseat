@@ -789,7 +789,9 @@ function dryAddAnswer(added, stored, newOnes, { track, json }) {
  * receive, where the branch diff says what really changed: here a plausible file is granted (GRANT-FILTER-1, logged), a
  * hotspot or another task's file is refused (a line), a hard-list file is recorded as `named_protected` on the task (a
  * NOTE, no question, nothing to wait on), and a word that is no file gets a NOTE. Inside the add's edit (the caller
- * holds the lock; the tasks are already in queue.tasks). Off in lite mode. A
+ * holds the lock; the tasks are already in queue.tasks). Off in lite mode. Since SETTINGS-CUT-B2 a leftover
+ * planChecks.missionPaths false no longer turns the auto-grant off (the key is retired; doctor names it): the grant
+ * still skips hotspots, other tasks' files and the hard list, and logs each grant (cicd-RV36). A
  * failure costs the lines (the error is returned), never the add.
  * @returns {{ id: string, files: string[], granted?: object[], refused?: object[], namedProtected?: string[], words?: string[], error?: string }[]}
  */

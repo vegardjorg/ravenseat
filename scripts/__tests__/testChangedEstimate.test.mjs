@@ -24,6 +24,7 @@ import {
   pickMakeup,
   pickSeconds,
   POOL_CONFIG,
+  readFileMedians,
   reasonKind,
   shardEstimate,
   slowTimes,
@@ -219,5 +220,12 @@ describe('measured prices (PICK-PRICE-1)', () => {
     ]);
     expect(argsFallbackTests(files, [e2e(1)], [e2e(0)])).toEqual([e2e(0), e2e(2)]);
     expect(argsFallbackTests(new Map(), [], [e2e(0)])).toEqual([e2e(0)]);
+  });
+
+  it('KS-S23: readFileMedians (not machineAdvice readMeasured) gives an empty Map for a missing log', () => {
+    const missing = path.join(path.dirname(fileURLToPath(import.meta.url)), 'no-such-file-times-ks-s23.jsonl');
+    const got = readFileMedians(missing);
+    expect(got).toBeInstanceOf(Map);
+    expect(got.size).toBe(0);
   });
 });

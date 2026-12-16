@@ -78,8 +78,11 @@ function versionAt(root) {
   return typeof r.value?.version === 'string' ? r.value.version : null;
 }
 
-/** The ravenseat entry in a marketplace's .claude-plugin/marketplace.json (installLocation may also name the file itself), or null. */
-function entryOf(loc) {
+/**
+ * The ravenseat entry in a marketplace's .claude-plugin/marketplace.json (installLocation may also name the file itself),
+ * or null. Named apart from lib/findingRepeats.js entryOf, which builds a repeat entry (KS-S23, review KS-S10 L1).
+ */
+function marketplaceEntryOf(loc) {
   const file = /\.json$/i.test(loc) ? loc : path.join(loc, '.claude-plugin', 'marketplace.json');
   const mr = readJson(file);
   return Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) ?? null : null;
@@ -174,7 +177,7 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   /** The plugin folder in a marketplace clone (its marketplace.json names the source: a relative path, or a git-subdir
    *  object whose `path` is the folder in the same repo; ./plugin when it names neither). */
   const pluginDirOf = (loc) => {
-    const src = entryOf(loc)?.source;
+    const src = marketplaceEntryOf(loc)?.source;
     const sub = src?.source === 'git-subdir' && typeof src.path === 'string' ? src.path : null;
     return path.resolve(loc, typeof src === 'string' ? src : sub ?? 'plugin');
   };
@@ -224,7 +227,7 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     // missing plugin.json is then not an unreadable file.
     const byUrl = pr.missing && entry.source?.source === 'url';
     if (!byUrl) note(manifest, pr);
-    const entryVersion = entryOf(loc)?.version;
+    const entryVersion = marketplaceEntryOf(loc)?.version;
     offered = {
       marketplace: mk,
       version: typeof pr.value?.version === 'string' ? pr.value.version

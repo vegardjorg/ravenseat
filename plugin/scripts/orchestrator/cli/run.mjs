@@ -1347,25 +1347,14 @@ export function cmdResume() {
     }
   };
   // The review package: the saved one (receive), otherwise rev-<id> in one of the roots. Files beyond the package's own are
-  // the reviewers'.
+  // the reviewers'. TOKEN-19: the package's file names live in one list (lib/deltaReview.js PACKAGE_FILES, with
+  // diff-index.md, diffs/ and previous-gate.md), so a new package file never counts as reviewer output.
   const reviewFolder =
     [o.review_package, ...trackRoots(o).map((r) => path.join(r, `rev-${id}`))].find(
       (m) => m && fs.existsSync(m),
     ) ?? null;
-  const PACKAGE = new Set([
-    '00-package.md',
-    'mission.md',
-    'diff.patch',
-    'files',
-    'trackReply.md',
-    'trackReport.md',
-    'handover.md',
-    // A delta package's own files (lib/deltaReview.js): the whole diff and the findings of the round before.
-    'diff-full.patch',
-    'previous-findings.md',
-  ]);
   const reviewFiles = reviewFolder
-    ? fs.readdirSync(reviewFolder).filter((n) => !PACKAGE.has(n) && !n.startsWith('reviewer-'))
+    ? require('./lib/deltaReview.js').reviewerOutputFiles(fs.readdirSync(reviewFolder))
     : [];
   const packageToRead = reviewFolder && (reviewFiles.length || fs.existsSync(path.join(reviewFolder, '00-package.md'))) ? reviewFolder : null;
   fs.mkdirSync(scratch, { recursive: true });

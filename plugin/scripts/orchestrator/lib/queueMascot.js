@@ -165,7 +165,7 @@
     events: [
       { text: 'Merged! Cheers to {id}.', event: 'merged' },
       { text: "The queue is empty. I don't know what to do with my hands.", event: 'queue-empty' },
-      { text: 'The weekly quota is at {p} %. Save some for the weekend.', event: 'quota-90' },
+      { text: 'The weekly quota is at {pq}. Save some for the weekend.', event: 'quota-90' },
       { text: "Yes? I'm trying to enjoy a glass in peace here.", event: 'click' },
       { text: 'Stop clicking. People are watching.', event: 'click-5' },
       {
@@ -336,9 +336,10 @@
    * need it are skipped.
    * @param queue queue.json
    * @param options { now, events: the usage [{ time, usd }] (timeCost.usageEvents), quotaPct: the weekly quota in
-   *   percent or null, tz }
+   *   percent or null, quotaLabel: queueCapacity forecast().pctLabel ('measured, N min old' or 'estimated') or null,
+   *   fiveHourPct: the 5-hour window in percent (forecast().fiveHour.percent) or null, tz }
    */
-  function numbers(queue, { now = Date.now(), events = [], quotaPct = null, tz } = {}) {
+  function numbers(queue, { now = Date.now(), events = [], quotaPct = null, quotaLabel = null, fiveHourPct = null, tz } = {}) {
     const tasks = queue?.tasks ?? [];
     const today = local(now, tz).day;
     const yesterday = local(now - DAY, tz).day;
@@ -480,7 +481,33 @@
           ? Math.round((yesterdayNight / yesterdaySum) * 100)
           : null,
       quota: Number.isFinite(quotaPct) ? Math.round(quotaPct) : null,
+      // QUOTA-LABEL-1: whether the percent is Claude's reading or the estimate, and the 5-hour window (only with a quota).
+      quota_label: Number.isFinite(quotaPct) && typeof quotaLabel === 'string' && quotaLabel ? quotaLabel : null,
+      five_hour: Number.isFinite(quotaPct) && Number.isFinite(fiveHourPct) ? Math.round(fiveHourPct) : null,
     };
+  }
+
+  /**
+   * QUOTA-LABEL-1: the quota options for numbers() from a lib/queueCapacity.js forecast `p`: the percent only with a
+   * calibrated quota or Claude's own reading (QUOTA-REAL-1), and then its pctLabel and the 5-hour window percent.
+   * @returns {{ quotaPct: number|null, quotaLabel: string|null, fiveHourPct: number|null }}
+   */
+  function quotaFromForecast(p, { calibrated = false } = {}) {
+    const none = { quotaPct: null, quotaLabel: null, fiveHourPct: null };
+    if (!p || !Number.isFinite(p.pct) || !(calibrated || p.pctSource === 'measured')) return none;
+    const five = Number(p.fiveHour?.percent);
+    return { quotaPct: p.pct, quotaLabel: p.pctLabel ?? p.pctSource ?? null, fiveHourPct: Number.isFinite(five) ? five : null };
+  }
+
+  /**
+   * QUOTA-LABEL-1: the weekly percent with its label and the 5-hour window, as the board phrase and the pulse line show
+   * it: "42 % (measured, 12 min old; 5-hour window 30 %)", "42 % (estimated)", "42 %" without a label. null without a
+   * percent. One text for both, so the board and the pulse never word it differently.
+   */
+  function quotaText({ pct = null, label = null, fiveHour = null } = {}) {
+    if (!Number.isFinite(pct)) return null;
+    const parts = [typeof label === 'string' && label ? label : null, Number.isFinite(fiveHour) ? `5-hour window ${Math.round(fiveHour)} %` : null].filter(Boolean);
+    return `${Math.round(pct)} %${parts.length ? ` (${parts.join('; ')})` : ''}`;
   }
 
   // ---- The placeholders -----------------------------------------------------------------------------------------
@@ -497,6 +524,8 @@
       night_cost: t?.night_cost ?? null,
       n: pos(t?.night_answers), // night: "{n} answers after midnight"
       p: Number.isFinite(t?.quota) ? t.quota : null,
+      // QUOTA-LABEL-1: "{pq}" is the percent with its measured/estimated label and the 5-hour window.
+      pq: quotaText({ pct: t?.quota, label: t?.quota_label, fiveHour: t?.five_hour }),
     };
   }
 
@@ -777,6 +806,8 @@
     local,
     isNight,
     numbers,
+    quotaText,
+    quotaFromForecast,
     common,
     sourceFor,
     fill,

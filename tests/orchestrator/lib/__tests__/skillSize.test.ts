@@ -51,11 +51,20 @@ describe('the skills Claude Code re-injects after compaction keep a short core',
     expect(core).toContain('## Shell shape');
   });
 
+  // KS-S28 (review CTX-TRIM-1 gap#1 L1, L2): rules and pointers the trim must not lose.
+  it('the cores keep the proposal rules and the parallel-wave background pointer', () => {
+    const queue = read('skills/queue/SKILL.md');
+    expect(queue).toMatch(/never accept a catalog proposal yourself/);
+    expect(queue).toMatch(/`ravenseat external` matches[\s\S]*are proposals for the owner, never something you do yourself/);
+    expect(read('skills/add-to-queue/SKILL.md')).toContain('Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`');
+  });
+
   it('every skill description is at most 400 characters', () => {
     for (const d of fs.readdirSync(path.join(PLUGIN, 'skills'))) {
       const f = path.join(PLUGIN, 'skills', d, 'SKILL.md');
       if (!fs.existsSync(f)) continue;
-      const line = /^description:\s*(.*)$/m.exec(fs.readFileSync(f, 'utf8'))?.[1] ?? '';      expect(line.length, d).toBeLessThanOrEqual(400);
+      const line = /^description:\s*(.*)$/m.exec(fs.readFileSync(f, 'utf8'))?.[1] ?? '';
+      expect(line.length, d).toBeLessThanOrEqual(400);
     }
   });
 });

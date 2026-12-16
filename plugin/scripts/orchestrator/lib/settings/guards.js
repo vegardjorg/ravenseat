@@ -435,6 +435,14 @@ const ROWS = Object.freeze([
       fullWhy: 'read ownership uses the reads field of the full task format',
       protects: 'A task that reads a file while another task is changing it.',
     }),
+  // Friction: soft (the default, owner 15.12, LOCK-SOFT-2) lets two tasks that own the same ordinary file run at once
+  // with a SOFT LOCK note; the hard paths still block. "hard" brings back the old block on every file overlap.
+  row('locks', 'files', 'object', 'File locks',
+    'mode soft (default): two tasks that own the same ordinary file both start, with a SOFT LOCK note, and merge one at a ' +
+    'time; an overlap on a hard path (a migration, a protected path, a hotspot, CLAUDE*.md, README.md or an entry of hard) ' +
+    'still blocks. mode hard: every file overlap blocks. hard: null = the built-in list (package and lock files, ' +
+    'snapshots and generated files); a list replaces it.',
+    { protects: 'Two tasks changing the same sensitive file at once, so one merge breaks the other.' }),
   row('hotspots', 'files', 'list', 'Hotspots',
     'Shared config blocks parallel tracks break each other on; only an agreed change gets through. Empty = off.',
     {

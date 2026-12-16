@@ -116,6 +116,13 @@ describe('dirty tree (git status --porcelain --untracked-files=all)', () => {
     expect(PE.SOURCE_DIRS).toEqual(expect.arrayContaining(['plugin', 'scripts', 'tests']));
   });
 
+  it('KS-S23: untracked files under bench/, eslint-rules/, hooks/, demo/ and a root config count; notes.md and .codex-attachments/ do not', () => {
+    const counted = ['bench/x.bench.ts', 'eslint-rules/no-x.js', 'hooks/pre-x.mjs', 'demo/seed.mjs', 'vitest.workspace.ts', 'package.json', 'tsconfig.build.json', 'eslint.config.mjs', '.env.local'];
+    const skipped = ['notes.md', '.codex-attachments/a.png', 'package-notes.md', 'eslint-report.json', '.envrc'];
+    const out = [...counted, ...skipped].map((f) => `?? ${f}`).join('\n');
+    expect(PE.dirtyPaths(out)).toEqual(counted);
+  });
+
   it('the line names at most five files and the way out', () => {
     const line = PE.dirtyLine(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
     expect(line).toMatch(/7 uncommitted or untracked/);

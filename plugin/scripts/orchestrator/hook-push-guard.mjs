@@ -563,17 +563,33 @@ const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
 /**
  * PERM-12: the Permission prompts group queueWork in force (lib/approvalAsk.js queueWorkOn), from the config and
  * queue.json (lib/hookQueueRead.js, the hooks' cached read). No data folder or no readable queue.json: the config alone.
+ * EX-S18: also the rules Ravenseat wrote (the data folder's permissions-managed.json, lib/permissionSync.js recordFile),
+ * so a switch turned off by hand without a sync, while its allow rules are still in place, keeps the ask. A missing
+ * record adds nothing; a record that cannot be read or parsed answers true.
  * Any other error answers true, so the override asks (fail closed: an extra question, never a pass).
+ * `aa` (tests): the approvalAsk module to use.
  */
-function queueWorkInForce(k, c) {
+export function queueWorkInForce(k, c, aa = null) {
   try {
     let queue = null;
+    let folder = null;
     try {
-      queue = require('./lib/hookQueueRead.js').queueOf(c.dataFolder());
+      folder = c.dataFolder();
+      queue = require('./lib/hookQueueRead.js').queueOf(folder);
     } catch {
       queue = null; // error-ignored: no data folder; the config's switches alone
     }
-    return require('./lib/approvalAsk.js').queueWorkOn(k, queue);
+    let record = null;
+    if (folder) {
+      let text = null;
+      try {
+        text = require('node:fs').readFileSync(require('./lib/permissionSync.js').recordFile(folder), 'utf8');
+      } catch (e) {
+        if (e?.code !== 'ENOENT') return true; // unreadable record: fail closed
+      }
+      if (text != null) record = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text); // a parse error: the catch below
+    }
+    return (aa ?? require('./lib/approvalAsk.js')).queueWorkOn(k, queue, record);
   } catch {
     return true;
   }

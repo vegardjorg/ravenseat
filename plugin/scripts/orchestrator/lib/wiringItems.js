@@ -6,7 +6,8 @@
 // built component stayed unwired for a week). Now:
 //   - the track writes one line per item in track-result.md: `WIRE <file> | <anchor and the exact line to add>`;
 //   - `ravenseat receive` reads the lines (parseWiring) and records each as an open item on the task, field `wiring`,
-//     with a short id (W1, W2, ...), the target file and the one-line description (mergeItems; a new receive of the same
+//     with a short id (W1, W2, ...), the target file, the one-line description and the whole text as written (`full`,
+//     WIRE-BATCH-1: the description is cut for display, `full` is what an apply reads) (mergeItems; a new receive of the same
 //     report adds nothing, a fix round's report adds only what is new, and nothing is ever dropped);
 //   - `ravenseat set <id> done` and the done step of `ravenseat merge` refuse while an item is open (refusalLines), with one line
 //     per item and the commands that close it;
@@ -49,6 +50,21 @@ function plain(text, max = MAX_TEXT) {
   return t.length > max ? `${t.slice(0, max - 1).trim()}…` : t;
 }
 
+/** The whole description is kept up to this many characters (a longer one is no WIRE line anyone applies by hand either). */
+const MAX_FULL = 4000;
+
+/** The line and paragraph separators (U+2028, U+2029), by code so the source holds no such character. */
+const SEPARATORS = new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`, 'g');
+
+/** The whole description: control characters out, the ends trimmed, nothing collapsed; null when over MAX_FULL. */
+function fullText(text) {
+  const t = String(text ?? '')
+    .replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/g, '')
+    .replace(SEPARATORS, '')
+    .trim();
+  return t && t.length <= MAX_FULL ? t : null;
+}
+
 /**
  * The target file as a repo path, or the reason it is not one. Relative, inside the repo, no `..`, no drive or leading
  * slash, no spaces, quotes or shell characters: letters, digits and . _ - + @ / only.
@@ -67,7 +83,7 @@ function checkPath(raw) {
 
 /**
  * The WIRE lines in a report. `WIRE none` (or n/a, -) is no item.
- * @returns {{ items: { file: string|null, text: string, invalid?: string }[], lines: number }}
+ * @returns {{ items: { file: string|null, text: string, full?: string, long?: true, invalid?: string }[], lines: number }}
  */
 function parseWiring(text) {
   const items = [];
@@ -89,7 +105,15 @@ function parseWiring(text) {
     if (bar < 0) items.push({ file: null, text: plain(body), invalid: 'no " | " between the file and the description' });
     else if (!what) items.push({ file: null, text: plain(body), invalid: 'no description after " | "' });
     else if ('error' in checked) items.push({ file: null, text: plain(body), invalid: checked.error });
-    else items.push({ file: checked.file, text: what });
+    else {
+      // WIRE-BATCH-1: the whole description as written (control characters out, never collapsed or cut below MAX_FULL),
+      // when the one-line text differs from it, so an apply never has to read the report again.
+      // KS-S28 (review WIRE-BATCH-1 gap#1 L1): over MAX_FULL there is no whole text here; `long` tells mergeItems not to
+      // store the cut display text as `full`, so an apply reads the report or refuses, never a cut edit.
+      const whole = fullText(body.slice(bar + 1));
+      if (!whole && what) items.push({ file: checked.file, text: what, long: true });
+      else items.push(whole && whole !== what ? { file: checked.file, text: what, full: whole } : { file: checked.file, text: what });
+    }
   }
   if (lines > MAX_ITEMS)
     items.push({
@@ -127,6 +151,9 @@ function mergeItems(existing, parsed, { now, source = 'report' } = {}) {
       id: `W${n++}`,
       file: p.file ?? null,
       text: p.text,
+      // WIRE-BATCH-1: the whole text, stored on every item with a file (lib/wiringApply.js descriptionOf reads it first).
+      // A line over MAX_FULL (`long`) gets none: its `text` is cut, and a cut `full` would be applied as if whole.
+      ...(p.file && !p.long ? { full: typeof p.full === 'string' ? p.full : p.text } : {}),
       ...(p.invalid ? { invalid: p.invalid } : {}),
       status: 'open',
       added: now,
@@ -262,6 +289,7 @@ function itemLines(o) {
 }
 
 module.exports = {
+  MAX_FULL,
   MAX_ITEMS,
   MAX_TEXT,
   parseWiring,

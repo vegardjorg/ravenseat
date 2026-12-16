@@ -15,7 +15,8 @@
 //     is left to review;
 //   - every reviewer that runs now got the earlier package (`review_reviewers`): a new one sees the whole track.
 // The delta package: diff.patch and files/ hold only `git diff <review_sha>..<tip>`, previous-findings.md is the findings
-// file the fix round got, and diff-full.patch is the whole track diff for context. WHICH reviewers run, the DB objects,
+// file of the last fix round that came from a review (TOKEN-19: never a gate brief; one line when there is none),
+// previous-gate.md the gate brief when the last round was gate-red, and diff-full.patch is the whole track diff for context. WHICH reviewers run, the DB objects,
 // the test-weakening check, the ownership and hotspot notes and every gate still use the whole track diff.
 //
 // Pure, no I/O: cli/merge.mjs cmdReceive does the git and the files. Tested in lib/__tests__/deltaReview.test.ts and
@@ -64,11 +65,53 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
     return { delta: { from: o.review_sha, to: tip, round: null, findings: null, stale: true }, why: null };
   }
   const last = fixes[fixes.length - 1];
+  // TOKEN-19: previous-findings.md is the last REVIEW's findings. A gate-red round's findings file is the gate brief: its
+  // findings come from the review round before it (also one before review_at: the receive that ended in the red gate
+  // may have saved a new review record without a review), and the gate brief goes in its own file.
+  if (!isGateRound(last))
+    return { delta: { from: o.review_sha, to: tip, round: last.round ?? null, findings: last.findings ?? null }, why: null };
+  const review = (Array.isArray(o.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix' && !isGateRound(r)).at(-1);
   return {
-    delta: { from: o.review_sha, to: tip, round: last.round ?? null, findings: last.findings ?? null },
+    delta: {
+      from: o.review_sha,
+      to: tip,
+      round: last.round ?? null,
+      findings: review?.findings ?? null,
+      ...(last.findings ? { gate: last.findings } : {}),
+    },
     why: null,
   };
 }
+
+/** A fix round started by a red gate or done command (lib/roundCause.js), not by review findings. */
+function isGateRound(r) {
+  return r?.cause === 'gate-red' || r?.cause === 'gate-infra';
+}
+
+// The files receive writes into the review package (with diff-index.md and diffs/ from lib/reviewIndex.js). Everything
+// else in the folder, apart from the reviewer-* prompts, is the reviewers' own output.
+const PACKAGE_FILES = Object.freeze([
+  '00-package.md',
+  'mission.md',
+  'diff.patch',
+  'diff-index.md',
+  'diffs',
+  'files',
+  'trackReply.md',
+  'trackReport.md',
+  'handover.md',
+  'diff-full.patch',
+  'previous-findings.md',
+  'previous-gate.md',
+]);
+
+/** The reviewers' own files among the names in a review package folder: never a package file or a reviewer prompt. */
+function reviewerOutputFiles(names) {
+  return (Array.isArray(names) ? names : []).filter((n) => !PACKAGE_FILES.includes(n) && !String(n).startsWith('reviewer-'));
+}
+
+/** The one line previous-findings.md holds when the last review left no findings file. */
+const NO_FINDINGS_LINE = 'No findings from the last review: there is nothing to check from it.';
 
 /**
  * The fix rounds (`resumed` reason fix) started at or after `time`; every one when `time` is missing or unreadable.
@@ -101,7 +144,7 @@ function reviewRecord({ tip, mergeBase, now, reviewers, prev = null }) {
 }
 
 /** The "Delta review" section of 00-package.md, as lines. */
-function packageSection(delta, { previousFindings = false } = {}) {
+function packageSection(delta, { previousFindings = false, previousGate = false } = {}) {
   if (delta.stale)
     return [
       '',
@@ -118,7 +161,10 @@ function packageSection(delta, { previousFindings = false } = {}) {
     `This package holds only the commits since the last review: \`git diff ${short(delta.from)}..${short(delta.to)}\` (diff.patch and files/).`,
     previousFindings
       ? '- `previous-findings.md`: what the last review found. Check that each HIGH and MEDIUM finding is fixed, then review the new commits.'
-      : '- No findings file was given to the fix round: check the new commits against the last review as you know it.',
+      : '- The last review left no findings: review the new commits.',
+    ...(previousGate
+      ? ['- `previous-gate.md`: the red gate the last fix round fixed, for context only (the gates ran again on this tip).']
+      : []),
     '- `diff-full.patch`: the whole track diff against the base, for context only. Read it only when a finding needs it.',
   ];
 }
@@ -130,10 +176,20 @@ function reviewerLine(delta) {
       'This is a delta review: the last review is done, and diff.patch holds only the commits after it. ' +
       'Review the new commits; diff-full.patch is context only.'
     );
-  return (
-    `This is a delta review after fix round ${delta.round ?? '?'}: diff.patch holds only the commits since the last review. ` +
-    'Check that the findings in previous-findings.md are fixed and review the new commits; diff-full.patch is context only.'
-  );
+  const head = `This is a delta review after fix round ${delta.round ?? '?'}: diff.patch holds only the commits since the last review. `;
+  // TOKEN-19: no findings file (receive sets findings null when there is none to copy): nothing to check from it.
+  if (!delta.findings) return head + 'The last review left no findings; review the new commits. diff-full.patch is context only.';
+  return head + 'Check that the findings in previous-findings.md are fixed and review the new commits; diff-full.patch is context only.';
 }
 
-module.exports = { deltaScope, reviewRecord, packageSection, reviewerLine, short };
+module.exports = {
+  deltaScope,
+  reviewRecord,
+  packageSection,
+  reviewerLine,
+  short,
+  isGateRound,
+  PACKAGE_FILES,
+  reviewerOutputFiles,
+  NO_FINDINGS_LINE,
+};

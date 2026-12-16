@@ -15,9 +15,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
 import { decide } from './hooks';
+import { seedQueue } from '../helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const RULES = require('../../../../plugin/scripts/orchestrator/lib/permissionRules.js');
 
 const find = (command: string) => AA.overrideFinding(command, { boardPort: 2000, tipOf: () => 'abc1234def' });
 
@@ -200,6 +203,46 @@ describe('through the hooks as hooks.json wires them', () => {
     expect(decide(off, 'Write', { file_path: path.join(off.repo, 'CLAUDE.md'), content: 'x' }).decision).toBeNull();
     expect(decide(off, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision).toBeNull();
   }, 60_000);
+
+  // EX-S18 (PERM-12 review): the layers of queueWorkInForce through the real hook, approvals.ask off throughout.
+  it('the default config asks on merge --allow-guard; queue.json permissions win over the config, both ways', () => {
+    const p = project({ config: { approvals: { ask: false } }, tasks: [task('A')] });
+    const merge = () => decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision;
+    expect(merge()).toBe('ask'); // the default: permissions.enabled and queueWork on
+    seedQueue(p.folder, { extra: { permissions: { queueWork: false, queueRead: false } } });
+    expect(merge()).toBeNull(); // queue.json turns the groups off over config true
+    const c = project({ config: { approvals: { ask: false }, permissions: { queueWork: false, queueRead: false } }, tasks: [task('A')] });
+    seedQueue(c.folder, { extra: { permissions: { queueWork: true } } });
+    expect(decide(c, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision).toBe('ask'); // and on over config false
+  }, 60_000);
+
+  it('a switch turned off by hand while the written rules remain still asks; a broken record fails closed to ask', () => {
+    const p = project({ config: { approvals: { ask: false }, permissions: { queueWork: false, queueRead: false } }, tasks: [task('A')] });
+    const merge = () => decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision;
+    expect(merge()).toBeNull(); // no record: the switches alone
+    const record = path.join(p.folder, 'permissions-managed.json');
+    const written = RULES.rulesFor({ switches: { enabled: true, queueWork: true } }).allow;
+    fs.writeFileSync(record, JSON.stringify({ version: 1, allow: written, ask: [], additionalDirectories: [] }));
+    expect(merge()).toBe('ask'); // the record still lists queueWork's allow rules: they would pass the override
+    fs.writeFileSync(record, JSON.stringify({ version: 1, allow: ['Bash(npm run build)'], ask: [], additionalDirectories: [] }));
+    expect(merge()).toBeNull(); // only rules outside the groups: nothing to cover
+    fs.writeFileSync(record, '{ broken');
+    expect(merge()).toBe('ask'); // queueWorkInForce's fail-closed answer
+  }, 60_000);
+});
+
+describe('writtenGroupsOf: the groups a permissions-managed.json record still holds (EX-S18)', () => {
+  it('names each group by its own rules, and nothing for an empty, foreign or broken record', () => {
+    const work = RULES.rulesFor({ switches: { enabled: true, queueWork: true } }).allow;
+    const read = RULES.rulesFor({ switches: { enabled: true, queueRead: true } }).allow;
+    expect(AA.writtenGroupsOf({ allow: [work[0]] })).toEqual({ queueWork: true, queueRead: false });
+    expect(AA.writtenGroupsOf({ allow: [read[0]] })).toEqual({ queueWork: false, queueRead: true });
+    for (const r of [null, {}, { allow: [] }, { allow: 'x' }, { allow: ['Bash(npm run build)', 3] }])
+      expect(AA.writtenGroupsOf(r)).toEqual({ queueWork: false, queueRead: false });
+    // queueWorkOn: the record adds its groups even with the master switch off
+    expect(AA.queueWorkOn({ permissions: { enabled: false } }, null, { allow: [work[0]] })).toEqual({ queueWork: true, queueRead: false });
+    expect(AA.queueWorkOn({ permissions: { enabled: false } }, null, null)).toBe(false);
+  });
 });
 
 // V1 (P0-3, owner decision Q-U2): the user's own subagents (agentGuard.enabled false, the default) get the main

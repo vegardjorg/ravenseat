@@ -292,6 +292,33 @@ describe('TOKEN-POLL-MEASURE report', () => {
     expect(full.budgetCut).toBe(false);
     expect(PG.pollLines(full).join('\n')).not.toContain('COVERAGE INCOMPLETE');
   });
+
+  it('cicd-RV27: lists the top agents (id, type, track) beside the top tracks', () => {
+    const parts = [polling('track-d', 'CI-1', 'a1'), polling('reviewer', 'CI-1', 'a2'), polling(null, null, 'a3')];
+    const s = PG.sumPolls(parts);
+    expect(s.agents.map((x: { agent: string }) => x.agent)).toEqual(['a1', 'a2', 'a3']);
+    expect(s.agents[0]).toMatchObject({ type: 'track-d', track: 'CI-1', episodes: 1, checks: 6 });
+    expect(s.agents[2]).toMatchObject({ type: 'unknown', track: null });
+    const line = PG.pollLines(s).find((l: string) => l.startsWith('Top agents:'));
+    expect(line).toContain('a1 (track-d, CI-1) 1 ep 6 checks');
+    expect(line).toContain('a3 (unknown) 1 ep 6 checks');
+    expect(PG.pollLines(PG.sumPolls([])).some((l: string) => l.startsWith('Top agents:'))).toBe(false);
+  });
+
+  it('cicd-RV27: finds an orchestrator check and a background start file past the 2,000-character head, still fast', () => {
+    const pad = `echo ${'x'.repeat(2500)}`;
+    const t = performance.now();
+    expect(PG.isOrchestratorCheck('Bash', { command: `${pad} ; ravenseat pulse-check` })).toBe(true);
+    expect(PG.isOrchestratorCheck('Bash', { command: `${pad} && node C:/q/scripts/orchestrator/queue.mjs -q state` })).toBe(true);
+    // The word must start a command word: a longer word that ends in it is no check.
+    expect(PG.isOrchestratorCheck('Bash', { command: `${pad} ; xravenseat status` })).toBe(false);
+    expect(PG.isOrchestratorCheck('Bash', { command: `${pad} ; ravenseat show` })).toBe(false);
+    // Many anchor words past the head, none a check: bounded work.
+    expect(PG.isOrchestratorCheck('Bash', { command: `${pad} ${'ravenseat x '.repeat(5000)}` })).toBe(false);
+    expect(performance.now() - t).toBeLessThan(50);
+    const r = PG.startResult(`${'y'.repeat(2500)}\nCommand running in background with ID: b9x. Output is being written to: C:/t/tasks/b9x.output`);
+    expect(r).toEqual({ id: 'b9x', file: 'C:/t/tasks/b9x.output' });
+  });
 });
 
 describe('TOKEN-POLL-HINT pollStep (the hook, one call at a time, injected clock)', () => {

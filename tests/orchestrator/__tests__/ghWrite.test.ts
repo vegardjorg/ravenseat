@@ -118,7 +118,13 @@ describe('GH-3: issues report after a push', () => {
 });
 
 describe('GH-4: one draft pull request per batch', () => {
-  const today = () => new Date().toISOString().slice(0, 10);
+  // The batch branch is read from the first pr output, never from today's date: a run across midnight UTC would
+  // compare two days (TSTL-8A).
+  const branchOf = (out: string) => {
+    const m = /git push origin (ravenseat\/batch-\d{4}-\d{2}-\d{2})\b/.exec(out);
+    expect(m, out).not.toBeNull();
+    return (m as RegExpExecArray)[1];
+  };
 
   it('needs the batch branch in push.allowBranches, and says how', () => {
     const p = setup();
@@ -135,11 +141,10 @@ describe('GH-4: one draft pull request per batch', () => {
     const one = p.merge('A-1');
     const two = p.merge('A-2');
     p.writeQueue([done('A-1', one, { title: 'First thing' }), done('A-2', two, { title: 'Second thing' })]);
-    const branch = `ravenseat/batch-${today()}`;
     const r = p.rs(['pr']);
     expect(r.code, r.out).toBe(0);
+    const branch = branchOf(r.out);
     expect(p.g(['rev-parse', `refs/heads/${branch}`])).toBe(p.g(['rev-parse', 'refs/heads/main']));
-    expect(r.out).toContain(`git push origin ${branch}`);
     expect(r.out).toContain('`A-1`: `First thing`');
     expect(r.out).toContain('`A-2`: `Second thing`');
     // Not pushed yet: --post stops.
@@ -165,8 +170,7 @@ describe('GH-4: one draft pull request per batch', () => {
     const p = setup({ push: { allowBranches: ['ravenseat/batch-*'] } });
     const one = p.merge('A-1');
     p.writeQueue([done('A-1', one)]);
-    const branch = `ravenseat/batch-${today()}`;
-    p.rs(['pr']);
+    const branch = branchOf(p.rs(['pr']).out);
     p.g(['update-ref', `refs/remotes/origin/${branch}`, `refs/heads/${branch}`]);
     p.setGh({ prs: [{ number: 5, url: 'https://github.com/acme/tool/pull/5' }] });
     const r = p.rs(['pr']);

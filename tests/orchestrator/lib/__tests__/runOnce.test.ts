@@ -7,12 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
@@ -130,7 +125,7 @@ function tick(tracks: object) {
   temps.push(folder);
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
-  const gitEnv = childEnv();
+  const gitEnv = cleanEnvNoGit();
   const git = (args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { env: gitEnv, stdio: 'ignore', timeout: 30_000 });
   git(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
@@ -146,10 +141,15 @@ function tick(tracks: object) {
   fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off', tracks }));
-  const env = cleanEnv(
-    { QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_WAIT: 'off', TZ: 'UTC' },
-    gitEnv,
-  );
+  const env = cleanEnvNoGit({
+    QUEUE_FOLDER: folder,
+    QUEUE_CONFIG: configFile,
+    QUEUE_ROOT: folder,
+    QUEUE_GIT: repo,
+    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    QUEUE_WAIT: 'off',
+    TZ: 'UTC',
+  });
   const args = [QUEUE_MJS, 'run', '--once', '--auto-merge', '--dry-run', '--json', '--scratchpad', path.join(folder, 'scratch')];
   return new Promise<{ code: number | null; out: string; folder: string }>((resolve) => {
     execFile(process.execPath, args, { cwd: repo, env, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {

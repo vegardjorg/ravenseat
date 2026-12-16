@@ -14,7 +14,7 @@ node scripts/orchestrator/queue.mjs decide --apply-recommended --ids <id,...> [-
                                                                recommendation, applies the rest only with --partial;
                                                                --ids also takes the numbers of the list decide printed
                                                                last: 1-5,7, all, "all except 4", "explain 2")
-node scripts/orchestrator/queue.mjs decide --apply <answers.json> --by owner
+node scripts/orchestrator/queue.mjs decide --apply <answers.json> --by owner [--digest <hex>] (the sha256 the owner dialog showed; refuses a changed file)
                                                                (a /decide round in one call: [{ "id", "answer":
                                                                "recommended"|<option nr or label>|<own words>, "note" }];
                                                                every entry checked first, one bad entry applies nothing;

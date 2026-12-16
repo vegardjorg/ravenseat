@@ -21,7 +21,8 @@
 //   SILENT                       (one line, exit 0): nothing to do; the session answers one line and stops.
 //   ACTION: <n>                  (exit 13), then one line per item: what, and the exact next command.
 // The items, each from the same check the other commands use (nothing is measured a second way here):
-//   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries)
+//   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries);
+//                  while a live receive run names it, a display line `RECEIVING <id> (run <runId>, N min)` instead (PULSE-INFLIGHT-1)
 //   NO AGENT <id>  a track marked running (or a round prepared) that no agent took (findWithoutAgent, limits.noAgentMin grace, 15 min);
 //                 a prepared round names fill --only-rounds (FR-46), which prints its agent line and starts nothing new
 //   GONE <id>      a running attempt whose agent is gone: quiet for limits.silentMin and its session ended or another
@@ -55,6 +56,8 @@
 // The machine queue (lib/gateQueueView.js, roadmap 0s V12): with ACTION, or with --include-owner, one more line
 // `GATE QUEUE: <who holds>; <n> waiting (...)` when a slot is held or a run waits, so a track waiting for a slot is not
 // read as hung. Display only: never an item, never the exit code, and a plain SILENT stays exactly one line.
+// The same way (QUOTA-LABEL-1) `QUOTA: <n> % (<measured, N min old | estimated>; 5-hour window <m> %)` with a calibrated
+// quota or Claude's own reading (quotaLine), so a measured percent reads apart from an estimate.
 //
 // The stuck sweep (JAM-9, lib/stuckSweep.js): after the items above, the sweep looks for the states that hang and takes
 // the SAFE fix by itself, once per instance, each a `stuck-fixed` time log row:
@@ -403,10 +406,7 @@ function startItems(queue, scratch, state = {}) {
  */
 /** The tasks a receive or merge run works on now (a running wait-mode run, a live receive claim). May throw. */
 function busyIds() {
-  const busy = new Set(SW.receiveClaimIds(FOLDER).map(String));
-  for (const r of runFacts(Date.now()))
-    if (r?.running && (r.command === 'receive' || r.command === 'merge')) for (const x of [r.track, ...(r.args ?? [])]) if (x) busy.add(String(x));
-  return busy;
+  return require('./lib/pulseWake.js').busyFrom(runFacts(Date.now()), SW.receiveClaimIds(FOLDER));
 }
 
 /**
@@ -560,6 +560,25 @@ function ownerLine(queue, cloudOwner) {
   if (open.length) parts.push(`${open.length} open question(s)`);
   if (cloudOwner.length) parts.push(`${cloudOwner.length} finished cloud track(s) to collect on your yes (${cloudOwner.join(', ')})`);
   return parts.length ? `FOR THE OWNER: ${parts.join(', ')}. Next (in the morning): ${CLI} decide` : null;
+}
+
+/**
+ * QUOTA-LABEL-1: the weekly quota line, `QUOTA: 42 % (measured, 12 min old; 5-hour window 30 %)`, with the forecast's
+ * pctLabel so a measured percent reads apart from an estimate (lib/queueMascot.js quotaText, the board's {pq} wording).
+ * Only with a calibrated quota or Claude's own reading, as on the board. Display only, never an item; null on any error.
+ */
+function quotaLine(queue) {
+  try {
+    const CH = require('./lib/queueCapacity.js');
+    const M = require('./lib/queueMascot.js');
+    const events = TK.usageEvents(readTimeLog({ from: Date.now() - 8 * 86_400_000 }));
+    const calibrated = queue.capacity?.usd_per_100 != null || !!queue.capacity?.calibrations?.length;
+    const q = M.quotaFromForecast(CH.forecast({ queue, events, observed: CH.readObserved(FOLDER) }), { calibrated });
+    const text = M.quotaText({ pct: q.quotaPct, label: q.quotaLabel, fiveHour: q.fiveHourPct });
+    return text ? `QUOTA: ${text}` : null;
+  } catch {
+    return null; // error-ignored: a display line; the pulse goes on without it
+  }
 }
 
 /** The machine queue's one line (lib/gateQueueView.js), or null. Never throws: display only. */
@@ -991,14 +1010,27 @@ const AU = require('./lib/autonomy.js');
 /**
  * Whether this pulse-check runs from a track worktree (its cwd is on `<branchPrefix><id>`). The autonomy steps that
  * write the queue through a spawned command (cwd MAIN_TREE: the command's own track check never sees the caller) do
- * nothing then (cicd-RV30). Never throws: a cwd git cannot read is no track worktree.
+ * nothing then (cicd-RV30). cicd-RV38: a detached HEAD in a linked worktree counts too (a track agent detaches its
+ * branch at handover, and then no branch name says "track"); AU.trackWorktreeVerdict holds the rule. Asked once per
+ * pulse. Never throws: a cwd git cannot read is no track worktree.
  */
+let trackWorktreeCache;
 function fromTrackWorktree() {
+  if (trackWorktreeCache !== undefined) return trackWorktreeCache;
   try {
-    return Boolean(trackBranchHere());
+    const trackBranch = trackBranchHere();
+    const git = (args) => {
+      if (trackBranch) return '';
+      const r = spawnSync('git', ['-C', process.cwd(), ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+      return r.status === 0 ? String(r.stdout ?? '').trim() : '';
+    };
+    const head = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const dirs = head === 'HEAD' ? git(['rev-parse', '--git-dir', '--git-common-dir']).split(/\r?\n/) : [];
+    trackWorktreeCache = AU.trackWorktreeVerdict({ trackBranch, head, gitDir: dirs[0], commonDir: dirs[1], cwd: process.cwd() });
   } catch {
-    return false; // error-ignored: not a git tree, so not a track worktree
+    trackWorktreeCache = false; // error-ignored: not a git tree, so not a track worktree
   }
+  return trackWorktreeCache;
 }
 
 /**
@@ -1195,6 +1227,8 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
     return o.status === 'review' && L.openBlockOf(o)?.code === 'gate-red' && last?.reason === 'fix' && last.round === 1;
   });
   if (!candidates.length) return none;
+  // cicd-RV38: a pulse from a track worktree writes no fix key (the orchestrator's next pulse would see it as sent).
+  if (fromTrackWorktree()) return none;
   const d = {
     tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
     base: baseHead,
@@ -1667,8 +1701,14 @@ export function cmdPulseCheck() {
   const earlier = new Set([...hung, ...sweep.items].flatMap((l) => String(l).split(': ')[0].split(/[\s,]+/)));
   const ended = endedItems(seen).filter((x) => !earlier.has(x.id));
   const endedIds = new Set(ended.map((x) => x.id));
+  // PULSE-INFLIGHT-1: a delivery whose receive run is live (the run registry `receive --wait` reads; a dead run does
+  // not count) gets one RECEIVING display line instead of its RECEIVE action, so it alone gives no exit 13.
+  const inflight = require('./lib/pulseWake.js').inflightReceives(
+    found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id)),
+    PR.runFacts(FOLDER, Date.now()),
+  );
   const head = [
-    ...deliveryItems(seen, scratch, found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id))),
+    ...deliveryItems(seen, scratch, inflight.keep),
     ...hung,
     ...ended.map((x) => x.line),
     ...sweep.items,
@@ -1733,7 +1773,7 @@ export function cmdPulseCheck() {
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  lines.push(...inflight.receiving.map((x) => x.line), ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...hold.lines, ...unblock.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
@@ -1742,6 +1782,8 @@ export function cmdPulseCheck() {
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
+    const ql = quotaLine(queue);
+    if (ql) lines.push(ql);
     const hl = heldLine(held);
     if (hl) lines.push(hl);
   }

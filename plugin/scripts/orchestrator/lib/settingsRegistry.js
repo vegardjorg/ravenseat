@@ -273,7 +273,7 @@ const TUNABLE = Object.freeze([
   'processGuard.autoKill', 'processGuard.lowerPriority',
   // The shape of this repo.
   'guards.agentPackages', 'hotspots', 'dependencyFiles', 'excludeBranches', 'identity.allow', 'documentFolders',
-  'receiveChecks.wideProbe', 'receiveChecks.wideShare',
+  'receiveChecks.wideProbe', 'receiveChecks.wideShare', 'locks',
   'gates.clean.dependencies', 'gates.clean.copy', 'gates.clean.include', 'gates.clean.keepOnRed',
   // Model, plan and account: context sizes and the quota week.
   'fixRound.continueWithinMin', 'fixRound.continueMaxContextK', 'trackContext.partialK',

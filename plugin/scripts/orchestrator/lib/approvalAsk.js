@@ -29,13 +29,33 @@ function setupOf(cfg) {
 
 /**
  * PERM-12: the Permission prompts groups in force (permissions.enabled and the group exactly true, permissionSync
- * switchesFor), as `{ queueWork, queueRead }`, or false when none.
+ * switchesFor), as `{ queueWork, queueRead }`, or false when none. `record` (EX-S18, the parsed
+ * permissions-managed.json, or null) adds every group whose allow rules Ravenseat wrote and has not removed: a hand
+ * edit that turns a switch off without a sync leaves those rules in .claude/settings.local.json, so the override must
+ * still ask (writtenGroupsOf).
  */
-function queueWorkOn(cfg, queue) {
+function queueWorkOn(cfg, queue, record = null) {
   const s = require('./permissionSync.js').switchesFor(cfg, queue);
-  if (s.enabled !== true) return false;
-  const groups = { queueWork: s.queueWork === true, queueRead: s.queueRead === true };
+  const on = s.enabled === true;
+  const written = writtenGroupsOf(record);
+  const groups = {
+    queueWork: (on && s.queueWork === true) || written.queueWork,
+    queueRead: (on && s.queueRead === true) || written.queueRead,
+  };
   return groups.queueWork || groups.queueRead ? groups : false;
+}
+
+/**
+ * The groups whose allow rules a permissions-managed.json record still lists ({ queueWork, queueRead }, each a boolean):
+ * a rule of the group's own list (lib/permissionRules.js rulesFor with only that group on) in the record's allow. A
+ * record that is not an object, or has no allow list, gives neither. Pure.
+ */
+function writtenGroupsOf(record) {
+  const allow = record && typeof record === 'object' && Array.isArray(record.allow) ? record.allow.filter((x) => typeof x === 'string') : [];
+  if (!allow.length) return { queueWork: false, queueRead: false };
+  const has = new Set(allow);
+  const of = (g) => require('./permissionRules.js').rulesFor({ switches: { enabled: true, [g]: true } }).allow.some((r) => has.has(r));
+  return { queueWork: of('queueWork'), queueRead: of('queueRead') };
 }
 
 /** overrideFinding's queueWork option as groups, or null: true counts as both (fail closed), an object per exact field. */
@@ -295,7 +315,11 @@ const OWNER_ANSWER_COMMANDS = new Set([
 /** PERM-12D: owner-answer commands no allow rule covers; their pass is an explicit allow for a line of nothing else. */
 const LINE_ONLY = new Set(['limit']);
 
-/** PERM-12D: the critical items an owner chat line never passes (they keep their dialog); exported for the tests. */
+/**
+ * PERM-12D: the names of the critical items an owner chat line never passes (they keep their dialog); exported for the
+ * tests. A list of names only, read by no decision code (KS-S23): each item is held by its own check (the push guard,
+ * bulkDecideBlocked, grantsProtected, CRITICAL_SHAPED ...), so adding a name here changes nothing by itself.
+ */
 const CRITICAL = Object.freeze([
   'push', 'push-verdict', 'push-questions', 'push-branch', 'deploy', 'migration', 'prod', 'gh-write', 'outbound-github',
   'permission-grant', 'override-weaken', 'override-flag', 'owner-record', 'config-error', 'protected-file-grant',
@@ -351,6 +375,9 @@ function editGrantsProtected(args, extra = []) {
       // Fail closed on: a non-canonical spelling, a folder, a folder above a protected entry, a glob.
       if (n === '' || n !== raw) return true;
       if (n.endsWith('/')) return true;
+      // A Win32 alias of a protected name (KS-S23, review security#6 L1): a trailing dot or space on a segment
+      // ("CLAUDE.md.") or an NTFS stream ("CLAUDE.md::$DATA") names the same file on Windows: fail closed.
+      if (n.includes(':') || /[. ](\/|$)/.test(n)) return true;
       if (folderHoldsProtected(n, [...MG.CORE_PROTECTED, ...list])) return true;
       if (/[*?[\]{}]/.test(n)) return true;
       return /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n) || MG.isProtected(n, list) || OFA.isProtected(n, list);
@@ -391,11 +418,20 @@ function grantsProtected(name, args, extra = []) {
   }
 }
 
-/** True when the value, read as a folder, lies above a protected entry of the list (lower case, as mergeGuard). */
+/**
+ * True when the value, read as a folder, lies above a protected entry of the list (lower case, as mergeGuard). An
+ * any-folder entry (a bare name such as package.json or CLAUDE.md, or `**\/x`) can sit under every folder, so a value
+ * with no dot in its last segment (it may be a folder: `src`, `packages`) holds one too (KS-S23, review gap#5 L1;
+ * fails closed: an extensionless file only keeps its dialog).
+ */
 function folderHoldsProtected(n, list) {
   const dir = `${n.toLowerCase().replace(/\/+$/, '')}/`;
   if (dir === '/') return true; // the root holds everything
-  return list.some((b) => String(b ?? '').trim().replace(/\\/g, '/').toLowerCase().startsWith(dir));
+  const entries = list.map((b) => String(b ?? '').trim().replace(/\\/g, '/').toLowerCase()).filter(Boolean);
+  if (entries.some((b) => b.startsWith(dir))) return true;
+  const anyFolder = entries.some((b) => b.startsWith('**/') || !b.replace(/\/+$/, '').includes('/'));
+  const last = dir.slice(0, -1).split('/').pop() ?? '';
+  return anyFolder && !last.includes('.');
 }
 
 /**
@@ -429,6 +465,9 @@ function bareOwnerLine(text, count) {
 /**
  * PERM-12D: one owner call's spend key: the command and its words without --owner-said, split on `=` and commas,
  * trimmed, lower-cased, deduped and sorted (folding only ever merges calls: fail closed).
+ * Known limit (KS-S23, review security#3 L2): an extra no-op word makes a new key, so "the same call twice asks" can be
+ * dodged with a dummy flag. Accepted: the commands an owner line passes are idempotent (approve, continue ...), and a
+ * critical item never passes, whatever its key.
  */
 function callKey(call) {
   const { args } = splitSaid((call.args ?? []).map(String));
@@ -575,19 +614,43 @@ function outboundText(call, o, outboundPreview) {
   return `${shown}: a write to GitHub, from the main session. It ${require('./ghOutbound.js').dialogSummary(p)}`;
 }
 
-/** A JSON file's summary through sum (BOM stripped), or the fallback text when it cannot be read. */
+/**
+ * A JSON file's summary through sum (BOM stripped) and the short sha256 of the bytes it summed (APPLY-DIGEST-1: the
+ * `--digest` the command checks), or the fallback text when it cannot be read.
+ */
 function jsonFileText(file, sum, fallback) {
   try {
-    const t = require('node:fs').readFileSync(require('node:path').resolve(String(file)), 'utf8');
-    return sum(JSON.parse(t.charCodeAt(0) === 0xfeff ? t.slice(1) : t));
+    const OB = require('./opsBatch.js');
+    const bytes = require('node:fs').readFileSync(require('node:path').resolve(String(file)));
+    const r = OB.boundEntries(bytes, undefined);
+    return r.error ? fallback : `${sum(r.entries)} (file sha256 ${r.digest})`;
   } catch {
     return fallback;
   }
 }
+/**
+ * APPLY-DIGEST-1: what the dialog says about the binding between the shown content and the run. `s` = the reader's text
+ * (with "file sha256 <hex>" when it read the file), `given` = the call's --digest (opsBatch.digestArg).
+ */
+function digestText(s, given) {
+  // Anchored at the end: jsonFileText appends it there, so an answer text quoting the same words never counts.
+  const shown = / \(file sha256 ([0-9a-f]{12})\)$/.exec(s)?.[1] ?? null;
+  if (given === undefined)
+    return ` Not bound to this content: the command runs what the file holds when it runs${shown ? `; add --digest ${shown} to bind it` : ''}.`;
+  const g = String(given).trim().toLowerCase();
+  if (!/^[0-9a-f]{12,64}$/.test(g)) return ` The --digest value is not a sha256: the command will refuse.`;
+  if (shown && g.slice(0, shown.length) !== shown) return ` The file does not match --digest ${g.slice(0, 12)} now: the command will refuse.`;
+  return ` Bound by --digest ${g.slice(0, 12)}: the command refuses when the file no longer matches.`;
+}
 /** PERM-10: what a `decide --apply <file>` round approves (ids and answers cut to 40 characters, never a note). */
 const answerFileText = (file) =>
   jsonFileText(file, (j) => require('./queueDecisions.js').answerSummary(j), 'an answer file the guard could not read');
-/** PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only). */
+/**
+ * PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only).
+ * APPLY-DIGEST-1: the dialog reads the file when it asks and cli/decide.mjs reads it again when it runs (the same for
+ * `decide --apply`). The text names the short sha256 of the bytes it read; with `--digest <hex>` the command refuses
+ * before anything runs when the file no longer matches (digestText says whether the call is bound).
+ */
 const opsFileText = (file) =>
   jsonFileText(file, (j) => require('./opsBatch.js').opsSummary(j), 'an operations file the guard could not read');
 
@@ -609,7 +672,7 @@ function callText(call, o, tip, answersOf = answerFileText, opsOf = opsFileText)
     } catch {
       s = `an ${file ? 'operations' : 'answer'} file the guard could not read`;
     }
-    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.`;
+    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.${digestText(s, require('./opsBatch.js').digestArg(call.args ?? []))}`;
   }
   const what = {
     'override-flag': 'an override of a merge stop',
@@ -1090,6 +1153,9 @@ function findingOf(
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
+  // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
+  // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
+  // allow rule covers it is unknown. Fail closed on purpose: at worst one extra question on a line the owner can rewrite.
   if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
     rule = 'override-unread';
     if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
@@ -1857,6 +1923,7 @@ module.exports = {
   DENY_MODES,
   setupOf,
   queueWorkOn,
+  writtenGroupsOf,
   forMode,
   awayDeny,
   taskIdsOf,

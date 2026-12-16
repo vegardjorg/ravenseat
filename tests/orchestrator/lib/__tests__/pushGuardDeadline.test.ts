@@ -14,11 +14,18 @@
 // override can only shorten it. HOOK-TIMEOUT: the decision row carries the hook's run time (`ms`), and a run that
 // decides nothing but passes the slow threshold (QUEUE_GUARD_SLOW_MS in the test) writes one guard-slow row.
 //
+// E2E-DEFERRED-1 (KS-S23 rests, through the real hook): (a) tipState adds lib/prepushEvidence.js blockedTexts to
+// push-check's verdict, so with push.ciProof on and push.prepush set a base push with no pre-push record, or a record of
+// another tip, is a push-verdict ask in the main session and a deny for an agent that may push the base, and a green
+// record of exactly the tip adds nothing; (b) the keepsDecisionAfterBudget wiring: an owner-line allow found after a
+// budgeted step (git) ran out is not kept, the answer is the time-budget one with its text. Each fails without its wiring.
+//
 // The git parts run against a TEMPORARY repo with a bare remote in os.tmpdir() (never the main repo, never git config).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
@@ -194,5 +201,129 @@ describe('the push guard hook keeps one time budget (HOLE-1)', () => {
     const after = p.rows();
     expect(after.map((r) => r.event)).toEqual(['guard-slow', 'guard-deny']);
     expect(Number.isInteger(after[1].ms)).toBe(true);
+  }, 60_000);
+});
+
+const PE = createRequire(import.meta.url)(path.resolve(HOOK, '..', 'lib', 'prepushEvidence.js'));
+
+/**
+ * E2E-DEFERRED-1: a queue project like project() above, with `config` merged into queue.config.json and a gh stand-in
+ * that answers at once with no CI runs. `hook(command, extra, more)` runs the hook once and gives its decision and reason.
+ */
+function prepushProject(config: Record<string, unknown>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-push-prepush-'));
+  temporary.push(root);
+  const dir = path.join(root, 'work');
+  const bare = path.join(root, 'remote.git');
+  fs.mkdirSync(dir);
+  const g = (args: string[]) =>
+    execFileSync('git', ['-C', dir, ...ID, ...args], { encoding: 'utf8', env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  copyRepoWithOrigin(dir, bare, { branch: 'main', files: { 'README.md': 'README.md 1\n' }, message: 'start' });
+  g(['checkout', '-q', '-B', 'queue/A-1']);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  g(['add', '--', 'a.txt']);
+  g(['commit', '-q', '-m', 'feat: A-1']);
+  g(['checkout', '-q', 'main']);
+  g(['merge', '-q', '--no-ff', '--no-edit', 'queue/A-1']);
+  g(['remote', 'set-url', 'origin', 'https://github.com/acme/app.git']);
+  const tip = g(['rev-parse', 'main']);
+  const data = path.join(root, 'data');
+  fs.mkdirSync(data);
+  seedQueue(data, { projects: {} });
+  const configFile = path.join(dir, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', ...config }));
+  const fake = path.join(root, 'fake-gh');
+  fs.mkdirSync(fake);
+  fs.writeFileSync(path.join(fake, 'gh.mjs'), "process.stdout.write('[]');\n");
+  const hook = (command: string, extra: object = {}, more: Record<string, string | undefined> = {}) => {
+    const env = cleanEnv({
+      QUEUE_ROOT: dir,
+      QUEUE_FOLDER: data,
+      QUEUE_CONFIG: configFile,
+      QUEUE_GIT: dir,
+      QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
+      QUEUE_CI_GH: path.join(fake, 'gh.mjs'),
+      QUEUE_SECRET_SCANNER: 'builtin',
+      ...more,
+    });
+    const r = runNode(HOOK, [], { input: JSON.stringify({ tool_input: { command }, cwd: dir, ...extra }), env, timeoutMs: 40_000 });
+    expect(r.timedOut, r.out).toBe(false);
+    expect(r.code, r.out).toBe(0);
+    const out = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+    return { decision: out?.permissionDecision ?? null, reason: String(out?.permissionDecisionReason ?? '') };
+  };
+  return { root, data, tip, hook };
+}
+
+describe('E2E-DEFERRED-1: the push guard reads the pre-push record into push-check verdict (tipState + blockedTexts)', () => {
+  // ciProof on and push.prepush set; the full gate question off, so the pre-push record is the only blocker.
+  const config = {
+    push: { controlsWarning: false, ownerAsk: false, minTasks: 1, fullGateAsk: false, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm run prepush' },
+    gates: { full: ['node -e "process.exit(0)"'] },
+    // An agent with the queue rules off may push the base, so it reaches push-check's verdict.
+    agentGuard: { enabled: true, queueRules: false },
+  };
+  const agent = { agent_type: 'general-purpose', agent_id: 'a1' };
+
+  it('no record: the main session gets the push-verdict ask, an agent the deny, both with the fix line', () => {
+    const p = prepushProject(config);
+    const tip8 = p.tip.slice(0, 8);
+    const main = p.hook('git push origin main');
+    expect(main.decision, main.reason).toBe('ask');
+    expect(main.reason).toContain(`push-check says BLOCKED for main at ${p.tip.slice(0, 7)}`);
+    expect(main.reason).toContain(`pre-push: no run recorded for ${tip8}; run ravenseat prepush on the tip (it runs npm run prepush)`);
+    expect(main.reason).toContain('Say yes only if you mean to push past it.');
+
+    const sub = p.hook('git push origin main', agent);
+    expect(sub.decision, sub.reason).toBe('deny');
+    expect(sub.reason).toContain(`pre-push: no run recorded for ${tip8}`);
+    expect(sub.reason).toContain('An agent never pushes past push-check');
+  }, 60_000);
+
+  it('a record of another tip blocks the same way; a green record of exactly the tip adds nothing', () => {
+    const p = prepushProject(config);
+    PE.write(p.data, { sha: 'b'.repeat(40), ok: true, exit: 0, command: 'npm run prepush', sec: 12 });
+    const stale = p.hook('git push origin main');
+    expect(stale.decision, stale.reason).toBe('ask');
+    expect(stale.reason).toContain(`pre-push: the last run was on bbbbbbbb, not on the tip ${p.tip.slice(0, 8)}`);
+    const sub = p.hook('git push origin main', agent);
+    expect(sub.decision, sub.reason).toBe('deny');
+    expect(sub.reason).toContain('pre-push: the last run was on bbbbbbbb');
+
+    PE.write(p.data, { sha: p.tip, ok: true, exit: 0, command: 'npm run prepush', sec: 12 });
+    const green = p.hook('git push origin main');
+    expect(green.reason).not.toContain('pre-push:');
+    expect(green.reason).not.toContain('push-check says BLOCKED');
+    const greenAgent = p.hook('git push origin main', agent);
+    expect(greenAgent.reason).not.toContain('pre-push:');
+    expect(greenAgent.reason).not.toContain('An agent never pushes past push-check');
+  }, 60_000);
+});
+
+describe('E2E-DEFERRED-1: an allow found after a budgeted step ran out is not kept (keepsDecisionAfterBudget)', () => {
+  // The owner's latest chat line names git, so the guard reads the line as one that can hit and asks git for the branch:
+  // a budgeted step. With approvals.ask off, the owner call on that line is the guard's own owner-line allow.
+  const line = 'yes, git the limit to 3';
+  const command = `ravenseat limit maxConcurrent 3 --by owner --owner-said "${line}"`;
+  const permissions = { enabled: true, queueRead: true, queueWork: true, gitLocal: true, folders: true, checkpoints: true, tests: true };
+  // A fresh project per run: the owner line passes each call once.
+  const run = (budget?: string) => {
+    const p = prepushProject({ approvals: { ask: false }, permissions });
+    const transcript = path.join(p.root, 'session.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-1', origin: { kind: 'human' }, message: { role: 'user', content: line } })}\n`);
+    return p.hook(command, { permission_mode: 'default', transcript_path: transcript }, { QUEUE_PUSH_GUARD_BUDGET_MS: budget });
+  };
+
+  it('with time to spare the owner line is the allow; a 1 ms budget spent in git gives the time-budget answer instead', () => {
+    const spare = run();
+    expect(spare.decision, spare.reason).toBe('allow');
+    expect(spare.reason).toContain("The owner's latest chat message");
+    expect(spare.reason).not.toContain('time budget');
+
+    const spent = run('1');
+    expect(spent.decision, spent.reason).not.toBe('allow');
+    expect(['ask', 'deny']).toContain(spent.decision);
+    expect(spent.reason).toContain('ran out of its 1 ms time budget in git rev-parse');
+    expect(spent.reason).not.toContain("The owner's latest chat message");
   }, 60_000);
 });

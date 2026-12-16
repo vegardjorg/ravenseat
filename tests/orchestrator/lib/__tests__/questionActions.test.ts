@@ -11,13 +11,8 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.js') as {
@@ -111,7 +106,7 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     try {
       const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
         cwd: folder,
-        env: childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+        env: cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });

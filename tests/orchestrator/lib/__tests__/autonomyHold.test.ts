@@ -6,6 +6,10 @@
 // Pure logic only: the branch diff readers are replaced and the unmerged diff comes in as a fact (no git, no process).
 // =============================================================
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import { pinHardLocks } from './hardLocks';
+
+// The holds below free files that block a waiting task: the hard lock (LOCK-SOFT-2).
+pinHardLocks();
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const C = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts') as any;

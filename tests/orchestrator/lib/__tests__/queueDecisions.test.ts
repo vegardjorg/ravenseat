@@ -329,3 +329,46 @@ describe('decided for you (phase 1 of the question level study, section 5.2)', (
     expect(D.decidedToday(queue, { now }).some((x: any) => x.id.startsWith('F-'))).toBe(false);
   });
 });
+
+// TSTL-8B: the day window of "Decided today" and "Decided for you" with a fixed now and stamps just before and after
+// local midnight (the CLI test in queueDecide.test.ts only checks that the sections print).
+describe('the local-day window around midnight (TSTL-8B)', () => {
+  const midnight = new Date(2026, 4, 11, 0, 0, 0, 0).getTime();
+  const before = new Date(midnight - 1000).toISOString(); // 23:59:59 the day before
+  const after = new Date(midnight + 1000).toISOString(); // 00:00:01
+  const queue = {
+    resolutions: { 'Q-old': { time: before, answer: 'old', by: 'owner' }, 'Q-new': { time: after, answer: 'new', by: 'owner' } },
+    auto_accepted: [
+      { id: 'F-old', at: before, reason: 'class K' },
+      { id: 'F-new', at: after, reason: 'class K' },
+    ],
+    tasks: [
+      { id: 'F-old', status: 'waiting', approved: before },
+      { id: 'F-new', status: 'waiting', approved: after },
+      { id: 'T-old', status: 'review', approved: before, approved_by: 'owner' },
+      { id: 'T-new', status: 'review', approved: after, approved_by: 'owner',
+        decision_signals: { at: after, tip: 'abc', signals: [{ category: 'dependency', what: '1 new package: x', asked: false }] } },
+      { id: 'T-sig', status: 'review', decision_signals: { at: before, tip: 'abc', signals: [{ category: 'deletion', what: '1 file deleted', asked: false }] } },
+    ],
+  };
+  const ids = (list: any[]) => list.map((x) => x.id).sort();
+
+  it('one minute after midnight: only the stamps after it count', () => {
+    const now = midnight + 60_000;
+    expect(ids(D.decidedToday(queue, { now }))).toEqual(['Q-new', 'T-new']);
+    expect(ids(D.decidedForYou(queue, { now }))).toEqual(['F-new', 'T-new']);
+  });
+
+  it('one second before midnight: the stamps of that day count, and one two seconds ahead is within the clock slack', () => {
+    const now = midnight - 1000;
+    // The window allows one minute past now (clock skew between writers), so 00:00:01 counts too.
+    expect(ids(D.decidedToday(queue, { now }))).toEqual(['Q-new', 'Q-old', 'T-new', 'T-old']);
+    expect(ids(D.decidedForYou(queue, { now }))).toEqual(['F-new', 'F-old', 'T-new', 'T-sig']);
+  });
+
+  it('a stamp more than a minute ahead of now is not counted', () => {
+    const now = midnight - 2 * 60_000;
+    expect(ids(D.decidedToday(queue, { now }))).toEqual([]);
+    expect(ids(D.decidedForYou(queue, { now }))).toEqual([]);
+  });
+});

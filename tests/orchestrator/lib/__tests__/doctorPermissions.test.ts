@@ -182,6 +182,27 @@ describe('doctor permissions row (PERM-8)', () => {
     expect(r[0].fix).toMatch(/by hand/);
   });
 
+  it('a hand-added group rule with the master and its group both off: the fix names both switches (EX-S18)', () => {
+    const p = project({ queueWork: false });
+    p.setup();
+    p.setSwitches({ queueWork: false, enabled: false }); // master turned off, and setup took the rules out
+    p.setup({ enabled: false });
+    expect(p.rows()[0].status).toBe('OK');
+    const s = p.readLocal();
+    s.permissions = { ...(s.permissions ?? {}), allow: [...(s.permissions?.allow ?? []), 'Bash(ravenseat merge *)'] };
+    p.writeLocal(s);
+    const r = p.rows();
+    expect(r).toHaveLength(1);
+    expect(r[0].message).toContain('permissions.enabled is off');
+    expect(r[0].fix).toContain('settings set permissions.enabled true');
+    expect(r[0].fix).toContain('settings set permissions.queueWork true');
+  });
+
+  it('the groups come from the settings rows, without the master switch (EX-S18)', () => {
+    expect(D.PERMISSION_GROUPS).toEqual(['queueRead', 'queueWork', 'gitLocal', 'folders', 'checkpoints', 'tests']);
+    expect(D.SETTINGS_SCOPES).toEqual(['project local', 'project', 'user', 'managed']);
+  });
+
   it('an owner rule outside Ravenseat groups and an owner ask rule give no WARN', () => {
     const p = project();
     p.writeLocal({ permissions: { allow: ['Bash(npm run build)'], ask: ['Bash(docker *)'] } });

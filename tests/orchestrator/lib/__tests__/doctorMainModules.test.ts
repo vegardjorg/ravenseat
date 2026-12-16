@@ -11,13 +11,8 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 const QUEUE = path.join(PLUGIN, 'scripts', 'orchestrator', 'queue.mjs');
@@ -36,7 +31,7 @@ function project(
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-nm-home-'));
   temporary.push(root, home);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env: childEnv() });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env: cleanEnvNoGit() });
   g('init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
   g('add', 'README.md');
@@ -48,7 +43,7 @@ function project(
   seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', loadGuard: { minFreeMemoryPct: null }, ...extra }));
-  const env = childEnv({
+  const env = cleanEnvNoGit({
     QUEUE_ROOT: root,
     QUEUE_FOLDER: data,
     QUEUE_CONFIG: configFile,

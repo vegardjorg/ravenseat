@@ -43,6 +43,7 @@ describe('a copy of the dev scripts in another project refuses before it runs an
     'scripts/test-sequencer.mjs',
     'scripts/test-runs.mjs',
     'scripts/test-pools.mjs',
+    'scripts/lib/e2eFiles.mjs',
     'scripts/test-load.mjs',
     'plugin/scripts/orchestrator/lib/trackDiff.js',
   ];

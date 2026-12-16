@@ -7,13 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 const require = createRequire(import.meta.url);
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(): NodeJS.ProcessEnv {
-  return cleanEnv({}, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
 const { ownerPending, isQueueStep, isQueueAgent, ackReason, ackMode, ACK_REMIND_LINE } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-owner-first.mjs');
 
@@ -200,7 +196,7 @@ describe('hook-owner-first.mjs', () => {
   fs.writeFileSync(path.join(dir, 'scripts', '.queue', 'queue.json'), '{"tasks":[]}');
   const tr = path.join(dir, 't.jsonl');
   const run = (payload: object, env: NodeJS.ProcessEnv = {}) =>
-    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...childEnv(), ...env }, timeout: 30_000 });
+    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...cleanEnvNoGit(), ...env }, timeout: 30_000 });
 
   it('denies fill while the owner waits, allows it after an answer, ignores subagents and other commands', () => {
     fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:00Z', 'Hvorfor svarer du ikke?')].join('\n') + '\n');
@@ -290,7 +286,7 @@ describe('hook-owner-first.mjs', () => {
 
   it('V1 (P1-3): a main session in a linked worktree finds the queue.json in the main tree', () => {
     const main = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-first-main-'));
-    const git = (args: string[], cwd = main) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: childEnv() });
+    const git = (args: string[], cwd = main) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: cleanEnvNoGit() });
     git(['init', '-q', '-b', 'main']);
     fs.writeFileSync(path.join(main, 'queue.config.json'), '{}');
     git(['add', '--', 'queue.config.json']);

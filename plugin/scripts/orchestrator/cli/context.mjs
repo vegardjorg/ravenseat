@@ -245,7 +245,7 @@ const MI = lazy(() => require('./lib/missionInline.js'));
  *   null when nothing moved; otherwise the facts for the NOTE line (missionMovedLine) and the JSON answers (missionMovedJson)
  */
 export function moveLongMission(o) {
-  const max = MI.inlineMax(CONFIG);
+  const max = MI.inlineMax();
   if (!o || !MI.needsMove(o.mission, max)) return null;
   const text = o.mission;
   const dir = path.join(FOLDER, 'mission');

@@ -7,15 +7,32 @@
 // =============================================================
 'use strict';
 
-/** The prompt without the section from "## SHARED PROTOCOL" to the next "## TRACK" heading; unchanged without both. */
+/**
+ * The prompt without its "## SHARED PROTOCOL" sections; unchanged without a "## TRACK" heading after the first one.
+ * A section ends at the next "# " title, "## TRACK" or "## SHARED PROTOCOL" heading (cicd-RV18): the prompt puts the
+ * common part first, then the "# TRACK" title and the read-first list, then the part for the class, then "## TRACK", so
+ * the title and the read-first list between the two parts stay in the review copy. One note line names where it is.
+ */
 function stripSharedProtocol(text, id) {
   const lines = String(text).split('\n');
-  const from = lines.findIndex((l) => /^## SHARED PROTOCOL\b/.test(l));
+  const isProtocol = (l) => /^## SHARED PROTOCOL\b/.test(l);
+  const from = lines.findIndex(isProtocol);
   if (from < 0) return text;
-  const rel = lines.slice(from + 1).findIndex((l) => /^## TRACK\b/.test(l));
-  if (rel < 0) return text;
+  if (!lines.slice(from + 1).some((l) => /^## TRACK\b/.test(l))) return text;
+  const ends = (l) => /^# /.test(l) || /^## TRACK\b/.test(l) || isProtocol(l);
   const note = `(The shared track protocol is left out of this review copy; prompt-${id}.md in the scratchpad has it.)`;
-  return [...lines.slice(0, from), note, '', ...lines.slice(from + 1 + rel)].join('\n');
+  const out = [];
+  let noted = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (!isProtocol(lines[i])) {
+      out.push(lines[i]);
+      continue;
+    }
+    if (!noted) out.push(note, '');
+    noted = true;
+    while (i + 1 < lines.length && !ends(lines[i + 1])) i++;
+  }
+  return out.join('\n');
 }
 
 module.exports = { stripSharedProtocol };

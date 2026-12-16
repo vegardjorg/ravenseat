@@ -467,6 +467,7 @@ function historyWanted(track, mission) {
   return /-r\d+$/i.test(String(track ?? '')) || /\bregress(ion|ions|ed)?\b/i.test(String(mission ?? ''));
 }
 
+const TIME_LIMIT_WHY = 'the time limit stopped the search';
 const isPattern = (p) => /[*?[\]{}]/.test(p) || /\/$/.test(p);
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
 
@@ -513,12 +514,16 @@ function buildPack(o) {
   const times = {};
   const tScan = now();
   let partial = false;
+  let partialWhy = TIME_LIMIT_WHY; // why the search is partial, said beside "partly searched"
   let candidates = [];
   if (stems.length) {
     try {
       candidates = (o.grep(stems) ?? []).map(posix).filter((p) => CODE_EXT.test(p));
     } catch {
+      // cicd-RV40: a failed or timed-out search is a partial search, so the pack says "partly searched", not "none found".
       cut.push('importers (the search for them failed)');
+      partial = true;
+      partialWhy = 'the search for importers failed or ran out of time';
     }
   }
   const ownedSet = new Set(codeOwned);
@@ -639,6 +644,7 @@ function buildPack(o) {
         tests: [...ordered(tests.get(f)), ...ordered(nameTests.get(f))],
         nameOnly: ordered(nameTests.get(f)),
         partial,
+        partialWhy,
         imports: importSpecs(text, o.scan ?? null).filter((s) => /^\.\.?\//.test(s)),
       });
     }
@@ -674,14 +680,14 @@ function buildPack(o) {
       const shownImp = imp
         .slice(0, MAX_IMPORTERS)
         .map((p) => (parentOnly.get(f).has(p) ? `${p} (candidate: via a parent folder)` : p));
-      const noImp = partial ? 'none found so far (partly searched: the time limit stopped the search)' : 'none found';
+      const noImp = partial ? `none found so far (partly searched: ${partialWhy})` : 'none found';
       lines.push(`- imported by (${imp.length}): ${imp.length ? shownImp.join(', ') : noImp}${extra}`);
       const ts = ordered(tests.get(f));
       const byName = ordered(nameTests.get(f));
       if (!ts.length && !byName.length)
         lines.push(
           partial
-            ? '- tests: partly searched (the time limit stopped the search), none found so far'
+            ? `- tests: partly searched (${partialWhy}), none found so far`
             : '- tests: none found (direct imports, name mentions and file names)',
         );
       if (ts.length) {
@@ -848,7 +854,7 @@ function readyStartBlock(o) {
     } else
       out.push(
         fact.partial
-          ? 'Test  partly searched (the time limit stopped the search), none found so far'
+          ? `Test  partly searched (${fact.partialWhy ?? TIME_LIMIT_WHY}), none found so far`
           : 'Test  none found (direct imports, name mentions and file names)',
       );
   }

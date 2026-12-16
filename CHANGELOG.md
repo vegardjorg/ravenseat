@@ -11,10 +11,23 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The install line adds the marketplace by its raw marketplace.json URL, so only the plugin folder is fetched (about 13 MB instead of 63 MB), and doctor's update hint still names the newer version after such an add.
 - `ravenseat decide` groups a list of more than six items under theme headings with a table (Nr, Id, What, Recommendation), says a shared recommendation once, shows an owner question's optional why_now after the recommendation, and ends a bulk answer with Applied and Still open lines (`decide --full` keeps the cards).
 - The context map at track start finds index imports and tests by file name, says why a file was not read (missing, large, unreadable), never guesses a test command, marks a search cut by the time limit, and runs git history only for fix rounds; time log rows record effort, compaction window and cache TTL when known, so `cost --split effort` has data.
+- `ravenseat merge --batch` now takes a task whose open wiring items are all exact text (after, before or replace), makes them in its merge commit before the gate and closes them; receive names each WIRE line that is not exact text, and a guard change is never applied by the batch.
+- Two tasks that own the same ordinary file now both start by default, with a SOFT LOCK note; migrations, protected paths, hotspots and the locks.hard list still block, and "locks": { "mode": "hard" } brings back the old block.
+- Owner questions go in the chat instead of a popup by default (ownerQuestions.popup), and the queue-step hold while your message waits for an answer can be turned off with ownerFirst.enabled; each deny names the next step and the setting that changes it.
+- Pulse-check no longer asks you to receive a track whose receive is already running (one RECEIVING line, exit 0), and the board and pulse show the quota percent as measured or estimated with the 5-hour window.
+- `ravenseat cost` now says how many orchestrator transcripts its Waste figures leave out, and the polling report lists the top agents beside the top tracks.
 
 ### Fixed
 - `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
 - A batch merge whose red test is red on the base too now reports BASE-RED and blames no task, instead of blocking each task in turn.
+- A delta review after a gate-red round gets the last review's findings in previous-findings.md (the gate brief goes in previous-gate.md), and says so in one line when there are none.
+
+### Hardened
+- An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
+- The owner dialog for `apply --file` and `decide --apply` shows the file's short sha256, and `--digest <hex>` makes the command refuse a file changed after the dialog.
+
+### Added
+- Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
 
 ## 0.30.0 (2026-12-16)
 

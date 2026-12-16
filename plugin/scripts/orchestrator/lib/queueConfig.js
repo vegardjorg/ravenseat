@@ -314,6 +314,12 @@ const STANDARD = Object.freeze({
   // that would change a file an active task reads. "wait" = it waits until the other is done; "warn" = it starts, and
   // start, fill, explain and the mission name the overlap. Two readers never block each other.
   reads: { mode: 'wait' },
+  // File locks between tasks that own the same file (lib/logic/conflicts.js locksMode, hardLocks; LOCK-SOFT-1/2). mode
+  // "soft" (the default, owner 15.12): an overlap on an ordinary file is a SOFT LOCK note and both tasks start; an overlap
+  // on a hard path (a migration, a protected path, a hotspot, CLAUDE*.md, README.md or an entry of `hard`) still blocks.
+  // "hard" = every file overlap blocks, as before. hard: null = the built-in list (DEFAULT_HARD_LOCKS in conflicts.js:
+  // lockfiles and generated files); a list replaces it.
+  locks: { mode: 'soft', hard: null },
   // The fingerprint of the owner's own Claude setup (lib/claudeFingerprint.js): start records hashes of ~/.claude's
   // settings, agents, commands, skills, hooks and plugin manifests; receive warns (CLAUDE SETUP CHANGED) when one
   // changed while the track ran. Only hashes are stored. false = off.
@@ -624,7 +630,9 @@ const STANDARD = Object.freeze({
     'CLAUDE.local.md',
     // Other tools' instruction files (TTM-3): they steer Codex, Cursor, Copilot and other agents the way CLAUDE.md and
     // .claude/ steer Claude. AGENTS.md in any folder (nested ones are read too); copilot-instructions.md by its exact
-    // path, so it stays protected when a project removes .github/.
+    // path, so it stays protected when a project removes .github/. These are defaults, not the floor (CORE_PROTECTED in
+    // lib/mergeGuard.js): a project's protectedPaths { remove } can drop them on purpose, for example a repo whose own
+    // product is AGENTS.md files (EX-S5 review; GEMINI.md and .gemini/ below are on the floor as well).
     'AGENTS.md',
     '.agents/', // agent skills and settings shared across tools
     '**/.agents/',
@@ -1011,7 +1019,12 @@ const STANDARD = Object.freeze({
   // true in an old config = strict, false = off). strict: the first tool call after an owner message is denied once
   // until a receipt line is written (hook-owner-first.mjs), one model round per owner message. remind: the reminder
   // goes into the owner message's context (hook-context.mjs) and nothing is denied. Off by default.
-  ownerQuestions: { mode: 'remind', reminder: 'ladder', ack: 'off' },
+  // popup (OWNER-FIRST-SETTINGS-1, owner 16.12): off = an AskUserQuestion in a queue project's main session is denied
+  // with "ask in chat with Recommend: X" (hook-owner-first.mjs), whatever mode says; ownerFirst.enabled off lets it through.
+  ownerQuestions: { mode: 'remind', reminder: 'ladder', ack: 'off', popup: false },
+  // OWNER-FIRST (owner 11.12, hook-owner-first.mjs): queue steps wait while an owner message has no answer. off turns the
+  // hold off (RAVENSEAT_OWNER_FIRST=off still does too). OWNER-FIRST-SETTINGS-1 (owner 16.12): a hidden row, on.
+  ownerFirst: { enabled: true },
   // How the orchestrator writes to the owner (EM-2, lib/projectFiles.js forMode): which style lines the project's
   // CLAUDE.queue.md carries in "Orchestrator rules". default = none (Claude's own writing, 0 tokens); engineer = the
   // engineer rules (answer first, length by kind, measured vs assumed); coworker = those plus one voice line. coworker

@@ -325,14 +325,18 @@ export function measuredTimes(text, { runs = MEASURED_RUNS } = {}) {
 }
 
 let measuredCache = null;
-/** The measured medians of the log at `file` (measuredTimes), read once a run; an empty Map when it cannot be read. */
-export function readMeasured(file) {
+/**
+ * The measured per-file medians of the log at `file` (measuredTimes), read once a run; an empty Map when it cannot be
+ * read. Named apart from lib/machineAdvice.js readMeasured, which reads the machine file (KS-S23, review L1).
+ */
+export function readFileMedians(file) {
   if (measuredCache?.file === file) return measuredCache.times;
   let times = new Map();
   try {
     times = measuredTimes(fs.readFileSync(file, 'utf8'));
-  } catch {
-    // error-ignored: no log means every file keeps the old rule
+  } catch (e) {
+    // error-ignored: no log means every file keeps the old rule; another read error says so once (log-only prices).
+    if (e?.code !== 'ENOENT') console.error(`test:changed: the file-time log cannot be read (${e?.code ?? 'error'}); prices use the old rule`);
   }
   measuredCache = { file, times };
   return times;
@@ -3597,7 +3601,7 @@ export function filesArg(argv) {
  * picked e2e files with why they were picked (its output is the gate log, not the agent's).
  */
 function priceLines(pick, files, row, { list, gate }) {
-  const measured = readMeasured(fileTimesPath(logRoot()));
+  const measured = readFileMedians(fileTimesPath(logRoot()));
   const est = pickEstimates(pick.tests, files, measured);
   row.est_s = est.old;
   row.est_measured_s = est.measured;
@@ -3614,6 +3618,12 @@ function main(argv) {
   const only = filesArg(argv);
   if (only?.error) {
     console.error(`test:changed: ${only.error}`);
+    console.error(USAGE);
+    return 2;
+  }
+  // KS-S23 (review PREPUSH-1 light#2 L1): --files beside --prepush would run the files and skip the pre-push pick.
+  if (only && argv.includes('--prepush')) {
+    console.error('test:changed: --prepush and --files do not go together');
     console.error(USAGE);
     return 2;
   }
@@ -3820,7 +3830,13 @@ function prepush({ ref, list }) {
     saveScanCache(cacheFile, cache);
     pruneScanCaches(cacheFile);
   }
-  const pick = prepushPick({ pick: graph, files, slow: slowTimes(files.get(SLOW_LIST) ?? ''), redteamScript: redteamScriptNames(files.get('package.json')) });
+  // KS-S23 (review PREPUSH-1 security#2 L3): no readable slow list picks 0 files and would pass green: refuse instead.
+  const slow = slowTimes(files.get(SLOW_LIST) ?? '');
+  if (!slow.size) {
+    console.error(`test:changed: --prepush: ${SLOW_LIST} is missing, unreadable or empty, so no heavy file can be picked`);
+    return 2;
+  }
+  const pick = prepushPick({ pick: graph, files, slow, redteamScript: redteamScriptNames(files.get('package.json')) });
   const tests = [...pick.e2e, ...pick.red];
   const pickS = Math.round((Date.now() - t0) / 100) / 10;
   const row = { time: new Date().toISOString(), via: 'test:changed', ref, mode: 'prepush', reason: graph.reason, changed: changed.length, pick_s: pickS, picked: tests.length, list: list || undefined };

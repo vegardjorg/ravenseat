@@ -728,6 +728,71 @@ describe("RV-BM1: merge --batch runs the solo merge's guards (red first: each ta
   });
 });
 
+describe('WIRE-BATCH-1: merge --batch applies exact-text wiring (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const WI = require('../../../../plugin/scripts/orchestrator/lib/wiringItems.js');
+  /** The items receive records from these WIRE lines. */
+  const wiringOf = (...lines: string[]) => WI.mergeItems([], WI.parseWiring(lines.join('\n')).items, { now: '2026-01-01T00:00:00.000Z' }).items;
+  type Item = { id: string; status: string; commit?: string; by?: string };
+
+  it('a task whose wiring is all exact text is wired in its merge commit before the gate and merged in the batch; the items close with that commit', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('X', { 'x.txt': 'X\n' });
+    const long = `const value = "${'v'.repeat(260)}";`;
+    (p.tasks.find((t) => t.id === 'X') as Task).wiring = wiringOf('WIRE shared.txt | after `base`: `wired by X`', `WIRE shared.txt | after \`wired by X\`: \`${long}\``);
+    p.writeQueue();
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).toContain('WIRED X: W1, W2 applied in its merge commit on the batch (shared.txt), before the gate');
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(r.code).toBe(0);
+    expect(p.find('X').status).toBe('done');
+    expect(p.g(['show', 'develop:shared.txt'])).toBe(`base\nwired by X\n${long}`);
+    const commit = p.find('X').merge_commit as string;
+    // The gate ran on the tip that holds the wiring: the wired file changed in X's own merge commit.
+    expect(p.g(['diff', '--name-only', `${commit}^1`, commit]).split('\n').sort()).toEqual(['shared.txt', 'x.txt']);
+    expect((p.find('X').wiring as Item[]).map((x) => [x.id, x.status, x.commit, x.by])).toEqual([
+      ['W1', 'done', commit, 'merge --batch'],
+      ['W2', 'done', commit, 'merge --batch'],
+    ]);
+  });
+
+  it('a free-text item keeps its task solo with the reason; a guards add item is never applied by the batch', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('X', { 'x.txt': 'X\n' });
+    p.track('Y', { 'y.txt': 'Y\n' });
+    (p.tasks.find((t) => t.id === 'X') as Task).wiring = wiringOf('WIRE shared.txt | after `base`: `ok`', 'WIRE shared.txt | line 1: base -> wired');
+    (p.tasks.find((t) => t.id === 'Y') as Task).wiring = wiringOf('WIRE shared.txt | after `base`: `y` and run ravenseat guards add y-rule');
+    p.writeQueue();
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).toMatch(/SOLO X: [^\n]*open wiring item\(s\)[^\n]*W2 is free text, not exact text/);
+    expect(r.out).toMatch(/SOLO Y: [^\n]*W1 is a guard change/);
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(p.firstParent()).toEqual(["Merge branch 'queue/A' into develop", "Merge branch 'queue/B' into develop"]);
+    expect(p.g(['show', 'develop:shared.txt'])).toBe('base');
+    for (const id of ['X', 'Y']) {
+      expect(p.find(id).status).toBe('review');
+      expect((p.find(id).wiring as Item[]).every((x) => x.status === 'open')).toBe(true);
+    }
+  });
+
+  it('an anchor missing on the batch keeps the task out (solo next), and nothing of it lands', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('X', { 'x.txt': 'X\n' });
+    (p.tasks.find((t) => t.id === 'X') as Task).wiring = wiringOf('WIRE shared.txt | after `no such line`: `x`');
+    p.writeQueue();
+    const r = await p.run('merge', '--batch', '--without-fill');
+    expect(r.out).toMatch(/NEXT BATCH X: its wiring could not be applied on the batch \(W1: the anchor `no such line` is not in shared\.txt\); merge it solo/);
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(p.find('X').status).toBe('review');
+    expect(p.g(['show', 'develop:shared.txt'])).toBe('base');
+  });
+});
+
 describe('lib/batchMerge.js: the pure rules', { concurrent: true, timeout: 240_000 }, () => {
   it('eligibility names the first reason a task merges solo', async () => {
     const o = { id: 'X', status: 'review', class: 'K' };
@@ -739,6 +804,11 @@ describe('lib/batchMerge.js: the pure rules', { concurrent: true, timeout: 240_0
     expect(BM.eligibility(o, { ...ok, mergeHooks: true }).reason).toMatch(/merge.hooks/);
     expect(BM.eligibility(o, { ...ok, guardStop: '.claude/settings.json' }).reason).toMatch(/merge guard/);
     expect(BM.eligibility(o, { ...ok, wiringOpen: 2 }).reason).toMatch(/wiring/);
+    // WIRE-BATCH-1: exact-text items go in; any other keeps the task solo with the reason.
+    expect(BM.eligibility(o, { ...ok, wiringOpen: 1, wiringBatch: [{ id: 'W1', file: 'a.ts', full: 'after `a`: `b`' }] }).ok).toBe(true);
+    expect(BM.eligibility(o, { ...ok, wiringOpen: 2, wiringWhy: 'W2 is free text, not exact text' }).reason).toBe(
+      '2 open wiring item(s) (done waits for them): W2 is free text, not exact text',
+    );
     // RV-BM1: the solo merge's guards.
     expect(BM.eligibility(o, { ...ok, identityStop: 'the git identity looks like a test' }).reason).toMatch(/git identity/);
     expect(BM.eligibility(o, { ...ok, hotspots: ['src/routes.ts'] }).reason).toMatch(/hotspot\(s\) not agreed.*src\/routes\.ts/);
