@@ -1115,7 +1115,9 @@ const MAX_SETTINGS_BYTES = 256 * 1024;
 
 /** One key of a markdown file's YAML frontmatter (`key: value` between the leading `---` lines), or null (pure). */
 function frontmatterValue(text, key) {
-  const m = /^(?:﻿)?---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ''));
+  const raw = String(text ?? '');
+  // A byte order mark (char code 0xFEFF) before the frontmatter is skipped.
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
   if (!m) return null;
   const line = m[1].split(/\r?\n/).find((l) => l.startsWith(`${key}:`));
   return line ? line.slice(key.length + 1).trim().replace(/^(['"])(.*)\1$/, '$2') : null;
