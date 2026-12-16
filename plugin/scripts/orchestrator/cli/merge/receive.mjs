@@ -51,8 +51,20 @@ export function receiveIntake() {
   const scratch = scratchpadFor(o0.scratchpad ?? null);
   if (!scratch) die('receive needs --scratchpad <folder> (or QUEUE_SCRATCHPAD).');
   const branch = o0.branch ?? branchFor(id);
-  const gi = branchInfo(branch);
-  if (!gi.exists) die(`Branch ${branch} does not exist.`);
+  const giName = branchInfo(branch);
+  if (!giName.exists) die(`Branch ${branch} does not exist.`);
+  // RECEIVE-SNAPSHOT-1 (lib/receivePin.js, LOG-2): the branch tip, the base and the merge base are pinned once, here, as
+  // commit ids; the commit count, the diff, the files, the gates, the package and the record all read these, never the
+  // branch name again (KS-S26, review gap#2 L2: the count was read by name before the pin).
+  const pinTip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (!pinTip) die(`${id}: git could not read the tip of ${branch}. Nothing changed; run ${CLI} receive ${id} again.`);
+  // The full ref, never the bare name: git resolves refs/tags/<name> before refs/heads/<name>, so a tag named like the
+  // base (refs are shared across worktrees) would pin the track's own tip and empty the diff and the secret scan. No
+  // local base branch is a stop, never a fall back to the bare name (KS-S26, review security#3 L1).
+  const pinBase = git(['rev-parse', '--verify', `refs/heads/${BASE}^{commit}`]);
+  if (!pinBase)
+    die(`${id}: the base branch ${BASE} has no local branch (refs/heads/${BASE}), so receive cannot pin it. Nothing changed; create or fetch it, then run ${CLI} receive ${id} again.`);
+  const gi = { ...giName, commits: Number(git(['rev-list', '--count', `${pinBase}..${pinTip}`]) ?? 0) || 0 };
   // LOG-6 (RCV-DEDUP-1): one receive per track, claimed before the first write (the queue, the package folder rev-<id>
   // below), so a second receive of the same id is refused with ALREADY RECEIVING and leaves the live one's package alone.
   claimReceive(id);
@@ -132,15 +144,9 @@ export function receiveIntake() {
         `or ${CLI} set ${id} cancelled --remark "<why>". --force makes an empty package anyway.`,
     );
   }
-  // RECEIVE-SNAPSHOT-1 (lib/receivePin.js, LOG-2): the branch tip, the base and the merge base are pinned once, here, as
-  // commit ids; the diff, the files, the gates, the package and the record all read these, never the branch name again.
-  const pinTip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
-  if (!pinTip) die(`${id}: git could not read the tip of ${branch}. Nothing changed; run ${CLI} receive ${id} again.`);
-  // The full ref, never the bare name: git resolves refs/tags/<name> before refs/heads/<name>, so a tag named like the
-  // base (refs are shared across worktrees) would pin the track's own tip and empty the diff and the secret scan.
-  const pinBase = git(['rev-parse', '--verify', `refs/heads/${BASE}^{commit}`]);
-  const pinMergeBase = pinBase ? git(['merge-base', pinBase, pinTip]) : null;
-  const scope = `${pinBase ?? BASE}...${pinTip}`;
+  // The rest of the pin (tip and base are pinned above): the merge base, and the scope every diff below reads.
+  const pinMergeBase = git(['merge-base', pinBase, pinTip]);
+  const scope = `${pinBase}...${pinTip}`;
   const folder = path.join(scratch, `rev-${id}`);
   // The track's answer (from the transcript), track-result.md and handover.md from the track folder in the scratchpad.
   const agents = taskAgents(o0);
@@ -162,7 +168,16 @@ export function receiveIntake() {
   const pin = require('./lib/receivePin.js').pinOf({
     branch, tip: pinTip, base: pinBase, mergeBase: pinMergeBase,
     attempt: AT.current((read().tasks ?? []).find((x) => x.id === id) ?? o0),
-    report: reportMtime != null ? { path: reportPath, mtimeMs: reportMtime } : null,
+    // Size and content hash of the text read above, so a rewrite in the same mtime tick is seen (lib/receivePin.js).
+    report:
+      reportMtime != null
+        ? {
+            path: reportPath,
+            mtimeMs: reportMtime,
+            size: Buffer.byteLength(reportText ?? '', 'utf8'),
+            hash: require('node:crypto').createHash('sha256').update(reportText ?? '', 'utf8').digest('hex'),
+          }
+        : null,
   });
   const result =
     L.parseResult(val('--result')) ??
@@ -384,7 +399,7 @@ function claimLines({ id, o0, branch, result, pin }) {
     const tip = pin.tip;
     // The track's commits, newest first, with their committer time and files (a NUL byte starts each commit). Two dots:
     // for git log, BASE...branch is the symmetric difference and would bring in base commits made after the fork.
-    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', `${pin.base ?? BASE}..${tip}`]) ?? '')
+    const commits = String(gitLarge(['log', '--format=%x00%H %cI', '--name-only', '--no-renames', `${pin.base ?? `refs/heads/${BASE}`}..${tip}`]) ?? '')
       .split('\0')
       .map((c) => c.trim().split(/\r?\n/))
       .filter((c) => c[0])
@@ -587,7 +602,7 @@ export function receivePackage({
   const RI = require('./lib/reviewItems.js');
   // RECEIVE-SNAPSHOT-1: the review binding is the pinned tip, the one the diff above was read at (LOG-2).
   const reviewTip = pin?.tip ?? git(['rev-parse', '--verify', `refs/heads/${branch}`]);
-  const reviewBase = (pin ? pin.mergeBase : git(['merge-base', BASE, branch])) || null;
+  const reviewBase = (pin ? pin.mergeBase : git(['merge-base', `refs/heads/${BASE}`, `refs/heads/${branch}`])) || null;
   const picked = DR.deltaScope({
     o: o0,
     tip: reviewTip,

@@ -202,6 +202,91 @@ describe('RECEIVE-SNAPSHOT-1: receive binds the package to the tip it started wi
     expect(fs.readFileSync(path.join(p.scratch, 'rev-A', 'diff.patch'), 'utf8')).toContain('lib/C.ts');
   });
 
+  /** A gate command that runs `body` (JS lines, with fs and path) the first time only; a marker file keeps it to once. */
+  const once = (p: ReturnType<typeof project>, name: string, body: string[]): string => {
+    const script = path.join(p.folder, `${name}.js`);
+    const marker = path.join(p.folder, `${name}.done`).split(path.sep).join('/');
+    fs.writeFileSync(
+      script,
+      [
+        "const fs = require('fs');",
+        "const path = require('path');",
+        `if (!fs.existsSync(${JSON.stringify(marker)})) {`,
+        `  fs.writeFileSync(${JSON.stringify(marker)}, 'x');`,
+        ...body.map((l) => `  ${l}`),
+        '}',
+        'process.exit(0);',
+      ].join('\n'),
+    );
+    return `node "${script.split(path.sep).join('/')}"`;
+  };
+  /** Nothing recorded on the task: still running, no review binding, no gate or done check, no package, no blocker. */
+  const nothingRecorded = (p: ReturnType<typeof project>) => {
+    const t = p.find();
+    expect(t.status).toBe('running');
+    for (const field of ['review_sha', 'gate_check', 'done_check', 'review_package']) expect(t).not.toHaveProperty(field);
+    expect(t.blocks ?? []).toEqual([]);
+  };
+
+  it('RECEIVE-SNAPSHOT-1 (KS-S26): a report rewritten during the gate with its old mtime gives a superseded receive', () => {
+    // Review security#2 L1: the pin compared only path and time; the size and the content hash now catch a rewrite that
+    // keeps the mtime. Review gap#2 L1: the report swap in the receive flow, not only in the pure pin test.
+    const p = project({});
+    const file = path.join(p.scratch, 'A', 'track-result.md').split(path.sep).join('/');
+    config(p, [
+      once(p, 'swap-report', [
+        `const st = fs.statSync(${JSON.stringify(file)});`,
+        `fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(`${RES}\n\n# Report B, written during the gate\n`)});`,
+        `fs.utimesSync(${JSON.stringify(file)}, st.atime, st.mtime);`,
+      ]),
+    ]);
+    p.report('A', REPORT);
+    const before = fs.statSync(file).mtimeMs;
+    const r = p.run('receive', 'A');
+    expect(fs.statSync(file).mtimeMs).toBe(before);
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.error).toContain('a new report came in during receive');
+    nothingRecorded(p);
+    // Receive again reads the new report, and the gate no longer changes it.
+    const r2 = p.run('receive', 'A');
+    expect(r2.code, r2.out + r2.error).toBe(0);
+    expect(fs.readFileSync(path.join(p.scratch, 'rev-A', 'trackReport.md'), 'utf8')).toContain('Report B');
+  });
+
+  it("RECEIVE-SNAPSHOT-1 (KS-S26): the task's active attempt switching during the gate gives a superseded receive", () => {
+    // Review gap#2 L1: the attempt switch in the receive flow, not only in the pure pin test.
+    const p = project({});
+    const queueFile = path.join(p.folder, 'queue.json').split(path.sep).join('/');
+    config(p, [
+      once(p, 'switch-attempt', [
+        `const q = JSON.parse(fs.readFileSync(${JSON.stringify(queueFile)}, 'utf8'));`,
+        "const t = q.tasks.find((x) => x.id === 'A');",
+        "t.attempts = [...(t.attempts || []), { id: 'att-switched', round: 9, state: 'running' }];",
+        `fs.writeFileSync(${JSON.stringify(queueFile)}, JSON.stringify(q));`,
+      ]),
+    ]);
+    p.report('A', REPORT);
+    const r = p.run('receive', 'A');
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.error).toContain("the task's active attempt changed during receive");
+    expect(r.out + r.error).toContain('now att-switched');
+    nothingRecorded(p);
+  });
+
+  it('RECEIVE-SNAPSHOT-1 (KS-S26): no local base branch is a stop before anything is written, never the bare name', () => {
+    // Review security#3 L1: without refs/heads/<base> the scope, the commit log and the merge base fell back to the bare
+    // name, which a tag of that name wins. Now receive stops and says so.
+    const p = project({ gates: { quick: ['node -e "process.exit(0)"'] } });
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'trunk', maxFixRounds: 3, gates: { quick: ['node -e "process.exit(0)"'] } }));
+    p.g(['tag', 'trunk', p.g(['rev-parse', 'refs/heads/develop'])]);
+    p.report('A', REPORT);
+    const r = p.run('receive', 'A');
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.error).toContain('has no local branch (refs/heads/trunk)');
+    nothingRecorded(p);
+    expect(fs.existsSync(path.join(p.scratch, 'rev-A'))).toBe(false);
+  });
+
   it('RECEIVE-SNAPSHOT-1: a base that moves during the gate leaves the package at the pinned base', () => {
     const p = project({});
     config(p, [committing(p, 'base')]);
