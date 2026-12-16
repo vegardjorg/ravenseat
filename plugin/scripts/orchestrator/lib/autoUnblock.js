@@ -172,13 +172,23 @@ function waitingTasks(tasks, { now, heldIds }) {
 /** A time field as ms (an ISO text or a number); NaN when missing. */
 const msOf = (v) => (typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : NaN);
 
-/** Was the task resumed after its last delivery (a round at work that has not delivered yet)? */
+/**
+ * Was the task resumed after its last delivery (a round at work that has not delivered yet)? HF2-PARK (A4): only a
+ * `continue` round (the agent goes on, no attempt of its own) counts by itself; a new round (a fix round receive
+ * prepared, a resume with a fresh agent) is at work only through its attempt, which conflicts.js idleReview reads
+ * (liveAttempt), so a round that never got an agent no longer blocks the park forever. A reservation made for that
+ * round that has not ended keeps it open even past its TTL: its agent may still start late, and a park would release
+ * the files under it (conflicts.js autoParkResumed lifts such a park on the late start too).
+ */
 function roundOpen(o) {
   const last = Array.isArray(o?.resumed) ? o.resumed.at(-1) : null;
   const at = msOf(last?.time);
   if (!Number.isFinite(at)) return false;
   const delivered = Math.max(...[msOf(o.delivered), msOf(o.report_received)].filter(Number.isFinite), -Infinity);
-  return !(delivered > at);
+  if (delivered > at) return false;
+  if (last.mode === 'continue') return true;
+  const cur = require('./logic/attempt.js').current(o);
+  return cur?.state === 'reserved' && !C.staleRunning(cur) && msOf(cur.reserved) >= at;
 }
 
 /**
@@ -551,7 +561,7 @@ function keptMark(o, x, tasks, nowMs) {
 /**
  * AUTO-UNBLOCK-1 item 4: the gone marks (conflicts.js staleRunning). `gone` is the GONE rule's answer for this pulse
  * (tracks.mjs findGone: lib/trackActivity.js goneAttempts, quiet for limits.silentMin, 0 = off, cloud tasks skipped):
- * [{ id, attempt, sign }]. The current, not ended attempt of a review task named there gets `gone: { at, sign }`; a mark
+ * [{ id, attempt, sign }]. The current, not ended attempt of a review or running task named there gets `gone: { at, sign }`; a mark
  * on an attempt the list no longer names (the agent showed life, the limit is off) is taken off, so the full claim is
  * back, but only through the claim check (keptMark): while another task holds one of its files the mark stays with
  * `kept` (those files) and the result names the conflict. Fix round 2: `gone` null (the facts could not be read)
@@ -582,7 +592,11 @@ function markGone(queue, gone = [], { now = new Date().toISOString(), gateWaitin
     const cur = AT.current(o);
     for (const x of Array.isArray(o?.attempts) ? o.attempts : []) {
       const g = want.get(o.id);
-      const mark = x === cur && x.state !== 'ended' && o.status === 'review' && !o.cloud && g && g.attempt === x.id;
+      // HF2-PARK (B1d): a running task's dead agent is marked too (findGone reads running and review tasks), so its run
+      // slot frees (logic/projects.js counterAsAgent). Its claim stays its full list (conflicts.js claimOf shrinks only
+      // a review task), so no file is handed away under it.
+      const mark =
+        x === cur && x.state !== 'ended' && (o.status === 'review' || o.status === 'running') && !o.cloud && g && g.attempt === x.id;
       if (mark && !x.gone) {
         x.gone = { at: now, sign: String(g.sign ?? 'gone') };
         changed++;

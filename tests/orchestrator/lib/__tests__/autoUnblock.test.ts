@@ -212,6 +212,9 @@ describe('item 2: when the owner answers, the task is continued, or stays parked
     const q = parkedQueue();
     const o = byId(q, 'KS-S9');
     o.resumed = [{ round: 2, reason: 'fix', time: new Date(NOW + 500).toISOString() }];
+    // HF2-PARK (A4): a resume with a new agent reserves its attempt (cli/run.mjs reserveAttempt); that reservation keeps
+    // the round open (autoUnblock.js roundOpen), so the same step does not park it again.
+    o.attempts.push({ id: 'a2', state: 'reserved', round: 2, reserved: new Date(NOW + 500).toISOString() });
     expect(C.autoParkResumed(o, NOW + 1000)).toBe(true);
     expect(L.releasedNow(o, NOW + 1000)).toBe(false);
     stepF(q, { now: NOW + 1000 });
@@ -868,5 +871,76 @@ describe('AUTO-PARK-2 items 5 and 6: merge lane order, and an autonomy park is k
     const o = review('A1', { parked: { by: 'autonomy', at: ago(30), key: 'k' }, resumed: [{ time: ago(5), reason: 'fix' }] });
     expect(C.autoParkResumed(o)).toBe(true);
     expect(C.releasedNow(o)).toBe(false);
+  });
+});
+
+describe('HF2-PARK (A4): only a continue round or a live reservation keeps a round open; a late start lifts the park', () => {
+  const stop = { 'stop-R-gate-red': { type: 'question', text: 'x' } };
+  const parkedNow = (o: any) => {
+    const q = queueWith([o, waiter()], { question: stop });
+    stepF(q, { now: NOW });
+    return byId(q, 'R').parked?.by ?? null;
+  };
+
+  it('a fix round receive prepared (mode new, no agent) that never delivered no longer blocks the park', () => {
+    readers();
+    expect(parkedNow(review('R', { resumed: [{ round: 2, reason: 'fix', mode: 'new', time: ago(120) }] }))).toBe('auto-unblock');
+  });
+
+  it('a continue round that has not delivered still keeps the task unparked', () => {
+    readers();
+    expect(parkedNow(review('R', { resumed: [{ round: 2, reason: 'fix', mode: 'continue', time: ago(120) }] }))).toBeNull();
+  });
+
+  it('the round reservation past its TTL that has not ended keeps the round open: its files are never released under a late agent', () => {
+    readers();
+    const late = { id: 'a2', state: 'reserved', round: 2, reserved: ago(118) };
+    const o = review('R', { resumed: [{ round: 2, reason: 'fix', mode: 'new', time: ago(120) }], attempts: [late] });
+    expect(C.liveAttempt(o, NOW)).toBe(false); // past the 30 min TTL
+    expect(parkedNow(o)).toBeNull();
+  });
+
+  it('an agent that starts at or after an auto park lifts it; one running before the park never does (fix round 2)', () => {
+    const park = { by: 'auto-unblock', at: ago(60) };
+    const lateStart = { id: 'a2', state: 'running', reserved: ago(120), started: ago(10) };
+    const o = review('R', { parked: park, attempts: [lateStart] });
+    expect(C.autoParkResumed(o, NOW)).toBe(true);
+    expect(C.releasedNow(o, NOW)).toBe(false);
+    const q = queueWith([o, waiter()]);
+    stepF(q, { now: NOW });
+    expect(byId(q, 'R').parked).toBeUndefined();
+    // The same agent running since before the park (its gone mark went): the park stays and keeps its files released.
+    const old = review('R', { parked: park, attempts: [{ ...lateStart, started: ago(90) }] });
+    expect(C.autoParkResumed(old, NOW)).toBe(false);
+    expect(C.releasedNow(old, NOW)).toBe(true);
+    // A reservation alone (no start) older than the park lifts nothing either.
+    const reservedOnly = review('R', { parked: park, attempts: [{ id: 'a2', state: 'reserved', reserved: ago(70) }] });
+    expect(C.autoParkResumed(reservedOnly, NOW)).toBe(false);
+  });
+});
+
+describe('HF2-PARK (B1d): a running task whose agent is gone is marked, and nothing live is', () => {
+  const run = (id: string, extra: Record<string, unknown> = {}) =>
+    task(id, { status: 'running', attempts: [{ id: 'a1', state: 'running', reserved: ago(90), started: ago(90) }], ...extra });
+
+  it('the GONE facts mark a running task; its claim stays its full list', () => {
+    const q = queueWith([run('R1', { owned_files: ['lib/shared.ts'] }), waiter()]);
+    expect(stepF(q, { now: NOW, gone: [{ id: 'R1', attempt: 'a1', sign: 'launched-dead' }] }).changed).toBe(true);
+    expect(byId(q, 'R1').attempts[0].gone).toMatchObject({ sign: 'launched-dead' });
+    expect(C.claimOf(byId(q, 'R1'), NOW)).toEqual(['lib/shared.ts']);
+    expect(L.blockers(byId(q, 'W1'), q.tasks, q.resolved)).toEqual(['file lib/shared.ts is owned by R1']);
+    // The agent shows life again: the mark goes.
+    stepF(q, { now: NOW + 1000, gone: [] });
+    expect(byId(q, 'R1').attempts[0].gone).toBeUndefined();
+  });
+
+  it('a running task the facts do not name, one in its gate, a cloud task and one the facts left out are never marked', () => {
+    const q = queueWith([run('LIVE'), run('GATE'), run('CLOUD', { cloud: true }), run('HELD')]);
+    const gone = ['GATE', 'CLOUD', 'HELD'].map((id) => ({ id, attempt: 'a1', sign: 'session-ended' }));
+    AU.markGone(q, gone, { now: new Date(NOW).toISOString(), gateWaiting: ['GATE'], unknown: ['HELD'] });
+    for (const id of ['LIVE', 'GATE', 'CLOUD', 'HELD']) expect(byId(q, id).attempts[0].gone).toBeUndefined();
+    // A gone entry for another attempt id (an older one) marks nothing either.
+    AU.markGone(q, [{ id: 'LIVE', attempt: 'a0' }], { now: new Date(NOW).toISOString() });
+    expect(byId(q, 'LIVE').attempts[0].gone).toBeUndefined();
   });
 });

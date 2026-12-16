@@ -108,7 +108,13 @@ function deliverySeen(o) {
  * deliveries pile up, visibly with its own line.
  */
 function counterAsAgent(o) {
-  return o.status === 'running' && !o.picked_by && !deliverySeen(o);
+  if (o.status !== 'running' || o.picked_by || deliverySeen(o)) return false;
+  // HF2-PARK (B1d): an agent the pulse marked gone (conflicts.js staleRunning, lib/autoUnblock.js markGone) holds no
+  // slot, the same way a stale review round holds no review slot (reviewHold.js roundLive). A kept mark (the agent
+  // showed life again, conflicts.js keptFiles) is a live agent and still counts. Lazy: conflicts.js requires this file.
+  const C = require('./conflicts.js');
+  const x = require('./attempt.js').current(o);
+  return !(C.staleRunning(x) && !(Array.isArray(x.gone?.kept) && x.gone.kept.length));
 }
 
 /**

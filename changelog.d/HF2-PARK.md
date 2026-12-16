@@ -4,3 +4,6 @@ Fixed: resume saves a gone agent's uncommitted work before the re-entry check, a
 Fixed: resume refuses a task an owner's park still holds (continue it first) and lifts any other park, so no round runs on released files.
 Fixed: a task the queue parked itself keeps its RESUME, STUCK and IDLE lines, and still counts toward the MERGE BATCH line.
 Fixed: a review task whose running agent is marked gone no longer holds a run slot.
+Fixed: a fix round that never got an agent no longer keeps its task from an auto park; a continue round or a reservation that has not ended still does.
+Hardened: an agent that starts after its task was auto-parked lifts the park, so it never works on released files.
+Fixed: a running task whose agent is gone is marked like a review task and frees its run slot; its file claim stays whole.

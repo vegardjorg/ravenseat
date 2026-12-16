@@ -164,6 +164,21 @@ describe('run slots: only a running agent holds one', () => {
     const use = L.spaceUse(queueOf([stopped, reported, old, resumed]));
     expect(use).toMatchObject({ agents: 2, review: 2, reviewIds: ['S', 'R'] });
   });
+
+  it('HF2-PARK (B1d): a running agent the pulse marked gone frees its run slot; a live or kept one keeps it', () => {
+    const at = new Date(T0).toISOString();
+    const run = (id: string, gone?: Record<string, unknown>) =>
+      task(id, { status: 'running', started: at, attempts: [{ id: 'a1', state: 'running', reserved: at, ...(gone ? { gone } : {}) }] });
+    const dead = run('DEAD', { at, sign: 'launched-dead' });
+    const live = run('LIVE');
+    const kept = run('KEPT', { at, sign: 'session-ended', kept: ['lib/x.ts'] });
+    expect([dead, live, kept].map(L.counterAsAgent)).toEqual([false, true, true]);
+    const q = queueOf([dead, live, task('NEW')]);
+    expect(L.spaceUse(q, { busy: null })).toMatchObject({ agents: 1, available: 1 });
+    // Without the mark the dead agent held the second slot and nothing could start.
+    delete dead.attempts![0].gone;
+    expect(L.spaceUse(q, { busy: null })).toMatchObject({ agents: 2, available: 0 });
+  });
 });
 
 describe('the review WIP limit (maxReview)', () => {

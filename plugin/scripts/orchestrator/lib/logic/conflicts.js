@@ -586,8 +586,14 @@ function autoParkResumed(o, now = Date.now()) {
   const resumedAt = msOf(last?.time);
   if (Number.isFinite(at) && Number.isFinite(resumedAt) && resumedAt >= at) return true;
   if (!Number.isFinite(at) || !liveAttempt(o, now)) return false;
-  const reservedAt = msOf(require('./attempt.js').current(o)?.reserved);
-  return Number.isFinite(reservedAt) && reservedAt >= at;
+  const cur = require('./attempt.js').current(o);
+  const reservedAt = msOf(cur?.reserved);
+  if (Number.isFinite(reservedAt) && reservedAt >= at) return true;
+  // HF2-PARK (A4): an agent that started at or after the park (a reservation that went past its TTL and was parked,
+  // then started late) works on the task now: the park releases nothing under it. An attempt that was running before
+  // the park (its gone mark went) still never counts (fix round 2): its start is older than the park.
+  const startedAt = msOf(cur?.started);
+  return cur?.state === 'running' && Number.isFinite(startedAt) && startedAt >= at;
 }
 
 /** A time field as ms: an ISO text or a number (report_received is an mtime in ms); NaN when missing or unreadable. */
