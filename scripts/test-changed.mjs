@@ -927,7 +927,8 @@ const REPO_BOUND = /['"`]|\b__dirname\b|\b__filename\b|\bjoin\s*\(|\bresolve\s*\
 function repoBound(text, id) {
   if (!id || !/^[A-Za-z_$][\w$]*$/.test(id)) return true;
   const esc = id.replace(/\$/g, '\\$');
-  for (const m of text.matchAll(new RegExp(`(?:^|[^\\w$.])${esc}\\s*=(?![=>])([^;\\n]*)`, 'g'))) if (REPO_BOUND.test(m[1])) return true;
+  // PICK-SEAM-1 review L1: `\s*` after the "=" lets the value start on the next line (`const x =\n  path.join(...)`).
+  for (const m of text.matchAll(new RegExp(`(?:^|[^\\w$.])${esc}\\s*=(?![=>])\\s*([^;\\n]*)`, 'g'))) if (REPO_BOUND.test(m[1])) return true;
   return false;
 }
 
@@ -2566,7 +2567,7 @@ export function selectTests({ changed, files, before = new Map(), maxShare = FUL
   return result([...why.keys()], all, why, note, maxShare);
 }
 
-function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE, hubMin = HUB_MIN, cache = null }) {
+function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE, hubMin = HUB_MIN, cache = null, gate = undefined }) {
   const all = [...files.keys()];
   // TC-CACHE-1: each file's scan once a run, from the scan cache when one is given (keyed by path and blob sha)
   const scans = new Map();
@@ -2587,7 +2588,9 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
   const setupFiles = new Set(config.setupFiles.map((s) => s.replace(/^\.\//, '')));
 
   // 1. FULL by file (a --gate pick, maxShare 1, follows the graph for FULL_OUTSIDE_GATE)
-  const gatePick = maxShare >= 1;
+  // PICK-QUICK-NOFULL-1 review L2: an explicit `gate` flag from the caller; a caller that passes none keeps the old
+  // reading of maxShare 1.
+  const gatePick = typeof gate === 'boolean' ? gate : maxShare >= 1;
   for (const c of changed) {
     if (FULL_FILES[c.path]) return full(`${FULL_FILES[c.path]} changed`, tests);
     if (!gatePick && FULL_OUTSIDE_GATE[c.path]) return full(`${FULL_OUTSIDE_GATE[c.path]} changed`, tests);
@@ -3672,7 +3675,7 @@ function main(argv) {
   else {
     const cacheFile = scanCacheFile();
     const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
-    pick = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: gate ? 1 : FULL_SHARE, cache });
+    pick = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: gate ? 1 : FULL_SHARE, gate: !!gate, cache });
     if (cache) {
       saveScanCache(cacheFile, cache);
       pruneScanCaches(cacheFile);
@@ -3825,7 +3828,7 @@ function prepush({ ref, list }) {
   // The graph pick over the whole batch, as --gate makes it (transitive, no share cliff), before any slow or red-team skip.
   const cacheFile = scanCacheFile();
   const cache = cacheFile ? loadScanCache(cacheFile, ownSalt()) : null;
-  const graph = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: 1, cache });
+  const graph = selectTests({ changed, files, before: beforeTexts(ref, changed), maxShare: 1, gate: true, cache });
   if (cache) {
     saveScanCache(cacheFile, cache);
     pruneScanCaches(cacheFile);

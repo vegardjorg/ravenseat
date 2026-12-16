@@ -1671,7 +1671,11 @@ if (evidenceWanted().wanted && evidenceFile()) {
         // error-ignored: the line is on stdout already
       }
     }, 60_000);
-    const got = await GQ.acquireWait({
+    // EVLOCK-FAIR-1 review L1: the timer never holds the process open, and a throw in the wait still clears it.
+    lockHeartbeat.unref?.();
+    let got;
+    try {
+      got = await GQ.acquireWait({
       root: lockRoot,
       slots: 1,
       pollMs: 250,
@@ -1688,8 +1692,10 @@ if (evidenceWanted().wanted && evidenceFile()) {
               : 'The wait counts against the time budget of this run and ends at gateQueue.maxWaitMin.') +
             (LANE_CAP_SEC ? ' The fast lane has gate slots of its own, not an evidence lock of its own, so it does not skip that run.' : ''),
         ),
-    });
-    clearInterval(lockHeartbeat);
+      });
+    } finally {
+      clearInterval(lockHeartbeat);
+    }
     if (got.gaveUp) notCompleted('the evidence lock of this project', got, end);
     // GATE-COUNT-1: recorded as lock_wait_sec; the slot wait after it goes into waitSec (takeSlot) as before.
     if (Number.isFinite(got.waitSec)) lockWaitSec = got.waitSec;

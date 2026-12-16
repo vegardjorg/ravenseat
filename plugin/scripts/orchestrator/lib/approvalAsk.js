@@ -149,12 +149,8 @@ const flagName = (x) => String(x).split('=')[0];
 
 /** The value of `--by` / `--set-by` in the arguments (both forms), or null. */
 function valueOf(args, name) {
-  for (let i = 0; i < args.length; i++) {
-    const a = String(args[i]);
-    if (a === name) return args[i + 1] == null ? '' : String(args[i + 1]);
-    if (a.startsWith(`${name}=`)) return a.slice(name.length + 1);
-  }
-  return null;
+  // KS-S9 review L2: one parser, so the first value and every value can never drift apart.
+  return valuesOf(args, name)[0] ?? null;
 }
 
 /** Every value of a flag, in order (cicd-RV12: a repeated --by is read in full, fail closed). */
