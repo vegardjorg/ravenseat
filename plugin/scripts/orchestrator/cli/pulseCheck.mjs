@@ -89,6 +89,10 @@
 // <dataFolder>/auto-transitions.json). Its RECEIVE item is left out while that receive runs. Display only:
 //   AUTO RECEIVE <id>: receive started ...      NOOP AUTO RECEIVE <id>: already handled ... (the second wake-up)
 // Everything else (PARTIAL, RED, owner questions, a head mismatch, an old line without head=) keeps its RECEIVE line.
+// AUTONOMY-FINISH-1 (autoReceiveEndStep): once that run ends, its entry gets a final state (completed, failed, lost) and
+// one item replaces its RUN line: on exit 0 with the task in review and no open block, `AUTO RECEIVE <id>: ... start the
+// reviewers:` with receive's own reviewer lines, or `READY TO MERGE <id>: ... Merge (...)`; the output is marked read
+// (.shown.json) only after the pulse is printed. A failed or lost run, or any doubt, is one item naming --wait.
 //
 // The cleanup sweep (CLEANUP-1, cli/cleanupSweep.mjs pulseSweep): at most every 15 min (<dataFolder>/cleanup-sweep.json)
 // the one registry of cleanup rules runs: merged, clean worktrees (links unlinked first; never an active task's),
@@ -1167,6 +1171,67 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
   }
 }
 
+/**
+ * AUTONOMY-FINISH-1: the end of an automatic receive. Each auto-receive entry still 'started' in auto-transitions.json
+ * whose run has ended gets its final state (lib/autonomy.js receiveFinish: completed, failed or lost), written under
+ * the lock before anything is printed, so a run is ended once and never looped. A completed run's reviewer lines, or a
+ * READY TO MERGE line, are pulse items; `show` holds the calls that mark that output read (<id>.shown.json), which the
+ * caller runs only after the pulse is printed. Every other end (failed, lost, any doubt) is one item in place of the
+ * RUN line that names `receive --wait` (the output stays unread). `runIds` is the runs whose RUN line an item here replaces. `deps` ({ state(run),
+ * output(run), mark(run, sizes) }) is for a test double. With the switch off it reads and writes nothing. Never throws.
+ */
+function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(), deps = null } = {}) {
+  const none = { items: [], lines: [], show: [], runIds: new Set() };
+  if (AU.modeOf(CONFIG) === 'off') return none;
+  if (fromTrackWorktree()) return none; // cicd-RV38: a track worktree writes no state
+  const W = require('./lib/waitMode.js');
+  const d = {
+    state: (run) => W.runState(W.runsFolder(FOLDER), run, { now }),
+    output: (run) => PR.runOutput(FOLDER, run),
+    mark: (run, sizes) => PR.markShown(FOLDER, run, sizes),
+    ...(deps ?? {}),
+  };
+  const open = (list) => (list ?? []).filter((e) => e?.kind === 'auto-receive' && e.status === 'started');
+  try {
+    // A cheap look first: no started entry, no lock taken (the usual pulse).
+    if (!open(AU.readState(FOLDER)).length) return none;
+    if (!AU.takeLock(FOLDER, { now })) return none; // another pulse holds it: the next pulse ends the run
+    const ended = [];
+    try {
+      let state = AU.readState(FOLDER);
+      if (state == null) return none; // does not parse: autoReceiveStep says so, nothing is ended here (fail closed)
+      for (const e of open(state)) {
+        if (heldIds.has(e.task_id)) continue; // PULSE-HOLD-1: a held task's run is ended once the hold is lifted
+        const run = e.run ? d.state(e.run) : { missing: true };
+        if (run?.running) continue;
+        const out = e.run && run?.done && run.exit === 0 ? d.output(e.run) : null;
+        const task = (queue.tasks ?? []).find((o) => o.id === e.task_id) ?? null;
+        const fin = AU.receiveFinish(e, run, { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now });
+        if (!fin) continue;
+        state = AU.withEntry(state, { ...e, ...fin.patch });
+        ended.push({ e, fin, out });
+      }
+      if (!ended.length) return none;
+      AU.writeState(FOLDER, state); // the final states first: a throw here prints nothing and marks nothing
+    } finally {
+      AU.releaseLock(FOLDER);
+    }
+    const res = { ...none, runIds: new Set() };
+    for (const { e, fin, out } of ended) {
+      // One item: the reviewer lines belong to their task's line. Output read already: a display line only.
+      if (fin.display) res.lines.push(fin.line);
+      else res.items.push([fin.line, ...fin.lift].join('\n'));
+      if (e.run) res.runIds.add(e.run);
+      if (fin.show && e.run && out) res.show.push(() => d.mark(e.run, { out: out.out, err: out.err }));
+      note('receive', { task: e.task_id, head: e.head_sha, kind: fin.kind, run: e.run ?? null, outcome: fin.line });
+      logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: fin.kind, kind: 'auto-receive', task: e.task_id, head: e.head_sha, run: e.run ?? null }]);
+    }
+    return res;
+  } catch (e) {
+    return { ...none, lines: [`(auto receive end: ${String(e?.message ?? e).split('\n')[0]}; the RUN lines stay)`] };
+  }
+}
+
 // ---- Auto-defer (GATE-AUTO-DEFER, PL-AUTONOMY-1 step 3; lib/autonomy.js decideDefer) ---------------------------
 
 /** How long the one `review-item <id> --defer-all-L` call may take (it edits the queue under its lock, no gate). */
@@ -1179,10 +1244,11 @@ const AUTO_DEFER_MS = 2 * 60 * 1000;
  * hand (the command keeps every check of its own: restAllowed, the changed-line skip, the batch task). The key
  * (defer:<id>:<tip>) is written to auto-transitions.json before the call, so a key gets one attempt. A second pulse on
  * the same tip is a NOOP (a `quiet` line, shown with items or --include-owner). With the switch off it reads and writes
- * nothing. `deps` ({ tip(o), reports(o), run(args) }) is for a test double. Returns { lines, quiet, acted }. Never throws.
+ * nothing. `deps` ({ tip(o), reports(o), run(args) }) is for a test double. Returns { lines, quiet, acted, changed }
+ * (changed: a review-item call ran, so queue.json may have changed). Never throws.
  */
 function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
-  const none = { lines: [], quiet: [], acted: [] };
+  const none = { lines: [], quiet: [], acted: [], changed: false };
   const mode = AU.modeOf(CONFIG);
   if (mode === 'off') return none;
   const candidates = (queue.tasks ?? []).filter((o) => o.status === 'review' && Array.isArray(o.review_reviewers) && o.review_reviewers.length);
@@ -1249,7 +1315,9 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
         );
         logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: res.ok ? 'done' : 'failed', kind: 'auto-defer-l', task: act.taskId, head: act.headSha, items: act.keys }]);
       }
-      return { lines, quiet, acted };
+      // AUTONOMY-FINISH-1: any review-item call may have edited queue.json (a failed one too), so the steps after this
+      // one read the queue again (AU.freshQueue).
+      return { lines, quiet, acted, changed: acted.length > 0 };
     } finally {
       AU.releaseLock(FOLDER);
     }
@@ -1812,6 +1880,9 @@ export function cmdPulseCheck() {
   // FR-58: one gate queue read for the sweep and for GONE/SILENT; a track waiting there gets WAITING instead.
   const gate = gateSnapshot();
   const waiting = gateWaiting([...silentAll, ...goneList].map((x) => x.id), gate);
+  // AUTONOMY-FINISH-1: an automatic receive whose run ended gets its final state, and its reviewer lines or READY TO
+  // MERGE become items (its output is marked read only after the pulse is printed, below).
+  const recvEnd = autoReceiveEndStep(seen, { heldIds });
   // GATE-AUTO-RECV: before the sweep, so the sweep sees the receive run it started (and starts no second one).
   const autoRecv = autoReceiveStep(seen, { found, scratch });
   const sweep =stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll, gate, args });
@@ -1820,9 +1891,23 @@ export function cmdPulseCheck() {
   const entries = evidenceReader();
   // GATE-AUTO-DEFER: the deferrable LOWs into the batch task before the auto batch counts what is ready to merge.
   const autoDefer = autoDeferStep(seen);
+  // AUTONOMY-FINISH-1: a defer that ran may have edited queue.json; every automatic step after it (fix, batch, hold)
+  // reads the queue again, once (held tasks left out as above where `seen` was used), and the deliveries from it.
+  // null (the read failed): nothing more automatic this pulse.
+  const queueAfterDefer = AU.freshQueue(autoDefer.changed, queue, read);
+  const fresh = !queueAfterDefer
+    ? null
+    : queueAfterDefer === queue
+      ? seen
+      : heldIds.size
+        ? { ...queueAfterDefer, tasks: (queueAfterDefer.tasks ?? []).filter((o) => !heldIds.has(o.id)) }
+        : queueAfterDefer;
+  const freshFound = fresh === seen ? found : fresh ? findDeliveries(fresh) : [];
   // GATE-AUTO-FIXPREP: fix round 1 that receive prepared, sent by itself only on a red proven the track's own.
-  const autoFix = autoFixStep(seen, { entries });
-  const auto = autoBatchStep(seen, { found, entries });
+  const autoFix = fresh ? autoFixStep(fresh, { entries }) : { items: [], quiet: [] };
+  const auto = fresh
+    ? autoBatchStep(fresh, { found: freshFound, entries })
+    : { started: false, active: false, lines: ['(auto fix and auto batch: queue.json could not be read again after the auto defer; nothing more automatic this pulse)'], quiet: [] };
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
   // line already names keeps that line only.
@@ -1843,7 +1928,8 @@ export function cmdPulseCheck() {
     ...sweep.items,
     ...hungLines,
     ...cloud.action,
-    ...runItems(),
+    ...recvEnd.items,
+    ...runItems().filter((l) => !recvEnd.runIds.has(String(l).split(' ')[1])),
     ...processItems(),
     ...wiringItems(queue),
     ...autoFix.items,
@@ -1856,8 +1942,11 @@ export function cmdPulseCheck() {
   // continued once answered; START and JAMMED then read the queue as it is after that step.
   // GATE-AUTO-HOLD (autonomy.transitions safe or full): resume idle merged partials, park what waits on the owner over
   // 30 min, continue it on the answer and extend a hold whose files are held elsewhere; before AUTO-UNBLOCK-1.
-  const hold = autoHoldStep(queue, { heldIds, scratch, rows: log.rows });
-  const afterHold = hold.changed ? read() : queue;
+  // AUTONOMY-FINISH-1 (review H1): the hold step reads the queue as it is after the auto defer too.
+  const hold = queueAfterDefer
+    ? autoHoldStep(queueAfterDefer, { heldIds, scratch, rows: log.rows })
+    : { items: [], lines: ['(auto hold: queue.json could not be read again after the auto defer; nothing is parked or resumed this pulse)'], quiet: [], changed: false };
+  const afterHold = hold.changed ? read() : (queueAfterDefer ?? queue);
   const unblock = autoUnblockStep(afterHold, { heldIds, gone: goneFacts, gateWaiting: waiting.ids });
   const live = unblock.changed ? read() : afterHold;
   const startState = {};
@@ -1904,7 +1993,7 @@ export function cmdPulseCheck() {
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...inflight.receiving.map((x) => x.line), ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...hold.lines, ...unblock.lines);
   // AUTONOMY-LOG-1: every automatic decision of this tick into auto-transitions.log.jsonl; a new skip says AUTO SKIP once.
@@ -1925,6 +2014,9 @@ export function cmdPulseCheck() {
     if (owner) lines.push(owner);
   }
   console.log(lines.join('\n'));
+  // AUTONOMY-FINISH-1: the lifted receive output is in the pulse now; only then is it marked read (.shown.json). A line
+  // TOKEN-5 hid was printed in full before, so it counts as shown too.
+  for (const mark of recvEnd.show) mark();
   // AW-5: SILENT with no running track closes an open queue session (one queue-idle row; nothing when none is open).
   if (!items.length) logQueueSession({ kind: 'quiet', queue });
   // exitCode, not process.exit: output to a pipe is written in full before the process ends.
