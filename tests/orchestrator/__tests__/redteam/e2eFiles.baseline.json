@@ -1,7 +1,11 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 370,
+  "max": 371,
   "reasons": [
+    {
+      "file": "tests/orchestrator/__tests__/queueMergeHold.test.ts",
+      "reason": "MERGE-HOLD-1 (16.12): a new command (pause --merges) whose hold must stop merge and merge --batch with exit 15 while fill, start, receive and pulse-check go on, through ravenseat.mjs against a temporary repo; no existing E2E file covers pause. The other four E2E files of the 16.12 hotfixes were folded into existing ones (HF2 CI fix)"
+    },
     {
       "file": "tests/orchestrator/__tests__/lockShrinkResume.test.ts",
       "reason": "LOCK-SHRINK-1 fix round 1 (orchestrator asked for a new file): the claim diff reader against a real temporary repo and `ravenseat resume` refusing with exit 1; both need git or the CLI, so no unit test covers them"

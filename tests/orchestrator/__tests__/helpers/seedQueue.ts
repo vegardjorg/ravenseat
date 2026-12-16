@@ -47,6 +47,11 @@ export type SeedSpec = {
   config?: Record<string, unknown>;
   /** The time stamp for created, changed and added_at; default now. */
   now?: string;
+  /**
+   * State no add writes and validate refuses at add (an auto park with a reserved `parked.by`, attempts), set on the
+   * built queue after every task passed add's checks and before the file is written. Named here, so the test says so.
+   */
+  after?(queue: Record<string, any>): void;
 };
 
 /** The empty queue `ravenseat init` writes for a mode (cli/tasks.mjs cmdInit, without the migration block). */
@@ -107,6 +112,7 @@ export function buildQueue(spec: SeedSpec = {}): Record<string, any> {
   if (spec.limits) queue.limits = { ...queue.limits, ...spec.limits };
   if (spec.extra) Object.assign(queue, JSON.parse(JSON.stringify(spec.extra)));
   for (const t of spec.tasks ?? []) addSeedTask(queue, t, { mode, config: spec.config, now });
+  spec.after?.(queue);
   queue.changed = now;
   return queue;
 }

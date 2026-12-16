@@ -544,5 +544,5 @@ describe('(1B-d) add: a new task cannot carry an auto park label (validate)', ()
     const q = queueWith([task('N', { parked: parked('auto-unblock') })]);
     expect(QT.editPlan(q, 'N', { value: '7' })).toEqual({ error: [], field: { value: 7 } });
   });
-  // `ravenseat edit` (cli/taskEdit.mjs) end to end: tests/orchestrator/__tests__/parkEditCli.test.ts.
+  // `ravenseat edit` (cli/taskEdit.mjs) end to end: tests/orchestrator/__tests__/pulseHoldEdit.test.ts.
 });

@@ -2,12 +2,14 @@
 // pulseHoldEdit.test.ts: PULSE-HOLD-2 end to end (against a seeded queue in a temporary folder, never the real queue):
 // show marks a held task [HELD] with the reason, and edit --unhold or a set by hand clears the owner's hold.
 // The selection logic itself is unit tested in lib/__tests__/pulseHoldSelect.test.ts.
+// Also PARK-MERGE-1B end to end (below): edit and resolve with the reserved auto park labels, and ACTION LATE START.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv, cleanEnvNoGit, runNode } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
@@ -88,5 +90,171 @@ describe('PULSE-HOLD-2: show marks a hold; edit --unhold and set clear it', () =
     expect(s.code, s.err).toBe(0);
     expect(s.out).toMatch(/H-2: the owner's hold is cleared \(the owner reads it\)/);
     expect(p.holdOf('H-2')).toBeUndefined();
+  });
+});
+
+// ---- PARK-MERGE-1B: an auto park through edit, resolve and the pulse (folded in from parkEditCli.test.ts and
+// pulseLateStart.test.ts, E2E-RATCHET-1) ------------------------------------------------------------------------------
+const QUEUE_MJS = path.join(__dirname, '../../../plugin/scripts/orchestrator/queue.mjs');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+type ParkTask = Record<string, unknown> & { id: string };
+const byId = (q: { tasks: { id: string }[] }, id: string) => q.tasks.find((o) => o.id === id) as Record<string, unknown>;
+
+// `ravenseat edit` and the reserved auto park labels. validate() refuses a `parked.by` reserved for the queue's own auto
+// park unless the edit keeps the task's stored park; cli/taskEdit.mjs passes the task as it was ({ before }). Red first:
+// without it, every edit of an auto-parked task was refused.
+describe('ravenseat edit and an auto park', () => {
+  const parkTask = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    title: `Task ${id}`,
+    domain: `d-${id}`,
+    class: 'K',
+    status: 'waiting',
+    mission: `Mission for ${id}.`,
+    value: 5,
+    content_min: 30,
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [`lib/${id}.ts`],
+    project: 'app',
+    ...extra,
+  });
+  const parked = (by: string) => ({ by, at: ago(5), key: 'k', wait_on: ['x'] });
+  const APP = { app: { title: 'App', prefixes: [] } };
+
+  it('an edit of an auto-parked task passes and keeps the park; `edit --json` minting a reserved park is refused', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'park-edit-'));
+    try {
+      const review = parkTask('R', { status: 'review', branch: 'queue/R', delivered: ago(60) });
+      // The auto park is state no add writes (validate refuses the reserved label at add): set after add's checks.
+      const after = (q: { tasks: { id: string }[] }) => {
+        byId(q, 'R').parked = parked('auto-unblock');
+      };
+      seedQueue(dir, { projects: APP, extra: { question: {} }, tasks: [review, parkTask('N')], now: ago(100), after });
+      const env = cleanEnv({ QUEUE_FOLDER: dir, QUEUE_GIT: dir, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') });
+      const ok = runNode(QUEUE_MJS, ['edit', 'R', '--description', 'a short note'], { cwd: dir, env });
+      expect(ok.out).not.toMatch(/reserved/);
+      expect(ok.code).toBe(0);
+      const mint = runNode(QUEUE_MJS, ['edit', 'N', '--json', JSON.stringify({ parked: parked('autonomy') })], { cwd: dir, env });
+      expect(mint.code).not.toBe(0);
+      expect(mint.out).toMatch(/reserved for the queue's own auto park/);
+      const queueAfter = JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'));
+      expect(byId(queueAfter, 'R').parked).toMatchObject({ by: 'auto-unblock' });
+      expect(byId(queueAfter, 'N').parked).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolve --by with a reserved name is refused before anything is resolved, so no answer is lost', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'park-resolve-'));
+    try {
+      seedQueue(dir, {
+        projects: APP,
+        extra: { question: { q1: { type: 'question', text: 'Go on?', added_at: ago(10) } } },
+        tasks: [parkTask('N', { waiting_on: ['q1'] })],
+        now: ago(100),
+      });
+      const env = cleanEnv({ QUEUE_FOLDER: dir, QUEUE_GIT: dir, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') });
+      const r = runNode(QUEUE_MJS, ['resolve', 'q1', '--answer', 'Stop', '--by', 'Auto Unblock'], { cwd: dir, env });
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/Nothing resolved: .*reserved for the queue's own auto park/);
+      const queueAfter = JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'));
+      expect(queueAfter.resolved).toEqual([]);
+      expect(queueAfter.resolutions?.q1).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// The ACTION LATE START line on the pulse path (cli/pulseCheck.mjs). Why (review 16.12): an agent that starts late on
+// an auto-parked task whose file another task took meanwhile keeps its park with parked.reclaim, and lib/autoUnblock.js
+// says so once (the reclaim mark keeps the next pulse quiet). As a display line it came after SILENT with exit 0, so
+// `wait --pulse` slept through it and the orchestrator never learned a live agent works on contested files. Locked: a
+// tick whose only event is that late start gives ACTION: 1 and exit 13, also when the task is held; the next tick does
+// not say it again. Runs ravenseat.mjs against a temporary queue and repo. Never the main repo.
+describe('PARK-MERGE-1B: ACTION LATE START wakes the pulse', () => {
+  const LATE_OLD = ago(180);
+  const lateTask = (id: string, extra: Partial<ParkTask> = {}): ParkTask => ({
+    id,
+    title: `Task ${id}`,
+    domain: `dom-${id}`,
+    class: 'K',
+    status: 'review',
+    mission: `The mission for ${id}.`,
+    value: 5,
+    content_min: 60,
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [`lib/${id}.ts`],
+    added_by: 'owner',
+    added_at: LATE_OLD,
+    branch: `queue/${id}`,
+    started: LATE_OLD,
+    review_items: [],
+    ...extra,
+  });
+
+  function lateProject() {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-late-'));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    fs.mkdirSync(repo);
+    const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnvNoGit() });
+    g(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
+    g(['add', '--', 'README.md']);
+    g(['commit', '-q', '-m', 'start']);
+    // R: delivered, its agent reserved before the auto park and started after it; W: holds lib/shared.ts now.
+    const r = lateTask('R', { owned_files: ['lib/shared.ts', 'lib/R.ts'], delivered: ago(150) });
+    const w = lateTask('W', { status: 'running', started: ago(5), owned_files: ['lib/shared.ts'] });
+    // The auto park and the attempts are state no add writes (validate refuses the reserved label): set after add's checks.
+    const after = (q: { tasks: ParkTask[] }) => {
+      const R = q.tasks.find((t) => t.id === 'R') as ParkTask;
+      R.parked = { by: 'auto-unblock', at: ago(60), reason: 'waits on q1', wait_on: ['q1'], wait_kind: 'owner' };
+      R.attempts = [{ id: 'a2', state: 'running', reserved: ago(120), started: ago(10) }];
+      (q.tasks.find((t) => t.id === 'W') as ParkTask).attempts = [{ id: 'w1', state: 'running', reserved: ago(5), started: ago(5) }];
+    };
+    const { file: queueFile } = seedQueue(folder, { tasks: [r, w], projects: {}, now: LATE_OLD, extra: { limits: {}, next_migr: 3600 }, after });
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', locks: { mode: 'hard' } }));
+    const env = cleanEnvNoGit({
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    });
+    const run = (...args: string[]) => {
+      const x = spawnSync(process.execPath, [RAVENSEAT, ...args], { encoding: 'utf8', env, cwd: folder });
+      return { code: x.status, out: x.stdout ?? '', err: x.stderr ?? '' };
+    };
+    const queue = () => JSON.parse(fs.readFileSync(queueFile, 'utf8'));
+    return { run, queue };
+  }
+
+  it('a tick whose only event is a late-start wait gives ACTION: 1 and exit 13, once', () => {
+    const p = lateProject();
+    const first = p.run('pulse-check');
+    expect(first.err).not.toMatch(/TypeError|ReferenceError/);
+    expect(first.out.split('\n')[0]).toBe('ACTION: 1');
+    expect(first.out).toMatch(/^ACTION LATE START R: its agent \(attempt a2, started .*\) started after the auto park .*W/m);
+    expect(first.code).toBe(13);
+    expect(p.queue().tasks.find((t: ParkTask) => t.id === 'R').parked).toMatchObject({ by: 'auto-unblock', reclaim: { with: 'W' } });
+    // Said once: the reclaim mark keeps the next tick from asking again.
+    const second = p.run('pulse-check');
+    expect(second.out).not.toMatch(/ACTION LATE START/);
+  });
+
+  it('a held task still gets its one ACTION LATE START (the reclaim mark is set either way, so it is never shown later)', () => {
+    const p = lateProject();
+    const held = p.run('pulse-check', '--hold', 'R', '--reason', 'leave it');
+    expect(held.out).toMatch(/^HELD R:/m);
+    const first = p.run('pulse-check');
+    expect(first.out).toMatch(/^ACTION LATE START R: /m);
+    expect(first.code).toBe(13);
   });
 });

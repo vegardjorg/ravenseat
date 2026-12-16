@@ -667,12 +667,14 @@ describe('share.trackingGuard: the merge side of the data folder and private fil
 
 // HF2-GATE (B2c): no merge state is left behind that nobody clears.
 describe('HF2-GATE B2c: merge states that are over go, a cut-off batch is named with its step', () => {
+  // Since 44344075 exit 15 (EXIT_DRAIN) is in FILL_STOP_CODES: a drained fill is "no new ones", not a fill failure.
   it('fill stopping after done (a drained queue, exit 15) leaves no merge state; the task is done', () => {
     const p = project();
     p.track('A', { 'a.txt': 'from A\n' });
     p.scenario({ fill: { code: 15, out: 'DRAINED: the queue is drained' } });
     const m = p.run('merge', 'A', '--scratchpad', path.join(p.folder, 'scratch'));
-    expect(m.out).toMatch(/A is merged and done; only fill did not start new tracks/);
+    expect(m.out).toMatch(/fill: no new ones \(exit 15\): DRAINED: the queue is drained/);
+    expect(m.out).not.toMatch(/only fill did not start new tracks/);
     expect(m.out).not.toMatch(/RESUME:/);
     expect(p.find('A')?.status).toBe('done');
     expect(fs.existsSync(p.stateFile('A'))).toBe(false);

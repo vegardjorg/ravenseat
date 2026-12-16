@@ -16,6 +16,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnvNoGit } from './helpers/runNode';
 
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -59,7 +60,7 @@ function project(tasks: Task[] = [], queueExtra: object = {}) {
   fs.mkdirSync(repo);
   fs.mkdirSync(scratch);
   const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnvNoGit() }).trim();
   g(['init', '-q', '-b', 'main']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', '--', 'README.md']);
@@ -71,24 +72,20 @@ function project(tasks: Task[] = [], queueExtra: object = {}) {
   );
   const configFile = path.join(folder, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
-  const env = {
-    ...process.env,
+  const env = cleanEnvNoGit({
     QUEUE_FOLDER: folder,
     QUEUE_CONFIG: configFile,
     QUEUE_ROOT: folder,
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-  } as NodeJS.ProcessEnv;
-  delete env.QUEUE_SCRATCHPAD;
-  delete env.QUEUE_SESSION;
+  });
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [RAVENSEAT, ...args], { encoding: 'utf8', env, cwd: folder });
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '', all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const queue = () => JSON.parse(fs.readFileSync(queueFile, 'utf8'));
-  const write = (q: object) => fs.writeFileSync(queueFile, JSON.stringify(q, null, 2));
-  return { folder, repo, scratch, g, run, queue, write };
+  return { folder, repo, scratch, g, run, queue };
 }
 
 const inReview = (id: string) => task(id, { status: 'review', branch: `queue/${id}`, started: OLD_ISO, migr_block: null });

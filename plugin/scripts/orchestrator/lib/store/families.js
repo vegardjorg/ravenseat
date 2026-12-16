@@ -162,7 +162,7 @@ const LIST = [
       'demo-offer.json', 'demo.json', 'update-check.json', 'version-drift.json', 'checks-report.json',
       'branch-protection.json', 'deps-audit.json', 'instruction-size.json', 'repo-visibility.json', 'conflict-predict.json',
       'cloud-check.json', 'compact-count.json', 'push-seen.json', 'wait-heartbeat.json', 'wait-tracks-seen.json', 'wait-pulse-seen.json',
-      'pulse-check-said.json', 'setup-tips.json', 'mascot-phrases.json', 'ownership-files.json', 'queue-fill.json', 'ravenseat-version.json',
+      'wait-handover.json', 'pulse-check-said.json', 'setup-tips.json', 'mascot-phrases.json', 'ownership-files.json', 'queue-fill.json', 'ravenseat-version.json',
       'recipes.json', 'categories.json', 'holder.json', 'queue-statusline-count.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
