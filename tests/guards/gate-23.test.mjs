@@ -27,11 +27,11 @@ const SCAN = 'plugin/scripts';
 
 /**
  * The git arguments that print a path list, one path per line unless -z is given. KS-S29 (GATE-23 review, gap L1):
- * --numstat, --raw and diff-tree too (no call site today, so a new one is caught). status --porcelain, worktree list
- * --porcelain and ls-tree are not in the list yet: 27 sites today, most only test "is anything printed"; their triage
- * is the follow-up task QUOTEPATH-3.
+ * --numstat, --raw and diff-tree too (no call site today, so a new one is caught). QUOTEPATH-3: --porcelain (status
+ * and worktree list) and ls-tree too; the 27 sites found were triaged into ALLOWED (none matches a quoted name
+ * against a path rule).
  */
-const PATH_LIST = /(['"])(--name-only|--name-status|ls-files|--numstat|--raw|diff-tree)\1/g;
+const PATH_LIST = /(['"])(--name-only|--name-status|ls-files|--numstat|--raw|diff-tree|--porcelain(?:=v[12])?|ls-tree)\1/g;
 /** Arguments that make the list safe to read: NUL separated, or printed plainly. */
 const SAFE_ARGS = /(['"])-z\1|quotepath|QUOTE_OFF|PINNED/;
 /** A runner built by a shared helper that adds core.quotepath=off (each checked in the self-test below). */
@@ -42,8 +42,11 @@ const IMPORTED = new Map([
   ['gitRead', 'plugin/scripts/orchestrator/cli/context.mjs'],
   ['gitLarge', 'plugin/scripts/orchestrator/cli/tracks.mjs'],
 ]);
-/** Calls that hold a path-list word but run no git: a set of read-only git subcommands, for example. */
-const NOT_A_RUN = new Set(['Set']);
+/**
+ * Calls that hold a path-list word but run no git: a set of read-only git subcommands, for example, or the
+ * lib/auditLedger.js fail('unit', 'ls-tree', ...) error helper that only names the check.
+ */
+const NOT_A_RUN = new Set(['Set', 'fail']);
 
 /**
  * Calls allowed to read a quoted list, as `<repo-relative file> | <callee>(<first 60 characters of the arguments>`,
@@ -98,6 +101,51 @@ const ALLOWED = new Map([
   [
     "plugin/scripts/orchestrator/lib/contextPack.js | gitSync( ['log', '-n', '5', '--format=%x1e%h %ad %s', '--date=short",
     'open: QUOTEPATH-2 (the context pack last-commit list; a map for the agent, no guard decision)',
+  ],
+  // QUOTEPATH-3 triage (16.12): git worktree list --porcelain prints the worktree path raw (only a lock or prune
+  // reason is C-quoted), so core.quotepath does not apply to the paths these sites read.
+  ...[
+    'plugin/scripts/orchestrator/cleanup-worktree.mjs | git([\'worktree\', \'list\', \'--porcelain\'], main)',
+    "plugin/scripts/orchestrator/cli/testRun.mjs | git(['worktree', 'list', '--porcelain'])",
+    "plugin/scripts/orchestrator/lib/allowlistSecrets.js | execFileSync('git', ['-C', mainTree, 'worktree', 'list', '--porcelain'],",
+    "plugin/scripts/orchestrator/lib/gateClean.js | runGit(['-C', gitCwd, 'worktree', 'list', '--porcelain'], { cwd: g",
+    "plugin/scripts/orchestrator/lib/gitSurfaceBaseline.js | GX.gitOut(cwd, ['worktree', 'list', '--porcelain'])",
+    "plugin/scripts/orchestrator/lib/tidy.js | (['worktree', 'list', '--porcelain'])",
+    "plugin/scripts/orchestrator/prepare-track.mjs | git('worktree', 'list', '--porcelain')",
+    "plugin/scripts/orchestrator/queue-takeover.mjs | git(['worktree', 'list', '--porcelain'])",
+  ].map((k) => [k, 'worktree list --porcelain prints worktree paths raw; core.quotepath does not quote them']),
+  // git status --porcelain where only "is anything printed" (clean or dirty) or the line count is read.
+  ...[
+    "plugin/scripts/orchestrator/cleanup-worktree.mjs | git(['-C', filePath, 'status', '--porcelain', '--', '.'], main)",
+    "plugin/scripts/orchestrator/cli/audit.mjs | git(root, ['status', '--porcelain', '--untracked-files=no', '--",
+    "plugin/scripts/orchestrator/cli/baseHealth.mjs | spawnSync('git', ['-C', GIT_ROOT, 'status', '--porcelain', '--untrack",
+    "plugin/scripts/orchestrator/cli/merge/evidence.mjs | spawnSync('git', ['-C', cwd, 'status', '--porcelain', '--untracked-fi",
+    "plugin/scripts/orchestrator/cli/merge/receiveChecks.mjs | g(['status', '--porcelain', '--untracked-files=no'])",
+    "plugin/scripts/orchestrator/gates.mjs | run('status', '--porcelain', '--untracked-files=no')",
+    "plugin/scripts/orchestrator/lib/wiringApply.js | git(['status', '--porcelain', '--', ...files], { cwd: c.root })",
+    "plugin/scripts/orchestrator/prepare-track.mjs | git('status', '--porcelain', '--untracked-files=no')",
+    "plugin/scripts/orchestrator/queue-takeover.mjs | git(['status', '--porcelain'], wtPath)",
+  ].map((k) => [k, 'git status is only read as clean or dirty (or counted), never matched against a path']),
+  [
+    "plugin/scripts/orchestrator/gates.mjs | git('status', '--porcelain', '--untracked-files=normal')",
+    '--delta compares the whole status text before and after the run; a quoted name is the same text both times',
+  ],
+  [
+    "plugin/scripts/orchestrator/cleanup-worktree.mjs | git(['-C', w.path, 'status', '--porcelain'], main)",
+    'names are only compared with IGNORE_UNTRACKED (ASCII names); a quoted name counts as dirty, so the worktree is kept',
+  ],
+  [
+    "plugin/scripts/orchestrator/lib/tidy.js | (['status', '--porcelain'])",
+    'names are only compared with IGNORE_UNTRACKED (ASCII names); a quoted name counts as dirty, so the worktree is kept',
+  ],
+  [
+    "plugin/scripts/orchestrator/prepush.mjs | git(['status', '--porcelain', '--untracked-files=all'])",
+    'dirtyPaths keeps every tracked change and matches only the ASCII first folder or root config name; a quoted ' +
+      'name under an ASCII folder still counts as dirty (fail closed); the names are shown, never used as a rule',
+  ],
+  [
+    "plugin/scripts/orchestrator/setup.mjs | spawnSync('git', ['-C', target, 'status', '--porcelain'], { encoding:",
+    'the uncommitted paths are counted and shown in a note only; a quoted name is shown quoted, no rule matches it',
   ],
 ]);
 
@@ -251,6 +299,12 @@ test('red fixture: the pre-HF-6 push guard path list is flagged, the fixed form 
   assert.deepEqual(scanText(PRE_HF6.replace("range, '--']", "range, '-z', '--']"), 'f.mjs'), [], '-z is safe too');
   for (const form of ['--numstat', '--raw']) assert.equal(scanText(PRE_HF6.replace("'--name-only'", `'${form}'`), 'f.mjs').length, 1, `${form} prints paths too`);
   assert.equal(scanText("spawnSync('git', ['diff-tree', '-r', sha]);", 'f.mjs').length, 1, 'diff-tree prints paths too');
+  for (const args of ["'status', '--porcelain'", "'status', '--porcelain=v1'", "'worktree', 'list', '--porcelain'", "'ls-tree', '-r', 'HEAD'"]) {
+    assert.equal(scanText(`spawnSync('git', [${args}]);`, 'f.mjs').length, 1, `${args} prints paths too`);
+    assert.deepEqual(scanText(`spawnSync('git', ['-c', 'core.quotepath=off', ${args}]);`, 'f.mjs'), [], `${args} with quotepath off is safe`);
+  }
+  assert.deepEqual(scanText("spawnSync('git', ['ls-tree', '-r', '-z', 'HEAD']);", 'f.mjs'), [], 'ls-tree -z is safe');
+  assert.deepEqual(scanText("throw fail('unit', 'ls-tree', 'has a quoted path');", 'f.mjs'), [], 'an error helper runs no git');
 });
 
 test('runners: a local wrapper without quotepath is flagged, with it or from a safe factory it is not', () => {
