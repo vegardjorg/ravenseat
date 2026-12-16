@@ -46,6 +46,10 @@ const repeated = (flag) => a.flatMap((x, i) => (x === flag ? [a[i + 1] ?? ''] : 
 export function cmdResolve() {
   const sp = positional(1, ['--answer', '--by', '--choice']);
   if (!sp.length) die('resolve <question> [...] [--answer "..."] [--choice <n|text>] [--keep] [--early] [--by "..."]');
+  // PARK-MERGE-1B: a --by reserved for the queue's own auto park is refused before anything is resolved, so a Stop,
+  // Adjust or Rewrite answer is never stored with its park left out.
+  const reservedBy = val('--by') == null ? null : require('./lib/logic/focus.js').reservedByError(val('--by'));
+  if (reservedBy) die(`Nothing resolved: ${reservedBy}`);
   // --keep: the answer also becomes a proposed design choice in the main tree's catalog. Checked before anything is
   // resolved, so a refusal (setting off, a track worktree) changes nothing.
   const keep = a.includes('--keep');

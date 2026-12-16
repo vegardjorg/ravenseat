@@ -435,9 +435,17 @@ describe('(1B-e) roundOpen: a reservation past its TTL parks; a late start is cl
     expect(byId(taken, 'R').parked).toBeTruthy();
     Object.assign(byId(taken, 'W1'), { status: 'running', attempts: [{ id: 'w1', state: 'running', reserved: ago(1), started: ago(1) }] });
     startLate(taken);
-    stepAt(taken, NOW + 2000);
+    const r =stepAt(taken, NOW + 2000);
     expect(byId(taken, 'R').parked).toMatchObject({ by: 'auto-unblock', reclaim: { with: 'W1' } });
     expect(C.effectiveClaims(byId(taken, 'R'), { now: NOW + 2000 })).toEqual([]);
+    // Its own ACTION line names the live agent and the holder; never "the owner's wait is over".
+    const action = r.lines.filter((l: string) => l.startsWith('ACTION LATE START R:'));
+    expect(action).toHaveLength(1);
+    expect(action[0]).toMatch(/attempt a2, started .*W1/);
+    expect(r.lines.join('\n')).not.toMatch(/owner's wait is over/);
+    expect(r.rows).toEqual([expect.objectContaining({ id: 'R', event: AU.LATE_WAIT_EVENT })]);
+    // Once: the next pulse does not ask again, and the reservation bound does not park anything new.
+    expect(stepAt(taken, NOW + 3000).lines.filter((l: string) => l.startsWith('ACTION LATE START'))).toEqual([]);
   });
 
   it('a continue round keeps the task unparked at 30 and at 130 min (idleReview keeps its claim); a delivery ends it', () => {
@@ -450,6 +458,32 @@ describe('(1B-e) roundOpen: a reservation past its TTL parks; a late start is cl
     const done = queueWith([review('R', { waiting_on: ['oq-1'], delivered: ago(5), resumed: [{ time: ago(130), mode: 'continue', round: 2 }], attempts: [{ id: 'a1', state: 'ended', reserved: ago(1000), outcome: 'delivered' }] }), waiter()]);
     stepAt(done);
     expect(byId(done, 'R').parked).toMatchObject({ by: 'auto-unblock' });
+  });
+});
+
+describe('(1B-g) fill ends an expired park with the claim check too (focus.js reclaimReady, no pulse before it)', () => {
+  const F = require('../../../../plugin/scripts/orchestrator/lib/logic/focus') as any;
+  const holder = () => task('B', { status: 'running', owned_files: ['lib/shared.ts'], attempts: [{ id: 'b1', state: 'running', reserved: ago(20), started: ago(20) }] });
+
+  it('owner park --to T, B claims the file, fill after T: R waits via reclaim, never two owners', () => {
+    readers();
+    const T = NOW + 5 * 60_000;
+    const q = queueWith([review('R', { parked: { by: 'owner', at: ago(30), to: new Date(T).toISOString() } }), holder()]);
+    expect(F.reclaimReady(q, T + 60_000)).toEqual([]);
+    expect(byId(q, 'R').parked).toMatchObject({ by: 'owner', to_was: new Date(T).toISOString(), reclaim: { with: 'B' } });
+    expect(byId(q, 'R').parked.to).toBeUndefined();
+    expect(C.effectiveClaims(byId(q, 'R'), { now: T + 60_000 })).toEqual([]);
+    // B is done: the next fill takes the files back.
+    byId(q, 'B').status = 'done';
+    expect(F.reclaimReady(q, T + 120_000)).toEqual(['R']);
+    expect(byId(q, 'R').parked).toBeUndefined();
+  });
+
+  it('free files: the expired park ends as before', () => {
+    readers();
+    const q = queueWith([review('R', { parked: { by: 'owner', at: ago(30), to: ago(1) } }), waiter()]);
+    F.reclaimReady(q, NOW);
+    expect(byId(q, 'R').parked).toBeUndefined();
   });
 });
 

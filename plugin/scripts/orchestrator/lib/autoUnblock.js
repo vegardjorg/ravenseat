@@ -67,6 +67,8 @@ const PARK_EVENT = 'auto-parked';
 const CONTINUE_EVENT = 'auto-continued';
 /** PARK-MERGE-1B: a park whose end waits for its files (holdEnd). */
 const END_WAIT_EVENT = 'park-end-waits';
+/** PARK-MERGE-1B: a late-started agent whose files another task took meanwhile (continuePlan, the ACTION line). */
+const LATE_WAIT_EVENT = 'late-start-waits';
 /** The open block codes that mean the task waits on the owner (as lib/pulseJammed.js). */
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
 /** At most this many blocked ids are named in a reason or line; parked.reason is capped like focus.js park. */
@@ -575,7 +577,7 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
   // since the park: both checked the claim; conflicts.js autoParkResumed already counts its full claim): the park is
   // lifted, with nothing to claim here. An older attempt that turns live again never lifts it (fix round 2).
   const lifted = [];
-  const lateWaits = [];
+  const late = { lifted: [], waits: [] };
   for (const o of mine) {
     if (o.status !== 'review' || C.autoParkResumed(o, nowMs)) {
       delete o.parked;
@@ -588,11 +590,14 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
     const k = C.locksMode() === 'soft' ? C.claimConflictParts(o, queue.tasks).hard : C.claimConflict(o, queue.tasks);
     if (!k) {
       delete o.parked;
-      lifted.push(o.id);
+      late.lifted.push(o.id);
       continue;
     }
+    // The agent works on while its files stay released: the orchestrator decides (stop it, or let it finish and resume
+    // once the holder is done). One ACTION line, once: the reclaim mark keeps the next pulse from asking again.
+    const cur = require('./logic/attempt.js').current(o);
     o.parked = { ...o.parked, reclaim: { at: now, with: k.with, text: k.text } };
-    lateWaits.push({ id: o.id, with: k.with, text: k.text });
+    late.waits.push({ id: o.id, with: k.with, text: k.text, attempt: cur?.id ?? null, started: cur?.started ?? null });
   }
   // AUTO-PARK-2: only an owner wait (or a park from before wait_kind) is continued when it is over; the other kinds come
   // back by merge (the task leaves review) or resume (autoParkResumed), never by themselves here. PARK-MERGE-1A (A4): a
@@ -613,9 +618,9 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
         !legacyOpen(o),
     )
     .map((o) => o.id);
-  if (!ready.length) return { continued: lifted, waits: lateWaits };
+  if (!ready.length) return { continued: lifted, waits: [], late };
   const r = require('./logic/focus.js').proceed(queue, ready, { by: 'orchestrator', now });
-  if (r.error?.length) return { continued: lifted, waits: lateWaits };
+  if (r.error?.length) return { continued: lifted, waits: [], late };
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // A soft wait (locks.mode soft) continued anyway: it is in `still`, and its SOFT LOCK line stays in `soft`.
   const waits = (r.waits ?? []).filter((w) => !w.soft);
@@ -623,7 +628,7 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
     const o = perId.get(w.id);
     if (o?.parked) o.parked = { ...o.parked, reason: cut(`answered; waits for ${w.with} to claim its files again (${w.text})`, REASON_MAX) };
   }
-  return { continued: [...lifted, ...(r.still ?? [])], waits: [...lateWaits, ...waits], soft: (r.waits ?? []).filter((w) => w.soft) };
+  return { continued: [...lifted, ...(r.still ?? [])], waits, soft: (r.waits ?? []).filter((w) => w.soft), late };
 }
 
 /** The pulse lines for a park and a continue (display; the park needs no action). */
@@ -639,14 +644,29 @@ function parkLine(p, { cli = 'ravenseat' } = {}) {
   );
 }
 
-function continueLines({ continued = [], waits = [], soft = [] } = {}, { cli = 'ravenseat' } = {}) {
+function continueLines({ continued = [], waits = [], soft = [], late = undefined } = {}, { cli = 'ravenseat' } = {}) {
   return [
+    // PARK-MERGE-1B: a late start has its own lines (also on resolve, cli/owner.mjs), never "the owner's wait is over".
+    ...lateStartLines(late, { cli }),
     ...continued.map((id) => `AUTO-CONTINUE ${id}: the owner's wait is over; it claims its files again. Next: ${cli} show ${id}`),
     ...soft.map((w) => `SOFT LOCK ${w.id}: ${w.text}; continued anyway (locks.mode soft), the merge order decides.`),
     ...waits.map(
       (w) =>
         `AUTO-CONTINUE WAITS ${w.id}: the owner's wait is over, but ${w.text}; it stays parked with its files released, ` +
         `and ${cli} fill claims them again when ${w.with} is done.`,
+    ),
+  ];
+}
+
+/** PARK-MERGE-1B: the pulse lines for a late start (conflicts.js lateStart) after the claim check (display). */
+function lateStartLines({ lifted = [], waits = [] } = {}, { cli = 'ravenseat' } = {}) {
+  return [
+    ...lifted.map((id) => `LATE START ${id}: an agent started after its auto park and its files are free; the park is lifted and it claims them again.`),
+    ...waits.map(
+      (w) =>
+        `ACTION LATE START ${w.id}: its agent (attempt ${w.attempt ?? '?'}, started ${w.started ?? '?'}) started after the auto ` +
+        `park and works now, but ${w.text}. It stays parked with its files released, so two tasks never own one file. ` +
+        `Decide: stop that agent, or let it finish; ${cli} fill or the pulse claims its files again when ${w.with} is done.`,
     ),
   ];
 }
@@ -865,6 +885,8 @@ function step(
     ...reclaimed.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'its files are free again; reclaimed' })),
     ...cont.continued.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'owner wait over; claims its files again' })),
     ...cont.waits.map((w) => ({ id: w.id, event: CONTINUE_EVENT, remark: `owner wait over; stays parked: ${w.text}` })),
+    ...cont.late.lifted.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'late start after the park; its files are free, claims them again' })),
+    ...cont.late.waits.map((w) => ({ id: w.id, event: LATE_WAIT_EVENT, remark: cut(`late start after the park; stays parked: ${w.text}`, REASON_MAX) })),
     ...parked.map((p) => ({ id: p.id, event: PARK_EVENT, remark: p.reason })),
   ];
   return {
@@ -905,6 +927,8 @@ module.exports = {
   END_LOOKAHEAD_MS,
   holdEnd,
   endWaitLine,
+  lateStartLines,
+  LATE_WAIT_EVENT,
   markGone,
   keptLine,
   clearedLine,

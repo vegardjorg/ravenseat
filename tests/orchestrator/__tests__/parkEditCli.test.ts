@@ -52,4 +52,21 @@ describe('ravenseat edit and an auto park', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('resolve --by with a reserved name is refused before anything is resolved, so no answer is lost', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'park-resolve-'));
+    try {
+      const q = { created: ago(100), limits: { maxConcurrent: 3 }, resolved: [], question: { q1: { type: 'question', text: 'Go on?', added_at: ago(10) } }, projects: { app: { title: 'App', prefixes: [] } }, tasks: [task('N', { waiting_on: ['q1'] })] };
+      fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify(q, null, 2));
+      const env = cleanEnv({ QUEUE_FOLDER: dir, QUEUE_GIT: dir, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') });
+      const r = runNode(QUEUE_MJS, ['resolve', 'q1', '--answer', 'Stop', '--by', 'Auto Unblock'], { cwd: dir, env });
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/Nothing resolved: .*reserved for the queue's own auto park/);
+      const after = JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8'));
+      expect(after.resolved).toEqual([]);
+      expect(after.resolutions?.q1).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

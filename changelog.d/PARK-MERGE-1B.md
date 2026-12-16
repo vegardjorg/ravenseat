@@ -9,3 +9,6 @@ Changed: every auto-unblock edit writes an auto-transition audit event.
 Fixed: `edit` and the board's edit form work again on an auto-parked task; an edit that writes a reserved park label is still refused.
 Hardened: an agent that starts late on an auto-parked task takes its files back only when no other active task holds one; otherwise the task waits with its files released and claims them once the holder is done.
 Fixed: a round reservation past its reservation time no longer keeps a task from the auto park.
+Fixed: fill ends an expired park with the same claim check as the pulse: a review task whose file another task took waits with its files released instead of claiming it too.
+Fixed: a late-started agent whose files were taken meanwhile gives its own ACTION LATE START line naming the agent and the holder, instead of an owner-wait line.
+Hardened: `resolve --by` with a name reserved for the auto park is refused before anything is resolved, so a Stop, Adjust or Rewrite answer is never lost.

@@ -1162,6 +1162,19 @@ function reclaimReady(queue, now = Date.now()) {
     // task with no re-entry marker, so the branch was never checked against the base. Lift it the same way (marker
     // set, fill's sync runs on it); not in the returned list, which names the tasks whose files came free.
     if (o.parked && typeof o.parked === 'object' && o.parked.to && !parkedNow(o, now)) {
+      // PARK-MERGE-1B (the holdEnd check of lib/autoUnblock.js, here too since fill runs this with no pulse before it): a
+      // review task whose file another active task holds now waits via parked.reclaim instead of taking it (never two
+      // tasks on one file). Also for a held or busy task, which holdEnd leaves alone. A kept gone mark already keeps the
+      // contested files out (autoUnblock.js markGone round 3), so that park ends as before.
+      const kept = (o.attempts ?? []).some((a) => Array.isArray(a?.gone?.kept));
+      const k =
+        o.status === RH.HOLD_STATUS && !kept ? (locksMode() === 'soft' ? claimConflictParts(o, tasks).hard : claimConflict(o, tasks)) : null;
+      if (k) {
+        const { to: was, ...rest } = o.parked;
+        const at = typeof now === 'number' ? new Date(now).toISOString() : String(now);
+        o.parked = { ...rest, to_was: was, reclaim: { at, with: k.with, text: k.text } };
+        continue;
+      }
       liftPark(o, now, 'expired');
       continue;
     }
