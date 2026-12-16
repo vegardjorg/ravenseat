@@ -283,7 +283,7 @@ export function cmdResolutions() {
 export function cmdQuestion() {
   const file = val('--file');
   // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md): the flag and the field it sets.
-  const card = [['--category', 'category'], ['--if-yes', 'if_yes'], ['--if-no', 'if_no']];
+  const card = [['--category', 'category'], ['--if-yes', 'if_yes'], ['--if-no', 'if_no'], ['--why-now', 'why_now']];
   const [id] = positional(1, ['--file', '--text', '--type', '--recommendation', '--context', '--source', '--choice', '--action', ...card.map((c) => c[0])]);
   const fields = ['--text', '--type', '--recommendation', '--context', '--source', '--choice', '--no-choices', '--action', ...card.map((c) => c[0])].some((f) =>
     a.includes(f),
