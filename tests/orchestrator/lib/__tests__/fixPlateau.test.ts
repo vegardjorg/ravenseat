@@ -33,6 +33,7 @@ const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') 
   roundFindingsName: (id: string, round: number) => string;
   legacyFindingsName: (id: string, round: number) => string;
   roundFindingsIn: (dir: string, id: string, round: number, exists: (p: string) => boolean) => string | null;
+  pickedFindingsLine: (file: string, mtimeMs: number | null, now: number) => string;
 };
 
 describe('failureSignature: the same failure gives the same signature, noise does not count', () => {
@@ -196,6 +197,20 @@ describe('the round findings file: one name written, the old one still read (acc
     expect(FP.roundFindingsIn(dir, 'A', 2, (p: string) => old.has(p))).toBe(join('A-findings-r2.md'));
     expect(FP.roundFindingsIn(dir, 'A', 2, () => false)).toBeNull();
     expect(FP.roundFindingsIn(dir, 'A', 0, () => true)).toBeNull();
+  });
+
+  // KS-S7 light review L1: a file read without --findings-file may be left from an earlier failed attempt, so resume says
+  // which file it took and how old it is.
+  it('pickedFindingsLine names the chosen file and its age', () => {
+    const now = Date.parse('2026-12-16T12:00:00.000Z');
+    const line = FP.pickedFindingsLine(join('findings-A-r2.md'), now - 3 * 3600_000 - 5 * 60_000, now);
+    expect(line).toContain(join('findings-A-r2.md'));
+    expect(line).toMatch(/written 3 h 5 min ago/);
+    expect(line).toMatch(/--findings-file/);
+    expect(FP.pickedFindingsLine(join('x.md'), now - 20_000, now)).toMatch(/written under a minute ago/);
+    expect(FP.pickedFindingsLine(join('x.md'), now - 50 * 3600_000, now)).toMatch(/written 2 d 2 h ago/);
+    // An unknown time says so, never a made-up age.
+    expect(FP.pickedFindingsLine(join('x.md'), null, now)).toMatch(/age unknown/);
   });
 });
 

@@ -1211,6 +1211,16 @@ export function cmdResume() {
       ? FP.roundFindingsIn(scratch, id, round, fs.existsSync)
       : null;
   if (findingsFile && !fs.existsSync(findingsFile)) die(`Could not find --findings-file ${findingsFile}`);
+  // KS-S7 light review L1: a file picked up by name may be left from an earlier attempt; say which one and how old.
+  if (findingsFile && !val('--findings-file')) {
+    let mtime = null;
+    try {
+      mtime = fs.statSync(findingsFile).mtimeMs;
+    } catch {
+      /* the age is then unknown */
+    }
+    console.log(FP.pickedFindingsLine(findingsFile, mtime, Date.now()));
+  }
   // The fix-round cap (lib/doneCheck.js): at max_fix_rounds (task) or maxFixRounds (config, default 3) the queue stops
   // retrying by itself. The task becomes an owner question the existing way: a registered question, the id in
   // waiting_on (the answer reaches the next brief) and an open blocker owner-question. Exit 8. The owner answers with

@@ -126,6 +126,26 @@ function roundFindingsIn(dir, id, round, exists) {
   return null;
 }
 
+/**
+ * KS-S7 light review L1: the line resume prints when a fix round reads its own findings file without --findings-file.
+ * The file may be left from an earlier attempt of the same round, so the line names it and its age (mtime). Pure.
+ * @param {string} file the chosen path
+ * @param {number|null} mtimeMs its modification time, or null when unknown
+ * @param {number} now
+ */
+function pickedFindingsLine(file, mtimeMs, now) {
+  let age = 'age unknown';
+  if (Number.isFinite(mtimeMs) && Number.isFinite(now)) {
+    const min = Math.max(0, Math.floor((now - mtimeMs) / 60_000));
+    const d = Math.floor(min / 1440);
+    const h = Math.floor((min % 1440) / 60);
+    const m = min % 60;
+    age =
+      min < 1 ? 'written under a minute ago' : `written ${d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`} ago`;
+  }
+  return `Findings: ${file} (${age}; read because no --findings-file was given: pass --findings-file <file> if this is an old one).`;
+}
+
 /** Is `report` (a path) in the round's own folder `<id>-r<round>`? Both separators, as the path came from any client. */
 function reportOfRound(report, id, round) {
   if (!id || !report || !(round > 0)) return false;
@@ -193,6 +213,7 @@ module.exports = {
   roundFindingsName,
   legacyFindingsName,
   roundFindingsIn,
+  pickedFindingsLine,
   plateauOf,
   plateauQuestion,
   plateauOn,
