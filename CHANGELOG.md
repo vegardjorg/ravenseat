@@ -26,6 +26,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
 - The owner dialog for `apply --file` and `decide --apply` shows the file's short sha256, and `--digest <hex>` makes the command refuse a file changed after the dialog.
 
+### Added
+- Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
+
 ## 0.30.0 (2026-12-16)
 
 **Fewer stops that wait on you: `ravenseat run stop` ends a stale run without a dialog, the pulse parks and resumes held tasks by itself, and away mode files its stops as morning decide items. Local test runs are faster; the heavy end-to-end tests run in CI.**
