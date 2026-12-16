@@ -1,0 +1,1 @@
+Added: pulse-check says `STALL <n> min` when nothing in the queue has moved for `stall.minutes` (default 20) while work could run, and `ravenseat idle-ok --reason "<why>"` silences it until the state changes.
