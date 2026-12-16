@@ -117,8 +117,9 @@ describe('a ~N folder name in a main tree path (CI-00fea25, every platform)', ()
     const configFile = path.join(root, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({}));
     const command = `echo x > "${path.join(root, 'CLAUDE.md')}"`;
-    // The path class: the owner record check answers this line first (a ~N name reads as a target it cannot tell).
-    expect(ownerRecordShellFinding(command, { folderOf: () => data, cwd: wt })).not.toBeNull();
+    // HF2-OWNER (B3a): a ~N name stands for one folder, so a write far from the owner records no longer trips that check
+    // (it answered this line first before); the control-file deny below is what holds.
+    expect(ownerRecordShellFinding(command, { folderOf: () => data, cwd: wt })).toBeNull();
     const p = HK.read({ agent_type: 'ravenseat:track', agent_id: 'a-83', tool_name: 'Bash', tool_input: { command }, cwd: wt });
     const r = decideShell(p, {
       k: { baseBranch: 'main', branchPrefix: 'queue/', root, controlFiles: { guard: true } },

@@ -982,6 +982,35 @@ describe('PERM-12B r4: shell writes the guard cannot read, or that reach the own
   ])('ordinary work stays quiet: %s', (command) => {
     expect(decision(command), command).toBeNull();
   });
+
+  // HF2-OWNER (B3a): a brace list and an 8.3 short name are read as the paths they stand for; only a form that can
+  // reach a record asks. A variable, a substitution, xargs and a leading ~N stay unread wherever they point.
+  it.each([
+    'rm -rf dist/{a,b}',
+    'cp src/{x,y}.js out/',
+    'rm -f build/log{1..3}.txt',
+    'echo x > C:/Users/RUNNER~1/AppData/Local/Temp/rs-x/out.txt',
+    'rm -rf C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\rs-x',
+    'cd C:/Users/RUNNER~1/AppData/Local/Temp/rs-x && rm -rf out',
+  ])('B3a: a readable brace list or short name far from the records stays quiet: %s', (command) => {
+    expect(decision(command), command).toBeNull();
+  });
+
+  it.each([
+    ['a brace piece that names the spent record', 'rm -rf scripts/.queue/{x,owner-said-spent}'],
+    ['a nested brace piece', 'rm -rf scripts/{dist,.queue/{x,owner-said-spent}}'],
+    ['a brace piece to the transcript folder', `cp forged.jsonl {out.txt,${home}/.claude/projects/c--work-repo/x.jsonl}`],
+    ['a brace piece that starts ~user', 'cp forged.jsonl {out.txt,~fake-user/x}'],
+    ['a short name above the transcript folder', `rm -rf ${home}/CLAUDE~1`],
+    ['a short name for the home folder', `rm -rf ${home.replace(/[^/]+$/, 'FAKE-U~1')}`],
+    ['a short-name cd into the data folder', `cd ${repo.replace(/\\/g, '/')}/SCRIPT~1 && rm -rf .queue`],
+    ['a leading ~1 (the folder stack)', 'rm -rf ~1/x'],
+    ['a sequence with a slash', 'rm -rf {a/..b}x'],
+    ['too many brace forms', `rm -rf ${'{a,b}'.repeat(7)}`],
+    ['a variable far away still asks', 'rm -rf "$TMPDIR/x"'],
+  ])('B3a: %s still asks', (_n, command) => {
+    expect(decision(command), command).toBe('ask');
+  });
 });
 
 // PERM-6 (plans/orchestrator-permissions-2026-12-07.md M6): turning a Permission prompts switch on from the session is
@@ -1980,5 +2009,53 @@ describe('OWNER-LINE-3: a stale or spent owner line gives a deny with text, neve
       transcript(dir, [owner('unblock T-3', 'u-3')]);
       expect(AA.overrideFinding(`${R} block T-3 --by owner --owner-said "unblock T-3"`, wired(dir))?.decision).toBe('deny');
     });
+  });
+
+  // HF2-OWNER (B3b): everyday words in an answer are no command words for resolve; only a word right before an id is.
+  it('B3b: an answer with everyday command words passes resolve on the id it names; a command before the id still binds', () => {
+    withDir((dir) => {
+      const line = 'Yes, add it to the plan for Q-12';
+      transcript(dir, [owner(line, 'u-1')]);
+      expect(AA.overrideFinding(`${R} resolve Q-12 --answer yes --by owner --owner-said "${line}"`, wired(dir))).toBeNull();
+      // The same line never passes another command, nor resolve on an id it does not name.
+      expect(AA.overrideFinding(`${R} park Q-12 --by owner --owner-said "${line}"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} resolve Q-13 --answer yes --by owner --owner-said "${line}"`, wired(dir))?.decision).toBe('deny');
+      transcript(dir, [owner('park Q-12, then add the rest', 'u-2')]);
+      expect(AA.overrideFinding(`${R} resolve Q-12 --answer yes --by owner --owner-said "park Q-12, then add the rest"`, wired(dir))?.decision).toBe('deny');
+      transcript(dir, [owner('resolve Q-12, add it to the plan', 'u-3')]);
+      expect(AA.overrideFinding(`${R} resolve Q-12 --answer yes --by owner --owner-said "resolve Q-12, add it to the plan"`, wired(dir))).toBeNull();
+    });
+  });
+
+  it('B3b: a hyphenated label in a label flag is no id; an id-shaped value, and any other flag, still is', () => {
+    withDir((dir) => {
+      transcript(dir, [owner('ja, T-5', 'u-1')]);
+      expect(AA.overrideFinding(`${R} edit T-5 --area front-end --by owner --owner-said "ja, T-5"`, wired(dir))).toBeNull();
+      expect(AA.overrideFinding(`${R} edit T-5 --class ci-watch --by owner --owner-said "ja, T-5"`, wired(dir))).toBeNull();
+      // An id-shaped label value (a digit, or no lower case) still has to be named.
+      expect(AA.overrideFinding(`${R} edit T-5 --project cicd-RV49 --by owner --owner-said "ja, T-5"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} edit T-5 --area TOKEN-POLL-HINT --by owner --owner-said "ja, T-5"`, wired(dir))?.decision).toBe('deny');
+      // A flag the list does not know keeps every id-shaped word, prose-shaped ones too.
+      expect(AA.overrideFinding(`${R} edit T-5 --depends token-poll --by owner --owner-said "ja, T-5"`, wired(dir))?.decision).toBe('deny');
+      expect(AA.overrideFinding(`${R} approve T-5 --early follow-up --by owner --owner-said "ja, T-5"`, wired(dir))?.decision).toBe('deny');
+    });
+  });
+
+  it('B3b: an owner entry a lost dequeue left in the input queue stops holding after QUEUED_MAX_MS', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { QUEUED_MAX_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
+    const at = '2026-12-16T10:00:00.000Z';
+    const t = Date.parse(at);
+    const enq = (extra: object = { timestamp: at }) => row({ type: 'queue-operation', operation: 'enqueue', content: 'nei, stopp', ...extra });
+    const text = (q: string) => [owner('ja, T-1', 'u-1'), q].join('\n');
+    expect(AA.ownerAnswerOf(text(enq()), { now: t + 60_000 })).toBeNull();
+    expect(AA.ownerAnswerOf(text(enq()), { now: t + QUEUED_MAX_MS })).toBeNull();
+    expect(AA.ownerAnswerOf(text(enq()), { now: t + QUEUED_MAX_MS + 1 })?.text).toBe('ja, T-1');
+    // A time that does not parse, or none, keeps holding (fail closed).
+    expect(AA.ownerAnswerOf(text(enq({ timestamp: 'later' })), { now: t + 10 * QUEUED_MAX_MS })).toBeNull();
+    expect(AA.ownerAnswerOf(text(enq({})), { now: t + 10 * QUEUED_MAX_MS })).toBeNull();
+    // An old lost entry does not hide a fresh one behind it.
+    const fresh = row({ type: 'queue-operation', operation: 'enqueue', content: 'vent', timestamp: new Date(t + QUEUED_MAX_MS).toISOString() });
+    expect(AA.ownerAnswerOf([owner('ja, T-1', 'u-1'), enq(), fresh].join('\n'), { now: t + QUEUED_MAX_MS + 1 })).toBeNull();
   });
 });

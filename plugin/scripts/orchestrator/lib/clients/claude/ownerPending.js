@@ -206,4 +206,4 @@ const ACK_REMIND_LINE =
   'OWNER ACK (remind): this is a message from the owner. Start your answer with one line to the owner: that it is ' +
   'received and what you do with it now (answer, or when). Write it once, before or with your first tool call.';
 
-module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE };
+module.exports = { QUEUED_MAX_MS, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE };

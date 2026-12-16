@@ -600,6 +600,18 @@ const FREE_TEXT_FLAGS = new Set([
   '--recommendation', '--if-yes', '--if-no', '--mission',
 ]);
 
+/**
+ * HF2-OWNER (B3b): flags whose value is a label (an area, a class, a project, a lens), never a task the call acts on.
+ * In these a hyphenated word that does not read as an id (front-end, ci-watch) is no id. Any other flag, and a flag
+ * the list does not know, keeps every id-shaped word (fail closed: a boolean flag before a positional id is read as
+ * that id's flag here).
+ */
+const LABEL_FLAGS = new Set([
+  '--area', '--category', '--class', '--classes', '--group', '--kind', '--label', '--labels', '--lens', '--module',
+  '--phase', '--project', '--projects', '--severity', '--source', '--stage', '--type', '--agent', '--zones',
+  '--feature', '--domain',
+]);
+
 /** The ids of an add --json value (`id` of the task, a list, or tasks[]), or null when it does not parse. */
 function jsonIds(value) {
   try {
@@ -655,6 +667,9 @@ function callIds(call) {
         continue;
       }
       for (const p of val.split(',').map((s) => s.trim()).filter(Boolean)) {
+        // HF2-OWNER (B3b): in a label flag (--area front-end, --class ci-watch) a hyphenated word is an id only when it
+        // reads as one: a digit in it, or no lower case letter (T-1, cicd-RV49, TOKEN-POLL-HINT).
+        if (LABEL_FLAGS.has(flag) && ID_TOKEN.test(p) && !/\d/.test(p) && /[a-z]/.test(p)) continue;
         if (ID_TOKEN.test(p)) ids.add(p.toLowerCase());
         else if (flag === '--ids') unreadable = true;
         else if (!flag) words.push(p.toLowerCase());
@@ -680,6 +695,20 @@ function lineTokens(text) {
 /** r2 (S2-L1): the command words an owner line can name: the owner-answer commands and a few more the queue knows. */
 const LINE_VERBS = new Set([...OWNER_ANSWER_COMMANDS, 'cancel', 'merge', 'receive', 'drop', 'unpark', 'hold', 'release']);
 
+/** HF2-OWNER (B3b): the LINE_VERBS words of an owner line that stand right before an id word ("park T-1"), lower case. */
+function commandWordsBeforeIds(text) {
+  const words = String(text ?? '')
+    .split(/[^A-Za-z0-9_-]+/)
+    .map((t) => t.replace(/^-+|-+$/g, ''))
+    .filter(Boolean);
+  const out = [];
+  for (let i = 0; i + 1 < words.length; i++) {
+    const w = words[i].toLowerCase();
+    if (LINE_VERBS.has(w) && ID_TOKEN.test(words[i + 1])) out.push(w);
+  }
+  return out;
+}
+
 /**
  * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
@@ -690,7 +719,11 @@ function lineNamesCall(text, call) {
   if (c.unreadable) return false;
   const tokens = lineTokens(text);
   // r2 (S2-L1): a line that names command words covers only those commands ("approve T-1" never passes park T-1).
-  const verbs = [...tokens].filter((t) => LINE_VERBS.has(t));
+  // HF2-OWNER (B3b): for resolve with ids (it only records the owner's answer to the questions the line names) a word
+  // counts as a command only right before an id ("approve T-1" still never passes resolve T-1); elsewhere it is the
+  // answer's own everyday word ("Yes, add it to the plan for Q-12" answers Q-12, it is no add or plan).
+  const answers = c.name === 'resolve' && c.ids.length > 0;
+  const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (c.ids.length) return c.ids.every((id) => tokens.has(id));
   if (c.name && tokens.has(c.name)) return true;
@@ -1691,7 +1724,7 @@ const onlyToolResults = (content) =>
  * the session's own tool results clears it (a hand-back, a task notification, a system or reminder row, a compaction, an
  * API error row, a non-owner turn), and a mid-turn queued owner message never has one.
  */
-function ownerAnswerOf(jsonlText) {
+function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
   let last = null;
   let key = null;
   let asked = null;
@@ -1702,7 +1735,10 @@ function ownerAnswerOf(jsonlText) {
     saidId = null;
   };
   const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
-  let waiting = 0;
+  // HF2-OWNER (B3b): the owner entries still in the input queue, as their enqueue times (oldest first). One a lost
+  // dequeue left behind stops counting after ownerPending's QUEUED_MAX_MS (a real one comes in at the next tool result
+  // or turn end); a time that does not parse keeps counting (fail closed: no line).
+  const queued = [];
   for (const line of String(jsonlText ?? '').split('\n')) {
     if (!line || line[0] !== '{') continue;
     let e;
@@ -1715,8 +1751,8 @@ function ownerAnswerOf(jsonlText) {
     if (e.type === 'queue-operation') {
       // r2 (S2-M1): only a row that is wholly Claude Code's own is skipped; owner words in it count as waiting.
       if (typeof e.content === 'string' && rowWords(e.content) === null) continue;
-      if (e.operation === 'enqueue') waiting += 1;
-      else if ((e.operation === 'dequeue' || e.operation === 'remove') && waiting) waiting -= 1;
+      if (e.operation === 'enqueue') queued.push(Date.parse(e.timestamp ?? ''));
+      else if (e.operation === 'dequeue' || e.operation === 'remove') queued.shift();
       continue;
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
@@ -1729,7 +1765,7 @@ function ownerAnswerOf(jsonlText) {
       key = keyOf(e, line);
       asked = words === BLIND ? null : said;
       clear();
-      waiting = 0;
+      queued.length = 0;
     } else if (
       e.type === 'attachment' &&
       e.attachment?.type === 'queued_command' &&
@@ -1741,7 +1777,7 @@ function ownerAnswerOf(jsonlText) {
       last = words;
       key = keyOf(e, line);
       asked = null;
-      if (waiting) waiting -= 1;
+      queued.shift();
     } else if (e.type === 'assistant') {
       // HF-FLOW-C: the main session's own text; an API error or synthetic row is no question.
       const m = e.message;
@@ -1759,6 +1795,8 @@ function ownerAnswerOf(jsonlText) {
     } else if (e.type === 'system' && e.subtype === 'compact_boundary') clear();
   }
   // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
+  const maxMs = require('./clients/claude/ownerPending.js').QUEUED_MAX_MS;
+  const waiting = queued.some((t) => !Number.isFinite(t) || !Number.isFinite(now) || now - t <= maxMs);
   if (waiting || last == null || last === BLIND) return null;
   return asked ? { text: last, key, asked } : { text: last, key };
 }
@@ -2205,8 +2243,83 @@ function writeTargets(cmd) {
 
 /** The commands that change the folder later commands on the line run in. */
 const SHELL_CD = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'push-location', 'pop-location']);
-/** A target word the guard cannot read (as shellWriteReach reads a write target). */
-const unreadWord = (word) => word.unread || /~\d/.test(word.text) || /^~[^/\\]/.test(word.text) || /\{[^}]*(?:,|\.\.)[^}]*\}/.test(word.text);
+/** HF2-OWNER (B3a): the most forms one word's brace lists may give before the word counts as unread (fail closed). */
+const BRACE_MAX = 64;
+
+/**
+ * HF2-OWNER (B3a): a brace list as bash expands it: `{a,b}` gives each piece (nested lists too), a sequence `{1..3}` is a
+ * wildcard for its one segment (its items hold no `/`). The word as written is kept too (a quoted brace is literal).
+ * Null when it gives more than BRACE_MAX forms or a sequence holds a `/` (the word stays unread).
+ */
+function braceForms(text) {
+  const out = new Set([text]);
+  const todo = [text];
+  while (todo.length) {
+    const s = todo.pop();
+    let open = -1;
+    let close = -1;
+    let commas = [];
+    for (let i = 0; i < s.length && close < 0; i++) {
+      if (s[i] !== '{') continue;
+      let depth = 0;
+      const at = [];
+      for (let j = i; j < s.length; j++) {
+        if (s[j] === '{') depth++;
+        else if (s[j] === '}' && --depth === 0) {
+          close = j;
+          break;
+        } else if (s[j] === ',' && depth === 1) at.push(j);
+      }
+      if (close < 0) break; // no closing brace: the rest is literal
+      const body = s.slice(i + 1, close);
+      if (at.length || /\.\./.test(body)) {
+        open = i;
+        commas = at;
+      } else close = -1; // `{}` or `{x}`: literal, look further on
+    }
+    if (open < 0) continue;
+    const head = s.slice(0, open);
+    const tail = s.slice(close + 1);
+    const pieces = [];
+    if (commas.length) {
+      let from = open + 1;
+      for (const c of [...commas, close]) {
+        pieces.push(s.slice(from, c));
+        from = c + 1;
+      }
+    } else {
+      if (/[/\\]/.test(s.slice(open + 1, close))) return null;
+      pieces.push('*');
+    }
+    for (const p of pieces) {
+      const next = `${head}${p}${tail}`;
+      if (out.has(next)) continue;
+      out.add(next);
+      if (out.size > BRACE_MAX) return null;
+      todo.push(next);
+    }
+  }
+  // Only the forms with no list left are what the shell writes; the word as written stays as the literal reading.
+  return [...out].filter((f) => f === text || !/\{[^}]*(?:,|\.\.)[^}]*\}/.test(f));
+}
+
+/**
+ * HF2-OWNER (B3a): the paths a write target can stand for, or null when the guard cannot read it. A Windows 8.3 short
+ * name (RUNNER~1, inside a path, never the word's start, where bash reads ~1 as the folder stack) stands for one segment,
+ * so it reads as `*` there; a brace list gives its pieces (braceForms). A variable, a substitution, xargs, a leading
+ * ~N or ~user stay unread: such a word can still name any folder.
+ */
+function targetForms(word) {
+  if (word.unread || /^~[^/\\]/.test(word.text)) return null;
+  const forms = /[{}]/.test(word.text) ? braceForms(word.text) : [word.text];
+  if (!forms) return null;
+  const out = [];
+  for (const f of forms) {
+    if (/^~[^/\\]/.test(f)) return null; // a piece that starts ~N or ~user (bash expands ~ after the braces)
+    out.push(f.split(/([/\\])/).map((seg, k) => (k % 2 === 0 && /~\d/.test(seg) ? '*' : seg)).join(''));
+  }
+  return out;
+}
 
 /** PERM-12B-W: a cd-like command's new folder `{ cwd }`, `{ lost: true }` when unreadable, or null when no cd. */
 function cdMove(cmd, cwd, platform) {
@@ -2218,8 +2331,12 @@ function cdMove(cmd, cwd, platform) {
   const args = words.slice(1).filter((a) => !/^(?:-(?:[LPe@]|path|literalpath|passthru|stackname)|\/d)$/i.test(a.text));
   if (args.length > 1) return { lost: true };
   const a = args[0] ?? { text: '~', unread: false };
-  if (a.text === '-' || unreadWord(a) || GLOB.test(a.text)) return { lost: true };
-  const form = shellPathForm(a.text.replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
+  if (a.text === '-' || GLOB.test(a.text)) return { lost: true };
+  // HF2-OWNER (B3a): an 8.3 short name in the path (the CI runner's C:\Users\RUNNER~1\...) is a one-segment wildcard
+  // in the new folder (targetForms); anything else the guard cannot read, a brace list included, loses the folder.
+  const forms = targetForms(a);
+  if (!forms || forms.length !== 1) return { lost: true };
+  const form = shellPathForm(forms[0].replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
   if (isAbsForm(form)) return { cwd: form };
   const next = cwd ? shellPathForm(`${cwd}/${form}`, platform) : form;
   if (!isAbsForm(next) && next.split('/')[0] === '..') return { lost: true };
@@ -2254,15 +2371,19 @@ function shellWriteReach(text, ctx, depth = 0) {
     }
     for (const t of writeTargets(cmd)) {
       if (t.fed) return 'from the shell to targets that come from stdin (xargs), which the guard cannot read';
-      const s = t.word.text;
-      if (unreadWord(t.word)) {
+      // HF2-OWNER (B3a): a brace list and an 8.3 short name are read as the paths they can stand for (targetForms), so
+      // only a form that can reach a record asks; a variable, a substitution or a leading ~N still asks wherever it is.
+      const forms = targetForms(t.word);
+      if (!forms) {
         return 'from the shell to a target only known when it runs (a variable, a substitution, a brace list or a ~N short name), which the guard cannot read';
       }
-      if (lost && !/^~(?=\/|\\|$)/.test(s) && !isAbsForm(shellPathForm(s, here.platform))) {
-        return 'from the shell to a relative target after a cd the guard cannot read (a glob, a variable, popd or cd -)';
+      for (const s of forms) {
+        if (lost && !/^~(?=\/|\\|$)/.test(s) && !isAbsForm(shellPathForm(s, here.platform))) {
+          return 'from the shell to a relative target after a cd the guard cannot read (a glob, a variable, popd or cd -)';
+        }
+        const reach = targetReach(s, t.kind, here);
+        if (reach) return reach === 't' ? 'the session transcript folder from the shell' : 'the spent owner record, or a folder that holds it, from the shell';
       }
-      const reach = targetReach(s, t.kind, here);
-      if (reach) return reach === 't' ? 'the session transcript folder from the shell' : 'the spent owner record, or a folder that holds it, from the shell';
     }
   }
   return null;
