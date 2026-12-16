@@ -61,6 +61,76 @@ describe('resultLines', () => {
   });
 });
 
+describe('confirmOnBase (BISECT-BASE-1)', () => {
+  const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+  const chain = ['KS-S10', 'KS-S20', 'SLIM-APPROVALASK-1'].map((id, i) => ({ id, commit: `c${i + 1}` }));
+  const RED = 'tests/orchestrator/lib/__tests__/compactRestore.test.ts';
+
+  it('16.12: a red file that is red on the base too in a full run gives BASE-RED and blames no task', () => {
+    // Run alone the order-dependent file is green on the base, so the search blames a task; the full gate on the base
+    // (the same shape as the batch gate) is red on the same file.
+    const filesRed = (s: string) => s !== 'base';
+    const c = BM.findCulprit({ base: 'base', chain, failing: [RED], filesRed });
+    expect(c.id).not.toBeNull();
+    const asked: string[] = [];
+    const gate = (s: string) => (asked.push(s), { ok: false, files: [RED.replace(/\//g, '\\')] });
+    const lines: string[] = [];
+    const r = B.confirmOnBase(c, { base: 'base', gate, tipFiles: [RED], log: (l: string) => lines.push(l) });
+    expect(asked).toEqual(['base']); // one extra gate run, on the base
+    expect(r).toMatchObject({ id: null, index: -1, atBase: true, baseRed: true, baseFiles: [RED], cleared: c.id });
+    expect(r.fullRuns).toBe(c.fullRuns + 1);
+    expect(r.how).toMatch(/^BASE-RED: .*compactRestore\.test\.ts red on the base base too/);
+    expect(r.how).toMatch(/Fix or quarantine the test on the base/);
+    expect(lines).toEqual([r.how]);
+    expect(r.how).not.toMatch(/CULPRIT/);
+  });
+
+  it('the full-gate search on trusted base evidence (baseGreen) is checked as well', () => {
+    const gateRed = (s: string) => s !== 'base';
+    const c = BM.findCulprit({ base: 'base', chain, gateRed, baseGreen: true });
+    expect(c.id).toBe('KS-S10');
+    const r = B.confirmOnBase(c, { base: 'base', gate: () => ({ ok: false }), tipFiles: [] });
+    expect(r).toMatchObject({ id: null, atBase: true });
+  });
+
+  it('a red file that is green on the base still names the culprit as today', () => {
+    const filesRed = (s: string) => s === 'c2' || s === 'c3';
+    const c = BM.findCulprit({ base: 'base', chain, failing: [RED], filesRed });
+    expect(c.id).toBe('KS-S20');
+    const r = B.confirmOnBase(c, { base: 'base', gate: () => ({ ok: true }), tipFiles: [RED] });
+    expect(r).toMatchObject({ id: 'KS-S20', index: 1, baseChecked: true });
+    expect(r.how).toMatch(/green under the same gate/);
+    // The base red on other files only: the tip's files are green there, so the blame stands.
+    const other = B.confirmOnBase(c, { base: 'base', gate: () => ({ ok: false, files: ['tests/other.test.ts'] }), tipFiles: [RED] });
+    expect(other.id).toBe('KS-S20');
+  });
+
+  it('no extra run when nobody is blamed or the search proved the base already; once per base with a memo', () => {
+    let runs = 0;
+    const gate = () => (runs++, { ok: true });
+    const none = { id: null, index: -1, how: 'a flake', runs: 1, fullRuns: 0 };
+    expect(B.confirmOnBase(none, { base: 'base', gate })).toBe(none);
+    const checked = { id: 'T', index: 0, how: 'x', runs: 0, fullRuns: 2, baseChecked: true };
+    expect(B.confirmOnBase(checked, { base: 'base', gate })).toBe(checked);
+    expect(runs).toBe(0);
+    const memo = new Map();
+    const blamed = { id: 'T', index: 0, how: 'x', runs: 2, fullRuns: 0 };
+    expect(B.confirmOnBase(blamed, { base: 'base', gate, memo }).fullRuns).toBe(1);
+    expect(B.confirmOnBase(blamed, { base: 'base', gate, memo }).fullRuns).toBe(0);
+    expect(runs).toBe(1);
+  });
+
+  it('a base check without a verdict blames nobody', () => {
+    const blamed = { id: 'T', index: 0, how: 'x', runs: 2, fullRuns: 0 };
+    expect(B.confirmOnBase(blamed, { base: 'base', gate: () => ({ ok: false, notRun: 'exit 3' }) })).toMatchObject({ id: null, notRun: true });
+  });
+
+  it('sharedRed folds slashes and case', () => {
+    expect(B.sharedRed(['Tests/a.test.ts', 'b.test.ts'], ['tests\\a.test.ts'])).toEqual(['Tests/a.test.ts']);
+    expect(B.sharedRed(null, ['x'])).toEqual([]);
+  });
+});
+
 describe('cleanEnv', () => {
   it('drops every variable that points git at another repository or index', () => {
     const e = B.cleanEnv({ PATH: 'x', GIT_DIR: '/main/.git', GIT_INDEX_FILE: '/main/.git/index', GIT_WORK_TREE: '/main' });

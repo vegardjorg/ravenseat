@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
+- A batch merge whose red test is red on the base too now reports BASE-RED and blames no task, instead of blocking each task in turn.
 
 ## 0.30.0 (2026-12-16)
 
