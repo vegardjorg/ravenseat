@@ -7,7 +7,7 @@
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
 // Used by queueLogic.js (the facade) and by logic/batch.js, edit.js, pick.js, external.js.
 // Tested in lib/__tests__/queueLogic.test.ts, queueProjectPick.test.ts and queueRequires.test.ts (through
-// queueLogic.js).
+// queueLogic.js); the reserved park label in tests/orchestrator/lib/__tests__/parkEngine.test.ts.
 // =============================================================
 
 const { STATUSES, CLASSES, WITHOUT_PROJECT, QA_STATUSES, PID_PATTERN, LABEL_PATTERN, REQUIRES } = require('./base.js');
@@ -17,10 +17,18 @@ const { validateEvidence } = require('./evidence.js');
  * Validates a new task. Returns a list of errors (empty = valid).
  * Required: id, title, domain, class, mission (path to track description or text).
  * `register` (the queue's `projects`): when it has at least one project, an explicit `project` must exist in it.
+ * `before` (an edit path: the task as it is now): PARK-MERGE-1B refuses a `parked.by` reserved for the queue's own
+ * auto park (focus.js reservedByError: 'auto-unblock', 'autonomy'), so no add, import or edit writes that label by hand;
+ * an edit that leaves the task's own auto park exactly as it is passes. Without `before` it is refused (fail closed).
  */
-function validate(o, existing = [], register) {
+function validate(o, existing = [], register, { before = null } = {}) {
   const error = [];
   if (!o || typeof o !== 'object') return ['task must be an object'];
+  const parkBy = o.parked && typeof o.parked === 'object' ? o.parked.by : null;
+  if (parkBy != null) {
+    const reserved = require('./focus.js').reservedByError(parkBy);
+    if (reserved && JSON.stringify(before?.parked ?? null) !== JSON.stringify(o.parked)) error.push(`parked: ${reserved}`);
+  }
   if (!o.id || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/.test(o.id))
     error.push('id missing or has invalid characters');
   if (existing.some((e) => e.id === o.id)) error.push(`id ${o.id} already exists`);

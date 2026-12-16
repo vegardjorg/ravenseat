@@ -1039,13 +1039,16 @@ function park(queue, ids, { by, reason = null, to = null, now = new Date().toISO
         `${o.id} is pulled along by ${d.by} in the focus (step ${d.stage + 1}); it waits until ${o.id} continues`,
       );
   }
-  for (const o of selected)
+  for (const o of selected) {
     o.parked = {
       by: who,
       at: now,
       ...(g ? { reason: g } : {}),
       ...(toIso ? { to: toIso } : {}),
     };
+    // PARK-MERGE-1B: a new park by hand ends the skip of an auto park taken off earlier, as applyPark does.
+    delete o.auto_park_skip;
+  }
   return {
     error: [],
     parked: selected.map((o) => o.id),

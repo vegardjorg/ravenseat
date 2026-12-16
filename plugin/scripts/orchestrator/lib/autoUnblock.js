@@ -13,8 +13,7 @@
 // claimOf / effectiveClaims of CLAIM-SSOT-1) blocks at least one waiting task, is parked by the queue itself:
 // `parked: { by: 'auto-unblock', at, reason, wait_on }`. PARK-RELEASE-1 then releases its claims (conflicts.js
 // releasedNow). The decide card stays for the owner: nothing about the question changes.
-// AUTO-UNBLOCK-2 (owner 15.12 on GATE-AUTO-HOLD): only through parkGuard, the one guard both park paths share (this
-// module and lib/autonomyHold.js rule 2): an owner wait over OWNER_WAIT_MIN (autonomyHold.js ownerWaits reads its start),
+// AUTO-UNBLOCK-2 (owner 15.12 on GATE-AUTO-HOLD): only through parkGuard, the one park guard: an owner wait over OWNER_WAIT_MIN (autonomyHold.js ownerWaits reads its start),
 // and no unmerged change on the task's branch to a file a blocked task owns (`facts.unmerged(o)`, the branch diff against
 // the base tip). A start that is not recorded or a diff that cannot be read parks nothing (fail closed) and gives one
 // AUTO-PARK HELD line naming why; a short wait is quiet.
@@ -44,6 +43,12 @@
 // that task alone while the same wait is open, for at most SKIP_MAX_H hours or until a resume or delivery, with one
 // AUTO-PARK SKIPPED line. The labels themselves cannot be written by hand (logic/focus.js reservedByError).
 //
+// PARK-MERGE-1B: this is the one park engine. lib/autonomyHold.js keeps only rule 1 (resume an idle merged partial);
+// its park, continue, lift and expire rules are gone. Their parts live here: THE PARK END (holdEnd, always on, owner
+// 16.12) turns a park that ends while another task holds one of its files into parked.reclaim (no PARK END line means
+// it ended as today), and a running reviewer of the round keeps the task from the park (reviewerRunning, the time-log
+// rows the pulse passes as reviewRows). Order in step: markGone, holdEnd, reclaimReady, continuePlan, planParks.
+//
 // Only a park this module made is lifted here: an owner's park (`ravenseat park`) stays until `ravenseat continue`.
 // Mutates the queue it is given (call it inside the queue lock); no file, git or process of its own. Used by:
 // cli/pulseCheck.mjs (each pulse, under the lock). Tested in tests/orchestrator/lib/__tests__/autoUnblock.test.ts.
@@ -60,6 +65,8 @@ const AUTO_BY = C.AUTO_PARK_BY;
 /** The time log events (times.jsonl). */
 const PARK_EVENT = 'auto-parked';
 const CONTINUE_EVENT = 'auto-continued';
+/** PARK-MERGE-1B: a park whose end waits for its files (holdEnd). */
+const END_WAIT_EVENT = 'park-end-waits';
 /** The open block codes that mean the task waits on the owner (as lib/pulseJammed.js). */
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
 /** At most this many blocked ids are named in a reason or line; parked.reason is capped like focus.js park. */
@@ -186,6 +193,11 @@ const msOf = (v) => (typeof v === 'number' ? v : typeof v === 'string' ? Date.pa
  * (liveAttempt), so a round that never got an agent no longer blocks the park forever. A reservation made for that
  * round that has not ended keeps it open even past its TTL: its agent may still start late, and a park would release
  * the files under it (conflicts.js autoParkResumed lifts such a park on the late start too).
+ * PARK-MERGE-1B (review H, decided: not bounded here). A TTL bound on the reservation or a ceiling on a continue round
+ * is not safe in this module alone: a late start lifts the park through conflicts.js autoParkResumed with no claim
+ * check (a waiter may have taken a released file meanwhile), and conflicts.js idleReview keeps a continued agent's
+ * claim with no ceiling (CLAIM-SSOT-1), so the task is not idle anyway. Both bounds need a claim check in conflicts.js
+ * first (named in the PARK-MERGE-1B report); until then the round stays open, which keeps files, never frees them twice.
  */
 function roundOpen(o) {
   const last = Array.isArray(o?.resumed) ? o.resumed.at(-1) : null;
@@ -202,11 +214,24 @@ function roundOpen(o) {
  * Can the task be parked by auto-unblock: review, no live agent, no round resumed since its last delivery, not parked
  * or released, not held or busy?
  */
-function parkable(o, { now, heldIds, busy }) {
+function parkable(o, { now, heldIds, busy, reviewRows = null }) {
   if (!o || o.status !== 'review' || B.isExternalRow(o)) return false;
   if (o.parked || C.releasedNow(o, now)) return false;
   if (B.holdOf(o) || heldIds.has(o.id) || busy.has(o.id)) return false;
+  // PARK-MERGE-1B: a reviewer of its round that has not answered works on it (the parity autonomyHold.js rule 2 had).
+  if (reviewerRunning(o, now, reviewRows)) return false;
   return (C.idleReview(o, now) || deliveredRunning(o)) && !roundOpen(o);
+}
+
+/**
+ * PARK-MERGE-1B: does a started reviewer of the task's current round still run (logic/reviewHold.js reviewerRuns on the
+ * time-log rows)? Rows not read (null): none known to run. Only the reviewer half of reviewWaitReason: its live-round
+ * half (roundLive) would also count a delivered task's stale running attempt, which deliveredRunning parks on purpose.
+ */
+function reviewerRunning(o, now, rows) {
+  if (!Array.isArray(rows)) return false;
+  const RH = require('./logic/reviewHold.js');
+  return RH.hasReviewers(o) && RH.reviewerRuns(o, rows, { now }).running.length > 0;
 }
 
 /**
@@ -225,13 +250,12 @@ function deliveredRunning(o) {
 
 /**
  * AUTO-UNBLOCK-2: may a review task that waits on the owner be parked so the tasks it blocks get its files? The one
- * guard of both park paths (this module and lib/autonomyHold.js rule 2), so they cannot drift apart:
+ * park guard (PARK-MERGE-1B: autonomyHold.js rule 2, the second park path, is gone):
  *   1. an owner wait older than OWNER_WAIT_MIN, read by autonomyHold.js ownerWaits (the same wait start; a wait whose
  *      start is not recorded never counts, and when no start is recorded at all it fails closed);
  *   2. no unmerged change on the task's branch to a file a blocked task owns: `unmerged(o)` gives the files the branch
  *      changes that still differ from the base tip; not a function, not a list or a throw: fails closed. The one reader
- *      is cli/pulseCheck.mjs unmergedFiles: the pulse passes it to both park paths (this module's planParks and
- *      autonomyHold.js as facts.unmerged), so neither path has a diff reader of its own (KS-S30, autonomi-RV1 gap L1).
+ *      is cli/pulseCheck.mjs unmergedFiles, which the pulse passes to planParks (KS-S30, autonomi-RV1 gap L1).
  * `code` says which: 'ok', 'none' (no open owner wait), 'short', 'start-unknown', 'diff-unread', 'contested'.
  * AUTO-PARK-2: `kind` (waitKindOf) other than 'owner' skips step 1 (no minimum wait); an owner wait on a FILE GRANT card
  * for the task skips the minimum too; under locks.mode soft step 2 is skipped (the merge order decides). Pure apart
@@ -341,7 +365,8 @@ function skipActive(o, wait, nowMs) {
 /** PARK-MERGE-1A: the pulse line for a park the hand continue's skip kept off (display). */
 function skippedLine(s, { cli = 'ravenseat' } = {}) {
   return (
-    `AUTO-PARK SKIPPED ${s.id}: continued by hand while it still waits (${s.kind}); it keeps ${named(s.files)}, which ` +
+    `AUTO-PARK SKIPPED ${s.id}: continued by hand while it still waits (${s.kind}); it keeps ` +
+    `${s.files.length ? named(s.files) : 'its slot (a full limit)'}, which ` +
     `${named(s.blocked)} need. It is parked again when the wait changes, after a resume or delivery, or ${SKIP_MAX_H} h ` +
     `after the continue (${cli} park ${s.id} parks it now).`
   );
@@ -355,9 +380,9 @@ const HELD_CODES = new Set(['start-unknown', 'diff-unread', 'contested']);
  * in queue order. `blocked` the waiting tasks its claim blocks (conflictPart of the waiter against it), `files` the
  * files named in those conflicts; `held` the tasks parkGuard stopped with a line to give.
  */
-function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged = null } = {}) {
+function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged = null, reviewRows = null } = {}) {
   const tasks = queue?.tasks ?? [];
-  const opts = { now, heldIds: asSet([...heldIds]), busy: asSet([...busy]) };
+  const opts = { now, heldIds: asSet([...heldIds]), busy: asSet([...busy]), reviewRows };
   const waiting = waitingTasks(tasks, opts);
   const held = [];
   const skipped = [];
@@ -401,7 +426,7 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
     const reason = cut(`${what}; its claim blocked ${named(blocked)}`, REASON_MAX);
     out.push({ id: o.id, kind: wait.kind, why: wait.why, ids: wait.ids, blocked, files, reason });
   }
-  out.push(...capacityParks(queue, { tasks, waiting, planned: out, opts, parts, diff, now }));
+  out.push(...capacityParks(queue, { tasks, waiting, planned: out, opts, parts, diff, now, skipped }));
   return { park: out, held, skipped };
 }
 
@@ -418,7 +443,7 @@ const CAPACITY_SKIP = new Set(['blocked', 'review-items']);
  * Fix round 1 (M1): the wait kinds in CAPACITY_SKIP are never capacity parked.
  * @returns {{ id, kind, why, ids, blocked, files, reason }[]}
  */
-function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now }) {
+function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now, skipped = [] }) {
   const G = require('./logic/guards.js');
   const use = G.spaceUse(queue, { now, busy: opts.busy });
   const g = use.limits;
@@ -447,8 +472,12 @@ function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now 
       // Fix round 1 (M1): a task that still needs work (an open block, open review items) only parks on a file overlap;
       // a capacity park of it would never come back by itself (those kinds return only by merge or resume).
       if (!wait || CAPACITY_SKIP.has(wait.kind)) continue;
-      // PARK-MERGE-1A: a hand continue of this wait keeps the capacity park off too.
-      if (skipActive(o, wait, now)) continue;
+      // PARK-MERGE-1A: a hand continue of this wait keeps the capacity park off too. PARK-MERGE-1B: with the same
+      // AUTO-PARK SKIPPED line as a file park (once per task).
+      if (skipActive(o, wait, now)) {
+        if (!skipped.some((s) => s.id === o.id)) skipped.push({ id: o.id, kind: wait.kind, blocked: [...forIds], files: [] });
+        continue;
+      }
       const also = wait.ids.filter((id) => id.startsWith(AS.PREFIX));
       const gd = parkGuard(o, [], { now, ...parts, unmerged: diff, also, kind: wait.kind });
       if (!gd.ok) continue;
@@ -711,7 +740,7 @@ function clearedLine(c, { cli = 'ravenseat' } = {}) {
   const auto = C.isAutoPark({ parked: c.parked });
   const until = !auto
     ? `${cli} continue ${c.id}`
-    : (c.parked.wait_kind ?? OWNER_KIND) === OWNER_KIND
+    : CONTINUE_KINDS.has(c.parked.wait_kind ?? OWNER_KIND)
       ? "the owner's answer"
       : `${cli} merge ${c.id} or ${cli} resume ${c.id}`;
   return `GONE MARK CLEARED ${c.id}: its agent is alive again; it stays parked (its files released) until ${until}.`;
@@ -720,6 +749,50 @@ function clearedLine(c, { cli = 'ravenseat' } = {}) {
 /** PARK-UNBLOCK-3 item 4: the pulse line for a parked task that took its files back (display). */
 function reclaimLine(id, { cli = 'ravenseat' } = {}) {
   return `RECLAIMED ${id}: the task that held its files is done; it claims them again and is no longer parked. Next: ${cli} show ${id}`;
+}
+
+/** PARK-MERGE-1B: a park's `to` this close is handled already, so the pulse gap never lets the park end first. */
+const END_LOOKAHEAD_MS = 10 * 60_000;
+
+/**
+ * PARK-MERGE-1B (the claim half of autonomyHold.js rule 4, always on; owner 16.12 "as recommended"): a park whose `to`
+ * has passed or comes within END_LOOKAHEAD_MS while another active task holds one of its files would end at `to` and
+ * claim that file too (focus.js reclaimReady lifts an ended park). It turns into `parked.reclaim` instead: `to` goes
+ * (kept as `to_was`), so the park stays and releases its files, and reclaimReady takes them back the moment the holder
+ * is done. Under locks.mode soft only a hard conflict waits (as proceed and reclaimReady). A held, busy or external task
+ * is left alone, and so is one with a kept gone mark (markGone round 3 keeps the contested files out). Never two tasks
+ * on one file. Mutates the queue; returns [{ id, with, text, to }].
+ */
+function holdEnd(queue, { now = Date.now(), heldIds = [], busy = [] } = {}) {
+  const tasks = queue?.tasks ?? [];
+  const held = asSet([...heldIds]);
+  const running = asSet([...busy]);
+  const out = [];
+  for (const o of tasks) {
+    const p = o?.parked;
+    // Only a review task claims files while parked and is reclaimed (reclaimReady); a waiting task claims nothing.
+    if (!p || typeof p !== 'object' || !p.to || p.reclaim || o.status !== 'review') continue;
+    if (B.holdOf(o) || held.has(o.id) || running.has(o.id) || B.isExternalRow(o)) continue;
+    // A kept gone mark (round 3) already keeps the contested files out when the park ends, and the task keeps the rest.
+    if ((o.attempts ?? []).some((a) => Array.isArray(a?.gone?.kept))) continue;
+    const to = msOf(p.to);
+    if (!Number.isFinite(to) || to > now + END_LOOKAHEAD_MS) continue;
+    const k = C.locksMode() === 'soft' ? C.claimConflictParts(o, tasks).hard : C.claimConflict(o, tasks);
+    if (!k) continue; // its files are free: the park ends at `to` as today
+    const at = new Date(now).toISOString();
+    const { to: was, ...rest } = p;
+    o.parked = { ...rest, to_was: was, reclaim: { at, with: k.with, text: k.text } };
+    out.push({ id: o.id, with: k.with, text: k.text, to: was });
+  }
+  return out;
+}
+
+/** PARK-MERGE-1B: the pulse line for a park whose end waits for its files (display). */
+function endWaitLine(e, { cli = 'ravenseat' } = {}) {
+  return (
+    `PARK END WAITS ${e.id}: its park ended at ${e.to}, but ${e.text}; it stays parked with its files released, and ` +
+    `${cli} fill or the pulse claims them again when ${e.with} is done (never two tasks on one file).`
+  );
 }
 
 /** Round 3: the pulse line when the GONE facts could not be read and marks stay frozen (display). */
@@ -741,20 +814,33 @@ function unreadLine(ids) {
  */
 function step(
   queue,
-  { now = Date.now(), heldIds = [], busy = [], cli = 'ravenseat', gone = null, gateWaiting = [], unknown = [], unmerged = null } = {},
+  {
+    now = Date.now(),
+    heldIds = [],
+    busy = [],
+    cli = 'ravenseat',
+    gone = null,
+    gateWaiting = [],
+    unknown = [],
+    unmerged = null,
+    reviewRows = null,
+  } = {},
 ) {
   const iso = new Date(now).toISOString();
   if (typeof busy === 'function') busy = busy();
   const gm = markGone(queue, gone, { now: iso, gateWaiting, unknown, detail: true });
   const marks = gm.changed;
+  // PARK-MERGE-1B: a park about to end whose file is held elsewhere waits via reclaim, before reclaimReady ends it.
+  const ended = holdEnd(queue, { now, heldIds, busy });
   // PARK-UNBLOCK-3 item 4: every pulse (not only fill) a parked task waiting to reclaim (parked.reclaim) whose holder
   // is done takes its files back first, before a continue or a new park is planned (KS-S26 sat parked about 7 h behind
   // a long done BATCH-S20 while no fill ran).
   const reclaimed = require('./logic/focus.js').reclaimReady(queue, now);
   const cont = continuePlan(queue, { now: iso });
-  const plan = planParks(queue, { now, heldIds, busy, unmerged });
+  const plan = planParks(queue, { now, heldIds, busy, unmerged, reviewRows });
   const parked = applyPark(queue, plan.park, { now: iso });
   const rows = [
+    ...ended.map((e) => ({ id: e.id, event: END_WAIT_EVENT, remark: cut(`park end waits: ${e.text}`, REASON_MAX) })),
     ...reclaimed.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'its files are free again; reclaimed' })),
     ...cont.continued.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'owner wait over; claims its files again' })),
     ...cont.waits.map((w) => ({ id: w.id, event: CONTINUE_EVENT, remark: `owner wait over; stays parked: ${w.text}` })),
@@ -766,6 +852,7 @@ function step(
       ...(gm.unread.length ? [unreadLine(gm.unread)] : []),
       ...gm.kept.map(keptLine),
       ...gm.cleared.map((c) => clearedLine(c, { cli })),
+      ...ended.map((e) => endWaitLine(e, { cli })),
       ...reclaimed.map((id) => reclaimLine(id, { cli })),
       ...continueLines(cont, { cli }),
       ...parked.map((p) => parkLine(p, { cli })),
@@ -794,6 +881,9 @@ module.exports = {
   skipStamp,
   skipActive,
   skippedLine,
+  END_LOOKAHEAD_MS,
+  holdEnd,
+  endWaitLine,
   markGone,
   keptLine,
   clearedLine,

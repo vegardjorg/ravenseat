@@ -285,3 +285,197 @@ describe('(e) the board continue of a review task checks the claim', () => {
     expect(byId(q, 'R').parked).toEqual({ by: 'owner', at: expect.any(String) });
   });
 });
+
+// ---- PARK-MERGE-1B: one engine (autoUnblock), autonomyHold keeps only rule 1 ----
+const AH = require('../../../../plugin/scripts/orchestrator/lib/autonomyHold') as any;
+const fs = require('node:fs') as any;
+const path = require('node:path') as any;
+
+describe('(1B-a) holdEnd: a park that ends while its file is held elsewhere waits via reclaim (always on)', () => {
+  const ownerPark = (toMin: number) =>
+    review('H', { parked: { by: 'owner', at: ago(300), reason: 'later', to: new Date(NOW + toMin * 60_000).toISOString() } });
+  const holder = () => task('X', { status: 'running', owned_files: ['lib/shared.ts'], started: ago(30) });
+
+  for (const toMin of [5, -1]) {
+    it(`\`to\` ${toMin > 0 ? 'within 10 min' : 'past'}: reclaim, \`to\` kept as to_was, never two owners`, () => {
+      readers();
+      const q = queueWith([ownerPark(toMin), holder()]);
+      const r = stepAt(q);
+      const o = byId(q, 'H');
+      expect(o.parked).toMatchObject({ by: 'owner', reason: 'later', reclaim: { with: 'X' } });
+      expect(o.parked.to).toBeUndefined();
+      expect(Date.parse(o.parked.to_was)).toBe(NOW + toMin * 60_000);
+      expect(r.lines).toContainEqual(expect.stringMatching(/^PARK END WAITS H: .*X/));
+      // Past the old end it still holds nothing, so X stays the only owner of lib/shared.ts.
+      stepAt(q, NOW + 30 * 60_000);
+      expect(C.releasedNow(byId(q, 'H'), NOW + 30 * 60_000)).toBe(true);
+    });
+  }
+
+  it('takes its files back once the holder is done', () => {
+    readers();
+    const q = queueWith([ownerPark(-1), holder()]);
+    stepAt(q);
+    byId(q, 'X').status = 'done';
+    const r = stepAt(q);
+    expect(byId(q, 'H').parked).toBeUndefined();
+    expect(byId(q, 'H').reentry).toBeTruthy();
+    expect(r.lines).toContainEqual(expect.stringMatching(/^RECLAIMED H/));
+  });
+
+  it('a free one ends at `to` as today; a far `to` is not touched', () => {
+    readers();
+    const free = queueWith([ownerPark(-1)]);
+    stepAt(free);
+    expect(byId(free, 'H').parked).toBeUndefined();
+    const far = queueWith([ownerPark(120), holder()]);
+    stepAt(far);
+    expect(byId(far, 'H').parked.to).toBeTruthy();
+    expect(byId(far, 'H').parked.reclaim).toBeUndefined();
+  });
+
+  it('a held or busy task is left alone', () => {
+    readers();
+    for (const f of [{ heldIds: ['H'] }, { busy: ['H'] }]) {
+      const q = queueWith([ownerPark(5), holder()]);
+      AU.step(q, { unmerged: noDiff, now: NOW, ...f });
+      expect(byId(q, 'H').parked.reclaim).toBeUndefined();
+    }
+  });
+});
+
+describe('(1B-b) a review task with a running reviewer is not auto-parked', () => {
+  const reviewed = () =>
+    review('A', { waiting_on: ['oq-1'], review_package: 'pkg', review_reviewers: ['reviewer'], review_at: ago(20) });
+  const rows = [{ agent_id: 'r-1', agent_type: 'reviewer', time: ago(10), event: 'start', track: 'A' }];
+
+  it('reviewRows name a running reviewer: no park; without one it parks', () => {
+    readers();
+    const q = queueWith([reviewed(), waiter()]);
+    AU.step(q, { unmerged: noDiff, now: NOW, reviewRows: rows });
+    expect(byId(q, 'A').parked).toBeUndefined();
+    const q2 = queueWith([reviewed(), waiter()]);
+    AU.step(q2, { unmerged: noDiff, now: NOW, reviewRows: [] });
+    expect(byId(q2, 'A').parked).toMatchObject({ by: 'auto-unblock' });
+  });
+});
+
+describe('(1B-c) autonomyHold decides only rule 1; autoUnblock parks what rule 2 parked', () => {
+  const facts = { mode: 'safe', now: NOW, memory: [], slotsFree: 1, unmerged: noDiff };
+
+  it('an owner wait over 30 min that blocks a waiter: no hold action, the unblock step parks it', () => {
+    readers();
+    const q = queueWith([review('A1', { waiting_on: ['oq-1'] }), waiter()]);
+    expect(AH.decideHold(q, facts)).toEqual([]);
+    stepAt(q);
+    expect(byId(q, 'A1').parked).toMatchObject({ by: 'auto-unblock' });
+  });
+
+  it('no continue, lift or expire either; the park and apply exports are gone', () => {
+    readers();
+    const legacy = review('R', { parked: { by: 'autonomy', at: ago(120), wait_on: ['oq-1'], key: 'k' } });
+    const ending = review('H', { owned_files: ['lib/h.ts'], parked: { by: 'owner', at: ago(300), to: ago(1) } });
+    const q = queueWith([legacy, ending, task('X', { status: 'running', owned_files: ['lib/h.ts'] })], { resolved: ['oq-1'] });
+    expect(AH.decideHold(q, facts)).toEqual([]);
+    expect(AH.applyHold).toBeUndefined();
+    expect(AH.EXPIRE_EXTEND_MS).toBeUndefined();
+  });
+
+  it('pulseCheck runs autoUnblockStep (with the reviewer rows) before autoHoldStep, and edits no park in the hold step', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs'), 'utf8');
+    const unblockAt = src.indexOf('= autoUnblockStep(');
+    const holdAt = src.indexOf('autoHoldStep(afterUnblock');
+    expect(unblockAt).toBeGreaterThan(0);
+    expect(holdAt).toBeGreaterThan(unblockAt);
+    expect(src.slice(unblockAt, holdAt)).toMatch(/reviewRows/);
+    expect(src).not.toMatch(/AH\.applyHold|HOLD_EDITS/);
+    // HF2-GATE (B2c): the pulse names a cut-off or left-over batch merge state.
+    expect(src).toMatch(/batchStateLine\(FOLDER/);
+  });
+});
+
+// Decided not safe in autoUnblock.js alone (review H): a late start lifts the park with no claim check
+// (conflicts.js autoParkResumed) and idleReview keeps a continued agent's claim with no ceiling. These pin the safe side.
+describe('(1B-e) roundOpen stays unbounded until conflicts.js checks the claim on a late start', () => {
+  // Delivered long ago, then a round was resumed after the delivery.
+  const round = (resumedMin: number, mode: string, attempt: Record<string, unknown> | null = null) =>
+    review('R', {
+      waiting_on: ['oq-1'],
+      delivered: ago(900),
+      resumed: [{ time: ago(resumedMin), mode, round: 2 }],
+      attempts: [{ id: 'a1', state: 'ended', reserved: ago(1000), outcome: 'delivered' }, ...(attempt ? [attempt] : [])],
+    });
+
+  it('a reservation past its TTL keeps the round open: a late agent would take its files back unchecked', () => {
+    readers();
+    const q = queueWith([round(601, 'fresh', { id: 'a2', state: 'reserved', reserved: ago(600) }), waiter()]);
+    stepAt(q);
+    expect(byId(q, 'R').parked).toBeUndefined();
+    // The other side: once that reservation ended, the round is closed and the task parks.
+    byId(q, 'R').attempts[1].state = 'ended';
+    stepAt(q);
+    expect(byId(q, 'R').parked).toMatchObject({ by: 'auto-unblock' });
+  });
+
+  it('a continue round keeps the task unparked at 30 and at 130 min (idleReview keeps its claim); a delivery ends it', () => {
+    readers();
+    for (const min of [30, 130]) {
+      const q = queueWith([round(min, 'continue'), waiter()]);
+      stepAt(q);
+      expect(byId(q, 'R').parked).toBeUndefined();
+    }
+    const done = queueWith([review('R', { waiting_on: ['oq-1'], delivered: ago(5), resumed: [{ time: ago(130), mode: 'continue', round: 2 }], attempts: [{ id: 'a1', state: 'ended', reserved: ago(1000), outcome: 'delivered' }] }), waiter()]);
+    stepAt(done);
+    expect(byId(done, 'R').parked).toMatchObject({ by: 'auto-unblock' });
+  });
+});
+
+describe('(1B-f) the lines and the skip around a park', () => {
+  it('GONE MARK CLEARED of a fix-cap auto park says the owner answer takes it back', () => {
+    const l = AU.clearedLine({ id: 'F', parked: { by: 'auto-unblock', wait_kind: 'fix-cap' } });
+    expect(l).toMatch(/until the owner's answer/);
+  });
+
+  it('a capacity park kept off by a hand continue gives an AUTO-PARK SKIPPED line', () => {
+    readers();
+    const old = task('R-OLD', {
+      status: 'review',
+      branch: 'queue/R-OLD',
+      delivered: ago(300),
+      attempts: [{ id: 'a1', state: 'ended', reserved: ago(400), outcome: 'delivered' }],
+      auto_park_skip: { at: ago(10), kind: 'merge-ready', ids: [] },
+    });
+    const young = task('R-NEW', { status: 'review', branch: 'queue/R-NEW', delivered: ago(100), attempts: [{ id: 'a1', state: 'ended', reserved: ago(200), outcome: 'delivered' }] });
+    const q = queueWith([old, young, task('W1')], { limits: { maxConcurrent: 20, maxPerDomain: 5, maxReview: 2 } });
+    const r = stepAt(q);
+    expect(byId(q, 'R-OLD').parked).toBeUndefined();
+    expect(r.lines).toContainEqual(expect.stringMatching(/^AUTO-PARK SKIPPED R-OLD: /));
+  });
+
+  it('a hand park() drops an auto_park_skip, as the auto park does', () => {
+    const q = queueWith([task('A', { auto_park_skip: { at: ago(5), kind: 'owner', ids: [] } })]);
+    expect(L.park(q, ['A'], { by: 'owner' }).error).toEqual([]);
+    expect(byId(q, 'A').auto_park_skip).toBeUndefined();
+  });
+});
+
+describe('(1B-d) add: a new task cannot carry an auto park label (validate)', () => {
+  const parked = (by: string) => ({ by, at: ago(0), key: 'k', wait_on: ['x'] });
+
+  it('refuses the reserved names in any case; an ordinary name passes', () => {
+    for (const by of RESERVED) {
+      const f = L.validate(task('N', { parked: parked(by) }), []);
+      expect(f.join(' ')).toMatch(/parked: .*reserved for the queue's own auto park/);
+    }
+    expect(L.validate(task('N', { parked: parked('owner') }), [])).toEqual([]);
+  });
+
+  it('an edit that keeps the stored auto park passes; one that writes a new label is refused', () => {
+    const before = task('N', { status: 'review', parked: parked('auto-unblock') });
+    expect(L.validate({ ...before, title: 'New' }, [], undefined, { before })).toEqual([]);
+    const forged = { ...before, parked: { ...before.parked, key: 'other' } };
+    expect(L.validate(forged, [], undefined, { before }).join(' ')).toMatch(/reserved/);
+    const owner = task('N', { parked: parked('owner') });
+    expect(L.validate({ ...owner, parked: parked('autonomy') }, [], undefined, { before: owner }).join(' ')).toMatch(/reserved/);
+  });
+});
