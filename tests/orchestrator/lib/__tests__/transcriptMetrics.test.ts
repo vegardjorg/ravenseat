@@ -478,8 +478,8 @@ describe('queue.mjs cost measure: a killed agent is measured from its transcript
 const WHOLE_TRANSCRIPT_READS: Record<string, number> = {
   // TM-1 (streamed, now 0): hook-time.mjs (SubagentStop and --analyser), cli/tracks.mjs readTranscript, the board's
   // readSmallTranscript (queue-board/data/tracks.mjs).
-  // TM-STREAM-2 (streamed, now 0): cli/cost.mjs "Turns and tools" and --reads (TR.readLines), the hook-context.mjs cost
-  // guard (findAgentTranscript + transcriptDigest(readLines)); readAgentTranscript has no product caller left.
+  // TM-STREAM-2 (streamed, now 0): cli/cost.mjs "Turns and tools" and --reads (TR.readLines), the retired
+  // hook-context.mjs cost notice (gone since GUARD-RETIRE-B5b); readAgentTranscript has no product caller left.
 };
 
 /** The whole-file transcript reads in one source text: the 1-based line numbers. */
@@ -643,7 +643,8 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     // The strict reads in cost.mjs today: Turns and tools, waste, whole-file reads and cost --polls (TOKEN-POLL-MEASURE).
     expect(cost.match(/TR\.readLines\(f\.file, \{ strict: true \}\)/g)).toHaveLength(4);
     expect(cost).not.toMatch(/TR\.readLines\(f\.file\)/);
-    expect(fs.readFileSync(path.join(orch, 'hook-context.mjs'), 'utf8')).toMatch(/TR\.readLines\(p, \{ strict: true \}\)/);
+    // GUARD-RETIRE-B5b: hook-context.mjs read agent transcripts only for the retired cost guard; it reads none now.
+    expect(fs.readFileSync(path.join(orch, 'hook-context.mjs'), 'utf8')).not.toMatch(/readLines\(|findAgentTranscript/);
   });
 
   it('readLines closes the file when the loop breaks early (the file can be removed at once)', () => {

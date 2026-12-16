@@ -141,13 +141,22 @@ describe('missionPath: readMissionText (hook-context classFor)', () => {
 
 describe('missionPath: every mission read goes through the shared rule (A2)', () => {
   const src = (rel: string) => fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator', rel), 'utf8');
-  for (const rel of ['cli/context.mjs', 'queue-board/data/state.mjs', 'hook-context.mjs']) {
+  // The old pattern: path.resolve(root, <mission>) read straight with readFileSync.
+  const noOwnRead = (text: string) => {
+    expect(text).not.toMatch(/readFileSync\(\s*path\.resolve\(\s*root\s*,/);
+    expect(text).not.toMatch(/path\.resolve\([^)]*\bo\.mission\b/);
+  };
+  for (const rel of ['cli/context.mjs', 'queue-board/data/state.mjs']) {
     it(`${rel} uses lib/missionPath.js and resolves no mission path by itself`, () => {
       const text = src(rel);
       expect(text).toMatch(/missionPath\.js/);
-      // The old pattern: path.resolve(root, <mission>) read straight with readFileSync.
-      expect(text).not.toMatch(/readFileSync\(\s*path\.resolve\(\s*root\s*,/);
-      expect(text).not.toMatch(/path\.resolve\([^)]*\bo\.mission\b/);
+      noOwnRead(text);
     });
   }
+  // GUARD-RETIRE-B5b: hook-context.mjs read missions only for the retired cost guard (classFor); it reads none now.
+  it('hook-context.mjs resolves no mission path by itself', () => {
+    const text = src('hook-context.mjs');
+    expect(text).not.toMatch(/\.mission\b/);
+    noOwnRead(text);
+  });
 });
