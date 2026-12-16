@@ -645,7 +645,7 @@ function takeLock(folder, { now = Date.now() } = {}) {
       if (age < LOCK_STALE_MS) return false;
       const aside = `${file}.${token}.stale`;
       try {
-        fs.renameSync(file, aside);
+        require('./stateFile.js').renameWithRetry(file, aside);
       } catch {
         continue; // another pulse moved it first: try the create again
       }

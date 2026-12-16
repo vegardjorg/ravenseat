@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 const AU = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js');
 const RS = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
@@ -364,16 +364,22 @@ describe('deferPrecheck: the cheap checks before any transcript read (cicd-RV30)
 
 describe('restAllowed on its own (cicd-RV30 gap L3)', () => {
   it('a restAllowed refusal stops the defer even when every other check passes, with the cfg passed through', () => {
+    // A plain stand-in on the shared module object (deferDoubt looks restAllowed up at call time), put back after.
     const FW = require('../../../../plugin/scripts/orchestrator/lib/logic/foldWire.js');
-    const spy = vi.spyOn(FW, 'restAllowed').mockReturnValue({ ok: false, why: 'fold.auto: the LOWs ride the fix round' });
+    const real = FW.restAllowed;
+    const calls: unknown[][] = [];
+    FW.restAllowed = (...args: unknown[]) => {
+      calls.push(args);
+      return { ok: false, why: 'fold.auto: the LOWs ride the fix round' };
+    };
     try {
       const cfg = { fold: { auto: true } };
       expect(AU.deferDoubt(rtask(), review(), cfg)).toBe('fold.auto: the LOWs ride the fix round');
-      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ id: 'T-1' }), cfg);
+      expect(calls[0]).toEqual([expect.objectContaining({ id: 'T-1' }), cfg]);
       const [a] = AU.decideDefer({ tasks: [rtask()] }, dfacts({ cfg }));
       expect(a).toMatchObject({ kind: 'skip', reason: 'fold.auto: the LOWs ride the fix round' });
     } finally {
-      spy.mockRestore();
+      FW.restAllowed = real;
     }
   });
 });
