@@ -47,6 +47,39 @@ describe('fingerprintOf', () => {
     expect(SF.fingerprintOf({ ...FACTS, startable: ['C-3', 'D-4'] })).not.toBe(fp);
     expect(SF.fingerprintOf({ ...FACTS, ownerCalls: [] })).not.toBe(fp);
   });
+
+  // KS-S30 (cicd-RV46 L1): an agent that dies after idle-ok (no commit, status unchanged) changes the fingerprint, so
+  // the idle mark no longer covers it and the counter speaks again after stall.minutes.
+  it('includes the tasks with no live agent; an empty list keeps the old hash', () => {
+    const fp = SF.fingerprintOf(FACTS);
+    expect(SF.fingerprintOf({ ...FACTS, noAgent: [] })).toBe(fp);
+    const dead = SF.fingerprintOf({ ...FACTS, noAgent: ['A-1'] });
+    expect(dead).not.toBe(fp);
+    expect(SF.fingerprintOf({ ...FACTS, noAgent: ['A-1', 'A-1'] })).toBe(dead);
+    // idle-ok marked the live fingerprint; the agent dies: a new period starts and is due after the limit.
+    const marked = SF.markIdle(pulses([0]).state, { reason: 'owner holds the work', now: at(1) }).state;
+    expect(pulses([30], { state: marked }).lines).toEqual([null]);
+    const after = pulses([31, 52], { fp: dead, state: marked });
+    expect(after.lines[0]).toBeNull();
+    expect(after.lines[1]).toMatch(/^STALL 21 min/);
+  });
+});
+
+// KS-S30 (cicd-RV46 L2): the idle-ok log names who marked, and is rotated before it grows past its cap.
+describe('the idle-ok log row and its rotation', () => {
+  it('markIdle puts who marked in the row (cut, never empty)', () => {
+    const st = pulses([0]).state;
+    expect(SF.markIdle(st, { reason: 'x', now: at(1), by: 'session s-1' }).row).toMatchObject({ by: 'session s-1' });
+    expect(SF.markIdle(st, { reason: 'x', now: at(1) }).row.by).toBe('unknown');
+    expect(SF.markIdle(st, { reason: 'x', now: at(1), by: 'b'.repeat(200) }).row.by).toHaveLength(80);
+  });
+  it('idleLogRotates only when a non-empty log would pass the cap', () => {
+    expect(SF.IDLE_LOG_MAX_BYTES).toBe(256 * 1024);
+    expect(SF.idleLogRotates(0, 10_000_000)).toBe(false);
+    expect(SF.idleLogRotates(100, 200)).toBe(false);
+    expect(SF.idleLogRotates(SF.IDLE_LOG_MAX_BYTES - 100, 200)).toBe(true);
+    expect(SF.idleLogRotates(50, 60, 100)).toBe(true);
+  });
 });
 
 describe('stallMinutes (hidden setting stall.minutes)', () => {
@@ -133,7 +166,7 @@ describe('acceptance 3: idle-ok silences STALL until the fingerprint changes', (
     const before = pulses([0, 25]);
     expect(before.lines[1]).toMatch(/^STALL/);
     const marked = SF.markIdle(before.state, { reason: 'waiting on the owner by design', now: at(26) });
-    expect(marked.row).toEqual({ at: new Date(at(26)).toISOString(), fp: SF.fingerprintOf(FACTS), reason: 'waiting on the owner by design' });
+    expect(marked.row).toEqual({ at: new Date(at(26)).toISOString(), fp: SF.fingerprintOf(FACTS), reason: 'waiting on the owner by design', by: 'unknown' });
     const silenced = pulses([30, 120, 600], { state: marked.state });
     expect(silenced.lines).toEqual([null, null, null]);
     // One field changes (a branch head moves): a new period; past the limit again it speaks.
