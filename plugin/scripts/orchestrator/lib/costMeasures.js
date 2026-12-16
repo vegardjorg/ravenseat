@@ -1516,7 +1516,8 @@ function sumWaste(parts) {
  * budget, and sums them. A transcript over the cap or past the budget, or one that cannot be read, is counted in
  * `skipped` (files, bytes), so the section says the figures leave it out instead of a silent undercount.
  * @param {{ rows?: object[], files?: { file: string, session?: string, main?: boolean, size: number }[],
- *   readLines: (file: string) => Iterable<string>, maxFile: number, budget: number }} x
+ *   readLines: (f: { file: string }) => Iterable<string>, maxFile: number, budget: number }} x
+ *   (readLines gets the file entry, so the caller's strict read names `f.file`, as transcriptMetrics.test.ts OPT-11 checks)
  */
 function wasteFromTranscripts({ rows, files, readLines, maxFile, budget }) {
   const orchestrators = new Set();
@@ -1533,7 +1534,7 @@ function wasteFromTranscripts({ rows, files, readLines, maxFile, budget }) {
       continue;
     }
     try {
-      parts.push(analyzeWaste(readLines(f.file)));
+      parts.push(analyzeWaste(readLines(f)));
       bytes += size;
     } catch {
       // error-ignored: an unreadable transcript is left out of the sum and counted as skipped

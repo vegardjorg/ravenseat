@@ -234,7 +234,7 @@ describe('cicd-RV27 wasteFromTranscripts (the cost.mjs wasteFor wiring)', () => 
     { event: 'session', orchestrator: false, session_id: 'track-1' },
   ];
   const content: Record<string, string[]> = { 'o1.jsonl': FIXTURE, 'o2.jsonl': FIXTURE, 't1.jsonl': FIXTURE, 'big.jsonl': FIXTURE };
-  const readLines = (file: string) => {
+  const readLines = ({ file }: { file: string }) => {
     if (file === 'bad.jsonl') throw new Error('EACCES');
     return content[file];
   };

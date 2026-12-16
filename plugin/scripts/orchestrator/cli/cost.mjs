@@ -577,7 +577,7 @@ function wasteFor({ rows, from }) {
   return CM.wasteFromTranscripts({
     rows,
     files: windowTranscripts(from),
-    readLines: (file) => TR.readLines(file, { strict: true }),
+    readLines: (f) => TR.readLines(f.file, { strict: true }),
     maxFile: TURN_MAX_FILE,
     budget: TURN_READ_BUDGET,
   });
