@@ -389,6 +389,31 @@ function logChange(queue, { by = null, action, changes, now = new Date().toISOSt
   return entry;
 }
 
+/**
+ * The numbers of a group's entries that reached queue.json, for apply's summary (KS-S7-REST-1, APPLY-UNDO-1 review #3
+ * L2): the not-undone ones in the changelog, plus the group file's entries the trim archived. A file entry numbered past
+ * the changelog's newest, or whose number the changelog holds for another writer's entry, was logged by a child whose
+ * queue write then failed: it never reached queue.json and is not counted. Pure.
+ * @param {object[]} fromFile the group file's entries
+ * @param {object[]} log queue.json's changelog
+ * @param {string} group
+ * @returns {number[]} ascending
+ */
+function groupLogged(fromFile, log, group) {
+  const list = Array.isArray(log) ? log : [];
+  const byNr = new Map(list.map((p) => [Number(p?.nr), p]));
+  const newest = list.reduce((m, p) => Math.max(m, Number(p?.nr) || 0), 0);
+  const out = new Set(list.filter((p) => p?.group === group && !p.undone).map((p) => Number(p.nr)));
+  for (const p of Array.isArray(fromFile) ? fromFile : []) {
+    const nr = Number(p?.nr);
+    if (!Number.isFinite(nr) || nr > newest) continue;
+    const there = byNr.get(nr);
+    if (there && (there.group !== group || there.undone)) continue;
+    out.add(nr);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+
 /** The last entry that is not undone (the one `undo` rolls back), or null. */
 function lastUndoable(queue) {
   const log = Array.isArray(queue?.changelog) ? queue.changelog : [];
@@ -753,6 +778,7 @@ module.exports = {
   logChange,
   lastUndoable,
   undoEntry,
+  groupLogged,
   expectCheck,
   rankBlock,
 };

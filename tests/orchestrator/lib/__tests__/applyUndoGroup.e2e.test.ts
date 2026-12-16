@@ -7,7 +7,7 @@
 // =============================================================
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -63,5 +63,27 @@ describe('queue.mjs apply: what undo covers (against a copy)', () => {
     expect(r.out).toContain('Failed: 2. SB-3 cancel');
     expect(r.out).toContain('Not run: 3. SB-2 edit');
     expect(r.out).toContain('stopped at operation 2: it is not one unit');
+  });
+
+  // KS-S7-REST-1 (cicd-RV5 #3): a batch past CHANGELOG_MAX (20) through the real child runs, then a separate undo: the
+  // group file holds the entries the trim archived, so every field comes back, not only the last 20.
+  it('more than 20 operations through apply, then a separate undo restores every field', () => {
+    const before = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+    const ops = Array.from({ length: 22 }, (_, i) => ({ op: 'edit', id: `SB-${(i % 2) + 1}`, json: { priority_bonus: i + 1 } }));
+    const a = run(['apply', '--file', opsFile(ops), '--by', 'owner']);
+    expect(a.code, a.out + a.error).toBe(0);
+    expect(a.out).toContain('Applied 22, Failed 0, Not run 0.');
+    const mid = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+    expect(mid.changelog).toHaveLength(20);
+    expect(mid.tasks.find((t: { id: string }) => t.id === 'SB-1').priority_bonus).toBe(21);
+    expect(mid.tasks.find((t: { id: string }) => t.id === 'SB-2').priority_bonus).toBe(22);
+    const u = run(['undo', '--by', 'owner']);
+    expect(u.code, u.out + u.error).toBe(0);
+    const after = JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+    for (const id of ['SB-1', 'SB-2', 'SB-3']) {
+      const was = before.tasks.find((t: { id: string }) => t.id === id);
+      const now = after.tasks.find((t: { id: string }) => t.id === id);
+      expect(now, id).toEqual(was);
+    }
   });
 });
