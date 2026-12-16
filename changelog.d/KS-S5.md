@@ -1,0 +1,1 @@
+Changed: A long gates, receive or merge call that is still running now exits 0 with the RUNNING line (QUEUE_WAIT_EXIT75=1 keeps exit 75), a merge that landed with open wiring prints MERGED first and exits 19, and a guessed command such as runs, stop or hold names the real command or choices.

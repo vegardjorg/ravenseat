@@ -79,8 +79,18 @@ export async function cmdMerge() {
   if (!checked) return;
   const ran = await mergeSteps(checked);
   if (!ran) return;
+  // WAIT-EXIT-1: a merge that landed but stopped at the done step (open wiring or review items) is not a failed merge. It
+  // says MERGED first and ends with its own action code, so a caller that reads exit 1 as "nothing landed" is not misled.
+  if (!ran.res.ok && ran.res.stop?.step === 'done' && containsCommit(ran.trackTip, `refs/heads/${BASE}`)) {
+    console.log(`MERGED ${ran.id}: ${ran.short(ran.trackTip)} is in ${BASE}; open items stop done (exit ${MERGED_ACTION_EXIT}, action needed, not a failed merge).`);
+    const realExit = process.exit;
+    process.exit = (code) => realExit(code === 1 || code === undefined ? MERGED_ACTION_EXIT : code);
+  }
   afterMerge(ran);
 }
+
+/** WAIT-EXIT-1: the exit code of a merge that landed with steps left (done and fill not run); documented in the exit code table. */
+export const MERGED_ACTION_EXIT = 19;
 
 // The smaller commands (merge/blocks.mjs), named here so queue.mjs's dispatch finds them in this file.
 

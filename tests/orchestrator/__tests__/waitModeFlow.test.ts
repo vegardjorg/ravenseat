@@ -57,6 +57,7 @@ function project(gates: string[], extra: object = {}) {
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    QUEUE_WAIT_EXIT75: '1', // the loops below read exit 75 as "still running" (WAIT-EXIT-1 keeps it behind this flag)
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_WAIT;
   delete env.QUEUE_WAIT_BLOCK_SEC;
@@ -117,8 +118,12 @@ describe('wait mode for long calls', () => {
 
   it('a slow run prints RUNNING; the next command waits for the same run and ends with its result', () => {
     const p = project([fakeGate('ran.txt', 5000)]);
-    const first = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1' });
-    expect(first.code).toBe(75);
+    // WAIT-EXIT-1: RUNNING is progress, so the call exits 0; QUEUE_WAIT_EXIT75=1 (the default of this file's runs) keeps 75.
+    const first = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1', QUEUE_WAIT_EXIT75: '' });
+    expect(first.code).toBe(0);
+    expect(first.out).toMatch(/^RUNNING: .* Next: /m);
+    const legacy = p.run(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1' });
+    expect(legacy.code).toBe(75);
     expect(first.sec).toBeLessThan(4.5);
     const line = runningLine(first.out);
     expect(line.next.slice(0, 2)).toEqual(['gates', '--wait']);
