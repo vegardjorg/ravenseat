@@ -57,7 +57,29 @@ const NULL_SINKS = new Set(['/dev/null', '$null', 'nul', 'null']);
 const ORCHESTRATOR_CHECK = /(?:^|[\s;&|(])(?:ravenseat|\S*queue\.mjs)\s+(?:-\S*\s+)*(pulse-check|status|state)\b/i;
 const MATCH_MAX = 2000;
 const head = (s) => String(s ?? '').slice(0, MATCH_MAX);
-const isOrchestratorCommand = (command) => ORCHESTRATOR_CHECK.test(head(command));
+// cicd-RV27 (review TOKEN-POLL-MEASURE security L2): a check past character MATCH_MAX is still found. Each later
+// `ravenseat` or `queue.mjs` word (at most PAST_MAX of them) is tested with the same pattern anchored at its own start,
+// on a MATCH_MAX slice, so the work stays linear in the text length.
+const ORCHESTRATOR_AT = /^(?:ravenseat|\S*queue\.mjs)\s+(?:-\S*\s+)*(pulse-check|status|state)\b/i;
+const SEPARATOR = /[\s;&|(]/;
+const PAST_MAX = 64;
+const PATH_BACK = 300;
+function orchestratorCheckPast(s) {
+  const words = /ravenseat|queue\.mjs/gi;
+  words.lastIndex = MATCH_MAX - PATH_BACK;
+  for (let n = 0, m = words.exec(s); m && n < PAST_MAX; m = words.exec(s), n++) {
+    const i = m.index;
+    let st = i;
+    if (/^queue/i.test(m[0])) while (st > 0 && i - st < PATH_BACK && !SEPARATOR.test(s[st - 1])) st--;
+    if (st > 0 && !SEPARATOR.test(s[st - 1])) continue;
+    if (ORCHESTRATOR_AT.test(s.slice(st, i + MATCH_MAX))) return true;
+  }
+  return false;
+}
+const isOrchestratorCommand = (command) => {
+  const s = String(command ?? '');
+  return ORCHESTRATOR_CHECK.test(head(s)) || (s.length > MATCH_MAX && orchestratorCheckPast(s));
+};
 const TASK_FILE = /[\\/]tasks[\\/]([A-Za-z0-9_-]+)\.output$/;
 
 /**
@@ -253,9 +275,14 @@ function pollTarget(name, input, { cwd = null, known = () => false } = {}) {
 
 /** The task id and output file a background start's result names, or null. */
 function startResult(text) {
-  const t = head(text);
-  const id = /running in background with ID:\s*([A-Za-z0-9_-]+)/i.exec(t)?.[1] ?? null;
-  const file = /Output is being written to:\s*(.+?\.output)\b/i.exec(t)?.[1] ?? null;
+  // cicd-RV27: each phrase is matched on a MATCH_MAX slice from where it occurs, so a long result still gives its file.
+  const full = String(text ?? '');
+  const from = (phrase) => {
+    const at = phrase.exec(full)?.index ?? -1;
+    return at < 0 ? '' : full.slice(at, at + MATCH_MAX);
+  };
+  const id = /running in background with ID:\s*([A-Za-z0-9_-]+)/i.exec(from(/running in background with ID:/i))?.[1] ?? null;
+  const file = /Output is being written to:\s*(.+?\.output)\b/i.exec(from(/Output is being written to:/i))?.[1] ?? null;
   return id || file ? { id, file } : null;
 }
 
@@ -602,6 +629,7 @@ function sumPolls(parts, { scan = null, mainScan = null } = {}) {
   const lengths = Object.fromEntries(LENGTH_BUCKETS.map((b) => [b, 0]));
   const types = new Map();
   const tracks = new Map();
+  const agents = new Map();
   const orchestrator = { calls: 0, requests: 0, agentCalls: 0 };
   let longest = null;
   for (const p of parts ?? []) {
@@ -629,6 +657,13 @@ function sumPolls(parts, { scan = null, mainScan = null } = {}) {
       const tr = tracks.get(label) ?? { track: label, episodes: 0, checks: 0, pollOnlyCacheRead: 0 };
       tr.pollOnlyCacheRead += pt.pollOnlyCacheRead ?? 0;
       tracks.set(label, tr);
+      // cicd-RV27 (review TOKEN-POLL-MEASURE gap L2, point 4): the top agents, one row per agent id beside its track.
+      const id = p.agent ?? '-';
+      const ag = agents.get(id) ?? { agent: id, type, track: p.track ?? null, episodes: 0, checks: 0, pollOnlyCacheRead: 0 };
+      ag.episodes += p.episodes.length;
+      ag.checks += p.episodes.reduce((s, ep) => s + ep.checks, 0);
+      ag.pollOnlyCacheRead += pt.pollOnlyCacheRead ?? 0;
+      agents.set(id, ag);
     }
     for (const ep of p.episodes) {
       t.episodes++;
@@ -651,6 +686,7 @@ function sumPolls(parts, { scan = null, mainScan = null } = {}) {
     longest,
     types: [...types.values()].sort((a, b) => byCost(a, b) || a.type.localeCompare(b.type)),
     tracks: [...tracks.values()].sort((a, b) => byCost(a, b) || a.track.localeCompare(b.track)),
+    agents: [...agents.values()].sort((a, b) => byCost(a, b) || a.agent.localeCompare(b.agent)),
     orchestrator,
     scan,
     mainScan,
@@ -674,6 +710,11 @@ function pollLines(r, { label = '' } = {}) {
     out.push(`Agent types: ${r.types.slice(0, 10).map((x) => `${x.type} ${x.episodes} ep/${x.transcripts} files`).join(', ')}${r.types.length > 10 ? ` (+${r.types.length - 10} in --json)` : ''}`);
   const tops = r.tracks.slice(0, 5);
   if (tops.length) out.push(`Top tracks: ${tops.map((x) => `${String(x.track).slice(0, 28)} ${x.episodes} ep ${x.checks} checks ${k(x.pollOnlyCacheRead)}`).join('; ')}`);
+  const topAgents = (r.agents ?? []).slice(0, 5);
+  if (topAgents.length)
+    out.push(
+      `Top agents: ${topAgents.map((x) => `${String(x.agent).slice(0, 18)} (${String(x.type).slice(0, 16)}${x.track ? `, ${String(x.track).slice(0, 16)}` : ''}) ${x.episodes} ep ${x.checks} checks ${k(x.pollOnlyCacheRead)}`).join('; ')}`,
+    );
   const o = r.orchestrator;
   out.push(`Orchestrator pulse-check/status/state (planned, not agent polling): ${o.calls} calls in ${o.requests} requests; by subagents ${o.agentCalls}`);
   const s = r.scan ?? { files: 0, bytes: 0, skipped: 0 };
