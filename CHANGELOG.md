@@ -23,6 +23,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A batch merge whose red test is red on the base too now reports BASE-RED and blames no task, instead of blocking each task in turn.
 - A delta review after a gate-red round gets the last review's findings in previous-findings.md (the gate brief goes in previous-gate.md), and says so in one line when there are none.
 - `ravenseat decide` says so when the away-mode asks file cannot be read instead of staying quiet, and the cleanup sweep prints a line when a worktree stays behind without its shared links.
+- `ravenseat cost` Waste section counts only the rounds and waits inside the report window, so long orchestrator sessions no longer inflate it; earlier rounds stay context for repeats and restarts.
 
 ### Hardened
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.

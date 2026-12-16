@@ -1387,9 +1387,18 @@ const toolCommandOf = (c) => (typeof c.input?.command === 'string' ? c.input.com
 /**
  * Reads one session transcript (an iterable of JSONL lines) and counts the waste rounds. Streams: only the rounds'
  * small records are kept. Pure; never throws on a bad line.
+ * WASTE-WINDOW-1: with a window `[from, to)` (ms; either end may be null) every line is still read, so earlier calls,
+ * results and exit 75 reports stay context (a repeat whose denied round, or a restart whose exit 75, is before `from` is
+ * still recognised), but a round counts (rounds, cacheRead, waste, guards, total) only when its time is in the window,
+ * and a wait counts in `waits` only when its exit 75 time is. A round or wait without a time is left out when a window
+ * is given. Without a window everything counts, as before.
+ * @param {Iterable<string|object>} lines
+ * @param {{ from?: number|null, to?: number|null }} [win]
  * @returns {{ rounds, cacheRead, waste: Record<string, { rounds, cacheRead }>, guards: Record<string, number>, total: { rounds, cacheRead } }}
  */
-function analyzeWaste(lines) {
+function analyzeWaste(lines, { from = null, to = null } = {}) {
+  const windowed = from != null || to != null;
+  const inWindow = (t) => !windowed || (Number.isFinite(t) && (from == null || t >= from) && (to == null || t < to));
   const E = require('./clients/claude/entries.js');
   const rounds = new Map(); // message id -> round, in order of first appearance
   const results = new Map(); // tool id -> { isError, text, at }
@@ -1437,25 +1446,63 @@ function analyzeWaste(lines) {
   const total = { rounds: 0, cacheRead: 0 };
   const failed = (c) => results.get(c.id)?.isError === true;
   const textOf = (c) => results.get(c.id)?.text ?? '';
-  const restarts = []; // { key, at } of each exit 75 call
+  // Finding 4: restarts indexed by call key (key -> sorted exit 75 times), and the timed rounds sorted by time with prefix
+  // sums of cache read, so the per-round restart check and the per-wait round count are lookups, not rounds x waits scans.
+  const restarts = new Map();
+  const timed = list.filter((q) => Number.isFinite(q.at)).sort((a, b) => a.at - b.at);
+  const times = timed.map((q) => q.at);
+  const prefix = [0];
+  for (const q of timed) prefix.push(prefix[prefix.length - 1] + q.cacheRead);
+  // The first index whose time is >= t (strict: > t).
+  const bound = (xs, t, strict = false) => {
+    let lo = 0;
+    let hi = xs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (strict ? xs[mid] <= t : xs[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
   // The cost of a wait (the TOKEN-3 measure): the rounds the model ran between the start of a backgrounded --wait and its
   // exit 75 notification, before and after the first change (H9). A foreground exit 75 has no rounds between.
   const waits = { before: { waits: 0, rounds: 0, cacheRead: 0 }, after: { waits: 0, rounds: 0, cacheRead: 0 } };
   for (const [id, x] of exit75) {
     const c = ids.get(id);
     if (!c || !/--wait\b/.test(toolCommandOf(c))) continue;
-    restarts.push({ key: toolCallKey(c), at: x.at });
+    if (Number.isFinite(x.at)) {
+      const key = toolCallKey(c);
+      if (!restarts.has(key)) restarts.set(key, []);
+      restarts.get(key).push(x.at);
+    }
+    if (!inWindow(x.at)) continue;
     const side = Number.isFinite(x.at) && x.at >= WASTE_FIRST_CHANGE_MS ? waits.after : waits.before;
     side.waits++;
-    if (x.bg && Number.isFinite(x.at) && Number.isFinite(c.round.at))
-      for (const q of list) {
-        if (q.at > c.round.at && q.at < x.at) {
-          side.rounds++;
-          side.cacheRead += q.cacheRead;
-        }
+    if (x.bg && Number.isFinite(x.at) && Number.isFinite(c.round.at)) {
+      const lo = bound(times, c.round.at, true);
+      const hi = bound(times, x.at);
+      if (hi > lo) {
+        side.rounds += hi - lo;
+        side.cacheRead += prefix[hi] - prefix[lo];
       }
+    }
   }
+  for (const xs of restarts.values()) xs.sort((a, b) => a - b);
+  const restartedWithin = (r) => {
+    const xs = restarts.get(toolCallKey(r.calls[0]));
+    if (!xs) return false;
+    const i = bound(xs, r.at - WASTE_RESTART_MS);
+    return i < xs.length && xs[i] <= r.at;
+  };
+  let counted = 0;
+  let countedCache = 0;
   list.forEach((r, i) => {
+    const inside = inWindow(r.at);
+    if (inside) {
+      counted++;
+      countedCache += r.cacheRead;
+    }
+    if (!inside || !r.calls.length) return;
     if (!r.calls.length) return;
     const prev = i ? list[i - 1] : null;
     let kind = null;
@@ -1466,8 +1513,7 @@ function analyzeWaste(lines) {
     ) {
       kind = 'ownerRepeat';
     } else if (
-      !r.text && r.calls.length === 1 && Number.isFinite(r.at) &&
-      restarts.some((x) => x.key === toolCallKey(r.calls[0]) && Number.isFinite(x.at) && r.at >= x.at && r.at - x.at <= WASTE_RESTART_MS)
+      !r.text && r.calls.length === 1 && Number.isFinite(r.at) && restartedWithin(r)
     ) {
       kind = 'waitRestart';
     } else if (r.calls.every((c) => /pulse-check/.test(toolCommandOf(c)) && failed(c) && /exit code 13\b/i.test(textOf(c)))) {
@@ -1487,7 +1533,7 @@ function analyzeWaste(lines) {
     total.rounds++;
     total.cacheRead += r.cacheRead;
   });
-  return { rounds: list.length, cacheRead: list.reduce((s, r) => s + r.cacheRead, 0), waste, guards, total, waits };
+  return { rounds: counted, cacheRead: countedCache, waste, guards, total, waits };
 }
 
 /** Adds the analyses of several sessions into one (the shape of analyzeWaste's result). */
@@ -1516,10 +1562,11 @@ function sumWaste(parts) {
  * budget, and sums them. A transcript over the cap or past the budget, or one that cannot be read, is counted in
  * `skipped` (files, bytes), so the section says the figures leave it out instead of a silent undercount.
  * @param {{ rows?: object[], files?: { file: string, session?: string, main?: boolean, size: number }[],
- *   readLines: (f: { file: string }) => Iterable<string>, maxFile: number, budget: number }} x
+ *   readLines: (f: { file: string }) => Iterable<string>, maxFile: number, budget: number,
+ *   from?: number|null, to?: number|null }} x (from/to: the report window, passed to each analyzeWaste; WASTE-WINDOW-1)
  *   (readLines gets the file entry, so the caller's strict read names `f.file`, as transcriptMetrics.test.ts OPT-11 checks)
  */
-function wasteFromTranscripts({ rows, files, readLines, maxFile, budget }) {
+function wasteFromTranscripts({ rows, files, readLines, maxFile, budget, from = null, to = null }) {
   const orchestrators = new Set();
   for (const r of rows ?? []) if (r?.event === 'session' && r.orchestrator === true && r.session_id) orchestrators.add(r.session_id);
   const parts = [];
@@ -1534,7 +1581,7 @@ function wasteFromTranscripts({ rows, files, readLines, maxFile, budget }) {
       continue;
     }
     try {
-      parts.push(analyzeWaste(readLines(f)));
+      parts.push(analyzeWaste(readLines(f), { from, to }));
       bytes += size;
     } catch {
       // error-ignored: an unreadable transcript is left out of the sum and counted as skipped
