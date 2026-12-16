@@ -445,7 +445,11 @@ Tracks keep running when the orchestrator session changes; only the `<task-notif
 started them. A new session adopts them without that notification:
 - **The signal:** `track-result.md` in the track folder (`<scratch>/<ID>/`, or `<scratch>/<ID>-r<N>/` for a fix round) with
   the `RESULT status=DONE|PARTIAL …` line as its first line. `queue-takeover.mjs` classifies the task DELIVERED on it;
-  the old heuristic (commits, clean worktree, 20 min) is the fallback.
+  the old heuristic (commits, clean worktree, 20 min) is the fallback. The line carries `head=<sha>`, the branch tip the
+  track delivered (`mission-template.md`, written by `ravenseat draft-result`); with `autonomy.transitions` safe or full,
+  `pulse-check` receives a DONE delivery by itself only when that head is the branch tip now. The track agent
+  definitions (`agents/track.md`, `agents/track-d.md`) name the RESULT line without the field list: the mission and
+  draft-result are the one place that teaches it, so an old line without `head=` keeps its `RECEIVE` line.
 - **`ravenseat orchestrator pulse`** also applies [auto-accept](queue.md#auto-accept-of-proposals) to older proposals when
   the owner has turned it on (default off), with one `Auto-accepted <ID>` line each.
 - **`ravenseat orchestrator pulse`** prints `NEW DELIVERY (track-result.md): <ID> …` once per report (the task remembers it in

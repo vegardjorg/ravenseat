@@ -21,8 +21,11 @@
 //      lib/autoUnblock.js parkGuard (AUTO-UNBLOCK-2), the one guard auto-unblock uses too, so the two cannot drift.
 //   3. continue (taskId, the waited-on ids): a task parked by rule 2 whose every waited-on question is resolved (and
 //      whose owner block closed) is continued with focus.js proceed (claims again, or waits via parked.reclaim, which fill
-//      takes up with reclaimReady). Only `parked.by === 'autonomy'`: a park by the owner or the orchestrator is never
-//      continued here. One taken up again (a resume after the park) has its park lifted (`lift`), as autoUnblock does.
+//      takes up with reclaimReady). Only `parked.by === 'autonomy'` AND proven: `parked.key` names an auto-park entry
+//      for the task in the state file (the label alone can be written by `park --by autonomy`; an unproven one gets an
+//      `unproven` line, continue it by hand). A park by the owner or the orchestrator is never continued here. One taken
+//      up again (a resume after the park) has its park lifted (`lift`), as autoUnblock does.
+//   Rules 3 and 4 skip a held, busy or external task, as rules 1 and 2 do.
 //   4. expire (taskId, parked.to): a hold whose `to` passes (or comes within EXPIRE_LOOKAHEAD_MS) while another active
 //      task holds one of its owned files is extended by EXPIRE_EXTEND_MS (so its files stay released and two tasks never
 //      own one file); otherwise it ends as today.
@@ -147,10 +150,20 @@ function decideHold(queue, facts = {}) {
   const actions = [];
   let slots = Number.isInteger(facts.slotsFree) && facts.slotsFree > 0 ? facts.slotsFree : 0;
 
+  // cicd-RV31 (security L1): `parked.by` is a label anyone can write (`park --by autonomy`), so rules 3 and the lift only
+  // act on a park this layer made: its `parked.key` names an auto-park entry for the task in the state file, which only
+  // the executor writes. A park without that proof (by hand, from before, or rolled out of the last KEEP entries) is
+  // never continued by itself: an `unproven` line says to continue it by hand.
+  const parkProven = (o) => {
+    const e = done.get(String(o?.parked?.key ?? ''));
+    return Boolean(e) && e.kind === 'auto-park' && e.task_id === o.id;
+  };
+
   // Rule 4 first: a hold that is about to end gives its files back only when they are free.
   for (const o of tasks) {
     const p = o?.parked;
     if (!p || typeof p !== 'object' || !p.to || !B.ACTIVE.has(o.status)) continue;
+    if (untouchable(o)) continue; // cicd-RV31 (security L2): a held or busy task (a receive or merge runs) is never touched
     const to = msOf(p.to);
     if (!Number.isFinite(to) || to > now + EXPIRE_LOOKAHEAD_MS) continue;
     const k = C.claimConflict(o, tasks);
@@ -168,16 +181,22 @@ function decideHold(queue, facts = {}) {
   for (const o of tasks) {
     if (o?.parked?.by !== AUTONOMY_BY) continue;
     if (o.status !== 'review') continue; // merged, cancelled, back to waiting: nothing to claim (fill and set own it)
+    if (untouchable(o)) continue; // cicd-RV31 (security L2): held, busy or external: left alone this pulse
+    const proven = parkProven(o);
     const at = msOf(o.parked.at);
     const resumedAt = msOf((Array.isArray(o.resumed) ? o.resumed.at(-1) : null)?.time);
     if (Number.isFinite(at) && Number.isFinite(resumedAt) && resumedAt >= at) {
-      actions.push({ kind: 'lift', taskId: o.id, reason: 'it was resumed after the park (resume checked the claim)' });
+      if (proven) actions.push({ kind: 'lift', taskId: o.id, reason: 'it was resumed after the park (resume checked the claim)' });
       continue;
     }
     if (o.parked.reclaim) continue; // continued already, waits for its files: fill takes it up (focus.js reclaimReady)
     const waitOn = (Array.isArray(o.parked.wait_on) ? o.parked.wait_on : []).map(String);
     const open = ownerWaits(o, { resolved, question });
     if (open.length || waitOn.some((id) => !resolved.has(id) && !id.includes('@'))) continue; // still waits on the owner
+    if (!proven) {
+      actions.push({ kind: 'unproven', taskId: o.id, reason: `parked.by ${AUTONOMY_BY}, but auto-transitions.json holds no auto-park entry for its parked.key` });
+      continue;
+    }
     const key = keyOf(o.id, waitOn.join(',') || 'wait', 'continue');
     const entry = done.get(key);
     if (entry) {
@@ -270,7 +289,8 @@ function applyHold(queue, actions, { now = new Date().toISOString() } = {}) {
     if (!o) continue;
     if (act.kind === 'park') {
       if (o.status !== 'review' || o.parked) continue;
-      o.parked = { by: AUTONOMY_BY, at: now, reason: act.reason, wait_on: [...act.waitOn] };
+      // `key` is the proof rule 3 reads back (the executor writes its auto-park state entry with the same key).
+      o.parked = { by: AUTONOMY_BY, at: now, reason: act.reason, wait_on: [...act.waitOn], key: act.key };
       done.push(act);
     } else if (act.kind === 'lift') {
       if (o.parked?.by !== AUTONOMY_BY) continue;
@@ -313,6 +333,8 @@ function holdLine(act, { cli = 'ravenseat', waits = [] } = {}) {
         ? `AUTO CONTINUE WAITS ${act.taskId}: answered, but ${w.text}; it stays parked with its files released, and ${cli} fill claims them again when ${w.with} is done.`
         : `AUTO CONTINUE ${act.taskId}: answered (${act.headSha}); continued, it claims its files again. Next: ${cli} show ${act.taskId}`;
     }
+    case 'unproven':
+      return `AUTO CONTINUE ${act.taskId}: answered, but not continued by itself: ${act.reason} (a park by hand, or one older than the state file). Continue it by hand: ${cli} show ${act.taskId}`;
     case 'lift':
       return `AUTO PARK LIFTED ${act.taskId}: ${act.reason}.`;
     case 'expire':

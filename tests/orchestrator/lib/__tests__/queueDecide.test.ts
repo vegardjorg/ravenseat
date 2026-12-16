@@ -270,11 +270,34 @@ describe('ravenseat decide --apply-recommended (IN-17)', () => {
     expect(applied.join('\n')).toContain('ravenseat resolve Q-1 --choice 2 --by owner');
   });
 
-  it('all except one', () => {
-    expect(tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5,T-9', '--except', 'T-5').code).toBe(0);
+  it('all except one, ending with what was applied and what is still open (OQ-PARTIAL-ECHO)', () => {
+    const r = tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5,T-9', '--except', 'T-5');
+    expect(r.code).toBe(0);
     expect(approved('T-5')).toBeNull();
     expect(resolvedIds()).toContain('Q-1');
     expect(qaOk('T-9')).toBe('owner');
+    const tail = r.out.trimEnd().split('\n').slice(-2);
+    expect(tail).toEqual(['Applied: Q-1, T-9', 'Still open: T-5 (Approve)']);
+  });
+
+  // OQ-GROUP: more than six items are grouped by theme in a table; the numbers stay the list's own.
+  it('a long list prints themes with a table, --full the cards; answers by number still map', () => {
+    const more = [30, 31, 32, 33, 34].map((n) => ({ id: `T-${n}`, title: `Proposal ${n}`, status: 'proposed', class: 'K', value: 3 }));
+    seedWith(...more);
+    const out = run('decide').split('\n');
+    expect(out.join('\n')).toContain('Waiting on you: 8 decisions');
+    const head = out.indexOf('Proposed tasks (6)');
+    expect(head).toBeGreaterThan(-1);
+    expect(out[head + 1]).toBe('  Recommendation for all 6: Approve');
+    expect(out[head + 2]).toMatch(/^ {2}Nr \| Id +\| What +\| Recommendation$/);
+    expect(out.some((l) => /^ {2}1 +\| Q-1 +\| Which vendor\? +\| Vendor B$/.test(l))).toBe(true);
+    expect(out.some((l) => l.startsWith('1. [Q-1] '))).toBe(false);
+    expect(out.join('\n')).toContain('decide --full');
+    expect(run('decide', '--full')).toContain('1. [Q-1] ');
+    run('decide');
+    const r = tryRun('decide', '--apply-recommended', '--ids', '1');
+    expect(r.code, r.out).toBe(0);
+    expect(resolvedIds()).toContain('Q-1');
   });
 
   it('refuses a question without a recommendation and applies nothing; --partial applies the rest', () => {
@@ -429,8 +452,20 @@ describe('ravenseat decide: the card fields (section 6.1 of plans/autonomi-nivaa
     expect(at('If you choose something else: Nothing changes, and it stays declined.')).toBeGreaterThan(at('APPROVE'));
   });
 
+  it('OQ-WHYNOW: a question with why_now prints "Why now:" right after the recommendation, and has whyNow in --json', () => {
+    seedQueue(folder, {
+      tasks: START_TASKS.map((t) => ({ domain: 'client', mission: 'x', ...t })),
+      extra: { question: { 'Q-1': { ...START_QUESTION['Q-1'], why_now: 'T-1 and T-2 stand still until it is answered.' } } },
+    });
+    expect(JSON.parse(run('decide', '--json')).items[0].whyNow).toBe('T-1 and T-2 stand still until it is answered.');
+    const out = run('decide').split('\n');
+    const rec = out.indexOf('   Recommendation: Vendor B');
+    expect(out[rec + 1]).toBe('   Why now: T-1 and T-2 stand still until it is answered.');
+  });
+
   it('an old post prints no category and no consequence lines', () => {
     const out = run('decide');
+    expect(out).not.toContain('Why now:');
     expect(out).not.toContain('Category:');
     expect(out.split('\n').filter((l) => l.includes('If you follow the recommendation')).length).toBe(2); // the two machine cards (approval, QA check) only
   });

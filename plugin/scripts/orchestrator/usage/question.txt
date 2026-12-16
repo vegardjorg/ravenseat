@@ -13,5 +13,7 @@ node scripts/orchestrator/queue.mjs question <id> --text "..." [--type question|
                                                                (at most 600), --if-yes and --if-no (at most 300 each,
                                                                not the same) and --recommendation (one of the
                                                                choices); condition, lawyer and owner-task need none)
+     [--why-now "..."]                                         (optional: why it is asked now, at most 300; decide
+                                                               shows it after the recommendation)
 node scripts/orchestrator/queue.mjs question --file <json>         ({ "<id>": { type, text, category, context, if_yes, if_no,
                                                                recommendation, source?, choices? } }; all or nothing)

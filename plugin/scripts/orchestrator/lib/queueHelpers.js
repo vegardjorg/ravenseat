@@ -370,7 +370,7 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     const SN = require('./scopeNotes.js');
     const setupSN = SN.setupOf(config);
     const reason = setupSN.driftGap
-      ? SN.driftGapReason(SN.driftFacts(changedPaths, o, { migrations: config?.migrations ?? null }), setupSN)
+      ? SN.driftGapReason(SN.driftFacts(changedPaths, o, { migrations: config?.migrations ?? null, added: SN.addedPaths?.(diff) }), setupSN)
       : null;
     if (reason && !blocked('reviewer-gap')) {
       const there = out.find((x) => x.type === 'reviewer-gap');

@@ -114,6 +114,8 @@ function showSettings() {
   }
   const wanted = category?.toLowerCase();
   const isCategory = !!wanted && view.categories.some((c) => c.id === wanted || c.title.toLowerCase().startsWith(wanted));
+  const getKey = a.slice(1).filter((x) => !x.startsWith('--'))[1];
+  if (category === 'get' && getKey) die(`There is no "settings get": use ${CLI} settings ${getKey} (one setting in full).`);
   if (category && !isCategory) {
     // The start of a key (`settings learning.`) lists those rows; anything else names the nearest keys and exits 1.
     if (SV().matchKeys(category, R().PUBLIC_SETTINGS).length) {

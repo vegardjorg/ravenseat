@@ -4,7 +4,7 @@
 // Part of the settings registry (SPLIT-1): lib/settingsRegistry.js puts the area files together, in the order of
 // AREAS there, into SETTINGS. A new row goes into the area file of its category, inside the section of that category,
 // with its "Friction:" comment, as row(key, category, type, title, explanation, options) from ./rowKit.js; its default
-// goes into lib/queueConfig.js STANDARD and its table row into plugin/docs/queue.md. A `requires` goes into
+// goes into lib/queueConfig.js STANDARD and its table row into plugin/docs/queue/configuration.md. A `requires` goes into
 // ./requires.js. The row's place in this list is its place on the board and in `ravenseat settings`.
 //
 // Used by: lib/settingsRegistry.js.

@@ -99,8 +99,14 @@ function approve(queue, ids, now = new Date().toISOString()) {
 const QUESTION_TYPES = ['question', 'condition', 'lawyer', 'owner-task'];
 const QUESTION_FIELD = new Set([
   'type', 'text', 'recommendation', 'context', 'source', 'choices', 'after', 'added_at', 'category', 'if_yes', 'if_no',
-  'no_recommendation_reason',
+  'no_recommendation_reason', 'why_now',
 ]);
+/**
+ * `why_now` (optional, OQ-WHYNOW): one line on why the owner is asked now and not later (what stands still meanwhile).
+ * `ravenseat decide` shows it after the recommendation. Never required, so an old post and a question without it work
+ * as before; it can be replaced or cleared like `source`.
+ */
+const WHY_NOW_MAX = 300;
 /**
  * `no_recommendation_reason` (audit gap 5): why a question has no recommendation, for a question that has none by design
  * (the plan post-check: only the owner can judge the result). The board, `decide` and the CLI show "No recommendation:
@@ -334,6 +340,8 @@ function setQuestion(queue, input, now = new Date().toISOString(), { strict = fa
       if (v != null && (typeof v !== 'string' || v.length > QUESTION_MAX_TEXT))
         f.push(`${k} must be text (at most ${QUESTION_MAX_TEXT} characters)`);
     }
+    if (s.why_now != null && (typeof s.why_now !== 'string' || s.why_now.length > WHY_NOW_MAX))
+      f.push(`why_now must be at most ${WHY_NOW_MAX} characters of text`);
     if (s.choices != null) f.push(...choicesError(s.choices));
     if (s.after != null) f.push(...afterError(s.after));
     for (const k of CARD_KEEP) {
@@ -351,7 +359,7 @@ function setQuestion(queue, input, now = new Date().toISOString(), { strict = fa
       continue;
     }
     const fresh = { type, text: text.trim() };
-    for (const k of ['recommendation', 'context', 'source', 'category', 'if_yes', 'if_no', 'no_recommendation_reason']) {
+    for (const k of ['recommendation', 'context', 'source', 'category', 'if_yes', 'if_no', 'no_recommendation_reason', 'why_now']) {
       const v = s[k] !== undefined ? s[k] : previous[k];
       if (typeof v === 'string' && v.trim()) fresh[k] = v.trim();
     }
@@ -520,6 +528,8 @@ function questionOverview(queue) {
         if_no: q?.if_no ?? null,
         // Why there is no recommendation (audit gap 5), or null.
         no_recommendation_reason: q?.no_recommendation_reason ?? null,
+        // Why the owner is asked now (OQ-WHYNOW, optional), or null.
+        why_now: q?.why_now ?? null,
         resolved: resolved.has(sp),
         answer: queue.resolutions?.[sp]?.answer ?? null,
         tasks: waiting.get(sp) ?? [],

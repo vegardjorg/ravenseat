@@ -983,7 +983,8 @@ function agentTypeLines(list, label, { max = 12 } = {}) {
 // fix rounds by their own setting value (a Sonnet fix round inside an Opus task), and per reviewer type and value the
 // findings per review and the defects after merge in the tasks it reviewed (a reviewer that misses things shows there).
 // The value is read from each agent's own time log rows (the `model` field, or any row field via `key`), never from
-// the config, so a per-task override counts right. Display only.
+// the config, so a per-task override counts right. Display only. TIMELOG-FIELDS-1: the rows carry `effort`,
+// `compaction_window` and `cache_ttl` when known (lib/timeCost.js rowSettings), so `--split effort` has data.
 
 /** The value no row recorded. */
 const UNRECORDED = 'unrecorded';
@@ -1418,13 +1419,13 @@ function analyzeWaste(lines) {
       if (e.notification) {
         const t = e.text;
         const id = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(t)?.[1];
-        if (id && /exit code 75\b|\(exit 75\)/i.test(t)) exit75.set(id, { at: e.at, bg: true });
+        if (id && (/exit code 75\b|\(exit 75\)/i.test(t) || /^RUNNING: .* Next: /m.test(t))) exit75.set(id, { at: e.at, bg: true });
       }
       if (!res.length && !e.meta && !e.notification && !e.compactSummary && !E.isSystemMessage(e.text) && e.text.trim()) human++;
     }
   }
   for (const [id, r] of results)
-    if (r.isError && /exit code 75\b/i.test(r.text) && ids.has(id) && !exit75.has(id)) exit75.set(id, { at: r.at, bg: false });
+    if (ids.has(id) && !exit75.has(id) && ((r.isError && /exit code 75\b/i.test(r.text)) || /^RUNNING: .* Next: /m.test(r.text))) exit75.set(id, { at: r.at, bg: false });
 
   const list = [...rounds.values()].sort((a, b) => a.order - b.order);
   const waste = Object.fromEntries(WASTE_CATEGORIES.map((k) => [k, { rounds: 0, cacheRead: 0 }]));

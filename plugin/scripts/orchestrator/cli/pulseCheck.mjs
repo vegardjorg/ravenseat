@@ -138,6 +138,7 @@ import { inspectionDue } from './inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from './merge.mjs';
 import { autoThreshold, batchDecision } from './merge/batchSlotLine.mjs';
 import { roundQuestions } from './merge/receive.mjs';
+import { trackBranchHere } from './taskEdit.mjs';
 import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, logTime, measureLoad, readTimeLog, taskAgents, trackReport } from './tracks.mjs';
 
 const SW = require('./lib/stuckSweep.js');
@@ -988,6 +989,19 @@ function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidence
 const AU = require('./lib/autonomy.js');
 
 /**
+ * Whether this pulse-check runs from a track worktree (its cwd is on `<branchPrefix><id>`). The autonomy steps that
+ * write the queue through a spawned command (cwd MAIN_TREE: the command's own track check never sees the caller) do
+ * nothing then (cicd-RV30). Never throws: a cwd git cannot read is no track worktree.
+ */
+function fromTrackWorktree() {
+  try {
+    return Boolean(trackBranchHere());
+  } catch {
+    return false; // error-ignored: not a git tree, so not a track worktree
+  }
+}
+
+/**
  * The executor of lib/autonomy.js decide for transition #1: with autonomy.transitions safe or full, a DONE delivery
  * whose RESULT head= is its branch tip is received by the pulse itself, as a wait-mode run of the same `receive` the
  * RECEIVE line names (sweepDeps startRun: the orchestrator's own `receive <id>` attaches to it). The key is written to
@@ -999,6 +1013,7 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
   const none = { lines: [], hide: new Set() };
   const mode = AU.modeOf(CONFIG);
   if (mode === 'off' || !found.length) return none;
+  if (fromTrackWorktree()) return { ...none, lines: ['(auto receive: pulse-check runs in a track worktree; the RECEIVE lines stay)'] };
   try {
     if (!AU.takeLock(FOLDER, { now })) return { ...none, lines: ['(auto receive: another pulse holds auto-transitions.lock; the RECEIVE lines stay)'] };
     try {
@@ -1026,21 +1041,24 @@ function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', now = Da
           continue;
         }
         if (act.kind !== 'receive') continue; // skip: never automatic, the RECEIVE line stays as today
-        const entry = AU.entryFor(act, { now, base: baseHead() });
-        entries = AU.withEntry(entries, entry);
-        AU.writeState(FOLDER, entries); // before the start: the key's one attempt
-        try {
-          const run = (deps ?? sweepDeps()).startRun('receive', [act.taskId, ...withScratch]);
-          entries = AU.withEntry(entries, { ...entry, run: run?.id ?? null });
-          AU.writeState(FOLDER, entries);
+        // The key goes to the state before the start (AU.attemptOnce): one attempt, a failed start is not tried again.
+        let run = null;
+        const res = AU.attemptOnce(
+          entries,
+          AU.entryFor(act, { now, base: baseHead() }),
+          () => {
+            run = (deps ?? sweepDeps()).startRun('receive', [act.taskId, ...withScratch]);
+            return { run: run?.id ?? null };
+          },
+          (s) => AU.writeState(FOLDER, s),
+        );
+        entries = res.entries;
+        if (res.ok) {
           hide.add(act.taskId);
           lines.push(`AUTO RECEIVE ${act.taskId}: receive started at head ${short} (run ${run?.id ?? '?'}, autonomy.transitions ${mode}); its RUN line brings the result.`);
           logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: 'started', kind: 'auto-receive', task: act.taskId, head: act.headSha, run: run?.id ?? null }]);
-        } catch (e) {
-          const why = String(e?.message ?? e).split('\n')[0];
-          entries = AU.withEntry(entries, { ...entry, status: 'failed', error: why });
-          AU.writeState(FOLDER, entries);
-          lines.push(`AUTO RECEIVE ${act.taskId}: the receive could not be started (${why}); not tried again on this head, its RECEIVE line stays.`);
+        } else {
+          lines.push(`AUTO RECEIVE ${act.taskId}: the receive could not be started (${res.error}); not tried again on this head, its RECEIVE line stays.`);
         }
       }
       return { lines, hide };
@@ -1072,6 +1090,9 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
   if (mode === 'off') return none;
   const candidates = (queue.tasks ?? []).filter((o) => o.status === 'review' && Array.isArray(o.review_reviewers) && o.review_reviewers.length);
   if (!candidates.length) return none;
+  // cicd-RV30 (security L1): the spawned review-item runs in MAIN_TREE, so its own "not from a track worktree" guard
+  // never sees the caller; a pulse-check run from a track worktree closes no item by itself.
+  if (fromTrackWorktree()) return { ...none, lines: ['(auto defer: pulse-check runs in a track worktree; nothing is deferred from there)'] };
   const entry = path.join(HERE, 'ravenseat.mjs');
   const d = {
     tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
@@ -1088,11 +1109,12 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
       const memory = AU.readState(FOLDER);
       if (memory == null) return { ...none, lines: [`(auto defer: ${AU.STATE_FILE} in ${FOLDER} does not parse, so nothing is deferred by itself)`] };
       const done = new Set(memory.map((e) => e?.idempotency_key));
-      // The tip first: a handled key needs no transcript read (the NOOP of every later pulse on that tip is cheap).
+      // The tip first: a handled key needs no transcript read (the NOOP of every later pulse on that tip is cheap), and
+      // neither does a task the cheap checks skip anyway (cicd-RV30: AU.deferPrecheck, the same reason decideDefer gives).
       const reviews = candidates.map((o) => {
         const tip = d.tip(o);
         const handled = tip && done.has(AU.keyOf(o.id, String(tip).toLowerCase(), 'defer'));
-        return { id: o.id, tip, reports: handled ? [] : d.reports(o) };
+        return { id: o.id, tip, reports: handled || AU.deferPrecheck(o, tip) ? [] : d.reports(o) };
       });
       const actions = AU.decideDefer(queue, { mode, reviews, memory, cfg: CONFIG });
       const lines = [];
@@ -1106,28 +1128,26 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
           continue;
         }
         if (act.kind !== 'defer') continue; // skip: never automatic; the review items stay for the orchestrator
-        const e0 = AU.entryFor(act, { now, base: baseHead() });
-        entries = AU.withEntry(entries, { ...e0, items: act.keys });
-        AU.writeState(FOLDER, entries); // before the call: the key's one attempt
+        // The key goes to the state before the call (AU.attemptOnce): one attempt per key.
         let r;
-        try {
-          r = d.run(['review-item', act.taskId, '--defer-all-L']);
-        } catch (e) {
-          r = { code: 1, out: String(e?.message ?? e) };
-        }
-        const ok = r.code === 0;
-        const outLines = String(r.out ?? '').split(/\r?\n/).filter(Boolean);
-        const said = outLines.find((l) => l.includes('placed in')) ?? outLines.at(-1);
-        const first = said ? [said] : [];
-        entries = AU.withEntry(entries, { ...e0, items: act.keys, status: ok ? 'done' : 'failed', ...(ok ? {} : { error: (first.at(-1) ?? `exit ${r.code}`).slice(0, 300) }) });
-        AU.writeState(FOLDER, entries);
+        const res = AU.attemptOnce(
+          entries,
+          { ...AU.entryFor(act, { now, base: baseHead() }), items: act.keys },
+          () => {
+            r = d.run(['review-item', act.taskId, '--defer-all-L']);
+            return AU.deferOutcome(r).patch;
+          },
+          (s) => AU.writeState(FOLDER, s),
+        );
+        entries = res.entries;
+        const said = AU.deferOutcome(r ?? { code: 1, out: res.error ?? '' }).said;
         acted.push(act.taskId);
         lines.push(
-          ok
-            ? `AUTO DEFER ${act.taskId}: ${CLI} review-item ${act.taskId} --defer-all-L at head ${short} (autonomy.transitions ${mode}): ${first.at(-1) ?? 'done'}`
-            : `AUTO DEFER ${act.taskId}: review-item --defer-all-L failed (exit ${r.code}): ${first.at(-1) ?? ''}; not tried again on this head, the items stay open.`,
+          res.ok
+            ? `AUTO DEFER ${act.taskId}: ${CLI} review-item ${act.taskId} --defer-all-L at head ${short} (autonomy.transitions ${mode}): ${said || 'done'}`
+            : `AUTO DEFER ${act.taskId}: review-item --defer-all-L ${r?.code === 0 ? 'moved nothing' : `failed (exit ${r?.code ?? 1})`}: ${said}; not tried again on this head, the items stay open.`,
         );
-        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: ok ? 'done' : 'failed', kind: 'auto-defer-l', task: act.taskId, head: act.headSha, items: act.keys }]);
+        logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: res.ok ? 'done' : 'failed', kind: 'auto-defer-l', task: act.taskId, head: act.headSha, items: act.keys }]);
       }
       return { lines, quiet, acted };
     } finally {
@@ -1140,9 +1160,6 @@ function autoDeferStep(queue, { now = Date.now(), deps = null } = {}) {
 
 // ---- Auto fix round 1 (GATE-AUTO-FIXPREP, PL-AUTONOMY-1 step 6; lib/autonomy.js decideFix) -----------------------
 
-/** How far the receive log's time may lie from the red record's (the record is written right after the run). */
-const FIX_LOG_SLACK_MS = 2 * 60 * 1000;
-
 /**
  * The red command's own output from the red receive's gates.mjs log (gates-receive-<id>.log beside gates-<id>.md, the
  * file receive wrote), or null: no log, a log from another run (its time outside the red run's window), or no section
@@ -1153,10 +1170,7 @@ function redOutput(o, command) {
   if (!g.file || !command) return null;
   try {
     const file = path.join(path.dirname(g.file), `gates-receive-${o.id}.log`);
-    const at = Date.parse(g.at ?? '');
-    const took = Number.isFinite(g.duration_s) ? g.duration_s * 1000 : 0;
-    const mtime = fs.statSync(file).mtimeMs;
-    if (!Number.isFinite(at) || mtime > at + FIX_LOG_SLACK_MS || mtime < at - took - FIX_LOG_SLACK_MS) return null;
+    if (!AU.logInWindow(fs.statSync(file).mtimeMs, g)) return null; // a log from another run
     return AU.commandSection(fs.readFileSync(file, 'utf8'), command);
   } catch {
     return null; // error-ignored: no output, so the failing files are not known (no automatic round)
@@ -1204,8 +1218,7 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
         const failed = Array.isArray(entry?.failed) && entry.failed.length === 1 ? entry.failed[0] : null;
         const text = failed ? d.output(o, failed) : null;
         const scratch = o.scratchpad ? path.resolve(o.scratchpad) : null;
-        const name = (o.resumed ?? []).at(-1)?.mode === 'continue' ? `fix-${o.id}-r1.md` : `prompt-${o.id}-r1.md`;
-        const file = scratch ? path.join(scratch, name) : null;
+        const file = scratch ? path.join(scratch, AU.fixRoundFile(o)) : null;
         return {
           id: o.id,
           tip: d.tip(o),
@@ -1296,6 +1309,7 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
   const none = { items: [], lines: [], quiet: [], changed: false };
   const mode = AU.modeOf(CONFIG);
   if (mode === 'off') return none;
+  if (fromTrackWorktree()) return { ...none, lines: ['(auto hold: pulse-check runs in a track worktree; nothing is parked or resumed from there)'] };
   // The time log rows (for a reviewer that still runs, reviewHold.js reviewersRun), read only with the switch on.
   let reviewRows = null;
   try {
@@ -1360,19 +1374,23 @@ function autoHoldStep(queue, { heldIds = new Set(), scratch = '<scratchpad>', ro
           if (l) quiet.push(l);
           continue;
         }
-        const e0 = AU.entryFor(act, { now, base: baseHead() });
-        state = AU.withEntry(state, e0);
-        AU.writeState(FOLDER, state); // before the run: the key's one attempt
-        let r;
-        try {
-          r = d.run(['resume', act.taskId, '--reason', 'context', ...withScratch]);
-        } catch (e) {
-          r = { code: 1, out: String(e?.message ?? e) };
-        }
-        const ok = r.code === 0;
-        const said = String(r.out ?? '').split(/\r?\n/).filter(Boolean).at(-1) ?? '';
-        state = AU.withEntry(state, { ...e0, status: ok ? 'done' : 'failed', ...(ok ? {} : { error: said.slice(0, 300) }) });
-        AU.writeState(FOLDER, state);
+        // The key goes to the state before the run (AU.attemptOnce): one attempt per key.
+        let said = '';
+        const r = { code: 1 };
+        const res = AU.attemptOnce(
+          state,
+          AU.entryFor(act, { now, base: baseHead() }),
+          () => {
+            const out = d.run(['resume', act.taskId, '--reason', 'context', ...withScratch]);
+            r.code = Number.isInteger(out?.code) ? out.code : 1;
+            said = String(out?.out ?? '').split(/\r?\n/).filter(Boolean).at(-1) ?? '';
+            return r.code === 0 ? { status: 'done' } : { status: 'failed', error: said.slice(0, 300) || `exit ${r.code}` };
+          },
+          (s) => AU.writeState(FOLDER, s),
+        );
+        state = res.entries;
+        const ok = res.ok;
+        if (!said) said = res.error ?? '';
         changed = changed || ok;
         if (ok) items.push(`${AH.holdLine(act, { cli: CLI })} ran (autonomy.transitions ${mode}): ${said}`);
         else lines.push(`AUTO RESUME ${act.taskId}: ${CLI} resume ${act.taskId} --reason context failed (exit ${r.code}): ${said}; not tried again for this merge, its claims stay released.`);
