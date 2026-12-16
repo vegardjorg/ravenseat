@@ -1,0 +1,1 @@
+Hardened: an override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
