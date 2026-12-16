@@ -83,7 +83,7 @@ function checkPath(raw) {
 
 /**
  * The WIRE lines in a report. `WIRE none` (or n/a, -) is no item.
- * @returns {{ items: { file: string|null, text: string, invalid?: string }[], lines: number }}
+ * @returns {{ items: { file: string|null, text: string, full?: string, long?: true, invalid?: string }[], lines: number }}
  */
 function parseWiring(text) {
   const items = [];
@@ -108,8 +108,11 @@ function parseWiring(text) {
     else {
       // WIRE-BATCH-1: the whole description as written (control characters out, never collapsed or cut below MAX_FULL),
       // when the one-line text differs from it, so an apply never has to read the report again.
+      // KS-S28 (review WIRE-BATCH-1 gap#1 L1): over MAX_FULL there is no whole text here; `long` tells mergeItems not to
+      // store the cut display text as `full`, so an apply reads the report or refuses, never a cut edit.
       const whole = fullText(body.slice(bar + 1));
-      items.push(whole && whole !== what ? { file: checked.file, text: what, full: whole } : { file: checked.file, text: what });
+      if (!whole && what) items.push({ file: checked.file, text: what, long: true });
+      else items.push(whole && whole !== what ? { file: checked.file, text: what, full: whole } : { file: checked.file, text: what });
     }
   }
   if (lines > MAX_ITEMS)
@@ -149,7 +152,8 @@ function mergeItems(existing, parsed, { now, source = 'report' } = {}) {
       file: p.file ?? null,
       text: p.text,
       // WIRE-BATCH-1: the whole text, stored on every item with a file (lib/wiringApply.js descriptionOf reads it first).
-      ...(p.file ? { full: typeof p.full === 'string' ? p.full : p.text } : {}),
+      // A line over MAX_FULL (`long`) gets none: its `text` is cut, and a cut `full` would be applied as if whole.
+      ...(p.file && !p.long ? { full: typeof p.full === 'string' ? p.full : p.text } : {}),
       ...(p.invalid ? { invalid: p.invalid } : {}),
       status: 'open',
       added: now,
