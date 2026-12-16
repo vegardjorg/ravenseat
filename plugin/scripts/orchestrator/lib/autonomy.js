@@ -60,6 +60,10 @@
 // partial, park a review task that waits on the owner and blocks others by its files, continue it on the answer, and
 // extend a hold whose files are held elsewhere. Its entries use the kinds in ENTRY_KIND below.
 //
+// AUTONOMY-FINISH-1: freshQueue (the steps after one that changed queue.json read it again) and receiveFinish (an
+// automatic receive's final state: completed, failed or lost, with receive's reviewer lines or READY TO MERGE lifted
+// into the pulse only on a clean exit 0; every doubt keeps the RUN line). Pure.
+//
 // Used by cli/pulseCheck.mjs (autoReceiveStep, autoDeferStep and autoFixStep, the executors) and lib/wiringApply.js autoWireStep. Tested in
 // tests/orchestrator/lib/__tests__/autonomy.test.ts (transition #4: autonomyFix.test.ts) and (the pulse end to end) tests/orchestrator/__tests__/
 // reviewItemsFlow.test.ts ("GATE-AUTO-DEFER").
@@ -82,6 +86,9 @@ const LOCK_STALE_MS = 60_000;
 const GATES_OK = new Set(['TARGETED', 'OK']);
 const SHORT_SHA = /^[0-9a-f]{7,64}$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** The two receive skips of a delivery that passed every check (lib/autonomyLog.js usageCounters counts it eligible). */
+const RECEIVE_CLAIMED = 'a receive runs or is claimed for it already';
+const ONE_PER_PULSE = 'one automatic receive per pulse; the next pulse takes it';
 
 /** autonomy.transitions from the resolved config: off unless it is exactly one of MODES. */
 function modeOf(config) {
@@ -159,11 +166,11 @@ function decide(queue, facts = {}) {
       continue;
     }
     if (receiving.has(taskId)) {
-      actions.push({ kind: 'skip', taskId, reason: 'a receive runs or is claimed for it already' });
+      actions.push({ kind: 'skip', taskId, reason: RECEIVE_CLAIMED });
       continue;
     }
     if (starts >= maxStarts) {
-      actions.push({ kind: 'skip', taskId, reason: 'one automatic receive per pulse; the next pulse takes it' });
+      actions.push({ kind: 'skip', taskId, reason: ONE_PER_PULSE });
       continue;
     }
     starts += 1;
@@ -600,6 +607,92 @@ function trackWorktreeVerdict({ trackBranch = null, head = '', gitDir = '', comm
   return norm(gitDir) !== norm(commonDir);
 }
 
+// ---- AUTONOMY-FINISH-1: a fresh queue after a step that changed it, and the end of an automatic receive ----------
+
+/**
+ * The queue the next automatic steps of one pulse read: `current` when the step before changed nothing, else read()
+ * again (autoDeferStep runs `review-item --defer-all-L`, which edits queue.json, so autoFixStep and autoBatchStep must
+ * not act on the copy read before it). null when the read throws or gives no task list: the caller then acts on
+ * nothing more this pulse (fail closed). Pure apart from calling read.
+ * @param {boolean} changed
+ * @param {object} current
+ * @param {() => object} read
+ * @returns {object|null}
+ */
+function freshQueue(changed, current, read) {
+  if (!changed) return current;
+  try {
+    const q = read();
+    return q && Array.isArray(q.tasks) ? q : null;
+  } catch {
+    return null; // error-ignored: null is the answer (nothing more automatic this pulse)
+  }
+}
+
+/** The final states of an automatic receive entry; 'started' is the only state that is not final. */
+const RECEIVE_FINAL = Object.freeze(['completed', 'failed', 'lost']);
+
+/** The lines of a receive's output that tell the orchestrator which reviewers to start (receiveRecord.mjs). */
+const REVIEWER_LINE = [/^Start these in the SAME turn:/, /^\s+subagent_type=/, /^Antigravity dispatch intent /, /^Review signal: /, /^Helper agent /, /^Light review: /];
+/** receiveRecord.mjs's merge line (never printed for a PARTIAL delivery). */
+const MERGE_LINE = /^Merge \((?:after an approved review, )?from Bash\): /;
+
+/** The reviewer lines and the merge line of a receive's output. Pure. */
+function liftReceiveLines(text) {
+  const reviewers = [];
+  let merge = null;
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, '');
+    if (!line) continue;
+    if (REVIEWER_LINE.some((re) => re.test(line))) reviewers.push(line);
+    else if (MERGE_LINE.test(line)) merge = line.trim();
+  }
+  // A SAME-turn header with no agent under it starts nothing: not a reviewer line on its own.
+  const agents = reviewers.filter((l) => !/^Start these in the SAME turn:/.test(l));
+  return { reviewers: agents.length ? reviewers : [], merge };
+}
+
+/**
+ * How an automatic receive entry ends (AUTONOMY-FINISH-1), or null while it is not over (still running, or not an
+ * auto-receive entry in state 'started'). `run` is lib/waitMode.js runState of the entry's run ({ missing } | { done,
+ * exit, timedOut } | { running } | { lost }); `text` the run's stdout (null when it could not be read); `task` the task
+ * as the queue holds it now. Returns { patch, line, lift, show, kind }:
+ *   patch  the entry's final fields (status completed | failed | lost, finished_at, exit)
+ *   line   the one pulse item naming the end; `lift` the reviewer lines that follow it
+ *   display  true when the line is for display only (the output was read already, `read`: nothing is lifted twice)
+ *   show   true only when the output's instruction is in the pulse (reviewer lines or READY TO MERGE): the caller then
+ *          marks the output read (.shown.json), after the pulse is printed; otherwise the RUN line and --wait stay.
+ * Every doubt (an output not read, no reviewer and no merge line, an open block, a task not in review) is completed
+ * without show, so the orchestrator reads the run itself. A failed or lost run is final too: never tried again. Pure.
+ */
+function receiveFinish(entry, run, { text = null, read = false, task = null, cli = 'ravenseat', now = Date.now() } = {}) {
+  if (!entry || entry.kind !== ENTRY_KIND.receive || entry.status !== 'started') return null;
+  if (run?.running) return null;
+  const id = entry.task_id;
+  const runId = entry.run;
+  const short = String(entry.head_sha ?? '').slice(0, 12);
+  const at = new Date(now).toISOString();
+  const wait = runId ? ` Next: ${cli} receive --wait ${runId} reads its output, or ${cli} receive ${id} by hand.` : ` Next: ${cli} receive ${id} by hand.`;
+  const end = (status, line, extra = {}) => ({ patch: { status, finished_at: at, exit: run?.exit ?? null }, line, lift: [], show: false, display: false, kind: status, ...extra });
+  if (!runId || run?.missing) return end('lost', `AUTO RECEIVE ${id}: the receive run ${runId ?? '(no run id)'} at head ${short} is gone without a result; not tried again on this head.${wait}`);
+  if (run?.lost) return end('lost', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} ended without a result (lost); not tried again on this head.${wait}`);
+  if (!run?.done) return end('lost', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} has no readable state; not tried again on this head.${wait}`);
+  if (run.exit !== 0)
+    return end('failed', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} failed (exit ${run.exit}${run.timedOut ? ', timed out' : ''}); not tried again on this head.${wait}`);
+  const doubt = (why) => end('completed', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} finished (exit 0), ${why}.${wait}`);
+  // Its output was read already (receive --wait): completed, a display line only, nothing lifted twice.
+  if (read) return end('completed', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} finished (exit 0); its output was read already.`, { display: true });
+  if (text == null) return doubt('but its output could not be read');
+  const block = openBlock(task);
+  if (block) return doubt(`but the task has an open block (${block.code ?? 'block'})`);
+  if (task?.status !== 'review') return doubt(`but the task is ${task?.status ?? 'not in the queue'}, not in review`);
+  const { reviewers, merge } = liftReceiveLines(text);
+  if (reviewers.length)
+    return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); start the reviewers:`, { lift: reviewers, show: true });
+  if (merge) return end('completed', `READY TO MERGE ${id}: received at head ${short} (run ${runId}), no reviewer to start. ${merge}`, { show: true });
+  return doubt('but its output names neither reviewers nor a merge');
+}
+
 // ---- The state file and its short lock (I/O; decide above never calls these) ----------------------------------
 
 const stateFile = (folder) => path.join(folder, STATE_FILE);
@@ -838,4 +931,10 @@ module.exports = {
   moveAsideIfStale,
   releaseLock,
   trackWorktreeVerdict,
+  RECEIVE_CLAIMED,
+  ONE_PER_PULSE,
+  freshQueue,
+  RECEIVE_FINAL,
+  liftReceiveLines,
+  receiveFinish,
 };

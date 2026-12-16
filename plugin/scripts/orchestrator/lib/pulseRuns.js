@@ -14,6 +14,8 @@
 //   runList        TOKEN-6: every run (running, finished, lost) with its age and whether its output is unread, for
 //                  `ravenseat status --runs` (lib/statusView.js); reads output sizes only, never the text.
 //   gateLanes      TOKEN-6: every lane of the machine queue and the evidence lock, for `ravenseat status --gates`.
+//   runOutput      AUTONOMY-FINISH-1: a finished run's stdout and output sizes (the pulse lifts an auto receive's lines).
+//   markShown      AUTONOMY-FINISH-1: marks that output read (<id>.shown.json), only after the pulse printed it.
 // The said memory is kept out of the runs folder, whose housekeeping (waitMode.sweep) reads every `<word>-<id>.json`
 // there as a run.
 //
@@ -276,6 +278,63 @@ function gateLanes({ onError = null, now = Date.now() } = {}) {
   }
 }
 
+/** The largest stdout runOutput reads (a receive prints a few KB; more is read as "not read", fail closed). */
+const OUTPUT_MAX = 1024 * 1024;
+
+/**
+ * AUTONOMY-FINISH-1: a finished run's stdout and the sizes of its output files, for the pulse that lifts an automatic
+ * receive's reviewer lines: { text, out, err }. text is null when the file cannot be read or is over OUTPUT_MAX.
+ */
+function runOutput(dataFolder, id) {
+  const folder = require('./waitMode.js').runsFolder(dataFolder);
+  const size = (p) => {
+    try {
+      return fs.statSync(p).size;
+    } catch {
+      return 0;
+    }
+  };
+  const out = size(path.join(folder, `${id}.out`));
+  const err = size(path.join(folder, `${id}.err`));
+  let text = null;
+  try {
+    if (out <= OUTPUT_MAX) text = fs.readFileSync(path.join(folder, `${id}.out`), 'utf8');
+  } catch {
+    text = null; // error-ignored: not read, so nothing is lifted (the RUN line stays)
+  }
+  // Read already (`receive --wait`, or the orchestrator's own receive attached to the run): its shown offsets cover both.
+  let read = false;
+  try {
+    const shown = JSON.parse(fs.readFileSync(path.join(folder, `${id}.shown.json`), 'utf8'));
+    read = Number(shown?.out) >= out && Number(shown?.err) >= err;
+  } catch {
+    read = false; // error-ignored: never shown
+  }
+  return { text, out, err, read };
+}
+
+/**
+ * AUTONOMY-FINISH-1: marks a run's output read up to `out` and `err` bytes (<id>.shown.json, the offsets
+ * `receive --wait` keeps; an offset already further is kept). Called only after the pulse printed what it lifted.
+ * Never throws: a lost write means the RUN line once more.
+ */
+function markShown(dataFolder, id, { out = 0, err = 0 } = {}) {
+  try {
+    const file = path.join(require('./waitMode.js').runsFolder(dataFolder), `${id}.shown.json`);
+    let before = {};
+    try {
+      before = JSON.parse(fs.readFileSync(file, 'utf8')) ?? {};
+    } catch {
+      before = {}; // error-ignored: never shown before
+    }
+    const value = { out: Math.max(Number(out) || 0, Number(before.out) || 0), err: Math.max(Number(err) || 0, Number(before.err) || 0) };
+    require('./store/fileBackend.js').writeText(file, JSON.stringify(value), { mkdir: false });
+    return true;
+  } catch {
+    return false; // error-ignored: the next pulse says the RUN line once more
+  }
+}
+
 /**
  * EVLOCK-FAIR-1: the project's evidence-lock root (lib/gateEvidence.js lockRoot of the store in the data folder), the
  * one gates.mjs waits for; null when the data folder cannot be found.
@@ -289,4 +348,4 @@ function evidenceLockRoot() {
   }
 }
 
-module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot, evidenceLockRoot, runList, gateLanes };
+module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot, evidenceLockRoot, runList, gateLanes, OUTPUT_MAX, runOutput, markShown };

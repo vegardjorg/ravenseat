@@ -13,6 +13,10 @@
 // reason): the same decline on the next pulse is the same fact, so it adds no line and prints nothing. An act is always
 // written. Writing never stops a pulse: recordDecisions catches every error and gives one line back.
 //
+// AUTONOMY-FINISH-1: an automatic receive's end is a row too (kind completed, failed or lost, once per entry), and
+// `ravenseat autonomy` counts per step: eligible, automatically started, automatically completed, manual before
+// automatic, skipped by reason and failed (usageCounters).
+//
 // The pulse prints `AUTO SKIP <id> (<step>): <reason>` for a new skip only (once per task, head, step and reason).
 //
 // Read by cli/autonomy.mjs (`ravenseat autonomy`). Written by cli/pulseCheck.mjs (the executors note their decisions).
@@ -183,6 +187,81 @@ function formatRow(r) {
   return `${r.time} ${r.step} ${String(r.kind).toUpperCase()} ${r.task || '-'}${head}${what ? `: ${what}` : ''}${r.session ? ` [${r.session}]` : ''}`;
 }
 
+/** The kinds that end an automatic attempt (AUTONOMY-FINISH-1: an auto-receive run's final state). */
+const ENDS = new Set(['completed', 'failed', 'lost']);
+
+/** A skip reason with its shas and numbers taken out, so the same reason on other tasks counts as one. Pure. */
+function reasonClass(reason) {
+  return String(reason ?? 'no reason given')
+    .replace(/\b[0-9a-f]{7,64}\b/g, '<sha>')
+    .replace(/\b\d+\b/g, '<n>');
+}
+
+/**
+ * AUTONOMY-FINISH-1: the usage counters per step, from the log rows (one task and head counted once):
+ *   eligible           passed every check: acted on, a NOOP on a handled key, or skipped only because a receive already
+ *                      ran or was claimed for it, or one per pulse had started
+ *   started            an act (the step's own kind) that did not fail at the start
+ *   completed          an ended run (kind completed), or an act whose outcome is done (defer) or sent (fix)
+ *   manualFirst        skipped because a receive was already running or claimed, with no act of its own on that head
+ *   failed             an act that failed at the start, or an ended run that failed or was lost
+ *   skipped            { <reason class>: n } per declined task and head
+ * Pure. Rows without a step or task are left out.
+ */
+function usageCounters(rows) {
+  const AU = require('./autonomy.js');
+  const eligibleSkip = new Set([AU.RECEIVE_CLAIMED, AU.ONE_PER_PULSE]);
+  const steps = {};
+  const at = (r) => `${r.task}|${r.head ?? ''}`;
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r?.step || !r.task) continue;
+    const s = (steps[r.step] ??= { eligible: new Set(), started: 0, completed: 0, manual: new Set(), acted: new Set(), failed: 0, skipped: {} });
+    const outcome = String(r.outcome ?? '');
+    if (r.kind === 'skip') {
+      if (eligibleSkip.has(r.reason)) s.eligible.add(at(r));
+      if (r.reason === AU.RECEIVE_CLAIMED) s.manual.add(at(r));
+      const c = reasonClass(r.reason);
+      s.skipped[c] = (s.skipped[c] ?? 0) + 1;
+    } else if (r.kind === 'noop') s.eligible.add(at(r));
+    else if (ENDS.has(r.kind)) {
+      if (r.kind === 'completed') s.completed += 1;
+      else s.failed += 1;
+    } else if (!DECLINES.has(r.kind)) {
+      s.eligible.add(at(r));
+      s.acted.add(at(r));
+      if (/^failed/.test(outcome)) s.failed += 1;
+      else {
+        s.started += 1;
+        if (/^(done|round 1 sent)/.test(outcome)) s.completed += 1;
+      }
+    }
+  }
+  const out = {};
+  for (const [step, s] of Object.entries(steps))
+    out[step] = {
+      eligible: s.eligible.size,
+      started: s.started,
+      completed: s.completed,
+      manualFirst: [...s.manual].filter((k) => !s.acted.has(k)).length,
+      failed: s.failed,
+      skipped: s.skipped,
+    };
+  return out;
+}
+
+/** The text lines of the counters (usageCounters). Pure. */
+function counterLines(counters) {
+  const out = [];
+  for (const [step, c] of Object.entries(counters ?? {})) {
+    out.push(
+      `Usage ${step}: eligible ${c.eligible}, automatically started ${c.started}, automatically completed ${c.completed}, manual before automatic ${c.manualFirst}, failed ${c.failed}`,
+    );
+    const why = Object.entries(c.skipped ?? {}).sort((p, q) => q[1] - p[1] || (p[0] < q[0] ? -1 : 1));
+    for (const [reason, n] of why) out.push(`Usage ${step} skipped ${n}: ${reason}`);
+  }
+  return out;
+}
+
 const USE = 'Use: ravenseat autonomy [--task <id>] [--since <30m|2h|1d|ISO>] [--skips] [--json] [--max <n>]';
 
 /** The arguments of `ravenseat autonomy` (after the command word), or { error }. Pure. */
@@ -217,8 +296,10 @@ function parseAutonomyArgs(args, now = Date.now()) {
 function autonomyReport({ rows = [], mode = 'off', state = {}, lock = null, opts = {}, logError = null } = {}) {
   const all = selectRows(rows, opts);
   const shown = Number.isFinite(opts.max) ? all.slice(0, opts.max) : all;
+  // AUTONOMY-FINISH-1: the counters read the same task and time window, never only the skips.
+  const counters = usageCounters(selectRows(rows, { ...opts, skips: false }));
   if (opts.json) {
-    return { json: { mode, state, lock, log_error: logError, total: all.length, decisions: shown } };
+    return { json: { mode, state, lock, log_error: logError, total: all.length, counters, decisions: shown } };
   }
   const out = [`autonomy.transitions ${mode}`];
   out.push(
@@ -228,6 +309,8 @@ function autonomyReport({ rows = [], mode = 'off', state = {}, lock = null, opts
   );
   out.push(lock ? `Lock: held by pid ${lock.pid ?? '?'} since ${lock.at ?? '?'}${lock.stale ? ' (stale: the next pulse takes it over)' : ''}.` : 'Lock: free.');
   if (logError) out.push(`Log: ${LOG_FILE} could not be read (${logError}).`);
+  const usage = counterLines(counters);
+  out.push(...usage);
   const what = [opts.task ? `task ${opts.task}` : null, opts.skips ? 'skips only' : null].filter(Boolean).join(', ');
   out.push(`Decisions${what ? ` (${what})` : ''}: ${all.length}${shown.length < all.length ? `, newest ${shown.length} shown (--max 0 shows all)` : ''}.`);
   for (const r of shown) out.push(`  ${formatRow(r)}`);
@@ -253,4 +336,8 @@ module.exports = {
   parseSince,
   selectRows,
   formatRow,
+  ENDS,
+  reasonClass,
+  usageCounters,
+  counterLines,
 };

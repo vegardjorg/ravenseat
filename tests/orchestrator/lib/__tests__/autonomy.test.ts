@@ -402,3 +402,190 @@ describe('the fix executor\'s pure parts (cicd-RV31)', () => {
     expect(AU.fixRoundFile({ id: 'T-1' })).toBe('prompt-T-1-r1.md');
   });
 });
+
+// ---- AUTONOMY-FINISH-1 ----------------------------------------------------------------------------------------
+
+describe('AUTONOMY-FINISH-1 (a): the steps after a defer that changed the queue read it again', () => {
+  it('unchanged: the same queue object, read() is never called', () => {
+    const seen = { tasks: [{ id: 'T-1', status: 'review' }] };
+    let reads = 0;
+    expect(AU.freshQueue(false, seen, () => { reads += 1; return { tasks: [] }; })).toBe(seen);
+    expect(reads).toBe(0);
+  });
+  it('changed: the queue as read() gives it now, once', () => {
+    const seen = { tasks: [{ id: 'T-1', status: 'review', review_items: [{ key: 'L1', status: 'open' }] }] };
+    const now = { tasks: [{ id: 'T-1', status: 'review', review_items: [{ key: 'L1', status: 'deferred' }] }] };
+    let reads = 0;
+    const q = AU.freshQueue(true, seen, () => { reads += 1; return now; });
+    expect(q).toBe(now);
+    expect(reads).toBe(1);
+  });
+  it('changed but the read fails or gives no task list: null (nothing more automatic, fail closed)', () => {
+    const seen = { tasks: [] };
+    expect(AU.freshQueue(true, seen, () => { throw new Error('EBUSY'); })).toBeNull();
+    expect(AU.freshQueue(true, seen, () => ({}))).toBeNull();
+    expect(AU.freshQueue(true, seen, () => null)).toBeNull();
+  });
+});
+
+describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', () => {
+  const NOW = Date.parse('2026-12-16T12:00:00Z');
+  const entry = (o: Record<string, unknown> = {}) => ({ ...AU.entryFor({ kind: 'receive', taskId: 'T-1', headSha: TIP, key: `receive:T-1:${TIP}` }, { now: NOW - 60_000 }), run: 'receive-ab12', ...o });
+  const review = (o: Record<string, unknown> = {}) => ({ id: 'T-1', status: 'review', branch: 'queue/T-1', ...o });
+  const OUT = [
+    'Gate: quick gates green on the tip.',
+    'Start these in the SAME turn:',
+    '  subagent_type=ravenseat:reviewer · model=opus · message: the content of C:/s/T-1/review-T-1.md',
+    'Merge (after an approved review, from Bash): ravenseat merge T-1  (by hand: merge-track.mjs queue/T-1 --wave-base abc)',
+  ].join('\n');
+  const finish = (run: object, o: Record<string, unknown> = {}) => AU.receiveFinish(entry(), run, { text: OUT, task: review(), now: NOW, ...o });
+
+  it('exit 0 with reviewers: completed, the reviewer lines lifted, shown', () => {
+    const f = finish({ done: true, exit: 0 });
+    expect(f.patch).toMatchObject({ status: 'completed', exit: 0, finished_at: new Date(NOW).toISOString() });
+    expect(f.kind).toBe('completed');
+    expect(f.show).toBe(true);
+    expect(f.line).toMatch(/^AUTO RECEIVE T-1: received at head 880cc399c4d1 \(run receive-ab12\); start the reviewers:/);
+    expect(f.lift).toEqual([
+      'Start these in the SAME turn:',
+      '  subagent_type=ravenseat:reviewer · model=opus · message: the content of C:/s/T-1/review-T-1.md',
+    ]);
+  });
+  it('exit 0 with no reviewer and a merge line: READY TO MERGE, shown', () => {
+    const text = 'Class K: no review (config().reviewers has none for the class, and no helper agent is on and hits).\nMerge (from Bash): ravenseat merge T-1  (by hand: x)';
+    const f = finish({ done: true, exit: 0 }, { text });
+    expect(f.patch.status).toBe('completed');
+    expect(f.show).toBe(true);
+    expect(f.lift).toEqual([]);
+    expect(f.line).toMatch(/^READY TO MERGE T-1: .*no reviewer to start\. Merge \(from Bash\): ravenseat merge T-1/);
+  });
+  it('a SAME-turn header with no agent under it lifts nothing', () => {
+    expect(AU.liftReceiveLines('Start these in the SAME turn:\nMerge (from Bash): ravenseat merge T-1').reviewers).toEqual([]);
+  });
+  it('every doubt on exit 0 is completed but not shown (the RUN line and --wait stay)', () => {
+    const cases = [
+      finish({ done: true, exit: 0 }, { text: null }),
+      finish({ done: true, exit: 0 }, { text: 'nothing we know' }),
+      finish({ done: true, exit: 0 }, { task: review({ blocks: [{ code: 'gate-red', from: 'x' }] }) }),
+      finish({ done: true, exit: 0 }, { task: review({ status: 'running' }) }),
+      finish({ done: true, exit: 0 }, { task: null }),
+    ];
+    for (const f of cases) {
+      expect(f.patch.status).toBe('completed');
+      expect(f.show).toBe(false);
+      expect(f.lift).toEqual([]);
+      expect(f.line).toMatch(/receive --wait receive-ab12/);
+    }
+  });
+  it('exit 0 whose output was read already (receive --wait): completed, display only, nothing lifted twice', () => {
+    const f = finish({ done: true, exit: 0 }, { read: true });
+    expect(f).toMatchObject({ kind: 'completed', display: true, show: false, lift: [] });
+    expect(f.patch.status).toBe('completed');
+    expect(f.line).toMatch(/its output was read already/);
+  });
+  it('a failed run is final as failed, a lost or gone run as lost; neither is shown', () => {
+    const failed = finish({ done: true, exit: 1, timedOut: true });
+    expect(failed.patch.status).toBe('failed');
+    expect(failed.line).toMatch(/failed \(exit 1, timed out\); not tried again/);
+    expect(failed.show).toBe(false);
+    expect(finish({ lost: true }).patch.status).toBe('lost');
+    expect(finish({ missing: true }).patch.status).toBe('lost');
+    expect(AU.receiveFinish(entry({ run: null }), { done: true, exit: 0 }, { text: OUT, task: review() }).patch.status).toBe('lost');
+    for (const s of AU.RECEIVE_FINAL) expect(['completed', 'failed', 'lost']).toContain(s);
+  });
+  it('still running, an entry already final, or another kind: null (nothing changes)', () => {
+    expect(finish({ running: true })).toBeNull();
+    expect(AU.receiveFinish(entry({ status: 'completed' }), { done: true, exit: 0 }, { text: OUT, task: review() })).toBeNull();
+    expect(AU.receiveFinish(entry({ status: 'failed' }), { done: true, exit: 0 }, { text: OUT, task: review() })).toBeNull();
+    expect(AU.receiveFinish(entry({ kind: 'auto-defer-l' }), { done: true, exit: 0 }, { text: OUT, task: review() })).toBeNull();
+  });
+  it('a final entry is not received again: the same key is a NOOP for decide', () => {
+    const done = { ...entry(), ...finish({ done: true, exit: 1 }).patch };
+    const [act] = AU.decide(queue('review'), facts({ memory: [done] }));
+    expect(act).toMatchObject({ kind: 'noop', taskId: 'T-1' });
+    expect(act.entry.status).toBe('failed');
+  });
+});
+
+describe('AUTONOMY-FINISH-1 (b): the run output is read, and marked read only when asked', () => {
+  const PR = require('../../../../plugin/scripts/orchestrator/lib/pulseRuns.js');
+  const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
+  let dir = '';
+  afterEach(() => {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    dir = '';
+  });
+  it('runOutput gives the text and sizes; markShown writes the offsets, never lower than before', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'au-finish-'));
+    const runs = W.runsFolder(dir);
+    fs.mkdirSync(runs, { recursive: true });
+    fs.writeFileSync(path.join(runs, 'receive-ab12.out'), 'hello\n');
+    fs.writeFileSync(path.join(runs, 'receive-ab12.err'), 'e');
+    const o = PR.runOutput(dir, 'receive-ab12');
+    expect(o).toEqual({ text: 'hello\n', out: 6, err: 1, read: false });
+    expect(fs.existsSync(path.join(runs, 'receive-ab12.shown.json'))).toBe(false);
+    expect(PR.markShown(dir, 'receive-ab12', { out: o.out, err: o.err })).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(runs, 'receive-ab12.shown.json'), 'utf8'))).toEqual({ out: 6, err: 1 });
+    PR.markShown(dir, 'receive-ab12', { out: 2, err: 0 });
+    expect(JSON.parse(fs.readFileSync(path.join(runs, 'receive-ab12.shown.json'), 'utf8'))).toEqual({ out: 6, err: 1 });
+    expect(PR.runOutput(dir, 'receive-ab12').read).toBe(true);
+    expect(PR.runOutput(dir, 'receive-none')).toEqual({ text: null, out: 0, err: 0, read: false });
+  });
+});
+
+describe('AUTONOMY-FINISH-1 (c): the usage counters of the autonomy log', () => {
+  const AL = require('../../../../plugin/scripts/orchestrator/lib/autonomyLog.js');
+  const H1 = 'a'.repeat(40);
+  const H2 = 'b'.repeat(40);
+  const H3 = 'c'.repeat(40);
+  const row = (d: Record<string, unknown>) => AL.buildRow({ step: 'receive', ...d }, { now: Date.parse('2026-12-16T12:00:00Z') });
+  const rows = [
+    row({ task: 'T-1', head: H1, kind: 'receive', run: 'r1', outcome: 'started' }),
+    row({ task: 'T-1', head: H1, kind: 'noop', reason: 'already handled (started)' }),
+    row({ task: 'T-1', head: H1, kind: 'completed', run: 'r1', outcome: 'AUTO RECEIVE T-1: received' }),
+    row({ task: 'T-2', head: H2, kind: 'skip', reason: AU.RECEIVE_CLAIMED }),
+    row({ task: 'T-3', head: H3, kind: 'receive', run: null, outcome: 'failed: spawn EPERM' }),
+    row({ task: 'T-4', head: H1, kind: 'skip', reason: 'status=PARTIAL' }),
+    row({ task: 'T-5', head: H2, kind: 'skip', reason: 'status=PARTIAL' }),
+    row({ task: 'T-6', head: H3, kind: 'skip', reason: `head=1234567 is not the branch tip ${H3.slice(0, 12)} (the branch moved after the report)` }),
+    row({ task: 'T-7', head: H1, kind: 'receive', run: 'r7', outcome: 'started' }),
+    row({ task: 'T-7', head: H1, kind: 'lost', run: 'r7' }),
+    row({ task: 'T-8', head: H2, kind: 'skip', reason: AU.ONE_PER_PULSE }),
+    { step: 'defer', task: 'T-9', head: H1, kind: 'defer', outcome: 'done: 2 placed in BATCH-1', schema: AL.LOG_SCHEMA },
+  ];
+
+  it('counts eligible, started, completed, manual before automatic, failed and skipped by reason', () => {
+    const c = AL.usageCounters(rows);
+    expect(c.receive).toEqual({
+      eligible: 5, // T-1, T-2 (claimed), T-3 (tried), T-7, T-8 (one per pulse)
+      started: 2, // T-1, T-7
+      completed: 1, // T-1
+      manualFirst: 1, // T-2
+      failed: 2, // T-3 at the start, T-7 lost
+      skipped: {
+        'status=PARTIAL': 2,
+        [AU.RECEIVE_CLAIMED]: 1,
+        [AU.ONE_PER_PULSE]: 1,
+        'head=<sha> is not the branch tip <sha> (the branch moved after the report)': 1,
+      },
+    });
+    expect(c.defer).toMatchObject({ eligible: 1, started: 1, completed: 1, failed: 0 });
+  });
+  it('a claimed skip followed by the task\'s own automatic receive is not manual', () => {
+    const c = AL.usageCounters([row({ task: 'T-2', head: H2, kind: 'skip', reason: AU.RECEIVE_CLAIMED }), row({ task: 'T-2', head: H2, kind: 'receive', outcome: 'started' })]);
+    expect(c.receive.manualFirst).toBe(0);
+    expect(c.receive.eligible).toBe(1);
+  });
+  it('`ravenseat autonomy` shows the counters in text and json, for the selected task and window', () => {
+    const state = { file: 'auto-transitions.json', parses: true, entries: 3 };
+    const { text } = AL.autonomyReport({ rows, mode: 'safe', state, lock: null, opts: AL.parseAutonomyArgs([]) });
+    expect(text).toContain('Usage receive: eligible 5, automatically started 2, automatically completed 1, manual before automatic 1, failed 2');
+    expect(text).toContain('Usage receive skipped 2: status=PARTIAL');
+    const j = AL.autonomyReport({ rows, mode: 'safe', state, lock: null, opts: AL.parseAutonomyArgs(['--task', 'T-1', '--skips', '--json']) }).json;
+    expect(j.counters.receive).toMatchObject({ eligible: 1, started: 1, completed: 1, failed: 0 });
+  });
+  it('no rows: no counters and no Usage line', () => {
+    expect(AL.usageCounters([])).toEqual({});
+    expect(AL.counterLines({})).toEqual([]);
+  });
+});

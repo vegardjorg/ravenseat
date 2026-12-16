@@ -855,9 +855,44 @@ describe('GATE-AUTO-DEFER: the pulse defers the LOWs by itself', () => {
     fs.writeFileSync(state, JSON.stringify({ schema: 'ravenseat.transition.v1', entries: [entry] }));
     p.setConfig({ autonomy: { transitions: 'safe' } });
     const on = p.run(['pulse-check', '--include-owner']);
-    expect(on.all).toMatch(/NOOP AUTO RECEIVE A: already handled/);
+    // AUTONOMY-FINISH-1: the planted run r-1 has no files, so the entry ends as lost (once, visible) and is still a NOOP.
+    expect(on.all).toMatch(/NOOP AUTO RECEIVE A: already handled at head \S+ \(lost, run r-1\)/);
+    expect(on.all).toMatch(/AUTO RECEIVE A: the receive run r-1 at head \S+ is gone without a result; not tried again/);
     expect(on.all).not.toMatch(/AUTO RECEIVE A: receive started/);
-    expect(JSON.parse(fs.readFileSync(state, 'utf8')).entries).toEqual([entry]);
+    expect(JSON.parse(fs.readFileSync(state, 'utf8')).entries).toEqual([{ ...entry, status: 'lost', exit: null, finished_at: expect.any(String) }]);
+    const again = p.run(['pulse-check', '--include-owner']);
+    expect(again.all).not.toMatch(/is gone without a result/); // final: said once, never looped
+  });
+
+  it('AUTONOMY-FINISH-1: a finished auto receive (exit 0) is completed, its reviewer lines are in the pulse, then .shown.json is written', () => {
+    const p = project({ autonomy: { transitions: 'safe' } });
+    const tip = p.g(['rev-parse', 'refs/heads/queue/A']);
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks[0].status = 'review';
+    fs.writeFileSync(file, JSON.stringify(q));
+    const W = require('../../../plugin/scripts/orchestrator/lib/waitMode.js');
+    const runs = W.runsFolder(p.folder);
+    fs.mkdirSync(runs, { recursive: true });
+    const id = 'receive-ab12';
+    const out = ['Start these in the SAME turn:', '  subagent_type=reviewer · message: the content of review-A.md', 'Merge (after an approved review, from Bash): ravenseat merge A', ''].join('\n');
+    fs.writeFileSync(path.join(runs, `${id}.json`), JSON.stringify({ command: 'receive', args: ['A'], what: 'ravenseat receive A', startedAt: new Date().toISOString(), hardSec: 3600 }));
+    fs.writeFileSync(path.join(runs, `${id}.out`), out);
+    fs.writeFileSync(path.join(runs, `${id}.err`), '');
+    fs.writeFileSync(path.join(runs, `${id}.done.json`), JSON.stringify({ exit: 0 }));
+    const state = path.join(p.folder, 'auto-transitions.json');
+    const entry = { schema: 'ravenseat.transition.v1', idempotency_key: `receive:A:${tip}`, kind: 'auto-receive', task_id: 'A', head_sha: tip, status: 'started', run: id };
+    fs.writeFileSync(state, JSON.stringify({ schema: 'ravenseat.transition.v1', entries: [entry] }));
+    const first = p.run(['pulse-check', '--include-owner']);
+    expect(first.all).toMatch(/AUTO RECEIVE A: received at head \S+ \(run receive-ab12\); start the reviewers:\nStart these in the SAME turn:\n {2}subagent_type=reviewer/);
+    expect(first.all).not.toMatch(/RUN receive-ab12 /);
+    expect(JSON.parse(fs.readFileSync(state, 'utf8')).entries[0]).toMatchObject({ status: 'completed', exit: 0 });
+    expect(JSON.parse(fs.readFileSync(path.join(runs, `${id}.shown.json`), 'utf8'))).toEqual({ out: Buffer.byteLength(out), err: 0 });
+    const rows = fs.readFileSync(path.join(p.folder, 'auto-transitions.log.jsonl'), 'utf8');
+    expect(rows).toMatch(/"kind":"completed"/);
+    const second = p.run(['pulse-check', '--include-owner']);
+    expect(second.all).not.toMatch(/start the reviewers/); // final: said once
+    expect(second.all).not.toMatch(/RUN receive-ab12 /);
   });
 });
 

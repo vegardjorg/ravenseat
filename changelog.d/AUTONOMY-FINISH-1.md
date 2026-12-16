@@ -1,0 +1,1 @@
+Fixed: an automatic receive now ends in a clear state (completed, failed or lost) and its reviewer lines or READY TO MERGE show in the pulse; `ravenseat autonomy` counts eligible, started, completed, manual-first, skipped and failed per step.
