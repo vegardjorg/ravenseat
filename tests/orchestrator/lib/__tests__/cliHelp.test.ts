@@ -52,3 +52,43 @@ describe('intent hints for guessed commands', () => {
     expect(msg('constructor')).toMatch(/^Unknown command "constructor"\./);
   });
 });
+
+const U = require('../../../../plugin/scripts/orchestrator/lib/cliHelp') as {
+  gatesUsageHint: (args: string[], r?: string) => string;
+  handoverWriteHint: (rest: string[], r?: string) => string;
+};
+
+describe('TOKEN-7 usage errors name the right form in one line', () => {
+  it('gates with no mode lists the modes, --precheck first', () => {
+    const m = U.gatesUsageHint([], 'ravenseat');
+    expect(m).toBe("gates: give one mode: ravenseat gates --precheck (a track's cheap checks), --quick, --full, --delta or --health.");
+  });
+
+  it('gates with two modes says to give one', () => {
+    expect(U.gatesUsageHint(['--quick', '--precheck'])).toBe('gates: --quick and --precheck are 2 modes; give one, for example ravenseat gates --quick.');
+  });
+
+  it('a bare task id goes after --in, with the mode that was given', () => {
+    expect(U.gatesUsageHint(['KS-1'])).toBe('gates: "KS-1" is no flag; a task goes after --in: ravenseat gates --precheck --in KS-1.');
+    expect(U.gatesUsageHint(['KS-1', '--log', 'x.log'], 'rs')).toContain('rs gates --precheck --in KS-1');
+  });
+
+  it('a flag value is no stray word', () => {
+    expect(U.gatesUsageHint(['--log', 'x.log'])).toMatch(/^gates: give one mode/);
+  });
+
+  it('handover write with a bare file gives the exact form back', () => {
+    expect(U.handoverWriteHint(['note.md'])).toBe('Use: ravenseat handover write --from note.md (the file goes after --from).');
+    expect(U.handoverWriteHint(['note.md', '--append'], 'rs')).toBe('Use: rs handover write --from note.md --append (the file goes after --from).');
+  });
+
+  it('handover write with --text says the text comes from a file', () => {
+    expect(U.handoverWriteHint(['--text', 'hello'])).toMatch(/^handover write takes a file, not --text/);
+  });
+
+  it('handover write with nothing names the form and what it does', () => {
+    const m = U.handoverWriteHint([]);
+    expect(m).toContain('ravenseat handover write --from <file> [--append]');
+    expect(m.split('\n')).toHaveLength(1);
+  });
+});

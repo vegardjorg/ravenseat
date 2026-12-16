@@ -85,7 +85,7 @@ export function handoverCommand() {
   const sub = a[1];
   const note = path.join(FOLDER, 'handover-ongoing.md');
   if (sub === 'write') return handoverWrite();
-  if (sub !== 'archive' && sub !== 'now') die('Use: ravenseat handover <archive [--dry]|now|write --from <file> [--append]>');
+  if (sub !== 'archive' && sub !== 'now') die(`Use: ${CLI} handover <archive [--dry]|now|write --from <file> [--append]>`);
   let text = '';
   try {
     text = fs.readFileSync(note, 'utf8');
@@ -139,7 +139,8 @@ export function handoverCommand() {
 function handoverWrite() {
   const from = val('--from');
   const append = a.includes('--append');
-  if (!from || from.startsWith('--')) die('Use: ravenseat handover write --from <file> [--append]');
+  // TOKEN-7: the usage error names the right form in one line (lib/cliHelp.js handoverWriteHint).
+  if (!from || from.startsWith('--')) die(require('./lib/cliHelp.js').handoverWriteHint(a.slice(2), CLI));
   let add;
   try {
     add = fs.readFileSync(path.resolve(from), 'utf8');
