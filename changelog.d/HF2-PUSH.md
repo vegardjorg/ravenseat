@@ -4,3 +4,4 @@ Changed: with push.ciProof on, the main session's plain push to a batch/ branch 
 Fixed: CI no longer turns a run cancelled by a newer push into a red ci-ok or shards-complete, a failed dedupe job no longer starts shards-complete on shards that never ran, and the dedupe lookup reads a run with no head branch.
 Fixed: in away mode the owner-record ask of the push and write guards is denied and queued for the owner, as every other main-session ask, instead of leaving a dialog waiting.
 Fixed: the CI watch asks gh for the push remote's repo, so a second remote or a gh default repo no longer gives a silent "no CI run".
+Fixed: with push.fullGateAsk off, a tip with no full or CI proof is still stopped by the pre-push record, so the push guard no longer lets an unproven push through.
