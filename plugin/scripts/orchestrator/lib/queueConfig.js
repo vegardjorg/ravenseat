@@ -1018,7 +1018,7 @@ const STANDARD = Object.freeze({
   // until a receipt line is written (hook-owner-first.mjs), one model round per owner message. remind: the reminder
   // goes into the owner message's context (hook-context.mjs) and nothing is denied. Off by default.
   // popup (OWNER-FIRST-SETTINGS-1, owner 16.12): off = an AskUserQuestion in a queue project's main session is denied
-  // with "ask in chat with Recommend: X" (hook-owner-first.mjs); mode dialog lets it through as well.
+  // with "ask in chat with Recommend: X" (hook-owner-first.mjs), whatever mode says; ownerFirst.enabled off lets it through.
   ownerQuestions: { mode: 'remind', reminder: 'ladder', ack: 'off', popup: false },
   // OWNER-FIRST (owner 11.12, hook-owner-first.mjs): queue steps wait while an owner message has no answer. off turns the
   // hold off (RAVENSEAT_OWNER_FIRST=off still does too). OWNER-FIRST-SETTINGS-1 (owner 16.12): a hidden row, on.

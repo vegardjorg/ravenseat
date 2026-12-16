@@ -55,11 +55,18 @@ describe('ownerQuestions.popup (default off): AskUserQuestion in the main sessio
     expect(d?.reason.endsWith(POPUP_LINE)).toBe(true);
   });
 
-  it('passes with popup on, with mode dialog, for a subagent and in a project without a queue', () => {
+  it('review M1: ownerQuestions.mode dialog with popup off is still denied', () => {
+    const dialog = project({ ownerQuestions: { mode: 'dialog', popup: false } }, { transcript: false });
+    expect(ownerFirstDeny(HK.read({ cwd: dialog.dir, tool_name: 'AskUserQuestion', tool_input: ask }))?.rule).toBe('owner-popup');
+    const dflt = project({ ownerQuestions: { mode: 'dialog' } }, { transcript: false });
+    expect(ownerFirstDeny(HK.read({ cwd: dflt.dir, tool_name: 'AskUserQuestion', tool_input: ask }))?.rule).toBe('owner-popup');
+  });
+
+  it('passes with popup on, with ownerFirst.enabled off, for a subagent and in a project without a queue', () => {
     const on = project({ ownerQuestions: { popup: true } }, { transcript: false });
     expect(ownerFirstDeny(HK.read({ cwd: on.dir, tool_name: 'AskUserQuestion', tool_input: ask }))).toBeNull();
-    const dialog = project({ ownerQuestions: { mode: 'dialog' } }, { transcript: false });
-    expect(ownerFirstDeny(HK.read({ cwd: dialog.dir, tool_name: 'AskUserQuestion', tool_input: ask }))).toBeNull();
+    const firstOff = project({ ownerFirst: { enabled: false } }, { transcript: false });
+    expect(ownerFirstDeny(HK.read({ cwd: firstOff.dir, tool_name: 'AskUserQuestion', tool_input: ask }))).toBeNull();
     const off = project({}, { transcript: false });
     expect(ownerFirstDeny(HK.read({ cwd: off.dir, agent_id: 'a1', agent_type: 'ravenseat:track', tool_name: 'AskUserQuestion', tool_input: ask }))).toBeNull();
     // A folder with no queue.config.json above it is no queue project (projectWithQueue finds nothing).

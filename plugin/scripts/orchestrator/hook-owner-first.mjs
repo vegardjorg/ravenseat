@@ -89,16 +89,17 @@ function onOff(value, dflt) {
 /**
  * OWNER-FIRST-SETTINGS-1 (owner 16.12, rule of 09.12: questions go in chat; a popup only after a yes there): the hidden
  * row ownerQuestions.popup (off by default). Off, an AskUserQuestion in a queue project's main session is denied with
- * this reason. ownerQuestions.mode dialog is the owner's explicit choice of dialogs, so it lets the popup through too.
+ * this reason, whatever ownerQuestions.mode says (review M1). ownerFirst.enabled off turns the owner-first rules off,
+ * so it lets the popup through as well.
  */
 const POPUP_REASON =
   'OWNER QUESTIONS IN CHAT: no popup. Ask in chat instead: the question in plain text with its context and ' +
   '"Recommend: X, because Y", then end the turn and wait for the owner\'s answer. ' +
   'I asked in chat instead of a popup by default (ownerQuestions.popup off). To change it: ravenseat settings set ownerQuestions.popup on.';
 
-/** True when the popup may run: ownerQuestions.popup on, or ownerQuestions.mode dialog. */
+/** True when the popup may run: ownerQuestions.popup on, or ownerFirst.enabled off. */
 function popupAllowed(cfg) {
-  return onOff(cfg?.ownerQuestions?.popup, false) || cfg?.ownerQuestions?.mode === 'dialog';
+  return onOff(cfg?.ownerQuestions?.popup, false) || !onOff(cfg?.ownerFirst?.enabled, true);
 }
 
 function readTail(file) {

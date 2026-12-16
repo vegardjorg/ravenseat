@@ -72,10 +72,10 @@ const ROWS = Object.freeze([
     'also turns it off.'),
   // OWNER-FIRST-SETTINGS-1 (owner 09.12: questions go in chat; a popup only after a yes there). Friction: an
   // AskUserQuestion popup in a queue project's main session is denied once and asked in chat instead, one extra model
-  // round per popup tried. Off by default; ownerQuestions.mode dialog lets the popup through as well.
+  // round per popup tried. Off by default, whatever ownerQuestions.mode says; ownerFirst.enabled off lets it through.
   row('ownerQuestions.popup', 'board', 'onoff', 'Owner questions as a popup',
     'Off: an AskUserQuestion popup in the main session of a queue project is denied, and the question is asked in the ' +
-    'chat with "Recommend: X" instead. On (or Owner questions set to dialog): the popup runs.'),
+    'chat with "Recommend: X" instead. On (or ownerFirst.enabled off): the popup runs.'),
   // EM-2. Friction: some owners find any voice noise, and a short answer reads curt to a new user; engineer and default
   // are one setting away. coworker is the default by owner decision (2026-12-04), an exception to "costs tokens means
   // off" (about 150 always-loaded tokens). Advice, not a guard: no value weakens anything.
