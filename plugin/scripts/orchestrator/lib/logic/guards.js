@@ -456,8 +456,12 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   // Records outside the queue own files (blockers), but take no slot within the limits.
   const owners = tasks.filter((o) => ACTIVE.has(o.status) && !isExternalRow(o));
   const agents = tasks.filter(counterAsAgent);
+  // PARK-UNBLOCK-3 item 3: a task held in review (parked) or one that released its files (conflicts.js releasedNow: a
+  // park, an idle merged partial) frees its per-domain and DB slot, as it frees its review slot (inReview below).
+  const { releasedNow } = require('./conflicts.js');
+  const slotOwners = owners.filter((o) => !RH.heldInReview(o, now) && !releasedNow(o, now));
   const perDomain = new Map();
-  for (const a of owners) perDomain.set(a.domain, (perDomain.get(a.domain) ?? 0) + 1);
+  for (const a of slotOwners) perDomain.set(a.domain, (perDomain.get(a.domain) ?? 0) + 1);
   const inReview = tasks.filter((o) => reviewHolder(o) && !RH.heldInReview(o)).map((o) => o.id);
   const maxReview = maxReviewFor(g);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
@@ -506,7 +510,7 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
     setAside,
     setAsideLines: [...RH.setAsideLines(setAside), ...hungNotes, ...(busyNote ? [busyNote] : [])],
     dPlus: agents.filter((o) => o.class === 'D+').length,
-    db: owners.filter(hasMigr).length,
+    db: slotOwners.filter(hasMigr).length,
     perDomain,
     review: inReview.length,
     maxReview,

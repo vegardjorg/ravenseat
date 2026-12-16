@@ -14,7 +14,7 @@
 
 const { PID_PATTERN, estimate, utcText, isExternalRow, isBatched, openTask, openQuestion } = require('./base.js');
 const { projectFor, projectPaused, projectOverview, withIndex } = require('./projects.js');
-const { blockerParts, blockers, claimConflict, locksMode } = require('./conflicts.js');
+const { blockerParts, blockers, claimConflict, claimConflictParts, locksMode } = require('./conflicts.js');
 const {
   WITHOUT_AREA, OLD_WITHOUT_AREA, FOCUS_REST, FOCUS_MAX_TEXT, areaFor, parseStep, stepMatch, ownStep, parkedNow, rankingContext,
   focusSpace, parseToDate, stepTitle, focusText, focusApplies, focusRanEmpty, focusContinues, focusEndQuestionId,
@@ -1062,13 +1062,16 @@ function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {})
     if (o.status === RH.HOLD_STATUS) {
       // A held review task: it stays released (parked, so merges skip it) with the claim asked for; fill claims it
       // again by itself once the owner is done (reclaimReady).
-      const k = claimConflict(o, tasks);
-      // AUTO-PARK-2 item 4: under locks.mode soft the continue unparks it anyway; the conflict comes back with `soft`, so
-      // the CLI prints a SOFT LOCK line (waitsLines) and the merge order decides. Mode hard keeps the wait.
-      if (k && locksMode() === 'soft') {
+      // AUTO-PARK-2 item 4: under locks.mode soft the continue unparks it on a soft overlap; it comes back with `soft`, so
+      // the CLI prints a SOFT LOCK line (waitsLines) and the merge order decides. PARK-UNBLOCK-3 item 5: a hard conflict
+      // (conflicts.js claimConflictParts) keeps the wait in either mode.
+      const split = locksMode() === 'soft' ? claimConflictParts(o, tasks) : null;
+      const k = split ? split.hard : claimConflict(o, tasks);
+      if (!k && split?.soft.length) {
+        const s = split.soft[0];
         delete o.parked;
         still.push(id);
-        waits.push({ id, with: k.with, text: k.text, soft: true });
+        waits.push({ id, with: s.with, text: s.text, soft: true });
         continue;
       }
       if (k) {
@@ -1116,7 +1119,8 @@ function reclaimReady(queue, now = Date.now()) {
   const out = [];
   for (const o of tasks) {
     if (o.status !== RH.HOLD_STATUS || !o.parked?.reclaim || !parkedNow(o, now)) continue;
-    if (claimConflict(o, tasks)) continue;
+    // PARK-UNBLOCK-3 item 5: the same split as proceed: under soft locks only a hard conflict keeps it waiting.
+    if (locksMode() === 'soft' ? claimConflictParts(o, tasks).hard : claimConflict(o, tasks)) continue;
     delete o.parked;
     out.push(o.id);
   }
