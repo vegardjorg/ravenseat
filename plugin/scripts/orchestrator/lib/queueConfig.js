@@ -314,6 +314,12 @@ const STANDARD = Object.freeze({
   // that would change a file an active task reads. "wait" = it waits until the other is done; "warn" = it starts, and
   // start, fill, explain and the mission name the overlap. Two readers never block each other.
   reads: { mode: 'wait' },
+  // File locks between tasks that own the same file (lib/logic/conflicts.js locksMode, hardLocks; LOCK-SOFT-1/2). mode
+  // "soft" (the default, owner 15.12): an overlap on an ordinary file is a SOFT LOCK note and both tasks start; an overlap
+  // on a hard path (a migration, a protected path, a hotspot, CLAUDE*.md, README.md or an entry of `hard`) still blocks.
+  // "hard" = every file overlap blocks, as before. hard: null = the built-in list (DEFAULT_HARD_LOCKS in conflicts.js:
+  // lockfiles and generated files); a list replaces it.
+  locks: { mode: 'soft', hard: null },
   // The fingerprint of the owner's own Claude setup (lib/claudeFingerprint.js): start records hashes of ~/.claude's
   // settings, agents, commands, skills, hooks and plugin manifests; receive warns (CLAUDE SETUP CHANGED) when one
   // changed while the track ran. Only hashes are stored. false = off.

@@ -814,7 +814,7 @@ const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
 // SETTINGS-CUT-B2 (bundle B2, round 1): mission.riskFirst, decisionSignals.deleteMin/.bigDiffLines, plans.postCheck,
 // plans.tolerance, shape.nudge and six planChecks keys: 414 -> 402.
-const ROWS_MAX = 402; // +1 owner 15.12: push.prepushRequired
+const ROWS_MAX = 403; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {

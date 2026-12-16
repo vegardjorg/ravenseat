@@ -52,7 +52,7 @@ const task = (id: string, extra: Partial<Task> = {}): Task => ({
   ...extra,
 });
 
-function project(tasks: Task[]) {
+function project(tasks: Task[], config: Record<string, unknown> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-hung-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -65,7 +65,7 @@ function project(tasks: Task[]) {
   // seedQueue validates each task as `add` would and writes the queue file the way the CLI does (SEED-QUEUE-2).
   const { file: queueFile } = seedQueue(folder, { tasks, projects: {}, now: OLD_ISO, extra: { limits: {}, next_migr: 3600 } });
   const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...config }));
   const env = {
     ...process.env,
     QUEUE_FOLDER: folder,
@@ -178,8 +178,12 @@ describe('PULSE-IDLE-1: pulse-check names a review task with no agent that jams 
   const waiter = (id: string, files: string[]) => task(id, { status: 'waiting', owned_files: files, branch: undefined, started: undefined });
   const waiters = () => [waiter('W-1', ['lib/shared.ts']), waiter('W-2', ['lib/shared.ts', 'lib/w2.ts'])];
 
+  // A jam needs a hard lock: under the soft default (LOCK-SOFT-2) an ordinary file like lib/shared.ts blocks nobody, so
+  // there is nothing to jam. The hard mode keeps this smoke on the blocking path.
+  const HARD = { locks: { mode: 'hard' } };
+
   it('JAMMED with the resume command and exit 13; parked, no JAMMED', () => {
-    const r = project([holder(), ...waiters()]).run('pulse-check');
+    const r = project([holder(), ...waiters()], HARD).run('pulse-check');
     expect(r.err).not.toMatch(/TypeError|ReferenceError/);
     expect(r.out).toMatch(/^ACTION: \d+\n/);
     expect(r.out).toMatch(
@@ -188,7 +192,7 @@ describe('PULSE-IDLE-1: pulse-check names a review task with no agent that jams 
     expect(r.out).not.toMatch(/^IDLE CUT-B/m);
     expect(r.code).toBe(13);
 
-    const parked = project([holder({ parked: { by: 'owner', at: OLD_ISO, reason: 'owner later' } }), ...waiters()]);
+    const parked = project([holder({ parked: { by: 'owner', at: OLD_ISO, reason: 'owner later' } }), ...waiters()], HARD);
     expect(parked.run('pulse-check').out).not.toMatch(/JAMMED/);
   });
 });
