@@ -47,6 +47,18 @@ function inflightReceives(deliveries = [], runs = []) {
   return { keep, receiving };
 }
 
+/**
+ * The tasks a receive or merge run works on now (pulse-check busyIds, AUTO-UNBLOCK-1 and PULSE-IDLE-1): the ids a running
+ * `receive` or `merge` run names (its track and args) and the live receive claims (stuckSweep.js receiveClaimIds).
+ * Pure; cicd-RV23 moved it here from cli/pulseCheck.mjs so the rule has a unit test. Returns a Set of ids.
+ */
+function busyFrom(runs = [], claims = []) {
+  const busy = new Set((Array.isArray(claims) ? claims : []).map(String));
+  for (const r of Array.isArray(runs) ? runs : [])
+    if (r?.running && (r.command === 'receive' || r.command === 'merge')) for (const x of [r.track, ...(r.args ?? [])]) if (x) busy.add(String(x));
+  return busy;
+}
+
 /** The pulse items in `facts` ({ keys, fresh }): `keys` all current ones, `fresh` the items whose key is not in `seen`. */
 function pulseWake(facts = {}, { seen = [], cli = 'ravenseat', scratch = null, setup = null } = {}) {
   const L = require('./queueLogic.js');
@@ -91,4 +103,4 @@ function pulseWake(facts = {}, { seen = [], cli = 'ravenseat', scratch = null, s
   return { keys: items.map((x) => x.key), fresh: items.filter((x) => !known.has(x.key)) };
 }
 
-module.exports = { REVIEWERS_GRACE_MIN, inflightReceives, pulseWake };
+module.exports = { REVIEWERS_GRACE_MIN, busyFrom, inflightReceives, pulseWake };

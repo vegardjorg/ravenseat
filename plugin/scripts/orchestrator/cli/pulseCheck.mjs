@@ -404,10 +404,7 @@ function startItems(queue, scratch, state = {}) {
  */
 /** The tasks a receive or merge run works on now (a running wait-mode run, a live receive claim). May throw. */
 function busyIds() {
-  const busy = new Set(SW.receiveClaimIds(FOLDER).map(String));
-  for (const r of runFacts(Date.now()))
-    if (r?.running && (r.command === 'receive' || r.command === 'merge')) for (const x of [r.track, ...(r.args ?? [])]) if (x) busy.add(String(x));
-  return busy;
+  return require('./lib/pulseWake.js').busyFrom(runFacts(Date.now()), SW.receiveClaimIds(FOLDER));
 }
 
 /**
