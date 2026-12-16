@@ -13,12 +13,7 @@ import { join } from 'node:path';
 import { clientSource } from './boardClient';
 // @ts-expect-error: a plain .mjs module without types
 import { settingRoutes, belowUseRefusal } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as {
@@ -57,7 +52,7 @@ describe('/api/limit and the below-use refusal (server)', () => {
   /** `ravenseat limit ...` for real, in a temporary queue, answered the way queue-board.mjs run() answers. */
   const realRun = (args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE_MJS, ...args], {
-      env: childEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl'), QUEUE_LOAD: 'free=50' }),
+      env: cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl'), QUEUE_LOAD: 'free=50' }),
       encoding: 'utf8',
     });
     return r.status === 0

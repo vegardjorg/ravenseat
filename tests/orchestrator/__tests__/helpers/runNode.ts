@@ -37,6 +37,16 @@ export function cleanEnv(set: Record<string, string | undefined> = {}, from: Nod
   return env;
 }
 
+/**
+ * cleanEnv() for a child that runs git in a test repo: also none of the caller's GIT_* variables (HE-1; a GIT_DIR or
+ * GIT_INDEX_FILE from a hook run would point git at the real repo). `dropHome` also leaves out HOME, for tests that
+ * must not read the user's global git config. `set` goes on top last, so a test can still give its own GIT_* or HOME.
+ */
+export function cleanEnvNoGit(set: Record<string, string | undefined> = {}, opts: { dropHome?: boolean } = {}): NodeJS.ProcessEnv {
+  const drop = opts.dropHome ? /^(GIT_|HOME$)/i : /^GIT_/i;
+  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !drop.test(k))));
+}
+
 export type NodeRun = { code: number | null; stdout: string; stderr: string; out: string; ms: number; timedOut: boolean };
 
 /** The default limit: under the 120 s the slow tests give vitest, so the test fails with a message, not a hang. */
