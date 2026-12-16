@@ -903,7 +903,7 @@ function attachPhases(o, cost, agents) {
       resumed: o.resumed,
       tReceive: o.t_receive ?? null,
       // Only needed for the SendMessage split, so read once and only when there was a receive.
-      rows: o.t_receive ? readTimeLog({ from }) : [],
+      rows: o.t_receive || (o.resumed ?? []).some((r) => r?.mode === 'continue') ? readTimeLog({ from }) : [],
       isReviewer: (t) => L.REVIEWER_TYPES.includes(t),
     });
     cost.phases = phases;
