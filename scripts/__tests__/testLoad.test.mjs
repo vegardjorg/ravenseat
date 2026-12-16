@@ -160,6 +160,16 @@ describe('poolFor: the forks follow the workers (vitest.config.mjs)', () => {
     expect(resolveWorkers('1%', 8)).toBe(1);
     expect(resolveWorkers('200%', 8)).toBe(8);
     expect(resolveWorkers('x', 8)).toBe(null);
+    // Test-speed-RV1 (security L1): a percent sign after no number is no percentage, never NaN.
+    expect(resolveWorkers('abc%', 8)).toBe(null);
+  });
+
+  it('reads the kebab and mixed spellings vitest accepts (Test-speed-RV1)', () => {
+    expect(poolFor({ argv: ['run', '--max-workers=2'], env: {}, cores: 8 })).toMatchObject({ workers: 2, forks: 2 });
+    expect(poolFor({ argv: ['run', '--max-workers', '1'], env: {}, cores: 8 })).toMatchObject({ workers: 1, forks: 1 });
+    expect(poolFor({ argv: ['run', '--pool-options.forks.max-forks=1'], env: {}, cores: 8 })).toMatchObject({ maxForks: 1, forks: 1 });
+    // A positional word that looks like the flag is no flag.
+    expect(poolFor({ argv: ['run', 'maxWorkers=1'], env: {}, cores: 8 })).toMatchObject({ workers: 4, forks: 4 });
   });
 });
 

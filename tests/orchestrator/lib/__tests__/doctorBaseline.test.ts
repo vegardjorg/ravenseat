@@ -282,6 +282,7 @@ describe('ravenseat doctor: the safety baseline', () => {
     expect(p.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]);
   }, 60_000);
 
+  it('config: locks (locks.mode, locks.hard) is a known key, no unknown-key WARN (DOCTOR-LOCKS-KEY-1)', () => { bare.reset({ config: { locks: { mode: 'soft', hard: ['package.json'] } } }); expect(bare.lines('config')).toEqual([expect.objectContaining({ status: 'OK' })]); }, 60_000);
   it('config: an unset timeLog after dataFolder moved WARNs while the old time log is still there (IN-5 delta review L2)', () => {
     // Doctor passes the main tree, so the old scripts/.queue/times.jsonl on disk is seen; without it there is no row.
     const leftBehind = (c: Check) => c.status === 'WARN' && /old time log scripts\/\.queue\/times\.jsonl still exists/.test(c.message);

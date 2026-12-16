@@ -69,10 +69,10 @@ function planShape(json) {
     return;
   }
   if (!q) {
-    console.log(`No question (shape.nudge ${setup.nudge}, threshold ${setup.threshold}): add as asked.`);
+    console.log(`No question (threshold ${setup.threshold}): add as asked.`);
     return;
   }
-  console.log(q.mode === 'always-shape' ? `Shape it first (shape.nudge always-shape): ${q.why}.` : q.text);
+  console.log(q.text);
   q.choices.forEach((c, i) => console.log(`  ${i + 1}. ${c.label}${c.record ? ` (tasks get "shaped": "${c.record}")` : ''}`));
 }
 
@@ -121,11 +121,6 @@ function planCheckpoint(json) {
  */
 function planPostcheck(json) {
   const PC = require('./lib/planPostCheck.js');
-  if (!PC.postCheckSetup(require('./lib/queueConfig.js').config()).on) {
-    if (json) console.log(JSON.stringify({ ok: true, on: false, rows: [], accuracy: [] }));
-    else console.log('The plan follow-up is off (plans.postCheck false).');
-    return;
-  }
   const TK = require('./lib/timeCost.js');
   const queue = readQueueForPlan();
   const s = PC.section({

@@ -860,3 +860,54 @@ describe('GATE-AUTO-DEFER: the pulse defers the LOWs by itself', () => {
     expect(JSON.parse(fs.readFileSync(state, 'utf8')).entries).toEqual([entry]);
   });
 });
+
+// PARTIAL-AGREE-1 (FR-98): receive's PARTIAL line and merge's PARTIAL check follow one rule. Receive judged the task as it
+// was BEFORE its own record (the track-question block it opens was not seen), so it promised partial-auto and merge then
+// stopped with "On the owner's word only: --allow-partial".
+describe('PARTIAL: receive and merge follow one rule (PARTIAL-AGREE-1)', () => {
+  const PARTIAL = (questions: number) => RES.replace('status=DONE', 'status=PARTIAL').replace('ownerQuestions=0', `ownerQuestions=${questions}`);
+  const config = { review: { requireFindings: false }, merge: { partialSplit: false } };
+
+  it('no owner block, no open review item: receive says partial-auto and merge takes it in without --allow-partial', () => {
+    const p = project(config);
+    p.report(`${PARTIAL(0)}\n\n# Report A\n\n## Owner questions\nnone\n`);
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/merge\.autoAgreed is on: ravenseat merge A takes the finished part in as partial-auto/);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toMatch(/PARTIAL-AUTO: merging the finished part of A/);
+    expect(p.find()).toMatchObject({ status: 'review', delivered_partial: true });
+  });
+
+  it('an owner question from the track: receive names it and --allow-partial, and merge stops the same way', () => {
+    const p = project(config);
+    p.report(`${PARTIAL(1)}\n\n# Report A\n\n## Owner questions\n- Should A keep the old format?\n`);
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(p.find().blocks).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'track-question' })]));
+    expect(r.all).not.toMatch(/takes the finished part in as partial-auto/);
+    expect(r.all).toMatch(/A delivered PARTIAL: .*waits on the owner's answer.*merge A --allow-partial/);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toContain('--allow-partial');
+    expect(p.find().status).toBe('review');
+  });
+
+  it('an open review item: receive says it stops the merge first, and merge stops on it', () => {
+    const p = project(config);
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks[0].review_items = [
+      { key: 'reviewer#1:M1', code: 'M1', status: 'open', severity: 'M', mark: 'mechanical', text: 'Fix the check.', reviewer: 'reviewer', round: 1, disposition: null },
+    ];
+    fs.writeFileSync(file, JSON.stringify(q));
+    p.report(`${PARTIAL(0)}\n\n# Report A\n\n## Owner questions\nnone\n`);
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/A delivered PARTIAL: .*1 open review item\(s\) stop the merge first/);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toMatch(/open review item/);
+  });
+});

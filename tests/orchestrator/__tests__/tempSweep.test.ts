@@ -98,6 +98,10 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
 
   // Guard for new product folders: every temp name literal in the product code with our prefixes, plain or as a
   // mkdtemp prefix with a random tail, is never taken. A new product folder that would be swept turns this red.
+  // EX-S19 (EX-S7 review L2): a file counts when it reaches the temp folder any way the product does (os.tmpdir,
+  // mkdtemp, a TMPDIR/TEMP/TMP variable), not only through the word tmpdir. A name built from a variable is still caught
+  // when its prefix is a literal: `ravenseat-${x}` gives "ravenseat-", which the sweep would take. A prefix that is
+  // itself in a variable is out of reach for a text scan; PRODUCT_TEMP's comment asks for every new name.
   it('no temp folder name in the product code can be swept', () => {
     const repo = path.resolve(__dirname, '..', '..', '..');
     const files: string[] = [];
@@ -113,7 +117,7 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
     const names = new Set<string>();
     for (const f of files) {
       const t = fs.readFileSync(f, 'utf8');
-      if (!t.includes('tmpdir')) continue;
+      if (!/tmpdir|mkdtemp|\bTMPDIR\b|\benv\.TE?MP\b|\[['"]TE?MP['"]\]/.test(t)) continue;
       for (const m of t.matchAll(/['"`]((?:ravenseat|rs|queue)-[A-Za-z0-9_.-]*)/g)) names.add(m[1]);
     }
     expect(names.size).toBeGreaterThan(10);

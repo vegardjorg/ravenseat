@@ -10,7 +10,9 @@
 // How (no LLM, no network, about 3 process starts):
 //   - exports: a plain line scan (exportNames): ESM `export function|const|class|...`, `export { a, b as c }`,
 //     `export default`, TypeScript `interface|type|enum`, CommonJS `module.exports = { ... }`, `module.exports.x =` and
-//     `exports.x =`. The line is the definition's line when the file has one, else the export line.
+//     `exports.x =`. The line is the definition's line when the file has one, else the export line. Python, Go and
+//     Rust files (CTX-MAP-LANG-1) list their public definitions from line patterns (LANG_DEFS) and match their tests
+//     by the language's file names (test_x.py, x_test.py, x_test.go, tests/x.rs).
 //   - importers: one `git grep -l -F` for the owned files' base names (tracked) gives the candidates; each
 //     candidate's import specifiers come from scripts/test-changed.mjs's scanCode (the same lexer the test pick builds
 //     its import graph with; loaded read-only by loadScanner, only from the plugin's own repo copy) or, without it, a
@@ -18,7 +20,15 @@
 //     extensions (the cli/context.mjs rule test-changed.mjs uses).
 //   - tests: importers that are test files, test files that name the file (spawned scripts), and a test named after it
 //     (<stem>.test.*). Only direct ones: the gate's pick (test-changed.mjs) may add more.
-//   - commits: one `git log -n 200 --name-only -- <owned files>`, the newest 5 per file.
+//   - commits (CTX-MAP-FIX-1): only for a fix round (<ID>-rN) or a regression mission, a short `git log -n 5` run
+//     after the importer and test search (so history never eats the time for definitions, calls and tests), the
+//     newest one per file. The default start runs no git log.
+// CTX-MAP-FIX-1 (external review 13.12): an index file is searched by its folder name (an importer of `./orders`
+// never names `index`); a plain relative resolution ranks before a parent-folder match (shown as a candidate);
+// tests are also matched by file name (owned tests first, then one `git ls-files` name lookup in the time budget),
+// a name-only match is a candidate; a file that was not read says why (missing, over 2 MiB, unreadable), never
+// "new file" for all three; an unknown runner shows only the test files, never a guessed vitest command; a search cut
+// by the time limit says "partly searched", apart from "none found".
 // Capped (DEFAULT_MAX_CHARS, about 2,500 tokens at 4 characters a token): lists are capped first, then whole file
 // sections are dropped from the end; the pack ends with a "Cut:" line that says what was left out. A time limit
 // (DEFAULT_TIME_LIMIT_MS) stops the importer scan early and says so. The pack is a help, never a gate: prepare-track
@@ -28,7 +38,7 @@
 // =============================================================
 'use strict';
 
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -38,9 +48,20 @@ const MAX_EXPORTS = 40;
 const MAX_IMPORTERS = 12;
 const MAX_TESTS = 10; // the mission's "at most 10 files per vitest call"
 const MAX_COMMITS = 5;
-const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts)$/;
+// CTX-MAP-LANG-1: Python, Go and Rust files get the same map from line patterns (no AST): definitions, the candidate
+// search and the test name lookup; their imports are not resolved (tests are found by name or by naming the file).
+const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|mts|cts|py|go|rs)$/;
+const CODE_GLOBS = ['*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts', '*.py', '*.go', '*.rs'];
 const RESOLVE_EXT = ['', '.ts', '.tsx', '.mjs', '.js', '.cjs', '.json', '/index.ts', '/index.mjs', '/index.js'];
-const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+// JS/TS: __tests__/ and *.test|spec.*; Python: test_*.py and *_test.py; Go: *_test.go; Rust: tests/*.rs.
+const TEST_FILE =
+  /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|(^|\/)tests\/(?:[^/]+\/)*[^/]+\.rs$/;
+/** The test file base names (without the extension) a source file of the given extension is named by (pure). */
+const LANG_TEST_STEMS = {
+  py: (s) => [`test_${s}`, `${s}_test`],
+  go: (s) => [`${s}_test`],
+  rs: (s) => [s, `${s}_test`, `test_${s}`],
+};
 const ID = '[A-Za-z_$][\\w$]*';
 
 const posix = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
@@ -57,6 +78,20 @@ function definitionLine(lines, name) {
   const re = defRegex(name);
   for (let i = 0; i < lines.length; i++) if (re.test(lines[i])) return i + 1;
   return null;
+}
+
+const DECL = new RegExp(
+  `^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+(${ID})`,
+);
+
+/** CTX-MAP-FIX-1: every declared name with its first line, in one pass over the lines (pure): Map(name -> line). */
+function declLines(lines) {
+  const by = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const m = DECL.exec(lines[i]);
+    if (m && !by.has(m[1])) by.set(m[1], i + 1);
+  }
+  return by;
 }
 
 function defRegex(name) {
@@ -119,6 +154,26 @@ function missionCodeFiles(text, exists, max = 3) {
   return out;
 }
 
+/**
+ * CTX-START-1 (review M2): the extra reference text of a fix round or continuation, so the `file:line name` references
+ * in its prompt and in the findings file it names ("The findings to fix: <path>") are resolved by name like the
+ * mission's own. Pure over `read` (a path -> text or null); a missing prompt gives ''. Never throws.
+ * @param {string | null} promptText the round's prompt-<TRACK>.md
+ * @param {(p: string) => string | null} read
+ */
+function roundRefText(promptText, read) {
+  const prompt = String(promptText ?? '');
+  if (!prompt) return '';
+  const m = /The findings to fix: (\S+)/.exec(prompt);
+  let findings = null;
+  try {
+    findings = m ? read(m[1].replace(/[.,;:]+$/, '')) : null;
+  } catch {
+    findings = null; // error-ignored: an unreadable findings file only loses its references
+  }
+  return [prompt, findings].filter((s) => typeof s === 'string' && s).join('\n');
+}
+
 /** The owned files, or (none owned) the mission's code files as navigation candidates only (pure). */
 function ownedOrCandidates(owned, missionText, exists) {
   if (owned.length) return { owned, navOnly: false };
@@ -136,18 +191,54 @@ function readyOutput(readyLine, startLines) {
   return [readyLine, ...(startLines ?? [])].join('\n');
 }
 
+// CTX-MAP-LANG-1: the public definitions of Python, Go and Rust, one line pattern each (no AST, no nesting).
+// Python: a top-level def/async def/class whose name does not start with `_`. Go: a top-level func (also a method,
+// `func (r T) Name`) or type whose name starts upper case (Go's export rule). Rust: `pub` (also `pub(crate)`) fn,
+// struct, enum, trait, type, const, static or mod, at any indent (impl methods too).
+const LANG_DEFS = {
+  py: { re: /^(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)/, keep: (n) => !n.startsWith('_') },
+  go: { re: /^(?:func\s+(?:\([^)]*\)\s*)?|type\s+)([A-Za-z_]\w*)/, keep: (n) => /^[A-Z]/.test(n) },
+  rs: {
+    re: /^\s*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const|extern(?:\s+"[^"]*")?)\s+)*(?:fn|struct|enum|trait|type|const|static|mod|union)\s+([A-Za-z_]\w*)/,
+    keep: () => true,
+  },
+};
+
+/** The public definitions of a Python, Go or Rust file: [{ name, line }] in file order, each name once (pure). */
+function langDefs(text, ext) {
+  const spec = LANG_DEFS[ext];
+  const out = [];
+  const seen = new Set();
+  const lines = String(text ?? '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = spec.re.exec(lines[i]);
+    if (m && spec.keep(m[1]) && !seen.has(m[1])) {
+      seen.add(m[1]);
+      out.push({ name: m[1], line: i + 1 });
+    }
+  }
+  return out;
+}
+
 /**
- * The exported names of a code file with their line: [{ name, line }] in file order, each name once.
+ * The exported names of a code file with their line: [{ name, line }] in file order, each name once. With a `file`
+ * path ending in .py, .go or .rs (CTX-MAP-LANG-1) the language's public definitions instead of the JS/TS scan.
  * @param {string} text
+ * @param {string} [file]
  */
-function exportNames(text) {
+function exportNames(text, file) {
+  const ext = file ? /\.([^.]+)$/.exec(posix(file))?.[1] : null;
+  if (ext && LANG_DEFS[ext]) return langDefs(text, ext);
   const lines = String(text ?? '').split(/\r?\n/);
   const out = [];
   const seen = new Set();
+  // One pass collects the declarations; the per-name rescan stays only as the reserve for a name it did not catch.
+  const decls = declLines(lines);
   const add = (name, exportLine) => {
     if (!name || seen.has(name)) return;
     seen.add(name);
-    out.push({ name, line: (name !== 'default' && definitionLine(lines, name)) || exportLine });
+    const def = name === 'default' ? null : (decls.get(name) ?? definitionLine(lines, name));
+    out.push({ name, line: def || exportLine });
   };
   const decl = new RegExp(
     `^\\s*export\\s+(?:declare\\s+)?(?:async\\s+)?(?:abstract\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+(${ID})`,
@@ -236,32 +327,125 @@ function importSpecs(text, scan) {
  * rule in scripts/test-changed.mjs), with the usual extensions. A bare specifier (node:fs, vitest) gives nothing.
  */
 function resolveSpec(from, spec, exists) {
+  return resolveRanked(from, spec, exists).map((r) => r.path);
+}
+
+/**
+ * CTX-MAP-FIX-1: resolveSpec with the rank of each match (pure): the plain relative resolution from the file's own
+ * folder first (`parent: false`, what Node loads), then the matches from the folders above (`parent: true`, the
+ * cli/context rule: a candidate only).
+ * @returns {{ path: string, parent: boolean }[]}
+ */
+function resolveRanked(from, spec, exists) {
   if (!/^\.\.?\//.test(spec)) return [];
   const out = [];
   let dir = dirOf(from);
+  let level = 0;
   for (;;) {
     const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
     if (!joined.startsWith('..')) {
       for (const ext of RESOLVE_EXT) {
         if (exists(joined + ext)) {
-          out.push(joined + ext);
+          out.push({ path: joined + ext, parent: level > 0 });
           break;
         }
       }
     }
     if (!dir) break;
     dir = dirOf(dir);
+    level++;
   }
   return out;
 }
 
-/** The exact command that runs the given test files. */
-function runCommand(tests, runner) {
+/**
+ * The exact command that runs the given test files, or null when the runner is unknown (CTX-MAP-FIX-1: never a
+ * guessed vitest command). `runFiles` (tests.runFiles, `{files}` placeholder) is the project's confirmed form and wins.
+ */
+function runCommand(tests, runner, runFiles = null) {
   const files = tests.join(' ');
+  if (runFiles) return runFiles.replace('{files}', files);
+  if (!runner) return null;
   if (runner === 'jest') return `npx jest ${files}`;
-  if (runner === 'vitest' || !runner) return `npx vitest run ${files}`;
+  if (runner === 'vitest') return `npx vitest run ${files}`;
   return `${runner} ${files}`;
 }
+
+/** The name an owned code file is searched and test-matched by: its stem, or for `<dir>/index.*` the folder name. */
+function nameStem(p) {
+  const s = stemOf(p);
+  return s === 'index' && dirOf(p) ? baseName(dirOf(p)) : s;
+}
+
+/**
+ * Whether test file `c` is named after source file `f` (pure): `<stem>.test.*` for JS/TS; for Python, Go and Rust
+ * (CTX-MAP-LANG-1) the language's own form with the same extension: test_<stem>.py, <stem>_test.py, <stem>_test.go,
+ * tests/<stem>.rs.
+ */
+function testNamedAfter(c, f) {
+  const stem = nameStem(f);
+  const base = baseName(c);
+  if (base.startsWith(`${stem}.`)) return true;
+  const ext = /\.([^.]+)$/.exec(posix(f))?.[1];
+  const forms = LANG_TEST_STEMS[ext];
+  return Boolean(forms) && base.endsWith(`.${ext}`) && forms(stem).includes(stemOf(c));
+}
+
+/**
+ * The git ls-files patterns that find the tests named after the given stems (pure). A form that starts with a word
+ * (test_, tests/) is anchored on a path separator, at the root or below a folder (cicd-RV45 bonus, CTX-MAP-LANG-1
+ * review): `*tests/x.rs` also matched contests/x.rs, and `*test_x.py` latest_x.py.
+ */
+function testNamePatterns(stems) {
+  const anchored = (p) => [p, `*/${p}`];
+  return stems.flatMap((s) => [
+    `*${s}.test.*`,
+    `*${s}.spec.*`,
+    ...anchored(`test_${s}.py`),
+    `*${s}_test.py`,
+    `*${s}_test.go`,
+    ...anchored(`tests/${s}.rs`),
+    `*${s}_test.rs`,
+    ...anchored(`test_${s}.rs`),
+  ]);
+}
+
+/** CTX-MAP-FIX-1: the words the candidate search looks for (pure): stems, the folder name instead of `index`. */
+function searchStems(codeFiles) {
+  return [...new Set((codeFiles ?? []).map(posix).filter((p) => CODE_EXT.test(p)).map(nameStem))];
+}
+
+const MAX_READ_BYTES = 2 * 1024 * 1024;
+
+/**
+ * CTX-MAP-FIX-1: the file reads of writeContextPack (fs only, no process): `read(p)` gives the text or null, and
+ * `status(p)` says why a file was not read: 'missing', 'large' (over 2 MiB) or 'unreadable' ('ok' when read).
+ * @param {string} root
+ */
+function fileReader(root) {
+  const cache = new Map();
+  const load = (p) => {
+    if (cache.has(p)) return cache.get(p);
+    let r;
+    try {
+      const st = fs.statSync(path.join(root, p));
+      if (!st.isFile()) r = { text: null, status: 'unreadable' };
+      else if (st.size >= MAX_READ_BYTES) r = { text: null, status: 'large' };
+      else r = { text: fs.readFileSync(path.join(root, p), 'utf8'), status: 'ok' };
+    } catch (e) {
+      r = { text: null, status: e && e.code === 'ENOENT' ? 'missing' : 'unreadable' };
+    }
+    cache.set(p, r);
+    return r;
+  };
+  return { read: (p) => load(p).text, status: (p) => load(p).status };
+}
+
+const NOT_READ = {
+  missing: '- new file (not in the tree yet)',
+  large: '- large file (over 2 MiB, exists, not read here): open it with Read offset/limit',
+  unreadable: '- exists but could not be read: open it yourself, do not create it',
+};
 
 /** `git log --format=%x1e%h %ad %s --date=short --name-only` output to Map(file -> [{ sha, date, subject }]). */
 function parseLog(out) {
@@ -280,6 +464,15 @@ function parseLog(out) {
   return by;
 }
 
+/**
+ * CTX-MAP-FIX-1: whether the pack shows git history (pure): a fix round (<ID>-rN) or a mission about a regression.
+ * The default start runs no git log.
+ */
+function historyWanted(track, mission) {
+  return /-r\d+$/i.test(String(track ?? '')) || /\bregress(ion|ions|ed)?\b/i.test(String(mission ?? ''));
+}
+
+const TIME_LIMIT_WHY = 'the time limit stopped the search';
 const isPattern = (p) => /[*?[\]{}]/.test(p) || /\/$/.test(p);
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
 
@@ -290,7 +483,11 @@ const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
  * @param {string[]} o.owned the task's owned_files (and shared_patch)
  * @param {(p: string) => string | null} o.read the text of a repo file, null when it does not exist
  * @param {(stems: string[]) => string[]} o.grep candidate files that contain one of the stems
- * @param {(files: string[]) => string} o.log git log output (see parseLog)
+ * @param {(files: string[]) => string} [o.log] git log output (see parseLog); none: no commits shown
+ * @param {(p: string) => string} [o.status] why read gave null: 'missing' | 'large' | 'unreadable' (fileReader)
+ * @param {(stems: string[]) => string[] | null} [o.listTests] tracked test files by name; null: no time or failed
+ * @param {string | null} [o.runFiles] tests.runFiles (`{files}` placeholder), the confirmed command form
+ * @param {number} [o.maxCommits] commits shown per file (default 5; writeContextPack shows 1)
  * @param {string[]} [o.files] the repo's files (else exists() asks read)
  * @param {(p: string) => boolean} [o.exists]
  * @param {Function | null} [o.scan] test-changed.mjs scanCode
@@ -316,27 +513,45 @@ function buildPack(o) {
   // Importers and tests: candidates from one grep, then the specifiers of each candidate.
   const importers = new Map(files.map((f) => [f, new Set()]));
   const tests = new Map(files.map((f) => [f, new Set()]));
-  const stems = [...new Set(codeOwned.map(stemOf))];
+  const nameTests = new Map(files.map((f) => [f, new Set()])); // matched by file name only: candidates
+  const parentOnly = new Map(files.map((f) => [f, new Set()])); // importers via a parent-folder match: candidates
+  const stems = searchStems(codeOwned);
+  const times = {};
+  const tScan = now();
+  let partial = false;
+  let partialWhy = TIME_LIMIT_WHY; // why the search is partial, said beside "partly searched"
   let candidates = [];
   if (stems.length) {
     try {
       candidates = (o.grep(stems) ?? []).map(posix).filter((p) => CODE_EXT.test(p));
     } catch {
+      // cicd-RV40: a failed or timed-out search is a partial search, so the pack says "partly searched", not "none found".
       cut.push('importers (the search for them failed)');
+      partial = true;
+      partialWhy = 'the search for importers failed or ran out of time';
     }
   }
   const ownedSet = new Set(codeOwned);
   // Only a specifier whose last part can name an owned file is resolved (each resolve asks exists() per folder level).
   const specNames = new Set(stems);
   for (const f of codeOwned) if (stemOf(f) === 'index' && dirOf(f)) specNames.add(baseName(dirOf(f)));
+  // Map(owned file -> 'direct' | 'parent'): the plain relative resolution wins; a parent-folder match counts only
+  // when the plain one finds no file, and is then a candidate.
   const hitsIn = (c, specs) => {
-    const hits = new Set();
+    const hits = new Map();
     for (const spec of specs) {
       if (!specNames.has(stemOf(spec.replace(/\/+$/, '')))) continue;
-      for (const r of resolveSpec(c, spec, exists)) if (ownedSet.has(r) && r !== c) hits.add(r);
+      const ranked = resolveRanked(c, spec, exists);
+      const use = ranked.length && !ranked[0].parent ? [ranked[0]] : ranked;
+      for (const r of use) {
+        if (!ownedSet.has(r.path) || r.path === c) continue;
+        if (!r.parent) hits.set(r.path, 'direct');
+        else if (!hits.has(r.path)) hits.set(r.path, 'parent');
+      }
     }
     return hits;
   };
+  const nameMatch = (c, f) => c !== f && isTestFile(c) && testNamedAfter(c, f);
   // The regex reads every candidate (cheap); the scanner (it skips comments and strings) confirms the files the regex
   // links to an owned file, while the time allows. Past the time limit the regex reading stands, said in the Cut line.
   // Past the hard limit (stopAt) the reading stops, also said there (a hub file can have hundreds of candidates).
@@ -345,6 +560,7 @@ function buildPack(o) {
   for (const c of candidates) {
     if (o.stopAt !== undefined && now() > o.stopAt) {
       cut.push(`the importer search at the time limit (${readCount} of ${candidates.length} candidate files read)`);
+      partial = true;
       break;
     }
     readCount++;
@@ -358,52 +574,99 @@ function buildPack(o) {
     for (const f of codeOwned) {
       if (f === c) continue;
       if (hits.has(f)) {
+        if (hits.get(f) === 'parent') parentOnly.get(f).add(c);
         importers.get(f).add(c);
         if (isTestFile(c)) tests.get(f).add(c);
-      } else if (isTestFile(c) && (text.includes(baseName(f)) || baseName(c).startsWith(`${stemOf(f)}.`))) {
+      } else if (isTestFile(c) && text.includes(baseName(f))) {
         tests.get(f).add(c);
+      } else if (nameMatch(c, f)) {
+        nameTests.get(f).add(c);
       }
     }
   }
   if (regexOnly) cut.push(`the scanner check of ${regexOnly} importer(s) at the time limit (the regex reading is shown)`);
-  // A test named after the file counts even before it imports it (a new file in red first).
+  times.scan = now() - tScan;
+  // A test named after the file is a candidate even before it imports it (a new file in red first): the owned test
+  // paths first, then the known files, then (still missing, time left) one tracked-file name lookup.
+  const tNames = now();
+  const sources = [...codeOwned, ...(fileSet ?? candidates)];
   for (const f of codeOwned) {
     if (isTestFile(f)) continue;
-    for (const c of [...(fileSet ?? candidates), ...codeOwned])
-      if (isTestFile(c) && c !== f && baseName(c).startsWith(`${stemOf(f)}.`)) tests.get(f).add(c);
+    for (const c of sources) if (nameMatch(c, f) && !tests.get(f).has(c)) nameTests.get(f).add(c);
   }
+  const lacking = codeOwned.filter((f) => !isTestFile(f) && !tests.get(f).size && !nameTests.get(f).size);
+  if (lacking.length && typeof o.listTests === 'function') {
+    let listed = null;
+    if (o.stopAt === undefined || now() <= o.stopAt) {
+      try {
+        listed = o.listTests(searchStems(lacking));
+      } catch {
+        listed = null;
+      }
+    }
+    if (!Array.isArray(listed)) {
+      partial = true;
+      cut.push('the test name lookup (time limit or git failed)');
+    } else for (const f of lacking) for (const c of listed.map(posix)) if (nameMatch(c, f)) nameTests.get(f).add(c);
+  }
+  times.names = now() - tNames;
 
+  // History last (CTX-MAP-FIX-1): only when a log is given, after definitions, importers and tests.
+  const tLog = now();
   let logBy = new Map();
-  if (files.length) {
+  if (files.length && typeof o.log === 'function') {
     try {
       logBy = parseLog(o.log(files));
     } catch {
       cut.push('commits (git log failed)');
     }
   }
+  times.log = now() - tLog;
+  const maxCommits = o.maxCommits ?? MAX_COMMITS;
+  const ownedTests = new Set(codeOwned.filter(isTestFile));
+  // Owned test paths first, then the rest in path order.
+  const ordered = (set) => [...set].sort((a, b) => Number(ownedTests.has(b)) - Number(ownedTests.has(a)) || (a < b ? -1 : a > b ? 1 : 0));
+  const importerList = (f) => {
+    const all = [...importers.get(f)].filter((p) => !isTestFile(p));
+    return [...all.filter((p) => !parentOnly.get(f).has(p)).sort(), ...all.filter((p) => parentOnly.get(f).has(p)).sort()];
+  };
+  const cmdFor = (ts) => runCommand(ts, o.runner ?? null, o.runFiles ?? null);
+  const unknownRunner = (ts) => `${ts.join(', ')} (test runner unknown: run them with the project's test command)`;
 
   // Sections, one per owned file.
   const sections = [];
   const facts = new Map(); // CTX-START-1: what readyStartBlock shows, per owned code file
+  const notes = new Map(); // CTX-MAP-FIX-1: owned files that exist but were not read: 'large' | 'unreadable'
   for (const f of files) {
     const lines = [`## ${f}`];
     const text = o.read(f);
+    const ex = text !== null && text !== undefined && CODE_EXT.test(f) ? exportNames(text, f) : [];
     if (text !== null && text !== undefined && CODE_EXT.test(f) && !isTestFile(f)) {
       facts.set(f, {
         lineCount: text.replace(/\r?\n$/, '').split(/\r?\n/).length,
-        exports: exportNames(text),
-        importers: [...importers.get(f)].filter((p) => !isTestFile(p)).sort(),
-        tests: [...tests.get(f)].sort(),
+        exports: ex,
+        importers: importerList(f),
+        tests: [...ordered(tests.get(f)), ...ordered(nameTests.get(f))],
+        nameOnly: ordered(nameTests.get(f)),
+        partial,
+        partialWhy,
         imports: importSpecs(text, o.scan ?? null).filter((s) => /^\.\.?\//.test(s)),
       });
     }
     if (text === null || text === undefined) {
-      lines.push('- new file (not in the tree yet)');
+      let st = 'missing';
+      try {
+        st = typeof o.status === 'function' ? o.status(f) : 'missing';
+      } catch {
+        st = 'unreadable';
+      }
+      lines.push(NOT_READ[st] ?? NOT_READ.missing);
+      if (st === 'large' || st === 'unreadable') notes.set(f, st);
     }
     if (CODE_EXT.test(f) && isTestFile(f)) {
-      lines.push(`- test file, run it: \`${runCommand([f], o.runner)}\``);
+      const cmd = cmdFor([f]);
+      lines.push(cmd ? `- test file, run it: \`${cmd}\`` : `- test file: ${unknownRunner([f])}`);
     } else if (text !== null && text !== undefined && CODE_EXT.test(f)) {
-      const ex = exportNames(text);
       const shown = ex.slice(0, MAX_EXPORTS).map((e) => `${e.name}:${e.line}`);
       let extra = '';
       if (ex.length > MAX_EXPORTS) {
@@ -413,29 +676,47 @@ function buildPack(o) {
       lines.push(`- exports (${ex.length}): ${shown.length ? shown.join(', ') : 'none'}${extra}`);
     }
     if (CODE_EXT.test(f) && !isTestFile(f)) {
-      const imp =[...importers.get(f)].filter((p) => !isTestFile(p)).sort();
+      const imp = importerList(f);
       let extra = '';
       if (imp.length > MAX_IMPORTERS) {
         extra = ` (+${imp.length - MAX_IMPORTERS} more importers not shown)`;
         cut.push(`${f}: ${imp.length - MAX_IMPORTERS} importers`);
       }
-      lines.push(`- imported by (${imp.length}): ${imp.length ? imp.slice(0, MAX_IMPORTERS).join(', ') : 'none found'}${extra}`);
-      const ts = [...tests.get(f)].sort();
-      if (!ts.length) lines.push('- tests: none found (direct imports and name mentions only)');
-      else {
+      const shownImp = imp
+        .slice(0, MAX_IMPORTERS)
+        .map((p) => (parentOnly.get(f).has(p) ? `${p} (candidate: via a parent folder)` : p));
+      const noImp = partial ? `none found so far (partly searched: ${partialWhy})` : 'none found';
+      lines.push(`- imported by (${imp.length}): ${imp.length ? shownImp.join(', ') : noImp}${extra}`);
+      const ts = ordered(tests.get(f));
+      const byName = ordered(nameTests.get(f));
+      if (!ts.length && !byName.length)
+        lines.push(
+          partial
+            ? `- tests: partly searched (${partialWhy}), none found so far`
+            : '- tests: none found (direct imports, name mentions and file names)',
+        );
+      if (ts.length) {
         let more = '';
         if (ts.length > MAX_TESTS) {
           more = ` (+${ts.length - MAX_TESTS} more tests not shown; the gate's pick runs them)`;
           cut.push(`${f}: ${ts.length - MAX_TESTS} tests from the command`);
         }
-        lines.push(`- tests (${ts.length}): \`${runCommand(ts.slice(0, MAX_TESTS), o.runner)}\`${more}`);
+        const cmd = cmdFor(ts.slice(0, MAX_TESTS));
+        lines.push(`- tests (${ts.length}): ${cmd ? `\`${cmd}\`` : unknownRunner(ts.slice(0, MAX_TESTS))}${more}`);
+      }
+      if (byName.length) {
+        const shown = byName.slice(0, MAX_TESTS);
+        const cmd = cmdFor(shown);
+        lines.push(
+          `- test candidates by file name only (${byName.length}; they do not import or name the file): ${cmd ? `\`${cmd}\`` : unknownRunner(shown)}`,
+        );
       }
     }
-    const commits = (logBy.get(f) ?? []).slice(0, MAX_COMMITS);
+    const commits = (logBy.get(f) ?? []).slice(0, maxCommits);
     if (commits.length) {
       lines.push('- last commits:');
       for (const c of commits) lines.push(`  - ${c.sha} ${c.date} ${clip(c.subject, 90)}`);
-    } else if (text !== null && text !== undefined) lines.push('- last commits: none');
+    } else if (text !== null && text !== undefined && typeof o.log === 'function') lines.push('- last commits: none');
     sections.push({ file: f, text: lines.join('\n') });
   }
 
@@ -443,7 +724,7 @@ function buildPack(o) {
     `# Context pack: ${o.track}`,
     '',
     'Made by prepare-track from code (export scan, imports' +
-      `${o.scanner ? ` via ${o.scanner}` : ''}, git log), not by a model. A map to start from: open a file before you ` +
+      `${o.scanner ? ` via ${o.scanner}` : ''}${typeof o.log === 'function' ? ', git log' : ''}), not by a model. A map to start from: open a file before you ` +
       'edit it, and the gate may pick more tests than listed here.',
   ];
   if (o.navOnly)
@@ -472,10 +753,12 @@ function buildPack(o) {
     const end = footer();
     text = `${text.slice(0, Math.max(0, maxChars - end.length - 2))}\n${end}`.slice(0, maxChars);
   }
-  return { text, cut, facts };
+  return { text, cut, facts, notes, times, partial };
 }
 
 const START_MAX_CHARS = 1100;
+// The mission's "about 12-15 lines": the whole block, the cut note included, never more than this many lines.
+const START_MAX_LINES = 15;
 const lineClip = (s, n) => clip(String(s).trim().replace(/\s+/g, ' '), n);
 
 /** The `describe/it/test` title line (1-based line, title) of a test text that best fits `name`, or null (pure). */
@@ -521,6 +804,9 @@ function readyStartBlock(o) {
   }
   if (o.mainOnly?.length)
     out.push(`Main tree only (missing here, read by absolute path${o.mainTree ? ` under ${o.mainTree}` : ''}): ${o.mainOnly.join(', ')}`);
+  // CTX-MAP-FIX-1: an owned file that exists but was not read is never shown as new.
+  for (const [f, st] of o.notes ?? new Map())
+    out.push(`File  ${f} ${st === 'large' ? 'over 2 MiB, exists, not read: open it with Read offset/limit' : 'exists but could not be read'}`);
   for (const [f, fact] of facts) {
     const imp = [...new Set(fact.imports)].slice(0, 4).join(', ');
     out.push(`File  ${f} ${fact.lineCount} lines${imp ? `; imports ${imp}` : ''}`);
@@ -558,7 +844,8 @@ function readyStartBlock(o) {
     if (t) {
       const tt = o.read(t);
       const pick = tt ? pickTest(tt, sym.name) : null;
-      out.push(`Test  ${t}${pick ? `:${pick.line}  ${lineClip(pick.title, 70)}` : ''}`);
+      const cand = fact.nameOnly?.includes(t) ? ' (name match only: a candidate)' : '';
+      out.push(`Test  ${t}${pick ? `:${pick.line}  ${lineClip(pick.title, 70)}` : ''}${cand}`);
       // Only real import statements (a string literal in a test body is not a helper).
       const helper = tt
         ? [...tt.matchAll(/^\s*import\s[^;'"]*?from\s+['"](\.[^'"]+)['"]/gm)].map((m) => m[1]).find((s) => stemOf(s) !== stemOf(f))
@@ -569,7 +856,12 @@ function readyStartBlock(o) {
           ? runCommand([t], o.runner)
           : null;
       out.push(`Run   ${cmd ?? 'test runner unknown: run the test file with the project command'}${helper ? `  (helper: ${helper})` : ''}`);
-    } else out.push('Test  none found (direct imports and name mentions only)');
+    } else
+      out.push(
+        fact.partial
+          ? `Test  partly searched (${fact.partialWhy ?? TIME_LIMIT_WHY}), none found so far`
+          : 'Test  none found (direct imports, name mentions and file names)',
+      );
   }
   // Moved references: `file:line name` in the mission, checked against the current text of the same file.
   for (const r of parseRefs(mission)) {
@@ -581,14 +873,17 @@ function readyStartBlock(o) {
     if (out.length > 14) break;
   }
   if (o.packPath) out.push(`Map   ${o.packPath}`);
-  if (out.join('\n').length > START_MAX_CHARS) {
-    // The first Test and Run lines and the Map line stay; later lines go from the end first.
+  if (out.join('\n').length > START_MAX_CHARS || out.length > START_MAX_LINES) {
+    // The first Test and Run lines, the first two Moved lines (a moved reference is what a stale line number needs)
+    // and the Map line stay; later lines go from the end first, until both the character and the line cap hold.
     const firstTest = out.findIndex((l) => l.startsWith('Test'));
     const firstRun = out.findIndex((l) => l.startsWith('Run'));
-    const kept = out.map((l, i) => ({ l, i, pin: l.startsWith('Map') || i === firstTest || i === firstRun }));
+    const moved = out.map((l, i) => (l.startsWith('Moved') ? i : -1)).filter((i) => i >= 0).slice(0, 2);
+    const kept = out.map((l, i) => ({ l, i, pin: l.startsWith('Map') || i === firstTest || i === firstRun || moved.includes(i) }));
     let dropped = 0;
     const text = () => [...kept.map((k) => k.l), `+${dropped} more lines not shown (cap; the map has the rest)`].join('\n');
-    for (let j = kept.length - 1; j >= 0 && text().length > START_MAX_CHARS; j--) {
+    const over = () => text().length > START_MAX_CHARS || kept.length + 1 > START_MAX_LINES;
+    for (let j = kept.length - 1; j >= 0 && over(); j--) {
       if (kept[j].pin) continue;
       kept.splice(j, 1);
       dropped++;
@@ -627,7 +922,7 @@ function detectRunner(root) {
     if (deps.vitest) return 'vitest';
     if (deps.jest) return 'jest';
   } catch {
-    // error-ignored: no package.json gives the vitest form, the pack's default
+    // error-ignored: no package.json means an unknown runner: the pack shows the test files, no guessed command
   }
   return null;
 }
@@ -662,7 +957,8 @@ async function writeContextPack(o) {
         if (!done) (done = true), resolve(v);
       };
       try {
-        const child = spawn('git', args, { cwd: o.root, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        // core.quotepath=off: git grep -l prints a non-ASCII path plainly, not C-quoted (GATE-23).
+        const child = spawn('git', ['-c', 'core.quotepath=off', ...args], { cwd: o.root, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
         const timer = setTimeout(() => {
           child.kill();
           finish(null);
@@ -676,30 +972,44 @@ async function writeContextPack(o) {
       }
     });
   const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
-  const codeStems = [...new Set(owned.filter((p) => !isPattern(p) && CODE_EXT.test(p)).map(stemOf))];
-  const files = owned.filter((p) => !isPattern(p));
+  const codeStems = searchStems(owned.filter((p) => !isPattern(p)));
+  // CTX-MAP-FIX-1: only the candidate search starts here; git history no longer runs beside it (it ate the time
+  // limit, which counts from the start, before importers and tests were read).
   const grepArgs = ['grep', '-l', '-F', ...codeStems.flatMap((s) => ['-e', s])];
-  grepArgs.push('--', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts');
-  const [g, l] = await Promise.all([
-    codeStems.length ? git(grepArgs) : Promise.resolve({ status: 1, out: '' }),
-    files.length
-      ? git(['log', '-n', '200', '--format=%x1e%h %ad %s', '--date=short', '--name-only', '--', ...files])
-      : Promise.resolve({ status: 0, out: '' }),
-  ]);
-  const cache = new Map();
-  const read = (p) => {
-    if (cache.has(p)) return cache.get(p);
-    let text = null;
-    try {
-      const abs = path.join(o.root, p);
-      const st = fs.statSync(abs);
-      if (st.isFile() && st.size < 2 * 1024 * 1024) text = fs.readFileSync(abs, 'utf8');
-    } catch {
-      text = null;
-    }
-    cache.set(p, text);
-    return text;
+  grepArgs.push('--', ...CODE_GLOBS);
+  const tGrep = Date.now();
+  const g = codeStems.length ? await git(grepArgs) : { status: 1, out: '' };
+  const grepMs = Date.now() - tGrep;
+  const stopAt = t0 + limit;
+  // Later git calls run inside buildPack, after the importer scan, on what is left of the time limit.
+  const gitSync = (args, ms) => {
+    // core.quotepath=off: the ls-files and log --name-only lists print a non-ASCII path plainly (GATE-23).
+    const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
+      cwd: o.root,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: Math.max(1, Math.round(ms)),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return r.error || r.status !== 0 ? null : r.stdout;
   };
+  const listTests = (stems) => {
+    const left = stopAt - Date.now();
+    if (left < 50) return null;
+    const out = gitSync(['ls-files', '--', ...testNamePatterns(stems)], left);
+    return out === null ? null : out.split(/\r?\n/).filter(Boolean);
+  };
+  const history = o.history ?? historyWanted(o.track, o.mission);
+  const log = (fs0) => {
+    const out = gitSync(
+      ['log', '-n', '5', '--format=%x1e%h %ad %s', '--date=short', '--name-only', '--', ...fs0],
+      Math.max(300, stopAt - Date.now()),
+    );
+    if (out === null) throw new Error('git log failed or took too long');
+    return out;
+  };
+  const { read, status } = fileReader(o.root);
   const existsCache = new Map();
   const exists = (p) => {
     if (!existsCache.has(p)) {
@@ -714,30 +1024,34 @@ async function writeContextPack(o) {
     return existsCache.get(p);
   };
   try {
+    const runner = detectRunner(o.root);
     const pack = buildPack({
       track: o.track,
       owned: o.owned,
       read,
+      status,
       exists,
       scan: o.scan ?? null,
       scanner: o.scan ? 'scripts/test-changed.mjs scanCode' : 'a regex',
       navOnly: o.navOnly,
-      runner: detectRunner(o.root),
+      runner,
+      runFiles: o.runFiles ?? null,
       maxChars: o.maxChars,
       deadline: t0 + Math.round(limit * 0.7),
-      stopAt: t0 + limit,
+      stopAt,
       // Tracked files only: prepare-track runs on a fresh branch, and `--untracked` made the search five times slower.
       grep: () => {
         if (!g || (g.status !== 0 && g.status !== 1)) throw new Error('git grep failed or took too long');
         return g.out.split(/\r?\n/).filter(Boolean);
       },
-      log: () => {
-        if (!l || l.status !== 0) throw new Error('git log failed or took too long');
-        return l.out;
-      },
+      listTests,
+      log: history ? log : undefined,
+      maxCommits: 1,
     });
     const ms = Date.now() - t0;
-    const text = pack.text.replace(/^(# Context pack: .*)$/m, `$1 (made in ${ms} ms)`);
+    const t = pack.times ?? {};
+    const phases = `grep ${grepMs} ms, scan ${t.scan ?? 0} ms, test names ${t.names ?? 0} ms${history ? `, log ${t.log ?? 0} ms` : ''}`;
+    const text = pack.text.replace(/^(# Context pack: .*)$/m, `$1 (made in ${ms} ms: ${phases})`);
     fs.mkdirSync(o.folder, { recursive: true });
     const file = path.join(o.folder, 'context-pack.md');
     fs.writeFileSync(file, text);
@@ -750,15 +1064,16 @@ async function writeContextPack(o) {
         mainTree: o.mainTree,
         mission: o.mission,
         runFiles: o.runFiles,
-        runner: detectRunner(o.root),
+        runner,
         packPath: file,
         navOnly: o.navOnly,
+        notes: pack.notes,
       });
     } catch (e) {
       // error-ignored: the start block is a help; the map itself is written (RAVENSEAT_DEBUG=1 shows why it failed)
       if (process.env.RAVENSEAT_DEBUG) console.error(`[contextPack] start block failed: ${String(e?.message ?? e)}`);
     }
-    return { file, ms, cut: pack.cut, start };
+    return { file, ms, cut: pack.cut, start, phases: { grep: grepMs, ...t } };
   } catch (e) {
     return { ms: Date.now() - t0, cut: [], error: String(e?.message ?? e) };
   }
@@ -770,9 +1085,17 @@ module.exports = {
   exportNames,
   importSpecs,
   resolveSpec,
+  resolveRanked,
+  searchStems,
+  testNamePatterns,
+  testNamedAfter,
+  declLines,
+  fileReader,
+  historyWanted,
   resolveMoved,
   parseRefs,
   missionCodeFiles,
+  roundRefText,
   ownedOrCandidates,
   mainOnlyFiles,
   readyOutput,

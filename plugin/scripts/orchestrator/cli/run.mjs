@@ -1129,15 +1129,18 @@ export function cmdResume() {
   // The same template as fill (make-queue-common + make-mission), with the track block from queueLogic.resumeBlock and
   // --continue in the setup. The track id is <id>-r<N>, so the agent's report lands in <scratchpad>/<id>-r<N>/ (receive
   // finds it).
-  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by', '--cause'])[0];
+  const id = positional(1, ['--reason', '--round', '--scratchpad', '--findings-file', '--from', '--answer', '--by', '--cause', '--test-level'])[0];
   const reason = val('--reason') ?? 'fix';
   const RC = require('./lib/roundCause.js');
   const use =
-    'resume <id> [--reason fix|context] [--cause <cause>] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--scratchpad <folder>]';
+    'resume <id> [--reason fix|context] [--cause <cause>] [--round N] [--findings-file <file>] [--from <reviewer,...>] [--answer "<text>" [--by owner]] [--new-agent] [--test-level default|lint] [--scratchpad <folder>]';
   if (!id || !L.RESUME_REASONS.includes(reason)) die(use);
   // RES-CAUSE-1: --cause names why this round is needed (lib/roundCause.js); without it the cause is read from the round.
   const causeFlag = a.includes('--cause') ? String(val('--cause') ?? '').trim() : null;
   if (causeFlag != null && !RC.CAUSES.includes(causeFlag)) die(`${use}\n--cause takes one of: ${RC.CAUSES.join(', ')}.`);
+  // HOTFIX-LEVEL-1: --test-level lint makes the round's mission lint plus the track's own new tests only.
+  const testLevel = a.includes('--test-level') ? String(val('--test-level') ?? '').trim() : 'default';
+  if (!['default', 'lint'].includes(testLevel)) die(`${use}\n--test-level takes default or lint.`);
   // --answer: the owner's answer to what the track asked. First in the brief, and saved as an addition to the mission.
   const answer = a.includes('--answer') ? String(val('--answer') ?? '').trim() : null;
   if (answer === '') die(`${use}\n--answer is empty.`);
@@ -1163,6 +1166,7 @@ export function cmdResume() {
   // so two resumes at the same time cannot both claim the same file.
   const early = claimRefusal(o, queue.tasks);
   if (early) die(early);
+  for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(o, queue.tasks, { what: 'resumes' })) console.log(l);
   // The reviewers' findings become items on the task now, before the fix round (lib/reviewItems.js): what the
   // orchestrator leaves out of the findings file is then still on the task, and done waits for it. Never a stop.
   if (reason === 'fix') registerQuietly(o);
@@ -1198,7 +1202,14 @@ export function cmdResume() {
   // The same round written again keeps the answer it was made with, first in the brief (a new --answer replaces it).
   const briefAnswer = answer ?? (again ? (last.answer ?? null) : null);
   if (!Number.isInteger(round) || round < 1) die('--round must be an integer >= 1');
-  const findingsFile = val('--findings-file') ? path.resolve(val('--findings-file')) : null;
+  const FP = require('./lib/fixPlateau.js');
+  // PLATEAU-NOAGENT-1: without --findings-file a fix round reads its own findings file in the scratchpad, under the
+  // written name (findings-<id>-r<N>.md) or the old one (<id>-findings-r<N>.md).
+  const findingsFile = val('--findings-file')
+    ? path.resolve(val('--findings-file'))
+    : reason === 'fix'
+      ? FP.roundFindingsIn(scratch, id, round, fs.existsSync)
+      : null;
   if (findingsFile && !fs.existsSync(findingsFile)) die(`Could not find --findings-file ${findingsFile}`);
   // The fix-round cap (lib/doneCheck.js): at max_fix_rounds (task) or maxFixRounds (config, default 3) the queue stops
   // retrying by itself. The task becomes an owner question the existing way: a registered question, the id in
@@ -1273,7 +1284,6 @@ export function cmdResume() {
   // fails the same way as before it. Then the owner is asked before the next round, the same way as the cap (exit 8).
   // The cap is checked first and wins; a round the owner allowed past the cap, or past this plateau, is not asked again.
   // The tip and the signature are saved on the new `resumed` entry below, so the next round can compare.
-  const FP = require('./lib/fixPlateau.js');
   let plateauFields = {};
   let findingsText = null;
   try {
@@ -1285,7 +1295,11 @@ export function cmdResume() {
     const tip = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) || null;
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
-    const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts }) : null;
+    const known = AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts;
+    const p = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
+    // A round with no recorded agent start is no plateau (PLATEAU-NOAGENT-1): say so, with how to start it instead.
+    const idle = !p && FP.plateauOn(CONFIG) ? FP.neverRanRound(o, { attempts: known }) : null;
+    if (idle != null) console.log(FP.restartHint(id, idle));
     // Resolved with "Take it over" or "Cancel the task" is no yes to a round (audit P0-10): stop without a new question.
     if (p && (queue.resolved ?? []).includes(p.questionId) && !DC.answerAllowsRound(queue, p.questionId))
       die(`${id}: the owner answered ${p.questionId} with "${queue.resolutions?.[p.questionId]?.answer}"; no fix round is started.`);
@@ -1344,25 +1358,14 @@ export function cmdResume() {
     }
   };
   // The review package: the saved one (receive), otherwise rev-<id> in one of the roots. Files beyond the package's own are
-  // the reviewers'.
+  // the reviewers'. TOKEN-19: the package's file names live in one list (lib/deltaReview.js PACKAGE_FILES, with
+  // diff-index.md, diffs/ and previous-gate.md), so a new package file never counts as reviewer output.
   const reviewFolder =
     [o.review_package, ...trackRoots(o).map((r) => path.join(r, `rev-${id}`))].find(
       (m) => m && fs.existsSync(m),
     ) ?? null;
-  const PACKAGE = new Set([
-    '00-package.md',
-    'mission.md',
-    'diff.patch',
-    'files',
-    'trackReply.md',
-    'trackReport.md',
-    'handover.md',
-    // A delta package's own files (lib/deltaReview.js): the whole diff and the findings of the round before.
-    'diff-full.patch',
-    'previous-findings.md',
-  ]);
   const reviewFiles = reviewFolder
-    ? fs.readdirSync(reviewFolder).filter((n) => !PACKAGE.has(n) && !n.startsWith('reviewer-'))
+    ? require('./lib/deltaReview.js').reviewerOutputFiles(fs.readdirSync(reviewFolder))
     : [];
   const packageToRead = reviewFolder && (reviewFiles.length || fs.existsSync(path.join(reviewFolder, '00-package.md'))) ? reviewFolder : null;
   fs.mkdirSync(scratch, { recursive: true });
@@ -1370,7 +1373,7 @@ export function cmdResume() {
   // removes the old one, and the delta review after this round reads the findings from here (lib/deltaReview.js).
   let roundFindings = findingsFile;
   if (reason === 'fix' && findingsFile) {
-    roundFindings = path.join(scratch, `findings-${id}-r${round}.md`);
+    roundFindings = path.join(scratch, FP.roundFindingsName(id, round));
     if (path.resolve(roundFindings) !== path.resolve(findingsFile)) fs.copyFileSync(findingsFile, roundFindings);
   }
   // The worktrees: which one holds the branch (the old agent's, when it is still there). The main checkout is never it.
@@ -1400,7 +1403,7 @@ export function cmdResume() {
     canContinue: typeof adapter.continueLine === 'function',
     cloud: !!o.cloud,
     // A gone agent cannot be continued.
-    newAgent: a.includes('--new-agent') || !!dead,
+    newAgent: a.includes('--new-agent') || !!dead || testLevel === 'lint',
     setup: FR.fixRoundSetup(CONFIG),
     now: Date.now(),
   });
@@ -1511,6 +1514,7 @@ export function cmdResume() {
       answer: briefAnswer,
       missionPath,
       gates: reason === 'fix' ? gates : null,
+      testLevel,
     }), reason === 'fix' ? require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG) : []),
   );
   for (const [name, args] of [

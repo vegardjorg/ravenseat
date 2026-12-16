@@ -13,7 +13,7 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, runNode } from './helpers/runNode';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -196,9 +196,17 @@ describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
   };
   /** The old receive: a live run (runs/receive-old1.*) and its claim on `claimTip`, held by a sleeping process. */
   const plantOldReceive = (p: ReturnType<typeof project>, claimTip: string) => {
-    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true, env: cleanEnv() });
-    holder.unref();
-    const pid = holder.pid as number;
+    // The holder is a grandchild, not a child of this test process: a killed child stays a zombie (kill(pid, 0) still
+    // succeeds) until this process reaps it, and it cannot while a synchronous run blocks the event loop. On Linux CI
+    // that made the stopped holder look alive to the receive's claim check (ALREADY RECEIVING). A real stale receive
+    // is never the new receive's child either.
+    const launcher = spawnSync(
+      process.execPath,
+      ['-e', "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true }); c.unref(); process.stdout.write(String(c.pid));"],
+      { encoding: 'utf8', windowsHide: true, env: cleanEnv() },
+    );
+    const pid = Number(launcher.stdout);
+    expect(pid, launcher.stderr).toBeGreaterThan(0);
     started.push(pid);
     const now = new Date().toISOString();
     const runs = path.join(p.folder, 'runs');

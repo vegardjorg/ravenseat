@@ -380,6 +380,8 @@ function plausibleReason(task, s, { diff } = {}) {
  * same as fill: [] when parked or an idle merged partial, the branch diff for a review task with no agent, [] when
  * merged and its branch is gone) plus its shared_patch (its own rule, as before), none when it has released its files.
  * WHY: fill let track B start on a file task A had released, then `edit B --add-files` refused it as A's.
+ * Not the same helper as lib/gateQueue.js heldBy (cicd-RV23 review note): that one lists the live holders of gate
+ * slots, this one a task's file claims; only the name is shared, so there is nothing to fold.
  */
 function heldBy(x) {
   const C = require('./logic/conflicts.js');

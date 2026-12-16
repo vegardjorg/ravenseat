@@ -74,11 +74,14 @@ function readDocument(file) {
 }
 
 const lineCounts = new Map();
-/** The line count of a read-first file (readDocument's lookup), or null when it cannot be read. Cached per run. */
+/**
+ * The line count of a read-first file (readDocument's lookup), or null when it cannot be read. Cached per run. The
+ * counting itself is lib/instructionSize.js lineCount (the one editor-style rule); this only adds the lookup and cache.
+ */
 function lineCount(file) {
   if (!lineCounts.has(file)) {
     const t = readDocument(file);
-    lineCounts.set(file, t == null ? null : t.split('\n').length - (t.endsWith('\n') ? 1 : 0));
+    lineCounts.set(file, t == null ? null : require('./lib/instructionSize.js').lineCount(t));
   }
   return lineCounts.get(file);
 }
@@ -259,7 +262,9 @@ for (let i = 0; i < parts.length; i += 2) {
   // TOKEN-15: the task sections (<!-- when: … -->) follow the queue task: a fix round gets the short forms, and the
   // gate, QA evidence and threat model rules only reach the tasks they apply to. No queue task: the full text.
   const task = queueTask(id);
-  const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels() });
+  // HOTFIX-LEVEL-1: a `TEST-LEVEL: lint` header line (resume --test-level lint) swaps the test steps for the lint rules.
+  const testLevel = O.testLevelOf(head0);
+  const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels(), testLevel });
   // TOKEN-15B: the static protocol first, byte-identical for every track of the class (the prompt cache reuses it),
   // then everything that is this track's own: title, read-first list, migration block, the protocol's per-track
   // paragraphs (placeholders, fix-round and other flag sections), the track block and the checklist.
@@ -277,8 +282,15 @@ for (let i = 0; i < parts.length; i += 2) {
   const readLine = readBlock ? `${readBlock}\n\n` : '';
   // U5: the checklist last (recency), from the queue task when there is one (missionText.js missionChecklist).
   // tests.runFiles null = no runner named (V3, P1-11); class U gets no test clause.
-  const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls });
-  const restBlock = rest ? `${REST_HEADING}\n\n${rest}\n\n` : '';
+  const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls, testLevel });
+  // The lint rules at the end of the per-track part (after the protocol they override), from code, so a project's own
+  // template without the `tests` sections gets them too. The lint commands are the quick gate's lint steps.
+  const lintRules =
+    testLevel === 'lint'
+      ? O.lintLevelBlock({ lint: (Array.isArray(K.gates?.quick) ? K.gates.quick : []).filter((c) => /\blint\b/i.test(String(c))) })
+      : '';
+  const restText = [rest, lintRules].filter(Boolean).join('\n\n');
+  const restBlock = restText ? `${REST_HEADING}\n\n${restText}\n\n` : '';
   const prompt = `${prefix ? `${prefix}\n\n` : ''}# ${title}\n\n${readLine}${blockLine}${restBlock}${body}\n\n${checklist}\n`;
   fs.writeFileSync(file, prompt);
   // FEEDBACK #77: the prompt is copied byte for byte, so a hidden bidi or control character in the mission reaches the

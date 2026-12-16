@@ -974,9 +974,10 @@ function gateReuseLine() {
       const baseFiles = base0 ? names(base0, HEAD_BEFORE) : null;
       // A base change to a file every test run depends on (manifests, lockfiles, tool configs) counts as an overlap.
       // MERGE-REUSE-1 (owner 13.12): the manifests and lockfiles of Python, Go, Rust, Ruby and the JVM too, so a non-Node
-      // project never reuses a tip run after its dependencies moved on the base.
+      // project never reuses a tip run after its dependencies moved on the base. KS-S7 (review L1): also poetry, uv,
+      // pipenv and setuptools, Gradle settings and .NET (project files, NuGet lock, the shared build props, global.json).
       const GLOBAL =
-        /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|tsconfig[^/]*\.json|[^/]*\.config\.[cm]?[jt]s|queue\.config\.json|pyproject\.toml|requirements[^/]*\.txt|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|pom\.xml|build\.gradle[^/]*)$/i;
+        /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|tsconfig[^/]*\.json|[^/]*\.config\.[cm]?[jt]s|queue\.config\.json|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock|Pipfile|Pipfile\.lock|setup\.cfg|setup\.py|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|pom\.xml|build\.gradle[^/]*|settings\.gradle[^/]*|[^/]*\.(cs|fs|vb)proj|packages\.lock\.json|Directory\.(Build|Packages)\.(props|targets)|global\.json)$/i;
       // MERGE-ONCE-1: a release bump (only the version fields of package.json or package-lock.json changed on the base)
       // does not change what any run depends on, so it does not widen the gate.
       const global = (f) => GLOBAL.test(f) && !versionOnlyChange(f, base0, HEAD_BEFORE);

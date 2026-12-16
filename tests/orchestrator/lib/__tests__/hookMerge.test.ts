@@ -24,12 +24,13 @@ const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/h
 const J = (o: object) => JSON.stringify(o);
 const owner = (at: string, text: string) => J({ type: 'user', origin: { kind: 'human' }, timestamp: at, message: { role: 'user', content: text } });
 const said = (at: string, text: string) => J({ type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text }] } });
-const shapeOpts = { shape: { hasQueue: () => true, env: {} } };
+const shapeOpts = { shape: { hasQueue: () => true, shapeOn: () => true, env: {} } };
+const { OFF_LINE } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
 
-/** The old hook-prompt-shape.mjs message for one command, from lib/promptShape.js as the old hook built it. */
-const oldShapeReason = (command: string) => {
-  const s = shapeOf(command);
-  return `DIALOG GUARD: a ${s.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${s.fix}.`;
+/** The hook-prompt-shape.mjs message for one command, from lib/promptShape.js (DIALOG-SHAPE-2: OFF_LINE last). */
+const oldShapeReason = (command: string, o: object = {}) => {
+  const s = shapeOf(command, o);
+  return `DIALOG GUARD: a ${s.kind} makes Claude Code ask the owner for approval, which stops the work until they answer. Instead: ${s.fix}.\n${OFF_LINE}`;
 };
 
 describe('HOOK-MERGE-1: the prompt-shape check inside the push guard', () => {
@@ -53,6 +54,33 @@ describe('HOOK-MERGE-1: the prompt-shape check inside the push guard', () => {
     const p = HK.read({ tool_name: 'Bash', tool_input: { command: 'echo $(date)' } });
     expect(promptShapeDeny(p, { hasQueue: () => true, env: { QUEUE_PROMPT_SHAPE: 'off' } })).toBeNull();
     expect(promptShapeDeny(p, { hasQueue: () => false, env: {} })).toBeNull();
+  });
+
+  // DIALOG-SHAPE-2: shipped installs get the shape check from plugin/hooks/hooks.json, in PowerShell too.
+  it('plugin/hooks.json runs the push guard (and so the shape check) for Bash and PowerShell', () => {
+    const hooks = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../plugin/hooks/hooks.json'), 'utf8'));
+    const runsGuard = (tool: string) =>
+      hooks.hooks.PreToolUse.some(
+        (e: { matcher: string; hooks: { args?: string[] }[] }) =>
+          new RegExp(`^(?:${e.matcher})$`).test(tool) && e.hooks.some((h) => (h.args ?? []).some((a) => a.endsWith('/hook-push-guard.mjs'))),
+      );
+    expect(runsGuard('Bash')).toBe(true);
+    expect(runsGuard('PowerShell')).toBe(true);
+    const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
+    expect(src).toContain("import('./hook-prompt-shape.mjs')");
+  });
+
+  it.each([
+    ['PowerShell', 'Stop-Process -Id 4242', 'process kill by hand'],
+    ['PowerShell', 'echo x >> file', 'file write by redirect'],
+    ['Bash', 'taskkill /PID 4242 /F', 'process kill by hand'],
+    ['Bash', 'cmd > file', 'file write by redirect'],
+  ])('the push guard denies a %s %j as a %s, the off line last', (tool, command, kind) => {
+    const p = HK.read({ tool_name: tool, tool_input: { command } });
+    const shell = tool === 'PowerShell' ? 'powershell' : 'bash';
+    expect(foldedDenies(p, shapeOpts)).toEqual([
+      { decision: 'deny', reason: oldShapeReason(command, { shell, main: true }), rule: ruleWord(kind), guard: 'prompt-shape' },
+    ]);
   });
 });
 

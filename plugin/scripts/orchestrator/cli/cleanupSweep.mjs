@@ -57,13 +57,12 @@ export const LOG = 'cleanup-log.jsonl';
 const LOG_MAX_BYTES = 1024 * 1024;
 const LOG_KEEP_ROWS = 2000;
 
-/** The statuses in which a task owns its worktree (lib/logic/base.js ACTIVE) and the ended ones. */
-const ACTIVE = new Set(['running', 'review', 'picked', 'external']);
+/** The statuses in which a task owns its worktree (lib/logic/base.js, one list for the queue) and the ended ones. */
+const { ACTIVE } = require('../lib/logic/base.js');
 const ENDED = new Set(['done', 'cancelled']);
-/** Keep rules. */
+/** Keep rules (gate-logs: lib/gateLogKeep.js, shared with gates.mjs). */
+const GK = require('../lib/gateLogKeep.js');
 const TMP_KEEP_MS = 60 * 60 * 1000;
-const GATE_LOG_KEEP_DAYS = 7;
-const GATE_LOG_NAME = /^(\d{8}T\d{6}Z-\d+)-\d+\.log$/;
 const RUN_NAME = /^([a-z]+-[a-z0-9]+)\.json$/;
 const KEY_NAME = /^key-(.+)\.run$/;
 /** The most run-key pointers one sweep removes (each under its own lock). */
@@ -72,11 +71,20 @@ const RUN_KEYS_PER_SWEEP = 100;
 const WORKTREES_PER_SWEEP = 5;
 
 function emptyResult() {
-  return { found: 0, remove: [], removed: [], kept: {}, error: null, note: null };
+  return { found: 0, remove: [], removed: [], kept: {}, error: null, note: null, stranded: [] };
 }
 function keep(out, reason, n = 1) {
   const g = String(reason).replace(/\(\d+\)/, '(n)');
   out.kept[g] = (out.kept[g] ?? 0) + n;
+}
+/**
+ * A worktree that stays although its links were already unlinked (git worktree remove refused): kept, and also listed
+ * in `stranded`, so the pulse prints a CLEANUP line (it has no node_modules now; CLEANUP-1 review).
+ */
+export function keptAfterUnlink(out, where, r) {
+  const reason = reasonOf(r?.message ?? '');
+  keep(out, reason);
+  if (Array.isArray(r?.unlinked) && r.unlinked.length) out.stranded.push({ path: where, reason, unlinked: r.unlinked });
 }
 function list(dir) {
   try {
@@ -95,10 +103,24 @@ function lstat(p) {
 const lower = (p) => path.resolve(p).toLowerCase();
 const reasonOf = (message) => String(message).slice(String(message).indexOf(': ') + 2);
 
-/** The task per branch name (<prefix><id>), from ctx.tasks. */
-function taskByBranch(ctx) {
+/**
+ * The task per branch name, from ctx.tasks: its stored branch, else <prefix><id>, as lib/mergeGuard.js and
+ * lib/queueBoard.js read it (CLEANUP-1 review). Both names point at the task, so a stored branch still protects it.
+ * cicd-RV45 (review of BATCH-S20, security L1): when two tasks claim one name (an ended task's stored branch equal to
+ * an active task's branch), the active task keeps it, whatever the queue order, so its worktree is never swept.
+ */
+export function taskByBranch(ctx) {
   const out = new Map();
-  for (const o of ctx.tasks ?? []) if (o?.id) out.set(`${ctx.prefix}${o.id}`, o);
+  const put = (name, o) => {
+    const had = out.get(name);
+    if (had && ACTIVE.has(had.status) && !ACTIVE.has(o.status)) return;
+    out.set(name, o);
+  };
+  for (const o of ctx.tasks ?? []) {
+    if (!o?.id) continue;
+    put(`${ctx.prefix}${o.id}`, o);
+    if (typeof o.branch === 'string' && o.branch) put(o.branch, o);
+  }
   return out;
 }
 
@@ -161,7 +183,7 @@ function worktreeRule(ctx, { execute, force = false }) {
     else if (r.status === 'error') {
       out.error = r.message;
       return out;
-    } else keep(out, reasonOf(r.message));
+    } else keptAfterUnlink(out, w.path, r);
   }
   // Folders git does not list (leftovers after an earlier cleanup).
   const known = new Set(wts.map((w) => lower(w.path)));
@@ -181,7 +203,7 @@ function worktreeRule(ctx, { execute, force = false }) {
     else if (r.status === 'error') {
       out.error = r.message;
       return out;
-    } else keep(out, reasonOf(r.message));
+    } else keptAfterUnlink(out, p, r);
   }
   return out;
 }
@@ -293,24 +315,14 @@ function runKeyRule(ctx, { execute, now, force = false }) {
 function gateLogRule(ctx, { execute, now }) {
   const out = emptyResult();
   const dir = path.join(ctx.folder, 'gate-logs');
-  const keepRuns = Number(process.env.QUEUE_GATE_LOG_KEEP_RUNS) > 0 ? Number(process.env.QUEUE_GATE_LOG_KEEP_RUNS) : 20;
-  const files = [];
-  for (const n of list(dir)) {
-    const m = GATE_LOG_NAME.exec(n);
-    if (!m) continue;
-    const st = lstat(path.join(dir, n));
-    if (st?.isFile()) files.push({ full: path.join(dir, n), run: m[1], mtime: st.mtimeMs });
-  }
+  // lib/gateLogKeep.js, the rule gates.mjs prunes with; no reserve here, so the newest runs (also one still writing) stay.
+  const files = GK.listGateLogs(dir);
   out.found = files.length;
-  const old = (f) => now - f.mtime > GATE_LOG_KEEP_DAYS * 86_400_000;
-  // The run stamp sorts by time, so the newest runs (also one still writing) are kept.
-  const kept = new Set([...new Set(files.filter((f) => !old(f)).map((f) => f.run))].sort().reverse().slice(0, keepRuns));
-  for (const f of files) {
-    if (!old(f) && kept.has(f.run)) {
-      keep(out, `one of the last ${keepRuns} runs, under ${GATE_LOG_KEEP_DAYS} days`);
+  for (const { file: f, keep: kept, reason } of GK.verdicts(files, { now })) {
+    if (kept) {
+      keep(out, reason);
       continue;
     }
-    const reason = old(f) ? `older than ${GATE_LOG_KEEP_DAYS} days` : `not one of the last ${keepRuns} runs`;
     if (!execute) out.remove.push({ path: f.full, reason });
     else {
       fs.rmSync(f.full, { force: true });
@@ -627,6 +639,9 @@ export function pulseSweep({ main, env = process.env, now = Date.now(), ctx = nu
     const out = [];
     if (gone.length) out.push(`CLEANUP: removed ${gone.join(', ')} (one row each in ${LOG})`);
     for (const e of errors) out.push(`CLEANUP: ${e.split('\n')[0]}`);
+    for (const k of r.kinds)
+      for (const s of k.stranded ?? [])
+        out.push(`CLEANUP: ${k.kind}: ${s.path} stays without its links (${s.unlinked.join(', ')}): ${s.reason.split('\n')[0]}`);
     return out;
   } catch (e) {
     return [`(cleanup sweep: ${String(e?.message ?? e).split('\n')[0]})`];

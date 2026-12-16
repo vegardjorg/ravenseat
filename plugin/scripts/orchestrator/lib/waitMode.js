@@ -26,6 +26,11 @@
 //     interrupt; the same command resumes the same run by id (the shown offsets are saved as it goes). The RUNNING line
 //     names this form when the client's prompt cache lasts longer than 5 min (wait.cacheTtlSec; default 1 h, 5 min with
 //     an API key, Bedrock or Vertex, where the 280 s cadence stays cheaper than one cold cache write).
+//     "Until the run ends or needs a decision" has no decision detection of its own, on purpose: a command that needs a
+//     decision (receive or merge asking the owner, a red gate, a refusal) prints it and ENDS its run with its exit code,
+//     so the wait ends with it and shows that output. A run that sits waiting on input it never gets prints nothing, so
+//     the stall (wait.stallSec, 30 min) ends the wait. Reading the output for "decision" words would guess, and a wrong
+//     guess ends a good run's wait early.
 //   - RUN-STOP-1: `ravenseat run stop <run-id>` (cli/runStop.mjs, stopRun) ends a run's whole tree (a reused pid never)
 //     and writes its done file with exit "stopped", which frees its key. A new `receive <id>` (or `gates` in a track
 //     worktree) whose tip moved since a live run of the same call stops that run first (staleRuns, the STOPPED line).
@@ -78,6 +83,8 @@ const LOST_MARGIN_MS = 10 * 60 * 1000;
 const UNTIL_DONE = '--until-done';
 /** TOKEN-3: a backgrounded wait ends (exit 75, STALLED) when the run printed nothing for this long. 0 = never. */
 const DEFAULT_STALL_SEC = 1800;
+/** TOKEN-3: the signals that end a backgrounded wait not done (the run goes on; the same command resumes it). */
+const SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
 /** TOKEN-3: the prompt cache TTL of a subscription session (1 h) and of an API key, Bedrock or Vertex session (5 min). */
 const LONG_CACHE_TTL_SEC = 3600;
 const SHORT_CACHE_TTL_SEC = 300;
@@ -523,8 +530,9 @@ function startOrAttach({ folder, command, args, key, what, childArgv, cwd, hardS
   fs.mkdirSync(folder, { recursive: true });
   // THE KEY (LAGRING step 6: one lock implementation): the pointer file key-<key>.run holds the id of the key's last
   // run, and is read and written only under a short lib/queueLock.js lock (key-<key>.lockState). A pointer to a run
-  // that is over means the key is free. Nothing removes a pointer, so a fresh one is never lost to a slow remover (the
-  // read-then-remove race of the old key-<key>.lock file).
+  // that is over means the key is free. Only cli/cleanupSweep.mjs (run-keys) removes a pointer, and only one older than
+  // KEEP_MS whose run is over, checked again under this same key lock, so a fresh one is never lost to a slow remover
+  // (the read-then-remove race of the old key-<key>.lock file).
   const QL = require('./queueLock.js');
   const pointer = path.join(folder, `key-${key}.run`);
   const lockDir = path.join(folder, `key-${key}.lockState`);
@@ -722,16 +730,25 @@ function guardEnv(o) {
 /**
  * The whole call: `--wait <id>`, or start (or attach) and wait. Returns the exit code.
  * @param {{ command: string, args: string[], childArgv: string[], setup: { blockSec: number, hardSec: number },
- *   cwd: string, dataFolder: string|null, cli: string }} o
+ *   cwd: string, dataFolder: string|null, cli: string, stdout?: object, stderr?: object, signals?: object }} o
+ *   signals: where SIGNALS are listened for (default process; an EventEmitter in a test).
  */
-async function main(input) {
-  // TOKEN-3: --until-done is the wait's own flag: out of the arguments, the key and the command the runner starts.
-  const untilDone = input.args.includes(UNTIL_DONE);
-  const o = {
-    ...input,
-    args: input.args.filter((a) => a !== UNTIL_DONE),
-    childArgv: (input.childArgv ?? []).filter((a) => a !== UNTIL_DONE),
+/**
+ * TOKEN-3: --until-done is the wait's own flag: it is taken out of the arguments (so out of the run key and the RUNNING
+ * line) and out of the command the runner starts. Pure.
+ * @returns {{ untilDone: boolean, args: string[], childArgv: string[] }}
+ */
+function waitArgs({ args = [], childArgv = [] } = {}) {
+  return {
+    untilDone: args.includes(UNTIL_DONE),
+    args: args.filter((a) => a !== UNTIL_DONE),
+    childArgv: (childArgv ?? []).filter((a) => a !== UNTIL_DONE),
   };
+}
+
+async function main(input) {
+  const { untilDone, args, childArgv } = waitArgs(input);
+  const o = { ...input, args, childArgv };
   const folder = runsFolder(o.dataFolder);
   const blockSec = o.setup.blockSec > 0 ? o.setup.blockSec : DEFAULT_BLOCK_SEC;
   const background = backgroundPays(o.setup);
@@ -745,12 +762,13 @@ async function main(input) {
   const onSignal = () => {
     signal.aborted = true;
   };
-  const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  if (untilDone) for (const sig of SIGNALS) process.on(sig, onSignal);
+  // The signal source: the process (a test passes its own emitter, so no real signal reaches the test runner).
+  const signals = o.signals ?? process;
+  if (untilDone) for (const sig of SIGNALS) signals.on(sig, onSignal);
   try {
     return await mainWait({ o, folder, blockSec, background, say, what, untilDone, signal, stdout, stderr });
   } finally {
-    if (untilDone) for (const sig of SIGNALS) process.removeListener(sig, onSignal);
+    if (untilDone) for (const sig of SIGNALS) signals.removeListener(sig, onSignal);
   }
 }
 
@@ -808,6 +826,8 @@ module.exports = {
   RUN_ENV,
   UNTIL_DONE,
   DEFAULT_STALL_SEC,
+  SIGNALS,
+  waitArgs,
   cacheTtlFrom,
   backgroundPays,
   stalledLine,

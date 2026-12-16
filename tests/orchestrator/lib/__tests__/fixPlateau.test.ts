@@ -6,6 +6,7 @@
 // before the next round instead of paying for more of the same until the cap. A round whose agent never ran (its
 // attempt has no start and end) is no sign of anything and is skipped (RCV-1).
 // =============================================================
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 type Round = { round: number; reason: string; mode?: string; tip?: string | null; signature?: string | null };
@@ -26,6 +27,12 @@ const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') 
     p: { kind: string; previous: number; questionId: string },
   ) => Record<string, { type: string; text: string; recommendation: string; if_yes: string; source: string }>;
   plateauOn: (cfg: Record<string, unknown>) => boolean;
+  roundRan: (round: number, attempts: object[], id?: string | null, entry?: object | null) => boolean;
+  neverRanRound: (o: object, now: { attempts?: object[] }) => number | null;
+  restartHint: (id: string, round: number) => string;
+  roundFindingsName: (id: string, round: number) => string;
+  legacyFindingsName: (id: string, round: number) => string;
+  roundFindingsIn: (dir: string, id: string, round: number, exists: (p: string) => boolean) => string | null;
 };
 
 describe('failureSignature: the same failure gives the same signature, noise does not count', () => {
@@ -53,7 +60,12 @@ describe('failureSignature: the same failure gives the same signature, noise doe
 });
 
 describe('plateauOf: compares with the previous fix round', () => {
-  const rounds = (...r: Round[]) => ({ id: 'A', resumed: r });
+  // Each round's agent started (PLATEAU-NOAGENT-1: a round counts only with a recorded agent start).
+  const rounds = (...r: Round[]) => ({
+    id: 'A',
+    resumed: r,
+    attempts: r.map((x) => ({ round: x.round, state: 'ended', started: '2026-12-09T12:00:00Z', ended: '2026-12-09T12:30:00Z' })),
+  });
 
   it('the tip did not move since the previous fix round started', () => {
     const p = FP.plateauOf(rounds({ round: 1, reason: 'fix', tip: 'aaa', signature: 's1' }), { tip: 'aaa', signature: 's2' });
@@ -108,9 +120,28 @@ describe('plateauOf: only rounds whose agent ran (RCV-1, root cause R2 of 09.12)
     expect(FP.plateauOf(o, { tip: 'aaa', signature: 's2' })).toEqual({ kind: 'tip', previous: 1, questionId: 'A.plateau1' });
   });
 
-  it('a round with no attempt of its own (a continued agent, a client without attempts) counts as before', () => {
-    const o = withAttempts([ran(0)], { round: 1, reason: 'fix', mode: 'continue', tip: 'aaa', signature: 's1' });
+  // PLATEAU-NOAGENT-1 (CLEANUP-1, 13.12): round 1 had no attempt at all and the queue still asked the owner.
+  it('a round with no recorded agent start raises no plateau question (acceptance 1)', () => {
+    const o = withAttempts([ran(0)], { round: 1, reason: 'fix', mode: 'new', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 's1' })).toBeNull();
+    expect(FP.plateauOf({ id: 'A', resumed: [{ round: 1, reason: 'fix', tip: 'aaa', signature: 's1' }] }, { tip: 'aaa', signature: 's1' })).toBeNull();
+    expect(FP.neverRanRound(o, {})).toBe(1);
+    expect(FP.restartHint('A', 1)).toMatch(/fix round 1 of A has no recorded agent start.*no plateau question/);
+  });
+
+  it('a round with an agent start and 0 commits still asks (acceptance 2)', () => {
+    const started = { round: 1, state: 'running', started: '2026-12-09T12:00:00Z' };
+    const o = withAttempts([ran(0), started], { round: 1, reason: 'fix', mode: 'new', tip: 'aaa', signature: 's1' });
+    expect(FP.plateauOf(o, { tip: 'aaa', signature: 's2' })).toEqual({ kind: 'tip', previous: 1, questionId: 'A.plateau1' });
+    expect(FP.neverRanRound(o, {})).toBeNull();
+  });
+
+  it('a continued round counts when the agent it continued recorded a start, not otherwise', () => {
+    const first = { ...ran(0), session_id: 'agent-1' };
+    const o = withAttempts([first], { round: 1, reason: 'fix', mode: 'continue', agent: 'agent-1', tip: 'aaa', signature: 's1' } as Round);
     expect(FP.plateauOf(o, { tip: 'aaa', signature: 's2' })?.kind).toBe('tip');
+    const other = withAttempts([first], { round: 1, reason: 'fix', mode: 'continue', agent: 'agent-9', tip: 'aaa', signature: 's1' } as Round);
+    expect(FP.plateauOf(other, { tip: 'aaa', signature: 's2' })).toBeNull();
   });
 
   it('skips the never-run round and compares with the last round that ran', () => {
@@ -146,7 +177,25 @@ describe('plateauOf: only rounds whose agent ran (RCV-1, root cause R2 of 09.12)
     expect(FP.roundRan(1, [{ ...neverRan(1), artifacts: { report: '/s/A-r1/track-result.md' } }], 'A')).toBe(true);
     // Without the task id the report cannot be placed: only a start and an end count.
     expect(FP.roundRan(1, [{ ...neverRan(1), artifacts: { report: '/s/A-r1/track-result.md' } }])).toBe(false);
-    expect(FP.roundRan(3, [ran(1)], 'A')).toBe(true);
+    // No attempt of the round: no recorded start, so it did not run (PLATEAU-NOAGENT-1).
+    expect(FP.roundRan(3, [ran(1)], 'A')).toBe(false);
+    // A start without an end (the stop row missed) is a recorded start.
+    expect(FP.roundRan(1, [{ round: 1, state: 'running', started: '2026-12-09T12:00:00Z' }], 'A')).toBe(true);
+  });
+});
+
+describe('the round findings file: one name written, the old one still read (acceptance 3)', () => {
+  const dir = '/s';
+  const join = (n: string) => path.join(dir, n);
+  it('writes findings-<id>-r<N>.md and reads <id>-findings-r<N>.md when only that exists', () => {
+    expect(FP.roundFindingsName('A', 2)).toBe('findings-A-r2.md');
+    expect(FP.legacyFindingsName('A', 2)).toBe('A-findings-r2.md');
+    const both = new Set([join('findings-A-r2.md'), join('A-findings-r2.md')]);
+    expect(FP.roundFindingsIn(dir, 'A', 2, (p: string) => both.has(p))).toBe(join('findings-A-r2.md'));
+    const old = new Set([join('A-findings-r2.md')]);
+    expect(FP.roundFindingsIn(dir, 'A', 2, (p: string) => old.has(p))).toBe(join('A-findings-r2.md'));
+    expect(FP.roundFindingsIn(dir, 'A', 2, () => false)).toBeNull();
+    expect(FP.roundFindingsIn(dir, 'A', 0, () => true)).toBeNull();
   });
 });
 

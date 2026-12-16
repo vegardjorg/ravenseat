@@ -107,8 +107,10 @@ type Options = {
   runnerText?: (folder: string) => string;
   /** cicd-RV12: more keys for the temp config, and per id extra files its branch adds (outside its owned_files). */
   config?: Record<string, unknown>; extra?: Record<string, string[]>;
+  /** BATCH-LOCK-1: more environment for the child (RAVENSEAT_AUTO_BATCH=inline). */
+  env?: Record<string, string>;
 };
-function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge, runnerText, config = {}, extra = {} }: Options = {}) {
+function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge, runnerText, config = {}, extra = {}, env: more = {} }: Options = {}) {
   const tips: Record<string, string> = {};
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-audit2-')));
   temporary.push(folder);
@@ -165,6 +167,7 @@ function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = 
     QUEUE_TIME_LOG: times, QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     QUEUE_LOAD: 'free=100,cpu=5', QUEUE_WAIT: 'off', QUEUE_GATE_QUEUE: 'off', QUEUE_GATE_QUEUE_DIR: path.join(folder, 'gate-queue'),
     RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'), BM_AUDIT2_COUNTS: counts, QUEUE_MERGE_RUNNING: runner,
+    ...more,
   });
   const run = (...args: string[]) =>
     new Promise<{ status: number | null; out: string; stdout: string; counts: Record<string, number> & { diffs?: string[] } }>((resolve) => {
@@ -225,6 +228,28 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
     const off = project(['A', 'B', 'C', 'D'], { mode: 'off', red: ['A', 'B'], deferred: ['B'], merge: { autoBatch: 1 } });
     fs.writeFileSync(path.join(off.folder, 'auto-batch.lock'), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), key: 'x' }));
     expect((await off.run('pulse-check', '--include-owner')).out).toMatch(/AUTO BATCH running: .*; 4 task\(s\) ready to merge \(A B C D\)\./);
+  });
+
+  it('BATCH-LOCK-1 (FR-105): a held merge lock makes the auto batch wait, with no memory; the next pulse after it starts', async () => {
+    const p = project(['A', 'B'], { merge: { autoBatch: 1 }, env: { RAVENSEAT_AUTO_BATCH: 'inline' } });
+    // A live merge lock: a lib/queueLock.js token of this test's process, as `merge BATCH-S20` held it.
+    const lockDir = path.join(p.folder, '.mergeLock');
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, 'owner-1.json'), JSON.stringify({
+      task: 'BATCH-S20', command: 'merge', generation: 1, pid: process.pid, nonce: 'fake-nonce', hostname: os.hostname(), started: new Date().toISOString(),
+    }));
+    const memory = path.join(p.folder, 'auto-batch.json');
+    const held = (await p.run('pulse-check', '--include-owner')).out;
+    // Main's code started the batch here, and every merge in it exited 1 on the lock.
+    expect(held).toMatch(new RegExp(`AUTO BATCH waits for merge BATCH-S20 \\(pid ${process.pid}\\): the merge lock is held; 2 task\\(s\\) ready to merge \\(A B\\)`));
+    expect(held).not.toMatch(/AUTO BATCH started/);
+    expect(fs.existsSync(memory)).toBe(false);
+    expect(p.find('A')?.status).toBe('review');
+
+    fs.rmSync(lockDir, { recursive: true, force: true });
+    const free = (await p.run('pulse-check', '--include-owner')).out;
+    expect(free).toMatch(/AUTO BATCH started for A B /);
+    expect(fs.existsSync(memory)).toBe(true);
   });
 
   it('P1-1: a task already ruled out (D+) costs no git diff, and an eligible one no second diff of the same range', async () => {

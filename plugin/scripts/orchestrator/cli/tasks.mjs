@@ -490,8 +490,8 @@ export function cmdAdd() {
       const stored = {
         value: 5,
         // A D or D+ without its own size is stored as null, not 30 (PS-3, lib/startChecks.js): the estimate still counts
-        // 30 for planning, but the views can then say the size is a guess. planChecks.sizeNotSet false: 30 as before.
-        content_min: sc().setup(CONFIG).sizeNotSet && sc().sizeNotSet(n) ? null : 30,
+        // 30 for planning, but the views can then say the size is a guess.
+        content_min: sc().sizeNotSet(n) ? null : 30,
         migr_tens: 0,
         depends_on: [],
         waiting_on: [],
@@ -789,7 +789,9 @@ function dryAddAnswer(added, stored, newOnes, { track, json }) {
  * receive, where the branch diff says what really changed: here a plausible file is granted (GRANT-FILTER-1, logged), a
  * hotspot or another task's file is refused (a line), a hard-list file is recorded as `named_protected` on the task (a
  * NOTE, no question, nothing to wait on), and a word that is no file gets a NOTE. Inside the add's edit (the caller
- * holds the lock; the tasks are already in queue.tasks). Off with planChecks.missionPaths false and in lite mode. A
+ * holds the lock; the tasks are already in queue.tasks). Off in lite mode. Since SETTINGS-CUT-B2 a leftover
+ * planChecks.missionPaths false no longer turns the auto-grant off (the key is retired; doctor names it): the grant
+ * still skips hotspots, other tasks' files and the hard list, and logs each grant (cicd-RV36). A
  * failure costs the lines (the error is returned), never the add.
  * @returns {{ id: string, files: string[], granted?: object[], refused?: object[], namedProtected?: string[], words?: string[], error?: string }[]}
  */
@@ -872,7 +874,7 @@ function noOwnedFilesLine(n, protectedPaths) {
   try {
     if ((n?.owned_files ?? []).length) return null;
     const SC = require('./lib/startChecks.js');
-    // The PS-2 switch (planChecks.emptyOwnership) and lite mode (no ownership there) turn this line off too.
+    // Lite mode (no ownership there) turns this line off too.
     if (!SC.setup(CONFIG).emptyOwnership || LM.isLite(CONFIG)) return null;
     const text = n?.mission == null ? '' : (readMission(n).text ?? '');
     const named = SC.missionPaths({ ...n, mission: text });

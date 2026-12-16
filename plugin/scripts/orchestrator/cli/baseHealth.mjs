@@ -139,6 +139,27 @@ function takeLaneSync({ setup, who, deadline, slotsNow }) {
 }
 
 /**
+ * The slot under `root` whose holder is `pid` and started at or after `sinceMs` (BASE-WAITBOUNDS-1211-RV1): what an
+ * acquire child took for this process before it was killed. The holder file is gateQueue.js's holder.json; null when
+ * there is none. Never throws.
+ * @param {string} root @param {number} slots @param {{ pid?: number, sinceMs?: number }} [o]
+ * @returns {{ dir: string, holder: Record<string, unknown> }|null}
+ */
+export function leftoverSlot(root, slots, { pid = process.pid, sinceMs = 0 } = {}) {
+  for (let i = 0; i < slots; i++) {
+    const dir = path.join(root, `slot-${i}`);
+    try {
+      const holder = JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8'));
+      const started = Date.parse(holder?.started);
+      if (holder?.pid === pid && Number.isFinite(started) && started >= sinceMs) return { dir, holder };
+    } catch {
+      // error-ignored: no slot (or no readable holder) here
+    }
+  }
+  return null;
+}
+
+/**
  * BASE-SLOT: waits for the receive lane and a gate queue slot, and holds both with a heartbeat. Returns
  * { release, mark } (mark: the child mark for the commands, null without a slot), or { notCompleted, release } when a
  * wait ran out (nothing may run). Never throws: a part that fails opens (the check runs without it).
@@ -215,7 +236,8 @@ export function takeGateSlot(cause = null) {
       out,
     };
     // The child gives up at `deadline` itself; the timeout is the outer cap (deadline plus a grace minute), so a hung child
-    // cannot hold the base check forever. Killed: no out file, so the check runs without a slot (fail open, as above).
+    // cannot hold the base check forever. Killed: no out file, so the check runs without a slot (fail open, as above),
+    // unless the child took a slot first: that one is adopted below.
     const timeout = Math.max(0, deadline - Date.now()) + 60_000;
     spawnSync(process.execPath, ['-e', ACQUIRE_JS, GQ_FILE, JSON.stringify(options)], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout });
     got = JSON.parse(fs.readFileSync(out, 'utf8'));
@@ -223,6 +245,18 @@ export function takeGateSlot(cause = null) {
     got = null;
   } finally {
     fs.rmSync(out, { force: true });
+  }
+  if (!got) {
+    // BASE-WAITBOUNDS-1211-RV1: a child killed after it took a slot but before it wrote the out file left a slot held
+    // under this pid, which the pid rule keeps until this process ends. Adopt it: held now, and released by release().
+    let count = setup.slots;
+    try {
+      count = Math.max(count, slotsNow());
+    } catch {
+      // error-ignored: the count at the start stays
+    }
+    const mine = leftoverSlot(setup.root, count, { sinceMs: t0 });
+    if (mine) got = { slot: mine, waitSec: (Date.now() - t0) / 1000 };
   }
   if (got?.gaveUp) return giveUp(got.holders ?? [], 'a gate queue slot');
   if (!got?.slot) {
@@ -1049,26 +1083,53 @@ function staleFixOf(c) {
 /**
  * JAM-7B (lib/awayStops.js fileStop): while the owner is away (lib/awayMode.js awayFor), an owner-only merge stop is
  * registered as its decide item `stop-<task>-<kind>` and merge prints `FILED <id>`, so the loop moves on. The same stop
- * again files nothing. Called right before the stop exits; it never throws and never changes the stop itself.
+ * again files nothing. Called right before the stop exits; it never throws, never exits and never changes the stop
+ * itself, so the caller still exits with the stop's own code. EX-S19 (JAM-7B review L1): the queue edit goes through
+ * withLock, whose busy lock (and a write that finds an open store journal or a lost lock) calls die, which exits 1; that
+ * exit is turned into a thrown error for the length of the edit (noExit), so a busy lock is only a WARNING here.
  * @param {{ id: string, text: string, exitCode?: number|null }} o text = the stop as printed
+ * @param {{ awayOn?: () => boolean, readQueue?: () => any, editQueue?: (fn: (q: any) => any) => any, log?: (s: string) => void }} [io]
+ *   the outside world, for the tests (default: away mode from the config, the queue file, edit under the lock, console)
  */
-export function fileAwayStop({ id, text, exitCode = null }) {
+export function fileAwayStop({ id, text, exitCode = null }, io = {}) {
+  const {
+    awayOn = () => require('./lib/awayMode.js').awayFor(CONFIG, FOLDER).on,
+    readQueue = readQueueForPlan,
+    editQueue = edit,
+    log = console.log,
+  } = io;
   try {
-    if (!require('./lib/awayMode.js').awayFor(CONFIG, FOLDER).on) return [];
+    if (!awayOn()) return [];
     const AS = require('./lib/awayStops.js');
     const fileOn = (queue) => AS.fileStop(queue, { away: true, text, exitCode, task: id, setQuestion: L.setQuestion });
     // A cheap look first, so a stop already filed takes no lock and writes nothing. Only a task's own stop is filed (the
     // batch merge's red-base guard runs as id "batch", which no override command can name).
-    const now = readQueueForPlan();
+    const now = readQueue();
     if (!(now.tasks ?? []).some((t) => t.id === id)) return [];
     if (!Object.keys(AS.questionFile([AS.parseStop({ text, exitCode, task: id })], now.question ?? {})).length) return [];
-    const r = edit(fileOn);
-    for (const q of r.filed) console.log(`FILED ${q} (away mode: the owner decides it in the morning; ${CLI} decide)`);
-    if (r.error.length) console.log(`WARNING: the away stop item could not be registered: ${r.error.join('; ')}`);
+    const r = noExit(() => editQueue(fileOn));
+    for (const q of r.filed) log(`FILED ${q} (away mode: the owner decides it in the morning; ${CLI} decide)`);
+    if (r.error.length) log(`WARNING: the away stop item could not be registered: ${r.error.join('; ')}`);
     return r.filed;
   } catch (e) {
-    console.log(`WARNING: the away stop item could not be registered (${e?.message ?? e}).`);
+    log(`WARNING: the away stop item could not be registered (${e?.message ?? e}).`);
     return [];
+  }
+}
+
+/**
+ * Runs fn with process.exit turned into a thrown error, and puts process.exit back after. For a side step (fileAwayStop)
+ * that must never end the command: die releases the lock before it exits, and withLock's finally releases a held one.
+ */
+function noExit(fn) {
+  const exit = process.exit;
+  process.exit = (code) => {
+    throw new Error(`the queue step stopped (exit ${code ?? 0}); see the line above`);
+  };
+  try {
+    return fn();
+  } finally {
+    process.exit = exit;
   }
 }
 

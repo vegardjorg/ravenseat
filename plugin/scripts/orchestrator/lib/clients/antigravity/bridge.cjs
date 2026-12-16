@@ -29,15 +29,14 @@
 // =============================================================
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
+const trust = require('../trust.cjs');
 
-/** The folder a trusted policy module must live in: plugin/scripts/orchestrator. */
-const TRUSTED_ROOT = path.resolve(__dirname, '..', '..', '..');
-/** The naming rule for a policy host (as in codex/bridge.cjs): policyHost.cjs, policyAntigravity.js. */
-const POLICY_HOST = /^policy[A-Za-z0-9]*\.c?js$/;
-/** Folders whose files are never a policy host, whatever their name: test doubles such as fixtures/policyPass.cjs. */
-const NOT_HOST_DIRS = new Set(['fixtures', '__tests__', '__fixtures__']);
+/**
+ * The trust rule's constants, from ../trust.cjs (CLIENT-TRUST-SHARE-1, one copy for both bridges): TRUSTED_ROOT is
+ * plugin/scripts/orchestrator, POLICY_HOST the naming rule (policyHost.cjs, policyAntigravity.js), and NOT_HOST_DIRS the
+ * folders whose files are never a policy host (test doubles such as fixtures/policyPass.cjs).
+ */
+const { TRUSTED_ROOT, POLICY_HOST } = trust;
 const MAX_BYTES = 1024 * 1024;
 const STDIN_TIMEOUT_MS = 3000;
 const TOTAL_TIMEOUT_MS = 8000;
@@ -160,104 +159,15 @@ async function run({ input, output, error, policyModule, limits = {} }) {
 }
 
 /**
- * The real path of file, following every link; a file that does not exist yet keeps its name under its folder's real
- * path (the isFile check refuses it then). Null when neither can be resolved.
- */
-function realPath(file) {
-  try {
-    return fs.realpathSync(file);
-  } catch {
-    try {
-      return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
-    } catch {
-      return null;
-    }
-  }
-}
-
-/**
- * True when rel (a path below the trusted root, either separator) names a policy host: the file name matches
- * POLICY_HOST and no folder on the way is a test folder (NOT_HOST_DIRS, case folded).
- */
-function isPolicyHost(rel) {
-  if (typeof rel !== 'string' || !rel) return false;
-  const parts = rel.split(/[\\/]+/).filter(Boolean);
-  if (!POLICY_HOST.test(parts[parts.length - 1] ?? '')) return false;
-  return !parts.slice(0, -1).some((p) => NOT_HOST_DIRS.has(p.toLowerCase()));
-}
-
-/**
- * Does the real path lie in a git worktree: under `.claude/worktrees/` (the queue's layout), or below a `.git` FILE that
- * names a `worktrees/` folder (`git worktree add`; a submodule's names `modules/`). A `.git` file that cannot be read
- * counts as a worktree (fail closed).
- */
-function inWorktree(real) {
-  const parts = real.split(/[\\/]+/).map((p) => p.toLowerCase());
-  for (let i = 0; i + 1 < parts.length; i++) if (parts[i] === '.claude' && parts[i + 1] === 'worktrees') return true;
-  let dir = path.dirname(real);
-  for (;;) {
-    const dotGit = path.join(dir, '.git');
-    let stat = null;
-    try {
-      stat = fs.statSync(dotGit);
-    } catch {
-      stat = null;
-    }
-    if (stat) {
-      if (stat.isDirectory()) return false;
-      try {
-        return /^gitdir:.*[\\/]worktrees[\\/]/im.test(fs.readFileSync(dotGit, 'utf8').slice(0, 4096));
-      } catch {
-        return true;
-      }
-    }
-    const up = path.dirname(dir);
-    if (up === dir) return false;
-    dir = up;
-  }
-}
-
-/**
  * The real path of the policy module when it is a policy host (isPolicyHost) that is a FILE whose REAL path lies inside
- * the real root and in no git worktree, else null (AG-SEC-1, as codex/bridge.cjs trustedPolicyPath).
+ * the real root and in no git worktree, else null (AG-SEC-1). The check is ../trust.cjs, shared with codex/bridge.cjs
+ * (CLIENT-TRUST-SHARE-1); this bridge also refuses a missing file and a policy in a worktree.
  */
 function trustedPolicyPath(file, root = TRUSTED_ROOT) {
-  if (typeof file !== 'string' || !path.isAbsolute(file) || file.includes('\0') || !POLICY_HOST.test(path.basename(file))) return null;
-  const real = realPath(path.resolve(file));
-  const realRoot = realPath(path.resolve(root));
-  if (!real || !realRoot) return null;
-  const rel = path.relative(realRoot, real);
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || !isPolicyHost(rel)) return null;
-  try {
-    if (!fs.statSync(real).isFile()) return null;
-  } catch {
-    return null;
-  }
-  return inWorktree(real) ? null : real;
+  return trust.trustedPolicyPath(file, root, { refuseWorktree: true });
 }
 
-/** How long the exit waits for stdout and stderr to flush before it exits anyway. */
-const FLUSH_MS = 500;
-
-/** End the process with code once stdout and stderr have flushed (at most FLUSH_MS), whatever handles are still open. */
-function exitWith(code) {
-  process.exitCode = code;
-  let pending = 2;
-  const done = () => {
-    if (--pending === 0) process.exit(code);
-  };
-  setTimeout(() => process.exit(code), FLUSH_MS).unref();
-  try {
-    process.stdout.write('', done);
-  } catch {
-    done();
-  }
-  try {
-    process.stderr.write('', done);
-  } catch {
-    done();
-  }
-}
+const { isPolicyHost, exitWith } = trust;
 
 /** Uncaught errors end the hook with exit 2 and the fail-closed answer, never with node's exit 1. */
 function installCrashHandlers() {

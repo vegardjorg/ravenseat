@@ -12,7 +12,8 @@ You only ADD work. Do not build, do not start agents, do not run `ravenseat star
 
 **Details:** `${CLAUDE_PLUGIN_ROOT}/docs/queue/skill-add-details.md` has the full text of each step below, under the
 same number and bold title. Read only the step you are on, when it comes up (Grep the title, Read with
-`offset`/`limit`). Background: `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
+`offset`/`limit`). Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md` and
+`${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
 
 **Lite mode:** run `ravenseat mode` first. On `lite` skip steps 0 to 5: one `ravenseat add "<title>" --mission "<what,
 why, where, how to check it>"` per thing (`--files`, `--depends`, `--priority` only when known); a task that needs the

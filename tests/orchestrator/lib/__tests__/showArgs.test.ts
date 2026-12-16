@@ -62,4 +62,23 @@ describe('rowFilter', () => {
     expect(SA.cutLine(50, 50)).toBeNull();
     expect(SA.cutLine(50, 73)).toMatch(/23 more matching row\(s\) not shown \(showing 50 of 73\)/);
   });
+  it('cuts at FILTER_MAX (50): exactly 50 is not cut, 51 is cut by one', () => {
+    expect(SA.FILTER_MAX).toBe(50);
+    expect(SA.cutLine(SA.FILTER_MAX, SA.FILTER_MAX)).toBeNull();
+    expect(SA.cutLine(SA.FILTER_MAX, SA.FILTER_MAX + 1)).toMatch(/^… 1 more matching row\(s\) not shown \(showing 50 of 51\)/);
+  });
+});
+
+describe('SHOW_FLAGS and idList', () => {
+  it('SHOW_FLAGS is frozen and marks exactly the value flags', () => {
+    expect(Object.isFrozen(SA.SHOW_FLAGS)).toBe(true);
+    expect(Object.keys(SA.SHOW_FLAGS).filter((k) => SA.SHOW_FLAGS[k]).sort()).toEqual(['--filter', '--ids', '--project']);
+    // Every flag show knows is accepted by the check (value flags with a value).
+    for (const k of Object.keys(SA.SHOW_FLAGS)) expect(SA.showArgError(SA.SHOW_FLAGS[k] ? [k, 'A-1'] : [k]), k).toBeNull();
+  });
+  it('idList splits on commas and spaces and drops empties', () => {
+    expect(SA.idList('A-1, B-2  C-3,,')).toEqual(['A-1', 'B-2', 'C-3']);
+    expect(SA.idList('')).toEqual([]);
+    expect(SA.idList(undefined)).toEqual([]);
+  });
 });

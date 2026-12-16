@@ -17,12 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { cleanEnv } from './helpers/runNode';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
+import { cleanEnvNoGit } from './helpers/runNode';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -70,7 +65,7 @@ function project(push: Record<string, unknown>) {
   fs.mkdirSync(repo);
   fs.mkdirSync(scratch);
   const g = (args: string[], cwd = repo) =>
-    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() }).trim();
+    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnvNoGit() }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', '--', 'README.md']);

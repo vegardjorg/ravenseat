@@ -93,6 +93,24 @@ describe('COST-CTX-1 report', () => {
     expect(lines.filter((l: string) => /carry .* %\)$/.test(l))).toHaveLength(8);
     expect(lines.join('\n').length).toBeLessThanOrEqual(2500);
   });
+
+  it('stays within the cap in the worst case: all five cost buckets, many sources and every avoidable count', () => {
+    const big: string[] = [];
+    const ctxK = [10, 60, 110, 160, 260]; // one call in each bucket: 0-50k, 50-100k, 100-150k, 150-200k, 200k+
+    let n = 0;
+    for (let p = 0; p < 30; p++) {
+      big.push(JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: '2026-12-15T10:00:00Z' }));
+      for (let i = 0; i < 20; i++) {
+        n++;
+        const usage = { input_tokens: 1, cache_read_input_tokens: ctxK[i % 5] * 1000 };
+        big.push(JSON.stringify({ type: 'assistant', message: { id: `m${n}`, content: [{ type: 'tool_use', id: `t${n}`, name: `LongToolName${i}`, input: {} }], usage } }));
+        big.push(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${n}`, content: 'x'.repeat(1000 + i) }] } }));
+      }
+    }
+    const b = CX.analyzeContext(big, { costUsd: flat });
+    expect(b.buckets.filter((x: { calls: number }) => x.calls > 0)).toHaveLength(5);
+    expect(CX.contextLines(b, { label: 'a-long-session-label-0123456789' }).join('\n').length).toBeLessThanOrEqual(2500);
+  });
 });
 
 describe('COST-CTX-1 taskEfficiency corrected calls', () => {

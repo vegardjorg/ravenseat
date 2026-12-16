@@ -122,9 +122,19 @@ function blockedTexts(args, o = {}) {
 
 /**
  * The top folders whose untracked files make a tree dirty (the source and test folders a pre-push run loads). An
- * untracked file elsewhere (a tool's attachments folder, a run artifact at the root) does not void a run.
+ * untracked file elsewhere (a tool's attachments folder, a run artifact at the root) does not void a run. KS-S23
+ * (review PREPUSH-1 light#4 L1, security#4 L1): also the other test roots of vitest.config.mjs (bench/, eslint-rules/)
+ * and the folders a run can load (hooks/, demo/), and a root config file a run reads (ROOT_CONFIG).
  */
-const SOURCE_DIRS = Object.freeze(['plugin', 'scripts', 'tests', 'test', 'src', 'lib']);
+const SOURCE_DIRS = Object.freeze(['plugin', 'scripts', 'tests', 'test', 'src', 'lib', 'bench', 'eslint-rules', 'hooks', 'demo']);
+/**
+ * A root-level file a test run reads: package.json, a ts/js config (tsconfig*.json, jsconfig*.json), a vitest workspace,
+ * an eslint or babel rc, a `*.config.<js|ts|json>` file (vitest, vite, eslint, babel ...), .npmrc, or a dotenv file (.env,
+ * .env.<mode>). KS-S28 (review KS-S23 light#2 L1): narrowed from every root file that only starts with package, vite,
+ * eslint or tsconfig (package-notes.md, eslint-report.json, .envrc), which voided a clean run for no reason.
+ */
+const ROOT_CONFIG =
+  /^(package\.json|(tsconfig|jsconfig)([.-][^/]+)?\.json|vitest\.(workspace|projects)\.([cm]?[jt]s|json)|\.(eslintrc|babelrc)(\.[a-z]+)?|[^/]*\.config\.([cm]?[jt]s|json)|\.npmrc|\.env(\.[a-z0-9_-]+)*)$/i;
 
 /**
  * The paths of `git status --porcelain --untracked-files=all` output that make a pre-push run test something other
@@ -136,7 +146,8 @@ function dirtyPaths(porcelain, { sourceDirs = SOURCE_DIRS } = {}) {
   for (const l of String(porcelain ?? '').split(/\r?\n/)) {
     if (l.trim().length <= 3) continue;
     const p = l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop();
-    if (l.startsWith('??') && !sourceDirs.includes(p.split('/')[0])) continue;
+    const root = !p.includes('/');
+    if (l.startsWith('??') && !(root ? ROOT_CONFIG.test(p) : sourceDirs.includes(p.split('/')[0]))) continue;
     out.push(p);
   }
   return out;
@@ -149,4 +160,4 @@ function dirtyLine(paths, what = 'pre-push') {
   return `${what}: the work tree has ${paths.length} uncommitted or untracked file(s) (${shown}${more}); commit or remove them first, so the run tests exactly the committed tip`;
 }
 
-module.exports = { FILE, DEFAULT_TIMEOUT_SEC, RUN, SOURCE_DIRS, fileIn, commandOf, timeoutSecOf, parse, read, write, verdict, check, blockedTexts, dirtyPaths, dirtyLine };
+module.exports = { FILE, DEFAULT_TIMEOUT_SEC, RUN, SOURCE_DIRS, ROOT_CONFIG, fileIn, commandOf, timeoutSecOf, parse, read, write, verdict, check, blockedTexts, dirtyPaths, dirtyLine };

@@ -1,8 +1,10 @@
-node scripts/orchestrator/queue.mjs decide [--json] [--max N] [--today]   (the decision overview, read-only: everything
+node scripts/orchestrator/queue.mjs decide [--json] [--max N] [--today] [--full]   (the decision overview, read-only: everything
                                                                waiting on the owner (questions, QA, proposed, stuck work)
                                                                as one list, most impact first (what the answer unlocks,
                                                                focus stage 1 first), each option with its exact ravenseat
                                                                command (--by owner, the same commands the board runs);
+                                                               --full: one card per item with its commands (more than 6
+                                                               items print grouped by theme in a table);
                                                                --today: what was decided today. The /ravenseat:decide skill
                                                                walks it; lib/queueDecisions.js, cli/decide.mjs)
 node scripts/orchestrator/queue.mjs decide --apply-recommended --ids <id,...> [--except <id,...>] [--partial]
@@ -12,7 +14,7 @@ node scripts/orchestrator/queue.mjs decide --apply-recommended --ids <id,...> [-
                                                                recommendation, applies the rest only with --partial;
                                                                --ids also takes the numbers of the list decide printed
                                                                last: 1-5,7, all, "all except 4", "explain 2")
-node scripts/orchestrator/queue.mjs decide --apply <answers.json> --by owner
+node scripts/orchestrator/queue.mjs decide --apply <answers.json> --by owner [--digest <hex>] (the sha256 the owner dialog showed; refuses a changed file)
                                                                (a /decide round in one call: [{ "id", "answer":
                                                                "recommended"|<option nr or label>|<own words>, "note" }];
                                                                every entry checked first, one bad entry applies nothing;

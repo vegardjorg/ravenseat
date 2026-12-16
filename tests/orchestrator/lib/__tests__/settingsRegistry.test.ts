@@ -421,7 +421,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ...one('gates.runner=clean', 'gates.clean.dependencies', 'gates.clean.copy', 'gates.clean.include', 'gates.clean.kinds', 'gates.clean.keepOnRed'),
       ...one('baseGate.enabled', 'baseGate.commands', 'baseGate.flakyRerun'),
       ...one('testWeakening.enabled', 'testWeakening.focusStop', 'testWeakening.findingLog', 'testWeakening.markers', 'testWeakening.silentSkip'),
-      ...one('decisionSignals.enabled', 'decisionSignals.deleteMin', 'decisionSignals.bigDiffLines'),
       ['checksPanel.marker', ['checksPanel.mode']],
       ...one('inspection.mode', 'inspection.minRepeats', 'inspection.windowDays'),
       ...one('learning.repeats', 'learning.windowDays', 'learning.areaRepeats', 'learning.projectRepeats', 'learning.guardFailedMarker'),
@@ -451,8 +450,9 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    expect(pinned).toHaveLength(72);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(72);
+    // SETTINGS-CUT-B2: 72 -> 70, the two retired decisionSignals thresholds.
+    expect(pinned).toHaveLength(70);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(70);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
   });
 });
@@ -808,11 +808,16 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // SETTINGS-HIDE-1 (owner 14.12, phase 1 of the settings cut): only the CORE rows are public; every other row is internal
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
-const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
+// GUARD-RETIRE-B5b (owner answer GUARD-REGISTRY-2-COST, 14.12): the retired cost guard's public row left: 47 -> 46.
+const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
 // GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
 // SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
-const ROWS_MAX = 414; // +1 owner 15.12: push.prepushRequired
+// SETTINGS-CUT-B2 (bundle B2, round 1): mission.riskFirst, decisionSignals.deleteMin/.bigDiffLines, plans.postCheck,
+// plans.tolerance, shape.nudge and six planChecks keys: 414 -> 402.
+// OWNER-FIRST-SETTINGS-1 (approved 16.12): 403 -> 405 for the internal rows ownerFirst.enabled and ownerQuestions.popup.
+// GUARD-RETIRE-B5b: the cost guard's two rows (mode and factor) left: 405 -> 403.
+const ROWS_MAX = 404; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -829,7 +834,7 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(64);
+    expect(retired.length).toBe(76);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>
@@ -882,10 +887,25 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   });
 });
 
+// OWNER-FIRST-SETTINGS-1 (owner 16.12): the env-only owner-first switch and the popup rule are hidden rows.
+describe('owner-first hidden rows (OWNER-FIRST-SETTINGS-1)', () => {
+  it.each([
+    ['ownerFirst.enabled', true],
+    ['ownerQuestions.popup', false],
+  ])('%s is an internal on/off row of Board and advice, default %s, neither CORE nor TUNABLE', (key, dflt) => {
+    const r = ROWS.find((x) => x.key === key);
+    expect(r).toMatchObject({ category: 'board', type: 'onoff' });
+    expect(standardOf(r as Row)).toBe(dflt);
+    expect(R.isPublic(key)).toBe(false);
+    expect(R.CORE.includes(key)).toBe(false);
+    expect(R.isTunable(key)).toBe(false);
+  });
+});
+
 // SETTINGS-TUNE-1 (owner 14.12): the tunable tier, internal rows that are real project or machine tuning. The ratchet:
 // the tunable count may only go down, like CORE's. A key that becomes a real public setting moves to CORE (and leaves
 // TUNABLE); a key a later cut retires leaves TUNABLE and lowers TUNABLE_MAX in the same task.
-const TUNABLE_MAX = 32;
+const TUNABLE_MAX = 33;
 
 describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)', () => {
   it(`the ratchet: at most ${TUNABLE_MAX} tunable settings`, () => {

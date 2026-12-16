@@ -21,7 +21,7 @@ import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark,
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
 import {
-  catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, reviewNewNames, scopeNotesFor,
+  catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, regressionCheck, reviewNewNames, scopeNotesFor,
   logSecretTestFakes, secretScanLines,
 } from './receiveChecks.mjs';
 
@@ -625,9 +625,20 @@ export function receivePackage({
   }
   if (delta) {
     fs.writeFileSync(path.join(folder, 'diff-full.patch'), diff);
-    if (delta.findings && fs.existsSync(delta.findings)) {
-      fs.copyFileSync(delta.findings, path.join(folder, 'previous-findings.md'));
-      files.previousFindings = true;
+    // TOKEN-19: the last review's findings (deltaScope never gives a gate brief here); none gives a one-line file, and
+    // findings null so the reviewer prompt does not ask to check it. The gate brief of a gate-red round: previous-gate.md.
+    if (!delta.stale) {
+      if (delta.findings && fs.existsSync(delta.findings)) {
+        fs.copyFileSync(delta.findings, path.join(folder, 'previous-findings.md'));
+        files.previousFindings = true;
+      } else {
+        fs.writeFileSync(path.join(folder, 'previous-findings.md'), `${DR.NO_FINDINGS_LINE}\n`);
+        delta.findings = null;
+      }
+      if (delta.gate && fs.existsSync(delta.gate)) {
+        fs.copyFileSync(delta.gate, path.join(folder, 'previous-gate.md'));
+        files.previousGate = true;
+      }
     }
   }
   const copied = [];
@@ -746,6 +757,7 @@ export function receivePackage({
     result?.status === 'PARTIAL' ? null : FT.receiveLine(id, { fix: fixKind, task: o0, record: redBase, strict: FT.strictOn(CONFIG), cli: CLI });
   const redBaseLine = fixLine ?? RB.summaryLine(id, redBase);
   if (redBaseLine) console.log(redBaseLine);
+  const regression = ['PARTIAL'].includes(result?.status) ? null : regressionCheck(o0, { branch, pin, report: reportText ?? trackReply, reviewerList, reviewers });
   // Files another active task owns (lib/mergeGuard.js foreignOwners): the merge will stop on them, so say it now, while a
   // fix round is still cheap. A note, never a stop here.
   const changedNames = String(gitLarge(['diff', '--name-only', '--no-renames', scope]) ?? '').split(/\r?\n/).filter(Boolean);
@@ -839,10 +851,11 @@ export function receivePackage({
       assumptions,
       mergeDanger: dangerValues ? MDG.packageSection(dangerValues) : null,
       delta,
-      deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings }) : null,
+      deltaSection: delta ? DR.packageSection(delta, { previousFindings: !!files.previousFindings, previousGate: !!files.previousGate }) : null,
       preReview: require('./lib/reviewSignals.js').preReviewPackage({ diff, git, base: reviewBase, tip: reviewTip }),
     }),
   );
+  if (regression?.section?.length) fs.appendFileSync(path.join(folder, '00-package.md'), `${regression.section.join('\n')}\n`);
   // The wiring spec (lib/wiringItems.js): the WIRE lines in track-result.md, the answer when the report has none. Untrusted
   // data: parsed into file + one line of text, never run. Not for a PARTIAL delivery, which is not merged.
   const wiringRead = (() => {

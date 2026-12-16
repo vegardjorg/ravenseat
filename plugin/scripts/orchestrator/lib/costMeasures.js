@@ -983,7 +983,8 @@ function agentTypeLines(list, label, { max = 12 } = {}) {
 // fix rounds by their own setting value (a Sonnet fix round inside an Opus task), and per reviewer type and value the
 // findings per review and the defects after merge in the tasks it reviewed (a reviewer that misses things shows there).
 // The value is read from each agent's own time log rows (the `model` field, or any row field via `key`), never from
-// the config, so a per-task override counts right. Display only.
+// the config, so a per-task override counts right. Display only. TIMELOG-FIELDS-1: the rows carry `effort`,
+// `compaction_window` and `cache_ttl` when known (lib/timeCost.js rowSettings), so `--split effort` has data.
 
 /** The value no row recorded. */
 const UNRECORDED = 'unrecorded';
@@ -1259,12 +1260,12 @@ function notMeasuredLine(notMeasured, { since = null } = {}) {
 const ABORTED = new Set(['cancelled', 'canceled', 'abandoned', 'aborted']);
 const allTokens = (h) => ['input', 'output', 'cache_read', 'cache_written'].reduce((s, k) => s + (Number(h?.tokens?.[k] ?? 0) || 0), 0);
 
-/** Nearest-rank percentile (p in 0..100) of the numbers; null for none. */
-function percentile(xs, p) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))];
-}
+/**
+ * Nearest-rank percentile (p in 0..100) of the numbers; null for none. cicd-RV27: the one definition in
+ * queueStatistics.js, loaded on first use (it pulls in queueLogic, which ravenseat cost does not need otherwise).
+ */
+let qsPercentile;
+const percentile = (xs, p) => (qsPercentile ??= require('./queueStatistics.js').percentile)(xs, p);
 
 /**
  * @param {{ queue: object, events?: object[] }} x
@@ -1376,15 +1377,28 @@ function guardOf(text) {
   return 'other';
 }
 
-const callKey = (c) => `${c.name}\u0000${typeof c.input?.command === 'string' ? c.input.command : JSON.stringify(c.input ?? null)}`;
-const commandOf = (c) => (typeof c.input?.command === 'string' ? c.input.command : '');
+// cicd-RV27: not the same helpers as approvalAsk.callKey (an owner call's folded, sorted words), prepushEvidence.commandOf
+// (push.prepush from the config) or allowlistSecrets.commandOf (a permission rule's command): these key a transcript
+// tool_use block by its exact tool name and command (or input), so a repeat is the same call verbatim. Named apart so no
+// one swaps them.
+const toolCallKey = (c) => `${c.name}\u0000${typeof c.input?.command === 'string' ? c.input.command : JSON.stringify(c.input ?? null)}`;
+const toolCommandOf = (c) => (typeof c.input?.command === 'string' ? c.input.command : '');
 
 /**
  * Reads one session transcript (an iterable of JSONL lines) and counts the waste rounds. Streams: only the rounds'
  * small records are kept. Pure; never throws on a bad line.
+ * WASTE-WINDOW-1: with a window `[from, to)` (ms; either end may be null) every line is still read, so earlier calls,
+ * results and exit 75 reports stay context (a repeat whose denied round, or a restart whose exit 75, is before `from` is
+ * still recognised), but a round counts (rounds, cacheRead, waste, guards, total) only when its time is in the window,
+ * and a wait counts in `waits` only when its exit 75 time is. A round or wait without a time is left out when a window
+ * is given. Without a window everything counts, as before.
+ * @param {Iterable<string|object>} lines
+ * @param {{ from?: number|null, to?: number|null }} [win]
  * @returns {{ rounds, cacheRead, waste: Record<string, { rounds, cacheRead }>, guards: Record<string, number>, total: { rounds, cacheRead } }}
  */
-function analyzeWaste(lines) {
+function analyzeWaste(lines, { from = null, to = null } = {}) {
+  const windowed = from != null || to != null;
+  const inWindow = (t) => !windowed || (Number.isFinite(t) && (from == null || t >= from) && (to == null || t < to));
   const E = require('./clients/claude/entries.js');
   const rounds = new Map(); // message id -> round, in order of first appearance
   const results = new Map(); // tool id -> { isError, text, at }
@@ -1418,13 +1432,13 @@ function analyzeWaste(lines) {
       if (e.notification) {
         const t = e.text;
         const id = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(t)?.[1];
-        if (id && /exit code 75\b|\(exit 75\)/i.test(t)) exit75.set(id, { at: e.at, bg: true });
+        if (id && (/exit code 75\b|\(exit 75\)/i.test(t) || /^RUNNING: .* Next: /m.test(t))) exit75.set(id, { at: e.at, bg: true });
       }
       if (!res.length && !e.meta && !e.notification && !e.compactSummary && !E.isSystemMessage(e.text) && e.text.trim()) human++;
     }
   }
   for (const [id, r] of results)
-    if (r.isError && /exit code 75\b/i.test(r.text) && ids.has(id) && !exit75.has(id)) exit75.set(id, { at: r.at, bg: false });
+    if (ids.has(id) && !exit75.has(id) && ((r.isError && /exit code 75\b/i.test(r.text)) || /^RUNNING: .* Next: /m.test(r.text))) exit75.set(id, { at: r.at, bg: false });
 
   const list = [...rounds.values()].sort((a, b) => a.order - b.order);
   const waste = Object.fromEntries(WASTE_CATEGORIES.map((k) => [k, { rounds: 0, cacheRead: 0 }]));
@@ -1432,40 +1446,77 @@ function analyzeWaste(lines) {
   const total = { rounds: 0, cacheRead: 0 };
   const failed = (c) => results.get(c.id)?.isError === true;
   const textOf = (c) => results.get(c.id)?.text ?? '';
-  const restarts = []; // { key, at } of each exit 75 call
+  // Finding 4: restarts indexed by call key (key -> sorted exit 75 times), and the timed rounds sorted by time with prefix
+  // sums of cache read, so the per-round restart check and the per-wait round count are lookups, not rounds x waits scans.
+  const restarts = new Map();
+  const timed = list.filter((q) => Number.isFinite(q.at)).sort((a, b) => a.at - b.at);
+  const times = timed.map((q) => q.at);
+  const prefix = [0];
+  for (const q of timed) prefix.push(prefix[prefix.length - 1] + q.cacheRead);
+  // The first index whose time is >= t (strict: > t).
+  const bound = (xs, t, strict = false) => {
+    let lo = 0;
+    let hi = xs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (strict ? xs[mid] <= t : xs[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
   // The cost of a wait (the TOKEN-3 measure): the rounds the model ran between the start of a backgrounded --wait and its
   // exit 75 notification, before and after the first change (H9). A foreground exit 75 has no rounds between.
   const waits = { before: { waits: 0, rounds: 0, cacheRead: 0 }, after: { waits: 0, rounds: 0, cacheRead: 0 } };
   for (const [id, x] of exit75) {
     const c = ids.get(id);
-    if (!c || !/--wait\b/.test(commandOf(c))) continue;
-    restarts.push({ key: callKey(c), at: x.at });
+    if (!c || !/--wait\b/.test(toolCommandOf(c))) continue;
+    if (Number.isFinite(x.at)) {
+      const key = toolCallKey(c);
+      if (!restarts.has(key)) restarts.set(key, []);
+      restarts.get(key).push(x.at);
+    }
+    if (!inWindow(x.at)) continue;
     const side = Number.isFinite(x.at) && x.at >= WASTE_FIRST_CHANGE_MS ? waits.after : waits.before;
     side.waits++;
-    if (x.bg && Number.isFinite(x.at) && Number.isFinite(c.round.at))
-      for (const q of list) {
-        if (q.at > c.round.at && q.at < x.at) {
-          side.rounds++;
-          side.cacheRead += q.cacheRead;
-        }
+    if (x.bg && Number.isFinite(x.at) && Number.isFinite(c.round.at)) {
+      const lo = bound(times, c.round.at, true);
+      const hi = bound(times, x.at);
+      if (hi > lo) {
+        side.rounds += hi - lo;
+        side.cacheRead += prefix[hi] - prefix[lo];
       }
+    }
   }
+  for (const xs of restarts.values()) xs.sort((a, b) => a - b);
+  const restartedWithin = (r) => {
+    const xs = restarts.get(toolCallKey(r.calls[0]));
+    if (!xs) return false;
+    const i = bound(xs, r.at - WASTE_RESTART_MS);
+    return i < xs.length && xs[i] <= r.at;
+  };
+  let counted = 0;
+  let countedCache = 0;
   list.forEach((r, i) => {
+    const inside = inWindow(r.at);
+    if (inside) {
+      counted++;
+      countedCache += r.cacheRead;
+    }
+    if (!inside || !r.calls.length) return;
     if (!r.calls.length) return;
     const prev = i ? list[i - 1] : null;
     let kind = null;
     if (
       prev && !r.text && r.human === prev.human && prev.calls.length &&
       prev.calls.every((c) => failed(c) && OWNER_DENY.test(textOf(c))) &&
-      r.calls.every((c) => prev.calls.some((p) => callKey(p) === callKey(c)))
+      r.calls.every((c) => prev.calls.some((p) => toolCallKey(p) === toolCallKey(c)))
     ) {
       kind = 'ownerRepeat';
     } else if (
-      !r.text && r.calls.length === 1 && Number.isFinite(r.at) &&
-      restarts.some((x) => x.key === callKey(r.calls[0]) && Number.isFinite(x.at) && r.at >= x.at && r.at - x.at <= WASTE_RESTART_MS)
+      !r.text && r.calls.length === 1 && Number.isFinite(r.at) && restartedWithin(r)
     ) {
       kind = 'waitRestart';
-    } else if (r.calls.every((c) => /pulse-check/.test(commandOf(c)) && failed(c) && /exit code 13\b/i.test(textOf(c)))) {
+    } else if (r.calls.every((c) => /pulse-check/.test(toolCommandOf(c)) && failed(c) && /exit code 13\b/i.test(textOf(c)))) {
       kind = 'pulseExit13';
     } else if (r.calls.every((c) => failed(c) && GUARD_DENY.test(textOf(c)))) {
       kind = 'guardDeny';
@@ -1482,7 +1533,7 @@ function analyzeWaste(lines) {
     total.rounds++;
     total.cacheRead += r.cacheRead;
   });
-  return { rounds: list.length, cacheRead: list.reduce((s, r) => s + r.cacheRead, 0), waste, guards, total, waits };
+  return { rounds: counted, cacheRead: countedCache, waste, guards, total, waits };
 }
 
 /** Adds the analyses of several sessions into one (the shape of analyzeWaste's result). */
@@ -1505,12 +1556,52 @@ function sumWaste(parts) {
   return out;
 }
 
+/**
+ * cicd-RV27: the Waste data for ravenseat cost (cli/cost.mjs wasteFor), pure so the wiring is unit tested. Keeps the
+ * main session transcripts the status line rows name as the orchestrator, reads each under the size cap and the read
+ * budget, and sums them. A transcript over the cap or past the budget, or one that cannot be read, is counted in
+ * `skipped` (files, bytes), so the section says the figures leave it out instead of a silent undercount.
+ * @param {{ rows?: object[], files?: { file: string, session?: string, main?: boolean, size: number }[],
+ *   readLines: (f: { file: string }) => Iterable<string>, maxFile: number, budget: number,
+ *   from?: number|null, to?: number|null }} x (from/to: the report window, passed to each analyzeWaste; WASTE-WINDOW-1)
+ *   (readLines gets the file entry, so the caller's strict read names `f.file`, as transcriptMetrics.test.ts OPT-11 checks)
+ */
+function wasteFromTranscripts({ rows, files, readLines, maxFile, budget, from = null, to = null }) {
+  const orchestrators = new Set();
+  for (const r of rows ?? []) if (r?.event === 'session' && r.orchestrator === true && r.session_id) orchestrators.add(r.session_id);
+  const parts = [];
+  const skipped = { files: 0, bytes: 0 };
+  let bytes = 0;
+  for (const f of files ?? []) {
+    if (!f?.main || !orchestrators.has(f.session)) continue;
+    const size = Number(f.size) || 0;
+    if (size > maxFile || bytes + size > budget) {
+      skipped.files++;
+      skipped.bytes += size;
+      continue;
+    }
+    try {
+      parts.push(analyzeWaste(readLines(f), { from, to }));
+      bytes += size;
+    } catch {
+      // error-ignored: an unreadable transcript is left out of the sum and counted as skipped
+      skipped.files++;
+      skipped.bytes += size;
+    }
+  }
+  return { ...sumWaste(parts), skipped };
+}
+
 /** The "Waste" section of ravenseat cost: each category with its rounds and cache read, the share, the baseline. */
 function wasteLines(w, label = '') {
-  if (!w || !w.rounds) return [];
+  const head = `Waste${label ? ` (${label})` : ''}: orchestrator rounds that repeat or fix a failed call (counts only, no message text):`;
+  const leftOut = w?.skipped?.files
+    ? `  left out: ${w.skipped.files} orchestrator transcript(s), ${fmt(w.skipped.bytes)} bytes (over the size cap or read budget, or unreadable)`
+    : null;
+  if (!w || !w.rounds) return leftOut ? [head, leftOut] : [];
   const share = (w.total.rounds / w.rounds) * 100;
   const out = [
-    `Waste${label ? ` (${label})` : ''}: orchestrator rounds that repeat or fix a failed call (counts only, no message text):`,
+    head,
     `  total       ${fmt(w.total.rounds)} of ${fmt(w.rounds)} rounds (${round1(share)} %), cache read ${fmt(w.total.cacheRead)} of ${fmt(w.cacheRead)}`,
   ];
   for (const k of WASTE_CATEGORIES) {
@@ -1519,6 +1610,7 @@ function wasteLines(w, label = '') {
   }
   const g = Object.entries(w.guards).sort((a, b) => b[1] - a[1]);
   if (g.length) out.push(`  guard denies: ${g.map(([k, c]) => `${k} ${c}`).join(', ')}`);
+  if (leftOut) out.push(leftOut);
   const wb = w.waits?.before;
   const wa = w.waits?.after;
   if (wb && wa && wb.waits + wa.waits)
@@ -1541,6 +1633,7 @@ module.exports = {
   taskEfficiencyLines,
   analyzeWaste,
   sumWaste,
+  wasteFromTranscripts,
   wasteLines,
   NOT_MEASURED,
   usageNotMeasured,

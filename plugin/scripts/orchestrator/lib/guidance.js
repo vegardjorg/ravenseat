@@ -25,7 +25,7 @@ const QUIET_HELPERS = ['reviewer-light', 'triage'];
 const ADVICE_CHECKS = ['ci', 'ci-cost', 'gates', 'lockfile', 'budget', 'instructions', 'not-building', 'mcp-instructions'];
 /**
  * U4 (audit section 4.4): in quiet, an INFO row is advice or a status note (the machine, the temp folder, the session
- * rows, the cost guard's mode, an update), so it goes, unless it is a safety row: secrets, the guards and the hooks
+ * rows, an update), so it goes, unless it is a safety row: secrets, the guards and the hooks
  * that carry them. A WARN of another check is a problem and stays; a row marked `advice` (the settings advice) goes in
  * quiet whatever its status, unless it is a FAIL.
  */

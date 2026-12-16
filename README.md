@@ -65,7 +65,7 @@ project without a queue loads nothing). Pick one of these three ways. They do th
 - **Easiest: let Claude do it.** Open Claude Code in your project (the desktop app or a terminal) and paste this:
 
   > Install the Ravenseat plugin for this project: in this project's folder, run
-  > `claude plugin marketplace add vegardjorg/ravenseat --scope project` and then
+  > `claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project` and then
   > `claude plugin install ravenseat@ravenseat --scope project`, then `claude plugin marketplace update ravenseat` and
   > `claude plugin update ravenseat@ravenseat --scope project`.
 
@@ -80,7 +80,7 @@ project without a queue loads nothing). Pick one of these three ways. They do th
   done. Then do the same with each of the others:
 
   ```
-  claude plugin marketplace add vegardjorg/ravenseat --scope project
+  claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project
   ```
 
   ```
@@ -95,7 +95,7 @@ project without a queue loads nothing). Pick one of these three ways. They do th
   claude plugin update ravenseat@ravenseat --scope project
   ```
 
-- **Already in Claude Code in a terminal:** type `/plugin marketplace add vegardjorg/ravenseat`, then
+- **Already in Claude Code in a terminal:** type `/plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json`, then
   `/plugin install ravenseat@ravenseat` and pick "Install for all collaborators on this repository (project scope)".
   (In the desktop app, `/plugin` only opens the settings page, so use one of the ways above there.)
 

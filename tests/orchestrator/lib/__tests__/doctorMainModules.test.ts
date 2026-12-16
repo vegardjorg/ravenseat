@@ -11,13 +11,8 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
 
 const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 const QUEUE = path.join(PLUGIN, 'scripts', 'orchestrator', 'queue.mjs');
@@ -36,7 +31,7 @@ function project(
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-nm-home-'));
   temporary.push(root, home);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env: childEnv() });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env: cleanEnvNoGit() });
   g('init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
   g('add', 'README.md');
@@ -48,7 +43,7 @@ function project(
   seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', loadGuard: { minFreeMemoryPct: null }, ...extra }));
-  const env = childEnv({
+  const env = cleanEnvNoGit({
     QUEUE_ROOT: root,
     QUEUE_FOLDER: data,
     QUEUE_CONFIG: configFile,
@@ -116,23 +111,5 @@ describe('ravenseat doctor: the main checkout node_modules (FR-51)', () => {
   it('no row without package.json or without dependencies', () => {
     expect(project(null).rows()).toEqual([]);
     expect(project({ name: 'x', scripts: { test: 'x' } }).rows()).toEqual([]);
-  }, 60_000);
-});
-
-// COST-OPT (owner 10.12): doctor shows the cost guard setting (cli/doctorRepo.mjs checkCostGuard).
-describe('ravenseat doctor: the cost-guard row', () => {
-  const costRows = (extra: object) => project(null, { check: 'checkCostGuard', row: 'cost-guard', extra }).rows();
-
-  it('default: INFO notify at 3x', () => {
-    const [r] = costRows({});
-    expect(r.status).toBe('INFO');
-    expect(r.message).toMatch(/costGuard\.mode notify: .* 3x/);
-  }, 60_000);
-
-  it('a configured factor and off are shown as set', () => {
-    expect(costRows({ costGuard: { factor: 4 } })[0].message).toMatch(/ 4x /);
-    const [off] = costRows({ costGuard: { mode: 'off' } });
-    expect(off.message).toMatch(/costGuard\.mode off/);
-    expect(off.fix).toMatch(/settings set costGuard\.mode notify/);
   }, 60_000);
 });

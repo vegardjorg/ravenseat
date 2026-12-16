@@ -233,14 +233,12 @@ conflicts` predicts the overlap from the running worktrees, and a real merge con
 
 A task that is red in every round gets the fix rounds it is allowed (`maxFixRounds`, three by default), then one question to you, or sooner when a round commits nothing or fails exactly as before. Tasks
 that wait on it wait; independent tasks start. A test that hangs is stopped at the time budget, in receive and in the
-merge. A track that costs far more than its class usually does, or than its own estimate while the class has no history
-yet, is reported to the orchestrator. These limits stop endless retries; they do not cap your token bill. The daily
+merge. `ravenseat cost` shows a task that costs far more than its class usually does. These limits stop endless retries; they do not cap your token bill. The daily
 budget (`ravenseat limit dailyBudget <usd>`) is off by default.
 
 **Verified by:** [`rt06-rt22-permanent-failure`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt06-rt22-permanent-failure.test.ts),
 [`rt15-hanging-gate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt15-hanging-gate.test.ts),
-[`doneCheck`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/doneCheck.test.ts),
-[`costGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/costGuard.test.ts).
+[`doneCheck`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/doneCheck.test.ts).
 
 ### Does the same failure keep coming back?
 
@@ -269,15 +267,14 @@ These are API-equivalent amounts, mostly cache reads; on a subscription you pay 
 and one developer, not a benchmark, and there is no controlled comparison with plain Claude Code or other tools.
 `ravenseat cost` shows your own.
 
-There is no spending cap by default. The fix-round cap, the plateau check and the cost guard stop endless retries and
-name a runaway track; the daily budget (`ravenseat limit dailyBudget <usd>`) is off until you set it (`/ravenseat:setup` asks). On API billing,
+There is no spending cap by default. The fix-round cap and the plateau check stop endless retries, and `ravenseat cost`
+names a runaway track; the daily budget (`ravenseat limit dailyBudget <usd>`) is off until you set it (`/ravenseat:setup` asks). On API billing,
 set it before the first long run. Agents use Opus unless you set `models` per agent. When the plan's usage limit is
 reached, new tracks and fix rounds pause until the reset. The minute estimates on the cards are rough (read them as
 relative size); the `~$x` estimates come from measured cost, and `ravenseat calibrate` shows how far both are off in
 your project.
 
-**Verified by:** [`costGuard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/costGuard.test.ts),
-[`fixPlateau-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts),
+**Verified by:** [`fixPlateau-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts),
 [`queueSaverMode`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSaverMode.test.ts) (the daily budget),
 [`costEstimate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/costEstimate.test.ts). The cost figures are measurements from one
 project ([costs](costs.md)), not tests.

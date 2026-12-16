@@ -12,7 +12,7 @@
 // 2. Toggletip: toggletip(id, { label, extra }) gives a "?" button; click, Enter or Space opens a small non-modal popup
 //    (role dialog, so it may hold buttons) right after the button in the DOM. Focus stays on the button; Tab moves into
 //    the popup. Escape closes it and returns focus to the button; a click outside or Tab past its last item closes it.
-//    One open at a time.
+//    One open at a time. Its text is also read once through a polite live region (#board-tip-live), as focus stays put.
 //
 // Positioning without a library: tipPlace() (pure) puts the box above (tip) or below (toggletip) the trigger, flips
 // when there is no room, clamps it into the viewport with an 8 px margin, and gives the arrow's offset.
@@ -142,6 +142,26 @@ function tipClearTimers() {
   tipState.pending = null;
 }
 
+/**
+ * A description that appears after focus may not be read, so a focusable trigger also carries the text itself
+ * (aria-description). TIP-1 review L1: the one the tip set (data-tip-own) follows the current text on every show and
+ * focus, so a redraw or a new data-tip is never read with the old text; an author's own aria-description is left alone.
+ */
+function tipDescribe(trigger, text) {
+  if (!(trigger.tabIndex >= 0)) return;
+  const ours = trigger.getAttribute('data-tip-own') != null;
+  if (!ours && trigger.hasAttribute('aria-description')) return;
+  if (!text) {
+    if (ours) {
+      trigger.removeAttribute('aria-description');
+      trigger.removeAttribute('data-tip-own');
+    }
+    return;
+  }
+  if (trigger.getAttribute('aria-description') !== text) trigger.setAttribute('aria-description', text);
+  if (!ours) trigger.setAttribute('data-tip-own', '');
+}
+
 /** Shows the tip of `trigger` ('pointer' or 'focus'). A trigger with no text shows nothing. */
 function showTip(trigger, via) {
   tipClearTimers();
@@ -157,11 +177,7 @@ function showTip(trigger, via) {
     tipState.describedBy = own;
     trigger.setAttribute('aria-describedby', own ? `${own} board-tip` : 'board-tip');
   }
-  // A description that appears after focus may not be read, so a focusable trigger also carries the text itself.
-  if (trigger.tabIndex >= 0 && !trigger.hasAttribute('aria-description') && trigger.getAttribute('data-tip-own') == null) {
-    trigger.setAttribute('aria-description', text);
-    trigger.setAttribute('data-tip-own', '');
-  }
+  tipDescribe(trigger, text);
   tipState.trigger = trigger;
   tipState.via = via;
   tipPosition(box, trigger, 'above');
@@ -227,6 +243,23 @@ function toggletipPara(text) {
   return p;
 }
 
+/**
+ * TIP-1 review L2: the shared polite live region (visually hidden) that reads a toggletip's text when it opens, since
+ * focus stays on the button and a screen reader would only say "expanded". Made on first use, again after a redraw.
+ */
+const TIP_LIVE_DELAY = 50; // ms between clearing the region and filling it, so the same text is read again
+function tipLive() {
+  let live = document.getElementById('board-tip-live');
+  if (live) return live;
+  live = document.createElement('div');
+  live.id = 'board-tip-live';
+  live.className = 'hidden-for-eye';
+  live.setAttribute('role', 'status');
+  live.setAttribute('aria-live', 'polite');
+  document.body.append(live);
+  return live;
+}
+
 function openToggletip(button, id, label, extra) {
   closeToggletip(false);
   hideTip();
@@ -264,6 +297,12 @@ function openToggletip(button, id, label, extra) {
   tipState.open = { button, popup };
   tipPosition(popup, button, 'below');
   tipWatch();
+  const said = [entry?.tip, entry?.more?.text].filter(Boolean).join(' ');
+  const live = tipLive();
+  live.textContent = '';
+  if (said) setTimeout(() => {
+    if (tipState.open?.popup === popup) live.textContent = said;
+  }, TIP_LIVE_DELAY);
 }
 
 /** Closes the open toggletip; `refocus` puts focus back on its button (Escape). */
@@ -272,6 +311,8 @@ function closeToggletip(refocus) {
   if (!open) return;
   tipState.open = null;
   open.popup.remove();
+  const live = document.getElementById('board-tip-live');
+  if (live) live.textContent = '';
   open.button.setAttribute('aria-expanded', 'false');
   open.button.removeAttribute('aria-controls');
   if (refocus && open.button.isConnected) open.button.focus();
@@ -334,6 +375,7 @@ document.addEventListener('focusin', (e) => {
     if (tipState.via === 'focus') hideTip();
     return;
   }
+  tipDescribe(trigger, tipTextOf(trigger).trim()); // the description is current also when no tip shows
   if (Date.now() - tipState.pointerDownAt < TIP_POINTER_FOCUS) return; // a click's focus: no tip
   showTip(trigger, 'focus');
 });

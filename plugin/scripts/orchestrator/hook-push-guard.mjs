@@ -469,8 +469,10 @@ function trackingDeny(cwd, k, branch) {
       spent('git log --name-only');
       return unread('the push guard ran out of time');
     }
-    // core.quotepath off: a path with a space or a non-ASCII letter comes back as it is, not quoted (HF-6).
-    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'log', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
+    // core.quotepath off: a path with a space or a non-ASCII letter comes back as it is, not quoted (HF-6). -z: a name
+    // with a quote, a backslash or a control character is C-quoted even then ("secret/a\"b"), which no private path
+    // matched; NUL-separated names come back exactly as they are (Test-speed-RV1).
+    const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-filter=ACMR', range, '--'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: GIT_MAX_BUFFER,
@@ -483,7 +485,8 @@ function trackingDeny(cwd, k, branch) {
     }
     if (r.error) return unread(/ENOBUFS|maxBuffer/i.test(`${r.error.code ?? ''} ${r.error.message}`) ? 'the list is too long' : 'git could not run');
     if (r.status !== 0) return unread('git could not read the commits');
-    const files = [...new Set(String(r.stdout ?? '').split(/\r?\n/).filter(Boolean))];
+    // With -z git ends each name with NUL; the newline it puts between commits leads the next commit's first name.
+    const files = [...new Set(String(r.stdout ?? '').split('\0').map((f) => f.replace(/^\n+/, '')).filter(Boolean))];
     const cache = require('./lib/repoVisibility.js').readCache(dataFolder(), { any: true });
     return require('./lib/queueShare.js').denyReason({ files, cfg: k, cache });
   } catch (e) {
@@ -563,17 +566,33 @@ const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
 /**
  * PERM-12: the Permission prompts group queueWork in force (lib/approvalAsk.js queueWorkOn), from the config and
  * queue.json (lib/hookQueueRead.js, the hooks' cached read). No data folder or no readable queue.json: the config alone.
+ * EX-S18: also the rules Ravenseat wrote (the data folder's permissions-managed.json, lib/permissionSync.js recordFile),
+ * so a switch turned off by hand without a sync, while its allow rules are still in place, keeps the ask. A missing
+ * record adds nothing; a record that cannot be read or parsed answers true.
  * Any other error answers true, so the override asks (fail closed: an extra question, never a pass).
+ * `aa` (tests): the approvalAsk module to use.
  */
-function queueWorkInForce(k, c) {
+export function queueWorkInForce(k, c, aa = null) {
   try {
     let queue = null;
+    let folder = null;
     try {
-      queue = require('./lib/hookQueueRead.js').queueOf(c.dataFolder());
+      folder = c.dataFolder();
+      queue = require('./lib/hookQueueRead.js').queueOf(folder);
     } catch {
       queue = null; // error-ignored: no data folder; the config's switches alone
     }
-    return require('./lib/approvalAsk.js').queueWorkOn(k, queue);
+    let record = null;
+    if (folder) {
+      let text = null;
+      try {
+        text = require('node:fs').readFileSync(require('./lib/permissionSync.js').recordFile(folder), 'utf8');
+      } catch (e) {
+        if (e?.code !== 'ENOENT') return true; // unreadable record: fail closed
+      }
+      if (text != null) record = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text); // a parse error: the catch below
+    }
+    return (aa ?? require('./lib/approvalAsk.js')).queueWorkOn(k, queue, record);
   } catch {
     return true;
   }

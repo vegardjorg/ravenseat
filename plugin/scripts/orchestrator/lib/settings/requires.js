@@ -40,9 +40,6 @@ const REQUIRES = Object.freeze({
   'testWeakening.findingLog': ['testWeakening.enabled'],
   'testWeakening.markers': ['testWeakening.enabled'],
   'testWeakening.silentSkip': ['testWeakening.enabled'],
-  // cli/merge.mjs: no decision signal is read when off, so the thresholds have nothing to count.
-  'decisionSignals.deleteMin': ['decisionSignals.enabled'],
-  'decisionSignals.bigDiffLines': ['decisionSignals.enabled'],
   // board/checks.js drawChecksTab: the dot sits on the tab, which is hidden with the tab off.
   'checksPanel.marker': ['checksPanel.mode'],
   // cli/inspection.mjs: with inspection.mode off nothing is scanned or proposed.

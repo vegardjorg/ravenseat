@@ -141,6 +141,114 @@ describe('TOKEN-11 analyzeWaste', () => {
   });
 });
 
+describe('WASTE-WINDOW-1 analyzeWaste counts only the report window', () => {
+  const DAY = 86_400;
+  const ms = (s: number) => T0 + s * 1000;
+  // Day 1 (s 0..) and day 4 (s 3 * DAY ..): a guard deny and a guessed command each day, a wait each day.
+  const dayRounds = (p: string, s: number, cr: number) => [
+    asst(`${p}g`, s, cr, [bash(`${p}g1`, 'git push origin main')]),
+    res(s + 1, `${p}g1`, 'PreToolUse:Bash hook error: the push guard blocked this push'),
+    asst(`${p}u`, s + 2, cr + 1, [bash(`${p}u1`, 'ravenseat runs')]),
+    res(s + 3, `${p}u1`, 'Exit code 1\nUnknown command: runs'),
+    asst(`${p}w`, s + 10, cr + 2, [bash(`${p}w1`, 'ravenseat gates --wait run-1')]),
+    asst(`${p}x`, s + 20, cr + 3, [say('meanwhile'), bash(`${p}x1`, 'ls')]),
+    res(s + 21, `${p}x1`, 'ok', false),
+    note(s + 30, `${p}w1`, 'completed (exit code 75)'),
+  ];
+  const lines = [...dayRounds('d1', 0, 1000), ...dayRounds('d4', 3 * DAY, 10)];
+
+  it('counts only the rounds, cache read and waits of day 4 when the window covers day 4', () => {
+    const all = C.analyzeWaste(lines);
+    expect(all.rounds).toBe(8);
+    expect(all.total.rounds).toBe(4);
+    const w = C.analyzeWaste(lines, { from: ms(3 * DAY), to: ms(4 * DAY) });
+    expect(w.rounds).toBe(4);
+    expect(w.cacheRead).toBe(10 + 11 + 12 + 13);
+    expect(w.waste.guardDeny).toEqual({ rounds: 1, cacheRead: 10 });
+    expect(w.waste.guessed).toEqual({ rounds: 1, cacheRead: 11 });
+    expect(w.total).toEqual({ rounds: 2, cacheRead: 21 });
+    expect(w.guards).toEqual({ 'push guard': 1 });
+    // day 4 (16.12) is after H9; day 1 (13.12 10:00 UTC) before it, and out of the window.
+    expect(w.waits.after).toEqual({ waits: 1, rounds: 1, cacheRead: 13 });
+    expect(w.waits.before).toEqual({ waits: 0, rounds: 0, cacheRead: 0 });
+  });
+
+  it('the window end is exclusive and only from or only to works', () => {
+    expect(C.analyzeWaste(lines, { from: ms(3 * DAY) }).rounds).toBe(4);
+    expect(C.analyzeWaste(lines, { to: ms(3 * DAY) }).rounds).toBe(4);
+    expect(C.analyzeWaste(lines, { from: ms(0), to: ms(2) }).rounds).toBe(1);
+  });
+
+  it('leaves out a round without a time when a window is given', () => {
+    const noTime = JSON.stringify({ type: 'assistant', message: { id: 'nt', model: 'm', usage: { cache_read_input_tokens: 5 }, content: [bash('n1', 'ls')] } });
+    expect(C.analyzeWaste([noTime]).rounds).toBe(1);
+    expect(C.analyzeWaste([noTime], { from: ms(0), to: ms(DAY) }).rounds).toBe(0);
+  });
+
+  it('keeps an ownerRepeat whose denied round is before from as context, counted once', () => {
+    const l = [
+      asst('a', 0, 10, [bash('x1', 'cmd')]),
+      res(1, 'x1', 'PreToolUse hook: OWNER FIRST: answer the owner'),
+      asst('b', 100, 20, [bash('x2', 'cmd')]),
+    ];
+    const w = C.analyzeWaste(l, { from: ms(50), to: ms(200) });
+    expect(w.rounds).toBe(1);
+    expect(w.waste.ownerRepeat).toEqual({ rounds: 1, cacheRead: 20 });
+    expect(w.total).toEqual({ rounds: 1, cacheRead: 20 });
+    expect(w.guards).toEqual({});
+  });
+
+  it('keeps a waitRestart whose exit 75 is before from as context', () => {
+    const l = [
+      asst('a', 0, 10, [bash('w1', 'ravenseat wait --wait')]),
+      res(5, 'w1', 'Exit code 75\nRUNNING'),
+      asst('b', 20, 30, [bash('w2', 'ravenseat wait --wait')]),
+    ];
+    const w = C.analyzeWaste(l, { from: ms(10), to: ms(100) });
+    expect(w.waste.waitRestart).toEqual({ rounds: 1, cacheRead: 30 });
+    // the wait itself ended before the window: not counted in waits
+    expect(w.waits.before.waits).toBe(0);
+  });
+
+  it('wasteFromTranscripts passes the window to each transcript', () => {
+    const rows = [
+      { event: 'session', orchestrator: true, session_id: 'o1' },
+      { event: 'session', orchestrator: true, session_id: 'o2' },
+    ];
+    const content: Record<string, string[]> = { early: dayRounds('e', 0, 500), late: dayRounds('l', 3 * DAY, 10) };
+    const w = C.wasteFromTranscripts({
+      rows,
+      files: [
+        { file: 'early', session: 'o1', main: true, size: 1 },
+        { file: 'late', session: 'o2', main: true, size: 1 },
+      ],
+      readLines: ({ file }: { file: string }) => content[file],
+      maxFile: 100,
+      budget: 100,
+      from: ms(3 * DAY),
+      to: ms(4 * DAY),
+    });
+    expect(w.rounds).toBe(4);
+    expect(w.total).toEqual({ rounds: 2, cacheRead: 21 });
+    expect(w.waits.after.waits).toBe(1);
+    expect(w.waits.before.waits).toBe(0);
+  });
+
+  it('stays fast on a long session (4,000 rounds, 500 restarts)', () => {
+    const l: string[] = [];
+    for (let i = 0; i < 500; i++) {
+      l.push(asst(`w${i}`, i * 100, 1, [bash(`w${i}`, `ravenseat gates --wait run-${i}`)]));
+      l.push(note(i * 100 + 90, `w${i}`, 'completed (exit code 75)'));
+    }
+    for (let i = 0; i < 3500; i++) l.push(asst(`r${i}`, i * 14 + 1, 1, [bash(`r${i}`, `ravenseat gates --wait run-${i % 500}`)]));
+    const t = Date.now();
+    const w = C.analyzeWaste(l);
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(w.rounds).toBe(4000);
+    expect(w.waits.before.waits + w.waits.after.waits).toBe(500);
+  });
+});
+
 describe('TOKEN-11 taskEfficiency', () => {
   const ev = (track: string, turns: number, i: number, o: number, cr: number, round: number | null = null) => ({
     track,
@@ -209,5 +317,82 @@ describe('TOKEN-11 wasteLines', () => {
 
   it('prints nothing without rounds', () => {
     expect(C.wasteLines(C.analyzeWaste([]))).toEqual([]);
+  });
+
+  it('WASTE_BASELINE is the frozen 13.12 measuring point, printed from the object', () => {
+    expect(Object.isFrozen(C.WASTE_BASELINE)).toBe(true);
+    // A measured number (plans/token-gjennomgang-2026-12-13.md), not derived: the run's total rounds were not kept.
+    expect(C.WASTE_BASELINE).toEqual({ rounds: 114, cacheRead: 20_501_134, sharePct: 3.4, from: '2026-12-13' });
+    const text = C.wasteLines(C.analyzeWaste(FIXTURE)).join('\n');
+    expect(text).toContain(`${C.WASTE_BASELINE.sharePct} % of rounds`);
+  });
+
+  it('percentile is the one nearest-rank definition of queueStatistics', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const S = require('../../../../plugin/scripts/orchestrator/lib/queueStatistics');
+    for (const [xs, p] of [[[], 90], [[7], 90], [[3, 1, 2], 50], [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 85]] as [number[], number][])
+      expect(C.percentile(xs, p)).toBe(S.percentile(xs, p));
+  });
+});
+
+describe('cicd-RV27 wasteFromTranscripts (the cost.mjs wasteFor wiring)', () => {
+  const rows = [
+    { event: 'session', orchestrator: true, session_id: 'orch-1' },
+    { event: 'session', orchestrator: true, session_id: 'orch-2' },
+    { event: 'session', orchestrator: false, session_id: 'track-1' },
+  ];
+  const content: Record<string, string[]> = { 'o1.jsonl': FIXTURE, 'o2.jsonl': FIXTURE, 't1.jsonl': FIXTURE, 'big.jsonl': FIXTURE };
+  const readLines = ({ file }: { file: string }) => {
+    if (file === 'bad.jsonl') throw new Error('EACCES');
+    return content[file];
+  };
+
+  it('sums only the orchestrator main transcripts', () => {
+    const w = C.wasteFromTranscripts({
+      rows,
+      files: [
+        { file: 'o1.jsonl', session: 'orch-1', main: true, size: 10 },
+        { file: 't1.jsonl', session: 'track-1', main: true, size: 10 },
+        { file: 'o2.jsonl', session: 'orch-2', main: false, size: 10 },
+      ],
+      readLines,
+      maxFile: 100,
+      budget: 1000,
+    });
+    expect(w.rounds).toBe(8);
+    expect(w.total).toEqual({ rounds: 6, cacheRead: 730 });
+    expect(w.skipped).toEqual({ files: 0, bytes: 0 });
+    expect(C.wasteLines(w).join('\n')).not.toContain('left out');
+  });
+
+  it('counts a transcript over the cap, past the budget or unreadable as skipped and says so', () => {
+    const w = C.wasteFromTranscripts({
+      rows,
+      files: [
+        { file: 'o1.jsonl', session: 'orch-1', main: true, size: 60 },
+        { file: 'big.jsonl', session: 'orch-2', main: true, size: 101 },
+        { file: 'o2.jsonl', session: 'orch-2', main: true, size: 50 },
+        { file: 'bad.jsonl', session: 'orch-1', main: true, size: 5 },
+      ],
+      readLines,
+      maxFile: 100,
+      budget: 100,
+    });
+    expect(w.rounds).toBe(8);
+    expect(w.skipped).toEqual({ files: 3, bytes: 156 });
+    expect(C.wasteLines(w)).toContain('  left out: 3 orchestrator transcript(s), 156 bytes (over the size cap or read budget, or unreadable)');
+  });
+
+  it('says what was left out even when nothing could be read', () => {
+    const w = C.wasteFromTranscripts({ rows, files: [{ file: 'big.jsonl', session: 'orch-1', main: true, size: 500 }], readLines, maxFile: 100, budget: 1000 });
+    expect(w.rounds).toBe(0);
+    const lines = C.wasteLines(w, 'x');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('left out: 1 orchestrator transcript(s)');
+  });
+
+  it('keeps the shape the --json waste key had (sumWaste) plus skipped', () => {
+    const w = C.wasteFromTranscripts({ rows: [], files: [], readLines, maxFile: 1, budget: 1 });
+    expect(Object.keys(w).sort()).toEqual([...Object.keys(C.sumWaste([])), 'skipped'].sort());
   });
 });

@@ -120,8 +120,8 @@ function sharedPatchCollides(opts = {}) {
 // ordinary file can run at once: the overlap is a NOTE (SOFT LOCK), not a block. A HARD lock (the old block) stays for
 // the files where a hand merge is costly or unsafe: migrations, protected paths (the merge guard's list plus CLAUDE*.md
 // and README.md), hotspots, and the config list `locks.hard` (ratchet and budget files, dependency and lock files,
-// generated files). `locks.mode: "hard"` is the off switch (every overlap blocks, as before; also the value when the
-// config has no `locks` key yet, see locksMode). DB objects (owner_db),
+// generated files). `locks.mode: "hard"` is the off switch (every overlap blocks, as before); a config without the
+// `locks` key is soft (LOCK-SOFT-2, see locksMode). DB objects (owner_db),
 // shared patches and hotspot_patch are always hard: they are handled below the file loop and never soft.
 
 /** The default `locks.hard` list (inList rules of lib/mergeGuard.js: "folder/", "dir/file", a bare name, a glob). */
@@ -149,12 +149,13 @@ const DEFAULT_HARD_LOCKS = Object.freeze([
 const HARD_FLOOR = Object.freeze(['CLAUDE*.md', 'README.md']);
 
 /**
- * The lock mode (config `locks.mode`): "soft" or "hard" (every file overlap blocks, as before). A config without the key
- * stays "hard" for now: the queue's own config and the setup template turn soft on (see the LOCK-SOFT-1 report: the
- * code default flips to soft once the tests that pin today's block set locks.mode hard themselves).
+ * The lock mode (config `locks.mode`): "soft" or "hard" (every file overlap blocks, as before). Soft is the code default
+ * (LOCK-SOFT-2, owner 15.12): a config without the key, or with any other value, is soft; only "hard" gives hard.
+ * A typo ("HARD", "hrad") is not silent: ravenseat doctor's config check names any mode other than soft or hard
+ * (cli/doctor.mjs, DOCTOR-LOCKS-KEY-1), so the weaker soft reading is visible there.
  */
 function locksMode(c = cfg()) {
-  return c?.locks?.mode === 'soft' ? 'soft' : 'hard';
+  return c?.locks?.mode === 'hard' ? 'hard' : 'soft';
 }
 
 /** The `locks.hard` list: the config's list when it is one (it replaces the default), else DEFAULT_HARD_LOCKS. */
@@ -247,7 +248,8 @@ function softLockOverlaps(o, tasks) {
 
 /** The SOFT LOCK lines start, fill and next print for a task (empty when it overlaps no active task). */
 function softLockLines(o, tasks) {
-  return softLockOverlaps(o, tasks).map((s) => s.text);
+  // AUTO-PARK-2 item 2: plus the notes on files a parked task still changes on its unmerged branch.
+  return [...softLockOverlaps(o, tasks).map((s) => s.text), ...(o ? parkedDiffNotes(o, tasks) : [])];
 }
 
 /**
@@ -509,9 +511,22 @@ function parkedRelease(o, now = Date.now()) {
 
 /** The `parked.by` of a park lib/autoUnblock.js made. */
 const AUTO_PARK_BY = 'auto-unblock';
+/** The `parked.by` of a park lib/autonomyHold.js rule 2 made (PL-FINDING-162: autoParkResumed knows it too). */
+const AUTONOMY_PARK_BY = 'autonomy';
 
 /**
- * AUTO-UNBLOCK-1: was the task auto-parked and then taken up again (a resume or a continued round at or after the park,
+ * AUTO-PARK-2: did the queue make this park itself (lib/autoUnblock.js, or lib/autonomyHold.js rule 2 with its proof
+ * key)? Such a park only released the claim of a task that waits with no agent: merge and resume take it back without a
+ * hand step (logic/reviewHold.js mergeHeld, resumeClaimRefusal). An owner's park (`ravenseat park`) is not one.
+ */
+function isAutoPark(o) {
+  const p = o?.parked;
+  if (!p || typeof p !== 'object') return false;
+  return p.by === AUTO_PARK_BY || (p.by === AUTONOMY_PARK_BY && typeof p.key === 'string' && p.key !== '');
+}
+
+/**
+ * AUTO-UNBLOCK-1: was the task auto-parked (by auto-unblock or, PL-FINDING-162, by autonomy) and then taken up again (a resume or a continued round at or after the park,
  * or a live agent on an attempt reserved at or after the park)? Then the park no longer releases its files, and
  * lib/autoUnblock.js lifts it. Fix round 2: an attempt older than the park that turns live again (its gone mark went)
  * never counts: it would lift the park with no claim check while another task took a released file. Only a resume or a
@@ -519,7 +534,7 @@ const AUTO_PARK_BY = 'auto-unblock';
  */
 function autoParkResumed(o, now = Date.now()) {
   const p = o?.parked;
-  if (!p || p.by !== AUTO_PARK_BY) return false;
+  if (!p || (p.by !== AUTO_PARK_BY && p.by !== AUTONOMY_PARK_BY)) return false;
   const last = Array.isArray(o.resumed) ? o.resumed.at(-1) : null;
   const at = msOf(p.at);
   const resumedAt = msOf(last?.time);
@@ -1119,11 +1134,14 @@ function resumeClaimRefusal(o, tasks, now = Date.now()) {
   // AUTO-UNBLOCK-1 fix round 1: a parked task (by the owner or auto-unblock) released its files too, and a resume
   // before the pulse lifts the park must not take one back from the task that claimed it meanwhile, also when the
   // branch diff cannot be read (claimShrunk false).
-  const parked = !!o.parked && (parkedRelease(o, now) || o.parked.by === AUTO_PARK_BY);
+  const parked = !!o.parked && (parkedRelease(o, now) || isAutoPark(o));
   // Fix round 2: a task whose running attempt is marked gone held only its diff, or nothing when merged; its resume
   // claims the full list again, also when the diff cannot be read (claimShrunk false).
   const gone = staleRunning(require('./attempt.js').current(o));
   if (!partial && !parked && !gone && !claimShrunk(o, now)) return null;
+  // AUTO-PARK-2 item 3: a park the queue made needs no hand step back. Under locks.mode soft the resume goes ahead when
+  // another task holds one of its files (autoParkSoftLines names each, the merge order decides); hard keeps the refusal.
+  if (isAutoPark(o) && locksMode() === 'soft') return null;
   const k = claimConflict(o, tasks ?? []);
   if (!k) return null;
   const why = partial
@@ -1134,6 +1152,53 @@ function resumeClaimRefusal(o, tasks, now = Date.now()) {
         ? 'was marked gone (its agent stopped, so it held only its branch diff)'
         : 'held only its branch diff (shrunk: in review with no agent)';
   return `${o.id}: cannot resume: ${k.text} (it took the file while ${o.id} ${why}); resume ${o.id} once ${k.with} is done.`;
+}
+
+/**
+ * AUTO-PARK-2 items 3 and 4: the SOFT LOCK lines when a task the queue parked itself (isAutoPark) goes ahead (a merge or
+ * a resume) under locks.mode soft while other active tasks hold one of its files: one line per holder (its first
+ * conflictPart), or [] in mode hard, for an owner's park, or when its files are free. `what`: the step ("merges",
+ * "resumes"). Display only: it never refuses.
+ * @param {object} o  @param {object[]} tasks  @param {{ what?: string }} [opts]
+ * @returns {string[]}
+ */
+function autoParkSoftLines(o, tasks, { what = 'goes ahead' } = {}) {
+  if (!o || !isAutoPark(o) || locksMode() === 'hard') return [];
+  const out = [];
+  for (const a of (tasks ?? []).filter((x) => x !== o && x.id !== o.id && ACTIVE.has(x.status) && !releasedNow(x))) {
+    const k = conflictPart(o, a);
+    if (k)
+      out.push(
+        `SOFT LOCK ${o.id}: ${k.text}; ${o.id} was parked by ${o.parked.by}, so it ${what} anyway (locks.mode soft) and the merge order decides.`,
+      );
+  }
+  return out;
+}
+
+/**
+ * AUTO-PARK-2 item 2: the notes for a task that starts on a file a parked task (isAutoPark, its claim released) still
+ * changes on its unmerged branch: one line per file, "file X has an unmerged change on queue/<id>; read its diff". Only
+ * under locks.mode soft (in hard mode such a park is refused, autoUnblock.js parkGuard). A branch diff that cannot be read
+ * gives no note. Display only.
+ * @param {object} o the task that starts  @param {object[]} tasks
+ * @returns {string[]}
+ */
+function parkedDiffNotes(o, tasks, now = Date.now()) {
+  if (!o || !(o.owned_files ?? []).length || locksMode() === 'hard') return [];
+  const out = [];
+  for (const x of tasks ?? []) {
+    if (!x || x === o || x.id === o.id || x.status !== 'review' || !isAutoPark(x) || !parkedRelease(x, now)) continue;
+    const branch = x.branch ?? queueBranch(x.id);
+    const changed = reviewClaim(x, now) ?? [];
+    for (const f of changed) {
+      if (!(o.owned_files ?? []).some((g) => fileOverlap(f, g))) continue;
+      out.push(
+        `NOTE: file ${norm(f)} has an unmerged change on ${branch} (${x.id} is parked, its claim released); read its diff ` +
+          `(git diff <base>...${branch} -- ${norm(f)}) before you change it; the merge order decides.`,
+      );
+    }
+  }
+  return out;
 }
 
 /** The successors per task: id → the ids that have it in `depends_on` (for successors; build it once for many calls). */
@@ -1277,6 +1342,10 @@ module.exports = {
   autoParkResumed,
   parkedRelease,
   AUTO_PARK_BY,
+  AUTONOMY_PARK_BY,
+  isAutoPark,
+  autoParkSoftLines,
+  parkedDiffNotes,
   shrunkLines,
   setClaimDiffReader,
   setMergedReader,

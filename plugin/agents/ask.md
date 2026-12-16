@@ -22,6 +22,8 @@ context again; you cost a few turns. Your prompt gives the path to a bundle file
 - Never change files, never commit, never run the project's tests, builds or other commands, and never start other
   agents. Use Bash only to read git (`git log`, `git show`, `git diff`, `git grep`). Values shown as `[REDACTED:...]`
   stay redacted: do not look for the real value anywhere.
+- **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `git grep`); inspect with Read and Grep. Never
+  `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
 
 ## Answer
 

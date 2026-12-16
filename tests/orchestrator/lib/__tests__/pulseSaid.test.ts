@@ -6,7 +6,8 @@
 // (3) INSPECTION is keyed on its ids, STUCK on its state, task and level, so a raised severity prints in full while new
 // wording or a new time does not; (4) shown is not handled: the line comes back after remindMin, in a new session and
 // with full; (5) other lines (RECEIVE, HUNG ...) are never hidden; (6) apply writes the memory only when it changed and
-// never on skip; forget drops it.
+// never on skip; forget drops it; (7) two pulses through pulse-check's own steps (items and sweep lines filtered by
+// the exact text in hidden) show one Unchanged line and the other lines (cicd-RV13).
 // Pure logic plus a temporary folder; starts no process.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -139,6 +140,33 @@ describe('pulseSaid: the memory file', () => {
     const r = PS.apply(d, [conflicts(AB)], { now: NOW, skip: true });
     expect(r.hidden.size).toBe(0);
     expect(fs.existsSync(file(d))).toBe(false);
+  });
+
+  // cicd-RV13 (TOKEN-5 review L2): the contract cli/pulseCheck.mjs builds on. It passes the items and the sweep's
+  // display lines to apply in one list and drops each line whose exact text is in `hidden`, then adds `line`. The same
+  // steps here, on two pulses, without starting the CLI (that would be a process test, not a unit test).
+  it('two pulses through the pulse-check steps: the second shows the other lines and one Unchanged line', () => {
+    const d = folder();
+    const cursor = { session: 'day', session_id: 'p1' };
+    const items = [conflicts(AB), 'RECEIVE R-1: delivered. Next: ravenseat receive R-1'];
+    const sweep = ['STUCK silent T-1: quiet for 20 min. Next: ravenseat resume T-1'];
+    const pulse = (now: number) => {
+      const said = PS.apply(d, [...items, ...sweep], { cursor, now });
+      const shown = items.filter((l) => !said.hidden.has(l));
+      const out = [shown.length ? `ACTION: ${shown.length}` : 'SILENT', ...shown];
+      if (said.line) out.push(said.line);
+      out.push(...sweep.filter((l) => !said.hidden.has(l)));
+      return out;
+    };
+    const first = pulse(NOW);
+    expect(first).toEqual(['ACTION: 2', ...items, ...sweep]);
+    const second = pulse(NOW + MIN);
+    expect(second[0]).toBe('ACTION: 1');
+    expect(second).toContain(items[1]);
+    expect(second).not.toContain(items[0]);
+    expect(second).not.toContain(sweep[0]);
+    expect(second.filter((l) => l.startsWith('Unchanged: '))).toHaveLength(1);
+    expect(second.find((l) => l.startsWith('Unchanged: '))).toMatch(/^Unchanged: 1 conflict, 0 inspections/);
   });
 
   it('keeps no line text in the memory', () => {

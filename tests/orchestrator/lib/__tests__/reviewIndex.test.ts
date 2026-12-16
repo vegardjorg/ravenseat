@@ -16,12 +16,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
-
-/** A child's env: cleanEnv() (no QUEUE_* or RAVENSEAT_*) and none of the caller's GIT_* either (HE-1). */
-function childEnv(set: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return cleanEnv(set, Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))));
-}
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewIndex.js');
 
@@ -142,6 +137,41 @@ describe('writeReviewIndex', () => {
     }
   });
 
+  // TRIM-GENERIC-1: reviewers never read machine hashes; diff.patch keeps the lockfile hunk whole.
+  it('a lockfile hunk becomes one omitted line in its diff file and the index; the code hunk stays whole', () => {
+    const LOCK = [
+      'diff --git a/package-lock.json b/package-lock.json',
+      'index 7777777..8888888 100644',
+      '--- a/package-lock.json',
+      '+++ b/package-lock.json',
+      '@@ -10,3 +10,4 @@',
+      '     "node_modules/x": {',
+      '-      "integrity": "sha512-aaaa"',
+      '+      "integrity": "sha512-bbbb",',
+      '+      "resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"',
+      '',
+    ].join('\n');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rev-index-'));
+    try {
+      const { entries, indexFile } = RI.writeReviewIndex({ folder, diff: MODIFIED + LOCK });
+      expect(fs.readFileSync(path.join(folder, RI.DIFFS_DIR, entries[0].diffFile), 'utf8')).toBe(MODIFIED);
+      const lock = fs.readFileSync(path.join(folder, RI.DIFFS_DIR, entries[1].diffFile), 'utf8');
+      expect(lock).toBe(['diff --git a/package-lock.json b/package-lock.json', 'index 7777777..8888888 100644', '--- a/package-lock.json', '+++ b/package-lock.json', 'omitted lockfile diff: +2/-1 lines', ''].join('\n'));
+      expect(lock).not.toContain('sha512');
+      expect(entries[1].text).toBe(LOCK);
+      const index = fs.readFileSync(indexFile, 'utf8');
+      expect(index).toContain('| package-lock.json | +2 | -1 | config, lockfile | diffs/002-package-lock.json.patch (omitted lockfile diff: +2/-1 lines) |');
+      expect(index).not.toContain('sha512');
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('knows the common lockfiles by name, in any folder', () => {
+    for (const f of ['package-lock.json', 'web/pnpm-lock.yaml', 'yarn.lock', 'crates/Cargo.lock', 'go.sum', 'poetry.lock', 'Gemfile.lock', 'composer.lock', 'npm-shrinkwrap.json', 'Pipfile.lock', 'uv.lock', 'bun.lock']) expect(RI.isLockfile(f)).toBe(true);
+    for (const f of ['package.json', 'src/lock.js', 'yarn.lock.md', 'go.mod', 'docs/Cargo.lock.txt']) expect(RI.isLockfile(f)).toBe(false);
+  });
+
   it('writes an empty index for an empty diff', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rev-index-'));
     try {
@@ -198,7 +228,7 @@ describe('queue.mjs receive writes the diff index into the review package', () =
       fs.mkdirSync(repo);
       fs.mkdirSync(scratch);
       const g = (args: string[]) =>
-        execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() }).trim();
+        execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnvNoGit() }).trim();
       const put = (file: string, text: string) => {
         fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
         fs.writeFileSync(path.join(repo, file), text);

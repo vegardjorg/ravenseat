@@ -25,6 +25,8 @@ const T = require('./lib/queueBoard.js');
 const DEC = require('./lib/queueDecisions.js');
 const OW = require('./lib/ownerWait.js');
 const DS = require('./lib/decideSeen.js');
+// The grouped table of a long list, the why-now line and the echo of a bulk answer (pure text, tested without a process).
+const DL = require('./lib/decideLines.js');
 
 /** The command that marks a Seen card (U4): kept until its facts change. */
 const seenArgs = (id) => ['decide', '--seen', id, '--by', 'owner'];
@@ -69,10 +71,12 @@ function silentAndSpinning(queue) {
 }
 
 /** The JSON shape for the skill: each item with its impact line and the command per option. */
-export function decisionJson(inbox, { listening = false, ravenseat = CLI, baseRed = null, heldBack = [], onCancelled = [], decidedForYou = null } = {}) {
+export function decisionJson(inbox, { listening = false, ravenseat = CLI, baseRed = null, heldBack = [], onCancelled = [], decidedForYou = null, questions = null } = {}) {
   const items = DEC.decisions(inbox).map((x, i) => ({
     nr: i + 1,
     ...x,
+    // Why the owner is asked now (the question's optional why_now, OQ-WHYNOW); an old post has none.
+    ...(x.verb === 'decide' && DL.whyNowOf(questions?.[x.id]) ? { whyNow: DL.whyNowOf(questions[x.id]) } : {}),
     impact_line: DEC.impactLine(x),
     // An answer that needs text (a QA deviation) shows `<text>` where the text goes, as `free` does.
     options: x.options.map((o) => ({
@@ -124,6 +128,8 @@ function briefHead(x) {
       x.noRecommendation
         ? `   ${DEC.NO_RECOMMENDATION_LABEL}: ${x.noRecommendation}`
         : `   Recommendation: ${x.recommendation ?? NO_RECOMMENDATION}`,
+      // OQ-WHYNOW: why it is asked now, right after the recommendation (only when the question has it).
+      ...(x.whyNow ? [`   ${DL.WHY_NOW_LABEL}: ${x.whyNow}`] : []),
     ];
   return [
     `${x.nr}. [${x.id}] ${x.heading ?? x.verb.toUpperCase()} ${x.title}: ${x.impact_line}`,
@@ -172,8 +178,11 @@ function itemLines(x, { width = WIDTH } = {}) {
 /**
  * The list as text lines (what `ravenseat decide` prints): each item headed with briefHead, and BULK_ANSWER_LINE at the
  * end. The brief format is the only one since SETTINGS-CUT-B (ownerQuestions.format retired; "plain" is gone).
+ * OQ-GROUP: more than DL.GROUP_AT items shown are grouped under theme headings, a table "Nr | Id | What |
+ * Recommendation" per theme (lib/decideLines.js), unless `grouped` is false (`decide --full`); the numbers are the
+ * list's own, so answers by number work as before.
  */
-export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI } = {}) {
+export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CLI, grouped = true } = {}) {
   const out = [];
   if (j.base_red) out.push(j.base_red, '');
   if (j.held_back) out.push(...L.heldBackLines(j.held_back), '');
@@ -185,7 +194,11 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
       `Waiting on you: ${j.count} ${j.count === 1 ? 'decision' : 'decisions'}, most impact first ` +
         `(${j.listening ? 'the orchestrator is listening' : 'answers are picked up the next time the orchestrator runs'}).`,
     );
-    for (const x of j.items.slice(0, max)) out.push('', ...itemLines(x, { width }));
+    const shown = j.items.slice(0, max);
+    if (grouped && shown.length > DL.GROUP_AT) {
+      out.push(...DL.groupedLines(shown, { width }));
+      out.push('', `Options and commands per item: ${ravenseat} decide --full, or ${ravenseat} decide --apply-recommended --ids "explain <nr>".`);
+    } else for (const x of shown) out.push('', ...itemLines(x, { width }));
     if (j.items.length > max) out.push('', `... and ${j.items.length - max} more (${ravenseat} decide --json for all).`);
     out.push('', BULK_ANSWER_LINE);
   }
@@ -426,6 +439,7 @@ function applyRecommended(j, queue) {
     process.exit(1);
   }
   let failed = 0;
+  const done = [];
   // "Seen" cards (U4): recorded in the data folder, nothing in the queue; hidden until their facts change.
   if (seen.length) {
     const s = markSeenIds(queue, seen);
@@ -433,8 +447,14 @@ function applyRecommended(j, queue) {
     for (const r of s.refused) console.error(`Failed ${r.id}: ${r.why}`);
     if (s.error) console.error(`Failed to record Seen (${s.error}): ${seen.join(', ')}`);
     failed += s.refused.length + (s.error ? seen.length : 0);
+    done.push(...s.marked);
   }
-  for (const p of apply) if (!runChild(p)) failed += 1;
+  for (const p of apply) {
+    if (runChild(p)) done.push(p.id);
+    else failed += 1;
+  }
+  // OQ-PARTIAL-ECHO: the answer ends with what was applied and what still waits, each open item with its recommendation.
+  console.log(['', ...DL.answerEchoLines(j.items, done)].join('\n'));
   if (refused.length || failed) process.exit(1);
 }
 
@@ -461,6 +481,29 @@ function runChild(p, { env = null } = {}) {
 }
 
 /**
+ * APPLY-DIGEST-1: the checked entries of the file named on the command line (apply --file, decide --apply), read ONCE as
+ * bytes, so the content checked against --digest is the content parsed (lib/opsBatch.js boundEntries). Exits 1 when
+ * refused, before anything runs.
+ */
+function readBoundFile(file) {
+  let bytes;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch (e) {
+    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
+    process.exit(1);
+  }
+  const OB = require('./lib/opsBatch.js');
+  const r = OB.boundEntries(bytes, OB.digestArg(a));
+  if (r.error) {
+    console.error(`Nothing applied: ${file}: ${r.error}.`);
+    process.exit(1);
+  }
+  if (!r.bound) console.log(`File sha256 ${r.digest} (not bound: --digest ${r.digest} refuses the run when the file changed).`);
+  return r.entries;
+}
+
+/**
  * `ravenseat decide --apply <file> --by owner` (PERM-10): the owner's answers of a whole /decide round in ONE call, so
  * the permission dialog comes once per round, not once per item. The file is JSON the skill writes with Write:
  * `[{ "id": "Q-1", "answer": "recommended" | "<option number or label>" | "<own words>", "note": "<text>" }]`; an id
@@ -476,15 +519,7 @@ function applyAnswers(j, queue) {
     console.error(`Usage: ${CLI} decide --apply <answers.json> --by owner   (the file: [{ "id": "Q-1", "answer": "recommended", "note": "..." }])`);
     process.exit(2);
   }
-  let entries;
-  try {
-    // A byte order mark (a PowerShell write) is dropped before parsing.
-    const text = fs.readFileSync(file, 'utf8');
-    entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  } catch (e) {
-    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
-    process.exit(1);
-  }
+  const entries = readBoundFile(file);
   // List numbers as ids map through the list decide printed last, refused when that list is stale (pickIds).
   if (Array.isArray(entries) && entries.some((e) => /^\d+$/.test(String(e?.id ?? '').trim()))) {
     const last = readLastList();
@@ -553,14 +588,7 @@ export function cmdApply() {
     console.error(`Usage: ${CLI} apply --file <ops.json> --by owner   (the file: [{ "op": "set", "id": "A-1", "status": "waiting" }, ...]; ${CLI} help apply)`);
     process.exit(2);
   }
-  let entries;
-  try {
-    const text = fs.readFileSync(file, 'utf8');
-    entries = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  } catch (e) {
-    console.error(`Nothing applied: ${file} is not readable JSON (${e.code ?? e.message}).`);
-    process.exit(1);
-  }
+  const entries = readBoundFile(file);
   const OB = require('./lib/opsBatch.js');
   const { plan, errors } = OB.opsPlan(entries, knownIds(read()));
   if (errors.length) {
@@ -642,7 +670,7 @@ export function cmdDecide() {
   } catch {
     listening = false;
   }
-  const j = decisionJson(inbox, { listening, baseRed: baseRedLine(), heldBack: L.uncommittedSkipped(queue, uncommittedPaths()), onCancelled: L.waitingOnCancelled(queue), decidedForYou: DEC.decidedForYou(queue, { ravenseat: CLI }) });
+  const j = decisionJson(inbox, { listening, baseRed: baseRedLine(), heldBack: L.uncommittedSkipped(queue, uncommittedPaths()), onCancelled: L.waitingOnCancelled(queue), decidedForYou: DEC.decidedForYou(queue, { ravenseat: CLI }), questions: queue.question ?? null });
   if (a.includes('--apply-recommended')) {
     applyRecommended(j, queue);
     return;
@@ -662,11 +690,13 @@ export function cmdDecide() {
     return;
   }
   const max = Number(val('--max'));
-  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity }).join('\n'));
+  console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity, grouped: !a.includes('--full') }).join('\n'));
   // AUTO-2 (lib/awayMode.js): the lines queued while the owner was away, and the one command that runs the approved ones.
   try {
     const s = require('./lib/awayMode.js').summary(CONFIG, FOLDER);
-    if (s.open) console.log(`\nAway mode: ${s.open} queued line(s) (ask-<n> above). After your answers: ${CLI} away apply --by owner`);
+    // AUTO-2b-RV1: a queued-asks.json that does not parse counts 0 open; name it, or the owner's queued lines stay hidden.
+    if (s.broken) console.log(`\nAway mode: ${s.broken}: the queued asks cannot be counted (${CLI} away status names the file).`);
+    else if (s.open) console.log(`\nAway mode: ${s.open} queued line(s) (ask-<n> above). After your answers: ${CLI} away apply --by owner`);
   } catch {
     // error-ignored: a hint only
   }

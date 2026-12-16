@@ -2,7 +2,7 @@
 // loopHint.js: one neutral line to a track that hits the same failure again and again with file edits in between (A1).
 //
 // Why: the board shows a track that loops on a failing tool (lib/toolTrouble.js), but the track itself learns nothing
-// until the cost guard steps in late. A loop of "edit, run, the same error" is cheap to spot: the same normalized failure
+// until a reviewer or the owner notices late. A loop of "edit, run, the same error" is cheap to spot: the same normalized failure
 // (lib/failureSignature.js, the key the inspection queue uses) after edits. The line only mirrors what the track did
 // (which tool, how many times, after edits); it never stops, denies or judges, and it names no reviewer.
 //

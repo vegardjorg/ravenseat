@@ -8,6 +8,11 @@
 // Pure logic only: the branch diff and merged-in-base readers are replaced, so no git and no process starts.
 // =============================================================
 import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import { pinHardLocks } from './hardLocks';
+
+// The parks below exist because one task's file claim blocks another: that is the hard lock (LOCK-SOFT-2).
+const cfgPath = pinHardLocks();
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as any;
@@ -134,7 +139,9 @@ describe('item 1: a review task waiting on the owner is parked when its claim bl
     const plan = (tasks: any[], facts: Record<string, unknown> = {}) =>
       planF(queueWith(tasks), { now: NOW, ...facts }).map((p: any) => p.id);
     expect(plan([review('A', hold), waiter()])).toEqual(['A']);
-    expect(plan([review('A'), waiter()])).toEqual([]); // no owner wait
+    // AUTO-PARK-2: no owner wait parks too (merge-ready), but open review items or another open block do not.
+    expect(plan([review('A', { review_items: [{ id: 'r1', status: 'open' }] }), waiter()])).toEqual([]);
+    expect(plan([review('A', { blocks: [{ code: 'merge-conflict', from: ago(60) }] }), waiter()])).toEqual([]);
     expect(plan([review('A', hold), task('W1', { owned_files: ['lib/other.ts'] })])).toEqual([]); // blocks nobody
     expect(plan([review('A', hold), task('W1', { owned_files: ['lib/shared.ts'], parked: { by: 'owner', at: ago(5) } })])).toEqual([]);
     expect(plan([review('A', { ...hold, attempts: [{ id: 'a2', state: 'running', reserved: ago(10), started: ago(10) }] }), waiter()])).toEqual([]);
@@ -142,8 +149,8 @@ describe('item 1: a review task waiting on the owner is parked when its claim bl
     expect(plan([review('A', { ...hold, parked: { by: 'owner', at: ago(5) } }), waiter()])).toEqual([]);
     expect(plan([review('A', hold), waiter()], { busy: ['A'] })).toEqual([]);
     expect(plan([review('A', hold), waiter()], { heldIds: ['A'] })).toEqual([]);
-    // An answered question is no wait.
-    expect(planF({ ...queueWith([review('A', hold), waiter()]), resolved: ['h1'] }, { now: NOW })).toEqual([]);
+    // An answered question is no owner wait: the task is ready and waits for its merge (AUTO-PARK-2).
+    expect(planF({ ...queueWith([review('A', hold), waiter()]), resolved: ['h1'] }, { now: NOW }).map((p: any) => p.kind)).toEqual(['merge-ready']);
   });
 });
 
@@ -334,6 +341,25 @@ describe('fix round 1: a parked task never claims files another task took', () =
     readers();
     const q = queueWith([review('A', { merge_waiting_on: ['h1'] }), waiter()]);
     expect(stepF(q, { now: NOW, busy: () => ['A'] }).changed).toBe(false);
+    expect(byId(q, 'A').parked).toBeUndefined();
+  });
+
+  // cicd-RV23 (AUTO-UNBLOCK-1 review gap L1): the pulse's busy rule (pulseWake.js busyFrom, which pulse-check busyIds
+  // passes as `busy`) from the run facts it reads: a running receive or merge run and a live receive claim make a task
+  // busy, a gates run or a finished run do not; the step given that function parks nothing busy.
+  it('busyFrom: running receive and merge runs and live receive claims are busy, other runs not; the step honours it', () => {
+    const PW = require('../../../../plugin/scripts/orchestrator/lib/pulseWake') as any;
+    const runs = [
+      { id: 'receive-1', running: true, command: 'receive', track: 'A', args: ['A', '--scratchpad', 's'] },
+      { id: 'merge-2', running: true, command: 'merge', track: null, args: ['B'] },
+      { id: 'gates-3', running: true, command: 'gates', track: 'C', args: ['C'] },
+      { id: 'receive-4', running: false, command: 'receive', track: 'D', args: ['D'] },
+    ];
+    const busy = PW.busyFrom(runs, ['E']);
+    expect(['A', 'B', 'C', 'D', 'E'].filter((id) => busy.has(id))).toEqual(['A', 'B', 'E']);
+    readers();
+    const q = queueWith([review('A', { merge_waiting_on: ['h1'] }), waiter()]);
+    expect(stepF(q, { now: NOW, busy: () => PW.busyFrom(runs, []) }).changed).toBe(false);
     expect(byId(q, 'A').parked).toBeUndefined();
   });
 });
@@ -652,5 +678,189 @@ describe('ownerWaitOf', () => {
     expect(AU.ownerWaitOf(o, { resolved: ['a', 'b', 'c', 'stop-X-partial'], question: q })).toBeNull();
     // A block with nothing registered waits until it is closed.
     expect(AU.ownerWaitOf(review('Y', { blocks: [{ code: 'track-question', from: ago(10) }] }), {})).toEqual({ why: ['track question'], ids: [] });
+  });
+});
+
+// =============================================================
+// AUTO-PARK-2 (owner 16.12): every no-agent wait parks itself, and merge, resume and continue bring it back without a
+// hand step. Under locks.mode soft the shared file is a hard path (locks.hard, as the protected orchestrator files were
+// on 16.12), so the claim still blocks a start until the park releases it.
+// =============================================================
+const RH = require('../../../../plugin/scripts/orchestrator/lib/logic/reviewHold') as any;
+const F = require('../../../../plugin/scripts/orchestrator/lib/logic/focus') as any;
+
+/** Writes the pinned config file with these locks and forgets the cached config (hardLocks.ts forget). */
+function setLocks(locks: Record<string, unknown>) {
+  fs.writeFileSync(cfgPath(), JSON.stringify({ locks }));
+  require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').config({ fresh: true });
+  require('../../../../plugin/scripts/orchestrator/lib/logic/base.js').resetConfig();
+}
+const soft = () => setLocks({ mode: 'soft', hard: ['lib/shared.ts'] });
+const hard = () => setLocks({ mode: 'hard' });
+// A running track that holds the shared file (KS-S19 on receive.mjs, 16.12).
+const runner = (id = 'R') => task(id, { status: 'running', owned_files: ['lib/shared.ts'], attempts: [{ id: 'r1', state: 'running', reserved: ago(5) }] });
+
+describe('AUTO-PARK-2 item 1: every no-agent wait that blocks a waiting task is parked by one pulse', () => {
+  afterEach(hard);
+
+  it('acceptance 1: a ready, a gate-red and a fix-cap task are parked in one pulse, and the waiting task can start', () => {
+    soft();
+    readers();
+    const cases: [string, Record<string, unknown>, string][] = [
+      ['KS-S5', {}, 'merge-ready'],
+      ['CTX-MAP-LANG-1', { blocks: [{ code: 'gate-red', from: ago(5) }] }, 'gate-red'],
+      ['KS-S26', { waiting_on: ['KS-S26.fixcap3'] }, 'fix-cap'],
+    ];
+    for (const [id, extra, kind] of cases) {
+      // The fix-cap question is two minutes old: no OWNER_WAIT_MIN for it.
+      const q = queueWith([review(id, extra), waiter()], { question: { 'KS-S26.fixcap3': { type: 'question', text: 'x', time: ago(2) } } });
+      expect(L.blockers(byId(q, 'W1'), q.tasks, q.resolved)).toEqual([`file lib/shared.ts is owned by ${id}`]);
+      const r = stepF(q, { now: NOW });
+      expect(byId(q, id).parked).toMatchObject({ by: 'auto-unblock', wait_kind: kind });
+      expect(L.blockers(byId(q, 'W1'), q.tasks, q.resolved)).toEqual([]);
+      expect(r.lines[0]).toMatch(new RegExp(`^AUTO-PARK ${id}: `));
+    }
+    // A no-question wait names its kind in wait_on, and its line names merge and resume as the way back.
+    const q = queueWith([review('KS-S5'), waiter()]);
+    const r = stepF(q, { now: NOW });
+    expect(byId(q, 'KS-S5').parked.wait_on).toEqual(['merge-ready']);
+    expect(r.lines[0]).toMatch(/ready, waits for merge \(no agent\).*ravenseat merge KS-S5 or ravenseat resume KS-S5/);
+  });
+
+  it('an owner wait under OWNER_WAIT_MIN is not parked; a FILE GRANT card for the task parks at once', () => {
+    soft();
+    readers();
+    const short = queueWith([review('A', { merge_waiting_on: ['h1'] }), waiter()], { question: { h1: { type: 'question', text: 'x', time: ago(5) } } });
+    expect(planF(short, { now: NOW })).toEqual([]);
+    const grant = queueWith([review('G', { merge_waiting_on: ['g1'] }), waiter()], {
+      question: { g1: { type: 'question', text: 'Grant?', time: ago(2), actions: { Yes: { task: 'G', addFiles: ['lib/x.ts'] } } } },
+    });
+    expect(planF(grant, { now: NOW }).map((p: any) => [p.id, p.kind])).toEqual([['G', 'owner']]);
+  });
+
+  it('a non-owner park is not continued by the pulse: only merge or resume takes it back', () => {
+    soft();
+    readers();
+    const q = queueWith([review('KS-S5'), waiter()]);
+    stepF(q, { now: NOW });
+    stepF(q, { now: NOW + 60_000 });
+    expect(byId(q, 'KS-S5').parked).toMatchObject({ wait_kind: 'merge-ready' });
+  });
+});
+
+describe('AUTO-PARK-2 item 2: soft overlap instead of a block', () => {
+  afterEach(hard);
+
+  it('soft: the park goes through when the branch diff overlaps the blocked task, and the start gets a NOTE; hard: refused', () => {
+    soft();
+    readers();
+    const q = queueWith([review('P', { merge_waiting_on: ['h1'] }), waiter()]);
+    const plan = AU.parkPlan(q, { now: NOW, unmerged: () => ['lib/shared.ts'] });
+    expect(plan.map((p: any) => p.id)).toEqual(['P']);
+    AU.applyPark(q, plan);
+    C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/shared.ts'] }));
+    expect(C.softLockLines(byId(q, 'W1'), q.tasks)).toEqual([
+      expect.stringMatching(/^NOTE: file lib\/shared\.ts has an unmerged change on queue\/P \(P is parked.*read its diff/),
+    ]);
+    hard();
+    expect(C.parkedDiffNotes(byId(q, 'W1'), q.tasks)).toEqual([]);
+    const q2 = queueWith([review('P', { merge_waiting_on: ['h1'] }), waiter()]);
+    C.setClaimDiffReader(() => null);
+    const g = AU.parkGuard(byId(q2, 'P'), [byId(q2, 'W1')], { now: NOW, question: q2.question, unmerged: () => ['lib/shared.ts'] });
+    expect(g.code).toBe('contested');
+  });
+});
+
+describe('AUTO-PARK-2 items 3 and 4: merge, resume and continue take an auto park back with no hand step', () => {
+  afterEach(hard);
+
+  const parkedWithRunner = () => {
+    readers();
+    const q = queueWith([review('KS-S26'), waiter()]);
+    stepF(q, { now: NOW });
+    expect(byId(q, 'KS-S26').parked).toMatchObject({ by: 'auto-unblock' });
+    // The waiter was started and took the shared file.
+    q.tasks.push(runner());
+    q.tasks = q.tasks.filter((o: any) => o.id !== 'W1');
+    return q;
+  };
+
+  it('acceptance 2: merge and resume of an auto-parked task go ahead under soft locks while another task holds its file', () => {
+    soft();
+    const q = parkedWithRunner();
+    const o = byId(q, 'KS-S26');
+    expect(RH.mergeRefusal(o)).toBeNull();
+    expect(RH.splitHeld([o]).keep.map((x: any) => x.id)).toEqual(['KS-S26']);
+    expect(C.resumeClaimRefusal(o, q.tasks)).toBeNull();
+    expect(C.autoParkSoftLines(o, q.tasks, { what: 'merges' })).toEqual([
+      expect.stringMatching(/^SOFT LOCK KS-S26: file lib\/shared\.ts is owned by R; .*so it merges anyway \(locks\.mode soft\)/),
+    ]);
+    // The merge takes it out of review; the next pulse leaves no park behind.
+    o.status = 'done';
+    stepF(q, { now: NOW + 60_000 });
+    expect(o.parked).toBeUndefined();
+  });
+
+  it('an owner park still refuses merge and resume; hard locks keep the resume refusal of an auto park', () => {
+    soft();
+    const q = parkedWithRunner();
+    const owner = review('OWN', { parked: { by: 'owner', at: ago(5) } });
+    q.tasks.push(owner);
+    expect(RH.mergeRefusal(owner)).toMatch(/A held task does not merge/);
+    expect(C.resumeClaimRefusal(owner, q.tasks)).toMatch(/cannot resume: file lib\/shared\.ts is owned by R/);
+    expect(C.autoParkSoftLines(owner, q.tasks)).toEqual([]);
+    hard();
+    expect(C.resumeClaimRefusal(byId(q, 'KS-S26'), q.tasks)).toMatch(/cannot resume/);
+  });
+
+  it('acceptance 3: continue under soft locks unparks while another task holds a file; hard keeps it parked', () => {
+    soft();
+    const q = parkedWithRunner();
+    const r = F.proceed(q, ['KS-S26'], { by: 'owner' });
+    expect(r.still).toEqual(['KS-S26']);
+    expect(byId(q, 'KS-S26').parked).toBeUndefined();
+    expect(F.waitsLines(r.waits, { tasks: q.tasks })).toEqual([expect.stringMatching(/^SOFT LOCK KS-S26: file lib\/shared\.ts is owned by R; continued anyway/)]);
+    hard();
+    const q2 = parkedWithRunner();
+    const r2 = F.proceed(q2, ['KS-S26'], { by: 'owner' });
+    expect(r2.still).toEqual([]);
+    expect(byId(q2, 'KS-S26').parked.reclaim).toMatchObject({ with: 'R' });
+  });
+
+  it('the pulse continue of an answered owner wait goes ahead under soft locks with a SOFT LOCK line', () => {
+    soft();
+    readers();
+    const q = queueWith([review('KS-S9', { merge_waiting_on: ['h9'] }), waiter()]);
+    stepF(q, { now: NOW });
+    q.tasks = [...q.tasks.filter((o: any) => o.id !== 'W1'), runner()];
+    q.resolved = ['h9'];
+    const r = AU.continuePlan(q, { now: new Date(NOW + 60_000).toISOString() });
+    expect(r.continued).toEqual(['KS-S9']);
+    expect(r.waits).toEqual([]);
+    expect(AU.continueLines(r)).toContainEqual(expect.stringMatching(/^SOFT LOCK KS-S9: .*continued anyway/));
+  });
+});
+
+describe('AUTO-PARK-2 items 5 and 6: merge lane order, and an autonomy park is known as an auto park', () => {
+  it('auto-parked tasks go first in the merge lane, oldest park first; an owner park stays out of the order', () => {
+    const tasks = [
+      review('X'),
+      review('P2', { parked: { by: 'auto-unblock', at: ago(10) } }),
+      review('P1', { parked: { by: 'autonomy', at: ago(50), key: 'k1' } }),
+      review('O', { parked: { by: 'owner', at: ago(90) } }),
+    ];
+    expect(RH.mergeLaneOrder(['X', 'P2', 'P1'], tasks)).toEqual(['P1', 'P2', 'X']);
+    const r = RH.withHeldOrder({ order: ['X', 'O', 'P2', 'P1'], pairs: [] }, tasks);
+    expect(r.order).toEqual(['P1', 'P2', 'X']);
+    expect(r.heldOrder).toEqual([expect.stringMatching(/^HELD O:/)]);
+    // An autonomy label without its proof key is no auto park (cicd-RV31): merge still refuses it.
+    expect(RH.mergeRefusal(review('U', { parked: { by: 'autonomy', at: ago(5) } }))).toMatch(/does not merge/);
+  });
+
+  it('PL-FINDING-162: an autonomy park resumed after the park releases nothing any more (autoParkResumed)', () => {
+    readers();
+    const o = review('A1', { parked: { by: 'autonomy', at: ago(30), key: 'k' }, resumed: [{ time: ago(5), reason: 'fix' }] });
+    expect(C.autoParkResumed(o)).toBe(true);
+    expect(C.releasedNow(o)).toBe(false);
   });
 });

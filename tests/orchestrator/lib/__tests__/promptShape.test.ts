@@ -32,6 +32,73 @@ describe('promptShape (DIALOG-1)', () => {
     expect(shapeOf("git commit -m 'git worktree remove' -- f")).toBeNull();
   });
 
+  describe('DIALOG-SHAPE-2: a hand process kill in the main session', () => {
+    const main = { main: true };
+    it.each([
+      ['taskkill /PID 4242 /T /F', 'bash'],
+      ['Stop-Process -Id 4242', 'powershell'],
+      ['Get-Process node | Stop-Process', 'powershell'],
+      ['kill 4242', 'bash'],
+      ['kill -9 4242', 'bash'],
+      ['git status; kill -s TERM 4242', 'bash'],
+      ['kill -Id 4242', 'powershell'],
+    ])('denies %j (%s) with the run stop fix', (command, shell) => {
+      const s = shapeOf(command, { ...main, shell });
+      expect(s?.kind, command).toBe('process kill by hand');
+      expect(s?.fix).toContain('ravenseat run stop <run-id>');
+      expect(s?.fix).toContain('ravenseat status --runs');
+    });
+    it('a subagent stops its own pid (the mission rule): no deny there', () => {
+      expect(shapeOf('kill 4242')).toBeNull();
+      expect(shapeOf('taskkill /PID 4242', { main: false })).toBeNull();
+    });
+    it('the word in an argument or in quotes is no kill', () => {
+      for (const ok of ["git commit -m 'kill 42' -- a.js", 'grep -n "taskkill" a.js', 'git log --grep=Stop-Process', 'echo skill 4'])
+        expect(shapeOf(ok, main), ok).toBeNull();
+    });
+  });
+
+  describe('DIALOG-SHAPE-2: a file write by redirect', () => {
+    it.each([
+      'echo x >> file',
+      'cmd > file',
+      'git log>out.txt',
+      'npm test 2> err.log',
+      'npm test &> all.log',
+      "echo x > 'name with space'",
+      'git diff | tee out.patch',
+      'git diff | tee -a out.patch',
+    ])('denies %j in bash', (command) => {
+      expect(shapeOf(command)?.kind).toBe('file write by redirect');
+    });
+    it('denies it in PowerShell too', () => {
+      expect(shapeOf('echo x >> file', { shell: 'powershell' })?.kind).toBe('file write by redirect');
+      expect(shapeOf('git status *> out.txt', { shell: 'powershell' })?.kind).toBe('file write by redirect');
+    });
+    it.each([
+      'git status > /dev/null',
+      'git status >/dev/null 2>&1',
+      'npm test 2>&1 | tail -5',
+      'git status 2>/dev/null',
+      "echo 'a > b'",
+      "grep -n '>>' a.js",
+      'echo "a > b"',
+      'node -e "console.log([1].map((x) => x))"',
+      'git diff | tee /dev/null',
+      'cmd >&2',
+      'git status > $null',
+      'git status 2>&1 > NUL',
+    ])('lets %j through', (command) => {
+      expect(shapeOf(command), command).toBeNull();
+      expect(shapeOf(command, { shell: 'powershell' }), command).toBeNull();
+    });
+  });
+
+  it('PowerShell reads only the shapes marked for it: a backtick or $( there is no dialog shape', () => {
+    expect(shapeOf('echo "$(Get-Date)"', { shell: 'powershell' })).toBeNull();
+    expect(shapeOf('Write-Output `n', { shell: 'powershell' })).toBeNull();
+  });
+
   it('lets plain commands through', () => {
     for (const ok of [
       'git status --short',
@@ -67,7 +134,7 @@ describe('promptShape (DIALOG-1)', () => {
     const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
     const d = promptShapeDeny(
       { tool: { name: 'Bash', input: { command: 'git commit -m "$(cat msg.txt)" -- a.js' } } },
-      { env: {}, hasQueue: () => true },
+      { env: {}, hasQueue: () => true, shapeOn: () => true },
     );
     expect(d?.reason).toContain('command substitution');
     expect(d?.reason).toContain('git commit -m "<plain text, no backticks>" -- <paths>');
@@ -83,6 +150,32 @@ describe('promptShape (DIALOG-1)', () => {
     }
     for (const f of ['reviewer.md', 'triage.md']) {
       expect(fs.readFileSync(path.join(dir, f), 'utf8'), f).toMatch(/\$\(\.\.\.\)/);
+    }
+  });
+
+  it('AGENT-SHELL-2: every agent file with Bash in its tools carries the shell shape rule', () => {
+    const dir = path.resolve(__dirname, '../../../../plugin/agents');
+    const withBash = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.md'))
+      .filter((f) => /^tools:.*\bBash\b/m.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+    expect(withBash).toEqual(expect.arrayContaining(['researcher.md', 'ask.md', 'reviewer-gap.md', 'reviewer-security.md']));
+    // triage.md carries the TOKEN-9 wording inline (checked in the test above).
+    for (const f of withBash.filter((x) => x !== 'triage.md')) {
+      const t = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r?\n\s*/g, ' ');
+      expect(t, f).toContain('**Shell shapes');
+      expect(t, f).toContain('`$(...)`, backticks, heredocs');
+    }
+    // The researcher writes: with the Write tool, never a shell redirect.
+    expect(fs.readFileSync(path.join(dir, 'researcher.md'), 'utf8').replace(/\r?\n\s*/g, ' ')).toContain('only with the Write tool, never a redirect');
+  });
+
+  it('AGENT-SHELL-2: track and track-d name the start block after READY and its Read-first use', () => {
+    const dir = path.resolve(__dirname, '../../../../plugin/agents');
+    for (const f of ['track.md', 'track-d.md']) {
+      const t = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r?\n\s*/g, ' ');
+      expect(t, f).toContain('After READY comes a start block');
+      expect(t, f).toContain('skip Grep/Glob for files, symbols and tests the block already names');
     }
   });
 });

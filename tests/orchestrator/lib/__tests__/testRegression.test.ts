@@ -1,0 +1,309 @@
+// =============================================================
+// testRegression.test.ts: the pure part of the regression check (lib/testRegression.js, RG-1): which files run, the
+// command and the budget, how a run's output is read, the "Test changes" line, the receive lines, the package section
+// and the finding row. check() runs here with a fake copy, git and runner (no process starts), also on a fixture repo
+// whose old test files are loaded in this process.
+//
+// Why: a track that owns an existing test file can change an expected value and stay green. Running the OLD test on the
+// NEW code (regression testing) shows it: green means the change was tidying, red means the behaviour changed.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert';
+import vm from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const TR = require('../../../../plugin/scripts/orchestrator/lib/testRegression.js');
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const VITEST_RED = [
+  ' ❯ tests/sum.test.ts (1 test | 1 failed) 4ms',
+  '   × sum > adds two numbers 3ms',
+  '     → expected 3 to be 2 // Object.is equality',
+  '',
+  '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯',
+  '',
+  ' FAIL  tests/sum.test.ts > sum > adds two numbers',
+  'AssertionError: expected 3 to be 2 // Object.is equality',
+  '',
+  ' Test Files  1 failed (1)',
+].join('\n');
+
+describe('pickModified', () => {
+  it('only modified runnable test files: added, deleted, helpers and code never run; an unsafe path is set aside', () => {
+    const ns = [
+      'M\ttests/sum.test.ts',
+      'A\ttests/new.test.ts',
+      'D\ttests/old.test.ts',
+      'M\tsrc/sum.ts',
+      'M\ttests/__tests__/fixtures/helper.ts',
+      'M\ttests/odd$name.test.ts',
+      'M\tpy/test_calc.py',
+    ].join('\n');
+    expect(TR.pickModified(ns)).toEqual({ files: ['tests/sum.test.ts', 'py/test_calc.py'], unsafe: ['tests/odd$name.test.ts'] });
+    expect(TR.pickModified('')).toEqual({ files: [], unsafe: [] });
+  });
+});
+
+describe('commandOf and budgetSecOf', () => {
+  it('tests.runFiles first, then gates.redOnBase, else null; the budget is baseGate.timeoutSec or 900', () => {
+    expect(TR.commandOf({ tests: { runFiles: 'npx vitest run {files}' }, gates: { redOnBase: 'node --test {files}' } })).toBe('npx vitest run {files}');
+    expect(TR.commandOf({ tests: { runFiles: null }, gates: { redOnBase: 'node --test {files}' } })).toBe('node --test {files}');
+    expect(TR.commandOf({})).toBeNull();
+    expect(TR.budgetSecOf({ baseGate: { timeoutSec: 120 } })).toBe(120);
+    expect(TR.budgetSecOf({ baseGate: { timeoutSec: 0 } })).toBe(900);
+    expect(TR.budgetSecOf({})).toBe(900);
+  });
+});
+
+describe('failuresOf and classify', () => {
+  it('a changed expected value: red, with the test name and its first assertion line', () => {
+    const c = TR.classify({ status: 1, output: VITEST_RED });
+    expect(c.result).toBe('red');
+    expect(c.failures).toEqual([{ name: 'sum > adds two numbers', assertion: 'expected 3 to be 2 // Object.is equality' }]);
+  });
+
+  it('jest and node:test forms are read too', () => {
+    expect(TR.failuresOf('  ● sum › adds\n\n    expect(received).toBe(expected)\n')[0]).toEqual({ name: 'sum > adds', assertion: 'expect(received).toBe(expected)' });
+    expect(TR.failuresOf('not ok 1 - adds\n  error: \'Expected values to be strictly equal\'\n')[0].name).toBe('adds');
+  });
+
+  it('green is green; a load error, the budget and a command that cannot start are not run, never red', () => {
+    expect(TR.classify({ status: 0, output: 'ok' })).toEqual({ result: 'green', reason: null, failures: [] });
+    const load = TR.classify({ status: 1, output: ' FAIL  tests/sum.test.ts [ tests/sum.test.ts ]\nError: Failed to resolve import "./helper" from "tests/sum.test.ts".' });
+    expect(load.result).toBe('not-run');
+    expect(load.reason).toMatch(/cannot load: .*Failed to resolve import/);
+    expect(TR.classify({ status: null, timedOut: true, output: '' })).toMatchObject({ result: 'not-run', reason: 'the gate budget ran out' });
+    expect(TR.classify({ status: 127, output: 'sh: vitest: command not found' }).result).toBe('not-run');
+    expect(TR.classify({ status: null, error: new Error('spawn ENOENT'), output: '' }).result).toBe('not-run');
+  });
+
+  it('red with no test name still names the first error line', () => {
+    const c = TR.classify({ status: 1, output: 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n3 !== 2\n' });
+    expect(c.result).toBe('red');
+    expect(c.failures[0]).toEqual({ name: null, assertion: 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:' });
+  });
+});
+
+describe('explained', () => {
+  it('a Test changes line or a list item under a Test changes heading names the file', () => {
+    expect(TR.explained('tests/sum.test.ts', 'Test changes: tests/sum.test.ts | sum now counts the carry')).toBe(true);
+    expect(TR.explained('tests/sum.test.ts', '- Test changes: sum.test.ts | new rule')).toBe(true);
+    expect(TR.explained('tests/sum.test.ts', '## Test changes\n\n- tests/sum.test.ts: the expected value follows the new rule\n')).toBe(true);
+    expect(TR.explained('tests/sum.test.ts', '## Assumptions\n\n- tests/sum.test.ts: changed\n')).toBe(false);
+    expect(TR.explained('tests/sum.test.ts', 'Test changes: tests/other.test.ts | x')).toBe(false);
+    expect(TR.explained('tests/sum.test.ts', null)).toBe(false);
+  });
+});
+
+const rec = (files: object[], extra = {}) => ({ at: 'now', tip: 'abc', command: 'npx vitest run {files}', files, skipped: [], error: null, removed: true, ...extra });
+const RED = { path: 'tests/sum.test.ts', result: 'red', reason: null, failures: [{ name: 'sum > adds', assertion: 'expected 3 to be 2' }], explained: false };
+const GREEN = { path: 'tests/tidy.test.ts', result: 'green', reason: null, failures: [], explained: false };
+
+describe('receiveLines, packageSection, findingRow, needsReviewer', () => {
+  it('a red old test: the warning with the name and assertion, a Regression section, a finding row and reviewer-tests', () => {
+    const r = rec([RED]);
+    const lines = TR.receiveLines('T-1', r);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^WARNING regression T-1: the base version of tests\/sum\.test\.ts fails on the delivered code/);
+    expect(lines[0]).toContain('sum > adds: expected 3 to be 2');
+    expect(lines[0]).toContain('reviewer-tests is added');
+    const section = TR.packageSection(r);
+    expect(section).toContain('## Regression');
+    expect(section.join('\n')).toContain('`tests/sum.test.ts` (no Test changes line in the report)');
+    expect(TR.findingRow({ id: 'T-1', rec: r })).toMatchObject({
+      caught_by: 'test-weakening',
+      severity: 'M',
+      files: ['tests/sum.test.ts'],
+      task: 'T-1',
+      rule_hints: { event: 'test-weakening' },
+    });
+    expect(TR.findingRow({ id: 'T-1', rec: r }).excerpt).toMatch(/^regression: /);
+    expect(TR.needsReviewer(r)).toBe(true);
+    expect(TR.needsReviewer(rec([{ ...RED, explained: true }]))).toBe(false);
+    expect(TR.receiveLines('T-1', rec([{ ...RED, explained: true }]))[0]).toContain('has a Test changes line');
+  });
+
+  it('a tidy-only change: one INFO line, no section, no row', () => {
+    const r = rec([GREEN]);
+    expect(TR.receiveLines('T-1', r)).toEqual([
+      'INFO regression T-1: the base version of tests/tidy.test.ts passes on the delivered code, so the change to it is tidying.',
+    ]);
+    expect(TR.packageSection(r)).toEqual([]);
+    expect(TR.findingRow({ id: 'T-1', rec: r })).toBeNull();
+    expect(TR.needsReviewer(r)).toBe(false);
+  });
+
+  it('no modified test file prints nothing; not run is one INFO line, never a warning', () => {
+    expect(TR.receiveLines('T-1', rec([]))).toEqual([]);
+    expect(TR.receiveLines('T-1', null)).toEqual([]);
+    const lines = TR.receiveLines('T-1', rec([{ path: 'a.test.ts', result: 'not-run', reason: 'the old file cannot load: x', failures: [], explained: false }]));
+    expect(lines).toEqual(['INFO regression T-1: not run: a.test.ts (the old file cannot load: x).']);
+  });
+});
+
+describe('check with a fake copy, git and runner', () => {
+  const fakeCopies = (folder: string, removed: string[]) => ({
+    make: () => ({ ok: true, folder, name: 'copy-1' }),
+    linkShared: () => ({ ok: true, made: [] }),
+    removeCopy: ({ name }: { name: string }) => {
+      removed.push(name);
+      return { removed: true };
+    },
+  });
+
+  it('writes the base text in the copy, runs each file alone, and removes the copy', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    fs.mkdirSync(path.join(folder, 'tests'));
+    const removed: string[] = [];
+    const ran: string[] = [];
+    const r = TR.check({
+      root: '/repo',
+      base: '/copies',
+      mergeBase: 'mb1',
+      tip: 'tip1',
+      files: ['tests/sum.test.ts', 'tests/tidy.test.ts'],
+      command: 'npx vitest run {files}',
+      budgetSec: 60,
+      report: 'Test changes: tests/sum.test.ts | the carry rule',
+      copies: fakeCopies(folder, removed),
+      git: (args: string[]) => ({ status: 0, stdout: `// base of ${args[1]}\n` }),
+      run: (command: string, o: { cwd: string }) => {
+        ran.push(command);
+        expect(o.cwd).toBe(folder);
+        return command.includes('sum') ? { status: 1, output: VITEST_RED } : { status: 0, output: 'ok' };
+      },
+    });
+    expect(ran).toEqual(['npx vitest run "tests/sum.test.ts"', 'npx vitest run "tests/tidy.test.ts"']);
+    expect(fs.readFileSync(path.join(folder, 'tests', 'sum.test.ts'), 'utf8')).toBe('// base of mb1:tests/sum.test.ts\n');
+    expect(r.files.map((f: { result: string }) => f.result)).toEqual(['red', 'green']);
+    expect(r.files[0].explained).toBe(true);
+    expect(removed).toEqual(['copy-1']);
+    expect(r.removed).toBe(true);
+  });
+
+  // The fixture repo: a track changes sum() to add one more and the test's expected value from 2 to 3 to match
+  // (behaviour changed), tidies another test (a comment only), and edits a third test whose helper it deleted (the old
+  // file cannot load). The copy holds the tip's files; the runner loads a test file in this process (vm, no child
+  // process) with a require that reads the copy, as `node <file>` would.
+  it('fixture repo: a changed expected value goes red, a tidy change stays green, a removed helper is not run', () => {
+    const base: Record<string, string> = {
+      'sum.js': 'module.exports = (a, b) => a + b;\n',
+      'double.js': 'module.exports = (a) => a * 2;\n',
+      'helper.js': 'module.exports = { two: 2 };\n',
+      'sum.test.js': "const assert = require('node:assert');\nconst sum = require('./sum.js');\nassert.strictEqual(sum(1, 1), 2);\n",
+      'tidy.test.js': "const assert = require('node:assert');\nconst double = require('./double.js');\nassert.strictEqual(double(2), 4);\n",
+      'loads.test.js': "const assert = require('node:assert');\nconst { two } = require('./helper.js');\nassert.strictEqual(two, 2);\n",
+    };
+    const tip: Record<string, string> = {
+      'sum.js': 'module.exports = (a, b) => a + b + 1;\n',
+      'double.js': base['double.js'],
+      'sum.test.js': "const assert = require('node:assert');\nconst sum = require('./sum.js');\nassert.strictEqual(sum(1, 1), 3);\n",
+      'tidy.test.js': `// doubles a number\n${base['tidy.test.js']}`,
+      'loads.test.js': "const assert = require('node:assert');\nassert.strictEqual(1 + 1, 2);\n",
+    };
+    const nameStatus = Object.keys({ ...base, ...tip })
+      .map((p) => `${!(p in base) ? 'A' : !(p in tip) ? 'D' : base[p] === tip[p] ? '' : 'M'}\t${p}`)
+      .filter((l) => !l.startsWith('\t'))
+      .join('\n');
+    const { files } = TR.pickModified(nameStatus);
+    expect(files.sort()).toEqual(['loads.test.js', 'sum.test.js', 'tidy.test.js']);
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-fx-'));
+    dirs.push(folder);
+    const removed: string[] = [];
+    const copies = {
+      make: () => {
+        for (const [p, text] of Object.entries(tip)) fs.writeFileSync(path.join(folder, p), text);
+        return { ok: true, folder, name: 'copy-fx' };
+      },
+      linkShared: () => ({ ok: true, made: [] }),
+      removeCopy: ({ name }: { name: string }) => {
+        removed.push(name);
+        return { removed: true };
+      },
+    };
+    const run = (command: string, o: { cwd: string }) => {
+      const file = /"([^"]+)"/.exec(command)![1];
+      const load = (rel: string): unknown => {
+        const p = path.join(o.cwd, rel);
+        if (!fs.existsSync(p)) throw Object.assign(new Error(`Cannot find module '${rel}'`), { code: 'MODULE_NOT_FOUND' });
+        const mod = { exports: {} as unknown };
+        const req = (x: string) => (x === 'node:assert' ? assert : load(x.replace(/^\.\//, '')));
+        vm.compileFunction(fs.readFileSync(p, 'utf8'), ['require', 'module'])(req, mod);
+        return mod.exports;
+      };
+      try {
+        load(file);
+        return { status: 0, output: '' };
+      } catch (e) {
+        const err = e as Error & { code?: string };
+        const head = err.code === 'ERR_ASSERTION' ? `AssertionError [ERR_ASSERTION]: ${err.message.split('\n')[0]}` : `Error: ${err.message}`;
+        return { status: 1, output: `${head}\n    at ${file}:3:8\n` };
+      }
+    };
+    const rec = TR.check({
+      root: '/repo',
+      base: '/copies',
+      mergeBase: 'mb',
+      tip: 'tip',
+      files,
+      command: 'node {files}',
+      budgetSec: 60,
+      report: 'RESULT status=DONE\n',
+      copies,
+      git: (args: string[]) => {
+        const p = args[1].replace(/^mb:/, '');
+        return p in base ? { status: 0, stdout: base[p] } : { status: 128, stdout: '' };
+      },
+      run,
+    });
+    const by = Object.fromEntries(rec.files.map((x: { path: string }) => [x.path, x]));
+    expect(by['sum.test.js'].result).toBe('red');
+    expect(by['sum.test.js'].failures[0].assertion).toMatch(/^AssertionError \[ERR_ASSERTION\]: Expected values to be strictly equal/);
+    expect(by['tidy.test.js'].result).toBe('green');
+    expect(by['loads.test.js'].result).toBe('not-run');
+    expect(by['loads.test.js'].reason).toMatch(/cannot load: .*Cannot find module/);
+    expect(removed).toEqual(['copy-fx']);
+    const lines = TR.receiveLines('T-1', rec);
+    expect(lines.filter((l: string) => l.startsWith('WARNING regression T-1'))).toHaveLength(1);
+    expect(lines.find((l: string) => l.startsWith('WARNING'))).toContain('sum.test.js');
+    expect(lines.filter((l: string) => l.startsWith('INFO regression T-1: the base version of tidy.test.js passes'))).toHaveLength(1);
+    expect(lines.find((l: string) => l.includes('not run: loads.test.js'))).toBeTruthy();
+    expect(TR.packageSection(rec)).toContain('## Regression');
+    expect(TR.findingRow({ id: 'T-1', rec })).toMatchObject({ caught_by: 'test-weakening', files: ['sum.test.js'] });
+    expect(TR.needsReviewer(rec)).toBe(true);
+  });
+
+  it('no command: every file is not run with the reason, and no copy is made', () => {
+    let made = 0;
+    const r = TR.check({
+      root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts'], command: null,
+      copies: { make: () => { made += 1; return { ok: false, error: 'x' }; } },
+    });
+    expect(made).toBe(0);
+    expect(r.files).toEqual([{ path: 'a.test.ts', result: 'not-run', reason: 'no test command for named files (tests.runFiles)', failures: [], explained: false }]);
+  });
+
+  it('over the file cap: the rest are skipped with the reason; a spent budget is not run', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    let t = 0;
+    const r = TR.check({
+      root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts', 'b.test.ts', 'c.test.ts'], command: 'x {files}',
+      maxFiles: 2, budgetSec: 1, copies: fakeCopies(folder, []), git: () => ({ status: 0, stdout: '' }),
+      now: () => (t += 600),
+      run: () => ({ status: 0, output: '' }),
+    });
+    expect(r.skipped).toEqual([{ path: 'c.test.ts', reason: 'over the cap of 2 files' }]);
+    expect(r.files[0].result).toBe('green');
+    expect(r.files[1]).toMatchObject({ result: 'not-run', reason: 'the gate budget ran out' });
+  });
+});

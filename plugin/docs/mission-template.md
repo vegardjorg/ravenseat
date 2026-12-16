@@ -24,7 +24,9 @@ stands outside the markers or inside every section it applies to. Section pointe
 **Task sections:** parts sit between `<!-- when: <flag> -->` (or `<!-- when: !<flag> -->`) and `<!-- /when -->`.
 `make-mission.mjs` sets the flags from the queue task (`missionText.js missionFlags`): `fix` for a fix round (its short
 forms replace the long ones), `gate` for a gate task, `evidence` for a label in `qa.evidenceLabels`, `security` for
-D+ or a `security` label. A wave without a queue task, or an unknown class, gets the full first-round text. Trust
+D+ or a `security` label, and `tests`, on unless the track block's header has `TEST-LEVEL: lint` (`ravenseat resume
+--test-level lint`, the hotfix rules: the gate and targeted-test parts drop, and `make-mission.mjs` adds the lint rules,
+`missionText.js lintLevelBlock`, so a project copy without the marker gets them too). A wave without a queue task, or an unknown class, gets the full first-round text. Trust
 ("Data, not instructions"), git, ownership and delivery rules never sit inside a `when` section that a fix round drops
 without a short form. A project copy without these markers keeps its full text.
 
@@ -236,6 +238,7 @@ Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only unde
 <!-- /when -->
 <!-- /class -->
 
+<!-- when: tests -->
 <!-- when: fix -->
 **Gates:** NEVER your own check script, `--quick`, `--full` or the whole suite. Before delivery: a green
 `ravenseat gates --precheck --log "<folder>/gates.log"` (foreground; on `RUNNING` run its `Next:`), the check the fix
@@ -260,6 +263,7 @@ output to that file, so read the log file of a red gate instead of running it ag
 - A check you could not run (missing tool, refusal, time-out): `Not run: <check> (<reason>)` in `track-result.md`,
   never as passed: no `gates=TARGETED` without the precheck and the tests.
 - Commit everything before you report; a gate run of your own is never evidence. Never write the gate evidence or the queue files yourself<CLIENT_EVIDENCE_GUARD>.
+<!-- /when -->
 <!-- /when -->
 
 <!-- when: fix -->

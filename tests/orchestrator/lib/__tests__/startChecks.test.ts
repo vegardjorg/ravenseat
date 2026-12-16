@@ -261,11 +261,10 @@ describe('PS-6: a task over the maximum size', () => {
     expect(SC.tooBigLine(task({ content_min: 180 }), {})).toBeNull();
     expect(SC.tooBigLine(task({ content_min: null }), {})).toBeNull();
   });
-  it('follows planChecks.maxTaskMin, 0 is off, and lite mode says nothing', () => {
+  it('a leftover planChecks.maxTaskMin is ignored (SETTINGS-CUT-B2), and lite mode says nothing', () => {
     // AC-1: a K task over 60 minutes is asked for criteria too (PS-7 widened), so this one has a reason.
-    const t = task({ content_min: 100, owned_files: ['a.js'], no_criteria_reason: 'only the size is under test' });
-    expect(SC.warningLines(t, { config: { planChecks: { maxTaskMin: 90 } } })).toHaveLength(1);
-    expect(SC.warningLines(t, { config: { planChecks: { maxTaskMin: 0 } } })).toEqual([]);
+    const t = task({ content_min: 200, owned_files: ['a.js'], no_criteria_reason: 'only the size is under test' });
+    expect(SC.warningLines(t, { config: { planChecks: { maxTaskMin: 0 } } })).toHaveLength(1);
     expect(SC.warningLines(task({ content_min: 300 }), { config: {}, lite: true })).toEqual([]);
   });
 });
@@ -283,9 +282,8 @@ describe('PS-7: D or D+ without success criteria', () => {
     expect(SC.noCriteriaLine(crit({ no_criteria_reason: 'a spike, the report is the result' }), {})).toBeNull();
     expect(SC.noCriteriaLine(crit({ no_criteria_reason: ' ' }), {})).toMatch(/WARNING/);
   });
-  it('follows planChecks.criteriaClasses: K when listed, [] is off', () => {
-    expect(SC.warningLines(crit({ class: 'K' }), { config: { planChecks: { criteriaClasses: ['K', 'D', 'D+'] } } })).toHaveLength(1);
-    expect(SC.warningLines(crit(), { config: { planChecks: { criteriaClasses: [] } } })).toEqual([]);
+  it('a leftover planChecks.criteriaClasses is ignored (SETTINGS-CUT-B2)', () => {
+    expect(SC.warningLines(crit(), { config: { planChecks: { criteriaClasses: [] } } })).toHaveLength(1);
     expect(SC.warningLines(crit(), { config: {} })).toHaveLength(1);
   });
 });
@@ -312,27 +310,29 @@ describe('PS-4: ownerQuestions against the report', () => {
 });
 
 describe('the settings', () => {
-  it('every check is on by default and off by its own key', () => {
-    expect(SC.setup({})).toEqual({ missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, addChecks: true, maxTaskMin: 180, criteriaClasses: ['D', 'D+'], ownershipProse: 'warn' });
-    const off = SC.setup({ planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, ownerQuestionCount: false, addChecks: false } });
-    const { maxTaskMin, criteriaClasses, ownershipProse, ...flags } = off;
-    expect(maxTaskMin).toBe(180);
-    expect(criteriaClasses).toEqual(['D', 'D+']);
-    expect(ownershipProse).toBe('warn');
+  // SETTINGS-CUT-B2: only addChecks and ownershipProse are settings; the six retired keys are fixed and ignored.
+  it('the checks are fixed; addChecks and ownershipProse stay settings', () => {
+    const all = { missionPaths: true, emptyOwnership: true, sizeNotSet: true, ownerQuestionCount: true, addChecks: true, maxTaskMin: 180, criteriaClasses: ['D', 'D+'], ownershipProse: 'warn' };
+    expect(SC.setup({})).toEqual(all);
+    const left = { missionPaths: false, emptyOwnership: false, sizeNotSet: false, ownerQuestionCount: false, maxTaskMin: 0, criteriaClasses: [] };
+    expect(SC.setup({ planChecks: left })).toEqual(all);
+    expect(SC.setup({ planChecks: { addChecks: false } }).addChecks).toBe(false);
     expect(SC.setup({ planChecks: { ownershipProse: 'refuse' } }).ownershipProse).toBe('refuse');
     expect(SC.setup({ planChecks: { ownershipProse: 'stop' } }).ownershipProse).toBe('warn');
-    expect(Object.values(flags).every((v) => v === false)).toBe(true);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const K = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+    expect(K.retiredSettings({ planChecks: left }).map((r: { key: string }) => r.key)).toEqual(Object.keys(left).map((k) => `planChecks.${k}`));
   });
-  it('warningLines gives nothing for a check that is off', () => {
+  it('warningLines ignores leftover switches', () => {
     const t = task({ class: 'D', mission: 'Change lib/z.js' });
     const on = SC.warningLines(t, { config: {}, exists: () => false, ravenseat: 'ravenseat' });
     expect(on).toHaveLength(4);
-    const off = SC.warningLines(t, {
+    const left = SC.warningLines(t, {
       config: { planChecks: { missionPaths: false, emptyOwnership: false, sizeNotSet: false, criteriaClasses: [] } },
       exists: () => false,
       ravenseat: 'ravenseat',
     });
-    expect(off).toEqual([]);
+    expect(left).toEqual(on);
   });
 });
 

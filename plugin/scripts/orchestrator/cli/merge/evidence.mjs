@@ -422,7 +422,21 @@ export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }) {
   return spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).status === 0 ? o.review_sha : null;
 }
 
-/** trackPlan per task, tip, review_sha, place and config (TEST-EFF-2). */
+/**
+ * The gate store's size, change times and file id as one memo key part ('' when there is no store). Never throws.
+ * cicd-RV45 (review of BATCH-S22, light L1): nanosecond times (bigint stat) and the inode, so two writes inside one
+ * millisecond tick, or a store replaced by a rename, still give a new key and never reuse a stale plan.
+ */
+function storeStamp() {
+  try {
+    const st = fs.statSync(require('./lib/gateEvidence.js').storeFile(FOLDER), { bigint: true });
+    return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`;
+  } catch {
+    return ''; // error-ignored: no store yet, so no green entry either
+  }
+}
+
+/** trackPlan per task, tip, review_sha, place, config and (with a review_sha) the gate store's state (TEST-EFF-2). */
 const trackPlanMemo = new Map();
 
 /**
@@ -437,7 +451,9 @@ const trackPlanMemo = new Map();
  * Re-made when the tip, the task's class or review_sha, the place or the config changed (the memo key).
  */
 export function trackPlan(o, { tip, cwd = null }) {
-  const key = [o?.id, o?.class, tip, o?.review_sha ?? '', cwd ?? '', planConfigKey()].join('\u0000');
+  // TEST-EFF-2 review (security L2): `reviewed` comes from the gate store, so with a review_sha the store's state is in
+  // the key too (its size and time): a red entry recorded later in the same process makes the plan again.
+  const key = [o?.id, o?.class, tip, o?.review_sha ?? '', cwd ?? '', planConfigKey(), o?.review_sha ? storeStamp() : ''].join('\u0000');
   if (trackPlanMemo.has(key)) return trackPlanMemo.get(key);
   const GC = require('./lib/gateClass.js');
   const TD = require('./lib/trackDiff.js');

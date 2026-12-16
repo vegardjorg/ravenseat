@@ -16,7 +16,7 @@
 //              again on a queued call), and the permission decision and reason of a hook's answer.
 // message(text), block(reason)
 //              the top-level answers (systemMessage to the owner; decision 'block' with its reason). Since 0w W3 the core
-//              builds them only here (lib/contextGuard.js, lib/costGuard.js, hook-context.mjs); the coupling gate
+//              builds them only here (lib/contextGuard.js, hook-context.mjs); the coupling gate
 //              catches a new direct build.
 //
 // The values are passed on exactly as Claude Code sent them: no trimming, no type checks, a missing field stays

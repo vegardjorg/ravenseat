@@ -466,7 +466,8 @@ function buildBoard(
       // The structured search (J6, lib/boardSearch.js): the open block's code (block:<code>; the Blocked column's
       // `block` object is added later and drives status:blocked) and the measured cost (cost>1).
       open_block: L.openBlockOf(o)?.code ?? null,
-      cost_usd: typeof o.cost?.usd === 'number' ? o.cost.usd : null,
+      // CLW-4 review L1: a client that reports no token use has no cost, so a stale stored $0 from before CLW-4 shows none.
+      cost_usd: typeof o.cost?.usd === 'number' && !require('./costMeasures.js').usageNotMeasured(o) ? o.cost.usd : null,
       // SILENT: running with an agent worktree but no sign of life (only running cards can be in the list).
       silent: silentFor.get(o.id) ?? null,
       // The merge gate as progress: the chosen reviewers that reported after receive, and any HIGH (only in Review).

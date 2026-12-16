@@ -198,6 +198,30 @@ function holderOf(owner) {
   return owner && typeof owner === 'object' ? { ...owner, host: owner.hostname } : null;
 }
 
+/**
+ * The live holder of the merge lock, or null (BATCH-LOCK-1, FR-105: the pulse's auto batch waits instead of running
+ * merges that the lock would refuse). Read only: never takes, writes or removes a lock. Null for no lock, a stale holder
+ * (staleReason) and a lock folder without a readable holder (acquire's short retry handles those).
+ * The legacy merge.lock file is read first, as acquire does.
+ * @param {string} folder the data folder
+ * @param {{ now?: number, host?: string, alive?: Function, maxAgeMs?: number }} [x]  for the tests
+ * @returns {{ task: string|null, command: string, pid: number|null, started: string|null, host: string|null }|null}
+ */
+function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS } = {}) {
+  const pick = (h) => ({ task: h.task ?? null, command: h.command ?? 'merge', pid: h.pid ?? null, started: h.started ?? null, host: h.host ?? null });
+  try {
+    const legacy = readLock(legacyFile(folder));
+    if (!legacy.missing && legacy.holder && !staleReason(legacy.holder, { now: clock, host, alive, maxAgeMs, mtimeMs: legacy.mtimeMs }))
+      return pick(legacy.holder);
+    const state = QL.readState(lockFile(folder));
+    const holder = holderOf(QL.holderToken(state)?.owner);
+    if (!holder || staleReason(holder, { now: clock, host, alive, maxAgeMs })) return null;
+    return pick(holder);
+  } catch {
+    return null;
+  }
+}
+
 /** Gives the lock back, but only when it is still the one this process took (lib/queueLock.js: its own nonce). */
 function release(folder, lock) {
   if (!lock) return false;
@@ -354,6 +378,7 @@ module.exports = {
   staleReason,
   acquire,
   release,
+  heldBy,
   heldMessage,
   IN_PROGRESS,
   gitInProgress,

@@ -125,7 +125,8 @@ describe('deletion', () => {
     expect(kinds(DS.detect({ diff: diffOf([...del(2), ...del(5, true)]) }))).toEqual([]);
     const s = DS.detect({ diff: diffOf(del(3)) }).signals.find((x: any) => x.category === 'deletion');
     expect(s.what).toBe('3 files deleted');
-    expect(DS.detect({ diff: diffOf(del(2)), setup: { deleteMin: 2 } }).signals.map((x: any) => x.category)).toEqual(['deletion']);
+    // SETTINGS-CUT-B2: the threshold is fixed; a leftover setup from an old config changes nothing.
+    expect(kinds(DS.detect({ diff: diffOf(del(2)), setup: { deleteMin: 2 } } as any))).toEqual([]);
   });
 });
 
@@ -137,7 +138,7 @@ describe('unstated choices', () => {
       'a big change (320 lines) with no Assumptions',
     );
     expect(kinds(DS.detect({ diff: big, report: { assumptions: 'Used X.' } }))).toEqual([]);
-    expect(kinds(DS.detect({ diff: big, setup: { bigDiffLines: 400 } }))).toEqual([]);
+    expect(kinds(DS.detect({ diff: big, setup: { bigDiffLines: 400 } } as any))).toEqual(['unstated']);
   });
 
   it('test lines do not make a change big', () => {

@@ -75,13 +75,22 @@ function laterFiles(sha) {
   return map;
 }
 
+/**
+ * Is `file` (mergeLock.js acquire's got.file) the merge lock folder of `folder`, not an old merge.lock file? EX-S19
+ * (EX-S17 review L1): the whole resolved path is compared, not the base name, so a file with the same name in another
+ * folder is never taken for the lock folder.
+ */
+export function isFolderLock(file, folder) {
+  return Boolean(file) && path.resolve(String(file)) === path.resolve(ML.lockFile(folder));
+}
+
 /** Holds the merge lock for this process; it goes on any exit (die, process.exit, Ctrl-C). */
 function takeLock(id) {
   const got = ML.acquire(FOLDER, { task: id, command: 'undo' });
   if (!got.ok) {
     // The text is lib/undoMerge.js lockRefusal (PL-FINDING-7). Only an old merge.lock file (got.file is not the lock
     // folder) is a lock file that cannot be read.
-    const folderLock = path.basename(String(got.file ?? '')) === path.basename(ML.lockFile(FOLDER));
+    const folderLock = isFolderLock(got.file, FOLDER);
     die(UM.lockRefusal({ id, ravenseat: CLI, file: got.file, holder: got.holder ?? null, seen: got.seen ?? null, folderLock }));
   }
   let released = false;

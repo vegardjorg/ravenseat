@@ -48,9 +48,14 @@ const NEGATIVE =
   /\b(?:not|never|no|none|cannot|refus\w*|reject\w*|denied|edge|empty|invalid|missing|ikke|aldri|ingen|ugyldig\w*|tom|tomt)\b|n't\b/i;
 const SECURITY =
   /\b(?:token\w*|o?auth\w*|permission\w*|access|secrets?|session\w*|tenant\w*|tilgang\w*|hemmelig\w*|credential\w*|passwords?|passord)\b/i;
-// LLM token counts and costs say nothing about security ("0 tokens", "zero-token", "token cost", "tokens per").
-const TOKEN_COST =
-  /\b\d[\d,.]*\s*k?\s*tokens?\b|\bzero-tokens?\b|\btokens?\s+(?:cost|costs|budget|count|counts|usage|use|spend|per|saved|savings)\b|\b(?:input|output|cache|context)\s+tokens?\b|\bper\s+token\b/gi;
+// LLM token counts and costs say nothing about security ("0 tokens", "zero-token", "token cost", "tokens per"). A token
+// named by its security kind ("refresh token use", "API token budget", "access tokens per user") is never stripped
+// (AC-1 review): the lookbehind keeps it for SECURITY, so AC5 and PS-7 still see it.
+const SECURITY_TOKEN_KIND = '(?:refresh|access|api|auth|bearer|session|jwt|csrf|xsrf|id|oauth|github|gh|personal|secret|service|signing|reset|invite)';
+const TOKEN_COST = new RegExp(
+  String.raw`\b\d[\d,.]*\s*k?\s*tokens?\b|\bzero-tokens?\b|\b(?<!\b${SECURITY_TOKEN_KIND}[\s_-]+)tokens?\s+(?:cost|costs|budget|count|counts|usage|use|spend|per|saved|savings)\b|\b(?:input|output|cache|context)\s+tokens?\b|\bper\s+token\b`,
+  'gi',
+);
 const DENIAL =
   /\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|block\w*|forbidden|cannot|can ?not|not allowed|unauthori[sz]ed|40[13]|avvis\w*|nekt\w*|kan ikke|får ikke|stopp\w*|stops?)\b|can't\b/i;
 const STATES_WORD = /\bstates?\b|\btilstand(?:er|ene)?\b/i;

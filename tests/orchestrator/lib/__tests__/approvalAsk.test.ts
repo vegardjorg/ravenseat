@@ -1572,7 +1572,6 @@ describe('PERM-12D: timeBudgetAnswer', () => {
     ])
       expect(AA.editGrantsProtected(args), args.join(' ')).toBe(true);
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'lib/special.ts'], ['lib/special.ts'])).toBe(true);
-    // A folder with no protected entry under it is a plain grant.
     // Fix round 5 (M2): every folder value keeps the dialog; plain files in their canonical form pass.
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/'])).toBe(true);
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/'])).toBe(true);
@@ -1580,5 +1579,14 @@ describe('PERM-12D: timeBudgetAnswer', () => {
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'lib/'], ['lib/special.ts'])).toBe(true);
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/a.md'])).toBe(false);
     expect(AA.editGrantsProtected(['Q-1', '--add-files', 'src/a.js,,docs/b.md'])).toBe(false);
+  });
+
+  it('KS-S23: a Win32 alias of a protected name and an extensionless folder value keep the dialog', () => {
+    for (const v of ['CLAUDE.md.', 'CLAUDE.md ', 'docs/CLAUDE.md.', 'CLAUDE.md::$DATA', 'docs./a.md'])
+      expect(AA.editGrantsProtected(['Q-1', '--add-files', v]), v).toBe(true);
+    // An any-folder protected entry (package.json, CLAUDE.md) can sit under any folder named without a slash.
+    for (const v of ['src', 'packages', 'docs/guides'])
+      expect(AA.editGrantsProtected(['Q-1', '--add-files', v]), v).toBe(true);
+    expect(AA.editGrantsProtected(['Q-1', '--add-files', 'docs/guides/a.md'])).toBe(false);
   });
 });

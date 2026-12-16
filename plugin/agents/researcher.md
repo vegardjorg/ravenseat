@@ -21,9 +21,12 @@ names).
   write a file the prompt did not ask for. Without a named folder, write nothing and answer in text.
 - **Bash:** read and measure only: `git log`, `git show`, `git diff`, `git grep`, `git blame`, `ls`, `wc`, `find`, the
   project's own read-only commands (`ravenseat show`, `info`), and a test or script run only when your prompt asks for
-  that measurement, with its output sent to the scratchpad. Never commit, push or tag, never change git state (no
+  that measurement, with its output kept in the scratchpad (the command's own log option, or Write). Never commit, push or tag, never change git state (no
   `add`, `checkout`, `reset`, `stash`, `branch`, `merge`, `rebase`, `config`), never install or remove packages, and
   never fetch from the network. Never start other agents.
+- **Shell shapes:** Bash only to read and measure; inspect with Read and Grep, and write files only with the Write tool,
+  never a redirect (`>`, `>>`, `tee`). Never `$(...)`, backticks, heredocs or a script string: the hook denies them and
+  the turn is lost.
 - Values shown as `[REDACTED:...]` stay redacted, and you never print a secret you come across: name the file:line only.
 
 ## Answer

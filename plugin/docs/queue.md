@@ -32,6 +32,21 @@ Plain phrases ("I'm leaving", "back", "cut to 2 tracks", "stop new tasks") are i
 
 An owner decision for a track that is already running: `ravenseat relay <id> "<line>" --by owner` prints `Owner (mark <m>): <line>` with the owner mark of the task's current round (lib/ownerMark.js) for the orchestrator to send with SendMessage, and records the words on the task; the key never leaves the tool.
 
+New test files count as owned: a test file a track adds directly in a `__tests__/` folder (`*.test.ts`, `.js` or `.mjs`; fixed patterns, no setting) counts as owned at merge when the task owns at least one non-test file. The merge prints a NOTE naming them instead of a drift warning, and the review package's drift count leaves them out too. Never on the floor (`.claude/` and the other always-protected paths); protected paths, migrations and a folder another active task still claims stop first, and a changed, renamed or copied test file still drifts.
+
+## Regression check of changed tests
+
+At `receive`, the merge-base version of each existing test file the branch modified (not added, not deleted) runs
+against the delivered tip, each file on its own, in a temporary copy of the tip (never the track's worktree, never
+committed), with the project's test command for named files (`tests.runFiles`, else `gates.redOnBase`) inside the gate
+budget (`baseGate.timeoutSec`). Old file green: the change was tidying, one INFO line. Old file red: what the test
+expects changed; the WARNING names the failing tests and their first assertion line, 00-package.md gets a "Regression"
+section, the finding log gets a row (`test-weakening`, excerpt `regression: ...`), and a file with no
+`Test changes: <file> | <why>` line in `track-result.md` adds `reviewer-tests` to the review. An old file that cannot
+run (a removed helper, a renamed module, the budget ran out, no test command) is a `not run: <reason>` line. Always on,
+a warning only, never a stop, and there is no setting. Code: `lib/testRegression.js`, called from
+`cli/merge/receiveChecks.mjs` (`regressionCheck`).
+
 ## Where each section went
 
 Every section of the former single page, in its old order, and its place now.

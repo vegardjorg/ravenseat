@@ -51,6 +51,7 @@ const SINKS = Object.freeze([
   row('lib/approvalWait.js', 'metadata', null, 'agent id, tool name and time of a permission wait'),
   row('lib/trackGuard.js', 'metadata', null, 'the compaction count cache: transcript positions and counts'),
   row('lib/usageLimit.js', 'metadata', null, 'the usage-limit pause: times only'),
+  row('lib/testRegression.js', 'metadata', null, "the base version of a changed test file (from git) into a temporary copy; reads the report only for its Test changes line"),
   // Names track-result.md only in the update task's mission text; it reads no agent text.
   // Names track-result.md only as the report path in the launch descriptor; it reads no agent text (SEAM-5).
   row('lib/trackLauncher.js', 'metadata', null, 'the tracks.launch descriptor: ids, paths, mode and role, no agent text'),
@@ -59,7 +60,7 @@ const SINKS = Object.freeze([
   row('lib/osv.js', 'metadata', null, 'the dependency audit cache: package names, versions and OSV.dev advisories, no agent text'),
   row('cli/orchestrator.mjs', 'metadata', null, "the orchestrator's own handover note and follow reports, no track text"),
   row('cli/merge/blocks.mjs', 'metadata', null, "migr move rewrites the block number in ravenseat's own prompt files; names track-result.md only in a message"),
-  row('hook-context.mjs', 'metadata', null, 'the pulse cursor and the cost guard state'),
+  row('hook-context.mjs', 'metadata', null, 'the pulse cursor and the compaction count cache'),
   // Reads track reports for the stuck sweep; what it writes is the said-runs memory (PULSE-NOISE, FR-57).
   row('cli/pulseCheck.mjs', 'metadata', null, "the said-runs memory (pulse-check-said.json): run ids and times only; the shown-lines memory (pulse-check-shown.json, lib/pulseSaid.js, TOKEN-5): kinds, states, task ids, hashes and times; the stuck fix's log holds ravenseat's own output"),
   row('hook-track-context.mjs', 'metadata', null, 'per-agent state: which notices fired, compaction counts'),

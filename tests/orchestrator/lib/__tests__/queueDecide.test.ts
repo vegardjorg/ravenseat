@@ -101,6 +101,14 @@ describe('ravenseat decide', () => {
     expect(readFileSync(join(folder, 'queue.json'), 'utf8')).toBe(before);
   });
 
+  it('AUTO-2b-RV1: the away hint names a queued-asks file that does not parse; a missing file prints no away line', () => {
+    expect(run('decide')).not.toMatch(/Away mode:/);
+    writeFileSync(join(folder, 'queued-asks.json'), '{"ask-1": {"status": "queued"');
+    const out = run('decide');
+    expect(out).toMatch(/Away mode: .*queued-asks\.json does not parse/);
+    expect(out).toMatch(/the queued asks cannot be counted/);
+  });
+
   it('a stopped merge in review gets a card with the next step; a running fix round does not', () => {
     const q = queue();
     const from = new Date().toISOString();
@@ -163,7 +171,20 @@ describe('ravenseat decide', () => {
     expect(run('decide', '--today')).toContain('Decided today: 3');
   });
 
+  // TSTL-8B: which stamps fall in the local day is tested with a fixed now in queueDecisions.test.ts; this test only checks
+  // that the CLI prints the section. The stamps are now; a run that crossed local midnight is made once more.
   it('"Decided for you": an auto-accepted proposal and a delivery signal under --today and in --json, never in count', () => {
+    const day = new Date().toDateString();
+    const start = readFileSync(join(folder, 'queue.json'), 'utf8');
+    try {
+      decidedForYouPrints();
+    } catch (e) {
+      if (new Date().toDateString() === day) throw e;
+      writeFileSync(join(folder, 'queue.json'), start);
+      decidedForYouPrints();
+    }
+  });
+  const decidedForYouPrints = () => {
     const q = queue();
     const now = new Date().toISOString();
     q.tasks.push(
@@ -190,7 +211,7 @@ describe('ravenseat decide', () => {
     expect(today).toContain('T-8: New package: 1 new package: date-fns (The agent decided, not asked)');
     expect(today).toMatch(/undo: \S+ proposals undo T-7/);
     expect(run('decide')).toContain('Decided for you: 2 (');
-  });
+  };
 });
 
 // IN-17 #3b: the owner answers in bulk ("as recommended", "all except 2; 2: ..."), so the text list is numbered with the
@@ -270,11 +291,34 @@ describe('ravenseat decide --apply-recommended (IN-17)', () => {
     expect(applied.join('\n')).toContain('ravenseat resolve Q-1 --choice 2 --by owner');
   });
 
-  it('all except one', () => {
-    expect(tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5,T-9', '--except', 'T-5').code).toBe(0);
+  it('all except one, ending with what was applied and what is still open (OQ-PARTIAL-ECHO)', () => {
+    const r = tryRun('decide', '--apply-recommended', '--ids', 'Q-1,T-5,T-9', '--except', 'T-5');
+    expect(r.code).toBe(0);
     expect(approved('T-5')).toBeNull();
     expect(resolvedIds()).toContain('Q-1');
     expect(qaOk('T-9')).toBe('owner');
+    const tail = r.out.trimEnd().split('\n').slice(-2);
+    expect(tail).toEqual(['Applied: Q-1, T-9', 'Still open: T-5 (Approve)']);
+  });
+
+  // OQ-GROUP: more than six items are grouped by theme in a table; the numbers stay the list's own.
+  it('a long list prints themes with a table, --full the cards; answers by number still map', () => {
+    const more = [30, 31, 32, 33, 34].map((n) => ({ id: `T-${n}`, title: `Proposal ${n}`, status: 'proposed', class: 'K', value: 3 }));
+    seedWith(...more);
+    const out = run('decide').split('\n');
+    expect(out.join('\n')).toContain('Waiting on you: 8 decisions');
+    const head = out.indexOf('Proposed tasks (6)');
+    expect(head).toBeGreaterThan(-1);
+    expect(out[head + 1]).toBe('  Recommendation for all 6: Approve');
+    expect(out[head + 2]).toMatch(/^ {2}Nr \| Id +\| What +\| Recommendation$/);
+    expect(out.some((l) => /^ {2}1 +\| Q-1 +\| Which vendor\? +\| Vendor B$/.test(l))).toBe(true);
+    expect(out.some((l) => l.startsWith('1. [Q-1] '))).toBe(false);
+    expect(out.join('\n')).toContain('decide --full');
+    expect(run('decide', '--full')).toContain('1. [Q-1] ');
+    run('decide');
+    const r = tryRun('decide', '--apply-recommended', '--ids', '1');
+    expect(r.code, r.out).toBe(0);
+    expect(resolvedIds()).toContain('Q-1');
   });
 
   it('refuses a question without a recommendation and applies nothing; --partial applies the rest', () => {
@@ -429,8 +473,20 @@ describe('ravenseat decide: the card fields (section 6.1 of plans/autonomi-nivaa
     expect(at('If you choose something else: Nothing changes, and it stays declined.')).toBeGreaterThan(at('APPROVE'));
   });
 
+  it('OQ-WHYNOW: a question with why_now prints "Why now:" right after the recommendation, and has whyNow in --json', () => {
+    seedQueue(folder, {
+      tasks: START_TASKS.map((t) => ({ domain: 'client', mission: 'x', ...t })),
+      extra: { question: { 'Q-1': { ...START_QUESTION['Q-1'], why_now: 'T-1 and T-2 stand still until it is answered.' } } },
+    });
+    expect(JSON.parse(run('decide', '--json')).items[0].whyNow).toBe('T-1 and T-2 stand still until it is answered.');
+    const out = run('decide').split('\n');
+    const rec = out.indexOf('   Recommendation: Vendor B');
+    expect(out[rec + 1]).toBe('   Why now: T-1 and T-2 stand still until it is answered.');
+  });
+
   it('an old post prints no category and no consequence lines', () => {
     const out = run('decide');
+    expect(out).not.toContain('Why now:');
     expect(out).not.toContain('Category:');
     expect(out.split('\n').filter((l) => l.includes('If you follow the recommendation')).length).toBe(2); // the two machine cards (approval, QA check) only
   });

@@ -7,6 +7,40 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Changed
 - Three more settings are fixed and retired (metrics.idleGapMin 5, queue.missionInlineMax 16000, awayLoop.maxHours 10); a leftover key changes nothing and doctor names it in one INFO line.
+- Settings cut B2 (round 1): mission.riskFirst, plans.postCheck, plans.tolerance, shape.nudge, the decisionSignals thresholds and six planChecks switches are no longer settings; their defaults always apply, and doctor names a leftover key in one INFO line.
+- The install line adds the marketplace by its raw marketplace.json URL, so only the plugin folder is fetched (about 13 MB instead of 63 MB), and doctor's update hint still names the newer version after such an add.
+- `ravenseat decide` groups a list of more than six items under theme headings with a table (Nr, Id, What, Recommendation), says a shared recommendation once, shows an owner question's optional why_now after the recommendation, and ends a bulk answer with Applied and Still open lines (`decide --full` keeps the cards).
+- The context map at track start finds index imports and tests by file name, says why a file was not read (missing, large, unreadable), never guesses a test command, marks a search cut by the time limit, and runs git history only for fix rounds; time log rows record effort, compaction window and cache TTL when known, so `cost --split effort` has data.
+- `ravenseat merge --batch` now takes a task whose open wiring items are all exact text (after, before or replace), makes them in its merge commit before the gate and closes them; receive names each WIRE line that is not exact text, and a guard change is never applied by the batch.
+- Two tasks that own the same ordinary file now both start by default, with a SOFT LOCK note; migrations, protected paths, hotspots and the locks.hard list still block, and "locks": { "mode": "hard" } brings back the old block.
+- Owner questions go in the chat instead of a popup by default (ownerQuestions.popup), and the queue-step hold while your message waits for an answer can be turned off with ownerFirst.enabled; each deny names the next step and the setting that changes it.
+- Pulse-check no longer asks you to receive a track whose receive is already running (one RECEIVING line, exit 0), and the board and pulse show the quota percent as measured or estimated with the 5-hour window.
+- `ravenseat cost` now says how many orchestrator transcripts its Waste figures leave out, and the polling report lists the top agents beside the top tracks.
+- The live cost notice for running tracks is retired, with its two settings and its doctor row; `ravenseat cost` shows the same costly tasks, and a config that still sets the keys keeps working.
+- A review task with no agent that blocks waiting work is parked by the queue whatever it waits on (merge, a red gate, a fix-round cap, the rest of a partial, receive or the owner), and `merge`, `resume` and `continue` take it back with no hand step; under soft locks they go ahead next to another task's file with a SOFT LOCK line.
+
+### Fixed
+- `ravenseat tidy` and the sweep after a merge remove merge-state files of finished tasks and empty lock folders, and no longer keep old merged worktrees as "changed recently" because a link or a deleted file touched the folder.
+- A batch merge whose red test is red on the base too now reports BASE-RED and blames no task, instead of blocking each task in turn.
+- A delta review after a gate-red round gets the last review's findings in previous-findings.md (the gate brief goes in previous-gate.md), and says so in one line when there are none.
+- `ravenseat decide` says so when the away-mode asks file cannot be read instead of staying quiet, and the cleanup sweep prints a line when a worktree stays behind without its shared links.
+- `ravenseat cost` Waste section counts only the rounds and waits inside the report window, so long orchestrator sessions no longer inflate it; earlier rounds stay context for repeats and restarts.
+- A fix round whose agent never started no longer raises a plateau question; resume prints a restart hint instead, and reads a round's findings file under the old name too.
+- The gate precheck and the context pack now find changed and test files whose names hold non-ASCII letters or quotes.
+- Receive's advice for a PARTIAL delivery now matches what merge does: it promises partial-auto only when no owner question or open review item stops the merge, and otherwise names the reason and --allow-partial.
+- The pulse's auto batch now waits while another merge holds the merge lock instead of running merges that are all refused, and a fix round after a failed test is labelled gate-red, not gate-infra.
+
+### Hardened
+- An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
+- The owner dialog for `apply --file` and `decide --apply` shows the file's short sha256, and `--digest <hex>` makes the command refuse a file changed after the dialog.
+- A hand process kill in the main session (taskkill, Stop-Process, kill <pid>) and a redirect into a file are now turned back at once with the way around instead of waiting in a permission dialog, in PowerShell too; every such deny names the hidden switch guards.promptShape that turns it off.
+
+### Added
+- Every bar and line chart on the board's Statistics tab has a "Values per day" fold, so each day's value is reachable by keyboard and screen reader, not only on hover; money on the board now reads "$11.82" like the chart axes.
+- The context pack a track starts with now maps Python, Go and Rust files too: public definitions with their line, and test files named the language's way (test_x.py, x_test.go, tests/x.rs).
+- Every automatic pulse decision (act, noop or skip) is logged with its reason in auto-transitions.log.jsonl, a new skip prints `AUTO SKIP <id> (<step>): <reason>` once, and `ravenseat autonomy [--task] [--since] [--skips] [--json]` shows the decisions with the mode, state file health and lock holder
+- Pulse-check says `STALL <n> min` when nothing in the queue has moved for `stall.minutes` (default 20) while work could run, and `ravenseat idle-ok --reason "<why>"` silences it until the state changes.
+- Receive runs the base version of each changed existing test file against the delivered code in a temporary copy; a red old test gives a warning, a Regression section in the review package and a finding row, and adds the tests reviewer when the report has no Test changes line.
 
 ## 0.30.0 (2026-12-16)
 

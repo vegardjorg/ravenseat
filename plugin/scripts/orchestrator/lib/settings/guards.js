@@ -4,7 +4,7 @@
 // Part of the settings registry (SPLIT-1): lib/settingsRegistry.js puts the area files together, in the order of
 // AREAS there, into SETTINGS. A new row goes into the area file of its category, inside the section of that category,
 // with its "Friction:" comment, as row(key, category, type, title, explanation, options) from ./rowKit.js; its default
-// goes into lib/queueConfig.js STANDARD and its table row into plugin/docs/queue.md. A `requires` goes into
+// goes into lib/queueConfig.js STANDARD and its table row into plugin/docs/queue/configuration.md. A `requires` goes into
 // ./requires.js. The row's place in this list is its place on the board and in `ravenseat settings`.
 //
 // Used by: lib/settingsRegistry.js.
@@ -254,6 +254,19 @@ const ROWS = Object.freeze([
     "never stops a guard's question). Once per pattern per session. 0 = off.", {
       protects: 'The same question asked again and again in one session until you stop reading it.',
     }),
+  // DIALOG-SHAPE-2 (owner 16.12: "Hidden option + offer if sensitive"). Friction: a command in a dialog-prone shape (a
+  // substitution, a heredoc, a script that writes files, a hand worktree removal, a hand process kill in the main
+  // session, a redirect into a file) is denied with the way around instead of waiting in a permission dialog. Internal,
+  // not in CORE; every deny names this key. No weakens: off only brings Claude Code's own dialog back, no check is lost.
+  // The env QUEUE_PROMPT_SHAPE=off still turns the whole hook off. Shown under File and read guards (it also stops
+  // file writes by redirect; Command and secret guards is at its cap of 25 rows, Permission prompts holds its seven).
+  row('guards.promptShape', 'files', 'onoff', 'Deny dialog-prone command shapes',
+    'On (default): a shell command whose shape makes Claude Code open a permission dialog (command substitution, a ' +
+    'heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill in the ' +
+    'main session) is denied at once with the way around, so unattended work does not wait for your click. Off: these ' +
+    'commands go to Claude Code\'s dialog as before.', {
+      protects: 'Unattended work standing still in a permission dialog until you come back to answer it.',
+    }),
   // Friction: a false hit replaces harmless text with [REDACTED:env-value] in a stored log; values under 6 characters
   // and plain ones (true, localhost, numbers) are skipped to keep that rare. It stops nothing, so it is on (SP-1).
   row('redact.envValues', 'guards', 'onoff', 'Redact the project\'s own .env values',
@@ -435,6 +448,14 @@ const ROWS = Object.freeze([
       fullWhy: 'read ownership uses the reads field of the full task format',
       protects: 'A task that reads a file while another task is changing it.',
     }),
+  // Friction: soft (the default, owner 15.12, LOCK-SOFT-2) lets two tasks that own the same ordinary file run at once
+  // with a SOFT LOCK note; the hard paths still block. "hard" brings back the old block on every file overlap.
+  row('locks', 'files', 'object', 'File locks',
+    'mode soft (default): two tasks that own the same ordinary file both start, with a SOFT LOCK note, and merge one at a ' +
+    'time; an overlap on a hard path (a migration, a protected path, a hotspot, CLAUDE*.md, README.md or an entry of hard) ' +
+    'still blocks. mode hard: every file overlap blocks. hard: null = the built-in list (package and lock files, ' +
+    'snapshots and generated files); a list replaces it.',
+    { protects: 'Two tasks changing the same sensitive file at once, so one merge breaks the other.' }),
   row('hotspots', 'files', 'list', 'Hotspots',
     'Shared config blocks parallel tracks break each other on; only an agreed change gets through. Empty = off.',
     {

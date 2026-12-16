@@ -21,7 +21,8 @@
 // CLAUDE_CONFIG_DIR, then ~/.claude) unless named otherwise:
 //   plugins/installed_plugins.json   version 2: plugins["<name>@<marketplace>"] = [{ scope, version, installPath, projectPath? }]
 //   plugins/known_marketplaces.json  { "<marketplace>": { source, installLocation } }
-//   <installLocation>/.claude-plugin/marketplace.json and the plugin's .claude-plugin/plugin.json in that clone
+//   <installLocation>/.claude-plugin/marketplace.json and the plugin's .claude-plugin/plugin.json in that clone; a
+//   marketplace added by URL has no clone, so its version is the entry's `version` or the newest plugins/cache copy
 //   enabledPlugins in settings.json (user), <project>/.claude/settings.json and <project>/.claude/settings.local.json
 //
 // Why: Claude Code can hold several Ravenseat installs at once (an old project install made in another folder, a
@@ -75,6 +76,35 @@ function readJson(file) {
 function versionAt(root) {
   const r = readJson(path.join(root, '.claude-plugin', 'plugin.json'));
   return typeof r.value?.version === 'string' ? r.value.version : null;
+}
+
+/**
+ * The ravenseat entry in a marketplace's .claude-plugin/marketplace.json (installLocation may also name the file itself),
+ * or null. Named apart from lib/findingRepeats.js entryOf, which builds a repeat entry (KS-S23, review KS-S10 L1).
+ */
+function marketplaceEntryOf(loc) {
+  const file = /\.json$/i.test(loc) ? loc : path.join(loc, '.claude-plugin', 'marketplace.json');
+  const mr = readJson(file);
+  return Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) ?? null : null;
+}
+
+/**
+ * SZ-5: the newest version in Claude Code's plugin cache for a marketplace (<dir>/plugins/cache/<marketplace>/ravenseat/
+ * <version>), or null. Only a folder whose name is a version and whose plugin.json says the same version counts.
+ */
+function cachedVersion(dir, marketplace) {
+  let names;
+  try {
+    names = fs.readdirSync(path.join(dir, 'plugins', 'cache', marketplace, PLUGIN));
+  } catch {
+    return null; // error-ignored: no cache folder is no cached version
+  }
+  let best = null;
+  for (const n of names) {
+    if (compare(n, n) !== 0 || versionAt(path.join(dir, 'plugins', 'cache', marketplace, PLUGIN, n)) !== n) continue;
+    if (!best || compare(n, best) === 1) best = n;
+  }
+  return best;
 }
 
 /**
@@ -147,9 +177,7 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   /** The plugin folder in a marketplace clone (its marketplace.json names the source: a relative path, or a git-subdir
    *  object whose `path` is the folder in the same repo; ./plugin when it names neither). */
   const pluginDirOf = (loc) => {
-    const mr = readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
-    const p = Array.isArray(mr.value?.plugins) ? mr.value.plugins.find((x) => x?.name === PLUGIN) : null;
-    const src = p?.source;
+    const src = marketplaceEntryOf(loc)?.source;
     const sub = src?.source === 'git-subdir' && typeof src.path === 'string' ? src.path : null;
     return path.resolve(loc, typeof src === 'string' ? src : sub ?? 'plugin');
   };
@@ -194,10 +222,17 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     const loc = entry.installLocation;
     const manifest = path.join(pluginDirOf(loc), '.claude-plugin', 'plugin.json');
     const pr = readJson(manifest);
-    note(manifest, pr);
+    // SZ-5: a marketplace added by URL (source "url") has the marketplace file and no clone with the plugin folder, so
+    // its version is the plugin entry's `version` in marketplace.json, or else the newest copy in the plugin cache. Its
+    // missing plugin.json is then not an unreadable file.
+    const byUrl = pr.missing && entry.source?.source === 'url';
+    if (!byUrl) note(manifest, pr);
+    const entryVersion = marketplaceEntryOf(loc)?.version;
     offered = {
       marketplace: mk,
-      version: typeof pr.value?.version === 'string' ? pr.value.version : null,
+      version: typeof pr.value?.version === 'string' ? pr.value.version
+        : byUrl ? (typeof entryVersion === 'string' ? entryVersion : cachedVersion(dir, mk))
+        : null,
       directory: entry.source?.source === 'directory' ? loc : null,
     };
   }
@@ -208,7 +243,9 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
   running.pinLocal = pinDir ? path.relative(projectDir, pinDir).split(path.sep).join('/') : null;
   // The plugin folder in the user's ravenseat marketplace clone: the newer copy a pinned one is refreshed from.
   const global = kr.value?.[MARKETPLACE];
-  const globalPlugin = global && typeof global.installLocation === 'string' ? pluginDirOf(global.installLocation) : null;
+  // SZ-5: only a folder that exists; a URL-added marketplace has none, and updateHow then names the placeholder.
+  const globalDir = global && typeof global.installLocation === 'string' ? pluginDirOf(global.installLocation) : null;
+  const globalPlugin = globalDir && fs.existsSync(globalDir) ? globalDir : null;
   // FX-3 (FR-43): the version Claude Code has installed for the key that runs here. A session keeps the plugin folder
   // it started with (CLAUDE_PLUGIN_ROOT and the bin folder on PATH name the old cache folder), so after an update the
   // running copy can be older than the install until Claude Code restarts.

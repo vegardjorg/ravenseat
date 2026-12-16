@@ -801,6 +801,7 @@ export function makeTrackBlocks(queue, idList) {
       `BLOCK: ${block}`,
       `BRANCH: ${o.branch}`,
       ...(links.get(o.id) ?? []),
+      ...require('./lib/logic/conflicts.js').parkedDiffNotes(o, queue.tasks),
       '',
       L.trackBlock(o, queue, { text, warning: notices.get(o.id)?.warning ?? null, mark: missionMark(o) }),
     ].join('\n');

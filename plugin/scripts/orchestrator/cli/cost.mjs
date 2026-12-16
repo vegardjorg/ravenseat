@@ -331,7 +331,7 @@ export function cmdCost() {
     const perTask = CE.taskTotals({ queue, events, since: since ? Date.parse(since) : null });
     const max = Number(val('--max') ?? 10);
     const metrics = transcriptMetricsSince(from);
-    const waste = wasteFor({ rows: rowsHere, from });
+    const waste = wasteFor({ rows: rowsHere, from, to });
     const rework = CM.taskEfficiency({ queue, events });
     if (a.includes('--json')) {
       console.log(
@@ -570,25 +570,19 @@ function turnsAndToolsFor({ rows, from, to }) {
 
 /**
  * TOKEN-11: the Waste section's data, the orchestrator's main session transcripts of the window (the status line rows
- * name them), each streamed once under the same read budget as "Turns and tools". Counts only; an unreadable file is
- * left out.
+ * name them), each streamed once under the same read budget as "Turns and tools". Counts only; a file over the cap or
+ * budget, or unreadable, is counted in `skipped` (the logic and its test: CM.wasteFromTranscripts, costWaste.test.ts).
  */
-function wasteFor({ rows, from }) {
-  const orchestrators = new Set();
-  for (const r of rows ?? []) if (r?.event === 'session' && r.orchestrator === true && r.session_id) orchestrators.add(r.session_id);
-  const parts = [];
-  let bytes = 0;
-  for (const f of windowTranscripts(from)) {
-    if (!f.main || !orchestrators.has(f.session)) continue;
-    if (f.size > TURN_MAX_FILE || bytes + f.size > TURN_READ_BUDGET) continue;
-    try {
-      parts.push(CM.analyzeWaste(TR.readLines(f.file, { strict: true })));
-      bytes += f.size;
-    } catch {
-      // error-ignored: an unreadable transcript is left out of the waste count
-    }
-  }
-  return CM.sumWaste(parts);
+function wasteFor({ rows, from, to }) {
+  return CM.wasteFromTranscripts({
+    rows,
+    from,
+    to,
+    files: windowTranscripts(from),
+    readLines: (f) => TR.readLines(f.file, { strict: true }),
+    maxFile: TURN_MAX_FILE,
+    budget: TURN_READ_BUDGET,
+  });
 }
 
 // ---- Context carry (lib/costContext.js): `ravenseat cost --context` ----

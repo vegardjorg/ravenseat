@@ -404,8 +404,11 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     t.delivered_partial = true;
   };
   // PARTIAL-SPLIT-1: merge.partialSplit off is today's behaviour (the task stays in review), which these tests lock.
-  const splitOff = (folder: string, merge: Record<string, unknown> = {}) =>
-    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', merge: { partialSplit: false, ...merge } }));
+  const splitOff = (folder: string, merge: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+    fs.writeFileSync(
+      path.join(folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'develop', ...extra, merge: { partialSplit: false, ...merge } }),
+    );
 
   it('merges, but the task stays in review with a remark, delivered_partial stays, and resume --reason context continues it', () => {
     const p = project();
@@ -461,6 +464,8 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     splitOff(p.folder);
     p.track('A', { 'a.txt': 'from A\n' });
     p.track('C', { 'a.txt': 'from C\n' });
+    // The refusal is the hard lock on a.txt (LOCK-SOFT-2: soft is the code default).
+    splitOff(p.folder, {}, { locks: { mode: 'hard' } });
     patch(p.folder, 'C', (t) => {
       t.status = 'waiting';
     });
@@ -611,6 +616,8 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(m.out).toContain('SPLIT A: merged part stays in review until its open items close (set A done refused); rest is A-REST (waiting)');
     expect(p.find('A')?.status).toBe('review');
     expect(p.find('A-REST')).toMatchObject({ status: 'waiting', split_from: 'A' });
+    // cicd-RV23: A's mission says the rest moved, so a later resume of A does not build it twice.
+    expect(JSON.stringify((p.find('A') as Record<string, unknown> | undefined)?.bonus ?? [])).toContain('The unfinished rest of A moved to A-REST');
     // The branch stays for the open item (an applied WIRE commit lands on it).
     expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).toBe(0);
   });

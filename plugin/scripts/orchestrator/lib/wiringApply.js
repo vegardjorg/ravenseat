@@ -27,6 +27,12 @@
 //                    staging copy the caller makes (cli/merge/mergeSteps.mjs stagingCopy), git and the gate as children
 //                    with a time limit, and on green the items closed with the wiring commit's sha.
 //
+// Also the batch (WIRE-BATCH-1): receive stores the whole WIRE text on the item (`full`, lib/wiringItems.js), so no cut
+// text is applied. batchWiring says whether `merge --batch` may take a task with open items (all exact text, none a guard
+// change, none on a protected path); applyToTree makes them on the batch's merge tree before the gate (lib/batchMerge.js
+// packFrom), and the done step closes them with the task's merge commit. receiveLines warns at receive, per item that is
+// not exact text, so a fix round can rewrite it. A `ravenseat guards ...` item is never applied by the batch.
+//
 // Pure logic apart from autoWireStep (the caller reads files and asks git). Used by: cli/wiring.mjs,
 // cli/merge/afterMerge.mjs, cli/merge/mergeSteps.mjs (autoWireStep). Tested in: lib/__tests__/wiringApply.test.ts,
 // __tests__/wiringApplyFlow.test.ts and lib/__tests__/autonomyWire.test.ts.
@@ -165,6 +171,129 @@ function fullDescriptions(reportText) {
 }
 
 /**
+ * An item's whole description (WIRE-BATCH-1): the `full` text receive stores on the item (lib/wiringItems.js), else the
+ * line in the report by the item's key (an item recorded before `full` existed). Null when neither has it.
+ * @param {object} x the item
+ * @param {Map<string, string>} full fullDescriptions of the report
+ */
+function descriptionOf(x, full) {
+  if (typeof x?.full === 'string' && x.full.trim()) return x.full;
+  return full?.get(keyOf(x?.file, x?.text)) ?? null;
+}
+
+/** A guard change in a WIRE line: a `ravenseat guards ...` command, or the guard registry as the target file. */
+const GUARD_COMMAND = /\bguards[ \t]+(?:add|remove|rm|set|allow|deny|edit)\b/i;
+const GUARD_FILE = /(?:^|\/)\.ravenseat\/guards\.json$/i;
+
+/**
+ * Whether an item is a guard change (WIRE-BATCH-1 point 4): never applied by `merge --batch`; it stays open for the
+ * orchestrator, who makes it with the owner's yes. Pure.
+ */
+function isGuardChange(x, description = null) {
+  const text = `${description ?? ''}\n${x?.full ?? ''}\n${x?.text ?? ''}`;
+  return GUARD_COMMAND.test(text) || GUARD_FILE.test(String(x?.file ?? '').replace(/\\/g, '/'));
+}
+
+/**
+ * Whether `merge --batch` may apply a task's open items itself (WIRE-BATCH-1): every one has a valid target file outside
+ * the protected paths, is no guard change, and is exact text (parseEdit). The anchors are checked later, on the batch's
+ * own tree (lib/batchMerge.js packFrom); here nothing is read. Pure.
+ * @param {{ items: object[], reportText?: string|null, isProtected?: (file: string) => boolean }} x
+ * @returns {{ ok: true, items: { id: string, file: string, full: string }[] } | { ok: false, reason: string }}
+ */
+function batchWiring({ items, reportText = null, isProtected = () => false }) {
+  const open = (items ?? []).filter((x) => x?.status === 'open' || x?.status == null);
+  if (!open.length) return { ok: false, reason: 'no open item' };
+  const full = fullDescriptions(reportText);
+  const out = [];
+  for (const x of open) {
+    const id = x?.id ?? '?';
+    if (!x?.file) return { ok: false, reason: `${id} has no valid target file` };
+    const description = descriptionOf(x, full);
+    if (isGuardChange(x, description)) return { ok: false, reason: `${id} is a guard change (the orchestrator makes it with the owner's yes)` };
+    if (isProtected(x.file)) return { ok: false, reason: `${id} targets a protected path (${x.file})` };
+    if (description == null) return { ok: false, reason: `${id}: its whole WIRE text is neither on the item nor in the track report` };
+    const edit = parseEdit(description);
+    if ('error' in edit) return { ok: false, reason: `${id} is free text, not exact text` };
+    out.push({ id, file: x.file, full: description });
+  }
+  return { ok: true, items: out };
+}
+
+/**
+ * Receive's lines for the open items `merge --batch` cannot apply (WIRE-BATCH-1 point 1): one per item that is a guard
+ * change, has no valid file, or is not exact text, naming the forms, so a fix round can rewrite it before the merge.
+ * Empty when every item is exact text. Pure.
+ * @returns {string[]}
+ */
+function receiveLines(items, { reportText = null } = {}) {
+  const full = fullDescriptions(reportText);
+  const lines = [];
+  for (const x of (items ?? []).filter((y) => y?.status === 'open')) {
+    const description = descriptionOf(x, full);
+    if (isGuardChange(x, description)) {
+      lines.push(`WIRE GUARD ${x.id}: a guard change. merge --batch never applies it; the orchestrator makes it with the owner's yes, and the task merges solo.`);
+      continue;
+    }
+    if (!x.file) continue; // refusalLines names it already (no valid file: --reject only)
+    const edit = description == null ? { error: 'its whole text is not stored' } : parseEdit(description);
+    if ('error' in edit)
+      lines.push(
+        `WIRE NOT EXACT ${x.id} (${x.file}): ${edit.error.replace(/ \(.*$/, '')}. Write it as one of: ${FORMS}. ` +
+          'A fix round can rewrite it; until then merge --batch leaves the task out (it merges solo).',
+      );
+  }
+  return lines;
+}
+
+/**
+ * The batch's wiring for one task, made on a tree with git plumbing and no working tree (lib/batchMerge.js packFrom):
+ * each item's edit on the file as it is in `tree`, the same rules as --apply (planApply: the anchor once, a line not
+ * added twice) and the same secret check (`hits`). `git(args, { input?, env? })` gives { code, out, err }.
+ * @returns {{ tree: string, applied: string[], files: string[] } | { error: string }}
+ */
+function applyToTree(git, { tree, items, hits = () => 0, withTempIndex }) {
+  const blobOf = (file) => {
+    const r = git(['ls-tree', '-z', tree, '--', file]);
+    const row = r.code === 0 ? String(r.out ?? '').split('\0').find((l) => l.endsWith(`\t${file}`)) : null;
+    if (!row) return null;
+    const [mode, type, oid] = row.slice(0, row.indexOf('\t')).split(' ');
+    return type === 'blob' && (mode === '100644' || mode === '100755') ? { mode, oid } : null;
+  };
+  const entries = new Map();
+  const plan = planApply({
+    items: items.map((x) => ({ ...x, status: 'open' })),
+    reportText: '',
+    readFile: (file) => {
+      const e = blobOf(file);
+      if (!e) return null;
+      const shown = git(['cat-file', 'blob', e.oid]);
+      if (shown.code !== 0) return null;
+      entries.set(file, e);
+      return shown.out;
+    },
+  });
+  if (plan.failures.length) return { error: plan.failures.map((f) => `${f.id}: ${f.error}`).join('; ') };
+  const secret = secretFiles(plan, hits);
+  if (secret.length) return { error: `the WIRE text for ${secret.join(', ')} looks like it holds a secret` };
+  const blobs = [];
+  for (const [file, f] of plan.files) {
+    const blob = git(['hash-object', '-w', '--stdin'], { input: f.after }).out.trim();
+    if (!/^[0-9a-f]{40,64}$/.test(blob)) return { error: `${file}: the new text could not be written` };
+    blobs.push({ file, mode: entries.get(file).mode, blob });
+  }
+  const out = withTempIndex((index) => {
+    const env = { GIT_INDEX_FILE: index };
+    if (git(['read-tree', tree], { env }).code !== 0) return null;
+    for (const b of blobs) if (git(['update-index', '--add', '--cacheinfo', `${b.mode},${b.blob},${b.file}`], { env }).code !== 0) return null;
+    const w = git(['write-tree'], { env });
+    return w.code === 0 ? w.out.trim() : null;
+  });
+  if (!out) return { error: 'the wired tree could not be written' };
+  return { tree: out, applied: plan.applied, files: [...plan.files.keys()] };
+}
+
+/**
  * The plan for applying items: each item's edit made on its file in item order (a later item sees the earlier ones).
  * Any failure means nothing should be written. `readFile(file)` gives the text or null when the file is missing.
  * @param {{ items: object[], reportText: string, readFile: (file: string) => string|null }} x
@@ -180,7 +309,7 @@ function planApply({ items, reportText, readFile }) {
       failures.push({ id: x?.id ?? '?', error: `no valid target file (${x?.invalid ?? 'unknown'})` });
       continue;
     }
-    const description = full.get(keyOf(x.file, x.text));
+    const description = descriptionOf(x, full);
     if (description == null) {
       failures.push({ id: x.id, error: 'its WIRE line is not in the track report (read the report and apply it by hand)' });
       continue;
@@ -383,6 +512,7 @@ function autoWireStep(c) {
       return { kind: 'skip', reason: 'the state file does not parse' };
     }
     const action = AU.decideWire(task, { mode, tip: c.trackTip, memory, protectedPaths: c.config?.protectedPaths });
+    if (action) require('./autonomyLog.js').recordDecisions(c.folder, [{ step: 'wire', task: id, head: action.headSha ?? c.trackTip, kind: action.kind, reason: action.reason ?? (action.kind === 'wire' ? null : 'already tried on this tip'), outcome: action.kind === 'wire' ? `apply ${action.items.length} item(s)` : null }], { mode });
     if (!action) return { kind: 'noop', reason: 'no open item' };
     for (const m of action.manual ?? []) log(`${tag} ${m.id}: by hand (${m.reason}).`);
     if (action.kind !== 'wire') {
@@ -480,4 +610,5 @@ function autoWireStep(c) {
 module.exports = {
   GUARD_LOG_FORMAT, parseGuardLog, guardStopLines, FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines,
   autoCommitMessage, autoWire, autoWireStep, gateRun,
+  descriptionOf, isGuardChange, batchWiring, receiveLines, applyToTree,
 };

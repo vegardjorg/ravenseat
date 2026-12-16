@@ -284,6 +284,7 @@ export async function mergeChecks() {
   if (!known) die(`Unknown task ${id}`);
   const reviewHeld = resume ? null : RH.mergeRefusal(known, { cli: CLI });
   if (reviewHeld) die(reviewHeld);
+  for (const l of require('./lib/logic/conflicts.js').autoParkSoftLines(known, read().tasks, { what: 'merges' })) console.log(l);
   // Before any git merge step, and also for --resume: the merge itself is what would run a planted hook. A merge cut off
   // part-way is still named, so whoever settles this knows what is left.
   stopOnDrift(`${CLI} merge ${id}${resume ? ' --resume' : ''}`, () => {

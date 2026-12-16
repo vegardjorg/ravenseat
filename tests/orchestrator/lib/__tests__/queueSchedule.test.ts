@@ -8,6 +8,10 @@
 // running tasks with the remaining time, and the per focus step P50 end. The CLI is run against a temporary queue.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { pinHardLocks } from './hardLocks';
+
+// Two tasks on one file run one after the other: the hard lock (LOCK-SOFT-2).
+pinHardLocks();
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

@@ -192,7 +192,7 @@ describe('switches and backward compatibility', () => {
     expect(H.fixedFor({}, 'D+')).toEqual(['reviewer', 'reviewer-security']);
     expect(types({ class: 'U' }, {})).toEqual([]);
   });
-  it('allReviewerTypes has the fixed ones and every helper, on or off (cost, cost guard, read guard)', () => {
+  it('allReviewerTypes has the fixed ones and every helper, on or off (cost, read guard)', () => {
     expect(H.allReviewerTypes(conf())).toEqual([
       'reviewer',
       'reviewer-security',

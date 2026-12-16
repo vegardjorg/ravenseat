@@ -27,6 +27,46 @@ const GUIDANCE = require('./lib/guidance.js');
 const WI = require('./lib/wiringItems.js');
 const FSRC = require('./lib/findingSources.js');
 
+/**
+ * PARTIAL-AGREE-1 (FR-98): receive's line for a PARTIAL delivery, from the rule merge applies (mergeChecks.mjs:
+ * AA.partialMode, then the open review items stop), on the task AS RECORDED by this receive. The task from before the
+ * record missed the track-question block receive itself opens, so the line promised partial-auto and merge then stopped
+ * with "--allow-partial".
+ * @param {string} id the task id
+ * @param {object} task the task after receive's record
+ * @param {string} resumeCmd the command that continues the rest
+ */
+function partialHint(id, task, resumeCmd) {
+  const AA = require('./lib/autoAgreed.js');
+  const RI = require('./lib/reviewItems.js');
+  const head = `${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it.`;
+  const mode = AA.partialMode(CONFIG, task);
+  if (mode === 'stop') {
+    const why = !AA.on(CONFIG)
+      ? 'merge.autoAgreed is off'
+      : AA.waitsOnOwner(task)
+        ? `${id} waits on the owner's answer (open ${L.openBlockOf(task)?.code ?? 'owner'} block), and partial-auto never merges past it`
+        : `${id} is not agreed work (status ${task?.status})`;
+    return (
+      `${head} Do not merge it: ${why}, so ${CLI} merge ${id} stops. Next: ${resumeCmd}. ` +
+      `On the owner's word only: ${CLI} merge ${id} --allow-partial (logged as "partial-overridden").`
+    );
+  }
+  const open = RI.stopOn(CONFIG) ? RI.openItems(task).length : 0;
+  if (open)
+    return (
+      `${head} ${open} open review item(s) stop the merge first: close each (${CLI} review-item ${id}), then ${CLI} merge ${id} ` +
+      `takes the finished part in as ${mode === 'auto' ? 'partial-auto' : 'a partial merge'}. For the rest, next: ${resumeCmd}.`
+    );
+  // AUTO-MERGE-1: merge.autoAgreed merges the finished part of agreed work as partial-auto (lib/autoAgreed.js).
+  if (mode === 'auto')
+    return (
+      `${head} merge.autoAgreed is on: ${CLI} merge ${id} takes the finished part in as partial-auto (logged; the merge's own ` +
+      `gates run) and ${id} stays in review. For the rest, next: ${resumeCmd}.`
+    );
+  return `${head} merge.partialStop is off: ${CLI} merge ${id} takes it in with a WARNING and ${id} stays in review. For the rest, next: ${resumeCmd}.`;
+}
+
 /** GATE-STATE-1 (B3): only a green quick gate, or none set up, ends an open gate-red; deferred or timeout prove nothing. */
 const gateClosesRed = (gateCheck) => gateCheck?.status === 'green' || gateCheck?.status === 'off';
 
@@ -190,6 +230,8 @@ export function receiveRecord({
         `Done waits until each is closed; after the merge apply each on ${BASE}, commit it, then close it:`,
     );
     for (const x of wiringOpen) console.log(`  ${WI.itemLine(x)}  ->  ${WI.closeCommands(id, x, CLI).join('  or  ')}`);
+    // WIRE-BATCH-1: each item merge --batch cannot apply itself (free text, a guard change), so a fix round can rewrite it.
+    for (const l of require('./lib/wiringApply.js').receiveLines(wiringOpen)) console.log(l);
   }
   if (delta)
     console.log(
@@ -210,14 +252,7 @@ export function receiveRecord({
         `and only track-result.md is missing, so next: ask the agent for its report, or write it from the commits ` +
         `(git log ${BASE}..${branch}), then receive again; ${resumeCmd} only when work is left.`,
     );
-  else if (result?.status === 'PARTIAL' && require('./lib/autoAgreed.js').partialMode(CONFIG, o0) === 'auto')
-    // AUTO-MERGE-1: merge.autoAgreed merges the finished part of agreed work as partial-auto (lib/autoAgreed.js).
-    console.log(
-      `${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. merge.autoAgreed is on: ${CLI} merge ${id} ` +
-        `takes the finished part in as partial-auto (logged; the merge's own gates run) and ${id} stays in review. For the rest, next: ${resumeCmd}.`,
-    );
-  else if (result?.status === 'PARTIAL')
-    console.log(`${id} delivered PARTIAL: unfinished, so no gates and no done command ran on it. Do not merge it; next: ${resumeCmd}.`);
+  else if (result?.status === 'PARTIAL') console.log(partialHint(id, r, resumeCmd));
   // The track's count is its own claim; a report that says nothing was committed, on a branch with commits, is worth a look.
   if (result?.commits === 0 && gi.commits > 0)
     console.log(`NB: the track's RESULT says commits=0, but the branch has ${gi.commits}. Read the diff, not only the report.`);

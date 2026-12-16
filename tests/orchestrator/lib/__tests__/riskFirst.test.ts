@@ -1,6 +1,6 @@
 // The riskiest assumption first (DR-2, lib/riskFirst.js): a task's optional `risk_first` puts a block in the mission
 // that tells the track to test that assumption first and stop with PARTIAL and one owner question when it fails. A task
-// in an accepted sensitive zone without a value gets a default text. Off (mission.riskFirst false): no block.
+// in an accepted sensitive zone without a value gets a default text. Always on (mission.riskFirst retired, SETTINGS-CUT-B2).
 // The mission without the field (and without a zone) is byte-identical to before.
 import { describe, expect, it } from 'vitest';
 
@@ -18,7 +18,7 @@ const block = (o: object, rf: object | undefined) =>
 
 describe('riskFirst block in the mission', () => {
   it('a task with risk_first gets the block: test it first, PARTIAL and one owner question when it fails', () => {
-    const t = block(task({ risk_first: 'the old sessions still validate after the swap' }), { on: true, zones: [] });
+    const t = block(task({ risk_first: 'the old sessions still validate after the swap' }), { zones: [] });
     expect(t).toContain(`**${RF.TITLE}:** the old sessions still validate after the swap`);
     expect(t).toMatch(/test it first/i);
     expect(t).toContain('PARTIAL');
@@ -28,29 +28,32 @@ describe('riskFirst block in the mission', () => {
     expect(t.indexOf(RF.TITLE)).toBeLessThan(t.indexOf('Do the thing.'));
   });
 
-  it('without the field and without a zone the mission is byte-identical to the block without the setting', () => {
-    const before = block(task(), { on: false, zones: [] });
-    expect(block(task(), { on: true, zones: [] })).toBe(before);
-    expect(before).not.toContain(RF.TITLE);
+  it('without the field and without a zone the mission has no block', () => {
+    expect(block(task(), { zones: [] })).not.toContain(RF.TITLE);
+    expect(RF.riskFirstBlock(task(), { zones: [] })).toBeNull();
   });
 
   it('a zone task without a value gets the default text, naming the zone', () => {
-    const t = block(task(), { on: true, zones: [zone] });
+    const t = block(task(), { zones: [zone] });
     expect(t).toContain(RF.ZONE_DEFAULT);
     expect(t).toContain('D-0001');
   });
 
   it('an own value beats the zone default', () => {
-    const t = block(task({ risk_first: 'my own' }), { on: true, zones: [zone] });
+    const t = block(task({ risk_first: 'my own' }), { zones: [zone] });
     expect(t).toContain('my own');
     expect(t).not.toContain(RF.ZONE_DEFAULT);
   });
 
-  it('mission.riskFirst off removes the block, value or zone', () => {
-    expect(block(task({ risk_first: 'x y' }), { on: false, zones: [zone] })).not.toContain(RF.TITLE);
+  // SETTINGS-CUT-B2: mission.riskFirst is retired; a config that still sets it false changes nothing.
+  it('a leftover mission.riskFirst false is ignored and named as retired', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const K = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+    expect(K.retiredSettings({ mission: { riskFirst: false } }).map((r: { key: string }) => r.key)).toEqual(['mission.riskFirst']);
+    expect('riskFirst' in K.STANDARD.mission).toBe(false);
   });
 
-  it('left out, the setting is read from the config (on by default) and the zones from disk (none here)', () => {
+  it('left out, the zones are read from disk (none here)', () => {
     const t = block(task({ risk_first: 'the swap is reversible' }), undefined);
     expect(t).toContain('the swap is reversible');
     expect(block(task(), undefined)).not.toContain(RF.TITLE);

@@ -525,6 +525,9 @@ module.exports = {
   assessControlWrite,
   controlShellReason,
   gitConfigWrite,
+  // CLIENT-TRUST-SHARE-1: the read allow-list (FR-8), also the read check of clients/antigravity/policy.js.
+  onlyReads,
+  readCommand,
   fingerprint,
   compare,
   unexplained,
