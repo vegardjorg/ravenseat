@@ -1,0 +1,1 @@
+Fixed: a review task with no agent no longer keeps waiting work from starting: a full review, domain or DB limit parks the oldest idle one, blocked tasks and open review items park too, a parked task frees its domain and DB slot, each pulse takes back files whose holder is done, and an automatic park never passes a hard lock.
