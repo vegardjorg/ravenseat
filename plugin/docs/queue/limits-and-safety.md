@@ -69,6 +69,7 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
 - With a migration flow, `start`, `fill` and `pick` skip taken blocks: a migration file, the block of a task that is
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).
   `next-migr` refuses a number inside a taken block.
+- In soft lock mode (`locks.mode: "soft"`) a protected path is a hard lock only when it is an instruction, hook or config file: program source in a protected code folder (such as `scripts/orchestrator/`) is a SOFT LOCK, since protection decides who approves the merge, not who may work at once; `locks.hard` makes such a file hard again.
 - Times are the machine's local time: the night window, the day the daily budget counts, the weekly quota reset
   and the statistics per day. To use another time zone, set the `TZ` environment variable (for example
   `TZ=America/New_York`) for Claude Code.
