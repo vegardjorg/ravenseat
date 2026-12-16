@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
 import { decide } from './hooks';
+import { seedQueue } from '../helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
@@ -208,13 +209,10 @@ describe('through the hooks as hooks.json wires them', () => {
     const p = project({ config: { approvals: { ask: false } }, tasks: [task('A')] });
     const merge = () => decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision;
     expect(merge()).toBe('ask'); // the default: permissions.enabled and queueWork on
-    const qf = path.join(p.folder, 'queue.json');
-    const q = JSON.parse(fs.readFileSync(qf, 'utf8'));
-    fs.writeFileSync(qf, JSON.stringify({ ...q, permissions: { queueWork: false, queueRead: false } }));
+    seedQueue(p.folder, { extra: { permissions: { queueWork: false, queueRead: false } } });
     expect(merge()).toBeNull(); // queue.json turns the groups off over config true
     const c = project({ config: { approvals: { ask: false }, permissions: { queueWork: false, queueRead: false } }, tasks: [task('A')] });
-    const cqf = path.join(c.folder, 'queue.json');
-    fs.writeFileSync(cqf, JSON.stringify({ ...JSON.parse(fs.readFileSync(cqf, 'utf8')), permissions: { queueWork: true } }));
+    seedQueue(c.folder, { extra: { permissions: { queueWork: true } } });
     expect(decide(c, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision).toBe('ask'); // and on over config false
   }, 60_000);
 
