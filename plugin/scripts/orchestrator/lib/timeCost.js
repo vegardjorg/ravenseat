@@ -1115,7 +1115,7 @@ const MAX_SETTINGS_BYTES = 256 * 1024;
 
 /** One key of a markdown file's YAML frontmatter (`key: value` between the leading `---` lines), or null (pure). */
 function frontmatterValue(text, key) {
-  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ''));
+  const m = /^(?:﻿)?---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ''));
   if (!m) return null;
   const line = m[1].split(/\r?\n/).find((l) => l.startsWith(`${key}:`));
   return line ? line.slice(key.length + 1).trim().replace(/^(['"])(.*)\1$/, '$2') : null;
@@ -1181,7 +1181,8 @@ function runSettingsFor({ agentType = null, root = process.cwd(), env = process.
         return null; // error-ignored: a broken settings file is skipped, as Claude Code would show it
       }
     };
-    const userDir = home ? path.join(home, '.claude') : env?.CLAUDE_CONFIG_DIR || path.join(require('node:os').homedir(), '.claude');
+    const { claudeDir } = require('./clients/claude/folder.js');
+    const userDir = home ? claudeDir(env ?? {}, home) : claudeDir(env ?? {});
     const pluginAgents = path.resolve(__dirname, '..', '..', '..', 'agents');
     const type = agentType == null ? '' : String(agentType);
     const name = type.split(':').pop();
