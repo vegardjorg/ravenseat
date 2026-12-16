@@ -331,7 +331,7 @@ export function cmdCost() {
     const perTask = CE.taskTotals({ queue, events, since: since ? Date.parse(since) : null });
     const max = Number(val('--max') ?? 10);
     const metrics = transcriptMetricsSince(from);
-    const waste = wasteFor({ rows: rowsHere, from });
+    const waste = wasteFor({ rows: rowsHere, from, to });
     const rework = CM.taskEfficiency({ queue, events });
     if (a.includes('--json')) {
       console.log(
@@ -573,9 +573,11 @@ function turnsAndToolsFor({ rows, from, to }) {
  * name them), each streamed once under the same read budget as "Turns and tools". Counts only; a file over the cap or
  * budget, or unreadable, is counted in `skipped` (the logic and its test: CM.wasteFromTranscripts, costWaste.test.ts).
  */
-function wasteFor({ rows, from }) {
+function wasteFor({ rows, from, to }) {
   return CM.wasteFromTranscripts({
     rows,
+    from,
+    to,
     files: windowTranscripts(from),
     readLines: (f) => TR.readLines(f.file, { strict: true }),
     maxFile: TURN_MAX_FILE,

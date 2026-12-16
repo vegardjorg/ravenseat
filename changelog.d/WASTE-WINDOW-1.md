@@ -1,0 +1,1 @@
+Fixed: `ravenseat cost` Waste section counts only the rounds and waits inside the report window, so long orchestrator sessions no longer inflate it; earlier rounds stay context for repeats and restarts.
