@@ -284,6 +284,58 @@ describe('the plugin install section', () => {
     expect(PI.pinnedUpdate(facts)).toBe(cmd);
   });
 
+  // SZ-5: `marketplace add <raw marketplace.json URL>` leaves only the marketplace file, no clone with plugin/ in it.
+  const urlAdd = (f: { dir: string }, entryVersion: string | null) => {
+    const loc = path.join(f.dir, 'plugins', 'marketplaces', 'ravenseat');
+    fs.rmSync(path.join(loc, 'plugin'), { recursive: true, force: true });
+    const source = { source: 'git-subdir', url: 'https://github.com/example/ravenseat.git', path: 'plugin' };
+    writeJson(path.join(loc, '.claude-plugin', 'marketplace.json'), {
+      name: 'ravenseat',
+      plugins: [{ name: 'ravenseat', source, ...(entryVersion ? { version: entryVersion } : {}) }],
+    });
+    const known = path.join(f.dir, 'plugins', 'known_marketplaces.json');
+    const data = JSON.parse(fs.readFileSync(known, 'utf8'));
+    data.ravenseat.source = { source: 'url', url: 'https://raw.githubusercontent.com/example/ravenseat/main/.claude-plugin/marketplace.json' };
+    fs.writeFileSync(known, JSON.stringify(data));
+  };
+
+  it('a URL-added marketplace: the offered version comes from the plugin entry in marketplace.json (SZ-5)', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }], userEnabled: { 'ravenseat@ravenseat': true } });
+    urlAdd(f, '0.21.0');
+    const facts = f.facts('ravenseat@ravenseat:user');
+    expect(facts.offered).toMatchObject({ marketplace: 'ravenseat', version: '0.21.0' });
+    // The missing plugin.json of a clone that never existed is not an unreadable file.
+    expect(facts.unread.map((u: { file: string }) => u.file).filter((x: string) => x.endsWith('plugin.json'))).toEqual([]);
+    const rows = PI.doctorRows(facts, { cli: 'rs' });
+    expect(rows[0]).toMatchObject({ status: 'WARN', name: 'plugin' });
+    expect(rows[0].message).toContain('offers 0.21.0');
+  });
+
+  it('a URL-added marketplace without a version in its entry: the newest copy in the plugin cache (SZ-5)', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }], userEnabled: { 'ravenseat@ravenseat': true } });
+    urlAdd(f, null);
+    // A newer copy Claude Code fetched into the cache, not yet the installed one; a folder that is no version is skipped.
+    pluginAt(path.join(f.dir, 'plugins', 'cache', 'ravenseat', 'ravenseat', '0.21.0'), '0.21.0');
+    fs.mkdirSync(path.join(f.dir, 'plugins', 'cache', 'ravenseat', 'ravenseat', 'temp'), { recursive: true });
+    const facts = f.facts('ravenseat@ravenseat:user');
+    expect(facts.offered?.version).toBe('0.21.0');
+    expect(PI.doctorRows(facts)[0].status).toBe('WARN');
+    // Only the installed copy in the cache: the same version, so no WARN.
+    const g = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }], userEnabled: { 'ravenseat@ravenseat': true } });
+    urlAdd(g, null);
+    expect(statuses(PI.doctorRows(g.facts('ravenseat@ravenseat:user')))).toEqual(['OK', 'OK']);
+  });
+
+  it('a pin-local copy beside a URL-added marketplace: the refresh names the placeholder, not a folder that does not exist (SZ-5)', () => {
+    const f = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
+    urlAdd(f, '0.21.0');
+    const copy = pluginAt(path.join(f.project, '.ravenseat', 'plugin'), '0.19.0');
+    writeJson(path.join(f.project, '.ravenseat', 'pin-local.json'), { version: '0.19.0', marketplace: 'ravenseat-pinned' });
+    const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: copy }, projectDir: f.project });
+    expect(facts.globalPlugin).toBeNull();
+    expect(PI.updateHow(facts)).toEqual({ kind: 'pin-local', refresh: 'node "<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs" pin-local --refresh' });
+  });
+
   // IN-4 item 1: setup's PRECHECK names the scope it runs from; from user scope one INFO line recommends project scope.
   it('setup names the scope; from user scope one INFO line points to "Which scope?"', () => {
     const u = fixture({ installs: [{ key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' }] });
