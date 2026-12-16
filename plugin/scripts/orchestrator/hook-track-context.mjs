@@ -119,6 +119,8 @@ const BASH_THRESHOLD = Number(process.env.TRACK_BASH_WARNING) || H.BASH_THRESHOL
 const BASH_KEY = 'bash'; // one marker per output hint given
 // The tools the polling hint looks at (lib/pollGuard.js HINT_TOOLS); the cheap test before pollGuard is loaded.
 const POLL_TOOLS = /^(?:Read|Grep|Bash|PowerShell|TaskOutput|BashOutput)$/;
+/** The largest stored poll state (JSON characters) written back unchanged; a cleaned one is far smaller. */
+const POLL_STATE_MAX = 4096;
 const STATE =
   process.env.TRACK_CONTEXT_STATE || path.join(os.tmpdir(), 'queue-track-context-guard');
 
@@ -326,7 +328,16 @@ async function main() {
   require('./lib/stateSweep.js').sweepState(STATE);
   fs.mkdirSync(STATE, { recursive: true });
   // One write: `poll` survives a triggered/compact update, and the other way round.
-  const poll = pollNext ? pollNext.poll : state.poll;
+  // KS-S23 (review TOKEN-POLL-HINT security#1 L1): the stored poll is written back only while small (pollGuard's
+  // cleanPoll checks its fields on every read); an oversized one is dropped, so the state file cannot grow.
+  const keep = (p) => {
+    try {
+      return p && typeof p === 'object' && JSON.stringify(p).length <= POLL_STATE_MAX ? p : null;
+    } catch {
+      return null; // error-ignored: an unreadable poll state is dropped
+    }
+  };
+  const poll = pollNext ? pollNext.poll : keep(state.poll);
   fs.writeFileSync(
     stateFile(input.agent.id),
     JSON.stringify({ agent_id: input.agent.id, triggered: newTriggered, compact, ...(poll ? { poll } : {}) }),
