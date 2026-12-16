@@ -229,7 +229,7 @@ describe('waitMode stop guards (KS-S26, review security#2 L2 and L3)', () => {
   });
 
   it('the temp runs folder is per user on POSIX, and a run file another user owns is never stopped', () => {
-    expect(W.runsFolder(null, { uid: 1000 })).toBe(path.join(os.tmpdir(), 'ravenseat-1000', 'runs'));
+    expect(W.runsFolder(null, { uid: 1000 })).toBe(path.join(os.tmpdir(), 'ravenseat.1000', 'runs'));
     expect(W.runsFolder(null, { uid: null })).toBe(path.join(os.tmpdir(), 'ravenseat', 'runs'));
     expect(W.runsFolder('/data', { uid: 1000 })).toBe(path.join('/data', 'runs'));
     expect(W.ownRunFile('/x.json', { uid: 1000, stat: () => ({ uid: 1001 }) })).toBe(false);
