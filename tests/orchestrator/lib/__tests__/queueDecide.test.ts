@@ -163,7 +163,20 @@ describe('ravenseat decide', () => {
     expect(run('decide', '--today')).toContain('Decided today: 3');
   });
 
+  // TSTL-8B: which stamps fall in the local day is tested with a fixed now in queueDecisions.test.ts; this test only checks
+  // that the CLI prints the section. The stamps are now; a run that crossed local midnight is made once more.
   it('"Decided for you": an auto-accepted proposal and a delivery signal under --today and in --json, never in count', () => {
+    const day = new Date().toDateString();
+    const start = readFileSync(join(folder, 'queue.json'), 'utf8');
+    try {
+      decidedForYouPrints();
+    } catch (e) {
+      if (new Date().toDateString() === day) throw e;
+      writeFileSync(join(folder, 'queue.json'), start);
+      decidedForYouPrints();
+    }
+  });
+  const decidedForYouPrints = () => {
     const q = queue();
     const now = new Date().toISOString();
     q.tasks.push(
@@ -190,7 +203,7 @@ describe('ravenseat decide', () => {
     expect(today).toContain('T-8: New package: 1 new package: date-fns (The agent decided, not asked)');
     expect(today).toMatch(/undo: \S+ proposals undo T-7/);
     expect(run('decide')).toContain('Decided for you: 2 (');
-  });
+  };
 });
 
 // IN-17 #3b: the owner answers in bulk ("as recommended", "all except 2; 2: ..."), so the text list is numbered with the
