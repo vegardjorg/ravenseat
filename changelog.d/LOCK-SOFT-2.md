@@ -1,0 +1,1 @@
+Changed: two tasks that own the same ordinary file now both start by default, with a SOFT LOCK note; migrations, protected paths, hotspots and the locks.hard list still block, and "locks": { "mode": "hard" } brings back the old block.
