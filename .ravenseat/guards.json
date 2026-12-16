@@ -1243,6 +1243,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-33",
+      "title": "git path lists unquoted",
+      "explain": "Every git path list read line by line in plugin/scripts comes from a run with -z or core.quotepath=off, so non-ASCII names match the path rules",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a git path list read line by line without -z gets C-quoted names that no path rule matches"
+      },
+      "command": "node --test tests/guards/gate-23.test.mjs",
+      "task": "GATE-23",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
