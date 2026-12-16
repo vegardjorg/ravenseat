@@ -129,7 +129,7 @@ isolation, see lib/gateEnv.js).
 Claude Code's Bash tool stops a call after 120 s unless it is given a timeout (600 s at most), and a wait over 300 s misses
 the 5 minute prompt cache. A gate run can take longer, so `ravenseat gates`, `ravenseat receive` and `ravenseat merge` block
 for at most `wait.blockSec` (default 280 s). A run that is done by then prints exactly what it printed before and keeps its
-exit code. A run that is not done goes on in a detached process, and the call ends (exit 0; exit 75 only with `QUEUE_WAIT_EXIT75=1`) with one line:
+exit code. A run that is not done goes on in a detached process, and the call ends (exit 0: RUNNING is progress, not a failure; exit 75 only with `QUEUE_WAIT_EXIT75=1`, the old code for a script that loops on it) with one line:
 
 ```
 RUNNING: ravenseat gates --quick (run gates-mbx1k2a3f9c1), started 2026-11-13 10:00:00 UTC. In the background: ravenseat gates --wait gates-mbx1k2a3f9c1 --until-done (Bash run_in_background, no timeout; one notification when the run ends). Next: ravenseat gates --wait gates-mbx1k2a3f9c1 (Bash timeout 300000)
@@ -141,9 +141,9 @@ most `wait.blockSec`. A track runs it in the foreground with the Bash timeout th
 **The backgrounded form** (`In the background:`, `--wait <id> --until-done`) is the one exception to "never
 `run_in_background`": it is for a session that has other work while the run goes on (the orchestrator). Started with Bash
 `run_in_background`, it waits until the run ends and exits once with the run's own output and exit code, so the session
-gets one notification instead of a RUNNING line and a restart every 280 s. It ends early, always with exit 75 and the RUNNING
-line (never green), when the run printed nothing for `wait.stallSec` (default 1800 s; a `STALLED:` line first) or on an
-interrupt; the same command resumes the same run by id and shows only what was not shown yet. `--until-done` also works on
+gets one notification instead of a RUNNING line and a restart every 280 s. It ends early with the RUNNING line (never
+green; exit 75 when it stalled, exit 0 on an interrupt, exit 75 for both with `QUEUE_WAIT_EXIT75=1`), when the run printed
+nothing for `wait.stallSec` (default 1800 s; a `STALLED:` line first) or on an interrupt; the same command resumes the same run by id and shows only what was not shown yet. `--until-done` also works on
 the first call (`ravenseat receive <id> --until-done`); it never reaches the command itself and is not part of the run's key.
 
 The line names the backgrounded form only when the prompt cache outlives 5 min (`wait.cacheTtlSec`, or

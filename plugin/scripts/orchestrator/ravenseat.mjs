@@ -119,18 +119,28 @@ if (name && name !== 'setup') createRequire(import.meta.url)('./lib/queueConfig.
       // error-ignored: the defaults, and the runs in the temp folder (lib/waitMode.js runsFolder)
     }
     const setup = W.setupFrom(cfg, process.env);
-    if (W.wanted({ command, args: commandArgs, isTTY: !!process.stdout.isTTY, setup }))
-      process.exit(
-        await W.main({
-          command,
-          args: commandArgs,
-          childArgv: [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
-          setup,
-          cwd: process.cwd(),
-          dataFolder: folder,
-          cli: require('./lib/projectRoot.js').cliCommand(),
-        }),
-      );
+    if (W.wanted({ command, args: commandArgs, isTTY: !!process.stdout.isTTY, setup })) {
+      // WAIT-EXIT-1: a run that is still going is progress, not a failure (the app showed every exit 75 as a failed job).
+      // The call prints RUNNING with the Next line and exits 0; QUEUE_WAIT_EXIT75=1 keeps the old code 75 for scripts that
+      // loop on it. A stall (STALLED line) keeps 75: that one is not green and needs a look. (waitMode.js still returns 75.)
+      const keep75 = process.env.QUEUE_WAIT_EXIT75 === '1';
+      let stalled = false;
+      const write = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (chunk, ...rest) => {
+        if (/^STALLED:/m.test(String(chunk))) stalled = true;
+        return write(chunk, ...rest);
+      };
+      const code = await W.main({
+        command,
+        args: commandArgs,
+        childArgv: [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+        setup,
+        cwd: process.cwd(),
+        dataFolder: folder,
+        cli: require('./lib/projectRoot.js').cliCommand(),
+      });
+      process.exit(code === W.RUNNING_EXIT && !keep75 && !stalled ? 0 : code);
+    }
   }
 }
 
