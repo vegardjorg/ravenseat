@@ -127,8 +127,14 @@ function blockedTexts(args, o = {}) {
  * and the folders a run can load (hooks/, demo/), and a root config file a run reads (ROOT_CONFIG).
  */
 const SOURCE_DIRS = Object.freeze(['plugin', 'scripts', 'tests', 'test', 'src', 'lib', 'bench', 'eslint-rules', 'hooks', 'demo']);
-/** A root-level file a test run reads: a vitest, vite, eslint, ts, babel or package config, or any `*.config.*` file. */
-const ROOT_CONFIG = /^((vitest|vite|eslint|tsconfig|jsconfig|babel|package)([.-][^/]*)?|[^/]*\.config\.[^/]+|\.npmrc|\.env[^/]*)$/i;
+/**
+ * A root-level file a test run reads: package.json, a ts/js config (tsconfig*.json, jsconfig*.json), a vitest workspace,
+ * an eslint or babel rc, a `*.config.<js|ts|json>` file (vitest, vite, eslint, babel ...), .npmrc, or a dotenv file (.env,
+ * .env.<mode>). KS-S28 (review KS-S23 light#2 L1): narrowed from every root file that only starts with package, vite,
+ * eslint or tsconfig (package-notes.md, eslint-report.json, .envrc), which voided a clean run for no reason.
+ */
+const ROOT_CONFIG =
+  /^(package\.json|(tsconfig|jsconfig)([.-][^/]+)?\.json|vitest\.(workspace|projects)\.([cm]?[jt]s|json)|\.(eslintrc|babelrc)(\.[a-z]+)?|[^/]*\.config\.([cm]?[jt]s|json)|\.npmrc|\.env(\.[a-z0-9_-]+)*)$/i;
 
 /**
  * The paths of `git status --porcelain --untracked-files=all` output that make a pre-push run test something other
@@ -154,4 +160,4 @@ function dirtyLine(paths, what = 'pre-push') {
   return `${what}: the work tree has ${paths.length} uncommitted or untracked file(s) (${shown}${more}); commit or remove them first, so the run tests exactly the committed tip`;
 }
 
-module.exports = { FILE, DEFAULT_TIMEOUT_SEC, RUN, SOURCE_DIRS, fileIn, commandOf, timeoutSecOf, parse, read, write, verdict, check, blockedTexts, dirtyPaths, dirtyLine };
+module.exports = { FILE, DEFAULT_TIMEOUT_SEC, RUN, SOURCE_DIRS, ROOT_CONFIG, fileIn, commandOf, timeoutSecOf, parse, read, write, verdict, check, blockedTexts, dirtyPaths, dirtyLine };
