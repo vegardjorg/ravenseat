@@ -214,6 +214,10 @@ function holdActorError(by, tasks = []) {
 // no spinMin wait: 'ready, waits for merge', 'waits for review items to be closed', or the open block or card it waits
 // on. Safety is unchanged: a set-aside task keeps its owned files in the conflict check (conflicts.js reads status,
 // never the slot) and counts against maxReview (guards.js spaceUse reviewFull).
+// Kept on purpose (KS-S30, SLOT-FREE-1 review L2, L3): a started reviewer keeps the slot before the any-block rule, so an
+// owner question opened while it runs frees the slot only when it answers, at most REVIEWERS_RUN_MIN later (bounded).
+// An attempt left 'running' by an agent that crashed without a stop row keeps the slot (the safe direction: never two
+// agents on one slot); a time bound there would free the slot of a long live round too.
 
 /** Open block codes that mean the task waits on the owner (monitor.js BLOCK_CODES). */
 const OWNER_WAIT_CODES = Object.freeze(['owner-question', 'track-question', 'merge-hold', 'merge-guard']);

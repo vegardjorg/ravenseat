@@ -1343,6 +1343,31 @@ describe('an alias around a guarded queue call (PLF-29)', () => {
     expect(AA.overrideFinding(`ravenseat note Q-1 "$(cat <<'EOF'\n${body}\nEOF\n)"`, { platform: 'linux' })).toBe(null);
     expect(AA.overrideFinding('m(){ ravenseat merge "$@"; }; m A-1 --allow-guard', { ask: false })).toBe(null);
   });
+
+  // KS-S30 (autonomi-RV1 L1): a wrapper word in a plain quoted note is data when the whole line is literal queue calls.
+  it('leaves a plain quoted note that names a function and a flag alone; a wrapper inside heavy or npx -c still asks', () => {
+    for (const c of [
+      'ravenseat note Q-1 "the function m needs --allow-guard"',
+      'ravenseat note Q-1 "fix overrideFinding() with --force"',
+      "ravenseat finding 'alias m to ravenseat merge --force' --detail x",
+    ])
+      expect(AA.overrideFinding(c, {}), c).toBe(null);
+    for (const c of [
+      'ravenseat heavy -- bash -c "m(){ ravenseat merge A-1 --force; }; m"',
+      'npx -c "m(){ ravenseat merge A-1 --force; }; m"',
+      'ravenseat note Q-1 "function m" ; m(){ ravenseat merge "$@"; }; m A-1 --force',
+      'ravenseat note Q-1 "$(m(){ ravenseat merge A-1 --force; }; m)"',
+    ])
+      expect(AA.overrideFinding(c, {}), c).toMatchObject({ decision: 'ask' });
+  });
+
+  // KS-S30 (autonomi-RV1 L2): a long run of `{` no longer backtracks in quadratic time in the POSIX `m()` pattern.
+  it('reads a line with a long run of { in linear time', () => {
+    const c = `ravenseat merge A-1 --force ${'{'.repeat(60_000)}`; // the old pattern took about 4 s here
+    const t0 = Date.now();
+    AA.overrideFinding(c, {});
+    expect(Date.now() - t0).toBeLessThan(1500);
+  });
 });
 
 // PERM-10: a /decide round and a multi-task intake are one call each, so the owner gets one dialog, not one per item.
