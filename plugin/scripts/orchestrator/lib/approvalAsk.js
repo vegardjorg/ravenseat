@@ -1552,10 +1552,12 @@ function blockList(content) {
  */
 function rowWords(content) {
   const blocks = blockList(content);
-  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b));
-  if (blocks.length && !kept.length) return null; // only system reminders
+  // r4 (M1): each block on its own: a whole reminder or a whole system block is Claude Code's; any other block is the
+  // owner's, or BLIND when it also holds a system tag. The greedy whole match never spans two blocks.
+  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
+  if (blocks.length && !kept.length) return null; // only system reminders and system blocks
+  if (kept.some((b) => SYSTEM_TAG.test(b))) return BLIND;
   const text = kept.join(' ');
-  if (SYSTEM_TAG.test(text)) return WHOLE_SYSTEM.test(text) ? null : BLIND;
   if (isLoopRow(text)) return null;
   if (HANDBACK_TEXT.test(text)) return BLIND;
   return text;
