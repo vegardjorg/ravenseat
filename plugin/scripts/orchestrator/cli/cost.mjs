@@ -277,7 +277,7 @@ export function cmdCost() {
     const turnsTools = turnsAndToolsFor({ rows, from, to });
     const otherIds = new Set(turnsTools.otherRepo.map((o) => o.session));
     const rowsHere = otherIds.size ? rows.filter((r) => !(r?.event === 'session' && otherIds.has(r.session_id))) : rows;
-    // The orchestration overhead (the main sessions' cost from the status line, minus their subagents) and the flow
+    // The orchestration overhead (the main sessions' own cost, own_usd, else the status line minus their subagents) and the flow
     // figures over the SAME window, shown apart from the headline (lib/eventStatistics.js).
     // The session ids of the window and of the last two weeks (week over week below), so the transcripts folder is
     // listed once for both.
@@ -373,6 +373,7 @@ export function cmdCost() {
     for (const l of CM.turnCheckLines(turns)) console.log(cut(l, WIDTH));
     for (const l of CM.effectLines(measures)) console.log(cut(l, WIDTH));
     for (const l of TT.turnsToolsLines(turnsTools, label)) console.log(cut(l, WIDTH));
+    for (const l of CM.skippedForSizeLines(turnsTools.oversized, TURN_MAX_FILE)) console.log(l);
     for (const l of ES.flowLines(flow, label)) console.log(cut(l, WIDTH));
     for (const l of SX.efficiencyLines(efficiency, label)) console.log(cut(l, WIDTH));
     for (const l of CM.wasteLines(waste, label)) console.log(cut(l, WIDTH));
@@ -556,7 +557,7 @@ function turnsAndToolsFor({ rows, from, to }) {
     }
   }
   const sessionUsd = new Map(ES.sessionCosts(rows, { from, to }).map((x) => [x.session_id, x.usd]));
-  return TT.turnsAndTools({
+  const result = TT.turnsAndTools({
     transcripts: transcripts(),
     roots: projectRoots(),
     neutral: [os.tmpdir(), ...require('./lib/clients/claude/folder.js').claudeDirs()],
@@ -566,6 +567,8 @@ function turnsAndToolsFor({ rows, from, to }) {
     sessionUsd,
     scan,
   });
+  // A main transcript over TURN_MAX_FILE is read by no section: named in the output, never dropped silently.
+  return { ...result, oversized: CM.skippedForSize(files, TURN_MAX_FILE) };
 }
 
 /**

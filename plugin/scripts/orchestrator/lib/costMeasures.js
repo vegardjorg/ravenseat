@@ -21,7 +21,9 @@
 //        - any other agent (the bare `<id>`) is build, EXCEPT the growth after the task's first receive (`t_receive`)
 //          when the agent had already stopped before it (a done row at or before t_receive): that is the same agent
 //          sent back with SendMessage to fix what the review found, one fix round. `ravenseat resume` records such a
-//          continuation in `resumed` (mode continue), and then each of those entries is one fix round.
+//          continuation in `resumed` (mode continue), and then each of those entries is one fix round. When such an
+//          entry names the agent and has a time, the split point is its earliest resume time instead of t_receive
+//          (a warm fix round is the increase since it was resumed, also when no receive was recorded).
 //      Stored as cost.phases { build, review, fix, fix_rounds } and per agent `phase` (and `fix_usd` for the split).
 //   4. BY START DATE (weekOverWeek, queueLogic.costStatistics): tasks are grouped by `started`, not by when they
 //      finished; spend (the usage events) by its own time.
@@ -277,7 +279,8 @@ function costBefore(rows, agent, time) {
 /**
  * The task's cost split into build, review and fix round (the rule is at the top of this file).
  * @param {{ taskId: string, agents: { agent: string, type: string, usd: number, track?: string|null }[],
- *   resumed?: { round: number, reason: string }[], tReceive?: string|null, rows?: object[],
+ *   resumed?: { round: number, reason: string, mode?: string, agent?: string, time?: string }[],
+ *   tReceive?: string|null, rows?: object[],
  *   isReviewer: (type: string) => boolean }} input
  * @returns {{ phases: { build: number, review: number, fix: number, fix_rounds: number },
  *   perAgent: Record<string, { phase: 'build'|'review'|'fix', fix_usd?: number }> }}
@@ -289,6 +292,13 @@ function costPhases({ taskId, agents, resumed = [], tReceive = null, rows = [], 
   const perAgent = {};
   const reasonOf = new Map((Array.isArray(resumed) ? resumed : []).map((r) => [r?.round, r?.reason]));
   const ofTask = (track) => track != null && TK.taskIdFor(track, (x) => x === taskId) === taskId;
+  // agent id -> the earliest time a fix round resumed it warm (ISO string).
+  const warmFrom = new Map();
+  for (const r of Array.isArray(resumed) ? resumed : []) {
+    if (r?.reason !== 'fix' || r?.mode !== 'continue' || !r.agent || !Number.isFinite(Date.parse(r.time ?? ''))) continue;
+    const prev = warmFrom.get(r.agent);
+    if (prev == null || Date.parse(r.time) < Date.parse(prev)) warmFrom.set(r.agent, r.time);
+  }
   for (const a of agents ?? []) {
     const cost = Number(a.usd) || 0;
     if (isReviewer(a.type)) {
@@ -309,8 +319,11 @@ function costPhases({ taskId, agents, resumed = [], tReceive = null, rows = [], 
       }
       continue;
     }
-    // The bare track agent: what it used after the first receive, having stopped before it, is a SendMessage fix round.
-    const before = costBefore(rows, a.agent, tReceive);
+    // The bare track agent: what it used after it was resumed warm (`ravenseat resume`, mode continue, naming this
+    // agent) is the fix round, from its earliest resume time; without such an entry, what it used after the first
+    // receive, having stopped before it, is a SendMessage fix round. The done rows are cumulative: the increase is
+    // the cost less the last value at or before that time.
+    const before = costBefore(rows, a.agent, warmFrom.get(a.agent)) ?? costBefore(rows, a.agent, tReceive);
     const after = before != null ? round2(Math.max(0, cost - before)) : 0;
     if (after >= 0.01) {
       sum.build += cost - after;
@@ -346,6 +359,30 @@ function phaseText(phases) {
     ` · build ${usd(phases.build)} review ${usd(phases.review)} fix ${usd(phases.fix)}` +
     (phases.fix_rounds ? ` (${phases.fix_rounds} fix round(s))` : '')
   );
+}
+
+// ---- 4b. Main transcripts skipped for size ---------------------------------------------------------------------
+
+/**
+ * The main session transcripts over the size cap: `ravenseat cost` reads none of them (Turns and tools, Waste), so
+ * they are named instead of being dropped silently. Subagent transcripts are counted in the sections' own skip counts.
+ * @param {{ file: string, session?: string, main?: boolean, size: number }[]} files  the window's transcript listing
+ * @returns {{ session: string, file: string, mib: number }[]}
+ */
+function skippedForSize(files, maxFile) {
+  return (files ?? [])
+    .filter((f) => f?.main && Number(f.size) > maxFile)
+    .map((f) => ({ session: String(f.session ?? ''), file: f.file, mib: Math.round(f.size / 1024 ** 2) }));
+}
+
+/** One line per main transcript skipped for size; none when nothing was skipped. */
+function skippedForSizeLines(list, maxFile) {
+  if (!list?.length) return [];
+  const cap = Math.round(maxFile / 1024 ** 2);
+  return [
+    `Skipped for size (over ${cap} MiB, not read by Turns and tools or Waste): ${list.length} main transcript(s)`,
+    ...list.map((x) => `  ${x.session} (${x.mib} MiB) ${x.file}`),
+  ];
 }
 
 // ---- 5. The breakdown -------------------------------------------------------------------------------------------
@@ -1670,6 +1707,8 @@ module.exports = {
   turnCheckLines,
   costBefore,
   costPhases,
+  skippedForSize,
+  skippedForSizeLines,
   phaseText,
   unknownSources,
   breakdown,

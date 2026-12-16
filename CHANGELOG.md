@@ -37,6 +37,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Draft-result asks D and D+ tracks for the precheck like every other class, accepts a fix round's track name, keeps a hand-written report aside instead of asking for --force, and shows judgement JSON that parses; the mission's allowed queue commands now come from the push guard's own list.
 - Round causes no longer class a timeout setting such as `timeout 0` as an environment failure, and findings with a role-prefixed id such as `reviewer-gap#1:M1` count toward the round's severity.
 - Sync names a force-pushed origin/main, receive says when a task merges solo, run names the findings file it picked, and the stall watch tick's time limit ends its whole process tree.
+- `ravenseat cost` counts the orchestrator's own session cost without its subagents, books a warm fix round as fix from its resume time, and names any main transcript it skipped for size.
 
 ### Hardened
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.

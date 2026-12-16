@@ -91,6 +91,32 @@ describe('session cost and the orchestration overhead', () => {
     expect(none).toMatchObject({ sessions: 0, usd: 0, usd_per_merged: null, share_pct: null });
     expect(ES.overheadLines(none, 'x')[0]).toContain('no session cost recorded');
   });
+
+  it('orchestrationOverhead uses the own_usd columns when the session rows carry them: no subagent spend in it', () => {
+    // The status line total (usd) grows 2 -> 10; the session's own transcript cost (own_usd) grows 1 -> 3.
+    const own = (usd: number, ownUsd: number, ms: number) => ({ ...session('S', usd, ms), own_usd: ownUsd, usage_at: at(ms) });
+    const rows = [own(2, 1, 0), own(10, 3, DAY), session('O', 3, DAY, false)];
+    // The subagent events say only 1, so subtracting them would leave 9: own_usd says 3.
+    const events = [{ agent: 'a1', time: at(DAY / 2), usd: 1 }];
+    const agents = new Map([['S', new Set(['a1'])]]);
+    const o = ES.orchestrationOverhead({ rows, events, from: T0 - 1, to: T0 + 2 * DAY, merged: 3, trackUsd: 9, agentsBySession: agents });
+    expect(o).toMatchObject({
+      sessions: 1,
+      gross_usd: 10,
+      subagent_usd: 7,
+      usd: 3,
+      own_known: true,
+      usd_per_merged: 1,
+      share_pct: 25,
+      other: { sessions: 1, gross_usd: 3, usd: 3 },
+    });
+    // A window from the middle: the growth inside it only (own 1 -> 3 = 2), never the reading before it.
+    const late = ES.orchestrationOverhead({ rows, events, from: T0 + 1, to: T0 + 2 * DAY, agentsBySession: agents });
+    expect(late.usd).toBe(2);
+    const text = ES.overheadLines(o, 'x').join('\n');
+    expect(text).toContain("own transcript cost $3.00");
+    expect(text).not.toContain('nothing subtracted');
+  });
 });
 
 describe('flow figures', () => {

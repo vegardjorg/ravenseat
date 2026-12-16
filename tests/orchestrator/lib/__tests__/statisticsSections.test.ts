@@ -145,6 +145,30 @@ describe('cost section', () => {
   });
 });
 
+describe('efficiency: the orchestrator part of the all-in cost', () => {
+  it('uses the session own_usd, so the subagents in the status line total are not counted again', () => {
+    const queue = { tasks: [task('A')] };
+    // Status line total 2 -> 10 (it includes the subagents); its own transcript cost 1 -> 3.
+    const sessionRow = (min: number, usd: number, own: number) => ({
+      time: iso(min),
+      usage_at: iso(min),
+      event: 'session',
+      session_id: 'S',
+      orchestrator: true,
+      usd,
+      own_usd: own,
+    });
+    const rows = [sessionRow(120, 2, 1), sessionRow(60, 10, 3)];
+    const from = now - 14 * 86_400_000;
+    const to = now + 1;
+    const figures = X.costFigures({ queue, rows, events: [], from, to });
+    expect(figures.orchestration).toMatchObject({ usd: 3, gross_usd: 10, own_known: true });
+    const block = X.efficiencyBlock({ queue, events: [], from, to, figures });
+    const allIn = block.items.find((i: { key: string }) => i.key === 'costAllIn');
+    expect(allIn.value).toBe(3);
+  });
+});
+
 describe('machine section', () => {
   // Two tasks running at the same time from 5 h to 1 h ago; one gate inside that window, one before.
   const queue = {

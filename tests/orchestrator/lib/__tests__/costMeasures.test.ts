@@ -287,6 +287,48 @@ describe('3. build, review and fix round', () => {
     expect(mixed.phases).toEqual({ build: 4, review: 0, fix: 2, fix_rounds: 2 });
   });
 
+  it('a warm fix round (resume mode continue) is the increase since its resume time, also without t_receive', () => {
+    // Cumulative done rows: $4 at minute 10, $6 at 30, $7 at 50 (output at $20/MTok).
+    const rows = [
+      done({ time: at(10), agent_id: 'a0', agent_type: 'track', track: 'A-1', tokens: { output: 200_000 }, modelTurns: 5 }),
+      done({ time: at(30), agent_id: 'a0', agent_type: 'track', track: 'A-1', tokens: { output: 300_000 }, modelTurns: 8 }),
+      done({ time: at(50), agent_id: 'a0', agent_type: 'track', track: 'A-1', tokens: { output: 350_000 }, modelTurns: 10 }),
+    ];
+    const agents = [{ agent: 'a0', type: 'track', usd: 7, track: 'A-1' }];
+    // No receive recorded: before, all $7 was build.
+    const noReceive = C.costPhases({
+      taskId: 'A-1',
+      agents,
+      resumed: [{ round: 1, reason: 'fix', mode: 'continue', agent: 'a0', time: at(20) }],
+      tReceive: null,
+      rows,
+      isReviewer,
+    });
+    expect(noReceive.phases).toEqual({ build: 4, review: 0, fix: 3, fix_rounds: 1 });
+    expect(noReceive.perAgent.a0).toEqual({ phase: 'build', fix_usd: 3 });
+    // The resume time wins over t_receive: the agent kept building after an early receive and was resumed at minute 40,
+    // so only the increase after the last value before minute 40 ($6) is the fix round.
+    const late = C.costPhases({
+      taskId: 'A-1',
+      agents,
+      resumed: [{ round: 1, reason: 'fix', mode: 'continue', agent: 'a0', time: at(40) }],
+      tReceive: at(20),
+      rows,
+      isReviewer,
+    });
+    expect(late.phases).toEqual({ build: 6, review: 0, fix: 1, fix_rounds: 1 });
+    // A continuation of another agent leaves this one to the t_receive rule.
+    const other = C.costPhases({
+      taskId: 'A-1',
+      agents,
+      resumed: [{ round: 1, reason: 'fix', mode: 'continue', agent: 'zz', time: at(40) }],
+      tReceive: at(20),
+      rows,
+      isReviewer,
+    });
+    expect(other.phases).toEqual({ build: 4, review: 0, fix: 3, fix_rounds: 1 });
+  });
+
   it('usageEvents marks the fix-round label with its round number', () => {
     const ev = T.usageEvents([
       done({ time: at(1), agent_id: 'x', agent_type: 'track', track: 'B-2-r3', tokens: { output: 1 } }),
@@ -464,6 +506,24 @@ describe('7. by model: the split per model (or any row setting) and class', () =
     expect(C.splitLines({ key: 'model', groups: [], fixRounds: [], reviewers: [] }, 'x')).toEqual([
       'By model and class (x): no measured tasks in the window.',
     ]);
+  });
+});
+
+describe('main transcripts skipped for size are named', () => {
+  it('lists each main session transcript over the cap, never a subagent or one under it', () => {
+    const MiB = 1024 * 1024;
+    const files = [
+      { file: '/t/aaaa1111-big.jsonl', session: 'aaaa1111-big', main: true, size: 400 * MiB },
+      { file: '/t/bbbb2222-ok.jsonl', session: 'bbbb2222-ok', main: true, size: 10 * MiB },
+      { file: '/t/s/subagents/agent-x.jsonl', session: 's', agent: 'x', main: false, size: 500 * MiB },
+    ];
+    const list = C.skippedForSize(files, 300 * MiB);
+    expect(list).toEqual([{ session: 'aaaa1111-big', file: '/t/aaaa1111-big.jsonl', mib: 400 }]);
+    const text = C.skippedForSizeLines(list, 300 * MiB).join('\n');
+    expect(text).toContain('aaaa1111-big');
+    expect(text).toContain('400 MiB');
+    expect(text).toContain('over 300 MiB');
+    expect(C.skippedForSizeLines([], 300 * MiB)).toEqual([]);
   });
 });
 
