@@ -103,6 +103,27 @@ describe('item 1: a full limit of idle review tasks parks the oldest one with no
     expect(busy.tasks.filter((o: any) => o.parked)).toEqual([]);
   });
 
+  it('fix round 1 (M1): a task with an open block or open review items is never capacity parked; the next idle one is', () => {
+    readers();
+    const q = queueWith(
+      [
+        review('R-BLK', 500, { blocks: [{ code: 'merge-conflict', from: ago(60) }] }),
+        review('R-ITM', 400, { review_items: [{ status: 'open', severity: 'M', mark: 'fix' }] }),
+        review('R-OK', 300),
+        task('W1'),
+      ],
+      { maxReview: 3 },
+    );
+    stepF(q);
+    expect(byId(q, 'R-BLK').parked).toBeUndefined();
+    expect(byId(q, 'R-ITM').parked).toBeUndefined();
+    expect(byId(q, 'R-OK').parked).toMatchObject({ by: 'auto-unblock', wait_kind: 'merge-ready' });
+    // Only such tasks fill the column: nothing is capacity parked.
+    const only = queueWith([review('R-BLK', 500, { blocks: [{ code: 'merge-conflict', from: ago(60) }] }), task('W1')], { maxReview: 1 });
+    stepF(only);
+    expect(byId(only, 'R-BLK').parked).toBeUndefined();
+  });
+
   it('a full maxPerDomain and a full maxDb of idle review tasks park one so the waiting task starts', () => {
     readers();
     const dom = queueWith([review('R1', 300, { domain: 'core' }), task('W1', { domain: 'core' })], { maxPerDomain: 1 });

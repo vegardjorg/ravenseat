@@ -338,6 +338,9 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
   return { park: out, held };
 }
 
+/** The wait kinds a capacity park leaves out: the task still needs work, so it parks only on a file overlap. */
+const CAPACITY_SKIP = new Set(['blocked', 'review-items']);
+
 /**
  * PARK-UNBLOCK-3 item 1: the parks that free a full limit with no file overlap. When maxReview is full (select.js stops
  * every new start but fix and unblock tasks), or maxPerDomain of a domain, or maxDb, is full, and a waiting task with no
@@ -345,6 +348,7 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
  * parked, as many as free one slot, through parkGuard like any park. Nothing is parked when the idle ones cannot free
  * the slot (a park that frees nothing only hides work). A held guard is quiet here (the file parks name theirs).
  * Pure apart from the limits (guards.js spaceUse with the busy ids given, so no run reading).
+ * Fix round 1 (M1): the wait kinds in CAPACITY_SKIP are never capacity parked.
  * @returns {{ id, kind, why, ids, blocked, files, reason }[]}
  */
 function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now }) {
@@ -373,7 +377,9 @@ function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now 
       if (picks.length >= need) break;
       if (taken.has(o.id)) continue;
       const wait = waitKindOf(o, parts);
-      if (!wait) continue;
+      // Fix round 1 (M1): a task that still needs work (an open block, open review items) only parks on a file overlap;
+      // a capacity park of it would never come back by itself (those kinds return only by merge or resume).
+      if (!wait || CAPACITY_SKIP.has(wait.kind)) continue;
       const also = wait.ids.filter((id) => id.startsWith(AS.PREFIX));
       const gd = parkGuard(o, [], { now, ...parts, unmerged: diff, also, kind: wait.kind });
       if (!gd.ok) continue;
