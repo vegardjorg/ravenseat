@@ -1,0 +1,1 @@
+Changed: in soft lock mode, two tasks that own the same program source file in a protected code folder (such as scripts/orchestrator/) now run at once with a SOFT LOCK note; instruction, hook and config files stay hard locks, and locks.hard can still make a source file hard.
