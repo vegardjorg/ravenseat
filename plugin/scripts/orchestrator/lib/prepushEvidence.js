@@ -86,14 +86,28 @@ function write(folder, r, o = {}) {
  *   - 'off': push.ciProof is off, so the local full gate is the proof before push (nothing to add);
  *   - 'not-set-up': ciProof on, push.prepush unset; said, never blocking;
  *   - 'missing' | 'stale' | 'red': no record, a record of another tip, or a red one: BLOCKED with the fix line;
- *   - 'green': a green record of exactly this tip.
- * @param {{ cfg: object, evidence: object|null, sha: string }} o
+ *   - 'green': a green record of exactly this tip;
+ *   - 'covered' (CIPROOF-PREPUSH-1, owner 16.12: one proof per push, never two): `proof` (lib/gateEvidence.js pushProof
+ *     of the same tip, which push-check and the push guard both pass, so they cannot disagree) is a green local full
+ *     run, delta proof or CI run on exactly the tip, which runs everything the pre-push run does;
+ *   - 'after-proof': the tip has no full or CI proof yet (missing or red). That proof is the one next step, and it
+ *     covers the pre-push run once it is there, so the pre-push run never blocks beside it.
+ *   Without `proof` (an older caller) the record alone decides, as before.
+ * @param {{ cfg: object, evidence: object|null, sha: string, proof?: { verdict?: string, proof?: string|null } | null }} o
  */
-function verdict({ cfg, evidence, sha }) {
+function verdict({ cfg, evidence, sha, proof = null }) {
   if (cfg?.push?.ciProof !== true) return { state: 'off', blocked: false, text: null };
   const command = commandOf(cfg);
   if (!command) return { state: 'not-set-up', blocked: false, text: 'pre-push: not set up (push.prepush in queue.config.json names the short local run CI proof does not replace)' };
   const tip = String(sha ?? '').slice(0, 8);
+  if (proof && typeof proof === 'object') {
+    if (proof.verdict === 'green' && (proof.proof === 'full' || proof.proof === 'ci' || proof.proof === 'delta')) {
+      const what = proof.proof === 'ci' ? 'CI run' : proof.proof === 'delta' ? 'delta proof' : 'full run';
+      return { state: 'covered', blocked: false, text: `pre-push: covered by the green ${what} on ${tip}` };
+    }
+    if (proof.verdict === 'missing' || proof.verdict === 'red')
+      return { state: 'after-proof', blocked: false, text: `pre-push: not asked; the full or CI proof of ${tip} is the next step and covers it` };
+  }
   // push.prepushRequired false (owner 15.12, the on/off switch): the last result is shown, nothing blocks on it.
   if (cfg?.push?.prepushRequired === false) {
     const last = evidence ? `last run ${evidence.ok ? 'green' : 'red'} on ${String(evidence.sha).slice(0, 8)}` : 'no run recorded';
@@ -110,8 +124,8 @@ function verdict({ cfg, evidence, sha }) {
 }
 
 /** verdict() on the record in the data folder. Reads the file only. */
-function check({ cfg, folder, sha }, o = {}) {
-  return verdict({ cfg, evidence: read(folder, o), sha });
+function check({ cfg, folder, sha, proof = null }, o = {}) {
+  return verdict({ cfg, evidence: read(folder, o), sha, proof });
 }
 
 /** The BLOCKED texts of a tip (push guard and push-check add them to PB.blockedTexts): [] unless check() blocks. */

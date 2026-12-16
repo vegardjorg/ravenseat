@@ -150,3 +150,24 @@ describe('ciWatch (pure)', () => {
     expect(green.red).toEqual([]);
   });
 });
+
+describe('CIPROOF-PREPUSH-1: the watch accepts a green batch/ run of the same sha', () => {
+  const X = CW as unknown as { preferBatchGreen: (newest: Run[], all: Run[]) => Run[]; WATCH_FIELDS: string; RUN_FIELDS: string };
+  const batch = (over: Run = {}) => run({ databaseId: 5, event: 'push', headBranch: 'batch/2026-12-16-1', conclusion: 'success', ...over });
+  const main = (over: Run = {}) => run({ databaseId: 9, event: 'push', headBranch: 'main', status: 'in_progress', conclusion: '', ...over });
+  it('a main run not done yet is replaced by the green batch/ push run of the same workflow, so the watch is done', () => {
+    const all = [batch(), main()];
+    const out = X.preferBatchGreen([main()], all);
+    expect(out).toEqual([batch()]);
+    expect(CW.summarize(out)).toMatchObject({ phase: 'done', red: [] });
+    expect(X.WATCH_FIELDS).toBe(`${X.RUN_FIELDS},headBranch`);
+  });
+  it('never hides a red or cancelled run, and only a green push run on a batch/ branch of the same workflow counts', () => {
+    const red = main({ status: 'completed', conclusion: 'failure' });
+    expect(X.preferBatchGreen([red], [batch(), red])).toEqual([red]);
+    const cancelled = main({ status: 'completed', conclusion: 'cancelled' });
+    expect(X.preferBatchGreen([cancelled], [batch(), cancelled])).toEqual([cancelled]);
+    for (const other of [batch({ conclusion: 'failure' }), batch({ status: 'in_progress', conclusion: '' }), batch({ event: 'pull_request' }), batch({ headBranch: 'feature' }), batch({ workflowName: 'Lint', name: 'Lint' })])
+      expect(X.preferBatchGreen([main()], [other, main()])).toEqual([main()]);
+  });
+});

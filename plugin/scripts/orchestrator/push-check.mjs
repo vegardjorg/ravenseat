@@ -156,7 +156,9 @@ try {
 } catch {
   mergeHolds = []; // no queue: nothing held
 }
-const PREPUSH = require('./lib/prepushEvidence.js').check({ cfg: K, folder: dataFolder(), sha: toSha });
+// CIPROOF-PREPUSH-1: the same PROOF the push guard passes, so a green full or CI proof covers the pre-push run and a
+// missing one is the only next step (never two proofs of one tip).
+const PREPUSH = require('./lib/prepushEvidence.js').check({ cfg: K, folder: dataFolder(), sha: toSha, proof: PROOF });
 const blocked = [
   ...PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
   // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green.
@@ -165,10 +167,11 @@ const blocked = [
 ];
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
-const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null });
+const CI_PROOF = PB.ciProofOn(K);
+const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null, ciProof: CI_PROOF });
 // FEEDBACK #68: the one next step (always on since SETTINGS-CUT-B): the gate command when only it is missing, or that the
 // owner's word overrides the batch size. It never runs a gate and never pushes.
-const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null });
+const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF, remote: K.remote || 'origin', base: K.baseBranch || 'main' });
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
 const missingControls = require('./lib/controls.js').missing(K, K.root);
 // Dismissed for this project (`ravenseat controls dismiss`) while nothing new is missing: the fact stays as a quiet line.

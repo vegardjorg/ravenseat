@@ -1,6 +1,7 @@
 # CI for Ravenseat: the full test suite on Linux and Windows, on every push to main or a batch/ branch and every pull request.
 # A batch/<date>-<n> branch holds the exact tip that goes to main next: a green push run on it is the push proof
-# (push.ciProof, owner 13.12), so the full suite runs here instead of for 45 min on the owner's machine.
+# (push.ciProof, owner 13.12), so the full suite runs here instead of for 45 min on the owner's machine. When that tip
+# then goes to main, the dedupe job skips the heavy jobs there (they already ran green on that commit); ci-ok rolls up.
 # Actions are pinned by commit SHA (the tag in the comment), so a moved tag cannot change what runs here.
 # Windows node 22 runs as 3 shards (the whole suite in one Windows job took about 25 min); `shards-complete` fails
 # unless every test file ran in one of them and every shard passed. Windows node 20 runs weekly (ci-weekly.yml).
@@ -31,6 +32,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # CIPROOF-PREPUSH-1 (owner 16.12, one proof per push): a push to main whose exact commit already has a green push run
+  # of this workflow on a batch/ branch (the CI proof the push rested on) skips the heavy jobs below; lint still runs.
+  # Only a push run on batch/** with conclusion success counts: not a pull_request run, not a cancelled or partial one.
+  # The only job that may read the Actions API; the top-level permissions stay contents: read.
+  dedupe:
+    name: dedupe (batch/ run green on this commit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - id: look
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          skip=false
+          if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            n=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&status=completed&per_page=100" \
+              --jq '[.workflow_runs[] | select(.event == "push" and .conclusion == "success" and .head_sha == env.SHA and (.head_branch | startswith("batch/")))] | length' || echo 0)
+            if [ "${n:-0}" -gt 0 ]; then skip=true; fi
+            echo "green batch/ push runs of CI on $SHA: ${n:-0}"
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   # ESLint with only bug-catching rules (eslint.config.js, LINT-1); about 5 s, so it is its own job and names a lint
   # failure apart from a test failure.
   lint:
@@ -56,6 +88,8 @@ jobs:
   # (TC-1d, owner 12.12); every other red-team file runs only here.
   redteam:
     name: redteam (${{ matrix.os }})
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -79,6 +113,8 @@ jobs:
 
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
     # The full suite takes about 9 min on Ubuntu.
     timeout-minutes: 30
@@ -119,6 +155,8 @@ jobs:
 
   test-windows:
     name: test (windows-latest, node 22, shard ${{ matrix.shard }}/3)
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     runs-on: windows-latest
     # One shard is about a third of the Windows suite (about 10 min); the limit stays the one the whole suite had.
     timeout-minutes: 45
@@ -164,9 +202,10 @@ jobs:
   # The coverage guard for the split: every test file vitest finds ran in one of the shards, and every shard passed.
   shards-complete:
     name: shards complete (windows, node 22)
-    needs: test-windows
-    # Runs also when a shard failed or was cancelled, so the reason is named here; it is red then.
-    if: always()
+    needs: [dedupe, test-windows]
+    # Runs also when a shard failed or was cancelled, so the reason is named here; it is red then. Skipped only with the
+    # shards, by the dedupe rule above.
+    if: always() && needs.dedupe.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -190,3 +229,30 @@ jobs:
         run: >-
           node scripts/ci-shard-coverage.mjs --list vitest-files.json --root . --reports shard-reports --shards 3
           --needs-result ${{ needs.test-windows.result }}
+
+  # CIPROOF-PREPUSH-1: one rollup a branch rule can require. Green when every job passed, or when the heavy jobs were
+  # skipped by the dedupe rule (a green batch/ push run on this exact commit); any failure or cancel, or a skip without
+  # that rule, is red.
+  ci-ok:
+    name: ci-ok
+    needs: [dedupe, lint, redteam, test, test-windows, shards-complete]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          SKIP: ${{ needs.dedupe.outputs.skip }}
+          DEDUPE: ${{ needs.dedupe.result }}
+          LINT: ${{ needs.lint.result }}
+          HEAVY: ${{ needs.redteam.result }} ${{ needs.test.result }} ${{ needs.test-windows.result }} ${{ needs.shards-complete.result }}
+        run: |
+          echo "dedupe=$DEDUPE (skip=$SKIP) lint=$LINT heavy=$HEAVY"
+          [ "$DEDUPE" = "success" ] || { echo "dedupe did not pass"; exit 1; }
+          [ "$LINT" = "success" ] || { echo "lint did not pass"; exit 1; }
+          for r in $HEAVY; do
+            if [ "$r" = "success" ]; then continue; fi
+            if [ "$r" = "skipped" ] && [ "$SKIP" = "true" ]; then continue; fi
+            echo "a heavy job is $r"; exit 1
+          done
+          echo "ci-ok"

@@ -1741,22 +1741,18 @@ function ciCheck(runs, { sha, names }) {
 
 /**
  * DP-5, the CI proof (push.ciProof, off by default): did every workflow in push.ciProofWorkflows finish green on
- * exactly `sha`? First (fix round 1 M2): a red local full or delta run on the tip (clean, by the orchestrator or from
- * before writers existed, under any gate setup) stops it, so CI never overrides tests that failed here. Then one
- * `gh run list` on the push remote's repo (L1: `git remote get-url <remote>`, lib/ciWatch.js repoOf; a remote it cannot
- * read is no proof) through `gh` (args => { missing, code, out, timedOut }, cli/ghRun.mjs's answer), judged by ciCheck.
- * Never waits. null when the setting is off. Never throws.
+ * exactly `sha`? One `gh run list` on the push remote's repo (L1: `git remote get-url <remote>`, lib/ciWatch.js repoOf;
+ * a remote it cannot read is no proof) through `gh` (args => { missing, code, out, timedOut }, cli/ghRun.mjs's answer),
+ * judged by ciCheck. CIPROOF-PREPUSH-1 (owner 16.12): a red local run on the tip no longer stops it (fix round 1 M2 is
+ * reversed): with push.ciProof on, a green CI run on exactly the tip is the proof, so one local load timeout cannot
+ * outvote it. Never waits. null when the setting is off. Never throws. An `entries` field from older callers is ignored.
  * @returns {null | { ok: true, names: string[], checks: { name: string, id: number }[] } | { ok: false, why: string }}
  */
-function ciProof({ entries = [], sha, cfg, gh, git = null }) {
+function ciProof({ sha, cfg, gh, git = null }) {
   const CW = require('./ciWatch.js');
   const s = CW.ciProofSetup(cfg);
   if (!s.enabled) return null;
   if (!s.workflows.length) return { ok: false, why: 'push.ciProofWorkflows is empty, so no CI run counts' };
-  const red = [...(entries ?? [])]
-    .reverse()
-    .find((e) => isObject(e) && e.sha === sha && e.clean === true && ['full', 'delta'].includes(e.kind) && e.ok !== true && trusted(e));
-  if (red) return { ok: false, why: `a local ${red.kind} run on ${String(sha).slice(0, 7)} is red, so a green CI run does not stand in for it` };
   const remote = typeof cfg?.remote === 'string' && cfg.remote ? cfg.remote : 'origin';
   let url = null;
   try {
@@ -1823,12 +1819,25 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
       // (SEC-M2: a partial rerun), beside the files still failing.
       const flaky = Array.isArray(e?.flaky_files) ? commandList(e.flaky_files) : [];
       const failing = v === 'red' && Array.isArray(e?.failing_files) ? commandList(e.failing_files) : [];
+      // CIPROOF-PREPUSH-1: red local must not beat green CI on the same tip. With push.ciProof on (and a gh runner), a
+      // green CI run on exactly this commit is the proof; a green local full stays the proof without asking gh.
+      const ci = v === 'red' && typeof gh === 'function' ? ciProof({ sha, cfg, gh, git }) : null;
+      if (ci?.ok)
+        return {
+          verdict: 'green',
+          proof: 'ci',
+          text: `CI GREEN at ${String(sha).slice(0, 7)} (${ci.names.join(', ')}), a run that already finished on exactly this commit; the local full run there was red`,
+          checks: ci.checks,
+          why: null,
+          ciWhy: null,
+          ...(failing.length ? { failing } : {}),
+        };
       return {
         verdict: v,
         proof: v === 'green' ? 'full' : null,
         text: null,
         why: null,
-        ciWhy: null,
+        ciWhy: ci ? ci.why : null,
         ...(flaky.length ? { flaky } : {}),
         ...(failing.length ? { failing } : {}),
       };
@@ -1846,7 +1855,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         // them with tests and docs only: a green delta run on the tip repairs it, no second full run.
         ...(d?.ready && d.readyRed?.length ? { repairable: { base: d.ready, files: d.readyRed } } : {}),
       };
-      const ci = typeof gh === 'function' ? ciProof({ entries, sha, cfg, gh, git }) : null;
+      const ci = typeof gh === 'function' ? ciProof({ sha, cfg, gh, git }) : null;
       if (!ci) return none;
       if (!ci.ok) return { ...none, ciWhy: ci.why };
       return {

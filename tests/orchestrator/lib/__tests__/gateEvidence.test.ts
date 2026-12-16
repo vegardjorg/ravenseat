@@ -714,25 +714,29 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(proof([], ghWith([run()]), cfg, null).ciWhy).toMatch(/cannot tell the GitHub repo/);
   });
 
-  it('fix round 1 M2: a red local run on the tip (delta, or full under another setup) stops the CI proof before gh is asked', () => {
+  it('CIPROOF-PREPUSH-1 (reverses fix round 1 M2): a red local run on the tip no longer stops a green CI run on exactly it', () => {
     const delta = (x: Record<string, unknown> = {}) =>
       e({ kind: 'delta', sha: B, base: A, gates: cfg.gates.quick, setupHash: S, testsSeen: 3, cleanAfter: true, ...x });
-    let r = proof([delta({ exit: 1 })], ghWith([run()]));
-    expect(r).toMatchObject({ verdict: 'missing', proof: null });
-    expect(r.ciWhy).toMatch(/a local delta run on bbbbbbb is red/);
-    expect(calls).toEqual([]);
-    r = proof([e({ kind: 'full', sha: B, gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }), exit: 1 })], ghWith([run()]));
-    expect(r.ciWhy).toMatch(/a local full run on bbbbbbb is red/);
-    expect(calls).toEqual([]);
-    // A red run on another commit, a red quick run, or a red entry another writer made: CI is asked as before.
-    expect(proof([delta({ sha: A, exit: 1 })], ghWith([run()]))).toMatchObject({ proof: 'ci' });
-    expect(proof([e({ sha: B, exit: 1 })], ghWith([run()]))).toMatchObject({ proof: 'ci' });
-    expect(proof([{ ...delta({ exit: 1 }), writer: 'track' }], ghWith([run()]))).toMatchObject({ proof: 'ci' });
+    expect(proof([delta({ exit: 1 })], ghWith([run()]))).toMatchObject({ verdict: 'green', proof: 'ci' });
+    expect(proof([e({ kind: 'full', sha: B, gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }), exit: 1 })], ghWith([run()]))).toMatchObject({ proof: 'ci' });
+    // A red CI run on the tip is still no proof.
+    expect(proof([delta({ exit: 1 })], ghWith([run({ conclusion: 'failure' })]))).toMatchObject({ verdict: 'missing', proof: null });
   });
 
-  it('the local evidence decides first: a full run on the tip (green or red) wins and gh is not asked; gates off stays off', () => {
+  it('a green local full on the tip wins without gh; a red one is beaten only by a green CI run on exactly the tip; gates off stays off', () => {
     const full = (x: Record<string, unknown> = {}) => e({ kind: 'full', sha: B, gates: ['npm test'], setupHash: S, ...x });
-    expect(proof([full({ exit: 1 })], ghWith([run()]))).toMatchObject({ verdict: 'red', proof: null });
+    // CIPROOF-PREPUSH-1: red local full + green CI on the tip = the CI proof, the local failing files still named.
+    const over = proof([full({ exit: 1, failingFiles: ['t/a.test.ts'] })], ghWith([run()]));
+    expect(over).toMatchObject({ verdict: 'green', proof: 'ci', ciWhy: null });
+    expect(over.text).toMatch(/^CI GREEN at bbbbbbb \(CI\).*the local full run there was red$/);
+    // Red local full + red or no CI run: red as before, with CI's reason.
+    const red = proof([full({ exit: 1 })], ghWith([run({ conclusion: 'failure' })]));
+    expect(red).toMatchObject({ verdict: 'red', proof: null });
+    expect(red.ciWhy).toMatch(/CI on bbbbbbbbbbbb is failure/);
+    // Without a gh runner or with the setting off: red, gh not asked.
+    calls = [];
+    expect(proof([full({ exit: 1 })], null)).toMatchObject({ verdict: 'red', proof: null, ciWhy: null });
+    expect(proof([full({ exit: 1 })], ghWith([run()]), { ...cfg, push: {} })).toMatchObject({ verdict: 'red', ciWhy: null });
     expect(calls).toEqual([]);
     expect(proof([full()], ghWith([run()]))).toMatchObject({ verdict: 'green', proof: 'full' });
     expect(calls).toEqual([]);

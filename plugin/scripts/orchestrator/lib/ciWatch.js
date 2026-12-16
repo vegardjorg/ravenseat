@@ -171,6 +171,35 @@ function summarize(runs) {
   return { phase: 'done', red: list.filter((r) => !GREEN.has(String(r.conclusion ?? ''))), total: list.length };
 }
 
+/** CIPROOF-PREPUSH-1: the fields the watch asks for, with the head branch so a green batch/ run can be told apart. */
+const WATCH_FIELDS = `${RUN_FIELDS},headBranch`;
+
+/**
+ * CIPROOF-PREPUSH-1: the newest run per workflow (`newest`, lib/baseHealth.js newestPerWorkflow) with a run that is not
+ * done yet replaced by the newest green push run of the same workflow on a batch/ branch, from `all` (every run of the
+ * commit: gh run list --commit looks runs up by commit sha on every branch). The exact tip went green on its batch/
+ * branch (the CI proof), and ci.yml's dedupe skips the heavy jobs of the main push of that same sha, so the watch does
+ * not wait for it. A red or cancelled newest run is never replaced: it stays red. Pure.
+ */
+function preferBatchGreen(newest, all) {
+  const name = (r) => String(r?.workflowName ?? r?.name ?? '');
+  const runs = (Array.isArray(all) ? all : []).filter(isObject);
+  return (Array.isArray(newest) ? newest : []).map((r) => {
+    if (!isObject(r) || r.status === 'completed') return r;
+    const green = runs
+      .filter(
+        (x) =>
+          name(x) === name(r) &&
+          x.event === 'push' &&
+          /^batch\//.test(String(x.headBranch ?? '')) &&
+          x.status === 'completed' &&
+          x.conclusion === 'success',
+      )
+      .sort((a, b) => (Number(b.databaseId) || 0) - (Number(a.databaseId) || 0));
+    return green.length ? green[0] : r;
+  });
+}
+
 /**
  * Why one red run is red: { kind: "check"|"infra", reason }. Infra: a conclusion that is infra by itself, a failed job
  * that never ran a step (no runner), log text that names the infrastructure, or no failed log at all. Otherwise a check.
@@ -353,6 +382,8 @@ module.exports = {
   NO_RUNS_MIN,
   RUN_LIMIT,
   RUN_FIELDS,
+  WATCH_FIELDS,
+  preferBatchGreen,
   ciWatchSetup,
   setupProblems,
   ciProofSetup,

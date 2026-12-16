@@ -142,6 +142,16 @@ describe('LOCAL-RISK-1 A3: gates --full runs the thorough level by itself on a L
     expect(FL.fullLevelFor({ git: never, cfg: CFG, thorough: true, env: {} })).toEqual({ level: 'thorough', reason: '--thorough was given' });
     expect(FL.fullLevelFor({ git: never, cfg: CFG, env: { RAVENSEAT_FULL_E2E: '1' } }).level).toBe('thorough');
   });
+  it('CIPROOF-PREPUSH-1: with push.ciProof on (and workflows named), a LARGE batch stays standard; --thorough and the variable still force thorough', () => {
+    const ci = { ...CFG, push: { ...CFG.push, ciProof: true, ciProofWorkflows: ['CI'] } };
+    const lvl = FL.fullLevelFor({ git: gitWith(50), cfg: ci, env: {} });
+    expect(lvl.level).toBe('standard');
+    expect(lvl.reason).toMatch(/LARGE, but push\.ciProof is on: CI runs every E2E file on the tip/);
+    expect(FL.fullLevelFor({ git: gitWith(50), cfg: ci, thorough: true, env: {} }).level).toBe('thorough');
+    expect(FL.fullLevelFor({ git: gitWith(50), cfg: ci, env: { RAVENSEAT_FULL_E2E: '1' } }).level).toBe('thorough');
+    // ciProof on with no workflow named is no CI proof: LARGE still picks thorough.
+    expect(FL.fullLevelFor({ git: gitWith(50), cfg: { ...CFG, push: { ...CFG.push, ciProof: true, ciProofWorkflows: [] } }, env: {} }).level).toBe('thorough');
+  });
   it('gates.mjs wires it into the --full commands only, with the variable the suite reads', () => {
     const src = read('plugin/scripts/orchestrator/gates.mjs');
     expect(src).toMatch(/if \(full\) \{\s*const FL = require\('\.\/lib\/fullLevel\.js'\);[\s\S]{0,300}thorough: args\.includes\('--thorough'\)[\s\S]{0,200}gateEnvNow\[FL\.FULL_E2E_ENV\] = '1'/);

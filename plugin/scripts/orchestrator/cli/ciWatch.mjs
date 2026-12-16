@@ -207,8 +207,11 @@ async function watch() {
   const started = Date.now();
   let summary = null;
   for (;;) {
-    const r = gh(['run', 'list', '--commit', sha, '--json', CW.RUN_FIELDS, '--limit', '50']);
-    const runs = r.code === 0 ? BH.newestPerWorkflow(CW.parseRuns(r.out)) : [];
+    // CIPROOF-PREPUSH-1: runs by commit sha on every branch; a green batch/ run of the same sha stands for a main run
+    // that is not done yet (ci.yml skips the main push's heavy jobs when that batch/ run is green).
+    const r = gh(['run', 'list', '--commit', sha, '--json', CW.WATCH_FIELDS, '--limit', '50']);
+    const all = r.code === 0 ? CW.parseRuns(r.out) : [];
+    const runs = CW.preferBatchGreen(BH.newestPerWorkflow(all), all);
     summary = CW.summarize(runs);
     if (summary.phase === 'done') break;
     const waited = Date.now() - started;

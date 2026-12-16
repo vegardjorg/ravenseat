@@ -173,12 +173,42 @@ describe('nextStep (#68)', { concurrent: true, timeout: 240_000 }, () => {
       'Next: ravenseat gates --delta in the main checkout',
     );
   });
-  it('no line when anything else blocks too (red base, remote ahead, red gate) or nothing to push', async () => {
-    expect(PB.nextStep({ verdict: v({ fullGate: 'missing', health: 'red' }), batch, setup: SETUP, fullGate: 'missing', health: 'red' })).toBeNull();
-    expect(PB.nextStep({ verdict: v({ fullGate: 'missing', blocked: ['x'] }), batch, setup: SETUP, fullGate: 'missing', blocked: ['x'] })).toBeNull();
-    expect(PB.nextStep({ verdict: v({ fullGate: 'red' }), batch, setup: SETUP, fullGate: 'red' })).toBeNull();
+  it('CIPROOF-PREPUSH-1: still one Next line when several things block (the proof step first, then the count); none when nothing blocks', async () => {
+    expect(PB.nextStep({ verdict: v({ fullGate: 'missing', health: 'red' }), batch, setup: SETUP, fullGate: 'missing', health: 'red' })).toBe(
+      'Next: ravenseat gates --full in the main checkout (runs the full gate on the tip, pushes nothing); also clear the 1 other block(s) the verdict names, then ravenseat push-check again.',
+    );
+    expect(PB.nextStep({ verdict: v({ fullGate: 'missing', blocked: ['x', 'y'] }), batch, setup: SETUP, fullGate: 'missing', blocked: ['x', 'y'] })).toContain('also clear the 2 other block(s)');
+    expect(PB.nextStep({ verdict: v({ fullGate: 'red' }), batch, setup: SETUP, fullGate: 'red' })).toBe(
+      'Next: clear the 1 block(s) the verdict names (it says how for each), then ravenseat push-check again.',
+    );
     const one = { ...SETUP, minTasks: 1 };
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: one }), batch, setup: one })).toBeNull();
+  });
+  it('CIPROOF-PREPUSH-1: cheapest proof first: delta run, else the batch/ push for the CI proof (ciProof on), else the full run', async () => {
+    const now = Date.parse('2026-12-16T20:00:00Z');
+    const ci = (x: Record<string, unknown>) =>
+      PB.nextStep({ verdict: v({ ...x, ciProof: true }), batch, setup: SETUP, ciProof: true, now, remote: 'up', base: 'trunk', ...x } as never);
+    expect(ci({ fullGate: 'missing', deltaBase: 'd'.repeat(40) })).toContain('Next: ravenseat gates --delta in the main checkout');
+    const push = ci({ fullGate: 'missing' });
+    expect(push).toBe(
+      "Next: push the tip to a new batch/2026-12-16-<n> branch for the CI proof (git push up trunk:refs/heads/batch/2026-12-16-<n>; trunk itself is not pushed; it needs the owner's push word), wait for CI there, then ravenseat push-check again.",
+    );
+    // A red local full with the CI proof on: a green CI run on exactly the tip is the proof, so the same one step.
+    expect(ci({ fullGate: 'red' })).toContain('Next: push the tip to a new batch/2026-12-16-<n> branch');
+    // Already proven (full, delta or CI, all fullGate green): no proof step.
+    expect(String(ci({ fullGate: 'green' }))).not.toMatch(/batch\/\d|gates --(full|delta)|prepush/);
+    // The verdict's text names the CI proof too, never a local full run beside it.
+    const r = PB.batchVerdict({ batch, setup: SETUP, fullGate: 'missing', ciProof: true }).reason;
+    expect(r).toContain('push it to a batch/ branch for the CI proof, no local full run needed');
+    expect(r).not.toContain('gates --full');
+    // The push guard's question says the same one step as push-check (ciProof threaded into guardQuestion).
+    const q = PB.guardQuestion({ batch, setup: SETUP, fullGate: 'missing', ciProof: true } as never);
+    expect(q).toContain('push it to a batch/ branch for the CI proof, no local full run needed');
+    expect(q).not.toContain('gates --full');
+    expect(PB.guardQuestion({ batch, setup: SETUP, fullGate: 'missing' } as never)).toContain('run ravenseat gates --full');
+    expect(PB.ciProofOn({ push: { ciProof: true, ciProofWorkflows: ['CI'] } })).toBe(true);
+    expect(PB.ciProofOn({ push: { ciProof: true, ciProofWorkflows: [] } })).toBe(false);
+    expect(PB.ciProofOn({})).toBe(false);
   });
   it('NOT YET: the owner word overrides the batch size, in both modes', async () => {
     expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBe(
@@ -254,6 +284,7 @@ describe('the guard question', { concurrent: true, timeout: 240_000 }, () => {
   });
   it('asks without a green full gate on the tip, also above the threshold and with minTasks 0', async () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', now })).toMatch(/^no green full gate recorded on m0 .*push anyway\?$/);
+    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', ciProof: true, now })).toMatch(/batch\/ branch for the CI proof, no local full run needed\); push anyway\?$/);
     expect(PB.guardQuestion({ batch: fake(1), setup: { ...SETUP, minTasks: 0 }, fullGate: 'red', now })).toMatch(/^the full gate is red at m0/);
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', now })).toBeNull();
     expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, fullGate: 'missing', now })).toBeNull();

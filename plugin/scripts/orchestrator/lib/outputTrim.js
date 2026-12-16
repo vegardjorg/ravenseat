@@ -203,13 +203,17 @@ function parseKind(line) {
 const PHASE_RED = /^\s*test-phases: RED in the (main suite|consistency phase|guard tests)\b(.*)$/;
 /** The main suite's red counts: `(<n> failed tests<cause>, <sec> s), after a green consistency phase`. */
 const MAIN_RED_COUNTS = /^ \((\d+) failed tests(.*), \d+(?:\.\d+)? s\), after a green consistency phase/;
-/** A FAIL line's name: a project label (`|consistency-phase|`) and a suite form's ` [ file ]` tail left out. */
-const FAIL_NAME = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(.+?)(?:\s+\[\s*\S+\s*\])?\s*$/;
+/**
+ * A FAIL line's name: a project label (`|consistency-phase|`, or in colour ` e2e ` with no pipes once the colours are
+ * gone: one word with no path separator, then two spaces) and a suite form's ` [ file ]` tail left out.
+ */
+const FAIL_NAME = /^\s*FAIL\s+(?:\|[^|]*\|\s+|[^\s/\\|>]+\s{2,}(?=\S))?(.+?)(?:\s+\[\s*\S+\s*\])?\s*$/;
 
 /**
  * The test files of a red test-phases run, or null when its lines do not account for every failure: the last red
  * verdict is the main suite's (a red consistency phase or guard phase never ran the main suite, so a green rerun of its
- * files could never stand for a full run), the KIND line before it has no RPC timeout, is not infra and names the file
+ * files could never stand for a full run), the KIND line before it is not infra (RPC timeouts only with a "Test Files"
+ * line after the verdict, CIPROOF-PREPUSH-1) and names the file
  * of each unhandled error, the distinct FAIL test names (outside a test's console block) are the verdict's and the KIND
  * line's failed tests, the FAIL lines without a test name are its failed files, and a "Test Files" line after it counts
  * as many failed files as the FAIL lines name. In the order first named, unhandled error files last. Pure.
@@ -234,7 +238,7 @@ function phaseFailFiles(text) {
   const failedFiles = Number(/(\d+) failed files? \(/.exec(counts[2])?.[1] ?? 0);
   let kind = null;
   for (let i = at - 1; i >= 0 && !kind; i--) kind = parseKind(lines[i]);
-  if (!kind || kind.infra || kind.rpc !== 0 || kind.testsFailed !== failedTests || kind.unhandled !== kind.unhandledFiles.length) return null;
+  if (!kind || kind.infra || kind.testsFailed !== failedTests || kind.unhandled !== kind.unhandledFiles.length) return null;
   const tests = new Set();
   const files = [];
   const suiteFiles = new Set();
@@ -264,6 +268,10 @@ function phaseFailFiles(text) {
   if (tests.size !== failedTests || suiteFiles.size !== failedFiles) return null;
   const failNamed = files.length;
   const summary = lines.slice(at + 1).find((l) => /^\s*Test Files\s/.test(l));
+  // CIPROOF-PREPUSH-1 (gate log 20261216T200042Z-30544-2.log): vitest's worker RPC timeouts (KIND vitest-rpc, never one
+  // that carries another error) beside named red files no longer make the files unknown, but only when the "Test Files"
+  // line is there to confirm the FAIL lines name every failed file.
+  if (kind.rpc > 0 && !summary) return null;
   if (summary && Number(/^\s*Test Files\s+(\d+) failed/.exec(summary)?.[1] ?? -1) !== failNamed) return null;
   for (const f of kind.unhandledFiles) add(f);
   return files.length ? files : null;

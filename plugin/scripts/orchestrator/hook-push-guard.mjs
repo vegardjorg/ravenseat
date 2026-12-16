@@ -329,11 +329,11 @@ function tipState(cwd, k) {
         if (raw == null) return { error: `git could not read the commits of ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
         external = G.classify(run, raw, { from: fromRef }).filter((c) => c.source === 'external').length;
       }
-      const blocked = [...PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip })];
+      const blocked = [...PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip, proof })];
       // push.fullGateAsk false (the owner's off switch for the full gate question) leaves the gate out here too.
       const fullGate = PB.fullGateAskOn(k) ? proof.verdict : 'off';
       // rf1: a red full run's failing test files, as push-check names them.
-      const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null });
+      const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
       return { batch, setup, health, proof, verdict };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };
@@ -404,7 +404,7 @@ function batchQuestion(cwd, k) {
     if (s.verdict?.verdict === 'BLOCKED') return null;
     // RP-1 (FR-52): a repair proof (a red full run fixed by a tests/docs-only change) says so in the question's words.
     const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
-    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null });
+    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null, ciProof: PB.ciProofOn(k) });
   } catch {
     return null;
   }

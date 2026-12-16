@@ -51,6 +51,27 @@ describe('verdict: ciProof on and push.prepush set', () => {
   });
 });
 
+describe('verdict with the push proof (CIPROOF-PREPUSH-1: one proof per tip)', () => {
+  it('a green full, delta or CI proof covers the pre-push run, also with a missing or red record', () => {
+    const words: Record<string, string> = { full: 'green full run', delta: 'green delta proof', ci: 'green CI run' };
+    for (const proof of ['full', 'delta', 'ci'])
+      for (const evidence of [null, rec({ ok: false, exit: 1 }), rec({ sha: OTHER })]) {
+        const v = PE.verdict({ cfg, evidence, sha: TIP, proof: { verdict: 'green', proof } });
+        expect(v).toMatchObject({ state: 'covered', blocked: false });
+        expect(v.text).toContain(words[proof]);
+      }
+  });
+  it('a missing or red full/CI proof: the pre-push run never blocks beside it (that proof is the next step)', () => {
+    for (const verdict of ['missing', 'red']) expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: { verdict, proof: null } })).toMatchObject({ state: 'after-proof', blocked: false });
+  });
+  it('gates off keeps the old rule, and without a proof the record decides as before', () => {
+    expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: { verdict: 'off', proof: null } })).toMatchObject({ state: 'missing', blocked: true });
+    expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: null })).toMatchObject({ state: 'missing', blocked: true });
+    // ciProof off: nothing, whatever the proof.
+    expect(PE.verdict({ cfg: { push: { prepush: 'x' } }, evidence: null, sha: TIP, proof: { verdict: 'missing' } }).state).toBe('off');
+  });
+});
+
 describe('verdict: off and not set up', () => {
   it('ciProof off adds nothing (the local full gate is the proof)', () => {
     expect(PE.verdict({ cfg: { push: { prepush: 'x' } }, evidence: null, sha: TIP })).toEqual({ state: 'off', blocked: false, text: null });

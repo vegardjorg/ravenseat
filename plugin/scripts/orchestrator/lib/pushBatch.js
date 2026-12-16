@@ -151,20 +151,53 @@ function readBatch(git, { from, to, prefix, withCommits = true }) {
  * `failing` (rf1): a red run's failing test files (pushProof). They were red twice (the full run reruns them once), so
  * the hint names them and the narrow next step: fix them; a fix in tests only is proven by `gates --delta`.
  */
-function fullGateText(fullGate, tip, deltaBase = null, failing = null) {
+function fullGateText(fullGate, tip, deltaBase = null, failing = null, ciProof = false) {
   const at = String(tip ?? '').slice(0, 7);
   const files = Array.isArray(failing) ? failing.filter((f) => typeof f === 'string' && f) : [];
+  // CIPROOF-PREPUSH-1: with the CI proof on, a green CI run on exactly the tip stands in for the local full run (also a
+  // red one), so the hint names it instead of a second local full run.
+  const ci = ciProof ? '; or a green CI run on exactly this tip (push it to a batch/ branch)' : '';
   if (fullGate === 'red' && files.length)
     return (
       `the full gate is red at ${at} in ${files.length} test file(s): ${files.slice(0, 10).join(', ')}${files.length > 10 ? ` (+${files.length - 10} more)` : ''} ` +
-      '(fix them; a fix in tests or docs only is proven by ravenseat gates --delta on the new tip, any other change by ravenseat gates --full)'
+      `(fix them; a fix in tests or docs only is proven by ravenseat gates --delta on the new tip, any other change by ravenseat gates --full${ci})`
     );
-  if (fullGate === 'red') return `the full gate is red at ${at} (ravenseat gates --full in the main checkout, then fix it)`;
+  if (fullGate === 'red') return `the full gate is red at ${at} (ravenseat gates --full in the main checkout, then fix it${ci})`;
   if (fullGate === 'missing' && deltaBase)
     return `no green full gate recorded on ${at} (only tests and docs changed since the full run on ${String(deltaBase).slice(0, 7)}: run ravenseat gates --delta in the main checkout, on the tip, with no uncommitted changes)`;
+  if (fullGate === 'missing' && ciProof)
+    return `no green full gate recorded on ${at} (no green CI run on exactly this tip either: push it to a batch/ branch for the CI proof, no local full run needed)`;
   if (fullGate === 'missing')
     return `no green full gate recorded on ${at} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes)`;
   return null;
+}
+
+/**
+ * CIPROOF-PREPUSH-1: the one proof step a tip still needs, cheapest first, or null when it has its proof (green full,
+ * delta or CI: fullGate 'green') or needs none ('off'): only tests and docs since a full run (`deltaBase`) is the delta
+ * run; the CI proof on (push.ciProof with push.ciProofWorkflows, `ciProof`) is a push of the tip to a batch/ branch,
+ * where CI runs the whole suite (it needs the owner's push word, like any push); else the local full run. A red full
+ * run with the CI proof on gets the batch push too: a green CI run on exactly the tip is the proof (lib/gateEvidence.js
+ * pushProof). A red one without it has no proof step: fix it first (fullGateText says how). Pure.
+ */
+function proofStep({ fullGate = 'off', deltaBase = null, ciProof = false, cli = 'ravenseat', now = Date.now(), remote = 'origin', base = 'main' }) {
+  if (fullGate === 'missing' && deltaBase) return `${cli} gates --delta in the main checkout (runs the delta gate on the tip, pushes nothing)`;
+  if ((fullGate === 'missing' || fullGate === 'red') && ciProof) {
+    const day = new Date(Number.isFinite(now) ? now : Date.now()).toISOString().slice(0, 10);
+    return `push the tip to a new batch/${day}-<n> branch for the CI proof (git push ${remote} ${base}:refs/heads/batch/${day}-<n>; ${base} itself is not pushed; it needs the owner's push word), wait for CI there`;
+  }
+  if (fullGate === 'missing') return `${cli} gates --full in the main checkout (runs the full gate on the tip, pushes nothing)`;
+  return null;
+}
+
+/** CIPROOF-PREPUSH-1: is the CI proof usable (push.ciProof on and push.ciProofWorkflows not empty; lib/ciWatch.js)? */
+function ciProofOn(cfg) {
+  try {
+    const s = require('./ciWatch.js').ciProofSetup(cfg);
+    return Boolean(s?.enabled && s.workflows?.length);
+  } catch {
+    return false; // error-ignored: an unreadable setup is the CI proof off
+  }
 }
 
 /**
@@ -176,10 +209,10 @@ function fullGateText(fullGate, tip, deltaBase = null, failing = null) {
  *   test files (rf1, fullGateText)
  * @returns {{ verdict: 'NOTHING'|'BLOCKED'|'LARGE'|'READY'|'NOT_YET', reason: string }}
  */
-function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null }) {
+function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null, ciProof = false }) {
   const n = batch?.taskCount ?? 0;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push' };
-  const gateText = fullGateText(fullGate, batch.tip, deltaBase, failing);
+  const gateText = fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
@@ -205,14 +238,25 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
  * only the delta run is missing), which pushes nothing, then push-check again. NOT YET (only the batch size): the
  * owner's word overrides minTasks; the gate proof still applies. Never runs a gate, never pushes.
  * Friction: none; one line, never a question. Always on (fixed since SETTINGS-CUT-B): it costs nothing and saves a round of guessing.
+ * CIPROOF-PREPUSH-1 (owner 16.12): one Next line, cheapest proof first (proofStep: delta run, batch push for the CI
+ * proof, else the full run), and a line also when several things block: the proof step first when one is due, then the
+ * count of the other blocks the verdict names. One proof per tip: the pre-push run is never a second step beside it
+ * (lib/prepushEvidence.js verdict 'after-proof').
  * @param {{ verdict: { verdict: string }, batch: object|null, setup: object, health?: string, fullGate?: string,
- *   blocked?: string[], deltaBase?: string|null, cli?: string }} x
+ *   blocked?: string[], deltaBase?: string|null, cli?: string, ciProof?: boolean, now?: number, remote?: string,
+ *   base?: string }} x
  * @returns {string|null}
  */
-function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat' }) {
+function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat', ciProof = false, now = Date.now(), remote = 'origin', base = 'main' }) {
   const v = verdict?.verdict;
-  if (v === 'BLOCKED' && fullGate === 'missing' && health !== 'red' && !blocked.length)
-    return `Next: ${cli} gates ${deltaBase ? '--delta' : '--full'} in the main checkout (runs the ${deltaBase ? 'delta' : 'full'} gate on the tip, pushes nothing), then ${cli} push-check again.`;
+  if (v === 'BLOCKED') {
+    const step = proofStep({ fullGate, deltaBase, ciProof, cli, now, remote, base });
+    const others = (health === 'red' ? 1 : 0) + (Array.isArray(blocked) ? blocked.length : 0) + (fullGate === 'red' && !step ? 1 : 0);
+    if (step && !others) return `Next: ${step}, then ${cli} push-check again.`;
+    if (step) return `Next: ${step}; also clear the ${others} other block(s) the verdict names, then ${cli} push-check again.`;
+    if (!others) return null;
+    return `Next: clear the ${others} block(s) the verdict names (it says how for each), then ${cli} push-check again.`;
+  }
   if (v !== 'NOT_YET') return null;
   const count = `${batch?.taskCount ?? 0} of ${setup.minTasks}`;
   return setup.mode === 'threshold'
@@ -258,13 +302,13 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * the tip itself had no full run.
  * `deltaBase` (dp1 r1 #9): only the delta run is missing, so the hint names `gates --delta`.
  * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null,
- *   deltaBase?: string|null }} x
+ *   deltaBase?: string|null, ciProof?: boolean }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null }) {
+function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false }) {
   if (!batch || batch.firstParent === 0) return null;
   if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
   // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
-  const gateText = fullGateAsk === false ? null : fullGateText(fullGate, batch.tip, deltaBase);
+  const gateText = fullGateAsk === false ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
   if (gateText) return `${gateText}; push anyway?`;
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
@@ -400,6 +444,8 @@ module.exports = {
   readBatch,
   batchVerdict,
   nextStep,
+  proofStep,
+  ciProofOn,
   blockedTexts,
   openMergeHolds,
   verdictWord,
