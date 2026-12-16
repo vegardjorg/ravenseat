@@ -119,7 +119,13 @@ function syncBranch({ run, check, id, base, branch, worktree = null }) {
   if (worktree) {
     const st = run(['-C', worktree, '-c', 'core.quotepath=off', 'status', '--porcelain']);
     if (st.code !== 0) return { synced: false, skipped: 'failed', worktree, error: 'git status failed in the worktree' };
-    const dirty = lines(st.stdout).length;
+    // HF-FLOW-B: an untracked file on tidy.js IGNORE_UNTRACKED (the track's own track-result.md) is not work, so it does
+    // not hold the sync; `merge --ff-only` refuses by itself if the incoming tree would overwrite it.
+    const ignore = new Set(require('./tidy.js').IGNORE_UNTRACKED);
+    const harmless = (l) => l.startsWith('?? ') && ignore.has(l.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/'));
+    const dirty = String(st.stdout ?? '')
+      .split(/\r?\n/)
+      .filter((l) => l.trim() && !harmless(l)).length;
     if (dirty) return { synced: false, skipped: 'dirty', worktree, dirty };
   }
   const c = run(['commit-tree', check.tree, '-p', check.tipSha, '-p', check.baseSha, '-m', syncMessage({ id, base, branch, overlap: check.overlap })]);
@@ -185,7 +191,8 @@ function reenter({ run, task, tasks = [], base, branch, worktree, prefix = 'queu
       sync,
       lines: [
         `NOT SYNCED ${id}: ${sync.worktree} has ${sync.dirty} uncommitted change(s), so it is not touched; ${base} changed ` +
-          `${check.overlap.length} of its file(s) (the trial merge is clean). Commit there, then git merge ${base} on ${branch}.`,
+          `${check.overlap.length} of its file(s) (the trial merge is clean). Commit the work there (never track-result.md), ` +
+          `then git merge ${base} on ${branch}.`,
       ],
     };
   return { id, state: 'error', check, sync, lines: [`NOTE ${id}: the sync from ${base} failed (${sync.error}); the branch is left as it is.`] };
@@ -214,13 +221,13 @@ function promptLines(o, { base = 'main', branch }) {
 }
 
 /** Why `merge --batch` leaves the task out: a re-entry conflict not solved yet (one line), or null. Pure. */
-function batchReason(o, { into = 'main' } = {}) {
+function batchReason(o, { into = 'main', cli = 'ravenseat' } = {}) {
   const mc = o?.merge_conflict;
   if (mc?.source !== 'reentry' || !mc.files?.length) return null;
   const files = mc.files.map((f) => f.file);
   return (
     `back from a park with a conflict with ${into} in ${files.slice(0, 3).join(', ')}${files.length > 3 ? ` (+${files.length - 3})` : ''}: ` +
-    'it merges alone after its conflict round'
+    `it merges alone after its conflict round (${cli} resume ${o.id} --reason fix)`
   );
 }
 

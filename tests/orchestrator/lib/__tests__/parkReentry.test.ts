@@ -89,6 +89,22 @@ describe('the marker: a lifted park checks the branch on its way back', () => {
     expect(PR.needsReentry(o)).toBe(true);
   });
 
+  it('HF-FLOW-B: an expired park (its `to` passed) is lifted by reclaimReady with the marker; a live one stays', () => {
+    const past = '2026-12-16T07:00:00.000Z';
+    const future = '2026-12-16T09:00:00.000Z';
+    const o: any = taskA({ parked: { by: 'owner', at: '2026-12-15T08:00:00.000Z', to: past } });
+    const live: any = taskA({ id: 'B', branch: 'queue/B', owned_files: ['lib/b.js'], parked: { by: 'owner', at: NOW_ISO, to: future } });
+    const w: any = taskA({ id: 'C', status: 'waiting', branch: undefined, owned_files: ['lib/c.js'], parked: { by: 'owner', at: NOW_ISO, to: past } });
+    const q = { ...queueOf(o), tasks: [o, live, w] };
+    expect(L.reclaimReady(q, Date.parse(NOW_ISO))).toEqual([]);
+    expect(o.parked).toBeUndefined();
+    expect(o.reentry).toEqual({ at: NOW_ISO, by: 'expired' });
+    expect(live.parked).toBeTruthy();
+    expect(live.reentry).toBeUndefined();
+    expect(w.parked).toBeUndefined();
+    expect(w.reentry).toBeUndefined();
+  });
+
   it('a waiting task without a branch gets no marker', () => {
     const o: any = taskA({ status: 'waiting', branch: undefined });
     const q = queueOf(o);
@@ -174,7 +190,7 @@ describe('acceptance 2: a conflict names the paths in the brief and keeps the ta
   });
   it('merge --batch (eligibility) leaves it out with the reason in one line', () => {
     const e = BM.eligibility(taskA({ merge_conflict: reentryConflict }), { tip: 'abc', ahead: 1, gate: 'green', done: 'off', into: 'main' });
-    expect(e).toEqual({ ok: false, reason: 'back from a park with a conflict with main in lib/a.js: it merges alone after its conflict round' });
+    expect(e).toEqual({ ok: false, reason: 'back from a park with a conflict with main in lib/a.js: it merges alone after its conflict round (ravenseat resume A --reason fix)' });
   });
   it('a conflict a stopped merge recorded is not this rule, and is never replaced by a re-entry one', () => {
     const real = { at: NOW_ISO, files: [{ file: 'lib/x.js', tasks: [], commits: [] }] };
@@ -197,5 +213,17 @@ describe('acceptance 3: a worktree with uncommitted changes is never touched', (
     expect(g.calls.some((c) => c.includes('merge') && c[0] === '-C')).toBe(false);
     PR.applyOutcome(o, out);
     expect(o.reentry).toEqual({ at: NOW_ISO, by: 'continue' });
+    expect(out.lines[0]).toContain('never track-result.md');
+  });
+  it('HF-FLOW-B: an untracked track-result.md alone (tidy.js IGNORE_UNTRACKED) is not dirty: the fast-forward goes ahead', () => {
+    const g = fakeGit({ holder: '/wt/A', status: '?? track-result.md\n' });
+    expect(PR.reenter({ run: g.run, task: taskA(), tasks: [], base: 'main', branch: 'queue/A' }).state).toBe('synced');
+    expect(g.calls).toContainEqual(['-C', '/wt/A', 'merge', '--ff-only', '-q', MERGE]);
+  });
+  it('HF-FLOW-B: a tracked track-result.md change or another untracked file still counts', () => {
+    const g = fakeGit({ holder: '/wt/A', status: '?? track-result.md\n M track-result.md\n' });
+    const out = PR.reenter({ run: g.run, task: taskA(), tasks: [], base: 'main', branch: 'queue/A' });
+    expect(out.state).toBe('dirty');
+    expect(out.sync.dirty).toBe(1);
   });
 });

@@ -1130,6 +1130,13 @@ function reclaimReady(queue, now = Date.now()) {
   const tasks = queue?.tasks ?? [];
   const out = [];
   for (const o of tasks) {
+    // HF-FLOW-B: a park whose `to` has passed already claims again (conflicts.js parkedRelease), but it stayed on the
+    // task with no re-entry marker, so the branch was never checked against the base. Lift it the same way (marker
+    // set, fill's sync runs on it); not in the returned list, which names the tasks whose files came free.
+    if (o.parked && typeof o.parked === 'object' && o.parked.to && !parkedNow(o, now)) {
+      liftPark(o, now, 'expired');
+      continue;
+    }
     if (o.status !== RH.HOLD_STATUS || !o.parked?.reclaim || !parkedNow(o, now)) continue;
     // PARK-UNBLOCK-3 item 5: the same split as proceed: under soft locks only a hard conflict keeps it waiting.
     if (locksMode() === 'soft' ? claimConflictParts(o, tasks).hard : claimConflict(o, tasks)) continue;
