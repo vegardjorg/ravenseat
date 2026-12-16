@@ -73,21 +73,16 @@ function sendAlert(text) {
 /** The outer bound of one run --once tick (a generous sum of its steps' budgets). */
 const TICK_TIMEOUT_MS = 30 * 60_000;
 
-/** One run --once tick in the main tree, with exactly the arguments the rules gave. */
+/**
+ * One run --once tick in the main tree, with exactly the arguments the rules gave. KS-S7 security review L3: the outer
+ * bound (STALL-1 review L4: each step inside has its own budget, this only ends a tick that hangs past all of them) ends
+ * the tick's WHOLE tree through lib/treeRun.js runBounded (taskkill /T on Windows, the process group on POSIX), so a
+ * gates.mjs or git under it does not live on; a lock the killed tick held is freed by the queue's stale-lock recovery.
+ */
 function runTick(args) {
-  SW.assertSafeArgs(args);
-  const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...args], {
-    cwd: MAIN_TREE,
-    encoding: 'utf8',
-    stdio: 'pipe',
-    windowsHide: true,
-    env: { ...process.env },
-    // An outer bound for the whole tick (STALL-1 review L4): each step inside has its own budget, this only ends a
-    // tick that hangs past all of them, so the next scheduled tick is not stacked on a stuck one.
-    timeout: TICK_TIMEOUT_MS,
-    killSignal: 'SIGKILL',
-  });
-  if (r.error?.code === 'ETIMEDOUT') return { code: 124, out: `run --once timed out after ${TICK_TIMEOUT_MS / 60_000} min and was ended` };
+  const command = SW.tickCommand(process.execPath, path.join(HERE, 'queue.mjs'), args);
+  const r = require('./lib/treeRun.js').runBounded(command, { cwd: MAIN_TREE, timeoutMs: TICK_TIMEOUT_MS });
+  if (r.timedOut) return { code: 124, out: `run --once timed out after ${TICK_TIMEOUT_MS / 60_000} min and was ended with its process tree` };
   return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ? `\n${r.stderr}` : ''}` };
 }
 
