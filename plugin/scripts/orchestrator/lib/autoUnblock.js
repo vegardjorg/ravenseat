@@ -39,6 +39,11 @@
 // the queue made through, and the park goes when the task leaves review) or `resume` (conflicts.js autoParkResumed, and
 // resumeClaimRefusal goes ahead under soft locks).
 //
+// PARK-MERGE-1A: the continue covers every auto park (conflicts.js isAutoPark, so also a legacy keyed autonomy park)
+// and a fix-cap wait once answered. A hand continue of an auto park stamps auto_park_skip (skipStamp): planParks leaves
+// that task alone while the same wait is open, for at most SKIP_MAX_H hours or until a resume or delivery, with one
+// AUTO-PARK SKIPPED line. The labels themselves cannot be written by hand (logic/focus.js reservedByError).
+//
 // Only a park this module made is lifted here: an owner's park (`ravenseat park`) stays until `ravenseat continue`.
 // Mutates the queue it is given (call it inside the queue lock); no file, git or process of its own. Used by:
 // cli/pulseCheck.mjs (each pulse, under the lock). Tested in tests/orchestrator/lib/__tests__/autoUnblock.test.ts.
@@ -109,6 +114,8 @@ const WAIT_KINDS = Object.freeze([
   'blocked',
   'review-items',
 ]);
+/** PARK-MERGE-1A: the wait kinds continuePlan continues once the owner's wait is over. */
+const CONTINUE_KINDS = new Set([OWNER_KIND, 'fix-cap']);
 /** The open block codes of a red gate that waits for a fix round. */
 const GATE_RED_CODES = new Set(['gate-red', 'gate-broken']);
 /** A fix-round cap question id (doneCheck.js capQuestionId: `<id>.fixcap<used>`). */
@@ -296,6 +303,50 @@ function parkGuard(o, blocked, { now = Date.now(), resolved = [], question = {},
   return pass;
 }
 
+/** PARK-MERGE-1A: how long a hand continue keeps the auto park off while the same wait is open. */
+const SKIP_MAX_H = 24;
+/** A skip stamped further ahead than this is not trusted (fail toward the park). */
+const SKIP_CLOCK_SLACK_MS = 5 * 60_000;
+
+/**
+ * PARK-MERGE-1A: the `auto_park_skip` a hand continue of an auto park stamps (logic/focus.js proceed byHand): the wait
+ * it was continued through, { at, kind, ids } (waitKindOf now, ids sorted). Pure.
+ */
+function skipStamp(o, queue, now = new Date().toISOString()) {
+  const wait = waitKindOf(o, { resolved: new Set(queue?.resolved ?? []), question: queue?.question ?? {} });
+  const at = typeof now === 'number' ? new Date(now).toISOString() : String(now);
+  return { at, kind: wait.kind, ids: [...wait.ids].map(String).sort() };
+}
+
+/**
+ * PARK-MERGE-1A: does the task's auto_park_skip still keep the auto park off for `wait` (waitKindOf now)? Only while the
+ * wait is the same one (kind and sorted ids), no resume or delivery came after the continue, and under SKIP_MAX_H hours
+ * passed. It suppresses only the park: the decide card and the waiter's blocker line stay. Pure.
+ */
+function skipActive(o, wait, nowMs) {
+  const s = o?.auto_park_skip;
+  if (!s || typeof s !== 'object' || !wait) return false;
+  const at = msOf(s.at);
+  if (!Number.isFinite(at) || at > nowMs + SKIP_CLOCK_SLACK_MS || nowMs - at >= SKIP_MAX_H * 3_600_000) return false;
+  const resumedAt = msOf((Array.isArray(o.resumed) ? o.resumed.at(-1) : null)?.time);
+  if (Number.isFinite(resumedAt) && resumedAt > at) return false;
+  const delivered = Math.max(...[msOf(o.delivered), msOf(o.report_received)].filter(Number.isFinite), -Infinity);
+  if (delivered > at) return false;
+  if (s.kind !== wait.kind) return false;
+  const was = Array.isArray(s.ids) ? s.ids.map(String) : [];
+  const now = [...wait.ids].map(String).sort();
+  return was.length === now.length && was.every((id, i) => id === now[i]);
+}
+
+/** PARK-MERGE-1A: the pulse line for a park the hand continue's skip kept off (display). */
+function skippedLine(s, { cli = 'ravenseat' } = {}) {
+  return (
+    `AUTO-PARK SKIPPED ${s.id}: continued by hand while it still waits (${s.kind}); it keeps ${named(s.files)}, which ` +
+    `${named(s.blocked)} need. It is parked again when the wait changes, after a resume or delivery, or ${SKIP_MAX_H} h ` +
+    `after the continue (${cli} park ${s.id} parks it now).`
+  );
+}
+
 /** The guard codes that give an AUTO-PARK HELD line (a short wait or no wait is quiet). */
 const HELD_CODES = new Set(['start-unknown', 'diff-unread', 'contested']);
 
@@ -309,7 +360,8 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
   const opts = { now, heldIds: asSet([...heldIds]), busy: asSet([...busy]) };
   const waiting = waitingTasks(tasks, opts);
   const held = [];
-  if (!waiting.length) return { park: [], held };
+  const skipped = [];
+  if (!waiting.length) return { park: [], held, skipped };
   const parts = { resolved: new Set(queue?.resolved ?? []), question: queue?.question ?? {} };
   const cache = new Map();
   const diff = typeof unmerged === 'function'
@@ -340,12 +392,17 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
       if (HELD_CODES.has(g.code)) held.push({ id: o.id, code: g.code, reason: g.reason });
       continue;
     }
+    // PARK-MERGE-1A: a hand continue of this wait keeps the park off (skipActive), with one line naming the files.
+    if (skipActive(o, wait, now)) {
+      skipped.push({ id: o.id, kind: wait.kind, blocked, files });
+      continue;
+    }
     const what = wait.kind === OWNER_KIND ? `waits on the owner (${wait.why.join('; ')})` : `${wait.why.join('; ')} (no agent)`;
     const reason = cut(`${what}; its claim blocked ${named(blocked)}`, REASON_MAX);
     out.push({ id: o.id, kind: wait.kind, why: wait.why, ids: wait.ids, blocked, files, reason });
   }
   out.push(...capacityParks(queue, { tasks, waiting, planned: out, opts, parts, diff, now }));
-  return { park: out, held };
+  return { park: out, held, skipped };
 }
 
 /** The wait kinds a capacity park leaves out: the task still needs work, so it parks only on a file overlap. */
@@ -390,6 +447,8 @@ function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now 
       // Fix round 1 (M1): a task that still needs work (an open block, open review items) only parks on a file overlap;
       // a capacity park of it would never come back by itself (those kinds return only by merge or resume).
       if (!wait || CAPACITY_SKIP.has(wait.kind)) continue;
+      // PARK-MERGE-1A: a hand continue of this wait keeps the capacity park off too.
+      if (skipActive(o, wait, now)) continue;
       const also = wait.ids.filter((id) => id.startsWith(AS.PREFIX));
       const gd = parkGuard(o, [], { now, ...parts, unmerged: diff, also, kind: wait.kind });
       if (!gd.ok) continue;
@@ -457,6 +516,8 @@ function applyPark(queue, plan, { now = new Date().toISOString() } = {}) {
     // AUTO-PARK-2: the wait kind is recorded; a wait with no question ids names its kind in wait_on.
     const kind = p.kind ?? OWNER_KIND;
     o.parked = { by: AUTO_BY, at: now, reason: p.reason, wait_on: p.ids?.length ? [...p.ids] : [kind], wait_kind: kind };
+    // PARK-MERGE-1A: a skip that no longer applied (the plan checked it) goes with the new park.
+    delete o.auto_park_skip;
     done.push(p);
   }
   return done;
@@ -471,7 +532,9 @@ function applyPark(queue, plan, { now = new Date().toISOString() } = {}) {
 function continuePlan(queue, { now = new Date().toISOString() } = {}) {
   const parts = { resolved: new Set(queue?.resolved ?? []), question: queue?.question ?? {} };
   const nowMs = Date.parse(now);
-  const mine = (queue?.tasks ?? []).filter((o) => o?.parked?.by === AUTO_BY);
+  // PARK-MERGE-1A: every auto park (conflicts.js isAutoPark), also a legacy keyed `by: 'autonomy'` park whose proof key
+  // fell out of auto-transitions.json: no hand path can write either label any more (logic/focus.js reservedByError).
+  const mine = (queue?.tasks ?? []).filter((o) => C.isAutoPark(o));
   // Not in review any more (merged, cancelled, back to waiting) or taken up again (a resume, or a live attempt reserved
   // since the park: both checked the claim; conflicts.js autoParkResumed already counts its full claim): the park is
   // lifted, with nothing to claim here. An older attempt that turns live again never lifts it (fix round 2).
@@ -482,9 +545,23 @@ function continuePlan(queue, { now = new Date().toISOString() } = {}) {
       if (o.status === 'review') lifted.push(o.id);
     }
   // AUTO-PARK-2: only an owner wait (or a park from before wait_kind) is continued when it is over; the other kinds come
-  // back by merge (the task leaves review) or resume (autoParkResumed), never by themselves here.
+  // back by merge (the task leaves review) or resume (autoParkResumed), never by themselves here. PARK-MERGE-1A (A4): a
+  // fix-cap wait is the owner's too and is continued once answered. A legacy autonomy park also needs every question id
+  // it recorded resolved (an id with '@' names a block, which ownerWaitOf reads).
+  const legacyOpen = (o) =>
+    o.parked.by !== AUTO_BY &&
+    (Array.isArray(o.parked.wait_on) ? o.parked.wait_on : [])
+      .map(String)
+      .some((id) => !id.includes('@') && !WAIT_KINDS.includes(id) && !parts.resolved.has(id));
   const ready = mine
-    .filter((o) => o.parked && !o.parked.reclaim && (o.parked.wait_kind ?? OWNER_KIND) === OWNER_KIND && !ownerWaitOf(o, parts))
+    .filter(
+      (o) =>
+        o.parked &&
+        !o.parked.reclaim &&
+        CONTINUE_KINDS.has(o.parked.wait_kind ?? OWNER_KIND) &&
+        !ownerWaitOf(o, parts) &&
+        !legacyOpen(o),
+    )
     .map((o) => o.id);
   if (!ready.length) return { continued: lifted, waits: [] };
   const r = require('./logic/focus.js').proceed(queue, ready, { by: 'orchestrator', now });
@@ -631,7 +708,7 @@ function keptLine(k) {
 
 /** Round 3: the pulse line for a parked task whose agent came back (display). */
 function clearedLine(c, { cli = 'ravenseat' } = {}) {
-  const auto = c.parked?.by === AUTO_BY;
+  const auto = C.isAutoPark({ parked: c.parked });
   const until = !auto
     ? `${cli} continue ${c.id}`
     : (c.parked.wait_kind ?? OWNER_KIND) === OWNER_KIND
@@ -693,6 +770,7 @@ function step(
       ...continueLines(cont, { cli }),
       ...parked.map((p) => parkLine(p, { cli })),
       ...plan.held.map(heldLine),
+      ...plan.skipped.map((s) => skippedLine(s, { cli })),
     ],
     rows,
   };
@@ -712,6 +790,10 @@ module.exports = {
   continuePlan,
   continueLines,
   parkLine,
+  SKIP_MAX_H,
+  skipStamp,
+  skipActive,
+  skippedLine,
   markGone,
   keptLine,
   clearedLine,

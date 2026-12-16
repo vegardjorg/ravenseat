@@ -570,7 +570,8 @@ export function cmdContinue() {
   const r = editLogged('continue', (queue) => {
     const fromTrack = reviewHoldFromTrack(queue, ids, 'continue');
     if (fromTrack) die(`Nothing changed: ${fromTrack}`);
-    const s = L.continue(queue, ids, { by: val('--by') ?? null });
+    // PARK-MERGE-1A: a hand continue; an auto park taken off is not parked again while the same wait is open.
+    const s = L.continue(queue, ids, { by: val('--by') ?? null, byHand: true });
     if (s.error.length) die(`Nothing changed:\n  ${s.error.join('\n  ')}`);
     return s;
   });

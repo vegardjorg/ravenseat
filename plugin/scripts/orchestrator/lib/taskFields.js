@@ -46,6 +46,9 @@ const WRITTEN = [
   'named_protected',
   // PARTIAL-SPLIT-1: the task a rest task was split from (lib/partialSplit.js).
   'split_from',
+  // PARK-MERGE-1A: a hand continue of an auto park keeps the next auto park off while the same wait is open
+  // (lib/autoUnblock.js skipStamp, skipActive).
+  'auto_park_skip',
 ];
 
 const KNOWN = Object.freeze([...new Set([...AUTHOR, ...WRITTEN])]);

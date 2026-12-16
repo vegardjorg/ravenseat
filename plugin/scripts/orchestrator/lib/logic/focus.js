@@ -14,7 +14,7 @@
 
 const { PID_PATTERN, estimate, utcText, isExternalRow, isBatched, openTask, openQuestion } = require('./base.js');
 const { projectFor, projectPaused, projectOverview, withIndex } = require('./projects.js');
-const { blockerParts, blockers, claimConflict, claimConflictParts, locksMode } = require('./conflicts.js');
+const { blockerParts, blockers, claimConflict, claimConflictParts, locksMode, isAutoPark } = require('./conflicts.js');
 const {
   WITHOUT_AREA, OLD_WITHOUT_AREA, FOCUS_REST, FOCUS_MAX_TEXT, areaFor, parseStep, stepMatch, ownStep, parkedNow, rankingContext,
   focusSpace, parseToDate, stepTitle, focusText, focusApplies, focusRanEmpty, focusContinues, focusEndQuestionId,
@@ -974,6 +974,25 @@ function areaOverview(queue, now = Date.now()) {
 }
 
 /**
+ * PARK-MERGE-1A: the `parked.by` names only the queue's own engines write (lib/autoUnblock.js 'auto-unblock', and the
+ * legacy 'autonomy' of lib/autonomyHold.js). A park with one of these labels is an auto park (conflicts.js isAutoPark):
+ * merge, resume and the pulse take it back with no hand step, so no hand path may write one. Compared without case,
+ * spaces, '-' and '_', so "Auto Unblock" or " AUTONOMY " is refused too.
+ */
+const RESERVED_PARK_BY = Object.freeze(['auto-unblock', 'autonomy']);
+const squash = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, '');
+const RESERVED_SQUASHED = new Set(RESERVED_PARK_BY.map(squash));
+
+/** The refusal for a reserved `by` on a hand park (park, edit-many, the board, resolve), or null. */
+function reservedByError(by) {
+  if (!RESERVED_SQUASHED.has(squash(by))) return null;
+  return (
+    `--by ${String(by).trim()} is reserved for the queue's own auto park (${RESERVED_PARK_BY.join(', ')}); ` +
+    'park by hand with your own name, such as --by owner or --by orchestrator'
+  );
+}
+
+/**
  * Parks tasks ("put on hold", queue.mjs park). `waiting` and `proposed` can be parked; a task in `review` is held
  * (REVIEW-HOLD-1, logic/reviewHold.js): the same parked field, the status stays review, nothing else on the task
  * changes, and only the owner or the orchestrator may do it (an agent `by` is refused). `to` (YYYY-MM-DD or
@@ -986,6 +1005,8 @@ function park(queue, ids, { by, reason = null, to = null, now = new Date().toISO
   const nowMs = Date.parse(now);
   const list = [...new Set(ids ?? [])];
   if (!list.length) error.push('park <id> …');
+  const reserved = reservedByError(by);
+  if (reserved) error.push(reserved);
   const who = String(by ?? '').trim() || 'unknown';
   const g = reason == null ? null : String(reason).trim();
   if (g && g.length > FOCUS_MAX_TEXT)
@@ -1048,9 +1069,12 @@ function liftPark(o, now, by) {
 /**
  * Takes tasks off hold (queue.mjs continue). Unknown ids are errors (nothing is changed); one that was not parked is reported.
  * A task held in review is continued only by the owner or the orchestrator (`by`; an agent is refused, all or nothing).
+ * PARK-MERGE-1A: `byHand` (cmdContinue, edit-many and the board's continue; never the engines' own continue) stamps
+ * `auto_park_skip` on an auto park it takes off (lib/autoUnblock.js skipStamp), so the next pulse does not park it again
+ * while the same wait is open (up to 24 h, or until a resume or delivery).
  * @returns {{ error: string[], still?: string[], notParked?: string[], waits?: { id: string, with: string, text: string, soft?: boolean }[] }} (`waits` only when a file is taken; `soft`: AUTO-PARK-2, under locks.mode soft a held review task is continued anyway and is in `still` too)
  */
-function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {}) {
+function proceed(queue, ids, { by = null, now = new Date().toISOString(), byHand = false } = {}) {
   const list = [...new Set(ids ?? [])];
   if (!list.length) return { error: ['continue <id> …'] };
   const tasks = queue.tasks ?? [];
@@ -1071,6 +1095,7 @@ function proceed(queue, ids, { by = null, now = new Date().toISOString() } = {})
       notParked.push(id);
       continue;
     }
+    if (byHand && isAutoPark(o)) o.auto_park_skip = require('../autoUnblock.js').skipStamp(o, queue, now);
     if (o.status === RH.HOLD_STATUS) {
       // A held review task: it stays released (parked, so merges skip it) with the claim asked for; fill claims it
       // again by itself once the owner is done (reclaimReady).
@@ -1167,6 +1192,8 @@ module.exports = {
   focusEndLine,
   setArea,
   areaOverview,
+  RESERVED_PARK_BY,
+  reservedByError,
   park,
   proceed,
   waitsLines,

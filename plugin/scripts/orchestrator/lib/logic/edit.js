@@ -9,7 +9,7 @@
 // Tested in lib/__tests__/queueBulk.test.ts, queuePlan.test.ts and queueTaskEdit.test.ts (through queueLogic.js).
 // =============================================================
 
-const { isExternalRow, round2 } = require('./base.js');
+const { isExternalRow, round2, ACTIVE } = require('./base.js');
 const { projectFor, newRegister } = require('./projects.js');
 const { validateNewField } = require('./validate.js');
 const { FOCUS_MAX_TEXT, rankingContext, ranking, compareRanking, parseToDate, score } = require('./ranking.js');
@@ -47,6 +47,9 @@ const EDIT_MANY_VALUES = [
  */
 function parkedValue(raw, { by, now }) {
   if (raw === null) return { val: null };
+  // PARK-MERGE-1A: the auto park labels are the queue's own (logic/focus.js reservedByError, the one rule park() uses).
+  const reserved = require('./focus.js').reservedByError(by);
+  if (reserved) return { error: `parked: ${reserved}` };
   const who = String(by ?? '').trim() || 'unknown';
   if (raw === true) return { val: { by: who, at: now } };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
@@ -103,6 +106,7 @@ function editMany(queue, input, { by = null, now = new Date().toISOString(), dry
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   const set = new Set();
   const plan = [];
+  const viaContinue = [];
   changes.forEach((e, i) => {
     const name = e?.id ?? `no. ${i + 1}`;
     if (!e || typeof e !== 'object' || Array.isArray(e)) {
@@ -134,7 +138,16 @@ function editMany(queue, input, { by = null, now = new Date().toISOString(), dry
     for (const k of EDIT_MANY_VALUES) if (k in e) values[k] = e[k];
     if ('parked' in e) {
       if (e.parked === true && o.parked) delete values.parked;
-      else {
+      else if (e.parked === null && o.parked && ACTIVE.has(o.status)) {
+        // PARK-MERGE-1A: taking an active task (a held review task, an auto park) off hold goes through the continue
+        // logic (logic/focus.js proceed): the claim check (a file another task holds now gives parked.reclaim, never two
+        // owners), the re-entry marker, and the hand continue's auto_park_skip. Its actor rule is checked here, so the
+        // file stays all or nothing.
+        delete values.parked;
+        viaContinue.push(o.id);
+        const actor = o.status === 'review' ? require('./reviewHold.js').holdActorError(by, queue.tasks) : null;
+        if (actor) error.push(`${e.id}: ${actor}`);
+      } else {
         const p = parkedValue(e.parked, { by, now });
         if (p.error) error.push(`${e.id}: ${p.error}`);
         else {
@@ -202,6 +215,13 @@ function editMany(queue, input, { by = null, now = new Date().toISOString(), dry
       if (v === null) delete o[kk];
       else o[kk] = v;
     }
+  }
+  if (viaContinue.length) {
+    const F = require('./focus.js');
+    const r = F.proceed(queue, viaContinue, { by, now, byHand: true });
+    // The actor rule was checked above, so an error here is not expected; it is named rather than lost.
+    for (const x of r.error ?? []) warnings.push(`continue: ${x}`);
+    warnings.push(...F.waitsLines(r.waits, { tasks: queue.tasks }));
   }
   return {
     error: [],
