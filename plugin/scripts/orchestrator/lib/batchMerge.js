@@ -793,7 +793,9 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       `RED batch tip ${short(packed.head)}${known ? `: ${g.files.length} red test file(s) after the gate's own rerun; ` +
         'searching with only those' : ': the red files are not known; searching with full gate runs'}`,
     );
-    const c = require('./bisect.js').confirmOnBase(findCulprit({
+    // BISECT-BASE-1: the red-files search already ran the files on the base (atBase), so only a full-gate culprit gets
+    // the extra base check; on the files path it would rerun the whole gate for nothing.
+    const found = findCulprit({
       base,
       chain: packed.chain,
       failing: g.files ?? [],
@@ -805,7 +807,8 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       },
       filesOf,
       baseGreen: baseKnownGreen,
-    }), { base, gate, tipFiles: g.files ?? [], memo: baseMemo, log });
+    });
+    const c = known ? found : require('./bisect.js').confirmOnBase(found, { base, gate, tipFiles: g.files ?? [], memo: baseMemo, log });
     if (c.baseChecked) baseKnownGreen = true;
     fileRuns += c.runs;
     gateRuns += c.fullRuns;

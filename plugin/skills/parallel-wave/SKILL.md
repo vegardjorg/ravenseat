@@ -53,7 +53,7 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
   `cd`, Write/Edit and Read for files, no `node -e`).
 - **Commit message from a file:** Write it, then `git commit -F <file> -- <files>`; a multi-line `-m` or `$(...)` raises a dialog and stalls the round.
 - **Background work only via the tool's `run_in_background`,** never `&` or `nohup` in a subshell: a detached process sends no notification, so the loop stops silently.
-- **Long receive/merge/gates waits:** never background the plain call or `--wait <id>` (it exits 75 every 280 s); background only the RUNNING line's `In the background:` command (`--wait <id> --until-done`), one notification when the run ends.
+- **Long receive/merge/gates waits:** never background the plain call or `--wait <id>` (it ends with RUNNING every 280 s, exit 0); background only the RUNNING line's `In the background:` command (`--wait <id> --until-done`), one notification when the run ends.
 - **Stopping a run:** a botched or stale wait-mode run is stopped with `ravenseat run stop <run-id> [--reason "..."]` (the id from the RUNNING line or `status --runs`); never Stop-Process, taskkill or TaskStop on a runner. A receive on a moved tip stops the stale run of the same task by itself (`STOPPED stale run ...`).
 - **No inline `node -e` edits in track worktrees:** use Edit/Write; an inline file write raises a permission dialog on the owner's phone.
 - **Never filter `ravenseat pulse-check` lines** (no `grep`, `head`, `tail`): a filtered-out `STUCK` or delivered line leaves a finished track unreceived.
