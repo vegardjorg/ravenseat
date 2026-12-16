@@ -662,13 +662,13 @@ describe('PARK-REENTRY-1: the re-entry check and sync against a temporary repo',
     );
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({}));
-    const env = {
+    const cliEnv: NodeJS.ProcessEnv = {
       ...cleanEnv(),
       GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid', GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
       QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root,
       QUEUE_TIME_LOG: path.join(data, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'), QUEUE_GIT_VERSION: '',
     };
-    const r = spawnSync(process.execPath, [QUEUE, 'continue', 'A', '--by', 'owner'], { encoding: 'utf8', env, cwd: root, windowsHide: true });
+    const r = spawnSync(process.execPath, [QUEUE, 'continue', 'A', '--by', 'owner'], { encoding: 'utf8', env: cliEnv, cwd: root, windowsHide: true });
     expect(r.stderr ?? '').not.toMatch(/Error/);
     expect(r.stdout).toContain('Off hold: A');
     expect(r.stdout).toMatch(/SYNCED A: 1 file\(s\) from main /);
