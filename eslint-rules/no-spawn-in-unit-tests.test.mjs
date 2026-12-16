@@ -66,6 +66,7 @@ tester.run('no-spawn-in-unit-tests', rule, {
     { code: `/* e2e-ok: */ const x = 1; /* later */\nimport { spawnSync } ${FROM} 'child_process';`, filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'sign', line: 2 }] },
     // The other UNIT_SIGNS move a file to the fork pool too.
     { code: 'process.chdir(dir);', filename: `${LIB}/x.test.mjs`, errors: [{ messageId: 'sign', data: { sign: 'process.chdir' } }] },
+    { code: 'const x = 1;', filename: LIB + '/' + BASELINE[0], options: [{ baseline: BASELINE }], errors: [{ messageId: 'stale', line: 1 }] },
     // A baseline entry covers only its own file.
     { code: 'runNode(["x"]);', filename: `${LIB}/newThing.test.ts`, options: [{ baseline: BASELINE }], errors: [{ messageId: 'sign' }] },
   ],
