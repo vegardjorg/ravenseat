@@ -28,14 +28,14 @@ instead, and the part that does it.
 As a Claude Code plugin (recommended), in the project that uses it (project scope, the recommended default; see
 [Which scope?](#which-scope)). The easiest way: open Claude Code in the project, paste this and let it run the commands
 (it asks first): *"Install the Ravenseat plugin for this project: in this project's folder, run
-`claude plugin marketplace add vegardjorg/ravenseat --scope project` and then
+`claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project` and then
 `claude plugin install ravenseat@ravenseat --scope project`, then `claude plugin marketplace update ravenseat` and
 `claude plugin update ravenseat@ravenseat --scope project`."* Or open a terminal yourself (Windows: Windows key, type
 `PowerShell`, Enter; Mac: Cmd+Space, type `Terminal`, Enter), go to the project's folder (`cd <your project folder>`)
 and run these commands, one at a time:
 
 ```
-claude plugin marketplace add vegardjorg/ravenseat --scope project
+claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project
 ```
 
 ```
@@ -55,10 +55,22 @@ claude plugin update ravenseat@ravenseat --scope project
 Had Ravenseat installed before? `install` says it is already installed and keeps the old version, and `marketplace add`
 does not refresh the copy it already has. Run the two update commands.
 
+The URL line reads only the marketplace file, and Claude Code then fetches only the `plugin/` folder (about 13 MB)
+instead of cloning the whole repository (about 63 MB). The older `claude plugin marketplace add vegardjorg/ravenseat`
+still works and clones it all. The marketplace file names the plugin's source with a fixed `url` and no branch, so:
+- **A fork** edits the `url` in `.claude-plugin/marketplace.json` to its own repository; otherwise it installs
+  upstream's plugin.
+- **A branch or tag add** (`vegardjorg/ravenseat#<ref>`, or the URL of another branch's marketplace file) still
+  installs the plugin from upstream `main`; to try a branch, use a pinned copy (`ravenseat pin-local`) instead.
+- **The update hint** (doctor's "the marketplace clone offers ..." line): after a URL add there is no clone with a
+  `plugin.json`, so it reads a `version` in the marketplace file's plugin entry, or else the newest copy in Claude
+  Code's plugin cache. `claude plugin marketplace update ravenseat` and `claude plugin update` still update as usual.
+
 `marketplace add` adds this repository as a place to get plugins from; `install` installs Ravenseat. It then works in the
 terminal and in the Claude desktop app. `claude plugin list` shows it. After install or update, restart Claude Code in
 a terminal; in the desktop app, start a new session (or restart the app), since a running session keeps the old skills
-and agents. Inside Claude Code in a terminal, `/plugin marketplace add vegardjorg/ravenseat` and
+and agents. Inside Claude Code in a terminal, `/plugin marketplace add
+https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json` and
 `/plugin install ravenseat@ravenseat` do the same (pick "Install for all collaborators on this repository (project
 scope)"); in the desktop app `/plugin` only opens the plugin settings page, so use the terminal there.
 
@@ -76,7 +88,7 @@ where, not which queue you get.
 
 - **Project** is the default here: each project keeps its own version and updates when it is ready, and a project
   without a queue pays nothing (no skill list in context, no hooks starting). `claude plugin marketplace add
-  vegardjorg/ravenseat --scope project` writes the marketplace under `extraKnownMarketplaces` in `.claude/settings.json`
+  <the URL above> --scope project` writes the marketplace under `extraKnownMarketplaces` in `.claude/settings.json`
   and `install --scope project` turns the plugin on there, so a teammate who clones the repository is offered both.
 - **Local** suits a shared repository where your teammates do not use Ravenseat: project scope would commit the choice
   for everyone. Use `--scope local` on both commands.

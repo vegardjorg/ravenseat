@@ -1,0 +1,1 @@
+Changed: The install line adds the marketplace by its raw marketplace.json URL, so only the plugin folder is fetched (about 13 MB instead of 63 MB), and doctor's update hint still names the newer version after such an add.
