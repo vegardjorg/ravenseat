@@ -24,8 +24,30 @@
 
 const CAUSES = ['review-H', 'review-M', 'gate-red', 'gate-infra', 'ownership', 'context', 'unclear'];
 
-/** One finding per line: `H1 …`, `- M2 …`, `**L1** …`, `[H] …`, `HIGH: …`, `- MEDIUM …`. */
-const FINDING_LINE = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?(?:\[(H|M|L)\]|(H|M|L)\d+\b|(HIGH|MEDIUM|LOW)\b)/;
+// A review item id with an optional role prefix (opsBatch review-item): `M1`, `reviewer-security:H2`, `reviewer-gap#1:M1`.
+const FINDING_ID = /^(?:([A-Za-z][\w-]*?)(?:#(\d+))?:)?(H|M|L)(\d+)$/;
+
+/** One finding per line: `H1 …`, `- M2 …`, `**L1** …`, `reviewer-gap#1:M1 …`, `[H] …`, `HIGH: …`, `- MEDIUM …`. */
+const FINDING_LINE =
+  /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?(?:\[(H|M|L)\]|(?:[A-Za-z][\w-]*?(?:#\d+)?:)?(H|M|L)\d+\b|(HIGH|MEDIUM|LOW)\b)/;
+
+/**
+ * A review item id read with its role prefix, or null when it is not one.
+ * @param {unknown} s e.g. `reviewer-gap#1:M1`
+ * @returns {{ id: string, role: string|null, index: number|null, severity: 'H'|'M'|'L', n: number }|null}
+ */
+function parseFindingId(s) {
+  if (typeof s !== 'string') return null;
+  const m = FINDING_ID.exec(s.trim());
+  if (!m) return null;
+  return {
+    id: s.trim(),
+    role: m[1] ?? null,
+    index: m[2] != null ? Number(m[2]) : null,
+    severity: /** @type {'H'|'M'|'L'} */ (m[3]),
+    n: Number(m[4]),
+  };
+}
 
 /**
  * The severity counts in a findings text, or null without text.
@@ -45,7 +67,9 @@ function severityCounts(text) {
 }
 
 // A check that failed because of the machine, not the code: a time-out, a killed run, a tool or file that was missing.
-const INFRA_TAIL = /\b(ENOENT|EBUSY|EPERM|EACCES|EMFILE|ETIMEDOUT|ECONNRESET|heap out of memory|out of memory|spawn \S+ failed|command not found|is not recognized as an internal or external command|TIMEOUT)\b/i;
+// TIMEOUT counts only as a real time-out: a setting such as `timeout 0`, `--timeout 0` or `testTimeout: 30000` (the
+// word followed by a number) is not one (ROUND-CAUSE-REST-1). `testTimeout` has no word boundary before `Timeout`.
+const INFRA_TAIL = /\b(ENOENT|EBUSY|EPERM|EACCES|EMFILE|ETIMEDOUT|ECONNRESET|heap out of memory|out of memory|spawn \S+ failed|command not found|is not recognized as an internal or external command)\b|\bTIMEOUT\b(?!\s*[:=]?\s*\d)/i;
 
 /** Is this red check an infrastructure failure? `check` is { exit, timedOut|timed_out, tail }. */
 function infraFailure(check) {
@@ -182,4 +206,4 @@ function causeLines(summary) {
   return out;
 }
 
-module.exports = { CAUSES, severityCounts, infraFailure, testFailure, inferCause, roundCost, causeSummary, causeLines };
+module.exports = { CAUSES, parseFindingId, severityCounts, infraFailure, testFailure, inferCause, roundCost, causeSummary, causeLines };
