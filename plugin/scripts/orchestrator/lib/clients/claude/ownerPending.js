@@ -149,9 +149,16 @@ function denyReason(p, step) {
   return (
     `OWNER FIRST: ${p.waiting ? 'a queued message (from the owner or a scheduled prompt) is waiting to be read' : 'the owner wrote at ' + p.at + ' and has no answer yet'}` +
     ` ("${quote}"). ${step} waits: ${p.waiting ? 'end this turn so the message comes in, then answer it' : 'answer the owner in plain text first'}.` +
-    ' A queue the owner stopped stays stopped until they say otherwise.'
+    ' A queue the owner stopped stays stopped until they say otherwise.' +
+    // OWNER-FIRST-SETTINGS-1 (owner 16.12): the one allowed next step, then the setting that turns the hold off.
+    ` The one next step: ${p.waiting ? 'end this turn, answer the message in plain text' : 'write the answer to the owner in plain text'}, then run the step once.` +
+    ` ${OWNER_FIRST_LINE}`
   );
 }
+
+/** OWNER-FIRST-SETTINGS-1: the last line of every OWNER-FIRST deny, the default and how to change it. */
+const OWNER_FIRST_LINE =
+  'I held queue steps until you get an answer (ownerFirst.enabled on). To change it: ravenseat settings set ownerFirst.enabled off.';
 
 /**
  * OWNER-ACK (owner 11.12): a message from the owner that has come in (not one still waiting in the input queue) gets
@@ -199,4 +206,4 @@ const ACK_REMIND_LINE =
   'OWNER ACK (remind): this is a message from the owner. Start your answer with one line to the owner: that it is ' +
   'received and what you do with it now (answer, or when). Write it once, before or with your first tool call.';
 
-module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE };
+module.exports = { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE };

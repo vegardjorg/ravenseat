@@ -814,7 +814,8 @@ const PUBLIC_MAX = 47; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
 // SETTINGS-CUT-B2 (bundle B2, round 1): mission.riskFirst, decisionSignals.deleteMin/.bigDiffLines, plans.postCheck,
 // plans.tolerance, shape.nudge and six planChecks keys: 414 -> 402.
-const ROWS_MAX = 403; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2)
+// OWNER-FIRST-SETTINGS-1 (approved 16.12): 403 -> 405 for the internal rows ownerFirst.enabled and ownerQuestions.popup.
+const ROWS_MAX = 405; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -881,6 +882,21 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
       expect(R.rowFor(k), k).toBeTruthy();
       expect(R.isPublic(k), k).toBe(false);
     }
+  });
+});
+
+// OWNER-FIRST-SETTINGS-1 (owner 16.12): the env-only owner-first switch and the popup rule are hidden rows.
+describe('owner-first hidden rows (OWNER-FIRST-SETTINGS-1)', () => {
+  it.each([
+    ['ownerFirst.enabled', true],
+    ['ownerQuestions.popup', false],
+  ])('%s is an internal on/off row of Board and advice, default %s, neither CORE nor TUNABLE', (key, dflt) => {
+    const r = ROWS.find((x) => x.key === key);
+    expect(r).toMatchObject({ category: 'board', type: 'onoff' });
+    expect(standardOf(r as Row)).toBe(dflt);
+    expect(R.isPublic(key)).toBe(false);
+    expect(R.CORE.includes(key)).toBe(false);
+    expect(R.isTunable(key)).toBe(false);
   });
 });
 

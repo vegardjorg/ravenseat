@@ -34,6 +34,8 @@ try {
 // U3 (audit 12.12 P1-1): this hook runs on every tool call of the main session. The owner message and the answer after
 // it sit at the end of the transcript; 256 KB holds many turns. A message further back than that is missed, which fails
 // open (no decision), as a missing transcript does. Was 3 MB, read and parsed on every call.
+// OWNER-FIRST-SETTINGS-1 (owner 16.12): the hold is also off with the hidden row ownerFirst.enabled off (the env var
+// above still works), and AskUserQuestion is denied while the hidden row ownerQuestions.popup is off (the default).
 const TAIL = 256 * 1024;
 
 // A project with queue.config.json AND a queue.json in its data folder (lib/projectRoot.js hasQueue): a project set up
@@ -63,15 +65,41 @@ function projectWithQueue(dir) {
  * the owner's prompt context (hook-context.mjs) and never denies. RAVENSEAT_OWNER_ACK=off|remind|strict|on overrides
  * the file. Read straight from the config file (configHome), no queueConfig.js.
  */
-function ownerAckStrict(project, ackMode) {
-  let value = false;
+function ownerAckStrict(cfg, ackMode) {
+  return ackMode(cfg?.ownerQuestions?.ack ?? false, process.env.RAVENSEAT_OWNER_ACK) === 'strict';
+}
+
+/** The project's queue.config.json as parsed JSON, read once per call; an unreadable file is {} (every default). */
+function readConfig(project) {
   try {
     const file = require('./lib/projectRoot.js').configHome(project).configFile;
-    value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))?.ownerQuestions?.ack;
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) || {};
   } catch {
-    value = false; // error-ignored: an unreadable config keeps the default (off)
+    return {}; // error-ignored: an unreadable config keeps the defaults
   }
-  return ackMode(value, process.env.RAVENSEAT_OWNER_ACK) === 'strict';
+}
+
+/** An on/off value from the file: false, "off", "false" and 0 are off; anything else (or missing) is the default. */
+function onOff(value, dflt) {
+  if (value === undefined || value === null) return dflt;
+  if (value === false || value === 0 || /^(?:off|false|no|0)$/i.test(String(value))) return false;
+  return true;
+}
+
+/**
+ * OWNER-FIRST-SETTINGS-1 (owner 16.12, rule of 09.12: questions go in chat; a popup only after a yes there): the hidden
+ * row ownerQuestions.popup (off by default). Off, an AskUserQuestion in a queue project's main session is denied with
+ * this reason, whatever ownerQuestions.mode says (review M1). ownerFirst.enabled off turns the owner-first rules off,
+ * so it lets the popup through as well.
+ */
+const POPUP_REASON =
+  'OWNER QUESTIONS IN CHAT: no popup. Ask in chat instead: the question in plain text with its context and ' +
+  '"Recommend: X, because Y", then end the turn and wait for the owner\'s answer. ' +
+  'I asked in chat instead of a popup by default (ownerQuestions.popup off). To change it: ravenseat settings set ownerQuestions.popup on.';
+
+/** True when the popup may run: ownerQuestions.popup on, or ownerFirst.enabled off. */
+function popupAllowed(cfg) {
+  return onOff(cfg?.ownerQuestions?.popup, false) || !onOff(cfg?.ownerFirst?.enabled, true);
 }
 
 function readTail(file) {
@@ -92,21 +120,29 @@ function readTail(file) {
  * (lib/clients/claude/hookInput.js read), or null for no decision. hook-push-guard.mjs runs it in its own process for
  * Bash, PowerShell and Monitor, so this hook's own entry needs only the tools the push guard does not see (all others).
  * May write the OWNER-ACK mark (once per owner message), as the hook always did; a mark it cannot write is one stderr
- * line and no decision. Off with RAVENSEAT_OWNER_FIRST=off.
+ * line and no decision. The queue-step hold is off with ownerFirst.enabled off (OWNER-FIRST-SETTINGS-1) or
+ * RAVENSEAT_OWNER_FIRST=off (which also turns OWNER-ACK off, as before). An AskUserQuestion is denied with
+ * ownerQuestions.popup off (the default); that rule needs no transcript and has its own switch.
  * @param {object | null} p
- * @returns {{ reason: string, rule: 'owner-first' | 'owner-ack' } | null}
+ * @returns {{ reason: string, rule: string } | null}
  */
 export function ownerFirstDeny(p) {
-  if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
   if (!p || !p.tool || !p.agent || p.agent.id || p.agent.type) return null; // a subagent: the owner talks to the main session
-  const project = p.transcript ? projectWithQueue(p.cwd) : null;
+  const popup = p.tool.name === 'AskUserQuestion';
+  if (!popup && process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
+  const project = p.transcript || popup ? projectWithQueue(p.cwd) : null;
   if (!project) return null;
+  const cfg = readConfig(project);
+  if (popup && !popupAllowed(cfg)) return { reason: POPUP_REASON, rule: 'owner-popup' };
+  if (!p.transcript || process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
   const { ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode } = require('./lib/clients/claude/ownerPending.js');
   const input = p.tool.input || {};
   let step = null;
-  if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
+  // ownerFirst.enabled off: no queue step is held (OWNER-ACK keeps its own setting).
+  if (!onOff(cfg?.ownerFirst?.enabled, true)) step = null;
+  else if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? `Starting ${input.subagent_type}` : null;
   else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = isQueueStep(input.command);
-  const ack = ownerAckStrict(project, ackMode);
+  const ack = ownerAckStrict(cfg, ackMode);
   if (!step && !ack) return null;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return null;
@@ -131,7 +167,6 @@ export function ownerFirstDeny(p) {
 }
 
 function main(raw) {
-  if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return;
   // The payload and the transcript through the Claude Code adapter (lib/clients/claude: hookInput.js, ownerPending.js).
   const H = require('./lib/clients/claude/hookInput.js');
   const p = H.read(JSON.parse(String(raw || '{}').replace(/^\uFEFF/, '')));
