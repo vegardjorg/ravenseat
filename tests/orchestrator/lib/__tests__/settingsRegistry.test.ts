@@ -149,10 +149,10 @@ describe('every row is complete', () => {
       expect(cat(k), k).toBe('tests');
     for (const k of ['checksPanel.mode', 'checksPanel.marker', 'gates.fromKnownBugs', 'inspection.mode', 'learning.proposals', 'learning.idleGuardDays'])
       expect(cat(k), k).toBe('learning');
-    for (const k of ['scopeNotes.reuse', 'scopeNotes.driftWarn', 'catalog.doctor', 'catalog.planLinks', 'catalog.gateAfter'])
+    for (const k of ['scopeNotes.drift', 'scopeNotes.driftWarn', 'catalog.index', 'catalog.checks', 'catalog.captureAnswers'])
       expect(cat(k), k).toBe('scope');
     for (const k of ['gates.quick', 'baseGate.enabled', 'gateEvidence.mode', 'fixPlateau']) expect(cat(k), k).toBe('gates');
-    for (const k of ['helpers', 'reviewers', 'triage.agentAdded', 'review.catchableBy']) expect(cat(k), k).toBe('review');
+    for (const k of ['helpers', 'reviewers', 'planReview.mode', 'review.catchableBy']) expect(cat(k), k).toBe('review');
     for (const k of ['protectedPaths', 'gitSurface', 'controlFiles.guard', 'readGuard.blockLines', 'reads.mode', 'hotspots'])
       expect(cat(k), k).toBe('files');
     for (const k of ['secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'agentGuard.enabled', 'agentPushBlock.enabled'])
@@ -202,7 +202,7 @@ describe('every row is complete', () => {
     const level = (k: string) => (ROWS.find((x) => x.key === k) as Row).level;
     for (const k of ['productionBranch', 'baseGate.timeoutSec', 'deployCommands', 'migrations.folder', 'push.pr', 'ownerQuestions.mode', 'communication.mode'])
       expect(level(k), k).toBe('basic');
-    for (const k of ['projectName', 'scopeNotes.newFolders', 'scopeNotes.dependencies', 'scopeNotes.drift', 'checksPanel.marker', 'plans.inboxTriage'])
+    for (const k of ['projectName', 'scopeNotes.ignoreNames', 'scopeNotes.drift', 'checksPanel.marker', 'plans.inboxTriage'])
       expect(level(k), k).toBe('advanced');
     expect(ROWS.filter((r) => r.level === 'basic').length).toBeLessThanOrEqual(24);
   });
@@ -391,7 +391,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
 
   it('the dependencies of finding M3, read in the code, are data', () => {
     const req = (key: string) => reqOf(byKey.get(key));
-    expect(req('catalog.gateAfter')).toEqual(['learning.proposals', 'catalog.checks']);
     expect(req('catalog.checkStop')).toEqual(['catalog.checks']);
     expect(req('scopeNotes.driftGapFiles')).toEqual(['scopeNotes.driftGap']);
     expect(req('scopeNotes.driftGapShare')).toEqual(['scopeNotes.driftGap']);
@@ -436,10 +435,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['push.prepushRequired', ['push.ciProof']],
       ...one('migrations.folder', 'migrations.filePattern', 'migrations.blockSize', 'migrations.pushTimeoutSec'),
       ...one('proposals.autoAccept.enabled', 'proposals.autoAccept.classes', 'proposals.autoAccept.maxEstimateMin', 'proposals.autoAccept.maxValue'),
-      ['scopeNotes.folderDepth', ['scopeNotes.newFolders']],
       ...one('scopeNotes.driftGap', 'scopeNotes.driftGapFiles', 'scopeNotes.driftGapShare'),
       ['catalog.checkStop', ['catalog.checks']],
-      ['catalog.gateAfter', ['learning.proposals', 'catalog.checks']],
       ...one('features.plans', 'features.plans.legal', 'features.plans.launch', 'features.plans.documents'),
       ...one('loadGuard.adaptive', 'loadGuard.minSlots', 'loadGuard.allSlotsFreeMemoryPct', 'loadGuard.allSlotsCpuPct', 'loadGuard.minSlotsCpuPct'),
       ...one('gateQueue.enabled', 'gateQueue.slots', 'gateQueue.heavyAfterSec', 'gateQueue.agingMin', 'gateQueue.staleMin', 'gateQueue.maxWaitMin'),
@@ -450,9 +447,10 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    // SETTINGS-CUT-B2: 72 -> 70, the two retired decisionSignals thresholds.
-    expect(pinned).toHaveLength(70);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(70);
+    // SETTINGS-CUT-B2: 72 -> 70, the two retired decisionSignals thresholds; the rest: 70 -> 68 (scopeNotes.folderDepth,
+    // catalog.gateAfter).
+    expect(pinned).toHaveLength(68);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(68);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
   });
 });
@@ -817,7 +815,9 @@ const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // plans.tolerance, shape.nudge and six planChecks keys: 414 -> 402.
 // OWNER-FIRST-SETTINGS-1 (approved 16.12): 403 -> 405 for the internal rows ownerFirst.enabled and ownerQuestions.popup.
 // GUARD-RETIRE-B5b: the cost guard's two rows (mode and factor) left: 405 -> 403.
-const ROWS_MAX = 404; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2)
+// SETTINGS-CUT-B2-REST (bundle B2, the rest): 4 scopeNotes, 8 catalog, notBuilding.match, mission.toolCatalog and the
+// four triage rule keys: 404 -> 386.
+const ROWS_MAX = 386; // +1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -834,7 +834,7 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    expect(retired.length).toBe(76);
+    expect(retired.length).toBe(94);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>

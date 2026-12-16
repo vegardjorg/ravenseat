@@ -302,13 +302,14 @@ describe('the gate proposal for a rule that keeps being broken', () => {
 });
 
 describe('settings and catalog check', () => {
-  it('checks on, checkStop off, gateAfter 3, and checked for shape', () => {
-    expect(QC.STANDARD.catalog).toMatchObject({ checks: true, checkStop: false, gateAfter: 3 });
+  // SETTINGS-CUT-B2-REST: catalog.gateAfter is retired and fixed at 3; a leftover value is ignored, no shape error.
+  it('checks on, checkStop off, gateAfter fixed at 3, and checked for shape', () => {
+    expect(QC.STANDARD.catalog).toMatchObject({ checks: true, checkStop: false });
+    expect(QC.STANDARD.catalog.gateAfter).toBeUndefined();
     expect(C.setupOf({})).toMatchObject({ checks: true, checkStop: false, gateAfter: 3 });
     expect(C.setupProblems({ checkStop: 'yes' })).toEqual(['catalog.checkStop must be true or false']);
-    expect(C.setupProblems({ gateAfter: 1 })).toEqual(['catalog.gateAfter must be a whole number from 2 to 20']);
-    expect(C.setupOf({ catalog: { gateAfter: 1 } }).gateAfter).toBe(3);
-    expect(C.setupOf({ catalog: { gateAfter: 5 } }).gateAfter).toBe(5);
+    expect(C.setupProblems({ gateAfter: 1 })).toEqual([]);
+    expect(C.setupOf({ catalog: { gateAfter: 5 } }).gateAfter).toBe(3);
   });
 
   it('catalog check warns when a rule already hits lines in the tree, not in tests or other folders', () => {

@@ -3,7 +3,7 @@
 //
 //   notBuildingLines(items)   the INFO lines for new proposals ({ id, text }) against the main tree's catalog: `add`,
 //                             `receive` (the proposals a track added) and `plan capture` print them. Advice only:
-//                             never a stop, never an exit code, and nothing with notBuilding.match off or no catalog
+//                             never a stop, never an exit code, and nothing without a catalog
 //   keepRefused(what)         dies before anything changes when a --keep cannot be done (catalog.captureAnswers off,
 //                             a track worktree), the same refusal as `resolve --keep` (roadmap 0z Z-A)
 //   keepAsNotBuilding(...)    writes a proposed not-building draft (cancel --keep, checks dismiss --keep, the board's
@@ -17,7 +17,7 @@
 // cli/checks.mjs (checks dismiss), cli/doctor.mjs. Tested in: __tests__/notBuildingFlow.test.ts.
 // =============================================================
 
-import { CLI, CONFIG, MAIN_TREE, require } from './context.mjs';
+import { CLI, MAIN_TREE, require } from './context.mjs';
 import { captureOn, catalogDir, notFromTrack, readLedger, writeProposal } from './catalog.mjs';
 
 const C = require('./lib/catalog.js');
@@ -32,8 +32,8 @@ function mainCatalog() {
 /** The INFO lines for new proposals; [] on any trouble (advice must never break the command that prints it). */
 export function notBuildingLines(items) {
   try {
-    const setup = NB.setupOf(CONFIG);
-    if (!setup.match || !items?.length) return [];
+    const setup = NB.setupOf();
+    if (!items?.length) return [];
     const m = mainCatalog();
     return m ? NB.lines(m.cat, m.ledger, items, { setup, cli: CLI }) : [];
   } catch {
@@ -73,9 +73,8 @@ export function remarkReason(remark) {
   return r || null;
 }
 
-/** Doctor's row (lib/notBuilding.js doctorRows); [] without a catalog or with notBuilding.match off. */
+/** Doctor's row (lib/notBuilding.js doctorRows); [] without a catalog. */
 export function doctorNotBuilding() {
-  if (!NB.setupOf(CONFIG).match) return [];
   const m = mainCatalog();
   return m ? NB.doctorRows(NB.entries(m.cat, m.ledger), { cli: CLI }) : [];
 }

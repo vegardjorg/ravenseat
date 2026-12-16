@@ -9,8 +9,8 @@
 // owner's accept in the data folder, and a status set to accepted by hand is unconfirmed until the owner accepts it;
 // the push guard lets a queue agent read the catalog and nothing else, and the write guard keeps it off the record;
 // (5) the Checks tab offers the catalog card for a known stack until the folder exists; (6) doctor names a catalog
-// error as WARN while catalog.doctor is on, and not when it is off; (7) plan new warns about a link to a choice the
-// catalog does not have while catalog.planLinks is on.
+// error as WARN; (7) plan new warns about a link to a choice the catalog does not have (both always on since
+// SETTINGS-CUT-B2-REST retired catalog.doctor and catalog.planLinks).
 // Runs queue.mjs against a temporary repo and queue folder. Never the main repo or the real queue.
 //
 // TEST-CONSOL-1: the catalog's life (no catalog -> init -> check -> show -> propose -> accept -> supersede) is a chain of
@@ -342,7 +342,7 @@ describe('a catalog from none to accepted and superseded: check, show, propose, 
     expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+superseded/);
   });
 
-  it('plan new warns about a link to a choice the catalog does not have while catalog.planLinks is on', () => {
+  it('plan new warns about a link to a choice the catalog does not have (always on since SETTINGS-CUT-B2-REST)', () => {
     const entry = (id: string, decisions: string[]) => {
       const f = path.join(p.folder, `${id}.json`);
       fs.writeFileSync(f, JSON.stringify({ id, title: id, project: 'p', priority: 'later', priority_reason: 'Later: no deadline.', maturity: 'idea', decisions }));
@@ -354,8 +354,6 @@ describe('a catalog from none to accepted and superseded: check, show, propose, 
     const unknown = entry('PL-TWO', ['D-0042']);
     expect(unknown.code, unknown.all).toBe(0);
     expect(unknown.all).toMatch(/decision D-0042 is not in docs\/queue\/catalog/);
-    p.setConfig({ catalog: { planLinks: false } });
-    expect(entry('PL-THREE', ['D-0043']).all).not.toMatch(/is not in docs\/queue\/catalog/);
   });
 });
 
@@ -376,14 +374,12 @@ describe('a choice accepted by hand, doctor, and catalog propose', () => {
     expect(p.run(['catalog', 'show']).out).toMatch(/D-0001\s+unconfirmed/);
   });
 
-  it('doctor names a catalog error as WARN while catalog.doctor is on, and not when it is off', () => {
+  // SETTINGS-CUT-B2-REST: catalog.doctor is retired, so the row is always there; the off case left with the setting.
+  it('doctor names a catalog error as WARN', () => {
     // Only the catalog check runs (QUEUE_DOCTOR_CHECKS): the row is all this test reads.
     const rows = () =>
       JSON.parse(p.run(['doctor', '--json', '--all'], p.repo, { QUEUE_DOCTOR_CHECKS: 'catalog' }).out).checks.filter((c: { name: string }) => c.name === 'catalog');
     expect(rows()).toEqual([expect.objectContaining({ status: 'WARN', message: expect.stringMatching(/D-0001 says accepted/) })]);
-    p.setConfig({ catalog: { doctor: false } });
-    expect(rows()).toEqual([]);
-    p.setConfig({});
   });
 
   it('the owner accept confirms it, and an invariant changed after the accept is unconfirmed again', () => {

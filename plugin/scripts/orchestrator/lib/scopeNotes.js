@@ -10,14 +10,15 @@
 // plan (plans/scope-drift-dry-katalog-2026-11-15.md, owner decision 16.11: these four facts are on by default, also in
 // lite, since they are only NOTE lines).
 //
-// The four parts (each with its own switch, scopeNotes.<part>):
+// The four parts (reuse, newFolders and dependencies always on, folderDepth 2, since SETTINGS-CUT-B2; drift has its own
+// switch, scopeNotes.drift):
 //   reuse         V1. A name the diff DEFINES on an added line (JS/TS only: a top-level function, a const/let/var
 //                 holding a function, a class, an `exports.x =`, an entry of a `module.exports = { ... }` block) that
 //                 the base already defines in another file. The caller looks it up (`git grep -w` on the merge base);
 //                 only hits that define the name count, never a use. Test files, names the diff also removes (a move)
 //                 and the ignore list (BUILTIN_IGNORE plus scopeNotes.ignoreNames) are skipped. At most MAX_NAMES
 //                 names, all in one look-up.
-//   newFolders    V2. An added (or renamed-in) file in a folder at depth 1..folderDepth that the base does not have.
+//   newFolders    V2. An added (or renamed-in) file in a folder at depth 1..2 that the base does not have.
 //                 Only the shallowest new folder of a path is named.
 //   dependencies  V3. A dependency added to a manifest (package.json, requirements*.txt, pyproject.toml, Cargo.toml,
 //                 go.mod; lib/manifests.js reads them) whose purpose group in
@@ -60,7 +61,10 @@ const DEFAULTS = Object.freeze({
   driftGapShare: 40,
   driftWarn: false,
 });
-const ONOFF = ['reuse', 'newFolders', 'dependencies', 'drift', 'driftGap', 'driftWarn'];
+/** The switches that are still settings (reuse, newFolders, dependencies and folderDepth are fixed since SETTINGS-CUT-B2). */
+const ONOFF = ['drift', 'driftGap', 'driftWarn'];
+/** The parts that are always on; a leftover value in queue.config.json changes nothing (RETIRED_SETTINGS). */
+const FIXED = Object.freeze({ reuse: true, newFolders: true, dependencies: true, folderDepth: 2 });
 /** The numbers of V6 and their range: files outside (1 to 100) and the share in percent that must be passed (1 to 99). */
 const RANGES = Object.freeze({ driftGapFiles: [1, 100], driftGapShare: [1, 99] });
 const inRange = (k, v) => Number.isInteger(v) && v >= RANGES[k][0] && v <= RANGES[k][1];
@@ -96,10 +100,9 @@ const escape = (s) => s.replace(/[$]/g, '\\$');
 /** The setup from config().scopeNotes; a value of the wrong type is the default. */
 function setupOf(cfg) {
   const own = isObject(cfg?.scopeNotes) ? cfg.scopeNotes : {};
-  const out = {};
+  const out = { ...FIXED };
   for (const k of ONOFF) out[k] = typeof own[k] === 'boolean' ? own[k] : DEFAULTS[k];
   out.ignoreNames = Array.isArray(own.ignoreNames) ? own.ignoreNames.filter((n) => typeof n === 'string' && n.trim()) : [];
-  out.folderDepth = [1, 2, 3].includes(own.folderDepth) ? own.folderDepth : DEFAULTS.folderDepth;
   for (const k of Object.keys(RANGES)) out[k] = inRange(k, own[k]) ? own[k] : DEFAULTS[k];
   return out;
 }
@@ -112,7 +115,6 @@ function setupProblems(own) {
   for (const k of ONOFF) if (own[k] !== undefined && typeof own[k] !== 'boolean') out.push(`scopeNotes.${k} must be true or false`);
   if (own.ignoreNames !== undefined && !(Array.isArray(own.ignoreNames) && own.ignoreNames.every((n) => typeof n === 'string')))
     out.push('scopeNotes.ignoreNames must be a list of names');
-  if (own.folderDepth !== undefined && ![1, 2, 3].includes(own.folderDepth)) out.push('scopeNotes.folderDepth must be 1, 2 or 3');
   for (const k of Object.keys(RANGES))
     if (own[k] !== undefined && !inRange(k, own[k])) out.push(`scopeNotes.${k} must be a whole number from ${RANGES[k][0]} to ${RANGES[k][1]}`);
   return out;

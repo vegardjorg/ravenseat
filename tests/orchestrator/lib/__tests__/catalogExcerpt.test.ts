@@ -7,8 +7,8 @@
 // choice the owner accepted (with the record) is binding, a proposed or unconfirmed one is marked as a suggestion; (3) a
 // task that names no files gets the accepted choices for the whole project only, never the proposed ones; (4) the cap: the text stays within
 // the token cap, accepted choices are kept before the reuse rows, and the heading says how many tokens it used and what
-// was cut; (5) nothing relevant, or no catalog, gives no block at all; (6) the settings (catalog.missionExcerpt,
-// catalog.reviewExcerpt, catalog.excerptTokens) and that off gives nothing; (7) the track block and the review package
+// was cut; (5) nothing relevant, or no catalog, gives no block at all; (6) the excerpt is always on at 1500 tokens
+// (catalog.missionExcerpt, .reviewExcerpt and .excerptTokens are retired since SETTINGS-CUT-B2-REST); (7) the track block and the review package
 // carry the excerpt, and the reviewer agents have the point that checks the delivery against it (V9).
 // Pure, except the temporary folder forTask reads.
 // =============================================================
@@ -228,18 +228,15 @@ describe('the cap and the measurement line', () => {
 });
 
 describe('the settings', () => {
-  it('catalog.missionExcerpt and catalog.reviewExcerpt are on and the cap is 1500 tokens by default', () => {
-    expect(QC.STANDARD.catalog).toEqual({ doctor: true, planLinks: true, missionExcerpt: true, reviewExcerpt: true, excerptTokens: 1500, index: false, checks: true, checkStop: false, gateAfter: 3, captureAnswers: 'explicit', stackFacts: true, depsExcerpt: true });
+  // SETTINGS-CUT-B2-REST: catalog.missionExcerpt, .reviewExcerpt and .excerptTokens are retired: always on, 1500 tokens.
+  it('the excerpt is always on in the mission and the review package, capped at 1500 tokens', () => {
     expect(C.setupOf({})).toEqual({ doctor: true, planLinks: true, missionExcerpt: true, reviewExcerpt: true, excerptTokens: 1500, index: false, checks: true, checkStop: false, gateAfter: 3, captureAnswers: 'explicit', stackFacts: true, depsExcerpt: true });
-    expect(C.setupOf({ catalog: { excerptTokens: 800, missionExcerpt: false } })).toMatchObject({ excerptTokens: 800, missionExcerpt: false });
-    // A broken value reads as its default.
-    expect(C.setupOf({ catalog: { excerptTokens: 'many' } }).excerptTokens).toBe(1500);
-    expect(C.setupProblems({ excerptTokens: 50 })).toEqual(['catalog.excerptTokens must be a whole number from 200 to 6000']);
-    expect(C.setupProblems({ excerptTokens: 2000, reviewExcerpt: false })).toEqual([]);
-    expect(C.setupProblems({ missionExcerpt: 'yes' })).toEqual(['catalog.missionExcerpt must be true or false']);
+    // A leftover value is ignored and is no shape error.
+    expect(C.setupOf({ catalog: { excerptTokens: 800, missionExcerpt: false } })).toMatchObject({ excerptTokens: 1500, missionExcerpt: true });
+    expect(C.setupProblems({ excerptTokens: 50, missionExcerpt: 'yes', reviewExcerpt: false })).toEqual([]);
   });
 
-  it('forTask reads the catalog and the owner record from the folders, and gives nothing when the setting is off', () => {
+  it('forTask reads the catalog and the owner record from the folders, and ignores a leftover off', () => {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-excerpt-')));
     temporary.push(root);
     const dir = path.join(root, 'docs', 'queue', 'catalog');
@@ -254,8 +251,8 @@ describe('the settings', () => {
     const on = X.forTask(task(), { which: 'mission', root, dataFolder: data, config: {} });
     expect(on.lines.join('\n')).toContain('Design choices that hold');
     expect(on.lines.join('\n')).toContain('D-0001');
-    expect(X.forTask(task(), { which: 'mission', root, dataFolder: data, config: { catalog: { missionExcerpt: false } } })).toBeNull();
-    expect(X.forTask(task(), { which: 'review', root, dataFolder: data, config: { catalog: { reviewExcerpt: false } } })).toBeNull();
+    expect(X.forTask(task(), { which: 'mission', root, dataFolder: data, config: { catalog: { missionExcerpt: false } } })).not.toBeNull();
+    expect(X.forTask(task(), { which: 'review', root, dataFolder: data, config: { catalog: { reviewExcerpt: false } } })).not.toBeNull();
     // Without the record, the same choice is only a suggestion.
     const noRecord = X.forTask(task(), { which: 'mission', root, dataFolder: path.join(root, 'none'), config: {} });
     expect(noRecord.lines.join('\n')).not.toContain('Design choices that hold');

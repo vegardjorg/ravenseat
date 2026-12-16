@@ -6,9 +6,9 @@
 // shallowest new folder (depth 1 or 2) only for added files; (3) V3 reads the purpose table as data, each example in it
 // behaves, and a new dependency with the same purpose as one the manifest already has is named (a version bump is not);
 // (4) V5 says how many changed files lie outside owned_files, shared_patch and reads, and in which folders, and a task
-// without ownership gets the folder count instead; (5) every part has its own switch, all on by default, and the output
-// is NOTE lines and a package section, never a stop; (6) `receive` prints the lines and writes the "Reuse and scope"
-// section, and the switches turn them off. The receive block runs queue.mjs against a temporary queue and git repo, as
+// without ownership gets the folder count instead; (5) every part is on (reuse, new folders and dependencies are fixed since
+// SETTINGS-CUT-B2-REST, drift is a setting), and the output is NOTE lines and a package section, never a stop;
+// (6) `receive` prints the lines and writes the "Reuse and scope" section. The receive block runs queue.mjs against a temporary queue and git repo, as
 // testWeakening.test.ts does. Never the main repo or the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -49,16 +49,16 @@ const changedFile = (file: string, body: string[], header = '') => {
 };
 
 describe('the setup', () => {
-  it('every part is on by default, and STANDARD holds the same', () => {
+  // SETTINGS-CUT-B2-REST: reuse, newFolders, dependencies and folderDepth are retired: always on, depth 2.
+  it('every part is on by default, and STANDARD holds the settings that are left', () => {
     // The four facts on; the opt-in guards on top of drift (V6 driftGap, V7 driftWarn, bolk B7) off.
-    const standard = { reuse: true, newFolders: true, dependencies: true, drift: true, ignoreNames: [], folderDepth: 2,
-      driftGap: false, driftGapFiles: 4, driftGapShare: 40, driftWarn: false };
-    expect(SN.setupOf({})).toEqual(standard);
-    expect(QC.STANDARD.scopeNotes).toEqual(standard);
+    const settings = { drift: true, ignoreNames: [], driftGap: false, driftGapFiles: 4, driftGapShare: 40, driftWarn: false };
+    expect(SN.setupOf({})).toEqual({ reuse: true, newFolders: true, dependencies: true, folderDepth: 2, ...settings });
+    expect(QC.STANDARD.scopeNotes).toEqual(settings);
   });
-  it('each part has its own switch; a wrong type is the default', () => {
+  it('a wrong type is the default, and a leftover retired key is ignored', () => {
     const s = SN.setupOf({ scopeNotes: { reuse: false, drift: 'no', folderDepth: 0, ignoreNames: ['norm', 3] } });
-    expect(s.reuse).toBe(false);
+    expect(s.reuse).toBe(true);
     expect(s.drift).toBe(true);
     expect(s.folderDepth).toBe(2);
     expect(s.ignoreNames).toEqual(['norm']);
@@ -67,10 +67,9 @@ describe('the setup', () => {
     expect(SN.setupProblems(undefined)).toEqual([]);
     expect(SN.setupProblems({})).toEqual([]);
     expect(SN.setupProblems('on')).toEqual(['scopeNotes must be an object']);
-    expect(SN.setupProblems({ reuse: 'yes', folderDepth: 9, ignoreNames: 'x' })).toEqual([
-      'scopeNotes.reuse must be true or false',
+    expect(SN.setupProblems({ reuse: 'yes', folderDepth: 9, drift: 'yes', ignoreNames: 'x' })).toEqual([
+      'scopeNotes.drift must be true or false',
       'scopeNotes.ignoreNames must be a list of names',
-      'scopeNotes.folderDepth must be 1, 2 or 3',
     ]);
   });
 });
@@ -338,8 +337,9 @@ describe('the lines and the package section', () => {
     expect(SN.noteLines(clean, { id: 'A' })).toEqual([]);
     expect(SN.packageSection(clean).join('\n')).toContain('None found (checked: reuse, new folders, dependencies, drift).');
   });
-  it('each switch turns its part off, and all off gives no section', () => {
-    const off = SN.setupOf({ scopeNotes: { reuse: false, newFolders: false, dependencies: false, drift: false } });
+  // The parts are fixed in setupOf since SETTINGS-CUT-B2-REST; assess still reads each part from the setup it is given.
+  it('each part of the setup turns its part off, and all off gives no section', () => {
+    const off = { ...SN.setupOf({}), reuse: false, newFolders: false, dependencies: false, drift: false };
     const r = SN.assess({ diff, changedPaths, task, setup: off, io });
     expect(SN.noteLines(r, { id: 'A' })).toEqual([]);
     expect(SN.packageSection(r)).toBeNull();
@@ -379,7 +379,7 @@ describe('the lines and the package section', () => {
     expect(section).toContain('- drift: 1 of 2 changed files is outside owned_files, shared_patch and reads');
   });
   it('M4: a single fact stays its full line, none gives no line, a task without files gets the folder count', () => {
-    const off = SN.setupOf({ scopeNotes: { reuse: false, newFolders: false, dependencies: false, drift: false } });
+    const off = { ...SN.setupOf({}), reuse: false, newFolders: false, dependencies: false, drift: false };
     const onlyDrift = SN.assess({ diff, changedPaths, task, setup: { ...off, drift: true }, io });
     expect(SN.receiveLines(onlyDrift, { id: 'A' })).toEqual(SN.noteLines(onlyDrift, { id: 'A' }));
     expect(SN.receiveLines(onlyDrift, { id: 'A' })).toHaveLength(1);
@@ -519,13 +519,5 @@ describe('queue.mjs receive with the scope notes', () => {
     expect(m.pkg).toContain('## Reuse and scope');
     expect(m.pkg).toContain('- reuse: `isObject` (new in `newmod/b.js`) is already defined in `lib/a.js:2`');
   });
-  it('the switches turn the lines and the section off', () => {
-    const m = setup({ scopeNotes: { reuse: false, newFolders: false, dependencies: false, drift: false } });
-    expect(m.code).toBe(0);
-    expect(m.out).not.toContain('NOTE reuse');
-    expect(m.out).not.toContain('NOTE drift');
-    expect(m.out).not.toContain('NOTE scope');
-    expect(m.pkg).not.toContain('## Reuse and scope');
-    expect(m.pkg).toContain('# Review package A');
-  });
+  // SETTINGS-CUT-B2-REST: the receive toggle test left with scopeNotes.reuse, .newFolders and .dependencies.
 });

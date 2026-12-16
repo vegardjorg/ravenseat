@@ -54,10 +54,9 @@ if (!templateFile) {
   process.exit(1);
 }
 const template = fs.readFileSync(templateFile, 'utf8');
-// tc1 (mission.toolCatalog, default on): the tools a track can run in this project, read from the main tree's
-// package.json and node_modules/.bin. A missing or broken file gives fewer lines, never an error.
+// tc1 (always on since SETTINGS-CUT-B2, mission.toolCatalog retired): the tools a track can run in this project, read
+// from the main tree's package.json and node_modules/.bin. A missing or broken file gives fewer lines, never an error.
 function readTools() {
-  if (K.mission?.toolCatalog === false) return '';
   let pkg = null;
   try {
     pkg = JSON.parse(fs.readFileSync(path.join(K.root, 'package.json'), 'utf8'));

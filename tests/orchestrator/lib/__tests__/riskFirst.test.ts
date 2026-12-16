@@ -50,7 +50,8 @@ describe('riskFirst block in the mission', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const K = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
     expect(K.retiredSettings({ mission: { riskFirst: false } }).map((r: { key: string }) => r.key)).toEqual(['mission.riskFirst']);
-    expect('riskFirst' in K.STANDARD.mission).toBe(false);
+    // SETTINGS-CUT-B2-REST: mission.toolCatalog is retired too, so STANDARD has no mission object at all.
+    expect(K.STANDARD.mission?.riskFirst).toBeUndefined();
   });
 
   it('left out, the zones are read from disk (none here)', () => {

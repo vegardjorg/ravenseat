@@ -249,15 +249,19 @@ describe('the owner lock', () => {
 });
 
 describe('settings, protected path and plan links', () => {
-  it('catalog.doctor and catalog.planLinks are on by default and checked for shape', () => {
-    // The excerpt settings of bolk B4 are locked in catalogExcerpt.test.ts.
-    expect(QC.STANDARD.catalog).toMatchObject({ doctor: true, planLinks: true });
+  // SETTINGS-CUT-B2-REST: catalog.doctor, .planLinks and the other fixed parts are retired; a leftover value is no
+  // shape error and is read as the default.
+  it('the retired catalog parts are fixed, the rest is checked for shape', () => {
+    expect(QC.STANDARD.catalog).toEqual({ index: false, checks: true, checkStop: false, captureAnswers: 'explicit' });
     expect(C.setupProblems(undefined)).toEqual([]);
-    expect(C.setupProblems({ doctor: 'yes' })).toEqual(['catalog.doctor must be true or false']);
+    expect(C.setupProblems({ doctor: 'yes', planLinks: false })).toEqual([]);
+    expect(C.setupOf({ catalog: { doctor: false, planLinks: false } })).toMatchObject({ doctor: true, planLinks: true });
+    expect(C.setupProblems({ checks: 'yes' })).toEqual(['catalog.checks must be true or false']);
     expect(C.setupProblems([])).toEqual(['catalog must be an object']);
     expect(C.setupProblems({ other: true })).toEqual([
-      'catalog.other is not a catalog setting (doctor, planLinks, missionExcerpt, reviewExcerpt, excerptTokens, index, checks, checkStop, gateAfter, captureAnswers, stackFacts, depsExcerpt)',
+      'catalog.other is not a catalog setting (index, checks, checkStop, captureAnswers)',
     ]);
+    expect(Object.keys(QC.RETIRED_SETTINGS)).toEqual(expect.arrayContaining(['catalog.doctor', 'catalog.planLinks']));
   });
 
   it('docs/queue/catalog/ is a protected path by default', () => {

@@ -516,20 +516,18 @@ const STANDARD = Object.freeze({
     triage: { enabled: true },
   },
   // Intake triage (lib/queueTriage.js, the `triage` helper): before `fill` starts a task that was added or last edited
-  // minAgeDays ago or more (null = no age rule), or that an agent added (agentAdded, once), a short read-only agent
-  // checks it against the current code: ready, done, stale or adjust. Never fix tasks or continuations. At most
-  // maxPerFill triage steps per fill; a printed step is not printed again for askAgainMin minutes. Off: `ravenseat helpers
-  // off triage` (or helpers.triage.enabled false). Lite mode: off unless switched on in the queue.
-  triage: { minAgeDays: 3, agentAdded: true, maxPerFill: 3, askAgainMin: 60 },
+  // 3 days ago or more, or that an agent added (once), a short read-only agent checks it against the current code:
+  // ready, done, stale or adjust. Never fix tasks or continuations. At most 3 triage steps per fill; a printed step is
+  // not printed again for 60 minutes. The rule is fixed since SETTINGS-CUT-B2 (triage.* in RETIRED_SETTINGS). Off:
+  // `ravenseat helpers off triage` (or helpers.triage.enabled false). Lite mode: off unless switched on in the queue.
   // The plan review before a risky task starts (DR-1, lib/planReview.js): a fixed five-point checklist on the triage's
   // step (one agent, one pass) for a task whose class is in `classes` or that meets an accepted sensitive zone (catalog
   // kind zone). mode: advisory (the default: the notes go into the mission, the task starts), block (an "ask" becomes an
   // owner question before the start; off by default since it stops work) or off.
   planReview: { mode: 'advisory', classes: ['D+'] },
-  // The mission's optional blocks. toolCatalog (tc1): the "Tools here" block (missionText.js toolCatalog), on: about
-  // 150 tokens that spare denied npx tries. The riskiest-assumption block (DR-2, lib/riskFirst.js) is always on since
-  // SETTINGS-CUT-B2 (mission.riskFirst in RETIRED_SETTINGS); it appears only when it applies.
-  mission: { toolCatalog: true },
+  // The mission's blocks: the "Tools here" block (tc1, missionText.js toolCatalog, about 150 tokens that spare denied npx
+  // tries) and the riskiest-assumption block (DR-2, lib/riskFirst.js, only when it applies) are always on since
+  // SETTINGS-CUT-B2 (mission.toolCatalog and mission.riskFirst in RETIRED_SETTINGS).
   // Door and blast radius (MS-1, lib/mergeDanger.js) are always shown since SETTINGS-CUT-B (lib/doorShow.js).
   // The checks before a task starts (PS-1..4, lib/startChecks.js), each a WARNING or NOTE only, never a stop (so all on):
   // missionPaths = paths the mission names outside owned_files / shared_patch / reads (add and start), emptyOwnership = a
@@ -749,70 +747,46 @@ const STANDARD = Object.freeze({
   // (null = the vitest config's values).
   testChanged: { adaptLoad: false, workers: null, testTimeoutSec: null },
   // The reuse and scope facts at receive (lib/scopeNotes.js, bolk B1 of the scope drift plan): one NOTE line each and a
-  // "Reuse and scope" section in 00-package.md, never a stop, no tokens. reuse: a name the diff defines (JS/TS) that the
-  // base already defines in another file (git grep -w on the merge base). newFolders: an added file in a folder at depth
-  // 1..folderDepth the base does not have. dependencies: a new package whose purpose (dependency-purposes.json) the
-  // manifest already covers. drift: how many changed files lie outside owned_files, shared_patch and reads, and where.
-  // ignoreNames: more names reuse skips (on top of main, run, setup ...). On by default, also in lite (owner decision
-  // 16.11): they are facts, like the ownership notes. The two opt-in guards on top of drift (bolk B7) are OFF: driftGap
-  // (V6) lifts reviewer-gap in when at least driftGapFiles files and over driftGapShare % of the change lie outside the
-  // task's files and reads, which costs a reviewer run; driftWarn (V7) warns while a track writes such a file, which can
-  // make a track stop and ask when owned_files was a rough guess.
+  // "Reuse and scope" section in 00-package.md, never a stop, no tokens. Always on since SETTINGS-CUT-B2 (scopeNotes.reuse,
+  // .newFolders, .dependencies and .folderDepth in RETIRED_SETTINGS): reuse (a name the diff defines, JS/TS, that the
+  // base already defines in another file), new folders (an added file in a folder at depth 1..2 the base does not have)
+  // and dependencies (a new package whose purpose, dependency-purposes.json, the manifest already covers).
+  // drift: how many changed files lie outside owned_files, shared_patch and reads, and where (off in lite).
+  // ignoreNames: more names reuse skips (on top of main, run, setup ...). The two opt-in guards on top of drift (bolk B7)
+  // are OFF: driftGap (V6) lifts reviewer-gap in when at least driftGapFiles files and over driftGapShare % of the change
+  // lie outside the task's files and reads, which costs a reviewer run; driftWarn (V7) warns while a track writes such a
+  // file, which can make a track stop and ask when owned_files was a rough guess.
   scopeNotes: {
-    reuse: true,
-    newFolders: true,
-    dependencies: true,
     drift: true,
     ignoreNames: [],
-    folderDepth: 2,
     driftGap: false,
     driftGapFiles: 4,
     driftGapShare: 40,
     driftWarn: false,
   },
-  // The project catalog in docs/queue/catalog/ (lib/catalog.js, bolk B3 of the scope drift plan). doctor: a WARN row
-  // when `ravenseat catalog check` finds an error (a design choice set to accepted without the owner, a broken file).
-  // planLinks: a plan entry's `decisions` link to an id the catalog does not have is a warning on plan new and edit.
-  // Both only state facts and stop nothing, so they are on; neither does anything without the folder.
-  // missionExcerpt and reviewExcerpt (lib/catalogExcerpt.js, bolk B4): the part of the catalog that meets the task's
-  // files goes into its mission and its review package, capped at excerptTokens (200 to 6000). On by owner decision
-  // 16.11: it is only text, costs nothing without a catalog, and its heading says how many tokens it used.
+  // The project catalog in docs/queue/catalog/ (lib/catalog.js, bolk B3 of the scope drift plan). Always on since
+  // SETTINGS-CUT-B2 (catalog.doctor, .planLinks, .missionExcerpt, .reviewExcerpt, .excerptTokens, .stackFacts,
+  // .depsExcerpt and .gateAfter in RETIRED_SETTINGS; lib/catalog.js FIXED): the doctor WARN row on a catalog error, the
+  // plan link warning, the excerpt in the mission and the review package (1500 tokens), the stack words on the Checks
+  // tab, the dependency rows in the excerpt and the gate proposal for a rule broken in 3 separate tasks (only with
+  // learning.proposals on). Each states a fact and does nothing without the folder.
   // index (lib/catalogIndex.js, bolk B5): the generated index of the code's exports and @shared blocks, built at receive
   // and for the missions, feeds the excerpt and the near names (V1b). Off: the plan puts it on the opt-in list.
-  // checks, checkStop, gateAfter (lib/catalogChecks.js, bolk B6): a design choice's `check:` rule is tried on the added
-  // lines at receive (on: a line, never a stop, and a rule exists only when the owner writes one); mode stop stops the
-  // merge only with checkStop on (off: what can stop work is opt-in); a rule broken in gateAfter (2 to 20) separate tasks
-  // becomes a gate proposal for the project's own lint, only with learning.proposals on.
+  // checks, checkStop (lib/catalogChecks.js, bolk B6): a design choice's `check:` rule is tried on the added lines at
+  // receive (on: a line, never a stop, and a rule exists only when the owner writes one); mode stop stops the merge only
+  // with checkStop on (off: what can stop work is opt-in).
   // captureAnswers (roadmap 0z Z-A): off | explicit | suggest. explicit: an owner's answer becomes a proposed design
   // choice only when the owner asks (resolve --keep, the board's button); suggest also marks the questions that read like
   // a lasting rule (noise, so not the default); off: never, and catalog propose refuses. Only the owner accepts.
-  // stackFacts (roadmap 0å KD-2): the stack words of the owner's accepted stack entries join facts.stacks on the Checks
-  // tab, so `stack:<word>` recipes hold and the dep-audit card names the audit command. On: it can change which cards
-  // show and stops nothing, and only accepted entries count; off gives the cards from the manifests alone.
-  // depsExcerpt (roadmap 0å KD-3): the excerpt gets a row per dependency the task's files import, with the locked
-  // version, the local types or README and the docs link. On: only text inside the same cap, cut before the reuse rows,
-  // no network; it fixes code written for another major version than the one installed. Off: the excerpt as before.
   catalog: {
-    doctor: true,
-    planLinks: true,
-    missionExcerpt: true,
-    reviewExcerpt: true,
-    excerptTokens: 1500,
     index: false,
     checks: true,
     checkStop: false,
-    gateAfter: 3,
     captureAnswers: 'explicit',
-    stackFacts: true,
-    depsExcerpt: true,
   },
-  // "Not building" (lib/notBuilding.js, roadmap 0f): the catalog's entries for what the owner chose not to build.
-  // match: a new task at add, a track's proposals at receive and a captured plan that read like such an entry (its
-  // keywords) get one INFO line with the date and the reason. Advice only, it stops nothing and costs nothing without a
-  // catalog, so it is on in lite and full. Doctor's revisit row follows it too. The drafts follow catalog.captureAnswers.
-  notBuilding: {
-    match: true,
-  },
+  // "Not building" (lib/notBuilding.js, roadmap 0f): a new task at add, a track's proposals at receive and a captured
+  // plan that read like an entry the owner chose not to build get one INFO line with the date and the reason, and
+  // doctor names a passed revisit date. Always on since SETTINGS-CUT-B2 (notBuilding.match in RETIRED_SETTINGS).
   // The dependency audit against OSV.dev (lib/osv.js, roadmap 0å KD-4). audit: manual, so the network is used only when
   // the owner runs `ravenseat catalog deps --audit` (the first real run also needs --yes); off refuses the command and
   // hides the card and the doctor line. privateScopes: names or prefixes that are never sent, besides what the lockfile
@@ -1439,6 +1413,25 @@ const RETIRED_SETTINGS = Object.freeze({
   'planChecks.ownerQuestionCount': 'on',
   'planChecks.maxTaskMin': '180',
   'planChecks.criteriaClasses': 'D and D+ (a K task that is visual, touches security or is over 60 minutes too)',
+  // SETTINGS-CUT-B2-REST (bundle B2, the rest): the on-by-default scope, catalog, triage and mission keys.
+  'scopeNotes.reuse': 'on',
+  'scopeNotes.newFolders': 'on',
+  'scopeNotes.dependencies': 'on',
+  'scopeNotes.folderDepth': '2',
+  'catalog.doctor': 'on',
+  'catalog.planLinks': 'on',
+  'catalog.missionExcerpt': 'on',
+  'catalog.reviewExcerpt': 'on',
+  'catalog.excerptTokens': '1500',
+  'catalog.stackFacts': 'on',
+  'catalog.depsExcerpt': 'on',
+  'catalog.gateAfter': '3 (only with learning.proposals on)',
+  'notBuilding.match': 'on',
+  'mission.toolCatalog': 'on',
+  'triage.minAgeDays': '3',
+  'triage.agentAdded': 'on',
+  'triage.maxPerFill': '3',
+  'triage.askAgainMin': '60',
 });
 
 /**

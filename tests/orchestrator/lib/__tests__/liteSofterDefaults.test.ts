@@ -57,8 +57,8 @@ describe('the three lite defaults, read from queue.config.json', () => {
   });
 
   it('a sibling key set by the owner keeps the lite default for the one left out', () => {
-    const k = QC.config({ root: project({ mode: 'lite', scopeNotes: { reuse: false }, features: { cloud: false } }) });
-    expect(SN.setupOf(k)).toMatchObject({ reuse: false, drift: false, newFolders: true });
+    const k = QC.config({ root: project({ mode: 'lite', scopeNotes: { driftWarn: true }, features: { cloud: false } }) });
+    expect(SN.setupOf(k)).toMatchObject({ driftWarn: true, drift: false, newFolders: true });
     expect(QC.features(k)).toMatchObject({ cloud: false, focus: false });
   });
 });

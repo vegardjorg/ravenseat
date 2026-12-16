@@ -146,14 +146,14 @@ mission and the owned files against the base branch and answers one line, `TRIAG
 
 **When it runs** (`lib/queueTriage.js`, `needsTriage`): a waiting task that was added or last edited (title,
 mission, owned files, `done_when` or an addition to the mission; the mission file's mtime counts too) at least
-`triage.minAgeDays` days ago, and a task an agent added (an approved proposal, or `added_by` a track) that has never
-been triaged. A verdict at least as new as the last edit holds until it is itself `minAgeDays` old. Never for fix
+3 days ago, and a task an agent added (an approved proposal, or `added_by` a track) that has never been triaged. A
+verdict at least as new as the last edit holds until it is itself 3 days old. These numbers are fixed (the
+`triage.*` rule keys are retired; see [configuration](queue/configuration.md)). Never for fix
 tasks (`fixes`) or continuations (a task that has a branch or was started before).
 
 **In the loop:** `fill` does not start such a task. It writes `triage-<ID>.md` in the scratchpad and puts the
-`triage` agent in the same "Start these in the SAME turn" block as the tracks (at most `triage.maxPerFill`, default
-3, per fill), and keeps starting the other tasks. The step is not printed again for `triage.askAgainMin` minutes
-(default 60) while the agent may still run. `next` lists the task as needing a verdict, and `start <id>` refuses it
+`triage` agent in the same "Start these in the SAME turn" block as the tracks (at most 3 per fill),
+and keeps starting the other tasks. The step is not printed again for 60 minutes while the agent may still run. `next` lists the task as needing a verdict, and `start <id>` refuses it
 (`--force` overrides). When the agent answers, the orchestrator records the verdict:
 
 ```

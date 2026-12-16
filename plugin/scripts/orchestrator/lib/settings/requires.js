@@ -77,14 +77,11 @@ const REQUIRES = Object.freeze({
   'proposals.autoAccept.classes': ['proposals.autoAccept.enabled'],
   'proposals.autoAccept.maxEstimateMin': ['proposals.autoAccept.enabled'],
   'proposals.autoAccept.maxValue': ['proposals.autoAccept.enabled'],
-  // lib/scopeNotes.js: the depth is read only for the new folder note, the two numbers only for the gap review.
-  'scopeNotes.folderDepth': ['scopeNotes.newFolders'],
+  // lib/scopeNotes.js: the two numbers are read only for the gap review.
   'scopeNotes.driftGapFiles': ['scopeNotes.driftGap'],
   'scopeNotes.driftGapShare': ['scopeNotes.driftGap'],
-  // lib/catalogChecks.js: checks off tries no rule, so there is nothing to stop on and nothing broken again; the lint
-  // proposal also needs learning.proposals (cli/catalog.mjs proposeRuleGates).
+  // lib/catalogChecks.js: checks off tries no rule, so there is nothing to stop on.
   'catalog.checkStop': ['catalog.checks'],
-  'catalog.gateAfter': ['learning.proposals', 'catalog.checks'],
   // lib/queueConfig.js features: a part is off while its parent is off.
   'features.plans.legal': ['features.plans'],
   'features.plans.launch': ['features.plans'],

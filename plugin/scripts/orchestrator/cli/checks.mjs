@@ -228,12 +228,11 @@ function canaryFacts() {
 /**
  * The facts with the stack words the accepted stack entries of the project catalog declare (roadmap 0å KD-2,
  * lib/catalog.js withDeclaredStacks), so a recipe's `stack:<word>` holds and the dep-audit card names its command.
- * Only with catalog.stackFacts on (the default); off, no catalog or an error: the facts as the manifests give them.
+ * Always on since SETTINGS-CUT-B2 (catalog.stackFacts retired); no catalog or an error: the facts as the manifests give.
  */
 function declaredStackFacts(facts) {
   try {
     const C = require('./lib/catalog.js');
-    if (!C.setupOf(CONFIG).stackFacts) return facts;
     const cat = C.readCatalog(C.dirIn(PROJECT));
     if (!cat.exists) return facts;
     let ledger = C.emptyLedger();

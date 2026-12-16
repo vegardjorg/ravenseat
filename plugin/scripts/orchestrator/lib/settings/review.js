@@ -67,17 +67,8 @@ const ROWS = Object.freeze([
     'Stack packs that add the risky calls of your stack to the review signals (lib/reviewPacks.js). The Checks tab ' +
     'suggests them from your manifests; `ravenseat checks packs --apply` writes them. The built-in ones follow plugin updates.',
     { advise: adviseReviewPacks }),
-  row('triage.minAgeDays', 'review', 'integer', 'Triage tasks older than (days)',
-    'A task added or last edited this long ago is checked against the current code before it starts. Empty = no age rule.',
-    { fullWhy: 'the intake triage is off in lite' }),
-  row('triage.agentAdded', 'review', 'onoff', 'Triage tasks agents added',
-    'A task an agent added is checked once against the code before it starts, since you did not write it yourself. ' +
-    'Off: only the age rule applies.', { fullWhy: 'the intake triage is off in lite' }),
-  row('triage.maxPerFill', 'review', 'integer', 'Triage steps per fill',
-    'At most this many triage steps start per fill, so a large queue is checked a few tasks at a time.',
-    { fullWhy: 'the intake triage is off in lite' }),
-  row('triage.askAgainMin', 'review', 'integer', 'Triage asks again after (minutes)',
-    'A printed triage step is not printed again for this long.', { fullWhy: 'the intake triage is off in lite' }),
+  // The intake triage's rule (triage.minAgeDays 3, .agentAdded on, .maxPerFill 3, .askAgainMin 60) is fixed since
+  // SETTINGS-CUT-B2 (RETIRED_SETTINGS); the triage itself is still switched with helpers.triage.enabled.
   // DR-1 (plans/drift-vurdering-2026-11-21.md). Friction: advisory adds no wait beyond one short read-only agent run on
   // the triage's step, only for risky tasks (class D+ by default, or a task in an accepted zone, none by default); its
   // notes go into the mission. Block can stop a start (an "ask" becomes an owner question), so it is off. Advisory is the
@@ -97,13 +88,7 @@ const ROWS = Object.freeze([
     'The task classes that get the plan review (default D+). A task in an accepted sensitive zone (catalog kind zone) ' +
     'gets it whatever its class.', { fullWhy: WHY_PLAN_REVIEW }),
   // mission.riskFirst (DR-2) is always on since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
-  // tc1. Friction: a few short lines in every mission (names only, each list capped at 12 with "+N more"), about 150
-  // tokens. On: a queue agent's npx of a package the project does not have is denied (guards.agentNetwork), and the list
-  // spares the denied tries that cost a turn each. Off: the block is gone; the deny still names the missing package.
-  row('mission.toolCatalog', 'review', 'onoff', 'Tool list in the mission',
-    'Every mission gets a short "Tools here" block: package.json scripts and devDependencies, the names in ' +
-    'node_modules/.bin, the gates, the targeted test command when vitest is installed, node --check and read-only git. ' +
-    'Off: no such block; agents find the tools by trying.'),
+  // mission.toolCatalog (tc1, the "Tools here" block) is always on since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   // PS-1..4 (planChecks.missionPaths, .emptyOwnership, .sizeNotSet, .ownerQuestionCount) are always on since
   // SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   // Friction: none. Read from the diff receive already has (no tokens, at most two git show calls per manifest), one
@@ -137,26 +122,15 @@ const ROWS = Object.freeze([
   // ---- 11. Scope and catalog ----
   // What a delivery adds beside its task (the scope notes) and the project catalog of design choices. Split out of Review
   // and agents by the owner decision of 2026-11-17 (H2, L1: catalog.planLinks came from Plans); the keys stayed.
-  // The reuse and scope facts at receive (lib/scopeNotes.js). On by default in both modes (owner decision 16.11): each
-  // is one NOTE line and a line in the package, costs no tokens and stops nothing. Off is no weakening, as for
-  // guidance quiet: a fact goes, no guard does.
-  row('scopeNotes.reuse', 'scope', 'onoff', 'Note a helper written again',
-    'A name the delivery defines (JS/TS) that the base already defines in another file gets one NOTE line at receive ' +
-    'with both places, and a line in the review package. It stops nothing.', BASIC),
-  row('scopeNotes.newFolders', 'scope', 'onoff', 'Note a new folder',
-    'A file added in a folder the base does not have (the first levels, scopeNotes.folderDepth) gets one NOTE line: a ' +
-    'new module boundary is an architecture choice. It stops nothing.'),
-  row('scopeNotes.dependencies', 'scope', 'onoff', 'Note a second library for the same job',
-    'A new package in package.json or requirements.txt whose job the manifest already has a package for (dates, HTTP, ' +
-    'validation, helpers, test runner ...) gets one NOTE line. It stops nothing.'),
+  // The reuse and scope facts at receive (lib/scopeNotes.js). The reuse, new folder (depth 2) and second library notes
+  // are always on since SETTINGS-CUT-B2 (scopeNotes.reuse, .newFolders, .dependencies and .folderDepth in
+  // RETIRED_SETTINGS): each is one NOTE line, costs no tokens and stops nothing. The drift count stays a row.
   row('scopeNotes.drift', 'scope', 'onoff', 'Count changed files outside the task',
     'How many changed files lie outside the task\'s files and reads, and in which folders; a task with no files named ' +
     'gets the number of folders it touches. One NOTE line, it stops nothing. On in full mode. Off in lite, where a ' +
     'task names no files, so every changed file would count as outside it.', { defaultByMode: { lite: false, full: true } }),
   row('scopeNotes.ignoreNames', 'scope', 'list', 'Names a helper note skips',
     'More names the helper note never reports (main, run, setup and a few others are skipped already).'),
-  row('scopeNotes.folderDepth', 'scope', 'integer', 'New folder depth',
-    'How deep the new folder note looks: 1 = only new top folders, 2 (default) or 3.'),
   // The opt-in scope drift guards (bolk B7, V6 and V7). Off by default: V6 costs a reviewer run, V7 may make a track
   // stop and ask when owned_files was a rough guess. Full mode only: a lite task names no files, so nothing drifts.
   // Off is the default, so it is no weakening.
@@ -173,29 +147,11 @@ const ROWS = Object.freeze([
   row('scopeNotes.driftWarn', 'scope', 'onoff', 'Write warning for drift',
     'While a track writes a file outside its files and reads, it gets one note per file (never a denial) saying it ' +
     'need not stop for it, and to name the file in its report.', { fullWhy: 'a lite task names no files, so there is no drift to measure' }),
-  // The project catalog (lib/catalog.js, docs/queue/catalog/). Both are on in both modes: each states a fact, stops
-  // nothing and does nothing without the folder. Off is no weakening: the owner lock on accepted and the protected path
-  // (protectedPaths) are not these switches.
-  row('catalog.doctor', 'scope', 'onoff', 'Catalog problems in doctor',
-    'Doctor shows one WARN row when `ravenseat catalog check` finds an error in docs/queue/catalog/, such as a design ' +
-    'choice set to accepted without the owner. It stops nothing.'),
-  row('catalog.planLinks', 'scope', 'onoff', 'Check plan links to design choices',
-    'A plan entry\'s `decisions` link to an id that is not in docs/queue/catalog/decisions is a warning on plan new and ' +
-    'plan edit. The shape of the link is always checked. It stops nothing.'),
-  // The catalog excerpt (lib/catalogExcerpt.js, bolk B4). On in both modes by owner decision 16.11: it is only text,
-  // nothing without a catalog, capped, and its heading says what it cost. Off is no weakening: no guard reads it, and
-  // the owner lock and the protected path stay. Roadmap 0å KD-6 (entries by category, `applies`) adds no setting:
-  // Friction: none, a wrong hit costs a few lines inside the same cap and category hits are cut before file hits.
-  row('catalog.missionExcerpt', 'scope', 'onoff', 'Catalog excerpt in the mission',
-    'A track\'s mission gets the part of docs/queue/catalog/ that meets its files: the design choices that hold, the ' +
-    'proposed ones as suggestions, the prefer lines and the reuse rows in its folders, under catalog.excerptTokens. ' +
-    'Nothing without a catalog.'),
-  row('catalog.reviewExcerpt', 'scope', 'onoff', 'Catalog excerpt in the review package',
-    'The review package gets the same excerpt, so the reviewer checks the delivery against the choices that hold and ' +
-    'the reuse rows (findings duplication and scope-drift). Nothing without a catalog.'),
-  row('catalog.excerptTokens', 'scope', 'integer', 'Catalog excerpt cap (tokens)',
-    'The most tokens the excerpt may use, 200 to 6000 (default 1500, a token counted as 4 characters). The reuse rows ' +
-    'are cut first; the heading says what was cut.'),
+  // The project catalog (lib/catalog.js, docs/queue/catalog/): the doctor row, the plan link warning, the excerpt in the
+  // mission and the review package (1500 tokens), the stack facts, the dependency rows and the gate proposal after 3
+  // tasks are always on since SETTINGS-CUT-B2 (catalog.doctor, .planLinks, .missionExcerpt, .reviewExcerpt,
+  // .excerptTokens, .stackFacts, .depsExcerpt and .gateAfter in RETIRED_SETTINGS). Each only states a fact and does
+  // nothing without the folder.
   // The generated index (lib/catalogIndex.js, bolk B5). Off by default: the plan's opt-in list (it builds and stores a
   // file in the data folder, and its worth grows with the project). It stops nothing either way, and off weakens no
   // guard: `catalog find` still works on request.
@@ -205,10 +161,12 @@ const ROWS = Object.freeze([
     'names that are close to an existing export (V1b). `ravenseat catalog find` works without it.'),
   // The check rules of the design choices (lib/catalogChecks.js, bolk B6). checks is on: a rule exists only when the
   // owner writes one, and a hit is one line at receive. Off weakens: an accepted choice's rule is then not checked.
-  // checkStop is off: it is the one part that can stop work. gateAfter only matters with learning.proposals on.
+  // checkStop is off: it is the one part that can stop work. It is the group's Basic row since SETTINGS-CUT-B2-REST
+  // retired scopeNotes.reuse (the old Basic row); as a guard row it is covered by settingsAdvise's GUARD reason.
   row('catalog.checks', 'scope', 'onoff', 'Check rules of the design choices',
     'Receive tries the `check:` rule of each design choice on the delivery\'s added lines in the choice\'s paths. An ' +
     'accepted choice gives a CATALOG line, a proposed one a NOTE. It stops nothing unless catalog.checkStop is on.', {
+      ...BASIC,
       weakens: offWeakens,
       protects: 'A delivery that breaks a design choice the owner accepted, where the rule says so line by line.',
       whyNot: 'The rule is the owner\'s own, written narrow with examples; without the check only the reviewer can see it.',
@@ -226,31 +184,8 @@ const ROWS = Object.freeze([
     'explicit: `resolve --keep` and "Keep as design choice" in Decisions turn your answer into a proposed design choice ' +
     'that you accept yourself. suggest: also marks the questions that read like a lasting rule. off: never, and ' +
     '`catalog propose` refuses too.', { choices: ['off', 'explicit', 'suggest'] }),
-  // "Not building" (roadmap 0f, lib/notBuilding.js). Friction: none; one INFO line at add, receive and plan capture when
-  // a new item reads like an entry the owner chose not to build, and a doctor row when a revisit date has passed. It
-  // stops nothing and asks for nothing, so it is on in lite and full. Off hides the lines; no guard reads it, so it is
-  // no weakening.
-  row('notBuilding.match', 'scope', 'onoff', 'Match new work against "not building"',
-    'A new task, a track\'s proposal or a captured plan that reads like an entry in the catalog you chose not to build ' +
-    'gets one INFO line with the date and the reason. Doctor names entries whose revisit date has passed. Advice only.'),
-  // Stack entries into the Checks tab (roadmap 0å KD-2). Friction: it can change which cards show (a `stack:<word>`
-  // recipe, the dep-audit card's command) and stops nothing. Only the owner's accepted stack entries count, so a track
-  // cannot turn a card on or off. Off gives today's cards from the manifests alone. No guard reads it: no weakening.
-  row('catalog.stackFacts', 'scope', 'onoff', 'Stack entries in the Checks tab',
-    'The tools and words of the stack entries you accepted in the catalog join the stack the Checks tab sees, so ' +
-    'recipes for that stack apply and the dependency audit card names its command (pnpm audit, cargo audit). Off: ' +
-    'the cards follow the manifests alone.'),
-  // Dependency rows in the excerpt (roadmap 0å KD-3). Friction: only text, inside the same token cap, and cut before
-  // the reuse rows, so it never pushes out a binding decision; versions come from the lockfile and the installed
-  // packages on disk, never the network. Off gives the excerpt as before. No guard reads it: no weakening.
-  row('catalog.depsExcerpt', 'scope', 'onoff', 'Dependency versions in the catalog excerpt',
-    'Each task\'s catalog excerpt lists the libraries its files import, with the version locked here, the local ' +
-    'types or README to read and the docs link from the Dependencies table in stack.md, so the model writes code for ' +
-    'the version you have, not one it remembers. Off: the excerpt without those rows.'),
-  row('catalog.gateAfter', 'scope', 'integer', 'Separate tasks before a lint proposal',
-    'Only with learning.proposals on, which is off by default. Then a rule broken in this many separate tasks (2 to ' +
-    '20, default 3) becomes one proposed gate task to put it in the project\'s own lint. It shares the cap of three ' +
-    'open proposals.'),
+  // "Not building" (roadmap 0f, lib/notBuilding.js) is always on since SETTINGS-CUT-B2 (notBuilding.match in
+  // RETIRED_SETTINGS): one INFO line at add, receive and plan capture, and a doctor row for a passed revisit date.
 ]);
 
 module.exports = { ROWS };

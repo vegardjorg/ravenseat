@@ -25,11 +25,14 @@ import {
 import { planActive, planBackup, planCheck, planModules } from './planCheck.mjs';
 import { planDoc } from './planDoc.mjs';
 import { planAccept, planCapture, planDecline, planInbox, planMerge, planPropose } from './planInbox.mjs';
-import { catalogSetup, decisionIds } from './catalog.mjs';
+import { decisionIds } from './catalog.mjs';
 import { readTimeLog } from './tracks.mjs';
 
-/** The design choice ids for the plan link warning (catalog.planLinks), or undefined: then only the shape is checked. */
-const linkIds = () => (catalogSetup().planLinks ? (decisionIds() ?? undefined) : undefined);
+/**
+ * The design choice ids for the plan link warning (always on since SETTINGS-CUT-B2, catalog.planLinks retired), or
+ * undefined without a catalog: then only the shape is checked.
+ */
+const linkIds = () => decisionIds() ?? undefined;
 
 // The light plan gate (lib/planGate.js, PG-1..PG-3): the settings, the source reader and the accepted zones, read once.
 const G = require('./lib/planGate.js');

@@ -166,8 +166,7 @@ the file: init does not write it again.
 
 A design entry goes into the mission and the review package under **Design language** (see the excerpt below), and
 `reviewer-design` checks the delivery against those lines. The board shows the entries in Decisions, **Project
-catalog**, with the token files. No setting of its own: the rules follow `catalog.checks`, and the excerpt follows
-`catalog.missionExcerpt` and `catalog.reviewExcerpt`.
+catalog**, with the token files. No setting of its own: the rules follow `catalog.checks`, and the excerpt is always on.
 
 ## Stack entries
 
@@ -184,7 +183,7 @@ They bind like the invariant: a change needs a new accept. `catalog propose --ki
 
 Once the owner has accepted it:
 
-- **The Checks tab** (`catalog.stackFacts`, on): the tool and the `stack` words join the stack the tab sees, so a
+- **The Checks tab** (always on): the tool and the `stack` words join the stack the tab sees, so a
   recipe's `stack:pnpm` holds and the dependency audit card names its command (`pnpm audit`, `npm audit`,
   `pip-audit`, `cargo audit`, `govulncheck ./...`). A proposed entry declares nothing: a track cannot turn a card on or
   off.
@@ -251,7 +250,7 @@ task's `owned_files`, `shared_patch` and `reads`:
 - **Prefer lines** from `stack.md`, at most ten: they hold for the whole project.
 - **Reuse rows** from `reuse.md` in the task's folders (the folder of an owned or read file, or inside an owned
   folder), at most 15.
-- **Dependencies these files import** (`catalog.depsExcerpt`, on): one row per library the task's files import, at
+- **Dependencies these files import** (always on): one row per library the task's files import, at
   most eight, the [Dependencies](#dependencies) rows first. A row gives the version installed here and how it is known
   (locked, installed, pinned), the local types or README to read, the docs link and the table's purpose and note, and
   the section says to read the installed types or README, not memory, when unsure of the API in this version. A
@@ -284,12 +283,10 @@ reports and the review findings can show whether the category hits help:
 ```
 
 The review package gets the same lines. A catalog without `applies` anywhere gives the text byte for byte as before.
-No setting of its own: it is only text, inside the same cap, under `catalog.missionExcerpt` and
-`catalog.reviewExcerpt`. **Project catalog** in Decisions says it in plain words on the card: "Applies to: D tasks,
+No setting of its own: it is only text, inside the same cap. **Project catalog** in Decisions says it in plain words on the card: "Applies to: D tasks,
 visual".
 
-**The cap and the measurement.** The excerpt stays within `catalog.excerptTokens` (default 1500, a token counted as four
-characters). Items go in in the order binding choices, prefer lines, proposed choices, reuse rows, dependency rows
+**The cap and the measurement.** The excerpt stays within 1500 tokens (a token counted as four characters). Items go in in the order binding choices, prefer lines, proposed choices, reuse rows, dependency rows
 while the whole text still fits, so the dependency rows are cut before the reuse rows (only the index's tagged
 blocks, with `catalog.index` on, go before them). The heading says what it used and what was cut:
 
@@ -418,7 +415,7 @@ main tree, never from the track's branch, so a track cannot turn its own rule of
 ### A rule broken again and again
 
 Each task keeps the ids of the accepted rules it ever broke (`catalog_checks.ever`). When the same rule has been broken
-in `catalog.gateAfter` separate tasks (3 by default) and `learning.proposals` is on, receive proposes a GATE task:
+in 3 separate tasks and `learning.proposals` is on, receive proposes a GATE task:
 make the rule a real lint or check in the project's own tooling (for an import ban, for example, ESLint
 `no-restricted-imports`). It goes through the shared proposal cap of the known-bug gates, so it never adds a fourth
 open proposal and never a second one for the same rule (a later hit extends the open one). The task is `proposed`:
@@ -440,7 +437,7 @@ A plan entry in the [plan register](plan-register.md) can name the choices it bu
 ```
 
 `ravenseat plan new` and `plan edit` take the field like any other. The shape (a list of `D-0001` ids) is always
-checked. While `catalog.planLinks` is on, an id the catalog does not have gives a warning, never a stop. `plan get`
+checked, and an id the catalog does not have gives a warning, never a stop. `plan get`
 prints the links, and `catalog show D-0001` lists the plan entries that link to that choice. The other way round, a
 choice's `plan` field names its plan entry, and `catalog check` warns when that entry is not in the register.
 
@@ -515,7 +512,7 @@ Why: the 15 s poll already keeps the connection warm.
 - **New proposals meet it:** a new task at `add`, a track's proposals at `receive` and a captured plan at `plan
   capture` that contain one of an accepted entry's keywords (a whole word or phrase) get one line: `INFO not-building:
   T-7 looks like D-0004 "Keepalive ping for the board" (keyword keepalive): chosen not to build 2026-11-20 because ...`.
-  At most three lines. It never stops anything and sets no exit code (`notBuilding.match`, on).
+  At most three lines. It never stops anything and sets no exit code (always on).
 - **Doctor:** one INFO row names the entries whose `revisit` names a date that has passed (always shown) and the ones
   decided over 180 days ago (only with `doctor --all`). Quiet guidance hides it.
 - **Reopening:** propose the new design choice with `--supersedes <D-id>`. When the owner accepts it, the entry is set
@@ -626,12 +623,12 @@ Anything that can stop work is off by default, with one deliberate exception: th
 | Protected path | Stops `merge` (exit 4) for a track that changes the catalog without owning the files | On by owner decision; `protectedPaths: { "remove": ["docs/queue/catalog/"] }` |
 | Owner lock | Never stops work; it only decides what counts as accepted | No setting, on purpose |
 | `catalog check` | Exit 1 only when someone runs it or a project makes it a gate | Not a gate by default |
-| Doctor row | One WARN row, only when `catalog check` finds an error | `catalog.doctor`, on |
-| Plan link warning | A warning at `plan new` and `plan edit` only | `catalog.planLinks`, on |
+| Doctor row | One WARN row, only when `catalog check` finds an error | No setting: always on |
+| Plan link warning | A warning at `plan new` and `plan edit` only | No setting: always on |
 | Checks card | Low priority, can be set aside | No setting: it only proposes |
-| Design entries and the init draft | One proposed file on the first init when a token file is found; a Design language part in the excerpt, inside the same cap. Stops nothing | No setting of its own: the rules follow `catalog.checks`, the excerpt `catalog.missionExcerpt` and `catalog.reviewExcerpt`; a deleted draft is not written again |
-| Stack words in the Checks tab | Can change which cards show; stops nothing; only accepted stack entries count | `catalog.stackFacts`, on; off gives the cards from the manifests alone |
-| Dependency rows in the excerpt | Text only, inside the same cap and cut before the reuse rows; it reads the lockfile and the installed packages on disk each time, never the network. Stops nothing | `catalog.depsExcerpt`, on: it costs only text, and off weakens no guard |
+| Design entries and the init draft | One proposed file on the first init when a token file is found; a Design language part in the excerpt, inside the same cap. Stops nothing | No setting of its own: the rules follow `catalog.checks`, the excerpt is always on; a deleted draft is not written again |
+| Stack words in the Checks tab | Can change which cards show; stops nothing; only accepted stack entries count | No setting: always on |
+| Dependency rows in the excerpt | Text only, inside the same cap and cut before the reuse rows; it reads the lockfile and the installed packages on disk each time, never the network. Stops nothing | No setting: always on, it costs only text |
 | Versions from the lockfiles | A read of the lockfile; a broken or unknown one gives no versions and never an error | No setting: local metadata only, it decides nothing |
 | `## Dependencies` table | `catalog check` errors on a row without four cells and warns on a docs cell that is not a link, over 40 rows, or a row in no manifest. `catalog init` writes rows only into a new `stack.md` | No setting: a check on request and a draft that binds nothing |
 | Stack card on the board | None: "Uses" and "Chosen over" lines, display only | No setting |
@@ -644,23 +641,23 @@ Anything that can stop work is off by default, with one deliberate exception: th
 | `catalog propose` | Only when someone runs it; writes a `proposed` file that binds nothing until the owner accepts it | No own setting: a write on request that decides nothing. `catalog.captureAnswers` `off` refuses it too (one switch) |
 | Owner answer into the catalog | Only on request: one toggle per question on the board, `--keep` on `resolve`. The draft binds nothing until the owner accepts it. `suggest` adds a hint line, which can be noisy | `catalog.captureAnswers`, `explicit`: offered but never done unasked; `suggest` is opt-in, `off` turns it off |
 | Not building: `--keep` drafts | Only on request: `--keep` on `cancel` and `checks dismiss`, one toggle and one button on the board. The draft binds nothing until the owner accepts it | Follows `catalog.captureAnswers` (`explicit`) |
-| Not building: INFO line | One line at `add`, `receive` and `plan capture` when a new item has an accepted entry's keyword; at most three. Never a stop or an exit code | `notBuilding.match`, on in lite and full: advice only, and off weakens no guard |
-| Not building: doctor row | One INFO row: a passed revisit date always, an old entry only with `--all` | Follows `notBuilding.match` |
+| Not building: INFO line | One line at `add`, `receive` and `plan capture` when a new item has an accepted entry's keyword; at most three. Never a stop or an exit code | No setting: always on in lite and full, advice only |
+| Not building: doctor row | One INFO row: a passed revisit date always, an old entry only with `--all` | No setting: always on |
 | Not building on the board | None: a list with a search, display only | No setting: it only shows what the catalog holds |
 | `catalog find` | Only when someone runs it; it builds the index from the cache first | No setting: it is a read on request, and works with `catalog.index` off |
-| Near names (V1b) | Up to five lines for the reviewer, which may lead to a `duplication` finding after the reviewer weighs the code. Never to the owner alone, never a stop | Follows `catalog.index` and `catalog.reviewExcerpt` |
+| Near names (V1b) | Up to five lines for the reviewer, which may lead to a `duplication` finding after the reviewer weighs the code. Never to the owner alone, never a stop | Follows `catalog.index` |
 | `@shared` problems | Printed by `catalog index` only; no gate, no doctor row | No setting |
 | Index cache guard | A queue agent cannot write `catalog-index.json` (write guard) or name it in a shell command (push guard) | No setting, on purpose: a forged entry would reach other missions |
-| Excerpt in the mission | Text only: up to `catalog.excerptTokens` more context in every turn of the track (1500 tokens over about 100 turns is about 150,000 cached input tokens). It stops nothing, and a project without a catalog pays nothing | `catalog.missionExcerpt`, on by owner decision: the track needs it to reuse, and the heading measures its cost |
-| Excerpt in the review package | Text only, read once per reviewer; it can lead to a `duplication` or `scope-drift` finding, which is the point | `catalog.reviewExcerpt`, on: the reviewer judges against what the track was given |
-| Entries by category (`applies`) | None: a wrong hit costs a few lines in the mission, bounded by the cap, and category hits are cut before file hits. A task with no files now gets its category hits and the whole-project entries instead of every binding entry. `catalog check` warns on an unknown value; never a stop | No setting of its own: text only, under `catalog.missionExcerpt` and `catalog.reviewExcerpt` (on) |
-| Excerpt cap | None; it only narrows. Too low cuts the reuse rows first, and the heading says so | `catalog.excerptTokens`, 1500 (200 to 6000) |
+| Excerpt in the mission | Text only: up to 1500 tokens more context in every turn of the track (1500 tokens over about 100 turns is about 150,000 cached input tokens). It stops nothing, and a project without a catalog pays nothing | No setting: always on by owner decision, the track needs it to reuse, and the heading measures its cost |
+| Excerpt in the review package | Text only, read once per reviewer; it can lead to a `duplication` or `scope-drift` finding, which is the point | No setting: always on, the reviewer judges against what the track was given |
+| Entries by category (`applies`) | None: a wrong hit costs a few lines in the mission, bounded by the cap, and category hits are cut before file hits. A task with no files now gets its category hits and the whole-project entries instead of every binding entry. `catalog check` warns on an unknown value; never a stop | No setting of its own: text only, inside the excerpt |
+| Excerpt cap | None; it only narrows. It cuts the reuse rows first, and the heading says so | No setting: 1500 tokens |
 | Check rules at receive | One line per broken rule (accepted: `CATALOG`, proposed: `NOTE`), a package line and a small record on the task. Stops nothing. A project without `check` fields pays nothing: the output is byte for byte the same | `catalog.checks`, on: it only shows what an accepted choice already says, and off weakens the protection |
 | Rule at merge (`mode: stop`) | Stops `merge` (exit 1) when an accepted choice's stop rule matches the merge's diff; `--allow-catalog` on the owner's word, logged | `catalog.checkStop`, off: it can stop work, so the owner turns it on |
 | Rule examples | `catalog check` exits 1 when a `hit` example does not match or a `miss` example does, or when examples are missing. Only when someone runs it or a project makes it a gate | No setting: a rule without proven examples is never run |
 | Tree hit warning | One warning in `catalog check` when a rule already matches lines in the tree (it reads at most 3000 tracked files, skipping large and binary ones) | No setting: a warning only |
-| Gate proposal from repeats | At most one proposed task per rule, inside the shared proposal cap; the owner approves or cancels | `catalog.gateAfter`, 3 (2 to 20); only with `learning.proposals` on (off by default) |
-| Reviewer point (V9) | No new reviewer and no new turn: one point in `reviewer.md` and `reviewer-gap.md` that acts only on the package section | Follows `catalog.reviewExcerpt`: without the section the point has nothing to check |
+| Gate proposal from repeats | At most one proposed task per rule, inside the shared proposal cap; the owner approves or cancels | After 3 separate tasks; only with `learning.proposals` on (off by default) |
+| Reviewer point (V9) | No new reviewer and no new turn: one point in `reviewer.md` and `reviewer-gap.md` that acts only on the package section | No setting: the excerpt in the package is always on |
 | Gap review on large drift (V6) | One more reviewer run when at least 4 changed files, and over 40 % of them, lie outside the task's files and reads | `scopeNotes.driftGap`, off: it costs a reviewer run; the thresholds are `scopeNotes.driftGapFiles` and `driftGapShare` |
 | Write warning for drift (V7) | One note per file while a track writes outside its files and reads, never a denial; a track may still stop and ask | `scopeNotes.driftWarn`, off: it can slow a track down when the task's files were a rough guess |
 | Red marker from the finding log | The scope drift cards turn important at three incidents of a class in one area within 30 days; never in lite; a card set aside stays aside | No setting: follows `learning.repeats` (no counting, no marker) |

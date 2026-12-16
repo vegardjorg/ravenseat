@@ -583,7 +583,7 @@ export function cmdAdd() {
   const links = linkProblems(newOnes);
   // A description over the soft limit (lib/taskDescription.js): one WARNING line per task; it is stored anyway.
   const descriptionWarning = newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean);
-  // "Not building" (roadmap 0f, notBuilding.match): a new task that reads like an entry the owner chose not to build
+  // "Not building" (roadmap 0f, always on since SETTINGS-CUT-B2): a new task that reads like an entry the owner chose not to build
   // gets one INFO line. Advice only: the task is added either way.
   const notBuilding = notBuildingLines(newOnes.map((n) => ({ id: n.id, text: [n.title, n.description].filter(Boolean).join(' ') })));
   // A large batch with no plan entry (PG-8, lib/planGate.js): one WARNING line that backs up the

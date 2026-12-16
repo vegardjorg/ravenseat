@@ -1,0 +1,1 @@
+Changed: 18 more scope, catalog and intake settings are retired and always on at their defaults (the reuse, new folder and dependency notes, the catalog doctor row, plan links, excerpt, stack facts and dependency rows, not-building matches, the mission's tools block and the triage rule numbers); a config that still sets one gets one doctor INFO line.
