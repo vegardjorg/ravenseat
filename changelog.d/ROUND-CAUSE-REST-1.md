@@ -1,0 +1,1 @@
+Fixed: round causes no longer class a timeout setting such as `timeout 0` as an environment failure, and findings with a role-prefixed id such as `reviewer-gap#1:M1` count toward the round's severity.
