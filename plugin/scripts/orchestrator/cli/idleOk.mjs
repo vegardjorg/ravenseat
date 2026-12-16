@@ -44,22 +44,13 @@ export function readStallState(folder = FOLDER) {
   }
 }
 
-/** Writes the counter state (temp file, then rename). Never throws; false when it could not be written. */
+/** Writes the counter state atomically (lib/store/fileBackend.js writeText). Never throws; false when it failed. */
 export function writeStallState(state, folder = FOLDER) {
-  const file = path.join(folder, SF.STATE_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(tmp, `${JSON.stringify(state)}\n`);
-    fs.renameSync(tmp, file);
+    require('./lib/store/fileBackend.js').writeText(path.join(folder, SF.STATE_FILE), `${JSON.stringify(state)}\n`, { json: true });
     return true;
   } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // error-ignored: a temp file left behind is harmless
-    }
-    return false;
+    return false; // error-ignored: the caller says so (idle-ok) or the next pulse writes it again
   }
 }
 
