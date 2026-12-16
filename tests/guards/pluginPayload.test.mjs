@@ -8,7 +8,8 @@
 //   1. a test file or test folder is there: a path segment __tests__, __snapshots__, __mocks__, fixtures or
 //      node_modules, or a *.test.*, *.spec.*, *.snap, *.map or *.ts file;
 //   2. a new image, video or gif is there (MEDIA_ALLOW names the three the plugin uses);
-//   3. plugin/ grows past BUDGET (bytes or files).
+// Over BUDGET (bytes or files) is a WARNING, not a red (owner 16.12: "Warning only, no block"): the test prints a
+// `WARNING: plugin/ ...` line on stderr and as a test diagnostic, and stays green, so a size overrun never stops a merge.
 // Exceptions only in TEST_ALLOW and MEDIA_ALLOW, one reason each.
 // The check itself is a pure function (payloadProblems); the minimal reproductions below run it on planted lists, so
 // the check is shown red on every run, next to the real tree being green.
@@ -64,14 +65,12 @@ const MEDIA_ALLOW = new Map([
 ]);
 
 /**
- * The problems in a list of plugin files ({ path, size }, repo-relative with forward slashes). Empty = green.
- * budget is { bytes, files }.
+ * The problems in a list of plugin files ({ path, size }, repo-relative with forward slashes): test files and new
+ * media. Empty = green. The size budget is not here: see budgetWarnings.
  */
-export function payloadProblems(files, budget = BUDGET) {
+export function payloadProblems(files) {
   const problems = [];
-  let bytes = 0;
   for (const f of files) {
-    bytes += f.size;
     const segments = f.path.split('/');
     const base = segments[segments.length - 1];
     const testFolder = segments.slice(0, -1).find((s) => TEST_SEGMENTS.has(s));
@@ -81,13 +80,25 @@ export function payloadProblems(files, budget = BUDGET) {
       problems.push(`new media under plugin/: ${f.path} (${f.size} bytes); keep README media in assets/, or add it to MEDIA_ALLOW with the reason the plugin needs it at run time`);
     }
   }
+  return problems;
+}
+
+/**
+ * The size warnings for a list of plugin files: one line each when plugin/ is over BUDGET in bytes or in files.
+ * Empty = inside the budget. A warning never fails the test (owner 16.12).
+ * budget is { bytes, files }.
+ */
+export function budgetWarnings(files, budget = BUDGET) {
+  const warnings = [];
+  const bytes = files.reduce((n, f) => n + f.size, 0);
   if (bytes > budget.bytes) {
-    problems.push(`plugin/ is ${bytes} bytes, over the budget of ${budget.bytes} (BUDGET in tests/guards/pluginPayload.test.mjs)`);
+    const pct = (((bytes - budget.bytes) / budget.bytes) * 100).toFixed(1);
+    warnings.push(`WARNING: plugin/ is ${bytes} bytes, ${pct}% over the budget of ${budget.bytes} (BUDGET in tests/guards/pluginPayload.test.mjs); not a red, shrink plugin/ or raise BUDGET`);
   }
   if (files.length > budget.files) {
-    problems.push(`plugin/ has ${files.length} files, over the budget of ${budget.files} (BUDGET in tests/guards/pluginPayload.test.mjs)`);
+    warnings.push(`WARNING: plugin/ has ${files.length} files, over the budget of ${budget.files} (BUDGET in tests/guards/pluginPayload.test.mjs); not a red`);
   }
-  return problems;
+  return warnings;
 }
 
 /** The files under plugin/ that would ship: tracked plus untracked, not ignored, still on disk. */
@@ -114,9 +125,13 @@ function pluginFiles() {
   return out;
 }
 
-test('plugin/ ships no tests, no test fixtures, no new media, and stays inside its budget', () => {
+test('plugin/ ships no tests, no test fixtures and no new media; over the size budget only warns', (t) => {
   const files = pluginFiles();
   assert.ok(files.length > 100, `only ${files.length} files found under plugin/: the listing is wrong`);
+  for (const w of budgetWarnings(files)) {
+    console.warn(w);
+    t.diagnostic(w);
+  }
   const problems = payloadProblems(files);
   assert.deepEqual(problems, [], `\n${problems.join('\n')}`);
 });
@@ -154,10 +169,12 @@ test('red on new media under plugin/, green on the allowed three', () => {
   assert.equal(problems.length, planted.length, problems.join('\n'));
 });
 
-test('red when plugin/ grows past the budget in bytes or in files', () => {
-  assert.deepEqual(payloadProblems(OK, { bytes: 100, files: 1 }), []);
-  assert.match(payloadProblems(OK, { bytes: 99, files: 1 }).join('\n'), /100 bytes, over the budget of 99/);
-  assert.match(payloadProblems([...OK, ...OK], { bytes: 1000, files: 1 }).join('\n'), /2 files, over the budget of 1/);
+test('a warning, never a problem, when plugin/ grows past the budget in bytes or in files', () => {
+  assert.deepEqual(budgetWarnings(OK, { bytes: 100, files: 1 }), []);
+  assert.match(budgetWarnings(OK, { bytes: 99, files: 1 }).join('\n'), /^WARNING: plugin\/ is 100 bytes, 1\.0% over the budget of 99/);
+  assert.match(budgetWarnings([...OK, ...OK], { bytes: 1000, files: 1 }).join('\n'), /^WARNING: plugin\/ has 2 files, over the budget of 1/);
+  // A huge overrun is still only a warning: payloadProblems never counts size.
+  assert.deepEqual(payloadProblems([{ path: OK[0].path, size: 10 ** 12 }]), []);
 });
 
 test('the allowed policy hosts are the only fixtures that pass', () => {
