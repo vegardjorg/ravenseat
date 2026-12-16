@@ -6,6 +6,8 @@
 // record receive saves for the next round; (3) the package section and the reviewer line for a delta review.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const DR = require('../../../../plugin/scripts/orchestrator/lib/deltaReview.js') as any;
@@ -234,5 +236,24 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
     ];
     expect(DR.reviewerOutputFiles(names)).toEqual(['findings-reviewer.md', 'notes.md']);
     expect(DR.reviewerOutputFiles(undefined)).toEqual([]);
+  });
+
+  // Fix round 1 (L1): the list cannot drift from what receive writes, and run.mjs (the fix-round prompt's "reviewers'
+  // files") reads it instead of a hand list of its own. Source reads only, no process.
+  it('PACKAGE_FILES holds every file receive writes into the package, and run.mjs uses it', () => {
+    const ORCH = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
+    const MERGE = path.join(ORCH, 'cli', 'merge');
+    const written = new Set<string>();
+    for (const f of fs.readdirSync(MERGE).filter((n) => n.endsWith('.mjs')))
+      for (const m of fs.readFileSync(path.join(MERGE, f), 'utf8').matchAll(/path\.join\(folder, '([^']+)'/g)) written.add(m[1]);
+    expect(written.size).toBeGreaterThan(5);
+    for (const name of written) expect(DR.PACKAGE_FILES, name).toContain(name);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewIndex.js');
+    expect(DR.PACKAGE_FILES).toContain(RI.INDEX_FILE);
+    expect(DR.PACKAGE_FILES).toContain(RI.DIFFS_DIR);
+    const run = fs.readFileSync(path.join(ORCH, 'cli', 'run.mjs'), 'utf8');
+    expect(run).toMatch(/require\('\.\/lib\/deltaReview\.js'\)\.reviewerOutputFiles\(fs\.readdirSync\(reviewFolder\)\)/);
+    expect(run).not.toMatch(/'00-package\.md',\s*\n\s*'mission\.md'/);
   });
 });
