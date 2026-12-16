@@ -36,7 +36,7 @@ const ALLOWED = new Map([
   [
     'plugin/scripts/orchestrator/hook-prompt-shape.mjs | AA.queueWorkOn(k, queue)',
     'a hint layer only (the --owner-said fix text); the push guard decides through queueWorkInForce with the record, ' +
-      'so a group known only from the record still asks (fail closed). Finding filed to pass the record here too.',
+      'so a group known only from the record still asks (fail closed). PL-FINDING-177 passes the record here too.',
   ],
 ]);
 
