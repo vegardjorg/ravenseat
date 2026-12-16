@@ -295,7 +295,11 @@ const OWNER_ANSWER_COMMANDS = new Set([
 /** PERM-12D: owner-answer commands no allow rule covers; their pass is an explicit allow for a line of nothing else. */
 const LINE_ONLY = new Set(['limit']);
 
-/** PERM-12D: the critical items an owner chat line never passes (they keep their dialog); exported for the tests. */
+/**
+ * PERM-12D: the names of the critical items an owner chat line never passes (they keep their dialog); exported for the
+ * tests. A list of names only, read by no decision code (KS-S23): each item is held by its own check (the push guard,
+ * bulkDecideBlocked, grantsProtected, CRITICAL_SHAPED ...), so adding a name here changes nothing by itself.
+ */
 const CRITICAL = Object.freeze([
   'push', 'push-verdict', 'push-questions', 'push-branch', 'deploy', 'migration', 'prod', 'gh-write', 'outbound-github',
   'permission-grant', 'override-weaken', 'override-flag', 'owner-record', 'config-error', 'protected-file-grant',
@@ -351,6 +355,9 @@ function editGrantsProtected(args, extra = []) {
       // Fail closed on: a non-canonical spelling, a folder, a folder above a protected entry, a glob.
       if (n === '' || n !== raw) return true;
       if (n.endsWith('/')) return true;
+      // A Win32 alias of a protected name (KS-S23, review security#6 L1): a trailing dot or space on a segment
+      // ("CLAUDE.md.") or an NTFS stream ("CLAUDE.md::$DATA") names the same file on Windows: fail closed.
+      if (n.includes(':') || /[. ](\/|$)/.test(n)) return true;
       if (folderHoldsProtected(n, [...MG.CORE_PROTECTED, ...list])) return true;
       if (/[*?[\]{}]/.test(n)) return true;
       return /(^|\/)\.\.(\/|$)/.test(n) || /^([a-z]:)?\//i.test(n) || MG.isProtected(n, list) || OFA.isProtected(n, list);
@@ -391,11 +398,20 @@ function grantsProtected(name, args, extra = []) {
   }
 }
 
-/** True when the value, read as a folder, lies above a protected entry of the list (lower case, as mergeGuard). */
+/**
+ * True when the value, read as a folder, lies above a protected entry of the list (lower case, as mergeGuard). An
+ * any-folder entry (a bare name such as package.json or CLAUDE.md, or `**\/x`) can sit under every folder, so a value
+ * with no dot in its last segment (it may be a folder: `src`, `packages`) holds one too (KS-S23, review gap#5 L1;
+ * fails closed: an extensionless file only keeps its dialog).
+ */
 function folderHoldsProtected(n, list) {
   const dir = `${n.toLowerCase().replace(/\/+$/, '')}/`;
   if (dir === '/') return true; // the root holds everything
-  return list.some((b) => String(b ?? '').trim().replace(/\\/g, '/').toLowerCase().startsWith(dir));
+  const entries = list.map((b) => String(b ?? '').trim().replace(/\\/g, '/').toLowerCase()).filter(Boolean);
+  if (entries.some((b) => b.startsWith(dir))) return true;
+  const anyFolder = entries.some((b) => b.startsWith('**/') || !b.replace(/\/+$/, '').includes('/'));
+  const last = dir.slice(0, -1).split('/').pop() ?? '';
+  return anyFolder && !last.includes('.');
 }
 
 /**
@@ -429,6 +445,9 @@ function bareOwnerLine(text, count) {
 /**
  * PERM-12D: one owner call's spend key: the command and its words without --owner-said, split on `=` and commas,
  * trimmed, lower-cased, deduped and sorted (folding only ever merges calls: fail closed).
+ * Known limit (KS-S23, review security#3 L2): an extra no-op word makes a new key, so "the same call twice asks" can be
+ * dodged with a dummy flag. Accepted: the commands an owner line passes are idempotent (approve, continue ...), and a
+ * critical item never passes, whatever its key.
  */
 function callKey(call) {
   const { args } = splitSaid((call.args ?? []).map(String));

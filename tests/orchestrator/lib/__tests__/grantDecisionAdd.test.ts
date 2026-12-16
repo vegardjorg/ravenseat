@@ -149,6 +149,8 @@ describe('call site: receive, the text-edit rule (GRANT-TIER-1, cli/merge/receiv
     expect(r.out).not.toMatch(/GRANTED BY RULE/);
     expect(r.out).not.toMatch(/AUTO-GRANTED:.*CLAUDE\.md/);
     expect(r.out).toMatch(/^named protected: CLAUDE\.md$/m);
+    // KS-S23 (review reviewer#2 L2): the positive half, so an unrelated early stop with exit 0 cannot pass.
+    expect(r.out).toMatch(/OWNER QUESTION \(one answer applies it\): .*Q-INSP-3-FILES/);
     expect((p.find('INSP-3') as { owned_files: string[] }).owned_files).not.toContain('CLAUDE.md');
   });
 });

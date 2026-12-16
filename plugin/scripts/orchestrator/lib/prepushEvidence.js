@@ -122,9 +122,13 @@ function blockedTexts(args, o = {}) {
 
 /**
  * The top folders whose untracked files make a tree dirty (the source and test folders a pre-push run loads). An
- * untracked file elsewhere (a tool's attachments folder, a run artifact at the root) does not void a run.
+ * untracked file elsewhere (a tool's attachments folder, a run artifact at the root) does not void a run. KS-S23
+ * (review PREPUSH-1 light#4 L1, security#4 L1): also the other test roots of vitest.config.mjs (bench/, eslint-rules/)
+ * and the folders a run can load (hooks/, demo/), and a root config file a run reads (ROOT_CONFIG).
  */
-const SOURCE_DIRS = Object.freeze(['plugin', 'scripts', 'tests', 'test', 'src', 'lib']);
+const SOURCE_DIRS = Object.freeze(['plugin', 'scripts', 'tests', 'test', 'src', 'lib', 'bench', 'eslint-rules', 'hooks', 'demo']);
+/** A root-level file a test run reads: a vitest, vite, eslint, ts, babel or package config, or any `*.config.*` file. */
+const ROOT_CONFIG = /^((vitest|vite|eslint|tsconfig|jsconfig|babel|package)([.-][^/]*)?|[^/]*\.config\.[^/]+|\.npmrc|\.env[^/]*)$/i;
 
 /**
  * The paths of `git status --porcelain --untracked-files=all` output that make a pre-push run test something other
@@ -136,7 +140,8 @@ function dirtyPaths(porcelain, { sourceDirs = SOURCE_DIRS } = {}) {
   for (const l of String(porcelain ?? '').split(/\r?\n/)) {
     if (l.trim().length <= 3) continue;
     const p = l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop();
-    if (l.startsWith('??') && !sourceDirs.includes(p.split('/')[0])) continue;
+    const root = !p.includes('/');
+    if (l.startsWith('??') && !(root ? ROOT_CONFIG.test(p) : sourceDirs.includes(p.split('/')[0]))) continue;
     out.push(p);
   }
   return out;
