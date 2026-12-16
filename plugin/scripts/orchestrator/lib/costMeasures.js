@@ -1419,13 +1419,13 @@ function analyzeWaste(lines) {
       if (e.notification) {
         const t = e.text;
         const id = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(t)?.[1];
-        if (id && /exit code 75\b|\(exit 75\)/i.test(t)) exit75.set(id, { at: e.at, bg: true });
+        if (id && (/exit code 75\b|\(exit 75\)/i.test(t) || /^RUNNING: .* Next: /m.test(t))) exit75.set(id, { at: e.at, bg: true });
       }
       if (!res.length && !e.meta && !e.notification && !e.compactSummary && !E.isSystemMessage(e.text) && e.text.trim()) human++;
     }
   }
   for (const [id, r] of results)
-    if (r.isError && /exit code 75\b/i.test(r.text) && ids.has(id) && !exit75.has(id)) exit75.set(id, { at: r.at, bg: false });
+    if (ids.has(id) && !exit75.has(id) && ((r.isError && /exit code 75\b/i.test(r.text)) || /^RUNNING: .* Next: /m.test(r.text))) exit75.set(id, { at: r.at, bg: false });
 
   const list = [...rounds.values()].sort((a, b) => a.order - b.order);
   const waste = Object.fromEntries(WASTE_CATEGORIES.map((k) => [k, { rounds: 0, cacheRead: 0 }]));
