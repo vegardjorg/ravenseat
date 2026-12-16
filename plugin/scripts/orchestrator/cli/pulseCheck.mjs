@@ -991,14 +991,27 @@ const AU = require('./lib/autonomy.js');
 /**
  * Whether this pulse-check runs from a track worktree (its cwd is on `<branchPrefix><id>`). The autonomy steps that
  * write the queue through a spawned command (cwd MAIN_TREE: the command's own track check never sees the caller) do
- * nothing then (cicd-RV30). Never throws: a cwd git cannot read is no track worktree.
+ * nothing then (cicd-RV30). cicd-RV38: a detached HEAD in a linked worktree counts too (a track agent detaches its
+ * branch at handover, and then no branch name says "track"); AU.trackWorktreeVerdict holds the rule. Asked once per
+ * pulse. Never throws: a cwd git cannot read is no track worktree.
  */
+let trackWorktreeCache;
 function fromTrackWorktree() {
+  if (trackWorktreeCache !== undefined) return trackWorktreeCache;
   try {
-    return Boolean(trackBranchHere());
+    const trackBranch = trackBranchHere();
+    const git = (args) => {
+      if (trackBranch) return '';
+      const r = spawnSync('git', ['-C', process.cwd(), ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+      return r.status === 0 ? String(r.stdout ?? '').trim() : '';
+    };
+    const head = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const dirs = head === 'HEAD' ? git(['rev-parse', '--git-dir', '--git-common-dir']).split(/\r?\n/) : [];
+    trackWorktreeCache = AU.trackWorktreeVerdict({ trackBranch, head, gitDir: dirs[0], commonDir: dirs[1], cwd: process.cwd() });
   } catch {
-    return false; // error-ignored: not a git tree, so not a track worktree
+    trackWorktreeCache = false; // error-ignored: not a git tree, so not a track worktree
   }
+  return trackWorktreeCache;
 }
 
 /**
@@ -1195,6 +1208,8 @@ function autoFixStep(queue, { entries = () => [], now = Date.now(), deps = null 
     return o.status === 'review' && L.openBlockOf(o)?.code === 'gate-red' && last?.reason === 'fix' && last.round === 1;
   });
   if (!candidates.length) return none;
+  // cicd-RV38: a pulse from a track worktree writes no fix key (the orchestrator's next pulse would see it as sent).
+  if (fromTrackWorktree()) return none;
   const d = {
     tip: (o) => String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? `${PREFIX}${o.id}`}`]) ?? '').trim() || null,
     base: baseHead,

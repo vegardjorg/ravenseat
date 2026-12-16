@@ -582,6 +582,24 @@ function attemptOnce(entries, entry, start, write) {
   return { entries: state, entry: done, ok: error == null && done.status !== 'failed', error: error ?? (done.status === 'failed' ? (done.error ?? null) : null) };
 }
 
+/**
+ * cicd-RV38 (review of KS-S22, security L2): whether a pulse-check runs from a track worktree, so its autonomy steps
+ * (receive, defer, hold) write no state and start no spawn (pure). True on a track branch (`trackBranch`, the cwd's
+ * `<branchPrefix><id>`), and on a detached HEAD (`head` 'HEAD') in a linked worktree (its git dir is not the common
+ * one): a track agent detaches its branch at handover, and the main tree is never a linked worktree. Relative dirs
+ * are read from `cwd`; on Windows the paths compare without case.
+ * @param {{ trackBranch?: string | null, head?: string, gitDir?: string, commonDir?: string, cwd?: string, caseless?: boolean }} o
+ */
+function trackWorktreeVerdict({ trackBranch = null, head = '', gitDir = '', commonDir = '', cwd = '.', caseless = process.platform === 'win32' } = {}) {
+  if (trackBranch) return true;
+  if (head !== 'HEAD' || !gitDir || !commonDir) return false;
+  const norm = (p) => {
+    const r = path.resolve(cwd, p);
+    return caseless ? r.toLowerCase() : r;
+  };
+  return norm(gitDir) !== norm(commonDir);
+}
+
 // ---- The state file and its short lock (I/O; decide above never calls these) ----------------------------------
 
 const stateFile = (folder) => path.join(folder, STATE_FILE);
@@ -620,8 +638,7 @@ function writeState(folder, entries) {
  * key. A lock older than LOCK_STALE_MS is taken over. Returns true when this process holds it.
  * cicd-RV29 (review of GATE-AUTO-RECV, security L1): the lock holds a random token, and releaseLock removes the file
  * only while it still holds the token this process wrote, so a holder whose stale lock was taken over never deletes
- * the new holder's lock. A stale lock is taken over by a rename to a unique name (only one renamer wins), and a lock
- * that turns out fresh once renamed (another pulse took it between the stat and the rename) is put back.
+ * the new holder's lock. A stale lock is taken over inside a takeover mutex (takeOverStale below, cicd-RV38).
  */
 const heldTokens = new Map();
 
@@ -643,25 +660,63 @@ function takeLock(folder, { now = Date.now() } = {}) {
         continue; // removed meanwhile: try again
       }
       if (age < LOCK_STALE_MS) return false;
-      const aside = `${file}.${token}.stale`;
-      try {
-        require('./stateFile.js').renameWithRetry(file, aside);
-      } catch {
-        continue; // another pulse moved it first: try the create again
-      }
-      let fresh = false;
-      try {
-        fresh = now - fs.statSync(aside).mtimeMs < LOCK_STALE_MS;
-        if (fresh) fs.linkSync(aside, file); // put a live lock back (fails when a new one exists already)
-      } catch {
-        // a new lock exists already: it stands
-      } finally {
-        fs.rmSync(aside, { force: true });
-      }
-      if (fresh) return false;
+      const took = takeOverStale(folder, file, token, now);
+      if (took === 'retry') continue;
+      return took;
     }
   }
   return false;
+}
+
+/**
+ * cicd-RV38 (review of KS-S22, security L1): a stale lock is taken over only inside a short takeover mutex
+ * (<lock>.takeover, an exclusive create), and staleness is checked again inside it. Before, a pulse that had seen a
+ * stale lock could rename aside the fresh lock another pulse had just written in its place, and a third pulse could
+ * then create one too: two holders. Now a second takeover waits for the mutex (it returns false), and a fresh lock is
+ * never removed: the only remover is the mutex holder, after it saw the lock stale under the mutex. A plain create
+ * can still win between the removal and our create; then that pulse holds the lock and this one returns false.
+ * A mutex older than LOCK_STALE_MS (its holder died inside the takeover) is removed and this pulse steps back; the
+ * next one takes over. Returns true (held), false (someone else holds it or takes it over) or 'retry' (the lock went).
+ */
+function takeOverStale(folder, file, token, now) {
+  const mutex = `${file}.takeover`;
+  try {
+    fs.writeFileSync(mutex, token, { flag: 'wx' });
+  } catch (e) {
+    if (e?.code !== 'EEXIST') throw e;
+    try {
+      if (Date.now() - fs.statSync(mutex).mtimeMs >= LOCK_STALE_MS) fs.rmSync(mutex, { force: true });
+    } catch {
+      // gone meanwhile: the takeover ended
+    }
+    return false;
+  }
+  try {
+    let age;
+    try {
+      age = now - fs.statSync(file).mtimeMs;
+    } catch {
+      return 'retry'; // the lock was given back meanwhile: a plain create again
+    }
+    if (age < LOCK_STALE_MS) return false; // taken over just before us: it stands
+    fs.rmSync(file, { force: true });
+    try {
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: new Date(now).toISOString(), token }), { flag: 'wx' });
+    } catch (e) {
+      if (e?.code === 'EEXIST') return false; // a plain create won the gap: that pulse holds it
+      throw e;
+    }
+    heldTokens.set(path.resolve(folder), token);
+    return true;
+  } finally {
+    let mine = false;
+    try {
+      mine = fs.readFileSync(mutex, 'utf8') === token;
+    } catch {
+      mine = false;
+    }
+    if (mine) fs.rmSync(mutex, { force: true });
+  }
 }
 
 /** The token in the lock file, or null when there is none or it does not parse. */
@@ -714,4 +769,5 @@ module.exports = {
   writeState,
   takeLock,
   releaseLock,
+  trackWorktreeVerdict,
 };
