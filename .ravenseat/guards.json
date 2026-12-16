@@ -1201,6 +1201,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-31",
+      "title": "Review binding from the dispatch only",
+      "explain": "A reviewer's binding is read from its first message only, so another agent's SendMessage cannot rebind an old clean report.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "An agent's later SendMessage rebound a reviewer to an old clean report, so a stale review counted as current."
+      },
+      "command": "node --test tests/guards/reviewBindingFirstMessage.test.mjs",
+      "task": "KS-S25",
+      "built": "2026-12-16",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
