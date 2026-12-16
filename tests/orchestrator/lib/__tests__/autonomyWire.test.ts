@@ -139,6 +139,23 @@ describe('autoWire (the executor)', () => {
     expect(s.ff).toEqual([]);
   });
 
+  it('green: the commit carries the default auto message (items, why it is safe, the orchestrator trailer)', () => {
+    // KS-S26 (review gap#1 L2): autoCommitMessage was never run; the commit in the copy gets it when no message is passed.
+    const { io } = fakeIo(true);
+    const seen: { files: string[]; message: string }[] = [];
+    io.commit = ((files: string[], message: string) => {
+      seen.push({ files, message });
+      return WIRED;
+    }) as typeof io.commit;
+    expect(WA.autoWire({ id: 'T-1', items: safeItems(), reportText: REPORT, preSha: PRE, io }).kind).toBe('applied');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].files).toEqual([SAFE]);
+    expect(seen[0].message).toBe(WA.autoCommitMessage('T-1', ['W1']));
+    expect(seen[0].message.split('\n')[0]).toBe('chore(T-1): auto-apply wiring W1');
+    expect(seen[0].message).toContain('after a green quick gate');
+    expect(seen[0].message.trimEnd().endsWith('Queue: orchestrator')).toBe(true);
+  });
+
   it('an anchor that is not there exactly once refuses before anything is written', () => {
     const { s, io } = fakeIo(true);
     s.files.set(SAFE, 'nothing here\n');
@@ -208,6 +225,23 @@ describe('autoWireStep (the done step of merge)', () => {
     const [w1, w2] = queue.tasks[0].wiring;
     expect(w1).toMatchObject({ status: 'done', commit: WIRED, by: 'auto-wire' });
     expect(w2.status).toBe('open');
+  });
+
+  it('the gate gets what gateRun needs: the copy folder, the base head, the wired commit and a log in the data folder', () => {
+    // KS-S26 (review gap#1 L2): the arguments the real gateRun reads (it starts gates.mjs, so it is not run here).
+    const { ctx, data, s } = stepFixture(true);
+    const got: Record<string, unknown>[] = [];
+    ctx.gate = ((a: Record<string, unknown>) => {
+      got.push(a);
+      return { ok: true, why: undefined };
+    }) as typeof ctx.gate;
+    expect(WA.autoWireStep(ctx).kind).toBe('applied');
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ id: 'T-1', preSha: PRE, sha: WIRED, log: path.join(data, 'auto-wire-T-1.log') });
+    expect(typeof got[0].folder).toBe('string');
+    expect(got[0].timeoutMs).toBeGreaterThan(0);
+    // The commit in the copy carries autoCommitMessage's subject, and lands only that file.
+    expect(s.calls.some((c) => c.startsWith('copy: commit') && c.includes('chore(T-1): auto-apply wiring W1') && c.endsWith(`-- ${SAFE}`))).toBe(true);
   });
 
   it('off unless autonomy.transitions is full: nothing is called', () => {

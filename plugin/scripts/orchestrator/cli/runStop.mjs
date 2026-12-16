@@ -14,11 +14,14 @@
 //
 // No queue.mjs context (cli/context.mjs): this file only reads the data folder, so it also runs on its own
 // (`node cli/runStop.mjs stop <id>`, the end-to-end test). Tested in tests/orchestrator/__tests__/receiveChecks.test.ts
-// (end to end, a real runner tree) and (stopRun itself) tests/orchestrator/lib/__tests__/waitMode.test.ts.
+// (end to end, a real runner tree, and the real trackHere in a temp repo's linked worktree), (stopRun itself)
+// tests/orchestrator/lib/__tests__/waitMode.test.ts and (who may stop what, trackHere with a fake git)
+// tests/orchestrator/lib/__tests__/runStopCli.test.ts.
 // =============================================================
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -37,23 +40,63 @@ function folderOf() {
   return W.runsFolder(data);
 }
 
-/**
- * The track this call comes from: { id, tree } when cwd is a linked worktree on a queue branch (<branchPrefix><id>), as
- * cli/context.mjs queueBranchId decides it, otherwise null (the main tree, another branch, no git). Computed here, not
- * read from context.mjs, so the stand-alone call (`node cli/runStop.mjs`) is held to the same rule as `ravenseat run stop`.
- */
-function trackHere() {
-  try {
-    const PR = require('../lib/projectRoot.js');
-    const r = PR.roots();
-    if (PR.samePath(r.tree, r.main)) return null;
-    const prefix = require('../lib/queueConfig.js').config().branchPrefix ?? 'queue/';
-    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: r.tree, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
-    return branch.startsWith(prefix) && branch !== prefix ? { id: branch.slice(prefix.length), tree: r.tree } : null;
-  } catch {
-    return null;
+/** One git call in `cwd`: its trimmed stdout, or throws. A time limit, so a hung git never holds the stop (security#3 L3). */
+const gitIn = (args, cwd) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 5000 }).trim();
+
+/** Is `dir` (or a folder above it) a linked worktree by its `.git` file (a main tree has a `.git` folder)? No git call. */
+function linkedByFile(dir, { exists = fs.existsSync, stat = fs.statSync } = {}) {
+  let d = path.resolve(dir);
+  for (;;) {
+    const g = path.join(d, '.git');
+    try {
+      if (exists(g)) return stat(g).isFile();
+    } catch {
+      return false;
+    }
+    const up = path.dirname(d);
+    if (up === d) return false;
+    d = up;
   }
 }
+
+/**
+ * The track this call comes from, read from git in `cwd` only (never QUEUE_ROOT or CLAUDE_PROJECT_DIR, which a caller can
+ * set; KS-S26, review security#3 L1): null in the main tree or outside git; in a linked worktree (its git dir lies under
+ * `<common>/worktrees/`) { id, tree } on a queue branch (<branchPrefix><id>), else { id: null, tree }: a worktree on
+ * another branch (an agent's worktree before prepare-track) is still a track, held to its own tree's runs. Fails closed:
+ * when git cannot answer (an error, its 5 s limit) in a folder whose `.git` is a file, it is a track with no id.
+ * Computed here, not read from context.mjs, so the stand-alone call (`node cli/runStop.mjs`) is held to the same rule.
+ * @param {{ cwd?: string, git?: (args: string[], cwd: string) => string, prefix?: string|null,
+ *   linked?: (dir: string) => boolean }} [o] the tests pass git and linked (no process)
+ * @returns {{ id: string|null, tree: string } | null}
+ */
+export function trackHere({ cwd = process.cwd(), git = gitIn, prefix = null, linked = linkedByFile } = {}) {
+  let out;
+  try {
+    out = git(['rev-parse', '--absolute-git-dir', '--show-toplevel', '--abbrev-ref', 'HEAD'], cwd).split(/\r?\n/).map((l) => l.trim());
+  } catch {
+    return linked(cwd) ? { id: null, tree: path.resolve(cwd) } : null;
+  }
+  const [gitDir, top, branch] = out;
+  if (!gitDir || !top) return linked(cwd) ? { id: null, tree: path.resolve(cwd) } : null;
+  // A linked worktree's git dir is <common git dir>/worktrees/<name>; the main tree's is the .git folder itself.
+  const gd = path.resolve(gitDir);
+  if (path.basename(gd).toLowerCase() === '.git' || path.basename(path.dirname(gd)).toLowerCase() !== 'worktrees') return null;
+  let pre = prefix;
+  if (pre == null) {
+    try {
+      pre = require('../lib/queueConfig.js').config().branchPrefix ?? 'queue/';
+    } catch {
+      pre = 'queue/'; // error-ignored: the default prefix
+    }
+  }
+  const tree = path.resolve(top);
+  return branch && branch.startsWith(pre) && branch !== pre ? { id: branch.slice(pre.length), tree } : { id: null, tree };
+}
+
+/** How a refusal names the calling track: its id, or its worktree when the branch names none. */
+const trackName = (track) => (track?.id ? `track ${track.id}` : `the track in ${track?.tree ?? '?'}`);
 
 /**
  * Whether a run belongs to `track` (RUN-STOP-1 r2, security review M1): its arguments name the track (a receive of it),
@@ -63,9 +106,9 @@ function trackHere() {
  * @param {{ id: string, tree?: string|null }} track
  */
 export function runOfTrack(meta, track) {
-  if (!meta || !track?.id) return false;
+  if (!meta || (!track?.id && !track?.tree)) return false;
   if (meta.command === 'merge') return false;
-  if (Array.isArray(meta.args) && meta.args.some((a) => String(a) === track.id)) return true;
+  if (track.id && Array.isArray(meta.args) && meta.args.some((a) => String(a) === track.id)) return true;
   const where = meta.keyCwd ?? meta.cwd;
   if (!where || !track.tree) return false;
   try {
@@ -77,12 +120,13 @@ export function runOfTrack(meta, track) {
 
 /**
  * The command. `argv`: the words after `run` (`stop <id> [--reason <text>]`). Returns the exit code.
- * `track`: the calling track ({ id, tree }, trackHere) or null for the main tree. From a track only that track's own runs
+ * `track`: the calling track ({ id, tree }, trackHere; id null in a linked worktree off a queue branch) or null for the
+ * main tree. From a track only that track's own runs
  * (runOfTrack) can be stopped, and a refusal lists only its own live runs, never another track's or the orchestrator's.
  * `stop` is lib/waitMode.js stopRun (a unit test passes a spy).
  * @param {string[]} argv
  * @param {{ folder?: string, out?: (line: string) => void, err?: (line: string) => void, cli?: string,
- *   track?: { id: string, tree?: string|null } | null, stop?: typeof W.stopRun }} [o]
+ *   track?: { id: string|null, tree?: string|null } | null, stop?: typeof W.stopRun }} [o]
  */
 export function cmdRunStop(argv, { folder = folderOf(), out = (l) => console.log(l), err = (l) => console.error(l), cli = 'ravenseat', track = trackHere(), stop = W.stopRun } = {}) {
   const words = argv[0] === 'stop' ? argv.slice(1) : argv;
@@ -96,13 +140,13 @@ export function cmdRunStop(argv, { folder = folderOf(), out = (l) => console.log
   if (track) {
     const s = /^[a-z]+-[a-z0-9]+$/.test(String(id)) ? W.runState(folder, id) : { missing: true };
     if (!s.missing && !runOfTrack(s.meta, track)) {
-      err(`ravenseat: run ${id} is not a run of track ${track.id}; a track stops only its own runs (the orchestrator stops the others). Nothing was killed.`);
+      err(`ravenseat: run ${id} is not a run of ${trackName(track)}; a track stops only its own runs (the orchestrator stops the others). Nothing was killed.`);
       return 1;
     }
     if (s.missing) {
       const own = W.liveRuns(folder).filter((x) => runOfTrack(x.meta, track));
-      err(`ravenseat: no run ${id} of track ${track.id}.`);
-      err(own.length ? `Live runs of track ${track.id}:\n${own.map((x) => `  ${x.id}  ${x.what}`).join('\n')}` : `No run of track ${track.id} is live.`);
+      err(`ravenseat: no run ${id} of ${trackName(track)}.`);
+      err(own.length ? `Live runs of ${trackName(track)}:\n${own.map((x) => `  ${x.id}  ${x.what}`).join('\n')}` : `No run of ${trackName(track)} is live.`);
       return 1;
     }
   }

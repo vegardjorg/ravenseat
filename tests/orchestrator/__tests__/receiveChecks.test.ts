@@ -195,7 +195,7 @@ describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
     }
   };
   /** The old receive: a live run (runs/receive-old1.*) and its claim on `claimTip`, held by a sleeping process. */
-  const plantOldReceive = (p: ReturnType<typeof project>, claimTip: string) => {
+  const plantOldReceive = (p: ReturnType<typeof project>, claimTip: string, runTips: string[] = [claimTip]) => {
     // The holder is a grandchild, not a child of this test process: a killed child stays a zombie (kill(pid, 0) still
     // succeeds) until this process reaps it, and it cannot while a synchronous run blocks the event loop. On Linux CI
     // that made the stopped holder look alive to the receive's claim check (ALREADY RECEIVING). A real stale receive
@@ -211,7 +211,7 @@ describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
     const now = new Date().toISOString();
     const runs = path.join(p.folder, 'runs');
     fs.mkdirSync(runs, { recursive: true });
-    fs.writeFileSync(path.join(runs, 'receive-old1.json'), JSON.stringify({ id: 'receive-old1', command: 'receive', args: ['A'], what: 'ravenseat receive A', startedAt: now, hardSec: 3600, tips: [claimTip] }));
+    fs.writeFileSync(path.join(runs, 'receive-old1.json'), JSON.stringify({ id: 'receive-old1', command: 'receive', args: ['A'], what: 'ravenseat receive A', startedAt: now, hardSec: 3600, tips: runTips }));
     fs.writeFileSync(path.join(runs, 'receive-old1.out'), '');
     fs.writeFileSync(path.join(runs, 'receive-old1.pid'), String(pid));
     const claims = path.join(p.folder, 'receive-claims');
@@ -234,6 +234,20 @@ describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
     expect(alive(pid)).toBe(false);
     expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'runs', 'receive-old1.done.json'), 'utf8'))).toMatchObject({ exit: 'stopped' });
     expect(p.find().status).toBe('review');
+  });
+
+  it("a moved tip, but the live run gates another tip than the claim: not the holder's run, so nothing is stopped", () => {
+    // KS-S26 (review security#2 L1): the run stopped must be the stale holder's own (its tips hold the claim's tip).
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    const oldTip = p.g(['rev-parse', 'develop']);
+    const pid = plantOldReceive(p, oldTip, ['f'.repeat(40)]);
+    const r = p.run('receive', 'A');
+    expect(r.code).toBe(1);
+    expect(r.error).toMatch(/^ALREADY RECEIVING: A is being received by pid \d+/);
+    expect(r.out).not.toMatch(/STOPPED/);
+    expect(alive(pid)).toBe(true);
+    expect(fs.existsSync(path.join(p.folder, 'runs', 'receive-old1.done.json'))).toBe(false);
   });
 
   it('the same tip: still ALREADY RECEIVING, and nothing is stopped', () => {
@@ -323,4 +337,27 @@ describe('ravenseat run stop <run-id> (RUN-STOP-1)', () => {
     expect(unknown.stderr).toMatch(/No run is live\./);
     expect(runNode(STOP, ['stop'], { env, cwd: data }).code).toBe(2);
   }, 60_000);
+
+  it("KS-S26 (review security#3 L2): the real trackHere in a linked worktree refuses another track's run, whatever QUEUE_ROOT says", () => {
+    const p = project();
+    const data = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-run-stop-track-')));
+    temporary.push(data);
+    const folder = W.runsFolder(data);
+    fs.mkdirSync(folder, { recursive: true });
+    // Another track's run, just started (no runner pid yet): nothing here is a process.
+    fs.writeFileSync(
+      path.join(folder, 'receive-other1.json'),
+      JSON.stringify({ id: 'receive-other1', command: 'receive', args: ['B'], what: 'ravenseat receive B', startedAt: new Date().toISOString(), hardSec: 600 }),
+    );
+    // QUEUE_ROOT and CLAUDE_PROJECT_DIR point at the main tree: they no longer make the worktree count as it.
+    const env = cleanEnv({ QUEUE_FOLDER: data, QUEUE_ROOT: p.repo, CLAUDE_PROJECT_DIR: p.repo });
+    const fromTrack = runNode(STOP, ['stop', 'receive-other1'], { env, cwd: p.worktree });
+    expect(fromTrack.code, fromTrack.out).toBe(1);
+    expect(fromTrack.stderr).toContain('run receive-other1 is not a run of track A');
+    // From the main tree the same id reaches stopRun (still starting: exit 1 with that line, nothing written).
+    const fromMain = runNode(STOP, ['stop', 'receive-other1'], { env, cwd: p.repo });
+    expect(fromMain.code, fromMain.out).toBe(1);
+    expect(fromMain.stderr).toContain('Run receive-other1 is still starting');
+    expect(fs.existsSync(path.join(folder, 'receive-other1.done.json'))).toBe(false);
+  });
 });

@@ -179,9 +179,27 @@ function stalledLine({ what, id, stallSec }) {
   return `STALLED: ${what} (run ${id}) printed nothing for ${min} min; it may queue for a gate slot or hang (the hard cap ends a hang). Not green.`;
 }
 
-/** The folder of the run files. */
-function runsFolder(dataFolder) {
-  return path.join(dataFolder || path.join(os.tmpdir(), 'ravenseat'), 'runs');
+/**
+ * The folder of the run files. Without a data folder: the temp folder, per user on POSIX (`ravenseat.<uid>`), since
+ * /tmp is shared there and stopRun and staleRuns act on what the run files say (KS-S26, review security#2 L3). A dot,
+ * not a hyphen: the test temp sweep (TSTL-7) takes hyphenated product-prefix names and must never take this live folder.
+ */
+function runsFolder(dataFolder, { uid = typeof process.getuid === 'function' ? process.getuid() : null } = {}) {
+  if (dataFolder) return path.join(dataFolder, 'runs');
+  return path.join(os.tmpdir(), Number.isInteger(uid) ? `ravenseat.${uid}` : 'ravenseat', 'runs');
+}
+
+/**
+ * POSIX: is the run's meta file owned by this user? A file another user planted in a shared folder is never acted on
+ * (no stop, no stale stop). True on Windows (no uid) and when the file cannot be read (runState decides then).
+ */
+function ownRunFile(file, { uid = typeof process.getuid === 'function' ? process.getuid() : null, stat = fs.statSync } = {}) {
+  if (!Number.isInteger(uid)) return true;
+  try {
+    return stat(file).uid === uid;
+  } catch {
+    return true;
+  }
 }
 
 /** HARD-2: the commands whose run is about a track's branch, so its tip is part of the key. */
@@ -401,10 +419,19 @@ function psList() {
  * Ends a runner and its whole process tree. Windows: taskkill /T /F /PID (lib/treeRun.js killTree, with its time limit).
  * POSIX: the runner and the guard below it each lead their own process group (both are started detached), so the tree
  * is read first (ps) and every pid in it, and its group, gets SIGKILL. Only this tree, never a process by name.
+ * `stillOurs()` (stopRun passes the pid identity check) is asked last, after the ps read and right before the first
+ * signal or taskkill, so the gap in which a freed pid could be handed to another process is as short as it can be made
+ * without a process handle (KS-S26, review security#2 L2). False from it: nothing is signalled, and false is returned.
  */
-function killRunTree(pid, { platform = process.platform, killTree = require('./treeRun.js').killTree, list = psList, signal = (p, s) => process.kill(p, s) } = {}) {
-  if (platform === 'win32') return killTree(pid, 'win32');
+function killRunTree(pid, { platform = process.platform, killTree = require('./treeRun.js').killTree, list = psList, signal = (p, s) => process.kill(p, s), stillOurs = null } = {}) {
+  const ours = () => typeof stillOurs !== 'function' || stillOurs() === true;
+  if (platform === 'win32') {
+    if (!ours()) return false;
+    killTree(pid, 'win32');
+    return true;
+  }
   const tree = [pid, ...descendantsOf(pid, list())];
+  if (!ours()) return false;
   for (const p of tree) {
     for (const target of [-p, p]) {
       try {
@@ -414,6 +441,7 @@ function killRunTree(pid, { platform = process.platform, killTree = require('./t
       }
     }
   }
+  return true;
 }
 
 const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
@@ -427,10 +455,12 @@ const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * @returns {{ unknown: true } | { already: 'finished'|'stopped'|'lost', exit?: unknown } | { starting: true }
  *   | { stopped: true, pid: number, meta: object }}
  */
-function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holderAlive, kill = killRunTree, goneMs = STOP_GONE_MS }) {
+function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holderAlive, kill = killRunTree, goneMs = STOP_GONE_MS, uid = typeof process.getuid === 'function' ? process.getuid() : null }) {
   if (!/^[a-z]+-[a-z0-9]+$/.test(String(id ?? ''))) return { unknown: true };
   const s = runState(folder, id, { now, alive });
   if (s.missing) return { unknown: true };
+  // POSIX: a run file another user owns is never acted on (security#2 L3); it reads as no such run.
+  if (!ownRunFile(files(folder, id).meta, { uid })) return { unknown: true };
   if (s.done) return { already: s.stopped ? 'stopped' : 'finished', exit: s.exit, meta: s.meta };
   if (s.lost) return { already: 'lost', meta: s.meta };
   const f = files(folder, id);
@@ -439,7 +469,8 @@ function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holde
   const holder = { pid, started: s.meta.startedAt };
   // Asked once more right before the kill: a pid handed to another process is never killed.
   if (!alive(holder)) return { already: 'lost', meta: s.meta };
-  kill(pid);
+  // And once more inside the kill, after its process list read and before the first signal (security#2 L2).
+  if (kill(pid, { stillOurs: () => alive(holder) }) === false) return { already: 'lost', meta: s.meta };
   const until = Date.now() + Math.max(0, goneMs);
   while (alive(holder) && Date.now() < until) pauseSync(50);
   // The runner wrote its own result just before the kill: that result stays.
@@ -466,6 +497,7 @@ function staleRuns({ folder, command, args, keyCwd, tips = [], sha = null, linke
   const out = [];
   for (const r of liveRuns(folder, { now, alive })) {
     const m = r.meta ?? {};
+    if (!ownRunFile(files(folder, r.id).meta)) continue; // another user's run file is never stopped (security#2 L3)
     if (m.command !== command || JSON.stringify(keyArgs(command, m.args)) !== want || !sameFolder(m.keyCwd, keyCwd)) continue;
     if (command === 'receive') {
       if (!Array.isArray(m.tips) || !m.tips.length || !tips.length || tips.some((t) => !t)) continue;
@@ -840,6 +872,7 @@ module.exports = {
   wanted,
   runningLine,
   runsFolder,
+  ownRunFile,
   KEEP_MS,
   SWEEP_EVERY_MS,
   keyArgs,

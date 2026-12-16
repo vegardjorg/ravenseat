@@ -16,9 +16,23 @@
 // =============================================================
 
 /**
+ * The report as the pin keeps it: path and time, plus its size and content hash when the caller read them (KS-S26,
+ * review security#2 L1: a report rewritten within the same mtime tick, or put back with its old mtime, has another
+ * size or hash, so the time alone no longer decides).
+ * @param {{ path: string, mtimeMs: number, size?: number, hash?: string }|null|undefined} r
+ */
+const reportFacts = (r) => {
+  if (!r?.path) return null;
+  const out = { path: r.path, mtimeMs: Number(r.mtimeMs) || 0 };
+  if (Number.isFinite(r.size)) out.size = r.size;
+  if (typeof r.hash === 'string' && r.hash) out.hash = r.hash;
+  return out;
+};
+
+/**
  * The pin receive takes at its start.
  * @param {{ branch: string, tip: string, base: string|null, mergeBase: string|null, attempt?: object|null,
- *   report?: { path: string, mtimeMs: number }|null }} facts
+ *   report?: { path: string, mtimeMs: number, size?: number, hash?: string }|null }} facts
  */
 function pinOf({ branch, tip, base = null, mergeBase = null, attempt = null, report = null }) {
   return {
@@ -28,7 +42,7 @@ function pinOf({ branch, tip, base = null, mergeBase = null, attempt = null, rep
     mergeBase,
     attempt: attempt?.id ?? null,
     round: attempt?.round ?? null,
-    report: report?.path ? { path: report.path, mtimeMs: Number(report.mtimeMs) || 0 } : null,
+    report: reportFacts(report),
   };
 }
 
@@ -60,8 +74,15 @@ function pinProblem(pin, now) {
   }
   if (now.report !== undefined) {
     const was = pin.report;
-    const is = now.report?.path ? { path: now.report.path, mtimeMs: Number(now.report.mtimeMs) || 0 } : null;
-    if ((was?.path ?? null) !== (is?.path ?? null) || (was?.mtimeMs ?? null) !== (is?.mtimeMs ?? null))
+    const is = reportFacts(now.report);
+    // Size and hash are compared only when both sides have them (a caller that read only the time still checks it).
+    const differs = (k) => was?.[k] !== undefined && is?.[k] !== undefined && was[k] !== is[k];
+    if (
+      (was?.path ?? null) !== (is?.path ?? null) ||
+      (was?.mtimeMs ?? null) !== (is?.mtimeMs ?? null) ||
+      differs('size') ||
+      differs('hash')
+    )
       return {
         what: 'report',
         why: 'a new report came in during receive, so the one read is not this delivery\'s; receive again',

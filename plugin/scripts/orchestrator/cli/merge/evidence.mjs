@@ -44,7 +44,15 @@ export function stopOnMovedPin(id, pin, { task } = {}) {
   let report;
   if (pin.report) {
     try {
-      report = { path: pin.report.path, mtimeMs: fs.statSync(pin.report.path).mtimeMs };
+      // Time, size and content hash, the way receive pinned them (the text decoded as UTF-8, then hashed).
+      const mtimeMs = fs.statSync(pin.report.path).mtimeMs;
+      const text = fs.readFileSync(pin.report.path, 'utf8');
+      report = {
+        path: pin.report.path,
+        mtimeMs,
+        size: Buffer.byteLength(text, 'utf8'),
+        hash: require('node:crypto').createHash('sha256').update(text, 'utf8').digest('hex'),
+      };
     } catch {
       report = null; // the report is gone: a difference
     }
@@ -400,7 +408,8 @@ export function trackGates(o, { tip }) {
   if (!GC.byClassOn(CONFIG.gates)) return GC.gatesForTask(o, [], { gates: CONFIG.gates });
   const key = [o?.id, o?.class, tip, planConfigKey()].join('\u0000');
   if (trackGatesMemo.has(key)) return trackGatesMemo.get(key);
-  const out = tip ? git(['diff', '--name-only', '--no-renames', `${BASE}...${tip}`]) : null;
+  // The full ref, never the bare name: a tag named like the base would win over the branch (KS-S26, review gap#3 L1).
+  const out = tip ? git(['diff', '--name-only', '--no-renames', `refs/heads/${BASE}...${tip}`]) : null;
   const files = out == null ? null : out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const pick = GC.gatesForTask(o, files, { gates: CONFIG.gates, protectedPaths: CONFIG.protectedPaths });
   trackGatesMemo.set(key, pick);
