@@ -1,0 +1,1 @@
+Fixed: the pulse's auto batch now waits while another merge holds the merge lock instead of running merges that are all refused, and a fix round after a failed test is labelled gate-red, not gate-infra.

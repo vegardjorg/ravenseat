@@ -79,6 +79,48 @@ describe('acquire and release', () => {
   });
 });
 
+describe('heldBy (BATCH-LOCK-1: the auto batch waits for a held merge lock)', () => {
+  /** Every file under the lock folder with its bytes, to show heldBy writes nothing. */
+  const snapshot = (d: string) => {
+    const dir = ML.lockFile(d);
+    return fs.readdirSync(dir).map((n) => [n, fs.readFileSync(path.join(dir, n), 'utf8')]);
+  };
+  it('a live holder: its task, command, pid and start; the lock is left byte-identical', () => {
+    const d = tmp();
+    const a = ML.acquire(d, { task: 'A', command: 'merge', now: NOW, pid: 100, host: 'h', alive: () => true });
+    expect(a.ok).toBe(true);
+    const before = snapshot(d);
+    const held = ML.heldBy(d, { now: NOW, host: 'h', alive: () => true });
+    expect(held).toMatchObject({ task: 'A', command: 'merge', pid: 100, host: 'h', started: new Date(NOW).toISOString() });
+    expect(snapshot(d)).toEqual(before);
+  });
+  it('no lock: null, and no lock folder is made', () => {
+    const d = tmp();
+    expect(ML.heldBy(d, { now: NOW, host: 'h', alive: () => true })).toBeNull();
+    expect(fs.existsSync(ML.lockFile(d))).toBe(false);
+  });
+  it('a stale lock (a dead pid on this host): null, and the lock is not removed', () => {
+    const d = tmp();
+    ML.acquire(d, { task: 'A', now: NOW, pid: 100, host: 'h', alive: () => true });
+    const before = snapshot(d);
+    expect(ML.heldBy(d, { now: NOW, host: 'h', alive: () => false })).toBeNull();
+    expect(snapshot(d)).toEqual(before);
+  });
+  it('the real alive check: this process holds it, a pid that is not running does not', () => {
+    const d = tmp();
+    ML.acquire(d, { task: 'A', pid: process.pid, host: os.hostname() });
+    expect(ML.heldBy(d)).toMatchObject({ task: 'A', pid: process.pid });
+    const e = tmp();
+    ML.acquire(e, { task: 'B', now: NOW, pid: 2 ** 30, host: os.hostname(), alive: () => true });
+    expect(ML.heldBy(e)).toBeNull();
+  });
+  it('a live legacy merge.lock file is a holder too', () => {
+    const d = tmp();
+    fs.writeFileSync(ML.legacyFile(d), JSON.stringify({ task: 'OLD', pid: 7, host: 'h', started: new Date(NOW).toISOString() }));
+    expect(ML.heldBy(d, { now: NOW, host: 'h', alive: () => true })).toMatchObject({ task: 'OLD', command: 'merge', pid: 7 });
+  });
+});
+
 describe('gitInProgress', () => {
   it('finds MERGE_HEAD with its sha, and the rebase folder', () => {
     const d = tmp();

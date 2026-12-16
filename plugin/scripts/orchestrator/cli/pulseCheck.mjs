@@ -80,6 +80,8 @@
 //   AUTO BATCH started for <ids> ...; log <file>      the run was started (an auto-batch time log row)
 //   AUTO BATCH running: ...                         a run holds the lock (the MERGE BATCH item is left out meanwhile)
 //   AUTO BATCH <ids>: ... started once already       the same set on the same base: the plan command for what is left
+//   AUTO BATCH waits for merge <id> (pid ...): ...   a merge holds the merge lock (mergeLock.js heldBy): nothing started,
+//                                                   no memory written; the next pulse after it starts the batch
 //
 // Auto-receive (GATE-AUTO-RECV, lib/autonomy.js; autonomy.transitions off by default): with safe or full, a DONE
 // delivery whose RESULT line has head= equal to its branch tip, gates TARGETED or OK and ownerQuestions=0 is received by
@@ -817,6 +819,17 @@ export function stuckPiggyback({ readOnly = false } = {}) {
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
+const MLK = require('./lib/mergeLock.js');
+
+/**
+ * BATCH-LOCK-1 (FR-105): the line when a merge holds the merge lock, or null when none does. Every merge of an auto
+ * batch would exit 1 on a held lock ("another merge is running"), so the batch waits for the next pulse instead.
+ */
+function mergeLockWait(ids) {
+  const h = MLK.heldBy(FOLDER);
+  if (!h) return null;
+  return `AUTO BATCH waits for ${h.command ?? 'merge'} ${h.task ?? '?'} (pid ${h.pid ?? '?'}): the merge lock is held; ${ids.length} task(s) ready to merge (${ids.join(' ')}).`;
+}
 /**
  * One merge step of a run may take this long; the lock is refreshed per step. A batch step is up to maxRounds gates
  * plus a culprit search, so 3 h killed it part-way (audit 11.12): lib/batchMerge.js autoStepMs derives it.
@@ -863,6 +876,14 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     return { ran: false, steps: [], left: [], refused: 'the lock is held' };
   }
   try {
+    // A merge holds the merge lock: every step would be refused. The memory for this set is given back (an empty one,
+    // as autoBatchStep's forget does with no earlier memory), so the next pulse retries.
+    const waits = mergeLockWait(ids);
+    if (waits) {
+      if (BM.readAutoMemory(FOLDER)?.key === BM.autoKey(ids, base)) BM.writeAutoMemory(FOLDER, {});
+      say(`${waits} Nothing was done; the next pulse tries again.`);
+      return { ran: false, steps: [], left: [], refused: 'the merge lock is held' };
+    }
     const queue = read();
     const refused = BM.autoRunRefusal({
       ids,
@@ -914,6 +935,13 @@ function autoRunSteps(ids, { say }) {
       if (!BM.refreshAutoLock(FOLDER)) {
         lost = true;
         say(`AUTO BATCH: the lock is no longer this run's; stopped before ${CLI} ${step.args.join(' ')}.`);
+        break;
+      }
+      // The steps take the merge lock themselves and give it back, so a holder seen here is another merge: stop
+      // instead of a merge that would exit 1 (FR-105).
+      const waits = mergeLockWait(ids);
+      if (waits) {
+        say(`${waits} Stopped before ${CLI} ${step.args.join(' ')}.`);
         break;
       }
       const r = run(step.args, AUTO_STEP_MS);
@@ -984,6 +1012,9 @@ function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidence
     const list = ready.join(' ');
     if (d.state === 'running') return { ...none, active: true, quiet: [`AUTO BATCH running: ${d.why}; ${ready.length} task(s) ready to merge (${list}).`, ...slots] };
     if (d.state === 'once') return { ...none, quiet: [`AUTO BATCH ${list}: ${d.why}. What is left: ${CLI} merge --batch --plan ${list}`, ...slots] };
+    // A merge holds the merge lock (FR-105): start nothing and write no memory; the next pulse after it starts the batch.
+    const waits = mergeLockWait(ready);
+    if (waits) return { ...none, quiet: [waits, ...slots] };
     // The memory is the run's permission (autoRunRefusal reads it), so it is written before the start. U2 (audit P0-5.4):
     // a start that fails takes it back, or the same set was never tried again on that base.
     const before = BM.readAutoMemory(FOLDER) ?? {};
