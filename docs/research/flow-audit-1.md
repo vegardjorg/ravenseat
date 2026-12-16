@@ -5,9 +5,11 @@ merge, puts every orchestrator call into one of eight groups, and names the thre
 input for the next follow-up tasks. The earlier baseline is `reports/autonomy-baseline-2026-12-14.md` (the week up to
 14.12). This audit covers the days after it.
 
+All times in this report are UTC (`Z`). Local time on this machine is UTC+1, so 18:58Z is 19:58 local.
+
 ## Summary
 
-| Measure | Whole window (12.12 04:12 to 16.12 18:58) | After `autonomy.transitions safe` (16.12 10:28 to 18:58) |
+| Measure | Whole window (12.12 04:12Z to 16.12 18:58Z) | After `autonomy.transitions safe` (16.12 10:28Z to 18:58Z) |
 |---|---|---|
 | Merged (accepted) tasks | 233 | 49 |
 | Orchestrator turns | 2,726 | 258 |
@@ -34,11 +36,13 @@ task, because 4 of the 6 KS tasks also had one.
 1. **The receive loop is still done by hand.** The finish notice wakes the orchestrator before the pulse, so it runs
    `receive`, then `receive --wait` in the background, then greps the background output. This is 28 % of the calls in
    the sample and 19 % after the switch. The auto-receive ran 5 times for 47 eligible deliveries.
-2. **Review bookkeeping takes one call per finding.** Spawning reviewers, closing or deferring each finding with its
-   own `review-item` call, and copying triage verdicts: 17 % of the calls in the sample, 12 % after the switch.
-3. **Merge and wiring are done by hand.** `merge`, WIRE apply and close, wiring commits, park and continue around the
+2. **Merge and wiring are done by hand.** `merge`, WIRE apply and close, wiring commits, park and continue around the
    merge lock, and merge lock collisions: 14 % of the calls in the sample, 9 % after the switch. Over the whole window
    that is 2.5 `merge` calls per merged task.
+3. **Review bookkeeping takes one call per finding.** Closing or deferring each finding with its own `review-item`
+   call, and copying triage verdicts: 10 % of the calls in the sample, 7 % after the switch. Reviewer spawns are not
+   counted here: the Method classes them as needed client operation. This is a narrow third place. After the switch
+   it is level with all workflow errors together (97 against 91 calls), but those have many separate causes.
 
 **Manual before automatic: yes, and it comes mainly from the finish notice.** Of the 68 hand `receive <id>` calls
 after the switch, 50 ran in a turn woken by the agent's hand-back and 2 in a turn woken by an agent notice. The median
@@ -46,7 +50,7 @@ was 6.6 minutes before the next pulse would have taken them. See "Manual before 
 
 ## Method
 
-- **Transcript:** the main orchestrator session `cabab962-…` (12.12 04:12 to 16.12 18:58; 351 MB, main thread only,
+- **Transcript:** the main orchestrator session `cabab962-…` (12.12 04:12Z to 16.12 18:58Z; 351 MB, main thread only,
   `isSidechain` false). A turn is a distinct `turnPromptId`. Its cause comes from `turnOrigin` and the first prompt
   text: `human` = owner, `peer` with `[Subagent hand-back]` = hand-back, `task_notification` = agent notice (an agent
   task id) or background notice (a background shell id), and the cron prompt = pulse.
@@ -69,7 +73,7 @@ was 6.6 minutes before the next pulse would have taken them. See "Manual before 
 | workflow error | refused by a hook (OWNER FIRST / OWNER ACK and other hook errors), a wrong command shape (unknown command or flag, usage line), a failed command, a lock collision, or a state correction (`set`, `undo`, `cancel`, `resolve`) |
 | owner communication | `AskUserQuestion`, a call carrying `--owner-said` or `--by owner`, or a memory note |
 | needed client operation | `Agent` (track or reviewer), `SendMessage`, `TaskStop`, Cron, Monitor, ToolSearch, `pulse-check` in a pulse turn, dispatch (`fill`, `start`, `resume`, `pick`) |
-| existing automation not used | a hand `receive <id>` after `autonomy.transitions safe` (16.12 10:28), a hand `--defer-all-L` after that time, or `pulse-check` outside the cron |
+| existing automation not used | a hand `receive <id>` after `autonomy.transitions safe` (16.12 10:28Z), a hand `--defer-all-L` after that time, or `pulse-check` outside the cron |
 | missing automation | a hand `receive` before the switch, `receive --wait` polling, reading or grepping background output (`tasks/b….output`), a `review-item` call per finding, copied triage verdicts, `merge`, WIRE apply and close, `git commit/merge/push`, `park`, `continue`, `gates`, `handover`, a file grant by hand |
 | needed judgement | reads (Read, Grep, Glob, `show`, `info`, `git log/diff`), editing plans and code, `add`, `plan`, `decide`, `approve`, refining a task with `edit` |
 | unknown | the rest |
@@ -141,24 +145,10 @@ orchestrator before the next pulse?
   … Next: ravenseat receive <id>` without the reason for the skip (`autonomy.js:14`: "the RECEIVE line stays as
   today"). Examples on 16.12: BATCH-S20 was printed at 1, 12 and 22 minutes, and GUARD-RETIRE-B5b at 9, 13 and 22
   minutes, before a hand receive.
-- AUTONOMY-FINISH-1 (merged 16.12 19:48, after this window) changes the final states of the auto-receive. The window
-  ends before it, so its effect is not measured here.
+- AUTONOMY-FINISH-1 (merged 16.12 18:48Z, 19:48 local) changes the final states of the auto-receive. It merged
+  inside the window, but only about 10 minutes before its end, so its effect is not measured here.
 
-## Driver 2: review bookkeeping, one call per finding
-
-| Evidence | Sample | After the switch | Whole window |
-|---|---|---|---|
-| `review-item <id> <finding> --reject/--task/--batch …` (one call per finding) | 73 | 81 | 522 |
-| Reviewer spawns (`Agent`, review package) | 57 | 66 | 477 |
-| Triage verdicts copied by hand | 1 | 16 | (in the rows above) |
-| LOW findings deferred by hand after the auto-defer was on | 4 | (in the 71 above) | |
-| **Total** | **≈ 135 (17 %)** | **≈ 163 (12 %)** | |
-
-The judgement (reject, defer, place in a rest task) is real work, but the calls are clerical: OWNER-LINE-3 alone needed
-one call per finding (`reviewer-gap#2:H1 --reject wont-fix …`, `reviewer-gap#3:L1 --reject duplicate …`). KS-S30 and
-DRAFT-RESULT-FIX-1 moved LOW findings one at a time with `--batch` while the auto-defer was on.
-
-## Driver 3: merge and wiring by hand
+## Driver 2: merge and wiring by hand
 
 | Evidence | Sample | After the switch | Whole window |
 |---|---|---|---|
@@ -173,10 +163,34 @@ The queue runs in `safe` mode. The auto-wire (GATE-AUTO-WIRE, commit dc2ef362) o
 line is still applied by hand. Batch merges (auto-batch) cover only part of the merges. Most tasks are merged one by
 one after their reviewers come back.
 
+The failed merges and lock collisions are workflow errors by the Method's rules. They are listed here because
+follow-up 2 removes them. Without them the sample total is about 100 calls (13 %), still second.
+
+## Driver 3: review bookkeeping, one call per finding
+
+| Evidence | Sample | After the switch | Whole window |
+|---|---|---|---|
+| `review-item <id> <finding> --reject/--task/--batch …` (one call per finding) | 73 | 81 | 522 |
+| Triage verdicts copied by hand | 1 | 16 | (in the row above) |
+| LOW findings deferred by hand after the auto-defer was on | 4 | (in the 71 "automation not used") | |
+| **Total** | **≈ 78 (10 %)** | **≈ 97 (7 %)** | **≈ 522 (4 %)** |
+
+Reviewer spawns (`Agent` with a review package: 57 in the sample, 66 after the switch, 477 in the whole window) are not
+in this total. The Method classes every `Agent` call as needed client operation, and follow-up 3 does not remove them.
+An earlier version of this report counted them here and ranked this driver second (17 % and 12 %).
+
+The judgement (reject, defer, place in a rest task) is real work, but the calls are clerical: OWNER-LINE-3 alone needed
+one call per finding (`reviewer-gap#2:H1 --reject wont-fix …`, `reviewer-gap#3:L1 --reject duplicate …`). KS-S30 and
+DRAFT-RESULT-FIX-1 moved LOW findings one at a time with `--batch` while the auto-defer was on.
+
+It stays third, but narrowly. After the switch, workflow errors as a whole come close (91 calls, 7 %). They are not
+ranked as one driver because they have many separate causes (hook denials, wrong command shapes, failed commands,
+state corrections), and their largest part, the OWNER FIRST denials, is mostly solved (next section).
+
 ## A large driver that is mostly solved: OWNER FIRST denials
 
 The OWNER FIRST / OWNER ACK hook denied 849 orchestrator calls in the window. It was the largest waste of 12 to 14
-December: 145, 206 and 357 calls per day. It fell to 108 on 15.12 and to 33 on 16.12, after the owner-first fixes. What
+December: 145, 206 and 357 calls per day (UTC days). It fell to 108 on 15.12 and to 33 on 16.12, after the owner-first fixes. What
 was waiting in the queue at the time of a denial: a task notification 385 times, an owner message not yet answered
 281 times, a subagent hand-back 78 times. Most of the denials fell in owner turns (345) and hand-back turns (294).
 Because the figure on 16.12 is low, it is not ranked as a remaining driver. A new audit should check that it stays low.
@@ -188,20 +202,22 @@ Because the figure on 16.12 is low, it is not ranked as a remaining driver. A ne
    asks for a hand receive. When the auto-receive skips a delivery, `pulse-check` should say why, and a background
    notice should carry the next command so the output file need not be grepped. Expected gain: about 4 to 6 calls and
    2 background-notice turns per accepted task.
-2. **One call for all of a review's findings.** A single `review-item <id> --apply <file>`, or reviewers write their
-   items directly, so the orchestrator confirms only the decisions. Also, `--batch` per finding should not be needed
-   once the auto-defer is on.
-3. **Merge and wire a reviewed-green task without hand steps in `safe` mode.** Let the auto-wire act for non-protected
+2. **Merge and wire a reviewed-green task without hand steps in `safe` mode.** Let the auto-wire act for non-protected
    paths, and merge a task with green reviews and no open items by itself. This removes most of the 2.5 merge calls
    per task, the hand wiring commits and the lock collisions.
+3. **One call for all of a review's findings.** A single `review-item <id> --apply <file>`, or reviewers write their
+   items directly, so the orchestrator confirms only the decisions. Also, `--batch` per finding should not be needed
+   once the auto-defer is on. The reviewer spawns themselves stay.
 
 ## Limits
 
 - **Timing:** the dependencies of this task (DRAFT-RESULT-FIX-1, AUTONOMY-FINISH-1, ROUND-CAUSE-REST-1,
-  TEST-BRITTLE-1, CTX-START-BUDGET-1, COST-METRICS-FIX-1) were merged between 15:00 and 19:48 on 16.12. No period of
-  normal use after all of them exists yet. "After the switch" (10:28 to 18:58 on 16.12, 49 merged tasks) is therefore
-  the closest window, and it ends before AUTONOMY-FINISH-1. A second run a few days later, with the same rules, would
-  show the effect of these fixes.
+  TEST-BRITTLE-1, CTX-START-BUDGET-1, COST-METRICS-FIX-1) were merged between 17:02Z and 18:48Z on 16.12 (18:02 to
+  19:48 local; merge commits and `times.jsonl` `done` events). All six fall inside the window, but the last two
+  (COST-METRICS-FIX-1 at 18:47Z, AUTONOMY-FINISH-1 at 18:48Z) are followed by only about 10 minutes of it, and the
+  first by less than two hours. No period of normal use after all of them exists yet. "After the switch" (10:28Z to
+  18:58Z on 16.12, 49 merged tasks) is therefore the closest window, and it measures the state before these fixes.
+  A second run a few days later, with the same rules, would show their effect.
 - **Small fix sample:** only 10 K tasks with a fix round and 6 KS tasks in the sample, so their medians are
   indications.
 - **Class rules:** the classes come from rules, not from reading every call. The hand check agreed on 25 of 26 calls.
