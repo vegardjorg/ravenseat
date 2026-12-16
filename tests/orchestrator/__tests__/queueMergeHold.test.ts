@@ -191,6 +191,9 @@ describe('ravenseat pause --merges', () => {
     expect(pc.out.split('\n').filter((l) => l.startsWith('MERGE HOLD')).length).toBe(1);
     expect(pc.out).toMatch(LINE);
     expect(pc.out).not.toMatch(/^STALL/m);
+    // HF-FLOW-A: the idle review task's merge would exit 15, so its IDLE line is a display line, never an ACTION item.
+    expect(pc.out).toMatch(/^IDLE A .*merges are held, so ravenseat merge A waits for the hold to end/m);
+    expect(pc.out).not.toMatch(/^IDLE A .*Next: /m);
     p.run('pause', '--merges', '--off');
     expect(p.run('pulse-check').out).not.toContain('MERGE HOLD');
   });

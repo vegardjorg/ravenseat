@@ -71,11 +71,14 @@ function answeredClosedBlock(o, resolved, queue) {
 }
 
 /**
+ * HF-FLOW-A: with `mergeHeld` (MERGE-HOLD-1 on) an IDLE line, whose next step is a merge that would exit 15, is no
+ * item: it goes to the `display` array when one is given (a display line, no exit 13 wake). A task back from a park
+ * with a re-entry conflict gets its REENTRY CONFLICT item (reentryConflictItems) instead of these lines.
  * @param {object} queue
- * @param {{ now?: number, idleMin?: number, cli?: string }} [opts]
+ * @param {{ now?: number, idleMin?: number, cli?: string, mergeHeld?: boolean, display?: string[]|null }} [opts]
  * @returns {string[]} one ACTION line per idle review task
  */
-function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravenseat' } = {}) {
+function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravenseat', mergeHeld = false, display = null } = {}) {
   // stuck.reviewIdleMin 0 (or less) turns the lines off.
   if (!(Number(idleMin) > 0)) return [];
   const resolved = new Set(queue?.resolved ?? []);
@@ -87,6 +90,8 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     // A round that is reserved or running is not idle: RESUME or IDLE for it would start a second agent on the same
     // task (recent-commits audit P0-1, 12.12).
     if (AT.hasOpen(o.attempts)) continue;
+    // HF-FLOW-A: a re-entry conflict has its own item (REENTRY CONFLICT): its next step is the fix round, never a merge.
+    if (reentryConflict(o)) continue;
     const open = openBlock(o);
     const block = open ?? answeredClosedBlock(o, resolved, queue);
     const reg = block ? registeredOf(block, o, queue) : [];
@@ -110,10 +115,41 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
       out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
     else if (open)
       out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);
-    else
+    else if (mergeHeld) {
+      if (Array.isArray(display))
+        display.push(`IDLE ${o.id}${since}: in review, nothing open on it; merges are held, so ${cli} merge ${o.id} waits for the hold to end (${cli} review-item ${o.id} meanwhile).`);
+    } else
       out.push(`IDLE ${o.id}${since}: in review, nothing open on it. Next: ${cli} review-item ${o.id} (close or map the findings), then ${cli} merge ${o.id}; or a fix round when a finding needs one.`);
   }
   return out;
 }
 
-module.exports = { reviewIdleItems, lastTouch };
+/** The re-entry conflict record (lib/parkReentry.js conflictRecord, source 'reentry') with files, or null. */
+function reentryConflict(o) {
+  const mc = o?.merge_conflict;
+  return mc && mc.source === 'reentry' && Array.isArray(mc.files) && mc.files.length ? mc : null;
+}
+
+/**
+ * HF-FLOW-A: one ACTION item per review task back from a park whose trial merge with the base conflicted (merge_conflict
+ * with source 'reentry') and that no agent works on: `REENTRY CONFLICT <id>: <files>; Next: <cli> resume <id> --reason fix`.
+ * The caller says it once per state (lib/pulseSaid.js). Held, parked-in-review and busy tasks are left out. Pure.
+ * @param {object} queue
+ * @param {{ now?: number, cli?: string, busy?: Set<string> }} [opts]
+ * @returns {string[]}
+ */
+function reentryConflictItems(queue, { now = Date.now(), cli = 'ravenseat', busy = new Set() } = {}) {
+  const out = [];
+  for (const o of queue?.tasks ?? []) {
+    if (o.status !== 'review' || o.picked_by || busy.has(o.id)) continue;
+    if (RH.heldInReview(o, now) || AT.hasOpen(o.attempts)) continue;
+    const mc = reentryConflict(o);
+    if (!mc) continue;
+    const files = mc.files.map((f) => f?.file).filter(Boolean);
+    const shown = files.slice(0, 5).join(', ') + (files.length > 5 ? ` (+${files.length - 5})` : '');
+    out.push(`REENTRY CONFLICT ${o.id}: ${shown}; Next: ${cli} resume ${o.id} --reason fix`);
+  }
+  return out;
+}
+
+module.exports = { reviewIdleItems, reentryConflictItems, lastTouch };

@@ -399,10 +399,24 @@ describe('queue.mjs wait', () => {
     await started(w);
     const second = await start('wait').done;
     expect(second.code).toBe(0);
-    expect(second.out.trim()).toBe(`ALREADY WAITING (pid ${w.p.pid})`);
+    // HF-FLOW-A: the line names the holder's mode and the next step.
+    expect(second.out.trim()).toMatch(new RegExp(`^ALREADY WAITING \\(pid ${w.p.pid}\\) as a plain ravenseat wait: it wakes on owner actions only; ravenseat wait --pulse takes over`));
     // The second one must not have touched the first one's lock.
     expect(lockOwner().pid).toBe(w.p.pid);
   });
+
+  it('HF-FLOW-A: wait --pulse takes over from a plain waiter, which ends cleanly with one HANDED OVER line', async () => {
+    writeQueue(baseQueue());
+    const w = start('wait', '--timeout', '0.05');
+    await started(w);
+    const p = start('wait', '--pulse', '--check-min', '60', '--timeout', String(20 / 3600));
+    const first = await w.done;
+    expect(first.code, first.out).toBe(0);
+    expect(first.out).toMatch(/^HANDED OVER: ravenseat wait --pulse \(pid \d+\) waits now/m);
+    const second = await p.done;
+    expect(second.out).not.toContain('ALREADY WAITING');
+    expect(second.out).toContain('Waiting for the owner');
+  }, 60_000);
 
   it('a stale lock (dead pid) is taken over', async () => {
     const q = baseQueue();

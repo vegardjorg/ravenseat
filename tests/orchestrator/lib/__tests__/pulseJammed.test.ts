@@ -9,7 +9,7 @@ pinHardLocks();
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { jammedItems, rootsOf } = require('../../../../plugin/scripts/orchestrator/lib/pulseJammed.js');
+const { jammedItems, heldBlockLines, rootsOf } = require('../../../../plugin/scripts/orchestrator/lib/pulseJammed.js');
 
 const NOW = Date.parse('2026-12-15T04:00:00Z');
 const OLD = '2026-12-14T20:00:00Z';
@@ -111,6 +111,43 @@ describe('jammedItems: a review task with no agent holding files', () => {
     expect(next({ waiting_on: ['CUT-1'] })).toMatch(/Next: ravenseat park CUT /);
     expect(next({ blocks: [{ code: 'track-question', from: OLD, registered: ['CUT-2'] }] })).toMatch(/Next: ravenseat park CUT /);
     expect(next({ status: 'picked', picked_by: 'someone' })).toMatch(/^JAMMED CUT: picked by someone .*ravenseat park CUT/);
+  });
+
+  // HF-FLOW-A
+  it('an unmerged PARTIAL that merge would stop on gets the context round, never merge', () => {
+    const unmerged = { delivered_partial: true, merge_commit: null, t_merge: null };
+    const next = (more: object) => jammedItems({ tasks: [partial(unmerged), ...waiters()] }, { ...facts, ...more }).items[0];
+    expect(next({ config: { merge: { autoAgreed: false } } })).toMatch(/Next: ravenseat resume CUT --reason context/);
+    // partial-auto merges its finished part: merge stays the step.
+    expect(next({ config: { merge: { autoAgreed: true } } })).toMatch(/Next: ravenseat merge CUT /);
+  });
+
+  it('a re-entry conflict holder gets the fix round', () => {
+    const plain = { delivered_partial: false, merge_commit: null, t_merge: null, merge_conflict: { source: 'reentry', files: [{ file: 'lib/shared.js' }] } };
+    expect(jammedItems({ tasks: [partial(plain), ...waiters()] }, facts).items[0]).toMatch(/Next: ravenseat resume CUT --reason fix/);
+  });
+
+  it('while merges are held a holder whose next step is merge is a display line, not an item', () => {
+    const plain = { delivered_partial: false, merge_commit: null, t_merge: null };
+    const r = jammedItems({ tasks: [partial(plain), ...waiters()] }, { ...facts, mergeHeld: true });
+    expect(r.items).toEqual([]);
+    expect(r.display).toEqual([expect.stringMatching(/^JAMMED CUT: .*Next: ravenseat merge CUT .*merges are held/)]);
+    expect([...r.ids]).toEqual(['CUT']);
+    // Another next step stays an item under the hold.
+    expect(jammedItems({ tasks: [partial(), ...waiters()] }, { ...facts, mergeHeld: true }).items).toHaveLength(1);
+  });
+});
+
+describe('heldBlockLines (HF-FLOW-A)', () => {
+  it('names a held task that blocks waiting tasks, with its files and the unhold command, whatever the slots', () => {
+    const q = { tasks: [partial({ hold: { reason: 'owner said', from: OLD } }), ...waiters()] };
+    expect(heldBlockLines(q, { now: NOW })).toEqual(['HELD CUT blocks 2 waiting task(s) (lib/shared.js, lib/gates.js); ravenseat pulse-check --unhold CUT']);
+    expect(heldBlockLines(q, { now: NOW, heldIds: new Set(['CUT']) })).toHaveLength(1);
+  });
+
+  it('nothing for a task that is not held, or blocks nobody', () => {
+    expect(heldBlockLines({ tasks: [partial(), ...waiters()] }, { now: NOW })).toEqual([]);
+    expect(heldBlockLines({ tasks: [partial({ hold: { reason: 'r', from: OLD } }), task('FREE')] }, { now: NOW })).toEqual([]);
   });
 });
 

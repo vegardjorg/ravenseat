@@ -52,7 +52,10 @@ const PI = require('./pidIdentity.js');
 const DEFAULT_BLOCK_SEC = 280;
 /** The highest block budget: the Bash tool's maximum timeout is 600 s. */
 const MAX_BLOCK_SEC = 590;
-/** The exit code of a call that returns with RUNNING (EX_TEMPFAIL): never 0, so `&&` never goes on as if green. */
+/**
+ * The code main returns with RUNNING (EX_TEMPFAIL). Since QUEUE_WAIT_EXIT75 the command itself exits 0 with the RUNNING
+ * and Next lines (ravenseat.mjs maps it); 75 reaches the shell only with QUEUE_WAIT_EXIT75=1 or a STALLED wait.
+ */
 const RUNNING_EXIT = 75;
 /** The commands that use the wait mode. */
 const COMMANDS = Object.freeze(['gates', 'receive', 'merge']);

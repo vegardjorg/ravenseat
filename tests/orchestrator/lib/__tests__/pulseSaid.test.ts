@@ -53,7 +53,7 @@ describe('pulseSaid: conflicts said once, then on change', () => {
     expect(first.hidden.size).toBe(0);
     const second = twice([line], [line]);
     expect([...second.hidden]).toEqual([line]);
-    expect(second.counts).toEqual({ conflicts: 2, inspections: 0, stuck: 0 });
+    expect(second.counts).toEqual({ conflicts: 2, inspections: 0, stuck: 0, held: 0, reentry: 0 });
     expect(PS.unchangedLine(second.counts)).toMatch(/^Unchanged: 2 conflicts, 0 inspections \(shown in full before, still open; /);
   });
 
@@ -85,6 +85,18 @@ describe('pulseSaid: inspection and stuck signatures', () => {
     expect(same.counts.stuck).toBe(1);
     expect(twice([quiet(20)], [again]).hidden.size).toBe(0);
     expect(twice([quiet(20)], ['STUCK silent T-2: quiet for 20 min. Next: y']).hidden.size).toBe(0);
+  });
+});
+
+describe('pulseSaid: HELD blocks and REENTRY CONFLICT lines (HF-FLOW-A)', () => {
+  const held = (n: number) => `HELD H-1 blocks ${n} waiting task(s) (lib/x.js); ravenseat pulse-check --unhold H-1`;
+  const reentry = (files: string) => `REENTRY CONFLICT R-1: ${files}; Next: ravenseat resume R-1 --reason fix`;
+  it('said once per state: the same line is hidden and counted, a changed one prints in full', () => {
+    const same = twice([held(2), reentry('lib/a.js')], [held(2), reentry('lib/a.js')]);
+    expect(same.hidden.size).toBe(2);
+    expect(PS.unchangedLine(same.counts)).toMatch(/1 held blocking, 1 reentry conflict /);
+    expect(twice([held(2)], [held(3)]).hidden.size).toBe(0);
+    expect(twice([reentry('lib/a.js')], [reentry('lib/a.js, lib/b.js')]).hidden.size).toBe(0);
   });
 });
 

@@ -37,14 +37,29 @@ function waitsOnOwner(o, resolved) {
   return waits.some((q) => !resolved.has(q));
 }
 
-/** The next command for a holder, by its state. */
-function nextFor(o, { resolved, unreceived, cli }) {
-  if (o.status === 'picked') return `${cli} show ${o.id}, then ${cli} park ${o.id} (parking releases its claim)`;
-  if (waitsOnOwner(o, resolved)) return `${cli} park ${o.id} (it waits on the owner; parking releases its claim)`;
+/**
+ * HF-FLOW-A: an unmerged PARTIAL that merge would stop on (lib/autoAgreed.js partialMode 'stop': merge.autoAgreed off,
+ * or it waits on the owner) is finished by a context round, never merged. A partialMode that throws counts as 'stop'.
+ */
+function partialStops(o, config) {
+  if (o.delivered_partial !== true) return false;
+  try {
+    return require('./autoAgreed.js').partialMode(config, o) === 'stop';
+  } catch {
+    return true; // error-ignored: the safe next step is the round, not a merge that stops
+  }
+}
+
+/** The next command for a holder, by its state; `merge: true` when that command is a merge. */
+function nextStep(o, { resolved, unreceived, cli, config }) {
+  if (o.status === 'picked') return { text: `${cli} show ${o.id}, then ${cli} park ${o.id} (parking releases its claim)` };
+  if (waitsOnOwner(o, resolved)) return { text: `${cli} park ${o.id} (it waits on the owner; parking releases its claim)` };
   if (o.delivered_partial === true && (o.merge_commit || o.t_merge))
-    return `${cli} resume ${o.id} --reason context, then start the agent line it prints`;
-  if (unreceived.has(o.id)) return `${cli} receive ${o.id}`;
-  return `${cli} merge ${o.id} (or ${cli} park ${o.id} when it must wait)`;
+    return { text: `${cli} resume ${o.id} --reason context, then start the agent line it prints` };
+  if (unreceived.has(o.id)) return { text: `${cli} receive ${o.id}` };
+  if (o.merge_conflict?.source === 'reentry') return { text: `${cli} resume ${o.id} --reason fix (back from a park with a conflict)` };
+  if (partialStops(o, config)) return { text: `${cli} resume ${o.id} --reason context, then start the agent line it prints` };
+  return { text: `${cli} merge ${o.id} (or ${cli} park ${o.id} when it must wait)`, merge: true };
 }
 
 /** Can this active task be a holder: review or picked, no open attempt, no running receive or merge, not held? */
@@ -102,11 +117,13 @@ function holderItems(tasks, waiting, opts, partial = null) {
     const named = h.blocked.slice(0, MAX_NAMED).join(', ') + (h.blocked.length > MAX_NAMED ? ', ...' : '');
     const what = h.deps ? ` and is a dependency of ${h.deps} task(s),` : '';
     const slots = partial ? ` ${partial.slotsFree} slot(s) free but only ${partial.startable} task(s) can start.` : '';
+    const next = nextStep(o, opts);
     out.push({
       id,
+      merge: !!next.merge,
       line:
         `JAMMED ${id}: ${where} with no agent, holds ${h.files.size} file(s)${what} that block ${h.blocked.length} waiting task(s) (${named}).${slots} ` +
-        `Next: ${nextFor(o, opts)}`,
+        `Next: ${next.text}`,
     });
   }
   return { items: out, counted };
@@ -152,13 +169,15 @@ function dependencyItem(tasks, waiting, { resolved, heldIds, cli, minDepWaiting 
 /**
  * The JAMMED lines. `slotsFree`: free agent slots after the start guards (0 while a guard stops starts);
  * `startable`: how many tasks can start now (selectNext, plus a due triage). Returns { items, ids }: `ids` the holders
- * named, so the caller can leave out their REVIEW-PILE IDLE line.
+ * named, so the caller can leave out their REVIEW-PILE IDLE line. HF-FLOW-A: with `mergeHeld` (MERGE-HOLD-1 on) a holder
+ * whose next step is a merge is no item (that merge would exit 15): its line goes to `display`, with the hold named.
+ * `config` (the queue config) decides whether an unmerged PARTIAL would stop the merge (lib/autoAgreed.js partialMode).
  * @param {object} queue
  * @param {{ slotsFree: number, startable: number, heldIds?: Set<string>, busy?: Set<string>, unreceived?: Set<string>,
- *   now?: number, cli?: string, minDepWaiting?: number }} facts
+ *   now?: number, cli?: string, minDepWaiting?: number, mergeHeld?: boolean, config?: object|null }} facts
  */
-function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = new Set(), unreceived = new Set(), now = Date.now(), cli = 'ravenseat', minDepWaiting = 5 } = {}) {
-  const none = { items: [], ids: new Set() };
+function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = new Set(), unreceived = new Set(), now = Date.now(), cli = 'ravenseat', minDepWaiting = 5, mergeHeld = false, config = null } = {}) {
+  const none = { items: [], ids: new Set(), display: [] };
   const free = Number(slotsFree);
   const canStart = Math.max(0, Number(startable) || 0);
   // PULSE-JAMMED-2: a partial jam counts too, when some slots stay empty because the rest of the waiting work is
@@ -166,13 +185,52 @@ function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = 
   if (!(free > 0) || !(free > canStart)) return none;
   const tasks = queue?.tasks ?? [];
   const resolved = new Set(queue?.resolved ?? []);
-  const opts = { resolved, busy, heldIds, unreceived, now, cli, minDepWaiting };
+  const opts = { resolved, busy, heldIds, unreceived, now, cli, minDepWaiting, config };
   const waiting = waitingTasks(tasks, opts);
   if (!waiting.length) return none;
   const holders = holderItems(tasks, waiting, opts, canStart > 0 ? { slotsFree: free, startable: canStart } : null);
   // The dependency line stays for a full jam only; a waiter already named under a holder is not counted twice.
   const dep = canStart > 0 ? null : dependencyItem(tasks, waiting.filter((w) => !holders.counted.has(w.id)), opts);
-  return { items: [...holders.items.map((h) => h.line), ...(dep ? [dep] : [])], ids: new Set(holders.items.map((h) => h.id)) };
+  const wait = (h) => mergeHeld && h.merge;
+  return {
+    items: [...holders.items.filter((h) => !wait(h)).map((h) => h.line), ...(dep ? [dep] : [])],
+    ids: new Set(holders.items.map((h) => h.id)),
+    display: holders.items.filter(wait).map((h) => `${h.line} (merges are held: it waits for the hold to end)`),
+  };
 }
 
-module.exports = { jammedItems, rootsOf };
+/**
+ * HF-FLOW-A: one display line per held task (PULSE-HOLD-1, `pulse-check --hold`) whose claims or dependency block
+ * waiting tasks: `HELD <id> blocks <n> waiting task(s) (<files>); <cli> pulse-check --unhold <id>`. The holder rules of
+ * jammedItems are left out (a held task is never a JAMMED holder), and no slot condition: the line names the cost of the
+ * hold even on an otherwise SILENT pulse. Display only; the caller says it once per state (lib/pulseSaid.js).
+ * @param {object} queue
+ * @param {{ heldIds?: Set<string>, now?: number, cli?: string }} [facts]
+ * @returns {string[]}
+ */
+function heldBlockLines(queue, { heldIds = new Set(), now = Date.now(), cli = 'ravenseat' } = {}) {
+  const tasks = queue?.tasks ?? [];
+  const resolved = [...new Set(queue?.resolved ?? [])];
+  const isHeld = (o) => !!o && (heldIds.has(o.id) || !!B.holdOf(o));
+  const byId = new Map(tasks.map((o) => [o.id, o]));
+  const held = new Map(); // id -> { files: Set, blocked: Set }
+  for (const w of waitingTasks(tasks, { heldIds, now })) {
+    for (const p of L.blockerParts(w, tasks, resolved)) {
+      const id = p?.type === 'conflict' ? p.conflict?.with : p?.type === 'depends_on' && !p.repo ? p.id : null;
+      if (id == null || !isHeld(byId.get(id))) continue;
+      if (!held.has(id)) held.set(id, { files: new Set(), blocked: new Set() });
+      const h = held.get(id);
+      if (p.type === 'conflict' && p.conflict?.name) h.files.add(p.conflict.name);
+      h.blocked.add(w.id);
+    }
+  }
+  const out = [];
+  for (const [id, h] of held) {
+    const files = [...h.files];
+    const what = files.length ? files.slice(0, MAX_NAMED).join(', ') + (files.length > MAX_NAMED ? ', ...' : '') : 'as a dependency';
+    out.push(`HELD ${id} blocks ${h.blocked.size} waiting task(s) (${what}); ${cli} pulse-check --unhold ${id}`);
+  }
+  return out;
+}
+
+module.exports = { jammedItems, heldBlockLines, rootsOf };

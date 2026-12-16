@@ -33,6 +33,10 @@
 //   JAMMED <id>    PULSE-IDLE-1 (lib/pulseJammed.js): more free slots than tasks that can start (PULSE-JAMMED-2), and a
 //                  review or picked task with no agent holds the files or dependencies waiting tasks need (the show --full blockers); its next command by state. A
 //                  plain `JAMMED:` line names the root dependency when 5 or more tasks wait only on dependencies
+//   REENTRY CONFLICT <id>  HF-FLOW-A (lib/reviewIdle.js): back from a park with a conflict and no agent; resume --reason
+//                  fix. Said once per state (lib/pulseSaid.js). While merges are held (MERGE-HOLD-1) an IDLE or JAMMED
+//                  line whose next step is a merge is a display line; `HELD <id> blocks <n> ...` (display, once per
+//                  state) names a held task that blocks waiting work.
 //   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
 //                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
 //   STALL <n> min  STALL-WAKE-1 (lib/stallFingerprint.js): the queue's fingerprint has not changed for stall.minutes
@@ -464,9 +468,12 @@ function jammedFor(queue, state, { heldIds, found }) {
       busy,
       unreceived: new Set((found ?? []).map((d) => d.id)),
       cli: CLI,
+      // HF-FLOW-A: a holder whose next step is a merge is a display line while merges are held (no wake for an exit 15).
+      mergeHeld: !!L.mergeHoldOf(queue),
+      config: CONFIG,
     });
   } catch {
-    return { items: [], ids: new Set() }; // error-ignored: the rest of the pulse
+    return { items: [], ids: new Set(), display: [] }; // error-ignored: the rest of the pulse
   }
 }
 
@@ -709,6 +716,14 @@ function stuckFacts(queue, { scratch = null, found = null, silent = [], gate = {
         return null;
       }
     })(),
+    // HF-FLOW-B: the noAgent row's facts (commits ahead, the holding worktree and its dirt) for the NO AGENT list.
+    noAgent: (() => {
+      try {
+        return SW.noAgentFacts(findWithoutAgent(queue), { base: BASE, git: gitRead });
+      } catch {
+        return []; // error-ignored: the rest of the sweep
+      }
+    })(),
     silent,
     gate,
     runs: runFacts(now),
@@ -910,14 +925,14 @@ function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       say(`AUTO BATCH: refused, ${refused}; nothing was done.`);
       return { ran: false, steps: [], left: [], refused };
     }
-    return autoRunSteps(ids, { say });
+    return autoRunSteps(ids, { say, key: BM.autoKey(ids, base) });
   } finally {
     BM.releaseAutoLock(FOLDER);
   }
 }
 
 /** The steps of a run that holds the lock and passed autoRunRefusal (runAutoBatch). */
-function autoRunSteps(ids, { say }) {
+function autoRunSteps(ids, { say, key = null }) {
   const entry = path.join(HERE, 'ravenseat.mjs');
   const run = (args, timeout) => {
     const r = spawnSync(process.execPath, [entry, ...args], {
@@ -929,6 +944,7 @@ function autoRunSteps(ids, { say }) {
   const steps = [];
   let left = [];
   let lost = false;
+  let held = false;
   // BM-AUDIT-2 (P1-4.2): the plan as JSON (merge --batch --plan --json, lib/batchMerge.js planFromJson), never a regex on
   // its text: a NOTE or WARN line, or a new wording, cannot be read as a task id. Its text lines go to the run's log.
   const plan = run(['merge', '--batch', '--plan', '--json', ...ids], AUTO_PLAN_MS);
@@ -961,14 +977,22 @@ function autoRunSteps(ids, { say }) {
       say(`AUTO BATCH ${CLI} ${step.args.join(' ')}: exit ${r.code}`);
       if (r.out) say(r.out);
       steps.push({ command: step.args.join(' '), code: r.code });
+      // HF-FLOW-A: a merge hold set while the run goes (exit 15): stop before the next merge and give the memory back,
+      // as runAutoBatch does for a hold seen at the start, so the pulse after the hold starts the batch again.
+      if (r.code === L.EXIT_DRAIN) {
+        held = true;
+        if (key && BM.readAutoMemory(FOLDER)?.key === key) BM.writeAutoMemory(FOLDER, {});
+        say('AUTO BATCH: merges are held now; stopped. The pulse after the hold tries again.');
+        break;
+      }
     }
     for (const l of left) say(`AUTO BATCH left ${l.id}: ${l.reason}`);
   }
   logEvent([{
     schema_v: 1, time: new Date().toISOString(), event: 'auto-batch', action: 'ran', ids,
-    plan: plan.code, steps, left: left.map((l) => l.id), ...(lost ? { lost_lock: true } : {}),
+    plan: plan.code, steps, left: left.map((l) => l.id), ...(lost ? { lost_lock: true } : {}), ...(held ? { merge_hold: true } : {}),
   }]);
-  return { ran: true, steps, left, lost };
+  return { ran: true, steps, left, lost, held };
 }
 
 /**
@@ -1964,12 +1988,32 @@ export function cmdPulseCheck() {
   const startState = {};
   const starts = startItems(live, scratch, startState);
   const jammed = jammedFor(live, startState, { heldIds, found });
+  // HF-FLOW-A: while merges are held an IDLE line (its next step a merge that exits 15) is a display line, no wake.
+  const RI = require('./lib/reviewIdle.js');
+  const idleShown = [];
+  const notNamed = (l) => !named(l.split(' ')[1].replace(/:$/, '')) && !jammed.ids.has(l.split(' ')[1].replace(/:$/, ''));
+  const idleItems = RI.reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI, mergeHeld: !!L.mergeHoldOf(live), display: idleShown }).filter(notNamed);
+  // HF-FLOW-A: a held task that blocks waiting tasks, said once per state as a display line (lib/pulseSaid.js).
+  let heldBlocks = [];
+  try {
+    heldBlocks = require('./lib/pulseJammed.js').heldBlockLines(live, { heldIds, cli: CLI });
+  } catch {
+    heldBlocks = []; // error-ignored: the rest of the pulse
+  }
+  let reentry = [];
+  try {
+    reentry = RI.reentryConflictItems(live, { cli: CLI, busy: busyIds() }).filter((l) => {
+      const id = l.split(' ')[2].replace(/:$/, '');
+      return !named(id) && !jammed.ids.has(id); // a JAMMED line for it names the same fix round
+    });
+  } catch {
+    reentry = []; // error-ignored: the rest of the pulse
+  }
   const rawItems = [
     ...head,
     ...hold.items,
-    ...require('./lib/reviewIdle.js')
-      .reviewIdleItems(queue, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI })
-      .filter((l) => !named(l.split(' ')[1].replace(/:$/, '')) && !jammed.ids.has(l.split(' ')[1].replace(/:$/, ''))),
+    ...idleItems,
+    ...reentry,
     ...jammed.items.filter((l) => {
       const id = String(l).split(': ')[0].split(' ')[1];
       return !id || !named(id); // a holder another line names already (RECEIVE, WIRING ...) keeps that line only
@@ -1989,7 +2033,7 @@ export function cmdPulseCheck() {
   // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
-  const said = PS.apply(FOLDER, [...allItems, ...sweep.lines], {
+  const said = PS.apply(FOLDER, [...allItems, ...sweep.lines, ...heldBlocks], {
     cursor: readCursor(),
     full: args.full,
     skip: process.env.QUEUE_TICK === 'run-once',
@@ -2005,6 +2049,8 @@ export function cmdPulseCheck() {
   // MERGE-HOLD-1: one HOLD line while merges wait for a push proof (display only, never an item or the exit code).
   const mergeHold = L.mergeHoldLine(queue, CLI);
   if (mergeHold) lines.push(mergeHold);
+  // HF-FLOW-A: what waits for the hold (IDLE, JAMMED with a merge next) and the held tasks that block waiting work.
+  lines.push(...idleShown.filter(notNamed), ...(jammed.display ?? []), ...heldBlocks.filter((l) => !said.hidden.has(l)));
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.

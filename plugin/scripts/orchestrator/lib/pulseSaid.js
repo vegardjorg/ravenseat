@@ -73,6 +73,11 @@ function describe(line) {
     const head = st[1].trim();
     return { key: `stuck ${head}`, kind: 'stuck', sig: hash([head, stuckLevel(st[2])]), count: 1, level: stuckLevel(st[2]) };
   }
+  // HF-FLOW-A: a held task that blocks waiting work, and a re-entry conflict: said once per state (the whole line).
+  const hb = /^HELD (\S+) blocks /.exec(s);
+  if (hb) return { key: `held ${hb[1]}`, kind: 'held', sig: hash([s]), count: 1 };
+  const rc = /^REENTRY CONFLICT (\S+): /.exec(s);
+  if (rc) return { key: `reentry ${rc[1]}`, kind: 'reentry', sig: hash([s]), count: 1 };
   return null;
 }
 
@@ -92,7 +97,7 @@ function filter(lines, { memory = {}, epoch = '', now = Date.now(), remindMin = 
   const before = sameEpoch && memory.shown && typeof memory.shown === 'object' ? memory.shown : {};
   const shown = {};
   const hidden = new Set();
-  const counts = { conflicts: 0, inspections: 0, stuck: 0 };
+  const counts = { conflicts: 0, inspections: 0, stuck: 0, held: 0, reentry: 0 };
   const at = new Date(now).toISOString();
   for (const line of lines ?? []) {
     const d = describe(line);
@@ -115,10 +120,12 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** The one line for what was left out, or null when nothing was. */
 function unchangedLine(counts, { cli = 'ravenseat' } = {}) {
   const c = counts ?? {};
-  if (!((c.conflicts ?? 0) + (c.inspections ?? 0) + (c.stuck ?? 0))) return null;
+  if (!((c.conflicts ?? 0) + (c.inspections ?? 0) + (c.stuck ?? 0) + (c.held ?? 0) + (c.reentry ?? 0))) return null;
   const stuck = c.stuck ? `, ${c.stuck} stuck` : '';
+  const held = c.held ? `, ${c.held} held blocking` : '';
+  const reentry = c.reentry ? `, ${plural(c.reentry, 'reentry conflict')}` : '';
   return (
-    `Unchanged: ${plural(c.conflicts ?? 0, 'conflict')}, ${plural(c.inspections ?? 0, 'inspection')}${stuck} ` +
+    `Unchanged: ${plural(c.conflicts ?? 0, 'conflict')}, ${plural(c.inspections ?? 0, 'inspection')}${stuck}${held}${reentry} ` +
     `(shown in full before, still open; ${cli} pulse-check --full prints them, ${cli} orchestrator pulse records them)`
   );
 }

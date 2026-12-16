@@ -4,13 +4,37 @@ import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { reviewIdleItems } = require('../../../../plugin/scripts/orchestrator/lib/reviewIdle.js');
+const { reviewIdleItems, reentryConflictItems } = require('../../../../plugin/scripts/orchestrator/lib/reviewIdle.js');
 const Q = require('../../../../plugin/scripts/orchestrator/lib/logic/questions.js');
 
 const NOW = Date.parse('2026-12-11T15:00:00Z');
 const OLD = '2026-12-11T10:00:00Z';
 const task = (id: string, extra: object = {}) => ({ id, status: 'review', review_at: OLD, ...extra });
 const qBlock = (ids: string[]) => ({ code: 'track-question', from: OLD, registered: ids });
+
+describe('HF-FLOW-A: merge hold and re-entry conflicts', () => {
+  const reentry = { merge_conflict: { source: 'reentry', files: [{ file: 'lib/a.js' }, { file: 'lib/b.js' }] } };
+
+  it('while merges are held an IDLE line is a display line, not an item; RESUME and STUCK stay items', () => {
+    const display: string[] = [];
+    const q = { resolved: ['A-1'], tasks: [task('B'), task('A', { blocks: [qBlock(['A-1'])] })] };
+    expect(reviewIdleItems(q, { now: NOW, mergeHeld: true, display })).toEqual([expect.stringMatching(/^RESUME A /)]);
+    expect(display).toEqual([expect.stringMatching(/^IDLE B .*merges are held, so ravenseat merge B waits for the hold to end/)]);
+  });
+
+  it('REENTRY CONFLICT for a review task back from a park with a conflict and no agent; no IDLE beside it', () => {
+    const q = { tasks: [task('A', reentry)] };
+    expect(reentryConflictItems(q, { now: NOW })).toEqual(['REENTRY CONFLICT A: lib/a.js, lib/b.js; Next: ravenseat resume A --reason fix']);
+    expect(reviewIdleItems(q, { now: NOW })).toEqual([]);
+  });
+
+  it('no REENTRY CONFLICT while an agent or a run works on it, or for a conflict a real merge recorded', () => {
+    const running = { id: 'a2', state: 'running', round: 2, reserved: OLD, started: OLD };
+    expect(reentryConflictItems({ tasks: [task('A', { ...reentry, attempts: [running] })] }, { now: NOW })).toEqual([]);
+    expect(reentryConflictItems({ tasks: [task('A', reentry)] }, { now: NOW, busy: new Set(['A']) })).toEqual([]);
+    expect(reentryConflictItems({ tasks: [task('A', { merge_conflict: { files: [{ file: 'x' }] } })] }, { now: NOW })).toEqual([]);
+  });
+});
 
 describe('reviewIdleItems', () => {
   it('RESUME when every registered question is resolved', () => {

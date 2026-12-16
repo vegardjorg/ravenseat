@@ -45,7 +45,8 @@
 // Control), and costs no tokens while it waits.
 //
 // One waiter at a time: <dataFolder>/.waitLock (a lib/queueLock.js lock, token with pid and startedAt). A second
-// `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n)" and exits 0; a lock whose pid is dead, whose
+// `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n) as <mode>: <next step>" and exits 0 (HF-FLOW-A:
+// a `wait --pulse` takes over from a plain waiter instead, see takeLockOrHandover); a lock whose pid is dead, whose
 // holder started before the last boot (lib/pidIdentity.js holderAlive), or whose holder has not beaten for
 // BEAT_STALE_MS (90 s, 3 beats) is taken over (LH-5: a reaped waiter's pid reused by another process). A wait.lock file
 // from an older version is honoured the same way. The lock and the heartbeat are removed on
@@ -118,7 +119,7 @@ function readSeen() {
  * taken over (lib/queueLock.js: the same rule as the queue lock, one try). A wait.lock file from an older version is
  * still a holder while its pid runs, and removed when it is gone.
  */
-function takeLock(startedAt) {
+function takeLock(startedAt, mode = 'plain') {
   let beat = null;
   try {
     beat = JSON.parse(fs.readFileSync(HEARTBEAT, 'utf8'));
@@ -138,12 +139,78 @@ function takeLock(startedAt) {
   }
   if (old && old.pid !== process.pid && isAlive(old.pid, old)) return { held: old };
   fs.rmSync(LEGACY_LOCK, { force: true });
-  const got = QL.acquire(LOCK_DIR, { waitMs: 0, staleAgeMs: OTHER_HOST_STALE_MS, isAlive, meta: { startedAt } });
+  const got = QL.acquire(LOCK_DIR, { waitMs: 0, staleAgeMs: OTHER_HOST_STALE_MS, isAlive, meta: { startedAt, mode } });
   if (got.ok) return { me: got.me };
   // The first token with a usable owner (GATE-5): an unreadable newer token must not hide the live waiter below it.
   const holder = QL.holderToken(got.state)?.owner;
   if (holder) return { held: holder };
   die(`Could not take ${LOCK_DIR} (try again, or look with ${CLI} unlock).`);
+}
+
+// ---- Hand-over from a plain waiter to `wait --pulse` (HF-FLOW-A) ----------------------------------------------------
+//
+// One waiter at a time, but a plain waiter never wakes on RECEIVE, RUN or REVIEWERS. A `wait --pulse` that finds a plain
+// waiter (its lock token says mode 'plain') writes <dataFolder>/wait-handover.json { pid, at }; the plain waiter sees it
+// on its next 2 s poll, says one HANDED OVER line and exits 0 (its exit handler gives the lock back), and the pulse
+// waiter takes the lock within HANDOVER_MS. A holder from an older version (no mode) or another pulse waiter is left.
+
+const HANDOVER = path.join(FOLDER, 'wait-handover.json');
+const HANDOVER_MS = 15_000;
+
+/** Blocks this thread for `ms` (the start is synchronous; no event loop runs yet). */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** The hand-over request, or null when there is none, it is ours, or it is older than HANDOVER_MS. */
+function readHandover(now = Date.now()) {
+  try {
+    const h = JSON.parse(fs.readFileSync(HANDOVER, 'utf8'));
+    if (!h || h.pid === process.pid) return null;
+    const at = Date.parse(h.at ?? '');
+    return Number.isFinite(at) && now - at <= HANDOVER_MS ? h : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The ALREADY WAITING line: the holder's mode and the next step for this caller. Exported for tests. */
+export function alreadyWaitingLine(holder, { pulse = false, cli = CLI } = {}) {
+  const head = `ALREADY WAITING (pid ${holder?.pid ?? '?'})`;
+  const pid = holder?.pid ?? '?';
+  if (holder?.mode === 'pulse') return `${head} as ${cli} wait --pulse: it wakes on owner actions and on RECEIVE, RUN and REVIEWERS items; nothing to start.`;
+  if (holder?.mode === 'plain')
+    return pulse
+      ? `${head} as a plain ${cli} wait: it did not hand over in time; stop pid ${pid}, then start ${cli} wait --pulse again.`
+      : `${head} as a plain ${cli} wait: it wakes on owner actions only; ${cli} wait --pulse takes over from it for RECEIVE, RUN and REVIEWERS wakes.`;
+  // A waiter from an older version keeps no mode: the bare line, plus what to do when this caller wanted the pulse.
+  return pulse ? `${head} in an unknown mode (an older version, it cannot hand over): stop pid ${pid}, then start ${cli} wait --pulse again.` : head;
+}
+
+/**
+ * The lock for this waiter. A `wait --pulse` that finds a plain waiter asks it to hand over and takes the lock once it
+ * has gone (up to HANDOVER_MS). Returns takeLock's { me } or { held }.
+ */
+function takeLockOrHandover(startedAt, pulse) {
+  const first = takeLock(startedAt, pulse ? 'pulse' : 'plain');
+  if (!first.held || !pulse || first.held.mode !== 'plain') return first;
+  try {
+    require('./lib/store/fileBackend.js').writeText(HANDOVER, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`, { mkdir: false });
+  } catch {
+    return first; // error-ignored: no request written, so the plain waiter stays (the ALREADY WAITING line says what to do)
+  }
+  const end = Date.now() + HANDOVER_MS;
+  let r = first;
+  while (r.held && Date.now() < end) {
+    sleepSync(500);
+    r = takeLock(startedAt, 'pulse');
+  }
+  try {
+    if (JSON.parse(fs.readFileSync(HANDOVER, 'utf8'))?.pid === process.pid) fs.rmSync(HANDOVER, { force: true });
+  } catch {
+    /* already gone */
+  }
+  return r;
 }
 
 // ---- The event pulse (--pulse) ------------------------------------------------------------------------------------
@@ -231,9 +298,9 @@ export function cmdWait() {
   if (!fs.existsSync(FILE)) die(`The queue does not exist. Run: ${CLI} init`);
 
   const startedAt = new Date().toISOString();
-  const { held, me } = takeLock(startedAt);
+  const { held, me } = takeLockOrHandover(startedAt, pulse);
   if (held) {
-    console.log(`ALREADY WAITING (pid ${held.pid})`);
+    console.log(alreadyWaitingLine(held, { pulse }));
     process.exit(0);
   }
   process.on('exit', () => {
@@ -324,6 +391,14 @@ export function cmdWait() {
   };
   seen = stamp();
   setInterval(() => {
+    // HF-FLOW-A: a plain waiter hands over to a `wait --pulse` that asked (wait-handover.json), so its wakes come.
+    if (!pulse && !acting) {
+      const h = readHandover();
+      if (h) {
+        console.log(`HANDED OVER: ${CLI} wait --pulse (pid ${h.pid}) waits now, with RECEIVE, RUN and REVIEWERS wakes; this plain waiter ends. Nothing to do.`);
+        process.exit(0);
+      }
+    }
     const s = stamp();
     if (s !== seen) {
       seen = s;
