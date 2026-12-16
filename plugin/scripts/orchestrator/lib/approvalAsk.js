@@ -536,6 +536,18 @@ function spendOnce(ownerSpend, key, spent) {
  */
 function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
+  if (!lineOwnerCall(call, o, protectedPaths)) return false;
+  const { raw } = splitSaid((call.args ?? []).map(String));
+  return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
+}
+
+/**
+ * OWNER-LINE-3: true when this call is an owner call the line can pass: every condition of recordedOwnerAnswer except
+ * the line itself (an owner-answer command, every --by exactly owner, no ask-<n>, no bulk decide, no protected-file
+ * grant, and a readable --owner-said value that is no run-time word). Only such a call gets the stale-line deny; any
+ * other keeps its dialog.
+ */
+function lineOwnerCall(call, o, protectedPaths = []) {
   const name = String(call.name ?? '');
   if (!OWNER_ANSWER_COMMANDS.has(name)) return false;
   const args = (call.args ?? []).map(String);
@@ -550,8 +562,40 @@ function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = []) {
     const v = x === OWNER_SAID_FLAG ? args[i + 1] : x.startsWith(`${OWNER_SAID_FLAG}=`) ? x.slice(OWNER_SAID_FLAG.length + 1) : null;
     if (v != null && SC.isBuiltWord(v)) return false;
   }
-  const { raw } = splitSaid(args);
-  return raw != null && ownerLineKey(raw) === ownerLineKey(ownerSaid);
+  return splitSaid(args).raw != null;
+}
+
+/** OWNER-LINE-3: the hidden row approvals.ownerLine: 'ask' (the dialog, as before) or 'strict' (the default, any other value). */
+const lineMode = (value) => (String(value ?? '').trim().toLowerCase() === 'ask' ? 'ask' : 'strict');
+
+/** OWNER-LINE-3: the deny's last line (the default and the hidden switch that changes it). */
+const OWNER_LINE_OFF =
+  'I held this owner call because it did not quote your newest line (approvals.ownerLine strict). To change it: ravenseat settings set approvals.ownerLine ask.';
+
+/** OWNER-LINE-3: why a line owner call did not pass: 'none' (no newest owner line readable), 'stale' or 'spent'. */
+const STALE_WHY = {
+  none:
+    "no newest owner chat line could be read (a newer owner message may still wait in the input queue: answer it in text first)",
+  stale: "its --owner-said is not the owner's newest chat line (a hand-back, a task notification or a system reminder is never an owner line)",
+  spent: 'the owner line it quotes was already used for this same call, so a repeat needs a new owner line',
+};
+
+/** OWNER-LINE-3: the deny for owner calls whose line is missing, stale or spent (strict), naming the fix. */
+function staleLineDeny(found) {
+  const calls = found.map(({ call, why }) => {
+    const args = (call.args ?? []).map(String);
+    const shown = [NAMES.CLI_NAME, call.name, ...idsOf(args.filter((_, i) => !String(args[i - 1] ?? '').startsWith('-')))].join(' ');
+    return `\`${shown}\`: ${STALE_WHY[why]}`;
+  });
+  return {
+    decision: 'deny',
+    rule: 'owner-line-stale',
+    reason:
+      `OWNER LINE GUARD: ${[...new Set(calls)].join('; ')}. It would ask the owner in a dialog, which stops the work until they answer. ` +
+      "Quote your newest line: put the owner's newest chat message, word for word, in --owner-said of the same call; " +
+      'when the owner has not said it, ask in chat and leave the step for their answer.\n' +
+      OWNER_LINE_OFF,
+  };
 }
 
 /**
@@ -1025,6 +1069,9 @@ function dataWordsLine(command, platform = process.platform) {
  * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
  * o: ask, queueWork (queueWorkOn), boardPort, tipOf(id), platform, ownerLine (the owner's latest chat message, or a
  * reader), ownerSpend(key) (true only on first use). Without ownerLine and ownerSpend no owner call passes.
+ * ownerLineMode (OWNER-LINE-3, the hidden row approvals.ownerLine, a value or a reader): 'strict' (missing = the
+ * default) denies a line owner call whose line is missing, stale or spent with { decision: 'deny', rule:
+ * 'owner-line-stale' }; 'ask' keeps the dialog.
  */
 function overrideFinding(command, o = {}) {
   if (typeof o.ownerLine === 'function') {
@@ -1104,6 +1151,7 @@ function findingOf(
     queueWork = false,
     ownerLine = null,
     ownerSpend = null,
+    ownerLineMode = undefined,
     spent = new Map(),
     protectedPaths = [],
   } = {},
@@ -1118,6 +1166,7 @@ function findingOf(
   const used = new Set();
   let passed = 0;
   let lineOnlyPassed = false;
+  const stale = [];
   for (const c of read.commands) {
     const call = callAt(c.t, c.i0);
     const o = call ? overrideOf(call) : null;
@@ -1129,10 +1178,18 @@ function findingOf(
       const mayPass = OWNER_ANSWER_COMMANDS.has(String(call.name ?? '')) && (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
       const line = mayPass ? ownerLineFrom(ownerLine, memo) : null;
       const key = line ? `${line.key}\u0000${callKey(call)}` : null;
-      if (line && !used.has(key) && recordedOwnerAnswer(call, o, line.text, protectedPaths) && spendOnce(ownerSpend, key, spent)) {
+      const matches = Boolean(line) && recordedOwnerAnswer(call, o, line.text, protectedPaths);
+      if (matches && !used.has(key) && spendOnce(ownerSpend, key, spent)) {
         used.add(key);
         passed += 1;
         if (!covering) lineOnlyPassed = true;
+        continue;
+      }
+      // OWNER-LINE-3: a line owner call whose line is missing, stale or spent is denied with the fix (strict, the
+      // default); approvals.ownerLine ask keeps the dialog below. Every other call (a protected-file grant, a bulk
+      // decide, an ask-<n>) never gets here as a line owner call and keeps its dialog.
+      if (mayPass && lineMode(typeof ownerLineMode === 'function' ? ownerLineMode() : ownerLineMode) === 'strict' && lineOwnerCall(call, o, protectedPaths)) {
+        stale.push({ call, why: !line ? 'none' : matches ? 'spent' : 'stale' });
         continue;
       }
       if (!covering) continue;
@@ -1162,6 +1219,7 @@ function findingOf(
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
+  if (stale.length) return staleLineDeny(stale);
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
@@ -1317,6 +1375,27 @@ function ownerLineOf(jsonlText) {
   return ownerAnswerOf(jsonlText)?.text ?? null;
 }
 
+/** OWNER-LINE-3: a <system-reminder> section (Claude Code adds it to a turn by itself; never the owner's words). */
+const REMINDER_SECTION = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+/** OWNER-LINE-3 (FR-102): how a subagent hand-back can read when it arrives as a turn of its own. */
+const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
+
+/**
+ * OWNER-LINE-3 (FR-102): the owner's words of a human-shaped row, or null when the row is Claude Code's own: a task
+ * notification, a hand-back (<agent-message>, "Another Claude session sent a message"), a teammate message, a loop
+ * prompt, a meta or scheduled turn, or nothing but system reminders. Such a row arrives as a user turn and was read as
+ * the owner's newest message, so a call that quoted the real newest line fell through to a dialog.
+ */
+function ownerWords(e, raw, system) {
+  if (e.isMeta === true || e.turnOrigin === 'task_notification' || e.turnOrigin === 'scheduled') return null;
+  const text = String(raw ?? '');
+  if (system(text) || HANDBACK_TEXT.test(text)) return null;
+  const words = text.replace(REMINDER_SECTION, ' ');
+  if (text.trim() && !words.trim()) return null; // only system reminders
+  if (system(words.trim()) || HANDBACK_TEXT.test(words)) return null;
+  return words;
+}
+
 /** ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`. */
 function ownerAnswerOf(jsonlText) {
   const E = require('./clients/index.js').clientFor().entries;
@@ -1341,7 +1420,9 @@ function ownerAnswerOf(jsonlText) {
       continue;
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      last = textBlocks(e.message?.content);
+      const words = ownerWords(e, textBlocks(e.message?.content), system);
+      if (words == null) continue;
+      last = words;
       key = keyOf(e, line);
       waiting = 0;
     } else if (
@@ -1349,7 +1430,9 @@ function ownerAnswerOf(jsonlText) {
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      last = textBlocks(e.attachment.prompt);
+      const words = ownerWords(e.attachment, textBlocks(e.attachment.prompt), system);
+      if (words == null) continue;
+      last = words;
       key = keyOf(e, line);
       if (waiting) waiting -= 1;
     }

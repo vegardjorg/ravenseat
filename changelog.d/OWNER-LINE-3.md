@@ -1,0 +1,1 @@
+Changed: an owner call that quotes a stale, missing or already used owner line is now refused with the fix ("quote your newest line") instead of opening a permission dialog, and hand-backs, task notifications and system reminders no longer count as your newest line (hidden setting approvals.ownerLine; ask brings the dialog back).
