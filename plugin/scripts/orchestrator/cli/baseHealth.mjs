@@ -150,7 +150,8 @@ export function leftoverSlot(root, slots, { pid = process.pid, sinceMs = 0 } = {
     const dir = path.join(root, `slot-${i}`);
     try {
       const holder = JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8'));
-      if (holder?.pid === pid && Date.parse(holder.started) >= sinceMs) return { dir, holder };
+      const started = Date.parse(holder?.started);
+      if (holder?.pid === pid && Number.isFinite(started) && started >= sinceMs) return { dir, holder };
     } catch {
       // error-ignored: no slot (or no readable holder) here
     }
