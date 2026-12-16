@@ -1085,6 +1085,8 @@ module.exports = {
   resolveSpec,
   resolveRanked,
   searchStems,
+  testNamePatterns,
+  testNamedAfter,
   declLines,
   fileReader,
   historyWanted,
