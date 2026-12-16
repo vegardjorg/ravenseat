@@ -56,6 +56,8 @@
 // The machine queue (lib/gateQueueView.js, roadmap 0s V12): with ACTION, or with --include-owner, one more line
 // `GATE QUEUE: <who holds>; <n> waiting (...)` when a slot is held or a run waits, so a track waiting for a slot is not
 // read as hung. Display only: never an item, never the exit code, and a plain SILENT stays exactly one line.
+// The same way (QUOTA-LABEL-1) `QUOTA: <n> % (<measured, N min old | estimated>; 5-hour window <m> %)` with a calibrated
+// quota or Claude's own reading (quotaLine), so a measured percent reads apart from an estimate.
 //
 // The stuck sweep (JAM-9, lib/stuckSweep.js): after the items above, the sweep looks for the states that hang and takes
 // the SAFE fix by itself, once per instance, each a `stuck-fixed` time log row:
@@ -558,6 +560,25 @@ function ownerLine(queue, cloudOwner) {
   if (open.length) parts.push(`${open.length} open question(s)`);
   if (cloudOwner.length) parts.push(`${cloudOwner.length} finished cloud track(s) to collect on your yes (${cloudOwner.join(', ')})`);
   return parts.length ? `FOR THE OWNER: ${parts.join(', ')}. Next (in the morning): ${CLI} decide` : null;
+}
+
+/**
+ * QUOTA-LABEL-1: the weekly quota line, `QUOTA: 42 % (measured, 12 min old; 5-hour window 30 %)`, with the forecast's
+ * pctLabel so a measured percent reads apart from an estimate (lib/queueMascot.js quotaText, the board's {pq} wording).
+ * Only with a calibrated quota or Claude's own reading, as on the board. Display only, never an item; null on any error.
+ */
+function quotaLine(queue) {
+  try {
+    const CH = require('./lib/queueCapacity.js');
+    const M = require('./lib/queueMascot.js');
+    const events = TK.usageEvents(readTimeLog({ from: Date.now() - 8 * 86_400_000 }));
+    const calibrated = queue.capacity?.usd_per_100 != null || !!queue.capacity?.calibrations?.length;
+    const q = M.quotaFromForecast(CH.forecast({ queue, events, observed: CH.readObserved(FOLDER) }), { calibrated });
+    const text = M.quotaText({ pct: q.quotaPct, label: q.quotaLabel, fiveHour: q.fiveHourPct });
+    return text ? `QUOTA: ${text}` : null;
+  } catch {
+    return null; // error-ignored: a display line; the pulse goes on without it
+  }
 }
 
 /** The machine queue's one line (lib/gateQueueView.js), or null. Never throws: display only. */
@@ -1761,6 +1782,8 @@ export function cmdPulseCheck() {
   if (items.length || args.includeOwner) {
     const gq = gateQueueLine();
     if (gq) lines.push(gq);
+    const ql = quotaLine(queue);
+    if (ql) lines.push(ql);
     const hl = heldLine(held);
     if (hl) lines.push(hl);
   }

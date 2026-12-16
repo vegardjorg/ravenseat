@@ -1,0 +1,1 @@
+Changed: pulse-check no longer asks you to receive a track whose receive is already running (one RECEIVING line, exit 0), and the board and pulse show the quota percent as measured or estimated with the 5-hour window.
