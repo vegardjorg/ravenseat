@@ -97,18 +97,24 @@ function ownerSaidDeny(p, o, hasQueue) {
   }
 }
 
-/** The approval setup as the push guard reads it: approvals.ask, and the groups from the config and queue.json. */
-function approvalSetup() {
+/**
+ * The approval setup as the push guard reads it: approvals.ask, and the groups from the config, queue.json and the
+ * permissions-managed.json record (KS-S30, EX-S18 review L1: approvalAsk.js queueWorkInFolder, the push guard's reading).
+ * Exported for the tests; `qc` (tests) the queueConfig module to use.
+ */
+export function approvalSetup(qc = null) {
   const AA = require('./lib/approvalAsk.js');
-  const QC = require('./lib/queueConfig.js');
+  const QC = qc ?? require('./lib/queueConfig.js');
   const k = QC.config();
   let queue = null;
+  let folder = null;
   try {
-    queue = require('./lib/hookQueueRead.js').queueOf(QC.dataFolder());
+    folder = QC.dataFolder();
+    queue = require('./lib/hookQueueRead.js').queueOf(folder);
   } catch {
     queue = null; // error-ignored: no data folder; the config's switches alone
   }
-  return { ask: AA.setupOf(k).ask, queueWork: AA.queueWorkOn(k, queue) };
+  return { ask: AA.setupOf(k).ask, queueWork: AA.queueWorkInFolder(k, queue, folder) };
 }
 
 /** True when this file is the process's own script (not imported by the push guard or a test). */

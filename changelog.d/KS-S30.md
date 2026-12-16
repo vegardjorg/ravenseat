@@ -1,0 +1,1 @@
+- Hardened: the background tidy sweep leaves worktrees you made by hand outside .claude/worktrees for tidy --execute; the Antigravity read check refuses writing flags after `--` again; a quoted note that names a shell function no longer asks for approval; the STALL line returns when an agent dies after idle-ok, and the idle-ok log names who marked and stays capped.

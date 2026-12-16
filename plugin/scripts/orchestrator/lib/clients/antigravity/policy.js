@@ -76,6 +76,12 @@ const INSTRUCTION_FILE_IN_SHELL = /(?:^|[\s"'`=\\/(;,|&<>])(?:agents|gemini)\.md
 const NEUTRAL_WORDS = new Set(['cd', 'pwd']);
 const ANTIGRAVITY_READ_WORDS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ls', 'wc', 'stat', 'git', 'echo', 'true', 'cut', 'tr']);
 const GIT_ONLY_READS = new Set(['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files']);
+/**
+ * KS-S30 (CLIENT-TRUST-SHARE-1 review L1): the old check's writing flags, on every word after the command word, also
+ * after `--` (`git diff -- --output=x`, `rg -- --pre=x`) and as a prefix (`-Ox`). readCommand's allow-list lets some
+ * of them through (an option after `--` reads as a path there), so this keeps the check never wider than the old one.
+ */
+const WRITING_FLAG = /^(?:--output|--out\b|--pre(?:=|$)|--pre-glob|--hostname-bin|-O|--open-files-in-pager|--ext-diff|--textconv|--search-zip)/;
 
 /**
  * Fix round 1 (security M2): an output redirection left after the harmless ones are taken out, read here and not only
@@ -102,6 +108,7 @@ function onlyReads(text) {
       if (NEUTRAL_WORDS.has(c.word)) return true;
       if (!ANTIGRAVITY_READ_WORDS.has(c.word)) return false;
       if (c.word === 'git' && !GIT_ONLY_READS.has(String(c.t[c.i0 + 1]))) return false;
+      if (c.t.slice(c.i0 + 1).some((a) => WRITING_FLAG.test(String(a)))) return false;
       return CF.readCommand(c);
     });
   } catch {

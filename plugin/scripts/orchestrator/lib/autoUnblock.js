@@ -183,7 +183,9 @@ function parkable(o, { now, heldIds, busy }) {
  *   1. an owner wait older than OWNER_WAIT_MIN, read by autonomyHold.js ownerWaits (the same wait start; a wait whose
  *      start is not recorded never counts, and when no start is recorded at all it fails closed);
  *   2. no unmerged change on the task's branch to a file a blocked task owns: `unmerged(o)` gives the files the branch
- *      changes that still differ from the base tip; not a function, not a list or a throw: fails closed.
+ *      changes that still differ from the base tip; not a function, not a list or a throw: fails closed. The one reader
+ *      is cli/pulseCheck.mjs unmergedFiles: the pulse passes it to both park paths (this module's planParks and
+ *      autonomyHold.js as facts.unmerged), so neither path has a diff reader of its own (KS-S30, autonomi-RV1 gap L1).
  * `code` says which: 'ok', 'none' (no open owner wait), 'short', 'start-unknown', 'diff-unread', 'contested'.
  * AUTO-PARK-2: `kind` (waitKindOf) other than 'owner' skips step 1 (no minimum wait); an owner wait on a FILE GRANT card
  * for the task skips the minimum too; under locks.mode soft step 2 is skipped (the merge order decides). Pure apart

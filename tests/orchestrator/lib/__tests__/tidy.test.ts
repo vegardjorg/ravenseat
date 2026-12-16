@@ -723,6 +723,44 @@ describe('ravenseat tidy: the detached background sweep (TIDY-LOCK-1)', () => {
     expect(p.branches()).not.toContain('worktree-agent-d5e7d591891494877');
     expect(JSON.parse(fs.readFileSync(path.join(p.data, T.AUTO_MARKER), 'utf8'))).toMatchObject({ done: true, worktrees: 2 });
   });
+
+  // KS-S30 (general-RV1, review L2): outside .claude/worktrees/ the background sweep takes only what the queue or an
+  // agent made; a hand-made zero-commit worktree there counts as merged but is never the sweep's to delete.
+  it('runAutoSweep leaves a hand-made zero-commit worktree outside .claude/worktrees/, and takes a stale merged queue one there', () => {
+    const p = project();
+    const old = new Date(Date.now() - 4 * 3600e3);
+    const hand = path.join(p.wts, 'my-feature');
+    p.g('worktree', 'add', '-q', '--detach', hand, 'main');
+    const handBranch = path.join(p.wts, 'my-branch');
+    p.g('worktree', 'add', '-q', handBranch, '-b', 'my-branch', 'main');
+    // The queue prefix as a flat name here (a `/` in it would nest the test's file path).
+    const queued = p.worktree('queue-Q-9');
+    for (const wt of [hand, handBranch, queued]) ageTree(wt, old);
+
+    const lines = T.runAutoSweep(p.opts({ minAgeHours: 0, transcriptsDir: null, prefix: 'queue-' }));
+    expect(lines.join('\n')).toMatch(/Tidy sweep: 1 merged, clean worktree\(s\)/);
+    expect(fs.existsSync(queued)).toBe(false);
+    for (const wt of [hand, handBranch]) expect(fs.existsSync(wt), wt).toBe(true);
+    // tidy --execute (no madeOnly) still takes the hand-made ones: the owner's own run.
+    const r = T.execute(p.opts({ minAgeHours: 0, transcriptsDir: null }));
+    expect(r.removed.filter((x: { kind: string }) => x.kind === 'worktree')).toHaveLength(2);
+  });
+});
+
+// KS-S30 (general-RV1, review L1): tidyAfterMerge (cli/merge/afterMerge.mjs) runs no test of its own, since it needs the
+// whole merge context. Its wiring is the option names it gives tidyBranch: each must be one lib/tidy.js reads, so a
+// misspelt name (which tidy would ignore, and the merge's own agent worktree would stay) is red here.
+describe('ravenseat tidy: the options the merge passes to tidyBranch (TIDY-LOCK-1 wiring)', () => {
+  it('every option tidyAfterMerge passes is one lib/tidy.js reads', () => {
+    const root = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+    const after = fs.readFileSync(path.join(root, 'cli', 'merge', 'afterMerge.mjs'), 'utf8');
+    const tidySrc = fs.readFileSync(path.join(root, 'lib', 'tidy.js'), 'utf8');
+    const call = /tidyOptions\(\{([^}]*)\}\)[\s\S]{0,200}?tidyBranch\(/.exec(after);
+    expect(call, 'the tidyOptions({...}) call before tidyBranch in afterMerge.mjs').not.toBeNull();
+    const keys = [...(call as RegExpExecArray)[1].matchAll(/([A-Za-z_]\w*)\s*:/g)].map((m) => m[1]);
+    expect(keys).toEqual(expect.arrayContaining(['onlyAgentLocked', 'unlockAgentLocked', 'agentMinAgeHours', 'minAgeHours']));
+    for (const k of keys) expect(new RegExp(`\\bo\\.${k}\\b`).test(tidySrc), `lib/tidy.js reads o.${k}`).toBe(true);
+  });
 });
 
 // TIDY-STALE-1 (owner 14.12): merge-state files of finished tasks, empty lock folders, and the age of a merged worktree

@@ -46,6 +46,30 @@ function queueWorkOn(cfg, queue, record = null) {
 }
 
 /**
+ * KS-S30 (example-RV32, EX-S18 review L1): queueWorkOn with the data folder's permissions-managed.json record, read the
+ * way the push guard reads it (hook-push-guard.mjs queueWorkInForce), so the prompt-shape hook sees the same groups. No
+ * folder or no record (ENOENT) adds nothing; a record that cannot be read or parsed, or any other error, answers true
+ * (fail closed). `io` (tests): an fs with readFileSync.
+ */
+function queueWorkInFolder(cfg, queue, folder, { io = null } = {}) {
+  try {
+    let record = null;
+    if (folder) {
+      let text = null;
+      try {
+        text = (io ?? require('node:fs')).readFileSync(require('./permissionSync.js').recordFile(folder), 'utf8');
+      } catch (e) {
+        if (e?.code !== 'ENOENT') return true; // unreadable record: fail closed
+      }
+      if (text != null) record = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text); // a parse error: the catch below
+    }
+    return queueWorkOn(cfg, queue, record);
+  } catch {
+    return true;
+  }
+}
+
+/**
  * The groups whose allow rules a permissions-managed.json record still lists ({ queueWork, queueRead }, each a boolean):
  * a rule of the group's own list (lib/permissionRules.js rulesFor with only that group on) in the record's allow. A
  * record that is not an object, or has no allow list, gives neither. Pure.
@@ -1241,16 +1265,42 @@ function timeBudgetAnswer(command, budgetText) {
 const WRAPPER_DEFS = [
   /(^|[\s;&|({])(?:alias|set-alias|new-alias|sal|nal)\s/i, // bash alias; PowerShell Set-Alias / New-Alias and their short names
   /(^|[\s;&|({])(?:function|filter|workflow)\s+[^\s;&|]/i, // bash `function m`; PowerShell function / filter / workflow
-  /(^|[\s;&|({])[^\s;&|()<>'"`$=]+\s*\(\s*\)/, // POSIX `m()`, `m ()` (any body: { }, ( ), if …)
+  // KS-S30 (autonomi-RV1 L2): `{` is a boundary only, never part of the name, so a long run of `{` cannot start a match
+  // at every `{` and backtrack in quadratic time.
+  /(^|[\s;&|({])[^\s;&|(){}<>'"`$=]+\s*\(\s*\)/, // POSIX `m()`, `m ()` (any body: { }, ( ), if …)
   /function:/i, // PowerShell's function drive: Set-Item / New-Item function:m, ${function:m} = { … }
 ];
+
+/** Queue commands that run the words they are given (heavy -- <cmd>, run): their quoted words may be code. */
+const RUNS_WORDS = new Set(['heavy', 'run']);
+
+/**
+ * KS-S30 (autonomi-RV1 L1): a line the strict POSIX reading takes in full where every command is a queue call by a
+ * literal name, with only literal words, and none runs the words it is given. Such a line defines nothing: an alias,
+ * `function` or `m()` would be a command of its own (or outside the strict grammar), so a wrapper word in it is quoted
+ * text (`ravenseat note Q-1 "the function m needs --allow-guard"`). Fails closed: any error is false.
+ */
+function onlyLiteralQueueCalls(text) {
+  try {
+    const commands = strictCommands(text, process.platform);
+    if (!commands || !commands.length) return false;
+    return commands.every(({ words }) => {
+      if (!words.every(lit)) return false;
+      const call = callAt(words.map((x) => x.value), 0);
+      return Boolean(call) && !RUNS_WORDS.has(String(call.name ?? ''));
+    });
+  } catch {
+    return false; // error-ignored: fail closed, the wrapper rule reads the line as written
+  }
+}
 
 /** PLF-29: an alias or a shell function definition, in a line that names the queue CLI and has an override token. */
 function aliasWrapsQueue(command) {
   const text = String(command ?? '');
   if (!OVERRIDE_TOKEN.test(text)) return false;
   if (!WRAPPER_DEFS.some((re) => re.test(text))) return false;
-  return QUEUE_SHAPED_OLD.test(text);
+  if (!QUEUE_SHAPED_OLD.test(text)) return false;
+  return !onlyLiteralQueueCalls(text);
 }
 
 /** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
@@ -2188,6 +2238,7 @@ module.exports = {
   DENY_MODES,
   setupOf,
   queueWorkOn,
+  queueWorkInFolder,
   writtenGroupsOf,
   forMode,
   awayDeny,

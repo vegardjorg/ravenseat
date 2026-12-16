@@ -129,6 +129,13 @@ describe('one read allow-list (controlFiles readCommand) in the Antigravity read
       'git -p diff AGENTS.md',
       'git -C x diff AGENTS.md',
       'git --git-dir=x diff AGENTS.md',
+      // KS-S30 (CLIENT-TRUST-SHARE-1 review L1): the old writing flags, also after `--` and as a prefix.
+      'git diff -- --output=x AGENTS.md',
+      'rg -- --pre=x AGENTS.md',
+      'grep -O x AGENTS.md',
+      'cat -O AGENTS.md',
+      'grep --pre=x AGENTS.md',
+      'git log -- --ext-diff AGENTS.md',
     ]) {
       expect((await shell(line)).decision, line).toBe('deny');
     }

@@ -23,7 +23,7 @@ const crypto = require('node:crypto');
 
 /** The counter's memory in the data folder: { fp, since, idle: { fp, reason, at } | null }. */
 const STATE_FILE = 'stall-fingerprint.json';
-/** One JSON row per idle-ok mark: { at, fp, reason }. */
+/** One JSON row per idle-ok mark: { at, fp, reason, by }. */
 const IDLE_LOG = 'stall-idle-ok.log.jsonl';
 /** stall.minutes when it is not set. */
 const DEFAULT_MIN = 20;
@@ -51,23 +51,39 @@ function stallMinutes(config) {
 
 const sortedStrings = (list) => [...new Set((Array.isArray(list) ? list : []).map((x) => String(x)))].sort();
 
+/** KS-S30 (cicd-RV46 L2): the idle-ok log is rotated to `.1` (one older file kept) before it would pass this size. */
+const IDLE_LOG_MAX_BYTES = 256 * 1024;
+
 /**
  * The fingerprint of the queue's moving parts: the same facts in any order give the same hash; one changed field
- * gives another.
+ * gives another. KS-S30 (cicd-RV46 L1): `noAgent`, the active tasks with no live agent, is part of it, so an agent that
+ * dies after an idle-ok mark (no commit, status unchanged) changes the fingerprint and the STALL counter speaks again.
+ * An empty or missing list leaves the hash as it was before the field existed.
  * @param {{ active?: {id:string,status:string,head?:string|null}[], runs?: string[], slotsFree?: number,
- *   startable?: string[], ownerCalls?: string[] }} facts
+ *   startable?: string[], ownerCalls?: string[], noAgent?: string[] }} facts
  * @returns {string} 16 hex characters
  */
 function fingerprintOf(facts = {}) {
   const active = sortedStrings((facts.active ?? []).map((t) => `${t.id}|${t.status}|${t.head ?? '-'}`));
+  const noAgent = sortedStrings(facts.noAgent);
   const canon = {
     active,
     runs: sortedStrings(facts.runs),
     slotsFree: Number.isFinite(Number(facts.slotsFree)) ? Number(facts.slotsFree) : 0,
     startable: sortedStrings(facts.startable),
     ownerCalls: sortedStrings(facts.ownerCalls),
+    ...(noAgent.length ? { noAgent } : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex').slice(0, 16);
+}
+
+/**
+ * KS-S30 (cicd-RV46 L2): whether the idle-ok log is to be rotated before a row of `addBytes` is appended to a file of
+ * `size` bytes (an empty file never is, so one oversized row is still written).
+ */
+function idleLogRotates(size, addBytes, maxBytes = IDLE_LOG_MAX_BYTES) {
+  const s = Number(size);
+  return Number.isFinite(s) && s > 0 && s + Number(addBytes || 0) > maxBytes;
 }
 
 /**
@@ -120,21 +136,26 @@ function stallLine({ ageMin, work, blockers = [], cli = 'ravenseat' }) {
  * idle-ok: the stored fingerprint marked as a correct idle. Error when there is no stored fingerprint yet or the
  * reason is empty.
  * @param {object|null} state
- * @param {{ reason: string, now: number }} o
+ * KS-S30 (cicd-RV46 L2): `by` names who made the mark (the session, else the process); it goes in the log row, cut to 80
+ * characters.
+ * @param {{ reason: string, now: number, by?: string|null }} o
  * @returns {{ state?: object, row?: object, error?: string }}
  */
-function markIdle(state, { reason, now }) {
+function markIdle(state, { reason, now, by = null }) {
   const why = String(reason ?? '').replace(/\s+/g, ' ').trim();
   if (!why) return { error: '--reason "<why the idle is correct>" is required' };
   if (!state || typeof state !== 'object' || !state.fp) return { error: 'no fingerprint yet: run pulse-check first' };
   const at = new Date(now).toISOString();
   const idle = { fp: state.fp, reason: why.slice(0, 300), at };
-  return { state: { ...state, idle }, row: { at, fp: state.fp, reason: idle.reason } };
+  const who = String(by ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'unknown';
+  return { state: { ...state, idle }, row: { at, fp: state.fp, reason: idle.reason, by: who } };
 }
 
 module.exports = {
   STATE_FILE,
   IDLE_LOG,
+  IDLE_LOG_MAX_BYTES,
+  idleLogRotates,
   DEFAULT_MIN,
   FLOOR_MIN,
   stallMinutes,
