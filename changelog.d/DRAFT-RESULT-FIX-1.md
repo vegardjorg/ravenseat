@@ -1,0 +1,1 @@
+Fixed: draft-result asks D and D+ tracks for the precheck like every other class, accepts a fix round's track name, keeps a hand-written report aside instead of asking for --force, and shows judgement JSON that parses; the mission's allowed queue commands now come from the push guard's own list.

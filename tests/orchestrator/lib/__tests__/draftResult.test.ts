@@ -1,10 +1,11 @@
 // =============================================================
 // draftResult.test.ts: `ravenseat draft-result` (lib/draftResult.js, DRAFT-RESULT-1).
 //
-// Locks: (1) the gate value comes only from a gate row on exactly the branch tip with a clean tree (precheck for K/U,
-// full for D/D+), red when that run was red, and TODO when there is none; (2) vitest/jest test counts are read from a
+// Locks: (1) the gate value comes only from a gate row on exactly the branch tip with a clean tree (the precheck for
+// every class, D and D+ included: DRAFT-RESULT-FIX-1), red when that run was red, and TODO when there is none; (2) vitest/jest test counts are read from a
 // log; (3) the skeleton has the provable RESULT fields, the commit list, the changed files, the gate lines and the test
-// counts, and leaves status, summary and questions to the track; (4) it never writes status=DONE, whatever it is given.
+// counts, and leaves status, summary and questions to the track; (4) it never writes status=DONE, whatever it is given;
+// (5) the advice names the queue id, JSON that parses and no --force; the Claude mission lists the guard's commands.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
@@ -54,9 +55,16 @@ describe('gatesValue', () => {
     expect(DR.gatesValue({ cls: 'K', runs: runs({ kind: 'precheck', ok: false, exit: 1 }), track: 'X-1', branch: 'queue/X-1', sha: TIP }).value).toBe('RED');
     expect(DR.gatesValue({ cls: 'U', runs: [], track: 'X-1', branch: 'queue/X-1', sha: TIP }).value).toBe('TODO');
   });
-  it('D: only a full run on the tip proves OK; a precheck alone is not enough', () => {
-    expect(DR.gatesValue({ cls: 'D', runs: runs({ kind: 'full' }), track: 'X-1', branch: 'queue/X-1', sha: TIP }).value).toBe('OK');
-    expect(DR.gatesValue({ cls: 'D+', runs: runs({ kind: 'precheck' }), track: 'X-1', branch: 'queue/X-1', sha: TIP }).value).toBe('TODO');
+  it('D and D+: the precheck on the tip, as the mission template asks (DRAFT-RESULT-FIX-1), never the full gate', () => {
+    expect(DR.neededKind('D')).toBe('precheck');
+    expect(DR.neededKind('D+')).toBe('precheck');
+    expect(DR.gatesValue({ cls: 'D', runs: runs({ kind: 'precheck' }), track: 'X-1', branch: 'queue/X-1', sha: TIP }).value).toBe('TARGETED');
+    expect(DR.gatesValue({ cls: 'D+', runs: runs({ kind: 'precheck' }), track: 'X-1', branch: 'queue/X-1', sha: TIP }).value).toBe('TARGETED');
+    // No precheck on the last commit still warns: a full run alone does not count, and the report says so.
+    const none = DR.gatesValue({ cls: 'D', runs: runs({ kind: 'full' }), track: 'X-1', branch: 'queue/X-1', sha: TIP });
+    expect(none).toMatchObject({ value: 'TODO', kind: 'precheck' });
+    const r = DR.buildReport({ id: 'X-1', branch: 'queue/X-1', base: 'main', tip: TIP, commits: [], changed: [], gate: none, tests: null, migr: '-', acceptance: [] }, { status: 'DONE', summary: 's' });
+    expect(r.warnings.join(' ')).toMatch(/no precheck run on the tip/);
   });
   it('a timed-out precheck is not green', () => {
     expect(DR.gatesValue({ cls: 'K', runs: runs({ kind: 'precheck', ok: false, exit: 3, timed_out: true }), track: 'X-1', branch: 'queue/X-1', sha: TIP }).value).toBe('RED');
@@ -266,11 +274,90 @@ describe('parseJudgement and buildReport', () => {
     expect(ok.warnings[0]).toMatch(/unknown key "colour"/);
   });
 
+  it('evidence as an object is read as kind=ref; a bad evidence line warns with a JSON value that parses', () => {
+    const r = DR.buildReport(facts, { ...judgement, evidence: { test: 'tests/x.test.ts' } });
+    expect(r.text).toMatch(/^EVIDENCE test=tests\/x\.test\.ts$/m);
+    const bad = DR.buildReport(facts, { ...judgement, evidence: ['proof=yes'], wire: ['no pipe'], gate: ['no place'] });
+    const hints = bad.warnings.filter((w: string) => /in judgement\.json: /.test(w));
+    expect(hints).toHaveLength(3);
+    for (const w of hints) {
+      const json = /in judgement\.json: (.*)\)/.exec(w)![1];
+      const parsed = JSON.parse(`{${json}}`);
+      // The example, put back in a judgement, is a claim line that is kept.
+      const again = DR.buildReport(facts, { ...judgement, wire: [], gate: [], evidence: [], ...parsed });
+      expect(again.warnings.filter((x: string) => /line left out/.test(x))).toEqual([]);
+    }
+  });
+
   it('an empty judgement gives TODO markers and warnings, never DONE', () => {
     const r = DR.buildReport(facts, {});
     expect(r.status).toBe('TODO');
     expect(r.text).toContain('TODO: what changed and why.');
     expect(r.text).toContain('1. It does the thing: TODO MET|NOT MET|UNCLEAR');
     expect(require('../../../../plugin/scripts/orchestrator/lib/logic/resume.js').deliverySignal(r.text)).toBeNull();
+  });
+});
+
+// DRAFT-RESULT-FIX-1: the advice names the real queue id, a judgement JSON that parses and an allowed next step.
+describe('advice texts and the fix round id', () => {
+  const isTask = (x: string) => x === 'X-1';
+
+  it('resolveTaskId: the queue id as given, a fix round name <id>-r<N> as its task, an unknown id as null', () => {
+    expect(DR.resolveTaskId('X-1', isTask)).toEqual({ id: 'X-1', note: null });
+    const r = DR.resolveTaskId('X-1-r2', isTask);
+    expect(r.id).toBe('X-1');
+    expect(r.note).not.toMatch(/-r\d/);
+    expect(DR.resolveTaskId('Y-r1', isTask).id).toBeNull();
+    expect(DR.resolveTaskId('', isTask).id).toBeNull();
+  });
+
+  it('no advice names --force or a -r<digit> id, and every JSON shown parses', () => {
+    const texts = [
+      DR.ADVICE.usage('ravenseat'),
+      DR.ADVICE.noTask('Z-9'),
+      DR.ADVICE.badJudgement(['the judgement file is not JSON: x']),
+      DR.ADVICE.draftExists('C:/s/X-1/track-result.md', 'X-1'),
+      DR.ADVICE.handKept('C:/s/X-1/track-result.hand.md'),
+      ...Object.values(DR.CLAIM_HINT),
+    ];
+    for (const t of texts) {
+      expect(t).not.toMatch(/--force/);
+      expect(t).not.toMatch(/-r\d/);
+    }
+    expect(DR.ADVICE.draftExists('f', 'X-1')).toMatch(/Next: .*--judgement/);
+    const shown = DR.ADVICE.badJudgement(['x']).split('A valid judgement file: ')[1];
+    const parsed = DR.parseJudgement(shown);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.warnings).toEqual([]);
+    expect(DR.buildReport({ id: 'X-1', branch: 'queue/X-1', base: 'main', tip: TIP, commits: [], changed: [], gate: { value: 'TARGETED', run: null }, tests: null, migr: '-', acceptance: ['a'] }, parsed.judgement).warnings).toEqual([]);
+  });
+});
+
+describe('the Claude mission lists the queue commands the push guard allows', () => {
+  const { missionAddendum, allowedQueueCommands } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/mission.js');
+  const { AGENT_QUEUE_COMMANDS } = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
+
+  it('includes draft-result and every command of AGENT_QUEUE_COMMANDS', () => {
+    const guards: string = missionAddendum().template.GUARDS.replace(/\n {2}/g, ' ');
+    const list = /every queue command except `([^`]*)`/.exec(guards)![1].split(', ');
+    expect(list).toContain('draft-result');
+    expect(list).toContain('plan show|get|cleanup');
+    expect(list).toEqual(allowedQueueCommands());
+    const named = list.flatMap((x) => x.replace(/^read-only /, '').split('/')).map((x) => x.split(' ')[0]);
+    for (const name of Object.keys(AGENT_QUEUE_COMMANDS).filter(Boolean)) expect(named).toContain(name);
+  });
+
+  it('is built from the list it is given, not a copy', () => {
+    expect(allowedQueueCommands({ a: true, '': true, b: ['x', 'y'], c: () => true, e: () => true, d: false })).toEqual([
+      'a',
+      'b x|y',
+      'read-only c/e',
+      'add',
+      'edit --add-files',
+    ]);
+  });
+
+  it('every line stays within the width', () => {
+    for (const l of missionAddendum().template.GUARDS.split('\n')) expect(l.length).toBeLessThanOrEqual(118);
   });
 });

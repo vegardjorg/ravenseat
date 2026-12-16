@@ -7,8 +7,8 @@
 // so another client adapter can supply its own addendum and the core never asks which client it is.
 //
 // Source: the Claude Code tool names (Write, Read with offset/limit, Bash, SendMessage) and the queue's own Claude
-// hooks (push guard, write guard). Verified 2026-11-03. The text is exactly what the mission had before the split, so
-// the Claude output stays byte-identical (locked by lib/__tests__/claudeDispatchCompat.test.ts).
+// hooks (push guard, write guard). Verified 2026-11-03. The text is what the mission had before the split, except the
+// allowed queue commands, which DRAFT-RESULT-FIX-1 builds from pushGuard.js AGENT_QUEUE_COMMANDS (allowedQueueCommands).
 //
 //   missionAddendum(ctx) the pieces, as plain strings:
 //     template   values for the <CLIENT_*> placeholders in docs/mission-template.md (filled by missionText.js
@@ -19,6 +19,46 @@
 // Line breaks in the pieces are '\n'; makeQueueCommon turns them into the template's own line ending.
 // Pure, no I/O; test: lib/__tests__/clientMissionClaude.test.ts.
 // =============================================================
+
+// DRAFT-RESULT-FIX-1: the allowed queue commands come from the push guard's own allow-list, so the mission can never
+// leave out a command the guard allows (draft-result was missing) or name one it denies.
+const { AGENT_QUEUE_COMMANDS } = require('../../pushGuard.js');
+
+/**
+ * The queue commands a queue agent may run, as mission text, built from pushGuard.js AGENT_QUEUE_COMMANDS: a command
+ * with sub-words lists them (`plan show|get|cleanup`), the ones with an argument rule are grouped as `read-only a/b`.
+ * `add` and `edit --add-files` have their own rules in the guard (agentAddReason, the --add-files check).
+ * @param {Record<string, unknown>} [commands] the allow-list (default the push guard's)
+ * @returns {string[]}
+ */
+function allowedQueueCommands(commands = AGENT_QUEUE_COMMANDS) {
+  const out = [];
+  const readOnly = [];
+  for (const [name, rule] of Object.entries(commands)) {
+    if (!name || !rule) continue; // '' is the bare command (help)
+    if (Array.isArray(rule)) out.push(`${name} ${rule.join('|')}`);
+    else if (typeof rule === 'function') readOnly.push(name);
+    else out.push(name);
+  }
+  // Short: the list is in every track's prompt (lib/__tests__/ownInstructionBudget.test.ts).
+  if (readOnly.length) out.push(`read-only ${readOnly.join('/')}`);
+  out.push('add', 'edit --add-files');
+  return out;
+}
+
+/** One bullet as lines of at most `width` characters, the following lines indented by two spaces. */
+function wrap(text, width = 118) {
+  const lines = [];
+  let line = '';
+  for (const w of text.split(' ')) {
+    if (line && line.length + 1 + w.length > width) {
+      lines.push(line);
+      line = `  ${w}`;
+    } else line = line ? `${line} ${w}` : w;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
 
 /**
  * The Claude Code addendum to the mission text.
@@ -51,10 +91,11 @@ function missionAddendum(ctx = {}) {
         '- Network calls (`curl`, `wget`, `Invoke-WebRequest`, `| sh` …) are blocked for queue agents by the push guard, and',
         '  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"',
         '  or name it in the report.',
-        '- The push guard also denies every `git push` from a track, and every queue command except `prepare-track`, `gates`,',
-        '  `show`, `info`, `help`, `blockers`, `finding`, `question`, `block`, `deliver`, `plan show|get` and `edit <id> --add-files`',
-        '  (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Your ownership',
-        '  (`owned_files`, `shared_patch`) is fixed; `--add-files` adds a free file.',
+        ...wrap(
+          `- The push guard also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
+            ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`). Ownership is' +
+            ' fixed; `--add-files` adds a free file.',
+        ),
       ].join('\n'),
       // Decide or ask: how a question that blocks the whole track reaches the orchestrator.
       ASK_BLOCKING: '; SendMessage to the orchestrator only when\n  the question blocks the whole track',
@@ -73,4 +114,4 @@ function missionAddendum(ctx = {}) {
   };
 }
 
-module.exports = { missionAddendum };
+module.exports = { missionAddendum, allowedQueueCommands };

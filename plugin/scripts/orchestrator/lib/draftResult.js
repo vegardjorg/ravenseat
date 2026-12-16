@@ -12,7 +12,8 @@
 //   - gates: a `gate` row in the time log (lib/timeLogRows.js) for this track (or its branch), on EXACTLY the branch tip,
 //     with a clean tree (`clean: true`), and not an orchestrator evidence run (`evidence: true`: that is receive's own
 //     run, which never stands behind the track's claim). The newest such row of the kind the class needs decides:
-//     K and U (and an unknown class) the precheck (TARGETED), D and D+ the full gate (OK). A red or timed-out run is RED.
+//     Every class the precheck (TARGETED; DRAFT-RESULT-FIX-1: D and D+ too, as the mission template says, since the
+//     full gate runs at merge, not in a track). A red or timed-out run is RED.
 //     None: TODO, never a guess. The time log is measurement (any agent can append to it), so this is a draft aid,
 //     never evidence: `ravenseat receive` still runs the quick gate on the tip itself.
 //   - test counts: the last vitest or jest summary in a log Ravenseat's run wrote (the precheck's --log file runs the
@@ -65,10 +66,48 @@ function gateFor(rows, { track, branch, sha, kind }) {
   return best;
 }
 
-/** The kind of gate run the class needs from the track: the full gate for D and D+, otherwise the precheck. */
-function neededKind(cls) {
-  return /^D\+?$/i.test(String(cls ?? '').trim()) ? 'full' : 'precheck';
+/**
+ * The kind of gate run the class needs from the track: the precheck for every class (DRAFT-RESULT-FIX-1). The mission
+ * template asks D and D+ for the precheck plus targeted tests too; the full gate runs at merge and before push, never
+ * in a track, so asking a D track for it only produced a warning and a repeat round.
+ */
+function neededKind(_cls) {
+  return 'precheck';
 }
+
+/**
+ * The queue id for the id a track passed (DRAFT-RESULT-FIX-1): a fix round's folder and mission name the track
+ * `<id>-r<N>`, but the queue task is `<id>`. { id, note } with the task's id, or { id: null } when neither is a task.
+ * @param {string} given the id from the command line
+ * @param {(id: string) => boolean} isTask whether the queue has a task with that id
+ */
+function resolveTaskId(given, isTask) {
+  const g = String(given ?? '').trim();
+  if (!g) return { id: null, note: null };
+  if (isTask(g)) return { id: g, note: null };
+  const m = /^(.+)-r(\d+)$/.exec(g);
+  if (m && isTask(m[1])) return { id: m[1], note: `Task ${m[1]}: the -r<N> ending names a fix round's folder, not the queue task.` };
+  return { id: null, note: null };
+}
+
+/** A judgement file that parses (shown in the advice, so a track copies a valid shape). */
+const JUDGEMENT_EXAMPLE =
+  '{"status":"DONE","summary":"What changed and why.","ownerQuestions":[],"assumptions":[],"deviations":[],' +
+  '"evidence":["test=tests/x.test.ts"],"wire":[],"gate":[],"door":"two-way","blast":"local","probe":"-","edge":"-",' +
+  '"acceptance":["MET: tests/x.test.ts"],"notRun":[]}';
+
+/**
+ * The CLI's advice texts (cli/draftResult.mjs), here so a unit test can read them: each names an allowed next step,
+ * never --force (the push guard denies it to queue agents) and never a -r<N> id.
+ */
+const ADVICE = {
+  usage: (cli) => `Use: ${cli} draft-result <id> [--scratchpad <root>] [--judgement <json file>] [--out <file>] [--log <file>] [--print]`,
+  noTask: (given) => `No task ${String(given)} in the queue. Pass the queue id from the track block's heading (the id your branch queue/<id> names).`,
+  badJudgement: (errors) => `${errors.join('; ')}. Nothing written. A valid judgement file: ${JUDGEMENT_EXAMPLE}`,
+  draftExists: (file, id) =>
+    `${file} exists; kept as it is. Next: write judgement.json and run draft-result ${id} --judgement <json file> (it builds the final report), or add --print to see a fresh draft only.`,
+  handKept: (kept) => `The earlier hand-written report was kept as ${kept}.`,
+};
 
 /** The RESULT line's gates value and the run behind it: { value: TARGETED|OK|RED|TODO, kind, run|null }. */
 function gatesValue({ cls, runs, track, branch, sha }) {
@@ -274,6 +313,28 @@ const CLAIM_FORMS = {
   GATE: /^GATE\s+\S.*\s@\s*\S+.*$/,
   EVIDENCE: /^EVIDENCE\s+(screenshot|test|manual)(=\S.*)?$/,
 };
+/** The form of each claim line, with a JSON value for judgement.json that parses (DRAFT-RESULT-FIX-1). */
+const CLAIM_HINT = {
+  WIRE: 'WIRE <file> | <line> (in judgement.json: "wire": ["docs/a.md | the line to add"])',
+  GATE: 'GATE <class> @ <file:line> (in judgement.json: "gate": ["unchecked-error @ lib/x.js:12 | one sentence"])',
+  EVIDENCE: 'EVIDENCE screenshot|test|manual[=<ref>] (in judgement.json: "evidence": ["test=tests/x.test.ts"])',
+};
+
+/**
+ * The evidence entries: strings as given, and an object such as {"test":"tests/x.test.ts"} (a shape tracks write) read
+ * as one `<kind>=<ref>` entry per key, so it is not lost as "[object Object]".
+ */
+function evidenceEntries(v) {
+  const out = [];
+  const arr = v == null || v === '' ? [] : Array.isArray(v) ? v : [v];
+  for (const x of arr) {
+    if (x != null && typeof x === 'object' && !Array.isArray(x)) {
+      for (const [k, ref] of Object.entries(x)) out.push(ref == null || ref === '' || ref === true ? k : `${k}=${ref}`);
+    } else if (x != null && String(x).trim() !== '') out.push(String(x));
+  }
+  return out.slice(0, LIST_MAX);
+}
+
 function claimLine(kind, v) {
   const s = String(v ?? '').trim();
   if (/[\r\n]/.test(s)) return null;
@@ -393,10 +454,10 @@ function buildReport(d, judgement) {
 
   const claims = [];
   for (const [key, kind] of [['wire', 'WIRE'], ['gate', 'GATE'], ['evidence', 'EVIDENCE']]) {
-    for (const v of list(j[key])) {
+    for (const v of key === 'evidence' ? evidenceEntries(j[key]) : list(j[key])) {
       const line = claimLine(kind, v);
       if (line) claims.push(line);
-      else warnings.push(`${key} line left out, it is not in the form ${kind === 'WIRE' ? 'WIRE <file> | <line>' : kind === 'GATE' ? 'GATE <class> @ <file:line>' : 'EVIDENCE screenshot|test|manual[=<ref>]'}: "${String(v).slice(0, 60)}"`);
+      else warnings.push(`${key} line left out, it is not in the form ${CLAIM_HINT[kind]}: "${String(v).slice(0, 60)}"`);
     }
   }
   out.push('## Wiring, known bugs and evidence', '', ...(claims.length ? claims : ['none']), '');
@@ -410,4 +471,4 @@ function buildReport(d, judgement) {
   return { text: out.join('\n').replace(/\n+$/, ''), status, warnings, result };
 }
 
-module.exports = { TODO, JUDGED_MARK, gateRuns, gateFor, neededKind, gatesValue, testCounts, migrRange, buildDraft, parseJudgement, buildReport };
+module.exports = { TODO, JUDGED_MARK, JUDGEMENT_EXAMPLE, ADVICE, CLAIM_HINT, resolveTaskId, gateRuns, gateFor, neededKind, gatesValue, testCounts, migrRange, buildDraft, parseJudgement, buildReport };
