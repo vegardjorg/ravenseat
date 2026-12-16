@@ -7,7 +7,7 @@
 // Pure logic only: no process, no CLI.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // A held task blocks a waiting one only under the hard lock (LOCK-SOFT-2).
 pinHardLocks();

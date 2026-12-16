@@ -12,7 +12,7 @@
 // the identity is given with `-c` per command.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // An external record blocks like a picked task: the hard lock (LOCK-SOFT-2). The spawned CLIs inherit QUEUE_CONFIG.
 pinHardLocks();

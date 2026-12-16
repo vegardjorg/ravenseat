@@ -5,7 +5,7 @@
 // (all or nothing). The commands are described in docs/queue.md; the older rules are in queueLogic.test.ts.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // The ownership collisions below are the hard lock (LOCK-SOFT-2).
 pinHardLocks();

@@ -7,7 +7,7 @@
 // mergeReady) is applied; before that the same rule is checked on the pure functions the wiring calls.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // A set-aside task keeps its files in the conflict check: the hard lock (LOCK-SOFT-2).
 pinHardLocks();

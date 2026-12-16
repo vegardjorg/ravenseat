@@ -18,7 +18,7 @@
 // board inside the test runner is asserted below, so the measurement applies to the code under test.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // The blocked states below come from file collisions: the hard lock (LOCK-SOFT-2).
 pinHardLocks();

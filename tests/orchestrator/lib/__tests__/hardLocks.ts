@@ -16,8 +16,8 @@ const require = createRequire(import.meta.url);
 
 /** Forgets the config both readers cached (lib/queueConfig.js config, lib/logic/base.js cfg). */
 function forget() {
-  require('../../../../../plugin/scripts/orchestrator/lib/queueConfig.js').config({ fresh: true });
-  require('../../../../../plugin/scripts/orchestrator/lib/logic/base.js').resetConfig();
+  require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').config({ fresh: true });
+  require('../../../../plugin/scripts/orchestrator/lib/logic/base.js').resetConfig();
 }
 
 /**

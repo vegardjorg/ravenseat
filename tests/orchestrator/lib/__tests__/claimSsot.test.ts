@@ -9,7 +9,7 @@
 // Pure logic only: the branch diff and merged-in-base readers are replaced, so no git and no process starts.
 // =============================================================
 import { describe, it, expect, afterEach } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // A claim is measured by what it blocks: the hard lock (LOCK-SOFT-2).
 pinHardLocks();

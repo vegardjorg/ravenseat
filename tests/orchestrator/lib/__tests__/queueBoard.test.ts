@@ -10,7 +10,7 @@
 //   - has an own, neutral palette (light and dark) with the colors the board uses, and makes the CSS variables from it.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // The blocked lanes below come from file collisions: the hard lock (LOCK-SOFT-2).
 pinHardLocks();

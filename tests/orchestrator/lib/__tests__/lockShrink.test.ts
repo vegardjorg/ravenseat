@@ -7,7 +7,7 @@
 // Pure logic only: the branch diff reader is replaced, so no git and no process starts.
 // =============================================================
 import { describe, it, expect, afterEach } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // The shrunk claim is measured by what still blocks: the hard lock (LOCK-SOFT-2).
 pinHardLocks();

@@ -3,7 +3,7 @@
 // limits (concurrent, D+, per domain), dependencies, owner questions, priority and migration blocks.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // The file collisions below are the hard lock (LOCK-SOFT-2; lockSoft.test.ts covers the soft default).
 pinHardLocks();

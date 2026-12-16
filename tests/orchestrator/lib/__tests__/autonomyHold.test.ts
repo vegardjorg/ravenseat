@@ -6,7 +6,7 @@
 // Pure logic only: the branch diff readers are replaced and the unmerged diff comes in as a fact (no git, no process).
 // =============================================================
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { pinHardLocks } from './helpers/hardLocks';
+import { pinHardLocks } from './hardLocks';
 
 // The holds below free files that block a waiting task: the hard lock (LOCK-SOFT-2).
 pinHardLocks();
