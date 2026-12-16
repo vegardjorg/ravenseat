@@ -1728,17 +1728,18 @@ function stallItems(live, seen, { startState, found, keep, goneList, waitingIds,
       .filter((o) => ['running', 'review', 'picked'].includes(o.status) && !L.isExternalRow(o))
       .map((o) => ({ id: o.id, status: o.status, head: heads.get(o.branch ?? branchFor(o.id)) ?? null }));
     const resolved = new Set(live.resolved ?? []);
+    const noAgent = [...findWithoutAgent(seen).map((x) => x.id), ...goneList.filter((x) => !waitingIds.has(x.id)).map((x) => x.id)];
     const fp = SF.fingerprintOf({
       active,
       runs: runFacts(now).map((r) => r.id),
       slotsFree: startState.slotsFree,
       startable: startState.startIds ?? [],
       ownerCalls: Object.keys(live.question ?? {}).filter((id) => !resolved.has(id)),
+      noAgent,
     });
     const r = SF.stallDue({ fp, state: readStallState(), now, minutes: SF.stallMinutes(CONFIG) });
     if (r.changed) writeStallState(r.state);
     if (!r.due) return [];
-    const noAgent = [...findWithoutAgent(seen).map((x) => x.id), ...goneList.filter((x) => !waitingIds.has(x.id)).map((x) => x.id)];
     const work = SF.workFrom({
       slotsFree: startState.slotsFree,
       startable: startState.startIds ?? [],
