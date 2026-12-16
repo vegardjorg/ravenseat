@@ -18,6 +18,11 @@
 // cache read $0.20, cache write 5 min $5 and 1 h $8 per MTok). The subscription quota is not in dollars, but is weighted
 // by the same pattern, so the shares and trends are what matter. A done row has `byModel` (tokens and cost per model);
 // its cost is the sum over the models. Older rows without byModel are priced by their one `model`.
+//
+// RUN SETTINGS (TIMELOG-FIELDS-1): a row also records the agent's `effort`, `compaction_window` and `cache_ttl` when they
+// are known (rowSettings, pure; runSettingsFor reads the agent definition and the Claude Code settings files, the one
+// part here with file reads), and leaves them out when not, so `ravenseat cost --by-model --split effort`
+// (lib/costMeasures.js splitBy) groups by a recorded value instead of 'unrecorded'.
 // =============================================================
 'use strict';
 
@@ -486,6 +491,8 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, ou
   let thinkingTurns = 0;
   const split = { text: 0, tool: 0 };
   let readAfter5m = 0;
+  let wrote1h = false;
+  let wrote5m = false;
   for (const [turnId, { usage: u, thinking: think, ts, model }] of turns) {
     splitOutput(split, u.output ?? 0, think, outChars.get(turnId));
     // Thinking is part of output_tokens; the detail is only there on newer responses (absent = unknown, not 0).
@@ -496,6 +503,9 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, ou
     const written = u.cacheWritten ?? 0;
     const read = u.cacheRead ?? 0;
     const hour = u.cache1h;
+    // TIMELOG-FIELDS-1: the cache TTL the turns actually wrote (a 1 h write anywhere makes it 1h).
+    if ((hour ?? 0) > 0) wrote1h = true;
+    else if ((u.cache5m ?? (hour == null ? written : 0)) > 0) wrote5m = true;
     addCounts(tokens, u);
     // A turn without a model id is priced as DEFAULT_MODEL (as before) and kept under that name.
     const key = model ?? DEFAULT_MODEL;
@@ -551,6 +561,8 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, ou
             ? { thinking: thinkingTurns ? thinking : null, text: Math.round(split.text), tool_args: Math.round(split.tool) }
             : null,
           cache_read_after_5m: readAfter5m,
+          // TIMELOG-FIELDS-1: left out when no turn wrote the cache (unknown, not a guess).
+          ...(wrote1h || wrote5m ? { cache_ttl: wrote1h ? '1h' : '5m' } : {}),
         }
       : {}),
     cc_version: ccVersion,
@@ -1095,6 +1107,105 @@ function diffLinesFromShortstat(text) {
   return (input ? Number(input[1]) : 0) + (out ? Number(out[1]) : 0);
 }
 
+// ---- Run settings on a time log row (TIMELOG-FIELDS-1) ------------------------------------------------------------
+const EFFORT_LEVEL = /^(?:low|medium|high|xhigh|max)$/;
+const CACHE_TTL = /^(?:5m|1h)$/;
+const SAFE_AGENT_NAME = /^[\w.-]{1,80}$/;
+const MAX_SETTINGS_BYTES = 256 * 1024;
+
+/** One key of a markdown file's YAML frontmatter (`key: value` between the leading `---` lines), or null (pure). */
+function frontmatterValue(text, key) {
+  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ''));
+  if (!m) return null;
+  const line = m[1].split(/\r?\n/).find((l) => l.startsWith(`${key}:`));
+  return line ? line.slice(key.length + 1).trim().replace(/^(['"])(.*)\1$/, '$2') : null;
+}
+
+const wholePositive = (v) => {
+  const n = Number(v);
+  return v != null && v !== '' && Number.isInteger(n) && n > 0 ? n : null;
+};
+
+/**
+ * The run settings a time log row records (pure): `effort` from the agent definition's frontmatter, else the hook
+ * input's effort level, else CLAUDE_EFFORT, else `effortLevel` in the settings; `compaction_window` from
+ * CLAUDE_CODE_AUTO_COMPACT_WINDOW, else the first settings file with a positive `autoCompactWindow`; `cache_ttl` from
+ * the cache writes the transcript saw (analyzeTranscript with outputSplit), else `subagentPromptCacheTtl`. A field that
+ * is unknown or not a valid value is left out, never guessed.
+ * @param {{ agentText?: string|null, hookEffort?: string|null, env?: Record<string, string|undefined>,
+ *   settings?: object[], observedTtl?: string|null }} [o] settings: the parsed settings files, highest precedence first
+ * @returns {{ effort?: string, compaction_window?: number, cache_ttl?: string }}
+ */
+function rowSettings({ agentText = null, hookEffort = null, env = {}, settings = [], observedTtl = null } = {}) {
+  const list = (Array.isArray(settings) ? settings : []).filter((s) => s && typeof s === 'object');
+  const out = {};
+  const effort = [frontmatterValue(agentText, 'effort'), hookEffort, env?.CLAUDE_EFFORT, ...list.map((s) => s.effortLevel)]
+    .map((v) => (v == null ? '' : String(v).trim().toLowerCase()))
+    .find((v) => EFFORT_LEVEL.test(v));
+  if (effort) out.effort = effort;
+  const window = [env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW, ...list.map((s) => s.autoCompactWindow)].map(wholePositive).find((v) => v != null);
+  if (window) out.compaction_window = window;
+  const ttl = [observedTtl, ...list.map((s) => s.subagentPromptCacheTtl)]
+    .map((v) => (v == null ? '' : String(v).trim()))
+    .find((v) => CACHE_TTL.test(v));
+  if (ttl) out.cache_ttl = ttl;
+  return out;
+}
+
+/**
+ * rowSettings with the reads done: the agent definition (`<name>.md` in the project's .claude/agents, the user's, and
+ * the plugin's own agents folder; a plugin-qualified type such as `ravenseat:track` looks in the plugin's first) and
+ * the Claude Code settings files (.claude/settings.local.json, .claude/settings.json, the user's settings.json). A
+ * file that is missing, too large or not valid is skipped. Never throws.
+ * @param {{ agentType?: string|null, root?: string, env?: Record<string, string|undefined>, home?: string,
+ *   observedTtl?: string|null, hookEffort?: string|null }} [o]
+ */
+function runSettingsFor({ agentType = null, root = process.cwd(), env = process.env, home = null, observedTtl = null, hookEffort = null } = {}) {
+  try {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const readSmall = (file) => {
+      try {
+        const st = fs.statSync(file);
+        return st.isFile() && st.size <= MAX_SETTINGS_BYTES ? fs.readFileSync(file, 'utf8') : null;
+      } catch {
+        return null; // error-ignored: a missing or unreadable file only leaves its field out
+      }
+    };
+    const json = (file) => {
+      const t = readSmall(file);
+      if (t == null) return null;
+      try {
+        return JSON.parse(t);
+      } catch {
+        return null; // error-ignored: a broken settings file is skipped, as Claude Code would show it
+      }
+    };
+    const userDir = home ? path.join(home, '.claude') : env?.CLAUDE_CONFIG_DIR || path.join(require('node:os').homedir(), '.claude');
+    const pluginAgents = path.resolve(__dirname, '..', '..', '..', 'agents');
+    const type = agentType == null ? '' : String(agentType);
+    const name = type.split(':').pop();
+    let agentText = null;
+    if (SAFE_AGENT_NAME.test(name) && !/^\.+$/.test(name)) {
+      const dirs = [path.join(root, '.claude', 'agents'), path.join(userDir, 'agents')];
+      if (type.includes(':')) dirs.unshift(pluginAgents);
+      else dirs.push(pluginAgents);
+      for (const d of dirs) {
+        agentText = readSmall(path.join(d, `${name}.md`));
+        if (agentText != null) break;
+      }
+    }
+    const settings = [
+      json(path.join(root, '.claude', 'settings.local.json')),
+      json(path.join(root, '.claude', 'settings.json')),
+      json(path.join(userDir, 'settings.json')),
+    ];
+    return rowSettings({ agentText, hookEffort, env, settings, observedTtl });
+  } catch {
+    return {}; // error-ignored: the row is written without the fields rather than not at all
+  }
+}
+
 module.exports = {
   PRICES,
   PRICE_TABLE,
@@ -1133,4 +1244,6 @@ module.exports = {
   isBuildAgent,
   firstReviewStart,
   diffLinesFromShortstat,
+  rowSettings,
+  runSettingsFor,
 };

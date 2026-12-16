@@ -1,0 +1,1 @@
+Changed: The context map at track start finds index imports and tests by file name, says why a file was not read (missing, large, unreadable), never guesses a test command, marks a search cut by the time limit, and runs git history only for fix rounds; time log rows record effort, compaction window and cache TTL when known, so `cost --split effort` has data.
