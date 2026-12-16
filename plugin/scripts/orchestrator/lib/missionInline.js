@@ -36,8 +36,8 @@ const MAX_TRIES = 999;
 
 /**
  * The limit: fixed at DEFAULT_MAX since SETTINGS-CUT-B1R (queue.missionInlineMax is a retired setting; a leftover key
- * in queue.config.json changes nothing, and doctor names it in one INFO line). The config is taken and ignored, so the
- * callers stay as they are.
+ * in queue.config.json changes nothing, and doctor names it in one INFO line). It takes no argument; a caller that
+ * still passes the config (cli/context.mjs) passes a dead one, which a wiring change drops (cicd-RV23).
  * @returns {number} characters
  */
 function inlineMax() {

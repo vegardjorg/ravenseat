@@ -514,7 +514,10 @@ function foreignOwners(paths, task, tasks, opts = {}) {
       const owned = (o.owned_files ?? []).map(norm).filter(Boolean);
       const changed = o.status === 'review' && changedOf ? changedOf(o) : null;
       const held = Array.isArray(changed) ? changed : effectiveClaims(o, { now });
-      if (held === o.owned_files) return { id: o.id, owned };
+      // The whole list held: by reference (claimOf hands owned_files back as is) or, cicd-RV23, by value, so a copy also
+      // takes the fast path. The slow path below would give the same answer, only slower.
+      const list = o.owned_files ?? [];
+      if (held === o.owned_files || (Array.isArray(held) && held.length === list.length && held.every((p, i) => p === list[i]))) return { id: o.id, owned };
       const ch = (held ?? []).map(norm).filter(Boolean);
       return { id: o.id, owned: ch.filter((p) => owned.some((e) => covers(e, p))) };
     })

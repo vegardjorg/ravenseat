@@ -616,6 +616,8 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(m.out).toContain('SPLIT A: merged part stays in review until its open items close (set A done refused); rest is A-REST (waiting)');
     expect(p.find('A')?.status).toBe('review');
     expect(p.find('A-REST')).toMatchObject({ status: 'waiting', split_from: 'A' });
+    // cicd-RV23: A's mission says the rest moved, so a later resume of A does not build it twice.
+    expect(JSON.stringify((p.find('A') as Record<string, unknown> | undefined)?.bonus ?? [])).toContain('The unfinished rest of A moved to A-REST');
     // The branch stays for the open item (an applied WIRE commit lands on it).
     expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).toBe(0);
   });
