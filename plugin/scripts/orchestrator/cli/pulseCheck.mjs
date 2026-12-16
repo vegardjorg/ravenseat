@@ -21,7 +21,8 @@
 //   SILENT                       (one line, exit 0): nothing to do; the session answers one line and stops.
 //   ACTION: <n>                  (exit 13), then one line per item: what, and the exact next command.
 // The items, each from the same check the other commands use (nothing is measured a second way here):
-//   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries)
+//   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries);
+//                  while a live receive run names it, a display line `RECEIVING <id> (run <runId>, N min)` instead (PULSE-INFLIGHT-1)
 //   NO AGENT <id>  a track marked running (or a round prepared) that no agent took (findWithoutAgent, limits.noAgentMin grace, 15 min);
 //                 a prepared round names fill --only-rounds (FR-46), which prints its agent line and starts nothing new
 //   GONE <id>      a running attempt whose agent is gone: quiet for limits.silentMin and its session ended or another
@@ -1682,8 +1683,14 @@ export function cmdPulseCheck() {
   const earlier = new Set([...hung, ...sweep.items].flatMap((l) => String(l).split(': ')[0].split(/[\s,]+/)));
   const ended = endedItems(seen).filter((x) => !earlier.has(x.id));
   const endedIds = new Set(ended.map((x) => x.id));
+  // PULSE-INFLIGHT-1: a delivery whose receive run is live (the run registry `receive --wait` reads; a dead run does
+  // not count) gets one RECEIVING display line instead of its RECEIVE action, so it alone gives no exit 13.
+  const inflight = require('./lib/pulseWake.js').inflightReceives(
+    found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id)),
+    PR.runFacts(FOLDER, Date.now()),
+  );
   const head = [
-    ...deliveryItems(seen, scratch, found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id))),
+    ...deliveryItems(seen, scratch, inflight.keep),
     ...hung,
     ...ended.map((x) => x.line),
     ...sweep.items,
@@ -1748,7 +1755,7 @@ export function cmdPulseCheck() {
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  lines.push(...inflight.receiving.map((x) => x.line), ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...hold.lines, ...unblock.lines);
   // CLEANUP-1: the one cleanup sweep (cli/cleanupSweep.mjs), at most every 15 min; a line only when it removed something.
