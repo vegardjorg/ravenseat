@@ -97,7 +97,18 @@ function ownerWaitOf(o, { resolved = [], question = {} } = {}) {
 
 /** AUTO-PARK-2: the wait kinds (parked.wait_kind). Only OWNER_KIND waits OWNER_WAIT_MIN and is continued when over. */
 const OWNER_KIND = 'owner';
-const WAIT_KINDS = Object.freeze([OWNER_KIND, 'merge-ready', 'gate-red', 'fix-cap', 'partial-rest', 'receive-pending']);
+const WAIT_KINDS = Object.freeze([
+  OWNER_KIND,
+  'merge-ready',
+  'gate-red',
+  'fix-cap',
+  'partial-rest',
+  'receive-pending',
+  // PARK-UNBLOCK-3 item 2: another open block (merge-conflict, merge-stopped, merge-guard, merge-hold, a hung run,
+  // other) and open review items (deferred LOWs left out) wait with no agent too.
+  'blocked',
+  'review-items',
+]);
 /** The open block codes of a red gate that waits for a fix round. */
 const GATE_RED_CODES = new Set(['gate-red', 'gate-broken']);
 /** A fix-round cap question id (doneCheck.js capQuestionId: `<id>.fixcap<used>`). */
@@ -108,13 +119,14 @@ const KIND_TEXT = {
   'fix-cap': 'at its fix-round cap, waits for the owner and a gate rerun',
   'partial-rest': 'delivered in part, waits for the rest',
   'receive-pending': 'delivered, waits for receive',
+  blocked: 'blocked, waits for the orchestrator',
+  'review-items': 'has open review items, waits for a fix round',
 };
 
 /**
- * AUTO-PARK-2 item 1: what a review task with no agent waits on now: { kind, why: string[], ids: string[] } or null when
- * it waits on nothing the park covers (an open review item, another open block such as a merge conflict: work on its
- * files is still to come). In order: an owner wait (ownerWaitOf; 'fix-cap' when every open id is a fix-cap question),
- * a red gate block, any other open block (null), open review items (null), a partial delivery not merged
+ * AUTO-PARK-2 item 1: what a review task with no agent waits on now: { kind, why: string[], ids: string[] }. In order: an owner wait (ownerWaitOf; 'fix-cap' when every open id is a fix-cap question),
+ * a red gate block, any other open block ('blocked', PARK-UNBLOCK-3), open review items that hold the files
+ * ('review-items', a deferred LOW left out), a partial delivery not merged
  * ('partial-rest'), a delivery newer than its review ('receive-pending'), else 'merge-ready'. Pure.
  * @param {object} o  @param {{ resolved?: Iterable<string>, question?: object }} parts
  */
@@ -126,8 +138,11 @@ function waitKindOf(o, parts = {}) {
   }
   const block = B.openBlockOf(o);
   if (block && GATE_RED_CODES.has(block.code)) return { kind: 'gate-red', why: [`${KIND_TEXT['gate-red']} (open block ${block.code})`], ids: [] };
-  if (block) return null;
-  if ((Array.isArray(o?.review_items) ? o.review_items : []).some((x) => x?.status === 'open')) return null;
+  // PARK-UNBLOCK-3 item 2: any other open block and open review items are waits with no agent too (before, null: such a
+  // task kept its files however long it sat). A deferred LOW (conflicts.js holdsReviewItem) holds nothing.
+  if (block) return { kind: 'blocked', why: [`${KIND_TEXT.blocked} (open block ${block.code})`], ids: [] };
+  const items = (Array.isArray(o?.review_items) ? o.review_items : []).filter(C.holdsReviewItem);
+  if (items.length) return { kind: 'review-items', why: [`${KIND_TEXT['review-items']} (${items.length} open)`], ids: [] };
   const pick = (kind) => ({ kind, why: [KIND_TEXT[kind]], ids: [] });
   if (o?.delivered_partial === true && !o.merge_commit) return pick('partial-rest');
   const delivered = Math.max(...[msOf(o?.delivered), msOf(o?.report_received)].filter(Number.isFinite), -Infinity);
@@ -174,7 +189,21 @@ function parkable(o, { now, heldIds, busy }) {
   if (!o || o.status !== 'review' || B.isExternalRow(o)) return false;
   if (o.parked || C.releasedNow(o, now)) return false;
   if (B.holdOf(o) || heldIds.has(o.id) || busy.has(o.id)) return false;
-  return C.idleReview(o, now) && !roundOpen(o);
+  return (C.idleReview(o, now) || deliveredRunning(o)) && !roundOpen(o);
+}
+
+/**
+ * PARK-UNBLOCK-3 item 2: is the task's current attempt still marked `running` although its track delivered after the
+ * attempt began (delivered or report_received, the track-result.md time, newer than the attempt's start)? The agent
+ * hands back on delivery, so the stored state lags and no agent works on it: idle for the park (a stale attempt, the
+ * gone mark, is idle already through conflicts.js idleReview). A kept gone mark (the agent showed life) is never idle.
+ */
+function deliveredRunning(o) {
+  const cur = require('./logic/attempt.js').current(o);
+  if (cur?.state !== 'running' || cur.gone?.kept) return false;
+  const began = msOf(cur.started ?? cur.reserved);
+  const delivered = Math.max(...[msOf(o?.delivered), msOf(o?.report_received)].filter(Number.isFinite), -Infinity);
+  return Number.isFinite(began) && delivered > began;
 }
 
 /**
@@ -305,7 +334,86 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], unmerged 
     const reason = cut(`${what}; its claim blocked ${named(blocked)}`, REASON_MAX);
     out.push({ id: o.id, kind: wait.kind, why: wait.why, ids: wait.ids, blocked, files, reason });
   }
+  out.push(...capacityParks(queue, { tasks, waiting, planned: out, opts, parts, diff, now }));
   return { park: out, held };
+}
+
+/** The wait kinds a capacity park leaves out: the task still needs work, so it parks only on a file overlap. */
+const CAPACITY_SKIP = new Set(['blocked', 'review-items']);
+
+/**
+ * PARK-UNBLOCK-3 item 1: the parks that free a full limit with no file overlap. When maxReview is full (select.js stops
+ * every new start but fix and unblock tasks), or maxPerDomain of a domain, or maxDb, is full, and a waiting task with no
+ * blocker (it could start but for that limit) waits, the oldest idle review tasks that count toward that limit are
+ * parked, as many as free one slot, through parkGuard like any park. Nothing is parked when the idle ones cannot free
+ * the slot (a park that frees nothing only hides work). A held guard is quiet here (the file parks name theirs).
+ * Pure apart from the limits (guards.js spaceUse with the busy ids given, so no run reading).
+ * Fix round 1 (M1): the wait kinds in CAPACITY_SKIP are never capacity parked.
+ * @returns {{ id, kind, why, ids, blocked, files, reason }[]}
+ */
+function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now }) {
+  const G = require('./logic/guards.js');
+  const use = G.spaceUse(queue, { now, busy: opts.busy });
+  const g = use.limits;
+  const taken = new Set(planned.map((p) => p.id));
+  // Waiting tasks that could start but for a limit: no blocker at all (dependencies, files, questions).
+  const free = waiting.filter((w) => C.blockers(w, tasks, queue?.resolved ?? []).length === 0);
+  if (!free.length) return [];
+  const delivered = (o) => {
+    const t = [msOf(o.delivered), msOf(o.report_received), msOf(o.review_at)].filter(Number.isFinite);
+    return t.length ? Math.min(...t) : Infinity;
+  };
+  // The idle review tasks that may be parked, oldest delivery first (queue order breaks a tie).
+  const idle = tasks
+    .map((o, i) => ({ o, i }))
+    .filter(({ o }) => !taken.has(o.id) && parkable(o, opts))
+    .sort((p, q) => delivered(p.o) - delivered(q.o) || p.i - q.i)
+    .map(({ o }) => o);
+  const out = [];
+  const tryPark = (pool, need, limitText, forIds) => {
+    if (need <= 0) return;
+    const picks = [];
+    for (const o of pool) {
+      if (picks.length >= need) break;
+      if (taken.has(o.id)) continue;
+      const wait = waitKindOf(o, parts);
+      // Fix round 1 (M1): a task that still needs work (an open block, open review items) only parks on a file overlap;
+      // a capacity park of it would never come back by itself (those kinds return only by merge or resume).
+      if (!wait || CAPACITY_SKIP.has(wait.kind)) continue;
+      const also = wait.ids.filter((id) => id.startsWith(AS.PREFIX));
+      const gd = parkGuard(o, [], { now, ...parts, unmerged: diff, also, kind: wait.kind });
+      if (!gd.ok) continue;
+      picks.push({ o, wait });
+    }
+    // Only when the parks free the slot.
+    if (picks.length < need) return;
+    for (const { o, wait } of picks) {
+      taken.add(o.id);
+      const what = wait.kind === OWNER_KIND ? `waits on the owner (${wait.why.join('; ')})` : `${wait.why.join('; ')} (no agent)`;
+      const reason = cut(`${what}; ${limitText} is full, so ${named(forIds)} can start`, REASON_MAX);
+      out.push({ id: o.id, kind: wait.kind, why: wait.why, ids: wait.ids, blocked: [...forIds], files: [], reason });
+    }
+  };
+  const inReview = new Set(use.reviewIds);
+  if (use.reviewFull) {
+    const need = use.review - use.maxReview + 1 - planned.filter((p) => inReview.has(p.id)).length;
+    tryPark(idle.filter((o) => inReview.has(o.id)), need, `the review column (maxReview ${use.maxReview})`, free.map((w) => w.id));
+  }
+  // A park made above frees its domain and DB slot too (guards.js spaceUse leaves parked tasks out).
+  const freed = (pred) => [...planned, ...out].filter((p) => pred(tasks.find((o) => o.id === p.id))).length;
+  for (const [domain, count] of use.perDomain) {
+    if (count < g.maxPerDomain) continue;
+    const forIds = free.filter((w) => w.domain === domain).map((w) => w.id);
+    if (!forIds.length) continue;
+    const need = count - g.maxPerDomain + 1 - freed((o) => o?.domain === domain);
+    tryPark(idle.filter((o) => o.domain === domain), need, `domain ${domain} (maxPerDomain ${g.maxPerDomain})`, forIds);
+  }
+  if (use.db >= g.maxDb) {
+    const forIds = free.filter((w) => B.hasMigr(w)).map((w) => w.id);
+    const need = use.db - g.maxDb + 1 - freed((o) => !!o && B.hasMigr(o));
+    if (forIds.length) tryPark(idle.filter((o) => B.hasMigr(o)), need, `the DB slots (maxDb ${g.maxDb})`, forIds);
+  }
+  return out;
 }
 
 /**
@@ -518,6 +626,11 @@ function clearedLine(c, { cli = 'ravenseat' } = {}) {
   return `GONE MARK CLEARED ${c.id}: its agent is alive again; it stays parked (its files released) until ${until}.`;
 }
 
+/** PARK-UNBLOCK-3 item 4: the pulse line for a parked task that took its files back (display). */
+function reclaimLine(id, { cli = 'ravenseat' } = {}) {
+  return `RECLAIMED ${id}: the task that held its files is done; it claims them again and is no longer parked. Next: ${cli} show ${id}`;
+}
+
 /** Round 3: the pulse line when the GONE facts could not be read and marks stay frozen (display). */
 function unreadLine(ids) {
   return `GONE FACTS UNREADABLE: the GONE check could not be read this pulse; the gone marks stay as they are: ${named(ids)}.`;
@@ -543,10 +656,15 @@ function step(
   if (typeof busy === 'function') busy = busy();
   const gm = markGone(queue, gone, { now: iso, gateWaiting, unknown, detail: true });
   const marks = gm.changed;
+  // PARK-UNBLOCK-3 item 4: every pulse (not only fill) a parked task waiting to reclaim (parked.reclaim) whose holder
+  // is done takes its files back first, before a continue or a new park is planned (KS-S26 sat parked about 7 h behind
+  // a long done BATCH-S20 while no fill ran).
+  const reclaimed = require('./logic/focus.js').reclaimReady(queue, now);
   const cont = continuePlan(queue, { now: iso });
   const plan = planParks(queue, { now, heldIds, busy, unmerged });
   const parked = applyPark(queue, plan.park, { now: iso });
   const rows = [
+    ...reclaimed.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'its files are free again; reclaimed' })),
     ...cont.continued.map((id) => ({ id, event: CONTINUE_EVENT, remark: 'owner wait over; claims its files again' })),
     ...cont.waits.map((w) => ({ id: w.id, event: CONTINUE_EVENT, remark: `owner wait over; stays parked: ${w.text}` })),
     ...parked.map((p) => ({ id: p.id, event: PARK_EVENT, remark: p.reason })),
@@ -557,6 +675,7 @@ function step(
       ...(gm.unread.length ? [unreadLine(gm.unread)] : []),
       ...gm.kept.map(keptLine),
       ...gm.cleared.map((c) => clearedLine(c, { cli })),
+      ...reclaimed.map((id) => reclaimLine(id, { cli })),
       ...continueLines(cont, { cli }),
       ...parked.map((p) => parkLine(p, { cli })),
       ...plan.held.map(heldLine),

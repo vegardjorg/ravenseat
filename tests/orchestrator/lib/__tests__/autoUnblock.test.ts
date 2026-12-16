@@ -139,9 +139,10 @@ describe('item 1: a review task waiting on the owner is parked when its claim bl
     const plan = (tasks: any[], facts: Record<string, unknown> = {}) =>
       planF(queueWith(tasks), { now: NOW, ...facts }).map((p: any) => p.id);
     expect(plan([review('A', hold), waiter()])).toEqual(['A']);
-    // AUTO-PARK-2: no owner wait parks too (merge-ready), but open review items or another open block do not.
-    expect(plan([review('A', { review_items: [{ id: 'r1', status: 'open' }] }), waiter()])).toEqual([]);
-    expect(plan([review('A', { blocks: [{ code: 'merge-conflict', from: ago(60) }] }), waiter()])).toEqual([]);
+    // AUTO-PARK-2: no owner wait parks too (merge-ready); PARK-UNBLOCK-3 item 2: so do open review items and another
+    // open block (work on them waits for the orchestrator, with no agent).
+    expect(plan([review('A', { review_items: [{ id: 'r1', status: 'open' }] }), waiter()])).toEqual(['A']);
+    expect(plan([review('A', { blocks: [{ code: 'merge-conflict', from: ago(60) }] }), waiter()])).toEqual(['A']);
     expect(plan([review('A', hold), task('W1', { owned_files: ['lib/other.ts'] })])).toEqual([]); // blocks nobody
     expect(plan([review('A', hold), task('W1', { owned_files: ['lib/shared.ts'], parked: { by: 'owner', at: ago(5) } })])).toEqual([]);
     expect(plan([review('A', { ...hold, attempts: [{ id: 'a2', state: 'running', reserved: ago(10), started: ago(10) }] }), waiter()])).toEqual([]);
@@ -697,6 +698,8 @@ function setLocks(locks: Record<string, unknown>) {
 }
 const soft = () => setLocks({ mode: 'soft', hard: ['lib/shared.ts'] });
 const hard = () => setLocks({ mode: 'hard' });
+// PARK-UNBLOCK-3 item 5: lib/shared.ts a soft file (no locks.hard entry), so the auto-park shortcut passes only a soft overlap.
+const softAll = () => setLocks({ mode: 'soft', hard: [] });
 // A running track that holds the shared file (KS-S19 on receive.mjs, 16.12).
 const runner = (id = 'R') => task(id, { status: 'running', owned_files: ['lib/shared.ts'], attempts: [{ id: 'r1', state: 'running', reserved: ago(5) }] });
 
@@ -788,6 +791,7 @@ describe('AUTO-PARK-2 items 3 and 4: merge, resume and continue take an auto par
   it('acceptance 2: merge and resume of an auto-parked task go ahead under soft locks while another task holds its file', () => {
     soft();
     const q = parkedWithRunner();
+    softAll();
     const o = byId(q, 'KS-S26');
     expect(RH.mergeRefusal(o)).toBeNull();
     expect(RH.splitHeld([o]).keep.map((x: any) => x.id)).toEqual(['KS-S26']);
@@ -816,6 +820,7 @@ describe('AUTO-PARK-2 items 3 and 4: merge, resume and continue take an auto par
   it('acceptance 3: continue under soft locks unparks while another task holds a file; hard keeps it parked', () => {
     soft();
     const q = parkedWithRunner();
+    softAll();
     const r = F.proceed(q, ['KS-S26'], { by: 'owner' });
     expect(r.still).toEqual(['KS-S26']);
     expect(byId(q, 'KS-S26').parked).toBeUndefined();
@@ -834,6 +839,7 @@ describe('AUTO-PARK-2 items 3 and 4: merge, resume and continue take an auto par
     stepF(q, { now: NOW });
     q.tasks = [...q.tasks.filter((o: any) => o.id !== 'W1'), runner()];
     q.resolved = ['h9'];
+    softAll();
     const r = AU.continuePlan(q, { now: new Date(NOW + 60_000).toISOString() });
     expect(r.continued).toEqual(['KS-S9']);
     expect(r.waits).toEqual([]);

@@ -1167,6 +1167,39 @@ function claimConflict(o, tasks) {
 }
 
 /**
+ * PARK-UNBLOCK-3 item 5: is a conflict (conflictPart, claimConflictParts) hard, so a park may never pass it? Every
+ * conflictPart type but a read ownership (`reads`, a wait mode, never a write clash) and a soft file overlap (`soft`):
+ * a hard-locked file (migration, protected instruction or hook file, package.json, locks.hard; conflictPart already
+ * leaves soft file overlaps out), a shared patch, an owner_db object or a hotspot_patch.
+ * @param {{ type?: string }|null} k
+ */
+function isHardConflict(k) {
+  return !!k && k.type !== 'reads' && k.type !== 'soft';
+}
+
+/**
+ * PARK-UNBLOCK-3 item 5: the ONE split of a claim check into hard and soft (resume of an auto park, `continue`, fill's
+ * reclaim and the SOFT LOCK lines share it): `hard` the first hard conflict with an active task that holds its claim
+ * (as claimConflict), `soft` the overlaps that never block under locks.mode soft (soft file overlaps, softLockParts,
+ * and read ownership), each { type, name, with, text } with text "file X is owned by Y". In mode hard every conflict is
+ * hard and `soft` is empty, so the answer equals claimConflict's.
+ * WHY: the auto-park shortcuts returned "no conflict" under soft locks before the check ran, so a hard conflict
+ * (a migration, owner_db, package.json, a hook file) was passed too.
+ * @returns {{ hard: ReturnType<typeof conflictPart>, soft: { type: string, name: string, with: string, text: string }[] }}
+ */
+function claimConflictParts(o, tasks) {
+  let hard = null;
+  const soft = [];
+  for (const a of (tasks ?? []).filter((x) => x !== o && x.id !== o.id && ACTIVE.has(x.status) && !releasedNow(x))) {
+    const k = conflictPart(o, a);
+    if (isHardConflict(k)) hard ??= k;
+    else if (k) soft.push(k);
+    for (const s of softLockParts(o, a)) soft.push({ ...s, text: `file ${s.name} is owned by ${a.id}` });
+  }
+  return { hard, soft };
+}
+
+/**
  * PARTIAL-RELEASE-1, LOCK-SHRINK-1, CLAIM-SSOT-1: the refusal text when `resume` would claim a file another task holds
  * now, or null. A task that released its files (an idle merged partial) or held less than its list (a review task with
  * no agent: its branch diff, or none when merged and its branch is gone) claims its full owned_files again; it never
@@ -1187,8 +1220,8 @@ function resumeClaimRefusal(o, tasks, now = Date.now()) {
   if (!partial && !parked && !gone && !claimShrunk(o, now)) return null;
   // AUTO-PARK-2 item 3: a park the queue made needs no hand step back. Under locks.mode soft the resume goes ahead when
   // another task holds one of its files (autoParkSoftLines names each, the merge order decides); hard keeps the refusal.
-  if (isAutoPark(o) && locksMode() === 'soft') return null;
-  const k = claimConflict(o, tasks ?? []);
+  // PARK-UNBLOCK-3 item 5: only a soft overlap is passed; a hard conflict (claimConflictParts) still refuses.
+  const k = isAutoPark(o) && locksMode() === 'soft' ? claimConflictParts(o, tasks ?? []).hard : claimConflict(o, tasks ?? []);
   if (!k) return null;
   const why = partial
     ? 'was an idle partial merge'
@@ -1212,7 +1245,9 @@ function autoParkSoftLines(o, tasks, { what = 'goes ahead' } = {}) {
   if (!o || !isAutoPark(o) || locksMode() === 'hard') return [];
   const out = [];
   for (const a of (tasks ?? []).filter((x) => x !== o && x.id !== o.id && ACTIVE.has(x.status) && !releasedNow(x))) {
-    const k = conflictPart(o, a);
+    // PARK-UNBLOCK-3: a soft file overlap (no conflictPart under soft locks) is named too.
+    const s = softLockParts(o, a)[0];
+    const k = conflictPart(o, a) ?? (s ? { ...s, text: `file ${s.name} is owned by ${a.id}` } : null);
     if (k)
       out.push(
         `SOFT LOCK ${o.id}: ${k.text}; ${o.id} was parked by ${o.parked.by}, so it ${what} anyway (locks.mode soft) and the merge order decides.`,
@@ -1380,6 +1415,9 @@ module.exports = {
   releasedList,
   releasedLines,
   claimConflict,
+  claimConflictParts,
+  isHardConflict,
+  holdsReviewItem,
   resumeClaimRefusal,
   claimOf,
   claimShrunk,

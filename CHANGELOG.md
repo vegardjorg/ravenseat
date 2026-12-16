@@ -39,6 +39,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Sync names a force-pushed origin/main, receive says when a task merges solo, run names the findings file it picked, and the stall watch tick's time limit ends its whole process tree.
 - `ravenseat cost` counts the orchestrator's own session cost without its subagents, books a warm fix round as fix from its resume time, and names any main transcript it skipped for size.
 - An automatic receive now ends in a clear state (completed, failed or lost) and its reviewer lines or READY TO MERGE show in the pulse; `ravenseat autonomy` counts eligible, started, completed, manual-first, skipped and failed per step.
+- A review task with no agent no longer keeps waiting work from starting: a full review, domain or DB limit parks the oldest idle one, blocked tasks and open review items park too, a parked task frees its domain and DB slot, each pulse takes back files whose holder is done, and an automatic park never passes a hard lock.
 
 ### Hardened
 - An override keeps its question while the queue-work allow rules Ravenseat wrote are still in place, even after the switch was turned off by hand without a sync; doctor's permissions row names both switches when both are off.
