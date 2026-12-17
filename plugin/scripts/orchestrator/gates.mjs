@@ -161,6 +161,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { config } = require('./lib/queueConfig.js');
@@ -249,6 +250,113 @@ const option = (name) => {
 const K = config();
 // GQ-1: when this run was asked for. Its time budget runs from here, so a wait for a slot or a lock counts against it.
 const RUN_T0 = Date.now();
+
+// ---- FIXUSER-4 (FR-41): a recording run for a track outlives its caller and runs once per tip --------------------------
+// `timeout 120 ravenseat receive <id>` (or a closed session) stopped receive, and the gate run went with it: an hour of
+// gate time lost. A recording --quick run for a track (lib/gateQueue.js detachWanted) now runs in a detached worker (its
+// own process group, no window, unref'd), and this process only follows it: the worker's output is passed on, and its
+// exit code is this run's. Stopped early, the worker still ends its run and records its evidence, which the next receive
+// on the same tip reuses. A second call for the same project, task and tip while the worker runs follows that worker
+// instead of starting another run (never two runs for one tip). QUEUE_GATE_DETACH=off runs in this process as before.
+{
+  const GQD = require('./lib/gateQueue.js');
+  const workerMark = process.env[GQD.WORKER_ENV];
+  if (workerMark) {
+    // The worker: its end goes into its own mark (the pid must match), on every exit path, signals included.
+    process.on('exit', (code) => GQD.finishRun(workerMark, { exit: code }));
+  } else if (GQD.detachWanted({ args, env: process.env, nested: !!GQD.parentMark(process.env) })) {
+    await runDetached(GQD);
+  }
+}
+
+/** The tip of the run's checkout (--cwd, else here), or null. */
+function detachSha() {
+  const where = option('--cwd') ? path.resolve(option('--cwd')) : process.cwd();
+  const r = spawnSync('git', ['-C', where, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+  const sha = r.status === 0 ? String(r.stdout ?? '').trim() : '';
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+}
+
+/**
+ * Starts the detached worker (or finds the one already running for this tip), follows it to its end and exits with its
+ * code. Any error before the worker started: back to the caller, which runs in this process as before (fail open).
+ */
+async function runDetached(GQD) {
+  const sha = detachSha();
+  if (!sha) return;
+  const track = option('--track');
+  const files = GQD.runFiles(GQD.defaultRoot(process.env), { project: K.root, track, sha });
+  GQD.pruneRuns(GQD.defaultRoot(process.env));
+  let mark = GQD.liveRun(files.mark);
+  if (mark) {
+    console.log(
+      `FOLLOWING: a gate run for ${track} on ${sha.slice(0, 12)} is already running (pid ${mark.pid}, since ${mark.started ?? '?'}); ` +
+        'this call follows it instead of running the gates a second time.',
+    );
+  } else {
+    let child;
+    try {
+      fs.mkdirSync(path.dirname(files.mark), { recursive: true });
+      const out = fs.openSync(files.out, 'w');
+      const err = fs.openSync(files.err, 'w');
+      try {
+        child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
+          cwd: process.cwd(),
+          env: { ...process.env, [GQD.WORKER_ENV]: files.mark },
+          detached: true,
+          windowsHide: true,
+          stdio: ['ignore', out, err],
+        });
+      } finally {
+        fs.closeSync(out);
+        fs.closeSync(err);
+      }
+    } catch {
+      return; // error-ignored: no worker, so the run goes on in this process as before
+    }
+    if (!Number.isInteger(child?.pid)) return;
+    mark = { pid: child.pid, track, sha, started: new Date().toISOString(), status: 'running', caller: process.pid };
+    GQD.writeRun(files.mark, mark);
+    child.unref();
+    console.log(
+      `DETACHED: the gates for ${track} on ${sha.slice(0, 12)} run in pid ${child.pid}, which goes on if this caller is ` +
+        'stopped; its evidence is then reused by the next receive on this tip.',
+    );
+  }
+  const offsets = { out: 0, err: 0 };
+  const pass = (file, key, stream) => {
+    try {
+      const size = fs.statSync(file).size;
+      if (size <= offsets[key]) return;
+      const fd = fs.openSync(file, 'r');
+      try {
+        const buf = Buffer.alloc(size - offsets[key]);
+        const n = fs.readSync(fd, buf, 0, buf.length, offsets[key]);
+        offsets[key] += n;
+        stream.write(buf.subarray(0, n));
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      // error-ignored: the next look reads it again
+    }
+  };
+  for (;;) {
+    const now = GQD.readRun(files.mark);
+    // The mark is this worker's while its pid matches; a newer run's mark (after this one was lost) is not ours to read.
+    const end = GQD.runEnd(now?.pid === mark.pid ? now : mark, { file: files.mark });
+    pass(files.out, 'out', process.stdout);
+    pass(files.err, 'err', process.stderr);
+    if (end) {
+      if (end.lost)
+        console.log(`NOT COMPLETED: the detached gate run (pid ${mark.pid}) ended without a verdict; nothing was decided by it (exit 3). Run it again.`);
+      // Exit once stdout has drained (a pipe write may still be pending).
+      process.stdout.write('', () => process.exit(end.exit));
+      await new Promise(() => {});
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
 
 // ---- Gate logs (DEVTEST-LOG-1): each command's full output, by default ------------------------------------------------
 // Owner 12.12: a full gate went red with 0 failed tests and its output was lost, as only --log kept it. Now every run
@@ -1610,6 +1718,17 @@ async function takeSlot() {
     order: { cls, agingMs: QUEUE_SETUP.agingMin * 60_000, prio: QUEUE_SETUP.priority },
     onWait: (holders, info) => console.log(GQ.waitLine(holders, { slots: slotsNow(), ...info, prio: QUEUE_SETUP.priority, afterWait: GQ.budgetAfterWait(QUEUE_SETUP) })),
   });
+  // FIXUSER-4 (FR-72): ravenseat receive of this task runs the gates on the delivered tip itself; this queued run stops.
+  if (got.superseded) {
+    const text = GQ.supersededLine(got.superseded, option('--track') ?? TL.trackFromBranch(branchNow, K.branchPrefix));
+    console.log(text);
+    try {
+      if (logFile) fs.appendFileSync(logFile, `${text}\n`);
+    } catch {
+      // error-ignored: the line is on stdout already
+    }
+    process.exit(3);
+  }
   if (got.gaveUp) notCompleted('a gate queue slot', got, end);
   slot = got.slot;
   if (slot && QUEUE_SETUP.staleMin > 0) slotBeat = GQ.startBeat(slot, { onLost: (why) => lostHold('its gate queue slot', why) });

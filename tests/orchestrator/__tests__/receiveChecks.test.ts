@@ -13,7 +13,7 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, runNode } from './helpers/runNode';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -120,7 +120,7 @@ function project(taskExtra: Record<string, unknown> = {}, configExtra: Record<st
     g(['switch', '-q', '--detach'], worktree);
     g(['worktree', 'remove', '--force', worktree]);
   };
-  return { folder, repo, worktree, scratch, g, run, find, report, worktrees, detachAndRemove };
+  return { folder, repo, worktree, scratch, g, run, find, report, worktrees, detachAndRemove, env };
 }
 
 describe('receive: a delivered branch held by no worktree (FR-29)', () => {
@@ -480,4 +480,35 @@ describe('ravenseat run stop <run-id> (RUN-STOP-1)', () => {
     expect(fromMain.stderr).toContain('Run receive-other1 is still starting');
     expect(fs.existsSync(path.join(folder, 'receive-other1.done.json'))).toBe(false);
   });
+});
+
+describe("receive's gate run outlives its caller and runs once per tip (FIXUSER-4, FR-41)", () => {
+  // Green after 4 s, only where the track's file is checked out.
+  const SLOW = `node -e "setTimeout(function(){process.exit(require('fs').existsSync('lib/A.ts')?0:1)},4000)"`;
+  const GATES = path.join(ROOT, 'scripts', 'orchestrator', 'gates.mjs');
+  const GE = require(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'gateEvidence.js'));
+
+  it('a stopped caller leaves the run going; a second call follows it, and the evidence is recorded once', async () => {
+    const p = project({}, { gates: { quick: [SLOW] } });
+    const env = { ...p.env, QUEUE_GATE_QUEUE_DIR: path.join(p.folder, 'gate-queue') } as NodeJS.ProcessEnv;
+    const argv = [GATES, '--quick', '--evidence', '--cwd', p.worktree, '--track', 'A'];
+    const caller = spawn(process.execPath, argv, { cwd: p.worktree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let out = '';
+    caller.stdout.on('data', (d) => (out += String(d)));
+    const ended = new Promise((r) => caller.on('exit', r));
+    const end = Date.now() + 30_000;
+    while (!/DETACHED: .* run in pid (\d+)/.test(out)) {
+      if (Date.now() > end) throw new Error(`no DETACHED line: ${out}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // The caller is stopped (as `timeout 120 ravenseat receive` did) while its gate command still sleeps.
+    caller.kill();
+    await ended;
+    const second = spawnSync(process.execPath, argv, { cwd: p.worktree, env, encoding: 'utf8', timeout: 60_000 });
+    expect(second.stdout, second.stderr).toMatch(/FOLLOWING: a gate run for A on [0-9a-f]{12} is already running/);
+    expect(second.status, second.stdout).toBe(0);
+    const tip = p.g(['rev-parse', 'queue/A']);
+    const entries = GE.readStore(GE.storeFile(p.folder)).entries.filter((e: { sha?: string }) => e.sha === tip);
+    expect(entries.map((e: { ok?: boolean }) => e.ok)).toEqual([true]);
+  }, 90_000);
 });

@@ -276,11 +276,20 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
   }
   // JAM-9d (FR-62): a live receive claim (receiveClaimIds) is a receive too, also one waiting for the receive lane.
   for (const id of Array.isArray(facts.receiveClaims) ? facts.receiveClaims : []) if (!receiving.has(String(id))) receiving.set(String(id), null);
+  // FIXUSER-4 (FR-97): a task with a live merge run is being taken in by that run; the sweep starts no receive beside it
+  // (a quiet merge run gets its own stuckRun line).
+  const merging = new Set();
+  for (const r of facts.runs ?? []) {
+    if (!r?.running || r.command !== 'merge') continue;
+    if (r.track) merging.add(r.track);
+    for (const a of Array.isArray(r.args) ? r.args : []) merging.add(String(a));
+  }
 
   // delivered
   for (const d of facts.deliveries ?? []) {
     const age = now - Number(d.mtimeMs ?? now);
     if (age < setup.receiveAfterMin * 60_000) continue;
+    if (merging.has(d.id)) continue;
     if (receiving.has(d.id)) {
       // GUARD-FOLD-B2 (from the rescue offer, B-2): a receive runs, yet the delivery is still not received after twice
       // the limit. A line only (never a second receive); a quiet receive run says it in its stuckRun line instead.

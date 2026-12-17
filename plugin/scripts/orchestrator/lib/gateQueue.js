@@ -517,6 +517,7 @@ function leaveLine(file) {
   if (!file) return;
   try {
     fs.rmSync(file, { force: true });
+    fs.rmSync(`${file}${SUPERSEDED_EXT}`, { force: true }); // FIXUSER-4: its superseded mark, if any
   } catch {
     /* a leftover ticket is ignored once its process is gone or its heartbeat stops */
   }
@@ -553,6 +554,8 @@ function readLine(root, { now = Date.now(), alive = pidAlive, skip = null, prune
       continue;
     }
     if (now - mtimeMs > HEARTBEAT_STALE_MS) continue;
+    // FIXUSER-4 (FR-72): a waiter a receive superseded leaves at its next look; it keeps no place in line until then.
+    if (fs.existsSync(`${file}${SUPERSEDED_EXT}`)) continue;
     out.push(t);
   }
   return out;
@@ -1201,7 +1204,8 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *   env: where WAIT_CREDIT_ENV is read (MERGE-REUSE-1): the time waited is credited to that wait-mode run (creditWait).
  * @returns {Promise<{ slot: object|null, waitSec: number, failedOpen: boolean, gaveUp: boolean, holders: object[] }>}
  *   slot null with failedOpen: the queue could not be used; the caller runs without it. gaveUp: the deadline came
- *   first; holders: who held the slots at the last look.
+ *   first; holders: who held the slots at the last look. superseded (FIXUSER-4): a receive of the task took over this
+ *   track's own queued run (supersedeTrackWaiters); the mark, no slot.
  */
 async function acquireWait({ root, slots, who = {}, order = null, onWait = () => {}, pollMs = POLL_MS, sleep = pause, now = Date.now, pid = process.pid, alive = holderLive, deadline = null, env = process.env }) {
   const t0 = now();
@@ -1229,6 +1233,8 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
   const prio = order?.prio && order.prio !== PRIORITIES[0] ? { prio: order.prio } : {};
   const own = order ? { ...who, class: order.cls, pid, arrived: new Date(t0).toISOString(), ...prio } : null;
   let file = own ? joinLine(root, own, { now: t0 }) : null;
+  // FIXUSER-4 (FR-72): a receive run takes over the place of its task's own queued run (supersedeTrackWaiters).
+  if (file && order?.cls === 'receive' && who?.track) supersedeTrackWaiters(root, { project: who.project ?? null, track: who.track, by: pid }, { now: t0, alive });
   // This process holds no slot and has only its own ticket, so another entry with its pid is a leftover.
   const elseAlive = (p, h) => p !== pid && alive(p, h);
   // LH-15: a holder whose heartbeat looks stopped is taken over only when this waiter saw the same silent holder.json
@@ -1254,6 +1260,9 @@ async function acquireWait({ root, slots, who = {}, order = null, onWait = () =>
       let ahead = [];
       let free = count;
       if (file) {
+        // FIXUSER-4 (FR-72): a receive of this task took over; leave the line without a slot.
+        const sup = supersededBy(file);
+        if (sup) return { slot: null, waitSec: waited(), failedOpen: false, gaveUp: false, superseded: sup, holders: [] };
         if (fs.existsSync(file)) heartbeat(file, { now: now() });
         else file = joinLine(root, own, { now: now() }); // removed from outside: back in line, same arrival
         const line = orderWaiters([own, ...readLine(root, { now: now(), alive: elseAlive, skip: file })], { now: now(), agingMs: order.agingMs });
@@ -1527,7 +1536,218 @@ function startLaneCap(lane, { onOver = () => {}, say = (l) => console.error(l) }
   };
 }
 
+// ---- FIXUSER-4: a receive supersedes the track's own queued run (FR-72) ------------------------------------------------
+
+/** The mark beside a waiter's ticket that tells it a receive of its task took over (readLine reads only `.json`). */
+const SUPERSEDED_EXT = '.superseded';
+
+/**
+ * FR-72: a delivered track's own gate run (class track) still in line for a slot, while `ravenseat receive` runs the
+ * quick gates on the delivered tip itself: the track's run only holds a place ahead of others and its result is never
+ * evidence. When a receive run of the same project and task joins the line, it marks each such waiter superseded
+ * (`<ticket>.superseded`, with who took over); the waiter sees the mark at its next look and stops without running
+ * anything (acquireWait `superseded`). A waiter that already holds a slot is not touched. Never throws.
+ * @param {string} root the slot folder
+ * @param {{ project?: string|null, track: string, by: number }} who the receive run
+ * @returns {object[]} the tickets marked
+ */
+function supersedeTrackWaiters(root, { project = null, track, by }, { now = Date.now(), alive = pidAlive } = {}) {
+  if (!track) return [];
+  const dir = path.join(root, WAITING_DIR);
+  let names;
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith('.json'));
+  } catch {
+    return [];
+  }
+  const marked = [];
+  for (const name of names) {
+    const file = path.join(dir, name);
+    let t;
+    try {
+      t = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!t || t.class !== 'track' || t.track !== track || t.pid === by) continue;
+    if ((t.project ?? null) !== (project ?? null) || !alive(t.pid)) continue;
+    try {
+      fs.writeFileSync(`${file}${SUPERSEDED_EXT}`, `${JSON.stringify({ by, track, at: new Date(now).toISOString() })}\n`);
+      marked.push(t);
+    } catch {
+      /* error-ignored: the waiter then runs as before */
+    }
+  }
+  return marked;
+}
+
+/** The superseded mark of a waiter's own ticket, or null. Never throws. */
+function supersededBy(file) {
+  if (!file) return null;
+  try {
+    const raw = fs.readFileSync(`${file}${SUPERSEDED_EXT}`, 'utf8');
+    try {
+      return JSON.parse(raw) ?? {};
+    } catch {
+      return {};
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The line of a waiter that a receive superseded: it ran nothing, so it is neither green nor red (exit 3). */
+function supersededLine(mark, track) {
+  return (
+    `SUPERSEDED: ravenseat receive runs the quick gates of ${track ?? 'this task'} on the delivered tip now` +
+    `${mark?.by ? ` (pid ${mark.by})` : ''}, so this queued run of the track's own gives its place up. No gate command ran, ` +
+    'so the run is neither green nor red (exit 3); receive records the result.'
+  );
+}
+
+// ---- FIXUSER-4: a recording gate run of a track outlives its caller and runs once per tip (FR-41) ---------------------
+
+/** Set in the detached worker's environment: the run mark it finishes at exit. */
+const WORKER_ENV = 'QUEUE_GATE_WORKER';
+/** off/0/false/no: gates.mjs runs in the caller's process as before (no detached worker). */
+const DETACH_ENV = 'QUEUE_GATE_DETACH';
+const RUNS_DIR = 'runs';
+
+/**
+ * Does this gates.mjs call run its commands in a detached worker? A recording --quick run for a track (ravenseat
+ * receive and merge spawn `gates.mjs --quick --evidence --track <id>`): a caller stopped by `timeout 120 ravenseat
+ * receive` or a closed session took the gate run with it before (FR-41, an hour of gate time lost). Never for the worker
+ * itself, a nested run, or with QUEUE_GATE_DETACH=off. Pure.
+ */
+function detachWanted({ args = [], env = process.env, nested = false } = {}) {
+  if (!args.includes('--quick') || !args.includes('--evidence')) return false;
+  const i = args.indexOf('--track');
+  if (i < 0 || !args[i + 1] || args[i + 1].startsWith('--')) return false;
+  if (env?.[WORKER_ENV] || nested) return false;
+  return onOff(env?.[DETACH_ENV]) !== false;
+}
+
+/**
+ * The files of the detached run for one project, task and tip: `<root>/runs/<key>.json` (the mark: pid, status, exit),
+ * `.out` and `.err` (the worker's output). The key is the task, the sha and a hash of the project root, so two projects
+ * never share it. Pure.
+ */
+function runFiles(root, { project, track, sha }) {
+  const h = require('node:crypto').createHash('sha256').update(String(project ?? '')).digest('hex').slice(0, 10);
+  const safe = String(track ?? 'track').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60);
+  const base = path.join(root, RUNS_DIR, `${safe}-${String(sha ?? 'nosha').slice(0, 12)}-${h}`);
+  return { mark: `${base}.json`, out: `${base}.out`, err: `${base}.err` };
+}
+
+/** The run mark, or null when it is missing or cannot be read. Never throws. */
+function readRun(file) {
+  try {
+    const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return m && typeof m === 'object' ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Writes the run mark (whole file, through a temp name, so a reader never sees half of it). Returns false on an error. */
+function writeRun(file, mark) {
+  try {
+    require('./store/fileBackend.js').writeJson(file, mark);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The mark of a run still going for this tip (status running, its pid alive), or null: a second caller follows it. */
+function liveRun(file, { alive = pidAlive } = {}) {
+  const m = readRun(file);
+  if (!m || m.status !== 'running' || !Number.isInteger(m.pid) || fs.existsSync(exitFile(file, m.pid))) return null;
+  return alive(m.pid) ? m : null;
+}
+
+/** The end file a worker writes beside the mark (`<mark>.<pid>.exit`): there even when it ended before its mark was. */
+const exitFile = (file, pid) => `${file}.${pid}.exit`;
+
+/**
+ * How a followed run ended: null while it runs; { exit } once its worker wrote the end (its exit file, or the mark);
+ * { exit: 3, lost: true } when its pid is gone without an end (killed): no verdict, so not completed, never red.
+ * `file` is the mark's path (for the exit file).
+ */
+function runEnd(mark, { alive = pidAlive, file = null } = {}) {
+  if (!mark) return { exit: 3, lost: true };
+  if (file && Number.isInteger(mark.pid)) {
+    try {
+      const code = Number(String(fs.readFileSync(exitFile(file, mark.pid), 'utf8')).trim());
+      if (Number.isInteger(code)) return { exit: code };
+    } catch {
+      /* no exit file yet */
+    }
+  }
+  if (mark.status === 'done') return { exit: Number.isInteger(mark.exit) ? mark.exit : 3 };
+  if (Number.isInteger(mark.pid) && alive(mark.pid)) return null;
+  // Gone: one more look at the exit file (written just before the pid went).
+  if (file && Number.isInteger(mark.pid) && fs.existsSync(exitFile(file, mark.pid))) return runEnd(mark, { alive: () => true, file });
+  return { exit: 3, lost: true };
+}
+
+/**
+ * The worker's end: its exit file always, and its own mark when the pid matches (a newer run's mark is never
+ * overwritten). Never throws; synchronous, so it works in an 'exit' handler.
+ */
+function finishRun(file, { pid = process.pid, exit, now = Date.now() } = {}) {
+  const code = Number.isInteger(exit) ? exit : 3;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(exitFile(file, pid), `${code}\n`);
+  } catch {
+    /* error-ignored: the mark below, or the follower sees the pid gone (not completed) */
+  }
+  const m = readRun(file);
+  if (!m || m.pid !== pid) return false;
+  return writeRun(file, { ...m, status: 'done', exit: code, ended: new Date(now).toISOString() });
+}
+
+/** Removes the run files older than maxAgeMs (a week by default) under <root>/runs. Returns how many. Never throws. */
+function pruneRuns(root, { now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000 } = {}) {
+  const dir = path.join(root, RUNS_DIR);
+  let n = 0;
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      if (now - fs.statSync(file).mtimeMs > maxAgeMs) {
+        fs.rmSync(file, { force: true });
+        n++;
+      }
+    } catch {
+      /* error-ignored: in use or gone */
+    }
+  }
+  return n;
+}
+
 module.exports = {
+  SUPERSEDED_EXT,
+  supersedeTrackWaiters,
+  supersededBy,
+  supersededLine,
+  WORKER_ENV,
+  DETACH_ENV,
+  RUNS_DIR,
+  detachWanted,
+  runFiles,
+  readRun,
+  writeRun,
+  liveRun,
+  runEnd,
+  finishRun,
+  pruneRuns,
   DEFAULTS,
   FAST_DEFAULTS,
   FAST_DIR,
