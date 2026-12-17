@@ -103,15 +103,28 @@ function noteInLedger() {
  * the listing through the environment, so the listing itself never matches.
  */
 export function leftovers(mark = RUN_MARK): { pid: number; name: string; command: string }[] {
+  return markedProcesses(mark) ?? [];
+}
+
+/**
+ * leftovers' listing, or null when the listing itself failed (the lister did not start, exited non-zero, or `ps`, which
+ * lists every process, printed nothing). An empty list from a working lister is a real "none" (the Windows filter
+ * runs inside CIM, so no match prints nothing).
+ */
+function markedProcesses(mark: string): { pid: number; name: string; command: string }[] | null {
   const env = { ...process.env, RS_RT_MARK: mark };
   let out = '';
   if (process.platform === 'win32') {
     const script =
       "Get-CimInstance Win32_Process -Filter (\"CommandLine like '%\" + $env:RS_RT_MARK + \"%'\") | " +
       'ForEach-Object { "$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)" }';
-    out = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { env, encoding: 'utf8', windowsHide: true }).stdout ?? '';
+    const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { env, encoding: 'utf8', windowsHide: true });
+    if (r.error || r.status !== 0) return null;
+    out = r.stdout ?? '';
   } else {
-    out = (spawnSync('ps', ['-eo', 'pid=,comm=,args='], { env, encoding: 'utf8' }).stdout ?? '')
+    const r = spawnSync('ps', ['-eo', 'pid=,comm=,args='], { env, encoding: 'utf8' });
+    if (r.error || r.status !== 0 || !(r.stdout ?? '').trim()) return null;
+    out = r.stdout
       .split('\n')
       .map((l) => l.trim().replace(/^(\d+)\s+(\S+)\s+/, '$1\t$2\t'))
       .join('\n');
@@ -160,11 +173,16 @@ export function pidAlive(pid: number): boolean {
  * process.kill(pid, 0) then calls an unrelated process alive, and a killTree on it ends that process (9a32e7d7, CI
  * 0c5e4bdd). The cheap check goes first: only a pid that answers to signal 0 costs one process listing, so a green run
  * (every pid gone) lists nothing.
+ * Fail closed (cicd-RV59): a listing that failed throws instead of reading as "none of ours", so a leak check goes red
+ * with the reason (never green on a broken lister) and a caller that kills what this returns kills nothing.
  */
 export function ownLive(pids: number[], mark = RUN_MARK): number[] {
   const live = pids.filter(pidAlive);
   if (!live.length) return [];
-  const ours = new Set(leftovers(mark).map((p) => p.pid));
+  const listed = markedProcesses(mark);
+  if (listed == null)
+    throw new Error(`ownLive: the process listing failed, so ${live.length} live pid(s) (${live.join(', ')}) cannot be told apart from a reused pid; nothing was judged or killed`);
+  const ours = new Set(listed.map((p) => p.pid));
   return live.filter((p) => ours.has(p));
 }
 
