@@ -198,6 +198,50 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
     expect(fs.readdirSync(path.dirname(late))).toEqual([path.basename(late)]);
   });
 
+  // autonomi-RV11 (review of RV9, tests M1/L1): a claim whose read throws (raw null) is judged again under the takeover
+  // lock. The locked age recheck is the only guard against deleting a claim that turned fresh, and a locked read that
+  // finds it gone (ENOENT) removes nothing.
+  it('an unreadable claim is removed under the lock only when it is still unreadable and still old', async () => {
+    const RC2 = await load();
+    const denied = () => Object.assign(new Error('denied'), { code: 'EACCES' });
+    const gone = () => Object.assign(new Error('gone'), { code: 'ENOENT' });
+    const run = (file: string, reads: (() => Error)[], ages: number[]) => {
+      let r = 0;
+      const seen: number[] = [];
+      const out = RC2.claimFile(file, mine, {
+        alive: () => false,
+        tries: 1,
+        wait: () => {},
+        read: () => {
+          throw reads[Math.min(r++, reads.length - 1)]();
+        },
+        age: () => {
+          const a = ages[Math.min(seen.length, ages.length - 1)];
+          seen.push(a);
+          return a;
+        },
+      });
+      return { out, ages: seen.length };
+    };
+    const OLD = RC2.UNREADABLE_STALE_MS + 1;
+    // Old when first read, young again under the lock (its receive has just touched it): kept.
+    const fresh = claimPath();
+    fs.writeFileSync(fresh, '');
+    expect(run(fresh, [denied], [OLD, RC2.UNREADABLE_STALE_MS])).toEqual({ out: 'unclaimed', ages: 2 });
+    expect(fs.readFileSync(fresh, 'utf8')).toBe('');
+    // Old both times: removed (the discriminating twin of the case above).
+    const stale = claimPath();
+    fs.writeFileSync(stale, '');
+    expect(run(stale, [denied], [OLD, OLD])).toEqual({ out: 'unclaimed', ages: 2 });
+    expect(fs.existsSync(stale)).toBe(false);
+    // The locked read says ENOENT: not unreadable, so the age is not read again and nothing is removed.
+    const vanished = claimPath();
+    fs.writeFileSync(vanished, '');
+    expect(run(vanished, [denied, gone], [OLD])).toEqual({ out: 'unclaimed', ages: 1 });
+    expect(fs.readFileSync(vanished, 'utf8')).toBe('');
+    expect(fs.readdirSync(path.dirname(vanished))).toEqual([path.basename(vanished)]);
+  });
+
   it('two takers of one stale claim: the takeover lock lets one in, the claim is never hidden (autonomi-RV8/RV9)', async () => {
     const RC2 = await load();
     const file = claimPath();
