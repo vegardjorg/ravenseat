@@ -1,0 +1,1 @@
+Added: push.mode per-merge (opt-in, "Automatically after each merge"): the rules for pushing the base after each merge, with the weaken warning in Settings and an extra line when the base branch is the production branch.
