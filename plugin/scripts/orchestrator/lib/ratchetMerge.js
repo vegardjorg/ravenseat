@@ -110,6 +110,9 @@ function mergeRatchet(base, ours, theirs) {
 //   2. no moves: an added, deleted, renamed, copied or type-changed baseline (any case) stops, whatever its content;
 //   3. the count comparison below (provably lower or equal) on top.
 
+/** A byte order mark at the start of a text (a base that has one is parsed without it; the tip may not have one). */
+const BOM_START = new RegExp('^\\ufeff');
+
 /** The canonical text of a baseline value: the repo's writer format (2-space JSON, keys in their order, LF, final newline). */
 const canonicalText = (v) => `${JSON.stringify(v, null, 2)}\n`;
 
@@ -231,7 +234,7 @@ function ratchetRaises(base, tip) {
   if (form) return [form];
   let B, T;
   try {
-    [B, T] = [base, tip].map((s) => JSON.parse(String(s).replace(/^﻿/, '')));
+    [B, T] = [base, tip].map((s) => JSON.parse(String(s).replace(BOM_START, '')));
   } catch (e) {
     return [`does not parse: ${e.message}`];
   }

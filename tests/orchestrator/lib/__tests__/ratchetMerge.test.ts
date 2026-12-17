@@ -170,11 +170,15 @@ describe('ratchetRaises and raisedBaselines (the counts a branch raises)', () =>
     const v = { about: 'x', files: { 'a.test.ts': 1 } };
     const b = canon({ about: 'x', files: { 'a.test.ts': 2 } });
     expect(RM.ratchetRaises(b, canon(v).replace(/\n/g, '\r\n'))).toEqual(['baseline not in canonical form (CRLF line ends)']);
-    expect(RM.ratchetRaises(b, `﻿${canon(v)}`)).toEqual(['baseline not in canonical form (a BOM)']);
+    expect(RM.ratchetRaises(b, String.fromCharCode(0xfeff) + canon(v))).toEqual(['baseline not in canonical form (a BOM)']);
     expect(RM.ratchetRaises(b, JSON.stringify(v))[0]).toMatch(/^baseline not in canonical form \(not JSON\.stringify/);
     expect(RM.ratchetRaises(b, `${canon(v)}\n`)[0]).toMatch(/^baseline not in canonical form/);
     expect(RM.ratchetRaises(b, canon(v))).toEqual([]);
     expect(RM.canonicalProblem(canon(v))).toBeNull();
+  });
+
+  it('a base with a BOM is parsed without it (the tip decides)', () => {
+    expect(RM.ratchetRaises(String.fromCharCode(0xfeff) + canon({ max: 5 }), canon({ max: 4 }))).toEqual([]);
   });
 
   it('a non-finite count (1e999) stops; a non-object root is compared too', () => {
