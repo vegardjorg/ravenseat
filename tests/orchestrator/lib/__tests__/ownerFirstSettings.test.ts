@@ -158,10 +158,10 @@ describe('ownerFirst.enabled (default on): the queue-step hold', () => {
     const p = HK.read({ cwd: on.dir, transcript_path: on.tr, tool_name: 'Agent', tool_input: agent });
     expect(ownerFirstDeny(p)).toBeNull();
     expect(ownerFirstNote(p)).toMatch(/^OWNER FIRST \(note\)/);
-    const stop = projectSaying({}, 'Vent litt med det');
+    const stop = projectSaying({}, 'Wait a bit with that');
     const s = HK.read({ cwd: stop.dir, transcript_path: stop.tr, tool_name: 'Agent', tool_input: agent });
     expect(ownerFirstDeny(s)).toBeNull();
-    expect(ownerFirstNote(s)).toContain('The message holds "vent"');
+    expect(ownerFirstNote(s)).toContain('The message holds "wait"');
     const off = project({ ownerFirst: { enabled: 'off' } });
     const q = HK.read({ cwd: off.dir, transcript_path: off.tr, tool_name: 'Agent', tool_input: agent });
     expect(ownerFirstDeny(q)).toBeNull();
@@ -238,7 +238,7 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(ownerFirstNote(p)).toMatch(/^OWNER FIRST \(note\): the owner wrote at/);
   });
 
-  it.each(['Stopp køen', 'stop', 'hold', 'wait a moment', 'Vent', 'pause the queue', 'hold igjen merge', 'ikke start flere', "don't start X", 'Køen er stoppet'])(
+  it.each(['Stop the queue', 'stop', 'hold', 'wait a moment', 'Wait', 'hold the merge', 'OK, stop.'])(
     'LOCK-GUARD-1: the owner message %j gives a note on every non-push step, never a hold; a push is held',
     (text) => {
       const pr = projectSaying({}, text);
@@ -256,8 +256,8 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
 
   it('stop words are whole words; reads stay free; an answered message gives no note', () => {
     for (const t of ['threshold', 'venter du?', 'avoid waiting', 'holdning']) expect(stopWordIn(t), t).toBeNull();
-    expect(stopWordIn('OK, men VENT med merge')).toBe('vent');
-    const pr = projectSaying({}, 'Stopp');
+    expect(stopWordIn('OK, but WAIT with the merge')).toBe('wait');
+    const pr = projectSaying({}, 'Stop');
     expect(ownerFirstDeny(bash(pr, 'ravenseat show A-1'))).toBeNull();
     expect(ownerFirstDeny(bash(pr, 'git status'))).toBeNull();
     fs.appendFileSync(pr.tr, said('2026-12-17T10:02:00Z', 'Stopped.') + '\n');
@@ -290,11 +290,11 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(ownerFirstNote(p)).toMatch(/^OWNER FIRST \(note\): a queued owner message waits to be read \("Hvordan går det\?"\)/);
     // LOCK-GUARD-1: approve runs with the note; a stop word in a queued message is a note too.
     expect(ownerFirstDeny(bash(calm, 'ravenseat approve A-1'))).toBeNull();
-    const stop = queuedProject('Vent, ikke merge');
+    const stop = queuedProject('Wait, do not merge');
     for (const command of [...ROUTINE, 'ravenseat approve A-1']) {
       const q = bash(stop, command);
       expect(ownerFirstDeny(q), command).toBeNull();
-      expect(ownerFirstNote(q), command).toContain('The message holds "vent"');
+      expect(ownerFirstNote(q), command).toContain('The message holds "wait"');
     }
   });
 
@@ -322,6 +322,18 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
 
   it('PUSH-FRICTION-1: no new language words (owner 17.12): the stop list is as before', () => {
     for (const t of ['ikke kjør', 'avbryt', 'stans', 'ikke push']) expect(stopWordIn(t), t).toBeNull();
+  });
+
+  it('LANG-WORDS-2: the stop word is a minimal English set (stop, wait, hold); other words and languages are the model\'s read', () => {
+    for (const t of ['stop', 'Wait!', 'hold it']) expect(stopWordIn(t), t).toMatch(/^(stop|wait|hold)$/);
+    for (const t of ['Stopp køen', 'Vent', 'ikke start flere', 'Køen er stoppet', 'pause the queue', "don't start X", 'stopped', 'waiting'])
+      expect(stopWordIn(t), t).toBeNull();
+    // The soft note tells the model to read a stop or wait in any language, with or without a stop word hit.
+    for (const text of ['Vent litt', 'how is it going'])
+      for (const waiting of [true, false])
+        expect(softNote({ pending: true, waiting, at: 'x', text }, 'fill')).toContain(
+          "If the owner's message asks to stop or wait, in any language, hold further queue steps and answer first.",
+        );
   });
 
   it('PUSH-FRICTION-1: softNote tells the model not to answer twice (SAME_MESSAGE_LINE) when the message was read', () => {

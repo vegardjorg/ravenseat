@@ -1,6 +1,6 @@
 // =============================================================
 // skillHint.js: one context line that names the matching Ravenseat skill when the owner's message clearly asks for
-// what a skill does (U5), English and Norwegian. "add this to the queue" -> /ravenseat:add-to-queue.
+// what a skill does (U5), English phrases only (LANG-WORDS-2, owner 17.12). "add this to the queue" -> /ravenseat:add-to-queue.
 //
 // Why: the plain-language table in CLAUDE.queue.md is easy to miss after a compaction or in a long session, and a
 // request done by hand instead of through its skill skips the skill's steps (sizing, ownership, owner questions). A
@@ -20,9 +20,9 @@ const path = require('node:path');
 
 /** The table: skill and the phrases that clearly ask for it (lower case; matched on word boundaries). */
 const TABLE = Object.freeze([
-  { skill: 'add-to-queue', phrases: ['add to the queue', 'add it to the queue', 'add this to the queue', 'add them to the queue', 'put it in the queue', 'queue it', 'queue this', 'legg til i køen', 'legg det i køen', 'legg den i køen', 'legg dette i køen', 'sett i køen', 'sett det i køen'] },
-  { skill: 'parallel-wave', phrases: ['run in parallel', 'in parallel agents', 'next wave', 'split across agents', 'kjør parallelt', 'kjør i parallell', 'neste bølge', 'fordel på agenter'] },
-  { skill: 'decide', phrases: ['what waits on me', 'what is waiting on me', "what's waiting on me", 'what do you need from me', 'go through my decisions', 'hva venter på meg', 'hva trenger du fra meg', 'gå gjennom beslutningene', 'gå gjennom avgjørelsene'] },
+  { skill: 'add-to-queue', phrases: ['add to the queue', 'add it to the queue', 'add this to the queue', 'add them to the queue', 'put it in the queue', 'queue it', 'queue this'] },
+  { skill: 'parallel-wave', phrases: ['run in parallel', 'in parallel agents', 'next wave', 'split across agents'] },
+  { skill: 'decide', phrases: ['what waits on me', 'what is waiting on me', "what's waiting on me", 'what do you need from me', 'go through my decisions'] },
   // A review needs an area and a lens ("review lib/merge for security"), or "<lens> review of": "review this" alone is
   // too common to be a clear match.
   {
@@ -31,10 +31,9 @@ const TABLE = Object.freeze([
     res: [
       /\breview\s+(?:the\s+)?\S+(?:\s+\S+){0,3}?\s+for\s+(?:security|logic|ux|architecture)\b/i,
       /\b(?:full|security|logic|ux|architecture)\s+review\s+of\s+\S/i,
-      /(?:^|\s)(?:gjennomgå|reviewer?)\s+\S+(?:\s+\S+){0,3}?\s+for\s+(?:sikkerhet|logikk|ux|arkitektur|security|logic|architecture)(?![\p{L}])/iu,
     ],
   },
-  { skill: 'board', phrases: ['open the board', 'show the board', 'start the board', 'åpne tavla', 'åpne tavlen', 'vis tavla', 'vis tavlen', 'start tavla'] },
+  { skill: 'board', phrases: ['open the board', 'show the board', 'start the board'] },
 ]);
 
 const stateDir = (env = process.env) => env.SKILL_HINT_STATE || path.join(os.tmpdir(), 'queue-skill-hint');
