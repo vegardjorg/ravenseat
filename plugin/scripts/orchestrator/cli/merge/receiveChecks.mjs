@@ -716,9 +716,9 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
 function takeOverIfSame(file, raw, read) {
   const aside = `${file}.take-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    fs.renameSync(file, aside);
+    require('./lib/stateFile.js').renameWithRetry(file, aside);
   } catch {
-    return; // error-ignored: gone already (another taker moved it); the next exclusive write decides
+    return; // error-ignored: gone already (another taker moved it) or held; the next exclusive write decides
   }
   let got = null;
   try {
