@@ -976,3 +976,78 @@ describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)',
     expect(R.isTunable('locks')).toBe(true);
   });
 });
+
+// GUARD-SCAN-FIX-1 (outside audit 17.12): a retired setting (QC.RETIRED_SETTINGS, the one list) that plugin code still
+// reads or prints. A read keeps a setting alive that `settings set` no longer accepts, and a printed name tells the user
+// to set a key that is ignored (lib/clientCanary.js said "settings set client.canary off"). Seen forms, outside comment
+// lines: a property chain `.<a>.<b>` or `?.<a>?.<b>` that ends on the key, and `settings set|get|explain|reset <key>`.
+// Known gaps (a reviewer checks them by hand): a bracket read (cfg['client']['canary']), a key built from parts.
+describe('no retired setting is read or printed in plugin code (GUARD-SCAN-FIX-1)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const fs = require('node:fs');
+  const path = require('node:path');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts');
+  // lib/queueConfig.js holds RETIRED_SETTINGS and names each key there; it is the list, not a use.
+  const LIST_FILE = 'orchestrator/lib/queueConfig.js';
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /**
+   * Real uses this track does not own, each with the WIRE line that removes it (BATCH-S27 track-result.md). Excused by
+   * file and key only; drop the entry once the WIRE line is applied. Any other use fails.
+   */
+  const KNOWN_USES: Record<string, string> = {
+    'orchestrator/lib/clientCanary.js client.canary': 'the canary doctor row printed "settings set client.canary off" (WIRE, GUARD-SCAN-FIX-1)',
+  };
+
+  /** The retired keys `text` reads or prints: [{ key, line }]. Comment lines are skipped. Pure. */
+  function retiredUses(text: string, keys: string[]): { key: string; line: number }[] {
+    const res = keys.map((key) => {
+      const segs = key.split('.').map(esc);
+      const chain = `(?:\\?\\.|\\.)${segs.join('(?:\\?\\.|\\.)')}(?![\\w$])`;
+      const printed = `\\bsettings\\s+(?:set|get|explain|reset)\\s+${esc(key)}(?![\\w.$-])`;
+      return { key, re: new RegExp(`${chain}|${printed}`) };
+    });
+    // One pass per line first: most lines name no retired key.
+    const any = new RegExp(res.map((r) => `(?:${r.re.source})`).join('|'));
+    const out: { key: string; line: number }[] = [];
+    String(text)
+      .split('\n')
+      .forEach((l, i) => {
+        if (/^\s*(?:\/\/|\/?\*)/.test(l) || !any.test(l)) return;
+        for (const { key, re } of res) if (re.test(l)) out.push({ key, line: i + 1 });
+      });
+    return out;
+  }
+
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) return e.name === 'node_modules' || e.name === '__tests__' ? [] : walk(p);
+      return /\.(?:js|mjs|cjs)$/.test(e.name) ? [p] : [];
+    });
+
+  it('red on a planted read or printed name of a retired key; green on a live key, a comment and a longer key', () => {
+    const keys = ['client.canary', 'push.heldLine'];
+    expect(retiredUses("const on = cfg.client?.canary !== false;", keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses("if (config()?.push?.heldLine) x();", keys)).toEqual([{ key: 'push.heldLine', line: 1 }]);
+    expect(retiredUses('const fix = `${cli} settings set client.canary off hides this row`;', keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses('const fix = "run ravenseat settings get push.heldLine";', keys)).toEqual([{ key: 'push.heldLine', line: 1 }]);
+    expect(retiredUses('// cfg.client.canary was retired (SETTINGS-CUT-B)', keys)).toEqual([]);
+    expect(retiredUses(' * settings set client.canary off', keys)).toEqual([]);
+    expect(retiredUses('const a = cfg.client.canaryRows; const b = cfg.push.heldLines; settings set client.canaryX on', keys)).toEqual([]);
+    expect(retiredUses('const a = cfg.client.waitingLine;', keys)).toEqual([]);
+  });
+
+  it('no file under plugin/scripts reads or prints a key of QC.RETIRED_SETTINGS', () => {
+    const keys = Object.keys(QC.RETIRED_SETTINGS);
+    const files = walk(SCRIPTS);
+    expect(files.length).toBeGreaterThan(100);
+    const hits: string[] = [];
+    for (const f of files) {
+      const rel = path.relative(SCRIPTS, f).split(path.sep).join('/');
+      if (rel === LIST_FILE) continue;
+      for (const h of retiredUses(fs.readFileSync(f, 'utf8'), keys)) if (!Object.hasOwn(KNOWN_USES, `${rel} ${h.key}`)) hits.push(`${rel}:${h.line} ${h.key}`);
+    }
+    expect(hits, 'a retired setting is ignored; drop the read or the printed name (lib/queueConfig.js RETIRED_SETTINGS)').toEqual([]);
+  });
+});
