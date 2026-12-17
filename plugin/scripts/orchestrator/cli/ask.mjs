@@ -31,6 +31,7 @@ import path from 'node:path';
 
 import { a, BASE, branchFor, FOLDER, L, MAIN_TREE, positional, read, readMission, TK, val } from './context.mjs';
 import { gitLarge, readTimeLog, trackRoots } from './tracks.mjs';
+import { taskRange } from './diff.mjs';
 import { createRequire } from 'node:module';
 
 const AB = createRequire(new URL('../queue.mjs', import.meta.url))('./lib/askBundle.js');
@@ -111,21 +112,12 @@ function gitPart(o) {
   let how = null;
   let commits = '';
   let diffstat = '';
-  const exists = gitLarge(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
-  if (exists && Number(String(gitLarge(['rev-list', '--count', `${BASE}..${branch}`]) ?? '0').trim()) > 0) {
-    how = `branch ${branch}, ${BASE}..${branch}`;
-    commits = log(`${BASE}..${branch}`);
-    diffstat = stat(`${BASE}...${branch}`);
-  }
-  if (!how) {
-    const merge = String(
-      gitLarge(['log', BASE, '--merges', '-F', `--grep=Merge branch '${branch}'`, '-n', '1', '--format=%H']) ?? '',
-    ).trim();
-    if (merge) {
-      how = `merge commit ${merge.slice(0, 10)} on ${BASE} (${branch} is merged)`;
-      commits = log(`${merge}^1..${merge}^2`);
-      diffstat = stat(`${merge}^1...${merge}^2`);
-    }
+  // DX-1: the branch-or-merge-commit rule is shared with `ravenseat diff` (cli/diff.mjs taskRange).
+  const range = taskRange(branch, { git: gitLarge, base: BASE });
+  if (range) {
+    how = range.how;
+    commits = log(range.log);
+    diffstat = stat(range.diff);
   }
   if (!how) {
     const named = gitLarge(['log', BASE, '--no-color', '--date=short', '-F', `--grep=${o.id}`, '-n', '20', '--format=%h %ad %s%n%w(0,4,4)%b']) ?? '';

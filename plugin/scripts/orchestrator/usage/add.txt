@@ -1,6 +1,8 @@
 node scripts/orchestrator/queue.mjs add "<title>" [--mission "<text or path>"] [--priority 1-10] [--files a,b] [--depends a,b]
      [--id <id>] [--by "<who>"]   (lite mode only: one task from a title; id T-001..., class K, value 5 or
       --priority, 30 min, the mission = the title. No small-task guard or batch queue in lite)
+     --mission - reads the mission from stdin (at most 20 kB, trailing newlines cut); without a title, its first line is
+     the title. A title `-` reads the title (first line) and the rest from stdin. Lite only: full mode keeps --file/--json
 node scripts/orchestrator/queue.mjs add --file task.json        (one object, a list, or { "tasks": [...],
                                                                "question": { "<id>": { type, text, ... } } })
 node scripts/orchestrator/queue.mjs add --rules   (the queue rules from the live config: mode, projects, required fields, size and
