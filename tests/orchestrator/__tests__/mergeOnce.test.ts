@@ -274,8 +274,17 @@ describe('MERGE-ONCE-1 P1-3: a staged run stopped only at the time budget leaves
     p.commitOk();
     p.baseCommit('README.md', 'start\nbase moved\n');
     p.toReview();
+    // FR-107: the base check before the merge ran SLEEPY in the main checkout under the same 2 s budget; on a loaded
+    // machine a bare node start passed 2 s, base-health became unverified (time budget), the merge took the JAM-1 flow
+    // (plain merge step, which this runner skips) and stopped NOT MERGED. The base is recorded green at its tip instead,
+    // so only the staged run meets the budget.
+    fs.writeFileSync(
+      path.join(p.folder, 'base-health.json'),
+      `${JSON.stringify({ current: { tip: p.head(), status: 'green', at: new Date().toISOString() }, history: [] }, null, 2)}\n`,
+    );
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).not.toContain('checking it before the merge');
     expect(p.stepsRun()).toContain('staged-gates');
     const h = JSON.parse(fs.readFileSync(path.join(p.folder, 'base-health.json'), 'utf8')) as { current: Record<string, unknown> };
     expect(h.current).toMatchObject({ status: 'unverified', timed_out: true, unverified_by: 'A', timed_out_gates: [SLEEPY] });
