@@ -1,0 +1,1 @@
+Changed: The orchestrator chat reads well in a terminal, the desktop app and on a phone: no tables, quiet routine steps, numbered owner questions with a recommendation and a reply hint, and the answer itself counts as the receipt.

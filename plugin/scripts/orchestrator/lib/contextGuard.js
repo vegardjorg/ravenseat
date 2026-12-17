@@ -485,7 +485,13 @@ const AFTER_COMPACT_CAPS = Object.freeze({
   now: AFTER_COMPACT_NOW_MAX,
   questions: 2_000,
   questionText: 400,
+  chat: 120,
 });
+/**
+ * COMMS-FORMAT-1 (owner 17.12): the chat format reminder, one line in the after-compact core. The queue skill's body
+ * is summarized away by compaction, so the hard rules come back here (the full text: skill-queue-details.md "Chat format").
+ */
+const CHAT_FORMAT_LINE = 'Chat format: silent on routine substeps; no tables; number questions 1..N with Rec and a Reply hint.';
 /** Room kept for the line that names the questions that did not fit (count and ids). */
 const AFTER_COMPACT_OVERFLOW_ROOM = 320;
 /** Task statuses that count as active in the after-compact text. */
@@ -696,7 +702,7 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   TOKEN-17, the core (built first, each part capped by AFTER_COMPACT_CAPS, never trimmed by a later part):
  *   `drain` (the stop or drain state), `active` (activeTasks; undefined = no line), `decide` (the next decision,
  *   ownerWait.decideLine), `owner` (the owner's last messages, compactRestore.ownerBlock), `away` (the away rule) and
- *   `rescue`, then the resume instruction and a pointer to the full state. The rules, `restore`, the questions (whole
+ *   `rescue`, then the resume instruction, the chat format line (CHAT_FORMAT_LINE) and a pointer to the full state. The rules, `restore`, the questions (whole
  *   entries; the rest by count and id), the "Now" part and the queue view each get their own cap after it, in that order.
  *   `handover` (HANDOVER-PRUNE-1) = queueHandover.handoverBlock: in the core right after the resume instruction, at most
  *   AFTER_COMPACT_HANDOVER_MAX; it replaces the active and unpushed lines. With it and no `now`, the resume step 1 points
@@ -751,7 +757,8 @@ function afterCompactText({
   const handoverMode = Boolean(block) && now === undefined;
   core.push(resumeText(mode, { handover: handoverMode }));
   if (block) core.push(block);
-  const cli = require('./projectRoot.js').cliCommand();
+  core.push(clip(CHAT_FORMAT_LINE, C.chat, '…'));
+  const cli =require('./projectRoot.js').cliCommand();
   core.push(
     `Full state: \`${cli} show\` (the queue), \`${cli} decide\` (every open decision with its choices), ` +
       (handoverMode ? `\`${cli} handover show\` (the rules and notes).` : `\`${cli} handover now\` (the note).`),
@@ -1163,6 +1170,7 @@ module.exports = {
   withoutWindDown,
   AFTER_COMPACT_MAX_DRAW,
   AFTER_COMPACT_CAPS,
+  CHAT_FORMAT_LINE,
   AFTER_COMPACT_HANDOVER_MAX,
   activeTasks,
   afterCompactText,

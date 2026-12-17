@@ -8,8 +8,8 @@
 - All waits on the owner and no agent runs: `ravenseat wait` in the background (exits when the owner acts on the
   board, or exit 11 for a track that never started or went silent; `ravenseat show` says what to do; no token cost).
 - Owner first: answer the owner before the next queue step; a stopped queue stays stopped. Reply in text; the step goes
-  in a new message (the hook misses text in the same message). No status text between tool calls or after
-  a notification that changes nothing; one line per merge (pulse tick: `SILENT`, one line, stop).
+  in a new message (the hook misses text in the same message). No tables in chat; silent on routine
+  substeps (pulse `SILENT`: stop); one merge line a round; numbered questions with `Rec:` and `Reply:`.
 - Docs in `docs/queue/`.
 
 ## Orchestrator rules

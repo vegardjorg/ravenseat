@@ -240,14 +240,19 @@ const OWNER_FIRST_LINE =
  * stamped after the owner's message, so the line was not in the file when the hook read it). The hook therefore cannot
  * tell "receipt, then tool call" from "tool call alone", and denies the first call for a message once either way. The
  * reason says so: a receipt already written in this message counts, so the call is repeated without writing it again.
+ *
+ * COMMS-FORMAT-1 (owner 17.12: 158 of 1,247 messages opened with an empty "Received"/"Got it"): the answer itself is
+ * the receipt. Only a reply that cannot answer yet gets one short line of what happens and when. OWNER FIRST (an
+ * answer before queue steps) is unchanged.
  */
 function ackReason(p, tool) {
   const quote = String(p.text || '').replace(/\s+/g, ' ').slice(0, 300);
   return (
     `OWNER ACK: the owner wrote at ${p.at} ("${quote}") and the transcript shows no receipt yet. If this message already` +
     ` has a line to the owner before ${tool || 'this tool call'}, it counts (the hook cannot see text from the current` +
-    ' message): do NOT write it again, just repeat the call. Otherwise write one line to the owner first: that the message' +
-    ' is received and what you do with it now (answer, or when). This reminder comes once per owner message.'
+    ' message): do NOT write it again, just repeat the call. Otherwise the answer itself is the receipt: answer the owner' +
+    ' with no separate line saying it was received; only when you cannot answer yet, write one short line of what happens' +
+    ' and when. This reminder comes once per owner message.'
   );
 }
 
@@ -273,7 +278,8 @@ function ackMode(value, env) {
 
 /** The receipt reminder of ack remind: one context line with the owner's message, given at prompt submit (no deny). */
 const ACK_REMIND_LINE =
-  'OWNER ACK (remind): this is a message from the owner. Start your answer with one line to the owner: that it is ' +
-  'received and what you do with it now (answer, or when). Write it once, before or with your first tool call.';
+  'OWNER ACK (remind): this is a message from the owner. The answer itself is the receipt: when you answer it in this ' +
+  'message, write no separate line saying it was received. Only when you cannot answer yet, start with one short line ' +
+  'of what happens and when, once, before or with your first tool call.';
 
 module.exports = { QUEUED_MAX_MS, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE, SAME_MESSAGE_LINE };
