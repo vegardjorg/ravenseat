@@ -1,7 +1,11 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 371,
+  "max": 372,
   "reasons": [
+    {
+      "file": "tests/orchestrator/__tests__/reentryFlow.test.ts",
+      "reason": "REENTRY-WIRE-TEST-1 (mission asks for a new E2E file): the re-entry wiring in cli/run.mjs (cmdResume's holder lookup and fill's reenterTasks with the alreadyNoted skip) runs only in a spawned queue.mjs against a real git repo with worktrees; parkReentry.js itself is unit tested"
+    },
     {
       "file": "tests/orchestrator/__tests__/queueMergeHold.test.ts",
       "reason": "MERGE-HOLD-1 (16.12): a new command (pause --merges) whose hold must stop merge and merge --batch with exit 15 while fill, start, receive and pulse-check go on, through ravenseat.mjs against a temporary repo; no existing E2E file covers pause. The other four E2E files of the 16.12 hotfixes were folded into existing ones (HF2 CI fix)"
