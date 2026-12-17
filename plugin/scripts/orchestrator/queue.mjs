@@ -203,6 +203,7 @@ if (command === 'init') {
   (await import('./cli/view.mjs')).cmdInfo();
 } else if (command === 'ask') {
   (await import('./cli/ask.mjs')).cmdAsk();
+} else if (command === 'diff') { (await import('./cli/diff.mjs')).cmdDiff();
 } else if (command === 'activeOnes') {
   (await import('./cli/view.mjs')).cmdActiveOnes();
 } else if (command === 'explain') {
