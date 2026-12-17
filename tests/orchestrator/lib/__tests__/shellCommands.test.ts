@@ -49,6 +49,15 @@ describe('quotes and backslashes inside a word', () => {
     const read = SC.commandList(`ravenseat resolve KS-S37 ${line.slice(2)}`);
     expect(read.commands.some((c: { t: string[] }) => c.t.includes('"triage-INSP-52 1, KS-S31.fixcap3 1'))).toBe(true);
   });
+  it('OWNER-LINE-LLM-1 (M3): an escaped quote inside double quotes hides no second command', () => {
+    const R = 'raven' + 'seat';
+    const names = (line: string) => SC.commandList(line).commands.map((c: { t: string[]; i0: number }) => c.t[c.i0]);
+    expect(names(`echo "\\"" ; ${R} decide Q-1 --by owner`)).toContain(R);
+    expect(names('echo "a\\" ; git push')).toContain('git');
+    expect(main('echo "a\\" ; git push --force origin main')?.decision).toBe('deny');
+    // Inside a substitution too.
+    expect(names(`x=$(echo "\\"" ; ${R} decide Q-1 --by owner)`)).toContain(R);
+  });
 });
 
 describe('a brace list', () => {

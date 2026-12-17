@@ -154,7 +154,8 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
       const grant = AA.overrideFinding(`${R} edit T-12 --add-files CLAUDE.md --by owner --owner-said "yes"`, wired(dir));
       expect(grant?.decision).toBe('ask');
       transcript(dir, [assistant('Apply the recommendations for Q-1?'), owner('yes', 'u-2')]);
-      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes"`, wired(dir))?.decision).toBe('ask');
+      // OWNER-LINE-LLM-1 (H1): --ids all is decide's own word: no dialog, the deny names --reading; nothing is spent.
+      expect(AA.overrideFinding(`${R} decide --apply-recommended --ids all --by owner --owner-said "yes"`, wired(dir))?.decision).toBe('deny');
       // Nothing was spent by those: the same yes still passes the one line owner call it answers.
       transcript(dir, [assistant('Approve T-12?'), owner('yes', 'u-3')]);
       expect(AA.overrideFinding(approve('T-12'), wired(dir))).toBeNull();

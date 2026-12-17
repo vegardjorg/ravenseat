@@ -85,6 +85,13 @@ function segments(command, escapes = false) {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote) {
+      // OWNER-LINE-LLM-1 (M3): in the POSIX reading a backslash inside double quotes escapes the next character, so
+      // `echo "\"" ; git push` is two commands, as bash reads it.
+      if (escapes && quote === '"' && c === '\\' && i + 1 < s.length) {
+        buf += c + s[i + 1];
+        i++;
+        continue;
+      }
       buf += c;
       if (c === quote) quote = null;
       continue;
@@ -740,6 +747,12 @@ function liftSubstitutions(s, escapes = false) {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote) {
+      // OWNER-LINE-LLM-1 (M3): in the POSIX reading a backslash inside double quotes escapes the next character (`\"`).
+      if (escapes && quote === '"' && c === '\\' && i + 1 < s.length) {
+        text += c + s[i + 1];
+        i++;
+        continue;
+      }
       text += c;
       if (c === quote) quote = null;
       continue;
