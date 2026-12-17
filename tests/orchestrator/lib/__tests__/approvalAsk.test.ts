@@ -2480,6 +2480,42 @@ describe('AUD-B3-5: owner lines that answer the way the owner writes them', () =
       });
     });
 
+    // Review r2 M1: only the first word (or the one quoted choice) after the label binds; never the because-part or a
+    // negated row.
+    it('takes only the first word after "Recommend:", never the because-part or a negated row', () => {
+      withDir((dir) => {
+        const L = 'as recommend';
+        const said = (cmd: string) => `${R} ${cmd} --by owner --owner-said "${L}"`;
+        transcript(dir, [assistant('X-1: the export. Recommend: yes, because no other task waits.'), owner(L, 'u-1')]);
+        expect(AA.overrideFinding(said('resolve X-1 --answer no'), wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(said('resolve X-1 --answer yes'), wired(dir))).toBeNull();
+        // (cancel is no owner-answer command, so no owner line ever passes it; approve and resume stand in for it here.)
+        transcript(dir, [assistant('X-1: the export. Recommend: park, because we can approve or resume later.'), owner(L, 'u-2')]);
+        expect(AA.overrideFinding(said('approve X-1'), wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(said('resume X-1'), wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(said('park X-1'), wired(dir))).toBeNull();
+        transcript(dir, [assistant('X-1: the export. I do not recommend approve.'), owner(L, 'u-3')]);
+        expect(AA.overrideFinding(said('approve X-1'), wired(dir))?.decision).toBe('deny');
+        // A negation earlier in the row, in another sentence, does not stop the binding.
+        transcript(dir, [assistant('X-1: the export is not ready. Recommend: park'), owner(L, 'u-4')]);
+        expect(AA.overrideFinding(said('park X-1'), wired(dir))).toBeNull();
+        // A quoted choice is the recommendation as a whole.
+        transcript(dir, [assistant('X-1: vendor? Recommend: "Vendor B", because it is cheaper.'), owner(L, 'u-5')]);
+        expect(AA.overrideFinding(said('resolve X-1 --answer "Vendor A"'), wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(said('resolve X-1 --answer "Vendor B"'), wired(dir))).toBeNull();
+      });
+    });
+
+    it('Norwegian: "Anbefaling: ja, fordi ..." binds ja, never nei', () => {
+      withDir((dir) => {
+        const L = 'som anbefalt';
+        const said = (cmd: string) => `${R} ${cmd} --by owner --owner-said "${L}"`;
+        transcript(dir, [assistant('X-1: eksporten. Anbefaling: ja, fordi nei ville stoppe den.'), owner(L, 'u-1')]);
+        expect(AA.overrideFinding(said('resolve X-1 --answer nei'), wired(dir))?.decision).toBe('deny');
+        expect(AA.overrideFinding(said('resolve X-1 --answer ja'), wired(dir))).toBeNull();
+      });
+    });
+
     it('fails closed: no recommendation in the text, words that match no item, or a quoted id', () => {
       withDir((dir) => {
         const L = 'Push chat window, as recommend';

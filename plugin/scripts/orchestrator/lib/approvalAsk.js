@@ -905,12 +905,11 @@ function recommendNamesCall(line, call) {
   if (verbs.length && !verbs.every((v) => v === c.name)) return false;
   // An id in inline code (`T-1`) is how a list names it, so it counts here; fenced blocks, block quotes and
   // double-quoted spans are still shown material (ownWords).
-  const asked = ownWords(
-    String(line.asked)
-      .replace(/```[\s\S]*?(?:```|$)/g, ' ')
-      .replace(/~~~[\s\S]*?(?:~~~|$)/g, ' ')
-      .replace(/`([^`\n]*)`/g, '$1'),
-  );
+  const plain = String(line.asked)
+    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+    .replace(/~~~[\s\S]*?(?:~~~|$)/g, ' ')
+    .replace(/`([^`\n]*)`/g, '$1');
+  const asked = ownWords(plain);
   if (!/recommend|anbefal/i.test(asked)) return false;
   const named = [...askedIds(asked, c.ids)];
   if (!named.includes(c.ids[0])) return false;
@@ -923,23 +922,39 @@ function recommendNamesCall(line, call) {
   });
   if (matching.length !== 1 || matching[0] !== c.ids[0]) return false;
   // Review M1: the call must be what was recommended for that id, not just any command on it.
-  const rec = recommendedFor(rows, c.ids[0]);
+  // Round 2: read from the rows with their quotes (a quoted choice is the recommendation), block quotes still dropped.
+  const rec = recommendedFor(plain.replace(/^[ \t]*>.*$/gm, ' ').split(/\r?\n/), c.ids[0]);
   return rec != null && callFollows(call, c, rec);
 }
 
+/** AUD-B3-5 review r2: a negation before "recommend" on its row ("I do not recommend approve"): that row binds nothing. */
+const RECOMMEND_NEGATION = /\b(?:not|don'?t|doesn'?t|never|ikke|aldri)\b/i;
+/** AUD-B3-5 review r2: the label and what follows it ("Recommend: yes", "I recommend park", "Anbefaling: ja"). */
+const RECOMMEND_LABEL = /\b(?:recommend(?:ed|ation|s)?|anbefal(?:t|er|ing)?)\b[ \t]*:?[ \t]*/gi;
+
 /**
- * AUD-B3-5 review M1: the words of what the assistant recommended for an id: the text after "recommend"/"anbefal" on
- * its own rows that name the id ("X-1: ... Recommend: park" gives park), as a word set; null when none says it.
+ * AUD-B3-5 review M1 (r1, r2): what the assistant recommended for an id, as a word set: on its own rows that name the id,
+ * ONLY the first word right after "Recommend:" / "I recommend" / "Anbefaling:", or the one quoted choice there
+ * (`Recommend: "Vendor B"`). The because-part never counts (it starts after the first word). A row with a negation
+ * before the label binds nothing, and two different recommendations for the id bind nothing. null: no binding (the
+ * call then falls back to the normal path).
  */
 function recommendedFor(rows, id) {
-  const out = new Set();
+  const found = new Set();
   for (const row of rows) {
     if (!lineTokens(row).has(id)) continue;
-    for (const m of row.matchAll(/\b(?:recommend(?:ed|ation|s)?|anbefal(?:t|er|ing)?)\b\s*:?\s*([^\n]*)/gi))
-      for (const t of lineTokens(m[1])) out.add(t);
+    for (const m of row.matchAll(RECOMMEND_LABEL)) {
+      // The clause before the label ("X-1 is not ready. Recommend: park" still binds park).
+      if (RECOMMEND_NEGATION.test(row.slice(0, m.index).split(/[.;!?]/).pop())) return null;
+      const rest = row.slice(m.index + m[0].length);
+      const quoted = /^["“]([^"”\n]+)["”]/.exec(rest);
+      const pick = quoted ? quoted[1] : (/^[^\s,.;:!?()]+/.exec(rest)?.[0] ?? '');
+      const key = [...lineTokens(pick)].join(' ');
+      if (key && key !== id) found.add(key);
+    }
   }
-  out.delete(id);
-  return out.size ? out : null;
+  if (found.size !== 1) return null;
+  return new Set([...found][0].split(' '));
 }
 
 /**
