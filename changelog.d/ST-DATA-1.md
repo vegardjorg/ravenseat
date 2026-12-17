@@ -1,0 +1,1 @@
+Fixed: Statistics now count owner interventions and reopens from the archived changelog, show the orchestrator's own cost per day and the 5-hour quota window, and leave tasks from clients that report no usage out of the cost figures.
