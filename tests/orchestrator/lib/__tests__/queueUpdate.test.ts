@@ -166,9 +166,13 @@ describe('notice and visible', () => {
   });
   it('a pinned copy (pin-local) gets the refresh from the newer copy, never claude plugin update ravenseat@ravenseat', () => {
     const refresh = 'node "C:/rs/plugin/scripts/orchestrator/ravenseat.mjs" pin-local --refresh';
-    const c = commands({ kind: 'pin-local', refresh });
-    expect(c).toEqual(['claude plugin marketplace update ravenseat', refresh, '/reload-plugins', 'ravenseat setup --settings']);
-    expect(c.join('\n')).not.toContain('claude plugin update ravenseat@ravenseat');
+    const update = 'claude plugin update ravenseat@ravenseat-my-app --scope local';
+    const c = commands({ kind: 'pin-local', refresh, update });
+    // B7-UPGRADE-HOOKS (audit 1.3): the local-scope update of Claude Code's cached copy comes before /reload-plugins.
+    expect(c).toEqual(['claude plugin marketplace update ravenseat', refresh, update, '/reload-plugins', 'ravenseat setup --settings']);
+    expect(c.join('\n')).not.toContain('claude plugin update ravenseat@ravenseat ');
+    // An older how without `update` still names the step, with a placeholder for the marketplace.
+    expect(commands({ kind: 'pin-local', refresh })[2]).toBe('claude plugin update ravenseat@<pinned marketplace> --scope local');
   });
   it('a user install (or nothing known) keeps today\'s steps', () => {
     for (const how of [null, undefined, { kind: 'user' }])

@@ -416,6 +416,11 @@
         return [
           { text: 'Get the new version: update the Ravenseat marketplace clone (or git pull in your own clone of the repo):', command: `claude plugin marketplace update ${MARKETPLACE}` },
           { text: 'From that newer copy, replace the pinned copy in this project (claude plugin update does not change it):', command: String(how.refresh) },
+          // B7-UPGRADE-HOOKS (audit 1.3): the refresh changes the folder, not Claude Code's cached copy of it.
+          {
+            text: 'Then update Claude Code\'s copy of the pinned plugin, in a terminal in this project:',
+            command: how.update ? String(how.update) : `claude plugin update ${PLUGIN}@<pinned marketplace> --scope local`,
+          },
           reload,
           setup,
         ];

@@ -56,6 +56,7 @@
 // The target is the project's main tree (lib/projectRoot.js), or --target.
 // =============================================================
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -361,6 +362,7 @@ export function refreshedLines(names, dry) {
  * @param {boolean} [o.ci]                  write the GitHub Actions template (never over an existing file)
  * @param {boolean} [o.hooks]               also merge the hooks into .claude/settings.json (vendored install only;
  *                                          a plugin has its own hooks/hooks.json)
+ * @param {string} [o.home]                 the user's home folder for the duplicate hook check (tests; os.homedir())
  * @param {(text: string) => string} [o.transformMd]  rewrites the Markdown on the way (install.mjs: ravenseat -> node form)
  */
 export function setupProject(o) {
@@ -530,6 +532,9 @@ export function setupProject(o) {
     }
   }
   log.notes.push(...mergeSettings(t, { dry: o.dry, keys: !!settings, local: settings === 'local', hooks: o.hooks }));
+  // 6a (B7-UPGRADE-HOOKS): in a plugin install, queue hooks left in the project's .claude settings by an earlier
+  // vendored install run next to the plugin's: --settings takes them out (removeLocalHookDuplicates).
+  if (settings && !o.hooks) log.notes.push(...removeLocalHookDuplicates(t, { dry: o.dry, home: o.home }));
 
   // 6b: the managed permission rules (PERM-5, lib/permissionSync.js), after the merge above, always in the personal
   // settings.local.json. Not for the vendored install: its rules would name `ravenseat`, which it does not run.
@@ -931,7 +936,8 @@ export function denyRecordFile(target) {
  * keep their place, ours are appended. Setup records the rules it added in denyRecordFile (like permissions-managed.json
  * for the allow rules), so a rule a later plugin no longer ships is taken out again; a rule the file already had is the
  * owner's, never recorded and never removed. A deny that is not a list is left alone with a note. Changes `existing`
- * (the settings object mergeSettings writes) only with o.keys; adds to `wanted` and `changes`.
+ * (the settings object mergeSettings writes) only with o.keys; adds to `wanted` and `changes`. Returns true when it
+ * changed `existing`.
  */
 function mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes) {
   const ship = Array.isArray(fresh.permissions?.deny) ? fresh.permissions.deny.filter((r) => typeof r === 'string') : [];
@@ -969,6 +975,7 @@ function mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes) {
     }
   }
   existing.permissions = { ...(own ?? {}), deny: next };
+  return true;
 }
 
 /**
@@ -1026,6 +1033,18 @@ export function removeRetiredHooks(hooks, hookKey, retired = RETIRED_HOOKS) {
 }
 
 /**
+ * Is a status line the queue's own (it runs scripts/orchestrator/statusline.mjs)? Backslashes count as slashes
+ * (B7-UPGRADE-HOOKS, audit 2.3): a Windows path made setup say "kept your own" while doctor warned about it forever.
+ */
+const isOurStatusLine = (s) => String(s?.command ?? '').replace(/\\/g, '/').includes('scripts/orchestrator/statusline.mjs');
+
+/** The status line command of the running plugin: its absolute path (a plugin cannot set the status line itself). */
+const pluginStatusCommand = () => `node "${path.join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split(path.sep).join('/')}"`;
+
+/** The matcher of a hook group as compared: none, '' and '*' all mean every tool or source. */
+const matcherKey = (m) => (m == null || m === '' || m === '*' ? '*' : String(m));
+
+/**
  * Merges settings.queue.json into <target>/.claude/settings.json: missing keys are added, existing values are kept, and
  * hooks (only with `hooks`) are added when the same command is not there yet. Without `keys` the keys are only listed.
  */
@@ -1060,7 +1079,7 @@ export function mergeSettings(target, o = {}) {
   // goes in .claude/settings.local.json (personal, not committed), and one left in settings.json by an earlier setup
   // moves there. A status line that is already ours (it runs scripts/orchestrator/statusline.mjs) is refreshed. Someone
   // else's is kept untouched (no subkeys merged into it).
-  const isOurs = (s) => String(s?.command ?? '').includes('scripts/orchestrator/statusline.mjs');
+  const isOurs = isOurStatusLine;
   if (fresh.statusLine && !o.hooks) {
     // In local mode the local file is `existing` itself, written once at the end.
     let local = inLocal ? existing : null;
@@ -1078,7 +1097,7 @@ export function mergeSettings(target, o = {}) {
     } else if ((shared !== undefined && !isOurs(shared)) || (own !== undefined && !isOurs(own))) {
       changes.push('statusLine: kept your own (the queue status line is scripts/orchestrator/statusline.mjs)');
     } else {
-      const command = `node "${path.join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split(path.sep).join('/')}"`;
+      const command = pluginStatusCommand();
       // In local mode the shared file is left as it is; the local status line wins over it.
       if (own?.command !== command || (!inLocal && shared !== undefined)) {
         wanted.push(`statusLine=${command} (in .claude/settings.local.json)`);
@@ -1107,7 +1126,10 @@ export function mergeSettings(target, o = {}) {
       }
     } else changes.push('statusLine: kept your own (the queue status line is scripts/orchestrator/statusline.mjs)');
   }
-  mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes);
+  // B7-UPGRADE-HOOKS (audit 2.2): whether this file must be written is a flag set where it changes, never read back
+  // from the wording of the notes (a guard timeout raise was printed but never written).
+  const denyChanged = mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes) === true;
+  let hooksChanged = false;
   for (const [key, val] of Object.entries(fresh)) {
     if (key.startsWith('_') || key.startsWith('$') || key === 'hooks' || key === 'statusLine' || key === 'permissions') continue; // comments; hooks below; permissions in mergeDeny
     // A key counts as set when this file or (local mode) the shared file sets it.
@@ -1148,23 +1170,51 @@ export function mergeSettings(target, o = {}) {
           h.command = 'node';
           h.args = [`\${CLAUDE_PROJECT_DIR}/scripts/orchestrator/${m[1]}`];
           changes.push(`hook made exec form: ${m[1]}`);
+          hooksChanged = true;
         }
     // HOOK-MERGE-2: hook entries a later plugin no longer ships are taken out (RETIRED_HOOKS), before the shipped ones
     // are added, so a re-matched hook (owner-first) gets its new group instead of counting as there.
-    changes.push(...removeRetiredHooks(existing.hooks, hookKey));
+    const retired = removeRetiredHooks(existing.hooks, hookKey);
+    if (retired.length) hooksChanged = true;
+    changes.push(...retired);
+    const isQueueHook = (h) => /^hook-[\w-]+\.mjs$/.test(hookKey(h));
     for (const [event, groups] of Object.entries(fresh.hooks ?? {})) {
       const list = (existing.hooks[event] = existing.hooks[event] ?? []);
       const there = keys(list);
       for (const g of groups) {
         const added = (g.hooks ?? []).filter((h) => !there.has(hookKey(h)));
+        // B7-UPGRADE-HOOKS (audit 2.2): a hook already there keeps the matcher it was written with, so a widened one
+        // (PowerShell|Monitor, NotebookEdit) never reached an older install. A group of only queue hooks that this
+        // shipped group also holds takes the shipped matcher; a group with the project's own hooks in it is kept.
+        const shipped = new Set((g.hooks ?? []).map(hookKey));
+        for (const eg of list) {
+          if (!eg || !Array.isArray(eg.hooks) || !eg.hooks.length || matcherKey(eg.matcher) === matcherKey(g.matcher)) continue;
+          if (!eg.hooks.some((h) => shipped.has(hookKey(h)) && isQueueHook(h))) continue;
+          if (!eg.hooks.every((h) => isQueueHook(h) && shipped.has(hookKey(h)))) {
+            changes.push(`hook ${event} matcher kept (${eg.matcher ?? '*'}; the group also holds hooks of your own; the plugin's is ${g.matcher ?? '*'})`);
+            continue;
+          }
+          changes.push(`hook ${event} matcher ${eg.matcher ?? '*'} to ${g.matcher ?? '*'}: ${eg.hooks.map(hookKey).join(', ')}`);
+          if (g.matcher === undefined) delete eg.matcher;
+          else eg.matcher = g.matcher;
+          hooksChanged = true;
+        }
         if (!added.length) continue;
         list.push({ ...g, hooks: added });
         changes.push(`hook ${event}: ${added.map(hookKey).join(', ')}`);
+        hooksChanged = true;
       }
     }
     // HOOK-TIMEOUT: an older install's 10 s guard timeout follows the 25 s budget (raise only, to 30 s); the read guard
     // too since HOOK-FAILCLOSED-1 (c).
-    for (const gs of Object.values(existing.hooks)) for (const g of gs ?? []) for (const h of g.hooks ?? []) if (/^hook-(?:push|write|read)-guard\.mjs$/.test(hookKey(h)) && typeof h.timeout === 'number' && h.timeout < 30) { changes.push(`guard timeout ${h.timeout} s to 30 s: ${hookKey(h)}`); h.timeout = 30; }
+    for (const gs of Object.values(existing.hooks))
+      for (const g of gs ?? [])
+        for (const h of g.hooks ?? [])
+          if (/^hook-(?:push|write|read)-guard\.mjs$/.test(hookKey(h)) && typeof h.timeout === 'number' && h.timeout < 30) {
+            changes.push(`guard timeout ${h.timeout} s to 30 s: ${hookKey(h)}`);
+            h.timeout = 30;
+            hooksChanged = true;
+          }
     // C2 (lib/hookFailure.js, guards.onHookFailure): the push and write guard's onFailure follows the project's setting,
     // also on an older install whose guard hooks have none. A config that does not read gives the default (block).
     const HF = require('./lib/hookFailure.js');
@@ -1175,9 +1225,12 @@ export function mergeSettings(target, o = {}) {
       // error-ignored: an unreadable queue.config.json keeps the safe default; doctor names the config itself
     }
     const failing = HF.applyOnFailure(existing.hooks, setting);
-    if (failing.length) changes.push(`hook onFailure ${HF.onFailureFor(setting)}: ${failing.join(', ')}`);
+    if (failing.length) {
+      changes.push(`hook onFailure ${HF.onFailureFor(setting)}: ${failing.join(', ')}`);
+      hooksChanged = true;
+    }
   }
-  const touched = (o.keys && wanted.length) || changes.some((c) => c.startsWith('hook') || c.startsWith('removed permissions.deny'));
+  const touched = (o.keys && wanted.length > 0) || hooksChanged || denyChanged;
   if (touched && !o.dry) {
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
     // Only the local status line changed: rewriting this file would change nothing but its line endings, and git would
@@ -1188,6 +1241,82 @@ export function mergeSettings(target, o = {}) {
       fs.writeFileSync(settingsPath, before?.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
   }
   return [`${fileName}: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
+}
+
+/** Is this setup.mjs the plugin's (its manifest two folders up), not a vendored copy in a project? */
+const runsFromPlugin = () => fs.existsSync(path.join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'));
+
+/** Writes a settings object back, keeping the file's line endings. */
+function writeSettingsFile(file, value) {
+  const next = JSON.stringify(value, null, 2) + '\n';
+  const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  fs.writeFileSync(file, before?.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
+}
+
+/**
+ * B7-UPGRADE-HOOKS (audit 1.1): in a plugin install, the queue hooks (scripts/orchestrator/hook-*.mjs) that the
+ * project's .claude/settings.json and .claude/settings.local.json still run from an earlier vendored install are taken
+ * out, so each hook runs once (from the plugin's hooks file). The project's own hooks stay. ~/.claude/settings.json is
+ * the user's file for every project, so it is only named, never changed. Only from the plugin (a vendored copy of this
+ * script keeps its hooks), and only from --settings. Returns the notes.
+ * Friction: none; it removes double runs. No setting: a duplicate is never wanted.
+ */
+export function removeLocalHookDuplicates(target, { dry = false, home = os.homedir() } = {}) {
+  if (!runsFromPlugin()) return [];
+  const SS = require('./lib/setupSources.js');
+  const notes = [];
+  const dups = SS.localHookDuplicates(target, home);
+  for (const where of ['.claude/settings.json', '.claude/settings.local.json']) {
+    if (!dups.some((d) => !d.user && d.where === where)) continue;
+    const file = path.join(target, ...where.split('/'));
+    let settings;
+    try {
+      settings = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    } catch (e) {
+      notes.push(`${where}: could not read it as JSON (${e.message}); local queue hooks not removed`);
+      continue;
+    }
+    const removed = SS.stripLocalHooks(settings);
+    if (!removed.length) continue;
+    if (!dry) writeSettingsFile(file, settings);
+    notes.push(`${where}: ${dry ? 'would remove' : 'removed'} local queue hook(s) the plugin already runs: ${removed.map((r) => `${r.event} ${r.script}`).join(', ')}`);
+  }
+  const user = dups.filter((d) => d.user);
+  if (user.length)
+    notes.push(`~/.claude/settings.json runs queue hook(s) the plugin already runs (${user.map((d) => `${d.event} ${d.script}`).join(', ')}), so they run twice; ` +
+      'setup does not change your user settings: remove those entries by hand');
+  return notes;
+}
+
+/**
+ * B7-UPGRADE-HOOKS (audit 2.3): --record also brings a stale queue status line (an older plugin's statusline.mjs path)
+ * in .claude/settings.local.json up to the running plugin, so the banner does not go away while the old one runs. Only
+ * the command changes; someone else's status line, or none, is left alone. One in the shared settings.json is named
+ * with setup --settings (which moves it to the personal file). Returns the notes.
+ */
+export function refreshStatusLine(target, { dry = false } = {}) {
+  if (!runsFromPlugin()) return [];
+  const notes = [];
+  const command = pluginStatusCommand();
+  for (const where of ['.claude/settings.local.json', '.claude/settings.json']) {
+    const file = path.join(target, ...where.split('/'));
+    let settings;
+    try {
+      settings = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    } catch {
+      continue; // error-ignored: no file (or a broken one) holds no status line to refresh; setup --settings names a broken one
+    }
+    const s = settings?.statusLine;
+    if (!isOurStatusLine(s) || s.command === command) continue;
+    if (where === '.claude/settings.json') {
+      notes.push(`${where}: the queue status line runs another plugin version; run ravenseat setup --settings (it moves it to .claude/settings.local.json)`);
+      continue;
+    }
+    settings.statusLine = { ...s, command };
+    if (!dry) writeSettingsFile(file, settings);
+    notes.push(`${where}: statusLine ${dry ? 'would be ' : ''}refreshed to ${command}`);
+  }
+  return notes;
 }
 
 /** The NOTE about copies that still differ from the plugin (the edited ones), with the --update fix (lib/projectFiles.js). */
@@ -1218,7 +1347,8 @@ if (isMain) {
     console.error('setup: --adopt-permissions goes with --settings (it changes the permission rules setup --settings writes): ravenseat setup --settings --adopt-permissions');
     process.exit(2);
   }
-  // --record (IN-13 #1): only the setup record (<dataFolder>/setup.json, recordSetupVersion), nothing else. The last step
+  // --record (IN-13 #1): only the setup record (<dataFolder>/setup.json, recordSetupVersion), the unedited copies and a
+  // stale queue status line (refreshStatusLine, B7-UPGRADE-HOOKS), nothing else. The last step
   // of /ravenseat:setup and the board's "Record setup" button run it, so a setup done in the chat counts and the
   // "not recorded" notice goes away without `--settings`, which could write the committed settings.json.
   // Friction: none; it writes one small file in the gitignored data folder. A setup flag, not a setting.
@@ -1241,6 +1371,9 @@ if (isMain) {
     console.log(`${flags.has('--dry') ? '[DRY] ' : ''}${note}`);
     // IN-21: the board's and the skill's last step also brings the unedited copies up to the plugin (refreshCopy).
     const recTarget = i >= 0 ? path.resolve(args[i + 1]) : PRr.roots().main;
+    // B7-UPGRADE-HOOKS (audit 2.3): the record hides the "setup needed" banner, so a stale queue status line is brought
+    // up to this plugin here too (only its command; nothing else in the settings files).
+    for (const l of refreshStatusLine(recTarget, { dry: flags.has('--dry') })) console.log(`  ${l}`);
     try {
       for (const l of refreshedLines(refreshCopies(recTarget, { dry: flags.has('--dry') }).refreshed, flags.has('--dry'))) console.log(`  ${l}`);
     } catch (e) {

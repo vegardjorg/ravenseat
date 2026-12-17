@@ -277,9 +277,13 @@ describe('the plugin install section', () => {
     const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: copy }, projectDir: f.project });
     const clonePlugin = path.join(f.dir, 'plugins', 'marketplaces', 'ravenseat', 'plugin');
     const refresh = `node "${path.join(clonePlugin, 'scripts', 'orchestrator', 'ravenseat.mjs')}" pin-local --refresh`;
-    expect(PI.updateHow(facts)).toEqual({ kind: 'pin-local', refresh });
+    const update = 'claude plugin update ravenseat@ravenseat-pinned --scope local';
+    expect(PI.updateHow(facts)).toEqual({ kind: 'pin-local', refresh, update });
     const cmd = PI.updateCommand(facts);
     expect(cmd).toContain(refresh);
+    // B7-UPGRADE-HOOKS (audit 1.3): after the refresh, Claude Code's cached copy is updated at local scope, then reload.
+    expect(cmd.indexOf(refresh)).toBeLessThan(cmd.indexOf(update));
+    expect(cmd.indexOf(update)).toBeLessThan(cmd.indexOf('/reload-plugins'));
     expect(cmd).not.toMatch(/^claude plugin update ravenseat@ravenseat/);
     expect(PI.pinnedUpdate(facts)).toBe(cmd);
   });
@@ -333,7 +337,38 @@ describe('the plugin install section', () => {
     writeJson(path.join(f.project, '.ravenseat', 'pin-local.json'), { version: '0.19.0', marketplace: 'ravenseat-pinned' });
     const facts = PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir, CLAUDE_PLUGIN_ROOT: copy }, projectDir: f.project });
     expect(facts.globalPlugin).toBeNull();
-    expect(PI.updateHow(facts)).toEqual({ kind: 'pin-local', refresh: 'node "<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs" pin-local --refresh' });
+    expect(PI.updateHow(facts)).toMatchObject({ kind: 'pin-local', refresh: 'node "<your Ravenseat clone>/plugin/scripts/orchestrator/ravenseat.mjs" pin-local --refresh' });
+  });
+
+  // B7-UPGRADE-HOOKS (audit 1.2): user, project and local installs of one version share one cache folder. The first
+  // entry with that path (the user install, or another project's) named the wrong scope in the update command.
+  it('installs on one cache path: the update command names the scope active here', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat', scope: 'project', version: '0.20.0', projectPath: path.join(os.tmpdir(), 'some-other-folder') },
+        { key: 'ravenseat@ravenseat', scope: 'project', version: '0.20.0', projectPath: 'HERE' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+    });
+    writeJson(path.join(f.project, '.claude', 'settings.json'), { enabledPlugins: { 'ravenseat@ravenseat': true } });
+    // One folder for all three, as Claude Code's cache keeps it.
+    const facts = f.facts('ravenseat@ravenseat:user');
+    expect(facts.installs.map((i: { installPath: string }) => i.installPath)).toEqual(Array(3).fill(f.paths['ravenseat@ravenseat:user']));
+    expect(facts.running.scope).toBe('project');
+    expect(PI.updateCommand(facts)).toBe('claude plugin update ravenseat@ravenseat --scope project, then /reload-plugins');
+  });
+
+  it('an unknown scope (managed) never counts as more specific than a known one', () => {
+    const f = fixture({
+      installs: [
+        { key: 'ravenseat@ravenseat', scope: 'user', version: '0.20.0' },
+        { key: 'ravenseat@ravenseat', scope: 'managed', version: '0.20.0', projectPath: 'HERE' },
+      ],
+      userEnabled: { 'ravenseat@ravenseat': true },
+    });
+    const facts = f.facts('ravenseat@ravenseat:user');
+    expect(facts.installs.find((i: { scope: string }) => i.scope === 'user').mark).toBe('active here');
   });
 
   // IN-4 item 1: setup's PRECHECK names the scope it runs from; from user scope one INFO line recommends project scope.

@@ -6,7 +6,8 @@
 // test that reaches the update command. The board logic re-exports all three, so its users keep working. File names
 // are left out of these comments on purpose: the test picker reads text, and a named file is an edge.
 //
-// No I/O here: the callers pass in the file check and the parsed settings. Tested through the board's re-export.
+// No I/O here, except localHookDuplicates (it reads the three settings files it names): the callers pass in the file
+// check and the parsed settings. Tested through the board's re-export and in setupSources.test.ts.
 // =============================================================
 
 const path = require('path');
@@ -35,7 +36,122 @@ const QUEUE_HOOKS = [
   { file: 'hook-session-end.mjs', events: ['SessionEnd'], what: 'session cost at session end' },
   // HOOK-MERGE-1: the context hook also records the thinking level (its former own hook is folded in).
   { file: 'hook-context.mjs', events: ['UserPromptSubmit'], what: 'context warning and thinking level' },
+  // B7-UPGRADE-HOOKS: the four hooks the plugin's hooks file ships that this list missed (audit finding 1.1).
+  { file: 'hook-owner-first.mjs', events: ['PreToolUse'], what: 'owner answers before the next queue step' },
+  { file: 'hook-dialog-alert.mjs', events: ['Notification', 'SessionEnd'], what: 'alert when a dialog waits' },
+  { file: 'hook-tool-trouble.mjs', events: ['PermissionDenied', 'PostToolUseFailure'], what: 'denied and failed tool calls' },
+  { file: 'hook-usage-limit.mjs', events: ['StopFailure'], what: 'usage limit stop' },
 ];
+
+/** A queue hook script named in a hook's command or args (shell or exec form, either slash). */
+const LOCAL_HOOK = /scripts[\\/]orchestrator[\\/](hook-[\w-]+\.mjs)/;
+
+/** The queue hook script one hook entry runs, or null. */
+function localHookScript(h) {
+  const line = [String(h?.command ?? ''), ...(Array.isArray(h?.args) ? h.args.map(String) : [])].join(' ');
+  return LOCAL_HOOK.exec(line)?.[1] ?? null;
+}
+
+/**
+ * B7-UPGRADE-HOOKS (audit 1.1): the queue hook entries in one parsed settings object, as { event, script, matcher }.
+ * In a plugin install these run next to the plugin's own hooks file, so every hook runs twice.
+ */
+function hookEntries(settings) {
+  const out = [];
+  for (const [event, groups] of Object.entries(settings?.hooks ?? {}))
+    for (const g of Array.isArray(groups) ? groups : [])
+      for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
+        const script = localHookScript(h);
+        if (script) out.push({ event, script, matcher: g.matcher ?? null });
+      }
+  return out;
+}
+
+/**
+ * Takes the queue hook entries (scripts/orchestrator/hook-*.mjs) out of a settings object, in place. The project's own
+ * hooks in the same group stay; a group or event left empty is dropped. Returns what was taken out ({ event, script }).
+ */
+function stripLocalHooks(settings) {
+  const removed = [];
+  const hooks = settings?.hooks;
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return removed;
+  for (const [event, groups] of Object.entries(hooks)) {
+    if (!Array.isArray(groups)) continue;
+    const kept = [];
+    let changed = false;
+    for (const g of groups) {
+      if (!g || !Array.isArray(g.hooks)) {
+        kept.push(g);
+        continue;
+      }
+      const out = g.hooks.filter((h) => {
+        const script = localHookScript(h);
+        if (script) removed.push({ event, script });
+        return !script;
+      });
+      if (out.length === g.hooks.length) kept.push(g);
+      else {
+        changed = true;
+        if (out.length) kept.push({ ...g, hooks: out });
+      }
+    }
+    if (!changed) continue;
+    if (kept.length) hooks[event] = kept;
+    else delete hooks[event];
+  }
+  if (removed.length && !Object.keys(hooks).length) delete settings.hooks;
+  return removed;
+}
+
+/** The settings files a plugin install's duplicates can sit in: [{ file, where, user }]. */
+function duplicateHookFiles(root, home) {
+  const files = [];
+  if (root) {
+    files.push({ file: path.join(root, '.claude', 'settings.json'), where: '.claude/settings.json', user: false });
+    files.push({ file: path.join(root, '.claude', 'settings.local.json'), where: '.claude/settings.local.json', user: false });
+  }
+  if (home) files.push({ file: path.join(home, '.claude', 'settings.json'), where: '~/.claude/settings.json', user: true });
+  return files;
+}
+
+/**
+ * B7-UPGRADE-HOOKS (audit 1.1): the queue hooks that local settings still run in a plugin install (a project moved from
+ * the vendored install to the plugin keeps them, so every hook ran twice while doctor said OK). Reads
+ * <root>/.claude/settings.json, <root>/.claude/settings.local.json and <home>/.claude/settings.json; a missing or
+ * unreadable file gives nothing. The one function here that reads files (the callers only need the answer).
+ * @returns {{ file: string, where: string, user: boolean, event: string, script: string, matcher: string|null }[]}
+ */
+function localHookDuplicates(root, home) {
+  const fs = require('fs');
+  const out = [];
+  for (const f of duplicateHookFiles(root, home)) {
+    let settings;
+    try {
+      settings = JSON.parse(fs.readFileSync(f.file, 'utf8').replace(/^﻿/, ''));
+    } catch {
+      continue; // error-ignored: a missing or broken file runs no hooks of ours here; doctor names a broken one elsewhere
+    }
+    for (const e of hookEntries(settings)) out.push({ ...f, ...e });
+  }
+  return out;
+}
+
+/**
+ * The doctor row for localHookDuplicates, or null when there are none: { message, fix } with the exact command.
+ * @param {string} cli the command name (ravenseat)
+ */
+function duplicateHooksWarning(root, home, cli = 'ravenseat') {
+  const dups = localHookDuplicates(root, home);
+  if (!dups.length) return null;
+  const list = [...new Set(dups.map((d) => `${d.where} ${d.event} ${d.script}`))].join(', ');
+  const user = dups.some((d) => d.user);
+  const project = dups.some((d) => !d.user);
+  const fix = [
+    project ? `${cli} setup --settings (removes them from the project's .claude settings files)` : null,
+    user ? 'remove the scripts/orchestrator/hook-*.mjs entries from ~/.claude/settings.json by hand' : null,
+  ].filter(Boolean).join('; ');
+  return { message: `local settings run queue hooks the plugin already runs, so they run twice: ${list}`, fix };
+}
 
 /**
  * Are the queue system's hooks set up? Reads `hooks.<event>` in .claude/settings.json and looks for entries where a
@@ -110,4 +226,4 @@ function setupSources(here, gitRoot, exists) {
   };
 }
 
-module.exports = { QUEUE_HOOKS, hooksCoverage, setupSources };
+module.exports = { QUEUE_HOOKS, hooksCoverage, setupSources, hookEntries, stripLocalHooks, localHookDuplicates, duplicateHooksWarning };
