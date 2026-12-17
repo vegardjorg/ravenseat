@@ -45,6 +45,48 @@ function renameAllowed() {
 // A comparison with a client id on either side, or a switch case on one (eslint-rules/client-name-checks.js).
 const { CLIENT_NAME_CHECKS } = require('./eslint-rules/client-name-checks.js');
 
+// LINT-GUARD-1 (owner 17.12): the two regressions of 17.12 fail at write time.
+// (1) A `detached: true` options object without windowsHide (FIXUSER-4 started a detached gates worker without the hidden
+// preload, and every child opened a console window). An object passed straight to hiddenStart(...) is skipped: hiddenStart
+// sets windowsHide itself. An object with a `path` field is a record (doneCheck's detached-HEAD worktree), not spawn
+// options, which name the folder `cwd`. no-restricted-syntax entries replace each other per file in flat config, so the
+// client-name block below repeats this one.
+const DETACHED_HIDE = {
+  selector:
+    "ObjectExpression:has(> Property[key.name='detached'][value.value=true])" +
+    ":not(:has(> Property[key.name='windowsHide'])):not(:has(> Property[key.name='path']))" +
+    ":not(CallExpression[callee.name='hiddenStart'] > ObjectExpression)" +
+    ":not(CallExpression[callee.property.name='hiddenStart'] > ObjectExpression)",
+  message:
+    'A detached start without windowsHide opens console windows on Windows: use hiddenStart(opts) from lib/hideWindows.cjs (it sets windowsHide and the preload env), or set windowsHide: true.',
+};
+// (2) vi.setConfig({ maxConcurrency }) above 3: each e2e test is a chain of node processes, 6 at once ran the machine out
+// of RAM. The parsed tests (.js/.mjs/.cjs) get the selector; the .ts tests have no parser here, so maxTestConcurrency
+// below reads their text.
+const MAX_TEST_CONCURRENCY = 3;
+const CONCURRENCY_MESSAGE = `At most ${MAX_TEST_CONCURRENCY} concurrent tests per file (RAM, owner 17.12): each e2e test is a chain of node processes.`;
+const TEST_CONCURRENCY = {
+  selector: `CallExpression[callee.property.name='setConfig'] Property[key.name='maxConcurrency'][value.value>${MAX_TEST_CONCURRENCY}]`,
+  message: CONCURRENCY_MESSAGE,
+};
+/** The .ts twin of TEST_CONCURRENCY: a setConfig({ ... maxConcurrency: N }) in the text, comment lines left out. */
+const maxTestConcurrency = {
+  meta: { type: 'problem', schema: [] },
+  create(context) {
+    return {
+      Program() {
+        const text = context.sourceCode.text.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, (l) => ' '.repeat(l.length));
+        for (const m of text.matchAll(/\bsetConfig\(\s*\{[^}]*?\bmaxConcurrency\s*:\s*(\d+)/g)) {
+          if (Number(m[1]) <= MAX_TEST_CONCURRENCY) continue;
+          const at = m.index + m[0].length - m[1].length;
+          context.report({ loc: context.sourceCode.getLocFromIndex(at), message: CONCURRENCY_MESSAGE });
+        }
+      },
+    };
+  },
+};
+const lintGuard = { meta: { name: 'lint-guard' }, rules: { 'max-test-concurrency': maxTestConcurrency } };
+
 const base = [
   // The gitignored folders too: agent worktrees under .claude/ are full repo copies, the rest is local work.
   { ignores: ['node_modules/**', '**/*.ts', 'coverage/**', '.claude/**', 'demo/**', 'media/**', 'plans/**', 'scripts/.queue/**'] },
@@ -108,12 +150,22 @@ const base = [
     plugins: { local },
     rules: { 'local/no-side-effect-in-exported-script': 'error' },
   },
+  // LINT-GUARD-1: a detached start hides its windows (DETACHED_HIDE above). Before the client-name block, which repeats it.
+  {
+    files: ['plugin/scripts/**/*.{js,mjs,cjs}', 'scripts/**/*.{js,mjs,cjs}'],
+    rules: { 'no-restricted-syntax': ['error', DETACHED_HIDE] },
+  },
   // The core never asks for the client name (was clientNameGate.test.ts): outside lib/clients/ no comparison with, or
   // switch case on, a client id. The core asks the adapter (lib/clients/index.js clientFor) for its capabilities.
   {
     files: ['plugin/scripts/orchestrator/**/*.{js,mjs}'],
     ignores: ['plugin/scripts/orchestrator/lib/clients/**', '**/__tests__/**'],
-    rules: { 'no-restricted-syntax': ['error', ...CLIENT_NAME_CHECKS] },
+    rules: { 'no-restricted-syntax': ['error', ...CLIENT_NAME_CHECKS, DETACHED_HIDE] },
+  },
+  // LINT-GUARD-1: at most 3 concurrent tests per file (TEST_CONCURRENCY above).
+  {
+    files: ['tests/**/*.{js,mjs,cjs}'],
+    rules: { 'no-restricted-syntax': ['error', TEST_CONCURRENCY] },
   },
   // A hook answers with one JSON object on stdout and the pulse with its lines: no child writes into them.
   {
@@ -126,4 +178,18 @@ const base = [
 // TEST-LEVEL-1: keep unit logic out of the E2E fork pool (eslint-rules/no-spawn-in-unit-tests.mjs). The rule is an ES
 // module (it reads UNIT_SIGNS from scripts/test-pools.mjs), and require() of an ES module throws on Node 20 and on 22
 // before 22.12 (engines is >=20), so it is loaded with import() and the config is a Promise, which ESLint 9 awaits.
-module.exports = import('./eslint-rules/no-spawn-in-unit-tests.mjs').then(({ configs }) => [...base, ...configs]);
+// LINT-GUARD-1: every .ts test comes back in, read as text (textParser, the recommended rules off as for the lib tests)
+// for the maxConcurrency check only.
+const tsTests = (textParser) => [
+  { ignores: ['!tests/**/*.ts'] },
+  {
+    files: ['tests/**/*.ts'],
+    languageOptions: { parser: textParser },
+    plugins: { 'lint-guard': lintGuard },
+    rules: {
+      ...Object.fromEntries(Object.keys(js.configs.recommended.rules).map((r) => [r, 'off'])),
+      'lint-guard/max-test-concurrency': 'error',
+    },
+  },
+];
+module.exports = import('./eslint-rules/no-spawn-in-unit-tests.mjs').then(({ configs, textParser }) => [...base, ...tsTests(textParser), ...configs]);
