@@ -164,14 +164,34 @@ function missionCodeFiles(text, exists, max = 3) {
 function roundRefText(promptText, read) {
   const prompt = String(promptText ?? '');
   if (!prompt) return '';
-  const m = /The findings to fix: (\S+)/.exec(prompt);
+  // AUD-B1-2 (12d): a quoted path ("..." or `...`) may hold spaces (a Windows user folder); a bare one ends at a space.
+  const m = /The findings to fix: (?:"([^"\n]+)"|`([^`\n]+)`|(\S+))/.exec(prompt);
   let findings = null;
   try {
-    findings = m ? read(m[1].replace(/[.,;:]+$/, '')) : null;
+    findings = m ? read(m[1] ?? m[2] ?? m[3].replace(/[.,;:]+$/, '')) : null;
   } catch {
     findings = null; // error-ignored: an unreadable findings file only loses its references
   }
   return [prompt, findings].filter((s) => typeof s === 'string' && s).join('\n');
+}
+
+/**
+ * AUD-B1-2 (12a): the mission text the pack reads (pure over `readMission`): a long mission is stored as a one-line
+ * path (<dataFolder>/mission/<id>.md), so the file's text when the reader gives one, else the field as it is.
+ * @param {unknown} mission the task's mission field
+ * @param {(m: string) => string | null} readMission lib/missionPath.js readMissionText with the caller's roots
+ * @returns {string | null}
+ */
+function missionBody(mission, readMission) {
+  if (typeof mission !== 'string' || !mission) return null;
+  if (mission.includes('\n')) return mission;
+  let text = null;
+  try {
+    text = readMission(mission);
+  } catch {
+    text = null; // error-ignored: an unreadable mission file leaves the field as the text, as before
+  }
+  return typeof text === 'string' && text ? text : mission;
 }
 
 /** The owned files, or (none owned) the mission's code files as navigation candidates only (pure). */
@@ -243,7 +263,7 @@ function exportNames(text, file) {
   const decl = new RegExp(
     `^\\s*export\\s+(?:declare\\s+)?(?:async\\s+)?(?:abstract\\s+)?(?:function\\*?|class|const|let|var|interface|type|enum)\\s+(${ID})`,
   );
-  const named = /^\s*export\s*(?:type\s*)?\{([^}]*)\}/;
+  const named = /^\s*export\s*(?:type\s*)?\{(.*)$/;
   const cjsBlock = /^\s*module\.exports\s*=\s*\{/;
   const cjsOne = new RegExp(`^\\s*(?:module\\.)?exports\\.(${ID})\\s*=`);
   for (let i = 0; i < lines.length; i++) {
@@ -252,11 +272,22 @@ function exportNames(text, file) {
     if ((m = decl.exec(line))) add(m[1], i + 1);
     else if (/^\s*export\s+default\b/.test(line)) add('default', i + 1);
     else if ((m = named.exec(line))) {
-      for (const part of m[1].split(',')) {
-        const words = part.trim().split(/\s+as\s+/);
-        const name = (words[1] ?? words[0]).trim();
-        if (new RegExp(`^${ID}$`).test(name)) add(name, i + 1);
+      // AUD-B1-2 (12g): a multi-line `export {` list runs to its closing brace; each name keeps its own line.
+      let j = i;
+      let body = m[1];
+      const parts = [];
+      for (;;) {
+        const close = body.indexOf('}');
+        for (const part of (close < 0 ? body : body.slice(0, close)).split(',')) parts.push({ part, line: j + 1 });
+        if (close >= 0 || j + 1 >= lines.length) break;
+        body = lines[++j];
       }
+      for (const { part, line: at } of parts) {
+        const words = part.replace(/\/\/.*$/, '').trim().split(/\s+as\s+/);
+        const name = (words[1] ?? words[0]).trim();
+        if (new RegExp(`^${ID}$`).test(name)) add(name, at);
+      }
+      i = j;
     } else if (cjsBlock.test(line)) {
       // Collect the block to its closing brace (depth 0), keeping the line of each top-level entry.
       let depth = 0;
@@ -344,12 +375,12 @@ function resolveRanked(from, spec, exists) {
   for (;;) {
     const joined = path.posix.normalize(path.posix.join(dir || '.', spec));
     if (!joined.startsWith('..')) {
-      for (const ext of RESOLVE_EXT) {
-        if (exists(joined + ext)) {
-          out.push({ path: joined + ext, parent: level > 0 });
-          break;
-        }
-      }
+      // AUD-B1-2 (12g): a TypeScript ESM import names the emitted `.js`; the source is the `.ts` beside it.
+      const swap = /\.([mc]?)js$/.exec(joined);
+      const tries = RESOLVE_EXT.map((ext) => joined + ext);
+      if (swap) tries.push(`${joined.slice(0, -swap[0].length)}.${swap[1]}ts`, ...(swap[1] ? [] : [`${joined.slice(0, -3)}.tsx`]));
+      const hit = tries.find((p) => exists(p));
+      if (hit) out.push({ path: hit, parent: level > 0 });
     }
     if (!dir) break;
     dir = dirOf(dir);
@@ -759,6 +790,8 @@ function buildPack(o) {
 const START_MAX_CHARS = 1100;
 // The mission's "about 12-15 lines": the whole block, the cut note included, never more than this many lines.
 const START_MAX_LINES = 15;
+// AUD-B1-2 (12b): at most this many Moved lines are checked and listed (the cap trims the block afterwards).
+const MAX_MOVED = 6;
 const lineClip = (s, n) => clip(String(s).trim().replace(/\s+/g, ' '), n);
 
 /** The `describe/it/test` title line (1-based line, title) of a test text that best fits `name`, or null (pure). */
@@ -826,7 +859,7 @@ function readyStartBlock(o) {
     const named = ex.filter((e) => new RegExp(`\\b${e.name.replace(/\$/g, '\\$')}\\b`).test(mission));
     // Every symbol the mission names (up to 3), else one: the first function, else the first export.
     const syms = named.length ? named.slice(0, 3) : [ex.find(isFn) ?? ex[0]].filter(Boolean);
-    if (!syms.length) continue;
+    // AUD-B1-2 (12c): a script or a default-only module has no symbol lines, but still gets its Test and Run lines.
     if (named.length > 3)
       put(`      +${named.length - 3} more symbols named in the mission, not shown: ${named.slice(3).map((e) => e.name).join(', ')}`, 99);
     const text = o.read(f) ?? '';
@@ -856,7 +889,7 @@ function readyStartBlock(o) {
     const t = fact.tests[0];
     if (t) {
       const tt = o.read(t);
-      const pick = tt ? pickTest(tt, sym.name) : null;
+      const pick = tt ? pickTest(tt, sym?.name ?? stemOf(f)) : null;
       const cand = fact.nameOnly?.includes(t) ? ' (name match only: a candidate)' : '';
       put(`Test  ${t}${pick ? `:${pick.line}  ${lineClip(pick.title, 70)}` : ''}${cand}`, 2);
       // Only real import statements (a string literal in a test body is not a helper).
@@ -877,14 +910,18 @@ function readyStartBlock(o) {
         2,
       );
   }
-  // Moved references: `file:line name` in the mission, checked against the current text of the same file.
+  // Moved references: `file:line name` in the mission, checked against the current text of the same file. AUD-B1-2
+  // (12b): the cap counts Moved lines, not the whole block (a long block checked only the first reference).
+  let movedCount = 0;
   for (const r of parseRefs(mission)) {
+    if (movedCount >= MAX_MOVED) break;
     const t = o.read(r.file);
     if (!t) continue;
     const m = resolveMoved(t, r.name, r.line);
     if (m.status === 'moved') out.push(`Moved ${r.file}:${r.line} ${r.name} -> :${m.line}`);
     else if (m.status === 'ambiguous') out.push(`Moved? ${r.file}:${r.line} ${r.name}: several matches at :${m.candidates.join(', :')}`);
-    if (out.length > 14) break;
+    else continue;
+    movedCount++;
   }
   if (o.packPath) out.push(`Map   ${o.packPath}`);
   const note = (n) => `+${n} more lines not shown (cap; the map has the rest)`;
@@ -1150,6 +1187,7 @@ module.exports = {
   parseRefs,
   missionCodeFiles,
   roundRefText,
+  missionBody,
   ownedOrCandidates,
   mainOnlyFiles,
   readyOutput,

@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Granting a plain file to a task after its plan review no longer makes fill ask for the review again; a protected file, a database grant or a file in a sensitive zone still asks.
 - `ravenseat xreview pack --scratchpad <dir> <id>` reads the task id, no longer the folder, when the flag comes first.
 - `catalog propose --from-answer` finds an owner answer that the archive pass moved to queue-archive.json.
+- The track start map now reads long missions stored as files, checks every moved reference, shows tests for scripts and default-only modules, and finds multi-line export lists and `.js` imports of TypeScript files.
 
 ### Hardened
 - Add and edit refuse a dependency on a parked task (or a chain to one) unless --reason says why, the fill diagnosis names such waits as blockers, and park lists the tasks that now wait on it.
