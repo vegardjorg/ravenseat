@@ -26,33 +26,13 @@ export const MAX_OUTPUT = 256 << 20;
 const PICK_SCAN_CHARS = 64 * 1024;
 
 /**
- * Ends a gate command and everything it started: its guard (lib/treeRun.js) and the command share one process group on
- * POSIX, and on Windows taskkill /T takes the tree.
- * AUD-B2-3 (claim 8a): once the guard has exited (exitCode or signalCode set; 'close' can come much later while a
- * grandchild holds the pipes), its pid may already belong to another process. Windows: no kill at all (taskkill /T /F on
- * a reused pid would end a stranger's tree; what is left of ours gets its pipes destroyed by the caller's grace timer).
- * POSIX: only the group signal, never the bare-pid fallback: a group id is not reused while a member of the group lives.
- */
-export function killTree(child) {
-  if (child.exitCode != null || child.signalCode != null) {
-    if (process.platform === 'win32') return;
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // error-ignored: the group is gone too
-    }
-    return;
-  }
-  TR.killTree(child.pid);
-}
-
-/**
- * The runShell of one gate run. `baseCommand(command)`: the command with its {base} filled (lib/deltaClass.js fillBase);
+ * The runShell of one gate run. `killTree(child)`: ends a command and everything it started (gates.mjs, AUD-B2-3 8a);
+ * `baseCommand(command)`: the command with its {base} filled (lib/deltaClass.js fillBase);
  * `envFor(command, { rowOut, timeoutMs, onPick })`: the command's environment; `runCwd()`: where the commands run;
  * `setRunningChild(child|null)`: the command running now, for the signal handlers; `slotProgress()`: the held slot's
  * progress note or null.
  */
-export function makeRunShell({ baseCommand, envFor, runCwd, setRunningChild, slotProgress }) {
+export function makeRunShell({ killTree, baseCommand, envFor, runCwd, setRunningChild, slotProgress }) {
   /**
    * Runs one shell command, with a time limit when `timeoutMs` is given. Resolves to { status, out, timedOut }.
    * Async, so the event loop stays free for the memory sampling and the signal handlers. GT-1: `onPick(pick)` is called

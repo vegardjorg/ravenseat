@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
-import { lines, logQuoted } from './output.mjs';
+import { lines } from './output.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -50,9 +50,10 @@ export function changedFiles({ git, cwd, K, option }) {
 
 /**
  * --precheck. Exit 0 green (or nothing to check), 1 red, 3 a check over its time budget, 2 setup error.
- * `changed()`: changedFiles of this run; `runShell`, `writeGateLog`, `logRun`: the run's own (gates.mjs).
+ * `changed()`: changedFiles of this run; `runShell`, `writeGateLog`, `logRun`: the run's own (gates.mjs);
+ * `logCommand(command, r)`: a command's output into the --log file, quoted (in gates.mjs, where a guard test reads it).
  */
-export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun }) {
+export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand }) {
   // The gate log files of the precheck commands that were not green, for the row and the red line.
   const precheckRedLogs = [];
   /** One precheck command: runShell, and the output in its gate log file and the --log file. */
@@ -60,7 +61,7 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     const r = await runShell(command, { timeoutMs });
     const own = writeGateLog(command, `exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}`, r.out);
     if (own && (r.status !== 0 || r.timedOut)) precheckRedLogs.push(own);
-    if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}) =====\n${logQuoted(r.out)}`);
+    logCommand(command, r);
     return r;
   };
   const P = require('../../lib/gatePrecheck.js');

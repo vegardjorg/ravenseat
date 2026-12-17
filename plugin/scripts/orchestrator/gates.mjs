@@ -158,7 +158,7 @@
 
 // SPLIT-GATES-1: this file is the entry point and the run's flow (the order of the waits, the commands, the verdict);
 // its parts live in cli/gates/: health.mjs (--health), precheck.mjs (--precheck, changedFiles), runner.mjs (one gate
-// command: runShell, killTree), gateLogs.mjs (DEVTEST-LOG-1), evidence.mjs (the evidence entry, external CI),
+// command: runShell), gateLogs.mjs (DEVTEST-LOG-1), evidence.mjs (the evidence entry, external CI),
 // flaky.mjs (the file and command reruns) and output.mjs (the pure text helpers).
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -175,7 +175,7 @@ import { makeGateLogs } from './cli/gates/gateLogs.mjs';
 import { healthMode } from './cli/gates/health.mjs';
 import { closingText, logQuoted, medianFullSec, progressMinuteMs, redDigestLines } from './cli/gates/output.mjs';
 import * as PRE from './cli/gates/precheck.mjs';
-import { killTree, makeRunShell } from './cli/gates/runner.mjs';
+import { makeRunShell } from './cli/gates/runner.mjs';
 
 const require = createRequire(import.meta.url);
 const { config } = require('./lib/queueConfig.js');
@@ -185,6 +185,28 @@ const TL = require('./lib/timeLogRows.js');
 const GF = require('./lib/gitFacts.js');
 const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
 const { timeLog } = require('./lib/queueConfig.js');
+const TR = require('./lib/treeRun.js');
+
+/**
+ * Ends a gate command and everything it started: its guard (lib/treeRun.js) and the command share one process group on
+ * POSIX, and on Windows taskkill /T takes the tree.
+ * AUD-B2-3 (claim 8a): once the guard has exited (exitCode or signalCode set; 'close' can come much later while a
+ * grandchild holds the pipes), its pid may already belong to another process. Windows: no kill at all (taskkill /T /F on
+ * a reused pid would end a stranger's tree; what is left of ours gets its pipes destroyed by the caller's grace timer).
+ * POSIX: only the group signal, never the bare-pid fallback: a group id is not reused while a member of the group lives.
+ */
+function killTree(child) {
+  if (child.exitCode != null || child.signalCode != null) {
+    if (process.platform === 'win32') return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // error-ignored: the group is gone too
+    }
+    return;
+  }
+  TR.killTree(child.pid);
+}
 
 const args = process.argv.slice(2);
 const quick = args.includes('--quick');
@@ -197,7 +219,7 @@ const delta = args.includes('--delta');
 /** A --delta run's base and class (set before the first command): { base, back, cls }. */
 let DELTA = null;
 // --health: read-only, runs no gate (cli/gates/health.mjs). Before the mode check and the gate queue: it needs no slot.
-if (args.includes('--health')) healthMode(args);
+if (args.includes('--health')) healthMode(args, { readTimeLog: () => require('./lib/timeLogArchive.js').readText(timeLog(), { from: null }) });
 if ([quick, full, precheck, delta].filter(Boolean).length !== 1) {
   // TOKEN-7: the right form in one line first (lib/cliHelp.js gatesUsageHint), then the full usage block.
   console.error(require('./lib/cliHelp.js').gatesUsageHint(args, require('./lib/projectRoot.js').cliCommand()));
@@ -845,6 +867,7 @@ function baseCommand(command) {
 // initialised (a temporal dead zone), while a function declaration and its properties are there from the start.
 function runShell(command, options) {
   runShell.made ??= makeRunShell({
+    killTree,
     baseCommand,
     runCwd: () => runCwd, // the gate folder, or the clean copy (lib/gateClean.js)
     // Hidden windows passed on to the gate command and its children (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
@@ -873,7 +896,9 @@ function noProgressMs() {
 
 /** --precheck (cli/gates/precheck.mjs). Exit 0 green (or nothing to check), 1 red, 3 a check over its time budget, 2 setup error. */
 function precheckMode() {
-  return PRE.precheckMode({ args, cwd, K, logFile, changed: changedFiles, runShell, writeGateLog, logRun });
+  // A precheck command's output in the --log file, quoted (RV-GWD r1, logQuoted).
+  const logCommand = (command, r) => logFile && fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}) =====\n${logQuoted(r.out)}`);
+  return PRE.precheckMode({ args, cwd, K, logFile, changed: changedFiles, runShell, writeGateLog, logRun, logCommand });
 }
 
 // ---- --quick / --full ---------------------------------------------------------------------------------------------------
@@ -1975,6 +2000,9 @@ const rerunRun = () => ({
   width,
   writeGateLog,
   logFile,
+  // A rerun's output in the --log file, quoted (RV-GWD r1, logQuoted); one writer per rerun kind, as before the split.
+  logFileRerun: (what, out) => logFile && fs.appendFileSync(logFile, `\n===== ${what} =====\n${logQuoted(out)}`),
+  logCommandRerun: (what, out) => logFile && fs.appendFileSync(logFile, `\n===== ${what} =====\n${logQuoted(out)}`),
   runCwd: () => runCwd,
   rerunState,
   changedFiles,

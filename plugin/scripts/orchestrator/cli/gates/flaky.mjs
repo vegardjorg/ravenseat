@@ -17,7 +17,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { logQuoted } from './output.mjs';
 
 const require = createRequire(import.meta.url);
 const { firstErrorLine, gateType, resultLine } = require('../../lib/orchestratorHelp.js');
@@ -101,11 +100,13 @@ function say(logFile, text) {
 
 /**
  * The file rerun of a red run (rf1, lib/trackFlaky.js filePlan): only the failing test files, once, on the same commit,
- * with a fresh budget. `plan`: FILE_PLAN with runs. `run`: the run's own parts and state (gates.mjs). Prints the result
+ * with a fresh budget. `plan`: FILE_PLAN with runs. `run`: the run's own parts and state (gates.mjs; its logFileRerun and
+ * logCommandRerun write a rerun's output into the --log file, quoted, and stay in gates.mjs, where a guard test reads
+ * every such write). Prints the result
  * lines and the verdict; gives back { ok, flakyGates, flakyFiles, stopped, red } for gates.mjs to apply.
  */
 export async function runFileRerun(plan, run) {
-  const { start, startSha, budgetSec, budgetSource, runShell, progressMs, stallMs, width, writeGateLog, logFile, runCwd, rerunState, changedFiles, skippedTail, addRerunSec } = run;
+  const { start, startSha, budgetSec, budgetSource, runShell, progressMs, stallMs, width, writeGateLog, logFile, logFileRerun, runCwd, rerunState, changedFiles, skippedTail, addRerunSec } = run;
   console.log(
     `FLAKY CHECK: running only the ${plan.files.length} red test file(s) once more on the same commit ` +
       `${String(startSha).slice(0, 12)}: ${TF.filesText(plan.files)}`,
@@ -132,7 +133,7 @@ export async function runFileRerun(plan, run) {
     );
     // The file rerun's log is its own; the command's first-run log stays the one the row and the red line name.
     writeGateLog(one.rerun, `rerun of ${one.command}, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s`, out);
-    if (logFile) fs.appendFileSync(logFile, `\n===== ${one.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
+    logFileRerun(`${one.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s)`, out);
   }
   const result = TF.fileOutcome({
     runs: plan.runs,
@@ -166,7 +167,7 @@ export async function runFileRerun(plan, run) {
  * command. Prints the result lines and the verdict; gives back { ok, flaky, rerunTimedOut } for gates.mjs to apply.
  */
 export async function runCommandRerun(commands, run) {
-  const { start, startSha, failedGates, budgetSec, budgetSource, runShell, progressMs, stallMs, width, writeGateLog, logFile, runCwd, rerunState, addRerunSec, noteFailing, noteZeroTests } = run;
+  const { start, startSha, failedGates, budgetSec, budgetSource, runShell, progressMs, stallMs, width, writeGateLog, logFile, logCommandRerun, runCwd, rerunState, addRerunSec, noteFailing, noteZeroTests } = run;
   console.log(
     `FLAKY CHECK: running the ${commands.length} red gate(s) once more on the same commit ` +
       `${String(startSha).slice(0, 12)}: ${commands.join(' ; ')}`,
@@ -203,8 +204,7 @@ export async function runCommandRerun(commands, run) {
     );
     // The rerun's log becomes the command's latest (a command still red is red on this run); the first run's file stays.
     writeGateLog(command, `rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s`, out);
-    if (logFile)
-      fs.appendFileSync(logFile, `\n===== ${command} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
+    logCommandRerun(`${command} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s)`, out);
   }
   const result = TF.outcome({
     first: { failed: failedGates, durationSec: firstSec },

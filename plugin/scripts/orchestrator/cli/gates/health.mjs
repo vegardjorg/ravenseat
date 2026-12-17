@@ -38,13 +38,14 @@ export function inspectionLines() {
 }
 
 /** --health: read-only, runs no gate (lib/gateHealth.js). Before the mode check and the gate queue: it needs no slot. */
-export function healthMode(args) {
-  const { config, timeLog } = require('../../lib/queueConfig.js');
+export function healthMode(args, { readTimeLog }) {
+  const { config } = require('../../lib/queueConfig.js');
   const GH = require('../../lib/gateHealth.js');
   let text = '';
   try {
-    // All the monthly archives (lib/timeLogArchive.js): "never red over 50 runs" needs the whole history.
-    text = require('../../lib/timeLogArchive.js').readText(timeLog(), { from: null });
+    // All the monthly archives: "never red over 50 runs" needs the whole history. `readTimeLog()`: gates.mjs's read
+    // (lib/timeLogArchive.js readText), kept there beside its one other read so a guard test can count them.
+    text = readTimeLog();
   } catch {
     text = ''; // no log yet
   }
