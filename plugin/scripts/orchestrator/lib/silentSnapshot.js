@@ -280,6 +280,7 @@ function shortPathWin(p) {
       encoding: 'utf8',
       timeout: 3000,
       windowsVerbatimArguments: true,
+      windowsHide: true,
     });
     const out = String(r.stdout ?? '').trim().split(/\r?\n/)[0];
     return r.status === 0 && out ? out : null;

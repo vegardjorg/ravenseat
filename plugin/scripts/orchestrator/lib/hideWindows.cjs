@@ -10,6 +10,7 @@
 //   installHideDefault(cp)  wraps spawn, spawnSync, execFile, execFileSync, exec, execSync and fork so a call without
 //                           windowsHide gets windowsHide: true. An explicit value (false included) is kept, and the
 //                           caller's options object is never changed (a copy is passed on). Installing twice wraps once.
+//                           On Windows a spawn or fork with detached: true also gets hiddenStart (WINHIDE-3).
 //   hiddenWindowsEnv(env)   a copy of env whose NODE_OPTIONS also loads the preload (hideWindowsPreload.cjs), so every
 //                           node process below a detached start installs the default too, children and grandchildren
 //                           alike. Only on Windows (the flag means nothing elsewhere, so other platforms get env as is),
@@ -72,17 +73,28 @@ const FORMS = {
 };
 
 /**
+ * WINHIDE-3: a detached spawn or fork has no console, so the options get hiddenStart (windowsHide plus the preload in
+ * its env) and nothing it starts opens a window either. a is the argument list after form(): its options are a copy.
+ */
+function hideDetached(a, platform) {
+  const i = a.findIndex((v, k) => k > 0 && isOptions(v));
+  if (i > 0 && a[i].detached === true) a[i] = hiddenStart(a[i], platform);
+  return a;
+}
+
+/**
  * Wraps the process calls of cp (node:child_process by default) so windowsHide defaults to true.
  * @param {object} [cp]
  * @returns {object} cp
  */
-function installHideDefault(cp = require('node:child_process')) {
+function installHideDefault(cp = require('node:child_process'), platform = process.platform) {
   let changed = false;
   for (const [name, form] of Object.entries(FORMS)) {
     const original = cp[name];
     if (typeof original !== 'function' || original[MARK]) continue;
+    const detachable = platform === 'win32' && (name === 'spawn' || name === 'fork');
     const wrapped = function (...a) {
-      return original.apply(this, form(a));
+      return original.apply(this, detachable ? hideDetached(form(a), platform) : form(a));
     };
     Object.defineProperty(wrapped, MARK, { value: true });
     cp[name] = wrapped;

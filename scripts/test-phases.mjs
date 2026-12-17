@@ -272,7 +272,7 @@ async function spawnPhase(name, { last = true, infraRerun = false, infraNote = n
   const t0 = Date.now();
   const env = { ...process.env, RAVENSEAT_TEST_RUN_OUT: out, RAVENSEAT_TEST_PHASE_OUT: causeOut };
   if (process.stdout.isTTY && env.FORCE_COLOR === undefined && env.NO_COLOR === undefined) env.FORCE_COLOR = '1';
-  const child = spawn(process.execPath, [SELF, '--phase', name], { cwd: ROOT, stdio: ['inherit', 'pipe', 'pipe'], env });
+  const child = spawn(process.execPath, [SELF, '--phase', name], { cwd: ROOT, stdio: ['inherit', 'pipe', 'pipe'], env, windowsHide: true });
   const filter = phaseOutput({ label: name === 'consistency' ? CONSISTENCY_LABEL : null });
   const lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
   lines.on('line', (l) => {
@@ -463,7 +463,7 @@ export function redteamScriptFiles(text = null) {
 /** `vitest run <args>` as before (a filtered or sharded run). Gives the exit code. */
 function plainVitest(args) {
   const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
-  return spawnSync(process.execPath, [bin, 'run', ...args], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+  return spawnSync(process.execPath, [bin, 'run', ...args], { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status ?? 1;
 }
 
 async function main(argv) {
@@ -476,7 +476,7 @@ async function main(argv) {
   if (argv.length === 1 && argv[0] === '--guards') {
     const g = runGuards();
     if (g !== 0) return g;
-    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit' }).status ?? 1 });
+    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status ?? 1 });
   }
   if (argv.length) return plainVitest(argv);
   const live = startLiveLog();
@@ -540,7 +540,7 @@ function pruneLiveLogs(dir) {
 function runGuards() {
   const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join('tests', 'guards', f));
   if (!files.length) return 1;
-  return spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+  return spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status ?? 1;
 }
 
 /**

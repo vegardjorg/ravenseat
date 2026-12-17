@@ -22,6 +22,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat cost` now reads a transcript over 300 MiB from the start of the time window instead of skipping it, so the orchestrator's long main session counts in Turns and tools, Waste and `--polls`, with one line naming each file read in part and the bytes read.
 - A fix round the pulse prepares for a merge conflict past the fix-round cap now starts, instead of resume asking the owner and the pulse logging AUTO REENTRY failed.
 - Receive gates, auto-batch merges and the stuck sweep no longer open empty console windows on Windows.
+- Background runs on Windows no longer open console windows from their child processes: every detached start passes the hidden-window setting on, and the last unhidden calls hide their window.
 
 ### Added
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.

@@ -82,7 +82,7 @@ const deny = (reason) => {
 // Works in the worktree we are in (cwd), not where the script lives: the script can be run from mainTree with
 // cwd in the worktree, and then it is the worktree that must be prepared.
 function git(...args) {
-  const r = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8' });
+  const r = spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', windowsHide: true });
   return { ok: r.status === 0, out: (r.stdout || '').trim(), error: (r.stderr || '').trim() };
 }
 
@@ -126,7 +126,7 @@ function makeLink(filePath, measure) {
         '-Command',
         `New-Item -ItemType Junction -Path ${ps(filePath)} -Target ${ps(measure)} | Out-Null`,
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', windowsHide: true },
     );
     return (r.stderr || '').trim();
   }
