@@ -55,7 +55,16 @@ function heldStep(reason) {
 
 const OWNER_SAID = 'record the answer with --owner-said "<their line>" on the same call';
 
-/** The owner question for the chat and how its answer is recorded, by the guard's rule. */
+/** The push family of guard rules (a push, a tag push, another branch's push). */
+const PUSH_FAMILY = /push|tag|branch/;
+
+/**
+ * PUSH-WORD-ONLY-1 (owner 17.12: "Dont recommend push"): the push family's held line asks nothing. A push waits for the
+ * owner's own word; a question about it would be a push suggestion in chat.
+ */
+const PUSH_HELD = 'A push waits for the owner\'s own word "push"; do not ask about it, go on with other work.';
+
+/** The owner question for the chat and how its answer is recorded, by the guard's rule (null for the push family). */
 function questionFor(rule) {
   const r = String(rule ?? '');
   if (r === 'time-budget')
@@ -65,8 +74,7 @@ function questionFor(rule) {
   if (r === 'deploy') return 'deploy this now?; record the answer with the same deploy run again after their yes, or the owner runs it in their own terminal';
   if (/^gh-|github/.test(r))
     return 'may I post this to GitHub?; record the answer with the owner running the command in their own terminal (a GitHub write never runs on a chat line)';
-  if (/push|tag|branch/.test(r))
-    return 'push this now?; record the answer with their "push" chat line, then the same push run again (push.chatWord)';
+  if (PUSH_FAMILY.test(r)) return null; // PUSH-WORD-ONLY-1: never a push question (held writes PUSH_HELD)
   if (/record-write|control-file/.test(r)) return `may I write this file?; ${OWNER_SAID}, or the owner makes the write`;
   return `may I run this held step?; ${OWNER_SAID}, or the owner runs it in their own terminal`;
 }
@@ -83,10 +91,12 @@ function held(decision, reason, { cfg, rule, env = process.env } = {}) {
   if (decision !== 'ask' || dialogOn(cfg, env)) return { decision, reason };
   const label = rule ? `Held (${rule})` : 'Held';
   // The no-dialog deny (approvals.dialog off): it keeps a dialog away from the owner, never a new refusal of a step.
+  const question = questionFor(rule);
+  if (question === null) return { decision: 'deny', reason: `${label}: ${heldStep(reason).replace(/\?/g, '.')} ${PUSH_HELD}` };
   return {
     decision: 'deny',
     reason:
-      `${label}: ${heldStep(reason)} Ask the owner in chat: ${questionFor(rule)}. Wait for the answer and never retry it ` +
+      `${label}: ${heldStep(reason)} Ask the owner in chat: ${question}. Wait for the answer and never retry it ` +
       'in a way that raises a dialog (approvals.dialog off).',
   };
 }

@@ -968,6 +968,25 @@ export function decideShell(p, ctx = {}) {
     // of it gets no push-branch question. The tracking deny and the secret question still run on what it sends; a
     // forced push or a delete of it is judged as before.
     proofBranches: mainSession && proofOn(k) ? ['batch/*'] : [],
+    // PUSH-WORD-ONLY-1: such a push needs the owner's "push" like the base (lib/pushBatch.js proofWordCheck); its use is
+    // recorded as the chat word's (chatLine, chatCommit below), so the CI-fix re-push cover holds for both.
+    proofWord: mainSession && proofOn(k)
+      ? () => {
+          let folder = null;
+          try {
+            folder = c.dataFolder();
+          } catch {
+            folder = null; // error-ignored: no folder, so proofWordCheck denies (fail closed)
+          }
+          const timeLog = process.env.QUEUE_TIME_LOG ?? (k.root && k.timeLog ? path.resolve(k.root, k.timeLog) : null);
+          const w = require('./lib/pushBatch.js').proofWordCheck({ cfg: k, transcript: p.transcript ?? null, folder, timeLog, cli: require('./lib/projectRoot.js').cliCommand() });
+          if (!w.deny && w.line && !chatLine) {
+            chatLine = w.line;
+            chatCommit = w.commit;
+          }
+          return w.deny;
+        }
+      : undefined,
     migrations: k.migrations,
     deployCommands: k.deployCommands,
     unreadCommand: require('./lib/shellCommands.js').unreadMode(k.guards?.unreadCommand),

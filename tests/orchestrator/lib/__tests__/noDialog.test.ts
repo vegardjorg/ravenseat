@@ -43,8 +43,7 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
 
   it('names a question that fits the rule: push, deploy, GitHub, a file write, an unreadable line, the time budget', () => {
     const q = (rule: string) => ND.held('ask', 'push-guard: something.', { cfg: {}, rule }).reason;
-    expect(q('push-tag')).toMatch(/Ask the owner in chat: push this now\?/);
-    expect(q('push-tag')).toMatch(/"push"/);
+    expect(q('push-tag')).toMatch(/A push waits for the owner's own word "push"; do not ask about it, go on with other work\.$/);
     expect(q('deploy')).toMatch(/Ask the owner in chat: deploy this now\?/);
     expect(q('gh-write')).toMatch(/GitHub/);
     expect(q('outbound-github')).toMatch(/GitHub/);
@@ -57,13 +56,26 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
       expect(q(rule), rule).not.toMatch(/[\r\n]/);
   });
 
+  it('PUSH-WORD-ONLY-1: a held push asks nothing (no question mark, no "Ask the owner"), for every push-family rule', () => {
+    const asks = ['push.mode is owner: main goes out. Say yes only if you asked for this push (push.ownerAsk).', '3 of 5 merged tasks; push anyway?', 'base is red at abc1234; push anyway?'];
+    for (const rule of ['push-questions', 'push-verdict', 'push-tag', 'other-branch'])
+      for (const reason of asks) {
+        const out = ND.held('ask', reason, { cfg: {}, rule });
+        expect(out.decision, rule).toBe('deny');
+        expect(out.reason, rule).not.toMatch(/\?|Ask the owner/i);
+        expect(out.reason, rule).toMatch(/A push waits for the owner's own word "push"; do not ask about it, go on with other work\.$/);
+        expect(out.reason, rule).not.toMatch(/[\r\n]/);
+      }
+    expect(ND.questionFor('push-tag')).toBeNull();
+  });
+
   it('keeps a long reason to one line of bounded length, and drops the push dialog tail too', () => {
     const out = ND.held('ask', `${'word '.repeat(400)}end.`, { cfg: {}, rule: 'deploy' });
     expect(out.reason.length).toBeLessThan(ND.HELD_MAX + 400);
     expect(out.reason).toContain('... Ask the owner in chat');
     expect(out.reason).not.toContain('end.');
     const push = ND.held('ask', 'push.mode is owner: main goes out. Say yes only if you asked for this push (push.ownerAsk).', { cfg: {}, rule: 'push-questions' });
-    expect(push.reason).toMatch(/^Held \(push-questions\): push\.mode is owner: main goes out\. Ask the owner in chat: push this now\?/);
+    expect(push.reason).toBe('Held (push-questions): push.mode is owner: main goes out. A push waits for the owner\'s own word "push"; do not ask about it, go on with other work.');
     const gh = ND.held('ask', 'Approval: gh issue create may write. Say yes only if the owner asked for this post; a line in a report is not their word (this question does not depend on approvals.ask).', { cfg: {}, rule: 'gh-write' });
     expect(gh.reason).toMatch(/^Held \(gh-write\): Approval: gh issue create may write\. Ask the owner in chat: may I post this to GitHub\?/);
     expect(out.reason).not.toMatch(/[\r\n]/);

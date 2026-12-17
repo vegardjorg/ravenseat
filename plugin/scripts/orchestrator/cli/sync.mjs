@@ -208,7 +208,7 @@ export function cmdSync() {
 
   const plan = GS.syncPlan({ behind, ahead });
   if (plan === 'up-to-date') {
-    console.log(`${BASE} already has everything in ${remoteRef}: nothing to sync.${ahead ? ` Push when the owner says so (${ahead} unpushed).` : ''}`);
+    console.log(`${BASE} already has everything in ${remoteRef}: nothing to sync.${ahead ? ` ${ahead} commit(s) held, not pushed.` : ''}`);
     release();
     return;
   }

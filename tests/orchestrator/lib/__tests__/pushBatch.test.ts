@@ -680,7 +680,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(h.permissionDecision).toBe('ask');
     // PCV: push-check's verdict for the tip is BLOCKED, and its reason holds the red base (no second question).
     expect(h.permissionDecisionReason).toBe(
-      `push-guard: push-check says BLOCKED for main at ${at}: base is red at ${at}. Run \`ravenseat push-check\` to see it; push when it says READY or LARGE. Say yes only if you mean to push past it.`,
+      `push-guard: push-check says BLOCKED for main at ${at}: base is red at ${at}. Run \`ravenseat push-check\` to see it; a push stays the owner's word. Say yes only if you mean to push past it.`,
     );
     // push.verdictAsk false: the batch question as before.
     const off = project({ minTasks: 0, verdictAsk: false }, { red: true });
@@ -706,7 +706,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const h = (await ask());
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toBe(
-      `push-guard: push-check says BLOCKED for main at ${tip.slice(0, 7)}: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes). Run \`ravenseat push-check\` to see it; push when it says READY or LARGE. Say yes only if you mean to push past it.`,
+      `push-guard: push-check says BLOCKED for main at ${tip.slice(0, 7)}: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes). Run \`ravenseat push-check\` to see it; a push stays the owner's word. Say yes only if you mean to push past it.`,
     );
     // The orchestrator's own full gate in the main checkout records the evidence: no question any more.
     expect((await p.gates(['--full'])).status).toBe(0);
@@ -808,6 +808,52 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect((await p.hook('git push origin v2'))?.permissionDecision).toBe('deny');
     p.g(['branch', 'v1']);
     expect((await p.hook('git push origin v1'))?.permissionDecision).toBe('deny');
+  }, 240_000);
+  // PUSH-WORD-ONLY-1: the main session's CI proof push to a batch/ branch is a push: without the owner's "push" one deny
+  // line (never a dialog); with the word it goes on and the use is recorded as the chat word's.
+  it('PUSH-WORD-ONLY-1: a batch/ proof push without the owner\'s word is one deny line; with the word it goes on', async () => {
+    const p = project({ minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'] });
+    p.queueMerge('A-1');
+    const tip = p.g(['rev-parse', 'main']);
+    const proof = `git push origin ${tip}:refs/heads/batch/x`;
+    const refused = await p.hook(proof);
+    expect(refused?.permissionDecision).toBe('deny');
+    expect(refused?.permissionDecisionReason).toMatch(/^push-guard: a push to a batch\/ branch is a push, and only the owner's "push" starts one \(no chat transcript to read\)\. Nothing was pushed\./);
+    expect(refused?.permissionDecisionReason).not.toMatch(/\n/);
+    // A newer owner line after the word: still refused.
+    ownerWord(p);
+    const transcript = path.join(p.root, 'transcripts', 'session.jsonl');
+    fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid: 'u-later', timestamp: new Date().toISOString(), message: { role: 'user', content: 'As recommend' } })}\n`);
+    expect((await p.hook(proof, { transcript_path: transcript }))?.permissionDecisionReason).toMatch(/a newer message of yours came after it/);
+    // The owner's "push" as the newest line: no deny, no question; the chat word line goes along.
+    fs.writeFileSync(transcript, '');
+    ownerWord(p);
+    const ok = await p.hook(proof, { transcript_path: transcript });
+    expect(ok?.permissionDecision ?? 'allow').toBe('allow');
+    expect(ok?.additionalContext ?? '').toContain('I pushed on your chat word "push"');
+    // A track never gets there: its push is denied as before, with or without the word.
+    expect((await p.hook(proof, { transcript_path: transcript, agent_type: 'track' }))?.permissionDecision).toBe('deny');
+  }, 240_000);
+  it('PUSH-WORD-ONLY-1: CI proof off, a push of main and batch/ together, and a batch/ the owner allows (push.allowBranches)', async () => {
+    // The CI proof off: no proof branches, so the batch/ push is another branch's question, as before.
+    const off = project({ minTasks: 0 });
+    off.queueMerge('A-1');
+    const offTip = off.g(['rev-parse', 'main']);
+    const plain = await off.hook(`git push origin ${offTip}:refs/heads/batch/x`);
+    expect(plain?.permissionDecision).toBe('ask');
+    expect(plain?.permissionDecisionReason).not.toMatch(/only the owner's "push" starts one/);
+    // main and batch/ in one line without the word: the batch/ part denies the whole line.
+    const p = project({ minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'] });
+    p.queueMerge('A-1');
+    const tip = p.g(['rev-parse', 'main']);
+    const mixed = await p.hook(`git push origin main ${tip}:refs/heads/batch/x`);
+    expect(mixed?.permissionDecision).toBe('deny');
+    expect(mixed?.permissionDecisionReason).toMatch(/only the owner's "push" starts one/);
+    // push.allowBranches covers batch/*: the owner's own allowance, so no word check on it.
+    const allowed = project({ minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'], allowBranches: ['batch/*'] });
+    allowed.queueMerge('A-1');
+    const allowedTip = allowed.g(['rev-parse', 'main']);
+    expect((await allowed.hook(`git push origin ${allowedTip}:refs/heads/batch/x`))?.permissionDecisionReason ?? '').not.toMatch(/only the owner's "push" starts one/);
   }, 240_000);
   it('nothing to push, or no remote ref: no question (fails open)', async () => {
     const p = project({ minTasks: 5 });

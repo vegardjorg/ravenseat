@@ -1856,6 +1856,12 @@ function assess(command, context = {}) {
         const others = named.filter((m) => !allowed.includes(m) && !tagsOnBase.some((x) => x.m === m));
         allowedPushes.push(...allowed);
         allowedSpecs.push(...specsOf(allowed));
+        // PUSH-WORD-ONLY-1: a proof push to a batch/ branch (proofBranches, not the owner's push.allowBranches) is a push:
+        // without the owner's "push" it is one deny line (context.proofWord, lib/pushBatch.js proofWordCheck), never a dialog.
+        for (const s of specsOf(allowed.filter((m) => allowedBranch(m, context.proofBranches) && !allowedBranch(m, context.allowBranches)))) {
+          const why = typeof context.proofWord === 'function' ? context.proofWord(s.src, s.name) : null;
+          if (why) findings.push({ decision: 'deny', rule: 'push-proof-word', reason: why });
+        }
         if (tagsOnBase.length && !others.length)
           findings.push({
             decision: 'ask', rule: 'push-tag', approval: true,
@@ -2328,9 +2334,9 @@ function firstBeforeBasePush(read, branch, baseBranch, pick) {
 function pushVerdictReason({ verdict, tip = null, base, cli = NAMES.CLI_NAME, why = null }) {
   const at = tip ? ` at ${String(tip).slice(0, 7)}` : '';
   if (!verdict)
-    return `push-check has no verdict for ${base}${at} (${why ?? 'the guard could not read it'}). Run \`${cli} push-check\` first; push when it says READY or LARGE.`;
+    return `push-check has no verdict for ${base}${at} (${why ?? 'the guard could not read it'}). Run \`${cli} push-check\` first to see the state; a push stays the owner's word.`;
   if (verdict.verdict !== 'BLOCKED') return null;
-  return `push-check says BLOCKED for ${base}${at}: ${verdict.reason}. Run \`${cli} push-check\` to see it; push when it says READY or LARGE.`;
+  return `push-check says BLOCKED for ${base}${at}: ${verdict.reason}. Run \`${cli} push-check\` to see it; a push stays the owner's word.`;
 }
 
 /**
