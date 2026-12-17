@@ -1,0 +1,1 @@
+Fixed: the track start map now reads long missions stored as files, checks every moved reference, shows tests for scripts and default-only modules, and finds multi-line export lists and `.js` imports of TypeScript files.
