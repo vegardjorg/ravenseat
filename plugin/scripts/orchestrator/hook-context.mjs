@@ -15,16 +15,16 @@
 //   - Sessions that are not the active orchestrator: STOP (400k) stops the message (decision: block).
 //   - The active orchestrator (cursor <dataFolder>/orchestrator.json is bound to this session, see below):
 //     WIND_DOWN (350k, the emergency brake) sets `windDown` in the cursor and asks the model to finish (intake, review,
-//     fix rounds, merge, set done) without starting new ones, update the running handover note
-//     <dataFolder>/handover-ongoing.md and ask the owner to compact now (ready-made /compact line). `queue.mjs
+//     fix rounds, merge, set done) without starting new ones, save what queue.json cannot show in handover.json
+//     (`handover rule|note`; the free-text note is retired) and ask the owner to compact now (ready-made /compact line). `queue.mjs
 //     next/start/fill` then refuses (exit 6) until the session is compacted. Hard stop only at STOP_ORCHESTRATOR (550k).
 //   - COMPACT (280k): the active orchestrator gets a proposal to compact (systemMessage with a ready-made
-//     /compact line the owner pastes in; the model cannot run /compact itself) and a reminder to update the note
-//     and finish the step it is in. No wind-down, and no fixed limit on the number of compactions: the cycle
+//     /compact line the owner pastes in; the model cannot run /compact itself) and a reminder to save new owner rules
+//     in handover.json and finish the step it is in. No wind-down, and no fixed limit on the number of compactions: the cycle
 //     starts again after every compaction. A new session is only an emergency measure.
 //     Why compaction over a new session: the token cost is about equal (both cost about one turn), while rotation
 //     costs the owner work and waiting, and the background agents belong to the session that started them (notices and
-//     fix rounds are lost on rotation). Everything important lives in files (queue.json, mission, track-result.md, the note), so a
+//     fix rounds are lost on rotation). Everything important lives in files (queue.json, mission, track-result.md, handover.json), so a
 //     compacted session is in practice a new session that keeps its agents. Quality safeguards: decisions written to file
 //     at once, focus in the /compact line, and the queue state and a resume instruction are added back by
 //     hook-after-compact.mjs (SessionStart, matcher compact).
