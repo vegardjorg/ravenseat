@@ -22,6 +22,9 @@
 // that writes: the fix task or the owner question, the CI verdict and the base health). JAM-2: an open CI red
 // (ci-health.json) is rechecked first with one gh read, and cleared (a write) when the newest run of each workflow is
 // green; while it stays open the verdict is BLOCKED with the CI line. --ci-recheck does only that recheck (the pulse).
+// PUSH-PROOF-CMD-1: when the next step is the CI proof push, one `git ls-remote --heads` (read-only) finds the next free
+// batch/<day>-<n>, and the Next line holds the one ready command and the --watch-ci follow-up. It is printed, never
+// run: --push (or any such flag) is refused.
 //
 // Use: node scripts/orchestrator/push-check.mjs [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
 //      node scripts/orchestrator/push-check.mjs --watch-ci <sha> [--interval <sec>] [--timeout <min>]
@@ -38,6 +41,7 @@
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const L = require('./lib/queueLogic.js');
@@ -56,6 +60,16 @@ if (process.argv.includes('--watch-ci') || process.argv.includes('--ci-recheck')
   // Both end with process.exit; the line after it only guards a module that returns.
   await import('./cli/ciWatch.mjs');
   process.exit(process.exitCode ?? 0);
+}
+// PUSH-PROOF-CMD-1: push-check prints the proof push command and never runs it. A push is the owner's word, said to the
+// main session; a flag here that pushed (or a "push word on record" it read) could be set by any agent. So a request to
+// push through push-check is refused, whoever asks.
+if (PB.asksToPush(process.argv.slice(2))) {
+  console.error(
+    'push-check: refused: push-check never pushes. It prints the one push command; the main session runs it only on ' +
+      "the owner's word, and the push guard checks it then. An agent never pushes.",
+  );
+  process.exit(1);
 }
 
 const K = config();
@@ -171,7 +185,43 @@ const CI_PROOF = PB.ciProofOn(K);
 const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null, ciProof: CI_PROOF });
 // FEEDBACK #68: the one next step (always on since SETTINGS-CUT-B): the gate command when only it is missing, or that the
 // owner's word overrides the batch size. It never runs a gate and never pushes.
-const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF, remote: K.remote || 'origin', base: K.baseBranch || 'main' });
+// PUSH-PROOF-CMD-1: when the next step is the CI proof push, the next free batch/<day>-<n> on the remote (one read-only
+// `git ls-remote --heads`, only then); an unreadable remote gives the placeholder, never a guessed name.
+const NOW = Date.now();
+const PROOF_DUE = verdict.verdict === 'BLOCKED' && CI_PROOF && !(fullGate === 'missing' && PROOF.deltaBase) && (fullGate === 'missing' || fullGate === 'red');
+const BATCH_NAME = PROOF_DUE ? PB.nextBatchName({ heads: PB.parseRemoteHeads(remoteHeads()), day: new Date(NOW).toISOString().slice(0, 10) }) : null;
+const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF, remote: K.remote || 'origin', base: K.baseBranch || 'main', now: NOW, tip: toSha, batchName: BATCH_NAME });
+const PROOF_PUSH = PROOF_DUE ? PB.proofPush({ now: NOW, remote: K.remote || 'origin', base: K.baseBranch || 'main', tip: toSha, batchName: BATCH_NAME }) : null;
+
+/**
+ * PUSH-PROOF-CMD-1: `git ls-remote --heads <remote> refs/heads/batch/*` (read-only: no fetch, no ref written), or null
+ * when it fails or takes over 15 s. Never a prompt: GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never (a stored login
+ * still works). QUEUE_REMOTE_HEADS (tests) names a file with that output instead; a missing file reads as unreadable.
+ */
+function remoteHeads() {
+  if (process.env.QUEUE_REMOTE_HEADS) {
+    try {
+      return fs.readFileSync(process.env.QUEUE_REMOTE_HEADS, 'utf8');
+    } catch {
+      return null; // error-ignored: no stand-in output is an unreadable remote (the placeholder name)
+    }
+  }
+  // A remote name git could read as an option (`--upload-pack=x`) is never passed: the placeholder instead.
+  const args = PB.lsRemoteArgs(K.remote || 'origin');
+  if (!args) return null;
+  try {
+    return execFileSync('git', args, {
+      cwd: process.env.QUEUE_GIT ?? K.root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 15_000,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+  } catch {
+    return null; // error-ignored: an unreadable remote gives the placeholder name, never a guess
+  }
+}
 // No CI config or no gates (lib/controls.js): said here too, since the orchestrator reads this before a push.
 const missingControls = require('./lib/controls.js').missing(K, K.root);
 // Dismissed for this project (`ravenseat controls dismiss`) while nothing new is missing: the fact stays as a quiet line.
@@ -247,6 +297,8 @@ if (AS_JSON) {
           verdict: verdict.verdict,
           reason: verdict.reason,
           ...(NEXT ? { next_step: NEXT } : {}),
+          // PUSH-PROOF-CMD-1: the CI proof push as data (never run here); free false = the remote was not read.
+          ...(PROOF_PUSH ? { proof_push: PROOF_PUSH } : {}),
         },
         controls_missing: missingControls,
         controls_dismissed: controlsDismissed,
