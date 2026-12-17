@@ -7,7 +7,7 @@
 // every time; a new session is only an emergency measure). The summary loses details and drifts more with every compaction.
 // This hook therefore adds the most fragile parts back as additionalContext, read from the source and not from the
 // summary:
-//   - the resume instruction: read the running handover note, `queue.mjs orchestrator pulse`, take in delivered tracks,
+//   - the resume instruction: read the handover block, `queue.mjs orchestrator pulse`, take in delivered tracks,
 //     `queue.mjs fill` and start what it lists, without waiting for the owner,
 //   - the queue view from `queue.mjs show` (short view: active ones, startable and counts),
 //   - open owner questions (queueLogic.questionOverview, the ones not resolved),
@@ -16,11 +16,11 @@
 //   - the handover block (HANDOVER-PRUNE-1, lib/queueHandover.js handoverBlock, at most 1,500 characters, right after
 //     the resume instruction): handover.json's rules and notes with its age (a warning when it is older than the newest
 //     merge or owner-log row) and the last round built from queue.json; unbound main sessions get the rules and notes,
-//   - the "Now" part of the old handover note (at most 40 lines) only while no handover.json exists,
+//   - never the retired free-text note handover-ongoing.md (HANDOVER-LOG-RETIRE-1: handover.json and queue.json only),
 //   - the "## Orchestrator rules" block of CLAUDE.queue.md, read at run time (one source; the skills are summarized away).
 // The text is built and trimmed (about 3k tokens) in lib/contextGuard.js (afterCompactText), with tests. TOKEN-17: the
 // stop or drain state, the active tasks, the next decision and the owner's last messages are a core with room reserved
-// first; the rules, the snapshot, the "Now" part, the other questions and the queue view each have their own cap. The
+// first; the rules, the snapshot, the other questions and the queue view each have their own cap. The
 // compaction forgets the quiet reminder records of this session only (ownerWait.forgetQuiet with the session id), and
 // the decide line counts as given only when it fitted in the text.
 //
@@ -136,23 +136,6 @@ function unpushed() {
   } catch {
     return null;
   }
-}
-
-/**
- * The "Now" part of the running handover note (lib/queueHandover.js), cut at 40 lines; null when the note has no
- * "## Now" section, undefined when there is no note. Only this part goes into the context: the whole note can be
- * thousands of lines, and the archive is read with grep when needed.
- */
-function handoverNow() {
-  // HANDOVER-PRUNE-1: once handover.json exists, the free-text note is no longer read.
-  if (fs.existsSync(path.join(QUEUE_FOLDER, require('./lib/queueHandover.js').HANDOVER_JSON))) return undefined;
-  let text;
-  try {
-    text = fs.readFileSync(path.join(QUEUE_FOLDER, 'handover-ongoing.md'), 'utf8');
-  } catch {
-    return undefined;
-  }
-  return require('./lib/queueHandover.js').nowPart(text, 40);
 }
 
 /**
@@ -300,7 +283,6 @@ async function main() {
     windDownRevoked: revoke.changed,
     mode: KV.compactMode(queue),
     g: KV.limits(process.env),
-    now: handoverNow(),
     // The "## Orchestrator rules" block, read now from its one source: the project's CLAUDE.queue.md (the file its
     // CLAUDE.md imports), else the plugin's own copy. Bound orchestrator only (the return above).
     ownerQuestions: K.ownerQuestions,

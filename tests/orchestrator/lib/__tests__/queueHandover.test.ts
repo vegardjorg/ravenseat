@@ -8,11 +8,12 @@
 // are the real ones.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'fs';
+import { execFileSync, spawnSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createRequire } from 'module';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 
@@ -187,6 +188,7 @@ const HJ = require('../../../../plugin/scripts/orchestrator/lib/queueHandover.js
   RULES_CAP: number;
   NOTES_CAP: number;
   ITEM_MAX: number;
+  RETIRED_LINE: string;
   normalizeHandover: (raw: unknown, now?: Date) => { data: HData; pruned: number };
   addItem: (d: HData, kind: string, text: string, o?: Record<string, unknown>) => { data?: HData; error?: string };
   dropItem: (d: HData, n: unknown) => { data?: HData; dropped?: Item; error?: string };
@@ -380,42 +382,41 @@ describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
       expect(run('show').out).toMatch(/1 rules, 1 notes\n1\. \[rule 2026-10-30\] push only on «push»\n2\. \[note 2026-10-30\] fresh/);
       expect(run('drop', '2').out).toMatch(/removed "fresh"/);
       expect(() => run('drop', '7')).toThrow(/No item 7/);
-      expect(run('archive').handled).toBe(false);
-      const legacy = run('now');
-      expect(legacy.handled).toBe(false);
-      expect(legacy.errors[0]).toMatch(/retired next release/);
+      // HANDOVER-LOG-RETIRE-1: the old free-text sub-commands are handled with one retired line, nothing written.
+      for (const sub of ['archive', 'now', 'write']) {
+        const legacy = run(sub, '--from', 'x.md');
+        expect(legacy.handled, sub).toBe(true);
+        expect(legacy.errors, sub).toEqual([]);
+        expect(legacy.out, sub).toBe(HJ.RETIRED_LINE);
+      }
+      expect(HJ.RETIRED_LINE).toMatch(/retired.*handover\.json/);
+      expect(HJ.RETIRED_LINE).not.toContain('\n');
     });
 
-    it('migrate: rules and notes into handover.json, the whole old note to the archive, the note retired; a second run adds nothing', () => {
-      // Fix round 2 (M4): a rule longer than 200 characters is cut in handover.json but kept whole in the archive.
+    it('migrate: rules and notes into handover.json; the old note is only read, never changed or archived', () => {
+      // Fix round 2 (M4): a rule longer than 200 characters is cut in handover.json; the whole text stays in the old note.
       const long = `keep this whole ${'L'.repeat(290)} END`;
-      writeFileSync(
-        join(folder, 'handover-ongoing.md'),
-        `# Note\n\n## Owner instructions to remember\n- push only on «push»\n- ${long}\n\n## Important\n- scratchpad C:/x\n\n## Log\n- 2020-01-05: old\n`,
-      );
+      const old = `# Note\n\n## Owner instructions to remember\n- push only on «push»\n- ${long}\n\n## Important\n- scratchpad C:/x\n\n## Log\n- 2020-01-05: old\n`;
+      writeFileSync(join(folder, 'handover-ongoing.md'), old);
       expect(run('migrate').out).toMatch(/2 rules and 1 notes read; handover.json has 2 rules, 1 notes/);
       const data = JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData;
       expect(data.rules[0].text).toBe('push only on «push»');
       expect(data.rules[1].text).toHaveLength(HJ.ITEM_MAX);
-      expect(readFileSync(join(folder, 'handover-ongoing.md'), 'utf8')).toMatch(/^# Handover note \(retired 2026-10-30/);
-      const archived = readFileSync(join(folder, 'handover-archive', '2026-10.md'), 'utf8');
-      expect(archived).toContain('- 2020-01-05: old');
-      expect(archived).toContain(`- ${long}\n`);
-      expect(archived).toContain('- push only on «push»');
-      writeFileSync(join(folder, 'handover-ongoing.md'), '## Owner instructions to remember\n- push only on «push»\n');
+      expect(readFileSync(join(folder, 'handover-ongoing.md'), 'utf8')).toBe(old);
+      expect(existsSync(join(folder, 'handover-archive'))).toBe(false);
+      // A second run adds nothing (the items are merged by text).
       run('migrate');
       expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(2);
     });
 
-    it('migrate on the retired stub adds nothing to the archive; over the soft cap it says what to drop', () => {
+    it('migrate on a retired stub adds nothing; over the soft cap it says what to drop; no old note is no error', () => {
+      expect(run('migrate').out).toMatch(/No old handover note to migrate/);
+      expect(existsSync(join(folder, 'handover.json'))).toBe(false);
       const bullets = Array.from({ length: HJ.RULES_CAP + 1 }, (_, i) => `- rule ${i}`).join('\n');
       writeFileSync(join(folder, 'handover-ongoing.md'), `# Note\n\n## Owner instructions to remember\n${bullets}\n`);
       expect(run('migrate').out).toMatch(/Over the soft cap: 13 rules \(soft cap 12\)\. Drop the old ones \(ravenseat handover show, then drop <n>\)/);
-      const archive = join(folder, 'handover-archive', '2026-10.md');
-      const once = readFileSync(archive, 'utf8');
-      const again = run('migrate');
-      expect(again.out).toMatch(/already retired/);
-      expect(readFileSync(archive, 'utf8')).toBe(once);
+      writeFileSync(join(folder, 'handover-ongoing.md'), '# Handover note (retired 2026-10-30: see handover.json and handover-archive/2026-10.md)\n');
+      expect(run('migrate').out).toMatch(/already retired/);
       expect((JSON.parse(readFileSync(join(folder, 'handover.json'), 'utf8')) as HData).rules).toHaveLength(HJ.RULES_CAP + 1);
     });
 
@@ -528,59 +529,24 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
-  it('--dry writes nothing', () => {
-    expect(ravenseat('archive', '--dry')).toMatch(/dry run.*2 entries/);
-    expect(existsSync(join(folder, 'handover-archive'))).toBe(false);
-    expect(readFileSync(note(), 'utf8')).toContain('old');
-  });
-
-  it('archive moves to handover-archive/<year-month>.md, and a second run moves nothing', () => {
-    expect(ravenseat('archive')).toMatch(/2 entries \(2 lines\) moved to handover-archive\/2020-01\.md/);
-    expect(readFileSync(note(), 'utf8')).toBe('# Note\n\n## Now\n- active: A\n');
-    const archived = readFileSync(join(folder, 'handover-archive', '2020-01.md'), 'utf8');
-    expect(archived).toMatch(/<!-- archived .* -->\n## Log\n- 2020-01-05: old\n- 2020-01-06: also old\n$/);
-    expect(ravenseat('archive')).toMatch(/0 entries/);
-    expect(readFileSync(join(folder, 'handover-archive', '2020-01.md'), 'utf8')).toBe(archived);
-  });
-
-  it('now prints only the "Now" part', () => {
-    expect(ravenseat('now').trim()).toBe('## Now\n- active: A');
-  });
-
-  // rest6 item 4: the note is written through the store (transaction(['handover'])), not by hand.
-  it('write --from replaces the note; --append adds to the end on a new line; leaves no journal', () => {
+  // HANDOVER-LOG-RETIRE-1: the free-text note is retired. archive, now and write (with or without --append) print one
+  // line that says so and exit 0; the old note on disk is left as it was, and no archive or journal is written.
+  it('archive, now and write print one retired line, exit 0, and leave the old note alone', () => {
+    const before = readFileSync(note(), 'utf8');
     const src = join(folder, 'new-note.md');
     writeFileSync(src, '# Note\n\n## Now\n- active: B\n');
-    expect(ravenseat('write', '--from', src)).toMatch(/handover write: .*replaced/);
-    expect(readFileSync(note(), 'utf8')).toBe('# Note\n\n## Now\n- active: B\n');
-    writeFileSync(src, '- 2026-12-02: merged B');
-    expect(ravenseat('write', '--from', src, '--append')).toMatch(/handover write: .*appended/);
-    expect(readFileSync(note(), 'utf8')).toBe('# Note\n\n## Now\n- active: B\n- 2026-12-02: merged B\n');
+    for (const args of [['archive'], ['archive', '--dry'], ['now'], ['write', '--from', src], ['write', '--from', src, '--append'], ['write']]) {
+      const out = ravenseat(...args);
+      expect(out.trim().split('\n'), args.join(' ')).toHaveLength(1);
+      expect(out, args.join(' ')).toMatch(/retired.*handover\.json/);
+    }
+    expect(readFileSync(note(), 'utf8')).toBe(before);
+    expect(existsSync(join(folder, 'handover-archive'))).toBe(false);
+    expect(existsSync(join(folder, 'handover.json'))).toBe(false);
     expect(existsSync(join(folder, '.journal')) ? readdirSync(join(folder, '.journal')).filter((n) => n.endsWith('.json')) : []).toEqual([]);
   });
 
-  it('write refuses a missing --from file and an empty one without --append, and changes nothing', () => {
-    const before = readFileSync(note(), 'utf8');
-    expect(() => ravenseat('write')).toThrow(/--from/);
-    expect(() => ravenseat('write', '--from', join(folder, 'missing.md'))).toThrow(/Could not read/);
-    const empty = join(folder, 'empty.md');
-    writeFileSync(empty, '  \n');
-    expect(() => ravenseat('write', '--from', empty)).toThrow(/empty/);
-    // --append with an empty file is refused too: nothing to add (fix round 1, finding 11).
-    expect(() => ravenseat('write', '--from', empty, '--append')).toThrow(/is empty\. Nothing was written/);
-    expect(readFileSync(note(), 'utf8')).toBe(before);
-  });
-
-  // Fix round 1, finding 11: the appended text starts on a line of its own when the note has no trailing newline.
-  it('write --append onto a note without a trailing newline starts a new line', () => {
-    writeFileSync(note(), '# Note\n\n## Now\n- active: A');
-    const src = join(folder, 'add.md');
-    writeFileSync(src, '- 2026-12-02: merged A\n');
-    expect(ravenseat('write', '--from', src, '--append')).toMatch(/appended.* 5 lines now/);
-    expect(readFileSync(note(), 'utf8')).toBe('# Note\n\n## Now\n- active: A\n- 2026-12-02: merged A\n');
-  });
-
-  it('hook-after-compact adds only the "Now" part, not the log', () => {
+  it('hook-after-compact never reads the old note: no "Now" part, no log, no pointer to it', () => {
     writeFileSync(join(folder, 'orchestrator.json'), JSON.stringify({ session_id: 's1' }));
     const out = execFileSync(process.execPath, [script('hook-after-compact.mjs')], {
       encoding: 'utf8',
@@ -588,10 +554,43 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
       env: env(),
     });
     const ctx = JSON.parse(out).hookSpecificOutput.additionalContext as string;
-    expect(ctx).toContain('"Now" part');
-    expect(ctx).toContain('handover archive');
-    expect(ctx).toContain('## Now\n- active: A');
+    expect(ctx).not.toContain('"Now" part');
+    expect(ctx).not.toContain('active: A');
     expect(ctx).not.toContain('2020-01-05');
+    expect(ctx).not.toContain('handover-ongoing');
+    expect(ctx).not.toMatch(/handover (archive|now|write)/);
+    expect(ctx).toContain('handover.json');
+  });
+
+  // Fix round 1 (reviewer-gap L): `handover` with no sub-command or an unknown one exits non-zero with one usage line.
+  it('handover with no sub-command or an unknown one exits non-zero with the usage line', () => {
+    for (const args of [[], ['bogus']]) {
+      const r = spawnSync(process.execPath, [script('queue.mjs'), 'handover', ...args], { encoding: 'utf8', env: env() });
+      expect(r.status, args.join(' ')).not.toBe(0);
+      expect(`${r.stdout}${r.stderr}`, args.join(' ')).toMatch(/Use: .*handover <rule "<text>"\|note "<text>" \[--until <date>\]\|drop <n>\|show\|migrate>/);
+      expect(existsSync(join(folder, 'handover.json'))).toBe(false);
+    }
+  });
+
+  // Fix round 1 (reviewer-tests M2): queue-takeover.mjs skips the retired note even when it is the newest handover-*.md.
+  it('takeover shows the older handover-<time>.md, never the newer retired handover-ongoing.md', () => {
+    const takeover = () => {
+      const r = spawnSync(process.execPath, [script('queue-takeover.mjs'), '--json'], { cwd: folder, encoding: 'utf8', env: env() });
+      expect(r.status, r.stderr).toBe(0);
+      return { out: r.stdout, picture: JSON.parse(r.stdout) as { handoverNote: { path: string } | null } };
+    };
+    seedQueue(folder);
+    writeFileSync(note(), '# Running handover note\n- RETIRED-NOTE-TEXT\n');
+    expect(takeover().picture.handoverNote).toBeNull();
+    const older = join(folder, 'handover-2026-01-01T10-00.md');
+    writeFileSync(older, '# Handover 2026-01-01\n- OLDER-HANDOVER-TEXT\n');
+    const t = Date.now() / 1000;
+    utimesSync(older, t - 3600, t - 3600);
+    utimesSync(note(), t, t);
+    const { out, picture } = takeover();
+    expect(picture.handoverNote?.path).toBe(older);
+    expect(out).not.toContain('handover-ongoing.md');
+    expect(out).not.toContain('RETIRED-NOTE-TEXT');
   });
 
   it('statusline.mjs (smoke test with a sample payload): one line, "-" for missing fields, quiet failure', () => {

@@ -2,7 +2,7 @@
 // cli/orchestrator.mjs: the orchestrator's session commands: compact, orchestrator (the pulse), handover and follow.
 //
 // compact (the compaction mode), orchestrator (is one active, the pulse with the delivery warning and the auto-accept),
-// handover (the two-part handover note, lib/queueHandover.js) and follow (the "Follow up" entries and their reports,
+// handover (handover.json, lib/queueHandover.js) and follow (the "Follow up" entries and their reports,
 // lib/queueFollow.js). followLines is also printed by show.
 //
 // Why a module: queue.mjs was one file of about 6,300 lines. It is now a thin entry point (the usage comment and the
@@ -17,7 +17,7 @@ import path from 'node:path';
 
 import {
   a, autoAcceptIn, autoAcceptRules, CONFIG, CLI, CURSOR, cut, die, edit, F, FOLDER, FOLLOW_FILE, FOLLOW_REPORTS, HO, KK,
-  KV, L, missionRef, ST, parallelWarning, positional, pulseCursor, read, readCursor, require, val, values, WIDTH, withLock, write,
+  KV, L, missionRef, parallelWarning, positional, pulseCursor, read, readCursor, require, val, values, WIDTH, withLock, write,
 } from './context.mjs';
 import { cloudPulseLines } from './cloudParts.mjs';
 import { deliveryWarning, findSilent, findSpinning, findWithoutAgent, loadSlotsLine, measureLoad } from './tracks.mjs';
@@ -73,97 +73,15 @@ function usageLimitLines() {
     : ['The usage limit has reset.'];
 }
 
-// ---- queue.mjs handover: the ongoing note in two parts ---------------------------------------------------------
+// ---- queue.mjs handover: handover.json (lib/queueHandover.js) ------------------------------------------------------
 /**
- * `handover archive [--dry]`, `handover now` and `handover write --from <file> [--append]`. The orchestrator writes the
- * note with `handover write` (rest6), through a store transaction on the note, so a write never lands past a commit of
- * the note that stopped part way; the archive writes the note and its month files in one store transaction
- * (lib/store/index.js), so a crash midway leaves the lines in exactly one place once the journal is finished. The rules
- * live in lib/queueHandover.js.
+ * `handover rule|note|drop|show|migrate`, all in lib/queueHandover.js handoverJsonCommand. HANDOVER-LOG-RETIRE-1: the
+ * free-text note (handover-ongoing.md) is retired, so `handover now|write|archive` print one retired line there and
+ * exit 0; no code here reads or writes the old note or handover-archive/.
  */
 export function handoverCommand() {
-  const sub = a[1];
-  const note = path.join(FOLDER, 'handover-ongoing.md');
   if (HO.handoverJsonCommand(a.slice(1), { folder: FOLDER, cli: CLI, withLock, die, config: CONFIG })) return;
-  if (sub === 'write') return handoverWrite();
-  if (sub !== 'archive' && sub !== 'now') die(`Use: ${CLI} handover <archive [--dry]|now|write --from <file> [--append]>`);
-  let text = '';
-  try {
-    text = fs.readFileSync(note, 'utf8');
-  } catch {
-    die(`Could not find ${note}`);
-  }
-  if (sub === 'now') {
-    const part = HO.nowPart(text);
-    if (part === null) die('The note has no "## Now" section.');
-    console.log(part);
-    return;
-  }
-  const dry = a.includes('--dry');
-  const now = new Date();
-  let r = HO.archive(text, now);
-  if (!dry) {
-    // One store transaction (step 7): the note and the month files change together or not at all, under the store lock,
-    // and a commit of them that stopped part way is finished first (the note is then read again inside it). Before, a
-    // crash after the appends left the lines in both files, and the next run appended them a second time.
-    // A journal it cannot finish now (store.journalRecover report) stops it with the way on, never a write past it.
-    try {
-      ST.openStore({ folder: FOLDER, journalRecover: CONFIG.store?.journalRecover }).transaction(['handover', 'handover-archive'], (tx) => {
-        text = tx.text('handover') ?? text;
-        r = HO.archive(text, now);
-        if (r.moved <= 0) return;
-        for (const m of Object.keys(r.archive)) tx.append('handover-archive', `${m}.md`, HO.archiveAddition(r.archive[m], now));
-        tx.put('handover', r.keep);
-      });
-    } catch (e) {
-      if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
-      throw e;
-    }
-  }
-  const months = Object.keys(r.archive).sort();
-  const before = text.replace(/\r\n/g, '\n').split('\n').length;
-  const after = r.keep.split('\n').length;
-  console.log(
-    `${dry ? '(dry run, nothing written) ' : ''}handover archive: ${r.moved} entries ` +
-      `(${r.movedLines} lines) ${dry ? 'would be moved' : 'moved'}` +
-      (months.length ? ` to handover-archive/${months.map((m) => `${m}.md`).join(', ')}` : '') +
-      `; the note ${before} -> ${after} lines; "Now" ${r.nowLines ?? '-'} lines (limit ${HO.NOW_MAX_LINES}).`,
-  );
-  for (const w of r.warnings) console.log(`WARNING: ${w}`);
-}
-/**
- * `handover write --from <file> [--append]`: the note replaced by the file's text, or the text added at the end on a
- * line of its own. One store transaction on the 'handover' family, so a commit of the note that stopped part way is
- * finished first, or (store.journalRecover report) the write refuses with the doctor --fix line. An empty file without
- * --append is refused: it would empty the note.
- */
-function handoverWrite() {
-  const from = val('--from');
-  const append = a.includes('--append');
-  // TOKEN-7: the usage error names the right form in one line (lib/cliHelp.js handoverWriteHint).
-  if (!from || from.startsWith('--')) die(require('./lib/cliHelp.js').handoverWriteHint(a.slice(2), CLI));
-  let add;
-  try {
-    add = fs.readFileSync(path.resolve(from), 'utf8');
-  } catch (e) {
-    die(`Could not read ${from} (${e?.code ?? e?.message ?? e}). Nothing was written.`);
-  }
-  if (!add.trim()) die(`${from} is empty${append ? '' : ': it would empty the note'}. Nothing was written.`);
-  const withEnd = (t) => (t.endsWith('\n') ? t : `${t}\n`);
-  let lines = 0;
-  try {
-    ST.openStore({ folder: FOLDER, journalRecover: CONFIG.store?.journalRecover }).transaction(['handover'], (tx) => {
-      const cur = tx.text('handover') ?? '';
-      const sep = cur && !cur.endsWith('\n') ? '\n' : '';
-      const next = append ? `${cur}${sep}${withEnd(add)}` : withEnd(add);
-      lines = next.replace(/\r\n/g, '\n').split('\n').length - 1;
-      tx.put('handover', next);
-    });
-  } catch (e) {
-    if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
-    throw e;
-  }
-  console.log(`handover write: the note ${append ? 'appended to' : 'replaced'} from ${from}; it has ${lines} lines now.`);
+  die(`Use: ${CLI} handover <rule "<text>"|note "<text>" [--until <date>]|drop <n>|show|migrate>`);
 }
 // ---- queue.mjs follow: the "Follow up" entries in <dataFolder>/follow.json under the queue's lock ------------------
 // (FOLLOW_FILE and FOLLOW_REPORTS are defined at the top with the other paths: the dispatch above runs before this line.)

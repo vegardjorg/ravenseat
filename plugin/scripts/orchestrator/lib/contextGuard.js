@@ -20,8 +20,9 @@
 //   - Mode: `queue.mjs compact auto|manual` sets limits.autocompact in queue.json (compactMode). Manual: a notice
 //     with a ready /compact line. Auto: Claude Code compacts by itself (autoCompactEnabled on, window 300k), and the queue
 //     resumes automatically; the line is only a fallback. The mode is shown in the hook messages and on the board.
-//   - The handover note is ongoing (HANDOVER_NOTE): the orchestrator keeps it updated after each merge and
-//     each decision from the owner, so both compaction and any emergency rotation are cheap.
+//   - The handover is <dataFolder>/handover.json (owner rules and short-lived notes, `handover rule|note`) plus the last
+//     round built from queue.json; the free-text note handover-ongoing.md is retired (HANDOVER-LOG-RETIRE-1), so no
+//     message here asks the orchestrator to keep a note updated.
 // "continue:" at the start of the message always gets through.
 //
 // System messages are NEVER stopped: Claude Code runs the UserPromptSubmit hook also for messages queued without
@@ -208,20 +209,18 @@ function countCompactions(text) {
 }
 
 /**
- * The ongoing handover note: one fixed file in the data folder (config().dataFolder, relative to the root) that the
- * orchestrator keeps updated after each merge and each decision from the owner. The name fits the pattern `handover-*.md`
- * that queue-takeover.mjs shows at the top (newest by mtime).
+ * HANDOVER-LOG-RETIRE-1: what the hook messages ask the orchestrator to save before a compaction. The queue state and
+ * the last round come back from queue.json by themselves, so only what queue.json cannot show is saved, in
+ * handover.json.
  */
-function notePath() {
-  let folder = 'scripts/.queue';
-  try {
-    folder = String(require('./queueConfig.js').config().dataFolder || folder);
-  } catch {
-    // no config: the default folder
-  }
-  return `${folder.replace(/\\/g, '/').replace(/\/+$/, '')}/handover-ongoing.md`;
+function handoverSave() {
+  const ravenseat = require('./projectRoot.js').cliCommand();
+  return (
+    `Save a new owner instruction to remember with \`${ravenseat} handover rule "<text>"\` and a short-lived item queue.json ` +
+    `cannot show (scratchpad path, a promise to the owner) with \`${ravenseat} handover note "<text>" --until <date>\` ` +
+    '(handover.json)'
+  );
 }
-const HANDOVER_NOTE = notePath();
 
 /**
  * The line the owner pastes (the model cannot run /compact itself). Plain: the PreCompact hook adds COMPACT_FOCUS, a
@@ -265,8 +264,8 @@ const COMPACT_FOCUS = [
   '3. Done versus verified: which tests or checks ran on which sha, with the result; known flaky ones.',
   '4. Changes not committed, not pushed or not merged.',
   '5. Your last message to the user and any open question, with your recommendation.',
-  '6. Session state (branch, failing tests, worktrees) goes to the handover note, never into memory.',
-  'Shorten to a path or one line: file contents, tool output, dead ends, and anything re-read from disk after compaction (CLAUDE.md, memory, handover note, queue file).',
+  '6. Session state (branch, failing tests, worktrees) stays in the project files, never in memory.',
+  'Shorten to a path or one line: file contents, tool output, dead ends, and anything re-read from disk after compaction (CLAUDE.md, memory, handover.json, queue file).',
 ].join('\n');
 
 /**
@@ -340,13 +339,13 @@ const block = (reason) => client().hooks.block(reason);
  * notice. It follows the compact mode (`ravenseat compact auto|manual`), so it has no setting of its own.
  */
 const AUTO_SILENT =
-  'Automatic compaction: say nothing to the owner about it, context size, the handover note or a new session; ' +
+  'Automatic compaction: say nothing to the owner about it, context size, the handover or a new session; ' +
   'just go on with the work.';
 
 function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 'manual' }) {
   if (b.action === 'none') return null;
   const auto = mode === 'auto';
-  const note = HANDOVER_NOTE;
+  const save = handoverSave();
   const lastResort =
     'A new session (/queue in a new window) is only a last resort if the session has hung or is broken.';
   if (b.action === 'compact') {
@@ -364,12 +363,10 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
       ...promptContext(
         auto
           ? `[hook-context] COMPACT (about ${k(n)} tokens, mode automatic): Claude Code compacts the session by ` +
-            `itself. Update the handover note ${note} now (active tracks, review packages, open owner questions, ` +
-            'owner decisions, scratchpad path, next command), so resuming afterwards is cheap. Continue normal ' +
+            `itself. ${save}; the active tracks and the last round come back from queue.json. Continue normal ` +
             `work; after the compaction hook-after-compact.mjs gives a resume instruction. ${AUTO_SILENT}`
           : `[hook-context] COMPACT (about ${k(n)} tokens, mode manual): the owner has been asked to compact the session with ` +
-            '/compact (you cannot run /compact yourself). Update the handover note ' +
-            `${note} now, finish the step you are on (receive, merge, set done) and do not start long new ` +
+            `/compact (you cannot run /compact yourself). ${save}. Finish the step you are on (receive, merge, set done) and do not start long new ` +
             'operations midway. After the compaction hook-after-compact.mjs adds the queue state and a ' +
             'resume instruction. No wind-down; running agents still report to this session.',
       ),
@@ -381,7 +378,7 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
         ? `The conversation is at about ${k(n)} tokens (stop at ${k(b.limit ?? g.stopOrchestrator)}). Each message now costs ` +
           'almost three times as much as after a compaction. Compact the orchestrator session now with the line below ' +
           `(it keeps the running agents). ${lastResort} To send the message anyway, for example to ask for ` +
-          `an updated handover note, start it with "continue:".\n${COMPACT_COMMAND}`
+          `a handover rule, start it with "continue:".\n${COMPACT_COMMAND}`
         : `The conversation is at about ${k(n)} tokens (stop at ${k(b.limit ?? g.stop)}). Each message now costs ` +
           'almost three times as much as after a compaction. Compact the chat now with the line below; the project ' +
           'state lives outside the chat and the compaction keeps the open work. To send the message anyway, start it ' +
@@ -401,21 +398,20 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
         fresh
           ? `[hook-context] WIND_DOWN (about ${k(n)} tokens). From now on: start NO new tasks (ravenseat next/start/fill ` +
             'refuses with exit 6). Allowed: receive delivered tracks (receive), review, fix rounds for already started ' +
-            'tasks, merge, db push/deploy for what is merged, set done, resolve. Update the ' +
-            `handover note ${note} (active tasks with branch/worktree/prompt, review packages and reviewers, ` +
-            'open owner questions, scratchpad path, next command), and ask the owner to compact now with the /compact line. ' +
+            `tasks, merge, db push/deploy for what is merged, set done, resolve. ${save}, ` +
+            'and ask the owner to compact now with the /compact line. ' +
             `The wind-down is lifted after the compaction. Hard stop at ${k(g.stopOrchestrator)}.`
           : `[hook-context] Wind-down in progress (about ${k(n)} tokens, hard stop at ${k(g.stopOrchestrator)}): no new ones ` +
-            `start; finish receive, review and merge, keep ${note} updated, keep answers short. ` +
+            'start; finish receive, review and merge, keep answers short. ' +
             'The wind-down is lifted once the owner has compacted.',
       ),
     };
   }
-  // IN-20 FL-7: the orchestrator in auto mode: no owner text, only the model's reminder to keep the note and stay silent.
+  // IN-20 FL-7: the orchestrator in auto mode: no owner text, only the model's reminder to stay short and silent.
+  // HANDOVER-LOG-RETIRE-1: no note to keep updated; an owner instruction goes to handover.json when it is given.
   if (orchestrator && auto)
     return promptContext(
-      `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short, and keep the handover note ` +
-        `${note} updated after each merge and each decision from the owner. ${AUTO_SILENT}`,
+      `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short. ${AUTO_SILENT}`,
     );
   // FR-14 (owner 05.12): the notice level shows the owner nothing in any session, orchestrator or not, auto or manual.
   // Friction it removes: a "Context about N tokens" line in every long chat, also for external users, about something
@@ -426,7 +422,7 @@ function hookOutput(b, { n, orchestrator, g = limits(), compactions = 0, mode = 
   return promptContext(
     `[hook-context] The conversation is at about ${k(n)} tokens. Keep answers short` +
       (orchestrator
-        ? `, and keep the handover note ${note} updated after each merge and each decision from the owner.`
+        ? '.'
         : '. Do not suggest a new session or a handover note to the owner: the chat is compacted when it fills up ' +
           '(the project state lives outside the chat), so just finish the step you are on.'),
   );
@@ -461,16 +457,14 @@ function withoutWindDown(cursor, sessionId) {
  * hook adds goes inside this text and the queue view is trimmed first (V3, P0-5).
  */
 const AFTER_COMPACT_MAX_DRAW = 9_500;
-/** Cap for the handover note's "Now" part inside that text (the queue view is cut first). */
-const AFTER_COMPACT_NOW_MAX = 4_000;
 /** HANDOVER-PRUNE-1: hard limit of the handover block (lib/queueHandover.js BLOCK_MAX), reserved in the core. */
 const AFTER_COMPACT_HANDOVER_MAX = 1_500;
 /**
  * TOKEN-17: each part of the after-compact text has its own cap (characters). The core (stop or drain state, active
  * tasks, the next decision, the owner's last messages, the away rule, the resume instruction and the pointer to the full
  * state) is built first and never trimmed by the parts after it. The rest is shared in this order: orchestrator rules,
- * the U5 restore (shell and git bullets, snapshot), the other open questions (whole entries only), the handover "Now"
- * part, then the queue view, which takes what is left up to its own cap (show, cicd-RV15: `ravenseat show` has the rest).
+ * the U5 restore (shell and git bullets, snapshot), the other open questions (whole entries only), then the
+ * queue view, which takes what is left up to its own cap (show, cicd-RV15: `ravenseat show` has the rest).
  */
 const AFTER_COMPACT_CAPS = Object.freeze({
   show: 4_000,
@@ -482,7 +476,6 @@ const AFTER_COMPACT_CAPS = Object.freeze({
   rescue: 600,
   rules: 3_000,
   restore: 2_200,
-  now: AFTER_COMPACT_NOW_MAX,
   questions: 2_000,
   questionText: 400,
   chat: 120,
@@ -600,28 +593,27 @@ function questionsBlock(question, room) {
  */
 function resumeText(mode, { handover = false } = {}) {
   const ravenseat = require('./projectRoot.js').cliCommand();
-  // HANDOVER-PRUNE-1: with handover.json the owner's rules and notes and the last round (from queue.json) are in the
-  // Handover block right below; no free-text note to read or keep updated.
-  const step1 = handover
-    ? '  1. Read the Handover block below: the owner\'s rules and notes (handover.json) and the last round from ' +
-      `queue.json. Save a new owner instruction to remember with \`${ravenseat} handover rule "<text>"\`, a short-lived ` +
-      `item with \`${ravenseat} handover note "<text>" --until <date>\`.`
-    : `  1. Read the "Now" part of the handover note ${HANDOVER_NOTE} (below, or \`${ravenseat} handover now\`; the ` +
-      `scratchpad path and open matters are there). Run \`${ravenseat} handover archive\` first; grep the rest of the ` +
-      `note and handover-archive/ only when you need an old detail. \`${ravenseat} handover migrate\` moves it to handover.json.`;
+  // HANDOVER-PRUNE-1 and HANDOVER-LOG-RETIRE-1: the owner's rules and notes (handover.json) and the last round (from
+  // queue.json) are the whole handover; there is no free-text note to read or keep updated. Without a Handover block
+  // below (it failed open), step 1 points to `handover show`.
+  const step1 =
+    (handover
+      ? '  1. Read the Handover block below: the owner\'s rules and notes (handover.json) and the last round from queue.json. '
+      : `  1. The queue state below comes from queue.json; \`${ravenseat} handover show\` lists the owner's rules and notes (handover.json). `) +
+    `Save a new owner instruction to remember with \`${ravenseat} handover rule "<text>"\`, a short-lived ` +
+    `item with \`${ravenseat} handover note "<text>" --until <date>\`.`;
   return [
     'RESUME NOW (first answer any owner message from before the compaction that has no answer yet; a queue the owner stopped stays stopped):',
     step1,
     `  2. ${ravenseat} orchestrator pulse`,
     `  3. Receive tracks that have delivered (track-result.md exists): ${ravenseat} receive <id>. Tracks under STARTED WITHOUT ` +
       `AGENT have no agent: ${ravenseat} set <id> waiting, then they come back in step 4.`,
-    `  4. ${ravenseat} fill --scratchpad <scratchpad from the ${handover ? 'session' : 'note'}>, and start ALL the agents it ` +
+    `  4. ${ravenseat} fill --scratchpad <scratchpad from the session>, and start ALL the agents it ` +
       'lists in the same turn.',
     mode === 'auto'
       ? '  Automatic compaction: the turn continues by itself, so do this now.'
       : '  Manual /compact: no turn starts by itself, so do this in the answer to the first message afterwards, even ' +
         'if it is just "continue".',
-    ...(handover ? [] : ['  Keep the note updated after each merge and each decision from the owner.']),
   ].join('\n');
 }
 
@@ -689,12 +681,11 @@ function ownerQuestionsModeLine(ownerQuestions) {
  * @param {{ show: string, question: Array<{ sp: string, text?: string|null, recommendation?: string|null,
  *   choices?: string[] }>,
  *   unpushed: number|null, base?: string, compactions: number, windDownRevoked?: boolean,
- *   mode?: 'auto'|'manual', g?: object, maxDraw?: number, now?: string|null }} input
+ *   mode?: 'auto'|'manual', g?: object, maxDraw?: number }} input
  *   `base` = baseBranch (config().baseBranch) for the line about unpushed commits.
- *   `now` = the "Now" part of the handover note (queueHandover.nowPart); null = the note has no "## Now" section,
- *   undefined = no note (nothing is said).
+ *   HANDOVER-LOG-RETIRE-1: there is no `now` input any more; the retired free-text note is never part of this text.
  *   `rules` = the "## Orchestrator rules" block (readOrchestratorRules), placed right after the resume instruction and
- *   before the "Now" part and the questions, so a cut at the cap never reaches it; null/undefined = no block. The
+ *   before the questions, so a cut at the cap never reaches it; null/undefined = no block. The
  *   skills that carry the rules are summarized away by compaction, so the bound orchestrator gets them back here.
  *   `ownerQuestions` = config().ownerQuestions; its mode is named in one line (ownerQuestionsModeLine).
  *   `restore` = the hook's lower blocks (U5 shell and git bullets, snapshot), placed before the queue view so the view
@@ -703,10 +694,9 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   `drain` (the stop or drain state), `active` (activeTasks; undefined = no line), `decide` (the next decision,
  *   ownerWait.decideLine), `owner` (the owner's last messages, compactRestore.ownerBlock), `away` (the away rule) and
  *   `rescue`, then the resume instruction, the chat format line (CHAT_FORMAT_LINE) and a pointer to the full state. The rules, `restore`, the questions (whole
- *   entries; the rest by count and id), the "Now" part and the queue view each get their own cap after it, in that order.
+ *   entries; the rest by count and id) and the queue view each get their own cap after it, in that order.
  *   `handover` (HANDOVER-PRUNE-1) = queueHandover.handoverBlock: in the core right after the resume instruction, at most
- *   AFTER_COMPACT_HANDOVER_MAX; it replaces the active and unpushed lines. With it and no `now`, the resume step 1 points
- *   to it instead of the free-text note.
+ *   AFTER_COMPACT_HANDOVER_MAX; it replaces the active and unpushed lines, and the resume step 1 points to it.
  */
 function afterCompactText({
   show,
@@ -718,7 +708,6 @@ function afterCompactText({
   mode = 'manual',
   g = limits(),
   maxDraw = AFTER_COMPACT_MAX_DRAW,
-  now = undefined,
   rules = null,
   ownerQuestions = undefined,
   drain = null,
@@ -754,14 +743,13 @@ function afterCompactText({
   if (str(decide) && str(decide).length <= C.decide) core.push(`Next decision: ${str(decide)}`);
   if (str(owner)) core.push(clip(str(owner), C.owner, '\n… (truncated)'));
   if (str(away)) core.push(clip(str(away), C.away, '…'));
-  const handoverMode = Boolean(block) && now === undefined;
-  core.push(resumeText(mode, { handover: handoverMode }));
+  core.push(resumeText(mode, { handover: Boolean(block) }));
   if (block) core.push(block);
   core.push(clip(CHAT_FORMAT_LINE, C.chat, '…'));
   const cli =require('./projectRoot.js').cliCommand();
   core.push(
     `Full state: \`${cli} show\` (the queue), \`${cli} decide\` (every open decision with its choices), ` +
-      (handoverMode ? `\`${cli} handover show\` (the rules and notes).` : `\`${cli} handover now\` (the note).`),
+      `\`${cli} handover show\` (the rules and notes).`,
   );
   const head = core.join('\n');
   // ---- The rest, in priority order, each with its own cap inside what the core left. ----
@@ -779,30 +767,13 @@ function afterCompactText({
     ? take(String(rules).trimEnd(), C.rules, '\n… (rules truncated; read "## Orchestrator rules" in CLAUDE.queue.md)')
     : '';
   const restorePart = str(restore) ? take(str(restore), C.restore, '\n… (truncated)') : '';
-  // The other questions before the "Now" part: a capped share, whole entries only, the rest named by count and id.
+  // The other questions: a capped share, whole entries only, the rest named by count and id.
   // With choices, they follow numbered on their own lines (the owner answers with ravenseat resolve <id> --choice <n>).
   const questionsPart = questionsBlock(question, Math.max(0, Math.min(C.questions, left - AFTER_COMPACT_OVERFLOW_ROOM)));
   left -= questionsPart.length;
-  let nowPart = '';
-  if (now === null)
-    nowPart = take(
-      'The handover note has no "## Now" section. Add one at the top (current state, active tracks, next step, at ' +
-        'most 40 lines) so the next compaction and takeover can read only that part.',
-      C.now,
-      '…',
-    );
-  else if (typeof now === 'string' && now.trim()) {
-    const title = 'The handover note, "Now" part (read from the file just now):\n';
-    const room = Math.min(C.now, left);
-    const body = room > title.length ? clip(now.trimEnd(), room - title.length, '\n… (truncated; run ravenseat handover now)') : '';
-    if (body) {
-      nowPart = title + body;
-      left -= nowPart.length;
-    }
-  }
   const v = String(show ?? '').trimEnd();
   const showPart = clip(v, Math.max(0, Math.min(C.show, left)), '\n… (truncated; run ravenseat show)');
-  const text = [head, rulesPart, modeLine, nowPart, unpushedLine, questionsPart, restorePart, showHead]
+  const text = [head, rulesPart, modeLine, unpushedLine, questionsPart, restorePart, showHead]
     .filter(Boolean)
     .join('\n');
   // The last guard only: the caps above keep the text inside maxDraw, and the core comes first.
@@ -1157,7 +1128,6 @@ module.exports = {
   hasEndLine,
   assessEndGate,
   COMPACT_COMMAND,
-  HANDOVER_NOTE,
   AUTOCOMPACT_ON,
   AUTOCOMPACT_OFF,
   AUTOCOMPACT_FILE,

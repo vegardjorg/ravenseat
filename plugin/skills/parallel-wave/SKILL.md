@@ -114,6 +114,6 @@ A repeatable failure that got past the gates becomes a proposed gate task: `refe
 
 ## Context
 
-Compact, never rotate: at about 300k take the `/compact` line the hook offers after the current step, and keep
-`<dataFolder>/handover-ongoing.md` current with `ravenseat handover write`. A hung session: emergency rotation in
+Compact, never rotate: at about 300k take the `/compact` line the hook offers after the current step. The handover is
+`<dataFolder>/handover.json` (`ravenseat handover rule|note`) plus queue.json; no free-text note. A hung session: emergency rotation in
 `references/compaction-and-rotation.md`.

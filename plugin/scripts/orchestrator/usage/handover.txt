@@ -7,10 +7,8 @@ node scripts/orchestrator/queue.mjs handover drop <n>          (removes item n, 
 node scripts/orchestrator/queue.mjs handover show              (the rules and notes of <dataFolder>/handover.json and its
                                                                age; after a compaction they come back with the last
                                                                round built from queue.json)
-node scripts/orchestrator/queue.mjs handover migrate           (one time: the old note's "Owner instructions to remember"
-                                                               and "Important" bullets into handover.json, the rest to
-                                                               handover-archive/<year-month>.md)
-node scripts/orchestrator/queue.mjs handover archive [--dry]   (moves dated log entries and a dated "## Now (...)" older
-                                                               than 24 h from handover-ongoing.md to
-                                                               handover-archive/<year-month>.md; --dry writes nothing)
-node scripts/orchestrator/queue.mjs handover now|write ...     (the old free-text note: retired next release)
+node scripts/orchestrator/queue.mjs handover migrate           (one time, read only: an old handover-ongoing.md's "Owner
+                                                               instructions to remember" and "Important" bullets into
+                                                               handover.json; the old file is left as it is)
+node scripts/orchestrator/queue.mjs handover now|write|archive (retired with the free-text note: prints one line that
+                                                               points to handover.json, writes nothing, exit 0)

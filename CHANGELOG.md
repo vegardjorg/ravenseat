@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Focus starts with "How focus works" closed, each step has up, down and remove buttons, tasks in an open step open the side panel, and Dependencies folds its legend and options, adds zoom buttons, shows a question in place and warns once when the queue is locked by a dependency cycle.
 - /ravenseat:tune, /ravenseat:kickstart and /ravenseat:add-helper now run only when you type them, so they no longer add to every session's start context.
 - The cleanup sweep now trims old queue logs: finished leftovers in runs/ after 24 hours, changelog archive months after 90 days or past 20 MB (never the newest), and gate logs after 3 days instead of 7.
+- The free-text handover note is retired; after compaction the handover comes from handover.json and queue.json only, and `handover now|write|archive` print one line that points to `handover rule|note|show`.
 
 ### Fixed
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.

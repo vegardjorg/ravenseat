@@ -30,11 +30,11 @@ applies only when it comes up (a hung orchestrator, compaction). Never switch th
 Run these in parallel where possible:
 
 1. `ravenseat takeover`: one status picture with
-   - at the TOP: the wind-down flag (the previous orchestrator passed about 350k context) and the newest handover note
-     `<dataFolder>/handover-*.md` (normally the running `handover-ongoing.md`). If a note is newer than the last
-     pulse of the previous session, run `ravenseat handover archive` and then `ravenseat handover now` before the report: the
-     "Now" part has active tasks, review packages, open owner questions and the next command. Never read the whole note
-     or `handover-archive/`; grep them only when you need an old detail.
+   - at the TOP: the wind-down flag (the previous orchestrator passed about 350k context) and the newest rotation
+     handover `<dataFolder>/handover-<time>.md`, if a previous orchestrator wrote one (the retired
+     `handover-ongoing.md` is skipped). The owner's rules and notes are in `<dataFolder>/handover.json`: run
+     `ravenseat handover show` before the report. Active tasks, review packages and open owner questions come from
+     queue.json (this picture, `ravenseat show`, `ravenseat decide`).
    - when the queue was last changed, and a warning if another orchestrator may still be alive
    - branch, HEAD, commits ahead of the remote, and any leftover `index.lock`
    - every active task with commits on `queue/<id>` and an assessment: DELIVERED, WORKING, EMPTY, NO AGENT or UNCERTAIN
@@ -130,21 +130,22 @@ Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
   `--trailer "Queue: orchestrator"`.
 - **Shared working tree:** always commit with `git commit -- <files>`, and never touch files another session has
   uncommitted.
-- **Running handover note:** keep `<dataFolder>/handover-ongoing.md` up to date after every merge and every owner
-  decision (active tasks with branch, worktree and prompt; review packages; open owner questions in plain language;
-  decisions; scratchpad path; next command), with `ravenseat handover write --from <file>` (the whole note) or
-  `--append` (a log entry) rather than editing the file by hand. Then both compaction and an emergency rotation are cheap. The note has
-  two parts: a `## Now` section at the top (the current state, at most 40 lines, rewritten in place) and a dated log
-  below it. `ravenseat handover archive` moves log entries older than 24 h to `handover-archive/<year-month>.md`; run it
-  at every compaction. After compaction only the "Now" part is injected.
+- **Handover (handover.json):** save an owner instruction to remember at once with `ravenseat handover rule "<text>"`
+  and a short-lived item the queue cannot show (a scratchpad path, a promise to the owner) with
+  `ravenseat handover note "<text>" --until <date>`; `handover show` lists them, `handover drop <n>` removes one.
+  Active tasks, review packages, open questions and the last merge live in queue.json, so there is nothing else to
+  keep. After compaction the rules, the notes and the last round built from queue.json are injected. The free-text
+  note `handover-ongoing.md` is retired: `handover now|write|archive` only print one line that says so. The one
+  exception is `handover migrate`: run only by hand on the owner's call, it reads an old note once into handover.json
+  and never writes it; no hook, pulse, takeover or other automatic path runs it.
 - **Compaction is the default:** at about 300k context `hook-context.mjs` gives the owner a ready `/compact`
-  line to paste (the PreCompact hook adds the focus) (you cannot run `/compact` yourself). Update the note, finish the step you are in, and do not start
+  line to paste (the PreCompact hook adds the focus) (you cannot run `/compact` yourself). Save any new owner rule in handover.json, finish the step you are in, and do not start
   long new operations in the middle. After compaction `hook-after-compact.mjs` injects a resume instruction and the
   queue state; trust it over the summary and resume without waiting for the owner. Mode: `ravenseat compact auto|manual`
   (auto = Claude Code compacts itself at 300k: `autoCompactEnabled` on, the default, and `autoCompactWindow` 300000;
   manual also needs `autoCompactEnabled: false`, or Claude Code still compacts at 300k on its own).
 - **Wind-down (about 350k, emergency brake):** when the hook says WIND_DOWN, start nothing new (`next`/`start`/`fill`
-  give exit 6). Finish what is started (receive, review, fix rounds, merge, `set … done`), update the note and ask
+  give exit 6). Finish what is started (receive, review, fix rounds, merge, `set … done`), save any new owner rule with `handover rule` and ask
   the owner to compact now. Delivered tracks always get through.
 - **Emergency rotation:** only when the session has hung or is broken: ask the owner for a new `/ravenseat:queue` in a new
   window. The rotation no longer needs a quiet window: the new session adopts the running tracks (step 5 of the
@@ -154,7 +155,7 @@ Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
 ## Follow-up entries
 
 What we follow over time lives in the queue with a start, an end and a fixed report template, not only in the
-memory or the handover note (`<dataFolder>/follow.json`, the same lock as the queue; the rules in
+memory or the handover (`<dataFolder>/follow.json`, the same lock as the queue; the rules in
 `lib/queueFollow.js`).
 - **Add an entry** (`ravenseat follow add --file <json>`, id `F-…`) for internal tests, variables to watch over time and
   trial periods after an owner decision (for example automatic compaction). The entry has `why`, `start` and `end`,

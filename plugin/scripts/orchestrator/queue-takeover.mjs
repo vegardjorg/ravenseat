@@ -247,11 +247,12 @@ const possibleLive =
 const windDown = L.windDownGuard(cursor, NOW);
 
 // ---- 6c. Handover note (<dataFolder>/handover-<time>.md, written by the previous orchestrator) ----
+// HANDOVER-LOG-RETIRE-1: the retired free-text note handover-ongoing.md is never read (handover.json is the handover).
 let note = null;
 try {
   const files = fs
     .readdirSync(QUEUE_FOLDER)
-    .filter((f) => /^handover-.*\.md$/.test(f))
+    .filter((f) => /^handover-.*\.md$/.test(f) && f !== 'handover-ongoing.md')
     .map((f) => ({ f, ms: fs.statSync(path.join(QUEUE_FOLDER, f)).mtimeMs }))
     .sort((a, b) => b.ms - a.ms);
   if (files.length) {

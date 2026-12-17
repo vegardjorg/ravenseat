@@ -60,7 +60,6 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
     g?: G;
   }) => Decision;
   COMPACT_COMMAND: string;
-  HANDOVER_NOTE: string;
   compactMode: (queue: unknown) => Mode;
   COMPACT_FOCUS: string;
   compactFocus: (input: { customInstructions: unknown; on: boolean }) => string;
@@ -220,7 +219,7 @@ describe('assess: the thresholds', () => {
     expect(text).not.toMatch(/Infinity/);
   });
 
-  it('hookOutput: block only at stop; wind-down gives an instruction with the note path', () => {
+  it('hookOutput: block only at stop; wind-down says to save owner rules in handover.json, never the old note', () => {
     expect(
       KV.hookOutput({ action: 'none', setWindDown: false }, { n: 1, orchestrator: false }),
     ).toBeNull();
@@ -234,8 +233,10 @@ describe('assess: the thresholds', () => {
     expect(by).not.toHaveProperty('decision');
     const ctx = (by as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput
       .additionalContext;
-    expect(ctx).toContain(KV.HANDOVER_NOTE);
-    expect(KV.HANDOVER_NOTE).toMatch(/\/handover-ongoing\.md$/);
+    expect(ctx).toContain('handover.json');
+    expect(ctx).toMatch(/handover rule "<text>"/);
+    expect(ctx).not.toContain('handover-ongoing');
+    expect(KV).not.toHaveProperty('HANDOVER_NOTE');
     expect(ctx).toMatch(/start NO new tasks/);
   });
 });
@@ -322,7 +323,8 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     const ctx = u.hookSpecificOutput.additionalContext;
     expect(ctx).toMatch(/finish/i);
     expect(ctx).toMatch(/cannot run \/compact yourself/);
-    expect(ctx).toContain(KV.HANDOVER_NOTE);
+    expect(ctx).toContain('handover.json');
+    expect(ctx).not.toContain('handover-ongoing');
     // After many compactions: the same message, never rotation.
     expect(out(300_000, 6).systemMessage).toContain(KV.COMPACT_COMMAND);
   });
@@ -331,7 +333,7 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     const u = out(300_000, 0, 'auto');
     expect(u.systemMessage).toMatch(/automatic/i);
     expect(u.systemMessage).toContain(KV.COMPACT_COMMAND);
-    expect(u.hookSpecificOutput.additionalContext).toContain(KV.HANDOVER_NOTE);
+    expect(u.hookSpecificOutput.additionalContext).toContain('handover.json');
     expect(u.hookSpecificOutput.additionalContext).toMatch(/automatic/i);
   });
 
@@ -440,9 +442,11 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(t).toMatch(/compaction no\. 1/);
     expect(t).toMatch(/wind-down.*revoked/i);
     expect(t).toMatch(/manual/);
-    // The resume instruction: the note, pulse, receive, fill, without waiting for the owner.
+    // The resume instruction: handover.json, pulse, receive, fill, without waiting for the owner; never the old note.
     expect(t).toMatch(/RESUME/);
-    expect(t).toContain(KV.HANDOVER_NOTE);
+    expect(t).toContain('handover.json');
+    expect(t).toContain('ravenseat handover show');
+    expect(t).not.toMatch(/handover-ongoing|handover (now|archive|write)|Keep the note updated/);
     expect(t).toContain('ravenseat orchestrator pulse');
     expect(t).toContain('ravenseat receive');
     expect(t).toContain('ravenseat fill');
@@ -537,14 +541,18 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       }
     });
 
-    it('stays inside the existing cap (12,000 chars) with a full "Now", many questions and a long queue; the block is never cut', () => {
+    it('stays inside the existing cap (12,000 chars) with many questions and a long queue; the block is never cut', () => {
       const block = realBlock();
       const many = Array.from({ length: 40 }, (_, i) => ({ sp: `Q-${i}`, text: 'q'.repeat(120), recommendation: 'yes' }));
-      const t = KV.afterCompactText({ show: 'x'.repeat(50_000), question: many, unpushed: 3, compactions: 2, g, now: 'n'.repeat(5_000), rules: block });
+      const t = KV.afterCompactText({ show: 'x'.repeat(50_000), question: many, unpushed: 3, compactions: 2, g, rules: block });
       expect(t.length).toBeLessThanOrEqual(12_000);
       expect(t).toContain(block);
-      // The block comes before the "Now" part and the questions, so a cut at the cap never reaches it.
-      expect(t.indexOf(block)).toBeLessThan(t.indexOf('The handover note, "Now" part'));
+      // The block comes before the questions, so a cut at the cap never reaches it.
+      expect(t.indexOf(block)).toBeLessThan(t.indexOf('Q-0'));
+      // HANDOVER-LOG-RETIRE-1: a stray `now` input (the retired note's "Now" part) is ignored.
+      const stray = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, g, now: 'OLD-NOW-PART' } as never);
+      expect(stray).not.toContain('OLD-NOW-PART');
+      expect(stray).not.toContain('"Now" part');
     });
 
     it('no rules given (no file): no block, as before', () => {
@@ -1039,6 +1047,8 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(readCursor().windDown).toBeDefined();
     expect(after('s2')).toBeNull(); // another session
     expect(after('s1', 'startup')).toBeNull(); // not a compaction
+    // HANDOVER-LOG-RETIRE-1: an old handover-ongoing.md on disk is never read, also without handover.json.
+    writeFileSync(join(folder, 'handover-ongoing.md'), '# Note\n\n## Now\n- OLD-NOTE-NO-JSON\n');
     const out = after('s1');
     expect(out.hookSpecificOutput.hookEventName).toBe('SessionStart');
     const ctx = out.hookSpecificOutput.additionalContext as string;
@@ -1048,6 +1058,9 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(ctx).toMatch(/Last round \(from queue\.json\):[\s\S]*Unpushed: unknown/);
     expect(ctx).toMatch(/RESUME/);
     expect(ctx.length).toBeLessThanOrEqual(12_000);
+    expect(ctx).not.toContain('OLD-NOTE-NO-JSON');
+    expect(ctx).not.toContain('handover-ongoing');
+    expect(readFileSync(join(folder, 'handover-ongoing.md'), 'utf8')).toContain('OLD-NOTE-NO-JSON');
     expect(readCursor().windDown).toBeUndefined();
     expect(run('queue.mjs', ['next']).code).toBe(0);
 
